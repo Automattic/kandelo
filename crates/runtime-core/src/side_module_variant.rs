@@ -215,7 +215,7 @@ mod tests {
     fn variant(dylink: bool, abi_body: &str, extra: &str) -> Vec<u8> {
         let source: String = SOURCE.iter().map(|byte| alloc::format!("{byte:02x}")).collect();
         let declaration = alloc::format!(
-            r#"{{"version":{},"layout":{},"threadAttach":2,"cooperativeStop":3,"executionBarrier":1,"orderedWaitQueue":2,"kernelGrowth":{},"kernelCopyOnWrite":{},"initialPages":4,"maximumPages":65536,"accessProfile":"outlined","sourceSha256":"{source}","helpersSha256":"{}"}}"#,
+            r#"{{"version":{},"layout":{},"threadAttach":2,"cooperativeStop":3,"executionBarrier":2,"orderedWaitQueue":2,"kernelGrowth":{},"kernelCopyOnWrite":{},"initialPages":4,"maximumPages":65536,"accessProfile":"outlined","sourceSha256":"{source}","helpersSha256":"{}"}}"#,
             group::VERSION,
             group::LAYOUT,
             growth::VERSION,

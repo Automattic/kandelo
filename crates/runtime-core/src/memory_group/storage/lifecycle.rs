@@ -57,7 +57,7 @@ impl Storage {
         {
             return Err(Errno::EBUSY);
         }
-        let epoch = u32::try_from(self.next_epoch).map_err(|_| Errno::EOVERFLOW)?;
+        let epoch = self.peek_epoch()?;
         // Validate every member before freezing membership or requesting any
         // checkpoint. A prepared thread cannot be silently omitted.
         for (serial, _) in image.replicas.iter() {
@@ -78,8 +78,10 @@ impl Storage {
             }
             member.pause = Some(epoch);
             let control = member.scratch.ok_or(Errno::EIO)?.address();
-            memory.atomic_store(control + layout::REPLICA_CHECKPOINT_IDLE, 0)?;
+            // The request precedes clearing idle: a task clearing an older
+            // grace request restores idle, then rereads the request.
             memory.atomic_store(control + layout::REPLICA_REQUEST, epoch)?;
+            memory.atomic_store(control + layout::REPLICA_CHECKPOINT_IDLE, 0)?;
             // Change the gate predicate as well as notifying it: a pause must
             // not lose its wake between a replay wait's check and atomic wait.
             memory.atomic_compare_exchange(control + layout::REPLICA_FORK_REPLAY, layout::REPLAY_PENDING, layout::REPLAY_PAUSED)?;
@@ -167,6 +169,10 @@ impl Storage {
             return Err(error);
         }
         self.images.get_mut(&key).unwrap().pause = None;
+        if let Err(error) = self.repost_grace(memory, key) {
+            self.contain_image(memory, key);
+            return Err(error);
+        }
         Ok(())
     }
 
@@ -260,15 +266,17 @@ impl Storage {
         admission: GroupAdmission,
     ) -> Result<(), Errno> {
         let (key, root, _) = self.control(memory, admission)?;
-        let image = self.images.get(&key).ok_or(Errno::ESRCH)?;
+        self.images.get_mut(&key).ok_or(Errno::ESRCH)?.source_live = false;
+        // The stop precedes clearing idle: a task clearing a grace request
+        // restores idle, then rechecks the run words.
+        memory.atomic_store(root + layout::ROOT_RUN, 0)?;
+        memory.atomic_notify(root + layout::ROOT_RUN, u32::MAX)?;
+        let image = self.images.get(&key).unwrap();
         for (serial, _) in image.replicas.iter() {
             let member = self.replicas.get(serial).ok_or(Errno::EIO)?;
             let control = member.scratch.ok_or(Errno::EIO)?.address();
             memory.atomic_store(control + layout::REPLICA_CHECKPOINT_IDLE, 0)?;
         }
-        self.images.get_mut(&key).unwrap().source_live = false;
-        memory.atomic_store(root + layout::ROOT_RUN, 0)?;
-        memory.atomic_notify(root + layout::ROOT_RUN, u32::MAX)?;
         Ok(())
     }
 
@@ -295,8 +303,9 @@ impl Storage {
             member.exposure = Exposure::Quarantined;
             member.pause = None;
             if let Some(scratch) = member.scratch {
-                let _ = memory.atomic_store(scratch.address() + layout::REPLICA_CHECKPOINT_IDLE, 0);
+                // Stop, then clear idle, as `wait_queue::stop` does.
                 let _ = memory.atomic_store(scratch.address() + layout::REPLICA_RUN, 0);
+                let _ = memory.atomic_store(scratch.address() + layout::REPLICA_CHECKPOINT_IDLE, 0);
             }
             member.pending_wait_drain = true;
             Ok(())

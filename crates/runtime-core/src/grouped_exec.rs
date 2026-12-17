@@ -578,7 +578,7 @@ pub(crate) mod tests {
         ))
         .unwrap();
         let data = format!(
-            r#"{{"version":{version},"layout":3,"threadAttach":2,"cooperativeStop":3,"executionBarrier":1,"orderedWaitQueue":2,"kernelGrowth":1,"kernelCopyOnWrite":1,"initialPages":149,"maximumPages":65536,"accessProfile":"outlined","sourceSha256":"{}","helpersSha256":"{}"}}"#,
+            r#"{{"version":{version},"layout":3,"threadAttach":2,"cooperativeStop":3,"executionBarrier":2,"orderedWaitQueue":2,"kernelGrowth":1,"kernelCopyOnWrite":1,"initialPages":149,"maximumPages":65536,"accessProfile":"outlined","sourceSha256":"{}","helpersSha256":"{}"}}"#,
             "0".repeat(64),
             "a".repeat(64)
         );

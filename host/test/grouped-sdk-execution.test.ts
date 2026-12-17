@@ -43,6 +43,7 @@ const availableProbes = [
   { name: "pthread-fork", source: "grouped-sdk-pthread-fork.c", markers: ["grouped-sdk-pthread-fork PASS"], partial: "", groupedOnly: true },
   { name: "fork", source: "grouped-sdk-fork.c", markers: ["grouped-fork-child PASS", "grouped-sdk-fork PASS"], partial: "", groupedOnly: true },
   { name: "shared-copy-out", source: "grouped-sdk-shared-copy-out.c", markers: ["grouped-sdk-shared-copy-out PASS"], partial: "", groupedOnly: true },
+  { name: "copy-on-write-grace", source: "grouped-sdk-copy-on-write-grace.c", markers: ["grouped-sdk-copy-on-write-grace PASS"], partial: "", groupedOnly: true },
   { name: "pthread", source: "grouped-sdk-pthread.c", markers: ["grouped-sdk-pthread PASS tls-init-growth-wait32-wait64-join"], partial: "", groupedOnly: true },
   { name: "pthread-launch-rollback", source: "grouped-sdk-pthread-launch-rollback.c", markers: ["grouped-sdk-pthread-launch-rollback PASS 16"], partial: "", groupedOnly: true },
   { name: "pthread-constructor-failure", source: "grouped-sdk-pthread-launch-rollback.c", markers: [], partial: "", groupedOnly: true },

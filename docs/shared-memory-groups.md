@@ -239,13 +239,17 @@ the original checked function, and every loop header still polls. When the
 translator redirects any calls, its report includes an `elidedEntryPolls` count.
 
 A source loop loads the replica's checkpoint word and calls the full
-checkpoint when the word is zero. Rust clears it before requesting a
-pause or retiring execution. It restores the idle value only for a
-resumed, live replica after clearing the old wait predicate. Function
-entries still perform the full check. The added word occupies previously
-zeroed replica storage. A new executable on an older grouped kernel takes
-the full checkpoint at every loop, and an older executable on a new
-kernel continues to read its existing run and request words.
+checkpoint when the word is zero. Rust clears it to request a pause or a
+copy-on-write grace, or to retire execution, always after publishing the
+request or stop itself. It restores the idle value for a resumed, live
+replica after clearing the old wait predicate. A task restores it after
+clearing a grace request, then rechecks its run words and request, so a
+stop or request published before the clear is still seen (see
+[grace after a copy](#grace-after-a-copy)). Function entries still perform
+the full check. The word occupies previously zeroed replica storage.
+Execution barrier 2 names this protocol. An executable whose checkpoint
+would park on a grace request declares barrier 1, and the kernel and host
+refuse it.
 
 Grouped completion authority also belongs to the actual `ProcessTable`. It retains the exact task/channel/request, full-width result, prepared signal and native observation identity. Rust consumes flags and grants dispatch, publication, stop holds, interruption, discard and the terminal unwind selected by actual thread exit, process exit or exec commit. Native Promise settlement grants no publication or reuse permission. A completion holds physical controls independently of native pins until Rust accepts its final acknowledgement; physical release prunes idle metadata without a later host callback. Ordinary signal dequeue and direct host transfer publication cannot bypass this owner for grouped tasks.
 
@@ -308,7 +312,7 @@ capacity even when resident memory is low.
 The normal SDK currently emits the required memory namespace
 `kandelo.memory-group.v3`, custom section `kandelo.memory-group`, and executable
 metadata `version: 3`, `layout: 3`. Its additional metadata requires
-`threadAttach: 2`, `cooperativeStop: 3`, `executionBarrier: 1` and
+`threadAttach: 2`, `cooperativeStop: 3`, `executionBarrier: 2` and
 `orderedWaitQueue: 2`, `kernelGrowth: 1` and `kernelCopyOnWrite: 1`. The
 required function namespace `kandelo.memory-group-growth.v1` exports
 `__kandelo_memory_group_grow_v1(i32) -> i32`: an unsigned page delta returns
@@ -468,8 +472,8 @@ bit 2 first breaks the alias. A wait breaks whatever the page's rights, so
 a waiter sleeps on the frame its own image will write. Loads never break.
 Under the image's root growth lock, the kernel:
 
-- with other sharers, charges a new frame from the pool fork uses, copies
-  the page into it and decrements the count;
+- with other sharers, charges a new frame from the pool fork uses and
+  copies the page into it;
 - as the sole sharer, takes the frame from custody in place, without
   allocating, and sets the count to zero.
 
@@ -478,6 +482,53 @@ frame. Each entry keeps its own rights and loses bit 2, so aliases inside
 one process never diverge. The copy, or the taken frame, joins the writer's
 payload. The kernel never rewrites another running image's table: the last
 remaining sharer keeps bit 2 and takes the frame on its own next store.
+After a copy, the writer's share of the old frame drops at once or after a
+grace epoch, as the next section describes.
+
+### Grace after a copy
+
+The break parks none of the writer's threads. Another thread of the
+writing process may have translated an address through the old entry just
+before the rewrite, and it uses that translation for the whole access it
+made it for. A load reads one value, but a contiguous bulk copy (`vm_copy`,
+behind `memcpy` and `memmove`) translates its source span once and copies
+every byte of it from there. If the writer's share dropped at once, the
+other sharer could take the old frame in place and write to it, or the
+frame could be freed and reused by another process, and that access would
+read those bytes.
+
+So after a copy the writer keeps its share of the old frame, still counted
+in custody, until each of its other threads has been somewhere it holds no
+translation. Until then another sharer's store sees two shares and copies
+too, instead of taking the frame in place, and the frame is not freed.
+Writes were never at risk: a store, wait or notify never translates through
+a marked entry.
+
+The kernel drops the share at once when no other thread of the writer can
+hold such a translation: the writer has one thread, or each other thread is
+parked for a pause the image is under or is blocked in the group's wait
+queue, which includes a thread blocked in a syscall. The thread whose guest
+store asked for the break is exempt: it waits for the answer and translates
+again afterwards. A kernel-side break has no requesting thread, so in a
+one-thread process it is exempt only when that thread is blocked.
+
+Otherwise the kernel records the share with a grace epoch and asks each
+running thread for it. A grace request is the replica's request word with
+bit 31 set, from the counter pause epochs use. The SDK checkpoint, at the
+next function entry or loop header, acknowledges it like a pause, then
+clears it, restores the idle word and runs on. It does not park. A later
+acknowledgement of either kind covers an earlier grace. The kernel
+publishes a stop or request before it clears the idle word, and a thread
+rechecks both after restoring it, so restoring idle cannot hide either.
+
+Nothing wakes the kernel when the last thread acknowledges. Deferred shares
+settle before every break, private growth and mapping allocation, after an
+image resumes from a pause, and when the image retires, whose threads are
+then all stopped. A pause that ends before a thread parked clears the
+request it would have acknowledged, so resuming asks that thread again. A
+thread that is being stopped cannot acknowledge, so the share waits for its
+release. A guest break or private growth that finds no free frame while a
+pending grace would free one is retried, as a busy root lock is.
 
 A sibling thread's mapping change (`mmap`, `munmap`, `mprotect`, `mremap`
 or `brk`) can stay staged across kernel entries while its image is paused,
@@ -504,7 +555,8 @@ private growth does, and a kernel copy-out that meets it fails with `EIO`.
 ### Dropping shares
 
 Each image that stops naming a copy-on-write frame drops its one share. A
-count that reaches zero returns the frame to the pool.
+count that reaches zero returns the frame to the pool. A share a break
+deferred drops when its grace passes, or when its image retires.
 
 - Exit and exec replacement retire the image. Retirement drops its shares
   in the same pool transaction that returns its own pages, so a busy pool
@@ -620,24 +672,16 @@ built as grouped alternatives today and must fix this first.
   event or a System V message. This happens only when the group's frame
   pool is exhausted. A bad output pointer already loses input the same way,
   with `EFAULT`.
-- **Stale translation after a break.** The break parks no sibling thread.
-  A sibling of the breaking image may have translated an address through
-  the old, marked entry just before the rewrite. It then uses that
-  translation for the whole access it made it for, however long: a load
-  reads one value, but a contiguous bulk copy (`vm_copy`, behind `memcpy`
-  and `memmove`) translates its source span once and copies every byte of
-  it from there, so a whole bulk copy is one access. Meanwhile the other
-  sharer may take the old frame in place and write to it, or the frame may
-  be freed and reused by another image, and the sibling's access reads
-  those bytes. Only reads are affected: a store, wait or notify never
-  translates through a marked entry, so no write can land in another
-  image's frame. Only images with several threads are affected. Mapping
-  changes and growth avoid this with pause epochs; the break does not yet.
-  The known follow-up is to quiesce the breaking image's threads through an
-  epoch before a frame is taken in place or reused. It is not resolved.
+- **Frames waiting for grace.** A frame whose last share waits for a grace
+  epoch is not free yet. A guest break or private growth that needs it is
+  retried until it is. A kernel copy-out, a kernel-side break and a mapping
+  cannot wait, and fail with `ENOMEM` if the pool has no other frame. The
+  share waits for every running thread of the writer to reach a checkpoint;
+  a thread stuck in a long host call without one holds it longer.
 - **Old grouped artifacts.** An artifact without `kernelCopyOnWrite: 1` and
-  the break import cannot break an alias. Admission refuses it, and it must
-  be rebuilt through the normal SDK. There is no eager-copy fallback.
+  the break import cannot break an alias, and one with `executionBarrier: 1`
+  would park on a grace request. Admission refuses both, and they must be
+  rebuilt through the normal SDK. There is no eager-copy fallback.
 
 Host adapter 59 adds request 608, the `kernel_memory_group_break_cow`
 export and host-memory v3 (see

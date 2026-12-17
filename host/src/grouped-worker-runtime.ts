@@ -108,7 +108,7 @@ export class GroupedWorkerRuntime {
     catch { return fail('Invalid grouped artifact declaration'); }
     if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)
         || metadata.version !== G.MEMORY_GROUP_VERSION || metadata.layout !== G.MEMORY_GROUP_LAYOUT
-        || metadata.threadAttach !== 2 || metadata.cooperativeStop !== 3 || metadata.executionBarrier !== 1
+        || metadata.threadAttach !== 2 || metadata.cooperativeStop !== 3 || metadata.executionBarrier !== 2
         || metadata.orderedWaitQueue !== 2 || metadata.kernelGrowth !== G.MEMORY_GROUP_GROWTH_VERSION
         || metadata.kernelCopyOnWrite !== G.MEMORY_GROUP_COW_VERSION || metadata.accessProfile !== 'outlined'
         || !Number.isSafeInteger(metadata.initialPages) || (metadata.initialPages as number) < 0

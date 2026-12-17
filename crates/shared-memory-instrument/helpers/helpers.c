@@ -39,9 +39,23 @@ void vm_checkpoint(uint32_t root,uint32_t replica) {
     uint32_t epoch=r_load(replica,KANDELO_MG_REPLICA_REQUEST);
     while(epoch) {
         r_ack(replica,epoch);
-        while(r_load(replica,KANDELO_MG_REPLICA_REQUEST)==epoch) {
-            if(!r_alive(root,replica))fail();
-            __builtin_wasm_memory_atomic_wait32((int*)words(replica+KANDELO_MG_REPLICA_REQUEST),epoch,-1);
+        if(epoch&KANDELO_MG_REPLICA_REQUEST_GRACE) {
+            // A grace request asks only that this task pass a safe point,
+            // where it holds no translation: a copy-on-write break keeps the
+            // old frame from being written in place or reused until every
+            // other task of the image has. Clear it unless a newer request
+            // replaced it, and restore the idle word. The kernel publishes a
+            // stop or request before it clears idle, so the checks below see
+            // any reason the idle word was cleared for.
+            uint32_t expected=epoch;
+            if(__atomic_compare_exchange_n(words(replica+KANDELO_MG_REPLICA_REQUEST),&expected,0,0,
+                    __ATOMIC_SEQ_CST,__ATOMIC_SEQ_CST))
+                __atomic_store_n(words(replica+KANDELO_MG_REPLICA_CHECKPOINT_IDLE),1,__ATOMIC_SEQ_CST);
+        } else {
+            while(r_load(replica,KANDELO_MG_REPLICA_REQUEST)==epoch) {
+                if(!r_alive(root,replica))fail();
+                __builtin_wasm_memory_atomic_wait32((int*)words(replica+KANDELO_MG_REPLICA_REQUEST),epoch,-1);
+            }
         }
         if(!r_alive(root,replica))fail();
         epoch=r_load(replica,KANDELO_MG_REPLICA_REQUEST);

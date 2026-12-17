@@ -47,7 +47,7 @@ function expectation(value: unknown): Expectation {
 }
 function ready(expected: Expectation) {
   return { type: READY, receipt: expected.receipt, version: G.MEMORY_GROUP_VERSION, hostAdapter: HOST_ADAPTER_VERSION,
-    threadAttach: 2, cooperativeStop: 3, executionBarrier: 1, orderedWaitQueue: 2,
+    threadAttach: 2, cooperativeStop: 3, executionBarrier: 2, orderedWaitQueue: 2,
     forkReplay: G.MEMORY_GROUP_FORK_REPLAY_VERSION } as const;
 }
 /** Start the exact normal Worker entry without exposing any process backing. */

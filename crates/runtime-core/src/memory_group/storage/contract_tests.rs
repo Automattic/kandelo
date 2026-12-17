@@ -77,9 +77,11 @@ fn corrupt_root_limits_cannot_authorize_retirement() {
 fn epoch_exhaustion_refuses_without_wrapping_or_requesting_another_checkpoint() {
     let (_groups, mut storage, mut memory, root) = image(32);
     let descriptor = storage.descriptor(root).unwrap();
-    storage.next_epoch = u64::from(u32::MAX);
+    // Bit 31 marks a grace request, so the last epoch is just below it.
+    let last = layout::REPLICA_REQUEST_GRACE - 1;
+    storage.next_epoch = u64::from(last);
     let epoch = storage.begin_image_pause(&mut memory, root).unwrap();
-    assert_eq!(epoch, u32::MAX);
+    assert_eq!(epoch, last);
     memory
         .atomic_store(descriptor.replica + layout::REPLICA_ACK, epoch)
         .unwrap();
@@ -89,7 +91,7 @@ fn epoch_exhaustion_refuses_without_wrapping_or_requesting_another_checkpoint() 
         storage.begin_image_pause(&mut memory, root),
         Err(Errno::EOVERFLOW)
     );
-    assert_eq!(storage.next_epoch, u64::from(u32::MAX) + 1);
+    assert_eq!(storage.next_epoch, u64::from(last) + 1);
     assert_eq!(
         memory
             .atomic_load(descriptor.replica + layout::REPLICA_REQUEST)

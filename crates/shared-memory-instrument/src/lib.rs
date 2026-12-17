@@ -1571,7 +1571,7 @@ fn translate_kind(
     rewrite
         .parse_core_module(&mut module, Parser::new(0), &stripped.finish())
         .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let mut report = serde_json::json!({"version":layout::VERSION,"layout":layout::LAYOUT,"threadAttach":2,"cooperativeStop":3,"executionBarrier":1,"orderedWaitQueue":2,"kernelGrowth":growth::VERSION,"kernelCopyOnWrite":cow::VERSION,
+    let mut report = serde_json::json!({"version":layout::VERSION,"layout":layout::LAYOUT,"threadAttach":2,"cooperativeStop":3,"executionBarrier":2,"orderedWaitQueue":2,"kernelGrowth":growth::VERSION,"kernelCopyOnWrite":cow::VERSION,
         "initialPages":initial,"maximumPages":maximum,"accessProfile":"outlined","accessWrappers":rewrite.wrappers.len(),
         "rewritten":rewrite.counts,"stopPolls":rewrite.stop_polls,
         "sourceSha256":format!("{:x}",Sha256::digest(source)),"helpersSha256":format!("{:x}",Sha256::digest(helpers))});

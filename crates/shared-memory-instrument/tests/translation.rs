@@ -776,7 +776,7 @@ fn helper_contract_and_fork_custom_sections_remain_exact() {
     );
     assert_eq!(report["threadAttach"], 2);
     assert_eq!(report["cooperativeStop"], 3);
-    assert_eq!(report["executionBarrier"], 1);
+    assert_eq!(report["executionBarrier"], 2);
     assert_eq!(report["kernelGrowth"], 1);
     assert_eq!(report["kernelCopyOnWrite"], 1);
     // Every grouped artifact asks the kernel to break copy-on-write through

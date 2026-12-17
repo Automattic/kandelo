@@ -73,7 +73,14 @@ impl Storage {
         if image.pause.is_some() {
             return Err(Errno::EAGAIN);
         }
-        self.break_copy_on_write(memory, admission, address)
+        // The requesting task waits for this answer and translates again,
+        // so it owes no grace. A frame a pending grace would free is worth
+        // waiting for: the retry settles it, where a refusal traps.
+        let exempt = Some(admission.record().serial);
+        match self.break_copy_on_write_as(memory, admission, address, exempt) {
+            Err(Errno::ENOMEM) if self.grace_could_free() => Err(Errno::EAGAIN),
+            result => result,
+        }
     }
 
     /// Give `address` a frame only this image names, and return its physical
@@ -93,6 +100,13 @@ impl Storage {
     /// aliases inside one process never diverge. Another image keeps its bit
     /// and takes the frame on its own next write.
     ///
+    /// After a copy, another task of this image may still be reading the old
+    /// frame through a translation it made just before the rewrite. The
+    /// image's share then stays in custody until each such task passes a
+    /// grace epoch (see `grace`); until then no other image takes the frame
+    /// in place and it is not freed. Pending grace settles first, so a share
+    /// whose grace has passed is not counted against this break.
+    ///
     /// A sibling thread may have staged a mapping change for this image and
     /// not yet published it; the image is then paused, and the kernel may
     /// still copy out to a task blocked in a syscall. The break proceeds and
@@ -107,7 +121,16 @@ impl Storage {
     pub(crate) fn break_copy_on_write(&mut self, memory: &mut impl PhysicalMemory,
         admission: GroupAdmission, address: u32,
     ) -> Result<u32, Errno> {
+        self.break_copy_on_write_as(memory, admission, address, None)
+    }
+
+    /// [`Self::break_copy_on_write`], exempting the task `exempt` (a
+    /// replica serial) from the grace a copy waits for.
+    fn break_copy_on_write_as(&mut self, memory: &mut impl PhysicalMemory,
+        admission: GroupAdmission, address: u32, exempt: Option<u64>,
+    ) -> Result<u32, Errno> {
         let key = self.owned(admission)?.image;
+        self.settle_grace(memory)?;
         let image = self.images.get(&key).ok_or(Errno::ESRCH)?;
         let root = image.allocation.ok_or(Errno::EIO)?.controls.address();
         let maximum = image.layout.maximum_pages;
@@ -123,6 +146,7 @@ impl Storage {
         if memory.atomic_compare_exchange(root + layout::ROOT_GROW_LOCK, 0, 1)? != 0 {
             return Err(Errno::EAGAIN);
         }
+        let mut unposted = false;
         let result = (|| {
             if memory.atomic_load(root + 4)? != maximum {
                 return Err(Errno::EIO);
@@ -173,6 +197,7 @@ impl Storage {
                 None => 0,
             };
             self.images.get_mut(&key).unwrap().payload.try_reserve_exact(1 + reservation)?;
+            let grace = if sharers > 1 { Some(self.reserve_break_grace(key)?) } else { None };
             // Charge before copying, and copy before any entry changes.
             let target = if sharers > 1 {
                 let mut charged = [0];
@@ -211,14 +236,23 @@ impl Storage {
             if let Some(mapping) = image.mapping.as_mut() {
                 mapping.copy_on_write_broken(frame, target);
             }
-            self.cow_shares.set(frame as usize, sharers - 1);
+            match grace {
+                Some(grace) => {
+                    if !self.share_after_break(memory, key, frame, sharers, exempt, grace) {
+                        unposted = true;
+                    }
+                }
+                None => self.cow_shares.set(frame as usize, 0),
+            }
             Ok(target * PAGE + address % PAGE)
         })();
         // Like growth: corruption, or a root lock that cannot be released,
         // contains the image instead of letting its threads run on it.
         let unlocked = memory.atomic_store(root + layout::ROOT_GROW_LOCK, 0)
             .and_then(|()| memory.atomic_notify(root + layout::ROOT_GROW_LOCK, 1).map(|_| ()));
-        if unlocked.is_err() || result == Err(Errno::EIO) {
+        // A grace request that could not be stored leaves a task that will
+        // never acknowledge: contain the image, which keeps the share.
+        if unlocked.is_err() || result == Err(Errno::EIO) || unposted {
             self.contain_image(memory, key);
         }
         unlocked?;
@@ -678,6 +712,7 @@ impl Storage {
                 mapping: None,
                 objects: shared,
                 fork: Some(ForkOrigin { parent: parent_key, aliased }),
+                deferred: IoBuffer::new(),
             };
             next.replicas
                 .publish_io(PreparedMapSlot::new_in(&IO_MEMORY, 0)?.finish(receipt.serial, 0)?);
@@ -698,6 +733,7 @@ impl Storage {
                     containment: Containment::Unissued,
                     worker_fact: 0,
                     pending_completions: 0,
+                    grace: 0,
                 },
             )?;
             // The last fallible allocation. Busy and exhausted outcomes leave
@@ -1075,6 +1111,25 @@ fn copy_private_runs(
 
 #[cfg(test)]
 mod tests {
+    /// A kernel-side write, after which the image's one task passes a safe
+    /// point: a test task is never parked or queued, so a copying break
+    /// defers its share until then (see `grace`).
+    fn written(storage: &mut Storage, memory: &mut Memory, admission: GroupAdmission, address: u32,
+        value: u32,
+    ) -> Result<(), Errno> {
+        let result = storage.write_execution_word(memory, admission, address, value);
+        super::super::lifecycle_tests::pass_safe_points(storage, memory);
+        result
+    }
+
+    /// A kernel copy-out's break, then every task passes a safe point.
+    fn copied_out(storage: &mut Storage, memory: &mut Memory, admission: GroupAdmission, address: u64,
+        length: u64,
+    ) -> Result<(), Errno> {
+        let result = storage.break_copy_on_write_range(memory, admission, address, length);
+        super::super::lifecycle_tests::pass_safe_points(storage, memory);
+        result
+    }
     use super::super::lifecycle_tests::{custody, running};
     use super::*;
     use crate::group_memory_change::{Description, Effect};
@@ -1677,7 +1732,7 @@ mod tests {
         assert_eq!(storage.cow_shares[frame as usize], 2);
         // A kernel copy-out breaks the paused parent's page before the
         // fork commits; no pause gate stops it.
-        storage.break_copy_on_write_range(&mut memory, parent, u64::from(2 * PAGE) + 8, 4).unwrap();
+        copied_out(&mut storage, &mut memory, parent, u64::from(2 * PAGE) + 8, 4).unwrap();
         let copy = pte(&memory, root, 2) >> 16;
         assert_ne!(copy, frame);
         assert_eq!(pte(&memory, root, 2), copy * PAGE | 3);
@@ -1708,7 +1763,7 @@ mod tests {
         let (mine, theirs) = (table(&storage, parent), table(&storage, child));
         let shared = [2, 3].map(|page| pte(&memory, mine, page) >> 16);
         // Eight bytes that cross from page 2 into page 3.
-        storage.break_copy_on_write_range(&mut memory, child, u64::from(3 * PAGE) - 4, 8).unwrap();
+        copied_out(&mut storage, &mut memory, child, u64::from(3 * PAGE) - 4, 8).unwrap();
         for (page, frame) in [2, 3].into_iter().zip(shared) {
             let entry = pte(&memory, theirs, page);
             assert_eq!(entry & (COPY_ON_WRITE | 3), 3);
@@ -1719,7 +1774,7 @@ mod tests {
         assert_eq!(storage.execution_word(&memory, child, 2 * PAGE), Ok(OLD));
         // Already private: a second copy-out allocates nothing.
         let before = allocated(&mut storage, &mut memory);
-        storage.break_copy_on_write_range(&mut memory, child, u64::from(2 * PAGE), u64::from(2 * PAGE)).unwrap();
+        copied_out(&mut storage, &mut memory, child, u64::from(2 * PAGE), u64::from(2 * PAGE)).unwrap();
         assert_eq!(allocated(&mut storage, &mut memory), before);
         // A read-only alias and a range past the extent are left to the
         // write, which faults on them as before.
@@ -1729,8 +1784,8 @@ mod tests {
         let read_only = pte(&memory, theirs, 2) & !2;
         memory.atomic_store(slot, read_only).unwrap();
         let extent = memory.atomic_load(theirs).unwrap();
-        storage.break_copy_on_write_range(&mut memory, child, u64::from(2 * PAGE), 4).unwrap();
-        storage.break_copy_on_write_range(&mut memory, child, u64::from(extent * PAGE), 4).unwrap();
+        copied_out(&mut storage, &mut memory, child, u64::from(2 * PAGE), 4).unwrap();
+        copied_out(&mut storage, &mut memory, child, u64::from(extent * PAGE), 4).unwrap();
         assert_eq!(pte(&memory, theirs, 2), read_only);
         let _ = parent;
     }
@@ -1869,8 +1924,8 @@ mod tests {
     fn forked(alias: bool) -> (crate::memory_group::MemoryGroups, Storage, Memory, GroupAdmission, GroupAdmission) {
         let (mut groups, mut storage, mut memory, parent) = running();
         assert_eq!(storage.grow_private(&mut memory, parent, 2), Ok(2));
-        storage.write_execution_word(&mut memory, parent, 2 * PAGE, OLD).unwrap();
-        storage.write_execution_word(&mut memory, parent, UNTOUCHED_AT, UNTOUCHED).unwrap();
+        written(&mut storage, &mut memory, parent, 2 * PAGE, OLD).unwrap();
+        written(&mut storage, &mut memory, parent, UNTOUCHED_AT, UNTOUCHED).unwrap();
         if alias {
             let root = storage.descriptor(parent).unwrap().root;
             let entry = pte(&memory, root, 2);
@@ -1894,7 +1949,7 @@ mod tests {
         assert_eq!(storage.cow_shares[old as usize], 2);
         let before = allocated(&mut storage, &mut memory);
         let copies = memory.copy_calls.len();
-        storage.write_execution_word(&mut memory, child, 2 * PAGE, 0x600d).unwrap();
+        written(&mut storage, &mut memory, child, 2 * PAGE, 0x600d).unwrap();
         assert_eq!(memory.copy_calls.len(), copies + 1);
         assert_eq!(storage.execution_word(&memory, parent, 2 * PAGE), Ok(OLD));
         assert_eq!(storage.execution_word(&memory, child, 2 * PAGE), Ok(0x600d));
@@ -1924,9 +1979,9 @@ mod tests {
         let (_groups, mut storage, mut memory, parent, child) = forked(false);
         let mine = table(&storage, parent);
         let old = pte(&memory, mine, 2) >> 16;
-        storage.write_execution_word(&mut memory, child, 2 * PAGE, 0x600d).unwrap();
+        written(&mut storage, &mut memory, child, 2 * PAGE, 0x600d).unwrap();
         let before = allocated(&mut storage, &mut memory);
-        storage.write_execution_word(&mut memory, parent, 2 * PAGE, 0x7777).unwrap();
+        written(&mut storage, &mut memory, parent, 2 * PAGE, 0x7777).unwrap();
         assert_eq!(allocated(&mut storage, &mut memory), before);
         assert_eq!(pte(&memory, mine, 2), old * PAGE | 3);
         assert!(payload(&storage, parent).contains(&old));
@@ -1941,7 +1996,7 @@ mod tests {
         let (mine, theirs) = (table(&storage, parent), table(&storage, child));
         let old = pte(&memory, mine, 2) >> 16;
         let before = allocated(&mut storage, &mut memory);
-        storage.write_execution_word(&mut memory, parent, 2 * PAGE, 0x7777).unwrap();
+        written(&mut storage, &mut memory, parent, 2 * PAGE, 0x7777).unwrap();
         let copied = pte(&memory, mine, 2);
         assert_ne!(copied >> 16, old);
         assert_eq!(copied & 0xffff, 3);
@@ -1963,12 +2018,12 @@ mod tests {
         assert_eq!(pte(&memory, theirs, 3), pte(&memory, theirs, 2));
         // Two virtual aliases in one image are one sharer.
         assert_eq!(storage.cow_shares[old as usize], 2);
-        storage.write_execution_word(&mut memory, child, 2 * PAGE, 0x600d).unwrap();
+        written(&mut storage, &mut memory, child, 2 * PAGE, 0x600d).unwrap();
         assert_eq!(storage.execution_word(&memory, child, 3 * PAGE), Ok(0x600d));
         let copied = pte(&memory, theirs, 2);
         assert_eq!(pte(&memory, theirs, 3), copied);
         assert_eq!(copied & COPY_ON_WRITE, 0);
-        storage.write_execution_word(&mut memory, child, 3 * PAGE + 4, 0x5eed).unwrap();
+        written(&mut storage, &mut memory, child, 3 * PAGE + 4, 0x5eed).unwrap();
         assert_eq!(storage.execution_word(&memory, child, 2 * PAGE + 4), Ok(0x5eed));
         for page in [2, 3] {
             assert_eq!(pte(&memory, mine, page), old * PAGE | 3 | COPY_ON_WRITE);
@@ -1984,7 +2039,7 @@ mod tests {
         let old = pte(&memory, table(&storage, parent), 2) >> 16;
         assert_eq!(storage.cow_shares[old as usize], 3);
         let before = allocated(&mut storage, &mut memory);
-        storage.write_execution_word(&mut memory, first, 2 * PAGE, 0x600d).unwrap();
+        written(&mut storage, &mut memory, first, 2 * PAGE, 0x600d).unwrap();
         assert_eq!(storage.cow_shares[old as usize], 2);
         assert_eq!(allocated(&mut storage, &mut memory), before + 1);
         assert_eq!(storage.execution_word(&memory, first, 2 * PAGE), Ok(0x600d));
@@ -2007,7 +2062,7 @@ mod tests {
             Err(Errno::ENOMEM)
         );
         assert_eq!(
-            storage.write_execution_word(&mut memory, child, 2 * PAGE, 0x600d),
+            written(&mut storage, &mut memory, child, 2 * PAGE, 0x600d),
             Err(Errno::ENOMEM)
         );
         assert_eq!(memory.copy_calls.len(), copies);
@@ -2024,7 +2079,7 @@ mod tests {
         assert_eq!(allocated(&mut storage, &mut memory), before);
         // The refusal is retryable.
         memory.refuse_growth = false;
-        storage.write_execution_word(&mut memory, child, 2 * PAGE, 0x600d).unwrap();
+        written(&mut storage, &mut memory, child, 2 * PAGE, 0x600d).unwrap();
         assert_eq!(storage.execution_word(&memory, parent, 2 * PAGE), Ok(OLD));
     }
 
@@ -2070,13 +2125,13 @@ mod tests {
         let root = table(&storage, parent);
         assert_eq!(custody_frames(&storage), 0);
         memory.watch_loads(root);
-        storage.break_copy_on_write_range(&mut memory, parent, 0, u64::from(4 * PAGE)).unwrap();
+        copied_out(&mut storage, &mut memory, parent, 0, u64::from(4 * PAGE)).unwrap();
         assert_eq!(memory.watched_loads(), 0);
         // After a fork the same copy-out walks the range and breaks.
         let _child = fork(&mut groups, &mut storage, &mut memory, parent, 101);
         assert_ne!(custody_frames(&storage), 0);
         memory.watch_loads(root);
-        storage.break_copy_on_write_range(&mut memory, parent, u64::from(2 * PAGE), 4).unwrap();
+        copied_out(&mut storage, &mut memory, parent, u64::from(2 * PAGE), 4).unwrap();
         assert_ne!(memory.watched_loads(), 0);
         assert_eq!(pte(&memory, root, 2) & COPY_ON_WRITE, 0);
     }
@@ -2093,12 +2148,12 @@ mod tests {
         let second = fork(&mut groups, &mut storage, &mut memory, parent, 102);
         assert_eq!(custody_frames(&storage), 2);
         // A break with other sharers leaves the frame in custody.
-        storage.write_execution_word(&mut memory, child, 2 * PAGE, 1).unwrap();
+        written(&mut storage, &mut memory, child, 2 * PAGE, 1).unwrap();
         assert_eq!(custody_frames(&storage), 2);
-        storage.write_execution_word(&mut memory, second, 2 * PAGE, 2).unwrap();
+        written(&mut storage, &mut memory, second, 2 * PAGE, 2).unwrap();
         assert_eq!(custody_frames(&storage), 2);
         // The sole sharer takes the frame out of custody.
-        storage.write_execution_word(&mut memory, parent, 2 * PAGE, 3).unwrap();
+        written(&mut storage, &mut memory, parent, 2 * PAGE, 3).unwrap();
         assert_eq!(custody_frames(&storage), 1);
         // An unpublished child of a paused parent, cancelled: the frame it
         // first aliased (the parent's private page 2) goes back.
@@ -2146,7 +2201,7 @@ mod tests {
         let before = pte(&memory, theirs, 2);
         assert_eq!(storage.break_copy_on_write(&mut memory, child, 2 * PAGE), Err(Errno::EIO));
         assert_eq!(
-            storage.break_copy_on_write_range(&mut memory, child, u64::from(2 * PAGE), 4),
+            copied_out(&mut storage, &mut memory, child, u64::from(2 * PAGE), 4),
             Err(Errno::EIO)
         );
         assert_eq!(pte(&memory, theirs, 2), before);
@@ -2156,7 +2211,7 @@ mod tests {
     fn write_only_aliases_break_for_guest_and_kernel_writes_and_keep_their_rights() {
         let (mut groups, mut storage, mut memory, parent) = running();
         assert_eq!(storage.grow_private(&mut memory, parent, 2), Ok(2));
-        storage.write_execution_word(&mut memory, parent, 2 * PAGE, OLD).unwrap();
+        written(&mut storage, &mut memory, parent, 2 * PAGE, OLD).unwrap();
         // mmap or mprotect with PROT_WRITE alone leaves rights 2.
         let mine = table(&storage, parent);
         let slot = mine + layout::ROOT_HEADER_BYTES + 2 * 4;
@@ -2271,7 +2326,7 @@ mod tests {
         assert!(!payload(&storage, parent).contains(&frame));
         assert_eq!(allocated(&mut storage, &mut memory), before);
         // Its next write takes the frame in place.
-        storage.write_execution_word(&mut memory, parent, 2 * PAGE, 9).unwrap();
+        written(&mut storage, &mut memory, parent, 2 * PAGE, 9).unwrap();
         assert_eq!(allocated(&mut storage, &mut memory), before);
         assert_eq!(pte(&memory, root, 2), frame * PAGE | 3);
         assert!(payload(&storage, parent).contains(&frame));

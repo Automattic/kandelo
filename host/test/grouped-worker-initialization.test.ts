@@ -21,7 +21,7 @@ function leb(value: number): number[] { const out: number[] = []; do { const byt
 const text = (value: string): number[] => { const bytes = [...new TextEncoder().encode(value)]; return [...leb(bytes.length), ...bytes]; };
 const COW_IMPORT: [string, string] = [G.MEMORY_GROUP_COW_MODULE, G.MEMORY_GROUP_COW_IMPORT];
 function artifact(patch: object = {}, start = false, kernelImports: readonly (readonly [string, string])[] = [COW_IMPORT]): ArrayBuffer {
-  const metadata = { version: 3, layout: 3, threadAttach: 2, cooperativeStop: 3, executionBarrier: 1, orderedWaitQueue: 2, kernelGrowth: 1,
+  const metadata = { version: 3, layout: 3, threadAttach: 2, cooperativeStop: 3, executionBarrier: 2, orderedWaitQueue: 2, kernelGrowth: 1,
     kernelCopyOnWrite: 1, initialPages: 1, maximumPages: 16, accessProfile: 'outlined', sourceSha256: '0'.repeat(64), helpersSha256: '1'.repeat(64), ...patch };
   const bytes = [0,97,115,109,1,0,0,0];
   const section = (id: number, body: number[]) => bytes.push(id, ...leb(body.length), ...body);
@@ -173,7 +173,7 @@ describe('normal grouped Worker initialization', () => {
     expect(terminate).not.toHaveBeenCalled(); f.close();
   });
   it.each([{ layout: 2 }, { threadAttach: 1 }, { maximumPages: 1 }, { accessProfile: 'research' },
-    { kernelCopyOnWrite: undefined }, { kernelCopyOnWrite: 2 }])('refuses incompatible executable metadata %j', patch => {
+    { kernelCopyOnWrite: undefined }, { kernelCopyOnWrite: 2 }, { executionBarrier: 1 }])('refuses incompatible executable metadata %j', patch => {
     const f = fixture(), runtime = new GroupedWorkerRuntime(f.launch.envelope, f.owner), bytes = artifact(patch);
     expect(() => runtime.validate(new WebAssembly.Module(bytes), bytes, 100, 100)).toThrow('Incompatible');
     runtime.detach(); f.close();

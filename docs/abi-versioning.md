@@ -38,6 +38,18 @@ Existing grouped artifacts have neither, so they cannot break an alias:
 admission refuses them, and they must be rebuilt through the normal SDK.
 Rebuild the kernel and host together.
 
+A copying break can leave the writer's share of the old frame waiting for a
+grace epoch, so another thread's read through the old entry cannot meet
+bytes another process writes. The kernel asks each running thread with a
+grace request: the replica request word with
+`REPLICA_REQUEST_GRACE` (bit 31) set. The SDK checkpoint acknowledges it,
+clears it, restores the idle word and runs on, where any other nonzero
+request parks it. The translator therefore declares `executionBarrier: 2`,
+and the kernel and host refuse barrier 1, whose checkpoint would park on a
+grace request with nothing to resume it. Pause epochs stay below bit 31.
+The kernel now publishes a stop or request before it clears the idle word.
+The replica layout is unchanged.
+
 Host code that writes, waits or notifies through a grouped address space
 breaks the same way. The host's access helper, compiled from
 `crates/shared/src/group_access.rs`, is now `kandelo.host-memory.v3`

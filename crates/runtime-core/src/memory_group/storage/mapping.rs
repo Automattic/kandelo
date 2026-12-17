@@ -129,6 +129,9 @@ impl Storage {
         if !self.image_pause_acknowledged(memory, admission, epoch)? {
             return Err(Errno::EAGAIN);
         }
+        // Shares whose copy-on-write grace has passed return their frames
+        // before this change allocates.
+        self.settle_grace(memory)?;
         let key = self.owned(admission)?.image;
         let image = self.images.get(&key).ok_or(Errno::ESRCH)?;
         if image.mapping.is_some() {

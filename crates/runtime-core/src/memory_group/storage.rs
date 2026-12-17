@@ -36,6 +36,7 @@ mod inspection;
 mod resident;
 pub(crate) mod completion;
 mod operation;
+mod grace;
 #[cfg(test)]
 mod contract_tests;
 pub(crate) use progress::ProgressTarget;
@@ -87,6 +88,10 @@ struct Image {
     mapping: Option<crate::IoBox<mapping::Mapping>>,
     objects: PreparedMap<u64, u8>,
     fork: Option<ForkOrigin>,
+    /// Copy-on-write shares this image gave up by breaking, each with the
+    /// grace epoch its other tasks must pass. The frame stays in custody,
+    /// counted, until then (see `grace`).
+    deferred: IoBuffer<(u32, u32)>,
 }
 /// An unpublished fork child records the paused parent and the frames its
 /// preparation first moved into copy-on-write custody. Cancelling the child
@@ -112,6 +117,10 @@ struct Replica {
     containment: Containment,
     worker_fact: u32,
     pending_completions: u32,
+    /// The latest grace epoch this task must pass before its image's
+    /// deferred copy-on-write shares up to it can be dropped; 0 when it owes
+    /// none.
+    grace: u32,
 }
 struct NativePin {
     image: ImageKey,
@@ -161,9 +170,14 @@ pub(crate) struct Storage {
     next_operation: u64,
     /// Copy-on-write custody, indexed by physical page: the number of images
     /// whose table names the frame with `COPY_ON_WRITE` set, counted once per
-    /// image however many of its virtual pages alias it. `0` means the frame
-    /// is not copy-on-write. A frame in custody is in no image's `payload`.
+    /// image however many of its virtual pages alias it, plus the shares
+    /// breaks have deferred until a grace epoch passes (`Image::deferred`).
+    /// `0` means the frame is not copy-on-write. A frame in custody is in no
+    /// image's `payload`.
     cow_shares: CowShares,
+    /// The number of deferred shares across every image: zero lets a break
+    /// or an allocation skip settling grace.
+    deferred_shares: u32,
 }
 
 /// The copy-on-write custody counts, and how many frames have a nonzero
@@ -284,6 +298,7 @@ impl Storage {
             operations: PreparedMap::new(),
             next_operation: 1,
             cow_shares: CowShares::new(maximum_pages)?,
+            deferred_shares: 0,
         })
     }
 
@@ -368,6 +383,7 @@ impl Storage {
             mapping: None,
             objects: PreparedMap::new(),
             fork: None,
+            deferred: IoBuffer::new(),
         };
         image
             .replicas
@@ -388,6 +404,7 @@ impl Storage {
                 containment: Containment::Unissued,
                 worker_fact: 0,
                 pending_completions: 0,
+                grace: 0,
             },
         )?;
         // All metadata custody precedes the one physical reservation. Busy and
@@ -454,6 +471,7 @@ impl Storage {
                 containment: Containment::Unissued,
                 worker_fact: 0,
                 pending_completions: 0,
+                grace: 0,
             },
         )?;
         entry.value_mut().scratch = Some(self.pool()?.allocate_contiguous(memory, pages)?);
@@ -548,7 +566,9 @@ impl Storage {
                 || self.replicas.values().any(|replica| replica.image == key && replica.pending_completions != 0)) {
             return Err(Errno::EAGAIN);
         }
-        if root && (image.exposed || image.replicas.len() != 1) {
+        // An unexposed image's only task never ran, so it owes no grace and
+        // no break of this image deferred a share.
+        if root && (image.exposed || image.replicas.len() != 1 || !image.deferred.is_empty()) {
             return Err(Errno::EBUSY);
         }
         let controls = image.allocation.ok_or(Errno::EIO)?.controls;

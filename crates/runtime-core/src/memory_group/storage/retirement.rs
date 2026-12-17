@@ -121,6 +121,16 @@ impl Storage {
             }) {
                 return Err(Errno::EIO);
             }
+            // A share deferred to a grace epoch has passed it: every task of
+            // this image is stopped and contained. It drops with the shares
+            // the table names; the table no longer names its frame.
+            for (frame, _) in self.images.get(&key).unwrap().deferred.iter() {
+                let seen = marked.get_mut(*frame as usize).ok_or(Errno::EIO)?;
+                if *seen {
+                    return Err(Errno::EIO);
+                }
+                *seen = true;
+            }
             for (id, _) in self.images.get(&key).unwrap().objects.iter() {
                 let object = self.objects.get(id).ok_or(Errno::EIO)?;
                 if !object.images.contains_key(&key) || !object.committed {
@@ -201,6 +211,7 @@ impl Storage {
         })?;
         self.replicas.retain(|_, member| member.image != key);
         crate::memory_group::note_storage_released();
+        self.deferred_shares -= self.images.get(&key).unwrap().deferred.len() as u32;
         for (id, _) in self.images.get(&key).unwrap().objects.iter() {
             self.objects
                 .get_mut(id)
@@ -225,7 +236,9 @@ mod tests {
         let (groups, mut storage, mut memory, parent) = running();
         assert_eq!(storage.grow_private(&mut memory, parent, 2), Ok(2));
         storage.write_execution_word(&mut memory, parent, 2 * PAGE, OLD).unwrap();
+        super::super::lifecycle_tests::pass_safe_points(&mut storage, &mut memory);
         storage.write_execution_word(&mut memory, parent, 3 * PAGE + 8, UNTOUCHED).unwrap();
+        super::super::lifecycle_tests::pass_safe_points(&mut storage, &mut memory);
         let before = allocated(&mut storage, &mut memory);
         (groups, storage, memory, parent, before)
     }
@@ -252,6 +265,7 @@ mod tests {
         // The parent is the sole sharer: its write takes the frame in place.
         let exited = allocated(&mut storage, &mut memory);
         storage.write_execution_word(&mut memory, parent, 2 * PAGE, 0x7777).unwrap();
+        super::super::lifecycle_tests::pass_safe_points(&mut storage, &mut memory);
         assert_eq!(allocated(&mut storage, &mut memory), exited);
         assert_eq!(entry(&storage, &memory, parent, 2), frames[0] * PAGE | 3);
         assert_eq!(storage.cow_shares[frames[0] as usize], 0);
@@ -300,6 +314,7 @@ mod tests {
         assert_eq!([storage.cow_shares[two as usize], storage.cow_shares[three as usize]], [3, 3]);
         // The parent breaks page 3, so the children are its last sharers.
         storage.write_execution_word(&mut memory, parent, 3 * PAGE, 1).unwrap();
+        super::super::lifecycle_tests::pass_safe_points(&mut storage, &mut memory);
         assert_eq!(storage.cow_shares[three as usize], 2);
         let image = |admission: GroupAdmission| ImageKey {
             pid: admission.record().pid,
@@ -349,6 +364,7 @@ mod tests {
         let frame = entry(&storage, &memory, parent, 2) >> 16;
         // The child is the last sharer of page 2's frame.
         storage.write_execution_word(&mut memory, parent, 2 * PAGE, 1).unwrap();
+        super::super::lifecycle_tests::pass_safe_points(&mut storage, &mut memory);
         let held = [custody(&storage, &memory, parent), custody(&storage, &memory, child)];
         let before = allocated(&mut storage, &mut memory);
         storage.note_quiescent(&mut memory, child).unwrap();

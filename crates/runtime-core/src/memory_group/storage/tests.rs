@@ -62,6 +62,24 @@ pub(super) fn entry(storage: &Storage, memory: &Memory, admission: GroupAdmissio
     memory.atomic_load(root + layout::ROOT_HEADER_BYTES + page * 4).unwrap()
 }
 
+/// Every task asked for copy-on-write grace passes a safe point, as the SDK
+/// checkpoint does (acknowledge, clear the request, restore idle), and the
+/// owner settles. Unit tests have no running task: a break in an image whose
+/// task is neither parked nor in the wait queue defers its share until then.
+pub(super) fn pass_safe_points(storage: &mut Storage, memory: &mut Memory) {
+    for (_, member) in storage.replicas.iter() {
+        let Some(scratch) = member.scratch else { continue };
+        let control = scratch.address();
+        let request = memory.atomic_load(control + layout::REPLICA_REQUEST).unwrap();
+        if request & layout::REPLICA_REQUEST_GRACE != 0 {
+            memory.atomic_store(control + layout::REPLICA_ACK, request).unwrap();
+            memory.atomic_store(control + layout::REPLICA_REQUEST, 0).unwrap();
+            memory.atomic_store(control + layout::REPLICA_CHECKPOINT_IDLE, 1).unwrap();
+        }
+    }
+    storage.settle_grace(memory).unwrap();
+}
+
 pub(super) fn acknowledged_pause(storage: &mut Storage, memory: &mut Memory, admission: GroupAdmission) -> u32 {
     let epoch = storage.begin_image_pause(memory, admission).unwrap();
     let replica = storage.descriptor(admission).unwrap().replica;

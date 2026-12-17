@@ -40,8 +40,18 @@ pub const REPLAY_COMMITTED: u32 = 1;
 pub const REPLAY_CANCELLED: u32 = 2;
 pub const REPLAY_PAUSED: u32 = 3;
 // Zero requests the full checkpoint, including on older kernels that leave
-// these reserved bytes zero. Only the owning kernel publishes idle (1).
+// these reserved bytes zero. The owning kernel publishes idle (1) when a
+// replica resumes. A task also restores it after clearing a grace request,
+// and then rechecks both run words and the request, so the kernel must
+// publish a stop or request before it clears idle.
 pub const REPLICA_CHECKPOINT_IDLE: u32 = 48;
+/// Bit 31 of `REPLICA_REQUEST`: a grace request. The task acknowledges it at
+/// its next safe point, clears it unless a newer request replaced it, and
+/// runs on; it does not park. A copy-on-write break waits for this before
+/// another image may write the old frame in place or reuse it. Without the
+/// bit, a nonzero request is a pause epoch and the task parks until the
+/// request changes. Not a layout word, so not in `WIRE`.
+pub const REPLICA_REQUEST_GRACE: u32 = 1 << 31;
 pub const REPLICA_WAIT_NODE: u32 = 52;
 pub const REPLICA_MAGIC_OFFSET: u32 = 60;
 pub const REPLICA_MAGIC: u32 = u32::from_le_bytes(*b"KMR3");

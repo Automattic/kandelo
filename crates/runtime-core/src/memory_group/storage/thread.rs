@@ -30,8 +30,9 @@ impl Storage {
         }
         let key = member.image;
         let (_, _, control) = self.control(memory, admission)?;
-        memory.atomic_store(control + layout::REPLICA_CHECKPOINT_IDLE, 0)?;
+        // Stop, then clear idle, as `wait_queue::stop` does.
         memory.atomic_store(control + layout::REPLICA_RUN, 0)?;
+        memory.atomic_store(control + layout::REPLICA_CHECKPOINT_IDLE, 0)?;
         self.replicas.get_mut(&admission.record().serial).unwrap().exposure = Exposure::Stopped;
         self.release_control_storage(memory, admission, address, length, true, release_control)?;
         self.images.get_mut(&key).ok_or(Errno::ESRCH)?.replicas.remove(&admission.record().serial);
@@ -274,6 +275,7 @@ mod tests {
         memory.atomic_store(table + ADDRESS / PAGE * 4, neighbor).unwrap();
         let pages = memory.current_pages().unwrap();
         storage.initialize_thread_control(&mut memory, root, ADDRESS, LENGTH).unwrap();
+        super::super::lifecycle_tests::pass_safe_points(&mut storage, &mut memory);
         assert_eq!(memory.current_pages().unwrap(), pages);
         let mut bytes = [0; 16];
         memory.read(first & 0xffff0000, &mut bytes).unwrap();
@@ -332,6 +334,7 @@ mod tests {
             assert_eq!(entry, frame * PAGE | 3 | COPY_ON_WRITE);
         }
         storage.initialize_thread_control(&mut memory, child, ADDRESS, LENGTH).unwrap();
+        super::super::lifecycle_tests::pass_safe_points(&mut storage, &mut memory);
         let mut bytes = [0; 16];
         for (page, frame) in pages.clone().zip(&frames) {
             let entry = memory.atomic_load(table(&storage, child) + page * 4).unwrap();
@@ -346,6 +349,7 @@ mod tests {
         // The parent is now the sole sharer and takes each frame in place.
         let before = storage.pool().unwrap().snapshot(&mut memory).unwrap().allocated_pages;
         storage.initialize_thread_control(&mut memory, root, ADDRESS, LENGTH).unwrap();
+        super::super::lifecycle_tests::pass_safe_points(&mut storage, &mut memory);
         assert_eq!(storage.pool().unwrap().snapshot(&mut memory).unwrap().allocated_pages, before);
         for (page, frame) in pages.zip(&frames) {
             assert_eq!(memory.atomic_load(table(&storage, root) + page * 4).unwrap(), frame * PAGE | 3);

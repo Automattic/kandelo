@@ -205,7 +205,7 @@ impl LayoutCheck {
                 && d.layout == G::LAYOUT
                 && d.thread_attach == 2
                 && d.cooperative_stop == 3
-                && d.execution_barrier == 1
+                && d.execution_barrier == 2
                 && d.ordered_wait_queue == 2
                 && d.outlined
                 && d.initial_pages <= d.maximum_pages
@@ -570,7 +570,7 @@ mod tests {
     }
     fn metadata(patch: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
         let mut value = serde_json::json!({"version":3,"layout":3,"threadAttach":2,"cooperativeStop":3,
-            "executionBarrier":1,"orderedWaitQueue":2,"kernelGrowth":1,"kernelCopyOnWrite":1,"initialPages":149,"maximumPages":65536,"accessProfile":"outlined",
+            "executionBarrier":2,"orderedWaitQueue":2,"kernelGrowth":1,"kernelCopyOnWrite":1,"initialPages":149,"maximumPages":65536,"accessProfile":"outlined",
             "sourceSha256":"0".repeat(64),"helpersSha256":"a".repeat(64)});
         patch(&mut value);
         serde_json::to_vec(&value).unwrap()
@@ -627,7 +627,11 @@ mod tests {
         let mut value: serde_json::Value = serde_json::from_slice(&stale).unwrap();
         value.as_object_mut().unwrap().remove("kernelCopyOnWrite");
         stale = serde_json::to_vec(&value).unwrap();
-        for data in [stale, metadata(|v| v["kernelCopyOnWrite"] = serde_json::json!(2))] {
+        // A helper whose checkpoint parks on a grace request predates
+        // execution barrier 2 and is refused too.
+        for data in [stale, metadata(|v| v["kernelCopyOnWrite"] = serde_json::json!(2)),
+            metadata(|v| v["executionBarrier"] = serde_json::json!(1))]
+        {
             let bytes = module(IMPORT, &data);
             let facts = crate::read_artifact_facts(&bytes).unwrap();
             assert!(read_layout(&bytes).is_err());
