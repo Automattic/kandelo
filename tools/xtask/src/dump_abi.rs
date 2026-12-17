@@ -3430,6 +3430,11 @@ fn render_ts_module() -> String {
         shared::abi::ENTROPY_READ_PENDING
     ));
     out.push_str(&format!(
+        "export const IMAGE_REQUEST_CURRENT = {} as const;\nexport const IMAGE_REQUEST_EXEC_RETIRED = {} as const;\n",
+        shared::abi::IMAGE_REQUEST_CURRENT,
+        shared::abi::IMAGE_REQUEST_EXEC_RETIRED
+    ));
+    out.push_str(&format!(
         "export const HOST_ADAPTER_MANIFEST_MAGIC = {} as const;\n",
         shared::abi::HOST_ADAPTER_MANIFEST_MAGIC
     ));
@@ -4584,6 +4589,11 @@ fn declared_snapshot_sections() -> Sections {
         "pending_step_result": shared::abi::ENTROPY_READ_PENDING,
         "pending_channel_errno": shared::abi::ENTROPY_READ_PENDING as u32,
         "pending_channel_return": "positive process/task-bound token",
+    }));
+    s.add(KernelHost, "image_request_wire", json!({
+        "current": shared::abi::IMAGE_REQUEST_CURRENT,
+        "exec_retired": shared::abi::IMAGE_REQUEST_EXEC_RETIRED,
+        "missing_image": "negative errno (ESRCH)",
     }));
     s.add(KernelHost, "dri_cleanup_status", dri_cleanup_status());
     s.add(Program, "io_multiplexing", io_multiplexing());

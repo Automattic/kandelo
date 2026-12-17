@@ -5237,6 +5237,22 @@ pub extern "C" fn kernel_get_process_exec_generation(
     }
 }
 
+/// Classify a request the host observed on a channel of image `generation`
+/// of `pid`: `IMAGE_REQUEST_CURRENT`, `IMAGE_REQUEST_EXEC_RETIRED`, or a
+/// negative errno (`ESRCH` when the process has no such image).
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_image_request(pid: u32, generation: u64) -> i32 {
+    use crate::process_table::ImageRequest;
+    use wasm_posix_shared::abi::{IMAGE_REQUEST_CURRENT, IMAGE_REQUEST_EXEC_RETIRED};
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &*PROCESS_TABLE.0.get() };
+    match table.image_request(pid, generation) {
+        Ok(ImageRequest::Current) => IMAGE_REQUEST_CURRENT,
+        Ok(ImageRequest::ExecRetired) => IMAGE_REQUEST_EXEC_RETIRED,
+        Err(error) => -(error as i32),
+    }
+}
+
 /// Pick the next live process/fd that should receive a host-bridged TCP
 /// connection for `port`.
 ///

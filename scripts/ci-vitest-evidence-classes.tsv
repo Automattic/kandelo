@@ -124,6 +124,7 @@ host/test/exec-lazy-archive-binary.test.ts	prepared-product
 host/test/exec-memory-refusal.test.ts	prepared-product
 host/test/exec-retirement-marker.test.ts	source-only
 host/test/exec-state-tracking.test.ts	prepared-product
+host/test/exec-while-thread-runs.test.ts	prepared-product
 host/test/exec.test.ts	prepared-product
 host/test/extended-shell-image.test.ts	prepared-product
 host/test/fchmodat-gnulib-probe.test.ts	prepared-product

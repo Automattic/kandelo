@@ -2158,6 +2158,19 @@ separate, unfinished work.
    above the new data and stack layout. `alarm()`/`ITIMER_REAL` survives, while
    `timer_create()` timers are deleted. The remaining descriptor, signal, and
    mapping gaps are tracked in [posix-status.md](posix-status.md).
+
+   Every other thread of the old image ends, as on Linux. A thread blocked in
+   a syscall at commit is completed at once with `EINTR` and the private exec
+   retirement marker, so its Worker unwinds without `SYS_EXIT`. A thread
+   running guest code at commit ends at its next syscall. The host keeps
+   watching that thread's channel, hands any request on it to
+   `kernel_image_request`, and Rust decides what it means: a request from an
+   image exec replaced gets the same marker and never runs against the new
+   image. The same Rust answer covers the threads blocked at commit, including
+   one waiting in a host import such as `kernel_clone`: the import unwinds its
+   Worker on the marker instead of returning to guest code. A thread
+   that makes no further syscall, such as one in a long compute loop, is
+   terminated when the host's five-second retirement limit expires.
 8. The new program starts from `_start` with the given argv/envp. The process
    worker holds one immutable UTF-8 snapshot for the complete launch. The CRT
    first queries every entry length with zero destination capacity, verifies

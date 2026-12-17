@@ -41,6 +41,7 @@ import {
   ABI_VERSION,
   PROCESS_STARTUP_MAX_ARGV_COUNT,
   PROCESS_STARTUP_MAX_ENVP_COUNT,
+  IMAGE_REQUEST_EXEC_RETIRED,
 } from "../src/generated/abi";
 import { EXEC_RETIRE_SIGNAL_CODE } from "../src/worker-protocol";
 import { GROUPED_WORKER_EXTENSIONS } from "../src/program-extensions";
@@ -1035,7 +1036,7 @@ describe("exec host-state transition", () => {
     const worker = createWorker({
       processes: new Map([[
         7,
-        { pid: 7, memory, source: memory, channels: [mainChannel, threadChannel] },
+        { pid: 7, execGeneration: 0n, memory, source: memory, channels: [mainChannel, threadChannel] },
       ]]),
     });
 
@@ -2528,7 +2529,7 @@ function pendingExecProcesses(pid = 7): Map<number, unknown> {
     i32View: new Int32Array(memory.buffer, channelOffset),
     consecutiveSyscalls: 0,
   };
-  return new Map([[pid, { pid, memory, source: memory, channels: [channel] }]]);
+  return new Map([[pid, { pid, execGeneration: 0n, memory, source: memory, channels: [channel] }]]);
 }
 
 function createWorker(overrides: Record<string, unknown>): any {
@@ -2587,6 +2588,11 @@ function createWorker(overrides: Record<string, unknown>): any {
     if (!Object.prototype.hasOwnProperty.call(suppliedExports, name)) {
       exports[name] = vi.fn(() => 0);
     }
+  }
+  // Fixtures that commit an exec model Rust having moved the process past
+  // every image registered here, so it retires their channels' requests.
+  if (!Object.prototype.hasOwnProperty.call(suppliedExports, "kernel_image_request")) {
+    exports.kernel_image_request = vi.fn(() => IMAGE_REQUEST_EXEC_RETIRED);
   }
   // The kernel's launch decisions: no memory group, the ordinary backend.
   if (!Object.prototype.hasOwnProperty.call(suppliedExports, "kernel_memory_group_launch_target")) {

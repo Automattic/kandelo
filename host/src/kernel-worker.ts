@@ -182,6 +182,7 @@ import {
   ABI_SYSCALL_NAMES,
   ABI_SYSCALLS,
   ENTROPY_READ_PENDING,
+  IMAGE_REQUEST_EXEC_RETIRED,
   AT_FLAGS,
   CHANNEL_STATUS_COMPLETE,
   CHANNEL_STATUS_PENDING,
@@ -1740,6 +1741,14 @@ interface ChannelInfo {
    * record only into the channel that still carries its generation.
    */
   kernelWaitGeneration?: number;
+  /**
+   * Exec generation of the image this channel served, set when exec replaces
+   * that image while the channel's thread is running guest code. The thread's
+   * next request still comes from the replaced image, so the host keeps
+   * delivering it to the kernel (`kernel_image_request`) until it is answered
+   * or the thread's Worker is fenced.
+   */
+  replacedImageGeneration?: bigint;
 }
 
 /**
@@ -14463,6 +14472,8 @@ export class CentralizedKernelWorker {
         continue;
       }
 
+      // The Worker is gone, so no further request can come from it.
+      channel.replacedImageGeneration = undefined;
       const state = this.retiredListenerSettlement(channel);
       settlements.push(state.promise);
       if ((this.pendingChannelListenerCounts?.get(channel) ?? 0) === 0) {
@@ -15159,11 +15170,15 @@ export class CentralizedKernelWorker {
 
     if (waitResult.async) {
       let retiredWhenSettled = false;
+      let replacedImage = false;
       this.#continueWaitAsyncListenerRoot(
         waitResult.value,
         `channel wait continuation pid=${channel.pid}`,
         () => {
-          if (retiredWhenSettled) return;
+          if (retiredWhenSettled) {
+            if (replacedImage) this.#watchReplacedImageChannel(channel);
+            return;
+          }
           // Check that this exact registration generation is still current.
           if (!this.isRegisteredChannel(channel)) return;
           // Status changed — re-enter to check new value
@@ -15177,14 +15192,23 @@ export class CentralizedKernelWorker {
           retiredWhenSettled =
             this.retiredChannelListeners?.has(channel) === true;
           if (retiredWhenSettled) {
-            if (finalListener) this.acknowledgeRetiredChannelListener(channel);
+            replacedImage = finalListener && channel.replacedImageGeneration !== undefined;
+            if (finalListener && !replacedImage) this.acknowledgeRetiredChannelListener(channel);
           }
         },
       );
     } else {
       observations.delete(observation);
       if (!observations.size) this.pendingChannelNativeObservations.delete(channel);
-      this.finishChannelListenerWait(channel);
+      const finalListener = this.finishChannelListenerWait(channel);
+      if (finalListener && channel.replacedImageGeneration !== undefined
+        && this.retiredChannelListeners?.has(channel)) {
+        this.#scheduleImmediateListenerRoot(
+          `replaced image channel pid=${channel.pid}`,
+          () => this.#watchReplacedImageChannel(channel),
+        );
+        return;
+      }
       // Synchronous result — status already changed from what we expected
       // Re-check on next tick to avoid stack overflow from tight loops
       this.relistenChannel(channel);
@@ -20280,23 +20304,83 @@ export class CentralizedKernelWorker {
           `Exec retirement found a mixed memory generation for pid ${pid}`,
         );
       }
-      if (this.loadChannelStatus(channel) !== CH_PENDING) continue;
-      const view = processDataView(channel.source, channel.channelOffset);
-      // WHY: exec has committed in Rust, but this exact old ChannelInfo can
-      // remain registered until its Worker unwinds. Revoke its queued-park
-      // match before the marker without cancelling the successor image's TID.
-      channel.kernelWaitGeneration = undefined;
-      view.setUint32(CH_SIG_SIGNUM, SIGKILL, true);
-      view.setUint32(CH_SIG_HANDLER, 0, true);
-      view.setUint32(CH_SIG_SI_CODE, EXEC_RETIRE_SIGNAL_CODE, true);
-      // WHY: this is not an ordinary syscall completion. Exec has already
-      // committed and the generation is being retired, so relistening or
-      // copying scratch-backed outputs would let the discarded Worker issue
-      // more work. Publish only EINTR plus the private retirement marker.
-      this.completeChannelRaw(channel, -1, EINTR_ERRNO, entry);
+      if (this.loadChannelStatus(channel) !== CH_PENDING) {
+        // WHY: this thread is running guest code. Its next request comes from
+        // the replaced image and must still reach the kernel; dropping it
+        // would leave the thread waiting until its Worker is terminated.
+        channel.replacedImageGeneration = registration.execGeneration;
+        continue;
+      }
+      if (!this.#answerReplacedImageRequestWithinKernelEntry(channel, registration.execGeneration, entry)) {
+        throw new Error(`Kernel did not retire the image exec replaced for pid ${pid}`);
+      }
       wokenOffsets.add(channel.channelOffset);
     }
     return wokenOffsets;
+  }
+
+  /**
+   * Answer a request published on a channel of an image exec replaced, as
+   * Rust decides (`kernel_image_request`). Returns whether Rust retired it.
+   */
+  #answerReplacedImageRequestWithinKernelEntry(
+    channel: ChannelInfo,
+    generation: bigint,
+    entry: KernelWorkerEntryContext,
+  ): boolean {
+    const decide = this.#kernelInstanceForEntry(entry).exports.kernel_image_request as
+      ((pid: number, generation: bigint) => number) | undefined;
+    if (typeof decide !== "function") {
+      throw new Error("Kernel missing required kernel_image_request export");
+    }
+    if (decide(channel.pid, generation) !== IMAGE_REQUEST_EXEC_RETIRED) return false;
+    const view = processDataView(channel.source, channel.channelOffset);
+    // WHY: exec has committed in Rust, but this exact old ChannelInfo can
+    // remain registered until its Worker unwinds. Revoke its queued-park
+    // match before the marker without cancelling the successor image's TID.
+    channel.kernelWaitGeneration = undefined;
+    view.setUint32(CH_SIG_SIGNUM, SIGKILL, true);
+    view.setUint32(CH_SIG_HANDLER, 0, true);
+    view.setUint32(CH_SIG_SI_CODE, EXEC_RETIRE_SIGNAL_CODE, true);
+    // WHY: this is not an ordinary syscall completion. Exec has already
+    // committed and the generation is being retired, so relistening or
+    // copying scratch-backed outputs would let the discarded Worker issue
+    // more work. Publish only EINTR plus the private retirement marker.
+    this.completeChannelRaw(channel, -1, EINTR_ERRNO, entry);
+    return true;
+  }
+
+  /**
+   * Watch one channel of an image exec replaced until its thread publishes a
+   * request, then hand that request to the kernel. A fence on the thread's
+   * Worker (`settleRetiredChannelListeners`) ends the watch.
+   */
+  #watchReplacedImageChannel(channel: ChannelInfo): void {
+    if (this.#kernelFatalError !== null || channel.replacedImageGeneration === undefined
+      || !this.retiredChannelListeners?.has(channel)) {
+      this.acknowledgeRetiredChannelListener(channel);
+      return;
+    }
+    const status = this.loadChannelStatus(channel);
+    if (status !== CH_PENDING) {
+      this.#prepareChannelObservation(channel, observation => {
+        this.#armChannelObservation(channel, observation, status); return undefined;
+      });
+      return;
+    }
+    this.#runOrDeferKernelEntry(`replaced image request pid=${channel.pid}`, (entry) => {
+      const generation = channel.replacedImageGeneration;
+      channel.replacedImageGeneration = undefined;
+      // A fence that ran first cleared the generation: its Worker is gone and
+      // the backing may already be reused, so nothing is written.
+      if (generation !== undefined && this.loadChannelStatus(channel) === CH_PENDING) {
+        this.#answerReplacedImageRequestWithinKernelEntry(channel, generation, entry);
+      }
+      entry.deferProtocolEffect(() => {
+        this.acknowledgeRetiredChannelListener(channel); return undefined;
+      });
+      return undefined;
+    });
   }
 
   /** Complete a blocked channel with EINTR and queue SIGKILL so the guest glue

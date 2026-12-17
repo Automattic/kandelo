@@ -32,6 +32,7 @@
         "apps/browser-demos/test/ruby-posix-spawn.spec.ts",
         "apps/browser-demos/test/vfork-lifecycle.spec.ts",
         "host/test/exec-after-thread-exit.test.ts",
+        "host/test/exec-while-thread-runs.test.ts",
         "host/test/exec.test.ts",
         "host/test/fixtures/ordinary-nonzero-exit.ts",
         "host/test/spawn-pid-authority.test.ts",

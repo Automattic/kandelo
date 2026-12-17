@@ -2632,10 +2632,20 @@ pub mod abi {
     ///     exports with which a host made and ended a group itself:
     ///     `kernel_memory_group_configure`, `_create`, `_seal`, `_remove`,
     ///     `_storage_create`, `_storage_drop` and `_storage_sweep`.
-    pub const HOST_ADAPTER_VERSION: u32 = 58;
+    /// 59: the kernel decides what a request from an image exec replaced
+    ///     means (`kernel_image_request`). The host delivers every request
+    ///     it observes on such an image's channels, including ones
+    ///     published after the commit, until that image's Workers stop.
+    pub const HOST_ADAPTER_VERSION: u32 = 59;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
+    /// `kernel_image_request`: the channel belongs to the process's current
+    /// image, so the request dispatches normally.
+    pub const IMAGE_REQUEST_CURRENT: i32 = 0;
+    /// `kernel_image_request`: exec replaced the channel's image. The host
+    /// answers the request with the exec retirement marker.
+    pub const IMAGE_REQUEST_EXEC_RETIRED: i32 = 1;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;
@@ -2828,6 +2838,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_has_sa_nocldstop"),
         HostAdapterKernelExport::required("kernel_host_adapter_manifest_len"),
         HostAdapterKernelExport::required("kernel_host_adapter_manifest_ptr"),
+        HostAdapterKernelExport::required("kernel_image_request"),
         HostAdapterKernelExport::required("kernel_initial_exec_commit"),
         HostAdapterKernelExport::required("kernel_install_host_stdin_pipe"),
         HostAdapterKernelExport::required("kernel_ipc_shm_lookup_mapping_for_task"),

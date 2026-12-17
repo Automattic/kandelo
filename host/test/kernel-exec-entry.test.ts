@@ -16,12 +16,14 @@ import {
   CH_STATUS,
   CH_SYSCALL,
   CH_TOTAL_SIZE,
+  IMAGE_REQUEST_EXEC_RETIRED,
 } from "../src/generated/abi";
 import type { PlatformIO } from "../src/types";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
 
 const KERNEL_EXPORT_NAMES = [
   "kernel_get_process_exec_generation",
+  "kernel_image_request",
   "kernel_drain_wakeup_events",
   "kernel_exec_commit",
   "kernel_exec_target_cancel",
@@ -76,6 +78,9 @@ function makeHarness(
   const gate = new KernelEntryGate();
   const effectiveImplementations = {
     kernel_process_secure_exec: () => 0,
+    // A committed exec moved the process to a new image, so Rust retires
+    // every request the old image's channels publish.
+    kernel_image_request: () => IMAGE_REQUEST_EXEC_RETIRED,
     ...implementations,
   };
   const rawInstance = createKernelScratchTestInstance(

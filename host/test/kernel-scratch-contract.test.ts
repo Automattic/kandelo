@@ -798,6 +798,14 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#getProcessExitSignal::kernel-export-direct-use::getExitSignal(pid)",
   ),
+  // kernel_image_request is (i32,i64)->i32: a PID and an image generation
+  // in, Rust's classification of a request from that image out, within the
+  // existing kernel entry. No pointer or scratch authority crosses it; the
+  // host then publishes only the retirement marker on the channel.
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#answerReplacedImageRequestWithinKernelEntry::kernel-export-direct-use::decide(channel.pid, generation)",
+    1,
+  ),
   // kernel_publish_process_exit takes a u32 process ID and returns an i32
   // status/signal count. Reaping stays inside Rust; no host-staged kernel
   // memory is borrowed. The scalar signature is checked below.
@@ -2735,6 +2743,20 @@ describe("kernel scratch static contract", () => {
       kernelWasmApiSource,
       "kernel_publish_process_exit",
     )).toEqual([{ name: "pid", type: "u32" }]);
+  });
+
+  it("keeps the reviewed image request classification scalar-only", () => {
+    expect(kernelExportSignatureFromSnapshot(
+      abiSnapshotSource,
+      "kernel_image_request",
+    )).toBe("(i32,i64) -> (i32)");
+    expect(rustKernelExportParameters(
+      kernelWasmApiSource,
+      "kernel_image_request",
+    )).toEqual([
+      { name: "pid", type: "u32" },
+      { name: "generation", type: "u64" },
+    ]);
   });
 
   it("keeps the reviewed wake settlement scalar-only", () => {
