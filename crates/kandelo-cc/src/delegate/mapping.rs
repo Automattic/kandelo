@@ -74,6 +74,10 @@ pub struct Plan {
     pub rewrite_dependencies: Vec<String>,
     /// Host files that may hold preprocessed output: rewrite line markers.
     pub rewrite_line_markers: Vec<String>,
+    /// The guest's local directories the tool searches by default
+    /// (`toolchain::LocalDirs`), as `(host, guest)` paths: those on a
+    /// host-backed mount (`local_dirs`).
+    pub local_dirs: Vec<(String, String)>,
 }
 
 pub struct PathMap {
@@ -608,6 +612,7 @@ fn plan_compiler(mapper: &Mapper<'_>, args: &[String]) -> Result<Plan, String> {
         stdout,
         rewrite_dependencies,
         rewrite_line_markers,
+        local_dirs: Vec::new(),
     })
 }
 
@@ -679,6 +684,7 @@ fn plan_ar(mapper: &Mapper<'_>, args: &[String]) -> Result<Plan, String> {
         stdout: StdoutMode::Raw,
         rewrite_dependencies: Vec::new(),
         rewrite_line_markers: Vec::new(),
+        local_dirs: Vec::new(),
     })
 }
 
@@ -719,6 +725,7 @@ fn plan_files(mapper: &Mapper<'_>, args: &[String], access: Access, stdout: Stdo
         stdout,
         rewrite_dependencies: Vec::new(),
         rewrite_line_markers: Vec::new(),
+        local_dirs: Vec::new(),
     })
 }
 
@@ -737,6 +744,30 @@ pub fn plan(tool: Tool, args: &[String], guest_cwd: &str, map: &PathMap) -> Resu
             &["-t", "--radix", "-f", "--format", "--target", "-X"],
         ),
     }
+}
+
+/// The guest's local directories a delegated compile or link searches, as
+/// the guest's driver searches them without being asked
+/// (`toolchain::LocalDirs`), with the host path of each.
+///
+/// A directory on a host-backed mount is searched at its host path. One
+/// that is not cannot be searched natively, which is the same search only
+/// when the guest's copy holds nothing: `holding_files` lists the ones the
+/// guest reports holding files, and any of those off the mounts refuses
+/// the run, as a path the command names would.
+pub fn local_dirs(map: &PathMap, guest_cwd: &str, holding_files: &[String]) -> Result<Vec<(String, String)>, String> {
+    let mapper = Mapper::new(map, guest_cwd)?;
+    let mut dirs = Vec::new();
+    for guest in [crate::toolchain::GUEST_LOCAL_INCLUDE_DIR, crate::toolchain::GUEST_LOCAL_LIB_DIR] {
+        match mapper.path(guest, Access::Read) {
+            Ok(host) => dirs.push((host, guest.to_string())),
+            Err(reason) if holding_files.iter().any(|dir| dir == guest) => {
+                return Err(format!("the guest's {guest} holds files the compiler searches, but {reason}"));
+            }
+            Err(_) => {}
+        }
+    }
+    Ok(dirs)
 }
 
 /// Environment variables the guest tool would read that change what it
@@ -968,5 +999,36 @@ mod tests {
             (crate::driver::DEFER_FORK_INSTRUMENTATION_ENV.into(), "1".into()),
         ]);
         assert_eq!(passed.len(), 3);
+    }
+
+    #[test]
+    fn the_guests_local_directories_are_searched_where_the_host_reaches_them() {
+        let f = fixture("local-dirs");
+        let local = || vec!["/usr/local/include".to_string(), "/usr/local/lib".to_string()];
+        // Off the mounts: nothing to search natively, which is the guest's
+        // search only while its directories hold nothing.
+        assert_eq!(local_dirs(&f.map, "/build", &[]).unwrap(), []);
+        for holding in local() {
+            let refusal = local_dirs(&f.map, "/build", std::slice::from_ref(&holding)).unwrap_err();
+            assert!(refusal.contains(&holding) && refusal.contains("not on a host-backed mount"), "{refusal}");
+        }
+        // A host-backed /usr/local (seedFromImage) is searched at its host
+        // path, whatever the guest reports.
+        std::fs::create_dir_all(f.dir.join("prefix/include")).unwrap();
+        let mut roots = f.map.roots().to_vec();
+        roots.push(Root { guest: "/usr/local".into(), host: f.dir.join("prefix").to_string_lossy().into_owned(), writable: true });
+        let map = PathMap::new(roots).unwrap();
+        let both = vec![
+            (host(&f, "prefix/include"), "/usr/local/include".to_string()),
+            (host(&f, "prefix/lib"), "/usr/local/lib".to_string()),
+        ];
+        assert_eq!(local_dirs(&map, "/build", &[]).unwrap(), both);
+        assert_eq!(local_dirs(&map, "/build", &local()).unwrap(), both);
+        // A symbolic link out of the mount does not reach the guest's
+        // directory either.
+        std::os::unix::fs::symlink("/etc", f.dir.join("prefix/lib")).unwrap();
+        assert_eq!(local_dirs(&map, "/build", &[]).unwrap(), both[..1]);
+        let refusal = local_dirs(&map, "/build", &local()).unwrap_err();
+        assert!(refusal.contains("/usr/local/lib") && refusal.contains("resolves outside"), "{refusal}");
     }
 }

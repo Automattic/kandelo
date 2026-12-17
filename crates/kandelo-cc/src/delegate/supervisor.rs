@@ -46,11 +46,21 @@ use std::sync::{Arc, Mutex};
 pub const PREFIX_MAPS_ENV: &str = "KANDELO_CC_DELEGATED_PREFIX_MAPS";
 
 /// Environment variable that tells the tool it serves a delegated guest
-/// call, so it links for the guest (`crate::driver::LinkTarget::Guest`): a
-/// link prepares its program for fork as the guest's own driver would. Only
-/// the build machine's driver reads it, and the supervisor builds the tool's
-/// environment itself, so neither a guest nor the operator can set it.
+/// call: it links for the guest (`crate::driver::LinkTarget::Guest`), so a
+/// link prepares its program for fork as the guest's own driver would, and
+/// builds for the guest (`toolchain::builds_for_guest`), so it searches the
+/// guest's local directories. Only the build machine's driver reads it, and
+/// the supervisor builds the tool's environment itself, so neither a guest
+/// nor the operator can set it.
 pub const DELEGATED_ENV: &str = "KANDELO_CC_DELEGATED";
+
+/// Environment variable through which the supervisor hands the tool the
+/// host paths of the guest's local directories it searches
+/// (`toolchain::LocalDirs`), as `host=guest` lines (`mapping::local_dirs`).
+/// Only the build machine's driver reads it, and only with
+/// `DELEGATED_ENV`; the supervisor builds the tool's environment itself, so
+/// a guest cannot set it.
+pub const LOCAL_DIRS_ENV: &str = "KANDELO_CC_DELEGATED_LOCAL_DIRS";
 
 /// Environment variable through which the supervisor hands the tool the
 /// service's SDK glue cache (`crate::glue_cache`). Only the build machine's
@@ -190,6 +200,9 @@ struct Request {
     /// The guest's standard error is a terminal of this many rows and
     /// columns.
     stderr_terminal: Option<(u16, u16)>,
+    /// The guest's local directories its driver searches that hold files
+    /// (`toolchain::LocalDirs`).
+    searched_dirs: Vec<String>,
 }
 
 fn pair(text: &str) -> Result<(String, String), String> {
@@ -285,6 +298,13 @@ fn parse_request(fields: &[(String, String)], request: &mut Request) -> Result<(
                     "stdout-terminal" => &mut request.stdout_terminal,
                     _ => &mut request.stderr_terminal,
                 } = Some(size);
+            }
+            "searched-dir" => {
+                let local = [crate::toolchain::GUEST_LOCAL_INCLUDE_DIR, crate::toolchain::GUEST_LOCAL_LIB_DIR];
+                if !local.contains(&value.as_str()) {
+                    return Err(format!("{value} is not a directory the guest's driver searches by default"));
+                }
+                request.searched_dirs.push(value.clone());
             }
             // Everything else is the host's to say: a guest naming a mount
             // or an SDK root is refused, not merged.
@@ -468,6 +488,7 @@ fn tool_environment(config: &Config, request: &Request, plan: &Plan, map: &PathM
                 && key != PREFIX_MAPS_ENV
                 && key != GLUE_CACHE_ENV
                 && key != DELEGATED_ENV
+                && key != LOCAL_DIRS_ENV
         })
         .cloned()
         .collect();
@@ -499,6 +520,8 @@ fn tool_environment(config: &Config, request: &Request, plan: &Plan, map: &PathM
     env.push(("WASM_POSIX_INVOKED_AS".into(), request.name.clone()));
     env.push(("PWD".into(), plan.host_cwd.clone()));
     env.push((DELEGATED_ENV.into(), "1".into()));
+    let local: Vec<String> = plan.local_dirs.iter().map(|(host, guest)| format!("{host}={guest}")).collect();
+    env.push((LOCAL_DIRS_ENV.into(), local.join("\n")));
     // Debug info and `__FILE__` for files on the mounts, and clang's own
     // headers. Not the SDK sysroot and glue: the driver already maps those
     // to the same stable paths on both systems.
@@ -539,7 +562,12 @@ fn decide(config: &Config, request: &Request) -> Result<(Tool, PathMap, Plan), S
         return Err(reason);
     }
     let map = PathMap::new(config.roots.clone())?;
-    let plan = mapping::plan(tool, &request.args, &request.cwd, &map)?;
+    let mut plan = mapping::plan(tool, &request.args, &request.cwd, &map)?;
+    // The guest's driver searches its local directories unasked; the tool
+    // must search the same ones.
+    if matches!(tool, Tool::Cc | Tool::Cxx) {
+        plan.local_dirs = mapping::local_dirs(&map, &request.cwd, &request.searched_dirs)?;
+    }
     Ok((tool, map, plan))
 }
 
@@ -1097,6 +1125,7 @@ pub fn supervisor_main() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::delegate::mapping::Root;
 
     fn fields(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
         pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
@@ -1106,7 +1135,7 @@ mod tests {
     fn a_guest_cannot_name_host_fields() {
         let mut request = Request::default();
         let result = parse_request(
-            &fields(&[("version", "2"), ("name", "cc"), ("arg", "-c"), ("mount", "rw / /")]),
+            &fields(&[("version", super::super::PROTOCOL_VERSION), ("name", "cc"), ("arg", "-c"), ("mount", "rw / /")]),
             &mut request,
         );
         assert_eq!(result.unwrap_err(), "unknown request field mount");
@@ -1304,6 +1333,7 @@ mod tests {
             stdout: StdoutMode::Raw,
             rewrite_dependencies: Vec::new(),
             rewrite_line_markers: Vec::new(),
+            local_dirs: Vec::new(),
         };
         let env = tool_environment(&config, &request, &plan, &map);
         let caches: Vec<&str> =
@@ -1330,6 +1360,7 @@ mod tests {
             stdout: StdoutMode::Raw,
             rewrite_dependencies: Vec::new(),
             rewrite_line_markers: Vec::new(),
+            local_dirs: Vec::new(),
         };
         let values = |env: &[(String, String)], name: &str| -> Vec<String> {
             env.iter().filter(|(key, _)| key == name).map(|(_, value)| value.clone()).collect()
@@ -1369,6 +1400,61 @@ mod tests {
             let refusal = mapping::plan(Tool::Cc, &args(output.clone()), "/work", &map).err();
             assert!(refusal.is_some(), "{output} was mapped");
         }
+    }
+
+    #[test]
+    fn the_guest_reports_only_its_local_directories() {
+        let request = |dir: &str| {
+            let mut request = Request::default();
+            let fields = fields(&[("version", super::super::PROTOCOL_VERSION), ("name", "cc"), ("searched-dir", dir)]);
+            parse_request(&fields, &mut request).map(|()| request.searched_dirs)
+        };
+        assert_eq!(request("/usr/local/include").unwrap(), ["/usr/local/include"]);
+        assert_eq!(request("/usr/local/lib").unwrap(), ["/usr/local/lib"]);
+        assert!(request("/usr/include").is_err());
+    }
+
+    #[test]
+    fn the_tool_builds_for_the_guest_and_searches_what_the_supervisor_names() {
+        let dirs = ServiceDirs::new("local-dirs-env");
+        let operator = [format!("{DELEGATED_ENV}=0"), format!("{LOCAL_DIRS_ENV}=/opt/include=/usr/local/include")];
+        let mut config = dirs.config(&["PATH=/usr/bin", &operator[0], &operator[1]]);
+        config.programs = vec![("cc".into(), "/usr/bin/cc".into()), ("wasm32posix-ar".into(), "/usr/bin/wasm32posix-ar".into())];
+        let request = |name: &str, args: &[&str], searched: &[&str]| Request {
+            name: name.into(),
+            program: format!("/usr/bin/{name}"),
+            cwd: "/work".into(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+            env: fields(&[(DELEGATED_ENV, "0"), (LOCAL_DIRS_ENV, "/work=/usr/local/lib"), ("PATH", "/usr/bin")]),
+            searched_dirs: searched.iter().map(|d| d.to_string()).collect(),
+            ..Request::default()
+        };
+        let values = |env: &[(String, String)], name: &str| -> Vec<String> {
+            env.iter().filter(|(key, _)| key == name).map(|(_, value)| value.clone()).collect()
+        };
+        // Neither the guest nor the operator names what the tool searches.
+        let empty = request("cc", &["-c", "a.c"], &[]);
+        let (_, map, plan) = decide(&config, &empty).unwrap();
+        let env = tool_environment(&config, &empty, &plan, &map);
+        assert_eq!(values(&env, DELEGATED_ENV), ["1"]);
+        assert_eq!(values(&env, LOCAL_DIRS_ENV), [""]);
+        // Directories off the mounts that hold files in the guest: the run
+        // stays there.
+        let holding = request("cc", &["-c", "a.c"], &["/usr/local/include"]);
+        let refusal = decide(&config, &holding).err().unwrap();
+        assert!(refusal.contains("/usr/local/include"), "{refusal}");
+        // An archiver searches nothing.
+        let ar = request("wasm32posix-ar", &["rc", "liba.a", "a.c"], &["/usr/local/lib"]);
+        assert!(decide(&config, &ar).is_ok());
+        // A host-backed /usr/local is searched at its host path.
+        std::fs::create_dir_all(dirs.0.join("prefix/include")).unwrap();
+        config.roots.push(Root { guest: "/usr/local".into(), host: dirs.path("prefix"), writable: true });
+        let (_, map, plan) = decide(&config, &holding).unwrap();
+        let env = tool_environment(&config, &holding, &plan, &map);
+        assert_eq!(
+            values(&env, LOCAL_DIRS_ENV),
+            [format!("{0}/include=/usr/local/include\n{0}/lib=/usr/local/lib", dirs.path("prefix"))]
+        );
     }
 
     #[test]

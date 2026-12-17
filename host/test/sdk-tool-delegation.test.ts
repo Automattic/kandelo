@@ -622,6 +622,72 @@ wait $pid; echo "status=$?"
     }, 600_000);
   });
 
+  it("searches the guest's /usr/local unasked, delegated or not", async () => {
+    // As a Unix compiler does, the guest's cc searches /usr/local/include
+    // and /usr/local/lib without -I or -L (toolchain::LocalDirs in
+    // crates/kandelo-cc). Delegated, the native tool must search the same
+    // directories: at their host path when /usr/local is a host-backed
+    // mount, and not at all, keeping the run in the guest, when the guest's
+    // copy holds files the host cannot reach.
+    const library = "int kdemo_value(void) { return 42; }\n";
+    const program = "#include <stdio.h>\n#include <kdemo/kdemo.h>\nint main(void) { printf(\"kdemo %d\\n\", kdemo_value()); return 0; }\n";
+    const install = String.raw`set -e
+mkdir -p /usr/local/include/kdemo /usr/local/lib
+printf 'int kdemo_value(void);\n' > /usr/local/include/kdemo/kdemo.h
+cc -O2 -c kdemo.c -o kdemo.o
+wasm32posix-ar rc /usr/local/lib/libkdemo.a kdemo.o
+`;
+    const build = "set -e; cc -O2 use.c -lkdemo -o use.wasm; ./use.wasm";
+    const programs: Record<string, string> = {};
+    for (const side of ["off", "on", "image"] as const) {
+      const work = join(scratch, `local-${side}`);
+      mkdirSync(join(work, "c"), { recursive: true });
+      writeFileSync(join(work, "c/kdemo.c"), library);
+      writeFileSync(join(work, "c/use.c"), program);
+      const prefix = join(scratch, `local-${side}-prefix`);
+      mkdirSync(prefix, { recursive: true });
+      const machine = await boot(work, side !== "off", side === "image" ? {} : {
+        extraMounts: [
+          { mountPoint: "/work", hostPath: work, exclusiveNativeWriters: true, uid: 1000, gid: 1000 },
+          { mountPoint: "/usr/local", hostPath: prefix, exclusiveNativeWriters: true, uid: 1000, gid: 1000 },
+        ],
+      });
+      try {
+        decisions.length = 0;
+        if (side === "image") {
+          // The image's /usr/local belongs to root.
+          const { exit } = await machine.host.spawnFromVfs("/bin/bash", ["bash", "-c", `${install}chmod -R a+rX /usr/local`], {
+            env: ["PATH=/usr/bin:/bin", "HOME=/work", "TMPDIR=/tmp", "LC_ALL=C"], cwd: "/work/c", uid: 0, gid: 0,
+            stdin: new Uint8Array(),
+          });
+          expect(await exit).toBe(0);
+        } else {
+          const installed = await machine.run(install, { cwd: "/work/c" });
+          expect(installed.exitCode, installed.stderr).toBe(0);
+        }
+        const before = decisions.length;
+        const result = await machine.run(build, { cwd: "/work/c" });
+        expect(result.exitCode, result.stderr).toBe(0);
+        expect(result.stdout).toBe("kdemo 42\n");
+        programs[side] = sha256(readFileSync(join(work, "c/use.wasm")));
+        const link = decisions.slice(before);
+        if (side === "on") {
+          expect(decisions.filter((d) => !d.delegated)).toEqual([]);
+          expect(link).toHaveLength(1);
+        }
+        if (side === "image") {
+          // The run needs the guest's /usr/local, which the host cannot see.
+          expect(link).toMatchObject([{ name: "cc", delegated: false }]);
+          expect(link[0]!.reason).toMatch(/the guest's \/usr\/local\/(include|lib) holds files/);
+        }
+      } finally {
+        await machine.host.destroy();
+      }
+    }
+    expect(programs.on).toBe(programs.off);
+    expect(programs.image).toBe(programs.off);
+  }, 1_800_000);
+
   it("gives the native tool terminals where the guest has them", async () => {
     const outputs: Record<string, string> = {};
     for (const side of ["off", "on"] as const) {

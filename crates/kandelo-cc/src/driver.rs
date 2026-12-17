@@ -633,6 +633,54 @@ fn links_cxx_runtime(language: Language, filtered: &[String]) -> bool {
         })
 }
 
+/// The guest's local header directory (`toolchain::LocalDirs`), searched
+/// as clang searches its own default directories: after the
+/// caller's `-I` and `-isystem` directories, as a system directory, and
+/// before the sysroot's headers. Clang's own directories follow it, in
+/// their usual order. `-nostdinc` and `-nostdlibinc` leave it out, as they
+/// leave out clang's.
+///
+/// WHY `-nostdinc++` with C++: an `-isystem` directory is searched before
+/// every directory clang adds itself, so it would come ahead of libc++'s
+/// headers, which a Unix C++ compiler searches first, and libc++'s
+/// `#include_next` of a C header would skip it. The SDK then names libc++'s
+/// headers itself, at the path clang would search
+/// (`<sysroot>/include/c++/v1`), ahead of the local directory. A caller who
+/// chooses the C++ headers (`-nostdinc++`, another `-stdlib=`, or
+/// `-stdlib++-isystem`) keeps clang's handling of them.
+///
+/// Clang searches no directory that does not exist, so a missing
+/// directory changes nothing. The flags are marked as possibly unused: an
+/// assembly-only compile reads no headers, and clang would warn.
+fn local_include_flags(
+    toolchain: &Toolchain,
+    language: Language,
+    filtered: &[String],
+) -> Vec<String> {
+    let Some(include) = &toolchain.local_dirs.include else {
+        return Vec::new();
+    };
+    let given = |names: &[&str]| filtered.iter().any(|arg| names.contains(&arg.as_str()));
+    if given(&["-nostdinc", "--no-standard-includes", "-nostdlibinc"]) {
+        return Vec::new();
+    }
+    let mut flags = vec!["--start-no-unused-arguments".to_string()];
+    let chooses_cxx_headers = given(&["-nostdinc++"])
+        || filtered.iter().any(|arg| {
+            (arg.starts_with("-stdlib=") && arg != "-stdlib=libc++")
+                || arg.starts_with("-stdlib++-isystem")
+        });
+    if compiles_cxx(language, filtered) && !chooses_cxx_headers {
+        flags.push("-nostdinc++".into());
+        flags.push("-isystem".into());
+        flags.push(join(&toolchain.sysroot, "include/c++/v1"));
+    }
+    flags.push("-isystem".into());
+    flags.push(include.clone());
+    flags.push("--end-no-unused-arguments".into());
+    flags
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_clang_args_internal(
     user_args: &[String],
@@ -746,11 +794,14 @@ fn build_clang_args_internal(
         args.extend(parsed.forwarded_args.iter().cloned());
     }
 
-    // Keep the glue files and sysroot headers independent of the checkout
-    // used for the build. Append these after caller flags so a broader
-    // caller-owned mapping cannot retain a less-specific host path in DWARF.
+    // The guest's local headers, after the caller's include directories,
+    // and the maps that keep the glue files and sysroot headers independent
+    // of the checkout used for the build. Append these after caller flags so
+    // a broader caller-owned mapping cannot retain a less-specific host path
+    // in DWARF.
     let mut sdk_compile_args = if may_run_compile {
-        let mut maps = sdk_source_prefix_map_flags(toolchain, arch);
+        let mut maps = local_include_flags(toolchain, language, &filtered);
+        maps.extend(sdk_source_prefix_map_flags(toolchain, arch));
         maps.extend(clang_resource_prefix_map_flags(toolchain, &filtered));
         maps.extend(recipe_work_prefix_map_flags());
         maps.extend(delegated_prefix_map_flags());
@@ -902,6 +953,15 @@ fn build_clang_args_internal(
                 stack_size_requested,
                 prepared_table_base,
             ));
+        }
+        // The guest's local libraries (`toolchain::LocalDirs`), after every
+        // `-L` the caller gave, so clang passes it to wasm-ld after them and
+        // before the sysroot's `lib`, as its headers come before the
+        // sysroot's (see `toolchain::LocalDirs` for why). Like clang's own
+        // directory, it stays with `-nostdlib`, which leaves out libraries,
+        // not directories.
+        if let Some(lib) = &toolchain.local_dirs.lib {
+            args.push(format!("-L{lib}"));
         }
     }
 
@@ -1437,13 +1497,9 @@ pub enum LinkTarget {
 impl LinkTarget {
     /// The target this process links for: the guest's driver always links
     /// for the guest; the build machine's does when the delegation
-    /// supervisor started it (`delegate::supervisor::DELEGATED_ENV`).
+    /// supervisor started it (`toolchain::builds_for_guest`).
     pub fn from_environment() -> Result<LinkTarget> {
-        #[cfg(target_os = "kandelo")]
-        let guest = true;
-        #[cfg(not(target_os = "kandelo"))]
-        let guest = std::env::var_os(crate::delegate::supervisor::DELEGATED_ENV).is_some();
-        if !guest {
+        if !crate::toolchain::builds_for_guest() {
             return Ok(LinkTarget::Cross);
         }
         match std::env::var(DEFER_FORK_INSTRUMENTATION_ENV) {
