@@ -39,9 +39,7 @@ const BROWSER_SUITES = [
   "mariadb-innodb", "mariadb-innodb-64",
 ];
 
-const DISABLED_BROWSER_SUITES: Record<string, string> = {
-  "erlang-ring": "disabled while the Erlang benchmark is unstable",
-};
+const DISABLED_BROWSER_SUITES: Record<string, string> = {};
 
 /** Per-suite timeout for page.evaluate (ms). Heavy suites like mariadb need longer. */
 const SUITE_TIMEOUTS: Record<string, number> = {

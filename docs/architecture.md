@@ -5661,13 +5661,10 @@ from the canonical rootfs (`images/vfs/lib/rootfs-etc-overlay.ts`).
 
 | Demo | VFS Image | Build Script | Boot pattern |
 |------|-----------|-------------|--------------|
-| Perl | `perl.kandelo-disk` | `build-perl-vfs-image.sh` | `kernel.boot` → `perl` |
-| PHP | `php.kandelo-disk` | `build-php-vfs-image.sh` | `kernel.boot` → `php` |
-| Ruby | `ruby.kandelo-disk` | `build-ruby-vfs-image.sh` | `kernel.boot` → `ruby` |
 | nginx | `nginx-vfs.kandelo-disk` | `build-nginx-vfs-image.sh` | `kernel.boot` → dinit → nginx |
 | nginx-php | `nginx-php-vfs.kandelo-disk` | `build-nginx-php-vfs-image.sh` | `kernel.boot` → dinit → php-fpm + nginx |
-| Redis | `redis.kandelo-disk` | `build-redis-vfs-image.sh` | `kernel.boot` → dinit → redis-server |
-| MariaDB | `mariadb.kandelo-disk` | `build-mariadb-vfs-image.sh` | `kernel.boot` → dinit → mariadb-bootstrap → mariadbd |
+| Redis | `redis-vfs.kandelo-disk` | `build-redis-vfs-image.sh` | `kernel.boot` → dinit → redis-server |
+| MariaDB | `mariadb-vfs.kandelo-disk` | `build-mariadb-vfs-image.sh` | `kernel.boot` → dinit → mariadb-bootstrap → mariadbd |
 | WordPress | `wordpress.kandelo-disk` | `build-wp-vfs-image.sh` | `kernel.boot` → dinit → php-fpm + nginx (SQLite WP) |
 | LAMP | `lamp.kandelo-disk` | `build-lamp-vfs-image.sh` | `kernel.boot` → dinit → mariadb + php-fpm + nginx |
 | MariaDB test | `mariadb-test.kandelo-disk` | `build-mariadb-test-vfs-image.sh` | `kernel.boot` → dinit → mariadb; mysqltest via `kernel.spawn` |

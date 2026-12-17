@@ -145,20 +145,6 @@ describe("browser binary dependencies", () => {
     expect(inspected).toBeGreaterThan(0);
   });
 
-  it("declares the sealed installer policy for the Python VFS package", () => {
-    const buildScript = readFileSync(
-      join(registryRoot, "python-vfs", "build-python-vfs.sh"),
-      "utf8",
-    );
-
-    // Composite VFS images are package data, not standalone Wasm modules.
-    // Sealed resolver builds must state that explicitly instead of relying on
-    // an ambient installer default.
-    expect(buildScript).toContain(
-      "WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled",
-    );
-  });
-
   it("requires a build.toml sidecar for every registry package with a build", () => {
     const missingBuildToml = registryPackageDirs()
       .filter((packageDir) => {
@@ -253,7 +239,6 @@ describe("browser binary dependencies", () => {
 
   it("keeps SourceOnly browser checks graph-scoped while the default checker includes optional gallery paths", () => {
     const optionalGalleryPaths = [
-      "programs/wasm32/erlang-vfs.kandelo-disk",
       "programs/wasm32/fbtest.wasm",
       "programs/wasm32/mariadb-vfs.kandelo-disk",
       "programs/wasm64/mariadb-vfs.kandelo-disk",
@@ -1630,7 +1615,6 @@ guest_path = "/usr/share/data"
     expect(roots).not.toContain("lamp");
     expect(roots).not.toContain("nginx-vfs");
     expect(roots).not.toContain("nginx-php-vfs");
-    expect(roots).not.toContain("erlang-vfs");
   });
 
   it.skip("requires each exact-shell virtual artifact to have one binding", () => {

@@ -1591,12 +1591,6 @@ supported. The package recipe must test the exact runtime through `erlexec` in
 both the generic Node and Chromium runners, and the Node proof must require the
 fork descendant rather than accepting output as a proxy for process exit.
 
-The disabled legacy `erlang-vfs` compatibility recipe consumes `erlang`'s
-declared runtime archive through the resolver; it does not read a
-recipe-directory install tree or user cache. Its opt-in VFS image copies the
-complete archive under `/usr/lib/erlang`, preserves executable modes,
-and includes ABI metadata. Staging does not publish that image.
-
 ### `arches`
 
 `arches = ["wasm32", "wasm64"]` declares which target architectures
