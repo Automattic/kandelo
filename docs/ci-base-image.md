@@ -34,7 +34,10 @@ CI runs; Kandelo's other images keep bash. Configure scripts and make
 recipes run `/bin/sh`, and Kandelo's dash starts a simple command with
 `posix_spawn`, one process start where bash's fork and exec cost two. In
 one local ncurses build this cut configure from 200 to 159 seconds and
-the whole build from 611 to 538.
+the whole build from 611 to 538. The canonical shell doesn't carry dash,
+so the image declares it itself: `images/ci-base/ci-base.kandelo-manifest`
+places `/usr/bin/dash` and the `/bin/sh` link, and the build script lays
+that manifest over the partial shell with `xtask vfs-image build --base`.
 
 ## What is in the image
 
