@@ -1979,6 +1979,12 @@ const auditAllowances: AuditAllowance[] = [
     why: "The survey evaluates a fixed function-source probe in the test Node process to compare it with the same probe in the VM and Worker.",
   },
   {
+    key: "apps/browser-demos/test/fixtures/browser-process-memory-churn-worker.ts::newBallast::wasm-memory-authority::new WebAssembly.Memory({ initial: 1, maximum: BALLAST_PAGES, shared: true })",
+    disposition: "non-kernel",
+    authorityOwner: "process-memory",
+    why: "The churn test's ballast fills WebKit's reservation pool with one-page shared memories in its own dedicated test Worker, then drops some so churn runs near the limit. No kernel, guest program or persistent realm receives them; only scalar counts leave the Worker.",
+  },
+  {
     key: "apps/browser-demos/public/terminate-atomics-worker.js::<module>::wasm-memory-authority::new WebAssembly.Memory({ initial: pages, maximum: 16384, shared: true })",
     disposition: "non-kernel",
     authorityOwner: "shared-memory",

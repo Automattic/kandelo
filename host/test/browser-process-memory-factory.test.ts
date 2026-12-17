@@ -225,7 +225,7 @@ describe("browser process memory allocation realm", () => {
       return new NativeMemory(descriptor);
     });
     worker.onmessage!({ data: {
-      error: "RangeError: Out of memory", constructorErrorName: "RangeError",
+      error: "RangeError: Out of memory", refused: true,
     } } as MessageEvent);
     const memory = await allocated;
     expect(construct).toHaveBeenCalledExactlyOnceWith({
@@ -246,7 +246,7 @@ describe("browser process memory allocation realm", () => {
     const allocated = factory.allocate(request);
     const rejected = expect(allocated).rejects.toThrow("Out of memory");
     AllocationWorker.instances[0].onmessage!({ data: {
-      error: "RangeError: Out of memory", constructorErrorName: "RangeError",
+      error: "RangeError: Out of memory", refused: true,
     } } as MessageEvent);
     await rejected;
     expect(AllocationWorker.instances[0].terminate).toHaveBeenCalledOnce();
@@ -260,6 +260,23 @@ describe("browser process memory allocation realm", () => {
     factory.dispose();
   });
 
+  it("keeps a non-Error owner-realm refusal recognizable as a refusal", async () => {
+    setup();
+    const factory = new BrowserProcessMemoryFactory();
+    vi.spyOn(WebAssembly, "Memory").mockImplementationOnce(function () {
+      // SpiderMonkey throws this string at its buffer limit.
+      throw "out of memory";
+    });
+    const allocated = factory.allocate(request);
+    AllocationWorker.instances[0].onmessage!({ data: {
+      error: "out of memory", refused: true,
+    } } as MessageEvent);
+    const failure = await allocated.catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(RangeError);
+    expect((failure as RangeError).cause).toBe("out of memory");
+    factory.dispose();
+  });
+
   it("does not retry allocation when terminating the construction realm fails", async () => {
     setup();
     const factory = new BrowserProcessMemoryFactory();
@@ -269,7 +286,7 @@ describe("browser process memory allocation realm", () => {
     worker.terminate.mockImplementationOnce(() => { throw new Error("termination failed"); });
     const construct = vi.spyOn(WebAssembly, "Memory");
     worker.onmessage!({ data: {
-      error: "RangeError: Out of memory", constructorErrorName: "RangeError",
+      error: "RangeError: Out of memory", refused: true,
     } } as MessageEvent);
     await rejected;
     expect(construct).not.toHaveBeenCalled();
@@ -281,8 +298,8 @@ describe("browser process memory allocation realm", () => {
     const factory = new BrowserProcessMemoryFactory();
     const construct = vi.spyOn(WebAssembly, "Memory");
     for (const data of [
-      { constructorErrorName: "RangeError" },
-      { error: "cannot clone memory", constructorErrorName: "DataCloneError" },
+      { refused: true },
+      { error: "cannot clone memory", refused: false },
     ]) {
       const rejected = expect(factory.allocate(request)).rejects.toThrow();
       AllocationWorker.instances.at(-1)!.onmessage!({ data } as MessageEvent);
@@ -300,7 +317,7 @@ describe("browser process memory allocation realm", () => {
     const onmessage = AllocationWorker.instances[0].onmessage!;
     factory.dispose();
     onmessage({ data: {
-      error: "RangeError: Out of memory", constructorErrorName: "RangeError",
+      error: "RangeError: Out of memory", refused: true,
     } } as MessageEvent);
     await rejected;
     expect(construct).not.toHaveBeenCalled();

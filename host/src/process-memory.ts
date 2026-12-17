@@ -369,14 +369,16 @@ export interface ProcessMemoryAllocatorOptions {
    * Count threshold at which a short-lived retirement backlog pauses later
    * allocations. This is an admission threshold, not a hard backlog cap:
    * already-live address spaces must still be retired, and may overshoot it.
+   * Defaults to `RETIREMENT_ADMISSION_MEMORY_THRESHOLD`; tests override it.
    */
   retirementAdmissionMemoryThreshold?: number;
   /** Byte peer of `retirementAdmissionMemoryThreshold`. */
   retirementAdmissionByteThreshold?: number;
   /**
-   * Minimum time that a detached allocation contributes to temporary
-   * retirement backpressure. Capacity returns after this bounded interval
-   * whether or not FinalizationRegistry has produced telemetry.
+   * Time that each retired allocation counts against the retirement
+   * thresholds (default 50 ms). With the count threshold it sets the pace of
+   * process-memory turnover. Capacity returns after this interval whether or
+   * not FinalizationRegistry has reported the memory collected.
    */
   retirementBackpressureMs?: number;
   /**
@@ -536,40 +538,47 @@ const DEFAULT_RETIREMENT_ADMISSION_BYTE_THRESHOLD_CAP =
   256 * 1024 * 1024;
 
 /**
- * Derive small retirement admission thresholds independently from the
- * theoretical live address-space budget.
+ * Retired process memories that can count against admission at once.
  *
- * Two retiring generations per configured Worker slot cover ordinary exec
- * and replacement overlap before later allocations pause. The fixed threshold
- * caps prevent a high process maximum or multi-GiB guest growth ceiling from
- * silently delaying admission until an equally large stale-generation
- * backlog. They do not reject or cap retirements already in flight.
+ * WHY: no JavaScript API frees a `WebAssembly.Memory`; its backing goes
+ * only when the engine's collector runs. Each retired memory counts for
+ * `retirementBackpressureMs` (50 ms), and new process memory waits while 16
+ * are counted, so a burst of exits delays the next allocations until the
+ * oldest retirements age out. In a Node build workload that kept retired but
+ * uncollected memories, and resident memory, near what V8's collector keeps
+ * up with; without the gate peak RSS rose by more than a gigabyte. This is
+ * a turnover pace, not a process limit and not an estimate of when
+ * collection happens. Relying on timing here is a platform shortcoming:
+ * docs/browser-support.md#process-memory-reclamation.
+ * Evidence: docs/measurements/2026-12-14-process-memory-retirement-admission.md.
  */
-export function deriveProcessMemoryRetirementAdmissionThresholds(
-  maxWorkers: number,
-  maxTotalBytes: number,
-): {
-  retirementAdmissionMemoryThreshold: number;
-  retirementAdmissionByteThreshold: number;
-} {
-  if (!Number.isSafeInteger(maxWorkers) || maxWorkers <= 0) {
-    throw new Error(`invalid process worker limit: ${maxWorkers}`);
-  }
-  if (!Number.isSafeInteger(maxTotalBytes) || maxTotalBytes <= 0) {
-    throw new Error(
-      `invalid process memory admission byte budget: ${maxTotalBytes}`,
-    );
-  }
-  return {
-    retirementAdmissionMemoryThreshold: Math.max(
-      4,
-      Math.min(32, maxWorkers * 2),
-    ),
-    retirementAdmissionByteThreshold: Math.min(
-      maxTotalBytes,
-      DEFAULT_RETIREMENT_ADMISSION_BYTE_THRESHOLD_CAP,
-    ),
-  };
+export const RETIREMENT_ADMISSION_MEMORY_THRESHOLD = 16;
+
+/**
+ * How long a refused process-memory construction keeps retrying while
+ * retired memories await collection, and how long it waits between tries
+ * when no collection is observed sooner.
+ *
+ * WHY: an engine refuses construction when live plus uncollected memories
+ * reach its limit; WebKit's pool limit is near ordinary process counts. A
+ * refusal caused by retired memories clears once the collector runs, which
+ * no API can request or report promptly, so the allocator waits for an
+ * observed finalization or 50 ms and tries again. On WebKit this backs up
+ * BrowserProcessMemoryFactory's owner-realm retry, which clears refusals
+ * that collecting the kernel realm alone can fix. 5 s is a deadline, not a
+ * guarantee: docs/browser-support.md#process-memory-reclamation.
+ */
+const ENGINE_REFUSAL_RETRY_DEADLINE_MS = 5_000;
+const ENGINE_REFUSAL_RETRY_INTERVAL_MS = 50;
+
+/**
+ * Whether a `WebAssembly.Memory` constructor failure is the engine refusing
+ * to reserve memory. JavaScriptCore and V8 throw `RangeError`;
+ * SpiderMonkey throws the string "out of memory" at its buffer limit.
+ */
+export function isEngineMemoryRefusal(error: unknown): boolean {
+  return error instanceof RangeError
+    || (error !== null && typeof error !== "object" && typeof error !== "function");
 }
 
 /**
@@ -637,6 +646,23 @@ export class ProcessMemoryCapacityError extends Error {
   }
 }
 
+/**
+ * The engine refused to construct process memory. ENOMEM unless retired
+ * memories await collection, in which case the allocator retries.
+ */
+export class ProcessMemoryEngineRefusalError extends ProcessMemoryCapacityError {
+  constructor(
+    message: string,
+    requestedBytes: number,
+    chargedBytes: number,
+    maxTotalBytes: number,
+    options?: ErrorOptions,
+  ) {
+    super(message, requestedBytes, chargedBytes, maxTotalBytes, options);
+    this.name = "ProcessMemoryEngineRefusalError";
+  }
+}
+
 export class ProcessMemoryRetirementBacklogError extends Error {
   readonly errno = 11; // EAGAIN
   readonly requestedBytes: number;
@@ -652,8 +678,9 @@ export class ProcessMemoryRetirementBacklogError extends Error {
     pendingRetiredBytes: number,
     retirementAdmissionMemoryThreshold: number,
     retirementAdmissionByteThreshold: number,
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, options);
     this.name = "ProcessMemoryRetirementBacklogError";
     this.requestedBytes = requestedBytes;
     this.pendingRetiredMemories = pendingRetiredMemories;
@@ -850,9 +877,10 @@ class OwnedProcessMemoryLease implements ProcessMemoryLease {
  * A bounded FinalizationRegistry ledger records observed Memory/buffer/view
  * wrappers without retaining them. It is telemetry, not ownership authority:
  * callbacks may be arbitrarily late or absent, so capacity never depends on
- * finalization. A short independently configured retirement threshold instead
- * slows later allocations after a burst without making a delayed callback a
- * permanent process-creation failure. It does not cap already-live retirements.
+ * finalization. A short retirement threshold instead paces later
+ * allocations after a burst without making a delayed callback a permanent
+ * process-creation failure. It does not cap already-live retirements.
+ * Finalization only shortens the wait after an engine refuses construction.
  */
 export class ProcessMemoryAllocator {
   private readonly records = new Map<number, ProcessMemoryRecord>();
@@ -883,6 +911,7 @@ export class ProcessMemoryAllocator {
   private retirementBacklogBytes = 0;
   private retirementTelemetryRecords = 0;
   private readonly retirementBacklogWaiters = new Set<() => void>();
+  private readonly collectionWaiters = new Set<() => void>();
   private nextAllocationId = 1;
   private nextTargetId = 1;
   private observedRetirements = 0;
@@ -907,7 +936,7 @@ export class ProcessMemoryAllocator {
     }
     this.retirementAdmissionMemoryThreshold =
       options.retirementAdmissionMemoryThreshold
-      ?? Math.max(1, Math.min(options.maxMemories, 8));
+      ?? RETIREMENT_ADMISSION_MEMORY_THRESHOLD;
     this.retirementAdmissionByteThreshold =
       options.retirementAdmissionByteThreshold
       ?? Math.min(
@@ -1016,34 +1045,28 @@ export class ProcessMemoryAllocator {
   }
 
   /**
-   * Wait through the allocator's short retirement admission gate.
+   * Allocate fresh process memory, waiting through the retirement gate and
+   * retrying engine refusals as `admitWhenAvailable` does.
    *
    * Healthy sequential churn should not surface the internal retirement
    * throttle as a guest errno. The bounded timeout preserves EAGAIN as a
    * truthful fallback if admission cannot recover.
    */
-  async acquireWhenAvailable(
+  acquireWhenAvailable(
     request: ProcessMemoryAllocationRequest,
     timeoutMs = Math.max(250, this.retirementBackpressureMs * 4),
   ): Promise<ProcessMemoryLease> {
-    const deadline = Date.now() + timeoutMs;
-    for (;;) {
-      try {
-        return this.options.createMemoryAsync
-          ? await this.acquireAsynchronously(request)
-          : this.acquire(request);
-      } catch (error) {
-        if (!(error instanceof ProcessMemoryRetirementBacklogError)) {
-          throw error;
-        }
-        const remainingMs = deadline - Date.now();
-        if (remainingMs <= 0) throw error;
-        await this.waitForRetirementBacklogCapacity(
-          error.requestedBytes,
-          remainingMs,
-        );
-      }
-    }
+    this.validateRequest(request);
+    // The first attempt admits before this returns, so a concurrent
+    // creator already sees its charge.
+    return this.retryAdmission(
+      request.initialPages * WASM_PAGE_SIZE,
+      () => this.options.createMemoryAsync
+        ? this.acquireAsynchronously(request)
+        : this.acquire(request),
+      timeoutMs,
+      false,
+    );
   }
 
   async waitForRetirementBacklogCapacity(
@@ -1094,29 +1117,104 @@ export class ProcessMemoryAllocator {
    * so its admission throws and a build's shell reports "Cannot fork".
    * `admit` runs with no yield after each wait, and runs whole again on a
    * retry, so a fork re-checks its parent generation each time.
+   *
+   * When the engine refuses to construct the memory, `admit` runs again
+   * after the next observed collection or 50 ms, for up to 5 s, as long as
+   * retired memories still await collection. If none do, the live memories
+   * alone reach the engine's limit and the refusal is ENOMEM at once. If some
+   * still do at the deadline, the failure is EAGAIN.
    */
-  async admitWhenAvailable<T>(
+  admitWhenAvailable<T>(
     requestedBytes: number,
     admit: () => T | Promise<T>,
     timeoutMs = Math.max(250, this.retirementBackpressureMs * 4),
   ): Promise<T> {
-    const deadline = Date.now() + timeoutMs;
-    for (;;) {
-      await this.waitForRetirementBacklogCapacity(
-        requestedBytes,
-        Math.max(0, deadline - Date.now()),
-      );
+    return this.retryAdmission(requestedBytes, admit, timeoutMs, true);
+  }
+
+  private async retryAdmission<T>(
+    requestedBytes: number,
+    admit: () => T | Promise<T>,
+    timeoutMs: number,
+    waitFirst: boolean,
+  ): Promise<T> {
+    const start = Date.now();
+    let gateDeadline = start + timeoutMs;
+    const refusalDeadline = start + ENGINE_REFUSAL_RETRY_DEADLINE_MS;
+    for (let attempt = 0; ; attempt += 1) {
+      if (waitFirst || attempt > 0) {
+        await this.waitForRetirementBacklogCapacity(
+          requestedBytes,
+          Math.max(0, gateDeadline - Date.now()),
+        );
+      }
       try {
         return await admit();
       } catch (error) {
-        if (
-          !(error instanceof ProcessMemoryRetirementBacklogError)
-          || Date.now() >= deadline
-        ) {
-          throw error;
+        if (error instanceof ProcessMemoryRetirementBacklogError) {
+          if (Date.now() >= gateDeadline) throw error;
+          continue;
         }
+        if (!(error instanceof ProcessMemoryEngineRefusalError)) throw error;
+        await this.waitAfterEngineRefusal(error, refusalDeadline);
+        // Time spent waiting for collection is not time the gate refused.
+        gateDeadline = Math.max(gateDeadline, Date.now() + timeoutMs);
       }
     }
+  }
+
+  /**
+   * Wait for a refused construction to be worth retrying, or throw the
+   * errno that describes why it is not.
+   */
+  private async waitAfterEngineRefusal(
+    refusal: ProcessMemoryEngineRefusalError,
+    deadline: number,
+  ): Promise<void> {
+    const uncollected = this.uncollectedRetirements();
+    if (uncollected.memories === 0) throw refusal;
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      throw new ProcessMemoryRetirementBacklogError(
+        "Engine refused process memory while retired memories await collection",
+        refusal.requestedBytes,
+        uncollected.memories,
+        uncollected.bytes,
+        this.retirementAdmissionMemoryThreshold,
+        this.retirementAdmissionByteThreshold,
+        { cause: refusal },
+      );
+    }
+    let wake!: () => void;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await new Promise<void>((resolve) => {
+        wake = resolve;
+        this.collectionWaiters.add(resolve);
+        timer = setTimeout(
+          resolve,
+          Math.min(ENGINE_REFUSAL_RETRY_INTERVAL_MS, remainingMs),
+        );
+      });
+    } finally {
+      this.collectionWaiters.delete(wake);
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Retired memories not yet reported collected. Records evicted from the
+   * bounded telemetry ledger are older than any kept, so they are left out.
+   */
+  private uncollectedRetirements(): { memories: number; bytes: number } {
+    let memories = 0;
+    let bytes = 0;
+    for (const record of this.records.values()) {
+      if (record.state !== "retiring" || record.finalizationObserved) continue;
+      memories += 1;
+      bytes = this.safeAdd(bytes, record.accountedBytes);
+    }
+    return { memories, bytes };
   }
 
   private admitAllocation(
@@ -1323,6 +1421,7 @@ export class ProcessMemoryAllocator {
     this.retirementBacklogBytes = 0;
     this.retirementTelemetryRecords = 0;
     this.notifyRetirementBacklogWaiters();
+    this.notifyCollectionWaiters();
   }
 
   getRetirementStats(): ProcessMemoryRetirementStats {
@@ -1424,10 +1523,12 @@ export class ProcessMemoryAllocator {
       byteLength: record.accountedBytes,
       trackedTargets: record.pendingTargets.size,
     });
-    // WHY: same-turn fork/exec churn can allocate new native Shared Wasm
-    // backings faster than engines retire detached generations. This short,
-    // separately bounded window provides backpressure without making optional
-    // FinalizationRegistry delivery a permanent admission prerequisite.
+    // WHY: fork/exec churn can create memories faster than the engine
+    // collects retired ones, and no API frees one sooner. Counting each
+    // retirement for a fixed window paces turnover; see
+    // RETIREMENT_ADMISSION_MEMORY_THRESHOLD. A timer, not finalization, ends
+    // the window, so late or absent FinalizationRegistry callbacks never
+    // block admission for good.
     const allocationId = record.allocationId;
     record.retirementBackpressureTimer = setTimeout(() => {
       this.releaseRetirementBackpressure(allocationId);
@@ -1540,9 +1641,11 @@ export class ProcessMemoryAllocator {
   }
 
   private rethrowNativeConstructionFailure(error: unknown, requestedBytes: number): never {
-    if (error instanceof RangeError) {
-      throw new ProcessMemoryCapacityError(
-        `Native process memory construction failed: ${error.message}`,
+    if (isEngineMemoryRefusal(error)) {
+      throw new ProcessMemoryEngineRefusalError(
+        `Native process memory construction failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
         requestedBytes,
         this.liveBytes,
         this.options.maxTotalBytes,
@@ -1615,6 +1718,7 @@ export class ProcessMemoryAllocator {
     }
     record.finalizationObserved = true;
     this.observedFinalizations += 1;
+    this.notifyCollectionWaiters();
     if (!record.retirementBackpressureActive) {
       this.removeRetirementRecord(record);
     }
@@ -1689,6 +1793,11 @@ export class ProcessMemoryAllocator {
   private notifyRetirementBacklogWaiters(): void {
     for (const wake of this.retirementBacklogWaiters) wake();
     this.retirementBacklogWaiters.clear();
+  }
+
+  private notifyCollectionWaiters(): void {
+    for (const wake of this.collectionWaiters) wake();
+    this.collectionWaiters.clear();
   }
 
   private safeAdd(left: number, right: number): number {

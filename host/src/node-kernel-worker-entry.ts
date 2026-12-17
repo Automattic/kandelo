@@ -167,7 +167,6 @@ import {
   computeProcessMemoryLayout,
   createProcessMemoryRetirementPressureHook,
   DEFAULT_PROCESS_THREAD_SLOTS,
-  deriveProcessMemoryRetirementAdmissionThresholds,
   FORK_SAVE_BUFFER_SIZE,
   ProcessMemoryCapacityError,
   ProcessMemoryAllocator,
@@ -1186,10 +1185,6 @@ async function handleInit(msg: InitMessage) {
       Math.floor(msg.config.maxProcessMemoryBytes / WASM_PAGE_SIZE),
     ),
     maxTotalBytes: msg.config.maxProcessMemoryBytes,
-    ...deriveProcessMemoryRetirementAdmissionThresholds(
-      msg.config.maxWorkers,
-      msg.config.maxProcessMemoryBytes,
-    ),
     retirementPressureHook: processMemoryRetirementPressureHook,
     forkCopy: msg.config.forkCopy,
   });
