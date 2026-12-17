@@ -8064,9 +8064,6 @@ mod tests {
                     target: "mariadb-vfs64",
                 },
             ),
-            ("build_erlang_vfs", Expectation::DormantOrExcluded("erlang-vfs")),
-            ("build_python_vfs", Expectation::DormantOrExcluded("python-vfs")),
-            ("build_perl_vfs", Expectation::DormantOrExcluded("perl-vfs")),
             ("build_redis_vfs", Expectation::FoldedProduct("browser-redis")),
             // texlive-vfs has no `[[products]]`/`[[packages]]` entry AND no
             // manifest under images/vfs/products at all (unlike the other
@@ -8116,7 +8113,7 @@ mod tests {
         // different, more fundamental reason: no manifest, no product/package
         // declaration, and its bash builder has a host-tool-availability
         // skip that isn't itself expressible as a manifest dependency).
-        for id in ["browser-mariadb-wasm32", "browser-mariadb-wasm64", "browser-erlang", "browser-python", "browser-perl", "browser-redis"] {
+        for id in ["browser-mariadb-wasm32", "browser-mariadb-wasm64", "browser-redis"] {
             let manifest = repo.join("images/vfs/products").join(format!("{id}.toml"));
             assert!(manifest.is_file(), "expected product manifest at {}", manifest.display());
         }

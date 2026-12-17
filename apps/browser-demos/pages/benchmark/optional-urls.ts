@@ -10,12 +10,6 @@
 // (apps/browser-demos/pages/benchmark/optional-urls.ts). Vite normalizes glob
 // result keys, so callers must use the same relative strings declared here.
 export const OPTIONAL_URLS = {
-  ...import.meta.glob("../../../../packages/registry/erlang/bin/beam.wasm", {
-    query: "?url", import: "default",
-  }),
-  ...import.meta.glob("../../../../packages/registry/erlang/beam.wasm", {
-    query: "?url", import: "default",
-  }),
   ...import.meta.glob("../../../../packages/registry/nginx/nginx.wasm", {
     query: "?url", import: "default",
   }),
@@ -86,15 +80,6 @@ export const OPTIONAL_URLS = {
     query: "?url", import: "default",
   }),
   ...import.meta.glob("../../../../packages/registry/mariadb/mariadb-install-64/share/mysql/mysql_system_tables_data.sql", {
-    query: "?url", import: "default",
-  }),
-  ...import.meta.glob("../../../../local-binaries/programs/wasm32/erlang-vfs.kandelo-disk", {
-    query: "?url", import: "default",
-  }),
-  ...import.meta.glob("../../../../binaries/programs/wasm32/erlang-vfs.kandelo-disk", {
-    query: "?url", import: "default",
-  }),
-  ...import.meta.glob("../../public/erlang.kandelo-disk", {
     query: "?url", import: "default",
   }),
   ...import.meta.glob("../../../../local-binaries/programs/wasm32/wordpress.kandelo-disk", {

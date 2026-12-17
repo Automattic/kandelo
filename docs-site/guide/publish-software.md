@@ -66,12 +66,12 @@ other consumers.
   "source_id": "my-software",
   "entries": [
     {
-      "id": "python-vfs",
-      "title": "Python VFS",
-      "description": "CPython with the standard library in a VFS image.",
+      "id": "my-tool",
+      "title": "My Tool",
+      "description": "My tool and the runtime it needs, in a disk image.",
       "packages": [
-        { "name": "cpython", "version": "3.13.3" },
-        { "name": "python-vfs", "version": "0.1.0" }
+        { "name": "my-runtime", "version": "1.0.0" },
+        { "name": "my-tool", "version": "0.1.0" }
       ]
     }
   ]

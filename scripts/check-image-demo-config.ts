@@ -180,7 +180,6 @@ export const SINGLE_SOURCE_IMAGE_ARTIFACTS: Record<string, string> = {
   "packages/registry/wordpress/wordpress-demo.json": "programs/wasm32/wordpress.kandelo-disk",
   "packages/registry/wordpress/lamp-demo.json": "programs/wasm32/lamp.kandelo-disk",
   "packages/registry/ruby/ruby-todo-demo.json": "programs/wasm32/ruby-todo-vfs.kandelo-disk",
-  "packages/registry/python-vfs/python-demo.json": "programs/wasm32/python.kandelo-disk",
 };
 
 const O_RDONLY = 0;

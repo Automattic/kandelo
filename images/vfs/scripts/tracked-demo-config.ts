@@ -75,5 +75,4 @@ export const TRACKED_DEMO_CONFIG_SOURCES = [
   "packages/registry/wordpress/wordpress-demo.json",
   "packages/registry/wordpress/lamp-demo.json",
   "packages/registry/ruby/ruby-todo-demo.json",
-  "packages/registry/python-vfs/python-demo.json",
 ] as const;

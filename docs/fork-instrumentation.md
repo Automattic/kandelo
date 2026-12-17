@@ -2994,8 +2994,8 @@ is a stress-fixture result rather than a general package-size estimate.
 
 Performance comparisons must use the fork-heavy benchmark suites with
 `npx tsx benchmarks/run.ts --rounds=3` on both the Node.js and browser hosts.
-The suites that exercise fork meaningfully are `wordpress`, `erlang-ring`,
-and `process-lifecycle`. Do not infer a regression percentage from the
+The suites that exercise fork meaningfully are `wordpress` and
+`process-lifecycle`. Do not infer a regression percentage from the
 structural costs above.
 
 For the concrete numbers landed by the Phase 7 rollout PR, see Task 15 of

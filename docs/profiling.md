@@ -236,7 +236,6 @@ Some suites require additional binaries:
 | `syscall-io` | Base sysroot + benchmark programs |
 | `process-lifecycle` | Base sysroot + benchmark programs |
 | `spawn-scratch` | Benchmark programs; supplies both executables and uses an empty VFS |
-| `erlang-ring` | Pre-built Erlang binary |
 | `wordpress` | PHP and unpacked WordPress for Node; the WordPress VFS image for browser |
 | `mariadb-aria`, `mariadb-innodb` | wasm32 MariaDB programs; MariaDB VFS image for browser |
 | `mariadb-aria-64`, `mariadb-innodb-64` | wasm64 MariaDB programs; wasm64 MariaDB VFS image for browser |
@@ -465,28 +464,6 @@ because WebAssembly memory grows monotonically and cannot shrink. The kernel
 reads each spawn request straight from the caller's memory (ABI 51), so there
 is no retained spawn scratch to report. These are properties of the measured implementation, not a general
 claim that a final sample can substitute for peak-memory instrumentation.
-
-#### erlang-ring
-
-Runs the Erlang/OTP BEAM VM, spawning 1000 lightweight processes in a ring topology and passing a token around 100 times.
-
-| Metric | Unit | What it measures |
-|--------|------|------------------|
-| `total_ms` | ms | Wall-clock time for full ring completion |
-| `messages_per_sec` | msg/s | Total messages (100,000) / elapsed seconds |
-
-**Prerequisites:**
-
-| Component | Path | Build command |
-|-----------|------|---------------|
-| BEAM VM | `packages/registry/erlang/bin/beam.wasm` | `scripts/dev-shell.sh bash packages/registry/erlang/build-erlang.sh` |
-| OTP libraries | `packages/registry/erlang/erlang-install/` | (built by same script) |
-| Ring program | `packages/registry/erlang/demo/ring.beam` | (included in repo) |
-
-Build requirements: Erlang/OTP 28 and the `wasm32posix-cc` SDK supplied through
-the declared development shell. If a required tool is absent there, report the
-block and update the declared environment rather than substituting an
-undeclared host binary for validation.
 
 #### wordpress
 
