@@ -1268,6 +1268,87 @@ describe("KernelEntryGate", () => {
     expect(marker).not.toHaveBeenCalled();
   });
 
+  it("defers a void ingress while a process Worker holds the kernel lock", async () => {
+    const gate = new KernelEntryGate();
+    let free = false;
+    let release!: () => void;
+    const events: string[] = [];
+    gate.setKernelLock({
+      enter: () => { events.push("enter"); },
+      exit: () => { events.push("exit"); },
+      tryEnter: () => { events.push(free ? "try:taken" : "try:busy"); return free; },
+      waitForRelease: () => new Promise<void>((resolve) => { release = resolve; }),
+    });
+    const order: string[] = [];
+    expect(gate.runOrDeferVoidIngress("first", () => { order.push("first"); return undefined; })).toBe(true);
+    expect(gate.runOrDeferVoidIngress("second", () => { order.push("second"); return undefined; })).toBe(true);
+    expect(order).toEqual([]);
+    expect(events).toEqual(["try:busy"]);
+    // Still busy at the first retry: the head goes back, order is kept.
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(order).toEqual([]);
+    free = true;
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(order).toEqual(["first", "second"]);
+    expect(events.filter((e) => e === "enter")).toEqual([]);
+    expect(events.filter((e) => e === "exit").length).toBe(2);
+  });
+
+  it("rejects a run-or-reject ingress on a busy kernel lock without retaining it", async () => {
+    // Callers that check the gate first treat true as "did not run" and
+    // retry. A queued operation would also run later: a fork child was
+    // registered twice this way.
+    const gate = new KernelEntryGate();
+    const events: string[] = [];
+    let release: (() => void) | undefined;
+    gate.setKernelLock({
+      enter: () => { events.push("enter"); },
+      exit: () => { events.push("exit"); },
+      tryEnter: () => { events.push("try"); return false; },
+      waitForRelease: () => new Promise<void>((resolve) => { release = resolve; }),
+    });
+    let runs = 0;
+    const operation = () => { runs++; return undefined; };
+    expect(gate.runOrDeferVoidIngress("register", operation, undefined, "reject")).toBe(true);
+    expect(events).toEqual(["try"]);
+    expect(release).toBeUndefined();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(runs).toBe(0);
+    // Nothing was queued, so an ordinary ingress still runs at once.
+    events.length = 0;
+    expect(gate.runImmediateVoidIngress("next", () => { events.push("next"); return undefined; })).toBeUndefined();
+    expect(events).toEqual(["enter", "next", "exit"]);
+    expect(runs).toBe(0);
+  });
+
+  it("rejects a run-or-reject ingress while the gate is owned without retaining it", async () => {
+    const gate = new KernelEntryGate();
+    let inner: boolean | undefined;
+    let runs = 0;
+    gate.runImmediateVoidIngress("outer", () => {
+      inner = gate.runOrDeferVoidIngress("register", () => { runs++; return undefined; }, undefined, "reject");
+      return undefined;
+    });
+    expect(inner).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(runs).toBe(0);
+  });
+
+  it("takes the kernel lock blocking for an immediate void ingress", () => {
+    const gate = new KernelEntryGate();
+    const events: string[] = [];
+    gate.setKernelLock({
+      enter: () => { events.push("enter"); },
+      exit: () => { events.push("exit"); },
+      tryEnter: () => { events.push("try"); return false; },
+      waitForRelease: () => new Promise<void>(() => {}),
+    });
+    gate.runImmediateVoidIngress("now", () => undefined);
+    expect(events).toEqual(["enter", "exit"]);
+  });
+
   it("accepts only gate-issued scopes, which expose no forgeable state", () => {
     type Scope = Parameters<typeof invokeKernelEntryScopedOperation>[0];
     const gate = new KernelEntryGate();

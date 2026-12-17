@@ -11,8 +11,11 @@ with the `direct-entry` cargo feature (`crates/kernel`, which enables the
 `runtime-core` feature of the same name). Shipped kernels are built without it.
 `lock-order` adds the lock-order checker described below.
 
-This page describes the kernel side: `crates/kernel/src/wasm_api/direct.rs`,
-`crates/runtime-core/src/kernel_sync/` and `crates/runtime-core/src/sleepq.rs`.
+The kernel side is `crates/kernel/src/wasm_api/direct.rs`,
+`crates/runtime-core/src/kernel_sync/` and `crates/runtime-core/src/sleepq.rs`;
+the host side is `host/src/direct/` and the in-thread kernel parts of
+`host/src/kernel-worker.ts`, `host/src/kernel-entry-gate.ts` and
+`host/src/kernel.ts`.
 
 ## Request path
 
@@ -172,6 +175,74 @@ process Worker adds is the instance itself: on Node, 0.3–0.7 MiB with nothing
 running, plus the per-thread state above. With 100 processes the kernel's
 memory grew from 10.1 to 12.3 MiB.
 
+## Host side
+
+The host uses the direct path only when the kernel has the `direct-entry`
+exports and the program imports `kernel_direct_syscall`, which only programs
+linked with libc's direct glue do. No package ships that glue yet. On Node,
+`KANDELO_DIRECT_SYSCALLS=0` turns the path off.
+
+### Attaching a process Worker
+
+The kernel Worker hands each process Worker a `DirectKernelAttachment`: the
+kernel module, the kernel memory and an owner id for that exact Worker
+generation (a pid and its process memory). The program's
+`kernel_direct_syscall` import is a one-slot trampoline
+(`host/src/direct/trampoline.wat`). Its first call attaches:
+
+1. Instantiate the kernel module on the shared kernel memory, with a small
+   bridge module (`host/src/direct/bridge32.wat`) that copies between kernel
+   memory and this process's memory only, bounds-checked in Wasm.
+2. Take the kernel's boot area, run `kernel_direct_self_attach` on the boot
+   stack, then move the instance to the new descriptor's stack and TLS.
+3. Store the kernel's `kernel_direct_syscall` export in the trampoline's slot.
+
+Every later call goes from the program straight into the kernel instance with
+no JavaScript. The few host imports a direct entry can reach (the clock and
+random bytes) check their kernel destinations and answer `EFAULT` instead of
+throwing while the kernel lock is held. Only wasm32 processes outside
+shared-memory groups attach; pthread Workers do not.
+
+### The kernel Worker
+
+Every kernel entry from the kernel Worker takes the kernel lock too. To keep
+its event loop free while a process Worker holds the lock, the entry gate
+(`host/src/kernel-entry-gate.ts`) treats entries in three ways:
+
+- Entries that accept running later (channel handling, the doorbell, the
+  background step and other queued work) try the lock and, if it is busy,
+  go back to the gate's queue. The kernel Worker retries them when the lock
+  word changes (`Atomics.waitAsync`, 2 ms ticks).
+- Entries whose caller retries on its own (process registration, exec
+  commit, host pipe I/O, signal delivery and about 40 more) run now or are
+  rejected without being kept: a queued copy would also run later, so the
+  operation would run twice.
+- Immediate entries and calls that return a result take the lock blocking.
+
+When a direct call ends its process or leaves work for parked channel
+requests, it rings the doorbell, a word the kernel Worker waits on. The
+kernel Worker then runs the same termination and wakeup processing it runs
+after a channel call.
+
+The kernel Worker frees a generation's descriptors when that generation is
+retired, including an exec's superseded image. If the generation's thread
+still holds the lock (`kernel_direct_poison_if_holder`), the Worker died
+inside kernel code: the kernel Worker poisons the lock and fails the kernel
+instance with a message naming the process.
+
+### Stopping a Worker
+
+A Worker is never terminated while one of its threads holds the kernel lock.
+`terminateTrackedWorker` (both hosts) waits, at most 2 seconds, until the
+process holds no kernel lock before calling `terminate()`; if the bound
+passes, the dead-holder rule above fails the machine. A thread that traps
+inside kernel code poisons the lock first (`kernel_direct_poison_if_held`),
+then reports a kernel fault.
+
+`directSyscallCounts()` reports, per syscall, calls served directly and calls
+sent back to the channel; the Node kernel Worker prints them at shutdown with
+`KANDELO_MEMORY_REPORT=1`.
+
 ## Tests
 
 - `crates/runtime-core` unit tests with `--features direct-entry,lock-order`:
@@ -192,5 +263,7 @@ kernel variants; the PR check type-checks `runtime-core` with the features.
 - wasm64 processes and processes in shared-memory groups always use the
   channel.
 - Only process Workers attach. pthread Workers always use the channel.
+- No package links libc's direct glue yet, so nothing uses the path outside
+  experiments.
 - Rootfs file contents, host-backed mounts and host-backed descriptors
   (sockets, devices, host files) use the channel.

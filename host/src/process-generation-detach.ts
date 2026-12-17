@@ -98,7 +98,7 @@ export class ExactProcessGenerationDetachLedger<T extends object> {
     private readonly current: (pid: number) => T | undefined,
     private readonly removeCurrent: (pid: number, generation: T) => void,
     private readonly onReleased?: (
-      generation: T, observation: ProcessGenerationDetachObservation,
+      generation: T, observation: ProcessGenerationDetachObservation, pid: number,
     ) => void,
   ) {}
 
@@ -265,7 +265,7 @@ export class ExactProcessGenerationDetachLedger<T extends object> {
           leaseDisposition: pending.leaseDisposition,
           postCommitFailed: pending.postCommitFailed,
           detachDisposition: result.detachDisposition,
-        });
+        }, transaction.pid);
       } catch { /* observation cannot roll back committed ownership */ }
       return result;
     } catch (error) {

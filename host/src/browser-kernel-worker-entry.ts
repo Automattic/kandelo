@@ -518,6 +518,14 @@ async function terminateTrackedWorker(
 ): Promise<void> {
   intentionallyTerminated.add(worker as object);
   forkHostImportsByWorker.get(worker as object)?.close();
+  // Experimental in-thread kernel: never stop a Worker inside kernel code.
+  // Wait for its threads to leave the kernel lock first (bounded).
+  for (const [pid, info] of processes) {
+    if (info.worker === worker) {
+      await kernelWorker?.waitForDirectLockRelease(pid);
+      break;
+    }
+  }
   const teardown = (async () => {
     await worker.terminate().catch((error) => {
       console.warn(`[kernel-worker] Worker termination failed: ${String(error)}`);
@@ -594,7 +602,13 @@ const processGenerationDetaches =
       threadedProcessPids.delete(pid);
       ptyByPid.delete(pid);
     },
-    (generation, result) => generationObservations.retired(generation, result),
+    (generation, result, pid) => {
+      // Every exact generation ends here once its Worker is retired,
+      // including an exec's superseded image, which never reaches a kernel
+      // detach: free its in-thread kernel descriptors.
+      kernelWorker.releaseDirectGeneration(pid, generation.memory);
+      generationObservations.retired(generation, result);
+    },
   );
 
 async function detachExactProcessGeneration(options: {
@@ -1732,6 +1746,7 @@ async function handleSpawn(msg: Extract<MainToKernelMessage, { type: "spawn" }>)
       const initData: CentralizedWorkerInitMessage = {
         type: "centralized_init",
         realtimeClock: kernelWorker.getWorkerRealtimeClock(),
+        direct: kernelWorker.directAttachment(pid, pid, memory),
         statLeaseBinding: kernelWorker.createStatLeaseBinding(pid, memory, ptrWidth, programModule),
         pid,
         programBytes,
@@ -2267,6 +2282,7 @@ async function handleVfork(
     const childInitData: CentralizedWorkerInitMessage = {
       type: "centralized_init",
       realtimeClock: kernelWorker.getWorkerRealtimeClock(),
+      direct: kernelWorker.directAttachment(childPid, childPid, parentMemory),
       pid: childPid,
       programBytes: parentInfo.programBytes,
       programTemplateId: kernelWorker.wasmModules.programTemplateId(parentInfo.programBytes),
@@ -2678,6 +2694,7 @@ async function handleOrdinaryFork(
     const childInitData: CentralizedWorkerInitMessage = {
       type: "centralized_init",
       realtimeClock: kernelWorker.getWorkerRealtimeClock(),
+      direct: kernelWorker.directAttachment(childPid, childPid, childMemory),
       pid: childPid,
       programBytes: parentInfo.programBytes,
       programTemplateId: kernelWorker.wasmModules.programTemplateId(parentInfo.programBytes),
@@ -3098,6 +3115,7 @@ async function handleExec(
       const execInitData: CentralizedWorkerInitMessage = {
         type: "centralized_init",
         realtimeClock: kernelWorker.getWorkerRealtimeClock(),
+        direct: kernelWorker.directAttachment(pid, pid, newMemory),
         statLeaseBinding: kernelWorker.createStatLeaseBinding(pid, newMemory, ptrWidth, programModule),
         pid,
         startupPermit,
@@ -3866,6 +3884,7 @@ async function handlePosixSpawn(
     const initData: CentralizedWorkerInitMessage = {
       type: "centralized_init",
       realtimeClock: kernelWorker.getWorkerRealtimeClock(),
+      direct: kernelWorker.directAttachment(childPid, childPid, newMemory),
       pid: childPid,
       programBytes,
       programTemplateId: kernelWorker.wasmModules.programTemplateId(programBytes),
