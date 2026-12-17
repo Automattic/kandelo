@@ -1778,12 +1778,13 @@ rollout.
 ### Default search directories
 
 Inside Kandelo, `cc` and `c++` search `/usr/local/include` and
-`/usr/local/lib` without being asked, as compilers on Linux and macOS do, so a
-program builds against what `make install` or Homebrew put under
-`/usr/local` with no `-I` or `-L`. On Linux, clang and GCC search
-`/usr/local/include` before `/usr/include`, and Homebrew relies on that:
-it passes no `-I` or `-L` for its `/usr/local` prefix. The headers are
-system headers, as with `-isystem`, so warnings in them stay quiet.
+`/usr/local/lib` without being asked, as compilers on macOS and Linux do,
+so a program builds against what `make install` or Homebrew put under
+`/usr/local` with no `-I` or `-L`. `/usr/local` is where Kandelo's locally
+installed software goes ([Filesystem layout](filesystem-layout.md)), and
+software installed there counts on the compiler finding it: Homebrew
+passes no `-I` or `-L` for its `/usr/local` prefix. The headers are system
+headers, as with `-isystem`, so warnings in them stay quiet.
 `cc -v -E -x c /dev/null` shows the order:
 
 ```
@@ -1803,27 +1804,26 @@ otherwise search them after every `-isystem` directory. A link passes
 `-L/usr/local/lib` after the caller's `-L` directories, so wasm-ld searches
 it before the sysroot's `lib`.
 
-That library order differs from Linux and macOS, which search
-`/usr/local/lib` after the system's libraries though they search
-`/usr/local/include` first. A library installed in both places then
-compiles against the `/usr/local` header and links the system's library.
-There, the dynamic loader, which picks the library a program runs with, or
-Homebrew's keg-only formulae, which keep such libraries out of
-`/usr/local`, keep that from mattering. Kandelo links statically, so the
-library linked is the one the program runs, and Homebrew applies its
-macOS keg-only reasons only on macOS. Homebrew's libxcrypt, for one,
-installs `crypt.h` and `libcrypt.a` into `/usr/local` beside the sysroot's
-own, and the two declare different `struct crypt_data` layouts. Kandelo
-searches both `/usr/local` directories first, so a program's header and
-library come from the same install.
+Libraries come from `/usr/local` first, as headers do, so a program's
+header and library come from the same install. macOS and Linux search
+`/usr/local/lib` after their own libraries, though they search
+`/usr/local/include` first, so a library installed in both places can
+compile against the `/usr/local` header and link the system's library.
+There, the dynamic loader, which chooses the library a program runs with,
+and Homebrew's keg-only formulae, which keep such libraries out of
+`/usr/local` on macOS, keep that from mattering. Kandelo links statically,
+so the library linked is the one the program runs, and Homebrew applies
+its macOS keg-only reasons only on macOS. On Kandelo, libxcrypt, for one,
+installs `crypt.h` and `libcrypt.a` into `/usr/local` beside the
+sysroot's own, and the two declare different `struct crypt_data` layouts.
 
 `-nostdinc` and `-nostdlibinc` leave out `/usr/local/include`, as they
 leave out clang's own directories. `-nostdlib` and `-nodefaultlibs` keep
 `/usr/local/lib`, as clang keeps the sysroot's `lib` with them: they leave
 out libraries, not directories. A caller who chooses the C++ headers
 (`-nostdinc++`, another `-stdlib=`, or `-stdlib++-isystem`) keeps clang's
-own handling of them. `cc -print-search-dirs` lists clang's directories
-only, as on Linux, so it shows neither `/usr/local` directory.
+own handling of them. `cc -print-search-dirs` lists clang's own
+directories only, so it shows neither `/usr/local` directory.
 
 Only a build for Kandelo searches them: the driver inside Kandelo, and the
 build machine's driver when it [runs a guest's tool

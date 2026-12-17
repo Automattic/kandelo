@@ -634,7 +634,7 @@ fn links_cxx_runtime(language: Language, filtered: &[String]) -> bool {
 }
 
 /// The guest's local header directory (`toolchain::LocalDirs`), searched
-/// as clang searches its own default directories on Linux: after the
+/// as clang searches its own default directories: after the
 /// caller's `-I` and `-isystem` directories, as a system directory, and
 /// before the sysroot's headers. Clang's own directories follow it, in
 /// their usual order. `-nostdinc` and `-nostdlibinc` leave it out, as they
@@ -957,9 +957,9 @@ fn build_clang_args_internal(
         // The guest's local libraries (`toolchain::LocalDirs`), after every
         // `-L` the caller gave, so clang passes it to wasm-ld after them and
         // before the sysroot's `lib`, as its headers come before the
-        // sysroot's (see `toolchain::LocalDirs` for why this differs from
-        // Linux and macOS). Like clang's own directory, it stays
-        // with `-nostdlib`, which leaves out libraries, not directories.
+        // sysroot's (see `toolchain::LocalDirs` for why). Like clang's own
+        // directory, it stays with `-nostdlib`, which leaves out libraries,
+        // not directories.
         if let Some(lib) = &toolchain.local_dirs.lib {
             args.push(format!("-L{lib}"));
         }

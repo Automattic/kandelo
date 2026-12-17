@@ -43,21 +43,17 @@ pub const GUEST_LOCAL_LIB_DIR: &str = "/usr/local/lib";
 /// and `/usr/local/lib`: after the caller's `-I`, `-isystem` and `-L`
 /// directories and before the sysroot's, the headers as system headers.
 ///
-/// WHY the libraries before the sysroot's: Linux and macOS search
-/// `/usr/local/lib` after the system's libraries, though they search
-/// `/usr/local/include` before the system's headers. A library in both
-/// places then compiles against the `/usr/local` header and links the
-/// system's library. There, the dynamic loader or keg-only formulae keep
-/// that from mattering. Kandelo links statically, so the library linked is
-/// the one the program runs, and Homebrew's macOS-only keg-only reasons
-/// don't apply here, so libxcrypt installs `crypt.h` and `libcrypt.a` into
-/// `/usr/local` beside the sysroot's own. Searching both `/usr/local`
-/// directories first keeps a program's header and library from the same
-/// install.
+/// WHY the libraries before the sysroot's, as the headers are: a program's
+/// header and library then come from the same install. macOS and Linux
+/// search `/usr/local/lib` after their own libraries, and their dynamic
+/// loaders choose again when a program runs. Kandelo links statically, so
+/// the library linked is the one the program runs. Homebrew's macOS-only
+/// keg-only reasons don't apply here, so libxcrypt installs `crypt.h` and
+/// `libcrypt.a` into `/usr/local` beside the sysroot's own, with a
+/// different `struct crypt_data`.
 ///
 /// WHY only for the guest: the directories belong to the system the
-/// compiler runs on. Inside Kandelo that is the guest, as on Linux, where
-/// clang and GCC search `/usr/local/include` before `/usr/include`. A cross
+/// compiler runs on. Inside Kandelo that is the guest. A cross
 /// build on the build machine builds for another system, so it must not
 /// search the build machine's `/usr/local`; it searches neither. The build
 /// machine's driver serving a delegated guest call (`crate::delegate`)
