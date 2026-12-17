@@ -56,7 +56,7 @@ parsed from the exact bytes it compiled (`readWasmImportDescriptors` and
 and `wasmModuleExports` answer from that map and fall back to the native API
 only for a module without registered bytes. Introduced in 8bc2046b88
 ("Host: Reflect ABI 43 modules from admitted bytes"); the kernel worker's
-compile cache registers its modules from c384bcc6a4.
+compile cache now registers its modules too.
 
 Tagged sites:
 
@@ -67,8 +67,8 @@ Tagged sites:
   module, each archived `dlopen` activation and each thread's module.
 - `host/src/dylink.ts`: side modules register their compiled bytes, and
   `dylinkActivationOwnerRole` and `dylinkRefusesMapping` read a program's
-  imports through the registry. Those two checks were added in
-  4bfbc74945 (#1884) with direct `WebAssembly.Module.imports()` calls. On
+  imports through the registry. Those two checks were added in #1884
+  with direct `WebAssembly.Module.imports()` calls. On
   an affected Safari, every fork-instrumented program then failed to start
   with this TypeError, which is how the 2026-12-17 user report arose.
 - `host/src/fork-module-state.ts`: reads fork imports through the registry.
