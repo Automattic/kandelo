@@ -75,7 +75,24 @@ if [ -n "${ROOTFS_ABI_SNAPSHOT_SHA256:-}" ] &&
     exit 2
 fi
 
-PKG_MANIFEST="${ROOTFS_PACKAGE_MANIFEST:-target/rootfs-packages.kandelo-manifest}"
+# The fragment and its handoff files are read by `xtask vfs-image
+# prepare-rootfs`, which takes only exact canonical paths. Resolve a relative
+# path against the checkout, as the default is, and canonicalize its
+# directory, which may sit behind a symlink such as macOS's /tmp.
+canonical_path() {
+    local path="$1"
+    case "$path" in
+        /*) ;;
+        *) path="$REPO_ROOT/$path" ;;
+    esac
+    mkdir -p "$(dirname "$path")"
+    printf '%s/%s\n' "$(cd "$(dirname "$path")" && pwd -P)" "$(basename "$path")"
+}
+
+PKG_MANIFEST="$(canonical_path "${ROOTFS_PACKAGE_MANIFEST:-target/rootfs-packages.kandelo-manifest}")"
+if [ -n "${ROOTFS_ORIGINAL_INPUTS:-}" ]; then
+    ROOTFS_ORIGINAL_INPUTS="$(canonical_path "$ROOTFS_ORIGINAL_INPUTS")"
+fi
 ROOTFS_SAB_SIZE="${ROOTFS_SAB_SIZE:-16777216}"
 ROOTFS_MAX_SIZE="${ROOTFS_MAX_SIZE:-536870912}"
 ROOTFS_PACKAGES="${ROOTFS_PACKAGES_CONFIG:-images/rootfs/packages.kandelo-manifest}"
