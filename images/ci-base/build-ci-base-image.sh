@@ -38,6 +38,7 @@ GUEST_PACKAGES=(
   gcc-aliases                                            # gcc as clang, as on macOS
   git curl ruby-browser-bundle perl-browser-bundle       # Homebrew itself
   tar gzip bzip2 xz                                      # bottles and sources
+  unzip                                                  # brew pr-pull's CI artifacts
   autoconf autoconf-archive automake libtool gettext pkgconf texinfo  # formula builds
   which                                                  # setup-homebrew
 )
