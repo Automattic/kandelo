@@ -15,7 +15,7 @@ import { recordStorage, type StorageEvent } from "./kifs-power-loss";
 const { directory, identity, kernelPath, action, traceStorage, forwardAcknowledgements, pauseBoundary, orderAddon } = workerData;
 const image = NodeImageReader.open(join(directory, "base.img"), undefined, true);
 const worker = new CentralizedKernelWorker(
-  { maxWorkers: 1, dataBufferSize: 65536, useSharedMemory: true, kernelMaxPages: 1024 }, new NodePlatformIO(),
+  { dataBufferSize: 65536, useSharedMemory: true, kernelMaxPages: 1024 }, new NodePlatformIO(),
 );
 try {
   configureRootfsOverlayFromImage(worker, {

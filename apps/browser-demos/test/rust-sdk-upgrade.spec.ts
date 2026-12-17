@@ -88,7 +88,7 @@ test("real SDK replacement invalidates Cargo caches and remains fresh across OPF
           import(options.fixtureModule),
         ]);
         const createHost = () =>
-          new BrowserKernel({ kernelOwnedFs: true, maxWorkers: 8 });
+          new BrowserKernel({ kernelOwnedFs: true, maxTotalProcessMemoryBytes: 8 * 1024 ** 3 });
         console.info("[SDK upgrade storage before]", JSON.stringify(await navigator.storage.estimate()));
         let host = createHost();
         const name = `rust-sdk-upgrade-${crypto.randomUUID()}`;

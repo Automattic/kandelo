@@ -15,7 +15,7 @@ describe("fork churn", () => {
     const result = await runCentralizedProgram({
       programPath: join(__dirname, "fixtures/fork-churn.wasm"),
       argv: ["fork-churn"],
-      maxProcessMemoryBytes: 3 * PROCESS_MEMORY_BYTES,
+      maxTotalProcessMemoryBytes: 3 * PROCESS_MEMORY_BYTES,
       timeout: 60_000,
     });
 

@@ -51,7 +51,7 @@ async function runGuest(
   const host = new NodeKernelHost({
     rootfsImage: image,
     rootfsMountSpec: hostMountSpecFromProductMounts(product.mounts as VfsMountIntentV1[]),
-    maxWorkers: 12,
+    maxTotalProcessMemoryBytes: 12 * 1024 ** 3,
     offlineEgressLink: true,
     onStderr: (_pid, data) => {
       stderr = (stderr + Buffer.from(data)).slice(-4_096);

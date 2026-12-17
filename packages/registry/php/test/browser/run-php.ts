@@ -121,7 +121,6 @@ async function runPhp(
 
   const kernel = new BrowserKernel({
     kernelOwnedFs: true,
-    maxWorkers: 2,
     onStdout: (data) => { stdout += decoder.decode(data); },
     onStderr: (data) => { stderr += decoder.decode(data); },
     onHostDiagnostic: (diagnostic) => {

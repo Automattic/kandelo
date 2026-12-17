@@ -128,7 +128,7 @@ import {
   createProtectedCandidatePagesVfsPlacement,
   installProtectedCandidatePagesActivation,
   fetchProtectedCandidateVfs,
-  PROTECTED_BROWSER_EVIDENCE_MAX_PROCESS_MEMORY_BYTES,
+  PROTECTED_BROWSER_EVIDENCE_MAX_TOTAL_PROCESS_MEMORY_BYTES,
   readInjectedProtectedBrowserEvidence,
   type InjectedProtectedCandidateVfsV1,
   type ProtectedCandidatePagesVfsPlacement,
@@ -520,9 +520,7 @@ function maxVfsByteLengthForProduct(
  * above its own parse-time ceiling; these are the narrower runtime limits
  * this deployment is willing to hand out.
  */
-const HOST_MAX_WORKERS = 24;
 const HOST_MAX_MEMORY_PAGES = 16384;
-const HOST_DEFAULT_WORKERS = 4;
 const HOST_DEFAULT_DESCRIPTOR_MEMORY_PAGES = 2048;
 
 function clampRequest(
@@ -2044,22 +2042,21 @@ async function bootProfile(
       // Keep the host on the same memory profile as the app-side sizing
       // above (BrowserKernel auto-detects when this is undefined).
       memoryProfile: memoryProfileOverride(),
-      ...(profile.candidateEvidence === undefined
-        ? {}
-        : {
-          maxProcessMemoryBytes:
-            PROTECTED_BROWSER_EVIDENCE_MAX_PROCESS_MEMORY_BYTES,
-        }),
+      // The image REQUESTS a machine-wide process-memory total; the host
+      // clamps it to its profile, so an untrusted `?vfs=` image cannot hand
+      // itself an unbounded budget. Protected evidence runs pin their own.
+      maxTotalProcessMemoryBytes: profile.candidateEvidence === undefined
+        ? clampRequest(
+          machine.runtime.requests.totalProcessMemoryBytes,
+          HOST_MEMORY_PROFILE.maxRequestedProcessMemoryTotalBytes,
+        )
+        : PROTECTED_BROWSER_EVIDENCE_MAX_TOTAL_PROCESS_MEMORY_BYTES,
       // WHY: the service worker, guest sockets, and lazy VFS are separate
       // transports. The live shell must explicitly give its kernel the same
       // deployment proxy or release-hosted lazy bottles bypass it under COEP.
       corsProxy: BROWSER_CORS_PROXY,
       // The image REQUESTS; the host clamps. An untrusted `?vfs=` image
-      // cannot hand itself a worker flood or a gigabyte ceiling.
-      maxWorkers: clampRequest(
-        machine.runtime.requests.maxWorkers,
-        HOST_MAX_WORKERS,
-      ) ?? HOST_DEFAULT_WORKERS,
+      // cannot hand itself a gigabyte per-process ceiling.
       maxMemoryPages: clampRequest(
         machine.runtime.requests.memoryPages,
         HOST_MAX_MEMORY_PAGES,
@@ -2233,7 +2230,7 @@ async function bootProfile(
           if (referenceIdentity(reference) !== referenceIdentityAtBoot) throw new Error("The reference image has changed or is unavailable. Choose All files to export without comparison.");
           readerOwnsSource = true;
           return await openReferenceFiles(
-            () => new BrowserKernel({ kernelOwnedFs: true, memoryProfile: memoryProfileOverride(), corsProxy: BROWSER_CORS_PROXY, maxWorkers: 1 }),
+            () => new BrowserKernel({ kernelOwnedFs: true, memoryProfile: memoryProfileOverride(), corsProxy: BROWSER_CORS_PROXY }),
             async reader => {
               const source = reference.positionedSource;
               // Retain the URL policy rather than the initial boot image's bytes.

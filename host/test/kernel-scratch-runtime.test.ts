@@ -64,7 +64,6 @@ async function runPtyFixture(programPath: string): Promise<{
   let sentInput = false;
   let host: NodeKernelHost;
   host = new NodeKernelHost({
-    maxWorkers: 4,
     onPtyOutput: (pid, data) => {
       output += decoder.decode(data);
       if (!sentInput && output.includes("KERNEL_SCRATCH_PTY_READY")) {

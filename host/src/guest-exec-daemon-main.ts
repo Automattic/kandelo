@@ -31,7 +31,8 @@ export interface GuestDaemonConfig {
   /** The guest user programs run as. */
   uid: number;
   gid: number;
-  maxWorkers?: number;
+  /** `NodeKernelHostOptions.maxTotalProcessMemoryBytes`. */
+  maxTotalProcessMemoryBytes?: number;
   /**
    * The daemon's own environment, which the shim that starts it leaves
    * empty: HOME, and TMPDIR for the delegation service's private files,
@@ -74,6 +75,13 @@ function readConfig(path: string): GuestDaemonConfig {
   if (!Number.isInteger(config.uid) || !Number.isInteger(config.gid)) {
     throw new Error(`${path}: uid and gid must be integers`);
   }
+  if ("maxWorkers" in config) {
+    throw new Error(`${path}: maxWorkers was removed; set maxTotalProcessMemoryBytes, the total live process memory in bytes`);
+  }
+  if (config.maxTotalProcessMemoryBytes !== undefined
+    && (!Number.isSafeInteger(config.maxTotalProcessMemoryBytes) || config.maxTotalProcessMemoryBytes <= 0)) {
+    throw new Error(`${path}: maxTotalProcessMemoryBytes must be a positive integer`);
+  }
   for (const mount of config.mounts ?? []) {
     if (!isAbsolute(mount.path)) throw new Error(`${path}: mount ${mount.path} must be absolute`);
   }
@@ -111,7 +119,7 @@ async function main(): Promise<void> {
   const host = new NodeKernelHost({
     rootfsImage: new Uint8Array(readFileSync(config.image)),
     enableTcpNetwork: true,
-    maxWorkers: config.maxWorkers,
+    maxTotalProcessMemoryBytes: config.maxTotalProcessMemoryBytes,
     extraMounts: mounts.map((mount) => ({
       mountPoint: mount.path,
       hostPath: mount.path,

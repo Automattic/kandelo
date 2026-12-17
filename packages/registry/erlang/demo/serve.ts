@@ -45,7 +45,7 @@ async function main() {
     try { writeFileSync('/tmp/beam-stdout.log', ''); writeFileSync('/tmp/beam-stderr.log', ''); } catch {}
 
     const host = new NodeKernelHost({
-        maxWorkers: 8,
+        maxTotalProcessMemoryBytes: 8 * 1024 ** 3,
         onStdout: (_pid, data) => {
             outputSeen = true;
             lastOutputTime = Date.now();

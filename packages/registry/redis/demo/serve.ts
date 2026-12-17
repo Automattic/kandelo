@@ -30,7 +30,7 @@ async function main() {
       buildHint: "./run.sh build redis-vfs",
     },
     target: "redis",
-    maxWorkers: 8,
+    maxTotalProcessMemoryBytes: 8 * 1024 ** 3,
     configure: (fs) => {
       rewriteDinitServiceCommand(fs, "redis", (command) =>
         command.replace(/--port\s+\d+/, `--port ${port}`),

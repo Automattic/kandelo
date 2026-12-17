@@ -53,7 +53,7 @@ interface RubyBrowserCase {
   program: string;
   uid: number;
   gid: number;
-  maxProcessMemoryBytes?: number;
+  maxTotalProcessMemoryBytes?: number;
 }
 
 interface RubyBrowserResult {
@@ -120,10 +120,9 @@ async function runRubyCases(
         const forkSamples: Array<Promise<bigint>> = [];
         const diagnostics: Array<{ source: string; message: string }> = [];
         const kernel = new BrowserKernel({
-          maxWorkers: 4,
-          ...(rubyCase.maxProcessMemoryBytes === undefined
+          ...(rubyCase.maxTotalProcessMemoryBytes === undefined
             ? {}
-            : { maxProcessMemoryBytes: rubyCase.maxProcessMemoryBytes }),
+            : { maxTotalProcessMemoryBytes: rubyCase.maxTotalProcessMemoryBytes }),
           onStdout: (data: Uint8Array) => {
             stdout += decoder.decode(data);
           },
@@ -215,7 +214,7 @@ test("Ruby uid 1000 selects upstream vfork in every browser engine", async ({
     program: RUBY_VFORK_FAILED_EXEC_PROGRAM,
     uid: 1000,
     gid: 1000,
-    maxProcessMemoryBytes: initialAddressSpaceBytes(rubyBinaryPath),
+    maxTotalProcessMemoryBytes: initialAddressSpaceBytes(rubyBinaryPath),
   }]);
 
   expect(result.exitCode, JSON.stringify(result, null, 2)).toBe(0);
@@ -254,7 +253,7 @@ test("Ruby execs through vfork and root retains ordinary fork", async ({
       program: RUBY_PRIVILEGED_FORK_PROGRAM,
       uid: 0,
       gid: 0,
-      maxProcessMemoryBytes: initialAddressSpaceBytes(rubyBinaryPath),
+      maxTotalProcessMemoryBytes: initialAddressSpaceBytes(rubyBinaryPath),
     },
   ]);
 

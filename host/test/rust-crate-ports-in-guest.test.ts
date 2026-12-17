@@ -30,7 +30,7 @@ describe.skipIf(!available)("Rust crate ports inside Kandelo", () => {
     const { image, assets } = await createRustCargoImage(bundle!, files);
     const work = mkdtempSync(join(tmpdir(), "kandelo-rust-crate-ports-"));
     const host = new NodeKernelHost({
-      rootfsImage: image, rootfsLazyAssets: assets, maxWorkers: 8,
+      rootfsImage: image, rootfsLazyAssets: assets, maxTotalProcessMemoryBytes: 8 * 1024 ** 3,
       experimentalResizablePersistencePath: join(work, "journal"),
     });
     try {

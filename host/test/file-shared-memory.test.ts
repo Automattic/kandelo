@@ -119,7 +119,6 @@ function createFileHarness() {
   };
   const kernel = createWasmPosixKernelTestHarness({
     config: {
-      maxWorkers: 4,
       dataBufferSize: 65536,
       useSharedMemory: true,
     },

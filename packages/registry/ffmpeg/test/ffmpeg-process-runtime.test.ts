@@ -55,7 +55,6 @@ async function interactive(
   let out = "";
   const append = (_pid: number, d: Uint8Array) => { out += new TextDecoder().decode(d); };
   const host = new NodeKernelHost({
-    maxWorkers: 4,
     onStdout: append,
     onStderr: append,
     onPtyOutput: append,

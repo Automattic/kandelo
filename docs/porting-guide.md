@@ -602,7 +602,7 @@ const io = new NodePlatformIO();
 const workerAdapter = new NodeWorkerAdapter();
 
 const kernelWorker = new CentralizedKernelWorker(
-  { maxWorkers: 4, dataBufferSize: 65536, useSharedMemory: true },
+  { dataBufferSize: 65536, useSharedMemory: true },
   io,
   {
     onFork: async ({
@@ -790,8 +790,8 @@ runBtn.addEventListener("click", async () => {
 
 ```typescript
 const kernel = new BrowserKernel({
-  maxWorkers?: number,         // Max concurrent workers (default: 4)
   maxMemoryPages?: number,     // Max Wasm pages per process (default: 16384 = 1GB)
+  maxTotalProcessMemoryBytes?: number, // Live memory across all processes (default: memory profile)
   env?: string[],              // Environment variables
   onStdout?: (data: Uint8Array) => void,
   onStderr?: (data: Uint8Array) => void,
@@ -951,7 +951,6 @@ const threadPatchedBytes = patchWasmForThread(programBytes);
 const threadModule = await WebAssembly.compile(threadPatchedBytes);
 
 const kernel = new BrowserKernel({
-  maxWorkers: 8,
   threadModule,
   // ...
 });

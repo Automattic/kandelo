@@ -58,7 +58,7 @@ it(`bounded checked-base pressure preserves a large namespace, mappings, writeba
       let output = "";
       const accept = (_pid: number, bytes: Uint8Array) => { output = (output + new TextDecoder().decode(bytes)).slice(-16384); };
       active = new NodeKernelHost({ rootfsImageFile: source.path, rootfsPersistentImageBinding: source.binding,
-        kernelMaxPages: 1024, maxPages: 1024, maxWorkers: 1,
+        kernelMaxPages: 1024, maxPages: 1024,
         kifsUpgradeProfile: "legacy", experimentalResizablePersistencePath: join(directory, phase.startsWith("snapshot") ? "snapshot.journal" : "journal"),
         requireExistingRootfsPersistence: phase.endsWith("reopen"), onStdout: accept, onStderr: accept });
       await active.init(kernel.buffer);

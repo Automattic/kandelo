@@ -18,7 +18,7 @@
       },
       "runtime": {
         "requests": {
-          "maxWorkers": 12
+          "totalProcessMemoryBytes": 12884901888
         }
       },
       "init": {

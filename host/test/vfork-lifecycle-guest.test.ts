@@ -91,7 +91,7 @@ describe("production vfork lifecycle", () => {
         argv: ["vfork-lifecycle", "no-successful-exec"],
         useDefaultRootfs: false,
         timeout: 15_000,
-        maxProcessMemoryBytes: initialAddressSpaceBytes(lifecycleProgram),
+        maxTotalProcessMemoryBytes: initialAddressSpaceBytes(lifecycleProgram),
       });
 
       expect(result.exitCode, result.stderr).toBe(0);
@@ -125,7 +125,7 @@ describe("production vfork lifecycle", () => {
         // pthread creation grows it before vfork, so any attempted child
         // allocation would sample an already-exhausted budget and fail. A
         // passing child therefore used the parent's existing Memory alias.
-        maxProcessMemoryBytes: initialAddressSpaceBytes(threadProgram),
+        maxTotalProcessMemoryBytes: initialAddressSpaceBytes(threadProgram),
       });
 
       expect(result.exitCode, result.stderr).toBe(0);
@@ -163,7 +163,7 @@ describe("production vfork lifecycle", () => {
         argv: ["vfork-fatal-lifecycle"],
         useDefaultRootfs: false,
         timeout: 15_000,
-        maxProcessMemoryBytes: initialAddressSpaceBytes(fatalProgram),
+        maxTotalProcessMemoryBytes: initialAddressSpaceBytes(fatalProgram),
       });
 
       expect(result.exitCode, result.stderr).toBe(0);
@@ -194,7 +194,7 @@ describe("production vfork lifecycle", () => {
         argv: ["vfork-external-signal"],
         useDefaultRootfs: false,
         timeout: 15_000,
-        maxProcessMemoryBytes: initialAddressSpaceBytes(externalSignalProgram),
+        maxTotalProcessMemoryBytes: initialAddressSpaceBytes(externalSignalProgram),
       });
 
       expect(result.exitCode, result.stderr).toBe(139);
@@ -225,7 +225,7 @@ describe("production vfork lifecycle", () => {
         programPath: stateProgram,
         argv: ["vfork-posix-state"],
         timeout: 15_000,
-        maxProcessMemoryBytes: initialAddressSpaceBytes(stateProgram),
+        maxTotalProcessMemoryBytes: initialAddressSpaceBytes(stateProgram),
       });
 
       expect(result.exitCode, result.stderr).toBe(0);

@@ -19,7 +19,7 @@ let result: unknown;
 const failures: string[] = [];
 try {
   const worker = new CentralizedKernelWorker(
-    { maxWorkers: 1, dataBufferSize: 65536, useSharedMemory: true, kernelMaxPages: 1024 }, new NodePlatformIO(),
+    { dataBufferSize: 65536, useSharedMemory: true, kernelMaxPages: 1024 }, new NodePlatformIO(),
   );
   configureRootfsOverlayFromImage(worker, {
     imageLength: image.byteLength,

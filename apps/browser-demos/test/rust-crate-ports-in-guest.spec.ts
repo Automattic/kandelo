@@ -60,7 +60,7 @@ test("guest Cargo builds registry libc and psm as the SDK's ports", async ({ pag
       const [{ BrowserKernel }, { exerciseRustCratePorts }] = await Promise.all([
         import(options.kernelModule), import(options.fixtureModule),
       ]);
-      const host = new BrowserKernel({ kernelOwnedFs: true, maxWorkers: 8 });
+      const host = new BrowserKernel({ kernelOwnedFs: true, maxTotalProcessMemoryBytes: 8 * 1024 ** 3 });
       const name = `rust-crate-ports-${crypto.randomUUID()}`;
       try {
         await host.initFromImage({

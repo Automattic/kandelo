@@ -43,7 +43,7 @@ async function main() {
   });
 
   const kernelWorker = new CentralizedKernelWorker(
-    { maxWorkers: 4, dataBufferSize: 65536, useSharedMemory: true },
+    { dataBufferSize: 65536, useSharedMemory: true },
     io,
     {
       onExit: (pid, exitStatus) => {

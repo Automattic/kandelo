@@ -203,7 +203,7 @@ async function compact(disk: CrashDisk, selected: SelectedOverlayGeneration): Pr
 
 async function nativeRootfs(image: Uint8Array): Promise<CentralizedKernelWorker> {
   const worker = new CentralizedKernelWorker(
-    { maxWorkers: 1, dataBufferSize: 65536, useSharedMemory: true, kernelMaxPages: 1024 },
+    { dataBufferSize: 65536, useSharedMemory: true, kernelMaxPages: 1024 },
     new NodePlatformIO(),
   );
   configureRootfsOverlayFromImage(worker, {

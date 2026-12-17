@@ -3614,8 +3614,11 @@ declare these blocks.
   ABI compatibility is enforced by the `__abi_version` check on binaries.
 - `runtime` — what the machine needs: `features` (any of `framebuffer`,
   `kms`, `evdev-input`, `clipboard`) and
-  `requests` (`memoryPages`, `maxWorkers`) which the host clamps to its own
-  policy.
+  `requests` (`memoryPages`, the per-process page ceiling, and
+  `totalProcessMemoryBytes`, the live memory of all the machine's processes
+  together) which the host clamps to its own policy. The retired
+  `maxWorkers` request is rejected with a message naming its replacement:
+  it limited no workers and only sized the total.
   `clipboard` says the image runs an agent on `/dev/kandelo/clipboard`
   (kclipd), so the host turns a browser paste over the machine into an
   offer on it, and a copy chord over the machine into a copy-out from it;
@@ -4875,7 +4878,7 @@ readers create several Wasm heaps that coexist until garbage collection, which
 is especially costly for the WordPress image on iOS. Composition still runs in
 a disposable Worker and returns transferable bytes.
 
-`maxProcessMemoryBytes` is a sampled allocation-admission budget, not a hard
+`maxTotalProcessMemoryBytes` is a sampled allocation-admission budget, not a hard
 aggregate growth cap: direct `WebAssembly.Memory.grow()` has no JavaScript
 callback, so the next process allocation is where the allocator observes and
 rejects an over-budget live set.
@@ -4930,7 +4933,7 @@ These shape how a process-memory failure reaches the guest:
 | Engine refuses while retired memory awaits collection | Retries, up to 5 s |
 | Engine still refusing at that deadline | `EAGAIN` |
 | Engine refuses with no retired memory awaiting collection | `ENOMEM` at once: the live processes alone fill the engine's limit |
-| `maxProcessMemoryBytes` exhausted by live processes | `ENOMEM` |
+| `maxTotalProcessMemoryBytes` exhausted by live processes | `ENOMEM` |
 
 Ownership never depends on collection: every generation gets a fresh memory
 that is never reused, and timing decides only when a waiting allocation

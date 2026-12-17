@@ -2034,7 +2034,7 @@ describe("CentralizedKernelWorker Process Management", () => {
     const open = vi.spyOn(io, "open");
     const close = vi.spyOn(io, "close");
     const kw = new CentralizedKernelWorker(
-      { maxWorkers: 4, dataBufferSize: 65536, useSharedMemory: true },
+      { dataBufferSize: 65536, useSharedMemory: true },
       io,
     );
     await kw.init(loadKernelWasm());
@@ -2074,7 +2074,7 @@ describe("CentralizedKernelWorker Process Management", () => {
     const write = vi.spyOn(io, "write");
     const close = vi.spyOn(io, "close");
     const kw = new CentralizedKernelWorker(
-      { maxWorkers: 4, dataBufferSize: 65536, useSharedMemory: true },
+      { dataBufferSize: 65536, useSharedMemory: true },
       io,
     );
     let pid: number | undefined;
@@ -2144,7 +2144,7 @@ describe("CentralizedKernelWorker Process Management", () => {
 
   it("repeated compact-layout launches do not leave process registrations behind", async () => {
     const kw = new CentralizedKernelWorker(
-      { maxWorkers: 4, dataBufferSize: 65536, useSharedMemory: true },
+      { dataBufferSize: 65536, useSharedMemory: true },
       new NodePlatformIO(),
     );
     await kw.init(loadKernelWasm());
@@ -2178,7 +2178,7 @@ describe("CentralizedKernelWorker Process Management", () => {
     const clear = vi.spyOn(globalThis, "clearInterval");
     try {
       const kw = new CentralizedKernelWorker(
-        { maxWorkers: 4, dataBufferSize: 65536, useSharedMemory: true },
+        { dataBufferSize: 65536, useSharedMemory: true },
         new NodePlatformIO(),
       );
       await kw.init(loadKernelWasm());
@@ -2210,7 +2210,7 @@ describe("CentralizedKernelWorker Process Management", () => {
     const set = vi.spyOn(globalThis, "setInterval");
     try {
       const kw = new CentralizedKernelWorker(
-        { maxWorkers: 4, dataBufferSize: 65536, useSharedMemory: true },
+        { dataBufferSize: 65536, useSharedMemory: true },
         new NodePlatformIO(),
       );
       await kw.init(loadKernelWasm());
@@ -2224,7 +2224,7 @@ describe("CentralizedKernelWorker Process Management", () => {
 
   it("keeps process allocation monotonic after host unregister", async () => {
     const kw = new CentralizedKernelWorker(
-      { maxWorkers: 4, dataBufferSize: 65536, useSharedMemory: true },
+      { dataBufferSize: 65536, useSharedMemory: true },
       new NodePlatformIO(),
     );
     await kw.init(loadKernelWasm());
@@ -2238,7 +2238,7 @@ describe("CentralizedKernelWorker Process Management", () => {
 
   it("should throw when registering duplicate PID", async () => {
     const kw = new CentralizedKernelWorker(
-      { maxWorkers: 4, dataBufferSize: 65536, useSharedMemory: true },
+      { dataBufferSize: 65536, useSharedMemory: true },
       new NodePlatformIO(),
     );
     await kw.init(loadKernelWasm());
@@ -2256,7 +2256,7 @@ describe("CentralizedKernelWorker Process Management", () => {
 
   it("should throw when registering before init", () => {
     const kw = new CentralizedKernelWorker(
-      { maxWorkers: 4, dataBufferSize: 65536, useSharedMemory: true },
+      { dataBufferSize: 65536, useSharedMemory: true },
       new NodePlatformIO(),
     );
 

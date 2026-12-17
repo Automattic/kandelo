@@ -26,7 +26,8 @@ export interface ServiceVfsImageRef {
 export interface BootDinitServiceOptions {
   image: ServiceVfsImageRef;
   target?: string;
-  maxWorkers?: number;
+  /** Total live process memory in bytes (default 12 GiB). */
+  maxTotalProcessMemoryBytes?: number;
   maxPages?: number;
   configure?: (fs: KandeloImageFs) => void | Promise<void>;
   env?: string[];
@@ -59,7 +60,7 @@ export async function bootDinitServiceVfs(options: BootDinitServiceOptions): Pro
   const rootfsImage = await fs.saveImage();
 
   const host = new NodeKernelHost({
-    maxWorkers: options.maxWorkers ?? 12,
+    maxTotalProcessMemoryBytes: options.maxTotalProcessMemoryBytes ?? 12 * 1024 ** 3,
     maxPages: options.maxPages,
     rootfsImage,
     onStdout: (_pid, data) => process.stdout.write(data),

@@ -28,7 +28,7 @@ async function main() {
       buildHint: "./run.sh build lamp-vfs",
     },
     target: "nginx",
-    maxWorkers: 16,
+    maxTotalProcessMemoryBytes: 4 * 1024 ** 3,
     maxPages: 4096,
     configure: (fs) => configureWordPressRuntime(fs, {
       port,

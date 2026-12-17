@@ -3,7 +3,6 @@ import { createWasmPosixKernelTestHarness } from "../src/kernel";
 import type { PlatformIO } from "../src/types";
 
 const KERNEL_CONFIG = {
-  maxWorkers: 1,
   dataBufferSize: 65_536,
   useSharedMemory: true,
 };

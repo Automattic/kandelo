@@ -117,9 +117,6 @@ export const DEFAULT_MAX_PAGES = PROCESS_MEMORY_DEFAULT_MAX_PAGES;
  */
 export const DEFAULT_KERNEL_MAX_PAGES = 16384;
 
-/** Default process-worker admission input shared by Node and browser hosts. */
-export const DEFAULT_MAX_WORKERS = 4;
-
 /**
  * Pages allocated per pthread slot: TLS/control, fork-save/scratch,
  * syscall channel primary, and syscall channel spill.

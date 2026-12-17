@@ -76,7 +76,7 @@ const assertProgramAbi = async (host: NodeKernelHost, path: string) => {
 };
 
 try {
-  const online = new NodeKernelHost({ rootfsImage: image, maxWorkers: 10, enableTcpNetwork: true });
+  const online = new NodeKernelHost({ rootfsImage: image, maxTotalProcessMemoryBytes: 10 * 1024 ** 3, enableTcpNetwork: true });
   let cachedImage: Uint8Array;
   try {
     await online.init(kernel.slice(0));
@@ -92,7 +92,7 @@ try {
 
   // Reboot the saved filesystem without network egress and rebuild from the
   // package cache.
-  const offline = new NodeKernelHost({ rootfsImage: cachedImage, maxWorkers: 10, offlineEgressLink: true });
+  const offline = new NodeKernelHost({ rootfsImage: cachedImage, maxTotalProcessMemoryBytes: 10 * 1024 ** 3, offlineEgressLink: true });
   try {
     await offline.init(kernel.slice(0));
     const rebuild = await run(offline, ["/usr/bin/dub", "run", "--skip-registry=all", "--force", "--verbose"]);

@@ -36,7 +36,6 @@ type TestEngine = {
 function kernel(engine: TestEngine): WasmPosixKernel {
   return createWasmPosixKernelTestHarness({
     config: {
-      maxWorkers: 1,
       dataBufferSize: 65_536,
       useSharedMemory: true,
     },

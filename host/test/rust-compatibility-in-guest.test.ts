@@ -20,7 +20,7 @@ describe.skipIf(!available)("Rust native compatibility inside Kandelo", () => {
     const { image, assets } = await createRustCargoImage(bundle!, rustCompatibilityFiles);
     const work = mkdtempSync(join(tmpdir(), "kandelo-rust-compatibility-"));
     const host = new NodeKernelHost({
-      rootfsImage: image, rootfsLazyAssets: assets, maxWorkers: 8,
+      rootfsImage: image, rootfsLazyAssets: assets, maxTotalProcessMemoryBytes: 8 * 1024 ** 3,
       experimentalResizablePersistencePath: join(work, "journal"),
     });
     try {

@@ -124,7 +124,6 @@ let stdout = "";
 let stderr = "";
 const lazyDownloads: LazyDownloadEvent[] = [];
 const host = new NodeKernelHost({
-  maxWorkers: 4,
   rootfsImage: imageBytes,
   onStdout: (_pid, data) => {
     stdout += new TextDecoder().decode(data);

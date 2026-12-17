@@ -196,7 +196,7 @@ async function init() {
 
   kernel = new BrowserKernel({
     kernelOwnedFs: true,
-    maxWorkers: 12,
+    maxTotalProcessMemoryBytes: 12 * 1024 ** 3,
     onStdout: (_data) => {
       // Server stdout — mostly noise, ignore for tests.
     },

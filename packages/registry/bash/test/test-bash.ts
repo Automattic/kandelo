@@ -22,7 +22,7 @@ async function runCase(script: string): Promise<{ code: number; out: string; err
   let out = "";
   let err = "";
   const host = new NodeKernelHost({
-    maxWorkers: 8,
+    maxTotalProcessMemoryBytes: 8 * 1024 ** 3,
     onStdout: (_pid, data) => { out += Buffer.from(data).toString("utf8"); },
     onStderr: (_pid, data) => { err += Buffer.from(data).toString("utf8"); },
   });

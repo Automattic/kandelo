@@ -80,7 +80,6 @@ import {
 } from "./vfs/closed-lazy-assets";
 import {
   DEFAULT_MAX_PAGES,
-  DEFAULT_MAX_WORKERS,
   WASM_PAGE_SIZE,
 } from "./constants";
 import type { MountSpec } from "./vfs/default-mounts";
@@ -153,8 +152,6 @@ export interface NodeKernelHostOptions {
   kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
   journalEnabled?: boolean;
   requireExistingRootfsPersistence?: boolean;
-  /** Maximum concurrent workers (default: 4) */
-  maxWorkers?: number;
   /** Maximum wasm memory pages per process (default: 16384 = 1GB). Initial
    *  memory is smaller and grows on demand up to this cap. */
   maxPages?: number;
@@ -162,17 +159,16 @@ export interface NodeKernelHostOptions {
   rootfsMetadataBytes?: number;
   maxVfsFileReadBytes?: number;
   /**
-   * Allocation-admission budget sampled from simultaneously live process
-   * address spaces before each new allocation.
+   * Total live process memory across every process in the machine, in
+   * bytes (default 4 GiB, `DESKTOP_MEMORY_PROFILE.processMemoryTotalBytes`).
    *
-   * A running guest can grow its own memory without a JavaScript callback, so
-   * aggregate growth may cross this value until the next allocation observes
-   * it. `maxPages` remains the hard per-process growth cap.
-   *
-   * Retired generations are never reused and pass through a separate short,
-   * admission-threshold window before new churn proceeds.
+   * The allocator samples the live total before each new process memory and
+   * refuses with ENOMEM past it. A running guest can grow its own memory
+   * without a JavaScript callback, so the total may cross this value until
+   * the next allocation observes it. It does not limit how many processes
+   * run; `maxPages` remains the hard per-process growth cap.
    */
-  maxProcessMemoryBytes?: number;
+  maxTotalProcessMemoryBytes?: number;
   /**
    * How fork copies a parent's address space (default `"sparse"`).
    * `"sparse"` skips pages that are all zero in the parent, so a large,
@@ -646,11 +642,10 @@ export class NodeKernelHost {
         this.worker.once("error", errorHandler);
         this.worker.once("exit", exitHandler);
 
-        const maxWorkers = this.options.maxWorkers ?? DEFAULT_MAX_WORKERS;
         const maxPages = this.options.maxPages ?? DEFAULT_MAX_PAGES;
-        const maxProcessMemoryBytes =
-          this.options.maxProcessMemoryBytes
-          ?? maxWorkers * maxPages * WASM_PAGE_SIZE;
+        const maxTotalProcessMemoryBytes =
+          this.options.maxTotalProcessMemoryBytes
+          ?? DESKTOP_MEMORY_PROFILE.processMemoryTotalBytes;
         const initMsg: MainToKernelMessage = {
           type: "init",
           observeProcessGenerations: typeof this.options.onProcessGenerationEvent === "function",
@@ -663,14 +658,13 @@ export class NodeKernelHost {
             },
             kgpuWebGL2Factory: this.options.kgpuWebGL2Factory,
             ...(this.options.displayPort === undefined ? {} : { displayPort: this.options.displayPort }),
-            maxWorkers,
             maxPages,
             rootfsMetadataBytes: selectRootfsMetadataBytes(this.options.rootfsMetadataBytes, this.options.kernelMaxPages),
             maxVfsFileReadBytes: selectVfsFileReadBytes(this.options.maxVfsFileReadBytes, this.options.kernelMaxPages),
             ...(this.options.kernelMaxPages === undefined ? {} : {
               kernelMaxPages: selectKernelMaxPages(this.options.kernelMaxPages),
             }),
-            maxProcessMemoryBytes,
+            maxTotalProcessMemoryBytes,
             forkCopy: this.options.forkCopy,
             defaultThreadSlots: this.options.defaultThreadSlots,
             dataBufferSize: this.options.dataBufferSize ?? 65536,

@@ -70,7 +70,6 @@ test(`browser retires exact-fenced process memory across repeated fork and exec 
       let stderr = "";
       const diagnostics: Array<{ source: string; message: string }> = [];
       const kernel = new BrowserKernel({
-        maxWorkers: 4,
         maxPages: maximumPages,
         kernelMaxPages: maximumPages === 4096 ? 12288 : 16384,
         // The SDK's fallback brk base makes each fixture address space about
@@ -78,7 +77,7 @@ test(`browser retires exact-fenced process memory across repeated fork and exec 
         // pre-exec child, and replacement, but not twelve quarantined exec
         // generations. Passing proves that exact retirement releases host
         // allocation authority; it intentionally makes no GC/RSS claim.
-        maxProcessMemoryBytes: 64 * 1024 * 1024,
+        maxTotalProcessMemoryBytes: 64 * 1024 * 1024,
         onStdout: (data: Uint8Array) => {
           stdout += decoder.decode(data);
         },

@@ -122,7 +122,6 @@ async function runProgram(
   const vfsImage = await finalizeKernelOwnedImage(await createEmptyBuildFs());
   const kernel = new BrowserKernel({
     kernelOwnedFs: true,
-    maxWorkers: 4,
     onStdout: (data) => { stdout += new TextDecoder().decode(data); },
     onStderr: () => {},
   });
@@ -165,7 +164,6 @@ async function runProgramWithExecMap(
   const vfsImage = await finalizeKernelOwnedImage(buildFs);
   const kernel = new BrowserKernel({
     kernelOwnedFs: true,
-    maxWorkers: 4,
     onStdout: (data) => { stdout += new TextDecoder().decode(data); },
     onStderr: () => {},
   });
@@ -357,7 +355,7 @@ async function runWordPress(): Promise<Record<string, number>> {
 
   const kernel = new BrowserKernel({
     kernelOwnedFs: true,
-    maxWorkers: 12,
+    maxTotalProcessMemoryBytes: 3 * 1024 ** 3,
     maxMemoryPages: 4096,
     onStdout: () => {},
     onStderr: () => {},
@@ -529,7 +527,7 @@ async function runMariaDbWithEngine(engine: string, arch: MariaDbArch = "wasm32"
   };
   const bootstrapKernel = new BrowserKernel({
     kernelOwnedFs: true,
-    maxWorkers: 12,
+    maxTotalProcessMemoryBytes: 12 * 1024 ** 3,
     onStdout: appendMariaDbOutput,
     onStderr: appendMariaDbOutput,
   });

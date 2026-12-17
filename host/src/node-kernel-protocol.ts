@@ -157,7 +157,6 @@ export interface InitMessage {
     /** `NodeKernelHostOptions.displayPort` (transferred), if any: where
      * the display's frames go (Task 8b). */
     displayPort?: MessagePort;
-    maxWorkers: number;
     maxPages?: number;
     kernelMaxPages?: number;
     rootfsMetadataBytes?: number;
@@ -166,7 +165,7 @@ export interface InitMessage {
      * Sampled live-allocation admission budget. Unmediated memory.grow can
      * cross it until the next allocation observes current byte lengths.
      */
-    maxProcessMemoryBytes: number;
+    maxTotalProcessMemoryBytes: number;
     /** Fork address-space copy mode; the allocator defaults to `"sparse"`. */
     forkCopy?: ForkAddressSpaceCopy;
     /** Host default pthread slots for process-wasm declarations of -1. */

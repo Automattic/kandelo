@@ -6,7 +6,7 @@ import { configureRootfsOverlayFromImage } from "../../src/process-lifecycle";
 
 const { image, kernelWasm, destination } = workerData as { image: Uint8Array; kernelWasm: ArrayBuffer; destination: string };
 try {
-  const worker = new CentralizedKernelWorker({ maxWorkers: 1, dataBufferSize: 65536,
+  const worker = new CentralizedKernelWorker({ dataBufferSize: 65536,
     useSharedMemory: true, kernelMaxPages: 1024 }, new NodePlatformIO());
   configureRootfsOverlayFromImage(worker, { imageLength: image.length, foreignPrefixes: [], nosuid: false,
     imageRead: (offset, output) => {

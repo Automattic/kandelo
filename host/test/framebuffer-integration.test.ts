@@ -93,7 +93,6 @@ describe.skipIf(!existsSync(fbtestBinary))("framebuffer integration", () => {
 
     const kernel = new CentralizedKernelWorker(
       {
-        maxWorkers: 4,
         dataBufferSize: 65536,
         useSharedMemory: true,
         enableSyscallLog: !!process.env.KERNEL_SYSCALL_LOG,

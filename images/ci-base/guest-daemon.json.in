@@ -3,7 +3,7 @@
   "kernel": "/opt/kandelo/guest/kernel.wasm",
   "uid": 1000,
   "gid": 1000,
-  "maxWorkers": 8,
+  "maxTotalProcessMemoryBytes": 8589934592,
   "env": {
     "HOME": "/root",
     "TMPDIR": "/run/kandelo"

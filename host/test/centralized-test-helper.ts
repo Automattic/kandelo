@@ -184,7 +184,7 @@ export interface RunProgramOptions {
   /** Process memory ceiling for bounded allocation-failure tests. */
   maxPages?: number;
   /** Aggregate process-memory admission budget for allocation-path tests. */
-  maxProcessMemoryBytes?: number;
+  maxTotalProcessMemoryBytes?: number;
   /** Fork address-space copy mode (NodeKernelHost default when omitted). */
   forkCopy?: ForkAddressSpaceCopy;
   /** Processors the machine reports (NodeKernelHost default when omitted). */
@@ -362,9 +362,8 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
   // `io: new NodePlatformIO()` (which routes through `runOnMainThread` and
   // does not engage NodeKernelHost at all).
   const host = new NodeKernelHost({
-    maxWorkers: 4,
     maxPages: options.maxPages,
-    maxProcessMemoryBytes: options.maxProcessMemoryBytes,
+    maxTotalProcessMemoryBytes: options.maxTotalProcessMemoryBytes,
     forkCopy: options.forkCopy,
     cpuCount: options.cpuCount,
     machineUsage: options.machineUsage,
@@ -656,7 +655,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
   // callback result inference cannot recursively define the worker itself.
   const kernelWorker: CentralizedKernelWorker = new CentralizedKernelWorker(
     {
-      maxWorkers: 4, dataBufferSize: 65536, useSharedMemory: true, enableSyscallLog: !!process.env.KERNEL_SYSCALL_LOG,
+      dataBufferSize: 65536, useSharedMemory: true, enableSyscallLog: !!process.env.KERNEL_SYSCALL_LOG,
       // A kgpu display machine, as every machine is. This path runs ordinary
       // programs with no memory group, so no GPU worker can start: the
       // device is down and the kernel worker's down-mode timer completes

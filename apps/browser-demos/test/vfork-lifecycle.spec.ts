@@ -102,7 +102,7 @@ async function runBrowserVforkFixture(
   baseURL: string,
   fixturePath: string,
   execChildFixturePath?: string,
-  maxProcessMemoryBytes?: number,
+  maxTotalProcessMemoryBytes?: number,
   fixtureArguments: string[] = ["vfork-browser-fixture"],
   sideModuleFixturePath?: string,
   enableMechanismTrace = false,
@@ -124,7 +124,7 @@ async function runBrowserVforkFixture(
       fixtureUrl,
       execChildFixtureUrl,
       sideModuleFixtureUrl,
-      maxProcessMemoryBytes,
+      maxTotalProcessMemoryBytes,
       fixtureArguments,
       enableMechanismTrace,
       injectWorkerStartFailure,
@@ -148,14 +148,13 @@ async function runBrowserVforkFixture(
       }> = [];
       const processEvents: string[] = [];
       const kernel = new BrowserKernel({
-        maxWorkers: 4,
         enableSyscallLog: enableMechanismTrace,
         ...(injectWorkerStartFailure
           ? { env: ["KANDELO_TEST_VFORK_WORKER_START_FAILURE=once"] }
           : {}),
-        ...(maxProcessMemoryBytes === undefined
+        ...(maxTotalProcessMemoryBytes === undefined
           ? {}
-          : { maxProcessMemoryBytes }),
+          : { maxTotalProcessMemoryBytes }),
         onStdout: (data: Uint8Array) => {
           stdout += decoder.decode(data);
         },
@@ -246,7 +245,7 @@ async function runBrowserVforkFixture(
       sideModuleFixtureUrl: sideModuleFixturePath
         ? asViteFsUrl(sideModuleFixturePath)
         : undefined,
-      maxProcessMemoryBytes,
+      maxTotalProcessMemoryBytes,
       fixtureArguments,
       enableMechanismTrace,
       injectWorkerStartFailure,

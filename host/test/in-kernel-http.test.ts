@@ -37,7 +37,7 @@ async function waitMs(ms: number) {
 
 describe.skipIf(!tinyServerPath)("external HTTP request interface", () => {
   it("sends a request to an in-kernel server and parses the response", async () => {
-    const host = new NodeKernelHost({ maxWorkers: 4 });
+    const host = new NodeKernelHost();
     await host.init();
 
     const programBytes = loadWasm(tinyServerPath!);
@@ -93,8 +93,8 @@ describe.skipIf(!tinyServerPath)("external HTTP request interface", () => {
   }, 30_000);
 
   it("routes HTTP through a Kandelo peer and preserves the local listener path", async () => {
-    const server = new NodeKernelHost({ maxWorkers: 4 });
-    const client = new NodeKernelHost({ maxWorkers: 4 });
+    const server = new NodeKernelHost();
+    const client = new NodeKernelHost();
     try {
       await Promise.all([server.init(), client.init()]);
       await server.hostRemoteNetwork();
@@ -117,7 +117,7 @@ describe.skipIf(!tinyServerPath)("external HTTP request interface", () => {
   }, 45_000);
 
   it("rejects with a clear error when no listener is bound on the port", async () => {
-    const host = new NodeKernelHost({ maxWorkers: 4 });
+    const host = new NodeKernelHost();
     await host.init();
     try {
       await expect(
@@ -135,7 +135,6 @@ describe.skipIf(!tinyServerPath)("external HTTP request interface", () => {
     let listening!: () => void;
     const ready = new Promise<void>(resolve => { listening = resolve; });
     const host = new NodeKernelHost({
-      maxWorkers: 4,
       onStderr: (_pid, bytes) => {
         if (new TextDecoder().decode(bytes).includes("tiny-http-server: listening")) listening();
       },

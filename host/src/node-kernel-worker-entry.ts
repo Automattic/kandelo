@@ -1182,9 +1182,9 @@ async function handleInit(msg: InitMessage) {
   processMemoryAllocator = new ProcessMemoryAllocator({
     maxMemories: Math.max(
       1,
-      Math.floor(msg.config.maxProcessMemoryBytes / WASM_PAGE_SIZE),
+      Math.floor(msg.config.maxTotalProcessMemoryBytes / WASM_PAGE_SIZE),
     ),
-    maxTotalBytes: msg.config.maxProcessMemoryBytes,
+    maxTotalBytes: msg.config.maxTotalProcessMemoryBytes,
     retirementPressureHook: processMemoryRetirementPressureHook,
     forkCopy: msg.config.forkCopy,
   });
@@ -1307,7 +1307,6 @@ async function handleInit(msg: InitMessage) {
 
   kernelWorker = new CentralizedKernelWorker(
     {
-      maxWorkers: msg.config.maxWorkers,
       dataBufferSize: msg.config.dataBufferSize ?? 65536,
       useSharedMemory: msg.config.useSharedMemory ?? true,
       kernelMaxPages: msg.config.kernelMaxPages,

@@ -276,8 +276,10 @@ A profile may also declare:
 - `identity` — `title`, `summary`, `accent` (`#rrggbb`), `glyph` (1–4
   characters), and optionally `packages`.
 - `runtime` — `features` (`framebuffer`, `kms`, `evdev-input`,
-  `clipboard`) and `requests` (`memoryPages`, `maxWorkers`), which the host
-  clamps to its own policy; and optionally `memoryGroup`, the
+  `clipboard`) and `requests` (`memoryPages`, the most memory pages one
+  process may grow to, and `totalProcessMemoryBytes`, the most memory all
+  of the machine's processes may hold together), which the host clamps to
+  its own policy; and optionally `memoryGroup`, the
   [memory group](memory-groups.md)
   the profile's grouped launches start in: `name`, `memory` (a size such as
   `512M`) and `gpu`. Every machine's KMS display is drawn by its GPU
@@ -287,7 +289,9 @@ A profile may also declare:
   deployment serves the GPU executor. The Rust GPU switch
   retired two display features, `kgpu-display` and the earlier GL scanout
   feature; an image that still declares either is rejected, with a message
-  that names the retired feature.
+  that names the retired feature. An image that still declares the retired
+  `maxWorkers` request is rejected the same way: it limited no workers and
+  only sized the total, so the message names `totalProcessMemoryBytes`.
 - `init` — what this machine runs, in exactly one of three shapes:
   `{ "target": "<dinit service>" }` for a bare service name matching
   `/etc/dinit.d/<name>`; `{ "program", "args", "cwd"?, "uid", "gid" }` to

@@ -25,7 +25,7 @@ export async function runMariadbStock(
 
   const staged = await stageRawVfsSourceImage(response, () => {});
   const kernel = new BrowserKernel({
-    maxWorkers: 12,
+    maxTotalProcessMemoryBytes: 12 * 1024 ** 3,
     onStdout: data => write("stdout", decoders.stdout.decode(data, { stream: true })),
     onStderr: data => write("stderr", decoders.stderr.decode(data, { stream: true })),
   });

@@ -20,7 +20,7 @@ async function computer(image: string, initial: string, prepare?: (fs: KandeloIm
   const imageBytes = await fs.saveImage();
   let logs = "";
   const append = (_pid: number, bytes: Uint8Array) => { logs = (logs + new TextDecoder().decode(bytes)).slice(-262144); };
-  const host = new NodeKernelHost({ rootfsImage: imageBytes, maxWorkers: 24, onStdout: append, onStderr: append });
+  const host = new NodeKernelHost({ rootfsImage: imageBytes, maxTotalProcessMemoryBytes: 24 * 1024 ** 3, onStdout: append, onStderr: append });
   await host.init();
   const init = await host.spawnFromVfs("/bin/sh", ["sh", "/sbin/kandelo-init", initial], { uid: 0, gid: 0, env: environment });
   void init.exit.catch(() => {});

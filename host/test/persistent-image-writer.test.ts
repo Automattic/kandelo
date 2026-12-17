@@ -512,7 +512,7 @@ describe("Rust persistent image writer through real Wasm and Node files", () => 
       const artifact = readFileSync(process.env.KANDELO_KIFS_BENCH_KERNEL ?? resolveBinary("kernel.wasm"));
       const boot = async (checkpoint: OverlayStorageFile, log: OverlayStorageFile, identity: Uint8Array, initialize: boolean) => {
         const worker = new CentralizedKernelWorker(
-          { maxWorkers: 1, dataBufferSize: 65536, useSharedMemory: true,
+          { dataBufferSize: 65536, useSharedMemory: true,
             kernelMaxPages: outcome === "retry" ? DESKTOP_MEMORY_PROFILE.kernelMaxPages : 1024 },
           new NodePlatformIO(),
         );

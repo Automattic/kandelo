@@ -31,7 +31,6 @@ async function main(): Promise<void> {
     ) as ArrayBuffer;
 
     const host = new NodeKernelHost({
-        maxWorkers: 4,
         onStdout: (_pid, data) => process.stdout.write(data),
         onStderr: (_pid, data) => process.stderr.write(data),
     });

@@ -64,7 +64,6 @@ export type { HttpRequest, HttpResponse };
 import workerEntryUrl from "./worker-entry-browser.ts?worker&url";
 import kernelWorkerEntryUrl from "./browser-kernel-worker-entry.ts?worker&url";
 import {
-  DEFAULT_MAX_WORKERS,
   WASM_PAGE_SIZE,
 } from "./constants";
 import {
@@ -162,8 +161,6 @@ export interface BrowserKernelOptions {
   linux?: boolean | LinuxOptions;
   /** Worker-owned remote UDP segment; a joiner transfers its native peer port. */
   remoteNetwork?: RemoteSegmentInit;
-  /** Maximum concurrent workers (default: 4) */
-  maxWorkers?: number;
   /**
    * Maximum wasm memory pages per process. This caps guest brk/mmap growth;
    * initial process memory is computed separately.
@@ -187,17 +184,17 @@ export interface BrowserKernelOptions {
   rootfsMetadataBytes?: number;
   maxVfsFileReadBytes?: number;
   /**
-   * Allocation-admission budget sampled from simultaneously live process
-   * address spaces before each new allocation.
+   * Total live process memory across every process in the machine, in
+   * bytes. Defaults to this host's runtime memory profile
+   * (`processMemoryTotalBytes`: 4 GiB desktop, 1 GiB constrained).
    *
-   * A running guest can grow its own memory without a JavaScript callback, so
-   * aggregate growth may cross this value until the next allocation observes
-   * it. `maxMemoryPages` remains the hard per-process growth cap.
-   *
-   * Retired generations are never reused and pass through a separate short,
-   * admission-threshold window before new churn proceeds.
+   * The allocator samples the live total before each new process memory and
+   * refuses with ENOMEM past it. A running guest can grow its own memory
+   * without a JavaScript callback, so the total may cross this value until
+   * the next allocation observes it. It does not limit how many processes
+   * run; `maxMemoryPages` remains the hard per-process growth cap.
    */
-  maxProcessMemoryBytes?: number;
+  maxTotalProcessMemoryBytes?: number;
   /**
    * How fork copies a parent's address space (default `"sparse"`).
    * `"sparse"` skips pages that are all zero in the parent, so a large,
@@ -450,7 +447,7 @@ export class BrowserKernel {
   /** Set when a caller asked for more per-process pages than the budget allows. */
   private readonly clampedProcessMaxPagesFrom: number | undefined;
   private options: Required<
-    Pick<BrowserKernelOptions, "maxWorkers" | "env">
+    Pick<BrowserKernelOptions, "env">
   > &
     BrowserKernelOptions;
   private exitResolvers = new Map<number, {
@@ -536,7 +533,6 @@ export class BrowserKernel {
     this.clampedProcessMaxPagesFrom = clampedPages.clampedFrom;
     const corsProxy = validateBrowserCorsProxyConfig(options.corsProxy);
     this.options = {
-      maxWorkers: DEFAULT_MAX_WORKERS,
       env: [
         "HOME=/root",
         "TMPDIR=/tmp",
@@ -964,7 +960,6 @@ export class BrowserKernel {
             gpuExecutorUrl: this.options.gpuExecutorUrl,
             ...(this.options.gpuTestHooks === undefined ? {} : { gpuTestHooks: { ...this.options.gpuTestHooks } }),
             ...(this.options.displayPort === undefined ? {} : { displayPort: this.options.displayPort }),
-            maxWorkers: this.options.maxWorkers,
             maxMemoryPages: this.maxPages,
             kernelMaxPages: this.memoryProfile.kernelMaxPages,
             rootfsMetadataBytes: selectRootfsMetadataBytes(this.options.rootfsMetadataBytes, this.memoryProfile.kernelMaxPages),
@@ -972,9 +967,9 @@ export class BrowserKernel {
             exchangeByteLimit: exchangeByteLimit(this.memoryProfile.kernelMaxPages),
             exchangeActivation: this.options.exchange?.activation ?? "on-demand",
             memoryProfileId: this.memoryProfile.id,
-            maxProcessMemoryBytes:
-              this.options.maxProcessMemoryBytes
-              ?? this.options.maxWorkers * this.maxPages * WASM_PAGE_SIZE,
+            maxTotalProcessMemoryBytes:
+              this.options.maxTotalProcessMemoryBytes
+              ?? this.memoryProfile.processMemoryTotalBytes,
             forkCopy: this.options.forkCopy,
             defaultThreadSlots: this.options.defaultThreadSlots,
             env: this.options.env,

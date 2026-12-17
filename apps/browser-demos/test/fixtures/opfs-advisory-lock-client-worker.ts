@@ -357,7 +357,6 @@ self.onmessage = async (event: MessageEvent<FixtureRequest>) => {
 
     worker = createCentralizedKernelWorkerTestDouble({
       config: {
-        maxWorkers: 4,
         dataBufferSize: 65_536,
         useSharedMemory: true,
       },

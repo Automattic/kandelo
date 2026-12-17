@@ -701,7 +701,7 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
   it.each(["fixed", "resizable"] as const)("preserves %s host storage failures instead of reporting a corrupt generation", async (mode) => {
     const image = await makeImage("abcdefgh");
     const worker = new CentralizedKernelWorker(
-      { maxWorkers: 4, dataBufferSize: 65536, useSharedMemory: true },
+      { dataBufferSize: 65536, useSharedMemory: true },
       new NodePlatformIO(),
     );
     configureRootfsOverlayFromImage(worker, {
@@ -755,7 +755,7 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
   ))("keeps mapped %s %s fault visible through sync syscall %s on %s storage", async (mode, fault, syncSyscall, storageKind) => {
     const image = await makeImage("abcdefgh");
     const worker = createCentralizedKernelWorkerTestDouble({
-      config: { maxWorkers: 4, dataBufferSize: 65536, useSharedMemory: true },
+      config: { dataBufferSize: 65536, useSharedMemory: true },
       io: new NodePlatformIO(),
     });
     configureRootfsOverlayFromImage(worker, {
@@ -843,7 +843,7 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
     const cachedBytes = 64 * blockBytes;
     const image = await makeImage("abcdefgh", true, cachedBytes + blockBytes);
     const worker = createCentralizedKernelWorkerTestDouble({
-      config: { maxWorkers: 4, dataBufferSize: 65536, useSharedMemory: true },
+      config: { dataBufferSize: 65536, useSharedMemory: true },
       io: new NodePlatformIO(),
     });
     configureRootfsOverlayFromImage(worker, {
@@ -919,7 +919,7 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
   ("does not publish a failed persistent %s through %s fault on the Node channel", async (operation, fault) => {
     const image = await makeImage("abcdefgh");
     const worker = createCentralizedKernelWorkerTestDouble({
-      config: { maxWorkers: 4, dataBufferSize: 65536, useSharedMemory: true },
+      config: { dataBufferSize: 65536, useSharedMemory: true },
       io: new NodePlatformIO(),
     });
     configureRootfsOverlayFromImage(worker, {
@@ -1001,7 +1001,7 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
   it.each(["write", "flush"] as const)("keeps a failed persistent truncate invisible through %s fault on the Node channel", async (fault) => {
     const image = await makeImage("abcdefgh");
     const worker = createCentralizedKernelWorkerTestDouble({
-      config: { maxWorkers: 4, dataBufferSize: 65536, useSharedMemory: true },
+      config: { dataBufferSize: 65536, useSharedMemory: true },
       io: new NodePlatformIO(),
     });
     configureRootfsOverlayFromImage(worker, {

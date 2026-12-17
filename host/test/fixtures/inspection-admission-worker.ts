@@ -14,7 +14,7 @@ let result: Record<string, unknown> = {};
 const failures: string[] = [];
 const fatalErrors: string[] = [];
 try {
-  const worker = new CentralizedKernelWorker({ maxWorkers: 1, dataBufferSize: 65536,
+  const worker = new CentralizedKernelWorker({ dataBufferSize: 65536,
     useSharedMemory: true, kernelMaxPages: 1024 }, new NodePlatformIO(),
   { onKernelFatal: error => fatalErrors.push(String(error)) });
   descriptor = openSync(imagePath, "r");

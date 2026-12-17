@@ -104,7 +104,7 @@ test("guest Swift compiler compiles, links and runs a POSIX program", async ({ p
     ];
     const results = await page.evaluate(async ({ moduleUrl, kernelUrl, imageUrl, lazyUrlMap, commands, env, persistent }) => {
       const { BrowserKernel } = await import(moduleUrl);
-      const host = new BrowserKernel({ kernelOwnedFs: true, maxWorkers: 8 });
+      const host = new BrowserKernel({ kernelOwnedFs: true, maxTotalProcessMemoryBytes: 8 * 1024 ** 3 });
       const results: Array<{ exitCode: number; stdout: string; stderr: string; seconds: number }> = [];
       let sequence = 0;
       async function run(path: string, argv: string[]) {

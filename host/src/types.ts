@@ -7,7 +7,6 @@ export interface KernelConfig {
    * context creation answers ENODEV.
    */
   kgpu?: import("./kgpu/kgpu-host").KgpuHostConfig;
-  maxWorkers: number;
   dataBufferSize: number;
   useSharedMemory: boolean;
   /** Host default pthread slots when process wasm declares -1. */

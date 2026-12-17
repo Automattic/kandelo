@@ -128,7 +128,7 @@ async function execute() {
     ...(scenario === 'run-display-novblank' ? { testHooks: { stopVblanks: true } }
       : workerData.testHooks ? { testHooks: workerData.testHooks } : {}) };
   const kernel = new CentralizedKernelWorker({
-    maxWorkers: 16, dataBufferSize: 65536, useSharedMemory: true, kernelMaxPages: 1024, kgpu,
+    dataBufferSize: 65536, useSharedMemory: true, kernelMaxPages: 1024, kgpu,
   }, new NodePlatformIO(), {
     onExit: (pid, code) => { session.exit(pid, code); }, onGroupedFork: r => session.fork(r), onGroupedClone: r => session.clone(r),
     onGroupedExec: r => session.exec(r), onThreadExit: (pid, tid) => session.threadExit(pid, tid),

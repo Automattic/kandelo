@@ -8,7 +8,7 @@ const SIGUSR1 = 10;
 
 function makeWorker(memory: WebAssembly.Memory) {
   const worker = createCentralizedKernelWorkerTestDouble({
-    config: { maxWorkers: 1, dataBufferSize: 65_536, useSharedMemory: true },
+    config: { dataBufferSize: 65_536, useSharedMemory: true },
     io: new NodePlatformIO(),
   });
   const exports = {

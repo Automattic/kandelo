@@ -15,7 +15,7 @@ async function machine(): Promise<NodeKernelHost> {
   const fs = KandeloImageFs.create();
   fs.mkdir("/etc", 0o755);
   fs.writeFile("/etc/hosts", new TextEncoder().encode("127.0.0.1 administrator.test\n"), 0o644);
-  return new NodeKernelHost({ maxWorkers: 1, rootfsImage: await fs.saveImage() });
+  return new NodeKernelHost({ rootfsImage: await fs.saveImage() });
 }
 
 async function contents(host: NodeKernelHost): Promise<string> {

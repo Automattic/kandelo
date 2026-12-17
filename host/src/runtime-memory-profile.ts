@@ -90,6 +90,21 @@ export interface RuntimeMemoryProfile {
   readonly memoryGroupTotalBytes: number;
   /** Most memory groups a machine may have at once. */
   readonly memoryGroupMaximumGroups: number;
+  /**
+   * Default total of live process memory across every process in a machine,
+   * in bytes: the host's `maxTotalProcessMemoryBytes` when the caller gives
+   * none. The allocator samples it before each new process memory; it does
+   * not limit how many processes run or how large one grows (that is
+   * `processMaxPages`). Room for four processes at the full ceiling, the
+   * default hosts have always had.
+   */
+  readonly processMemoryTotalBytes: number;
+  /**
+   * Largest total an image may request through
+   * `runtime.requests.totalProcessMemoryBytes`; the browser app clamps the
+   * request to it. Room for 24 processes at the full ceiling.
+   */
+  readonly maxRequestedProcessMemoryTotalBytes: number;
 }
 
 export function selectKernelMaxPages(requested: number | undefined, ceiling = DEFAULT_KERNEL_MAX_PAGES): number {
@@ -147,6 +162,8 @@ export const DESKTOP_MEMORY_PROFILE: RuntimeMemoryProfile = {
   // budget the app passed by hand before the kernel owned groups) fits twice.
   memoryGroupTotalBytes: 1024 * 1024 * 1024,
   memoryGroupMaximumGroups: 8,
+  processMemoryTotalBytes: 4 * DEFAULT_MAX_PAGES * 65536,
+  maxRequestedProcessMemoryTotalBytes: 24 * DEFAULT_MAX_PAGES * 65536,
 };
 
 /**
@@ -180,6 +197,8 @@ export const CONSTRAINED_MEMORY_PROFILE: RuntimeMemoryProfile = {
   // this is charged against the same small pool.
   memoryGroupTotalBytes: 512 * 1024 * 1024,
   memoryGroupMaximumGroups: 2,
+  processMemoryTotalBytes: 4 * 4096 * 65536,
+  maxRequestedProcessMemoryTotalBytes: 24 * 4096 * 65536,
 };
 
 export const RUNTIME_MEMORY_PROFILES: readonly RuntimeMemoryProfile[] = [
