@@ -1360,6 +1360,7 @@ mod tests {
             stdout: StdoutMode::Raw,
             rewrite_dependencies: Vec::new(),
             rewrite_line_markers: Vec::new(),
+            local_dirs: Vec::new(),
         };
         let values = |env: &[(String, String)], name: &str| -> Vec<String> {
             env.iter().filter(|(key, _)| key == name).map(|(_, value)| value.clone()).collect()
