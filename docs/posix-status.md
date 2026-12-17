@@ -217,12 +217,24 @@ same final-OFD lifetime rules.
 
 ## Signals
 
-The SDK's opt-in safepoint fixture exercises caught-signal delivery in
-CPU-bound Wasm on Node, Chrome, Firefox and WebKit. It uses designated
-functions in ordinary wasm32, ordinary wasm64 and grouped wasm32. The stop
-fixture verifies that a parent sees no waitable stop while a sibling thread
-is still approaching its first eligible safepoint. General SDK programs
-still depend on syscall boundaries for caught signals.
+A signal whose action is to terminate takes effect when it is sent, even
+if the process is computing. A caught signal runs its handler, and a default
+stop suspends the thread, only when that thread next makes a syscall. A
+thread running a loop that makes no syscall therefore runs no `SIGINT`,
+`SIGALRM` or timer handler, and `SIGTSTP` does not suspend it, until the loop
+ends or makes a syscall. A program whose `SIGINT` handler sets a flag that
+its loop checks, the usual pattern in interpreters, cannot be interrupted
+out of such a loop. Current WebAssembly execution APIs cannot interrupt a
+thread at an arbitrary instruction.
+
+Signal safepoints are the planned general answer: SDK-inserted polls that
+let a computing thread take a pending signal. Today the SDK inserts them
+only into functions a program designates by name, and only test fixtures
+do. Those fixtures exercise caught-signal delivery in CPU-bound Wasm on
+Node, Chrome, Firefox and WebKit, in ordinary wasm32, ordinary wasm64 and
+grouped wasm32. The stop fixture verifies that a parent sees no waitable
+stop while a sibling thread is still approaching its first eligible
+safepoint. Activation for general SDK programs is still open.
 [Signal safepoint plan and status](plans/2026-12-06-asynchronous-signal-safepoints.md)
 
 | Function | Status | Notes |

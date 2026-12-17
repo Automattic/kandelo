@@ -107,6 +107,14 @@ because that lets a package continue. Stubs must be honest: return the correct
 failure mode for unsupported behavior unless the API's correct compatibility
 behavior is a no-op.
 
+A caught signal waits for its thread's next syscall. A program whose own
+Ctrl-C, `alarm()` or timer handler does not run while it computes has met
+that boundary, not a package defect: see the introduction to
+[Signals in `posix-status.md`](../posix-status.md#signals). Report it and
+leave the program alone. Do not add a `sleep(0)`, a polling syscall or a
+package-specific interrupt hook to make the signal arrive. The fix belongs
+in the SDK's signal safepoints, so that it reaches every program.
+
 Process state is authoritative. `fork`, `exec`, `posix_spawn`, `clone`, `exit`,
 `waitpid`, process groups, sessions, credentials, CWD, umask, rlimits, signal
 dispositions, fd tables, OFDs, locks, sockets, PTYs, memory layout, and
