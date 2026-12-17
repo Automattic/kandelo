@@ -58,6 +58,7 @@ import { devSignallingServer } from "./vite/dev-signalling";
 import { batchedResolverFiles, devLazyAssets } from "./vite/dev-lazy-assets";
 import { devPartialImage } from "./vite/dev-partial-image";
 import { terminalFontAssets } from "./vite/terminal-font-assets.mjs";
+import { mariadbWritableLayout } from "./vite/mariadb-writable-layout";
 import { normalizeDeploymentBase } from "../../web-libs/kandelo-session/src/deployment-scope";
 import {
   createVfsProductDeploymentPlugin,
@@ -960,6 +961,7 @@ export default defineConfig(() => {
     plugins: [
       disableBrowserTestHmr && disableBrowserTestDevSocket(),
       vfsProductsPlugin(base),
+      mariadbWritableLayout(),
       devPartialImage({ partialDir: path.resolve(repoRoot, "local-binaries/partial") }),
       react(),
       terminalFontAssets(),
@@ -1062,6 +1064,7 @@ export default defineConfig(() => {
       },
       plugins: () => [
         vfsProductsPlugin(base),
+        mariadbWritableLayout(),
         ...(sourceOnlyViteAssets === null
           ? []
           : [sourceOnlyViteAssets.plugin()]),

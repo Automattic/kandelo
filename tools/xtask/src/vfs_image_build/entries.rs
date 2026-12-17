@@ -19,18 +19,21 @@ use serde_json::{Map, Value, json};
 use std::path::Path;
 
 const USAGE: &str = "usage: xtask vfs-image entries <manifest> [--section <name>|--section '*'] --json\n\
+       xtask vfs-image entries <manifest>[#<section>] <manifest>[#<section>]... --json\n\
 Prints the manifest's parsed and validated declarations as JSON.\n\
 Without --section, every declaration in the file is one stage; '# @section'\n\
 headings are comments and '# @include' lines are refused.\n\
 --section <name> selects one stage of a sectioned manifest.\n\
---section '*' reports every stage in order, with '# @include' stages resolved.";
+--section '*' reports every stage in order, with '# @include' stages resolved.\n\
+Several manifests, each optionally narrowed to one section with #<section>,\n\
+are read in order and validated as one set, as a build combines fragments.";
 
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
     if args.iter().any(|arg| arg == "--help") {
         println!("{USAGE}");
         return Ok(());
     }
-    let mut manifest = None;
+    let mut manifests = Vec::new();
     let mut section = None;
     let mut json = false;
     let mut args = args.iter().map(String::as_str);
@@ -43,17 +46,24 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             _ if arg.starts_with('-') => {
                 return Err(format!("unknown or repeated option {arg}\n{USAGE}"));
             }
-            _ if manifest.is_none() => manifest = Some(arg),
-            _ => return Err(format!("unexpected argument {arg}\n{USAGE}")),
+            _ => manifests.push(arg),
         }
     }
-    let manifest = manifest.ok_or(USAGE)?;
     if !json {
         // JSON is the only format, and the flag says so at the call site: a
         // reader of a build script should not have to know the default.
         return Err(format!("--json is required\n{USAGE}"));
     }
-    let report = report(manifest, section)?;
+    let report = match manifests[..] {
+        [] => return Err(USAGE.into()),
+        [manifest] if !manifest.contains('#') => report(manifest, section)?,
+        _ if section.is_some() => {
+            return Err(format!(
+                "--section reads one manifest; use <manifest>#<section>\n{USAGE}"
+            ));
+        }
+        _ => report_together(&manifests)?,
+    };
     crate::vfs_image_describe::print_stdout(&format!(
         "{}\n",
         serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?
@@ -98,6 +108,25 @@ pub(crate) fn report(manifest: &str, section: Option<&str>) -> Result<Value, Str
             "entries": stages.into_iter().next().map(|(_, entries)| entries),
         }),
     })
+}
+
+/// Several manifests or sections read as one set: what a build sees when it
+/// combines fragments, so a path declared twice across them is refused.
+pub(crate) fn report_together(specs: &[&str]) -> Result<Value, String> {
+    let mut entries = Vec::new();
+    for spec in specs {
+        let (path, section) = match spec.split_once('#') {
+            Some((_, "*")) => return Err(format!("{spec}: '#*' reports stages; pass it alone")),
+            Some((path, section)) => (path, Some(section)),
+            None => (*spec, None),
+        };
+        entries.extend(read_entries(path, section)?);
+    }
+    super::validate_manifest_entries(&entries)?;
+    Ok(json!({
+        "manifests": specs,
+        "entries": entries.iter().map(describe).collect::<Result<Vec<_>, _>>()?,
+    }))
 }
 
 /// One declaration. Field names are the manifest's keys in camelCase; modes
@@ -289,6 +318,10 @@ mod tests {
         );
         assert_eq!(entries[7]["kind"], "lazy-archive");
         assert_eq!(entries[7]["format"], "zip");
+        // The resolver path a lazy archive is indexed from: its address
+        // without the scheme, when it declares no src=.
+        assert_eq!(entries[7]["artifact"], "man.zip");
+        assert!(entries[6].get("artifact").is_none());
         assert_eq!(entries[7]["package"], "man");
     }
 
@@ -361,6 +394,48 @@ mod tests {
             error.contains("# @include") || error.contains("--base"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn validates_several_sections_and_files_as_one_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let shell = write(
+            dir.path(),
+            "shell.kandelo-manifest",
+            "# @section programs\n/bin/tool f 0755\n# @section dev\n/bin/cc f 0755\n",
+        );
+        let aliases = write(
+            dir.path(),
+            "aliases.kandelo-manifest",
+            "# @section aliases\n/bin/cc2 l 0777 target=/bin/cc\n",
+        );
+        let specs = [
+            format!("{shell}#programs"),
+            format!("{shell}#dev"),
+            format!("{aliases}#aliases"),
+        ];
+        let specs: Vec<&str> = specs.iter().map(String::as_str).collect();
+        let together = report_together(&specs).unwrap();
+        let paths: Vec<_> = together["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["path"].clone())
+            .collect();
+        assert_eq!(paths, ["/bin/tool", "/bin/cc", "/bin/cc2"]);
+
+        // Each section alone is valid; together they declare /bin/tool twice.
+        let clash = write(
+            dir.path(),
+            "clash.kandelo-manifest",
+            "# @section a\n/bin/tool f 0755\n# @section b\n/bin/tool f 0700\n",
+        );
+        let specs = [format!("{clash}#a"), format!("{clash}#b")];
+        let specs: Vec<&str> = specs.iter().map(String::as_str).collect();
+        let error = report_together(&specs).unwrap_err();
+        assert!(error.contains("duplicate path"), "{error}");
+        let error = report_together(&[&format!("{shell}#*")]).unwrap_err();
+        assert!(error.contains("pass it alone"), "{error}");
     }
 
     #[test]

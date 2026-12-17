@@ -1,4 +1,5 @@
-import { parseManifest } from "../../tools/mkrootfs/src/manifest.ts";
+import { manifestEntries } from "../../images/vfs/lib/manifest-entries.ts";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -1609,10 +1610,9 @@ describe("image-relative lazy asset paths", () => {
   });
 
   it("matches the image builder's lazy_url_prefix", () => {
-    const manifest = readFileSync(
-      new URL("../../images/rootfs/packages.kandelo-manifest", import.meta.url), "utf8",
-    );
-    const lazy = parseManifest(manifest).flatMap(entry =>
+    const lazy = manifestEntries(
+      fileURLToPath(new URL("../../images/rootfs/packages.kandelo-manifest", import.meta.url)),
+    ).flatMap(entry =>
       entry.kind === "node" && entry.lazyUrl ? [entry.lazyUrl] : []);
     expect(lazy.length).toBeGreaterThan(0);
     expect(lazy.every(url => url.startsWith(LAZY_BINARIES_URL_PREFIX))).toBe(true);

@@ -1,4 +1,5 @@
-import { parseManifest } from "../../tools/mkrootfs/src/manifest.ts";
+import { manifestEntries } from "../../images/vfs/lib/manifest-entries.ts";
+import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { withProgramIndexFreshness } from "../../host/src/binary-resolver";
@@ -25,8 +26,9 @@ function member(resolverPath: string): string {
 }
 
 function rootfsLazyAddresses(): string[] {
-  const mapping = readFileSync(new URL("../../images/rootfs/packages.kandelo-manifest", import.meta.url), "utf8");
-  return parseManifest(mapping).flatMap(entry =>
+  return manifestEntries(
+    fileURLToPath(new URL("../../images/rootfs/packages.kandelo-manifest", import.meta.url)),
+  ).flatMap(entry =>
     entry.kind === "node" && entry.lazyUrl ? [entry.lazyUrl] : []);
 }
 

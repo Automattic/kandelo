@@ -308,8 +308,6 @@ function nodeTypeName(node: ManifestNode): string {
     case "d": return "directory";
     case "f": return "file";
     case "l": return "symlink";
-    case "c": return "character device";
-    case "b": return "block device";
   }
 }
 

@@ -1,16 +1,17 @@
 # mkrootfs
 
-The TypeScript manifest library that image composition scripts still import:
-`manifest.ts`, `validate.ts`, `manifest-files.ts`, `lazy-archive.ts` and
-`lazy-file.ts`. It is being replaced by Rust, which builds every image:
+TypeScript helpers that image composition scripts still import while they move
+to Rust: the declaration types in `manifest.ts`, archive and overlay checks in
+`validate.ts`, and lazy archive and lazy file registration in `lazy-archive.ts`
+and `lazy-file.ts`. Nothing here parses a manifest:
 
 - build an image with `cargo xtask vfs-image build`;
-- read a manifest's declarations with `cargo xtask vfs-image entries --json`;
+- read a manifest's declarations with `cargo xtask vfs-image entries --json`,
+  or from TypeScript through `images/vfs/lib/manifest-entries.ts`;
 - inspect, extract and patch images with `cargo xtask vfs-image describe`,
   `extract` and `add`.
 
-See `docs-site/guide/vfs-images.md`. Run this library's tests with
-`npm ci && npm test` in this directory.
+See `docs-site/guide/vfs-images.md`. Type-check with `npm ci && npm run typecheck`.
 
 ## ZIP archive ingestion
 

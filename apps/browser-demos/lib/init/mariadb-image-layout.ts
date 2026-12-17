@@ -1,18 +1,9 @@
 import { ensureDirRecursive } from "../../../../host/src/vfs/image-helpers";
 import type { VfsImageFilesystem } from "../../../../host/src/vfs/vfs-image-filesystem";
-import { parseManifest } from "../../../../tools/mkrootfs/src/manifest";
-import { validateManifestEntries } from "../../../../tools/mkrootfs/src/validate";
-import manifest from "../../../../images/vfs/manifests/products/mariadb-writable.kandelo-manifest?raw";
+// The build reads the product manifest with the Rust image builder's parser
+// (vite/mariadb-writable-layout.ts); the browser receives only the result.
+import { directories } from "virtual:kandelo-mariadb-writable-layout";
 
-const entries = parseManifest(manifest, "mariadb-writable.kandelo-manifest");
-validateManifestEntries(entries);
-
-const directories = entries.map(entry => {
-  if (entry.kind !== "node" || entry.type !== "d" || entry.artifact) {
-    throw new Error("The MariaDB writable layout must declare directories");
-  }
-  return entry;
-});
 const database = directories.find(entry => entry.path === "/var/lib/mysql");
 if (!database) throw new Error("The MariaDB writable layout is missing /var/lib/mysql");
 

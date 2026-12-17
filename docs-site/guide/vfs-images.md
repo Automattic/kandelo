@@ -139,7 +139,9 @@ scripts/dev-shell.sh cargo xtask vfs-image entries ./my-machine.kandelo-manifest
 ```
 
 For a manifest split into `# @section` stages, add `--section <name>` for one
-stage or `--section '*'` for every stage in order.
+stage or `--section '*'` for every stage in order. To check fragments the way a
+build combines them, pass several `<manifest>` or `<manifest>#<section>`
+arguments; a path declared by any two of them is refused.
 
 ## Inspect An Image
 

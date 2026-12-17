@@ -1,7 +1,5 @@
 import { readShellManifestFragment } from "./shell-manifest-files.ts";
-import type { ManifestArchive } from "../../../../tools/mkrootfs/src/manifest.ts";
-import { lazyArchiveArtifact } from "../../../../tools/mkrootfs/src/lazy-archive.ts";
-import { validateManifestEntries } from "../../../../tools/mkrootfs/src/validate.ts";
+import type { ManifestArchive, ResolvedManifestArchive } from "../manifest-entries.ts";
 
 export interface ShellLazyArchiveSpec {
   id: string;
@@ -17,17 +15,16 @@ export function shellLazyArchiveAddress(resolverPath: string): string {
 }
 
 function loadArchives(fragment: "archives" | "dev-archives" | "data"): ShellLazyArchiveSpec[] {
-  const entries = readShellManifestFragment(fragment);
-  validateManifestEntries(entries);
-  return entries.map(entry => {
-    if (entry.kind !== "lazy-archive" || !entry.id || !entry.package) {
+  // Rust validated the section as it read it.
+  return readShellManifestFragment(fragment).map(entry => {
+    if (entry.kind !== "lazy-archive" || !entry.id || !entry.package || !(entry as ResolvedManifestArchive).artifact) {
       throw new Error(`${entry.source} line ${entry.lineNumber}: expected a package-owned lazy archive with id=`);
     }
     const base = entry.base as `/${string}`; // The parser validates the absolute prefix.
     return {
       id: entry.id,
       dependency: entry.package,
-      resolverPath: lazyArchiveArtifact(entry),
+      resolverPath: (entry as ResolvedManifestArchive).artifact!,
       archiveUrl: entry.url,
       mountPrefix: base === "/" ? "/" : `${base}/`,
       manifest: entry,
@@ -54,4 +51,3 @@ export const SHELL_EAGER_ARCHIVES = [
   }
   return { ...entry, package: entry.package, id: entry.id };
 });
-validateManifestEntries(SHELL_EAGER_ARCHIVES);

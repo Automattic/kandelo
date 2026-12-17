@@ -125,7 +125,8 @@ impl Archive {
                         _ => return Err(format!("invalid archive fmode_policy={value}")),
                     };
                 }
-                "member" if lazy && relative_path(value) => archive.member = Some(value.into()),
+                "member" if !lazy => return Err("member= requires a lazy archive".into()),
+                "member" if relative_path(value) => archive.member = Some(value.into()),
                 "member" => {
                     return Err("member= must be a canonical relative path".into());
                 }
@@ -162,6 +163,11 @@ impl Archive {
         out.insert("base".into(), self.base.clone().into());
         if let Some(src) = &self.src {
             out.insert("src".into(), src.clone().into());
+        }
+        if self.format != Format::EagerZip {
+            // The resolver path the builder indexes: src=, or the address
+            // without its kandelo-lazy: scheme.
+            out.insert("artifact".into(), self.source().to_owned().into());
         }
         if self.format != Format::EagerZip {
             let format = if self.is_zstd() { "zstd" } else { "zip" };
