@@ -227,7 +227,7 @@ deferred. `format=zstd` declares a standalone compressed file with a `.zst`
 address; `member=` names the file it decompresses to, relative to `base=`. The builder looks up a lazy archive by `src=` when
 specified, or by its address with the `kandelo-lazy:` prefix removed.
 
-The mkrootfs CLI accepts repeatable `--manifest-fragment` arguments in
+`cargo xtask vfs-image build` accepts repeatable `--manifest-fragment` arguments in
 declaration order. It checks duplicate node paths and collisions across
 fragment boundaries, including conflicts with archive members and descendants
 of files or symlinks. An explicit file with `src=` may override an eager

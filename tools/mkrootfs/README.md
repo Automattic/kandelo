@@ -1,39 +1,28 @@
 # mkrootfs
 
-CLI for building kandelo VFS rootfs images. Inspect, extract and patch
-images with `cargo xtask vfs-image describe`, `extract` and `add`; see
-`docs-site/guide/vfs-images.md`.
+The TypeScript manifest library that image composition scripts still import:
+`manifest.ts`, `validate.ts`, `manifest-files.ts`, `lazy-archive.ts` and
+`lazy-file.ts`. It is being replaced by Rust, which builds every image:
 
-## Usage
+- build an image with `cargo xtask vfs-image build`;
+- read a manifest's declarations with `cargo xtask vfs-image entries --json`;
+- inspect, extract and patch images with `cargo xtask vfs-image describe`,
+  `extract` and `add`.
 
-```
-mkrootfs build   <manifest> <sourceTree> -o <image>
-mkrootfs build   <manifest> <sourceTree> -o <image> --kernel-abi <n>
-```
-
-Run via `npx tsx tools/mkrootfs/src/index.ts ...` from the repo root, or
-install the bin shim with `npm install` and invoke `mkrootfs ...`.
-
-`mkrootfs build` produces byte-reproducible inode timestamps. It sets every
-allocated inode's atime, mtime, and ctime in the serialized image to
-`SOURCE_DATE_EPOCH` (whole Unix seconds), or to Kandelo's reference instant
-(`KANDELO_REFERENCE_EPOCH_SECONDS` in `crates/shared/src/lib.rs`, 1772944691:
-the first Kandelo commit's time) when the variable is unset. Not epoch zero:
-software reads a timestamp of 0 as "no timestamp". This normalization affects
-only the image snapshot; it does not change the running kernel's clock or
-ordinary runtime snapshots.
+See `docs-site/guide/vfs-images.md`. Run this library's tests with
+`npm ci && npm test` in this directory.
 
 ## ZIP archive ingestion
 
-Every manifest node path must be a canonical absolute POSIX path. `mkrootfs`
-rejects repeated separators plus `.` and `..` components instead of allowing
+Every manifest node path must be a canonical absolute POSIX path. The parsers
+reject repeated separators plus `.` and `..` components instead of allowing
 the image writer to resolve a spelling that validation did not inspect.
 
-`archive` manifest entries accept canonical relative POSIX member paths. The
+`archive` manifest entries accept canonical relative POSIX member paths. The image
 builder rejects absolute paths, backslashes, NUL bytes, empty components, and
 `.` or `..` components rather than normalizing archive input into a different
 VFS path. The `base` mount point must likewise be a canonical absolute POSIX
-path. The builder also rejects file-type collisions and members nested below
+path. The builders also reject file-type collisions and members nested below
 an archive file or symlink before writing any filesystem state.
 
 ZIP member names must be valid UTF-8 that round-trips to the exact central

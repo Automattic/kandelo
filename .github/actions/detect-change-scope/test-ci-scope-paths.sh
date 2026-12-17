@@ -44,7 +44,7 @@ for path in \
   crates/kandelo-cc/src/flags.rs \
   sdk/src/kandelo-cc.sh \
   sdk/bin/wasm32posix-cc \
-  tools/mkrootfs/src/builder.ts \
+  tools/mkrootfs/src/manifest.ts \
   crates/fork-instrument/src/main.rs \
   scripts/run-wasm-fork-instrument.sh \
   .github/actions/download-run-artifacts/action.yml \
@@ -59,7 +59,7 @@ for path in \
   crates/kandelo-cc/tests/driver.rs \
   tools/xtask/src/dump_abi.rs \
   tools/xtask/README.md \
-  tools/mkrootfs/test/builder.test.ts \
+  tools/mkrootfs/test/manifest.test.ts \
   scripts/index-current-entry-built-by.sh; do
   assert_not_matches package_archive_changed_files "$path" "$path"
 done

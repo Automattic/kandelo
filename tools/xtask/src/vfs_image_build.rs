@@ -1258,8 +1258,8 @@ fn validate_product_image(image: &[u8], capacity: Option<u64>) -> Result<(), Str
 }
 
 fn compress_image(image: &[u8]) -> io::Result<Vec<u8>> {
-    // The existing mkrootfs encoder produces a streaming frame with a known
-    // source length. The bulk encoder can choose different compressed blocks.
+    // A streaming frame with a known source length, the encoding published
+    // images have always used; the bulk encoder can choose different blocks.
     let mut encoder = zstd::stream::Encoder::new(Vec::new(), 19)?;
     encoder.set_pledged_src_size(Some(image.len() as u64))?;
     encoder.write_all(image)?;

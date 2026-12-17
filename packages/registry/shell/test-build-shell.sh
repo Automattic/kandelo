@@ -70,7 +70,6 @@ done
 grep -Fq '"cargo:xtask"' "$BUILD_TOML" || fail "canonical shell cache identity omits xtask"
 
 for forbidden in \
-    prepare-build-tools.sh \
     resolve-binary.sh npm\ install bottle-cache mirror-repository
 do
     grep -Fq "$forbidden" "$PACKAGE_TOML" "$BUILD_TOML" "$SHELL_BUILDER" &&

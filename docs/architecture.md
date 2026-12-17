@@ -5590,7 +5590,7 @@ the image boot their kernel with `imageBuildDeterminism`.
 `host/src/generated/abi.ts`): 1772944691, the commit time of the first
 Kandelo commit (`b44d42a0d7ff`, 2026-03-07T23:38:11-05:00). The image writer
 stamps files a builder stages with it unless the caller supplies a time, and
-`mkrootfs build` uses `SOURCE_DATE_EPOCH` when set and this value otherwise.
+`cargo xtask vfs-image build` uses `SOURCE_DATE_EPOCH` when set and this value otherwise.
 It is not 0 because software reads a timestamp of 0 as "no timestamp": PHP's
 opcache refuses to cache a file whose mtime is 0, which silently emptied the
 build-time opcache warm-up of the PHP images. Images stay byte-deterministic
@@ -11474,7 +11474,7 @@ Vitest cases or benchmark suites.
 `host/wasm/` is gitignored — `rootfs.kandelo-disk`, `kernel.wasm`, and the rest are built artifacts. `cargo xtask vfs-image` builds the image; the canonical owners/modes/sticky-bits live in `rootfs.kandelo-manifest`, the file content under `images/rootfs/`.
 
 Manifest node paths and archive mount points use canonical absolute POSIX
-paths. ZIP archives ingested by `mkrootfs` require byte-exact UTF-8 canonical
+paths. ZIP archives ingested by the image builder require byte-exact UTF-8 canonical
 relative member paths; unsafe aliases or type-conflicting path graphs fail
 before VFS mutation. Unix ZIP symlinks retain their validated target payload
 and archive-declared ownership, including relative targets with parent
