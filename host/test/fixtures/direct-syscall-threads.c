@@ -7,7 +7,9 @@
  * - the main thread and a thread ping-pong 200 times over two pipes, so
  *   threads block in a direct read and are woken by another thread's write;
  * - a thread blocked in a direct pipe read is cancelled, which must wake it
- *   and act on the cancellation (PTHREAD_CANCELED).
+ *   and act on the cancellation (PTHREAD_CANCELED);
+ * - two threads hand a token back and forth 200 times under a mutex and a
+ *   condition variable, so every handoff wakes a futex waiter.
  *
  * Exits non-zero at the first wrong result. Used by
  * host/test/direct-syscall-glue.test.ts and
@@ -27,6 +29,9 @@
 static pid_t pid;
 static int to_ponger[2], from_ponger[2];
 static int blocked_ready[2], blocked_pipe[2];
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t turn_changed = PTHREAD_COND_INITIALIZER;
+static int turn;
 
 static void *spinner(void *arg)
 {
@@ -43,6 +48,21 @@ static void *ponger(void *arg)
     for (int i = 0; i < ROUNDS; i++) {
         if (read(to_ponger[0], buf, 4) != 4) return (void *)2;
         if (write(from_ponger[1], buf, 4) != 4) return (void *)3;
+    }
+    return NULL;
+}
+
+/* Wait for `me`'s turn, then pass it to the other side, ROUNDS times. */
+static void *handoff(void *arg)
+{
+    int me = (int)(intptr_t)arg;
+    for (int i = 0; i < ROUNDS; i++) {
+        if (pthread_mutex_lock(&lock)) return (void *)6;
+        while (turn != me)
+            if (pthread_cond_wait(&turn_changed, &lock)) return (void *)7;
+        turn = 1 - me;
+        if (pthread_cond_broadcast(&turn_changed)) return (void *)8;
+        if (pthread_mutex_unlock(&lock)) return (void *)9;
     }
     return NULL;
 }
@@ -89,6 +109,12 @@ int main(void)
     if (pthread_cancel(block)) return 19;
     if (pthread_join(block, &result)) return 20;
     if (result != PTHREAD_CANCELED) return 21;
+
+    pthread_t sides[2];
+    for (int i = 0; i < 2; i++)
+        if (pthread_create(&sides[i], NULL, handoff, (void *)(intptr_t)i)) return 22;
+    for (int i = 0; i < 2; i++)
+        if (pthread_join(sides[i], &result) || result != NULL) return 23;
 
     printf("ok\n");
     return 0;

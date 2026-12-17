@@ -613,6 +613,7 @@ const SYS_OPENAT: u32 = Syscall::Openat as u32;
 const SYS_FSTATAT: u32 = Syscall::Fstatat as u32;
 const SYS_LSEEK: u32 = Syscall::Seek as u32;
 const SYS_LLSEEK: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_LLSEEK;
+const SYS_FUTEX: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_FUTEX;
 const SYS_PREAD: u32 = Syscall::Pread as u32;
 const SYS_PWRITE: u32 = Syscall::Pwrite as u32;
 
@@ -623,6 +624,16 @@ const CLOCK_MONOTONIC: i64 = wasm_posix_shared::clock::CLOCK_MONOTONIC as i64;
 /// else falls back. libc offers only these (`wasm_posix_direct_entry_offered`).
 fn direct_syscall(nr: u32) -> bool {
     wasm_posix_shared::direct_entry::offered(nr)
+}
+
+/// Whether futex `op` is `FUTEX_WAKE` or `FUTEX_WAKE_BITSET`, with any
+/// private or clock flag.
+fn futex_wake(op: u32) -> bool {
+    const FUTEX_WAKE: u32 = 1;
+    const FUTEX_WAKE_BITSET: u32 = 10;
+    const FUTEX_PRIVATE_FLAG: u32 = 128;
+    const FUTEX_CLOCK_REALTIME: u32 = 256;
+    matches!(op & !(FUTEX_PRIVATE_FLAG | FUTEX_CLOCK_REALTIME), FUTEX_WAKE | FUTEX_WAKE_BITSET)
 }
 
 /// What a descriptor refers to, for eligibility.
@@ -695,6 +706,10 @@ fn eligible(nr: u32, args: &[i64; 6], pid: u32, tid: u32, image: u64) -> Option<
         },
         SYS_CLOSE => (fd_kind(proc, args[0] as i32) != FdKind::Other).then_some(false),
         SYS_PREAD | SYS_PWRITE => (fd_kind(proc, args[0] as i32) == FdKind::KernelFile).then_some(true),
+        // FUTEX_WAKE[_BITSET] only: it completes kernel-owned parks and
+        // reads no guest memory (the address is only the wait key). A wait
+        // parks, which the direct entry does not do yet.
+        SYS_FUTEX => futex_wake(args[1] as u32).then_some(false),
         SYS_LSEEK | SYS_LLSEEK | SYS_FSTAT => {
             matches!(fd_kind(proc, args[0] as i32), FdKind::KernelFile | FdKind::RootfsFile).then_some(false)
         }
@@ -866,6 +881,7 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
     } else if !matches!(
         nr,
         SYS_GETPID | SYS_GETPPID | SYS_CLOSE | SYS_READ | SYS_WRITE | SYS_PREAD | SYS_PWRITE | SYS_LSEEK
+            | SYS_FUTEX
     ) {
         // A pointer-bearing syscall libc did not marshal as a record.
         return fallback();
@@ -1089,6 +1105,12 @@ fn finish(s: &mut LockedStep, ret: i64, errno: u32) {
     // there, pipe readiness records have no consumer (direct sleepers and
     // kernel parks were woken when the record was pushed), so drop them
     // instead of waking that Worker for every pipe write.
+    // A FUTEX_WAKE completes kernel-owned parks: the kernel Worker publishes
+    // each completion to its waiter's channel.
+    let completions = crate::wait_park::with(|parks| parks.pending_completions()) != 0;
+    if completions {
+        ring_doorbell();
+    }
     if crate::wakeup::pending() != 0 || crate::process_table::has_pending_exits() {
         let host_waits = HOST_INTEREST.load(Ordering::Relaxed) != 0
             || !crate::wait_park::with(|parks| parks.is_empty());
