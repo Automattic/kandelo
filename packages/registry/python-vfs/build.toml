@@ -10,6 +10,7 @@ inputs = [
   # The independent layout and demo audit reads the finished disk.
   "scripts/check-image-layout.ts",
   "web-libs/kandelo-session/src/package-sessions.ts",
+  "web-libs/kandelo-session/src/machine-display.ts",
   "web-libs/kandelo-session/src/session-dependencies.ts",
   "web-libs/kandelo-session/src/game-levels.ts",
   "images/vfs/scripts/filesystem-layout.ts",

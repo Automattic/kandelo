@@ -10,6 +10,7 @@ inputs = [
   "scripts/wasm-artifact-guards.sh",
   "cargo:xtask",
   "web-libs/kandelo-session/src/package-sessions.ts",
+  "web-libs/kandelo-session/src/machine-display.ts",
   "web-libs/kandelo-session/src/session-dependencies.ts",
   "web-libs/kandelo-session/src/game-levels.ts",
   "images/vfs/scripts/filesystem-layout.ts",
