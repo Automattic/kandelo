@@ -763,6 +763,36 @@ describe("rootfs image builds", () => {
     expect(Buffer.from(entry.digest).toString("hex")).toBe(value.digest);
   }, 60_000);
 
+  // The default fragment path is relative to the checkout, and a caller may
+  // pass a relative original-inputs file. prepare-rootfs reads only exact
+  // canonical paths, so the wrapper must resolve both before handing them on.
+  it("accepts relative fragment and original-input paths", () => {
+    const value = makeOriginalRootfsFixture();
+    const out = join(value.scratch, "relative.vfs");
+    const result = spawnSync("bash", [join(repoRoot, "scripts/build-rootfs.sh")], {
+      cwd: repoRoot, encoding: "utf8", env: { ...process.env, ...value.env, WASM_POSIX_XTASK_BIN: xtask(),
+        ROOTFS_PACKAGES_CONFIG: value.packages, ROOTFS_BINARIES_DIR: value.selectedRoot,
+        ROOTFS_ORIGINAL_INPUTS: relative(repoRoot, value.inputs),
+        ROOTFS_PACKAGE_MANIFEST: relative(repoRoot, join(value.scratch, "relative.kandelo-manifest")),
+        ROOTFS_OUT: out, ROOTFS_SKIP_PACKAGE_RESOLVE: "1", ROOTFS_SEALED_BUILD: "1" },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(readFileSync(join(value.scratch, "relative.kandelo-manifest"), "utf8"))
+      .toContain(`lazy_url=kandelo-lazy:${value.originalRel}`);
+    expect(deferredInImage(out, `/usr/lib/kandelo/originals/${value.digest}.wasm`)).toBe(true);
+
+    // Without explicit original inputs, the resolver's findings go to a file
+    // beside the relative fragment.
+    const plain = makeRootfsBuildFixture();
+    const found = spawnSync("bash", [join(repoRoot, "scripts/build-rootfs.sh")], {
+      cwd: repoRoot, encoding: "utf8", env: { ...plain.commonEnv, WASM_POSIX_XTASK_BIN: xtask(),
+        ROOTFS_PACKAGE_MANIFEST: relative(repoRoot, join(plain.scratch, "found.kandelo-manifest")),
+        ROOTFS_OUT: join(plain.scratch, "found.vfs") },
+    });
+    expect(found.status, found.stderr).toBe(0);
+    expect(existsSync(join(plain.scratch, "found.kandelo-manifest.original-inputs.json"))).toBe(true);
+  }, 60_000);
+
   it.each(["lazy", "eager"])("builds the same disk from staged and selected outputs in %s mode", (install) => {
     const value = makeOriginalRootfsFixture();
     const packages = join(value.scratch, "packages.kandelo-manifest");
