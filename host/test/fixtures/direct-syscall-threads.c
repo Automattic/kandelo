@@ -9,12 +9,15 @@
  * - a thread blocked in a direct pipe read is cancelled, which must wake it
  *   and act on the cancellation (PTHREAD_CANCELED);
  * - two threads hand a token back and forth 200 times under a mutex and a
- *   condition variable, so every handoff wakes a futex waiter.
+ *   condition variable, so every handoff waits on and wakes a futex;
+ * - a condition-variable wait with a 100 ms deadline times out;
+ * - a thread blocked in pthread_cond_wait is cancelled.
  *
  * Exits non-zero at the first wrong result. Used by
  * host/test/direct-syscall-glue.test.ts and
  * apps/browser-demos/test/direct-syscall-glue.spec.ts.
  */
+#include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -32,6 +35,9 @@ static int blocked_ready[2], blocked_pipe[2];
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t turn_changed = PTHREAD_COND_INITIALIZER;
 static int turn;
+static pthread_mutex_t forever_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t never = PTHREAD_COND_INITIALIZER;
+static int forever_ready[2];
 
 static void *spinner(void *arg)
 {
@@ -65,6 +71,32 @@ static void *handoff(void *arg)
         if (pthread_mutex_unlock(&lock)) return (void *)9;
     }
     return NULL;
+}
+
+static void unlock_forever(void *arg)
+{
+    (void)arg;
+    pthread_mutex_unlock(&forever_lock);
+}
+
+/* Wait on a condition nobody signals: only cancellation ends it. */
+static void *waits_forever(void *arg)
+{
+    (void)arg;
+    char c = 'r';
+    pthread_mutex_lock(&forever_lock);
+    pthread_cleanup_push(unlock_forever, NULL);
+    if (write(forever_ready[1], &c, 1) != 1) return (void *)10;
+    for (;;) pthread_cond_wait(&never, &forever_lock);
+    pthread_cleanup_pop(1);
+    return (void *)11;
+}
+
+static double now_ms(clockid_t clock)
+{
+    struct timespec ts;
+    clock_gettime(clock, &ts);
+    return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
 }
 
 static void *blocked(void *arg)
@@ -115,6 +147,31 @@ int main(void)
         if (pthread_create(&sides[i], NULL, handoff, (void *)(intptr_t)i)) return 22;
     for (int i = 0; i < 2; i++)
         if (pthread_join(sides[i], &result) || result != NULL) return 23;
+
+    /* A timed wait that nobody signals ends with ETIMEDOUT, on time. */
+    struct timespec deadline;
+    clock_gettime(CLOCK_REALTIME, &deadline);
+    deadline.tv_nsec += 100 * 1000 * 1000;
+    if (deadline.tv_nsec >= 1000 * 1000 * 1000) {
+        deadline.tv_sec += 1;
+        deadline.tv_nsec -= 1000 * 1000 * 1000;
+    }
+    double started = now_ms(CLOCK_MONOTONIC);
+    pthread_mutex_lock(&lock);
+    int timed = pthread_cond_timedwait(&turn_changed, &lock, &deadline);
+    pthread_mutex_unlock(&lock);
+    double waited = now_ms(CLOCK_MONOTONIC) - started;
+    if (timed != ETIMEDOUT) return 24;
+    if (waited < 90 || waited > 2000) return 25;
+
+    /* Cancelling a thread blocked in pthread_cond_wait ends it. */
+    pthread_t forever;
+    if (pipe(forever_ready)) return 26;
+    if (pthread_create(&forever, NULL, waits_forever, NULL)) return 27;
+    if (read(forever_ready[0], &c, 1) != 1) return 28;
+    nanosleep(&pause, NULL);
+    if (pthread_cancel(forever)) return 29;
+    if (pthread_join(forever, &result) || result != PTHREAD_CANCELED) return 30;
 
     printf("ok\n");
     return 0;

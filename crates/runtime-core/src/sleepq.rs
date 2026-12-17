@@ -23,6 +23,8 @@ use crate::kernel_sync::WakeWord;
 pub enum WaitChannel {
     /// Readiness of kernel pipe `idx` (both directions share one channel).
     Pipe(u32),
+    /// The kernel-owned park of this generation (`wait_park`) was decided.
+    Park(u64),
 }
 
 struct Sleeper {
@@ -67,6 +69,10 @@ impl SleepQueue {
 
     pub fn wake_pipe(&self, idx: u32) {
         self.wake_where(|s| s.chan == WaitChannel::Pipe(idx));
+    }
+
+    pub fn wake_park(&self, generation: u64) {
+        self.wake_where(|s| s.chan == WaitChannel::Park(generation));
     }
 
     pub fn wake_process(&self, pid: u32) {
@@ -140,6 +146,11 @@ pub fn unregister(word: &WakeWord) {
 /// Wake every sleeper on pipe `idx`.
 pub fn wake_pipe(idx: u32) {
     table().wake_pipe(idx);
+}
+
+/// Wake the direct sleeper of park `generation` (see `wait_park`).
+pub fn wake_park(generation: u64) {
+    table().wake_park(generation);
 }
 
 /// Wake every sleeper of process `pid`.

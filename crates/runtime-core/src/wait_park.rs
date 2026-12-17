@@ -285,6 +285,22 @@ pub struct Parks {
     epoll_dirty: bool,
     epoll_probe_at: Option<MonotonicNs>,
     finished_epoll: Vec<(u32, u32, u64, bool)>,
+    /// Parks whose thread sleeps in a direct syscall (the in-thread kernel)
+    /// instead of on a channel, by generation: the task, and its result once
+    /// decided. Finishing one stores the result and wakes the sleeper; no
+    /// completion is queued for a host to publish.
+    direct: BTreeMap<u64, DirectPark>,
+    /// A direct park with a deadline was added since the last check: the
+    /// host must re-arm its park timer (`kernel_wait_next_timeout_ns`).
+    direct_deadlines_changed: bool,
+}
+
+/// A park claimed by a direct sleeper; see [`Parks::claim_direct`].
+#[derive(Clone, Copy, Debug)]
+struct DirectPark {
+    pid: u32,
+    tid: u32,
+    result: Option<(i32, u32)>,
 }
 
 impl Default for Parks {
@@ -313,7 +329,51 @@ impl Parks {
             epoll_dirty: false,
             epoll_probe_at: None,
             finished_epoll: Vec::new(),
+            direct: BTreeMap::new(),
+            direct_deadlines_changed: false,
         }
+    }
+
+    /// The park `generation` belongs to a thread that sleeps on its own
+    /// wake word in a direct syscall. Whatever ends it -- a wake, a deadline,
+    /// a signal or cancellation sweep -- stores the result for that thread
+    /// ([`Self::take_direct`]) and wakes it through the sleep queue.
+    /// Returns whether the park has a deadline, which the host's park timer
+    /// must then cover (see [`Self::take_direct_deadlines_changed`]).
+    pub fn claim_direct(&mut self, generation: u64) -> bool {
+        let Some(park) = self.queue.iter().find(|park| park.channel.0 == generation) else {
+            return false;
+        };
+        let deadline = park.deadline.is_some();
+        let (pid, tid) = (park.pid, park.tid);
+        self.direct.insert(generation, DirectPark { pid, tid, result: None });
+        self.direct_deadlines_changed |= deadline;
+        deadline
+    }
+
+    /// The result of the direct park `generation` once something ended it:
+    /// the syscall's value and completion flags. Releases the claim.
+    pub fn take_direct(&mut self, generation: u64) -> Option<(i32, u32)> {
+        let result = self.direct.get(&generation)?.result?;
+        self.direct.remove(&generation);
+        Some(result)
+    }
+
+    /// The direct sleeper of `generation` ends its wait itself (a signal,
+    /// a cancellation, a deadline it observed, or a fallback): drop the park
+    /// without a result. A result already decided is dropped too; the caller
+    /// checks [`Self::take_direct`] first.
+    pub fn withdraw_direct(&mut self, generation: u64) {
+        if let Some(park) = self.direct.remove(&generation) {
+            if park.result.is_none() {
+                self.retire_task(park.pid, park.tid);
+            }
+        }
+    }
+
+    /// Whether a direct park with a deadline was added since the last call.
+    pub fn take_direct_deadlines_changed(&mut self) -> bool {
+        core::mem::take(&mut self.direct_deadlines_changed)
     }
 
     pub fn len(&self) -> usize {
@@ -395,6 +455,12 @@ impl Parks {
             _ => {}
         }
         self.queue.release_channel(wakeup.channel);
+        if let Some(park) = self.direct.get_mut(&wakeup.channel.0) {
+            park.result = Some((value, flags));
+            #[cfg(feature = "direct-entry")]
+            crate::sleepq::wake_park(wakeup.channel.0);
+            return;
+        }
         self.completions.push_back(Completion {
             generation: wakeup.channel.0,
             pid: wakeup.pid,
@@ -975,6 +1041,7 @@ impl Parks {
         for wakeup in self.queue.cancel_task(pid, tid) {
             self.forget(wakeup);
         }
+        self.direct.retain(|_, park| park.pid != pid || park.tid != tid);
     }
 
     /// The process image is gone (exit, exec, removal): drop every park
@@ -984,6 +1051,7 @@ impl Parks {
             self.forget(wakeup);
         }
         self.completions.retain(|c| c.pid != pid);
+        self.direct.retain(|_, park| park.pid != pid);
         self.released_retry_bindings.retain(|&(p, _, _)| p != pid);
         self.finished_epoll.retain(|&(p, _, _, _)| p != pid);
     }
@@ -1395,6 +1463,53 @@ mod tests {
         // A wait woken before its deadline credits nothing either.
         assert_eq!(parks.futex_wake(1, 0x10, usize::MAX, ANY), 2);
         assert!(parks.expire(100 * MS).is_empty());
+    }
+
+    #[test]
+    fn a_direct_park_keeps_its_result_for_its_sleeper() {
+        let mut parks = Parks::new();
+        let waiter = futex(&mut parks, 1, 2, 0x10, None);
+        let other = futex(&mut parks, 1, 3, 0x10, None);
+        assert!(!parks.claim_direct(waiter), "no deadline to cover");
+        assert_eq!(parks.take_direct(waiter), None, "nothing decided yet");
+        assert_eq!(parks.futex_wake(1, 0x10, usize::MAX, ANY), 2);
+        // The direct sleeper takes its own result; only the channel waiter's
+        // completion is queued for a host.
+        assert_eq!(parks.take_direct(waiter), Some((0, 0)));
+        assert_eq!(parks.take_direct(waiter), None, "the claim is released");
+        let done = parks.take_completions();
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].generation, other);
+    }
+
+    #[test]
+    fn a_direct_park_with_a_deadline_asks_for_the_timer() {
+        let mut parks = Parks::new();
+        let waiter = futex(&mut parks, 1, 2, 0x10, Some(50 * MS));
+        assert!(parks.claim_direct(waiter));
+        assert!(parks.take_direct_deadlines_changed());
+        assert!(!parks.take_direct_deadlines_changed());
+        // Its expiry is decided here, as a channel park's is.
+        parks.expire(60 * MS);
+        assert_eq!(parks.take_direct(waiter), Some((-(Errno::ETIMEDOUT as i32), 0)));
+        assert!(parks.take_completions().is_empty());
+    }
+
+    #[test]
+    fn a_withdrawn_or_retired_direct_park_leaves_nothing() {
+        let mut parks = Parks::new();
+        let waiter = futex(&mut parks, 1, 2, 0x10, None);
+        parks.claim_direct(waiter);
+        parks.withdraw_direct(waiter);
+        assert!(parks.is_empty());
+        assert_eq!(parks.futex_wake(1, 0x10, usize::MAX, ANY), 0);
+        assert!(parks.take_completions().is_empty());
+
+        let waiter = futex(&mut parks, 1, 2, 0x10, None);
+        parks.claim_direct(waiter);
+        parks.retire_process(1);
+        assert!(parks.is_empty());
+        assert_eq!(parks.take_direct(waiter), None);
     }
 
     #[test]
