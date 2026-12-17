@@ -605,9 +605,10 @@ function buildKernelImports(
   };
 
   return {
-    // Experimental in-thread kernel entry. A Worker with a direct kernel
-    // replaces this with the kernel instance's export; everywhere else
-    // (threads, grouped processes, stock kernels) it means "use the channel".
+    // Experimental in-thread kernel entry. A process or thread Worker with a
+    // direct kernel replaces this with its kernel instance's export;
+    // everywhere else (grouped processes, wasm64, stock kernels) it means
+    // "use the channel".
     kernel_direct_syscall: directSyscallUnavailable,
 
     // CRT argv support
@@ -6059,6 +6060,9 @@ export async function centralizedThreadWorkerMain(
   let processDlopenOwner: ProcessAtomicI32 | undefined;
   let pthreadForkLockHeld = false;
   let kernelThreadExitStatus: number | null = null;
+  // Experimental in-thread kernel: this thread's own kernel instance, if it
+  // runs direct syscalls (see the process Worker's `directKernelForFaults`).
+  let threadDirectKernel: DirectKernel | null = null;
   // The thread's loader, once it exists: its side-module TLS blocks are
   // unmapped through this thread's channel before the thread exits.
   // Maintainer-approved host-runtime exception (docs/agent-guidance/
@@ -6418,6 +6422,14 @@ export async function centralizedThreadWorkerMain(
       },
       grouped?.wait32,
     );
+    // As in the process Worker: libc built with direct syscalls imports
+    // kernel.kernel_direct_syscall, here this thread's own kernel instance
+    // under its own owner id. Without one the import answers "use the
+    // channel".
+    threadDirectKernel = grouped ? null : attachDirectKernel(initData.direct, memory, ptrWidth);
+    if (threadDirectKernel) {
+      (kernelImports as Record<string, unknown>).kernel_direct_syscall = threadDirectKernel.syscall;
+    }
     // pthread_exit leaves through kernel_exit, whose SYS_EXIT retires this
     // thread's channel: unmap its side-module TLS blocks first. A normal
     // return does the same before sendThreadExit below.
@@ -6901,6 +6913,18 @@ export async function centralizedThreadWorkerMain(
       tid,
     } satisfies WorkerToHostMessage);
   } catch (err) {
+    // First, before any cleanup: a thread that trapped while holding the
+    // kernel lock died inside kernel code (see the process Worker).
+    if (threadDirectKernel?.poisonIfHeld() === true) {
+      port.postMessage({
+        type: "error",
+        pid,
+        message: `Kernel fault: a direct syscall on thread ${tid} trapped inside kernel code; the kernel lock is poisoned: ${
+          err instanceof Error ? `${err.message}\n${err.stack}` : String(err)
+        }`,
+      } satisfies WorkerToHostMessage);
+      return;
+    }
     const failure = importFailures.diagnostic;
     try {
       if (!failure) {

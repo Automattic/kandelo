@@ -13,29 +13,37 @@ import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures } from "./sup
 // with `--kandelo-direct-syscalls` runs its eligible syscalls in its own
 // Worker on a direct-entry kernel, and runs unchanged on an ordinary kernel.
 const probe = new URL("../../../host/test/fixtures/direct-syscall-probe.c", import.meta.url);
+const threadsProbe = new URL("../../../host/test/fixtures/direct-syscall-threads.c", import.meta.url);
 
 let fixture: ReturnType<typeof compileSdkFixture>;
+let threads: ReturnType<typeof compileSdkFixture>;
 let directKernel: Uint8Array;
 test.use({ serviceWorkers: "block" });
 test.beforeAll(() => {
   test.setTimeout(600_000);
   directKernel = directEntryKernel();
   fixture = compileSdkFixture(probe, ["--kandelo-direct-syscalls"]);
+  threads = compileSdkFixture(threadsProbe, ["-pthread", "--kandelo-direct-syscalls"]);
 });
-test.afterAll(() => fixture?.cleanup());
+test.afterAll(() => {
+  fixture?.cleanup();
+  threads?.cleanup();
+});
 
 function counted(counts: DirectSyscallCount[] | null, nr: number): DirectSyscallCount {
   return counts?.find(count => count.nr === nr) ?? { nr, direct: 0, fallback: 0 };
 }
 
+for (const program of ["single-threaded", "threaded"] as const)
 for (const kind of ["direct-entry", "ordinary"] as const) {
-  test(`a direct-glue program on a ${kind} kernel`, async ({ page, baseURL }) => {
+  test(`a ${program} direct-glue program on a ${kind} kernel`, async ({ page, baseURL }) => {
     test.setTimeout(120_000);
     const kernelBytes = kind === "direct-entry" ? directKernel : readFileSync(resolveBinary("kernel.wasm"));
     const image = KandeloImageFs.create();
     image.mkdir("/bin", 0o755);
     image.mkdir("/tmp", 0o1777);
-    image.writeFile("/bin/probe", readFileSync(fixture.programPath), 0o755);
+    const programPath = program === "threaded" ? threads.programPath : fixture.programPath;
+    image.writeFile("/bin/probe", readFileSync(programPath), 0o755);
     const imageBytes = await image.saveImage();
     await page.route("**/__direct_kernel", route => route.fulfill({ body: Buffer.from(kernelBytes) }));
     await page.route("**/__direct_image", route => route.fulfill({ body: Buffer.from(imageBytes) }));
@@ -74,13 +82,22 @@ for (const kind of ["direct-entry", "ordinary"] as const) {
         const counts = result.counts as DirectSyscallCount[] | null;
         expect(counts, "a direct-entry kernel reports its counters").not.toBeNull();
         expect(counted(counts, ABI_SYSCALLS.Getpid)).toMatchObject({ fallback: 0 });
-        expect(counted(counts, ABI_SYSCALLS.Getpid).direct).toBeGreaterThanOrEqual(101);
-        for (const nr of [ABI_SYSCALLS.Read, ABI_SYSCALLS.Write]) {
-          expect(counted(counts, nr).direct, `syscall ${nr}: ${JSON.stringify(counts)}`).toBeGreaterThanOrEqual(50);
-        }
-        for (const nr of [ABI_SYSCALLS.Open, ABI_SYSCALLS.Llseek, ABI_SYSCALLS.Fstat, ABI_SYSCALLS.Close]) {
-          expect(counted(counts, nr), `syscall ${nr}: ${JSON.stringify(counts)}`).toMatchObject({ fallback: 0 });
-          expect(counted(counts, nr).direct, `syscall ${nr}: ${JSON.stringify(counts)}`).toBeGreaterThanOrEqual(1);
+        if (program === "threaded") {
+          // Four pthread Workers call getpid 1000 times; the ping-pong makes
+          // 400 reads and writes across threads.
+          expect(counted(counts, ABI_SYSCALLS.Getpid).direct).toBeGreaterThanOrEqual(4001);
+          for (const nr of [ABI_SYSCALLS.Read, ABI_SYSCALLS.Write]) {
+            expect(counted(counts, nr).direct, `syscall ${nr}: ${JSON.stringify(counts)}`).toBeGreaterThanOrEqual(400);
+          }
+        } else {
+          expect(counted(counts, ABI_SYSCALLS.Getpid).direct).toBeGreaterThanOrEqual(101);
+          for (const nr of [ABI_SYSCALLS.Read, ABI_SYSCALLS.Write]) {
+            expect(counted(counts, nr).direct, `syscall ${nr}: ${JSON.stringify(counts)}`).toBeGreaterThanOrEqual(50);
+          }
+          for (const nr of [ABI_SYSCALLS.Open, ABI_SYSCALLS.Llseek, ABI_SYSCALLS.Fstat, ABI_SYSCALLS.Close]) {
+            expect(counted(counts, nr), `syscall ${nr}: ${JSON.stringify(counts)}`).toMatchObject({ fallback: 0 });
+            expect(counted(counts, nr).direct, `syscall ${nr}: ${JSON.stringify(counts)}`).toBeGreaterThanOrEqual(1);
+          }
         }
       }
     } finally {

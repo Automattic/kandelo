@@ -132,6 +132,10 @@ pub struct DirectThread {
     owner: u32,
     pid: Cell<u32>,
     tid: Cell<u32>,
+    /// The process image (`exec_generation`) this thread belongs to. After
+    /// an exec, a thread of the replaced image must reach the channel, where
+    /// the host answers with the exec retirement marker and the thread ends.
+    image: Cell<u64>,
     scratch: usize,
     stack_base: usize,
     stack_size: usize,
@@ -310,6 +314,7 @@ pub extern "C" fn kernel_direct_self_attach(
     let desc = (|| {
         let table = unsafe { &*PROCESS_TABLE.0.get() };
         table.validate_task(pid, tid).ok()?;
+        let image = table.exec_generation(pid).ok()?;
         if !ensure_shared_stack() {
             return None;
         }
@@ -333,6 +338,7 @@ pub extern "C" fn kernel_direct_self_attach(
             owner,
             pid: Cell::new(pid),
             tid: Cell::new(tid),
+            image: Cell::new(image),
             scratch,
             stack_base,
             stack_size,
@@ -560,17 +566,24 @@ pub extern "C" fn kernel_direct_bkl_addr() -> usize {
     BKL.state_word() as *const AtomicU32 as usize
 }
 
-/// The host's pthread_cancel handling for a thread whose Worker runs direct
-/// syscalls: mark the descriptor and wake it if it sleeps in one.
+/// Another thread cancelled `pid`/`tid` (pthread_cancel; the host forwards
+/// every cross-thread SYS_THREAD_CANCEL here). A thread asleep in a direct
+/// syscall has no channel request for the host to wake, so mark its
+/// descriptor and wake it: a sleeping cancellation point with wake authority
+/// returns EINTR, as a parked channel request does, and libc's
+/// `__syscall_cp` then acts on the cancel. A mark left on a thread that is
+/// not asleep wakes its next such sleep at once, which the pending cancel
+/// also requires.
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_direct_request_cancel(desc: usize) {
-    if desc == 0 {
-        return;
-    }
+pub extern "C" fn kernel_direct_cancel_task(pid: u32, tid: u32) {
     let _bkl = Bkl::acquire();
-    let thread = unsafe { &*(desc as *const DirectThread) };
-    thread.cancel_requested.store(1, Ordering::Relaxed);
-    thread.wake.wake::<WasmFutex>();
+    for &desc in unsafe { &*REGISTRY.0.get() }.iter() {
+        let thread = unsafe { &*(desc as *const DirectThread) };
+        if thread.pid.get() == pid && thread.tid.get() == tid {
+            thread.cancel_requested.store(1, Ordering::Relaxed);
+            thread.wake.wake::<WasmFutex>();
+        }
+    }
 }
 
 /// Wake every direct sleeper of `pid` (host teardown, stop/continue).
@@ -643,8 +656,13 @@ fn fd_kind(proc: &Process, fd: i32) -> FdKind {
 
 /// Per-call eligibility, checked with the lock held and before dispatch.
 /// Returns the transport the dispatch uses (`GUEST_IO` for read/write).
-fn eligible(nr: u32, args: &[i64; 6], pid: u32, tid: u32) -> Option<bool> {
+fn eligible(nr: u32, args: &[i64; 6], pid: u32, tid: u32, image: u64) -> Option<bool> {
     let table = unsafe { &*PROCESS_TABLE.0.get() };
+    // A thread of an image exec replaced runs nothing here: the channel path
+    // answers it with the exec retirement marker, which ends the thread.
+    if table.image_request(pid, image) != Ok(crate::process_table::ImageRequest::Current) {
+        return None;
+    }
     let proc = table.get(pid)?;
     if proc.state != crate::process::ProcessState::Running {
         return None;
@@ -972,7 +990,7 @@ fn locked_step(s: &mut LockedStep) {
     let (pid, tid, nr) = (t.pid.get(), t.tid.get(), s.nr);
     if s.first {
         s.first = false;
-        match eligible(nr, &s.args, pid, tid) {
+        match eligible(nr, &s.args, pid, tid, t.image.get()) {
             Some(guest_io) => s.guest_io = guest_io,
             None => {
                 s.outcome = Outcome::Fallback;
@@ -989,7 +1007,7 @@ fn locked_step(s: &mut LockedStep) {
             s.release_token();
             return finish(s, -1, Errno::EINTR as u32);
         }
-        if eligible(nr, &s.args, pid, tid).is_none() {
+        if eligible(nr, &s.args, pid, tid, t.image.get()).is_none() {
             // The process stopped, or acquired a shared mapping, while
             // asleep. Nothing was transferred, so the channel path can take
             // the call over.

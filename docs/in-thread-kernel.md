@@ -78,6 +78,11 @@ kernel.
 | `fstat`, `lseek` | the descriptor is a tmpfs or rootfs file |
 | `close` | the descriptor is a tmpfs or rootfs file or a kernel pipe |
 
+A call from a thread of a process image that `exec` replaced always falls
+back: the channel path answers it with the exec retirement marker, which ends
+the thread. Each descriptor records the image (`exec_generation`) its thread
+belongs to.
+
 Every call also requires that the process is running (not stopped), is not
 part of a shared-memory group, and has no `MAP_SHARED` mapping, and that no
 file has a shared file-backed mapping anywhere in the machine. Those need host
@@ -104,7 +109,7 @@ Worker's and each process Worker's (`KernelLock`, `kernel_sync/mod.rs`).
   the lock and the rest sleep.
 - A thread that must block releases every level, sleeps on its wake word
   (below) and takes the lock back at the same depth.
-- `BKL_HOLDER` records which Worker generation's thread holds the lock, so
+- `BKL_HOLDER` records which Worker (its owner id, below) holds the lock, so
   the host can tell whether a Worker that went away held it.
 
 With the `lock-order` feature, every lock class records the order in which
@@ -132,9 +137,10 @@ on it. A blocking step returns to the thread's own stack first. The shared
 stack is allocated on the kernel heap at the first attach, so untouched pages
 stay non-resident, and it is as large as the kernel Worker's own stack.
 
-Each descriptor belongs to one Worker generation, named by the host: a pid
-and its process memory. `kernel_direct_release_owner` frees a generation's
-descriptors together once the host has retired that Worker.
+Each descriptor belongs to one Worker, named by the host with an owner id:
+the process Worker and each pthread Worker of a process generation (a pid and
+its process memory) has its own. `kernel_direct_release_owner` frees an
+owner's descriptors once the host has retired that Worker.
 
 ## Sleeping and wakeups
 
@@ -211,11 +217,12 @@ linked with libc's direct glue do. No package ships that glue yet. On Node,
 `NodeKernelHost` and `BrowserKernel` reports, per syscall, how many calls ran
 directly and how many fell back.
 
-### Attaching a process Worker
+### Attaching a Worker
 
-The kernel Worker hands each process Worker a `DirectKernelAttachment`: the
-kernel module, the kernel memory and an owner id for that exact Worker
-generation (a pid and its process memory). The program's
+The kernel Worker hands each process Worker and each pthread Worker a
+`DirectKernelAttachment`: the kernel module, the kernel memory, the pid and
+tid, and an owner id of that Worker's own within its process generation (a
+pid and its process memory). The program's
 `kernel_direct_syscall` import is a one-slot trampoline
 (`host/src/direct/trampoline.wat`). Its first call attaches:
 
@@ -229,8 +236,9 @@ generation (a pid and its process memory). The program's
 Every later call goes from the program straight into the kernel instance with
 no JavaScript. The few host imports a direct entry can reach (the clock and
 random bytes) check their kernel destinations and answer `EFAULT` instead of
-throwing while the kernel lock is held. Only wasm32 processes outside
-shared-memory groups attach; pthread Workers do not.
+throwing while the kernel lock is held. Process and pthread Workers of wasm32
+processes outside shared-memory groups attach; each thread has its own kernel
+instance, stack and descriptor.
 
 ### The kernel Worker
 
@@ -253,17 +261,25 @@ requests, it rings the doorbell, a word the kernel Worker waits on. The
 kernel Worker then runs the same termination and wakeup processing it runs
 after a channel call.
 
-The kernel Worker frees a generation's descriptors when that generation is
-retired, including an exec's superseded image. If the generation's thread
-still holds the lock (`kernel_direct_poison_if_holder`), the Worker died
-inside kernel code: the kernel Worker poisons the lock and fails the kernel
-instance with a message naming the process.
+The kernel Worker frees a generation's descriptors (every owner of it) when
+that generation is retired, including an exec's superseded image, and a
+pthread's when its Worker is reclaimed after the thread exits. If the
+retired Worker still holds the lock (`kernel_direct_poison_if_holder`), it
+died inside kernel code: the kernel Worker poisons the lock and fails the
+kernel instance with a message naming the process (and thread).
+
+A pthread cancelled by another thread may be asleep in a direct syscall,
+with no channel request for the host to wake. The host forwards every
+cross-thread cancel to the kernel (`kernel_direct_cancel_task`), which marks
+the thread's descriptor and wakes it; a sleeping cancellation point returns
+`EINTR` and libc acts on the cancel.
 
 ### Stopping a Worker
 
-A Worker is never terminated while one of its threads holds the kernel lock.
-`terminateTrackedWorker` (both hosts) waits, at most 2 seconds, until the
-process holds no kernel lock before calling `terminate()`; if the bound
+A Worker is never terminated while it holds the kernel lock.
+`terminateTrackedWorker` (both hosts) waits, at most 2 seconds, until a
+pthread Worker's thread, or any of a process Worker's process, holds no
+kernel lock before calling `terminate()`; if the bound
 passes, the dead-holder rule above fails the machine. A thread that traps
 inside kernel code poisons the lock first (`kernel_direct_poison_if_held`),
 then reports a kernel fault.
@@ -287,9 +303,11 @@ sent back to the channel; the Node kernel Worker prints them at shutdown with
 - `host/test/direct-syscall-glue.test.ts`: a C program compiled with and
   without `--kandelo-direct-syscalls`, run on a `direct-entry` kernel and on an
   ordinary one through the Node host. It checks the import, the program's
-  results and the kernel's per-syscall counters.
-  `apps/browser-demos/test/direct-syscall-glue.spec.ts` runs the same probe
-  in Chromium, Firefox and WebKit.
+  results and the kernel's per-syscall counters. A threaded probe checks
+  pthread Workers: four threads' `getpid` calls, pipe ping-pong between
+  threads that sleep and wake in direct reads, and cancelling a thread asleep
+  in a direct read. `apps/browser-demos/test/direct-syscall-glue.spec.ts` runs
+  both probes in Chromium, Firefox and WebKit.
 
 The `cargo-workspace` CI suite runs the first three and builds both
 `direct-entry` kernel variants; the PR check type-checks `runtime-core` with
@@ -300,7 +318,6 @@ the features. The `vitest` suite runs the glue test, which builds the
 
 - wasm64 processes and processes in shared-memory groups always use the
   channel.
-- Only process Workers attach. pthread Workers always use the channel.
 - No package is built with `--kandelo-direct-syscalls` yet, so nothing uses
   the path outside tests and experiments.
 - Rootfs file contents, host-backed mounts and host-backed descriptors

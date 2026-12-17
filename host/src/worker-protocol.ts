@@ -164,6 +164,12 @@ export interface CentralizedThreadInitMessage {
   realtimeClock?: RealtimeClockBinding;
   pid: number;
   tid: number;
+  /**
+   * Experimental in-thread kernel: what this thread's Worker needs to run its
+   * own kernel instance, under an owner id of its own. Present only with a
+   * `direct-entry` kernel.
+   */
+  direct?: DirectKernelAttachment;
   /** Per-thread startup arbitration when its process exits during loading. */
   startupPermit?: Int32Array;
   programBytes: ArrayBuffer;

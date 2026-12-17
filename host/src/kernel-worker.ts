@@ -11980,7 +11980,7 @@ export class CentralizedKernelWorker {
     if (!registration) return true;
     if (expectedMemory && registration.memory !== expectedMemory) return false;
     this.#revokeStatLeaseBinding(pid, registration.memory);
-    this.#releaseDirectDescriptorsWithinKernelEntry(pid, registration.memory, entry);
+    this.#releaseDirectDescriptorsWithinKernelEntry(this.#directOwnersOf(pid, registration.memory), entry);
 
     this.#retireProcessHostTimersWithinKernelEntry(pid, entry, true);
     this.retireAsyncChannelsForProcess(pid, entry);
@@ -12512,7 +12512,7 @@ export class CentralizedKernelWorker {
         MEMORY_GROUP_PROTOCOL.retirement_control.commands.prepareDeactivation, entry);
       if (reply.effect !== MEMORY_GROUP_PROTOCOL.driver.effects.complete) return false;
     }
-    this.#releaseDirectDescriptorsWithinKernelEntry(pid, registration.memory, entry);
+    this.#releaseDirectDescriptorsWithinKernelEntry(this.#directOwnersOf(pid, registration.memory), entry);
     this.#retireProcessHostTimersWithinKernelEntry(pid, entry, true);
     this.retireAsyncChannelsForProcess(pid, entry);
     this.discardStoppedChannelStateForProcess(pid);
@@ -21768,6 +21768,10 @@ export class CentralizedKernelWorker {
     // operations and is checked by __syscall_cp before/after their next
     // cancellation point.
     this.pendingCancels.add(target);
+    // A thread asleep in a direct syscall (in-thread kernel) has no channel
+    // request here; the kernel marks and wakes its descriptor.
+    (this.#kernelInstanceForEntry(entry).exports.kernel_direct_cancel_task as
+      ((pid: number, tid: number) => void) | undefined)?.(channel.pid, targetTid);
     const activeTargetRequest = this.activeChannelRequests.get(target);
     if (isWakeableCancellationPoint(activeTargetRequest)) {
       // Only a request that came through __syscall_cp may validate and retire
@@ -32406,7 +32410,7 @@ export class CentralizedKernelWorker {
    * is gone. Keyed by owner id; the generation is its pid and process Memory
    * (a vfork child shares its parent's Memory under its own pid).
    */
-  #directOwners = new Map<number, { pid: number; memory: WebAssembly.Memory }>();
+  #directOwners = new Map<number, { pid: number; tid: number; memory: WebAssembly.Memory }>();
   #nextDirectOwner = 0;
 
   /**
@@ -32416,16 +32420,17 @@ export class CentralizedKernelWorker {
    * which never reaches a kernel detach.
    */
   /**
-   * Resolve once no thread of process `pid`'s Worker holds the kernel lock,
-   * so terminating that Worker cannot stop it inside kernel code. A running
-   * direct syscall releases the lock within microseconds and a sleeping one
-   * has already released it. After `limitMs` the caller terminates anyway;
-   * releasing the generation then poisons a lock it still holds.
+   * Resolve once no Worker of process `pid` (only thread `tid`'s, when
+   * given) holds the kernel lock, so terminating it cannot stop it inside
+   * kernel code. A running direct syscall releases the lock within
+   * microseconds and a sleeping one has already released it. After
+   * `limitMs` the caller terminates anyway; releasing the Worker's owner
+   * then poisons a lock it still holds.
    */
-  async waitForDirectLockRelease(pid: number, limitMs = 2000): Promise<void> {
+  async waitForDirectLockRelease(pid: number, tid?: number, limitMs = 2000): Promise<void> {
     const owners = new Set<number>();
     for (const [owner, generation] of this.#directOwners) {
-      if (generation.pid === pid) owners.add(owner);
+      if (generation.pid === pid && (tid === undefined || generation.tid === tid)) owners.add(owner);
     }
     if (owners.size === 0) return;
     const access = getWasmPosixKernelRuntimeAccess(this.#kernel);
@@ -32436,45 +32441,64 @@ export class CentralizedKernelWorker {
   }
 
   releaseDirectGeneration(pid: number, memory: WebAssembly.Memory): void {
-    let owned = false;
+    this.#releaseDirectOwners(pid, memory);
+  }
+
+  /**
+   * Free the descriptors of thread `tid`'s Worker in the generation (`pid`,
+   * `memory`) once that thread's Worker is gone; the process keeps running.
+   */
+  releaseDirectThread(pid: number, tid: number, memory: WebAssembly.Memory): void {
+    this.#releaseDirectOwners(pid, memory, tid);
+  }
+
+  #releaseDirectOwners(pid: number, memory: WebAssembly.Memory, tid?: number): void {
+    const owners: number[] = [];
     const access = getWasmPosixKernelRuntimeAccess(this.#kernel);
     for (const [owner, generation] of this.#directOwners) {
       if (generation.pid !== pid || generation.memory !== memory) continue;
-      owned = true;
+      if (tid !== undefined && generation.tid !== tid) continue;
+      owners.push(owner);
       // The Worker is gone. If it held the kernel lock it died inside kernel
       // code, and the kernel state it was changing is unknown: fail the
       // kernel instance truthfully instead of letting every entry wait on a
       // lock nobody will release. Checked before any locked entry below.
       if (access.directPoisonIfHolder(owner)) {
         this.#failKernelInstance(new Error(
-          `process ${pid}'s Worker ended while holding the kernel lock inside a direct syscall; `
-          + "the kernel state it was changing is unknown",
+          `${tid === undefined ? `process ${pid}'s` : `thread ${tid} of process ${pid}: its`} Worker ended `
+          + "while holding the kernel lock inside a direct syscall; the kernel state it was changing is unknown",
         ));
         return;
       }
     }
-    if (!owned) return;
-    this.#runOrDeferKernelEntry(`direct descriptor release pid=${pid}`, (entry) => {
-      this.#releaseDirectDescriptorsWithinKernelEntry(pid, memory, entry);
+    if (owners.length === 0) return;
+    this.#runOrDeferKernelEntry(`direct descriptor release pid=${pid}${tid === undefined ? "" : ` tid=${tid}`}`, (entry) => {
+      this.#releaseDirectDescriptorsWithinKernelEntry(owners, entry);
       return undefined;
     });
   }
 
+  /** Every owner (process and thread Workers) of the generation (`pid`, `memory`). */
+  #directOwnersOf(pid: number, memory: WebAssembly.Memory): number[] {
+    const owners: number[] = [];
+    for (const [owner, generation] of this.#directOwners) {
+      if (generation.pid === pid && generation.memory === memory) owners.push(owner);
+    }
+    return owners;
+  }
+
   /**
-   * Free the descriptors of the generation (`pid`, `memory`). Called while
-   * detaching that exact generation, after its Worker has been terminated,
-   * and from `releaseDirectGeneration`.
+   * Free the descriptors of `owners`, Workers that have been terminated.
+   * Called from `releaseDirectGeneration` and `releaseDirectThread`.
    */
   #releaseDirectDescriptorsWithinKernelEntry(
-    pid: number,
-    memory: WebAssembly.Memory,
+    owners: readonly number[],
     entry: KernelWorkerEntryContext,
   ): void {
     const release = this.#kernelInstanceForEntry(entry).exports.kernel_direct_release_owner as
       ((owner: number) => number) | undefined;
-    for (const [owner, generation] of this.#directOwners) {
-      if (generation.pid !== pid || generation.memory !== memory) continue;
-      this.#directOwners.delete(owner);
+    for (const owner of owners) {
+      if (!this.#directOwners.delete(owner)) continue;
       release?.(owner);
     }
   }
@@ -32500,7 +32524,7 @@ export class CentralizedKernelWorker {
     let owner = this.#nextDirectOwner;
     do owner = (owner % 0xffff_fffe) + 1; while (this.#directOwners.has(owner));
     this.#nextDirectOwner = owner;
-    this.#directOwners.set(owner, { pid, memory: processMemory });
+    this.#directOwners.set(owner, { pid, tid, memory: processMemory });
     // The process Worker computes CLOCK_MONOTONIC and CLOCK_REALTIME itself,
     // on this Worker's time base, so a direct clock_gettime agrees with one
     // the channel answers.
