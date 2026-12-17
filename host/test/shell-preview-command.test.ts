@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
-import { populateShellRuntimeLayout } from "../../images/vfs/scripts/shell-runtime-layout";
+import { readShellManifestFragment } from "../../images/vfs/lib/init/shell-manifest-files";
+import { installManifestNodes } from "../../images/vfs/scripts/install-manifest-nodes";
 import type { VfsImageFilesystem } from "../src/vfs/vfs-image-filesystem";
 
 function installedCommand(): { script: string; mode: number } {
@@ -10,7 +11,7 @@ function installedCommand(): { script: string; mode: number } {
     open(path: string, _flags: number, mode: number) { files.push({ path, content: "", mode }); return files.length - 1; },
     write(handle: number, bytes: Uint8Array) { files[handle].content += new TextDecoder().decode(bytes); return bytes.length; },
   } as unknown as VfsImageFilesystem;
-  populateShellRuntimeLayout(fs);
+  installManifestNodes(fs, readShellManifestFragment("runtime-layout"));
   const command = files.find(file => file.path === "/usr/bin/kandelo-preview")!;
   return { script: command.content, mode: command.mode };
 }

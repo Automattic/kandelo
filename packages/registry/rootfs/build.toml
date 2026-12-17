@@ -12,7 +12,6 @@ inputs = [
   "packages/registry/rootfs/build-rootfs-package.sh",
   "scripts/build-rootfs.sh",
   "scripts/resolve-rootfs-package-sources.mjs",
-  "images/vfs/scripts/read-build-inputs.ts",
   "host/src/binary-resolver.ts",
   "host/src/native-artifact-identity.ts",
   "host/src/constants.ts",

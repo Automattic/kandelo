@@ -8,7 +8,8 @@ import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { assertKandeloFilesystemLayout } from "../../images/vfs/scripts/filesystem-layout";
 import { COREUTILS_ALIASES } from "../../images/vfs/lib/init/shell-manifest-files";
 import { SHELL_LAZY_BINARY_SPECS } from "../../images/vfs/lib/init/shell-program-manifests";
-import { populateShellRuntimeLayout } from "../../images/vfs/scripts/shell-runtime-layout";
+import { readShellManifestFragment } from "../../images/vfs/lib/init/shell-manifest-files";
+import { installManifestNodes } from "../../images/vfs/scripts/install-manifest-nodes";
 import { ensureDirRecursive, symlink, writeVfsFile } from "../src/vfs/image-helpers";
 import { resolveBinary } from "../src/binary-resolver";
 import { NodeKernelHost } from "../src/node-kernel-host";
@@ -29,7 +30,7 @@ describe("Kandelo FHS image layout", () => {
 
   it("preserves multicall aliases and empty administrator directories", () => {
     const fs = KandeloImageFs.create();
-    populateShellRuntimeLayout(fs);
+    installManifestNodes(fs, readShellManifestFragment("runtime-layout"));
     writeVfsFile(fs, "/bin/coreutils", "multicall", 0o755);
     for (const path of COREUTILS_ALIASES) symlink(fs, "/bin/coreutils", path);
     expect(() => assertKandeloFilesystemLayout(fs)).not.toThrow();

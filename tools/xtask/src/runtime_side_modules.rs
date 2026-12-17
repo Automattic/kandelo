@@ -16,7 +16,7 @@
 //! library's validated cache entry. The handoff is
 //! `WASM_POSIX_DEP_RUNTIME_SIDE_MODULES`, a readonly JSON file in the
 //! recipe's private work directory; the shell composer installs each record
-//! (images/vfs/scripts/runtime-side-modules.ts).
+//! (vfs_image_build/resolver_inputs.rs).
 //!
 //! WHY the closure and not the image's own program list: the package that
 //! loads the library is often a static library linked into the program

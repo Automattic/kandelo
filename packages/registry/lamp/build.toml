@@ -17,7 +17,6 @@ inputs = [
   "images/vfs/lib/manifest-entries.ts",
   "tools/mkrootfs/src/validate.ts",
   "tools/mkrootfs/src/lazy-archive.ts",
-  "tools/mkrootfs/src/lazy-file.ts",
   "images/rootfs/etc/passwd",
   "images/rootfs/etc/group",
   "images/vfs/scripts/filesystem-layout.ts",
@@ -48,9 +47,6 @@ inputs = [
   "images/vfs/scripts/opcache-fpm.ts",
   "images/vfs/scripts/package-shell-vfs-build.ts",
   "images/vfs/scripts/shell-lazy-archives.ts",
-  "images/vfs/scripts/program-originals.ts",
-  "images/vfs/scripts/dependency-original-inputs.ts",
-  "images/vfs/scripts/read-build-inputs.ts",
   "images/vfs/scripts/package-session-files.ts",
   "scripts/package-runtime-file.ts",
   "images/vfs/scripts/smtp-capture-helpers.ts",
@@ -67,7 +63,6 @@ inputs = [
   "web-libs/kandelo-session/src/demo-config-vfs.ts",
   "web-libs/kandelo-session/src/experimental-terminal-session.ts",
   "web-libs/kandelo-session/src/vfs-capacity.ts",
-  "images/vfs/scripts/shell-runtime-layout.ts",
   "images/vfs/scripts/install-manifest-nodes.ts",
   "images/vfs/lib/kandelo-image-fs.ts",
   # The image writer these builders drive (images/vfs/lib/kandelo-image-fs.ts
@@ -77,7 +72,6 @@ inputs = [
   "cargo:runtime-core",
   "crates/kandelo-image-module/build-wasm.sh",
   "images/vfs/lib/positioned-image-targets.ts",
-  "images/vfs/scripts/shell-rust-sdk-manifest.ts",
   "package.json",
   "package-lock.json",
 ]

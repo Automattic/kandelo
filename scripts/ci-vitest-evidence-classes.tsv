@@ -78,7 +78,6 @@ host/test/datagram-wakeup.test.ts	source-only
 host/test/dbus-smoke.test.ts	prepared-product
 host/test/deferred-worker-start.test.ts	source-only
 host/test/demo-login-image.test.ts	source-only
-host/test/derived-vfs-symlink.test.ts	prepared-product
 host/test/descriptor-fence-contract.test.ts	source-only
 host/test/destroy-progress-fanout.test.ts	source-only
 host/test/destroy-progress-protocol.test.ts	source-only
@@ -484,7 +483,6 @@ host/test/process-view-teardown.test.ts	source-only
 host/test/process-wait-lifecycle.test.ts	source-only
 host/test/procfs-fd-stat.test.ts	prepared-product
 host/test/program-fixture-freshness.test.ts	source-only
-host/test/program-originals.test.ts	prepared-product
 host/test/program-policy-worker.test.ts	prepared-product
 host/test/psync-semantics.test.ts	prepared-product
 host/test/pthread-channel-reuse.test.ts	prepared-product
@@ -572,6 +570,7 @@ host/test/shared-pipe-buffer.test.ts	source-only
 host/test/shared-wasm-memory-growth-isolate.test.ts	source-only
 host/test/shared-wasm-memory-growth.test.ts	source-only
 host/test/shell-demo-identity.test.ts	prepared-product
+host/test/shell-derived-builders.test.ts	prepared-product
 host/test/shell-dos-import.test.ts	prepared-product
 host/test/shell-lazy-archive-inputs.test.ts	prepared-product
 host/test/shell-lazy-data.test.ts	prepared-product
@@ -791,7 +790,6 @@ tests/package-system/dev-tools.test.ts	source-only
 tests/package-system/espeak-ng-package.test.ts	prepared-product
 tests/package-system/game-import.test.ts	source-only
 tests/package-system/host-package-projection-contract.test.ts	prepared-product
-tests/package-system/image-eager-budget.test.ts	source-only
 tests/package-system/installed-host-package.test.ts	prepared-product
 tests/package-system/kandelo-build-image.test.ts	prepared-product
 tests/package-system/kernel-test-fixtures.test.ts	prepared-product

@@ -321,4 +321,222 @@ mod tests {
         json["why"] = " ".into();
         assert!(Budget::parse(&serde_json::to_vec(&json).unwrap()).is_err());
     }
+
+    const SHELL_BUDGET: &[u8] =
+        include_bytes!("../../../../packages/registry/shell/eager-budget.json");
+
+    #[test]
+    fn reports_eager_byte_and_file_overages() {
+        let path = Path::new("packages/registry/shell/eager-budget.json");
+        let budget = Budget::parse(SHELL_BUDGET).unwrap();
+        let compressed = Some(budget.max_compressed_bytes);
+        let content = |bytes: u64, files: u64| EagerContent {
+            bytes,
+            files: (0..files)
+                .map(|index| (format!("/usr/bin/tool-{index}"), bytes / files))
+                .collect(),
+        };
+        budget
+            .check(
+                path,
+                &content(budget.max_eager_bytes, budget.max_eager_files),
+                compressed,
+            )
+            .unwrap();
+
+        let error = budget
+            .check(path, &content(budget.max_eager_bytes + 1, 2), compressed)
+            .unwrap_err();
+        assert!(
+            error.contains(&format!(
+                "  eager bytes: {} exceeds {} (recorded {})",
+                budget.max_eager_bytes + 1,
+                budget.max_eager_bytes,
+                budget.measured.eager_bytes
+            )),
+            "{error}"
+        );
+        assert!(
+            !error.contains("eager files:") && !error.contains("compressed image bytes:"),
+            "{error}"
+        );
+        assert!(error.contains("/usr/bin/tool-0"), "{error}");
+
+        let error = budget
+            .check(path, &content(10, budget.max_eager_files + 1), compressed)
+            .unwrap_err();
+        assert!(
+            error.contains(&format!(
+                "  eager files: {} exceeds {} (recorded {})",
+                budget.max_eager_files + 1,
+                budget.max_eager_files,
+                budget.measured.eager_files
+            )),
+            "{error}"
+        );
+        assert!(!error.contains("eager bytes:"), "{error}");
+    }
+
+    #[test]
+    fn excludes_lazy_archive_members_from_the_measurement() {
+        use std::io::Write;
+        let _image_state = super::super::lock_image_state_for_test();
+        let work = tempfile::tempdir().unwrap();
+        let dir = work.path();
+        std::fs::write(dir.join("fixture"), b"eager bytes").unwrap();
+        let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        archive
+            .start_file(
+                "bin/tool",
+                zip::write::SimpleFileOptions::default().unix_permissions(0o755),
+            )
+            .unwrap();
+        archive.write_all(&[7; 4096]).unwrap();
+        std::fs::write(
+            dir.join("bundle.zip"),
+            archive.finish().unwrap().into_inner(),
+        )
+        .unwrap();
+        let manifest = dir.join("image.kandelo-manifest");
+        std::fs::write(
+            &manifest,
+            concat!(
+                "/usr d 0755\n",
+                "/usr/eager f 0644 src=fixture\n",
+                "lazy-archive url=kandelo-lazy:bundle.zip base=/usr\n",
+            ),
+        )
+        .unwrap();
+        let disk = super::super::build(
+            &super::super::read_manifest(&[manifest.to_str().unwrap()]).unwrap(),
+            dir,
+            dir,
+            4 << 20,
+            wasm_posix_shared::KANDELO_REFERENCE_EPOCH_MILLIS,
+            b"",
+        )
+        .unwrap();
+        rootfs::load_image_for_composition(
+            disk.len() as u64,
+            super::super::compose::image_source(&disk),
+        )
+        .unwrap();
+        let member = rootfs::lazy_info(b"/usr/bin/tool");
+        let content = EagerContent::measure();
+        rootfs::reset();
+        let (deferred, _, size, archive_id) = member.unwrap();
+        assert!(deferred && archive_id != 0);
+        assert_eq!(size, 4096);
+        let content = content.unwrap();
+        assert_eq!(content.bytes, 11);
+        assert_eq!(content.files, [("/usr/eager".into(), 11)]);
+    }
+
+    #[test]
+    fn rejects_malformed_or_unreviewed_budgets() {
+        let json: serde_json::Value = serde_json::from_slice(SHELL_BUDGET).unwrap();
+        let parse = |edit: fn(&mut serde_json::Value)| {
+            let mut json = json.clone();
+            edit(&mut json);
+            Budget::parse(&serde_json::to_vec(&json).unwrap())
+        };
+        parse(|_| {}).unwrap();
+        // Each limit may sit at most 5% above its measurement.
+        parse(|json| {
+            let eager = json["measured"]["eagerBytes"].as_u64().unwrap();
+            json["maxEagerBytes"] = (eager + eager / 20).into();
+        })
+        .unwrap();
+
+        let cases: [(&str, fn(&mut serde_json::Value), &str); 14] = [
+            (
+                "unknown key",
+                |json| json["maxEagerDirectories"] = 1.into(),
+                "unknown field `maxEagerDirectories`",
+            ),
+            (
+                "unknown measured key",
+                |json| json["measured"]["eagerDirectories"] = 1.into(),
+                "unknown field `eagerDirectories`",
+            ),
+            (
+                "missing raising",
+                |json| {
+                    json.as_object_mut().unwrap().remove("raising");
+                },
+                "missing field `raising`",
+            ),
+            (
+                "blank raising",
+                |json| json["raising"] = "\n".into(),
+                "requires a nonempty raising",
+            ),
+            (
+                "wrong kind",
+                |json| json["kind"] = "kandelo-vfs-image-budget".into(),
+                "expected kandelo-vfs-image-eager-budget version 1",
+            ),
+            (
+                "wrong version",
+                |json| json["version"] = 2.into(),
+                "expected kandelo-vfs-image-eager-budget version 1",
+            ),
+            (
+                "fractional limit",
+                |json| json["maxEagerBytes"] = 2486000.5.into(),
+                "invalid eager budget",
+            ),
+            (
+                "string limit",
+                |json| json["maxCompressedBytes"] = "1325500".into(),
+                "invalid eager budget",
+            ),
+            (
+                "negative limit",
+                |json| json["maxEagerFiles"] = (-1).into(),
+                "invalid eager budget",
+            ),
+            (
+                "zero measurement",
+                |json| json["measured"]["eagerFiles"] = 0.into(),
+                "invalid recorded measurement or limit for maxEagerFiles",
+            ),
+            (
+                "limit below measurement",
+                |json| {
+                    json["maxEagerBytes"] =
+                        (json["measured"]["eagerBytes"].as_u64().unwrap() - 1).into()
+                },
+                "invalid recorded measurement or limit for maxEagerBytes",
+            ),
+            (
+                "limit beyond a safe integer",
+                |json| {
+                    json["maxCompressedBytes"] = (1u64 << 53).into();
+                    json["measured"]["compressedBytes"] = (1u64 << 53).into();
+                },
+                "invalid recorded measurement or limit for maxCompressedBytes",
+            ),
+            (
+                "eager bytes far above measurement",
+                |json| {
+                    let eager = json["measured"]["eagerBytes"].as_u64().unwrap();
+                    json["maxEagerBytes"] = (eager + eager / 20 + 1).into();
+                },
+                "maxEagerBytes is too far above the recorded measurement",
+            ),
+            (
+                "compressed bytes far above measurement",
+                |json| {
+                    let compressed = json["measured"]["compressedBytes"].as_u64().unwrap();
+                    json["maxCompressedBytes"] = (compressed * 2).into();
+                },
+                "maxCompressedBytes is too far above the recorded measurement",
+            ),
+        ];
+        for (name, edit, expected) in cases {
+            let error = parse(edit).err().unwrap();
+            assert!(error.contains(expected), "{name}: {error}");
+        }
+    }
 }

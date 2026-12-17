@@ -20,10 +20,10 @@ script_path = "packages/registry/file/build-file.sh"
 name = "file"
 wasm = "file.wasm"
 
-# magic.lite — wasm-safe trimmed magic database. Read by shell's
-# build-shell-vfs-image.ts from file's cache canonical dir during
-# shell's source build. Declaring it here makes it part of the
-# package's cache_key_sha + validate_outputs contract: the existing
+# magic.lite — wasm-safe trimmed magic database, installed at
+# /usr/share/misc/magic by the rootfs and layered-shell image manifests
+# (images/rootfs/packages.kandelo-manifest). Declaring it here makes it
+# part of the package's cache_key_sha + validate_outputs contract: the existing
 # v6/v7 release archives (which don't carry magic.lite) become stale,
 # and the resolver source-rebuilds file — picking up the build-file.sh
 # stage step that copies magic.lite into OUT_DIR.
