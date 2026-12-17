@@ -16,6 +16,7 @@ import { join, dirname, basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
 import { readBrowserMemory64FixtureSources } from "../../scripts/check-browser-memory64-example-fixtures";
+import { prepareProgramIndexChecker } from "../src/binary-resolver";
 import {
   captureProgramFixtureBuildContract,
   programFixtureNeedsRebuild,
@@ -392,6 +393,17 @@ export async function setup() {
   // The suite runner already prepares this exact tool through Cargo. Reuse
   // it just as compile-sdk-fixture does; rebuilding a separate debug tool
   // duplicates native caches during large normal package builds.
+  //
+  // Without one, prepare the resolver's program-index checker here, once,
+  // and hand it to every worker through the environment they inherit (the
+  // pool forks after this runs). Otherwise each worker's first binary lookup
+  // prepares it itself, and after a change to its Rust inputs (runtime-core,
+  // shared, xtask) that release build takes over a minute inside whichever
+  // test resolves first, past that test's timeout.
+  if (process.env.WASM_POSIX_XTASK_BIN === undefined) {
+    console.log("[global-setup] Preparing the program-index checker...");
+    process.env.WASM_POSIX_XTASK_BIN = prepareProgramIndexChecker(repoRoot);
+  }
   const preparedXtask = process.env.WASM_POSIX_XTASK_BIN;
   const hostTarget = preparedXtask ? undefined : execFileSync("rustc", ["-vV"], { encoding: "utf8" })
     .split(/\r?\n/)
