@@ -7,6 +7,10 @@
 #![cfg_attr(any(target_arch = "wasm32", target_arch = "wasm64"), no_std)]
 #![cfg_attr(target_arch = "wasm64", feature(simd_wasm64))]
 #![feature(allocator_api, optimize_attribute)]
+#![cfg_attr(
+    all(feature = "direct-entry", target_arch = "wasm32", target_feature = "atomics"),
+    feature(stdarch_wasm_atomic_wait)
+)]
 
 extern crate alloc;
 extern crate wasm_posix_shared;
@@ -133,6 +137,10 @@ pub mod wait_retry;
 pub mod wait_signal;
 pub mod wait_shadow;
 pub mod wakeup;
+#[cfg(feature = "direct-entry")]
+pub mod kernel_sync;
+#[cfg(feature = "direct-entry")]
+pub mod sleepq;
 pub mod xattr;
 pub mod writeback_loss;
 pub mod zip;

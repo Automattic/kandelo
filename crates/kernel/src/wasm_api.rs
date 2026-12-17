@@ -6428,7 +6428,11 @@ fn finish_channel_dispatch(has_task_binding: bool) {
 /// area. The ordinary public export keeps its exact fixed-capacity ABI below;
 /// the tokenized large-channel export can call this same implementation with a
 /// larger Rust-owned allocation without weakening that public boundary.
-fn handle_owned_channel_allocation<const GUEST_IO: bool>(
+///
+/// `MINIMUM_CAPACITY` is `MIN_CHANNEL_SIZE` for every host transport. The
+/// in-thread kernel's direct entry (feature `direct-entry`) stages only a
+/// header and a bounded record or path in a smaller per-thread scratch.
+fn handle_owned_channel_allocation<const GUEST_IO: bool, const MINIMUM_CAPACITY: usize>(
     offset: usize,
     allocation_capacity: usize,
     pid: u32,
@@ -6442,7 +6446,7 @@ fn handle_owned_channel_allocation<const GUEST_IO: bool>(
     // compact; otherwise an unrelated pipe/socket EAGAIN could inherit it.
     let _ = crate::rootfs::take_compaction_request();
 
-    if offset == 0 || allocation_capacity < MIN_CHANNEL_SIZE {
+    if offset == 0 || allocation_capacity < MINIMUM_CAPACITY {
         unsafe { &mut *PROCESS_TABLE.0.get() }.clear_current_tid_binding();
         return -(if offset == 0 {
             Errno::EFAULT
@@ -6667,7 +6671,7 @@ pub extern "C" fn kernel_handle_channel(
         unsafe { &mut *PROCESS_TABLE.0.get() }.clear_current_tid_binding();
         return -(Errno::EINVAL as i32);
     }
-    handle_owned_channel_allocation::<false>(
+    handle_owned_channel_allocation::<false, { wasm_posix_shared::channel::MIN_CHANNEL_SIZE }>(
         scratch_ptr,
         capacity as usize,
         pid,
@@ -6686,7 +6690,7 @@ pub extern "C" fn kernel_handle_guest_io(scratch_ptr: usize, capacity: u32,
         unsafe { &mut *PROCESS_TABLE.0.get() }.clear_current_tid_binding();
         return -(Errno::EINVAL as i32);
     }
-    handle_owned_channel_allocation::<true>(scratch_ptr, capacity as usize, pid,
+    handle_owned_channel_allocation::<true, { wasm_posix_shared::channel::MIN_CHANNEL_SIZE }>(scratch_ptr, capacity as usize, pid,
         retry_token, ChannelTransport::Raw)
 }
 
@@ -6737,7 +6741,7 @@ pub extern "C" fn kernel_handle_channel_record(
         unsafe { &mut *PROCESS_TABLE.0.get() }.clear_current_tid_binding();
         return -(Errno::EINVAL as i32);
     }
-    handle_owned_channel_allocation::<false>(
+    handle_owned_channel_allocation::<false, { wasm_posix_shared::channel::MIN_CHANNEL_SIZE }>(
         scratch_ptr,
         capacity as usize,
         pid,
@@ -11111,7 +11115,7 @@ pub extern "C" fn kernel_transfer_channel_execute(
 
         // handle_owned_channel_allocation consumes the exact binding and runs
         // the same SCM_RIGHTS cleanup boundary as the ordinary channel.
-        let _syscall_mirror = handle_owned_channel_allocation::<false>(
+        let _syscall_mirror = handle_owned_channel_allocation::<false, { wasm_posix_shared::channel::MIN_CHANNEL_SIZE }>(
             bytes.as_mut_ptr() as usize,
             bytes.len(),
             pid,
@@ -19621,3 +19625,6 @@ pub extern "C" fn kernel_rootfs_stat_lease(
         Err(error) => -(error as i32),
     }
 }
+
+#[cfg(feature = "direct-entry")]
+pub mod direct;

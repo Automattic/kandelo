@@ -63,7 +63,14 @@ case "$check" in
                     # glslangValidator from flake.nix. Type-check the
                     # selected package here; the cargo-workspace suite runs
                     # its tests in the dev shell daily and before merge.
-                    kandelo|host-native|kandelo-glsl|kandelo-program-policy|runtime-core|xtask)
+                    runtime-core)
+                        cargo check --locked --package "$crate" --target "$target"
+                        # The in-thread kernel's runtime-core half exists only
+                        # with this feature. Its kandelo half is Wasm-only; the
+                        # cargo-workspace suite builds it.
+                        cargo check --locked --package "$crate" --target "$target" \
+                            --features direct-entry,lock-order ;;
+                    kandelo|host-native|kandelo-glsl|kandelo-program-policy|xtask)
                         cargo check --locked --package "$crate" --target "$target" ;;
                     *)
                         cargo test --locked --package "$crate" --target "$target" --lib ;;

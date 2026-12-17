@@ -1,0 +1,1203 @@
+//! Experimental in-thread kernel entry (`direct-entry` feature).
+//!
+//! Every process Worker (and each of its thread Workers) instantiates the
+//! kernel module against the one shared kernel memory. The instance gets its
+//! own shadow stack and TLS block in that memory (allocated here by the
+//! kernel Worker's instance, then installed by the host through the exported
+//! `__stack_pointer` and `__wasm_init_tls`), and its own thread descriptor.
+//!
+//! The guest's libc calls [`kernel_direct_syscall`] with the address of its
+//! own syscall channel. The kernel copies the request out of process memory
+//! through `host_proc_read_bytes`, which in a process Worker is bound to a
+//! small multi-memory bridge for this process only, dispatches it with the
+//! same code the channel path uses, and copies the result back. No
+//! JavaScript runs and no other Worker wakes.
+//!
+//! Every kernel entry, from any instance, holds [`BKL`]. A syscall that must
+//! block releases the lock and sleeps on its thread's wake word
+//! (`runtime_core::sleepq`), then re-runs from the top.
+//!
+//! A request this entry does not handle yet returns [`DIRECT_FALLBACK`]
+//! before any side effect, and libc sends it through the channel instead.
+//! That per-syscall eligibility is the migration switch (FreeBSD's `MPSAFE`
+//! marking played the same role for its Giant lock).
+use super::*;
+use core::cell::Cell;
+use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use crate::kernel_sync::{KernelLock, WakeWord, WasmFutex, DEFAULT_SPINS};
+use runtime_core::sleepq::{self, WaitChannel};
+use wasm_posix_shared::{channel, Syscall};
+
+/// The big kernel lock. Lives in kernel memory, so every instance shares it.
+pub(super) static BKL: KernelLock = KernelLock::new();
+
+/// The Worker generation (descriptor `owner`) whose direct thread holds the
+/// kernel lock, or 0 while it is free or held by the kernel Worker. Set after
+/// the outermost acquisition and cleared before the final release and around
+/// sleeps, so the kernel Worker can tell, without the lock, whether a Worker
+/// that went away held it. (A Worker that dies between taking the lock and
+/// this store is not seen; the window is a few instructions.)
+static BKL_HOLDER: AtomicU32 = AtomicU32::new(0);
+
+/// Per syscall number: calls served in this thread, and calls refused back
+/// to the channel after the syscall number was known. Diagnostics for how
+/// much the direct path covers (`kernel_direct_syscall_counts`).
+const COUNTED_SYSCALLS: usize = 512;
+static SERVED_BY_NR: [AtomicU32; COUNTED_SYSCALLS] = [const { AtomicU32::new(0) }; COUNTED_SYSCALLS];
+static FALLBACK_BY_NR: [AtomicU32; COUNTED_SYSCALLS] = [const { AtomicU32::new(0) }; COUNTED_SYSCALLS];
+
+fn count_syscall(table: &[AtomicU32; COUNTED_SYSCALLS], nr: u32) {
+    if let Some(slot) = table.get(nr as usize) {
+        slot.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Calls of syscall `nr` served directly (low 32 bits) and refused to the
+/// channel (high 32 bits), across every thread since the kernel started.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_direct_syscall_counts(nr: u32) -> u64 {
+    let load = |table: &[AtomicU32; COUNTED_SYSCALLS]| {
+        table.get(nr as usize).map_or(0, |slot| slot.load(Ordering::Relaxed)) as u64
+    };
+    load(&SERVED_BY_NR) | (load(&FALLBACK_BY_NR) << 32)
+}
+
+/// Bumped (and notified) when a direct entry leaves work for the kernel
+/// Worker: queued wake events or wait completions it must settle.
+static DOORBELL: AtomicU32 = AtomicU32::new(0);
+
+static NEXT_THREAD_ID: AtomicU32 = AtomicU32::new(2);
+
+/// Whether the kernel Worker holds parked channel requests that wake records
+/// may settle. It publishes this, with the kernel lock held, at the end of
+/// each of its kernel entries; a direct entry reads it under the same lock.
+static HOST_INTEREST: AtomicU32 = AtomicU32::new(1);
+
+/// Processes a direct syscall ended (a default signal action such as
+/// SIGPIPE). The kernel Worker drains this after the doorbell and runs its
+/// normal termination path for each; the dead process's thread parks in libc
+/// until its Worker is retired. Protected by the kernel lock.
+struct DirectExits(core::cell::UnsafeCell<Vec<u32>>);
+// SAFETY: every access holds the kernel lock.
+unsafe impl Sync for DirectExits {}
+static DIRECT_EXITS: DirectExits = DirectExits(core::cell::UnsafeCell::new(Vec::new()));
+
+fn note_direct_exit(pid: u32) {
+    let exits = unsafe { &mut *DIRECT_EXITS.0.get() };
+    if !exits.contains(&pid) {
+        exits.push(pid);
+    }
+    ring_doorbell();
+}
+
+/// Next process ended by a direct syscall, or 0. Kernel Worker only.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_direct_take_exited() -> u32 {
+    let _bkl = Bkl::acquire();
+    let exits = unsafe { &mut *DIRECT_EXITS.0.get() };
+    if exits.is_empty() { 0 } else { exits.remove(0) }
+}
+
+/// Lock owner id of an instance that never attached a thread descriptor:
+/// the kernel Worker's instance.
+const KERNEL_WORKER_THREAD: u32 = 1;
+
+/// Returned by [`kernel_direct_syscall`] when libc must use the channel.
+/// Distinct from every negated errno.
+pub const DIRECT_FALLBACK: i32 = 1;
+/// The process exited during the syscall (a default signal action). The
+/// kernel Worker completes termination (doorbell, `kernel_direct_take_exited`);
+/// libc parks the thread until its Worker is retired.
+pub const DIRECT_EXITED: i32 = 2;
+
+/// Bytes of kernel scratch each direct thread owns: the 72-byte channel
+/// header plus room for a staged path or an opaque record. Larger requests
+/// fall back to the channel. (The host channel uses a 64 KiB data area.)
+pub const DIRECT_SCRATCH_BYTES: usize = 8 * 1024;
+
+/// The caught-signal record the direct entry hands to libc, kept outside the
+/// small scratch.
+#[repr(C, align(8))]
+struct SigArea(core::cell::UnsafeCell<[u8; channel::SIG_DELIVERY_SIZE]>);
+
+/// Per-thread state of one direct-entry kernel instance. The process
+/// Worker's host code creates it for itself (`kernel_direct_self_attach`, on
+/// the boot stack) when its instance first needs to run a syscall; the
+/// kernel Worker frees a Worker generation's descriptors when it detaches
+/// that generation (`kernel_direct_release_owner`).
+#[repr(C)]
+pub struct DirectThread {
+    id: u32,
+    /// The Worker generation this descriptor belongs to, named by the
+    /// kernel Worker; it frees the generation's descriptors together.
+    owner: u32,
+    pid: Cell<u32>,
+    tid: Cell<u32>,
+    scratch: usize,
+    stack_base: usize,
+    stack_size: usize,
+    tls_block: usize,
+    tls_size: usize,
+    tls_align: usize,
+    sig: SigArea,
+    wake: WakeWord,
+    /// Set by the host when pthread_cancel targets this thread; a sleeping
+    /// cancellation point with wake authority returns EINTR, as the host
+    /// does for a parked channel request.
+    cancel_requested: AtomicU32,
+    /// Diagnostics.
+    calls: AtomicU32,
+    fallbacks: AtomicU32,
+    sleeps: AtomicU32,
+}
+
+// SAFETY: `pid`/`tid` are written once, under the kernel lock, before the
+// owning instance runs any syscall; `sig` and `scratch` belong to the owning
+// thread; other instances only read `pid`/`tid` under the kernel lock.
+unsafe impl Sync for DirectThread {}
+
+/// Every live descriptor, so the kernel Worker can free a process's
+/// descriptors when it unregisters the process. Protected by the kernel lock.
+struct Registry(core::cell::UnsafeCell<Vec<usize>>);
+// SAFETY: every access holds the kernel lock.
+unsafe impl Sync for Registry {}
+static REGISTRY: Registry = Registry(core::cell::UnsafeCell::new(Vec::new()));
+
+/// Deepest shadow-stack use observed in a released descriptor (bytes);
+/// `kernel_direct_stat(4)` also scans live descriptors.
+static MAX_STACK_USED: AtomicU32 = AtomicU32::new(0);
+
+/// Bytes of the boot stack a process Worker borrows while it creates its own
+/// descriptor. Only descriptor creation runs on it.
+const BOOT_STACK_BYTES: usize = 32 * 1024;
+const BOOT_TLS_BYTES: usize = 256;
+
+/// The boot area a new instance runs on before it has a stack of its own.
+/// Its address is exported (`KANDELO_DIRECT_BOOT`), so host code can claim
+/// `lock` with JavaScript `Atomics` (0 free, 1 held), point the instance's
+/// `__stack_pointer` at the top of `stack`, initialize TLS in `tls`, and call
+/// [`kernel_direct_self_attach`] without running any kernel code on the
+/// kernel Worker's linker-assigned stack.
+#[repr(C, align(16))]
+pub struct DirectBoot {
+    lock: AtomicU32,
+    _pad: [u32; 3],
+    tls: core::cell::UnsafeCell<[u8; BOOT_TLS_BYTES]>,
+    stack: core::cell::UnsafeCell<[u8; BOOT_STACK_BYTES]>,
+}
+// SAFETY: the boot area is used by one booting instance at a time, under
+// `lock`, which host code takes before touching the stack or TLS.
+unsafe impl Sync for DirectBoot {}
+
+#[used]
+#[unsafe(no_mangle)]
+pub static KANDELO_DIRECT_BOOT: DirectBoot = DirectBoot {
+    lock: AtomicU32::new(0),
+    _pad: [0; 3],
+    tls: core::cell::UnsafeCell::new([0; BOOT_TLS_BYTES]),
+    stack: core::cell::UnsafeCell::new([0; BOOT_STACK_BYTES]),
+};
+
+/// Kernel-lock owner id while an instance is booting on the boot stack (its
+/// TLS cannot name a descriptor yet, and id 1 belongs to the kernel Worker).
+const BOOT_OWNER: u32 = u32::MAX - 1;
+
+#[thread_local]
+static THREAD: Cell<*const DirectThread> = Cell::new(core::ptr::null());
+
+fn current_thread() -> Option<&'static DirectThread> {
+    let ptr = THREAD.get();
+    // SAFETY: descriptors live until `kernel_direct_release_owner` frees
+    // them, which the host calls only after this instance's Worker is gone.
+    (!ptr.is_null()).then(|| unsafe { &*ptr })
+}
+
+fn me() -> u32 {
+    current_thread().map_or(KERNEL_WORKER_THREAD, |t| t.id)
+}
+
+/// Kernel lock guard for direct entries.
+struct Bkl(u32);
+
+impl Bkl {
+    fn acquire() -> Self {
+        let id = me();
+        lock_order::acquire(lock_order::BKL_CLASS);
+        BKL.acquire::<WasmFutex>(id, DEFAULT_SPINS);
+        if BKL.depth() == 1 {
+            if let Some(t) = current_thread() {
+                BKL_HOLDER.store(t.owner, Ordering::Release);
+            }
+        }
+        Bkl(id)
+    }
+}
+
+impl Drop for Bkl {
+    fn drop(&mut self) {
+        if BKL.depth() == 1 {
+            BKL_HOLDER.store(0, Ordering::Release);
+        }
+        BKL.release::<WasmFutex>(self.0);
+        lock_order::release(lock_order::BKL_CLASS);
+    }
+}
+
+/// Lock-order checking (feature `lock-order`): every kernel lock class is
+/// recorded in one graph in kernel memory; each thread's held classes live in
+/// its TLS. With one lock this checks only recursion bookkeeping; it exists so
+/// that the first lock split is checked from the start.
+#[cfg(feature = "lock-order")]
+mod lock_order {
+    use core::cell::RefCell;
+    use crate::kernel_sync::lock_order::{HeldLocks, LockClass, LockOrderGraph};
+    pub const BKL_CLASS: LockClass = LockClass(0);
+    static GRAPH: LockOrderGraph = LockOrderGraph::new();
+    #[thread_local]
+    static HELD: RefCell<HeldLocks> = RefCell::new(HeldLocks::new());
+    pub fn acquire(class: LockClass) {
+        if let Err(v) = GRAPH.acquire(&mut HELD.borrow_mut(), class) {
+            panic!("kernel lock order violation: {:?} held while acquiring {:?}", v.held, v.acquiring);
+        }
+    }
+    pub fn release(class: LockClass) {
+        GRAPH.release(&mut HELD.borrow_mut(), class);
+    }
+}
+
+#[cfg(not(feature = "lock-order"))]
+mod lock_order {
+    pub struct LockClass;
+    pub const BKL_CLASS: LockClass = LockClass;
+    #[inline(always)]
+    pub fn acquire(_: LockClass) {}
+    #[inline(always)]
+    pub fn release(_: LockClass) {}
+}
+
+// ---------------------------------------------------------------------------
+// Host-facing exports (called by the kernel Worker or the process Worker's
+// JavaScript; never passed to guest code).
+// ---------------------------------------------------------------------------
+
+/// Top of the boot stack and the boot TLS block, for host code (also
+/// reachable as offsets from `KANDELO_DIRECT_BOOT`).
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_direct_boot_stack_top() -> usize {
+    KANDELO_DIRECT_BOOT.stack.get() as usize + BOOT_STACK_BYTES
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_direct_boot_tls() -> usize {
+    KANDELO_DIRECT_BOOT.tls.get() as usize
+}
+
+/// Create this instance's descriptor (scratch, shadow stack, TLS block),
+/// bound to `pid`/`tid` and owned by the Worker generation `owner`. Called by the process Worker's host code on the boot
+/// stack, holding the boot lock. Returns the descriptor address, or 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_direct_self_attach(
+    stack_size: u32,
+    tls_size: u32,
+    tls_align: u32,
+    pid: u32,
+    tid: u32,
+    owner: u32,
+) -> usize {
+    use alloc::alloc::{alloc_zeroed, Layout};
+    lock_order::acquire(lock_order::BKL_CLASS);
+    BKL.acquire::<WasmFutex>(BOOT_OWNER, DEFAULT_SPINS);
+    BKL_HOLDER.store(owner, Ordering::Release);
+    let desc = (|| {
+        let table = unsafe { &*PROCESS_TABLE.0.get() };
+        table.validate_task(pid, tid).ok()?;
+        if !ensure_shared_stack() {
+            return None;
+        }
+        let scratch_layout = Layout::from_size_align(DIRECT_SCRATCH_BYTES, 16).ok()?;
+        let stack_size = (stack_size as usize).max(4 * 1024);
+        let stack_layout = Layout::from_size_align(stack_size, 16).ok()?;
+        let tls_align = (tls_align as usize).max(1);
+        let scratch = unsafe { alloc_zeroed(scratch_layout) } as usize;
+        // Zeroed so the stack high-water probe can find the deepest write.
+        let stack_base = unsafe { alloc_zeroed(stack_layout) } as usize;
+        let tls_block = if tls_size == 0 {
+            0
+        } else {
+            unsafe { alloc_zeroed(Layout::from_size_align(tls_size as usize, tls_align).ok()?) as usize }
+        };
+        if scratch == 0 || stack_base == 0 || (tls_size != 0 && tls_block == 0) {
+            return None;
+        }
+        let thread = Box::new(DirectThread {
+            id: NEXT_THREAD_ID.fetch_add(1, Ordering::Relaxed),
+            owner,
+            pid: Cell::new(pid),
+            tid: Cell::new(tid),
+            scratch,
+            stack_base,
+            stack_size,
+            tls_block,
+            tls_size: tls_size as usize,
+            tls_align,
+            sig: SigArea(core::cell::UnsafeCell::new([0; channel::SIG_DELIVERY_SIZE])),
+            wake: WakeWord::new(),
+            cancel_requested: AtomicU32::new(0),
+            calls: AtomicU32::new(0),
+            fallbacks: AtomicU32::new(0),
+            sleeps: AtomicU32::new(0),
+        });
+        let desc = Box::into_raw(thread) as usize;
+        unsafe { &mut *REGISTRY.0.get() }.push(desc);
+        Some(desc)
+    })()
+    .unwrap_or(0);
+    BKL_HOLDER.store(0, Ordering::Release);
+    BKL.release::<WasmFutex>(BOOT_OWNER);
+    lock_order::release(lock_order::BKL_CLASS);
+    desc
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_direct_thread_stack_top(desc: usize) -> usize {
+    let thread = unsafe { &*(desc as *const DirectThread) };
+    thread.stack_base + thread.stack_size
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_direct_thread_tls_block(desc: usize) -> usize {
+    unsafe { &*(desc as *const DirectThread) }.tls_block
+}
+
+/// Install `desc` (created by [`kernel_direct_self_attach`]) as this
+/// instance's thread. Called by host code after it has moved the instance to
+/// the descriptor's own stack and TLS block.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_direct_attach(desc: usize) -> i32 {
+    if desc == 0 {
+        return -(Errno::EINVAL as i32);
+    }
+    THREAD.set(desc as *const DirectThread);
+    0
+}
+
+/// Report one counter: 0 calls, 1 fallbacks, 2 sleeps (this thread),
+/// 3 kernel-lock sleeps, 4 deepest stack use of a released descriptor,
+/// 5 live descriptors, 6 deepest use of the shared kernel stack.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_direct_stat(which: u32) -> u32 {
+    match (which, current_thread()) {
+        (0, Some(t)) => t.calls.load(Ordering::Relaxed),
+        (1, Some(t)) => t.fallbacks.load(Ordering::Relaxed),
+        (2, Some(t)) => t.sleeps.load(Ordering::Relaxed),
+        (3, _) => BKL.sleep_count(),
+        (4, _) => {
+            // Released descriptors recorded theirs; scan the live ones too.
+            let _bkl = Bkl::acquire();
+            let live = unsafe { &*REGISTRY.0.get() }
+                .iter()
+                .map(|&desc| stack_used(unsafe { &*(desc as *const DirectThread) }) as u32)
+                .max()
+                .unwrap_or(0);
+            live.max(MAX_STACK_USED.load(Ordering::Relaxed))
+        }
+        (5, _) => {
+            let _bkl = Bkl::acquire();
+            unsafe { &*REGISTRY.0.get() }.len() as u32
+        }
+        (6, _) => {
+            let _bkl = Bkl::acquire();
+            shared_stack_used() as u32
+        }
+        _ => 0,
+    }
+}
+
+/// Bytes of `thread`'s stack ever written (the stack grows down from the
+/// top; it was zeroed at allocation).
+fn stack_used(thread: &DirectThread) -> usize {
+    let stack = unsafe { core::slice::from_raw_parts(thread.stack_base as *const u8, thread.stack_size) };
+    stack.iter().position(|&b| b != 0).map_or(0, |first| thread.stack_size - first)
+}
+
+fn destroy(desc: usize) {
+    use alloc::alloc::{dealloc, Layout};
+    let thread = unsafe { Box::from_raw(desc as *mut DirectThread) };
+    sleepq::unregister(&thread.wake);
+    MAX_STACK_USED.fetch_max(stack_used(&thread) as u32, Ordering::Relaxed);
+    unsafe {
+        dealloc(thread.stack_base as *mut u8, Layout::from_size_align_unchecked(thread.stack_size, 16));
+        if thread.tls_block != 0 {
+            dealloc(thread.tls_block as *mut u8, Layout::from_size_align_unchecked(thread.tls_size, thread.tls_align));
+        }
+        dealloc(thread.scratch as *mut u8, Layout::from_size_align_unchecked(DIRECT_SCRATCH_BYTES, 16));
+    }
+}
+
+/// Free every descriptor of the Worker generation `owner`. The kernel Worker
+/// calls this when it detaches that exact generation, after its Worker has
+/// been terminated, so no instance can still use them.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_direct_release_owner(owner: u32) -> u32 {
+    let _bkl = Bkl::acquire();
+    let registry = unsafe { &mut *REGISTRY.0.get() };
+    let mut freed = 0;
+    registry.retain(|&desc| {
+        if unsafe { &*(desc as *const DirectThread) }.owner == owner {
+            destroy(desc);
+            freed += 1;
+            false
+        } else {
+            true
+        }
+    });
+    freed
+}
+
+/// Take the kernel lock for a kernel-Worker entry. Recursive.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_direct_bkl_enter() {
+    lock_order::acquire(lock_order::BKL_CLASS);
+    BKL.acquire::<WasmFutex>(me(), DEFAULT_SPINS);
+    if BKL.depth() == 1 {
+        if let Some(t) = current_thread() {
+            BKL_HOLDER.store(t.owner, Ordering::Release);
+        }
+    }
+}
+
+/// Try to take the kernel lock for a kernel-Worker entry without sleeping:
+/// spin as an acquisition would, then give up. Returns 1 when taken (release
+/// with [`kernel_direct_bkl_exit`]), 0 when busy. The kernel Worker defers the
+/// entry instead of blocking, so it keeps processing Worker exits while a
+/// process Worker holds the lock. Traps on a poisoned lock, like an entry.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_direct_bkl_try_enter() -> u32 {
+    let id = me();
+    for _ in 0..DEFAULT_SPINS {
+        if BKL.is_poisoned() {
+            core::arch::wasm32::unreachable();
+        }
+        if BKL.try_acquire(id) {
+            lock_order::acquire(lock_order::BKL_CLASS);
+            return 1;
+        }
+        core::hint::spin_loop();
+    }
+    0
+}
+
+/// Release one level taken by [`kernel_direct_bkl_enter`].
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_direct_bkl_exit() {
+    if BKL.depth() == 1 {
+        BKL_HOLDER.store(0, Ordering::Release);
+    }
+    BKL.release::<WasmFutex>(me());
+    lock_order::release(lock_order::BKL_CLASS);
+}
+
+/// A process Worker calls this after one of its threads trapped. If the
+/// thread still holds the kernel lock, it died inside kernel code and the
+/// state it was mutating is unknown, so poison the lock: every waiter and
+/// every later entry, the kernel Worker's included, then traps instead of
+/// waiting forever, and the kernel Worker fails the generation. Returns 1
+/// when it poisoned the lock.
+///
+/// Only an attached thread's own id counts. Before attach, `me()` falls back
+/// to the kernel Worker's id, which must never be mistaken for this thread.
+/// `booting` covers a trap during attach, which holds the lock as the boot
+/// owner (one booting instance at a time, under the boot-area word).
+/// Called after a trap, so it must not need this thread's stack: it only
+/// reads its TLS pointer and touches the lock's atomics.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_direct_poison_if_held(booting: u32) -> u32 {
+    let held = match current_thread() {
+        Some(t) => BKL.held_by(t.id),
+        None => booting != 0 && BKL.held_by(BOOT_OWNER),
+    };
+    if held {
+        BKL.poison::<WasmFutex>();
+    }
+    held as u32
+}
+
+/// The Worker generation whose direct thread holds the kernel lock, or 0.
+/// The kernel Worker calls this without the lock (it touches one atomic).
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_direct_lock_holder() -> u32 {
+    BKL_HOLDER.load(Ordering::Acquire)
+}
+
+/// The kernel Worker calls this, without the lock, once the Worker of
+/// generation `owner` is gone. If that generation's thread still holds the
+/// kernel lock, it died inside kernel code: poison the lock (see
+/// [`kernel_direct_poison_if_held`]). Returns 1 when it poisoned the lock.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_direct_poison_if_holder(owner: u32) -> u32 {
+    let held = owner != 0 && BKL_HOLDER.load(Ordering::Acquire) == owner && BKL.owner() != 0;
+    if held {
+        BKL.poison::<WasmFutex>();
+    }
+    held as u32
+}
+
+/// The kernel Worker reports whether it holds parked channel requests.
+/// Called with the kernel lock held, as the last step of its kernel entries.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_direct_set_host_interest(interest: u32) {
+    HOST_INTEREST.store(interest, Ordering::Relaxed);
+}
+
+/// Address of the doorbell word the kernel Worker waits on.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_direct_doorbell_addr() -> usize {
+    &DOORBELL as *const AtomicU32 as usize
+}
+
+/// Address of the kernel lock's state word (diagnostics).
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_direct_bkl_addr() -> usize {
+    BKL.state_word() as *const AtomicU32 as usize
+}
+
+/// The host's pthread_cancel handling for a thread whose Worker runs direct
+/// syscalls: mark the descriptor and wake it if it sleeps in one.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_direct_request_cancel(desc: usize) {
+    if desc == 0 {
+        return;
+    }
+    let _bkl = Bkl::acquire();
+    let thread = unsafe { &*(desc as *const DirectThread) };
+    thread.cancel_requested.store(1, Ordering::Relaxed);
+    thread.wake.wake::<WasmFutex>();
+}
+
+/// Wake every direct sleeper of `pid` (host teardown, stop/continue).
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_direct_wake_process(pid: u32) {
+    let _bkl = Bkl::acquire();
+    sleepq::wake_process(pid);
+}
+
+// ---------------------------------------------------------------------------
+// The guest-callable entry.
+// ---------------------------------------------------------------------------
+
+// Syscall numbers and clock ids from the shared ABI definitions, so this
+// list cannot drift from the channel protocol.
+const SYS_READ: u32 = Syscall::Read as u32;
+const SYS_WRITE: u32 = Syscall::Write as u32;
+const SYS_OPEN: u32 = Syscall::Open as u32;
+const SYS_CLOSE: u32 = Syscall::Close as u32;
+const SYS_FSTAT: u32 = Syscall::Fstat as u32;
+const SYS_STAT: u32 = Syscall::Stat as u32;
+const SYS_LSTAT: u32 = Syscall::Lstat as u32;
+const SYS_GETPID: u32 = Syscall::Getpid as u32;
+const SYS_GETPPID: u32 = Syscall::Getppid as u32;
+const SYS_CLOCK_GETTIME: u32 = Syscall::ClockGettime as u32;
+const SYS_OPENAT: u32 = Syscall::Openat as u32;
+const SYS_FSTATAT: u32 = Syscall::Fstatat as u32;
+const SYS_LSEEK: u32 = Syscall::Seek as u32;
+const SYS_PREAD: u32 = Syscall::Pread as u32;
+const SYS_PWRITE: u32 = Syscall::Pwrite as u32;
+
+const CLOCK_REALTIME: i64 = wasm_posix_shared::clock::CLOCK_REALTIME as i64;
+const CLOCK_MONOTONIC: i64 = wasm_posix_shared::clock::CLOCK_MONOTONIC as i64;
+
+/// The syscalls this entry may run, before any per-call check. Everything
+/// else falls back. This list is the prototype's `MPSAFE` column.
+fn direct_syscall(nr: u32) -> bool {
+    matches!(
+        nr,
+        SYS_GETPID
+            | SYS_GETPPID
+            | SYS_CLOCK_GETTIME
+            | SYS_FSTAT
+            | SYS_STAT
+            | SYS_LSTAT
+            | SYS_FSTATAT
+            | SYS_OPEN
+            | SYS_OPENAT
+            | SYS_CLOSE
+            | SYS_READ
+            | SYS_WRITE
+            | SYS_PREAD
+            | SYS_PWRITE
+            | SYS_LSEEK
+    )
+}
+
+/// What a descriptor refers to, for eligibility.
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum FdKind {
+    /// A tmpfs regular file: its bytes live in kernel memory.
+    KernelFile,
+    /// A rootfs regular file. Its metadata is in kernel memory, but its
+    /// bytes may be paged from the image through `host_image_read` (or
+    /// copied up from it on write), which process Workers cannot serve yet.
+    RootfsFile,
+    /// A kernel pipe (also FIFOs); carries the pipe index.
+    Pipe(u32),
+    Other,
+}
+
+fn fd_kind(proc: &Process, fd: i32) -> FdKind {
+    let Ok(entry) = proc.fd_table.get(fd) else {
+        return FdKind::Other;
+    };
+    let Some(ofd) = proc.ofd_table.get(entry.ofd_ref.0) else {
+        return FdKind::Other;
+    };
+    match ofd.file_type {
+        FileType::Pipe if ofd.host_handle < 0 => FdKind::Pipe((-(ofd.host_handle + 1)) as u32),
+        FileType::Regular if crate::tmpfs::is_tmpfs_file_handle(ofd.host_handle) => FdKind::KernelFile,
+        FileType::Regular if crate::rootfs::is_rootfs_file_handle(ofd.host_handle) => FdKind::RootfsFile,
+        _ => FdKind::Other,
+    }
+}
+
+/// Per-call eligibility, checked with the lock held and before dispatch.
+/// Returns the transport the dispatch uses (`GUEST_IO` for read/write).
+fn eligible(nr: u32, args: &[i64; 6], pid: u32, tid: u32) -> Option<bool> {
+    let table = unsafe { &*PROCESS_TABLE.0.get() };
+    let proc = table.get(pid)?;
+    if proc.state != crate::process::ProcessState::Running {
+        return None;
+    }
+    if table.memory_group_task(pid, tid).ok().flatten().is_some() {
+        return None;
+    }
+    // Shared mappings need the host's coherence step at every syscall
+    // boundary, and a file another process maps needs the descriptor fence,
+    // which reads other processes' memory.
+    if proc.memory.has_shared_mapping()
+        || unsafe { crate::memory::global_shared_mapping_table() }.has_file_backings()
+    {
+        return None;
+    }
+    match nr {
+        // A path may name a host-backed mount, whose operations need the
+        // kernel Worker's host handles. Until those move behind a host-service
+        // path, path syscalls run here only when the whole namespace is
+        // kernel-owned (always the case in browsers).
+        SYS_OPEN | SYS_OPENAT | SYS_STAT | SYS_LSTAT | SYS_FSTATAT
+            if !crate::rootfs::namespace_is_kernel_owned() =>
+        {
+            None
+        }
+        SYS_CLOCK_GETTIME => matches!(args[0], CLOCK_REALTIME | CLOCK_MONOTONIC).then_some(false),
+        SYS_READ | SYS_WRITE => match fd_kind(proc, args[0] as i32) {
+            FdKind::KernelFile | FdKind::Pipe(_) => Some(true),
+            FdKind::RootfsFile | FdKind::Other => None,
+        },
+        SYS_CLOSE => (fd_kind(proc, args[0] as i32) != FdKind::Other).then_some(false),
+        SYS_PREAD | SYS_PWRITE => (fd_kind(proc, args[0] as i32) == FdKind::KernelFile).then_some(true),
+        SYS_LSEEK | SYS_FSTAT => {
+            matches!(fd_kind(proc, args[0] as i32), FdKind::KernelFile | FdKind::RootfsFile).then_some(false)
+        }
+        _ => Some(false),
+    }
+}
+
+fn read_proc(pid: u32, addr: u64, dst: usize, len: usize) -> bool {
+    unsafe { host_proc_read_bytes(pid as i32, addr, dst as *mut u8, len as u32) == 0 }
+}
+
+fn write_proc(pid: u32, addr: u64, src: usize, len: usize) -> bool {
+    unsafe { host_proc_write_bytes(pid as i32, addr, src as *const u8, len as u32) == 0 }
+}
+
+fn header_u32(scratch: usize, offset: usize) -> u32 {
+    unsafe { ((scratch + offset) as *const u32).read_unaligned() }
+}
+
+fn header_args(scratch: usize) -> [i64; 6] {
+    let mut args = [0i64; 6];
+    for (i, arg) in args.iter_mut().enumerate() {
+        *arg = unsafe {
+            ((scratch + channel::ARGS_OFFSET + i * channel::ARG_SIZE) as *const i64).read_unaligned()
+        };
+    }
+    args
+}
+
+/// Copy the NUL-terminated path at guest `addr` into scratch data and point
+/// argument `index` at it, as the host's raw-path staging does.
+fn stage_path(t: &DirectThread, args: &mut [i64; 6], index: usize) -> bool {
+    let data = t.scratch + channel::DATA_OFFSET;
+    // PATH_MAX, within the scratch data area.
+    let limit = 4096usize.min(DIRECT_SCRATCH_BYTES - channel::DATA_OFFSET);
+    let mut copied = 0usize;
+    let src = args[index] as u64;
+    let mut found = false;
+    'copy: while copied < limit {
+        let chunk = 256.min(limit - copied);
+        if read_proc(t.pid.get(), src + copied as u64, data + copied, chunk) {
+            let bytes = unsafe { core::slice::from_raw_parts((data + copied) as *const u8, chunk) };
+            if bytes.contains(&0) {
+                found = true;
+                break;
+            }
+            copied += chunk;
+            continue;
+        }
+        // The chunk runs past the end of guest memory; copy byte-wise up to
+        // the terminator. A path that reaches the end unterminated is EFAULT
+        // territory, which the channel path reports.
+        for i in 0..chunk {
+            if !read_proc(t.pid.get(), src + (copied + i) as u64, data + copied + i, 1) {
+                break 'copy;
+            }
+            if unsafe { *((data + copied + i) as *const u8) } == 0 {
+                found = true;
+                break 'copy;
+            }
+        }
+        break;
+    }
+    if found {
+        args[index] = data as i64;
+        unsafe {
+            ((t.scratch + channel::ARGS_OFFSET + index * channel::ARG_SIZE) as *mut i64)
+                .write_unaligned(data as i64)
+        };
+    }
+    found
+}
+
+/// Dispatch one request already staged in `t.scratch`, with the lock held.
+/// Returns `(result, errno)` as the channel encodes them.
+fn dispatch_locked(
+    t: &DirectThread,
+    guest_io: bool,
+    transport: ChannelTransport,
+    retry_token: i64,
+) -> (i64, u32) {
+    if kernel_set_current_tid(t.pid.get(), t.tid.get()) < 0 {
+        return (-1, Errno::ESRCH as u32);
+    }
+    if guest_io {
+        handle_owned_channel_allocation::<true, DIRECT_SCRATCH_BYTES>(
+            t.scratch,
+            DIRECT_SCRATCH_BYTES,
+            t.pid.get(),
+            retry_token,
+            transport,
+        );
+    } else {
+        handle_owned_channel_allocation::<false, DIRECT_SCRATCH_BYTES>(
+            t.scratch,
+            DIRECT_SCRATCH_BYTES,
+            t.pid.get(),
+            retry_token,
+            transport,
+        );
+    }
+    let ret = unsafe { ((t.scratch + channel::RETURN_OFFSET) as *const i64).read_unaligned() };
+    let errno = header_u32(t.scratch, channel::ERRNO_OFFSET);
+    (ret, errno)
+}
+
+/// Run one syscall from the guest channel at `chan` (a guest address) in
+/// this thread. Returns 0 when the result has been written to the guest's
+/// channel, [`DIRECT_FALLBACK`] when libc must use the channel path (no side
+/// effect has happened), or [`DIRECT_EXITED`].
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
+    let Some(t) = current_thread().filter(|t| t.pid.get() != 0) else {
+        return DIRECT_FALLBACK;
+    };
+    t.calls.fetch_add(1, Ordering::Relaxed);
+    let fallback_nr = |nr: u32| {
+        t.fallbacks.fetch_add(1, Ordering::Relaxed);
+        count_syscall(&FALLBACK_BY_NR, nr);
+        DIRECT_FALLBACK
+    };
+    // 1. Copy the header out of guest memory (no lock: scratch is ours).
+    if !read_proc(t.pid.get(), chan, t.scratch, channel::HEADER_SIZE) {
+        return fallback_nr(u32::MAX);
+    }
+    let nr = header_u32(t.scratch, channel::SYSCALL_OFFSET);
+    let fallback = || fallback_nr(nr);
+    let flags = header_u32(t.scratch, channel::REQUEST_FLAGS_OFFSET);
+    // Cancellation-point calls are accepted: cancellation only acts on a
+    // call that blocks, and a direct sleep honors it (see `cancel_requested`).
+    // Signal-deferring host completions never reach this entry.
+    const ACCEPTED: u32 = channel::REQUEST_FLAG_OPAQUE_RECORD
+        | channel::REQUEST_FLAG_CANCELLATION_POINT
+        | channel::REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED;
+    if !direct_syscall(nr) || flags & !ACCEPTED != 0 {
+        return fallback();
+    }
+    let cancel_wake = flags & channel::REQUEST_FLAG_CANCELLATION_POINT != 0
+        && flags & channel::REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED != 0;
+    let mut args = header_args(t.scratch);
+    let record = flags & channel::REQUEST_FLAG_OPAQUE_RECORD != 0;
+    let mut record_len = 0usize;
+    if record {
+        use wasm_posix_shared::channel_record::{RECORD_HEADER_BYTES, RECORD_INLINE_BUDGET, RECORD_LEN_OFFSET};
+        let data = t.scratch + channel::DATA_OFFSET;
+        if !read_proc(t.pid.get(), chan + channel::DATA_OFFSET as u64, data, RECORD_HEADER_BYTES) {
+            return fallback();
+        }
+        record_len = header_u32(data, RECORD_LEN_OFFSET) as usize;
+        let budget = RECORD_INLINE_BUDGET.min(DIRECT_SCRATCH_BYTES - channel::DATA_OFFSET);
+        if !(RECORD_HEADER_BYTES..=budget).contains(&record_len)
+            || !read_proc(
+                t.pid.get(),
+                chan + (channel::DATA_OFFSET + RECORD_HEADER_BYTES) as u64,
+                data + RECORD_HEADER_BYTES,
+                record_len - RECORD_HEADER_BYTES,
+            )
+        {
+            return fallback();
+        }
+    } else if matches!(nr, SYS_OPEN) {
+        if !stage_path(t, &mut args, 0) {
+            return fallback();
+        }
+    } else if matches!(nr, SYS_OPENAT) {
+        if !stage_path(t, &mut args, 1) {
+            return fallback();
+        }
+    } else if !matches!(
+        nr,
+        SYS_GETPID | SYS_GETPPID | SYS_CLOSE | SYS_READ | SYS_WRITE | SYS_PREAD | SYS_PWRITE | SYS_LSEEK
+    ) {
+        // A pointer-bearing syscall libc did not marshal as a record.
+        return fallback();
+    }
+    let transport = if record { ChannelTransport::Record } else { ChannelTransport::Raw };
+
+    // 2. Run it under the kernel lock, sleeping and retrying while a
+    //    blocking read or write on a pipe would block. Everything that runs
+    //    with the lock held runs on the shared kernel stack; this thread's
+    //    own small stack carries only the lock, the sleep and the copies.
+    let mut bkl = Bkl::acquire();
+    let mut step = LockedStep {
+        t,
+        nr,
+        args,
+        transport,
+        cancel_wake,
+        guest_io: false,
+        first: true,
+        woke: false,
+        retry_token: 0,
+        outcome: Outcome::Done,
+        ret: 0,
+        errno: 0,
+    };
+    loop {
+        run_on_shared_stack(&mut step);
+        match step.outcome {
+            Outcome::Done => break,
+            Outcome::Sleep => {
+                BKL_HOLDER.store(0, Ordering::Release);
+                BKL.sleep_on::<WasmFutex>(bkl.0, &t.wake, DEFAULT_SPINS);
+                BKL_HOLDER.store(t.owner, Ordering::Release);
+                sleepq::unregister(&t.wake);
+                step.woke = true;
+            }
+            Outcome::Fallback => {
+                drop(bkl);
+                return fallback();
+            }
+            Outcome::Exited => {
+                drop(bkl);
+                return DIRECT_EXITED;
+            }
+        }
+    }
+    let (ret, errno) = (step.ret, step.errno);
+    count_syscall(&SERVED_BY_NR, nr);
+    let sig = t.sig.0.get() as usize;
+    bkl.0 = me();
+    drop(bkl);
+
+    // 6. Publish the result into the guest's channel (no lock: scratch and
+    //    the guest channel belong to this thread).
+    unsafe {
+        ((t.scratch + channel::RETURN_OFFSET) as *mut i64).write_unaligned(ret);
+        ((t.scratch + channel::ERRNO_OFFSET) as *mut u32).write_unaligned(errno);
+    }
+    let ok = write_proc(
+        t.pid.get(),
+        chan + channel::RETURN_OFFSET as u64,
+        t.scratch + channel::RETURN_OFFSET,
+        channel::RETURN_SIZE + channel::ERRNO_SIZE,
+    ) && (!record
+        || errno != 0
+        || write_proc(
+            t.pid.get(),
+            chan + channel::DATA_OFFSET as u64,
+            t.scratch + channel::DATA_OFFSET,
+            record_len,
+        ))
+        && write_proc(t.pid.get(), chan + channel::SIG_BASE as u64, sig, channel::SIG_DELIVERY_SIZE);
+    if ok { 0 } else { -(Errno::EFAULT as i32) }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    /// `ret`/`errno` hold the result; the caught signal record is staged.
+    Done,
+    /// Registered on the sleep queue; sleep on the wake word, then step again.
+    Sleep,
+    /// Not eligible (no side effect happened); libc uses the channel.
+    Fallback,
+    /// A default signal action ended the process.
+    Exited,
+}
+
+/// One direct syscall's state across lock-held steps. Lives on the calling
+/// thread's own stack; each step runs on the shared kernel stack.
+struct LockedStep<'a> {
+    t: &'a DirectThread,
+    nr: u32,
+    args: [i64; 6],
+    transport: ChannelTransport,
+    cancel_wake: bool,
+    guest_io: bool,
+    first: bool,
+    woke: bool,
+    /// A blocked transfer is retained by the kernel and replayed with the
+    /// retry token the first EAGAIN created, exactly as the host retries a
+    /// parked channel request; the token is released at the terminal result.
+    retry_token: i64,
+    outcome: Outcome,
+    ret: i64,
+    errno: u32,
+}
+
+impl LockedStep<'_> {
+    fn release_token(&mut self) {
+        if self.retry_token > 0 {
+            kernel_blocking_retry_release(self.t.pid.get(), self.t.tid.get(), self.retry_token);
+            self.retry_token = 0;
+        }
+    }
+}
+
+/// One step of a direct syscall with the kernel lock held: eligibility, one
+/// dispatch, and either a sleep registration or the terminal result
+/// (default signal actions, the caught-signal record, the doorbell).
+fn locked_step(s: &mut LockedStep) {
+    let t = s.t;
+    let (pid, tid, nr) = (t.pid.get(), t.tid.get(), s.nr);
+    if s.first {
+        s.first = false;
+        match eligible(nr, &s.args, pid, tid) {
+            Some(guest_io) => s.guest_io = guest_io,
+            None => {
+                s.outcome = Outcome::Fallback;
+                return;
+            }
+        }
+    }
+    if s.woke {
+        s.woke = false;
+        if signal_pending(t) || (s.cancel_wake && t.cancel_requested.swap(0, Ordering::Relaxed) != 0) {
+            // Interrupted: report EINTR; libc runs the handler (and
+            // SA_RESTART), or acts on the pending cancellation, as it does
+            // for a channel EINTR.
+            s.release_token();
+            return finish(s, -1, Errno::EINTR as u32);
+        }
+        if eligible(nr, &s.args, pid, tid).is_none() {
+            // The process stopped, or acquired a shared mapping, while
+            // asleep. Nothing was transferred, so the channel path can take
+            // the call over.
+            s.release_token();
+            s.outcome = Outcome::Fallback;
+            return;
+        }
+    }
+    let (ret, errno) = dispatch_locked(t, s.guest_io, s.transport, s.retry_token);
+    if errno == Errno::EAGAIN as u32 && matches!(nr, SYS_READ | SYS_WRITE) {
+        let table = unsafe { &*PROCESS_TABLE.0.get() };
+        let pipe = table.get(pid).and_then(|p| match fd_kind(p, s.args[0] as i32) {
+            FdKind::Pipe(idx) => Some(idx),
+            _ => None,
+        });
+        if let Some(idx) = pipe {
+            if s.retry_token == 0 {
+                let token = kernel_blocking_retry_token(pid, tid, nr);
+                if token < 0 {
+                    return finish(s, -1, (-token) as u32);
+                }
+                s.retry_token = token;
+            }
+            if s.cancel_wake && t.cancel_requested.swap(0, Ordering::Relaxed) != 0 {
+                s.release_token();
+                return finish(s, -1, Errno::EINTR as u32);
+            }
+            if kernel_is_fd_nonblock(pid, s.args[0] as i32) == 0 && !signal_pending(t) {
+                // SAFETY: the descriptor outlives the registration; the
+                // caller unregisters it after the sleep, before the
+                // descriptor can be destroyed.
+                unsafe { sleepq::register(pid, tid, WaitChannel::Pipe(idx), &t.wake) };
+                t.sleeps.fetch_add(1, Ordering::Relaxed);
+                s.outcome = Outcome::Sleep;
+                return;
+            }
+        }
+    }
+    s.release_token();
+    finish(s, ret, errno)
+}
+
+/// The terminal part of a locked step: default signal actions, one caught
+/// signal for libc, and work left for the kernel Worker.
+fn finish(s: &mut LockedStep, ret: i64, errno: u32) {
+    let t = s.t;
+    let pid = t.pid.get();
+    let errno = if errno == wasm_posix_shared::wait_completion_wire::FINAL_EAGAIN_ERRNO {
+        Errno::EAGAIN as u32
+    } else {
+        errno
+    };
+    // A default signal action may have ended the process.
+    if kernel_get_process_exit_signal(pid) > 0 {
+        note_direct_exit(pid);
+        s.outcome = Outcome::Exited;
+        return;
+    }
+    // Hand one caught signal to libc, exactly as the record completion
+    // export does.
+    let sig = t.sig.0.get() as usize;
+    unsafe { core::ptr::write_bytes(sig as *mut u8, 0, channel::SIG_DELIVERY_SIZE) };
+    if signal_pending(t) {
+        kernel_dequeue_signal(
+            pid,
+            t.tid.get(),
+            sig as *mut u8,
+            wasm_posix_shared::kernel_scratch_wire::SIGNAL_DELIVERY_BYTES,
+        );
+        // The dequeue applies default actions, which can end the process.
+        if kernel_get_process_exit_signal(pid) > 0 {
+            note_direct_exit(pid);
+            s.outcome = Outcome::Exited;
+            return;
+        }
+    }
+    // Leave the kernel Worker anything it must settle: wake records for its
+    // parked requests, kernel-owned parks, pending exits. With nothing parked
+    // there, pipe readiness records have no consumer (direct sleepers and
+    // kernel parks were woken when the record was pushed), so drop them
+    // instead of waking that Worker for every pipe write.
+    if crate::wakeup::pending() != 0 || crate::process_table::has_pending_exits() {
+        let host_waits = HOST_INTEREST.load(Ordering::Relaxed) != 0
+            || !crate::wait_park::with(|parks| parks.is_empty());
+        if !host_waits {
+            crate::wakeup::discard_pipe_events();
+        }
+        if host_waits || crate::wakeup::pending() != 0 || crate::process_table::has_pending_exits() {
+            ring_doorbell();
+        }
+    }
+    s.outcome = Outcome::Done;
+    s.ret = ret;
+    s.errno = errno;
+}
+
+// ---------------------------------------------------------------------------
+// The shared kernel stack.
+//
+// Every lock-held step runs on one stack in kernel memory, so a direct
+// thread owns only a small stack for the lock, the sleep and the guest
+// copies. The kernel lock serializes the steps; a step never sleeps or
+// re-enters (sleeping returns to the caller first). Its size matches the
+// kernel Worker's own shadow stack.
+// ---------------------------------------------------------------------------
+
+const SHARED_STACK_BYTES: usize = 1024 * 1024;
+
+/// Base of the shared stack, allocated by the first attach (0 before).
+/// Written once under the kernel lock; read under it.
+static SHARED_STACK_BASE: AtomicUsize = AtomicUsize::new(0);
+
+/// Allocate the shared stack if this is the first attach. The caller holds
+/// the kernel lock. A request this large comes from freshly grown linear
+/// memory, which is zero and stays non-resident until a step touches it.
+fn ensure_shared_stack() -> bool {
+    if SHARED_STACK_BASE.load(Ordering::Relaxed) != 0 {
+        return true;
+    }
+    let base = unsafe {
+        alloc::alloc::alloc_zeroed(alloc::alloc::Layout::from_size_align_unchecked(SHARED_STACK_BYTES, 16))
+    } as usize;
+    SHARED_STACK_BASE.store(base, Ordering::Relaxed);
+    base != 0
+}
+
+/// Set while a step runs on the shared stack. Protected by the kernel lock.
+static SHARED_STACK_BUSY: AtomicU32 = AtomicU32::new(0);
+
+// `kernel_direct_on_stack(f, arg, sp)` calls `f(arg)` with `__stack_pointer`
+// set to `sp`, then restores it. Rust cannot move its own stack pointer, so
+// this one routine is written in WebAssembly text.
+core::arch::global_asm!(
+    ".globaltype __stack_pointer, i32",
+    ".globl kernel_direct_on_stack",
+    ".hidden kernel_direct_on_stack",
+    ".type kernel_direct_on_stack,@function",
+    "kernel_direct_on_stack:",
+    ".functype kernel_direct_on_stack (i32, i32, i32) -> ()",
+    ".local i32",
+    "global.get __stack_pointer",
+    "local.set 3",
+    "local.get 2",
+    "global.set __stack_pointer",
+    "local.get 1",
+    "local.get 0",
+    "call_indirect (i32) -> ()",
+    "local.get 3",
+    "global.set __stack_pointer",
+    "end_function",
+);
+
+unsafe extern "C" {
+    fn kernel_direct_on_stack(f: extern "C" fn(usize), arg: usize, sp: usize);
+}
+
+/// Run one locked step on the shared stack. The caller holds the kernel lock.
+fn run_on_shared_stack(step: &mut LockedStep) {
+    extern "C" fn entry(arg: usize) {
+        locked_step(unsafe { &mut *(arg as *mut LockedStep) });
+    }
+    // A nested entry would overwrite the running step's frames. (The
+    // kernel's panic handler is not a trap, so trap explicitly.)
+    if SHARED_STACK_BUSY.swap(1, Ordering::Relaxed) != 0 {
+        core::arch::wasm32::unreachable();
+    }
+    let top = SHARED_STACK_BASE.load(Ordering::Relaxed) + SHARED_STACK_BYTES;
+    unsafe { kernel_direct_on_stack(entry, step as *mut LockedStep as usize, top) };
+    SHARED_STACK_BUSY.store(0, Ordering::Relaxed);
+}
+
+/// Bytes of the shared stack ever written (it starts zeroed).
+fn shared_stack_used() -> usize {
+    let base = SHARED_STACK_BASE.load(Ordering::Relaxed);
+    if base == 0 {
+        return 0;
+    }
+    let stack = unsafe { core::slice::from_raw_parts(base as *const u8, SHARED_STACK_BYTES) };
+    stack.iter().position(|&b| b != 0).map_or(0, |first| SHARED_STACK_BYTES - first)
+}
+
+fn signal_pending(t: &DirectThread) -> bool {
+    kernel_signal_dequeue_has_work(t.pid.get(), t.tid.get()) > 0
+}
+
+fn ring_doorbell() {
+    DOORBELL.fetch_add(1, Ordering::Release);
+    unsafe {
+        core::arch::wasm32::memory_atomic_notify(
+            &DOORBELL as *const AtomicU32 as *mut i32,
+            u32::MAX,
+        );
+    }
+}

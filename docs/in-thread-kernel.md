@@ -1,0 +1,196 @@
+# In-thread kernel (experimental)
+
+Normally every Kandelo system call travels from the calling process Worker to
+the kernel Worker and back. The in-thread kernel lets a process Worker run some
+system calls itself, in its own instance of the kernel module on the shared
+kernel memory. A call it cannot run there falls back to the channel path
+unchanged.
+
+It is off everywhere by default. The kernel side exists only in kernels built
+with the `direct-entry` cargo feature (`crates/kernel`, which enables the
+`runtime-core` feature of the same name). Shipped kernels are built without it.
+`lock-order` adds the lock-order checker described below.
+
+This page describes the kernel side: `crates/kernel/src/wasm_api/direct.rs`,
+`crates/runtime-core/src/kernel_sync/` and `crates/runtime-core/src/sleepq.rs`.
+
+## Request path
+
+libc marshals the request into the process's own channel exactly as for the
+channel path, then calls the `kernel_direct_syscall` export of its kernel
+instance:
+
+1. The entry copies the 72-byte channel header (and a marshalled record, if
+   the call has one) from process memory into the thread's kernel scratch.
+2. It takes the kernel lock and switches to the shared kernel stack.
+3. It checks eligibility (below). An ineligible call returns
+   `DIRECT_FALLBACK` before any side effect, and libc sends the same request
+   on the channel.
+4. It runs the ordinary channel dispatcher on the scratch copy.
+5. Before releasing the lock it applies exit signals, dequeues one caught
+   signal into the thread's signal area, and rings the doorbell if the kernel
+   Worker must act (see [Exits and the doorbell](#exits-and-the-doorbell)).
+6. Back on its own stack, without the lock, it copies the result (and any
+   record and signal) into the process's channel.
+
+The program then unmarshals the result and delivers a signal as it does after
+a channel call.
+
+## Which calls run in the process Worker
+
+| Syscall | Runs directly when |
+|---|---|
+| `getpid`, `getppid` | always |
+| `clock_gettime` | `CLOCK_REALTIME` or `CLOCK_MONOTONIC`; CPU clocks are host-accounted |
+| `open`, `openat`, `stat`, `lstat`, `fstatat` | the whole namespace is kernel-owned: no host serves `/`, no host-backed mount, no persistent overlay |
+| `read`, `write` | the descriptor is a tmpfs file or a kernel pipe |
+| `pread`, `pwrite` | the descriptor is a tmpfs file |
+| `fstat`, `lseek` | the descriptor is a tmpfs or rootfs file |
+| `close` | the descriptor is a tmpfs or rootfs file or a kernel pipe |
+
+Every call also requires that the process is running (not stopped), is not
+part of a shared-memory group, and has no `MAP_SHARED` mapping, and that no
+file has a shared file-backed mapping anywhere in the machine. Those need host
+steps that only the kernel Worker performs. Rootfs file contents fall back
+because the image reader (`host_image_read`) lives in the kernel Worker.
+
+`fork`, `vfork`, `exec`, `clone` and `posix_spawn` always use the channel.
+
+## The kernel lock
+
+One lock serializes every kernel entry from every instance: the kernel
+Worker's and each process Worker's (`KernelLock`, `kernel_sync/mod.rs`).
+
+- It is a three-state futex mutex (Drepper, "Futexes Are Tricky") with an
+  owner and a depth, so a thread may take it recursively.
+- A waiter spins (`DEFAULT_SPINS`, 2000 iterations) before sleeping on the
+  lock word with `memory.atomic.wait32`. Kernel critical sections are a few
+  microseconds, and no holder sleeps while holding the lock.
+- Releasing a contended lock wakes every sleeper, not one. The host also
+  waits on the lock word without taking the lock (the kernel Worker watches
+  it before retrying a deferred entry or terminating a Worker), and a single
+  wake that reached such an observer would leave the real sleepers asleep on
+  a free lock. Each woken sleeper marks the word contended again; one takes
+  the lock and the rest sleep.
+- A thread that must block releases every level, sleeps on its wake word
+  (below) and takes the lock back at the same depth.
+- `BKL_HOLDER` records which Worker generation's thread holds the lock, so
+  the host can tell whether a Worker that went away held it.
+
+With the `lock-order` feature, every lock class records the order in which
+classes are taken, in the style of FreeBSD's `WITNESS` and Linux's `lockdep`,
+and an inversion traps. With one lock it checks only recursion bookkeeping; it
+exists so the first lock split is checked from the start.
+
+## Per-thread state
+
+A process Worker's instance creates its thread descriptor itself
+(`kernel_direct_self_attach`) the first time it needs to run a call. Until it
+has a stack of its own it runs on a 32 KiB boot stack, which one attaching
+instance at a time borrows under a boot-area word.
+
+| | Size |
+|---|---|
+| Kernel stack per thread | 4 KiB (the host may ask for more) |
+| Kernel scratch per thread | 8 KiB: the channel header plus a staged path or record; larger requests fall back |
+| Shared lock-held stack | 1 MiB, one for the whole machine |
+| Boot stack | 32 KiB, one for the whole machine |
+
+Everything that runs with the lock held runs on the shared stack, which is
+safe because only the lock holder runs kernel code there and no step sleeps
+on it. A blocking step returns to the thread's own stack first. The shared
+stack is allocated on the kernel heap at the first attach, so untouched pages
+stay non-resident, and it is as large as the kernel Worker's own stack.
+
+Each descriptor belongs to one Worker generation, named by the host: a pid
+and its process memory. `kernel_direct_release_owner` frees a generation's
+descriptors together once the host has retired that Worker.
+
+## Sleeping and wakeups
+
+A `read` or `write` on a kernel pipe that would block, on a blocking
+descriptor, sleeps in the kernel rather than falling back:
+
+1. The first attempt returns the kernel's internal `EAGAIN`. The entry takes
+   the blocking-retry token (the authority the host takes for a parked channel
+   request), registers the thread on the pipe's wait channel in `sleepq`, arms
+   its wake word, and releases the lock.
+2. It sleeps on the wake word with `memory.atomic.wait32`.
+3. Every pipe readiness change already pushes a wake record through
+   `wakeup::push`; that now also wakes matching sleepers. Generating any
+   signal wakes every sleeper in the machine, and each re-checks its own
+   state; signals are rare enough that this is cheaper than finding the
+   target's sleepers.
+4. The sleeper takes the lock again and replays the request with its retry
+   token. A pending signal returns `EINTR`, and libc runs the handler and
+   applies `SA_RESTART` as after a channel `EINTR`. A cancellation request
+   with wake authority does the same. A process that stopped or gained a
+   shared mapping while asleep goes back to the channel path; nothing was
+   transferred yet.
+
+Arming the wake word while still holding the lock, before deciding to sleep,
+is what prevents lost wakeups.
+
+## Exits and the doorbell
+
+A default signal action can end the process during a direct call: `SIGPIPE`,
+`SIGXFSZ`, or a default action applied when a signal is handed off. The entry
+then queues the pid for the kernel Worker (`kernel_direct_take_exited`), rings
+the doorbell, and returns `DIRECT_EXITED`. The kernel Worker runs the same
+termination it runs after such a channel call, and libc parks the thread
+until its Worker is retired.
+
+The doorbell is also rung when a direct call produced wake records that a
+request the kernel Worker parked on the channel path may be waiting for. The
+kernel Worker publishes whether it holds such requests
+(`kernel_direct_set_host_interest`) as the last step of each of its entries,
+under the lock.
+
+## Failure rules
+
+A thread that dies inside kernel code leaves kernel state half-updated, and
+the kernel cannot repair it. The rule is truthful failure, not recovery:
+
+- The lock has a poisoned flag. Once set, every acquisition, every waiter and
+  every reacquisition after a sleep traps instead of waiting forever.
+- A trap in a direct call unwinds into the process Worker with the lock held.
+  `kernel_direct_poison_if_held` poisons the lock if this thread holds it; an
+  instance that has not attached never mistakes the kernel Worker's lock
+  ownership for its own. A trap while attaching poisons as the boot owner.
+- `kernel_direct_poison_if_holder` poisons the lock if a given Worker
+  generation holds it. It touches only the lock's atomics, so the host can call
+  it without taking the lock after a Worker is gone.
+- A Worker that dies between taking the lock and recording itself in
+  `BKL_HOLDER` (a few instructions) is not detected.
+
+The kernel's next entry then traps, and the host fails that kernel instance.
+
+## Memory cost
+
+Every instance shares the kernel's compiled code and its one memory. What a
+process Worker adds is the instance itself: on Node, 0.3–0.7 MiB with nothing
+running, plus the per-thread state above. With 100 processes the kernel's
+memory grew from 10.1 to 12.3 MiB.
+
+## Tests
+
+- `crates/runtime-core` unit tests with `--features direct-entry,lock-order`:
+  the lock, the lock-order checker and the sleep queue.
+- `tests/kernel-sync`: the same lock module compiled standalone, with loom
+  models of mutual exclusion, contended wakeups, the sleep handoff and a
+  passive observer on the lock word. Its model futex wakes exactly as many
+  waiters as asked, so a lost single wake is visible to it.
+- `tests/kernel-sync/direct-kernel-check.mjs`: several instances of a built
+  `direct-entry` kernel on one memory in Node, checking the failure rules and
+  the observer case on the real lock.
+
+The `cargo-workspace` CI suite runs all three and builds both `direct-entry`
+kernel variants; the PR check type-checks `runtime-core` with the features.
+
+## Limits
+
+- wasm64 processes and processes in shared-memory groups always use the
+  channel.
+- Only process Workers attach. pthread Workers always use the channel.
+- Rootfs file contents, host-backed mounts and host-backed descriptors
+  (sockets, devices, host files) use the channel.

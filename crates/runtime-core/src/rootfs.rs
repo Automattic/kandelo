@@ -2530,6 +2530,20 @@ fn path_under_foreign(path: &[u8]) -> bool {
     })
 }
 
+/// Whether every path in the namespace resolves inside the kernel (the
+/// in-kernel rootfs and tmpfs): no host serves `/`, no host-backed mount is
+/// registered, and no persistent overlay journals rootfs changes to host
+/// storage. The in-thread kernel runs path syscalls in a process Worker only
+/// then, because those need the kernel Worker's host handles and storage.
+#[cfg(feature = "direct-entry")]
+pub fn namespace_is_kernel_owned() -> bool {
+    is_enabled()
+        && host_root_handle().is_none()
+        && PERSISTENT_ROOTFS.lock().is_none()
+        && FOREIGN_MOUNTS.with(|prefixes| prefixes.is_empty())
+        && MOUNT_ROOTS.with(|roots| roots.is_empty())
+}
+
 /// Whether the host registered a foreign mount at exactly `mount_point`. The
 /// tmpfs asks this of its own mount points: a host mount at one that allows
 /// it replaces the scratch mount there.

@@ -552,6 +552,28 @@ case "$suite" in
             deqp-glsl-corpus "$deqp_glsl_corpus"
         KANDELO_DEQP_GLSL_CORPUS="$deqp_glsl_corpus" \
             cargo test --workspace --exclude xtask --target "$HOST_TARGET"
+        # The in-thread kernel (docs/in-thread-kernel.md) is compiled only
+        # with the direct-entry feature, which no shipped kernel enables, so
+        # the workspace run above never builds it. Test its Rust code, build
+        # both Wasm kernel variants in their own target directory (the
+        # ordinary kernel artifact stays untouched) and check each one's lock
+        # with several instances on one memory, and model-check the kernel
+        # lock with loom in its standalone workspace.
+        cargo test -p runtime-core --lib --target "$HOST_TARGET" \
+            --features direct-entry,lock-order
+        for features in direct-entry direct-entry,lock-order; do
+            CARGO_TARGET_DIR="$REPO_ROOT/target/direct-entry" \
+                cargo build --release -p kandelo -Z build-std=core,alloc \
+                --features "$features"
+            node tests/kernel-sync/direct-kernel-check.mjs \
+                "$REPO_ROOT/target/direct-entry/wasm32-unknown-unknown/release/kandelo_kernel.wasm"
+        done
+        (
+            cd tests/kernel-sync
+            cargo test --locked --target "$HOST_TARGET"
+            RUSTFLAGS="--cfg loom" CARGO_TARGET_DIR=target-loom \
+                cargo test --locked --target "$HOST_TARGET" --test loom --release
+        )
         ;;
     cargo-xtask)
         # Package-system automation unit tests (tools/xtask/**): package
