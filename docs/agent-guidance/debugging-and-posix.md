@@ -88,10 +88,14 @@ Kandelo presents an OS contract to user programs. Syscalls, libc glue, process
 lifecycle, file descriptors, signals, memory, devices, and VFS behavior must be
 implemented as platform behavior, not accommodations for a particular package.
 
-Start from POSIX semantics. POSIX conformance is the north star. Linux
-compatibility is valuable, but secondary: when multiple designs are equivalent
-for POSIX correctness, internal integrity, maintainability, and performance,
-prefer the design that best matches Linux-observable behavior. Preserve
+Start from POSIX semantics. POSIX conformance is the north star. Matching
+other Unix systems is valuable, but secondary: when multiple designs are
+equivalent for POSIX correctness, internal integrity, maintainability, and
+performance, prefer the behavior Unix systems share, such as macOS, Linux and
+the BSDs. Where they differ, choose on the merits and record which systems
+you compared. An interface that originated on one system (`epoll`,
+`eventfd`, DRM, `/proc`) follows the system it came from; name that system as
+the interface's origin ("Linux's DRM"), not as Kandelo's model. Preserve
 documented errno values, blocking behavior, inheritance rules, atomicity
 guarantees, ownership, permissions, and observable state. If Kandelo
 intentionally diverges, document the divergence in `docs/posix-status.md` or
