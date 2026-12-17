@@ -803,6 +803,7 @@ tests/package-system/program-resolver-literals.test.ts	prepared-product
 tests/package-system/qtbase-package.test.ts	source-only
 tests/package-system/qtdeclarative-package.test.ts	source-only
 tests/package-system/resolve-binary.test.ts	prepared-product
+tests/package-system/rootfs-package-contents.test.ts	source-only
 tests/package-system/rootfs-package-manifest.test.ts	prepared-product
 tests/package-system/rootfs-verified-source-contract.test.ts	prepared-product
 tests/package-system/scummvm-play-download.test.ts	source-only
