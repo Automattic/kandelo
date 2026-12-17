@@ -1,0 +1,122 @@
+runtime: Ask the Kandelo kernel how many processors there are
+
+Kandelo inherited js/wasm's getCPUCount, which always returns 1, so
+runtime.NumCPU reported 1 whatever the host could run. The Kandelo
+kernel reports the processors the host can run guest threads on
+through sched_getaffinity, as Linux does, and C programs already size
+their work by it. Read the count the same way os_linux.go does.
+
+Keep GOMAXPROCS defaulting to 1 on Kandelo. Each M is a Worker, so
+starting and waking threads costs far more than on Linux: defaulting
+to an 18-processor count ran eight CPU-bound goroutines 40-56% faster
+but started programs 20-33% slower and handed goroutines between
+threads 55-65% slower. The GOMAXPROCS environment variable and
+runtime.GOMAXPROCS still raise it. Revisit the default once switching
+threads is about as cheap as on Linux. js/wasm and wasip1 keep
+reporting 1 processor.
+
+diff --git a/src/runtime/cgroup_stubs.go b/src/runtime/cgroup_stubs.go
+index 1f37b178..02eff61f 100644
+--- a/src/runtime/cgroup_stubs.go
++++ b/src/runtime/cgroup_stubs.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build !linux
++//go:build !linux && !kandelo
+ 
+ package runtime
+ 
+diff --git a/src/runtime/gomaxprocs_kandelo.go b/src/runtime/gomaxprocs_kandelo.go
+new file mode 100644
+index 00000000..1f025ffc
+--- /dev/null
++++ b/src/runtime/gomaxprocs_kandelo.go
+@@ -0,0 +1,24 @@
++// Copyright 2026 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++//go:build kandelo
++
++package runtime
++
++func defaultGOMAXPROCSInit()          {}
++func defaultGOMAXPROCSUpdateGODEBUG() {}
++
++// defaultGOMAXPROCS is 1 on Kandelo, although NumCPU reports the processors
++// the kernel can run threads on. Every M is a Worker: starting one takes
++// milliseconds, and waking one crosses Workers through the kernel futex. More
++// Ps make the scheduler start and wake more Ms. On a host reporting 18
++// processors, defaulting to that count ran eight CPU-bound goroutines 40-56%
++// faster, but started programs 20-33% slower and handed goroutines between
++// threads 55-65% slower. Programs that want parallelism set GOMAXPROCS.
++//
++// Revisit this once switching threads costs about what it does on Linux, for
++// example when futex calls reach a kernel in the calling thread directly.
++func defaultGOMAXPROCS(ncpu int32) int32 {
++	return 1
++}
+diff --git a/src/runtime/os_kandelo.go b/src/runtime/os_kandelo.go
+index 1755e9f1..bf4dd2f9 100644
+--- a/src/runtime/os_kandelo.go
++++ b/src/runtime/os_kandelo.go
+@@ -92,6 +92,30 @@ func futexwakeup(addr *uint32, cnt uint32) {
+ 	throw("futexwakeup failed")
+ }
+ 
++// sched_getaffinity(2) reports the processors the host can run the
++// process's threads on, as it does on Linux. The kernel writes a four-byte
++// mask; the buffer is larger so a wider kernel mask still fits.
++const sysSchedGetaffinity int32 = 238
++
++func getCPUCount() int32 {
++	var buf [128]byte
++	r, errno := doSyscall(sysSchedGetaffinity, 0, int64(len(buf)), int64(uintptr(unsafe.Pointer(&buf[0]))))
++	if errno != 0 || r <= 0 || r > int64(len(buf)) {
++		return 1
++	}
++	n := int32(0)
++	for _, v := range buf[:r] {
++		for v != 0 {
++			n += int32(v & 1)
++			v >>= 1
++		}
++	}
++	if n == 0 {
++		n = 1
++	}
++	return n
++}
++
+ var kandeloSleepWord uint32
+ 
+ //go:nosplit
+diff --git a/src/runtime/os_notkandelo_wasmx.go b/src/runtime/os_notkandelo_wasmx.go
+index 75a1573e..368f67ec 100644
+--- a/src/runtime/os_notkandelo_wasmx.go
++++ b/src/runtime/os_notkandelo_wasmx.go
+@@ -7,3 +7,7 @@
+ package runtime
+ 
+ type mOS struct{}
++
++func getCPUCount() int32 {
++	return 1
++}
+diff --git a/src/runtime/os_wasmx.go b/src/runtime/os_wasmx.go
+index fa8879d0..fb7b7ff1 100644
+--- a/src/runtime/os_wasmx.go
++++ b/src/runtime/os_wasmx.go
+@@ -25,10 +25,6 @@ func osinit() {
+ 	getg().m.procid = 2
+ }
+ 
+-func getCPUCount() int32 {
+-	return 1
+-}
+-
+ const _SIGSEGV = 0xb
+ 
+ func sigpanic() {

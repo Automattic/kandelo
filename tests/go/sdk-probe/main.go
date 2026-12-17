@@ -310,6 +310,13 @@ func main() {
 		procs, err = strconv.Atoi(os.Args[1])
 		must(err)
 	}
+	if len(os.Args) > 2 {
+		cpus, err := strconv.Atoi(os.Args[2])
+		must(err)
+		if got := runtime.NumCPU(); got != cpus {
+			panic(fmt.Sprintf("NumCPU = %d, want %d", got, cpus))
+		}
+	}
 	checkParallelism(procs)
 	checkRuntime()
 	checkThreadInitialization()

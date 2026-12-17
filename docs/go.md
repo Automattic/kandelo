@@ -171,12 +171,20 @@ syscall keeps its thread's P, as on Linux; if the call blocks, the runtime's
 `sysmon` thread hands the P to another thread so other goroutines keep
 running.
 
-The Go scheduler defaults to `GOMAXPROCS=1`. Set `GOMAXPROCS` in the guest
-environment or call `runtime.GOMAXPROCS` to adjust how many threads can run
-Go code at once. The compiler inserts scheduler checks in user loops so a
-call-free loop can yield for a pending scheduling or GC request. The
-runtime still uses cooperative checkpoints. For comparison when profiling,
-build with `GOEXPERIMENT=nopreemptibleloops` to disable the loop checks.
+The Go scheduler defaults to `GOMAXPROCS=1`. `runtime.NumCPU` reports the
+processors the kernel reports through `sched_getaffinity`, as on Linux (see
+`sched_getaffinity()` in [POSIX status](posix-status.md)), but unlike on
+Linux the default does not follow it. Each Go thread is a Worker, so starting
+and waking threads costs far more than on Linux. On a host reporting 18
+processors, defaulting to that count ran eight CPU-bound goroutines 40-56%
+faster but started programs 20-33% slower and handed goroutines between
+threads 55-65% slower. Revisit the default once switching threads is about as
+cheap as on Linux. Set `GOMAXPROCS` in the guest environment or call
+`runtime.GOMAXPROCS` to adjust how many threads can run Go code at once. The
+compiler inserts scheduler checks in user loops so a call-free loop can yield
+for a pending scheduling or GC request. The runtime still uses cooperative
+checkpoints. For comparison when profiling, build with
+`GOEXPERIMENT=nopreemptibleloops` to disable the loop checks.
 
 ### Parallelism for embeddings
 
@@ -209,7 +217,8 @@ thread startup and retirement, file I/O, loopback TCP, subprocess execution,
 `syscall.Exec`, raw `syscall.Syscall` calls, errno text, resource limits,
 `SCM_RIGHTS` message encoding, system certificate roots and SIGTERM
 delivery. The matrix checks `GOMAXPROCS` values of `1`, `2`, and
-`4`, a budgeted host default, and scheduler and GC progress during a
+`4`, a budgeted host default, `runtime.NumCPU` against the host's processor
+count, and scheduler and GC progress during a
 call-free loop at `1`.
 From the repository root in the SDK shell, prepare the browser products
 and run the same executable on all four hosts:
