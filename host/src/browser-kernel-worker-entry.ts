@@ -397,6 +397,9 @@ const {
  * `intentionallyTerminated` set on the Node host (PR #410).
  */
 const intentionallyTerminated = new WeakSet<object>();
+/** Thread Workers by handle, so termination can wait until that thread holds
+ * no in-thread kernel lock (see `terminateTrackedWorker`). */
+const directThreadWorkers = new WeakMap<object, { pid: number; tid: number }>();
 
 const framebufferMirrors = new BrowserFramebufferMirrors((pid, generation) => {
   const current = processes.get(pid);
@@ -519,11 +522,17 @@ async function terminateTrackedWorker(
   intentionallyTerminated.add(worker as object);
   forkHostImportsByWorker.get(worker as object)?.close();
   // Experimental in-thread kernel: never stop a Worker inside kernel code.
-  // Wait for its threads to leave the kernel lock first (bounded).
-  for (const [pid, info] of processes) {
-    if (info.worker === worker) {
-      await kernelWorker?.waitForDirectLockRelease(pid);
-      break;
+  // Wait (bounded) until it holds no kernel lock: a thread Worker for its own
+  // thread, a process Worker for any of the process's.
+  const thread = directThreadWorkers.get(worker as object);
+  if (thread) {
+    await kernelWorker?.waitForDirectLockRelease(thread.pid, thread.tid);
+  } else {
+    for (const [pid, info] of processes) {
+      if (info.worker === worker) {
+        await kernelWorker?.waitForDirectLockRelease(pid);
+        break;
+      }
     }
   }
   const teardown = (async () => {
@@ -4109,6 +4118,7 @@ async function handleClone(
     realtimeClock: kernelWorker.getWorkerRealtimeClock(),
     pid,
     tid,
+    direct: kernelWorker.directAttachment(pid, tid, memory),
     startupPermit,
     programBytes: processInfo.programBytes,
     programTemplateId: kernelWorker.wasmModules.programTemplateId(processInfo.programBytes),
@@ -4133,6 +4143,7 @@ async function handleClone(
   threadWorker = new DeferredWorkerHandle(
     () => workerAdapter.createWorker(threadInitData),
   );
+  directThreadWorkers.set(threadWorker as object, { pid, tid });
   bindForkHostImports(threadWorker, forkHostImports);
   if (!threadWorkers.has(pid)) threadWorkers.set(pid, []);
   const readiness = createThreadWorkerReadiness();
@@ -4165,6 +4176,9 @@ async function handleClone(
   const reclaimThread = async () => {
     if (reclaimed) return;
     reclaimed = true;
+    // The Worker is gone: free its in-thread kernel descriptors, or fail the
+    // kernel if it died holding the kernel lock.
+    kernelWorker.releaseDirectThread(pid, tid, memory);
     if (threadEntry.quiescent || threadEntry.workerAbsence.proven) {
       // An exact terminal ACK, or sealed proof that construction was never
       // attempted, excludes a guest racing slot reuse. Neither timeout nor

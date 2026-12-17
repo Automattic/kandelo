@@ -37,6 +37,13 @@ function bridge32(): WebAssembly.Module {
   return bridgeModule;
 }
 
+/** `kernel_direct_self_attach` declined this thread; see `attachDirectKernel`. */
+class DirectAttachRefused extends Error {
+  constructor(pid: number, tid: number) {
+    super(`kernel refused a direct thread for pid ${pid} tid ${tid}`);
+  }
+}
+
 /** A placeholder for a program whose Worker has no direct kernel. */
 export const directSyscallUnavailable = (_chan: bigint): number => DIRECT_FALLBACK;
 
@@ -136,7 +143,12 @@ export function attachDirectKernel(
       kernel = instantiateAndAttach(attachment, processMemory, unsupportedImports);
     } catch (error) {
       failed = true;
-      console.error(`direct kernel attach failed for pid ${attachment.pid}; using the channel`, error);
+      // The kernel refuses a thread that is no longer a live task of the
+      // current image (it exited, or exec replaced the image): the channel
+      // answers it. Anything else is a real attach failure.
+      if (!(error instanceof DirectAttachRefused)) {
+        console.error(`direct kernel attach failed for pid ${attachment.pid}; using the channel`, error);
+      }
       return DIRECT_FALLBACK;
     }
     const syscall = kernel.kernel_direct_syscall as (chan: bigint) => number;
@@ -260,7 +272,7 @@ function instantiateAndAttach(
     desc = (kernel.kernel_direct_self_attach as
       (s: number, ts: number, ta: number, pid: number, tid: number, owner: number) => number)(
       directStackBytes(), tlsSize, tlsAlign, pid, tid, owner);
-    if (desc === 0) throw new Error(`kernel refused a direct thread for pid ${pid} tid ${tid}`);
+    if (desc === 0) throw new DirectAttachRefused(pid, tid);
     stackPointer.value = (kernel.kernel_direct_thread_stack_top as (d: number) => number)(desc);
     const tls = (kernel.kernel_direct_thread_tls_block as (d: number) => number)(desc);
     if (tls !== 0) initTls(tls);

@@ -425,6 +425,9 @@ const {
 // handleExec / handleTerminate). The crash safety-net listener checks
 // this set so it doesn't fire for our own teardown calls.
 const intentionallyTerminated = new WeakSet<object>();
+/** Thread Workers by handle, so termination can wait until that thread holds
+ * no in-thread kernel lock (see `terminateTrackedWorker`). */
+const directThreadWorkers = new WeakMap<object, { pid: number; tid: number }>();
 
 /**
  * Install a safety-net 'exit' listener on a process worker. If the wasm
@@ -538,11 +541,17 @@ async function terminateTrackedWorker(
   intentionallyTerminated.add(worker as object);
   forkHostImportsByWorker.get(worker as object)?.close();
   // Experimental in-thread kernel: never stop a Worker inside kernel code.
-  // Wait for its threads to leave the kernel lock first (bounded).
-  for (const [pid, info] of processes) {
-    if (info.worker === worker) {
-      await kernelWorker?.waitForDirectLockRelease(pid);
-      break;
+  // Wait (bounded) until it holds no kernel lock: a thread Worker for its own
+  // thread, a process Worker for any of the process's.
+  const thread = directThreadWorkers.get(worker as object);
+  if (thread) {
+    await kernelWorker?.waitForDirectLockRelease(thread.pid, thread.tid);
+  } else {
+    for (const [pid, info] of processes) {
+      if (info.worker === worker) {
+        await kernelWorker?.waitForDirectLockRelease(pid);
+        break;
+      }
     }
   }
   await worker.terminate().catch((error) => {
@@ -3900,6 +3909,7 @@ async function handleClone(
     realtimeClock: kernelWorker.getWorkerRealtimeClock(),
     pid,
     tid,
+    direct: kernelWorker.directAttachment(pid, tid, memory),
     startupPermit,
     programBytes: processInfo.programBytes,
     programTemplateId: kernelWorker.wasmModules.programTemplateId(processInfo.programBytes),
@@ -3924,6 +3934,7 @@ async function handleClone(
   threadWorker = new DeferredWorkerHandle(
     () => workerAdapter.createWorker(threadInitData),
   );
+  directThreadWorkers.set(threadWorker as object, { pid, tid });
   bindForkHostImports(threadWorker, forkHostImports);
   if (!threadWorkers.has(pid)) threadWorkers.set(pid, []);
   const readiness = createThreadWorkerReadiness();
@@ -3955,6 +3966,9 @@ async function handleClone(
   const reclaimThread = async () => {
     if (reclaimed) return;
     reclaimed = true;
+    // The Worker is gone: free its in-thread kernel descriptors, or fail the
+    // kernel if it died holding the kernel lock.
+    kernelWorker.releaseDirectThread(pid, tid, memory);
     // WHY: only a returned backing's fulfilled terminate promise is Node's
     // native join. A constructor that attempted then threw returns no handle
     // to join; its resolved no-op terminate must not authorize slot reuse.

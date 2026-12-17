@@ -14,10 +14,14 @@ import { directEntryKernel } from "./support/direct-entry-kernel";
 // path gives. On an ordinary kernel the same program must run unchanged.
 // apps/browser-demos/test/direct-syscall-glue.spec.ts runs it in browsers.
 const probe = new URL("./fixtures/direct-syscall-probe.c", import.meta.url);
+const threadsProbe = new URL("./fixtures/direct-syscall-threads.c", import.meta.url);
 
 let directKernel: Uint8Array;
 let direct: ReturnType<typeof compileSdkFixture>;
 let plain: ReturnType<typeof compileSdkFixture>;
+let threads: ReturnType<typeof compileSdkFixture>;
+let execWhileThreadRuns: ReturnType<typeof compileSdkFixture>;
+let execChild: ReturnType<typeof compileSdkFixture>;
 
 function counted(counts: DirectSyscallCount[] | null | undefined, nr: number): DirectSyscallCount {
   return counts?.find(count => count.nr === nr) ?? { nr, direct: 0, fallback: 0 };
@@ -27,11 +31,22 @@ beforeAll(() => {
   directKernel = directEntryKernel();
   direct = compileSdkFixture(probe, ["--kandelo-direct-syscalls"]);
   plain = compileSdkFixture(probe);
+  threads = compileSdkFixture(threadsProbe, ["-pthread", "--kandelo-direct-syscalls"]);
+  const program = (name: string) => compileSdkFixture(
+    new URL(`../../programs/${name}.c`, import.meta.url),
+    ["-pthread", "--kandelo-direct-syscalls"],
+    { forkInstrument: true },
+  );
+  execWhileThreadRuns = program("exec-while-thread-runs");
+  execChild = program("exec-child");
 }, 600_000);
 
 afterAll(() => {
   direct?.cleanup();
   plain?.cleanup();
+  threads?.cleanup();
+  execWhileThreadRuns?.cleanup();
+  execChild?.cleanup();
 });
 
 describe("libc's direct syscall glue", () => {
@@ -90,4 +105,46 @@ describe("libc's direct syscall glue", () => {
     expect(result.exitCode).toBe(0);
     expect(result.directSyscallCounts ?? []).toEqual([]);
   });
+
+  it("runs pthread Workers' eligible syscalls in their own kernel instances", async () => {
+    const result = await runCentralizedProgram({
+      programPath: threads.programPath,
+      kernelWasmBytes: directKernel,
+      captureDirectSyscallCounts: true,
+      timeout: 60_000,
+    });
+    expect(result.stdout, JSON.stringify({ exitCode: result.exitCode, stderr: result.stderr, diagnostics: result.hostDiagnostics })).toBe("ok\n");
+    expect(result.exitCode).toBe(0);
+    const counts = result.directSyscallCounts;
+    // The main thread calls getpid once; four threads call it 1000 times.
+    expect(counted(counts, ABI_SYSCALLS.Getpid)).toMatchObject({ fallback: 0 });
+    expect(counted(counts, ABI_SYSCALLS.Getpid).direct).toBeGreaterThanOrEqual(4001);
+    // 200 round trips, each a read and a write on both sides.
+    for (const nr of [ABI_SYSCALLS.Read, ABI_SYSCALLS.Write]) {
+      expect(counted(counts, nr).direct, `syscall ${nr}`).toBeGreaterThanOrEqual(400);
+    }
+  });
+
+  it("runs the threaded program unchanged on an ordinary kernel", async () => {
+    const result = await runCentralizedProgram({ programPath: threads.programPath, timeout: 60_000 });
+    expect(result.stdout, JSON.stringify({ exitCode: result.exitCode, stderr: result.stderr })).toBe("ok\n");
+    expect(result.exitCode).toBe(0);
+  });
+
+  // exec-while-thread-runs.test.ts with every thread making direct calls: a
+  // thread of the image exec replaced must still reach the channel, where
+  // the retirement marker ends it, instead of being answered directly.
+  it("retires a pthread of an image exec replaced at its next direct call", async () => {
+    const result = await runCentralizedProgram({
+      programPath: execWhileThreadRuns.programPath,
+      argv: ["exec-while-thread-runs"],
+      execPrograms: new Map([["/bin/exec-child", execChild.programPath]]),
+      useDefaultRootfs: false,
+      timeout: 60_000,
+      kernelWasmBytes: directKernel,
+    });
+    expect(result.stderr).toBe("");
+    expect(result.exitCode).toBe(0);
+    expect(Number(/slowest_ms=(\d+)/.exec(result.stdout)?.[1])).toBeLessThan(2_500);
+  }, 90_000);
 });
