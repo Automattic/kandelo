@@ -1,16 +1,14 @@
 # mkrootfs
 
-CLI for building, inspecting, extracting, and augmenting kandelo
-VFS rootfs images.
+CLI for building kandelo VFS rootfs images. Inspect, extract and patch
+images with `cargo xtask vfs-image describe`, `extract` and `add`; see
+`docs-site/guide/vfs-images.md`.
 
 ## Usage
 
 ```
 mkrootfs build   <manifest> <sourceTree> -o <image>
 mkrootfs build   <manifest> <sourceTree> -o <image> --kernel-abi <n>
-mkrootfs inspect <image> [--metadata]
-mkrootfs extract <image> <outDir> [--manifest]
-mkrootfs add     <image> <path> <src> [--mode=0644] [--uid=0] [--gid=0]
 ```
 
 Run via `npx tsx tools/mkrootfs/src/index.ts ...` from the repo root, or
@@ -24,9 +22,6 @@ the first Kandelo commit's time) when the variable is unset. Not epoch zero:
 software reads a timestamp of 0 as "no timestamp". This normalization affects
 only the image snapshot; it does not change the running kernel's clock or
 ordinary runtime snapshots.
-
-`mkrootfs extract --manifest` writes `image.kandelo-manifest` in the output
-directory with the image's ownership and permissions.
 
 ## ZIP archive ingestion
 
