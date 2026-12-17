@@ -2,10 +2,11 @@
  * Tests for WebAssembly dynamic linking support (dylink.0 parsing + loading).
  */
 
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import {
   createCppExceptionTag,
   createLongjmpTag,
+  dylinkActivationOwnerRole,
   dylinkRefusesMapping,
   parseDylinkSection,
   loadSharedLibrary,
@@ -32,6 +33,7 @@ import { fileURLToPath } from "node:url";
 import { LINKED_FRAME_FORMAT_SECTION } from "../src/fork-continuation";
 import { ABI_VERSION } from "../src/generated/abi";
 import { ForkAnyrefTransitTable } from "../src/fork-anyref-transit";
+import { registerWasmModuleReflection } from "../src/wasm-module-reflection";
 import {
   FORK_TABLES_MODULE,
   FORK_TABLES_RESUME_PEEK,
@@ -3565,17 +3567,19 @@ describe.skipIf(!hasWat2Wasm())("weak self-import handling", () => {
 
 describe("dylinkRefusesMapping", () => {
   // A module whose only content is one function import of type () -> ().
-  const importing = (module: string, name: string): WebAssembly.Module => {
+  const importingBytes = (module: string, name: string): Uint8Array => {
     const encoder = new TextEncoder();
     const moduleName = encoder.encode(module);
     const fieldName = encoder.encode(name);
     const body = [1, moduleName.length, ...moduleName, fieldName.length, ...fieldName, 0, 0];
-    return new WebAssembly.Module(new Uint8Array([
+    return new Uint8Array([
       0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
       0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
       0x02, body.length, ...body,
-    ]));
+    ]);
   };
+  const importing = (module: string, name: string): WebAssembly.Module =>
+    new WebAssembly.Module(importingBytes(module, name));
 
   it("refuses mappings in an uninstrumented program that can start threads", () => {
     expect(dylinkRefusesMapping(importing("kernel", "kernel_clone"), false)).toBe(true);
@@ -3584,5 +3588,33 @@ describe("dylinkRefusesMapping", () => {
   it("allows mappings with table barriers or a single table", () => {
     expect(dylinkRefusesMapping(importing("kernel", "kernel_clone"), true)).toBe(false);
     expect(dylinkRefusesMapping(importing("kernel", "kernel_exit"), false)).toBe(false);
+  });
+  // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] Affected Safari
+  // builds throw from WebAssembly.Module.imports() on every fork artifact.
+  // A process worker registers its program's bytes first, so neither check
+  // may ask the engine.
+  it("answers from registered reflection when the engine cannot reflect", () => {
+    const registered = (name: string): WebAssembly.Module => {
+      const bytes = importingBytes("kernel", name);
+      const module = new WebAssembly.Module(bytes);
+      registerWasmModuleReflection(module, bytes);
+      return module;
+    };
+    const forking = registered("kernel_fork");
+    const cloning = registered("kernel_clone");
+    const plain = registered("kernel_exit");
+    const noDylinkMain = { present: true, flags: 0 };
+    const reflect = vi.spyOn(WebAssembly.Module, "imports").mockImplementation(() => {
+      throw new TypeError("WebAssembly.Module.imports unable to produce import descriptors for the given module");
+    });
+    try {
+      expect(dylinkActivationOwnerRole(forking, noDylinkMain, true)).toBeUndefined();
+      expect(dylinkActivationOwnerRole(plain, noDylinkMain, true)).toBe("non-forking");
+      expect(dylinkRefusesMapping(cloning, false)).toBe(true);
+      expect(dylinkRefusesMapping(plain, false)).toBe(false);
+      expect(reflect).not.toHaveBeenCalled();
+    } finally {
+      reflect.mockRestore();
+    }
   });
 });

@@ -59,3 +59,27 @@ reproduced = true
 date = 2026-12-07
 source = "manual"
 released = true
+
+# A Safari page, not the probe: a user's Safari 27.2 (22625.2.8.11.9) on
+# macOS 27.2.1 (26B131) threw this TypeError starting sh on
+# kandelo.space.fast. See entry.md.
+[[observed]]
+runtime = "safari"
+version = "27.2"
+os = "macos"
+reproduced = true
+date = 2026-12-17
+source = "manual"
+released = true
+
+# Not a Safari page: probe.js in macOS 27.3's (26C62) system jsc shell,
+# which loads the JavaScriptCore framework Safari 27.3 loads (bundle
+# 22626.1.17.11.6). See entry.md.
+[[observed]]
+runtime = "safari"
+version = "27.3"
+os = "macos"
+reproduced = false
+date = 2026-12-17
+source = "manual"
+released = true
