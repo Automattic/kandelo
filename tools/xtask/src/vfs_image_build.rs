@@ -1271,7 +1271,9 @@ fn compress_image(image: &[u8]) -> io::Result<Vec<u8>> {
 #[cfg(test)]
 pub(super) fn lock_image_state_for_test() -> std::sync::MutexGuard<'static, ()> {
     static IMAGE_STATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    IMAGE_STATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    IMAGE_STATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(test)]
@@ -1307,6 +1309,295 @@ mod tests {
         assert_eq!(
             error,
             "packages line 3: a set-ID lazy file requires lazy_sha256="
+        );
+    }
+
+    /// The grammar contract the TypeScript parser's tests covered, against
+    /// the one parser that remains.
+    #[test]
+    fn parses_the_manifest_grammar() {
+        let parse = |line: &str| parse_entry(line, "test line 1".into());
+        let ok = |line: &str| parse(line).unwrap().expect("a declaration");
+        let err = |line: &str, expected: &str| {
+            let Err(error) = parse(line) else {
+                panic!("{line:?} was accepted")
+            };
+            assert!(error.contains(expected), "{line:?}: {error}");
+            assert!(error.starts_with("test line 1: "), "{error}");
+        };
+
+        // Nodes, owners and modes.
+        let dir = ok("/home/maker d 0700 1000 1000");
+        assert!(matches!(dir.content, Content::Directory));
+        assert_eq!((dir.mode, dir.uid, dir.gid), (0o700, 1000, 1000));
+        let file = ok("/etc/passwd f 644");
+        assert!(matches!(file.content, Content::File(None)));
+        assert_eq!((file.mode, file.uid, file.gid), (0o644, 0, 0));
+        assert_eq!(ok("/x f 0644 7").gid, 0);
+        assert!(matches!(
+            ok("/x f 0644 src=a/b").content,
+            Content::File(Some(_))
+        ));
+        assert!(matches!(ok("/x l 0777 target=/y").content, Content::Link(ref t) if t == "/y"));
+        for (line, expected) in [
+            ("/x f 0844", "invalid octal mode"),
+            ("/x f rw", "invalid octal mode"),
+            ("/x d", "expected an octal mode"),
+            ("/x", "expected a node type"),
+            ("/x q 0644", "unsupported node type"),
+            ("/dev/null c 0666 major=1 minor=3", "unsupported node type"),
+            ("/dev/sda b 0660 major=8 minor=0", "unsupported node type"),
+            ("/x f 0644 bogus=1", "unsupported field"),
+            ("/x f 0644 7 8 nonsense", "expected key=value"),
+            ("/x d 0755 abc", "invalid numeric owner"),
+            ("x d 0755", "canonical absolute POSIX path"),
+            ("/x l 0777", "symlink requires target="),
+            ("/x l 0777 target=", "empty or duplicate field"),
+            ("/x f 0644 src=a src=b", "empty or duplicate field"),
+        ] {
+            err(line, expected);
+        }
+
+        // Comments and whitespace; `#` inside a value is part of the value.
+        assert!(parse("").unwrap().is_none());
+        assert!(parse("# a comment").unwrap().is_none());
+        assert!(parse("   # indented").unwrap().is_none());
+        assert_eq!(ok("/etc d 0755 # trailing").mode, 0o755);
+        assert_eq!(ok("/etc\td \t 0750").mode, 0o750);
+        assert!(matches!(ok("/x l 0777 target=/a#b").content, Content::Link(ref t) if t == "/a#b"));
+        assert!(
+            matches!(ok("/x f 0644 src=a#b").content, Content::File(Some(ref p)) if p == Path::new("a#b"))
+        );
+
+        // Lazy files and set-ID bits.
+        let digest = "ab".repeat(32);
+        assert!(matches!(
+            ok("/x f 0755 lazy_url=kandelo-lazy:x lazy_size=3").content,
+            Content::Lazy {
+                size: 3,
+                digest: None,
+                ..
+            }
+        ));
+        ok(&format!(
+            "/x f 4755 lazy_url=u lazy_size=3 lazy_sha256={digest}"
+        ));
+        assert_eq!(ok("/x f 4755").mode, 0o4755);
+        for (line, expected) in [
+            ("/x f 0755 lazy_url=u", "lazy_url= requires lazy_size="),
+            ("/x f 0755 lazy_size=3", "unsupported field"),
+            (
+                "/x f 0755 lazy_url=u lazy_size=3 src=s",
+                "unsupported field",
+            ),
+            (
+                "/x f 4755 lazy_url=u lazy_size=3",
+                "set-ID lazy file requires lazy_sha256=",
+            ),
+            (
+                "/x f 2755 lazy_url=u lazy_size=3",
+                "set-ID lazy file requires lazy_sha256=",
+            ),
+            (
+                "/x f 0755 lazy_url=u lazy_size=3 lazy_sha256=ABC",
+                "64-character lowercase SHA-256",
+            ),
+            ("/x f 0755 lazy_url=u lazy_size=-3", "invalid lazy_size="),
+        ] {
+            err(line, expected);
+        }
+
+        // Artifacts, overlays and package ownership.
+        assert!(matches!(
+            ok("/bin/app f 4755 artifact=programs/app.wasm lazy_url=kandelo-lazy:programs/app.wasm package=app").content,
+            Content::Artifact { lazy_url: Some(_), .. }
+        ));
+        let tree = ok(
+            "/usr/share/tool d 0750 12 34 artifact=runtime artifact_src=share/tool package=tool",
+        );
+        assert!(matches!(tree.content, Content::Tree(_)));
+        assert_eq!((tree.uid, tree.gid), (12, 34));
+        let named = ok("/bin/tool f 0755 src=t id=tool replaces=/bin/tool,/bin/alias");
+        assert_eq!(named.replaces, ["/bin/tool", "/bin/alias"]);
+        assert_eq!(
+            ok("/rule f 0644 src=r package=importer requires=python,unzip").requires,
+            ["python", "unzip"]
+        );
+        for (line, expected) in [
+            (
+                "/x f 0644 src=t materialize=always",
+                "expected materialize=in-place",
+            ),
+            (
+                "/bin/app f 0755 artifact=app src=other",
+                "unsupported field",
+            ),
+            (
+                "/bin/app l 0777 target=/bin/other artifact=app",
+                "unsupported field",
+            ),
+            (
+                "/bin/app f 0755 artifact=app package=../app",
+                "invalid package",
+            ),
+            (
+                "/bin/tool f 0755 replaces=/usr/../bin/tool",
+                "unique canonical absolute paths",
+            ),
+            (
+                "/target d 0755 artifact_src=share/tool package=tool",
+                "unsupported field",
+            ),
+            (
+                "/target d 0755 artifact=runtime artifact_src=share/tool",
+                "staged tree requires package=",
+            ),
+            (
+                "/target d 0755 artifact=runtime lazy_url=kandelo-lazy:r package=tool",
+                "unsupported field",
+            ),
+            (
+                "/rule f 0644 src=r requires=python",
+                "requires= needs an owning package=",
+            ),
+            (
+                "/rule f 0644 src=r package=i requires=",
+                "empty or duplicate field",
+            ),
+            (
+                "/rule f 0644 src=r package=i requires=python,python",
+                "unique package names",
+            ),
+            (
+                "/rule f 0644 src=r package=i requires=python,../unzip",
+                "unique package names",
+            ),
+        ] {
+            err(line, expected);
+        }
+        for source in [
+            "/usr/share",
+            "../share",
+            "share//tool",
+            "share/./tool",
+            "share/tool/",
+            "share\\tool",
+        ] {
+            err(
+                &format!("/target d 0755 artifact=runtime artifact_src={source} package=tool"),
+                "canonical relative artifact path",
+            );
+        }
+    }
+
+    #[test]
+    fn parses_archive_directives() {
+        let archive = |line: &str| match parse_entry(line, "test line 1".into()) {
+            Ok(Some(Entry {
+                content: Content::Archive(archive),
+                ..
+            })) => Ok(archive),
+            Ok(_) => panic!("{line:?} is not an archive"),
+            Err(error) => Err(error),
+        };
+        let eager = archive("archive url=./runtime.zip").unwrap();
+        let mut out = serde_json::Map::new();
+        eager.describe(&mut out);
+        assert_eq!(
+            serde_json::Value::Object(out),
+            serde_json::json!({ "url": "./runtime.zip", "base": "/", "fmode": 0o644,
+                "dmode": 0o755, "fmodePolicy": "fixed", "uid": 0, "gid": 0 })
+        );
+        let full = archive("archive url=x.zip base=/usr fmode=0640 dmode=0750 uid=3 gid=4 fmode_policy=preserve-executable package=p id=A").unwrap();
+        assert_eq!((full.base.as_str(), full.uid, full.gid), ("/usr", 3, 4));
+        // `=` and `#` inside the URL are part of it.
+        let mut out = serde_json::Map::new();
+        archive("archive url=./x.zip?a=b#frag")
+            .unwrap()
+            .describe(&mut out);
+        assert_eq!(out["url"], "./x.zip?a=b#frag");
+        let lazy = archive("lazy-archive url=https://example.test/tool.zip src=programs/tool.zip base=/usr fmode=0750 dmode=0755 uid=3 gid=4 package=tool").unwrap();
+        assert_eq!(lazy.source(), "programs/tool.zip");
+        assert!(
+            archive("lazy-archive url=x.zst format=zstd member=bin/x")
+                .unwrap()
+                .is_zstd()
+        );
+        for (line, expected) in [
+            ("archive base=/usr", "archive requires url="),
+            ("archive url=", "empty or duplicate archive field"),
+            ("archive url=x.zip fmode=0844", "invalid fmode="),
+            ("archive url=x.zip dmode=rw", "invalid dmode="),
+            ("archive url=x.zip uid=+1", "invalid uid="),
+            ("archive url=x.zip uid=x", "invalid uid="),
+            (
+                "archive url=x.zip base=usr",
+                "canonical absolute POSIX path",
+            ),
+            (
+                "archive url=x.zip base=",
+                "empty or duplicate archive field",
+            ),
+            ("archive url=x.zip bogus=1", "unsupported archive field"),
+            ("archive url=x.zip nonsense", "expected archive key=value"),
+            (
+                "archive url=x.zip fmode_policy=loose",
+                "invalid archive fmode_policy=",
+            ),
+            (
+                "lazy-archive url=app.zip required=x",
+                "unsupported archive field",
+            ),
+            (
+                "archive url=app.zip required=x",
+                "unsupported archive field",
+            ),
+            (
+                "lazy-archive url=app.zip url=other.zip",
+                "empty or duplicate archive field",
+            ),
+            ("lazy-archive url=x.zst format=zstd", "member="),
+            (
+                "lazy-archive url=x.zst member=../x format=zstd",
+                "canonical relative",
+            ),
+            ("lazy-archive url=x.zip member=x format=zstd", ".zst URL"),
+            ("lazy-archive url=x.zip member=x", "only it takes member="),
+            (
+                "archive url=x.zip member=x",
+                "member= requires a lazy archive",
+            ),
+            (
+                "lazy-archive url=x.tar format=tar",
+                "unsupported archive field",
+            ),
+            (
+                "lazy-archive url=x.zip lazy_sha256=123",
+                "unsupported archive field",
+            ),
+            (
+                "lazy-archive url=x.zip fmode_policy=preserve-executable",
+                "preserve-executable requires fmode=",
+            ),
+        ] {
+            let Err(error) = archive(line) else {
+                panic!("{line:?} was accepted")
+            };
+            assert!(error.contains(expected), "{line:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn reports_the_file_and_line_of_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("image.kandelo-manifest");
+        fs::write(&path, "/etc d 0755\n\n# comment\n/x q 0644\n").unwrap();
+        let Err(error) = read_manifest(&[path.to_str().unwrap()]) else {
+            panic!("bad type accepted");
+        };
+        assert!(
+            error.starts_with(&format!("{} line 4: ", path.display())),
+            "{error}"
         );
     }
 

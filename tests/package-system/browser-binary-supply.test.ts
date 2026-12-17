@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { normalizeImageOwnedLazyReference } from "../../host/src/vfs/vfs-asset-group-reference";
@@ -17,7 +16,7 @@ import {
   virtualModuleDemands,
 } from "../../scripts/check-browser-binary-supply";
 import { readLocalSupportedSet } from "../../scripts/local-supported-set.mjs";
-import { parseManifest } from "../../tools/mkrootfs/src/manifest";
+import { readShellContents } from "../../images/vfs/lib/init/shell-manifest-files";
 
 const repoRoot = resolve(import.meta.dirname, "../..");
 
@@ -35,10 +34,9 @@ describe("browser binary supply", () => {
   });
 
   it("resolves the shell's package-backed lazy executables to their published paths", () => {
-    const file = resolve(repoRoot, "images/vfs/manifests/shell/shell.kandelo-manifest");
     const owners = packageOutputOwners(repoRoot);
     const problems: string[] = [];
-    for (const entry of parseManifest(readFileSync(file, "utf8"), file)) {
+    for (const entry of readShellContents()) {
       if (entry.kind !== "node" || !entry.package ||
           !entry.lazyUrl?.startsWith("kandelo-lazy:programs/") || !entry.lazyUrl.endsWith(".wasm")) {
         continue;

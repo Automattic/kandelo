@@ -59,7 +59,7 @@ for path in \
   crates/kandelo-cc/tests/driver.rs \
   tools/xtask/src/dump_abi.rs \
   tools/xtask/README.md \
-  tools/mkrootfs/test/manifest.test.ts \
+  tools/mkrootfs/README.md \
   scripts/index-current-entry-built-by.sh; do
   assert_not_matches package_archive_changed_files "$path" "$path"
 done

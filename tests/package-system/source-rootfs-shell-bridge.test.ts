@@ -20,7 +20,7 @@ import { beforeAll, afterEach, describe, expect, it } from "vitest";
 import { ABI_VERSION } from "../../host/src/generated/abi";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { measureEagerContent } from "../../images/vfs/scripts/image-eager-budget";
-import { loadManifestFile } from "../../tools/mkrootfs/src/manifest-files";
+import { manifestEntries } from "../../images/vfs/lib/manifest-entries";
 import {
   ensureDirRecursive,
   writeVfsBinary,
@@ -225,7 +225,7 @@ async function writeRootfs(
       fixtureDigest(sdkFixture.ordinary),
     );
   }
-  for (const entry of loadManifestFile(join(repoRoot, "images/rootfs/packages.kandelo-manifest"))) {
+  for (const entry of manifestEntries(join(repoRoot, "images/rootfs/packages.kandelo-manifest"))) {
     if (entry.kind !== "node" || entry.type !== "l" || !ROOTFS_LAZY_IDS.has(entry.package ?? "")) continue;
     ensureDirRecursive(fs, dirname(entry.path));
     fs.symlink(entry.target!, entry.path);

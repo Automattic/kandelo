@@ -1,10 +1,10 @@
-import { parseManifest } from "../src/manifest.ts";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { manifestEntries } from "../../images/vfs/lib/manifest-entries";
 
-const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
 const supportablePosixUtilities = [
   "ar",
@@ -58,7 +58,7 @@ const existingPackageUtilities = new Set([
   "awk", "cmp", "diff", "find", "lex", "logger", "patch", "tabs", "tput", "xargs", "yacc",
 ]);
 
-const entries = parseManifest(readFileSync(resolve(repoRoot, "images/rootfs/packages.kandelo-manifest"), "utf8"));
+const entries = manifestEntries(resolve(repoRoot, "images/rootfs/packages.kandelo-manifest"));
 const nodes = entries.filter(entry => entry.kind === "node");
 
 describe("rootfs package composition", () => {

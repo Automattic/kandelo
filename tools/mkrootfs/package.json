@@ -1,16 +1,14 @@
 {
   "name": "mkrootfs",
   "version": "0.1.0",
-  "description": "Kandelo VFS manifest library (being replaced by cargo xtask vfs-image)",
+  "description": "Kandelo image composition types and helpers (being replaced by cargo xtask vfs-image)",
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
     "@types/node": "^26.6.4",
-    "typescript": "^7.0.2",
-    "vitest": "^5.0.5"
+    "typescript": "^7.0.2"
   }
 }

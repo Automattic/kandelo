@@ -5,7 +5,7 @@ inputs = [
   "images/rootfs/packages.kandelo-manifest",
   "images/vfs/lib/init/shell-manifest-files.ts",
   "tools/mkrootfs/src/manifest.ts",
-  "tools/mkrootfs/src/manifest-files.ts",
+  "images/vfs/lib/manifest-entries.ts",
   "tools/mkrootfs/src/validate.ts",
   "crates/kandelo-rustc/src/sdk-components.json",
   "images/vfs/scripts/filesystem-layout.ts",
