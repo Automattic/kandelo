@@ -17,6 +17,8 @@ pub const WAIT_FREE: u32 = 0;
 pub const WAIT_WAITING: u32 = 1;
 pub const WAIT_NOTIFIED: u32 = 2;
 pub const WAIT_STOPPED: u32 = 3;
+/// PTE flag marking a private frame shared by fork until its next write.
+pub const PTE_COPY_ON_WRITE: u32 = 1 << 2;
 pub const ROOT_HEADER_BYTES: u32 = 64;
 pub const ROOT_GROW_LOCK: u32 = 52;
 pub const ROOT_RUN: u32 = 56;
@@ -37,6 +39,9 @@ pub const REPLAY_PENDING: u32 = 0;
 pub const REPLAY_COMMITTED: u32 = 1;
 pub const REPLAY_CANCELLED: u32 = 2;
 pub const REPLAY_PAUSED: u32 = 3;
+// Zero requests the full checkpoint, including on older kernels that leave
+// these reserved bytes zero. Only the owning kernel publishes idle (1).
+pub const REPLICA_CHECKPOINT_IDLE: u32 = 48;
 pub const REPLICA_WAIT_NODE: u32 = 52;
 pub const REPLICA_MAGIC_OFFSET: u32 = 60;
 pub const REPLICA_MAGIC: u32 = u32::from_le_bytes(*b"KMR3");
@@ -75,6 +80,7 @@ pub const WIRE: &[(&str, u32)] = &[
     ("REPLAY_COMMITTED", REPLAY_COMMITTED),
     ("REPLAY_CANCELLED", REPLAY_CANCELLED),
     ("REPLAY_PAUSED", REPLAY_PAUSED),
+    ("REPLICA_CHECKPOINT_IDLE", REPLICA_CHECKPOINT_IDLE),
     ("REPLICA_WAIT_NODE", REPLICA_WAIT_NODE),
     ("REPLICA_MAGIC_OFFSET", REPLICA_MAGIC_OFFSET),
     ("REPLICA_MAGIC", REPLICA_MAGIC),

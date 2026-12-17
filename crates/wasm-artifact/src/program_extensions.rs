@@ -8,6 +8,7 @@ use wasm_posix_program_abi::program_extensions::{
     GROUPED_KERNEL_IMPORTS, stat_cache_v1 as stat_cache,
     loader_v1 as loader, psync_v1 as psync, stack_fault_v1 as stack_fault,
     fork_tables_v1 as fork_tables, memgroup_v1 as memgroup,
+    signal_safepoint_v1 as signal_safepoint,
     ABI56_LOADER_IMPORTS,
     RESERVED_MODULE_PREFIX,
 };
@@ -30,6 +31,7 @@ pub const IMPLEMENTED: &[&str] = &[
     clock::MODULE,
     fork_tables::MODULE,
     memgroup::MODULE,
+    signal_safepoint::MODULE,
 ];
 
 /// The ABI-56 `env` table and resume import that `kandelo.fork-tables.v1`
@@ -96,12 +98,21 @@ fn describe_fork_tables_failures(facts: &ArtifactFacts, failures: &mut Vec<Strin
 /// Read the psync declaration from an executable that already passed
 /// artifact policy. Only the import section is needed at exec commit.
 pub fn declares_psync(bytes: &[u8]) -> bool {
+    declares_function(bytes, psync::MODULE, psync::IMPORT)
+}
+
+/// Read the signal safepoint declaration from an admitted executable.
+pub fn declares_signal_safepoint(bytes: &[u8]) -> bool {
+    declares_function(bytes, signal_safepoint::MODULE, signal_safepoint::IMPORT)
+}
+
+fn declares_function(bytes: &[u8], module: &str, name: &str) -> bool {
     for payload in Parser::new(0).parse_all(bytes) {
         match payload {
             Ok(Payload::Version { .. } | Payload::TypeSection(_) | Payload::CustomSection(_)) => {}
             Ok(Payload::ImportSection(reader)) => {
                 return reader.into_iter().flatten().flatten().flatten().any(|(_, import)| {
-                    import.module == psync::MODULE && import.name == psync::IMPORT
+                    import.module == module && import.name == name
                         && matches!(import.ty, TypeRef::Func(_) | TypeRef::FuncExact(_))
                 });
             }

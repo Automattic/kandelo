@@ -1573,6 +1573,7 @@
     "MEMORY_GROUP_BREAK_COW_V1": 608,
     "MEMORY_GROUP_GROW_V1": 601,
     "PSYNC_V1": 602,
+    "SIGNAL_SAFEPOINT_V1": 609,
     "STACK_FAULT_V1": 603,
     "descriptors": {
       "600": [
@@ -1651,7 +1652,8 @@
             "type": "arg"
           }
         }
-      ]
+      ],
+      "609": []
     }
   },
   "gl_buffer_snapshot_draw": {
@@ -2555,7 +2557,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 59,
+      "required_host_adapter_version": 60,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2766,6 +2768,7 @@
       "kernel_kgpu_watchdog",
       "kernel_kms_report_display",
       "kernel_mark_process_signaled",
+      "kernel_note_job_stop_task_held",
       "kernel_pcm_claim_transport",
       "kernel_pcm_clock_update",
       "kernel_pcm_reconcile",
@@ -2786,6 +2789,7 @@
       "kernel_psync_admit_image",
       "kernel_publish_process_exit",
       "kernel_publish_spawn_child",
+      "kernel_real_timer_wake",
       "kernel_reap_exited_child",
       "kernel_remove_process",
       "kernel_report_tcp_peer_reset",
@@ -2797,6 +2801,9 @@
       "kernel_set_current_tid",
       "kernel_set_cwd",
       "kernel_set_main_channel_addr",
+      "kernel_signal_resume_preflight",
+      "kernel_signal_safepoint_admit_image",
+      "kernel_signal_work_on_attach",
       "kernel_spawn_exec_commit",
       "kernel_spawn_exec_target_prepare",
       "kernel_spawn_exec_target_prepare_handle",
@@ -2815,7 +2822,7 @@
       "kernel_wait_next_timeout_ns"
     ],
     "required_worker_features": 7,
-    "version": 59,
+    "version": 60,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -5031,6 +5038,11 @@
     },
     {
       "kind": "func",
+      "name": "kernel_note_job_stop_task_held",
+      "signature": "(i32,i32,i64) -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_overlay_activation_codec",
       "signature": "(i32,i32,i32,i32,i32) -> (i32)"
     },
@@ -5213,6 +5225,11 @@
       "kind": "func",
       "name": "kernel_read_proc_maps",
       "signature": "(i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_real_timer_wake",
+      "signature": "(i32) -> (i64)"
     },
     {
       "kind": "func",
@@ -5773,6 +5790,21 @@
       "kind": "func",
       "name": "kernel_signal_dequeue_has_work",
       "signature": "(i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_signal_resume_preflight",
+      "signature": "(i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_signal_safepoint_admit_image",
+      "signature": "(i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_signal_work_on_attach",
+      "signature": "(i32,i32,i64) -> (i32)"
     },
     {
       "kind": "func",
@@ -6391,6 +6423,12 @@
     {
       "kind": "func",
       "module": "env",
+      "name": "host_proc_publish_signal_work",
+      "signature": "(i32,i32,i64,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "module": "env",
       "name": "host_proc_quiescent_epoch",
       "signature": "(i32) -> (i64)"
     },
@@ -6494,7 +6532,7 @@
       "kind": "func",
       "module": "env",
       "name": "host_set_alarm",
-      "signature": "(i32) -> (i32)"
+      "signature": "(i64) -> (i32)"
     },
     {
       "kind": "func",

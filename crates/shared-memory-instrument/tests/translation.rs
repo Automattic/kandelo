@@ -61,6 +61,42 @@ fn accepts_the_guest_loader_on_grouped_executables() {
 }
 
 #[test]
+fn signal_poll_reuses_the_bindings_private_word() {
+    use wasm_posix_program_abi::program_extensions::signal_safepoint_v1 as signal;
+    use wasmparser::{Operator, Parser, Payload};
+
+    let source = stamp(wat::parse_str(format!(
+        r#"(module
+          (import "env" "memory" (memory 2 32 shared))
+          (import "env" "__channel_base" (global $channel i32))
+          (import "{}" "{}" (func (param i32 i32 i32) (result i32)))
+          (func (export "__abi_version") (result i32) i32.const {})
+          (func (export "poll") (result i32)
+            global.get $channel
+            i32.atomic.load offset={}))"#,
+        signal::MODULE, signal::IMPORT, wasm_posix_program_abi::ABI_VERSION, signal::WORK_OFFSET,
+    )).unwrap(), &DIGEST);
+    let directory = tempfile::tempdir().unwrap();
+    let (output, _) = translate(&source, &helpers(directory.path()), &digest()).unwrap();
+    let bodies: Vec<_> = Parser::new(0).parse_all(&output).filter_map(|payload| match payload.unwrap() {
+        Payload::CodeSectionEntry(body) => Some(body),
+        _ => None,
+    }).collect();
+    let poll: Vec<_> = bodies[1].get_operators_reader().unwrap().into_iter()
+        .map(Result::unwrap).collect();
+    let global = poll.windows(2).find_map(|ops| match ops {
+        [Operator::GlobalGet { global_index }, Operator::I32AtomicLoad { memarg }]
+            if memarg.offset == 0 => Some(*global_index),
+        _ => None,
+    }).expect("poll must load the bound physical word");
+    assert_ne!(global, 0);
+    assert!(bodies.iter().any(|body| {
+        body.get_operators_reader().unwrap().into_iter().map(Result::unwrap)
+            .any(|op| matches!(op, Operator::GlobalSet { global_index } if global_index == global))
+    }));
+}
+
+#[test]
 fn refuses_side_modules_and_reserved_vm_exports() {
     let mut object = input("");
     object.push(0);
@@ -191,6 +227,133 @@ fn helpers(directory: &Path) -> Vec<u8> {
             .arg(directory),
     );
     fs::read(directory.join("helpers.wasm")).unwrap()
+}
+
+#[test]
+fn nearby_checkpoints_cover_only_bounded_direct_leaf_calls() {
+    use std::collections::BTreeMap;
+    use wasm_posix_program_abi::program_extensions::memory_group_v3::REPLICA_CHECKPOINT_IDLE;
+    use wasmparser::{Operator, Parser, Payload};
+
+    let directory = tempfile::tempdir().unwrap();
+    let source = input(
+        r#"
+        (type $step_type (func (param i32) (result i32)))
+        (table 1 funcref)
+        (elem (i32.const 0) $step)
+        (func $step (export "step") (type $step_type)
+          local.get 0 i32.const 1 i32.add)
+        (func $recursive (export "recursive") call $recursive)
+        (func $load (export "load") i32.const 0 i32.load drop)
+        (func $many_locals (export "many_locals")
+          (local i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32))
+        (func $division (export "division") i32.const 1 i32.const 0 i32.div_s drop)
+        (func (export "near_entry") (type $step_type) local.get 0 call $step)
+        (func (export "near_loop") (param i32)
+          loop local.get 0 call $step local.set 0 br 0 end)
+        (func (export "after_memory") (result i32) i32.const 0 i32.load call $step)
+        (func (export "after_join") (type $step_type)
+          local.get 0 if nop else nop end local.get 0 call $step)
+        (func (export "after_gap") (type $step_type)
+          nop nop nop nop nop nop nop nop nop nop local.get 0 call $step)
+        (func (export "after_call") (type $step_type) local.get 0 call $step call $step)
+        (func (export "indirect") (type $step_type)
+          local.get 0 i32.const 0 call_indirect (type $step_type))
+        (func (export "tail") (type $step_type) local.get 0 return_call $step)
+        (func (export "call_recursive") call $recursive)
+        (func (export "call_load") call $load)
+        (func (export "call_many_locals") call $many_locals)
+        (func (export "call_division") call $division)
+        "#,
+    );
+    let helper = helpers(directory.path());
+    for side in [false, true] {
+        let (bytes, report) = if side {
+            translate_side_module(&with_dylink(source.clone()), &helper, &digest()).unwrap()
+        } else {
+            translate(&source, &helper, &digest()).unwrap()
+        };
+        assert_eq!(report["elidedEntryPolls"], 3);
+        let mut exports = BTreeMap::new();
+        let mut bodies = Vec::new();
+        for payload in Parser::new(0).parse_all(&bytes) {
+            match payload.unwrap() {
+                Payload::ExportSection(es) => {
+                    for export in es {
+                        let export = export.unwrap();
+                        exports.insert(export.name, export.index);
+                    }
+                }
+                Payload::CodeSectionEntry(body) => {
+                    bodies.push(
+                        body.get_operators_reader()
+                            .unwrap()
+                            .into_iter()
+                            .collect::<Result<Vec<_>, _>>()
+                            .unwrap(),
+                    );
+                }
+                _ => {}
+            }
+        }
+        // The source has no function imports of its own.
+        let imports = wasm_posix_program_abi::program_extensions::GROUPED_KERNEL_IMPORTS.len();
+        let ops = |name: &str| &bodies[exports[name] as usize - imports];
+        let calls = |name: &str| {
+            ops(name)
+                .iter()
+                .filter_map(|op| match op {
+                    Operator::Call { function_index } => Some(*function_index),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let step = exports["step"];
+        let checkpoint = calls("step")[0];
+        let leaf = calls("near_entry")[1];
+        assert_ne!(leaf, step);
+        assert!(!exports.values().any(|&index| index == leaf));
+        assert!(matches!(
+            bodies[leaf as usize - imports].as_slice(),
+            [
+                Operator::LocalGet { local_index: 0 },
+                Operator::I32Const { value: 1 },
+                Operator::I32Add,
+                Operator::End
+            ]
+        ));
+        assert_eq!(calls("near_entry"), [checkpoint, leaf]);
+        assert_eq!(calls("near_loop"), [checkpoint, checkpoint, leaf]);
+        let loop_ops = ops("near_loop");
+        let header = loop_ops
+            .iter()
+            .position(|op| matches!(op, Operator::Loop { .. }))
+            .unwrap();
+        assert!(matches!(
+            &loop_ops[header + 1..header + 5],
+            [Operator::GlobalGet { global_index }, Operator::I32AtomicLoad { memarg },
+                Operator::I32Eqz, Operator::If { .. }]
+                if *global_index == exports["__vm_replica"]
+                    && memarg.offset == u64::from(REPLICA_CHECKPOINT_IDLE)
+                    && memarg.align == 2
+        ));
+        assert_eq!(calls("after_call"), [checkpoint, leaf, step]);
+        for name in ["after_memory", "after_join", "after_gap"] {
+            assert_eq!(calls(name).last(), Some(&step), "{name}");
+        }
+        assert_eq!(calls("indirect"), [checkpoint]);
+        assert!(
+            ops("indirect")
+                .iter()
+                .any(|op| matches!(op, Operator::CallIndirect { .. }))
+        );
+        assert!(ops("tail").iter().any(
+            |op| matches!(op, Operator::ReturnCall { function_index } if *function_index == step)
+        ));
+        for name in ["recursive", "load", "many_locals", "division"] {
+            assert_eq!(calls(&format!("call_{name}")), [checkpoint, exports[name]]);
+        }
+    }
 }
 
 #[test]

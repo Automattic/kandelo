@@ -207,7 +207,10 @@ impl HostIO for CopyOutHost<'_> {
     fn host_fsync(&mut self, handle: i64) -> Result<(), Errno> { self.host.host_fsync(handle) }
     fn host_fchmod(&mut self, handle: i64, mode: u32) -> Result<(), Errno> { self.host.host_fchmod(handle, mode) }
     fn host_fchown(&mut self, handle: i64, uid: u32, gid: u32) -> Result<(), Errno> { self.host.host_fchown(handle, uid, gid) }
-    fn host_set_alarm(&mut self, seconds: u32) -> Result<(), Errno> { self.host.host_set_alarm(seconds) }
+    fn host_set_alarm(&mut self, delay_ms: u64) -> Result<(), Errno> { self.host.host_set_alarm(delay_ms) }
+    fn publish_ordinary_signal_work(&mut self, pid: u32, tid: u32, generation: u64, work: bool, hold_for_stop: bool) -> Result<bool, Errno> {
+        self.host.publish_ordinary_signal_work(pid, tid, generation, work, hold_for_stop)
+    }
     fn host_set_posix_timer(&mut self, timer_id: i32, signo: i32, value_ms: i64, interval_ms: i64) -> Result<(), Errno> { self.host.host_set_posix_timer(timer_id, signo, value_ms, interval_ms) }
     fn host_getrandom(&mut self, buf: &mut [u8]) -> Result<usize, Errno> { self.host.host_getrandom(buf) }
     fn task_cpu_time(&mut self, pid: u32, tid: u32) -> Result<(u64, u64), Errno> { self.host.task_cpu_time(pid, tid) }

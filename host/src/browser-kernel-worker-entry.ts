@@ -4277,6 +4277,8 @@ async function handleClone(
           void terminateThreadEntry();
           return failedClone;
         },
+        undefined,
+        tid,
       ),
     );
   } catch (error) {

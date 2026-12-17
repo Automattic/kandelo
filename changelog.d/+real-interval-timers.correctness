@@ -1,0 +1,1 @@
+Honor subsecond and repeating ITIMER_REAL deadlines on Node and in browsers, preserving the interval phase after a late wakeup.

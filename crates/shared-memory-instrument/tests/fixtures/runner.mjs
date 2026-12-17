@@ -150,6 +150,13 @@ export async function check(bytes) {
   check('a store asks once and lands in the private frame',breaks.length===1&&breaks[0]===V+8&&u32[pte+2]===(16*P|3)&&u32[at(2,8)/4]===0x600d);
   check('the shared frame keeps what other sharers read',u32[(8*P+8)/4]===0x11111111&&u32[at(2,12)/4]===0x11111111);
   e.write32(V+12,7);check('a broken page stores without asking',breaks.length===1&&u32[at(2,12)/4]===7);
+  shared([[8,3],[9,1]]);
+  check('last byte stays on its own page',e.read8(V+P-1)===0x11&&breaks.length===0);
+  e.write8(V+P-1,0xa5);
+  check('byte store privately breaks only its destination page',
+    breaks.length===1&&breaks[0]===V+P-1&&e.read8(V+P-1)===0xa5&&u8[9*P-1]===0x11);
+  trap('byte store refuses the read-only next page',()=>e.write8(V+P,0x5a));
+  check('refused byte store leaves the shared frame intact',breaks.length===1&&u8[9*P]===0x22);
   shared([[8,3],[9,3]]);
   e.write32(V+P-2,0x12345678);
   check('a split store breaks both pages',breaks.length===2&&breaks[0]===V+P-2&&breaks[1]===V+P&&!(u32[pte+2]&COW)&&!(u32[pte+3]&COW)

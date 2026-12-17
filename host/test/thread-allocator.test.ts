@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { ThreadPageAllocator } from "../src/thread-allocator";
 import { WASM_PAGE_SIZE, PAGES_PER_THREAD, CH_TOTAL_SIZE } from "../src/constants";
+import { SIGNAL_WORK_OFFSET } from "../src/generated/abi";
 
 const MAX_PAGES = 256;
 const FIRST_THREAD_SLOT_PAGE = 24;
@@ -204,6 +205,7 @@ describe("ThreadPageAllocator", () => {
     });
     const memory = makeMemory();
     const control = allocator.allocateHostControl(memory);
+    Atomics.store(new Int32Array(memory.buffer, control.channelOffset + SIGNAL_WORK_OFFSET, 1), 0, 1);
     allocator.free(control.slotStartPage);
 
     const first = allocator.allocate(memory);
@@ -223,6 +225,7 @@ describe("ThreadPageAllocator", () => {
     expect(allocator.allocate(memory).tls).toEqual(first.tls);
     expect(new Uint8Array(memory.buffer)[lastByte]).toBe(0);
     expect(allocator.allocateHostControl(memory).slotStartPage).toBe(control.slotStartPage);
+    expect(Atomics.load(new Int32Array(memory.buffer, control.channelOffset + SIGNAL_WORK_OFFSET, 1), 0)).toBe(0);
     expect(reservations).toEqual([4, 10, 10].map((pages) => pages * WASM_PAGE_SIZE));
   });
 

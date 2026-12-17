@@ -142,7 +142,7 @@ impl crate::process::HostIO for ClockHost {
     fn host_fsync(&mut self, _: i64) -> Result<(), wasm_posix_shared::Errno> { unimplemented!() }
     fn host_fchmod(&mut self, _: i64, _: u32) -> Result<(), wasm_posix_shared::Errno> { unimplemented!() }
     fn host_fchown(&mut self, _: i64, _: u32, _: u32) -> Result<(), wasm_posix_shared::Errno> { unimplemented!() }
-    fn host_set_alarm(&mut self, _: u32) -> Result<(), wasm_posix_shared::Errno> { unimplemented!() }
+    fn host_set_alarm(&mut self, _: u64) -> Result<(), wasm_posix_shared::Errno> { unimplemented!() }
     fn host_set_posix_timer(&mut self, _: i32, _: i32, _: i64, _: i64) -> Result<(), wasm_posix_shared::Errno> { unimplemented!() }
     fn bind_framebuffer(&mut self, _: i32, _: usize, _: usize, _: u32, _: u32, _: u32, _: u32) { unimplemented!() }
     fn unbind_framebuffer(&mut self, _: i32) { unimplemented!() }

@@ -5,7 +5,11 @@ const run = playwrightRun(import.meta.dirname);
 
 export default defineConfig({
   testDir: "./test",
-  testMatch: ["grouped-sdk-execution.spec.ts", "grouped-root-launch.spec.ts"],
+  testMatch: [
+    "grouped-sdk-execution.spec.ts",
+    "grouped-root-launch.spec.ts",
+    "signal-checkpoint.spec.ts",
+  ],
   workers: 1,
   reporter: "list",
   outputDir: run.outputDir,
