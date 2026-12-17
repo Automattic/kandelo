@@ -393,8 +393,8 @@ mod tests {
     }
 
     /// The GL driver's test-only GPU executor stays out of the closure.
-    /// The SDK driver uses the fork instrumenter both in tests and in the
-    /// guest build, so its closure keeps the target-specific dependency.
+    /// The SDK driver links the fork instrumenter into both of its builds,
+    /// so its closure keeps it.
     #[test]
     fn closures_follow_normal_dependencies_but_not_dev_dependencies() {
         let repo = crate::repo_root();

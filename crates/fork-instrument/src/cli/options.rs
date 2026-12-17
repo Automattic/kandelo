@@ -61,11 +61,11 @@ pub(super) struct Cli {
     pub(super) retain_uninstrumented: bool,
 
     /// Maximum bytes in the private immutable input snapshot.
-    #[arg(long, default_value_t = 8_u64 * 1024 * 1024 * 1024)]
+    #[arg(long, default_value_t = fork_instrument::pipeline::DEFAULT_ARTIFACT_BYTES)]
     pub(super) max_input_bytes: u64,
 
     /// Maximum bytes in an instrumenter output or validated optimizer result.
-    #[arg(long, default_value_t = 8_u64 * 1024 * 1024 * 1024)]
+    #[arg(long, default_value_t = fork_instrument::pipeline::DEFAULT_ARTIFACT_BYTES)]
     pub(super) max_output_bytes: u64,
 
     /// The fully-qualified name of the import that triggers unwind.
@@ -119,7 +119,7 @@ pub(super) struct Cli {
     /// any fork transaction is written back byte-for-byte. The name section
     /// is dropped unless `--keep-names` is given. `none` exists for
     /// inspecting the instrumenter's raw output, not for shipping.
-    #[arg(long, default_value = "Os", value_parser = ["O1", "O2", "O3", "Os", "Oz", "none"])]
+    #[arg(long, default_value = fork_instrument::pipeline::DEFAULT_POST_OPTIMIZE, value_parser = ["O1", "O2", "O3", "Os", "Oz", "none"])]
     pub(super) post_optimize: String,
 
     /// Optimize a raw wasm32 fork executable before planning, using its rewritten Wasm.

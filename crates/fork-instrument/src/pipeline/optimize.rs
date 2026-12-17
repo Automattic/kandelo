@@ -2,8 +2,8 @@
 //! immutable snapshot before validation, so an open optimizer handle cannot
 //! change bytes after they are inspected or published.
 use anyhow::{Context, Result, ensure};
-use fork_instrument::artifact_io::MappedArtifact;
-use std::{io::Write, path::Path, process::Command};
+use crate::artifact_io::MappedArtifact;
+use std::{ffi::OsStr, io::Write, path::Path, process::Command};
 
 /// [RUNTIME-WORKAROUND: BINARYEN-133-CONSTRAINT-ANALYSIS] Binaryen 133
 /// runs its new `constraint-analysis` pass at -O3, -O4, -Os and -Oz (the
@@ -21,11 +21,13 @@ use std::{io::Write, path::Path, process::Command};
 /// wasm-opt accepts `--skip-pass` with a pass name it does not know, so the
 /// flag is harmless with a Binaryen that lacks the pass and at levels that
 /// do not schedule it.
-pub(super) const SKIP_CONSTRAINT_ANALYSIS: &str = "--skip-pass=constraint-analysis";
+pub const SKIP_CONSTRAINT_ANALYSIS: &str = "--skip-pass=constraint-analysis";
 
+/// Run `executable` (a Binaryen `wasm-opt`) at `level` over `input`.
 pub(super) fn run(
     input: &MappedArtifact,
     level: &str,
+    executable: &OsStr,
     keep_names: bool,
     limit: u64,
     source_map: Option<&MappedArtifact>,
@@ -33,13 +35,12 @@ pub(super) fn run(
 ) -> Result<(MappedArtifact, Option<MappedArtifact>)> {
     let mut source = tempfile::NamedTempFile::new().context("creating private optimizer input")?;
     if before_instrumentation {
-        fork_instrument::preopt::prepare(input.bytes(), &mut source)?;
+        crate::preopt::prepare(input.bytes(), &mut source)?;
     } else {
         source.write_all(input.bytes())?;
     }
     let output = tempfile::NamedTempFile::new().context("creating private optimizer output")?;
-    let executable = std::env::var_os("WASM_OPT").unwrap_or_else(|| "wasm-opt".into());
-    let mut command = Command::new(&executable);
+    let mut command = Command::new(executable);
     let mut map_input = None;
     let mut map_output = None;
     if let Some(map) = source_map {
@@ -75,18 +76,18 @@ pub(super) fn run(
     command.arg("-o").arg(output.path());
     let status = command.status().with_context(|| format!(
         "running {} for fork instrumentation (Binaryen is required; run inside scripts/dev-shell.sh or set WASM_OPT)",
-        Path::new(&executable).display()))?;
+        Path::new(executable).display()))?;
     ensure!(
         status.success(),
         "{} -{level} failed on private optimizer input ({status})",
-        Path::new(&executable).display()
+        Path::new(executable).display()
     );
     drop(map_input);
     let map = map_output
         .map(|map| {
             MappedArtifact::read(
                 map.path(),
-                fork_instrument::debug_info::Limits::default().section_bytes as u64,
+                crate::debug_info::Limits::default().section_bytes as u64,
             )
             .map(|(bytes, _)| bytes)
         })

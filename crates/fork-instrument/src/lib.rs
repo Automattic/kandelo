@@ -24,6 +24,7 @@ pub mod module_exception_codec;
 pub mod module_gc_codec;
 pub mod native;
 pub mod original_artifact;
+pub mod pipeline;
 mod progress;
 pub mod runtime;
 pub mod sink;

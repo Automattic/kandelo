@@ -23,8 +23,7 @@ use clap::Parser;
 mod io;
 #[path = "cli/options.rs"]
 mod options;
-#[path = "cli/transform.rs"]
-mod transform;
+use fork_instrument::pipeline;
 use options::Cli;
 
 use fork_instrument::{
@@ -202,34 +201,15 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    // The SDK link step guards a program it does not expect to be
-    // instrumented, such as one that maps side modules, or a side module.
-    // Optimizing after instrumentation would rewrite those checks past
-    // recognition, and the transform would add a second check after each.
-    // Remove them first; the transform adds them back once, last.
-    // Removing them moves code, and DWARF with it, so the source map built
-    // from that DWARF below stays right.
-    let unguarded = if fork_instrument::native::participates(input, &cli.entry)? {
-        stack_check::unguard(input)
-            .map_err(|error| anyhow::anyhow!(error))
-            .with_context(|| format!("removing link-time shadow-stack checks from {input_name}"))?
-            .map(|plain| {
-                if let Some(reason) = &plain.dwarf_removed {
-                    eprintln!("wasm-fork-instrument: removed DWARF from {input_name}: {reason}");
-                }
-                fork_instrument::artifact_io::MappedArtifact::snapshot(
-                    std::io::Cursor::new(plain.module),
-                    cli.max_output_bytes,
-                )
-            })
-            .transpose()?
-    } else {
-        None
-    };
+    // Remove the SDK link step's shadow-stack checks first (see
+    // `pipeline::unguard`); the pipeline adds them back once, last.
+    let unguarded =
+        pipeline::unguard(input, &cli.entry, &input_name, cli.max_output_bytes)?;
     let source = unguarded.as_ref().unwrap_or(&snapshot);
     let input = source.bytes();
+    let wasm_opt = pipeline::default_wasm_opt();
     let preoptimized = cli.pre_optimize.as_deref().map(|level| {
-        transform::preoptimize(source, level, cli.max_output_bytes)
+        pipeline::preoptimize(source, level, &wasm_opt, cli.max_output_bytes)
             .with_context(|| format!("pre-optimizing {input_name}"))
     }).transpose()?;
     let input = preoptimized.as_ref().map_or(input, |artifact| artifact.bytes());
@@ -334,11 +314,12 @@ fn main() -> Result<()> {
         )?;
         return retained.publish(output, permissions);
     }
-    let artifact = transform::run(
+    let artifact = pipeline::run(
         input,
         &opts,
-        transform::Settings {
+        pipeline::Settings {
             optimize: &cli.post_optimize,
+            wasm_opt: &wasm_opt,
             keep_names: cli.keep_names,
             debug_map: cli.debug_map,
             debug_map_if_present: cli.debug_map_if_present,
