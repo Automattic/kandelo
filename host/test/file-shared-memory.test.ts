@@ -192,8 +192,20 @@ function createFileHarness() {
     128,
     4,
     {
-      kernelExports: kernelShared.exports,
-      kernelExportNames: [...SYSV_MIRROR_EXPORT_NAMES],
+      // The kernel records each syscall for its trace and history; this
+      // fixture keeps none. Added to the stub's own exports, which tests
+      // reconfigure after this.
+      kernelExports: Object.assign(kernelShared.exports, {
+        kernel_trace_syscall: () => undefined,
+        kernel_syscall_history: () => 0,
+        kernel_syscall_history_forget: () => undefined,
+      }),
+      kernelExportNames: [
+        ...SYSV_MIRROR_EXPORT_NAMES,
+        "kernel_trace_syscall",
+        "kernel_syscall_history",
+        "kernel_syscall_history_forget",
+      ],
     },
   );
 
@@ -270,7 +282,6 @@ function configureKernelSyscallHarness(h: FileHarness, pid: number) {
   const completeChannel = vi.fn();
   Object.assign(h.kw as any, {
     config: {},
-    syscallTraceEnabled: false,
   });
   h.kw.testAuthority.configureScratchBoundaryHooksForTest({
     synchronizeSharedMemoryForBoundary: () => {},
@@ -1300,8 +1311,7 @@ describe("file/POSIX MAP_SHARED page cache", () => {
     const relistenChannel = vi.fn();
     Object.assign(h.kw as any, {
       config: {},
-      syscallTraceEnabled: false,
-      pendingCancels: new Set(),
+        pendingCancels: new Set(),
     });
     h.kw.testAuthority.configureScratchBoundaryHooksForTest({
       relistenChannel,

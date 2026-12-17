@@ -135,6 +135,7 @@ pub mod wait_park;
 pub mod wait_queue;
 pub mod wait_retry;
 pub mod wait_signal;
+pub mod syscall_trace;
 pub mod wait_shadow;
 pub mod wakeup;
 #[cfg(feature = "direct-entry")]

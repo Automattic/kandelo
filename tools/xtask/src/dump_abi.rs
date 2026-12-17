@@ -4013,6 +4013,22 @@ fn render_ts_module() -> String {
     }
     out.push_str("} as const;\n\n");
 
+    {
+        use shared::syscall_trace_wire as trace;
+        out.push_str("/** Kernel syscall trace record layout (wasm_posix_shared::syscall_trace_wire). */\n");
+        for (name, value) in [
+            ("SYSCALL_TRACE_T_NS_OFFSET", trace::T_NS_OFFSET),
+            ("SYSCALL_TRACE_PID_OFFSET", trace::PID_OFFSET),
+            ("SYSCALL_TRACE_TID_OFFSET", trace::TID_OFFSET),
+            ("SYSCALL_TRACE_NR_OFFSET", trace::NR_OFFSET),
+            ("SYSCALL_TRACE_TEXT_LEN_OFFSET", trace::TEXT_LEN_OFFSET),
+            ("SYSCALL_TRACE_ARGS_OFFSET", trace::ARGS_OFFSET),
+            ("SYSCALL_TRACE_HEADER_BYTES", trace::HEADER_BYTES),
+        ] {
+            out.push_str(&format!("export const {name} = {value} as const;\n"));
+        }
+        out.push('\n');
+    }
     out.push_str("export const ABI_SYSCALL_NAMES: Record<number, string> = {\n");
     for (number, name) in all_syscall_log_names() {
         out.push_str(&format!("  {number}: {name:?},\n"));
@@ -7740,51 +7756,20 @@ fn all_syscall_metadata() -> BTreeMap<u32, String> {
     syscalls
 }
 
+/// The name each syscall is logged under, from the kernel's own table
+/// (`runtime_core::syscall_trace::syscall_log_name`), so the host's names and
+/// the kernel's syscall trace cannot disagree.
 fn all_syscall_log_names() -> BTreeMap<u32, String> {
     let mut names = BTreeMap::new();
-    for (number, name) in all_syscall_metadata() {
-        insert_syscall_metadata(&mut names, number, syscall_log_name(&name));
-    }
-    for syscall in host_intercepted_syscall_metadata() {
-        insert_syscall_metadata(&mut names, syscall.number, syscall.log_name.to_string());
+    let numbers = all_syscall_metadata()
+        .into_keys()
+        .chain(host_intercepted_syscall_metadata().into_iter().map(|syscall| syscall.number));
+    for number in numbers {
+        let name = runtime_core::syscall_trace::syscall_log_name(number)
+            .unwrap_or_else(|| panic!("ABI syscall {number} has no log name"));
+        insert_syscall_metadata(&mut names, number, name);
     }
     names
-}
-
-fn syscall_log_name(name: &str) -> String {
-    match name {
-        "Seek" => "lseek".to_string(),
-        "GetEnv" => "getenv".to_string(),
-        "SetEnv" => "setenv".to_string(),
-        "UnsetEnv" => "unsetenv".to_string(),
-        "Statfs" => "statfs64".to_string(),
-        "Fstatfs" => "fstatfs64".to_string(),
-        "Llseek" => "_llseek".to_string(),
-        _ => pascal_to_snake_case(name),
-    }
-}
-
-fn pascal_to_snake_case(name: &str) -> String {
-    let mut out = String::new();
-    let chars: Vec<char> = name.chars().collect();
-    for (idx, ch) in chars.iter().copied().enumerate() {
-        if ch.is_ascii_uppercase() {
-            if idx > 0 {
-                let prev = chars[idx - 1];
-                let next = chars.get(idx + 1).copied();
-                if prev.is_ascii_lowercase()
-                    || prev.is_ascii_digit()
-                    || next.is_some_and(|next| next.is_ascii_lowercase())
-                {
-                    out.push('_');
-                }
-            }
-            out.push(ch.to_ascii_lowercase());
-        } else {
-            out.push(ch.to_ascii_lowercase());
-        }
-    }
-    out
 }
 
 fn insert_syscall_metadata(syscalls: &mut BTreeMap<u32, String>, number: u32, name: String) {

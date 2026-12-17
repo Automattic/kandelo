@@ -247,6 +247,8 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = intrinsicObjectFreeze([
   "kernel_socketpair",
   "kernel_spawn_exec_target_prepare",
   "kernel_spawn_exec_target_prepare_handle",
+  "kernel_syscall_history",
+  "kernel_syscall_trace_drain",
   "kernel_take_process_timer_cleanup",
   "kernel_tcgetattr",
   "kernel_tcsetattr",
@@ -365,6 +367,9 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_drain_wait_completions":
     case "kernel_drain_wakeup_events":
     case "kernel_enum_procs":
+    // Rust copies the decoded trace records into the lent bytes and keeps no
+    // pointer.
+    case "kernel_syscall_trace_drain":
     case "kernel_handle_channel":
     case "kernel_handle_channel_record":
     case "kernel_handle_channel_record_complete":
@@ -393,6 +398,9 @@ export function kernelScratchRequiredPointerArguments(
       return REQUIRED_POINTER_0;
     case "kernel_resolve_data":
       // request at arg 0, the resolved bytes at arg 1.
+      return REQUIRED_POINTER_1;
+    case "kernel_syscall_history":
+      // the pid at arg 0, the history text out at arg 1.
       return REQUIRED_POINTER_1;
     case "kernel_exchange_output_end":
     case "kernel_exchange_stream_read":
@@ -601,6 +609,8 @@ function isKernelScratchExportName(
     case "kernel_spawn_exec_target_prepare":
     case "kernel_take_process_timer_cleanup":
     case "kernel_spawn_exec_target_prepare_handle":
+    case "kernel_syscall_history":
+    case "kernel_syscall_trace_drain":
     case "kernel_tcgetattr":
     case "kernel_tcsetattr":
     case "kernel_transfer_channel_execute":

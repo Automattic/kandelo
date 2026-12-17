@@ -45,8 +45,11 @@ const KERNEL_EXPORT_NAMES = [
   "kernel_input_event",
   "kernel_set_current_tid",
   "kernel_set_input_canvas_dims",
+  "kernel_syscall_history",
+  "kernel_syscall_history_forget",
   "kernel_take_process_timer_cleanup",
   "kernel_thread_exit",
+  "kernel_trace_syscall",
 ] as const;
 
 afterEach(() => {
@@ -113,6 +116,11 @@ function makeHarness(
     kernel_inject_mouse_event: () => 0,
     kernel_input_event: () => 0,
     kernel_set_current_tid: () => 0,
+    // The kernel records each syscall for its trace and history
+    // (crates/runtime-core/src/syscall_trace.rs); these fixtures keep none.
+    kernel_trace_syscall: () => undefined,
+    kernel_syscall_history: () => 0,
+    kernel_syscall_history_forget: () => undefined,
     kernel_set_input_canvas_dims: () => 0,
     kernel_take_process_timer_cleanup: emptyProcessTimerCleanup(kernelMemory),
     kernel_thread_exit: () => 0,
@@ -160,9 +168,6 @@ function makeHarness(
     }]]),
     relistenBatchSize: 64,
     relistenCount: 0,
-    syscallTraceCap: 64,
-    syscallTraceEnabled: false,
-    syscallTraceRing: [],
     threadForkContexts: new Map(),
     usePolling: true,
   });

@@ -213,6 +213,11 @@ function makeTransferHarness(
     kernel_is_fd_nonblock: () => 0,
     kernel_get_socket_timeout_ms: () => -1n,
     kernel_set_current_tid: () => 0,
+    // The kernel records each syscall for its trace and history
+    // (crates/runtime-core/src/syscall_trace.rs); these fixtures keep none.
+    kernel_trace_syscall: () => undefined,
+    kernel_syscall_history: () => 0,
+    kernel_syscall_history_forget: () => undefined,
     kernel_transfer_scratch_begin: begin,
     kernel_transfer_scratch_pointer: pointer,
     kernel_transfer_scratch_capacity: capacity,
@@ -230,9 +235,6 @@ function makeTransferHarness(
   Object.assign(worker, {
     currentHandlePid: 0,
     activeChannels: [channel],
-    syscallTraceEnabled: false,
-    syscallTraceRing: [],
-    syscallTraceCap: 64,
     channelTids: new Map(),
     processes: new Map([[channel.pid, {
       pid: channel.pid,

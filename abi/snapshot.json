@@ -2555,7 +2555,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 59,
+      "required_host_adapter_version": 60,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2801,10 +2801,15 @@
       "kernel_spawn_exec_target_prepare",
       "kernel_spawn_exec_target_prepare_handle",
       "kernel_spawn_process",
+      "kernel_syscall_history",
+      "kernel_syscall_history_forget",
+      "kernel_syscall_trace_drain",
+      "kernel_syscall_trace_set",
       "kernel_take_process_timer_cleanup",
       "kernel_tcp_connection_id",
       "kernel_thread_exit",
       "kernel_thread_has_deliverable",
+      "kernel_trace_syscall",
       "kernel_transfer_channel_execute",
       "kernel_transfer_io_execute",
       "kernel_transfer_scratch_begin",
@@ -2815,7 +2820,7 @@
       "kernel_wait_next_timeout_ns"
     ],
     "required_worker_features": 7,
-    "version": 59,
+    "version": 60,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -5811,6 +5816,26 @@
     },
     {
       "kind": "func",
+      "name": "kernel_syscall_history",
+      "signature": "(i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_syscall_history_forget",
+      "signature": "(i32) -> ()"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_syscall_trace_drain",
+      "signature": "(i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_syscall_trace_set",
+      "signature": "(i32) -> ()"
+    },
+    {
+      "kind": "func",
       "name": "kernel_sysconf",
       "signature": "(i32) -> (i64)"
     },
@@ -5848,6 +5873,11 @@
       "kind": "func",
       "name": "kernel_thread_has_deliverable",
       "signature": "(i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_trace_syscall",
+      "signature": "(i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32) -> ()"
     },
     {
       "kind": "func",

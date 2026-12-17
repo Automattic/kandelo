@@ -408,6 +408,11 @@ function sysvHarness(options: SysvMirrorStubOptions = {}) {
         kernel_ipc_shm_read_chunk: readChunk,
         kernel_ipc_shm_write_chunk: writeChunk,
         kernel_set_current_tid: () => 0,
+        // The kernel records each syscall for its trace and history
+        // (crates/runtime-core/src/syscall_trace.rs); these fixtures keep none.
+        kernel_trace_syscall: () => undefined,
+        kernel_syscall_history: () => 0,
+        kernel_syscall_history_forget: () => undefined,
         kernel_validate_task: validateTask,
         ...sysv.exports,
       },
@@ -426,6 +431,9 @@ function sysvHarness(options: SysvMirrorStubOptions = {}) {
         "kernel_ipc_shm_read_chunk",
         "kernel_ipc_shm_write_chunk",
         "kernel_set_current_tid",
+        "kernel_syscall_history",
+        "kernel_syscall_history_forget",
+        "kernel_trace_syscall",
         "kernel_validate_task",
       ],
     },
@@ -462,7 +470,6 @@ describe("kernel-owned shared-mapping boundary failures", () => {
     channel.consecutiveSyscalls = 0;
     Object.assign(h.kw as any, {
       config: {},
-      syscallTraceEnabled: false,
       pendingCancels: new Set(),
     });
     writeChannelSyscall(channel, ABI_SYSCALLS.Getpid, []);

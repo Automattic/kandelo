@@ -51,6 +51,8 @@ import type { MemoryGroupLaunch, MemoryGroupMachineOptions } from "../src/memory
 import { nodeKgpuConfig } from "../src/kgpu-node";
 import type { KgpuHostStatus } from "../src/kgpu/kgpu-host";
 import type { DirectSyscallCount } from "../src/kernel-protocol-shared";
+import type { SyscallTraceEvent } from "../src/kernel-worker";
+import { ABI_SYSCALLS } from "../src/generated/abi";
 import { groupedFixture, writeGroupedFixtureVariant } from "./support/grouped-fixture";
 
 export { groupedFixture } from "./support/grouped-fixture";
@@ -274,6 +276,10 @@ export interface RunProgramOptions {
    * (`NodeKernelHost.getDirectSyscallCounts`) after the program exits.
    * Worker-thread mode only. */
   captureDirectSyscallCounts?: boolean;
+  /** Record the kernel's syscall trace (`NodeKernelHost.subscribeSyscalls`)
+   * from before the spawn through the program's own exit_group. Worker-thread
+   * mode only. */
+  captureSyscallTrace?: boolean;
   /** Observe process lifecycle events emitted by NodeKernelHost. Worker-thread mode only. */
   onProcessEvent?: (event: {
     kind: "spawn" | "exec" | "exit";
@@ -304,6 +310,8 @@ export interface RunProgramResult {
   gpuStatus?: KgpuHostStatus | null;
   /** `captureDirectSyscallCounts`: null without a direct-entry kernel. */
   directSyscallCounts?: DirectSyscallCount[] | null;
+  /** `captureSyscallTrace`: every traced call, oldest first. */
+  syscallTrace?: SyscallTraceEvent[];
 }
 
 /**
@@ -424,6 +432,10 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
     }
   }
   await host.init(kernelInitBytes);
+  const syscallTrace: SyscallTraceEvent[] = [];
+  const unsubscribeTrace = options.captureSyscallTrace
+    ? host.subscribeSyscalls(event => { syscallTrace.push(event); })
+    : undefined;
 
   // Capture the spawned pid so child process events can sample its
   // kernel-side fork_count. The user-supplied onStarted (if any) still runs.
@@ -501,6 +513,17 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
     if (options.captureDirectSyscallCounts) {
       directSyscallCounts = await host.getDirectSyscallCounts();
     }
+    if (unsubscribeTrace) {
+      // The trace is FIFO and exit_group is the program's last call: once it
+      // arrives, every earlier record has too.
+      const traced = () => syscallTrace.some(event => event.pid === capturedPid && event.nr === ABI_SYSCALLS.ExitGroup);
+      const deadline = performance.now() + 10_000;
+      while (!traced()) {
+        if (performance.now() > deadline) throw new Error(`syscall trace never showed pid ${capturedPid}'s exit_group`);
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      unsubscribeTrace();
+    }
   } finally {
     if (timeoutId !== undefined) clearTimeout(timeoutId);
     const destroyStarted = performance.now();
@@ -530,6 +553,7 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
     kernelMemoryPages,
     ...(options.captureGpuStatus ? { gpuStatus } : {}),
     ...(options.captureDirectSyscallCounts ? { directSyscallCounts } : {}),
+    ...(options.captureSyscallTrace ? { syscallTrace } : {}),
   };
 }
 

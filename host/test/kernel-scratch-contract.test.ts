@@ -676,6 +676,24 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     why: "kernel_kgpu_set_renderer is (i32)->() and takes one boolean scalar inside an immediate entry. No kernel pointer, borrowed range or scratch authority crosses it.",
   },
   {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#applySyscallTraceSwitch::kernel-export-direct-use::set(wanted ? 1 : 0)",
+    disposition: "kernel-control",
+    count: 1,
+    why: "kernel_syscall_trace_set is (i32)->() and takes one boolean scalar inside a run-or-deferred entry; turning the trace off clears Rust's ring. No kernel pointer, borrowed range or scratch authority crosses it.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#traceChannelSyscallWithinKernelEntry::kernel-export-direct-use::trace( channel.pid, this.guestTidForChannel(channel), syscallNr, lo(args[0]), hi(args[0]), lo(args[1]), hi(args[1]), lo(args[2]), hi(args[2]), lo(args[3]), hi(args[3]), lo(args[4]), hi(args[4]), lo(args[5]), hi(args[5]), )",
+    disposition: "kernel-control",
+    count: 1,
+    why: "kernel_trace_syscall is (i32 x15)->() inside the syscall's own entry: PID, TID, syscall number and the six program-visible argument words as unsigned halves. Pointer arguments are guest addresses the kernel reads through proc_read_bytes, never kernel memory; no borrowed range or scratch authority crosses it.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#deactivateProcessWithinKernelEntry::kernel-export-direct-use::forget(pid)",
+    disposition: "kernel-control",
+    count: 1,
+    why: "kernel_syscall_history_forget is (i32)->() inside the deactivating entry: it drops Rust's syscall history for one PID after the registration goes. No kernel pointer, borrowed range or scratch authority crosses it.",
+  },
+  {
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.setKmsDisplaySize::kernel-export-direct-use::report(crtc_id, w, h, maxW, maxH, mmW, mmH, flags)",
     disposition: "kernel-control",
     count: 1,

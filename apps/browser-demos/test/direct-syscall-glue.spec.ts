@@ -53,7 +53,7 @@ for (const kind of ["direct-entry", "ordinary"] as const) {
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
     try {
-      const result = await page.evaluate(async ({ url }) => {
+      const result = await page.evaluate(async ({ url, exitGroup }) => {
         const { BrowserKernel } = await import(/* @vite-ignore */ url);
         const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
         const kernel = new BrowserKernel({ kernelOwnedFs: true,
@@ -66,12 +66,24 @@ for (const kind of ["direct-entry", "ordinary"] as const) {
           kernelWasm: await (await fetch("/__direct_kernel")).arrayBuffer(),
           vfsImage: new Uint8Array(await (await fetch("/__direct_image")).arrayBuffer()),
         });
+        const trace: { pid: number; nr: number; decoded?: string }[] = [];
+        const unsubscribe = kernel.subscribeSyscalls((event: { pid: number; nr: number; decoded?: string }) => {
+          trace.push({ pid: event.pid, nr: event.nr, decoded: event.decoded });
+        });
         const child = await kernel.spawnFromVfs("/bin/probe", ["probe"], { uid: 1000, gid: 1000 });
         const status = await child.exit;
         const counts = await kernel.getDirectSyscallCounts();
+        // The trace is FIFO and exit_group is the probe's last call: once it
+        // arrives, every earlier record has too.
+        const deadline = performance.now() + 10_000;
+        while (!trace.some(event => event.pid === child.pid && event.nr === exitGroup)
+          && performance.now() < deadline) {
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        unsubscribe();
         await kernel.terminateProcess(child.pid, 0);
-        return { ...state, status, counts };
-      }, { url: new URL(`/@fs${module}`, baseURL).href });
+        return { ...state, status, counts, trace: trace.filter(event => event.pid === child.pid) };
+      }, { url: new URL(`/@fs${module}`, baseURL).href, exitGroup: ABI_SYSCALLS.ExitGroup });
       expect(result.status, JSON.stringify(result)).toBe(0);
       expect(result.stdout).toBe("ok\n");
       expect(result.stderr).toBe("");
@@ -101,6 +113,13 @@ for (const kind of ["direct-entry", "ordinary"] as const) {
             expect(counted(counts, nr), `syscall ${nr}: ${JSON.stringify(counts)}`).toMatchObject({ fallback: 0 });
             expect(counted(counts, nr).direct, `syscall ${nr}: ${JSON.stringify(counts)}`).toBeGreaterThanOrEqual(1);
           }
+          // Direct calls reach the kernel's syscall trace, decoded, once each.
+          expect(result.trace.some(event => event.nr === ABI_SYSCALLS.ExitGroup)).toBe(true);
+          expect(result.trace.filter(event => event.nr === ABI_SYSCALLS.Getpid))
+            .toHaveLength(counted(counts, ABI_SYSCALLS.Getpid).direct);
+          const decoded = result.trace.map(event => event.decoded ?? "");
+          expect(decoded).toContainEqual(expect.stringMatching(/open\("\/tmp\/direct-probe"/));
+          expect(decoded).toContainEqual(expect.stringMatching(/write\(\d+, 4, "ping"\)/));
         }
       }
     } finally {
