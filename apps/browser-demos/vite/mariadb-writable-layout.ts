@@ -4,8 +4,9 @@
 import { fileURLToPath } from "node:url";
 import type { Plugin } from "vite";
 import { manifestEntries } from "../../../images/vfs/lib/manifest-entries";
+import { browserMariadbWritableLayoutModuleSpecifier } from "../browser-module-contract.mjs";
 
-const MODULE = "virtual:kandelo-mariadb-writable-layout";
+const MODULE = browserMariadbWritableLayoutModuleSpecifier;
 const RESOLVED = `\0${MODULE}`;
 const manifest = fileURLToPath(new URL(
   "../../../images/vfs/manifests/products/mariadb-writable.kandelo-manifest",
