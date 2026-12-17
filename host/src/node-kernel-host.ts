@@ -1,3 +1,4 @@
+import { formatErrorSummary } from "./host-diagnostic";
 import { startLinuxService, type LinuxService } from "./linux/broker";
 import type { LinuxOptions } from "./linux/engine";
 import { nodeLinuxEngine } from "./linux/node-engine";
@@ -1726,8 +1727,7 @@ export class NodeKernelHost {
       await this.terminateWorker();
     } catch (error) {
       realmTerminationFailure =
-        "kernel-worker realm termination failed: " +
-        (error instanceof Error ? error.message : String(error));
+        "kernel-worker realm termination failed: " + formatErrorSummary(error);
     }
     this.exitResolvers.clear();
     this.unclaimedExitStatuses.clear();

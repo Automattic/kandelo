@@ -1,5 +1,5 @@
 import type { ImageOwnedRuntimeLazyAssets } from "../../../lib/init/image-owned-runtime-urls";
-import { browserPersistenceDirectory, browserJournalBelongsToComputer } from "../../../../../host/src/browser-computer-storage";
+import { browserPersistenceDirectory, browserJournalBelongsToComputer, browserStorageStepFailure } from "../../../../../host/src/browser-computer-storage";
 import type { ComposeImageResult } from "./image-composer";
 import { snapshotPersistentImageReadBinding, type PersistentImageReadBinding } from "../../../../../host/src/vfs/image-integrity";
 import { loadPositionedImageWriterModuleBytes } from "../../../lib/kernel-owned-boot";
@@ -742,32 +742,48 @@ export async function markFixedPersistenceJournalInitialized(
 ): Promise<void> {
   fileNames(name);
   return locked(name, async () => {
-    const parent = await directory(name);
-    const names = fileNames(name);
-    const selected = await selectSavedImage(parent, name, identity);
-    const saved = selected?.saved;
-    if (saved === undefined || !hasJournalBinding(saved.manifest)
-      || saved.manifest.journalName !== installed.journalName || saved.manifest.length !== installed.length
-      || (saved.manifest.generation ?? 0) !== installed.generation
-      || !(await saved.imageFile.isSameEntry(installed.file))) {
-      throw new Error("experimental persistence image changed before journal initialization");
-    }
-    if (saved.manifest.journalInitialized) {
-      if (selected!.repair) await commitImageSelection(parent, name, identity, saved);
-      return;
-    }
-    const handle = await imageHandleFromSaved(name, saved, true);
-    if (handle === null) throw new UnprovenImageFreshnessError();
-    const manifest = await manifestForStagedImage(name, identity, handle, true);
-    await writeManifest(parent, names.previousManifest, manifest);
-    await writeActiveBinding(parent, name, identity, manifest, saved.manifest);
-    await writeManifest(parent, names.manifest, manifest);
-    await writeActiveBinding(parent, name, identity, manifest);
-    const verified = await readImageManifestAt(parent, name, identity, names.manifest);
-    const active = await readActiveBinding(parent, name, identity);
-    if (verified?.manifest.journalInitialized !== true || active?.state.phase !== "active"
-      || (await imageBindingIdentity(name, verified)).digest !== active.state.target.digest) {
-      throw new Error("experimental persistence journal initialization was not published");
+    // Each step is named for a browser storage failure report; see
+    // browserStorageStepFailure.
+    let step = "Opening the computer's filesystem directory";
+    try {
+      const parent = await directory(name);
+      const names = fileNames(name);
+      step = "Selecting the saved image";
+      const selected = await selectSavedImage(parent, name, identity);
+      const saved = selected?.saved;
+      if (saved === undefined || !hasJournalBinding(saved.manifest)
+        || saved.manifest.journalName !== installed.journalName || saved.manifest.length !== installed.length
+        || (saved.manifest.generation ?? 0) !== installed.generation
+        || !(await saved.imageFile.isSameEntry(installed.file))) {
+        throw new Error("experimental persistence image changed before journal initialization");
+      }
+      if (saved.manifest.journalInitialized) {
+        step = "Repairing the saved image selection";
+        if (selected!.repair) await commitImageSelection(parent, name, identity, saved);
+        return;
+      }
+      step = "Reading the saved image";
+      const handle = await imageHandleFromSaved(name, saved, true);
+      if (handle === null) throw new UnprovenImageFreshnessError();
+      const manifest = await manifestForStagedImage(name, identity, handle, true);
+      step = `Writing ${names.previousManifest}`;
+      await writeManifest(parent, names.previousManifest, manifest);
+      step = `Writing the prepared ${names.binding}`;
+      await writeActiveBinding(parent, name, identity, manifest, saved.manifest);
+      step = `Writing ${names.manifest}`;
+      await writeManifest(parent, names.manifest, manifest);
+      step = `Writing the active ${names.binding}`;
+      await writeActiveBinding(parent, name, identity, manifest);
+      step = `Reading back ${names.manifest}`;
+      const verified = await readImageManifestAt(parent, name, identity, names.manifest);
+      step = `Reading back ${names.binding}`;
+      const active = await readActiveBinding(parent, name, identity);
+      if (verified?.manifest.journalInitialized !== true || active?.state.phase !== "active"
+        || (await imageBindingIdentity(name, verified)).digest !== active.state.target.digest) {
+        throw new Error("experimental persistence journal initialization was not published");
+      }
+    } catch (error) {
+      throw browserStorageStepFailure(`Journal initialization: ${step}`, error);
     }
   });
 }

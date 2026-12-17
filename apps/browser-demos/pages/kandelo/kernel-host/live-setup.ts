@@ -23,6 +23,7 @@ import { isDiskImageFilename, stripDiskImageExtension } from "../../../../../web
 // Builds a LiveKernelHost over a real BrowserKernel for the Kandelo page.
 
 import { BrowserKernel } from "@host/browser-kernel-host";
+import { formatErrorSummary, formatHostErrorDiagnostic } from "@host/host-diagnostic";
 import { isNoValidOverlayGenerationError } from "@host/vfs/overlay-generation-selection";
 import { setWebMcpSession, type WebMcpIdentity } from "../webmcp/runtime";
 import { detectRuntimeMemoryProfile } from "@host/runtime-memory-profile";
@@ -1264,7 +1265,8 @@ function showBootError(
 ): void {
   console.error(`Failed to boot ${descriptor.title || descriptor.id}`, err);
   host.setMachineProgress(null);
-  const message = err instanceof Error ? err.message : String(err);
+  // The boot log is what users copy into reports: keep names, causes and stack.
+  const message = formatHostErrorDiagnostic(err);
   host.clearDmesg();
   host.setWebPreview(null);
   host.setDemoGuide(null);
@@ -2167,7 +2169,7 @@ async function bootProfile(
         host.setMachineProgress(null);
         tick("persistent filesystem mounted; file blocks load on demand");
       } catch (error) {
-        reportVfsImageProgress({ loadedBytes: 0, status: "error", operation: "mount", error: error instanceof Error ? error.message : String(error) });
+        reportVfsImageProgress({ loadedBytes: 0, status: "error", operation: "mount", error: formatErrorSummary(error) });
         throw error;
       }
     } else {
@@ -2399,7 +2401,7 @@ async function bootProfile(
       } catch (err) {
         if (err instanceof UnconfirmedPersistentWebBridgeOwnership) throw err;
         if (!isCurrent()) throw err;
-        const message = err instanceof Error ? err.message : String(err);
+        const message = formatErrorSummary(err);
         tick(`HTTP bridge failed: ${message}`);
         host.setWebPreview({
           label: machineTitle,
@@ -2478,7 +2480,7 @@ async function bootProfile(
           reportInitError(
             host,
             webPaneLabel,
-            `init failed: ${err instanceof Error ? err.message : String(err)}`,
+            `init failed: ${formatErrorSummary(err)}`,
             tick,
           );
         },
@@ -2560,7 +2562,7 @@ async function bootProfile(
         // Start even when the terminal pane is hidden. Closing this handle
         // leaves the persistent shell and its foreground program running.
         void host.attachPty().then(pty => pty.close()).catch((err) => {
-          tick(`boot-link script failed: ${err instanceof Error ? err.message : String(err)}`);
+          tick(`boot-link script failed: ${formatErrorSummary(err)}`);
         });
       }
     } else if (machineShellCommand !== null) {
@@ -2952,7 +2954,7 @@ async function loadVfsImage(
       loadedBytes: 0,
       status: "error",
       operation,
-      error: error instanceof Error ? error.message : String(error),
+      error: formatErrorSummary(error),
     });
     throw error;
   }
@@ -3030,7 +3032,7 @@ async function spawnLazy(
     tick(`${argv[0]} exited`);
   } catch (err) {
     tick(
-      `${argv[0]} failed: ${err instanceof Error ? err.message : String(err)}`,
+      `${argv[0]} failed: ${formatErrorSummary(err)}`,
     );
   }
 }
@@ -3112,7 +3114,7 @@ function maybeMarkWebReady(
       },
       (err) => {
         if (!isCurrent() || readiness.controller.signal.aborted) return;
-        const message = err instanceof Error ? err.message : String(err);
+        const message = formatErrorSummary(err);
         host.setWebPreview({
           label,
           url: appPrefix,

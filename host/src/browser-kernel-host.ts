@@ -100,7 +100,7 @@ import {
   type GuestClipboardResult,
 } from "./clipboard";
 import { BrowserPcmDriver } from "./audio/browser-pcm-driver";
-import { formatHostErrorDiagnostic } from "./host-diagnostic";
+import { formatErrorSummary, formatHostErrorDiagnostic } from "./host-diagnostic";
 import type { PcmOutputState } from "./audio/pcm-driver";
 import type { ForkAddressSpaceCopy } from "./process-memory";
 
@@ -2264,8 +2264,7 @@ export class BrowserKernel {
       this.ownedJobLifetime.close();
     } catch (error) {
       realmTerminationFailure =
-        "kernel-worker realm termination failed: " +
-        (error instanceof Error ? error.message : String(error));
+        "kernel-worker realm termination failed: " + formatErrorSummary(error);
     }
     this.workerStarted = realmTerminationFailure !== undefined;
     const destroyedError = new Error("kernel host destroyed");
@@ -2441,7 +2440,7 @@ export class BrowserKernel {
         if (!this.audioClosing && (typeof globalThis.AudioContext === "function" || "webkitAudioContext" in globalThis)) {
           void this.prepareAudio().catch(error => {
             this.options.onHostDiagnostic?.({ pid: 0, source: "browser PCM output",
-              message: error instanceof Error ? error.message : String(error) });
+              message: formatHostErrorDiagnostic(error) });
           });
         }
         break;
