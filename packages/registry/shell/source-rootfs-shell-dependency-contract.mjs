@@ -3,9 +3,8 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { loadManifestFiles } from "../../../tools/mkrootfs/src/manifest-files.ts";
+import { manifestEntries } from "../../../images/vfs/lib/manifest-entries.ts";
 import { readShellContents } from "../../../images/vfs/lib/init/shell-manifest-files.ts";
-import { validateManifestEntries } from "../../../tools/mkrootfs/src/validate.ts";
 import { parseKandeloDemoConfig } from "../../../web-libs/kandelo-session/src/demo-config.ts";
 
 const packageNamePattern = /^[a-z0-9][a-z0-9._-]*$/;
@@ -85,9 +84,9 @@ const shellDemoFiles = ["source-rootfs-shell-demo.json", "source-rootfs-shell-de
 
 /** Check that the image contents and its runnable profiles use locked packages. */
 export function readShellDependencies(path = shellPackageManifest) {
+  // Rust validated the shell's sections as one set as it read them.
   const entries = readShellContents();
-  validateManifestEntries(entries);
-  const baseNodes = new Map(loadManifestFiles([rootfsContents]).flatMap(entry =>
+  const baseNodes = new Map(manifestEntries(rootfsContents).flatMap(entry =>
     entry.kind === "node" ? [[entry.path, entry]] : []));
   const required = new Set(["rootfs"]);
   const inherited = new Set();

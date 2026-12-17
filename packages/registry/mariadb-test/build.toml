@@ -15,7 +15,7 @@ inputs = [
   "images/vfs/lib/init/shell-manifest-files.ts",
   "images/vfs/manifests/shell/shell.kandelo-manifest",
   "images/vfs/manifests/shell/coreutils-aliases.kandelo-manifest",
-  "tools/mkrootfs/src/manifest-files.ts",
+  "images/vfs/lib/manifest-entries.ts",
   "tools/mkrootfs/src/manifest.ts",
 
   "host/src/native-artifact-identity.ts",
@@ -32,6 +32,7 @@ inputs = [
   "images/vfs/scripts/vfs-image-helpers.ts",
   "web-libs/kandelo-session/src/game-levels.ts",
   "web-libs/kandelo-session/src/package-sessions.ts",
+  "web-libs/kandelo-session/src/machine-display.ts",
   "web-libs/kandelo-session/src/session-dependencies.ts",
   "package.json",
   "package-lock.json",

@@ -2176,6 +2176,19 @@ separate, unfinished work.
    above the new data and stack layout. `alarm()`/`ITIMER_REAL` survives, while
    `timer_create()` timers are deleted. The remaining descriptor, signal, and
    mapping gaps are tracked in [posix-status.md](posix-status.md).
+
+   Every other thread of the old image ends, as on Linux. A thread blocked in
+   a syscall at commit is completed at once with `EINTR` and the private exec
+   retirement marker, so its Worker unwinds without `SYS_EXIT`. A thread
+   running guest code at commit ends at its next syscall. The host keeps
+   watching that thread's channel, hands any request on it to
+   `kernel_image_request`, and Rust decides what it means: a request from an
+   image exec replaced gets the same marker and never runs against the new
+   image. The same Rust answer covers the threads blocked at commit, including
+   one waiting in a host import such as `kernel_clone`: the import unwinds its
+   Worker on the marker instead of returning to guest code. A thread
+   that makes no further syscall, such as one in a long compute loop, is
+   terminated when the host's five-second retirement limit expires.
 8. The new program starts from `_start` with the given argv/envp. The process
    worker holds one immutable UTF-8 snapshot for the complete launch. The CRT
    first queries every entry length with zero destination capacity, verifies
@@ -5595,7 +5608,7 @@ the image boot their kernel with `imageBuildDeterminism`.
 `host/src/generated/abi.ts`): 1772944691, the commit time of the first
 Kandelo commit (`b44d42a0d7ff`, 2026-03-07T23:38:11-05:00). The image writer
 stamps files a builder stages with it unless the caller supplies a time, and
-`mkrootfs build` uses `SOURCE_DATE_EPOCH` when set and this value otherwise.
+`cargo xtask vfs-image build` uses `SOURCE_DATE_EPOCH` when set and this value otherwise.
 It is not 0 because software reads a timestamp of 0 as "no timestamp": PHP's
 opcache refuses to cache a file whose mtime is 0, which silently emptied the
 build-time opcache warm-up of the PHP images. Images stay byte-deterministic
@@ -5666,13 +5679,10 @@ from the canonical rootfs (`images/vfs/lib/rootfs-etc-overlay.ts`).
 
 | Demo | VFS Image | Build Script | Boot pattern |
 |------|-----------|-------------|--------------|
-| Perl | `perl.kandelo-disk` | `build-perl-vfs-image.sh` | `kernel.boot` → `perl` |
-| PHP | `php.kandelo-disk` | `build-php-vfs-image.sh` | `kernel.boot` → `php` |
-| Ruby | `ruby.kandelo-disk` | `build-ruby-vfs-image.sh` | `kernel.boot` → `ruby` |
 | nginx | `nginx-vfs.kandelo-disk` | `build-nginx-vfs-image.sh` | `kernel.boot` → dinit → nginx |
 | nginx-php | `nginx-php-vfs.kandelo-disk` | `build-nginx-php-vfs-image.sh` | `kernel.boot` → dinit → php-fpm + nginx |
-| Redis | `redis.kandelo-disk` | `build-redis-vfs-image.sh` | `kernel.boot` → dinit → redis-server |
-| MariaDB | `mariadb.kandelo-disk` | `build-mariadb-vfs-image.sh` | `kernel.boot` → dinit → mariadb-bootstrap → mariadbd |
+| Redis | `redis-vfs.kandelo-disk` | `build-redis-vfs-image.sh` | `kernel.boot` → dinit → redis-server |
+| MariaDB | `mariadb-vfs.kandelo-disk` | `build-mariadb-vfs-image.sh` | `kernel.boot` → dinit → mariadb-bootstrap → mariadbd |
 | WordPress | `wordpress.kandelo-disk` | `build-wp-vfs-image.sh` | `kernel.boot` → dinit → php-fpm + nginx (SQLite WP) |
 | LAMP | `lamp.kandelo-disk` | `build-lamp-vfs-image.sh` | `kernel.boot` → dinit → mariadb + php-fpm + nginx |
 | MariaDB test | `mariadb-test.kandelo-disk` | `build-mariadb-test-vfs-image.sh` | `kernel.boot` → dinit → mariadb; mysqltest via `kernel.spawn` |
@@ -11471,7 +11481,7 @@ order:
 3. `sysroot64` — provisions the wasm64 musl sysroot the same way
 4. `sdk` — verifies the `wasm32posix-cc` toolchain wrappers resolve against `sysroot`
 5. `engine` — builds every package in the local-build graph, including the kernel: `cargo build` with `-Z build-std=core,alloc` targeting `wasm32-unknown-unknown`, then copies `kandelo-kernel.wasm` to `host/wasm/`
-6. `rootfs` — builds the canonical rootfs image via `scripts/build-rootfs.sh`, which invokes the `mkrootfs` CLI (`tools/mkrootfs/`) against the top-level `rootfs.kandelo-manifest` + `images/rootfs/` source tree, stamps the current `ABI_VERSION` into image metadata, and writes `host/wasm/rootfs.kandelo-disk`
+6. `rootfs` — builds the canonical rootfs image via `scripts/build-rootfs.sh`, which writes the package fragment with `xtask vfs-image prepare-rootfs` and assembles the top-level `rootfs.kandelo-manifest` + `images/rootfs/` source tree with `xtask vfs-image build`, stamps the current `ABI_VERSION` into image metadata, and writes `host/wasm/rootfs.kandelo-disk`
 7. `host-dist` — builds the TypeScript host via `npm run build` (tsup → ESM + CJS)
 
 ```bash
@@ -11485,10 +11495,10 @@ step that `./run.sh setup` does not run: use `./run.sh build programs`
 (`scripts/build-programs.sh`) when you need them, e.g. for the wasm64
 Vitest cases or benchmark suites.
 
-`host/wasm/` is gitignored — `rootfs.kandelo-disk`, `kernel.wasm`, and the rest are built artifacts. `tools/mkrootfs/` is the source of the image-builder CLI; the canonical owners/modes/sticky-bits live in `rootfs.kandelo-manifest`, the file content under `images/rootfs/`.
+`host/wasm/` is gitignored — `rootfs.kandelo-disk`, `kernel.wasm`, and the rest are built artifacts. `cargo xtask vfs-image` builds the image; the canonical owners/modes/sticky-bits live in `rootfs.kandelo-manifest`, the file content under `images/rootfs/`.
 
 Manifest node paths and archive mount points use canonical absolute POSIX
-paths. ZIP archives ingested by `mkrootfs` require byte-exact UTF-8 canonical
+paths. ZIP archives ingested by the image builder require byte-exact UTF-8 canonical
 relative member paths; unsafe aliases or type-conflicting path graphs fail
 before VFS mutation. Unix ZIP symlinks retain their validated target payload
 and archive-declared ownership, including relative targets with parent

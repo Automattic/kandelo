@@ -505,6 +505,11 @@ that needs a libc function the program does not link.
 # clang's resource directory, as reported by `clang -print-resource-dir`,
 # the same three ways to /usr/lib/llvm/lib/clang/<major>, where Kandelo
 # installs it.
+
+# Builds for a Kandelo guest only (see "Default search directories"):
+-isystem /usr/local/include        # After the caller's -I and -isystem
+-nostdinc++                        # C++ only: the SDK names libc++'s
+-isystem <sysroot>/include/c++/v1  # headers itself, ahead of /usr/local
 ```
 
 The generic LLVM Wasm triple does not imply an operating system. The SDK
@@ -642,9 +647,10 @@ describe the wrong code. So the SDK holds that step back and inspects the
 linked module:
 
 - A module that imports `kernel.kernel_fork` (it can fork) keeps its
-  `kandelo.calltypes` section and is left as wasm-ld wrote it. It must be
-  fork-instrumented next; the instrumenter runs `wasm-opt -Os` itself after
-  instrumenting.
+  `kandelo.calltypes` section and reaches the fork instrumenter as wasm-ld
+  wrote it: in the same link inside Kandelo, and afterwards on the build
+  machine (see [Where instrumentation runs](#where-instrumentation-runs)).
+  The instrumenter runs `wasm-opt -Os` itself after instrumenting.
 - Any other module loses the section and then gets the `wasm-opt` command
   clang scheduled, plus `--skip-pass=constraint-analysis`.
 
@@ -697,6 +703,9 @@ directly bypasses the SDK driver.
 -Wl,--export=__kandelo_stack_overflow
 -Wl,--export=__tls_base            # Required for TLS
 -Wl,--export=__wasm_init_tls       # TLS initialization
+-L/usr/local/lib                   # Builds for a Kandelo guest only, after
+                                   # the caller's -L (see "Default search
+                                   # directories")
 ```
 
 Function pointers are function-table indices. Musl's `SIG_DFL`, `SIG_IGN`
@@ -804,7 +813,7 @@ The kernel accepts stacks of at least `MINSIGSTKSZ` (2 KiB).
 The SDK link step (`crates/stack-check`, called from `kandelo-cc`) inserts the
 check into programs that cannot fork. Fork-capable programs, and programs
 linked with raw clang against the Kandelo libc, get it when they are prepared
-(`scripts/run-wasm-fork-instrument.sh`). An assignment that already has the
+(`scripts/run-wasm-fork-instrument.sh`, or the link itself inside Kandelo). An assignment that already has the
 check keeps it, so a program that passes through both steps, such as every
 Rust binary the SDK's rustc links, has one check per assignment.
 Preparation also instruments some programs the link step guarded: one that
@@ -1122,6 +1131,10 @@ Executable builds also declare the process's pthread concurrency limit through t
 - Otherwise the SDK emits `-1`, so the host uses its configured default. The built-in default is 1024, an intentionally arbitrary high limit meant to avoid pthread availability problems for most programs now that slots are reserved on demand. Hosts can lower or raise it by creating the kernel worker with `defaultThreadSlots`.
 
 The count is a resource limit, not a static memory slab reservation. The host dynamically reserves each four-page pthread control slot when `pthread_create()` succeeds and reuses exited slots within the same process.
+
+### In-thread kernel syscalls (experimental)
+
+`--kandelo-direct-syscalls` compiles the SDK's syscall glue with `-DKANDELO_DIRECT_SYSCALLS`. The program then imports `kernel.kernel_direct_syscall` and offers eligible syscalls to an in-thread kernel before the channel. On a kernel without the `direct-entry` feature every call falls back to the channel, so the program runs on any host. Shipped kernels do not have the feature yet. See [in-thread kernel](in-thread-kernel.md).
 
 ### Flags silently ignored
 
@@ -1471,6 +1484,38 @@ This step is mandatory for fork-using programs. Do not use Binaryen Asyncify,
 do not tolerate missing instrumentation, and do not publish binaries that
 export legacy `asyncify_*` symbols.
 
+### Where instrumentation runs
+
+**Inside Kandelo,** the SDK instruments a fork-capable executable as it
+links it, so a build can link a program that forks and run it straight
+away, as `make` does with its test and helper programs. The result is the
+same bytes `wasm-fork-instrument program.wasm -o program.wasm` writes with
+its default options: the driver and that command run one library pipeline
+(`fork_instrument::pipeline::prepare_executable`). For the `wasm-opt` step
+the link runs the `wasm-opt` clang finds (`clang -print-prog-name=wasm-opt`;
+the guest SDK ships Binaryen's as `/usr/bin/wasm-opt`). A link the build
+machine runs for the guest ([Running SDK tools natively](#running-sdk-tools-natively))
+does the same in the native driver, to the same bytes. Shared modules, and
+executables that can load them, are also prepared at link inside Kandelo,
+with the settings a plugin host needs rather than the command's defaults
+(`prepare_dynamic_link` in `crates/kandelo-cc/src/driver.rs`; see
+[With dynamic loading](#with-dynamic-loading-dlopen)).
+
+`KANDELO_CC_DEFER_FORK_INSTRUMENTATION=1` leaves a fork-capable executable
+as wasm-ld wrote it instead, as the build machine's SDK does; the program
+cannot run until something instruments it. A value other than `1` or empty
+is an error. Package builds inside Kandelo set it
+([Building inside Kandelo](package-management.md#building-inside-kandelo)),
+because `install_local_binary` instruments their programs with the
+recipe's fork settings and needs raw programs for
+[fork optimization profiles](package-management.md#fork-optimization-profiles).
+
+**On the build machine,** the SDK leaves a fork-capable program as wasm-ld
+wrote it: a package recipe may run passes before instrumentation (local-root
+spills, shared-memory derivation, fork profiles), and `install_local_binary`
+instruments the result. Outside the package system, run the instrumenter
+yourself:
+
 ```bash
 # Compile normally
 wasm32posix-cc program.c -o program.wasm
@@ -1580,6 +1625,7 @@ script that runs `readelf` would conclude a program has no dependencies.
 | `WASM_POSIX_GLUE_DIR` | Override glue directory (default: `<repo>/libc/glue`) |
 | `WASM_POSIX_CALLTYPES_PLUGIN` | Use this prebuilt KandeloCallTypes plugin instead of building one; it must be built for the same compiler |
 | `WASM_POSIX_SDK_ROOT` | The SDK directory the native driver keeps its plugin cache and `config.site` in (default: the `sdk/` directory holding `.build/bin/kandelo-cc`) |
+| `KANDELO_CC_DEFER_FORK_INSTRUMENTATION` | `1`: a link inside Kandelo leaves a fork-capable executable uninstrumented, for the package installer (see [Where instrumentation runs](#where-instrumentation-runs)) |
 
 ## Go Programs
 
@@ -1676,8 +1722,9 @@ link layout, the compiler facts, and clang's post-link `wasm-opt` for
 modules that do not fork, which skips the same Binaryen pass (see
 **Links** above). Only toolchain discovery differs: inside
 Kandelo the driver uses the fixed `/usr` layout above (overridable with
-the same `WASM_POSIX_*` variables), and clang has the facts plugin
-compiled in (see [Compiler facts for fork instrumentation](#compiler-facts-for-fork-instrumentation)).
+the same `WASM_POSIX_*` variables), clang has the facts plugin
+compiled in (see [Compiler facts for fork instrumentation](#compiler-facts-for-fork-instrumentation)),
+and the driver searches the guest's `/usr/local` (below).
 `host/test/guest-sdk-equivalence.test.ts` builds one set of commands with
 both SDKs and requires identical bytes. The LLVM tools receive the normal
 host-side continuation instrumentation before packaging: their linked
@@ -1727,6 +1774,62 @@ host refuses a program whose digest differs from the running kernel's.
 A program built by an SDK that predates link-time stamping lacks the
 digest; the host still accepts it with a warning during the digest
 rollout.
+
+### Default search directories
+
+Inside Kandelo, `cc` and `c++` search `/usr/local/include` and
+`/usr/local/lib` without being asked, as compilers on macOS and Linux do,
+so a program builds against what `make install` or Homebrew put under
+`/usr/local` with no `-I` or `-L`. `/usr/local` is where Kandelo's locally
+installed software goes ([Filesystem layout](filesystem-layout.md)), and
+software installed there counts on the compiler finding it: Homebrew
+passes no `-I` or `-L` for its `/usr/local` prefix. The headers are system
+headers, as with `-isystem`, so warnings in them stay quiet.
+`cc -v -E -x c /dev/null` shows the order:
+
+```
+#include <...> search starts here:
+ /usr/local/include
+ /usr/lib/llvm/lib/clang/23/include
+ /usr/lib/kandelo/wasm32posix/sysroot/include
+End of search list.
+```
+
+The caller's `-I` and `-isystem` directories come first, and `-idirafter`
+directories last. For C++, libc++'s headers
+(`/usr/lib/kandelo/wasm32posix/sysroot/include/c++/v1`) come before
+`/usr/local/include`, as a Unix C++ compiler puts its library's headers
+first. The SDK names them itself, after `-nostdinc++`, because clang would
+otherwise search them after every `-isystem` directory. A link passes
+`-L/usr/local/lib` after the caller's `-L` directories, so wasm-ld searches
+it before the sysroot's `lib`.
+
+Libraries come from `/usr/local` first, as headers do, so a program's
+header and library come from the same install. macOS and Linux search
+`/usr/local/lib` after their own libraries, though they search
+`/usr/local/include` first, so a library installed in both places can
+compile against the `/usr/local` header and link the system's library.
+There, the dynamic loader, which chooses the library a program runs with,
+and Homebrew's keg-only formulae, which keep such libraries out of
+`/usr/local` on macOS, keep that from mattering. Kandelo links statically,
+so the library linked is the one the program runs, and Homebrew applies
+its macOS keg-only reasons only on macOS. On Kandelo, libxcrypt, for one,
+installs `crypt.h` and `libcrypt.a` into `/usr/local` beside the
+sysroot's own, and the two declare different `struct crypt_data` layouts.
+
+`-nostdinc` and `-nostdlibinc` leave out `/usr/local/include`, as they
+leave out clang's own directories. `-nostdlib` and `-nodefaultlibs` keep
+`/usr/local/lib`, as clang keeps the sysroot's `lib` with them: they leave
+out libraries, not directories. A caller who chooses the C++ headers
+(`-nostdinc++`, another `-stdlib=`, or `-stdlib++-isystem`) keeps clang's
+own handling of them. `cc -print-search-dirs` lists clang's own
+directories only, so it shows neither `/usr/local` directory.
+
+Only a build for Kandelo searches them: the driver inside Kandelo, and the
+build machine's driver when it [runs a guest's tool
+natively](#running-sdk-tools-natively), which searches the guest's
+`/usr/local`. A cross build on the build machine searches neither, and
+never the build machine's own `/usr/local`.
 
 DWARF from `-g` builds records clang's resource directory, which is
 `/usr/lib/llvm/lib/clang/23` here. The build machine's driver maps its own
@@ -2099,6 +2202,12 @@ delegation, when any of these is true:
 - The guest environment sets a toolchain location or search path
   (`WASM_POSIX_LLVM_DIR`, `WASM_POSIX_SYSROOT`, `CPATH`, `LIBRARY_PATH`,
   `COMPILER_PATH`, `CCC_*` and similar).
+- A compile or link would search the guest's `/usr/local/include` or
+  `/usr/local/lib` (see [Default search
+  directories](#default-search-directories)), which holds files, and
+  `/usr/local` is not on a host-backed mount. The guest's driver reports
+  which of the two hold files; an empty or missing one changes nothing a
+  compile finds, so the native tool leaves it out.
 
 Otherwise the native driver runs the tool with every guest path replaced by
 its host path, and the guest process becomes its proxy.
@@ -2108,8 +2217,10 @@ its host path, and the guest process becomes its proxy.
 A build that compiles against software installed in the guest's own disk
 names paths there: `-I/usr/local/include`, `-L/usr/local/lib`, or
 Homebrew's `/usr/local/Cellar/<formula>/<version>/include`. Those paths are
-not on a host-backed mount, so every such run stays in the guest. Serve the
-tree from the host instead, with `seedFromImage`:
+not on a host-backed mount, so every such run stays in the guest. Once
+`/usr/local/include` or `/usr/local/lib` holds files, so does every compile
+and link, since `cc` searches them unasked. Serve the tree from the host
+instead, with `seedFromImage`:
 
 ```ts
 extraMounts: [
@@ -2215,9 +2326,13 @@ umask, and with the guest's `RLIMIT_CPU` and `RLIMIT_FSIZE` where they are
 lower than the host's. They apply to the tool alone, not to the supervisor
 that relays its output; dependency files and preprocessed output that the
 supervisor rewrites after the tool ends are not held to `RLIMIT_FSIZE`. Its environment is built from the operator's, plus
-the guest's `SOURCE_DATE_EPOCH`, `TZ`, `LANG`, `LC_*`, `TERM` and
-`KANDELO_FICTIONS`. A host timeout that ends the guest process ends the
-native tool too.
+the guest's `SOURCE_DATE_EPOCH`, `TZ`, `LANG`, `LC_*`, `TERM`,
+`KANDELO_FICTIONS` and `KANDELO_CC_DEFER_FORK_INSTRUMENTATION`. The
+supervisor alone adds `KANDELO_CC_DELEGATED=1`, which makes the native
+driver link for the guest: it prepares a program for fork at link as the
+guest's driver does ([Where instrumentation runs](#where-instrumentation-runs)),
+where a cross build leaves that to the package installer. A host timeout
+that ends the guest process ends the native tool too.
 
 A compiler that a signal ends, for example SIGXFSZ when an object passes
 `ulimit -f`, fails with the same status either way, because the driver

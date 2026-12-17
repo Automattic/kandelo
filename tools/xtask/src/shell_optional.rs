@@ -56,7 +56,6 @@ pub(crate) struct OptionalPackage {
     pub(crate) id: String,
     pub(crate) resolver_path: String,
     pub(crate) mount_prefix: String,
-    pub(crate) required_member: String,
     pub(crate) requires: BTreeSet<String>,
 }
 
@@ -107,11 +106,9 @@ impl OptionalPackages {
                 || package.role != "lazy-archive"
                 || !flat_zip
                 || !package.mount_prefix.ends_with('/')
-                || [&package.resolver_path, &package.mount_prefix, &package.required_member]
+                || [&package.resolver_path, &package.mount_prefix]
                     .iter()
                     .any(|field| field.is_empty() || field.chars().any(char::is_whitespace))
-                || package.required_member.starts_with('/')
-                || package.required_member.contains(',')
             {
                 return Err(format!("invalid optional archive for {name}"));
             }
@@ -441,7 +438,7 @@ mod tests {
         format!(
             r#"{{"name": "{name}", "role": "lazy-archive", "id": "{name}",
                 "resolverPath": "programs/wasm32/{name}.zip", "mountPrefix": "/usr/",
-                "requiredMember": "bin/{name}", "requires": {requires:?}}}"#
+                "requires": {requires:?}}}"#
         )
     }
 
@@ -476,7 +473,7 @@ mod tests {
             format!(r#"{{"schema": 1, "packages": [{}]}}"#, entry("a", &["Not A Name"])),
             format!(r#"{{"schema": 1, "packages": [{}]}}"#, a.replace("lazy-archive", "eager")),
             format!(r#"{{"schema": 1, "packages": [{}]}}"#, a.replace("programs/wasm32/a.zip", "programs/a.zip")),
-            format!(r#"{{"schema": 1, "packages": [{}]}}"#, a.replace("bin/a", "/bin/a")),
+            format!(r#"{{"schema": 1, "packages": [{}]}}"#, a.replace(r#""requires""#, r#""requiredMember": "bin/a", "requires""#)),
             format!(r#"{{"schema": 1, "packages": [{}]}}"#, a.replace(r#""id": "a","#, "")),
             format!(r#"{{"schema": 1, "packages": [{a}], "groups": {{"g": []}}}}"#),
             format!(r#"{{"schema": 1, "packages": [{a}], "groups": {{"g": ["b"]}}}}"#),

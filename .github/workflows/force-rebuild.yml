@@ -86,7 +86,7 @@ on:
 # prepare-merge. The structural workflow contract test rejects drift between
 # these three declarations.
 env:
-  PACKAGE_STAGING_EXCLUSIONS: erlang-vfs,perl,perl-vfs,python-vfs,redis,texlive
+  PACKAGE_STAGING_EXCLUSIONS: perl,redis,texlive
 
 jobs:
   # ---------------------------------------------------------------------
@@ -754,7 +754,7 @@ jobs:
         # missing or stale archive visible instead of source-building an
         # unrelated registry root inside the test gate.
         env:
-          WASM_POSIX_FETCH_SKIP_PKGS: cpython erlang erlang-vfs perl perl-vfs python-vfs redis texlive
+          WASM_POSIX_FETCH_SKIP_PKGS: cpython erlang perl redis texlive
         run: |
           bash scripts/dev-shell.sh bash -c '
             set -euo pipefail

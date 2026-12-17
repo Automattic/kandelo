@@ -6,7 +6,7 @@ inputs = [
   "images/vfs/manifests/products/dinit.kandelo-manifest",
   "images/vfs/manifests/products/dinit",
   "tools/mkrootfs/src/validate.ts",
-  "tools/mkrootfs/src/manifest-files.ts",
+  "images/vfs/lib/manifest-entries.ts",
   "tools/mkrootfs/src/manifest.ts",
   "host/src/native-artifact-identity.ts",
   "packages/registry/web-stack-vfs",

@@ -117,6 +117,13 @@ shared kernel-host-only metadata into every instrumented package's cache key.
 - Missing instrumentation is a build/runtime error, not an optional feature
   loss. A fork-using program without complete `wpk_fork_*` exports cannot
   resume the child at the fork call site.
+- The SDK runs the instrumenter where nothing else would. A link inside
+  Kandelo, or one the build machine runs for a guest (SDK tool delegation),
+  instruments a fork-capable executable with the CLI's defaults through the
+  same library pipeline (`fork_instrument::pipeline`), so its output is the
+  bytes `wasm-fork-instrument` would write. The build machine's own links
+  leave instrumentation to `install_local_binary`. See
+  [Where instrumentation runs](sdk-guide.md#where-instrumentation-runs).
 - Every value needed after replay must be either activation-owned bytes in the
   linked continuation or the output of a versioned deterministic
   reconstruction recipe in the fresh child. Module globals and tables are
@@ -2987,8 +2994,8 @@ is a stress-fixture result rather than a general package-size estimate.
 
 Performance comparisons must use the fork-heavy benchmark suites with
 `npx tsx benchmarks/run.ts --rounds=3` on both the Node.js and browser hosts.
-The suites that exercise fork meaningfully are `wordpress`, `erlang-ring`,
-and `process-lifecycle`. Do not infer a regression percentage from the
+The suites that exercise fork meaningfully are `wordpress` and
+`process-lifecycle`. Do not infer a regression percentage from the
 structural costs above.
 
 For the concrete numbers landed by the Phase 7 rollout PR, see Task 15 of

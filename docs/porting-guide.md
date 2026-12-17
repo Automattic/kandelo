@@ -425,8 +425,7 @@ reference time; `fbdoom-docs` is a typical example.
 - For the shell, lock the docs dependency in
   `packages/registry/shell/package.toml` and declare its ZIP in
   `images/vfs/manifests/shell/shell.kandelo-manifest`. Use `lazy-archive` with
-  `package=` set to the producer, `base=/usr`, and `required=` naming a
-  shipped page. An existing runtime bundle may carry the pages when it owns
+  `package=` set to the producer and `base=/usr`. An existing runtime bundle may carry the pages when it owns
   those paths.
   Then add the docs package to `man-index`'s `depends_on` (see "The man-page
   index" below).

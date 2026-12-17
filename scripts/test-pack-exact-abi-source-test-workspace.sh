@@ -48,7 +48,8 @@ cat > "$SOURCE/scripts/build-rootfs.sh" <<'EOF'
 set -euo pipefail
 [ "${ROOTFS_SEALED_BUILD:-}" = 1 ]
 [ "${ROOTFS_SKIP_PACKAGE_RESOLVE:-}" = 1 ]
-grep -Fxq 'default_install = "eager"' "$ROOTFS_PACKAGES_CONFIG"
+[ "$#" -eq 2 ] && [ "$1" = --default-install ] && [ "$2" = eager ]
+[ -f "$ROOTFS_PACKAGES_CONFIG" ] && [ ! -s "$ROOTFS_PACKAGES_CONFIG" ]
 [ ! -e "$ROOTFS_PACKAGE_MANIFEST" ]
 mkdir -p "$(dirname "$ROOTFS_OUT")"
 printf 'protected-package-free-rootfs\n' > "$ROOTFS_OUT"

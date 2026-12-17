@@ -1,0 +1,109 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { expect, test } from "../playwright-test";
+import { resolveBinary } from "../../../host/src/binary-resolver";
+import { ABI_SYSCALLS } from "../../../host/src/generated/abi";
+import type { DirectSyscallCount } from "../../../host/src/kernel-protocol-shared";
+import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
+import { directEntryKernel } from "../../../host/test/support/direct-entry-kernel";
+import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
+import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures } from "./support/browser-memory-boundary";
+
+// The browser half of host/test/direct-syscall-glue.test.ts: a program built
+// with `--kandelo-direct-syscalls` runs its eligible syscalls in its own
+// Worker on a direct-entry kernel, and runs unchanged on an ordinary kernel.
+const probe = new URL("../../../host/test/fixtures/direct-syscall-probe.c", import.meta.url);
+const threadsProbe = new URL("../../../host/test/fixtures/direct-syscall-threads.c", import.meta.url);
+
+let fixture: ReturnType<typeof compileSdkFixture>;
+let threads: ReturnType<typeof compileSdkFixture>;
+let directKernel: Uint8Array;
+test.use({ serviceWorkers: "block" });
+test.beforeAll(() => {
+  test.setTimeout(600_000);
+  directKernel = directEntryKernel();
+  fixture = compileSdkFixture(probe, ["--kandelo-direct-syscalls"]);
+  threads = compileSdkFixture(threadsProbe, ["-pthread", "--kandelo-direct-syscalls"]);
+});
+test.afterAll(() => {
+  fixture?.cleanup();
+  threads?.cleanup();
+});
+
+function counted(counts: DirectSyscallCount[] | null, nr: number): DirectSyscallCount {
+  return counts?.find(count => count.nr === nr) ?? { nr, direct: 0, fallback: 0 };
+}
+
+for (const program of ["single-threaded", "threaded"] as const)
+for (const kind of ["direct-entry", "ordinary"] as const) {
+  test(`a ${program} direct-glue program on a ${kind} kernel`, async ({ page, baseURL }) => {
+    test.setTimeout(120_000);
+    const kernelBytes = kind === "direct-entry" ? directKernel : readFileSync(resolveBinary("kernel.wasm"));
+    const image = KandeloImageFs.create();
+    image.mkdir("/bin", 0o755);
+    image.mkdir("/tmp", 0o1777);
+    const programPath = program === "threaded" ? threads.programPath : fixture.programPath;
+    image.writeFile("/bin/probe", readFileSync(programPath), 0o755);
+    const imageBytes = await image.saveImage();
+    await page.route("**/__direct_kernel", route => route.fulfill({ body: Buffer.from(kernelBytes) }));
+    await page.route("**/__direct_image", route => route.fulfill({ body: Buffer.from(imageBytes) }));
+    const errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await installBrowserMemoryBoundaryProbe(page);
+    await page.goto(new URL("/trap-signal-test.html", baseURL).href);
+    const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+    try {
+      const result = await page.evaluate(async ({ url }) => {
+        const { BrowserKernel } = await import(/* @vite-ignore */ url);
+        const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
+        const kernel = new BrowserKernel({ kernelOwnedFs: true,
+          onStdout: (data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
+          onStderr: (data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
+          onHostDiagnostic: (value: unknown) => state.diagnostics.push(value),
+        });
+        (globalThis as any).__directProbe = { kernel, state };
+        await kernel.initFromImage({
+          kernelWasm: await (await fetch("/__direct_kernel")).arrayBuffer(),
+          vfsImage: new Uint8Array(await (await fetch("/__direct_image")).arrayBuffer()),
+        });
+        const child = await kernel.spawnFromVfs("/bin/probe", ["probe"], { uid: 1000, gid: 1000 });
+        const status = await child.exit;
+        const counts = await kernel.getDirectSyscallCounts();
+        await kernel.terminateProcess(child.pid, 0);
+        return { ...state, status, counts };
+      }, { url: new URL(`/@fs${module}`, baseURL).href });
+      expect(result.status, JSON.stringify(result)).toBe(0);
+      expect(result.stdout).toBe("ok\n");
+      expect(result.stderr).toBe("");
+      expect(result.diagnostics).toEqual([]);
+      if (kind === "ordinary") {
+        expect(result.counts).toBeNull();
+      } else {
+        const counts = result.counts as DirectSyscallCount[] | null;
+        expect(counts, "a direct-entry kernel reports its counters").not.toBeNull();
+        expect(counted(counts, ABI_SYSCALLS.Getpid)).toMatchObject({ fallback: 0 });
+        if (program === "threaded") {
+          // Four pthread Workers call getpid 1000 times; the ping-pong makes
+          // 400 reads and writes across threads.
+          expect(counted(counts, ABI_SYSCALLS.Getpid).direct).toBeGreaterThanOrEqual(4001);
+          for (const nr of [ABI_SYSCALLS.Read, ABI_SYSCALLS.Write]) {
+            expect(counted(counts, nr).direct, `syscall ${nr}: ${JSON.stringify(counts)}`).toBeGreaterThanOrEqual(400);
+          }
+        } else {
+          expect(counted(counts, ABI_SYSCALLS.Getpid).direct).toBeGreaterThanOrEqual(101);
+          for (const nr of [ABI_SYSCALLS.Read, ABI_SYSCALLS.Write]) {
+            expect(counted(counts, nr).direct, `syscall ${nr}: ${JSON.stringify(counts)}`).toBeGreaterThanOrEqual(50);
+          }
+          for (const nr of [ABI_SYSCALLS.Open, ABI_SYSCALLS.Llseek, ABI_SYSCALLS.Fstat, ABI_SYSCALLS.Close]) {
+            expect(counted(counts, nr), `syscall ${nr}: ${JSON.stringify(counts)}`).toMatchObject({ fallback: 0 });
+            expect(counted(counts, nr).direct, `syscall ${nr}: ${JSON.stringify(counts)}`).toBeGreaterThanOrEqual(1);
+          }
+        }
+      }
+    } finally {
+      await page.evaluate(async () => { await (globalThis as any).__directProbe?.kernel.destroy(); });
+    }
+    expect(errors).toEqual([]);
+    expect(await memoryBoundaryFailures(page)).toEqual([]);
+  });
+}

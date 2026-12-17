@@ -1,12 +1,9 @@
 import type { BrowserKernel } from "@host/browser-kernel-host";
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
+import { formatErrorSummary } from "@host/host-diagnostic";
 
 export class UnconfirmedPersistentKernelQuiescence extends Error {
   constructor(readonly kernel: BrowserKernel, options?: ErrorOptions) {
-    const detail = options?.cause === undefined ? "" : `: ${errorMessage(options.cause)}`;
+    const detail = options?.cause === undefined ? "" : `: ${formatErrorSummary(options.cause)}`;
     super(`persistent kernel storage quiescence is unconfirmed; computer remains locked${detail}`, options);
   }
 }
@@ -37,7 +34,7 @@ export async function withPersistentKernelCleanup<Result>(
       if (!operationFailed) throw cleanupError;
       const failures = new AggregateError(
         [operationError, cleanupError],
-        `persistent kernel operation failed: ${errorMessage(operationError)}; cleanup failed: ${errorMessage(cleanupError)}`,
+        `persistent kernel operation failed: ${formatErrorSummary(operationError)}; cleanup failed: ${formatErrorSummary(cleanupError)}`,
       );
       if (cleanupError instanceof UnconfirmedPersistentKernelQuiescence) {
         throw new UnconfirmedPersistentKernelQuiescence(cleanupError.kernel, { cause: failures });

@@ -429,7 +429,7 @@ expected_ledger="$TMP_ROOT/expected-ledger.json"
 "$XTASK" staging-reuse expected \
   --registry "$REPO_ROOT/packages/registry" \
   --expected-abi "$ABI" \
-  --exclude cpython,erlang,erlang-vfs,perl,perl-vfs,python-vfs,redis,texlive \
+  --exclude cpython,erlang,perl,redis,texlive \
   --output "$expected_ledger"
 validated_source="$TMP_ROOT/validated-source"
 bash "$VALIDATE_RELEASE_SCRIPT" \

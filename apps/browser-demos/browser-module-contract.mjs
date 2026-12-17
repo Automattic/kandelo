@@ -43,12 +43,16 @@ export const browserPagesVfsProductsModuleSpecifier =
 export const browserPartialImageModuleSpecifier = "virtual:kandelo-partial-image";
 
 export const browserTerminalFontsModuleSpecifier = "virtual:kandelo-terminal-fonts";
+export const browserMariadbWritableLayoutModuleSpecifier =
+  "virtual:kandelo-mariadb-writable-layout";
 
 // These Vite data modules require no Kandelo package artifact. Partial-image
-// metadata is optional in production, and terminal fonts come from npm.
+// metadata is optional in production, terminal fonts come from npm, and the
+// MariaDB writable layout is read from a source manifest at build time.
 export const browserNonArtifactDataModules = Object.freeze([
   browserPartialImageModuleSpecifier,
   browserTerminalFontsModuleSpecifier,
+  browserMariadbWritableLayoutModuleSpecifier,
 ]);
 
 export const browserVirtualModuleCapabilities = Object.freeze({

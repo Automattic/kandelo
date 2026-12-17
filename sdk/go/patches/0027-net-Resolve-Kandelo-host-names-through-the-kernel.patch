@@ -1,0 +1,178 @@
+net: Resolve Kandelo host names through the kernel
+
+diff --git a/src/net/cgo_kandelo.go b/src/net/cgo_kandelo.go
+new file mode 100644
+index 00000000..2b96850b
+--- /dev/null
++++ b/src/net/cgo_kandelo.go
+@@ -0,0 +1,138 @@
++// Copyright 2026 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++//go:build kandelo && !netgo
++
++package net
++
++import (
++	"context"
++	"syscall"
++	"unsafe"
++)
++
++// Kandelo's system resolver is its kernel. Kandelo's libc sends a host name
++// to the kernel with the private SYS_getaddrinfo syscall, and the kernel asks
++// the host's network backend for one IPv4 address. Kandelo's network carries
++// no UDP route to a name server, so Go's DNS client cannot replace it. As on
++// Darwin, these "cgo" resolver functions reach the system resolver without
++// cgo, and goosPrefersCgo selects them.
++
++// cgoAvailable reports that the system resolver functions are present.
++const cgoAvailable = true
++
++// sysGetaddrinfo is Kandelo's private syscall number for host name lookup.
++// It must match __NR_getaddrinfo in Kandelo's musl <bits/syscall.h>.
++const sysGetaddrinfo = 140
++
++// kernelLookupIPv4 resolves name, which is neither empty, an IP literal nor
++// "localhost", to the one IPv4 address the kernel reports.
++func kernelLookupIPv4(name string) (IP, error) {
++	cname, err := syscall.BytePtrFromString(name)
++	if err != nil {
++		return nil, newDNSError(errNoSuchHost, name, "")
++	}
++	var addr [4]byte
++	n, _, errno := syscall.Syscall(sysGetaddrinfo, uintptr(unsafe.Pointer(cname)), uintptr(unsafe.Pointer(&addr[0])), 0)
++	switch {
++	case errno == syscall.ENOENT:
++		return nil, newDNSError(errNoSuchHost, name, "")
++	case errno != 0:
++		return nil, &DNSError{Err: errno.Error(), Name: name, IsTemporary: errno.Temporary()}
++	case n < 4:
++		return nil, &DNSError{Err: "short address from the kernel resolver", Name: name}
++	}
++	return IPv4(addr[0], addr[1], addr[2], addr[3]), nil
++}
++
++func cgoLookupIP(ctx context.Context, network, name string) ([]IPAddr, error) {
++	return doBlockingWithCtx(ctx, name, func() ([]IPAddr, error) {
++		// Like Kandelo's libc, answer "localhost" with the loopback
++		// addresses and ask the kernel for any other name.
++		if name == "localhost" {
++			var addrs []IPAddr
++			if network != "ip6" {
++				addrs = append(addrs, IPAddr{IP: IPv4(127, 0, 0, 1)})
++			}
++			if network != "ip4" {
++				addrs = append(addrs, IPAddr{IP: IPv6loopback})
++			}
++			return addrs, nil
++		}
++		// The kernel resolver returns IPv4 addresses only.
++		if network == "ip6" {
++			return nil, newDNSError(errNoSuchHost, name, "")
++		}
++		ip, err := kernelLookupIPv4(name)
++		if err != nil {
++			return nil, err
++		}
++		return []IPAddr{{IP: ip}}, nil
++	})
++}
++
++func cgoLookupHost(ctx context.Context, name string) ([]string, error) {
++	addrs, err := cgoLookupIP(ctx, "ip", name)
++	if err != nil {
++		return nil, err
++	}
++	hosts := make([]string, 0, len(addrs))
++	for _, addr := range addrs {
++		hosts = append(hosts, addr.String())
++	}
++	return hosts, nil
++}
++
++// cgoLookupCNAME reports the name itself, as Kandelo's libc reports it for
++// AI_CANONNAME: the kernel resolver does not return canonical names.
++func cgoLookupCNAME(ctx context.Context, name string) (string, error) {
++	if _, err := cgoLookupIP(ctx, "ip", name); err != nil {
++		return "", err
++	}
++	return absDomainName(name), nil
++}
++
++// Port numbers come from /etc/services, as in Kandelo's libc.
++func cgoLookupPort(ctx context.Context, network, service string) (int, error) {
++	return goLookupPort(network, service)
++}
++
++// The kernel resolver has no reverse lookup. Answer from /etc/hosts.
++func cgoLookupPTR(ctx context.Context, addr string) ([]string, error) {
++	if names := lookupStaticAddr(addr); len(names) > 0 {
++		return names, nil
++	}
++	return nil, newDNSError(errNoSuchHost, addr, "")
++}
++
++// doBlockingWithCtx executes a blocking lookup in a separate goroutine when
++// the context is cancellable, as cgo_unix.go does for libc's resolver.
++func doBlockingWithCtx[T any](ctx context.Context, lookupName string, blocking func() (T, error)) (T, error) {
++	if err := acquireThread(ctx); err != nil {
++		var zero T
++		return zero, newDNSError(mapErr(err), lookupName, "")
++	}
++	if ctx.Done() == nil {
++		defer releaseThread()
++		return blocking()
++	}
++	type result struct {
++		res T
++		err error
++	}
++	res := make(chan result, 1)
++	go func() {
++		defer releaseThread()
++		var r result
++		r.res, r.err = blocking()
++		res <- r
++	}()
++	select {
++	case r := <-res:
++		return r.res, r.err
++	case <-ctx.Done():
++		var zero T
++		return zero, newDNSError(mapErr(ctx.Err()), lookupName, "")
++	}
++}
+diff --git a/src/net/cgo_stub.go b/src/net/cgo_stub.go
+index a0290a87..fc373cc7 100644
+--- a/src/net/cgo_stub.go
++++ b/src/net/cgo_stub.go
+@@ -8,8 +8,10 @@
+ // - on a Unix system without the cgo resolver functions
+ //   (Darwin always provides the cgo functions, in cgo_unix_syscall.go)
+ // - on wasip1, where cgo is never available
++// - on Kandelo with the netgo build tag (cgo_kandelo.go otherwise provides
++//   the system resolver)
+ 
+-//go:build (netgo && unix) || (unix && !cgo && !darwin) || js || wasip1 || kandelo
++//go:build (netgo && unix) || (unix && !cgo && !darwin && !kandelo) || js || wasip1
+ 
+ package net
+ 
+diff --git a/src/net/conf.go b/src/net/conf.go
+index 92c5618d..17f5cf64 100644
+--- a/src/net/conf.go
++++ b/src/net/conf.go
+@@ -185,6 +185,11 @@ func goosPrefersCgo() bool {
+ 	case "android":
+ 		return true
+ 
++	// Kandelo resolves names in its kernel, and its network has no
++	// UDP route to a name server.
++	case "kandelo":
++		return true
++
+ 	default:
+ 		return false
+ 	}

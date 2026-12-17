@@ -31,12 +31,12 @@ wasm-artifact = { path = "../wasm-artifact" }
 
 wasm-local-root-spill = { path = "../wasm-local-root-spill" }
 
-[target.'cfg(target_os = "kandelo")'.dependencies]
+# A link for a Kandelo guest prepares its program for fork in process: the
+# guest's own driver, and the build machine's when it serves a delegated
+# guest call (driver.rs, `LinkTarget`). Both builds need the instrumenter.
 fork-instrument = { path = "../fork-instrument" }
 wasm-posix-program-abi = { path = "../program-abi" }
 
 [dev-dependencies]
-# The fork instrumenter is the reader of the code-hash section this driver
-# writes; the tests check the instrumenter accepts it.
-fork-instrument = { path = "../fork-instrument" }
+wasmparser = "0.247"
 wat = "1"

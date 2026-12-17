@@ -7,7 +7,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { createCentralizedKernelWorkerTestDouble } from '../src/kernel-worker';
 import { installKernelWorkerTestScratch, emptyProcessTimerCleanup } from './kernel-worker-test-scratch';
-import { ABI_SYSCALLS, HOST_INTERCEPTED_SYSCALLS, PROCESS_STATE_EXITED, CH_STATUS, CH_SYSCALL, CH_ARGS, CH_ARG_SIZE, CH_RETURN, CH_ERRNO, CH_SIG_SIGNUM, CH_SIG_FLAGS, CH_SIG_SI_CODE, CH_REQUEST_FLAGS, CHANNEL_STATUS_PENDING, CHANNEL_STATUS_COMPLETE, KERNEL_WAIT_PARKED_ERRNO, WAIT_COMPLETION_FIELDS, WAIT_COMPLETION_FLAGS, WAKEUP_EVENT_FIELDS, WAKEUP_EVENT_TYPES } from '../src/generated/abi';
+import { ABI_SYSCALLS, HOST_INTERCEPTED_SYSCALLS, IMAGE_REQUEST_CURRENT, IMAGE_REQUEST_EXEC_RETIRED, PROCESS_STATE_EXITED, CH_STATUS, CH_SYSCALL, CH_ARGS, CH_ARG_SIZE, CH_RETURN, CH_ERRNO, CH_SIG_SIGNUM, CH_SIG_FLAGS, CH_SIG_SI_CODE, CH_REQUEST_FLAGS, CHANNEL_STATUS_PENDING, CHANNEL_STATUS_COMPLETE, KERNEL_WAIT_PARKED_ERRNO, WAIT_COMPLETION_FIELDS, WAIT_COMPLETION_FLAGS, WAKEUP_EVENT_FIELDS, WAKEUP_EVENT_TYPES } from '../src/generated/abi';
 import { EXEC_RETIRE_SIGNAL_CODE, EXIT_RETIRE_SIGNAL_CODE } from '../src/worker-protocol';
 afterEach(() => vi.restoreAllMocks());
 function harness(width: 4 | 8, cleanupResult: {
@@ -20,6 +20,7 @@ function harness(width: 4 | 8, cleanupResult: {
     let queued = false, wakeQueued = false, drainCount = 0, dequeued = 0, dispatches = 0, cancelled = 0, completionFlags = 0, execGeneration = 1n, exited = false, cancelMarker = -1, drainedFlags = -1;
     const exports: Record<string, any> = {
         kernel_get_process_exec_generation: (_pid: number, p: number | bigint) => { new DataView(kernelMemory.buffer).setBigUint64(Number(p), execGeneration, true); return 8; },
+        kernel_image_request: (_pid: number, generation: bigint) => generation < execGeneration ? IMAGE_REQUEST_EXEC_RETIRED : generation === execGeneration ? IMAGE_REQUEST_CURRENT : -3,
         kernel_get_process_state: () => exited ? PROCESS_STATE_EXITED : 0, kernel_get_process_exit_signal: () => exited ? 0 : -1, kernel_get_process_exit_status: () => exited ? 137 : -1,
         kernel_commit_process_exit: (status: number) => { exited = true; return status & 0xff; },
         kernel_get_parent_pid: () => 0,

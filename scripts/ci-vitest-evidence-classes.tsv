@@ -88,6 +88,7 @@ host/test/destroy-progress-subscription.test.ts	prepared-product
 host/test/dev-cors-proxy.test.ts	source-only
 host/test/dev-fd-stat.test.ts	prepared-product
 host/test/dinit-image-helpers.test.ts	prepared-product
+host/test/direct-syscall-glue.test.ts	prepared-product
 host/test/directory-mutation.test.ts	prepared-product
 host/test/dlopen-e2e.test.ts	prepared-product
 host/test/dlopen-host-imports.test.ts	source-only
@@ -124,6 +125,7 @@ host/test/exec-lazy-archive-binary.test.ts	prepared-product
 host/test/exec-memory-refusal.test.ts	prepared-product
 host/test/exec-retirement-marker.test.ts	source-only
 host/test/exec-state-tracking.test.ts	prepared-product
+host/test/exec-while-thread-runs.test.ts	prepared-product
 host/test/exec.test.ts	prepared-product
 host/test/extended-shell-image.test.ts	prepared-product
 host/test/fchmodat-gnulib-probe.test.ts	prepared-product
@@ -757,6 +759,7 @@ packages/registry/ruby/test/fibers.test.ts	prepared-product
 packages/registry/ruby/test/posix-spawn.test.ts	prepared-product
 packages/registry/sdl2/test/runtime.test.ts	prepared-product
 packages/registry/sed/test/sed.test.ts	prepared-product
+packages/registry/skopeo/test/skopeo.test.ts	prepared-product
 packages/registry/spidermonkey/test/spidermonkey-node-compat.test.ts	prepared-product
 packages/registry/spidermonkey/test/spidermonkey-node-parity.test.ts	prepared-product
 packages/registry/spidermonkey/test/spidermonkey-tls-source.test.ts	source-only
@@ -802,6 +805,7 @@ tests/package-system/program-resolver-literals.test.ts	prepared-product
 tests/package-system/qtbase-package.test.ts	source-only
 tests/package-system/qtdeclarative-package.test.ts	source-only
 tests/package-system/resolve-binary.test.ts	prepared-product
+tests/package-system/rootfs-package-contents.test.ts	source-only
 tests/package-system/rootfs-package-manifest.test.ts	prepared-product
 tests/package-system/rootfs-verified-source-contract.test.ts	prepared-product
 tests/package-system/scummvm-play-download.test.ts	source-only

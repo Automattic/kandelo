@@ -310,6 +310,60 @@ pub mod fork_contract {
     pub const MODE_VFORK: u32 = Mode::Vfork as u32;
 }
 
+/// The in-thread kernel's `kernel.kernel_direct_syscall` import: which
+/// syscalls libc offers it and what it answers. The kernel decides each call's
+/// eligibility; libc skips the import for any syscall not listed here, since
+/// the kernel would refuse it. Projected into `abi_constants.h` and the host's
+/// generated ABI module so libc, the kernel and both hosts share one list.
+pub mod direct_entry {
+    use super::Syscall;
+
+    /// The result is in the caller's channel.
+    pub const DONE: i32 = 0;
+    /// Not run, with no side effect: libc sends the request on the channel.
+    /// Distinct from every negated errno.
+    pub const FALLBACK: i32 = 1;
+    /// The call ended the process (a default signal action). The kernel
+    /// Worker completes termination; libc parks the thread until its Worker
+    /// is retired.
+    pub const EXITED: i32 = 2;
+
+    /// The syscall numbers the direct entry may run, before any per-call
+    /// check.
+    pub const SYSCALLS: [u32; 16] = [
+        Syscall::Getpid as u32,
+        Syscall::Getppid as u32,
+        Syscall::ClockGettime as u32,
+        Syscall::Fstat as u32,
+        Syscall::Stat as u32,
+        Syscall::Lstat as u32,
+        Syscall::Fstatat as u32,
+        Syscall::Open as u32,
+        Syscall::Openat as u32,
+        Syscall::Close as u32,
+        Syscall::Read as u32,
+        Syscall::Write as u32,
+        Syscall::Pread as u32,
+        Syscall::Pwrite as u32,
+        Syscall::Seek as u32,
+        // musl's lseek uses _llseek wherever the arch defines it, as both
+        // Kandelo arches do.
+        crate::abi::extended_syscalls::SYS_LLSEEK,
+    ];
+
+    /// Whether `nr` is one of [`SYSCALLS`].
+    pub const fn offered(nr: u32) -> bool {
+        let mut i = 0;
+        while i < SYSCALLS.len() {
+            if SYSCALLS[i] == nr {
+                return true;
+            }
+            i += 1;
+        }
+        false
+    }
+}
+
 /// Packed host/kernel wire layout for one process-table snapshot record.
 ///
 /// This record is not a native Rust or C structure: the `u64` field is
@@ -2594,13 +2648,23 @@ pub mod abi {
     ///     exports with which a host made and ended a group itself:
     ///     `kernel_memory_group_configure`, `_create`, `_seal`, `_remove`,
     ///     `_storage_create`, `_storage_drop` and `_storage_sweep`.
-    /// 59: break grouped copy-on-write pages through extension request
+    /// 59: the kernel decides what a request from an image exec replaced
+    ///     means (`kernel_image_request`). The host delivers every request
+    ///     it observes on such an image's channels, including ones
+    ///     published after the commit, until that image's Workers stop.
+    /// 60: break grouped copy-on-write pages through extension request
     ///     `MEMORY_GROUP_BREAK_COW_V1` (608).
-    /// 60: transport asynchronous signal safepoints and real timer wakeups.
-    pub const HOST_ADAPTER_VERSION: u32 = 60;
+    /// 61: transport asynchronous signal safepoints and real timer wakeups.
+    pub const HOST_ADAPTER_VERSION: u32 = 61;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
+    /// `kernel_image_request`: the channel belongs to the process's current
+    /// image, so the request dispatches normally.
+    pub const IMAGE_REQUEST_CURRENT: i32 = 0;
+    /// `kernel_image_request`: exec replaced the channel's image. The host
+    /// answers the request with the exec retirement marker.
+    pub const IMAGE_REQUEST_EXEC_RETIRED: i32 = 1;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;
@@ -2793,6 +2857,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_has_sa_nocldstop"),
         HostAdapterKernelExport::required("kernel_host_adapter_manifest_len"),
         HostAdapterKernelExport::required("kernel_host_adapter_manifest_ptr"),
+        HostAdapterKernelExport::required("kernel_image_request"),
         HostAdapterKernelExport::required("kernel_initial_exec_commit"),
         HostAdapterKernelExport::required("kernel_install_host_stdin_pipe"),
         HostAdapterKernelExport::required("kernel_ipc_shm_lookup_mapping_for_task"),

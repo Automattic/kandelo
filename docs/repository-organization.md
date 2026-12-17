@@ -25,7 +25,7 @@ Kandelo is organized as a kernel-first monorepo. The kernel and host runtimes ar
 | `images/vfs/products/` | Canonical VFS product manifests and generated catalog | Pages/test placement and software recipe facts |
 | `apps/browser-demos/pages/kandelo/kernel-host/pages-vfs-products.toml` | Pages-owned VFS product selection | VFS product definitions |
 | `tests/vfs-products.toml` | Test-owned VFS product selection and applicability | VFS product definitions |
-| `tools/` | Repo automation such as `xtask` and `mkrootfs` | Product runtime code |
+| `tools/` | Repo automation such as `xtask` | Product runtime code |
 | `sdk/` | Cross-compilation wrapper CLI and SDK support code | Runtime host implementation |
 | `libc/` | musl submodule, musl overlay, syscall glue | General package registry |
 | `changelog.d/` | Pending reader-facing change fragments | Commit history or release artifacts |

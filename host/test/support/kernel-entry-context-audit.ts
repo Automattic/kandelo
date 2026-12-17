@@ -86,6 +86,9 @@ interface MethodInfo extends ScopeScan {
 const ROOT_INGRESS_METHODS = new Map([
   ["#runImmediateKernelEntry", 1],
   ["#runOrDeferKernelEntry", 1],
+  // Same canonical construction as #runOrDeferKernelEntry, in run-or-reject
+  // mode: it never retains the operation, so callers may retry it.
+  ["#runKernelEntryNowOrReject", 1],
   ["#runOrDeferChannelKernelEntry", 2],
   ["#runOrDeferAllocatedCloneCompletionKernelEntry", 2],
   ["#runOrDeferAllocatedForkCompletionKernelEntry", 2],
@@ -551,6 +554,7 @@ export function auditKernelEntryContext(
   };
   const canonicalConstructionOwners = new Map([
     ["CentralizedKernelWorker.#runOrDeferKernelEntry", "runOrDeferVoidIngress"],
+    ["CentralizedKernelWorker.#runKernelEntryNowOrReject", "runOrDeferVoidIngress"],
     ["CentralizedKernelWorker.#runImmediateKernelEntry", "runImmediateVoidIngress"],
     ["CentralizedKernelWorker.#runOrDeferAllocatedCloneCompletionKernelEntry", "runOrDeferVoidIngress"],
     ["CentralizedKernelWorker.#runOrDeferAllocatedForkCompletionKernelEntry", "runOrDeferVoidIngress"],

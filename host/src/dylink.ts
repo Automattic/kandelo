@@ -304,7 +304,10 @@ export function dylinkActivationOwnerRole(
 ): "forking" | "non-forking" | undefined {
   if (forkInstrumentRoleAvailable(claim, FORK_CAP_DYLINK_MAIN)) return "forking";
   if (!hasForkInstrumentation) return undefined;
-  const importsForkEntry = WebAssembly.Module.imports(module).some((imp) =>
+  // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] Every
+  // fork-instrumented program imports an anyref table that affected
+  // JavaScriptCore builds cannot reflect; answer from the registered bytes.
+  const importsForkEntry = wasmModuleImports(module).some((imp) =>
     imp.module === "kernel" && imp.name === "kernel_fork" && imp.kind === "function"
   );
   return importsForkEntry ? undefined : "non-forking";
@@ -329,7 +332,9 @@ export function dylinkRefusesMapping(
   hasForkInstrumentation: boolean,
 ): boolean {
   if (hasForkInstrumentation) return false;
-  return WebAssembly.Module.imports(module).some((imp) =>
+  // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] Read the
+  // registered imports, as dylinkActivationOwnerRole does.
+  return wasmModuleImports(module).some((imp) =>
     imp.module === "kernel" && imp.name === "kernel_clone" && imp.kind === "function"
   );
 }

@@ -134,7 +134,7 @@ export function validateAndPlanArchives(
   for (const { archive, zipEntries } of bundles) {
     const base = archiveBasePrefix(archive);
     const members = zipEntries.map((entry) => planMember(archive, base, entry));
-    requireArchiveMembers(archive, zipEntries, archive.url);
+    requireArchiveContent(zipEntries, archive.url);
     membersByArchive.set(archive, members);
     skipByArchive.set(archive, new Set());
 
@@ -223,13 +223,10 @@ export function validateAndPlanArchives(
   return { membersByArchive, skipByArchive, warnings };
 }
 
-export function requireArchiveMembers(archive: ManifestArchive, entries: ZipEntry[], context: string): void {
-  for (const member of archive.requiredMembers ?? []) {
-    const matches = entries.filter(entry =>
-      entry.fileName === member && !entry.isDirectory && !entry.isSymlink);
-    if (matches.length !== 1) {
-      throw new Error(`${context} must contain exactly one regular member ${member}; found ${matches.length}`);
-    }
+/** An archive that installs only directories is a packaging mistake. */
+export function requireArchiveContent(entries: ZipEntry[], context: string): void {
+  if (!entries.some(entry => !entry.isDirectory)) {
+    throw new Error(`${context} contains no files or symlinks`);
   }
 }
 
@@ -311,8 +308,6 @@ function nodeTypeName(node: ManifestNode): string {
     case "d": return "directory";
     case "f": return "file";
     case "l": return "symlink";
-    case "c": return "character device";
-    case "b": return "block device";
   }
 }
 

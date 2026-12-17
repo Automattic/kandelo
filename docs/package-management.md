@@ -336,7 +336,11 @@ The base rootfs composes the repository's `rootfs.kandelo-manifest` and
 record lazy addresses, sizes, digests, and original-program companions in a
 build-local fragment. It passes the base manifest and that fragment to
 `xtask vfs-image build`. Both commands run in the resolver's own executable.
-Standalone `mkrootfs` builds can use custom manifests. The shell recipe
+A direct `scripts/build-rootfs.sh` run uses the same two commands, but asks
+the repository's binary resolver which file serves each output
+(`scripts/resolve-rootfs-package-sources.mjs`) and passes those paths to
+`prepare-rootfs --sources`. The package list is always a manifest fragment;
+the earlier TOML package configuration is no longer read. The shell recipe
 uses `xtask vfs-image build-shell` to extend the resolved rootfs artifact
 and preserve its kernel ABI. The same command accepts the package selection
 for a partial shell.
@@ -345,7 +349,7 @@ The shell's ordered sections live in
 `images/vfs/manifests/shell/shell.kandelo-manifest`. Use
 `artifact=` and `package=` on files and `target=` on symlinks. Add
 `lazy_url=` to defer a file. Use `archive` for resident ZIP contents and
-`lazy-archive` with `required=` for a deferred bundle. Deferred bundle
+`lazy-archive` for a deferred bundle. Deferred bundle
 registration records the size and digest from the built package output,
 which both hosts verify when downloading it. Keep locked dependency versions in
 `packages/registry/shell/package.toml`. The shell checks the recipe graph
@@ -1587,12 +1591,6 @@ supported. The package recipe must test the exact runtime through `erlexec` in
 both the generic Node and Chromium runners, and the Node proof must require the
 fork descendant rather than accepting output as a proxy for process exit.
 
-The disabled legacy `erlang-vfs` compatibility recipe consumes `erlang`'s
-declared runtime archive through the resolver; it does not read a
-recipe-directory install tree or user cache. Its opt-in VFS image copies the
-complete archive under `/usr/lib/erlang`, preserves executable modes,
-and includes ABI metadata. Staging does not publish that image.
-
 ### `arches`
 
 `arches = ["wasm32", "wasm64"]` declares which target architectures
@@ -1931,13 +1929,15 @@ immutable originals before executable links, retaining scalar/package layouts
 and revalidating originals before each executable mutation. Default asset
 collection binds original paths to the same selected executable generation;
 missing executables cannot bypass that binding through literal-path fallback.
-The rootfs manifest generator also consumes these dependency bindings, either
+`xtask vfs-image prepare-rootfs` also consumes these dependency bindings, either
 through the inherited variable or explicit `--original-inputs` argument
-(`ROOTFS_ORIGINAL_INPUTS` for `build-rootfs.sh`). Both eager and lazy programs
-retain readonly lazy originals; unrelated data files remain ordinary data.
-Standalone selected SourceOnly trees consult their recorded declarations even
-if a program's original reference was stripped. An opaque resolved-output map
-without local prepared bytes cannot be combined with original bindings yet.
+(`ROOTFS_ORIGINAL_INPUTS` for `build-rootfs.sh`). Without either, a direct
+rootfs build asks the binary resolver for each output's original and passes
+what it finds in the same format; Rust checks every binding against the
+program's own reference. Both eager and lazy programs retain readonly lazy
+originals; unrelated data files remain ordinary data. Standalone selected
+SourceOnly trees consult their recorded declarations even if a program's
+original reference was stripped.
 Generated references must round-trip through the image-owned lazy grammar;
 unsupported original names are refused before registration, including literal
 percent escapes that would otherwise name a different file after decoding.
@@ -2290,7 +2290,12 @@ The contract:
   runner refuses them.
 - The command runs as root with an exact environment: `PATH=/usr/bin:/bin`,
   `HOME=/build/.home`, `TMPDIR=/build/.tmp`, `LC_ALL=C`, `TZ=UTC0`,
-  `SOURCE_DATE_EPOCH`, and any `--env` additions. `--env` cannot replace those.
+  `SOURCE_DATE_EPOCH`, `KANDELO_CC_DEFER_FORK_INSTRUMENTATION=1`, and any
+  `--env` additions. `--env` cannot replace those. The last keeps every
+  fork-capable program the build links as wasm-ld wrote it, as the cross SDK
+  does, so `install_local_binary` instruments it with the recipe's fork
+  settings. A program the build links and runs during the build therefore
+  cannot fork (see [Where instrumentation runs](sdk-guide.md#where-instrumentation-runs)).
 - Files the guest creates reach the host as mode `0600`; the guest's `chmod`
   is not persisted to the host. Set output modes on the host while installing.
   A program the build links can still be run in the same command, because the

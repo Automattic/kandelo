@@ -10,7 +10,7 @@ import {
 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { loadManifestFile } from "../../tools/mkrootfs/src/manifest-files";
+import { manifestEntries } from "../../images/vfs/lib/manifest-entries";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const packages = discoverVfsImagePackages();
@@ -86,11 +86,11 @@ describe("package build input import closure", () => {
     expect(lampManifest).toContain("# @include wordpress-source.kandelo-manifest#core");
 
     const manifest = join(repoRoot, "images/vfs/manifests/products/wordpress-source.kandelo-manifest");
-    expect(loadManifestFile(manifest, "core")).toContainEqual(expect.objectContaining({
+    expect(manifestEntries(manifest, "core")).toContainEqual(expect.objectContaining({
       artifact: "wordpress-source",
       treeExclude: expect.arrayContaining(["wp-content/plugins/sqlite-database-integration"]),
     }));
-    expect(loadManifestFile(manifest, "sqlite")).toContainEqual(expect.objectContaining({
+    expect(manifestEntries(manifest, "sqlite")).toContainEqual(expect.objectContaining({
       artifact: "sqlite-source",
       package: "wordpress-sqlite-integration-source",
     }));
@@ -226,7 +226,7 @@ describe("package build input import closure", () => {
       );
       expect(revision).toBeGreaterThanOrEqual(minimumRevision);
       const image = packageName === "mariadb-vfs" ? "mariadb" : packageName;
-      const entries = loadManifestFile(
+      const entries = manifestEntries(
         join(repoRoot, "images/vfs/manifests/products", `${image}.kandelo-manifest`), "commands",
       );
       expect(entries).toContainEqual(expect.objectContaining({

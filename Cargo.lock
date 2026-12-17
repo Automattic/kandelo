@@ -966,6 +966,7 @@ dependencies = [
  "wasm-artifact",
  "wasm-local-root-spill",
  "wasm-posix-program-abi",
+ "wasmparser 0.247.0",
  "wat",
 ]
 

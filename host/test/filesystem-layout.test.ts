@@ -1,4 +1,5 @@
-import { parseManifest } from "../../tools/mkrootfs/src/manifest.ts";
+import { manifestEntries } from "../../images/vfs/lib/manifest-entries.ts";
+import { fileURLToPath } from "node:url";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,8 +15,9 @@ import { NodeKernelHost } from "../src/node-kernel-host";
 
 describe("Kandelo FHS image layout", () => {
   it("gives the base manifest and lazy composer the same single coreutils paths", () => {
-    const manifest = readFileSync(new URL("../../images/rootfs/packages.kandelo-manifest", import.meta.url), "utf8");
-    const installed = parseManifest(manifest).flatMap(entry =>
+    const installed = manifestEntries(
+      fileURLToPath(new URL("../../images/rootfs/packages.kandelo-manifest", import.meta.url)),
+    ).flatMap(entry =>
       entry.kind === "node" && entry.package === "coreutils" ? [entry.path] : []);
     const expected = ["/bin/coreutils", ...COREUTILS_ALIASES];
     expect(installed.sort()).toEqual([...expected].sort());

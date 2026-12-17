@@ -92,7 +92,7 @@ test("runtime and static evidence are required only for workloads that consume t
   assert.deepEqual(
     benchmarkInputEvidenceFlags({
       host: "node",
-      suiteFilter: "erlang-ring",
+      suiteFilter: "retired-suite",
       suites: RUNNABLE_BENCHMARK_SUITES,
     }),
     { required: false, used: false },

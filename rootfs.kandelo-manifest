@@ -1,12 +1,12 @@
 # kandelo rootfs manifest.
 #
 # Grammar: <path>  <type>  <mode>  [<uid>]  [<gid>]  [key=value ...]
-# Types:   d dir, f file, l symlink, c char-device, b block-device
+# Types:   d dir, f file, l symlink. Images hold no device nodes.
 # Archive: archive  url=<path>  base=<prefix>  [fmode=] [dmode=] [uid=] [gid=]
 #
 # Files with type f and no src= pull content from images/rootfs/<path>.
-# The mkrootfs builder refuses to silently drop on-disk files that
-# aren't declared here, so every images/rootfs/* addition needs a line below.
+# A file under images/rootfs/ with no line here is not installed, so every
+# images/rootfs/* addition needs a line below.
 #
 # Ownership defaults to 0:0 (root). User programs observe these exact values
 # through the mounted VFS image; the kernel's dynamic `/etc/mtab` exception

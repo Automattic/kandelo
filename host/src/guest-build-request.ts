@@ -59,6 +59,13 @@ export interface GuestBuildPlan {
 // in-kernel tmpfs, which is stored in the kernel's linear memory. A large
 // build's scratch objects there compete with every file the machine holds;
 // on the workspace mount they are ordinary host files.
+//
+// WHY KANDELO_CC_DEFER_FORK_INSTRUMENTATION: the guest SDK instruments a
+// fork-capable program when it links it, so the program runs as linked.
+// A package build instead hands its programs to install_local_binary, which
+// instruments them with the recipe's fork settings and refuses a fork
+// profile for a program that is already instrumented. Deferring keeps
+// those programs as the cross SDK leaves them (docs/sdk-guide.md).
 function baseEnvironment(sourceDateEpoch: number): Array<[string, string]> {
   return [
     ["PATH", "/usr/bin:/bin"],
@@ -67,6 +74,7 @@ function baseEnvironment(sourceDateEpoch: number): Array<[string, string]> {
     ["LC_ALL", "C"],
     ["TZ", "UTC0"],
     ["SOURCE_DATE_EPOCH", String(sourceDateEpoch)],
+    ["KANDELO_CC_DEFER_FORK_INSTRUMENTATION", "1"],
   ];
 }
 

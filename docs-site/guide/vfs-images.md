@@ -4,7 +4,7 @@
 The disk image format, its metadata, and helper APIs are experimental. If you build disk images, declare the intended kernel ABI and plan to rebuild them after ABI or tooling changes.
 :::
 
-A Kandelo disk image is a file containing the programs, files, and settings a computer needs to start. Internally, it stores a virtual filesystem (VFS). It stores directories, files, symlinks, mode bits, ownership, lazy-file metadata, lazy-archive metadata, and optional image metadata. The kernel parses the image itself and serves it as `/`, so a machine boots without recreating thousands of filesystem entries at runtime. The format is read and written only by Rust: the kernel reads it, and image builders write it through `KandeloImageFs` (`images/vfs/lib/kandelo-image-fs.ts`), a wrapper over the import-free `crates/kandelo-image-module` Wasm module.
+A Kandelo disk image is a file containing the programs, files, and settings a computer needs to start. Internally, it stores a virtual filesystem (VFS). It stores directories, files, symlinks, mode bits, ownership, lazy-file metadata, lazy-archive metadata, and optional image metadata. The kernel parses the image itself and serves it as `/`, so a machine boots without recreating thousands of filesystem entries at runtime. The format is read and written only by Rust: the kernel reads it, `cargo xtask vfs-image` builds and edits it with the kernel's own image code, and JavaScript hosts reach the same code through `KandeloImageFs` (`images/vfs/lib/kandelo-image-fs.ts`), a wrapper over the import-free `crates/kandelo-image-module` Wasm module.
 
 ## Why `.kandelo-disk`?
 
@@ -21,8 +21,7 @@ importer also accepts legacy `.vfs` and `.vfs.zst` files.
 The host decompresses Zstandard data before passing it to the kernel. The
 kernel refuses an image whose ABI, seals or deferred-file sections it cannot
 verify. To inspect an image offline, use
-`node tools/mkrootfs/bin/mkrootfs.mjs inspect` or
-`cargo run -p xtask -- vfs-image describe <image>`.
+`scripts/dev-shell.sh cargo xtask vfs-image describe <image> --format table`.
 
 ## When To Use A Disk Image {#when-to-use-a-vfs-image}
 
@@ -61,17 +60,8 @@ for deferred assets that live outside the Kandelo deployment.
 
 ## Build From A Manifest
 
-The `mkrootfs` CLI builds, inspects, extracts, and edits VFS images.
-
-From the repo root:
-
-```bash
-abi=$(sed -nE 's/^pub const ABI_VERSION: u32 = ([0-9]+);$/\1/p' crates/program-abi/src/lib.rs)
-node tools/mkrootfs/bin/mkrootfs.mjs build rootfs.kandelo-manifest images/rootfs \
-  -o ./rootfs.kandelo-disk \
-  --compress \
-  --kernel-abi "$abi"
-```
+`cargo xtask vfs-image` builds, describes, extracts, and edits disk images.
+Run it from the repo root inside the dev shell, `scripts/dev-shell.sh`.
 
 The rootfs wrapper includes the repository's package manifest and writes a
 compressed `host/wasm/rootfs.kandelo-disk`. Set `ROOTFS_OUT` to choose a path.
@@ -86,10 +76,17 @@ The partial-image build also writes a compressed disk to
 For custom images, use your own source tree and manifest:
 
 ```bash
-node tools/mkrootfs/bin/mkrootfs.mjs build ./my-machine.kandelo-manifest ./rootfs \
+abi=$(sed -nE 's/^pub const ABI_VERSION: u32 = ([0-9]+);$/\1/p' crates/program-abi/src/lib.rs)
+scripts/dev-shell.sh cargo xtask vfs-image build ./my-machine.kandelo-manifest ./rootfs \
   -o ./dist/my-machine.kandelo-disk \
+  --compress \
   --kernel-abi "$abi"
 ```
+
+`--kernel-abi` records the ABI in the image metadata, and the kernel refuses an
+image declaring a different one. Inode timestamps are set to
+`SOURCE_DATE_EPOCH`, or to a fixed reference time when it is unset, so the same
+inputs build the same bytes.
 
 ## Manifest Grammar
 
@@ -107,8 +104,9 @@ Node types:
 | `d` | directory |
 | `f` | regular file |
 | `l` | symlink |
-| `c` | character device |
-| `b` | block device |
+
+Images hold no device nodes. The kernel serves `/dev` itself, so a manifest
+line with type `c` or `b` is refused.
 
 Common fields:
 
@@ -117,8 +115,8 @@ Common fields:
 | `src=<path>` | file | Use a source file other than `sourceTree/<path>`. |
 | `lazy_url=<url>` | file | Register a URL-backed file stub. |
 | `lazy_size=<n>` | file | Required with `lazy_url`. |
+| `lazy_sha256=<hex>` | file | Digest the fetched bytes must match; required for a set-ID file. |
 | `target=<path>` | symlink | Symlink target. |
-| `major=<n>` / `minor=<n>` | device | Device numbers. |
 
 Example:
 
@@ -132,37 +130,59 @@ Example:
 archive          url=./runtime.zip base=/usr fmode=0644 dmode=0755 uid=0 gid=0
 ```
 
+To see how the builder reads a manifest, print its parsed and validated
+declarations as JSON. Field names are the manifest keys in camelCase, and
+modes are numbers.
+
+```bash
+scripts/dev-shell.sh cargo xtask vfs-image entries ./my-machine.kandelo-manifest --json
+```
+
+For a manifest split into `# @section` stages, add `--section <name>` for one
+stage or `--section '*'` for every stage in order. To check fragments the way a
+build combines them, pass several `<manifest>` or `<manifest>#<section>`
+arguments; a path declared by any two of them is refused.
+
 ## Inspect An Image
 
 ```bash
-node tools/mkrootfs/bin/mkrootfs.mjs inspect ./dist/my-machine.kandelo-disk --metadata
+scripts/dev-shell.sh cargo xtask vfs-image describe ./dist/my-machine.kandelo-disk --format table
 ```
 
-JSON output is available for scripts:
+The table starts with the image metadata, then lists every path with its type,
+mode, UID, GID and file size. Without `--format table`, `describe` prints JSON
+for scripts, including content digests, hard-link groups and deferred files.
+Compare two images with `cargo xtask vfs-image diff <a> <b>`.
 
-```bash
-node tools/mkrootfs/bin/mkrootfs.mjs inspect ./dist/my-machine.kandelo-disk \
-  --metadata \
-  --format json
-```
+`describe`, `extract` and `add` load an image the way the kernel does. They
+refuse an image built for another kernel ABI, naming both ABI numbers, and an
+image whose archive seals do not authenticate.
 
 ## Extract And Round Trip
 
-Extract a VFS image to a host directory:
+Extract a disk image to a host directory:
 
 ```bash
-node tools/mkrootfs/bin/mkrootfs.mjs extract ./dist/my-machine.kandelo-disk ./out/rootfs \
+scripts/dev-shell.sh cargo xtask vfs-image extract ./dist/my-machine.kandelo-disk ./out/rootfs \
   --manifest
 ```
 
-`--manifest` writes `image.kandelo-manifest` in the output directory. The sidecar records modes, UIDs, and GIDs from the image for use with `mkrootfs build`.
+`--manifest` writes `image.kandelo-manifest` in the output directory. It
+records every entry's mode, UID and GID, which the host directory cannot hold
+when you are not root. Move it out of the tree and pass it to
+`vfs-image build` with the directory to rebuild the image.
+
+Extraction refuses an image with deferred files, because their bytes are not
+in the image. Hard links are written as separate copies. The output directory
+must not exist unless you pass `--force`.
 
 ## Patch An Existing Image
 
-Use `mkrootfs add` for a small ad-hoc edit:
+Use `vfs-image add` for a small ad-hoc edit. It rewrites the image in place,
+keeping its metadata and capacity, and keeps a compressed image compressed:
 
 ```bash
-node tools/mkrootfs/bin/mkrootfs.mjs add ./dist/my-machine.kandelo-disk /etc/motd \
+scripts/dev-shell.sh cargo xtask vfs-image add ./dist/my-machine.kandelo-disk /etc/motd \
   --file ./motd \
   --mode 0644 \
   --uid 0 \
@@ -173,9 +193,12 @@ node tools/mkrootfs/bin/mkrootfs.mjs add ./dist/my-machine.kandelo-disk /etc/mot
 Other forms:
 
 ```bash
-node tools/mkrootfs/bin/mkrootfs.mjs add ./dist/my-machine.kandelo-disk /opt --dir --mode 0755
-node tools/mkrootfs/bin/mkrootfs.mjs add ./dist/my-machine.kandelo-disk /bin/sh --symlink /usr/bin/bash --force
+scripts/dev-shell.sh cargo xtask vfs-image add ./dist/my-machine.kandelo-disk /opt --dir --mode 0755
+scripts/dev-shell.sh cargo xtask vfs-image add ./dist/my-machine.kandelo-disk /bin/sh --symlink /usr/bin/bash --force
 ```
+
+The parent directory must already exist. `--force` replaces an entry of the
+same type only; a symlink's mode is always `0777`.
 
 For repeatable images, prefer changing the source tree or manifest and rebuilding.
 

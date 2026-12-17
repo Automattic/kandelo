@@ -41,7 +41,7 @@ env:
   BATCHED_CHANGES: ${{ contains(github.event.pull_request.labels.*.name, 'batched-changes') }}
   PRESERVE_HEAD_COMMIT: ${{ contains(github.event.pull_request.labels.*.name, 'preserve-head-commit') }}
   PREPARE_MERGE_METHOD: ${{ contains(github.event.pull_request.labels.*.name, 'preserve-head-commit') && 'merge' || contains(github.event.pull_request.labels.*.name, 'batched-changes') && 'rebase' || 'squash' }}
-  PACKAGE_STAGING_EXCLUSIONS: erlang-vfs,perl,perl-vfs,python-vfs,redis,texlive
+  PACKAGE_STAGING_EXCLUSIONS: perl,redis,texlive
   GIT_FETCH_RETRY_FUNC: |
     git_fetch_retry() {
       local attempt=1
@@ -2465,7 +2465,7 @@ jobs:
         id: candidate_index
         env:
           AUTHENTICATED_CANONICAL_INDEX_SHA256: ${{ steps.candidate_canonical_index.outputs.sha256 || steps.public_canonical_index.outputs.sha256 }}
-          WASM_POSIX_FETCH_SKIP_PKGS: cpython erlang erlang-vfs perl perl-vfs python-vfs redis texlive
+          WASM_POSIX_FETCH_SKIP_PKGS: cpython erlang perl redis texlive
         # Package-changing PRs resolve the isolated candidate index. Its
         # unchanged entries carry absolute canonical URLs; changed entries
         # resolve from candidate assets or local build overlays.

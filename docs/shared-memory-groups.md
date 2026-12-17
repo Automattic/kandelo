@@ -324,7 +324,7 @@ refusal. A grouped artifact without either exact import is rejected. These
 identities come from `crates/program-abi/src/program_extensions.rs` and the
 normal SDK translator; readers must validate them, rather than infer
 compatibility from a report title.
-Program ABI 56, host adapter 60, kernel group protocol 1 and mapping-description
+Program ABI 56, host adapter 61, kernel group protocol 1 and mapping-description
 protocol 6 are separately versioned contracts.
 
 The historical research candidate was called **format4**. That label is not the
@@ -683,9 +683,9 @@ built as grouped alternatives today and must fix this first.
   would park on a grace request. Admission refuses both, and they must be
   rebuilt through the normal SDK. There is no eager-copy fallback.
 
-Host adapter 59 adds request 608, the `kernel_memory_group_break_cow`
+Host adapter 60 adds request 608, the `kernel_memory_group_break_cow`
 export and host-memory v3 (see
-[ABI versioning](abi-versioning.md#host-adapter-59-kernel-broken-grouped-copy-on-write)).
+[ABI versioning](abi-versioning.md#host-adapter-60-kernel-broken-grouped-copy-on-write)).
 Program ABI 56 is unchanged.
 
 ## Ordinary shell image integration

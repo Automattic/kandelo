@@ -2,6 +2,7 @@ import type { WasmArtifactPolicyInspection } from "./constants";
 import type { ProcessMetadataEntry } from "./process-metadata-entry";
 import type { StatLeaseBinding } from "./stat-lease";
 import type { RealtimeClockBinding } from "./vfs/time";
+import type { DirectKernelAttachment } from "./kernel-worker";
 import type { MemoryGroupTaskReceipt } from "./memory-group-protocol";
 import type { ThreadTlsAllocation } from "./thread-allocator";
 import type { WasmIndirectCallTrap } from "./trap-signals";
@@ -42,6 +43,12 @@ export type HostToWorkerMessage =
  */
 export interface CentralizedWorkerInitMessage {
   statLeaseBinding?: StatLeaseBinding;
+  /**
+   * Experimental in-thread kernel: the kernel module, its shared memory and
+   * this Worker's thread descriptor. Present only with a `direct-entry`
+   * kernel.
+   */
+  direct?: DirectKernelAttachment;
   type: "centralized_init";
   realtimeClock?: RealtimeClockBinding;
   pid: number;
@@ -157,6 +164,12 @@ export interface CentralizedThreadInitMessage {
   realtimeClock?: RealtimeClockBinding;
   pid: number;
   tid: number;
+  /**
+   * Experimental in-thread kernel: what this thread's Worker needs to run its
+   * own kernel instance, under an owner id of its own. Present only with a
+   * `direct-entry` kernel.
+   */
+  direct?: DirectKernelAttachment;
   /** Per-thread startup arbitration when its process exits during loading. */
   startupPermit?: Int32Array;
   programBytes: ArrayBuffer;

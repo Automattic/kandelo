@@ -1,3 +1,4 @@
+import { formatErrorSummary } from "./host-diagnostic";
 import { startLinuxService, type LinuxService } from "./linux/broker";
 import type { LinuxOptions } from "./linux/engine";
 import { nodeLinuxEngine } from "./linux/node-engine";
@@ -41,6 +42,7 @@ import type { ImageBuildDeterminism, MachineUsage } from "./types";
 import { snapshotPersistentImageReadBinding, type PersistentImageReadBinding } from "./vfs/image-integrity";
 import type { WasmModuleCacheStats } from "./wasm-module-cache";
 import type { GpuDeviceState, KgpuHostStatus } from "./kgpu/kgpu-host";
+import type { DirectSyscallCount } from "./kernel-protocol-shared";
 import type { KmsDisplayGrid, KmsDisplayReportResult } from "./kernel";
 import { existsSync, readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
@@ -1175,6 +1177,17 @@ export class NodeKernelHost {
   }
 
   /**
+   * The in-thread kernel's per-syscall counters: for each syscall offered to
+   * it, calls served directly and calls sent back to the channel. `null`
+   * without a direct-entry kernel, or while the kernel is busy. Inspection
+   * only. Mirrors `BrowserKernel.getDirectSyscallCounts`.
+   */
+  async getDirectSyscallCounts(): Promise<DirectSyscallCount[] | null> {
+    const requestId = this._nextRequestId++;
+    return await this.request(requestId, { type: "get_direct_syscall_counts", requestId }) as DirectSyscallCount[] | null;
+  }
+
+  /**
    * Deliver a POSIX signal to `pid`. Resolves false when the process is gone
    * (ESRCH). Mirrors `BrowserKernel.signalProcess`: unlike `terminateProcess`
    * this goes through the kernel's signal path, so disposition and exit
@@ -1726,8 +1739,7 @@ export class NodeKernelHost {
       await this.terminateWorker();
     } catch (error) {
       realmTerminationFailure =
-        "kernel-worker realm termination failed: " +
-        (error instanceof Error ? error.message : String(error));
+        "kernel-worker realm termination failed: " + formatErrorSummary(error);
     }
     this.exitResolvers.clear();
     this.unclaimedExitStatuses.clear();

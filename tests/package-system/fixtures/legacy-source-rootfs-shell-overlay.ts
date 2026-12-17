@@ -61,11 +61,7 @@ export function populateSourceRootfsShellOverlay(
   // partial selection names them; the canonical selection never includes one.
   for (const spec of [...SHELL_LAZY_ARCHIVE_SPECS, ...SHELL_OPTIONAL_LAZY_ARCHIVE_SPECS]) {
     if (!includes(spec.dependency)) continue;
-    const members = spec.manifest?.requiredMembers ?? [spec.requiredMember];
-    const inherited = members.every(member => {
-      const stat = imageFileStat(fs, `${spec.mountPrefix}${member}`);
-      return stat?.deferred && inheritedArchives.get(stat.archiveId) === spec.archiveUrl;
-    });
+    const inherited = [...inheritedArchives.values()].includes(spec.archiveUrl);
     if (!inherited) registerDeclaredShellLazyArchive(fs, spec, resolveArtifact);
   }
   if (includes("nethack-browser-bundle")) installNethackGames(fs);

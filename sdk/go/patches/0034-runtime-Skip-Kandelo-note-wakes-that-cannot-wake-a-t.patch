@@ -1,0 +1,433 @@
+runtime: Skip Kandelo note wakes that cannot wake a thread
+
+notewakeup calls futexwakeup every time, even when the thread it
+signals has not parked yet. On Linux a FUTEX_WAKE with no waiter is
+nearly free. On Kandelo every futex call is a syscall to the kernel,
+and these wakes are common: startm often signals an M that is still on
+its way to notesleep.
+
+Give Kandelo its own notes with a third key state, as semawakeup
+already treats waitsema. A sleeper moves the key from clear to
+sleeping before it parks, and notewakeup issues FUTEX_WAKE only when
+it replaces sleeping. No wakeup is lost: a wake that comes first makes
+the sleeper's CAS fail, and a FUTEX_WAIT that reaches the kernel after
+the wake finds the key changed and returns. The double-wakeup check
+still throws on any key other than clear or sleeping.
+
+The note code moves verbatim from lock_futex.go to note_futex.go, so
+Linux, FreeBSD and DragonFly keep upstream's notes.
+
+In Firefox and WebKit, a contended sync.Mutex benchmark takes 18-25%
+less time, a single-P goroutine ping-pong 9-13% less, and an exec
+5-15% less. Node and Chromium show no change beyond noise. Two-P
+goroutine ping-pong is unchanged: there the woken thread has parked,
+so its wake is needed.
+
+This belongs to the Kandelo port of the runtime and goes upstream
+with it. It can be dropped if Kandelo futex calls become as cheap as
+Linux's, for example when they run in the calling thread.
+
+diff --git a/src/runtime/lock_futex.go b/src/runtime/lock_futex.go
+index 51002402..19c8a4f5 100644
+--- a/src/runtime/lock_futex.go
++++ b/src/runtime/lock_futex.go
+@@ -18,114 +18,6 @@ func key32(p *uintptr) *uint32 {
+ 	return (*uint32)(unsafe.Pointer(p))
+ }
+ 
+-// One-time notifications.
+-func noteclear(n *note) {
+-	n.key = 0
+-}
+-
+-func notewakeup(n *note) {
+-	old := atomic.Xchg(key32(&n.key), 1)
+-	if old != 0 {
+-		print("notewakeup - double wakeup (", old, ")\n")
+-		throw("notewakeup - double wakeup")
+-	}
+-	futexwakeup(key32(&n.key), 1)
+-}
+-
+-func notesleep(n *note) {
+-	gp := getg()
+-	if gp != gp.m.g0 {
+-		throw("notesleep not on g0")
+-	}
+-	ns := int64(-1)
+-	if *cgo_yield != nil {
+-		// Sleep for an arbitrary-but-moderate interval to poll libc interceptors.
+-		ns = 10e6
+-	}
+-	for atomic.Load(key32(&n.key)) == 0 {
+-		gp.m.blocked = true
+-		futexsleep(key32(&n.key), 0, ns)
+-		if *cgo_yield != nil {
+-			asmcgocall(*cgo_yield, nil)
+-		}
+-		gp.m.blocked = false
+-	}
+-}
+-
+-// May run with m.p==nil if called from notetsleep, so write barriers
+-// are not allowed.
+-//
+-//go:nosplit
+-//go:nowritebarrier
+-func notetsleep_internal(n *note, ns int64) bool {
+-	gp := getg()
+-
+-	if ns < 0 {
+-		if *cgo_yield != nil {
+-			// Sleep for an arbitrary-but-moderate interval to poll libc interceptors.
+-			ns = 10e6
+-		}
+-		for atomic.Load(key32(&n.key)) == 0 {
+-			gp.m.blocked = true
+-			futexsleep(key32(&n.key), 0, ns)
+-			if *cgo_yield != nil {
+-				asmcgocall(*cgo_yield, nil)
+-			}
+-			gp.m.blocked = false
+-		}
+-		return true
+-	}
+-
+-	if atomic.Load(key32(&n.key)) != 0 {
+-		return true
+-	}
+-
+-	deadline := nanotime() + ns
+-	for {
+-		if *cgo_yield != nil && ns > 10e6 {
+-			ns = 10e6
+-		}
+-		gp.m.blocked = true
+-		futexsleep(key32(&n.key), 0, ns)
+-		if *cgo_yield != nil {
+-			asmcgocall(*cgo_yield, nil)
+-		}
+-		gp.m.blocked = false
+-		if atomic.Load(key32(&n.key)) != 0 {
+-			break
+-		}
+-		now := nanotime()
+-		if now >= deadline {
+-			break
+-		}
+-		ns = deadline - now
+-	}
+-	return atomic.Load(key32(&n.key)) != 0
+-}
+-
+-func notetsleep(n *note, ns int64) bool {
+-	gp := getg()
+-	if gp != gp.m.g0 && gp.m.preemptoff != "" {
+-		throw("notetsleep not on g0")
+-	}
+-
+-	return notetsleep_internal(n, ns)
+-}
+-
+-// same as runtime·notetsleep, but called on user g (not g0)
+-// calls only nosplit functions between entersyscallblock/exitsyscall.
+-func notetsleepg(n *note, ns int64) bool {
+-	gp := getg()
+-	if gp == gp.m.g0 {
+-		throw("notetsleepg on g0")
+-	}
+-
+-	entersyscallblock()
+-	ok := notetsleep_internal(n, ns)
+-	exitsyscall()
+-	return ok
+-}
+-
+ func beforeIdle(int64, int64) (*g, bool) {
+ 	return nil, false
+ }
+diff --git a/src/runtime/note_futex.go b/src/runtime/note_futex.go
+new file mode 100644
+index 00000000..e8fb0dbe
+--- /dev/null
++++ b/src/runtime/note_futex.go
+@@ -0,0 +1,117 @@
++// Copyright 2011 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++//go:build dragonfly || freebsd || linux
++
++package runtime
++
++import "internal/runtime/atomic"
++
++// One-time notifications.
++func noteclear(n *note) {
++	n.key = 0
++}
++
++func notewakeup(n *note) {
++	old := atomic.Xchg(key32(&n.key), 1)
++	if old != 0 {
++		print("notewakeup - double wakeup (", old, ")\n")
++		throw("notewakeup - double wakeup")
++	}
++	futexwakeup(key32(&n.key), 1)
++}
++
++func notesleep(n *note) {
++	gp := getg()
++	if gp != gp.m.g0 {
++		throw("notesleep not on g0")
++	}
++	ns := int64(-1)
++	if *cgo_yield != nil {
++		// Sleep for an arbitrary-but-moderate interval to poll libc interceptors.
++		ns = 10e6
++	}
++	for atomic.Load(key32(&n.key)) == 0 {
++		gp.m.blocked = true
++		futexsleep(key32(&n.key), 0, ns)
++		if *cgo_yield != nil {
++			asmcgocall(*cgo_yield, nil)
++		}
++		gp.m.blocked = false
++	}
++}
++
++// May run with m.p==nil if called from notetsleep, so write barriers
++// are not allowed.
++//
++//go:nosplit
++//go:nowritebarrier
++func notetsleep_internal(n *note, ns int64) bool {
++	gp := getg()
++
++	if ns < 0 {
++		if *cgo_yield != nil {
++			// Sleep for an arbitrary-but-moderate interval to poll libc interceptors.
++			ns = 10e6
++		}
++		for atomic.Load(key32(&n.key)) == 0 {
++			gp.m.blocked = true
++			futexsleep(key32(&n.key), 0, ns)
++			if *cgo_yield != nil {
++				asmcgocall(*cgo_yield, nil)
++			}
++			gp.m.blocked = false
++		}
++		return true
++	}
++
++	if atomic.Load(key32(&n.key)) != 0 {
++		return true
++	}
++
++	deadline := nanotime() + ns
++	for {
++		if *cgo_yield != nil && ns > 10e6 {
++			ns = 10e6
++		}
++		gp.m.blocked = true
++		futexsleep(key32(&n.key), 0, ns)
++		if *cgo_yield != nil {
++			asmcgocall(*cgo_yield, nil)
++		}
++		gp.m.blocked = false
++		if atomic.Load(key32(&n.key)) != 0 {
++			break
++		}
++		now := nanotime()
++		if now >= deadline {
++			break
++		}
++		ns = deadline - now
++	}
++	return atomic.Load(key32(&n.key)) != 0
++}
++
++func notetsleep(n *note, ns int64) bool {
++	gp := getg()
++	if gp != gp.m.g0 && gp.m.preemptoff != "" {
++		throw("notetsleep not on g0")
++	}
++
++	return notetsleep_internal(n, ns)
++}
++
++// same as runtime·notetsleep, but called on user g (not g0)
++// calls only nosplit functions between entersyscallblock/exitsyscall.
++func notetsleepg(n *note, ns int64) bool {
++	gp := getg()
++	if gp == gp.m.g0 {
++		throw("notetsleepg on g0")
++	}
++
++	entersyscallblock()
++	ok := notetsleep_internal(n, ns)
++	exitsyscall()
++	return ok
++}
+diff --git a/src/runtime/note_kandelo.go b/src/runtime/note_kandelo.go
+new file mode 100644
+index 00000000..b334766a
+--- /dev/null
++++ b/src/runtime/note_kandelo.go
+@@ -0,0 +1,156 @@
++// Copyright 2025 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++//go:build kandelo
++
++package runtime
++
++import "internal/runtime/atomic"
++
++// One-time notifications.
++func noteclear(n *note) {
++	n.key = 0
++}
++
++// A note's key is noteClear, noteWoken, or noteSleeping. A sleeper moves it
++// from noteClear to noteSleeping before it parks, so notewakeup issues the
++// futex wake only when a thread may be parked on the key, as semawakeup
++// does for waitsema.
++//
++// note_futex.go wakes unconditionally because a Linux FUTEX_WAKE with no
++// waiter is nearly free. A Kandelo futex call is a syscall to the kernel,
++// so the runtime skips the ones that cannot wake anybody: a notewakeup that
++// reaches a thread which has not parked yet.
++//
++// No wakeup is lost. If notewakeup runs first, the sleeper's CAS fails and
++// it does not park. If it runs after the CAS, it sees noteSleeping and
++// wakes; a FUTEX_WAIT that reaches the kernel after that finds noteWoken
++// instead of noteSleeping and returns at once. A timed sleep can return
++// with the key still noteSleeping; a later notewakeup then wakes nobody,
++// and noteclear resets the key as before.
++const (
++	noteClear    = 0
++	noteWoken    = 1
++	noteSleeping = 2
++)
++
++func notewakeup(n *note) {
++	old := atomic.Xchg(key32(&n.key), noteWoken)
++	if old != noteClear && old != noteSleeping {
++		print("notewakeup - double wakeup (", old, ")\n")
++		throw("notewakeup - double wakeup")
++	}
++	if old == noteSleeping {
++		futexwakeup(key32(&n.key), 1)
++	}
++}
++
++// notepark parks on n until a wakeup, a timeout, or a spurious return.
++//
++//go:nosplit
++func notepark(n *note, ns int64) {
++	k := key32(&n.key)
++	v := atomic.Load(k)
++	if v == noteWoken {
++		return
++	}
++	if v == noteClear && !atomic.Cas(k, noteClear, noteSleeping) {
++		return
++	}
++	futexsleep(k, noteSleeping, ns)
++}
++
++func notesleep(n *note) {
++	gp := getg()
++	if gp != gp.m.g0 {
++		throw("notesleep not on g0")
++	}
++	ns := int64(-1)
++	if *cgo_yield != nil {
++		// Sleep for an arbitrary-but-moderate interval to poll libc interceptors.
++		ns = 10e6
++	}
++	for atomic.Load(key32(&n.key)) != noteWoken {
++		gp.m.blocked = true
++		notepark(n, ns)
++		if *cgo_yield != nil {
++			asmcgocall(*cgo_yield, nil)
++		}
++		gp.m.blocked = false
++	}
++}
++
++// May run with m.p==nil if called from notetsleep, so write barriers
++// are not allowed.
++//
++//go:nosplit
++//go:nowritebarrier
++func notetsleep_internal(n *note, ns int64) bool {
++	gp := getg()
++
++	if ns < 0 {
++		if *cgo_yield != nil {
++			// Sleep for an arbitrary-but-moderate interval to poll libc interceptors.
++			ns = 10e6
++		}
++		for atomic.Load(key32(&n.key)) != noteWoken {
++			gp.m.blocked = true
++			notepark(n, ns)
++			if *cgo_yield != nil {
++				asmcgocall(*cgo_yield, nil)
++			}
++			gp.m.blocked = false
++		}
++		return true
++	}
++
++	if atomic.Load(key32(&n.key)) == noteWoken {
++		return true
++	}
++
++	deadline := nanotime() + ns
++	for {
++		if *cgo_yield != nil && ns > 10e6 {
++			ns = 10e6
++		}
++		gp.m.blocked = true
++		notepark(n, ns)
++		if *cgo_yield != nil {
++			asmcgocall(*cgo_yield, nil)
++		}
++		gp.m.blocked = false
++		if atomic.Load(key32(&n.key)) == noteWoken {
++			break
++		}
++		now := nanotime()
++		if now >= deadline {
++			break
++		}
++		ns = deadline - now
++	}
++	return atomic.Load(key32(&n.key)) == noteWoken
++}
++
++func notetsleep(n *note, ns int64) bool {
++	gp := getg()
++	if gp != gp.m.g0 && gp.m.preemptoff != "" {
++		throw("notetsleep not on g0")
++	}
++
++	return notetsleep_internal(n, ns)
++}
++
++// same as runtime·notetsleep, but called on user g (not g0)
++// calls only nosplit functions between entersyscallblock/exitsyscall.
++func notetsleepg(n *note, ns int64) bool {
++	gp := getg()
++	if gp == gp.m.g0 {
++		throw("notetsleepg on g0")
++	}
++
++	entersyscallblock()
++	ok := notetsleep_internal(n, ns)
++	exitsyscall()
++	return ok
++}

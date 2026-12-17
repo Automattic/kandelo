@@ -332,11 +332,11 @@ test("rejects absent, unregistered, and unselected VFS source paths", () => {
 
     const unselected = copyBrowserSources(directory, (source, contents) => {
       if (!source.endsWith("optional-demo-vfs.ts")) return contents;
-      return `${contents}\nconst python = import.meta.glob("../../../../../binaries/programs/wasm32/python.kandelo-disk");\n`;
+      return `${contents}\nconst sqliteTest = import.meta.glob("../../../../../binaries/programs/wasm32/sqlite-test.kandelo-disk");\n`;
     });
     assert.throws(
       () => checkPagesVfsProductRegistry({ ...paths, browserSources: unselected }),
-      /browser-python.*not selected.*Pages/is,
+      /test-sqlite.*not selected.*Pages/is,
     );
   });
 });

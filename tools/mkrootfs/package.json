@@ -1,20 +1,14 @@
 {
   "name": "mkrootfs",
   "version": "0.1.0",
-  "description": "Build and inspect kandelo rootfs VFS images",
+  "description": "Kandelo image composition types and helpers (being replaced by cargo xtask vfs-image)",
   "private": true,
   "type": "module",
-  "bin": { "mkrootfs": "./bin/mkrootfs.mjs" },
   "scripts": {
-    "test": "vitest run",
     "typecheck": "tsc --noEmit"
-  },
-  "dependencies": {
-    "fflate": "^0.8.3"
   },
   "devDependencies": {
     "@types/node": "^26.6.4",
-    "typescript": "^7.0.2",
-    "vitest": "^5.0.5"
+    "typescript": "^7.0.2"
   }
 }

@@ -7,10 +7,13 @@
  * delegation, host/test/sdk-tool-delegation.test.ts): every tool it may
  * delegate is compared here. The guest's clang has the
  * compiler-facts plugin compiled in, and the guest ships the build machine's
- * Binaryen release. Both toolchains must produce identical objects, archives,
- * linked programs (with clang's post-link wasm-opt), and fork-capable
- * programs (facts and code hash, no wasm-opt). For shared libraries, compare
- * the PIC objects, then load each library after its normal preparation.
+ * Binaryen release. Both toolchains must produce identical objects, archives
+ * and linked programs (with clang's post-link wasm-opt). A fork-capable
+ * program the guest SDK links is instrumented at link, so it must be what
+ * wasm-fork-instrument, with its default options, makes of the build
+ * machine's link (docs/sdk-guide.md, "Where instrumentation runs"). For
+ * shared libraries, compare the PIC objects, then load each library after
+ * its normal preparation.
  * Every executable either side links carries the running kernel's
  * kandelo.abi.contract digest, so the host checks it instead of admitting
  * it as an unstamped legacy binary.
@@ -21,10 +24,10 @@
  * both locations to the same stable paths (/usr/src/kandelo-sdk/...).
  *
  * Out of scope: -g builds. DWARF records the compiler's resource directory,
- * which is a different path on each side. Byte comparison stops before fork
- * instrumentation. The guest SDK prepares shared libraries at link time.
- * The build machine's package installer prepares them with the standalone
- * instrumenter (docs/sdk-guide.md).
+ * which is a different path on each side. The guest SDK prepares shared
+ * libraries at link time with a plugin's settings; the build machine's
+ * package installer prepares them with the standalone instrumenter
+ * (docs/sdk-guide.md), so their bytes are not compared.
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -93,7 +96,7 @@ int main(void) { printf("%d\\n", util_value(4)); return 0; }
 #include <unistd.h>
 int main(void) {
   pid_t pid = fork();
-  if (pid == 0) { printf("child\\n"); _exit(3); }
+  if (pid == 0) { write(1, "child\\n", 6); _exit(3); }
   int status = 0;
   waitpid(pid, &status, 0);
   printf("parent %d\\n", WEXITSTATUS(status));
@@ -181,8 +184,13 @@ interface Case {
   steps: Step[];
   /** Files whose bytes must match. */
   outputs: string[];
+  /**
+   * Fork-capable outputs: the guest SDK instruments them at link, and the
+   * build machine's are compared after wasm-fork-instrument.
+   */
+  instrumentedAtLink?: string[];
   /** Run these programs inside Kandelo and expect this output. */
-  runs?: { program: string; stdout: string; forkInstrument?: boolean }[];
+  runs?: { program: string; stdout: string }[];
 }
 
 const cases: Case[] = [
@@ -235,10 +243,19 @@ const cases: Case[] = [
   },
   {
     name: "fork",
-    steps: [{ tool: "cc", args: ["-O2", "fork.c", "-o", "fork.wasm"] }],
-    // Linked with its facts and code hash, wasm-opt held back for the fork
-    // instrumenter. It cannot run until it is instrumented.
-    outputs: ["fork.wasm"],
+    // Linked with its facts and code hash and clang's wasm-opt held back,
+    // then instrumented: at -O2 with the wasm-opt clang schedules, at -O0
+    // with the one it names.
+    steps: [
+      { tool: "cc", args: ["-O2", "fork.c", "-o", "fork.wasm"] },
+      { tool: "cc", args: ["fork.c", "-o", "fork-O0.wasm"] },
+    ],
+    outputs: ["fork.wasm", "fork-O0.wasm"],
+    instrumentedAtLink: ["fork.wasm", "fork-O0.wasm"],
+    runs: [
+      { program: "fork.wasm", stdout: "child\nparent 3\n" },
+      { program: "fork-O0.wasm", stdout: "child\nparent 3\n" },
+    ],
   },
   {
     name: "self-path",
@@ -247,6 +264,8 @@ const cases: Case[] = [
       { tool: "cc", args: ["-O2", "self.c", "-ldl", "-o", "self-dl.wasm"] },
     ],
     outputs: ["self.wasm", "self-dl.wasm"],
+    // -ldl retains fork as the activation owner for linked side modules.
+    instrumentedAtLink: ["self-dl.wasm"],
     runs: [
       {
         program: "self.wasm",
@@ -255,8 +274,6 @@ const cases: Case[] = [
       {
         program: "self-dl.wasm",
         stdout: "/tmp/equivalence/self-path/self-dl.wasm\n/tmp/equivalence/self-path/self-dl.wasm\n",
-        // -ldl retains fork as the activation owner for linked side modules.
-        forkInstrument: true,
       },
     ],
   },
@@ -349,6 +366,9 @@ describe.skipIf(!available)("SDK equivalence: inside Kandelo and on the build ma
         mkdirSync(dir, { recursive: true });
         for (const [name, text] of Object.entries(sources)) writeFileSync(join(dir, name), text);
         for (const step of sample.steps) hostStep(step, dir, env);
+        for (const output of sample.instrumentedAtLink ?? []) {
+          instrumentWasm(join(dir, output), join(dir, output));
+        }
         for (const output of sample.outputs) {
           const bytes = new Uint8Array(readFileSync(join(dir, output)));
           hostOutputs.set(`${sample.name}/${output}`, sha256(bytes));
@@ -415,16 +435,6 @@ describe.skipIf(!available)("SDK equivalence: inside Kandelo and on the build ma
             if (failure) contractFailures.push(failure);
           }
           for (const expected of sample.runs ?? []) {
-            if (expected.forkInstrument) {
-              const guestPath = `${dir}/${expected.program}`;
-              const bytes = await host.readFileFromVfs(guestPath);
-              expect(bytes, guestPath).not.toBeNull();
-              const linked = join(work, "guest-linked.wasm");
-              const instrumented = join(work, "guest-instrumented.wasm");
-              writeFileSync(linked, bytes!);
-              instrumentWasm(linked, instrumented);
-              await host.writeFileToVfs(guestPath, readFileSync(instrumented), 0o755);
-            }
             const executed = await run(`cd ${dir} && ./${expected.program}`);
             expect(executed.exitCode, `${sample.name}: ${executed.stderr}`).toBe(0);
             expect(executed.stdout).toBe(expected.stdout);

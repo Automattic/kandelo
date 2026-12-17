@@ -16,9 +16,9 @@ this, the project maintains:
 without bumping `ABI_VERSION`.** The check is structural, not a
 convention — CI enforces it.
 
-## Host adapter 59: kernel-broken grouped copy-on-write
+## Host adapter 60: kernel-broken grouped copy-on-write
 
-Host-adapter 59 adds kernel-host extension request 608,
+Host-adapter 60 adds kernel-host extension request 608,
 `MEMORY_GROUP_BREAK_COW_V1`, for the grouped SDK interface
 `kandelo.memory-group-cow.v1`. Its exact function
 `__kandelo_memory_group_break_cow_v1(i32) -> i32` takes a virtual address in
@@ -303,7 +303,7 @@ together. Program ABI 56 and its digest are unchanged.
 
 ## Real interval timer wakeups
 
-Host-adapter 60 passes a millisecond delay to `host_set_alarm` as an i64.
+Host-adapter 61 passes a millisecond delay to `host_set_alarm` as an i64.
 The host schedules a wakeup and reports it through
 `kernel_real_timer_wake(pid)`. For successful reports, the result's low bit
 indicates SIGALRM generation and the remaining bits give the delay until
@@ -313,7 +313,7 @@ unchanged.
 
 ## Signal safepoint transport
 
-Host-adapter 60 supports extension request 609 for
+Host-adapter 61 supports extension request 609 for
 [`kandelo.signal-safepoint.v1`](program-extensions.md#signal-safepoint-version-1).
 `host_proc_publish_signal_work(pid, tid, generation, work, hold_for_stop)`
 applies Rust's hint to an exact ordinary task channel. The stop argument

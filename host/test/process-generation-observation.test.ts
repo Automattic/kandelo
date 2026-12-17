@@ -29,6 +29,23 @@ function setup() {
 
 const retired = (events: ProcessGenerationEvent[]) => events.filter(event => event.kind === "retired");
 
+describe("generation release hook", () => {
+  it("reports the exact pid of every released generation, including a superseded exec image", async () => {
+    const memory = new WebAssembly.Memory({ initial: 1 });
+    const old = { memory, memoryLease: { release() {}, releaseAfterForcedTermination() {} } } as unknown as ProcessGenerationOwnership;
+    const successor = { memory: new WebAssembly.Memory({ initial: 1 }) } as unknown as ProcessGenerationOwnership;
+    const released: [ProcessGenerationOwnership, number][] = [];
+    const current = new Map([[7, successor]]);
+    const ledger = new ExactProcessGenerationDetachLedger<ProcessGenerationOwnership>(
+      pid => current.get(pid), pid => { current.delete(pid); },
+      (generation, _observation, pid) => released.push([generation, pid]),
+    );
+    await retireSupersededExecGeneration(ledger, 7, old, true);
+    expect(released).toEqual([[old, 7]]);
+    expect(current.get(7)).toBe(successor);
+  });
+});
+
 describe("real process generation observation", () => {
   it("retains the authenticated image ID across broker replacement and same-Memory aliases", async () => {
     const r = setup();
@@ -350,7 +367,10 @@ for (const host of ["node", "browser"] as const) {
     expect(source.match(/processes\.set\(/g)).toHaveLength(1);
     expect(source.match(/registerObservedProcess\(/g)).toHaveLength(7);
     expect(source).toContain("externrefProcessOwner.generationId(info.externrefGeneration)");
-    expect(source).toContain("(generation, result) => generationObservations.retired(generation, result)");
+    expect(source).toContain("(generation, result, pid) => {");
+    expect(source).toContain("generationObservations.retired(generation, result);");
+    // Retired generations also free their in-thread kernel descriptors.
+    expect(source).toContain("kernelWorker.releaseDirectGeneration(pid, generation.memory);");
     expect(source).toContain("generationObservations.exited(info, exitStatus)");
     expect(source.match(/generationObservations\.mainQuiescent\(/g)).toHaveLength(1);
     expect(source.match(/generationObservations\.threadQuiescent\(/g)).toHaveLength(1);

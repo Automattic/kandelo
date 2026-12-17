@@ -382,15 +382,12 @@ has_redis()         { pkg_has_output redis redis-server.wasm || [ -f "$REPO_ROOT
 has_dinit()         { pkg_has_output dinit dinit.wasm || [ -f "$REPO_ROOT/packages/registry/dinit/bin/dinit.wasm" ]; }
 has_msmtpd()        { pkg_has_output msmtpd msmtpd.wasm || [ -f "$REPO_ROOT/packages/registry/msmtpd/bin/msmtpd.wasm" ]; }
 has_cpython()       { pkg_has_output cpython python.wasm || [ -f "$REPO_ROOT/packages/registry/cpython/bin/python.wasm" ]; }
-has_python_vfs()    { pkg_has_output python-vfs python-vfs.kandelo-disk || [ -f "$REPO_ROOT/apps/browser-demos/public/python.kandelo-disk" ]; }
-has_perl_vfs()      { pkg_has_output perl-vfs perl-vfs.kandelo-disk || [ -f "$REPO_ROOT/apps/browser-demos/public/perl.kandelo-disk" ]; }
 has_shell_vfs()     {
     pkg_has_output shell shell.kandelo-disk
 }
 has_node()          { pkg_has_output node node.wasm; }
 has_spidermonkey_node() { pkg_has_output spidermonkey-node node.wasm || [ -f "$REPO_ROOT/packages/registry/spidermonkey-node/bin/node.wasm" ]; }
 has_erlang()        { pkg_has_output erlang erlang.wasm || [ -f "$REPO_ROOT/packages/registry/erlang/bin/beam.wasm" ]; }
-has_erlang_vfs()    { pkg_has_output erlang-vfs erlang-vfs.kandelo-disk || [ -f "$REPO_ROOT/apps/browser-demos/public/erlang.kandelo-disk" ]; }
 has_lamp_vfs()      { pkg_has_output lamp lamp.kandelo-disk; }
 has_mariadb_test_vfs() { pkg_has_output mariadb-test mariadb-test.kandelo-disk; }
 has_bc()            { pkg_has_output bc bc.wasm || [ -f "$REPO_ROOT/packages/registry/bc/bin/bc.wasm" ]; }
@@ -716,45 +713,6 @@ build_msmtpd() {
 
 build_cpython() {
     bootstrap_target cpython
-}
-
-build_python_vfs() {
-    # NOT folded: "python-vfs" is an `[[exclusions]]` entry in
-    # packages/sets/local-supported.toml ("retired standalone browser
-    # product") — a pre-existing product decision predating this stage, not
-    # an engine limitation (its images/vfs/products/browser-python.toml
-    # manifest already exists and validates fine; see
-    # run_sh_build_vfs_targets_are_folded_or_documented_bash_boundaries in
-    # tools/xtask/src/local_build.rs). Reactivating it is out of scope here.
-    if has_python_vfs; then
-        info "Python VFS image"
-        return
-    fi
-    build_cpython
-    step "Building Python VFS image"
-    bash "$REPO_ROOT/images/vfs/scripts/build-python-vfs-image.sh"
-    info "Python VFS image built"
-}
-
-build_perl_vfs() {
-    # NOT folded: "perl-vfs" is an `[[exclusions]]` entry in
-    # packages/sets/local-supported.toml ("retired standalone browser
-    # product") — a pre-existing product decision predating this stage, not
-    # an engine limitation (its images/vfs/products/browser-perl.toml
-    # manifest already exists and validates fine; see
-    # run_sh_build_vfs_targets_are_folded_or_documented_bash_boundaries in
-    # tools/xtask/src/local_build.rs). Reactivating it is out of scope here.
-    if ! has_perl_vfs; then
-        if [ ! -f "$REPO_ROOT/packages/registry/perl/perl-src/lib/strict.pm" ]; then
-            warn "Perl source not found, skipping perl VFS image"
-            return
-        fi
-        step "Building Perl VFS image"
-        bash "$REPO_ROOT/images/vfs/scripts/build-perl-vfs-image.sh"
-        info "Perl VFS image built"
-    else
-        info "Perl VFS image"
-    fi
 }
 
 build_node() {
@@ -1346,25 +1304,6 @@ build_erlang() {
     fi
 }
 
-build_erlang_vfs() {
-    # NOT folded: "erlang-vfs" is an `[[exclusions]]` entry in
-    # packages/sets/local-supported.toml ("deferred product"), and its
-    # underlying "erlang" source package is separately excluded ("deferred
-    # software") — pre-existing product decisions predating this stage, not
-    # an engine limitation (its images/vfs/products/browser-erlang.toml
-    # manifest already exists and validates fine; see
-    # run_sh_build_vfs_targets_are_folded_or_documented_bash_boundaries in
-    # tools/xtask/src/local_build.rs). Reactivating it is out of scope here.
-    if has_erlang_vfs; then
-        info "Erlang VFS image"
-        return
-    fi
-    build_erlang
-    step "Building Erlang VFS image"
-    bash "$REPO_ROOT/images/vfs/scripts/build-erlang-vfs-image.sh"
-    info "Erlang VFS image built"
-}
-
 build_lamp_vfs() {
     # Declared VFS product; see build_wp_vfs above. The engine resolves
     # shell/mariadb/nginx/php/dinit/msmtpd/kernel and runs
@@ -1795,15 +1734,12 @@ build_target() {
         dinit)      build_dinit ;;
         msmtpd)     build_msmtpd ;;
         cpython)    build_cpython ;;
-        python-vfs) build_python_vfs ;;
-        perl-vfs)   build_perl_vfs ;;
         shell-vfs)  build_shell_vfs ;;
         node)       build_node ;;
         spidermonkey-node) build_spidermonkey_node ;;
         wordpress)  build_wordpress ;;
         wp-vfs)     build_wp_vfs ;;
         erlang)     build_erlang ;;
-        erlang-vfs) build_erlang_vfs ;;
         lamp-vfs)   build_lamp_vfs ;;
         nginx-vfs)  build_nginx_vfs ;;
         redis-vfs)  build_redis_vfs ;;
@@ -1912,16 +1848,13 @@ build_all() {
     build_dinit
     build_msmtpd
     build_cpython
-    build_python_vfs
     build_perl
-    build_perl_vfs
     build_ruby
     build_shell_vfs
     build_wordpress
     build_wp_vfs
     build_lamp_vfs
     build_erlang
-    build_erlang_vfs
     build_texlive
     build_texlive_vfs
     build_dlopen
@@ -2081,12 +2014,6 @@ clean_target() {
                    "$REPO_ROOT/packages/registry/cpython/cpython-install" \
                    "$REPO_ROOT/packages/registry/cpython/bin"
             warn "Cleaned CPython" ;;
-        python-vfs)
-            rm -f "$REPO_ROOT/apps/browser-demos/public/python.kandelo-disk"
-            warn "Cleaned Python VFS image" ;;
-        perl-vfs)
-            rm -f "$REPO_ROOT/apps/browser-demos/public/perl.kandelo-disk"
-            warn "Cleaned Perl VFS image" ;;
         shell-vfs)
             # "shell-vfs" maps to the browser-main-shell product the same way
             # `build_shell_vfs` maps it to `bootstrap_target browser-main-shell`.
@@ -2147,9 +2074,6 @@ clean_target() {
                    "$REPO_ROOT/packages/registry/erlang/erlang-install" \
                    "$REPO_ROOT/packages/registry/erlang/bin"
             warn "Cleaned Erlang" ;;
-        erlang-vfs)
-            rm -f "$REPO_ROOT/apps/browser-demos/public/erlang.kandelo-disk"
-            warn "Cleaned Erlang VFS image" ;;
         bc)
             xtask_clean_target bc
             rm -rf "$REPO_ROOT/packages/registry/bc/bc-src" \
@@ -2337,7 +2261,7 @@ clean_target() {
                 clean_target "$t"
             done ;;
         all)
-            for t in kernel sysroot sysroot64 host rootfs programs dash bash coreutils grep sed bc file less m4 make tar curl-cli wget gzip bzip2 xz zstd zip unzip nano ncurses zlib openssl libcurl vim vim-zip git nginx php php-fpm mariadb mariadb-vfs mariadb64 mariadb64-vfs redis dinit msmtpd cpython python-vfs perl perl-vfs ruby shell-vfs node wordpress wp-vfs lamp-vfs erlang erlang-vfs texlive texlive-vfs dlopen; do
+            for t in kernel sysroot sysroot64 host rootfs programs dash bash coreutils grep sed bc file less m4 make tar curl-cli wget gzip bzip2 xz zstd zip unzip nano ncurses zlib openssl libcurl vim vim-zip git nginx php php-fpm mariadb mariadb-vfs mariadb64 mariadb64-vfs redis dinit msmtpd cpython perl ruby shell-vfs node wordpress wp-vfs lamp-vfs erlang texlive texlive-vfs dlopen; do
                 clean_target "$t"
             done ;;
         *)  err "Unknown clean target: $target"; exit 1 ;;
@@ -3178,8 +3102,6 @@ cmd_list() {
     echo "  dinit       dinit service supervisor              $(has_dinit && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  msmtpd      Local SMTP capture server             $(has_msmtpd && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  cpython     CPython 3.13 Wasm binary              $(has_cpython && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
-    echo "  python-vfs  Python stdlib VFS image               $(has_python_vfs && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
-    echo "  perl-vfs    Perl stdlib VFS image                 $(has_perl_vfs && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  shell-vfs   Shell environment VFS image           $(has_shell_vfs && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  node        SpiderMonkey Node compatibility binary $(has_node && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  spidermonkey-node  SpiderMonkey Node-compatible binary $(has_spidermonkey_node && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
@@ -3191,7 +3113,6 @@ cmd_list() {
     echo "  perl        Perl 5.40                              $(has_perl && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  ruby        Ruby                                   $(has_ruby && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  erlang      Erlang/OTP 28 BEAM VM                   $(has_erlang && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
-    echo "  erlang-vfs  Erlang OTP VFS image                  $(has_erlang_vfs && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  dlopen      dlopen shared library example          $(has_dlopen && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  browser     All browser demo dependencies"
     echo "  all         Build everything"

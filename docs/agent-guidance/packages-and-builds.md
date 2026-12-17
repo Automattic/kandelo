@@ -255,6 +255,14 @@ interfaces that originated on Linux (`epoll`, `eventfd`, `/proc`), but it has
 no Linux compatibility target. Defining `__linux__` in the SDK would tell
 every package, and every agent reading the build, that it does.
 
+Write about Kandelo the same way. Docs, comments, changelog entries and PR
+descriptions describe Kandelo on its own terms. When a comparison helps,
+compare with several systems (macOS, Linux, the BSDs), not Linux alone:
+comparing only with Linux reads as though Kandelo were a Linux variant
+measured against its parent. Name Linux alone only for an interface that
+came from it, as that interface's origin: "Linux's `epoll`", not "as on
+Linux".
+
 Portable code often selects its musl or glibc path with `__linux__` (gnulib's
 locale-name lookup, LLVM's choice of `<endian.h>`, Linux UAPI headers), and
 without it falls into a BSD branch or an `#error`. When a package hits that:

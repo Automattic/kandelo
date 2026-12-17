@@ -37,7 +37,7 @@ concurrency:
 # Resolver-only skips may narrow that ledger for heavy runtimes, but can never
 # add a package that publication policy omitted.
 env:
-  PACKAGE_STAGING_EXCLUSIONS: erlang-vfs,perl,perl-vfs,python-vfs,redis,texlive
+  PACKAGE_STAGING_EXCLUSIONS: perl,redis,texlive
 
 jobs:
   # ---------------------------------------------------------------------
@@ -1216,7 +1216,7 @@ jobs:
       - name: Materialize binaries
         env:
           GH_TOKEN: ${{ github.token }}
-          WASM_POSIX_FETCH_SKIP_PKGS: cpython erlang erlang-vfs perl perl-vfs python-vfs redis texlive
+          WASM_POSIX_FETCH_SKIP_PKGS: cpython erlang perl redis texlive
         # A reused staging release is fetched again after every matrix writer
         # finishes, validated as fully current, and frozen into a local
         # file:// snapshot. Otherwise retain the durable release + local

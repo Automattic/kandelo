@@ -427,7 +427,10 @@ describe("OPFS deferred byte storage ownership", () => {
     expect(held.size).toBe(0);
     expect(() => first.readAt(0, shared)).toThrow("closed");
     accessFailure = new DOMException("quota", "QuotaExceededError");
-    await expect(openOpfsDeferredByteStorage()).rejects.toBe(accessFailure);
+    await expect(openOpfsDeferredByteStorage()).rejects.toMatchObject({
+      message: expect.stringMatching(/^Creating deferred byte spool spool-[0-9a-f-]{36} failed: QuotaExceededError: quota$/),
+      cause: accessFailure,
+    });
     expect([...files.keys()]).toEqual(["unrelated"]);
     expect(held.size).toBe(0);
   });

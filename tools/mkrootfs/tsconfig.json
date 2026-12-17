@@ -15,5 +15,5 @@
     "lib": ["ES2024", "ES2024.SharedMemory", "DOM"],
     "types": ["node"]
   },
-  "include": ["src/**/*.ts", "test/**/*.ts"]
+  "include": ["src/**/*.ts"]
 }

@@ -97,39 +97,9 @@ kernel = "informational"
 host = "informational"
 
 [[registrations]]
-product = "browser-python"
-node = ["python-vfs-node-smoke"]
-browser = ["python-vfs-browser-smoke"]
-
-[registrations.applicability]
-abi = "informational"
-kernel = "informational"
-host = "informational"
-
-[[registrations]]
-product = "browser-perl"
-node = ["perl-vfs-node-smoke"]
-browser = ["perl-vfs-browser-smoke"]
-
-[registrations.applicability]
-abi = "informational"
-kernel = "informational"
-host = "informational"
-
-[[registrations]]
 product = "browser-redis"
 node = ["redis-vfs-node-startup"]
 browser = ["redis-vfs-browser-startup"]
-
-[registrations.applicability]
-abi = "informational"
-kernel = "informational"
-host = "informational"
-
-[[registrations]]
-product = "browser-erlang"
-node = ["erlang-vfs-node-smoke"]
-browser = ["erlang-vfs-browser-smoke"]
 
 [registrations.applicability]
 abi = "informational"

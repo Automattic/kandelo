@@ -8,6 +8,7 @@ inputs = [
   "web-libs/kandelo-session/src/demo-config.ts",
   "web-libs/kandelo-session/src/demo-config-vfs.ts",
   "web-libs/kandelo-session/src/package-sessions.ts",
+  "web-libs/kandelo-session/src/machine-display.ts",
   "web-libs/kandelo-session/src/session-dependencies.ts",
   "web-libs/kandelo-session/src/game-levels.ts",
 
@@ -21,16 +22,11 @@ inputs = [
   # The canonical rootfs builder, run here in eager mode: the same inputs
   # packages/registry/rootfs/build.toml declares.
   "scripts/build-rootfs.sh",
-  "scripts/generate-rootfs-package-manifest.mjs",
+  "scripts/resolve-rootfs-package-sources.mjs",
   "package.json",
   "package-lock.json",
   "rootfs.kandelo-manifest",
   "images/rootfs",
-  "tools/mkrootfs/bin/mkrootfs.mjs",
-  "tools/mkrootfs/package.json",
-  "tools/mkrootfs/package-lock.json",
-  "tools/mkrootfs/tsconfig.json",
-  "tools/mkrootfs/src",
   "host/src/file-offset.ts",
   "host/src/generated/abi.ts",
   "host/src/pathconf.ts",

@@ -601,7 +601,6 @@ const SUITE_MODULES: Record<string, string> = {
   "stdin-throughput": "./suites/stdin-throughput.js",
   "process-lifecycle": "./suites/process-lifecycle.js",
   "spawn-scratch": "./suites/spawn-scratch.js",
-  "erlang-ring": "./suites/erlang-ring.js",
   "wordpress": "./suites/wordpress.js",
   "mariadb-aria": "./suites/mariadb-aria.js",
   "mariadb-aria-64": "./suites/mariadb-aria-64.js",
@@ -609,9 +608,7 @@ const SUITE_MODULES: Record<string, string> = {
   "mariadb-innodb-64": "./suites/mariadb-innodb-64.js",
 };
 
-const DISABLED_SUITES: Record<string, string> = {
-  "erlang-ring": "disabled while the Erlang benchmark is unstable",
-};
+const DISABLED_SUITES: Record<string, string> = {};
 
 async function loadNodeSuites(filter?: string): Promise<BenchmarkSuite[]> {
   const names = filter

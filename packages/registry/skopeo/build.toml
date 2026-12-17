@@ -1,0 +1,29 @@
+script_path = "packages/registry/skopeo/build-skopeo.sh"
+inputs = [
+  "packages/registry/skopeo/build-skopeo.sh",
+  "packages/registry/skopeo/patches",
+  "scripts/kandelo-go-package.sh",
+  "scripts/kandelo-go-bootstrap.sh",
+  "scripts/package-build-roots.sh",
+  "scripts/install-local-binary.sh",
+  "scripts/run-wasm-fork-instrument.sh",
+  "scripts/wasm-artifact-guards.sh",
+  "sdk/bin/wasm32posix-go",
+  "sdk/go/patches",
+  "sdk/go/x-sys",
+  "sdk/go/x-term",
+  "cargo:host-native",
+]
+repo_url = "https://github.com/Automattic/kandelo.git"
+commit = "UNPUBLISHED"
+revision = 1
+
+[[git_inputs]]
+name = "upstream_go"
+repository = "https://github.com/golang/go.git"
+commit = "6c49ac311e5642fa5399b46c736295a9dc4eeec9"
+
+[[git_inputs]]
+name = "x_sys"
+repository = "https://github.com/golang/sys.git"
+commit = "00227f1d192842e243cba7763c1f9a1fcb1c4344"

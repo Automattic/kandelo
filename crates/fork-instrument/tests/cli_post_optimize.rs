@@ -90,6 +90,55 @@ fn requiring_facts_checks_the_actual_plan_before_publication() {
     }
 }
 
+/// The SDK driver prepares a fork-capable program it links for a Kandelo
+/// guest with `pipeline::prepare_executable`
+/// (crates/kandelo-cc/tests/fork_link.rs). That must be what
+/// `wasm-fork-instrument <in> -o <out>` writes with its default options.
+#[test]
+fn the_library_pipeline_writes_what_the_cli_writes_by_default() {
+    use fork_instrument::facts;
+    use wasm_encoder::{CustomSection, Encode};
+
+    let dir = TempDir::new("library-pipeline");
+    // With compiler facts, as an SDK link leaves them.
+    let mut with_facts = wat::parse_str(include_str!("fixtures/typed_dispatch.wat")).unwrap();
+    let hash = facts::code_sha256(&with_facts).unwrap();
+    for (name, data) in [
+        (facts::SECTION, include_bytes!("fixtures/typed_dispatch.calltypes").as_slice()),
+        (facts::CODE_HASH_SECTION, &hash),
+    ] {
+        with_facts.push(0);
+        CustomSection { name: name.into(), data: data.into() }.encode(&mut with_facts);
+    }
+    let inputs = [
+        ("fork", wat::parse_str(FORK_WAT).unwrap()),
+        ("facts", with_facts),
+        ("plain", wat::parse_str(PLAIN_WAT).unwrap()),
+    ];
+    let wasm_opt = fork_instrument::pipeline::default_wasm_opt();
+    for (name, bytes) in inputs {
+        let input = dir.join(&format!("{name}.wasm"));
+        let output = dir.join(&format!("{name}.out.wasm"));
+        fs::write(&input, &bytes).unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_wasm-fork-instrument"))
+            .arg(&input)
+            .arg("-o")
+            .arg(&output)
+            .env("WASM_OPT", &wasm_opt)
+            .env_remove("WASM_POSIX_BUILD_ORIGINAL_STORE")
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{name}: {result:?}");
+        let library = fork_instrument::pipeline::prepare_executable(&bytes, &wasm_opt).unwrap();
+        assert_eq!(fs::read(&output).unwrap(), library, "{name}");
+        if name == "plain" {
+            assert_eq!(library, bytes, "a program that cannot fork is unchanged");
+        } else {
+            assert!(has_custom_section(&library, "kandelo.wpk_fork.capabilities"), "{name}");
+        }
+    }
+}
+
 struct TempDir(PathBuf);
 
 impl TempDir {

@@ -125,24 +125,12 @@ package = "wordpress-family-vfs"
 manifest = "images/vfs/products/browser-wordpress-family.toml"
 
 [[dormant_products]]
-name = "browser-erlang"
-reason = "deferred product"
-
-[[dormant_products]]
 name = "browser-mariadb-wasm32"
 reason = "retired standalone browser product; use WordPress with MariaDB"
 
 [[dormant_products]]
 name = "browser-mariadb-wasm64"
 reason = "dormant product"
-
-[[dormant_products]]
-name = "browser-perl"
-reason = "retired standalone browser product"
-
-[[dormant_products]]
-name = "browser-python"
-reason = "retired standalone browser product"
 
 [[packages]]
 name = "atk"
@@ -1057,6 +1045,10 @@ name = "scummvm-docs"
 class = "browser-product"
 
 [[packages]]
+name = "skopeo"
+class = "user-software"
+
+[[packages]]
 name = "freeciv"
 class = "user-software"
 
@@ -1454,17 +1446,8 @@ class = "browser-product"
 name = "erlang"
 reason = "deferred software"
 
-[[exclusions]]
-name = "erlang-vfs"
-reason = "deferred product"
 
-[[exclusions]]
-name = "python-vfs"
-reason = "retired standalone browser product"
 
-[[exclusions]]
-name = "perl-vfs"
-reason = "retired standalone browser product"
 
 
 

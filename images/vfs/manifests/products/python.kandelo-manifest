@@ -11,7 +11,7 @@
 
 # @section runtime
 /usr/lib/python3.13 d 0755
-archive url=programs/cpython/python-runtime.zip base=/usr required=lib/python3.13/os.py,share/licenses/cpython/LICENSE package=cpython
+archive url=programs/cpython/python-runtime.zip base=/usr package=cpython
 
 # @section demo
 /etc d 0755

@@ -1,6 +1,7 @@
 import { processMetadataBytes, type ProcessMetadataEntry } from "./process-metadata-entry";
 import { ProcessImportFailures } from "./process-import-failure";
 import { beginProcessWorkerExecution, isProcessWorkerStartupCanceled } from "./worker-quiescence";
+import { attachDirectKernel, directSyscallUnavailable, type DirectKernel } from "./direct/direct-kernel-instance";
 import { GROUPED_WORKER_EXTENSIONS } from './program-extensions';
 /**
  * Kernel worker entry points.
@@ -607,6 +608,12 @@ function buildKernelImports(
   };
 
   return {
+    // Experimental in-thread kernel entry. A process or thread Worker with a
+    // direct kernel replaces this with its kernel instance's export;
+    // everywhere else (grouped processes, wasm64, stock kernels) it means
+    // "use the channel".
+    kernel_direct_syscall: directSyscallUnavailable,
+
     // CRT argv support
     kernel_get_argc: (): number => metadata.argv.length,
     kernel_argv_read: (index: number, bufPtr: number | bigint, bufMax: number): number => {
@@ -3233,7 +3240,12 @@ function buildImportObject(
     env: importFailures.wrapModule(envImports, isForkExceptionReraiseImport),
   };
   if (Object.keys(kernelImports).length > 0) {
-    importObject.kernel = importFailures.wrapModule(kernelImports);
+    importObject.kernel = importFailures.wrapModule(
+      kernelImports,
+      // The direct syscall entry is a kernel Wasm export: keep the call
+      // Wasm-to-Wasm. Its failures are kernel failures, not import faults.
+      (name) => name === "kernel_direct_syscall",
+    );
   }
   return importObject;
 }
@@ -3647,6 +3659,9 @@ export async function centralizedWorkerMain(
 ): Promise<void> {
   let processHostImportRuntime: ForkHostImportWorkerRuntime | null = null;
   let kernelExitStatus: number | null = null;
+  // Experimental in-thread kernel: kept here so the failure path below can
+  // tell a trap inside kernel code from a guest trap.
+  let directKernelForFaults: DirectKernel | null = null;
   const importFailures = processImportFailures(
     grouped?.source ?? initData.memory, initData.channelOffset, grouped,
     () => kernelExitStatus !== null,
@@ -3799,6 +3814,15 @@ export async function centralizedWorkerMain(
       },
       grouped?.wait32,
     );
+    // Experimental in-thread kernel: libc built with direct syscalls imports
+    // kernel.kernel_direct_syscall. It is the kernel instance's own export,
+    // so the call stays inside Wasm. Without a direct kernel the import
+    // always answers "use the channel".
+    const directKernel = grouped ? null : attachDirectKernel(initData.direct, memory, ptrWidth);
+    if (directKernel) {
+      (kernelImports as Record<string, unknown>).kernel_direct_syscall = directKernel.syscall;
+      directKernelForFaults = directKernel;
+    }
 
     // Check if the module has complete wpk_fork_* instrumentation exports,
     // and reject stale legacy fork artifacts before they can run.
@@ -5116,7 +5140,22 @@ export async function centralizedWorkerMain(
       } satisfies WorkerToHostMessage);
     }
   } catch (err) {
+    // First, before any cleanup: a thread that trapped while holding the
+    // kernel lock died inside kernel code. Poisoning the lock makes every
+    // other entry, the kernel Worker's included, fail truthfully instead of
+    // waiting forever; the kernel Worker then fails the generation.
+    const kernelFault = directKernelForFaults?.poisonIfHeld() === true;
     try {
+      if (kernelFault) {
+        port.postMessage({
+          type: "error",
+          pid: initData.pid,
+          message: `Kernel fault: a direct syscall trapped inside kernel code; the kernel lock is poisoned: ${
+            err instanceof Error ? `${err.message}\n${err.stack}` : String(err)
+          }`,
+        } satisfies WorkerToHostMessage);
+        return;
+      }
       processHostImportRuntime?.clear();
       const failure = importFailures.diagnostic;
       if (failure) {
@@ -6033,6 +6072,9 @@ export async function centralizedThreadWorkerMain(
   let processDlopenOwner: ProcessAtomicI32 | undefined;
   let pthreadForkLockHeld = false;
   let kernelThreadExitStatus: number | null = null;
+  // Experimental in-thread kernel: this thread's own kernel instance, if it
+  // runs direct syscalls (see the process Worker's `directKernelForFaults`).
+  let threadDirectKernel: DirectKernel | null = null;
   // The thread's loader, once it exists: its side-module TLS blocks are
   // unmapped through this thread's channel before the thread exits.
   // Maintainer-approved host-runtime exception (docs/agent-guidance/
@@ -6392,6 +6434,14 @@ export async function centralizedThreadWorkerMain(
       },
       grouped?.wait32,
     );
+    // As in the process Worker: libc built with direct syscalls imports
+    // kernel.kernel_direct_syscall, here this thread's own kernel instance
+    // under its own owner id. Without one the import answers "use the
+    // channel".
+    threadDirectKernel = grouped ? null : attachDirectKernel(initData.direct, memory, ptrWidth);
+    if (threadDirectKernel) {
+      (kernelImports as Record<string, unknown>).kernel_direct_syscall = threadDirectKernel.syscall;
+    }
     // pthread_exit leaves through kernel_exit, whose SYS_EXIT retires this
     // thread's channel: unmap its side-module TLS blocks first. A normal
     // return does the same before sendThreadExit below.
@@ -6875,6 +6925,18 @@ export async function centralizedThreadWorkerMain(
       tid,
     } satisfies WorkerToHostMessage);
   } catch (err) {
+    // First, before any cleanup: a thread that trapped while holding the
+    // kernel lock died inside kernel code (see the process Worker).
+    if (threadDirectKernel?.poisonIfHeld() === true) {
+      port.postMessage({
+        type: "error",
+        pid,
+        message: `Kernel fault: a direct syscall on thread ${tid} trapped inside kernel code; the kernel lock is poisoned: ${
+          err instanceof Error ? `${err.message}\n${err.stack}` : String(err)
+        }`,
+      } satisfies WorkerToHostMessage);
+      return;
+    }
     const failure = importFailures.diagnostic;
     try {
       if (!failure) {

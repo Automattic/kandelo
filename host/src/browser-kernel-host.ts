@@ -38,6 +38,7 @@ import { createOwnedJobLifetime } from "./owned-job-lifetime";
 import type { LazyDownloadEvent } from "./vfs/lazy-download-event";
 import type { WasmModuleCacheStats } from "./wasm-module-cache";
 import type { GpuDeviceState, KgpuHostStatus } from "./kgpu/kgpu-host";
+import type { DirectSyscallCount } from "./kernel-protocol-shared";
 import type { KmsDisplayGrid, KmsDisplayReportResult } from "./kernel";
 import { FramebufferRegistry } from "./framebuffer/registry";
 import { createDestroyProgressFanout } from "./destroy-progress-fanout";
@@ -100,7 +101,7 @@ import {
   type GuestClipboardResult,
 } from "./clipboard";
 import { BrowserPcmDriver } from "./audio/browser-pcm-driver";
-import { formatHostErrorDiagnostic } from "./host-diagnostic";
+import { formatErrorSummary, formatHostErrorDiagnostic } from "./host-diagnostic";
 import type { PcmOutputState } from "./audio/pcm-driver";
 import type { ForkAddressSpaceCopy } from "./process-memory";
 
@@ -1288,6 +1289,17 @@ export class BrowserKernel {
     return await this.request(requestId, { type: "get_gpu_status", requestId }) as KgpuHostStatus | null;
   }
 
+  /**
+   * The in-thread kernel's per-syscall counters: for each syscall offered to
+   * it, calls served directly and calls sent back to the channel. `null`
+   * without a direct-entry kernel, or while the kernel is busy. Inspection
+   * only. Mirrors `NodeKernelHost.getDirectSyscallCounts`.
+   */
+  async getDirectSyscallCounts(): Promise<DirectSyscallCount[] | null> {
+    const requestId = this.nextRequestId++;
+    return await this.request(requestId, { type: "get_direct_syscall_counts", requestId }) as DirectSyscallCount[] | null;
+  }
+
   async getStorageMetadataMemoryUsage(): Promise<StorageMemoryUsage> {
     const requestId = this.nextRequestId++;
     return validateStorageMemoryUsage(await this.request(requestId, {
@@ -2264,8 +2276,7 @@ export class BrowserKernel {
       this.ownedJobLifetime.close();
     } catch (error) {
       realmTerminationFailure =
-        "kernel-worker realm termination failed: " +
-        (error instanceof Error ? error.message : String(error));
+        "kernel-worker realm termination failed: " + formatErrorSummary(error);
     }
     this.workerStarted = realmTerminationFailure !== undefined;
     const destroyedError = new Error("kernel host destroyed");
@@ -2441,7 +2452,7 @@ export class BrowserKernel {
         if (!this.audioClosing && (typeof globalThis.AudioContext === "function" || "webkitAudioContext" in globalThis)) {
           void this.prepareAudio().catch(error => {
             this.options.onHostDiagnostic?.({ pid: 0, source: "browser PCM output",
-              message: error instanceof Error ? error.message : String(error) });
+              message: formatHostErrorDiagnostic(error) });
           });
         }
         break;

@@ -59,6 +59,17 @@ impl AllocatedTaskId {
 /// framebuffer region, or exits.
 pub static FB0_OWNER: AtomicI32 = AtomicI32::new(-1);
 
+/// What a request a host observed on one image's channel means now. See
+/// [`ProcessTable::image_request`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageRequest {
+    /// The channel belongs to the process's current image.
+    Current,
+    /// Exec replaced the image. The host answers the request with the exec
+    /// retirement marker, which ends the old thread without SYS_EXIT.
+    ExecRetired,
+}
+
 /// Table of all processes managed by the kernel.
 ///
 /// Each process is identified by its pid. The current pid/tid pair is a
@@ -2524,6 +2535,24 @@ impl ProcessTable {
             .ok_or(Errno::ESRCH)
     }
 
+    /// Decide what a request published on a channel of image `generation`
+    /// of `pid` means now.
+    ///
+    /// Exec keeps the pid and starts a new image generation. The old
+    /// image's threads keep running until each next enters the kernel, so
+    /// a request can arrive from the old image after the commit, not only
+    /// from threads already blocked at it. No such request may run against
+    /// the new image. Every one gets the answer a Linux thread gets when
+    /// another thread of its process execs: the thread ends.
+    pub fn image_request(&self, pid: u32, generation: u64) -> Result<ImageRequest, Errno> {
+        let current = self.exec_generation(pid)?;
+        match generation.cmp(&current) {
+            core::cmp::Ordering::Equal => Ok(ImageRequest::Current),
+            core::cmp::Ordering::Less => Ok(ImageRequest::ExecRetired),
+            core::cmp::Ordering::Greater => Err(Errno::ESRCH),
+        }
+    }
+
     /// Iterate live, ordinary processes from newest to oldest identity.
     ///
     /// Keeping lifecycle filtering here prevents kernel subsystems from
@@ -4253,6 +4282,24 @@ mod tests {
         assert_eq!(table.exec_generation(pid), Err(Errno::ESRCH));
         assert_eq!(table.exec_generation(u32::MAX), Err(Errno::ESRCH));
         assert_eq!(table.get(pid).unwrap().exec_generation, u64::MAX);
+    }
+
+    #[test]
+    fn image_request_retires_every_image_exec_replaced() {
+        let mut table = ProcessTable::new();
+        let pid = table.create_process().unwrap();
+        table.get_mut(pid).unwrap().exec_generation = 3;
+        assert_eq!(table.image_request(pid, 3), Ok(ImageRequest::Current));
+        assert_eq!(table.image_request(pid, 2), Ok(ImageRequest::ExecRetired));
+        assert_eq!(table.image_request(pid, 0), Ok(ImageRequest::ExecRetired));
+        // An exited process keeps its image identity until it is reaped.
+        table.get_mut(pid).unwrap().state = ProcessState::Exited;
+        assert_eq!(table.image_request(pid, 2), Ok(ImageRequest::ExecRetired));
+        // No image of this process has a later generation.
+        assert_eq!(table.image_request(pid, 4), Err(Errno::ESRCH));
+        assert_eq!(table.image_request(u32::MAX, 0), Err(Errno::ESRCH));
+        table.get_mut(pid).unwrap().state = ProcessState::Limbo;
+        assert_eq!(table.image_request(pid, 2), Err(Errno::ESRCH));
     }
 
     struct ResizeFixture {

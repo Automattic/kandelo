@@ -1,6 +1,5 @@
 import type { VfsImageFilesystem } from "../../../../host/src/vfs/vfs-image-filesystem";
-import { readShellManifestFragment } from "./shell-manifest-files.ts";
-import { validateManifestEntries } from "../../../../tools/mkrootfs/src/validate.ts";
+import { readShellManifestFragment, validateShellFragments } from "./shell-manifest-files.ts";
 
 export interface VfsBinarySpec {
   id: string;
@@ -56,10 +55,10 @@ export function shellLazyPlaceholderUrl(spec: VfsBinarySpec): string {
   return spec.url;
 }
 
-const fragments = (["programs", "llvm-programs", "dev-programs", "wasm-tools"] as const)
-  .map(readShellManifestFragment);
+const programSections = ["programs", "llvm-programs", "dev-programs", "wasm-tools"] as const;
+const fragments = programSections.map(readShellManifestFragment);
 const archiveLinks = readShellManifestFragment("archive-links");
-validateManifestEntries([...fragments.flat(), ...archiveLinks]);
+validateShellFragments([...programSections, "archive-links"]);
 
 function readPrograms(entries: ReturnType<typeof readShellManifestFragment>): VfsBinarySpec[] {
   const programs = new Map<string, VfsBinarySpec & { symlinks: string[] }>();

@@ -12,7 +12,7 @@ import { AudioActivityLatch } from "./audio/audio-activity-latch";
 import { markPcmFatalError, pcmControlWords, snapshotPcmTransport } from "./audio/pcm-transport";
 import { RemoteSegmentRuntime, handleRemoteNetworkMessage } from "./networking/remote-segment-runtime";
 import { OwnedJobs } from "./owned-jobs";
-import { formatHostErrorDiagnostic } from "./host-diagnostic";
+import { formatErrorSummary, formatHostErrorDiagnostic } from "./host-diagnostic";
 /**
  * Kernel Worker Entry Point — Dedicated web worker that hosts the
  * CentralizedKernelWorker and manages all process lifecycle.
@@ -397,6 +397,9 @@ const {
  * `intentionallyTerminated` set on the Node host (PR #410).
  */
 const intentionallyTerminated = new WeakSet<object>();
+/** Thread Workers by handle, so termination can wait until that thread holds
+ * no in-thread kernel lock (see `terminateTrackedWorker`). */
+const directThreadWorkers = new WeakMap<object, { pid: number; tid: number }>();
 
 const framebufferMirrors = new BrowserFramebufferMirrors((pid, generation) => {
   const current = processes.get(pid);
@@ -518,6 +521,20 @@ async function terminateTrackedWorker(
 ): Promise<void> {
   intentionallyTerminated.add(worker as object);
   forkHostImportsByWorker.get(worker as object)?.close();
+  // Experimental in-thread kernel: never stop a Worker inside kernel code.
+  // Wait (bounded) until it holds no kernel lock: a thread Worker for its own
+  // thread, a process Worker for any of the process's.
+  const thread = directThreadWorkers.get(worker as object);
+  if (thread) {
+    await kernelWorker?.waitForDirectLockRelease(thread.pid, thread.tid);
+  } else {
+    for (const [pid, info] of processes) {
+      if (info.worker === worker) {
+        await kernelWorker?.waitForDirectLockRelease(pid);
+        break;
+      }
+    }
+  }
   const teardown = (async () => {
     await worker.terminate().catch((error) => {
       console.warn(`[kernel-worker] Worker termination failed: ${String(error)}`);
@@ -594,7 +611,13 @@ const processGenerationDetaches =
       threadedProcessPids.delete(pid);
       ptyByPid.delete(pid);
     },
-    (generation, result) => generationObservations.retired(generation, result),
+    (generation, result, pid) => {
+      // Every exact generation ends here once its Worker is retired,
+      // including an exec's superseded image, which never reaches a kernel
+      // detach: free its in-thread kernel descriptors.
+      kernelWorker.releaseDirectGeneration(pid, generation.memory);
+      generationObservations.retired(generation, result);
+    },
   );
 
 async function detachExactProcessGeneration(options: {
@@ -1732,6 +1755,7 @@ async function handleSpawn(msg: Extract<MainToKernelMessage, { type: "spawn" }>)
       const initData: CentralizedWorkerInitMessage = {
         type: "centralized_init",
         realtimeClock: kernelWorker.getWorkerRealtimeClock(),
+        direct: kernelWorker.directAttachment(pid, pid, memory),
         statLeaseBinding: kernelWorker.createStatLeaseBinding(pid, memory, ptrWidth, programModule),
         pid,
         programBytes,
@@ -2267,6 +2291,7 @@ async function handleVfork(
     const childInitData: CentralizedWorkerInitMessage = {
       type: "centralized_init",
       realtimeClock: kernelWorker.getWorkerRealtimeClock(),
+      direct: kernelWorker.directAttachment(childPid, childPid, parentMemory),
       pid: childPid,
       programBytes: parentInfo.programBytes,
       programTemplateId: kernelWorker.wasmModules.programTemplateId(parentInfo.programBytes),
@@ -2678,6 +2703,7 @@ async function handleOrdinaryFork(
     const childInitData: CentralizedWorkerInitMessage = {
       type: "centralized_init",
       realtimeClock: kernelWorker.getWorkerRealtimeClock(),
+      direct: kernelWorker.directAttachment(childPid, childPid, childMemory),
       pid: childPid,
       programBytes: parentInfo.programBytes,
       programTemplateId: kernelWorker.wasmModules.programTemplateId(parentInfo.programBytes),
@@ -3098,6 +3124,7 @@ async function handleExec(
       const execInitData: CentralizedWorkerInitMessage = {
         type: "centralized_init",
         realtimeClock: kernelWorker.getWorkerRealtimeClock(),
+        direct: kernelWorker.directAttachment(pid, pid, newMemory),
         statLeaseBinding: kernelWorker.createStatLeaseBinding(pid, newMemory, ptrWidth, programModule),
         pid,
         startupPermit,
@@ -3221,7 +3248,7 @@ async function handleExec(
                 error,
               );
             }
-            const message = error instanceof Error ? error.message : String(error);
+            const message = formatError(error);
             reportHostDiagnostic({
               pid,
               status: signalExitStatus(SIGSEGV),
@@ -3342,7 +3369,7 @@ async function handleExec(
         );
       }
 
-      const message = err instanceof Error ? err.message : String(err);
+      const message = formatError(err);
       try {
         reportHostDiagnostic({
           pid,
@@ -3510,7 +3537,7 @@ async function handleJoinExec(
         // Continue with best-effort process death below.
       }
       try { await retireInitiatingGeneration(); } catch { /* the death below still reports */ }
-      const message = err instanceof Error ? err.message : String(err);
+      const message = formatError(err);
       try {
         reportHostDiagnostic({
           pid,
@@ -3739,7 +3766,7 @@ async function handleLeaveExec(
         }
       }
       if (session.has(pid)) superseded?.restore();
-      const message = err instanceof Error ? err.message : String(err);
+      const message = formatError(err);
       try {
         reportHostDiagnostic({
           pid,
@@ -3866,6 +3893,7 @@ async function handlePosixSpawn(
     const initData: CentralizedWorkerInitMessage = {
       type: "centralized_init",
       realtimeClock: kernelWorker.getWorkerRealtimeClock(),
+      direct: kernelWorker.directAttachment(childPid, childPid, newMemory),
       pid: childPid,
       programBytes,
       programTemplateId: kernelWorker.wasmModules.programTemplateId(programBytes),
@@ -4040,7 +4068,7 @@ async function handleClone(
     }
     alloc = allocationState.value;
   } catch (e) {
-    const message = e instanceof Error ? e.message : String(e);
+    const message = formatError(e);
     reportHostDiagnostic({
       pid,
       source: "clone allocation",
@@ -4090,6 +4118,7 @@ async function handleClone(
     realtimeClock: kernelWorker.getWorkerRealtimeClock(),
     pid,
     tid,
+    direct: kernelWorker.directAttachment(pid, tid, memory),
     startupPermit,
     programBytes: processInfo.programBytes,
     programTemplateId: kernelWorker.wasmModules.programTemplateId(processInfo.programBytes),
@@ -4114,6 +4143,7 @@ async function handleClone(
   threadWorker = new DeferredWorkerHandle(
     () => workerAdapter.createWorker(threadInitData),
   );
+  directThreadWorkers.set(threadWorker as object, { pid, tid });
   bindForkHostImports(threadWorker, forkHostImports);
   if (!threadWorkers.has(pid)) threadWorkers.set(pid, []);
   const readiness = createThreadWorkerReadiness();
@@ -4146,6 +4176,9 @@ async function handleClone(
   const reclaimThread = async () => {
     if (reclaimed) return;
     reclaimed = true;
+    // The Worker is gone: free its in-thread kernel descriptors, or fail the
+    // kernel if it died holding the kernel lock.
+    kernelWorker.releaseDirectThread(pid, tid, memory);
     if (threadEntry.quiescent || threadEntry.workerAbsence.proven) {
       // An exact terminal ACK, or sealed proof that construction was never
       // attempted, excludes a guest racing slot reuse. Neither timeout nor
@@ -5222,7 +5255,8 @@ async function performDestroy() {
     resolvedStore = undefined;
   } catch (error) {
     storageCleanupFailure = { error: storageCleanupFailure === null ? error
-      : new AggregateError([storageCleanupFailure.error, error], "kernel storage cleanup failed") };
+      : new AggregateError([storageCleanupFailure.error, error],
+        `kernel storage cleanup failed: ${formatErrorSummary(storageCleanupFailure.error)}; ${formatErrorSummary(error)}`) };
   }
   if (storageCleanupFailure !== null) throw storageCleanupFailure.error;
   initReady = false;
@@ -5584,6 +5618,9 @@ sw.onmessage = (e: MessageEvent) => {
       break;
     case "get_gpu_status":
       respond(msg.requestId, kernelWorker.kgpuStatus());
+      break;
+    case "get_direct_syscall_counts":
+      respond(msg.requestId, kernelWorker.directSyscallCounts() ?? null);
       break;
     case "restart_gpu":
       void kernelWorker.restartKgpu().then(

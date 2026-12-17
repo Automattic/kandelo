@@ -2,9 +2,8 @@ import { lstatSync, readdirSync, readlinkSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
-import { loadManifestFile } from "../../../tools/mkrootfs/src/manifest-files";
 import { matchesTreeExclusion, type ManifestNode } from "../../../tools/mkrootfs/src/manifest";
-import { validateManifestEntries } from "../../../tools/mkrootfs/src/validate";
+import { manifestEntries } from "../lib/manifest-entries";
 import { installManifestNodes } from "./install-manifest-nodes";
 import { loadTrackedDemoConfig } from "./tracked-demo-config";
 import { KANDELO_DEMO_CONFIG_PATH } from "../../../web-libs/kandelo-session/src/demo-config";
@@ -28,9 +27,8 @@ type ProductArtifact = Uint8Array | string | ProductTree;
 export function readProductManifest(fragment: string) {
   const [name, section] = fragment.split("#");
   const path = fileURLToPath(new URL(`../manifests/products/${name}.kandelo-manifest`, import.meta.url));
-  const entries = loadManifestFile(path, section);
-  validateManifestEntries(entries);
-  return entries;
+  // Rust parses and validates the fragment as the image builder does.
+  return manifestEntries(path, section);
 }
 
 /**

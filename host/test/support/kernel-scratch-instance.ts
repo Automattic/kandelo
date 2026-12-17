@@ -237,6 +237,10 @@ function signatures(
       parameters: [i32],
       result: i32,
     },
+    kernel_image_request: {
+      parameters: [i32, i64],
+      result: i32,
+    },
     kernel_get_process_exit_status: {
       parameters: [i32],
       result: i32,

@@ -1,0 +1,1561 @@
+# Purpose: add the kandelo/wasm32 port of golang.org/x/sys/unix.
+#   - unix/syscall_kandelo.go: the //sys declarations and wrappers. They
+#     follow syscall_linux.go where Kandelo's kernel shares Linux's
+#     interface and differ where Kandelo's kernel and musl do: statfs
+#     and fstatfs pass the caller's buffer size; lseek, preadv and
+#     pwritev split 64-bit offsets into two channel words
+#     (crates/shared/src/channel_scalar.rs); ppoll passes the signal-set
+#     size; Gettimeofday and Times are built from clock_gettime and
+#     getrusage, as Kandelo's musl builds them, because the kernel does
+#     not route gettimeofday or times.
+#   - unix/types_kandelo.go: cgo -godefs input. Rusage is the 18-word
+#     record the kernel writes for getrusage, wait4 and waitid
+#     (WasmRusageWire), not musl's public struct rusage.
+#   - unix/syscall_kandelo_wasm32.go, unix/dev_kandelo.go: setters and
+#     device numbers (musl's dev_t encoding, the same as glibc's).
+#   - Build constraints of shared Unix files gain kandelo; endian_little.go
+#     gains wasm32.
+# Reason: as for 0001; this is the port those generators run on.
+# Justification: Kandelo is not Linux (CLAUDE.md), so the port cannot
+#   reuse GOOS=linux files, and its kernel differs from Linux in the
+#   conventions listed above. Each //sys line was checked against the
+#   kernel dispatch in crates/kernel/src/wasm_api.rs and the host's
+#   staging descriptors.
+# Exit: drop when upstream x/sys carries a kandelo port.
+diff --git a/unix/aliases.go b/unix/aliases.go
+index b0e41985..28314cf8 100644
+--- a/unix/aliases.go
++++ b/unix/aliases.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build aix || darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris || zos
++//go:build aix || darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris || zos || kandelo
+ 
+ package unix
+ 
+diff --git a/unix/constants.go b/unix/constants.go
+index 6fb7cb77..28077c8c 100644
+--- a/unix/constants.go
++++ b/unix/constants.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build aix || darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris || zos
++//go:build aix || darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris || zos || kandelo
+ 
+ package unix
+ 
+diff --git a/unix/dev_kandelo.go b/unix/dev_kandelo.go
+new file mode 100644
+index 00000000..ad8b19fe
+--- /dev/null
++++ b/unix/dev_kandelo.go
+@@ -0,0 +1,33 @@
++// Copyright 2026 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++// Functions to access/create device major and minor numbers. Kandelo's C
++// library, musl, encodes dev_t as glibc and Linux do (see dev_linux.go),
++// and the Kandelo kernel reports device numbers in that encoding.
++
++package unix
++
++// Major returns the major component of a Kandelo device number.
++func Major(dev uint64) uint32 {
++	major := uint32((dev & 0x00000000000fff00) >> 8)
++	major |= uint32((dev & 0xfffff00000000000) >> 32)
++	return major
++}
++
++// Minor returns the minor component of a Kandelo device number.
++func Minor(dev uint64) uint32 {
++	minor := uint32((dev & 0x00000000000000ff) >> 0)
++	minor |= uint32((dev & 0x00000ffffff00000) >> 12)
++	return minor
++}
++
++// Mkdev returns a Kandelo device number generated from the given major and minor
++// components.
++func Mkdev(major, minor uint32) uint64 {
++	dev := (uint64(major) & 0x00000fff) << 8
++	dev |= (uint64(major) & 0xfffff000) << 32
++	dev |= (uint64(minor) & 0x000000ff) << 0
++	dev |= (uint64(minor) & 0xffffff00) << 12
++	return dev
++}
+diff --git a/unix/dirent.go b/unix/dirent.go
+index 182181ec..500bc766 100644
+--- a/unix/dirent.go
++++ b/unix/dirent.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build aix || darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris || zos
++//go:build aix || darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris || zos || kandelo
+ 
+ package unix
+ 
+diff --git a/unix/endian_little.go b/unix/endian_little.go
+index b9f0e277..65eaf0b6 100644
+--- a/unix/endian_little.go
++++ b/unix/endian_little.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ //
+-//go:build 386 || amd64 || amd64p32 || alpha || arm || arm64 || loong64 || mipsle || mips64le || mips64p32le || nios2 || ppc64le || riscv || riscv64 || sh
++//go:build 386 || amd64 || amd64p32 || alpha || arm || arm64 || loong64 || mipsle || mips64le || mips64p32le || nios2 || ppc64le || riscv || riscv64 || sh || wasm32
+ 
+ package unix
+ 
+diff --git a/unix/env_unix.go b/unix/env_unix.go
+index a96da71f..a1285708 100644
+--- a/unix/env_unix.go
++++ b/unix/env_unix.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build aix || darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris || zos
++//go:build aix || darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris || zos || kandelo
+ 
+ // Unix environment variables.
+ 
+diff --git a/unix/fcntl.go b/unix/fcntl.go
+index 6200876f..e02a1aed 100644
+--- a/unix/fcntl.go
++++ b/unix/fcntl.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build dragonfly || freebsd || linux || netbsd
++//go:build dragonfly || freebsd || linux || netbsd || kandelo
+ 
+ package unix
+ 
+diff --git a/unix/fdset.go b/unix/fdset.go
+index 62ed1264..65ee6943 100644
+--- a/unix/fdset.go
++++ b/unix/fdset.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build aix || darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris || zos
++//go:build aix || darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris || zos || kandelo
+ 
+ package unix
+ 
+diff --git a/unix/ioctl_unsigned.go b/unix/ioctl_unsigned.go
+index f0c28213..c55ba437 100644
+--- a/unix/ioctl_unsigned.go
++++ b/unix/ioctl_unsigned.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build darwin || dragonfly || freebsd || hurd || linux || netbsd || openbsd
++//go:build darwin || dragonfly || freebsd || hurd || linux || netbsd || openbsd || kandelo
+ 
+ package unix
+ 
+diff --git a/unix/mremap.go b/unix/mremap.go
+index 3a5e776f..35554373 100644
+--- a/unix/mremap.go
++++ b/unix/mremap.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build linux || netbsd
++//go:build linux || netbsd || kandelo
+ 
+ package unix
+ 
+diff --git a/unix/pagesize_unix.go b/unix/pagesize_unix.go
+index 0482408d..d875dbe9 100644
+--- a/unix/pagesize_unix.go
++++ b/unix/pagesize_unix.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build aix || darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris || zos
++//go:build aix || darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris || zos || kandelo
+ 
+ // For Unix, get the pagesize from the runtime.
+ 
+diff --git a/unix/race0.go b/unix/race0.go
+index 4a9f6634..1962de65 100644
+--- a/unix/race0.go
++++ b/unix/race0.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build aix || (darwin && !race) || (linux && !race) || (freebsd && !race) || netbsd || openbsd || solaris || dragonfly || zos
++//go:build aix || (darwin && !race) || (linux && !race) || (freebsd && !race) || netbsd || openbsd || solaris || dragonfly || zos || kandelo
+ 
+ package unix
+ 
+diff --git a/unix/readdirent_getdents.go b/unix/readdirent_getdents.go
+index dbd2b6cc..9a256008 100644
+--- a/unix/readdirent_getdents.go
++++ b/unix/readdirent_getdents.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build aix || dragonfly || freebsd || linux || netbsd || openbsd
++//go:build aix || dragonfly || freebsd || linux || netbsd || openbsd || kandelo
+ 
+ package unix
+ 
+diff --git a/unix/readv_unix.go b/unix/readv_unix.go
+index 38a2be93..5baac234 100644
+--- a/unix/readv_unix.go
++++ b/unix/readv_unix.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build darwin || linux || openbsd
++//go:build darwin || linux || openbsd || kandelo
+ 
+ package unix
+ 
+diff --git a/unix/sockcmsg_unix.go b/unix/sockcmsg_unix.go
+index c3a62dbb..18a45388 100644
+--- a/unix/sockcmsg_unix.go
++++ b/unix/sockcmsg_unix.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build aix || darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris || zos
++//go:build aix || darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris || zos || kandelo
+ 
+ // Socket control messages
+ 
+diff --git a/unix/sockcmsg_unix_other.go b/unix/sockcmsg_unix_other.go
+index 4a1eab37..4bbc6f76 100644
+--- a/unix/sockcmsg_unix_other.go
++++ b/unix/sockcmsg_unix_other.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build aix || darwin || freebsd || linux || netbsd || openbsd || solaris || zos
++//go:build aix || darwin || freebsd || linux || netbsd || openbsd || solaris || zos || kandelo
+ 
+ package unix
+ 
+diff --git a/unix/syscall.go b/unix/syscall.go
+index 8f27e7ec..6999694c 100644
+--- a/unix/syscall.go
++++ b/unix/syscall.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build aix || darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris || zos
++//go:build aix || darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris || zos || kandelo
+ 
+ // Package unix contains an interface to the low-level operating system
+ // primitives. OS details vary depending on the underlying system, and
+diff --git a/unix/syscall_kandelo.go b/unix/syscall_kandelo.go
+new file mode 100644
+index 00000000..6736ad9c
+--- /dev/null
++++ b/unix/syscall_kandelo.go
+@@ -0,0 +1,950 @@
++// Copyright 2026 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++// Kandelo system calls.
++// This file is compiled as ordinary Go code,
++// but it is also input to mksyscall,
++// which parses the //sys lines and generates system call stubs.
++// Note that sometimes we use a lowercase //sys name and
++// wrap it in our own nicer implementation.
++//
++// Kandelo is a POSIX operating system for WebAssembly. Its kernel names
++// most system calls after their Linux counterparts but numbers them
++// itself, and each call passes up to six int64 words through the
++// thread's syscall channel. The kernel's errno values follow Linux and
++// musl. Only system calls that Kandelo's kernel defines appear here; the
++// kernel reports the ones it does not implement with ENOSYS.
++
++//go:build kandelo
++
++package unix
++
++import (
++	"syscall"
++	"unsafe"
++)
++
++// The Go runtime performs the channel handshake. The syscall package
++// marks these entry points for golang.org/x/sys/unix.
++
++//go:linkname kandeloSyscall6 syscall.kandeloSyscall6
++func kandeloSyscall6(trap int32, a1, a2, a3, a4, a5, a6 int64) (r int64, errno int32)
++
++//go:linkname kandeloRawSyscall6 syscall.kandeloRawSyscall6
++func kandeloRawSyscall6(trap int32, a1, a2, a3, a4, a5, a6 int64) (r int64, errno int32)
++
++// Syscall and its variants pass each uintptr argument zero-extended in
++// one channel word, as the syscall package does. Use the wrappers in this
++// package for system calls with 64-bit arguments.
++
++func Syscall(trap, a1, a2, a3 uintptr) (r1, r2 uintptr, err syscall.Errno) {
++	return syscall.Syscall(trap, a1, a2, a3)
++}
++
++func Syscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err syscall.Errno) {
++	return syscall.Syscall6(trap, a1, a2, a3, a4, a5, a6)
++}
++
++func RawSyscall(trap, a1, a2, a3 uintptr) (r1, r2 uintptr, err syscall.Errno) {
++	return syscall.RawSyscall(trap, a1, a2, a3)
++}
++
++func RawSyscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err syscall.Errno) {
++	return syscall.RawSyscall6(trap, a1, a2, a3, a4, a5, a6)
++}
++
++/*
++ * Wrapped
++ */
++
++func Access(path string, mode uint32) (err error) {
++	return Faccessat(AT_FDCWD, path, mode, 0)
++}
++
++func Chmod(path string, mode uint32) (err error) {
++	return Fchmodat(AT_FDCWD, path, mode, 0)
++}
++
++func Chown(path string, uid int, gid int) (err error) {
++	return Fchownat(AT_FDCWD, path, uid, gid, 0)
++}
++
++func Lchown(path string, uid int, gid int) (err error) {
++	return Fchownat(AT_FDCWD, path, uid, gid, AT_SYMLINK_NOFOLLOW)
++}
++
++func Creat(path string, mode uint32) (fd int, err error) {
++	return Open(path, O_CREAT|O_WRONLY|O_TRUNC, mode)
++}
++
++func EpollCreate(size int) (fd int, err error) {
++	if size <= 0 {
++		return -1, EINVAL
++	}
++	return EpollCreate1(0)
++}
++
++// Kandelo's fchmodat takes POSIX's flags argument.
++//sys	Fchmodat(dirfd int, path string, mode uint32, flags int) (err error)
++
++func InotifyInit() (fd int, err error) {
++	return InotifyInit1(0)
++}
++
++//sys	ioctl(fd int, req uint, arg uintptr) (err error) = SYS_IOCTL
++//sys	ioctlPtr(fd int, req uint, arg unsafe.Pointer) (err error) = SYS_IOCTL
++
++// ioctl itself should not be exposed directly, but additional get/set functions
++// for specific types are permissible. These are defined in ioctl.go and
++// ioctl_kandelo.go.
++//
++// The third argument to ioctl is often a pointer but sometimes an integer.
++// Callers should use ioctlPtr when the third argument is a pointer and ioctl
++// when the third argument is an integer.
++
++//sys	Linkat(olddirfd int, oldpath string, newdirfd int, newpath string, flags int) (err error)
++
++func Link(oldpath string, newpath string) (err error) {
++	return Linkat(AT_FDCWD, oldpath, AT_FDCWD, newpath, 0)
++}
++
++func Mkdir(path string, mode uint32) (err error) {
++	return Mkdirat(AT_FDCWD, path, mode)
++}
++
++func Mknod(path string, mode uint32, dev int) (err error) {
++	return Mknodat(AT_FDCWD, path, mode, dev)
++}
++
++func Open(path string, mode int, perm uint32) (fd int, err error) {
++	return openat(AT_FDCWD, path, mode, perm)
++}
++
++//sys	openat(dirfd int, path string, flags int, mode uint32) (fd int, err error)
++
++func Openat(dirfd int, path string, flags int, mode uint32) (fd int, err error) {
++	return openat(dirfd, path, flags, mode)
++}
++
++func Pipe(p []int) error {
++	return Pipe2(p, 0)
++}
++
++//sysnb	pipe2(p *[2]_C_int, flags int) (err error)
++
++func Pipe2(p []int, flags int) error {
++	if len(p) != 2 {
++		return EINVAL
++	}
++	var pp [2]_C_int
++	err := pipe2(&pp, flags)
++	if err == nil {
++		p[0] = int(pp[0])
++		p[1] = int(pp[1])
++	}
++	return err
++}
++
++//sys	ppoll(fds *PollFd, nfds int, timeout *Timespec, sigmask *Sigset_t, sigsetsize uintptr) (n int, err error)
++
++// Ppoll passes the kernel's signal-set size with a signal mask, as
++// ppoll(2) requires; the Kandelo host refuses any other size.
++func Ppoll(fds []PollFd, timeout *Timespec, sigmask *Sigset_t) (n int, err error) {
++	var sigsetsize uintptr
++	if sigmask != nil {
++		sigsetsize = _C__NSIG / 8
++	}
++	if len(fds) == 0 {
++		return ppoll(nil, 0, timeout, sigmask, sigsetsize)
++	}
++	return ppoll(&fds[0], len(fds), timeout, sigmask, sigsetsize)
++}
++
++func Poll(fds []PollFd, timeout int) (n int, err error) {
++	var ts *Timespec
++	if timeout >= 0 {
++		ts = new(Timespec)
++		*ts = NsecToTimespec(int64(timeout) * 1e6)
++	}
++	return Ppoll(fds, ts, nil)
++}
++
++//sys	Readlinkat(dirfd int, path string, buf []byte) (n int, err error)
++
++func Readlink(path string, buf []byte) (n int, err error) {
++	return Readlinkat(AT_FDCWD, path, buf)
++}
++
++func Rename(oldpath string, newpath string) (err error) {
++	return Renameat(AT_FDCWD, oldpath, AT_FDCWD, newpath)
++}
++
++func Rmdir(path string) error {
++	return Unlinkat(AT_FDCWD, path, AT_REMOVEDIR)
++}
++
++//sys	Symlinkat(oldpath string, newdirfd int, newpath string) (err error)
++
++func Symlink(oldpath string, newpath string) (err error) {
++	return Symlinkat(oldpath, AT_FDCWD, newpath)
++}
++
++func Unlink(path string) error {
++	return Unlinkat(AT_FDCWD, path, 0)
++}
++
++//sys	Unlinkat(dirfd int, path string, flags int) (err error)
++
++func Utimes(path string, tv []Timeval) error {
++	if tv == nil {
++		return utimensat(AT_FDCWD, path, nil, 0)
++	}
++	if len(tv) != 2 {
++		return EINVAL
++	}
++	var ts [2]Timespec
++	ts[0] = NsecToTimespec(TimevalToNsec(tv[0]))
++	ts[1] = NsecToTimespec(TimevalToNsec(tv[1]))
++	return utimensat(AT_FDCWD, path, (*[2]Timespec)(unsafe.Pointer(&ts[0])), 0)
++}
++
++//sys	utimensat(dirfd int, path string, times *[2]Timespec, flags int) (err error)
++
++func UtimesNano(path string, ts []Timespec) error {
++	return UtimesNanoAt(AT_FDCWD, path, ts, 0)
++}
++
++func UtimesNanoAt(dirfd int, path string, ts []Timespec, flags int) error {
++	if ts == nil {
++		return utimensat(dirfd, path, nil, flags)
++	}
++	if len(ts) != 2 {
++		return EINVAL
++	}
++	return utimensat(dirfd, path, (*[2]Timespec)(unsafe.Pointer(&ts[0])), flags)
++}
++
++// futimens is utimensat on the descriptor itself, as in musl.
++func futimens(fd int, times *[2]Timespec) (err error) {
++	_, e1 := kandeloSyscall6(SYS_UTIMENSAT, int64(fd), 0, int64(uintptr(unsafe.Pointer(times))), 0, 0, 0)
++	if e1 != 0 {
++		err = errnoErr(syscall.Errno(e1))
++	}
++	return
++}
++
++func Futimes(fd int, tv []Timeval) (err error) {
++	if tv == nil {
++		return futimens(fd, nil)
++	}
++	if len(tv) != 2 {
++		return EINVAL
++	}
++	var ts [2]Timespec
++	ts[0] = NsecToTimespec(TimevalToNsec(tv[0]))
++	ts[1] = NsecToTimespec(TimevalToNsec(tv[1]))
++	return futimens(fd, &ts)
++}
++
++const ImplementsGetwd = true
++
++//sys	Getcwd(buf []byte) (n int, err error)
++
++func Getwd() (wd string, err error) {
++	var buf [PathMax]byte
++	n, err := Getcwd(buf[0:])
++	if err != nil {
++		return "", err
++	}
++	// Getcwd returns the number of bytes written to buf, including the NUL.
++	if n < 1 || n > len(buf) || buf[n-1] != 0 {
++		return "", EINVAL
++	}
++	if buf[0] != '/' {
++		return "", ENOENT
++	}
++	return string(buf[0 : n-1]), nil
++}
++
++//sysnb	getgroups(n int, list *_Gid_t) (nn int, err error)
++//sysnb	setgroups(n int, list *_Gid_t) (err error)
++
++func Getgroups() (gids []int, err error) {
++	n, err := getgroups(0, nil)
++	if err != nil {
++		return nil, err
++	}
++	if n == 0 {
++		return nil, nil
++	}
++	if n < 0 || n > 1<<20 {
++		return nil, EINVAL
++	}
++
++	a := make([]_Gid_t, n)
++	n, err = getgroups(n, &a[0])
++	if err != nil {
++		return nil, err
++	}
++	gids = make([]int, n)
++	for i, v := range a[0:n] {
++		gids[i] = int(v)
++	}
++	return
++}
++
++func Setgroups(gids []int) (err error) {
++	if len(gids) == 0 {
++		return setgroups(0, nil)
++	}
++
++	a := make([]_Gid_t, len(gids))
++	for i, v := range gids {
++		a[i] = _Gid_t(v)
++	}
++	return setgroups(len(a), &a[0])
++}
++
++// WaitStatus is the POSIX wait status that Kandelo's kernel reports, in
++// the same encoding as Linux and musl's <sys/wait.h> macros.
++type WaitStatus uint32
++
++const (
++	mask    = 0x7F
++	core    = 0x80
++	exited  = 0x00
++	stopped = 0x7F
++	shift   = 8
++)
++
++func (w WaitStatus) Exited() bool { return w&mask == exited }
++
++func (w WaitStatus) Signaled() bool { return w&mask != stopped && w&mask != exited }
++
++func (w WaitStatus) Stopped() bool { return w&0xFF == stopped }
++
++func (w WaitStatus) Continued() bool { return w == 0xFFFF }
++
++func (w WaitStatus) CoreDump() bool { return w.Signaled() && w&core != 0 }
++
++func (w WaitStatus) ExitStatus() int {
++	if !w.Exited() {
++		return -1
++	}
++	return int(w>>shift) & 0xFF
++}
++
++// syscall.Signal is unsigned on Kandelo, so these methods report "no
++// signal" as 255, the value package syscall uses, where Linux returns -1.
++
++func (w WaitStatus) Signal() syscall.Signal {
++	if !w.Signaled() {
++		return 255
++	}
++	return syscall.Signal(w & mask)
++}
++
++func (w WaitStatus) StopSignal() syscall.Signal {
++	if !w.Stopped() {
++		return 255
++	}
++	return syscall.Signal(w>>shift) & 0xFF
++}
++
++func (w WaitStatus) TrapCause() int {
++	return -1
++}
++
++//sys	wait4(pid int, wstatus *_C_int, options int, rusage *Rusage) (wpid int, err error)
++
++func Wait4(pid int, wstatus *WaitStatus, options int, rusage *Rusage) (wpid int, err error) {
++	var status _C_int
++	wpid, err = wait4(pid, &status, options, rusage)
++	if wstatus != nil {
++		*wstatus = WaitStatus(status)
++	}
++	return
++}
++
++//sys	Waitid(idType int, id int, info *Siginfo, options int, rusage *Rusage) (err error)
++
++func Mkfifo(path string, mode uint32) error {
++	return Mknod(path, mode|S_IFIFO, 0)
++}
++
++func Mkfifoat(dirfd int, path string, mode uint32) error {
++	return Mknodat(dirfd, path, mode|S_IFIFO, 0)
++}
++
++/*
++ * Sockets
++ */
++
++func (sa *SockaddrInet4) sockaddr() (unsafe.Pointer, _Socklen, error) {
++	if sa.Port < 0 || sa.Port > 0xFFFF {
++		return nil, 0, EINVAL
++	}
++	sa.raw.Family = AF_INET
++	p := (*[2]byte)(unsafe.Pointer(&sa.raw.Port))
++	p[0] = byte(sa.Port >> 8)
++	p[1] = byte(sa.Port)
++	sa.raw.Addr = sa.Addr
++	return unsafe.Pointer(&sa.raw), SizeofSockaddrInet4, nil
++}
++
++func (sa *SockaddrInet6) sockaddr() (unsafe.Pointer, _Socklen, error) {
++	if sa.Port < 0 || sa.Port > 0xFFFF {
++		return nil, 0, EINVAL
++	}
++	sa.raw.Family = AF_INET6
++	p := (*[2]byte)(unsafe.Pointer(&sa.raw.Port))
++	p[0] = byte(sa.Port >> 8)
++	p[1] = byte(sa.Port)
++	sa.raw.Scope_id = sa.ZoneId
++	sa.raw.Addr = sa.Addr
++	return unsafe.Pointer(&sa.raw), SizeofSockaddrInet6, nil
++}
++
++func (sa *SockaddrUnix) sockaddr() (unsafe.Pointer, _Socklen, error) {
++	name := sa.Name
++	n := len(name)
++	if n >= len(sa.raw.Path) {
++		return nil, 0, EINVAL
++	}
++	sa.raw.Family = AF_UNIX
++	for i := range n {
++		sa.raw.Path[i] = int8(name[i])
++	}
++	// length is family (uint16), name, NUL.
++	sl := _Socklen(2)
++	if n > 0 {
++		sl += _Socklen(n) + 1
++	}
++	if sa.raw.Path[0] == '@' || (sa.raw.Path[0] == 0 && sl > 3) {
++		// Kandelo supports the abstract namespace that Linux defines.
++		// Check sl > 3 so we don't change unnamed socket behavior.
++		sa.raw.Path[0] = 0
++		// Don't count trailing NUL for abstract address.
++		sl--
++	}
++
++	return unsafe.Pointer(&sa.raw), sl, nil
++}
++
++func anyToSockaddr(fd int, rsa *RawSockaddrAny) (Sockaddr, error) {
++	switch rsa.Addr.Family {
++	case AF_UNIX:
++		pp := (*RawSockaddrUnix)(unsafe.Pointer(rsa))
++		sa := new(SockaddrUnix)
++		if pp.Path[0] == 0 {
++			// "Abstract" Unix domain socket.
++			// Rewrite leading NUL as @ for textual display.
++			pp.Path[0] = '@'
++		}
++
++		// Assume path ends at NUL.
++		n := 0
++		for n < len(pp.Path) && pp.Path[n] != 0 {
++			n++
++		}
++		sa.Name = string(unsafe.Slice((*byte)(unsafe.Pointer(&pp.Path[0])), n))
++		return sa, nil
++
++	case AF_INET:
++		pp := (*RawSockaddrInet4)(unsafe.Pointer(rsa))
++		sa := new(SockaddrInet4)
++		p := (*[2]byte)(unsafe.Pointer(&pp.Port))
++		sa.Port = int(p[0])<<8 + int(p[1])
++		sa.Addr = pp.Addr
++		return sa, nil
++
++	case AF_INET6:
++		pp := (*RawSockaddrInet6)(unsafe.Pointer(rsa))
++		sa := new(SockaddrInet6)
++		p := (*[2]byte)(unsafe.Pointer(&pp.Port))
++		sa.Port = int(p[0])<<8 + int(p[1])
++		sa.ZoneId = pp.Scope_id
++		sa.Addr = pp.Addr
++		return sa, nil
++	}
++	return nil, EAFNOSUPPORT
++}
++
++func Accept(fd int) (nfd int, sa Sockaddr, err error) {
++	var rsa RawSockaddrAny
++	var len _Socklen = SizeofSockaddrAny
++	nfd, err = accept4(fd, &rsa, &len, 0)
++	if err != nil {
++		return
++	}
++	sa, err = anyToSockaddr(fd, &rsa)
++	if err != nil {
++		Close(nfd)
++		nfd = 0
++	}
++	return
++}
++
++func Accept4(fd int, flags int) (nfd int, sa Sockaddr, err error) {
++	var rsa RawSockaddrAny
++	var len _Socklen = SizeofSockaddrAny
++	nfd, err = accept4(fd, &rsa, &len, flags)
++	if err != nil {
++		return
++	}
++	if len > SizeofSockaddrAny {
++		panic("RawSockaddrAny too small")
++	}
++	sa, err = anyToSockaddr(fd, &rsa)
++	if err != nil {
++		Close(nfd)
++		nfd = 0
++	}
++	return
++}
++
++func Getsockname(fd int) (sa Sockaddr, err error) {
++	var rsa RawSockaddrAny
++	var len _Socklen = SizeofSockaddrAny
++	if err = getsockname(fd, &rsa, &len); err != nil {
++		return
++	}
++	return anyToSockaddr(fd, &rsa)
++}
++
++func GetsockoptUcred(fd, level, opt int) (*Ucred, error) {
++	var value Ucred
++	vallen := _Socklen(SizeofUcred)
++	err := getsockopt(fd, level, opt, unsafe.Pointer(&value), &vallen)
++	return &value, err
++}
++
++func GetsockoptString(fd, level, opt int) (string, error) {
++	buf := make([]byte, 256)
++	vallen := _Socklen(len(buf))
++	err := getsockopt(fd, level, opt, unsafe.Pointer(&buf[0]), &vallen)
++	if err != nil {
++		if err == ERANGE {
++			buf = make([]byte, vallen)
++			err = getsockopt(fd, level, opt, unsafe.Pointer(&buf[0]), &vallen)
++		}
++		if err != nil {
++			return "", err
++		}
++	}
++	return ByteSliceToString(buf[:vallen]), nil
++}
++
++func recvmsgRaw(fd int, iov []Iovec, oob []byte, flags int, rsa *RawSockaddrAny) (n, oobn int, recvflags int, err error) {
++	var msg Msghdr
++	msg.Name = (*byte)(unsafe.Pointer(rsa))
++	msg.Namelen = uint32(SizeofSockaddrAny)
++	var dummy byte
++	if len(oob) > 0 {
++		if emptyIovecs(iov) {
++			var sockType int
++			sockType, err = GetsockoptInt(fd, SOL_SOCKET, SO_TYPE)
++			if err != nil {
++				return
++			}
++			// receive at least one normal byte
++			if sockType != SOCK_DGRAM {
++				var iova [1]Iovec
++				iova[0].Base = &dummy
++				iova[0].SetLen(1)
++				iov = iova[:]
++			}
++		}
++		msg.Control = &oob[0]
++		msg.SetControllen(len(oob))
++	}
++	if len(iov) > 0 {
++		msg.Iov = &iov[0]
++		msg.SetIovlen(len(iov))
++	}
++	if n, err = recvmsg(fd, &msg, flags); err != nil {
++		return
++	}
++	oobn = int(msg.Controllen)
++	recvflags = int(msg.Flags)
++	return
++}
++
++func sendmsgN(fd int, iov []Iovec, oob []byte, ptr unsafe.Pointer, salen _Socklen, flags int) (n int, err error) {
++	var msg Msghdr
++	msg.Name = (*byte)(ptr)
++	msg.Namelen = uint32(salen)
++	var dummy byte
++	var empty bool
++	if len(oob) > 0 {
++		empty = emptyIovecs(iov)
++		if empty {
++			var sockType int
++			sockType, err = GetsockoptInt(fd, SOL_SOCKET, SO_TYPE)
++			if err != nil {
++				return 0, err
++			}
++			// send at least one normal byte
++			if sockType != SOCK_DGRAM {
++				var iova [1]Iovec
++				iova[0].Base = &dummy
++				iova[0].SetLen(1)
++				iov = iova[:]
++			}
++		}
++		msg.Control = &oob[0]
++		msg.SetControllen(len(oob))
++	}
++	if len(iov) > 0 {
++		msg.Iov = &iov[0]
++		msg.SetIovlen(len(iov))
++	}
++	if n, err = sendmsg(fd, &msg, flags); err != nil {
++		return 0, err
++	}
++	if len(oob) > 0 && empty {
++		n = 0
++	}
++	return n, nil
++}
++
++//sys	accept4(s int, rsa *RawSockaddrAny, addrlen *_Socklen, flags int) (fd int, err error)
++//sys	bind(s int, addr unsafe.Pointer, addrlen _Socklen) (err error)
++//sys	connect(s int, addr unsafe.Pointer, addrlen _Socklen) (err error)
++//sysnb	getsockopt(s int, level int, name int, val unsafe.Pointer, vallen *_Socklen) (err error)
++//sys	setsockopt(s int, level int, name int, val unsafe.Pointer, vallen uintptr) (err error)
++//sysnb	getpeername(fd int, rsa *RawSockaddrAny, addrlen *_Socklen) (err error)
++//sysnb	getsockname(fd int, rsa *RawSockaddrAny, addrlen *_Socklen) (err error)
++//sys	Listen(s int, n int) (err error)
++//sys	Shutdown(fd int, how int) (err error)
++//sysnb	socket(domain int, typ int, proto int) (fd int, err error)
++//sysnb	socketpair(domain int, typ int, proto int, fd *[2]int32) (err error)
++//sys	recvfrom(fd int, p []byte, flags int, from *RawSockaddrAny, fromlen *_Socklen) (n int, err error)
++//sys	sendto(s int, buf []byte, flags int, to unsafe.Pointer, addrlen _Socklen) (err error)
++//sys	recvmsg(s int, msg *Msghdr, flags int) (n int, err error)
++//sys	sendmsg(s int, msg *Msghdr, flags int) (n int, err error)
++
++/*
++ * Directories
++ */
++
++func direntIno(buf []byte) (uint64, bool) {
++	return readInt(buf, unsafe.Offsetof(Dirent{}.Ino), unsafe.Sizeof(Dirent{}.Ino))
++}
++
++func direntReclen(buf []byte) (uint64, bool) {
++	return readInt(buf, unsafe.Offsetof(Dirent{}.Reclen), unsafe.Sizeof(Dirent{}.Reclen))
++}
++
++func direntNamlen(buf []byte) (uint64, bool) {
++	reclen, ok := direntReclen(buf)
++	if !ok {
++		return 0, false
++	}
++	return reclen - uint64(unsafe.Offsetof(Dirent{}.Name)), true
++}
++
++//sys	Getdents(fd int, buf []byte) (n int, err error) = SYS_GETDENTS64
++
++//sys	mount(source string, target string, fstype string, flags uintptr, data *byte) (err error)
++
++func Mount(source string, target string, fstype string, flags uintptr, data string) (err error) {
++	if data == "" {
++		return mount(source, target, fstype, flags, nil)
++	}
++	datap, err := BytePtrFromString(data)
++	if err != nil {
++		return err
++	}
++	return mount(source, target, fstype, flags, datap)
++}
++
++func Sendfile(outfd int, infd int, offset *int64, count int) (written int, err error) {
++	if raceenabled {
++		raceReleaseMerge(unsafe.Pointer(&ioSync))
++	}
++	return sendfile(outfd, infd, offset, count)
++}
++
++//sys	sendfile(outfd int, infd int, offset *int64, count int) (written int, err error)
++
++/*
++ * Files whose 64-bit offsets Kandelo's kernel splits across two words.
++ */
++
++func Seek(fd int, offset int64, whence int) (off int64, err error) {
++	r, e1 := kandeloSyscall6(SYS_LSEEK, int64(fd), int64(uint32(offset)), offset>>32, int64(whence), 0, 0)
++	if e1 != 0 {
++		return 0, errnoErr(syscall.Errno(e1))
++	}
++	return r, nil
++}
++
++func offs2lohi(offs int64) (lo, hi int64) {
++	return int64(uint32(offs)), offs >> 32
++}
++
++func preadv(fd int, iovecs []Iovec, offset int64) (n int, err error) {
++	lo, hi := offs2lohi(offset)
++	return preadvSyscall(fd, iovecs, lo, hi)
++}
++
++func pwritev(fd int, iovecs []Iovec, offset int64) (n int, err error) {
++	lo, hi := offs2lohi(offset)
++	return pwritevSyscall(fd, iovecs, lo, hi)
++}
++
++func Preadv2(fd int, iovs [][]byte, offset int64, flags int) (n int, err error) {
++	iovecs := make([]Iovec, 0, minIovec)
++	iovecs = appendBytes(iovecs, iovs)
++	lo, hi := offs2lohi(offset)
++	n, err = preadv2Syscall(fd, iovecs, lo, hi, flags)
++	readvRaceDetect(iovecs, n, err)
++	return n, err
++}
++
++func Pwritev2(fd int, iovs [][]byte, offset int64, flags int) (n int, err error) {
++	iovecs := make([]Iovec, 0, minIovec)
++	iovecs = appendBytes(iovecs, iovs)
++	if raceenabled {
++		raceReleaseMerge(unsafe.Pointer(&ioSync))
++	}
++	lo, hi := offs2lohi(offset)
++	n, err = pwritev2Syscall(fd, iovecs, lo, hi, flags)
++	writevRaceDetect(iovecs, n)
++	return n, err
++}
++
++//sys	readv(fd int, iovs []Iovec) (n int, err error)
++//sys	writev(fd int, iovs []Iovec) (n int, err error)
++//sys	preadvSyscall(fd int, iovs []Iovec, offs_l int64, offs_h int64) (n int, err error) = SYS_PREADV
++//sys	pwritevSyscall(fd int, iovs []Iovec, offs_l int64, offs_h int64) (n int, err error) = SYS_PWRITEV
++//sys	preadv2Syscall(fd int, iovs []Iovec, offs_l int64, offs_h int64, flags int) (n int, err error) = SYS_PREADV2
++//sys	pwritev2Syscall(fd int, iovs []Iovec, offs_l int64, offs_h int64, flags int) (n int, err error) = SYS_PWRITEV2
++
++/*
++ * Memory
++ */
++
++//sys	mmap(addr uintptr, length uintptr, prot int, flags int, fd int, offset int64) (xaddr uintptr, err error)
++//sys	munmap(addr uintptr, length uintptr) (err error)
++//sys	mremap(oldaddr uintptr, oldlength uintptr, newlength uintptr, flags int, newaddr uintptr) (xaddr uintptr, err error)
++
++const (
++	mremapFixed     = MREMAP_FIXED
++	mremapDontunmap = MREMAP_DONTUNMAP
++	mremapMaymove   = MREMAP_MAYMOVE
++)
++
++//sys	Madvise(b []byte, advice int) (err error)
++//sys	Mprotect(b []byte, prot int) (err error)
++//sys	Mlock(b []byte) (err error)
++//sys	Mlockall(flags int) (err error)
++//sys	Msync(b []byte, flags int) (err error)
++//sys	Munlock(b []byte) (err error)
++//sys	Munlockall() (err error)
++
++/*
++ * Time
++ */
++
++// Gettimeofday reads CLOCK_REALTIME, as musl does: the Kandelo kernel
++// does not provide gettimeofday(2).
++func Gettimeofday(tv *Timeval) (err error) {
++	var ts Timespec
++	if err = ClockGettime(CLOCK_REALTIME, &ts); err != nil {
++		return err
++	}
++	*tv = NsecToTimeval(TimespecToNsec(ts))
++	return nil
++}
++
++func Time(t *Time_t) (tt Time_t, err error) {
++	var tv Timeval
++	err = Gettimeofday(&tv)
++	if err != nil {
++		return 0, err
++	}
++	if t != nil {
++		*t = Time_t(tv.Sec)
++	}
++	return Time_t(tv.Sec), nil
++}
++
++/*
++ * Identity
++ */
++
++//sysnb	getresuid(ruid *_C_int, euid *_C_int, suid *_C_int)
++//sysnb	getresgid(rgid *_C_int, egid *_C_int, sgid *_C_int)
++
++func Getresuid() (ruid, euid, suid int) {
++	var r, e, s _C_int
++	getresuid(&r, &e, &s)
++	return int(r), int(e), int(s)
++}
++
++func Getresgid() (rgid, egid, sgid int) {
++	var r, e, s _C_int
++	getresgid(&r, &e, &s)
++	return int(r), int(e), int(s)
++}
++
++func Getpgrp() (pid int) {
++	pid, _ = Getpgid(0)
++	return
++}
++
++func Getrandom(buf []byte, flags int) (n int, err error) {
++	return getrandom(buf, flags)
++}
++
++//sys	getrandom(buf []byte, flags int) (n int, err error)
++
++/*
++ * Direct access
++ */
++//sys	Chdir(path string) (err error)
++//sys	Chroot(path string) (err error)
++//sys	ClockGetres(clockid int32, res *Timespec) (err error)
++//sysnb	ClockGettime(clockid int32, time *Timespec) (err error)
++//sys	ClockSettime(clockid int32, time *Timespec) (err error)
++//sys	ClockNanosleep(clockid int32, flags int, request *Timespec, remain *Timespec) (err error)
++//sys	Close(fd int) (err error)
++//sys	CopyFileRange(rfd int, roff *int64, wfd int, woff *int64, len int, flags int) (n int, err error)
++//sys	Dup(oldfd int) (fd int, err error)
++//sys	dup2(oldfd int, newfd int) (err error)
++//sys	Dup3(oldfd int, newfd int, flags int) (err error)
++//sysnb	EpollCreate1(flag int) (fd int, err error)
++//sysnb	EpollCtl(epfd int, op int, fd int, event *EpollEvent) (err error)
++//sys	epollPwait(epfd int, events []EpollEvent, msec int, sigmask *Sigset_t) (n int, err error) = SYS_EPOLL_PWAIT
++//sysnb	Eventfd(initval uint, flags int) (fd int, err error) = SYS_EVENTFD2
++//sys	Faccessat(dirfd int, path string, mode uint32, flags int) (err error) = SYS_FACCESSAT2
++//sys	Fallocate(fd int, mode uint32, off int64, len int64) (err error)
++//sys	Fchdir(fd int) (err error)
++//sys	Fchmod(fd int, mode uint32) (err error)
++//sys	Fchown(fd int, uid int, gid int) (err error)
++//sys	Fchownat(dirfd int, path string, uid int, gid int, flags int) (err error)
++//sys	Fdatasync(fd int) (err error)
++//sys	Fgetxattr(fd int, attr string, dest []byte) (sz int, err error)
++//sys	Flistxattr(fd int, dest []byte) (sz int, err error)
++//sys	Flock(fd int, how int) (err error)
++//sys	Fremovexattr(fd int, attr string) (err error)
++//sys	Fsetxattr(fd int, attr string, dest []byte, flags int) (err error)
++//sys	Fstat(fd int, stat *Stat_t) (err error)
++//sys	Fstatat(dirfd int, path string, stat *Stat_t, flags int) (err error)
++//sys	Fsync(fd int) (err error)
++//sys	Ftruncate(fd int, length int64) (err error)
++//sysnb	Getegid() (egid int)
++//sysnb	Geteuid() (euid int)
++//sysnb	Getgid() (gid int)
++//sysnb	Getpgid(pid int) (pgid int, err error)
++//sysnb	Getpid() (pid int)
++//sysnb	Getppid() (ppid int)
++//sys	Getpriority(which int, who int) (prio int, err error)
++//sysnb	Getrlimit(resource int, rlim *Rlimit) (err error)
++//sysnb	Getrusage(who int, rusage *Rusage) (err error)
++//sysnb	Getsid(pid int) (sid int, err error)
++//sysnb	Gettid() (tid int)
++//sysnb	Getuid() (uid int)
++//sys	Getxattr(path string, attr string, dest []byte) (sz int, err error)
++//sys	InotifyAddWatch(fd int, pathname string, mask uint32) (watchdesc int, err error)
++//sysnb	InotifyInit1(flags int) (fd int, err error)
++//sysnb	InotifyRmWatch(fd int, watchdesc uint32) (success int, err error)
++//sysnb	Kill(pid int, sig syscall.Signal) (err error)
++//sys	Lgetxattr(path string, attr string, dest []byte) (sz int, err error)
++//sys	Listxattr(path string, dest []byte) (sz int, err error)
++//sys	Llistxattr(path string, dest []byte) (sz int, err error)
++//sys	Lremovexattr(path string, attr string) (err error)
++//sys	Lsetxattr(path string, attr string, data []byte, flags int) (err error)
++//sys	Lstat(path string, stat *Stat_t) (err error)
++//sys	MemfdCreate(name string, flags int) (fd int, err error)
++//sys	Mkdirat(dirfd int, path string, mode uint32) (err error)
++//sys	Mknodat(dirfd int, path string, mode uint32, dev int) (err error)
++//sys	Nanosleep(time *Timespec, leftover *Timespec) (err error)
++//sys	Pause() (err error)
++//sys	pread(fd int, p []byte, offset int64) (n int, err error) = SYS_PREAD
++//sys	pwrite(fd int, p []byte, offset int64) (n int, err error) = SYS_PWRITE
++//sys	read(fd int, p []byte) (n int, err error)
++//sys	Removexattr(path string, attr string) (err error)
++//sys	Renameat(olddirfd int, oldpath string, newdirfd int, newpath string) (err error)
++//sys	Renameat2(olddirfd int, oldpath string, newdirfd int, newpath string, flags uint) (err error)
++//sysnb	Setpgid(pid int, pgid int) (err error)
++//sys	Setpriority(which int, who int, prio int) (err error)
++//sysnb	Setregid(rgid int, egid int) (err error)
++//sysnb	Setresgid(rgid int, egid int, sgid int) (err error)
++//sysnb	Setresuid(ruid int, euid int, suid int) (err error)
++//sysnb	Setreuid(ruid int, euid int) (err error)
++//sysnb	Setsid() (pid int, err error)
++//sysnb	Setgid(gid int) (err error)
++//sysnb	Setuid(uid int) (err error)
++//sys	Setxattr(path string, attr string, data []byte, flags int) (err error)
++//sys	Splice(rfd int, roff *int64, wfd int, woff *int64, len int, flags int) (n int, err error)
++//sys	Stat(path string, stat *Stat_t) (err error)
++// Kandelo's sync(2) reports a failure to flush the root filesystem, so
++// Sync returns it, as the Darwin and BSD ports do.
++//sys	Sync() (err error)
++//sys	Syncfs(fd int) (err error)
++//sysnb	Sysinfo(info *Sysinfo_t) (err error)
++//sys	Tee(rfd int, wfd int, len int, flags int) (n int, err error)
++// Times answers from getrusage(2) and CLOCK_MONOTONIC, as Kandelo's
++// musl does: the Kandelo kernel does not provide times(2). Clock ticks
++// are 100 per second.
++func Times(tms *Tms) (ticks uintptr, err error) {
++	const ticksPerSec = 100
++	toTicks := func(tv Timeval) int32 {
++		return int32(tv.Sec*ticksPerSec + tv.Usec/(1000000/ticksPerSec))
++	}
++	if tms != nil {
++		var self, children Rusage
++		if err = Getrusage(RUSAGE_SELF, &self); err != nil {
++			return 0, err
++		}
++		if err = Getrusage(RUSAGE_CHILDREN, &children); err != nil {
++			return 0, err
++		}
++		tms.Utime = toTicks(self.Utime)
++		tms.Stime = toTicks(self.Stime)
++		tms.Cutime = toTicks(children.Utime)
++		tms.Cstime = toTicks(children.Stime)
++	}
++	var now Timespec
++	if err = ClockGettime(CLOCK_MONOTONIC, &now); err != nil {
++		return 0, err
++	}
++	return uintptr(now.Sec*ticksPerSec + int64(now.Nsec)/(1000000000/ticksPerSec)), nil
++}
++
++//sys	Truncate(path string, length int64) (err error)
++//sysnb	Umask(mask int) (oldmask int)
++//sysnb	Uname(buf *Utsname) (err error)
++//sys	Unmount(target string, flags int) (err error) = SYS_UMOUNT2
++//sys	Unshare(flags int) (err error)
++//sys	write(fd int, p []byte) (n int, err error)
++
++// Exit leaves the process through the runtime, as the syscall package does.
++func Exit(code int) {
++	syscall.Exit(code)
++}
++
++// Kandelo's statfs and fstatfs take the buffer size, as Linux's
++// statfs64 and fstatfs64 do.
++//sys	statfs(path string, size uintptr, buf *Statfs_t) (err error) = SYS_STATFS
++//sys	fstatfs(fd int, size uintptr, buf *Statfs_t) (err error) = SYS_FSTATFS
++
++func Statfs(path string, buf *Statfs_t) (err error) {
++	return statfs(path, unsafe.Sizeof(*buf), buf)
++}
++
++func Fstatfs(fd int, buf *Statfs_t) (err error) {
++	return fstatfs(fd, unsafe.Sizeof(*buf), buf)
++}
++
++func Dup2(oldfd int, newfd int) (err error) {
++	return dup2(oldfd, newfd)
++}
++
++func EpollWait(epfd int, events []EpollEvent, msec int) (n int, err error) {
++	return epollPwait(epfd, events, msec, nil)
++}
+diff --git a/unix/syscall_kandelo_wasm32.go b/unix/syscall_kandelo_wasm32.go
+new file mode 100644
+index 00000000..67512d74
+--- /dev/null
++++ b/unix/syscall_kandelo_wasm32.go
+@@ -0,0 +1,31 @@
++// Copyright 2026 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++//go:build wasm32 && kandelo
++
++package unix
++
++func setTimespec(sec, nsec int64) Timespec {
++	return Timespec{Sec: sec, Nsec: nsec}
++}
++
++func setTimeval(sec, usec int64) Timeval {
++	return Timeval{Sec: sec, Usec: usec}
++}
++
++func (iov *Iovec) SetLen(length int) {
++	iov.Len = uint32(length)
++}
++
++func (msghdr *Msghdr) SetControllen(length int) {
++	msghdr.Controllen = uint32(length)
++}
++
++func (msghdr *Msghdr) SetIovlen(length int) {
++	msghdr.Iovlen = int32(length)
++}
++
++func (cmsg *Cmsghdr) SetLen(length int) {
++	cmsg.Len = uint32(length)
++}
+diff --git a/unix/syscall_unix.go b/unix/syscall_unix.go
+index de6fccf9..813f75be 100644
+--- a/unix/syscall_unix.go
++++ b/unix/syscall_unix.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build aix || darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris
++//go:build aix || darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris || kandelo
+ 
+ package unix
+ 
+diff --git a/unix/timestruct.go b/unix/timestruct.go
+index 7997b190..4d382eba 100644
+--- a/unix/timestruct.go
++++ b/unix/timestruct.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build aix || darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris || zos
++//go:build aix || darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris || zos || kandelo
+ 
+ package unix
+ 
+diff --git a/unix/types_kandelo.go b/unix/types_kandelo.go
+new file mode 100644
+index 00000000..9fa78877
+--- /dev/null
++++ b/unix/types_kandelo.go
+@@ -0,0 +1,265 @@
++// Copyright 2026 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++//go:build ignore
++
++/*
++Input to cgo -godefs.  See README.md
++
++Kandelo's C library is musl. Its headers describe the layouts that the
++Kandelo kernel reads and writes; struct stat, for example, matches the
++kernel's 112-byte stat record on wasm32.
++*/
++
++// +godefs map struct_in_addr [4]byte /* in_addr */
++// +godefs map struct_in6_addr [16]byte /* in6_addr */
++
++package unix
++
++/*
++#define _GNU_SOURCE
++#include <dirent.h>
++#include <fcntl.h>
++#include <limits.h>
++#include <poll.h>
++#include <signal.h>
++#include <termios.h>
++#include <time.h>
++#include <unistd.h>
++#include <utime.h>
++#include <sys/epoll.h>
++#include <sys/ioctl.h>
++#include <sys/resource.h>
++#include <sys/select.h>
++#include <sys/socket.h>
++#include <sys/stat.h>
++#include <sys/statfs.h>
++#include <sys/sysinfo.h>
++#include <sys/time.h>
++#include <sys/times.h>
++#include <sys/types.h>
++#include <sys/uio.h>
++#include <sys/un.h>
++#include <sys/utsname.h>
++#include <sys/wait.h>
++#include <net/if.h>
++#include <netinet/icmp6.h>
++#include <netinet/in.h>
++#include <netinet/tcp.h>
++
++enum {
++	sizeofPtr = sizeof(void*),
++};
++
++union sockaddr_all {
++	struct sockaddr s1;	// this one gets used for fields
++	struct sockaddr_in s2;	// these pad it out
++	struct sockaddr_in6 s3;
++	struct sockaddr_un s4;
++};
++
++struct sockaddr_any {
++	struct sockaddr addr;
++	char pad[sizeof(union sockaddr_all) - sizeof(struct sockaddr)];
++};
++
++// Fields of an epoll_event union, as Linux's x/sys names them. On wasm32
++// the union is eight-byte aligned, so the data begins at offset 8.
++struct my_epoll_event {
++	uint32_t events;
++	int32_t padFd;
++	int32_t fd;
++	int32_t pad;
++};
++
++_Static_assert(sizeof(struct my_epoll_event) == sizeof(struct epoll_event),
++	"epoll_event layout");
++
++// The rusage record the Kandelo kernel writes for getrusage, wait4 and
++// waitid: every long field of struct rusage widened to 64 bits.
++// Kandelo's musl converts it to struct rusage; Go reads it directly, as
++// package syscall does.
++struct kandelo_rusage {
++	struct timeval utime;
++	struct timeval stime;
++	int64_t maxrss;
++	int64_t ixrss;
++	int64_t idrss;
++	int64_t isrss;
++	int64_t minflt;
++	int64_t majflt;
++	int64_t nswap;
++	int64_t inblock;
++	int64_t oublock;
++	int64_t msgsnd;
++	int64_t msgrcv;
++	int64_t nsignals;
++	int64_t nvcsw;
++	int64_t nivcsw;
++};
++
++_Static_assert(sizeof(struct kandelo_rusage) == 18 * 8, "rusage wire layout");
++
++*/
++import "C"
++
++// Machine characteristics
++
++const (
++	SizeofPtr      = C.sizeofPtr
++	SizeofShort    = C.sizeof_short
++	SizeofInt      = C.sizeof_int
++	SizeofLong     = C.sizeof_long
++	SizeofLongLong = C.sizeof_longlong
++	PathMax        = C.PATH_MAX
++)
++
++// Basic types
++
++type (
++	_C_short     C.short
++	_C_int       C.int
++	_C_long      C.long
++	_C_long_long C.longlong
++)
++
++// Time
++
++type Timespec C.struct_timespec
++
++type Timeval C.struct_timeval
++
++type Time_t C.time_t
++
++type Tms C.struct_tms
++
++type Utimbuf C.struct_utimbuf
++
++// Processes
++
++type Rusage C.struct_kandelo_rusage
++
++type Rlimit C.struct_rlimit
++
++type _Gid_t C.gid_t
++
++type Sysinfo_t C.struct_sysinfo
++
++type Siginfo C.siginfo_t
++
++type Sigset_t C.sigset_t
++
++const _C__NSIG = C._NSIG
++
++// Files
++
++type Stat_t C.struct_stat
++
++type Statfs_t C.struct_statfs
++
++type Flock_t C.struct_flock
++
++type Dirent C.struct_dirent
++
++type Fsid C.fsid_t
++
++type FdSet C.fd_set
++
++// Sockets
++
++type RawSockaddrInet4 C.struct_sockaddr_in
++
++type RawSockaddrInet6 C.struct_sockaddr_in6
++
++type RawSockaddrUnix C.struct_sockaddr_un
++
++type RawSockaddr C.struct_sockaddr
++
++type RawSockaddrAny C.struct_sockaddr_any
++
++type _Socklen C.socklen_t
++
++type Linger C.struct_linger
++
++type Iovec C.struct_iovec
++
++type IPMreq C.struct_ip_mreq
++
++type IPMreqn C.struct_ip_mreqn
++
++type IPv6Mreq C.struct_ipv6_mreq
++
++type Msghdr C.struct_msghdr
++
++type Cmsghdr C.struct_cmsghdr
++
++type Inet4Pktinfo C.struct_in_pktinfo
++
++type Inet6Pktinfo C.struct_in6_pktinfo
++
++type IPv6MTUInfo C.struct_ip6_mtuinfo
++
++type Ucred C.struct_ucred
++
++type ICMPv6Filter C.struct_icmp6_filter
++
++const (
++	SizeofSockaddrInet4 = C.sizeof_struct_sockaddr_in
++	SizeofSockaddrInet6 = C.sizeof_struct_sockaddr_in6
++	SizeofSockaddrAny   = C.sizeof_struct_sockaddr_any
++	SizeofSockaddrUnix  = C.sizeof_struct_sockaddr_un
++	SizeofLinger        = C.sizeof_struct_linger
++	SizeofIovec         = C.sizeof_struct_iovec
++	SizeofIPMreq        = C.sizeof_struct_ip_mreq
++	SizeofIPMreqn       = C.sizeof_struct_ip_mreqn
++	SizeofIPv6Mreq      = C.sizeof_struct_ipv6_mreq
++	SizeofMsghdr        = C.sizeof_struct_msghdr
++	SizeofCmsghdr       = C.sizeof_struct_cmsghdr
++	SizeofInet4Pktinfo  = C.sizeof_struct_in_pktinfo
++	SizeofInet6Pktinfo  = C.sizeof_struct_in6_pktinfo
++	SizeofIPv6MTUInfo   = C.sizeof_struct_ip6_mtuinfo
++	SizeofUcred         = C.sizeof_struct_ucred
++	SizeofICMPv6Filter  = C.sizeof_struct_icmp6_filter
++)
++
++// Polling
++
++type PollFd C.struct_pollfd
++
++const (
++	POLLIN     = C.POLLIN
++	POLLPRI    = C.POLLPRI
++	POLLOUT    = C.POLLOUT
++	POLLRDHUP  = C.POLLRDHUP
++	POLLERR    = C.POLLERR
++	POLLHUP    = C.POLLHUP
++	POLLNVAL   = C.POLLNVAL
++	POLLRDNORM = C.POLLRDNORM
++	POLLRDBAND = C.POLLRDBAND
++	POLLWRNORM = C.POLLWRNORM
++	POLLWRBAND = C.POLLWRBAND
++)
++
++type EpollEvent C.struct_my_epoll_event
++
++// Terminals
++
++type Termios C.struct_termios
++
++type Winsize C.struct_winsize
++
++// uname
++
++type Utsname C.struct_utsname
++
++// Filesystem encoding
++
++const (
++	AT_FDCWD            = C.AT_FDCWD
++	AT_REMOVEDIR        = C.AT_REMOVEDIR
++	AT_SYMLINK_FOLLOW   = C.AT_SYMLINK_FOLLOW
++	AT_SYMLINK_NOFOLLOW = C.AT_SYMLINK_NOFOLLOW
++	AT_EACCESS          = C.AT_EACCESS
++	AT_EMPTY_PATH       = C.AT_EMPTY_PATH
++)

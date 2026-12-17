@@ -1,5 +1,6 @@
 import { copyProcessMetadataEntry, processMetadataBytes, type ProcessMetadataEntry } from "./process-metadata-entry";
 import { CERT_BYTES, importsStatCache, StatLeasePublisher, type StatLeaseBinding } from "./stat-lease";
+import type { ImportSignature } from "./direct/wasm-import-signatures";
 import { RECORD_COMPLETION_EXIT } from "./generated/abi";
 import { createGroupedWorkerCancellation } from './grouped-worker-initialization';
 import { encodeMemoryGroupCreate, encodeMemoryGroupName, type MemoryGroupAttributes } from './memory-group-launch';
@@ -181,6 +182,7 @@ import {
   ABI_SYSCALL_NAMES,
   ABI_SYSCALLS,
   ENTROPY_READ_PENDING,
+  IMAGE_REQUEST_EXEC_RETIRED,
   AT_FLAGS,
   CHANNEL_STATUS_COMPLETE,
   CHANNEL_STATUS_PENDING,
@@ -1743,6 +1745,14 @@ interface ChannelInfo {
   kernelWaitGeneration?: number;
   /** The attached image can request delivery when no syscall is pending. */
   signalSafepoints?: true;
+  /**
+   * Exec generation of the image this channel served, set when exec replaces
+   * that image while the channel's thread is running guest code. The thread's
+   * next request still comes from the replaced image, so the host keeps
+   * delivering it to the kernel (`kernel_image_request`) until it is answered
+   * or the thread's Worker is fenced.
+   */
+  replacedImageGeneration?: bigint;
 }
 
 /**
@@ -3127,6 +3137,10 @@ export class CentralizedKernelWorker {
   ): StatLeaseBinding | undefined {
     if (!this.#statLeaseSupported || ptrWidth !== 4 || !module || !importsStatCache(module)
         || this.#statLeaseToken >= (1n << 64n) - 1n) return;
+    // In-thread kernel: direct syscalls change files without this Worker
+    // seeing them, so it cannot close a published lease in time.
+    if (CentralizedKernelWorker.directSyscallsEnabled
+        && getWasmPosixKernelRuntimeAccess(this.#kernel).directTls() !== null) return;
     if (!this.#statLeasePublisher) {
       try {
         this.#statLeasePublisher = new StatLeasePublisher();
@@ -7413,6 +7427,19 @@ export class CentralizedKernelWorker {
     const runtimeAccess = getWasmPosixKernelRuntimeAccess(this.#kernel);
     this.#kernelInstance = runtimeAccess.instance();
     this.#kernelMemory = runtimeAccess.memory();
+    // In-thread kernels: direct syscalls ring this Worker only while it
+    // holds requests their wake records could settle.
+    // Interest covers parked channel requests and host stdin pipes the
+    // pump still has bytes (or a pending close) for: the pump resumes only
+    // on a pipe-writable record, so a direct read that drains such a pipe
+    // must not have that record discarded.
+    runtimeAccess.setDirectHostInterest(() => {
+      if (this.activeChannelRequests.size > 0) return true;
+      for (const state of this.#hostStdinPipes.values()) {
+        if (state.pending.length > 0 || state.closeWhenDrained) return true;
+      }
+      return false;
+    });
     if (this.#kernelInstance === null || this.#kernelMemory === null) {
       throw new Error("kernel initialization did not publish its runtime");
     }
@@ -7427,7 +7454,7 @@ export class CentralizedKernelWorker {
       readonly mainScratch: KernelScratchRegion;
       readonly tcpScratch: KernelScratchRegion;
     } | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       "kernel initialization completion",
       (entry) => {
         const instance = this.#kernelInstanceForEntry(entry);
@@ -7562,6 +7589,8 @@ export class CentralizedKernelWorker {
     // GL context.
     if (this.config.kgpu !== undefined) this.setKgpuDisplay();
     if (this.#kgpuHost?.rendererAvailable) this.setKgpuRenderer(true);
+    // In-thread kernels: have descriptors ready for the first process.
+    if (CentralizedKernelWorker.directSyscallsEnabled) this.#armDirectDoorbellAtInit();
   }
 
   #requireMainScratchRegion(): KernelScratchRegion {
@@ -8752,7 +8781,7 @@ export class CentralizedKernelWorker {
     }
     let createdPid: number | undefined;
     let creationError: Error | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       "kernel process creation",
       (entry) => {
         const createProcess = this.#kernelInstanceForEntry(entry).exports
@@ -10716,7 +10745,7 @@ export class CentralizedKernelWorker {
       );
     }
     let registrationPreconditionError: Error | null = null;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `kernel process registration pid=${pid}`,
       (entry) => {
         if (grouped && !this.#validateForkNativeScope(grouped.handle, [MEMORY_GROUP_PROTOCOL.driver.effects.forkRegister], entry)) {
@@ -11422,7 +11451,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("PTY setup");
     }
     let result: number | null | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `PTY setup pid=${pid}`,
       (entry) => {
         result = this.#setupPtyWithinKernelEntry(pid, entry);
@@ -11462,7 +11491,7 @@ export class CentralizedKernelWorker {
    */
   ptyMasterWrite(ptyIdx: number, data: Uint8Array): void {
     const exactData = intrinsicUint8ArrayView(data, "PTY input");
-    const input = this.#kernelEntryGate.shouldDeferVoidIngress
+    const input = this.#kernelEntryGate.mayDeferVoidIngress
       ? new Uint8Array(exactData)
       : exactData;
     this.#runOrDeferKernelEntry(
@@ -11534,7 +11563,7 @@ export class CentralizedKernelWorker {
     }
     let completed = false;
     let result: Uint8Array | null = null;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `PTY master read index=${ptyIdx}`,
       (entry) => {
         result = this.#readPtyMasterWithinKernelEntry(ptyIdx, entry);
@@ -11692,7 +11721,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("initial cwd setup");
     }
     let result: number | null | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `initial cwd setup pid=${pid}`,
       (entry) => {
         result = this.#setCwdWithinKernelEntry(pid, encoded, entry);
@@ -11753,7 +11782,7 @@ export class CentralizedKernelWorker {
 
     const unchanged = 0xffffffff;
     let result: number | null | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `initial credential setup pid=${pid}`,
       (entry) => {
         result = this.#setCredentialsWithinKernelEntry(
@@ -11839,7 +11868,7 @@ export class CentralizedKernelWorker {
     }
     let completed = false;
     let owned: Uint8Array | null = null;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       "process enumeration",
       (entry) => {
         owned = this.#enumProcsWithinKernelEntry(entry);
@@ -11903,7 +11932,7 @@ export class CentralizedKernelWorker {
     }
     let completed = false;
     let owned: Uint8Array | null = null;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `process maps read pid=${pid}`,
       (entry) => {
         owned = this.#readProcMapsWithinKernelEntry(pid, entry);
@@ -11963,7 +11992,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError(`process unregister pid=${pid}`);
     }
     let result = true;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `process unregister pid=${pid}`,
       (entry) => {
         result = this.#unregisterProcessWithinKernelEntry(
@@ -11989,6 +12018,7 @@ export class CentralizedKernelWorker {
     if (!registration) return true;
     if (expectedMemory && registration.memory !== expectedMemory) return false;
     this.#revokeStatLeaseBinding(pid, registration.memory);
+    this.#releaseDirectDescriptorsWithinKernelEntry(this.#directOwnersOf(pid, registration.memory), entry);
 
     this.#retireProcessHostTimersWithinKernelEntry(pid, entry, true);
     this.retireAsyncChannelsForProcess(pid, entry);
@@ -12509,7 +12539,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError(`process deactivation pid=${pid}`);
     }
     let result = true;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `process deactivation pid=${pid}`,
       (entry) => {
         result = this.#deactivateProcessWithinKernelEntry(
@@ -12540,6 +12570,7 @@ export class CentralizedKernelWorker {
         MEMORY_GROUP_PROTOCOL.retirement_control.commands.prepareDeactivation, entry);
       if (reply.effect !== MEMORY_GROUP_PROTOCOL.driver.effects.complete) return false;
     }
+    this.#releaseDirectDescriptorsWithinKernelEntry(this.#directOwnersOf(pid, registration.memory), entry);
     this.#retireProcessHostTimersWithinKernelEntry(pid, entry, true);
     this.retireAsyncChannelsForProcess(pid, entry);
     this.discardStoppedChannelStateForProcess(pid);
@@ -12717,7 +12748,7 @@ export class CentralizedKernelWorker {
       : this.#kernel.registerProgramImage(program.bytes);
     let result = -EIO;
     let completed = false;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `kernel attach program pid=${pid}`,
       (entry) => {
         result = region.withLease((lease) => {
@@ -13075,7 +13106,7 @@ export class CentralizedKernelWorker {
     } | undefined;
     let completed = false;
     let missingExportError: Error | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `kernel exec commit pid=${pid} target=${target}`,
       (entry) => {
         const commit = this.#kernelInstanceForEntry(entry).exports
@@ -13294,7 +13325,7 @@ export class CentralizedKernelWorker {
     let secureExec: boolean | undefined;
     let completed = false;
     let missingExportError: Error | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `kernel spawn exec commit child=${childPid} target=${target}`,
       (entry) => {
         const commit = this.#kernelInstanceForEntry(entry).exports
@@ -13801,7 +13832,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("exec address-space preflight");
     }
     let result: number | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `exec address-space preflight pid=${pid}`,
       (entry) => {
         result = this.#prepareAddressSpaceForExecWithinKernelEntry(pid, entry);
@@ -13876,7 +13907,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("exec address-space finalization");
     }
     let result: number | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `exec address-space finalization pid=${pid}`,
       (entry) => {
         result = this.#finalizeAddressSpaceForExecWithinKernelEntry(pid, entry);
@@ -14100,7 +14131,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("thread channel attachment");
     }
     let attachmentError: Error | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       "thread channel attachment",
       (entry) => {
         attachmentError = this.#attachThreadChannelWithinKernelEntry(
@@ -14501,6 +14532,8 @@ export class CentralizedKernelWorker {
         continue;
       }
 
+      // The Worker is gone, so no further request can come from it.
+      channel.replacedImageGeneration = undefined;
       const state = this.retiredListenerSettlement(channel);
       settlements.push(state.promise);
       if ((this.pendingChannelListenerCounts?.get(channel) ?? 0) === 0) {
@@ -14625,7 +14658,7 @@ export class CentralizedKernelWorker {
       );
     }
     let active: boolean | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `async channel liveness pid=${channel.pid}`,
       (entry) => {
         active = this.#isAsyncChannelProcessActiveWithinKernelEntry(
@@ -14653,7 +14686,7 @@ export class CentralizedKernelWorker {
       );
     }
     let active: boolean | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `process liveness query pid=${pid}`,
       (entry) => {
         active = this.#isProcessExecutionActiveWithinKernelEntry(pid, entry);
@@ -14718,7 +14751,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("process Worker start preflight");
     }
     let disposition: ProcessWorkerStartDisposition | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `process Worker start preflight pid=${pid}`,
       (entry) => {
         disposition = this.#startProcessWorkerWhenRunnableWithinKernelEntry(
@@ -15138,6 +15171,19 @@ export class CentralizedKernelWorker {
       return;
     }
 
+    // Control arm (a) of the in-thread kernel measurements: spin briefly for
+    // the next request before arming waitAsync, as FlexSC/SQPOLL-style
+    // pollers do. Diagnostic only (KANDELO_CHANNEL_SPIN_NS); off by default.
+    if (CHANNEL_SPIN_NS > 0 && !(channel.source instanceof GroupProcessAddressSpace)) {
+      const deadline = performance.now() + CHANNEL_SPIN_NS / 1e6;
+      while (performance.now() < deadline) {
+        if (this.loadChannelStatus(channel) === CH_PENDING) {
+          this.handleSyscall(channel);
+          return;
+        }
+      }
+    }
+
     // Wait for status to change from its current value.
     // After a syscall completes, the process resets status COMPLETE→IDLE,
     // then on its next syscall sets IDLE→PENDING. We need to handle all
@@ -15192,11 +15238,15 @@ export class CentralizedKernelWorker {
 
     if (waitResult.async) {
       let retiredWhenSettled = false;
+      let replacedImage = false;
       this.#continueWaitAsyncListenerRoot(
         waitResult.value,
         `channel wait continuation pid=${channel.pid}`,
         () => {
-          if (retiredWhenSettled) return;
+          if (retiredWhenSettled) {
+            if (replacedImage) this.#watchReplacedImageChannel(channel);
+            return;
+          }
           // Check that this exact registration generation is still current.
           if (!this.isRegisteredChannel(channel)) return;
           // Status changed — re-enter to check new value
@@ -15210,14 +15260,23 @@ export class CentralizedKernelWorker {
           retiredWhenSettled =
             this.retiredChannelListeners?.has(channel) === true;
           if (retiredWhenSettled) {
-            if (finalListener) this.acknowledgeRetiredChannelListener(channel);
+            replacedImage = finalListener && channel.replacedImageGeneration !== undefined;
+            if (finalListener && !replacedImage) this.acknowledgeRetiredChannelListener(channel);
           }
         },
       );
     } else {
       observations.delete(observation);
       if (!observations.size) this.pendingChannelNativeObservations.delete(channel);
-      this.finishChannelListenerWait(channel);
+      const finalListener = this.finishChannelListenerWait(channel);
+      if (finalListener && channel.replacedImageGeneration !== undefined
+        && this.retiredChannelListeners?.has(channel)) {
+        this.#scheduleImmediateListenerRoot(
+          `replaced image channel pid=${channel.pid}`,
+          () => this.#watchReplacedImageChannel(channel),
+        );
+        return;
+      }
       // Synchronous result — status already changed from what we expected
       // Re-check on next tick to avoid stack overflow from tight loops
       this.relistenChannel(channel);
@@ -15890,6 +15949,31 @@ export class CentralizedKernelWorker {
         return this.#runKernelEntryOperation(scope, effects, operation);
       },
       dedupeKey,
+    );
+  }
+
+  /**
+   * Run one kernel entry now, or return true without retaining it when the
+   * gate is owned or a direct syscall holds the kernel lock. For callers that
+   * treat true as "did not run" and retry on a later host turn: a queued
+   * entry would also run later, so the operation would run twice.
+   */
+  #runKernelEntryNowOrReject(
+    label: string,
+    operation: (entry: KernelWorkerEntryContext) => undefined,
+  ): boolean {
+    return this.#kernelEntryGate.runOrDeferVoidIngress(
+      label,
+      (scope, effects) => {
+        if (this.#vfsChangeListeners.size && !this.#nativeFsDrainPending) {
+          return this.#runKernelEntryOperation(scope, effects, (entry) =>
+            this.#runNativeFsObservedOperation(entry, operation),
+          );
+        }
+        return this.#runKernelEntryOperation(scope, effects, operation);
+      },
+      undefined,
+      "reject",
     );
   }
 
@@ -20321,7 +20405,7 @@ export class CentralizedKernelWorker {
       throw new Error(`Exec retirement generation changed for pid ${pid}`);
     }
     let result: Set<number> | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `exec generation retirement pid=${pid}`,
       (entry) => {
         result = this.#wakeProcessWorkersForExecRetirementWithinKernelEntry(
@@ -20385,23 +20469,83 @@ export class CentralizedKernelWorker {
           `Exec retirement found a mixed memory generation for pid ${pid}`,
         );
       }
-      if (this.loadChannelStatus(channel) !== CH_PENDING) continue;
-      const view = processDataView(channel.source, channel.channelOffset);
-      // WHY: exec has committed in Rust, but this exact old ChannelInfo can
-      // remain registered until its Worker unwinds. Revoke its queued-park
-      // match before the marker without cancelling the successor image's TID.
-      channel.kernelWaitGeneration = undefined;
-      view.setUint32(CH_SIG_SIGNUM, SIGKILL, true);
-      view.setUint32(CH_SIG_HANDLER, 0, true);
-      view.setUint32(CH_SIG_SI_CODE, EXEC_RETIRE_SIGNAL_CODE, true);
-      // WHY: this is not an ordinary syscall completion. Exec has already
-      // committed and the generation is being retired, so relistening or
-      // copying scratch-backed outputs would let the discarded Worker issue
-      // more work. Publish only EINTR plus the private retirement marker.
-      this.completeChannelRaw(channel, -1, EINTR_ERRNO, entry);
+      if (this.loadChannelStatus(channel) !== CH_PENDING) {
+        // WHY: this thread is running guest code. Its next request comes from
+        // the replaced image and must still reach the kernel; dropping it
+        // would leave the thread waiting until its Worker is terminated.
+        channel.replacedImageGeneration = registration.execGeneration;
+        continue;
+      }
+      if (!this.#answerReplacedImageRequestWithinKernelEntry(channel, registration.execGeneration, entry)) {
+        throw new Error(`Kernel did not retire the image exec replaced for pid ${pid}`);
+      }
       wokenOffsets.add(channel.channelOffset);
     }
     return wokenOffsets;
+  }
+
+  /**
+   * Answer a request published on a channel of an image exec replaced, as
+   * Rust decides (`kernel_image_request`). Returns whether Rust retired it.
+   */
+  #answerReplacedImageRequestWithinKernelEntry(
+    channel: ChannelInfo,
+    generation: bigint,
+    entry: KernelWorkerEntryContext,
+  ): boolean {
+    const decide = this.#kernelInstanceForEntry(entry).exports.kernel_image_request as
+      ((pid: number, generation: bigint) => number) | undefined;
+    if (typeof decide !== "function") {
+      throw new Error("Kernel missing required kernel_image_request export");
+    }
+    if (decide(channel.pid, generation) !== IMAGE_REQUEST_EXEC_RETIRED) return false;
+    const view = processDataView(channel.source, channel.channelOffset);
+    // WHY: exec has committed in Rust, but this exact old ChannelInfo can
+    // remain registered until its Worker unwinds. Revoke its queued-park
+    // match before the marker without cancelling the successor image's TID.
+    channel.kernelWaitGeneration = undefined;
+    view.setUint32(CH_SIG_SIGNUM, SIGKILL, true);
+    view.setUint32(CH_SIG_HANDLER, 0, true);
+    view.setUint32(CH_SIG_SI_CODE, EXEC_RETIRE_SIGNAL_CODE, true);
+    // WHY: this is not an ordinary syscall completion. Exec has already
+    // committed and the generation is being retired, so relistening or
+    // copying scratch-backed outputs would let the discarded Worker issue
+    // more work. Publish only EINTR plus the private retirement marker.
+    this.completeChannelRaw(channel, -1, EINTR_ERRNO, entry);
+    return true;
+  }
+
+  /**
+   * Watch one channel of an image exec replaced until its thread publishes a
+   * request, then hand that request to the kernel. A fence on the thread's
+   * Worker (`settleRetiredChannelListeners`) ends the watch.
+   */
+  #watchReplacedImageChannel(channel: ChannelInfo): void {
+    if (this.#kernelFatalError !== null || channel.replacedImageGeneration === undefined
+      || !this.retiredChannelListeners?.has(channel)) {
+      this.acknowledgeRetiredChannelListener(channel);
+      return;
+    }
+    const status = this.loadChannelStatus(channel);
+    if (status !== CH_PENDING) {
+      this.#prepareChannelObservation(channel, observation => {
+        this.#armChannelObservation(channel, observation, status); return undefined;
+      });
+      return;
+    }
+    this.#runOrDeferKernelEntry(`replaced image request pid=${channel.pid}`, (entry) => {
+      const generation = channel.replacedImageGeneration;
+      channel.replacedImageGeneration = undefined;
+      // A fence that ran first cleared the generation: its Worker is gone and
+      // the backing may already be reused, so nothing is written.
+      if (generation !== undefined && this.loadChannelStatus(channel) === CH_PENDING) {
+        this.#answerReplacedImageRequestWithinKernelEntry(channel, generation, entry);
+      }
+      entry.deferProtocolEffect(() => {
+        this.acknowledgeRetiredChannelListener(channel); return undefined;
+      });
+      return undefined;
+    });
   }
 
   /** Complete a blocked channel with EINTR and queue SIGKILL so the guest glue
@@ -21790,6 +21934,10 @@ export class CentralizedKernelWorker {
     // operations and is checked by __syscall_cp before/after their next
     // cancellation point.
     this.pendingCancels.add(target);
+    // A thread asleep in a direct syscall (in-thread kernel) has no channel
+    // request here; the kernel marks and wakes its descriptor.
+    (this.#kernelInstanceForEntry(entry).exports.kernel_direct_cancel_task as
+      ((pid: number, tid: number) => void) | undefined)?.(channel.pid, targetTid);
     const activeTargetRequest = this.activeChannelRequests.get(target);
     if (isWakeableCancellationPoint(activeTargetRequest)) {
       // Only a request that came through __syscall_cp may validate and retire
@@ -27779,7 +27927,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("exec handoff finalization");
     }
     let result: number | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `exec handoff finalization pid=${pid}`,
       (entry) => {
         result = this.#finalizeExecHandoffTerminationWithinKernelEntry(
@@ -28200,7 +28348,7 @@ export class CentralizedKernelWorker {
     }
 
     let accepted: boolean | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `host signal delivery pid=${pid}`,
       (entry) => {
         accepted = this.#generateHostSignalWithinKernelEntry(
@@ -30860,7 +31008,7 @@ export class CentralizedKernelWorker {
       let inheritanceError: Error | null = null;
       let preparationFailed = false;
       let preparationFailure: unknown;
-      const deferred = this.#runOrDeferKernelEntry(
+      const deferred = this.#runKernelEntryNowOrReject(
         `shared mapping inheritance child pid=${childPid}`,
         (entry) => {
           try {
@@ -31882,7 +32030,7 @@ export class CentralizedKernelWorker {
       );
     }
     let completed = false;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `process max-address update pid=${pid}`,
       (entry) => {
         this.#setMaxAddrWithinKernelEntry(pid, maxAddr, entry);
@@ -31924,7 +32072,7 @@ export class CentralizedKernelWorker {
       );
     }
     let updated: boolean | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `process brk-limit update pid=${pid}`,
       (entry) => {
         updated = this.#setBrkLimitWithinKernelEntry(
@@ -31970,7 +32118,7 @@ export class CentralizedKernelWorker {
       );
     }
     let updated: boolean | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `process mmap-base update pid=${pid}`,
       (entry) => {
         updated = this.#setMmapBaseWithinKernelEntry(
@@ -32028,7 +32176,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("dynamic host-region reservation");
     }
     let result: number | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `dynamic host-region reservation pid=${pid}`,
       (entry) => {
         result = this.#reserveHostRegionWithinKernelEntry(
@@ -32120,7 +32268,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("fixed host-region reservation");
     }
     let result: number | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `fixed host-region reservation pid=${pid}`,
       (entry) => {
         result = this.#reserveHostRegionAtWithinKernelEntry(
@@ -32223,7 +32371,7 @@ export class CentralizedKernelWorker {
       );
     }
     let updated: boolean | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `process brk-base update pid=${pid}`,
       (entry) => {
         updated = this.#setBrkBaseWithinKernelEntry(pid, addr, entry);
@@ -32304,7 +32452,7 @@ export class CentralizedKernelWorker {
     }
     let port: number | null = null;
     let completed = false;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       "first TCP listener query",
       () => {
         const next = this.tcpListenerTargets.keys().next();
@@ -32340,7 +32488,7 @@ export class CentralizedKernelWorker {
     }
     let count = 0n;
     let completed = false;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `fork-count query pid=${pid}`,
       (entry) => {
         const fn = this.#kernelInstanceForEntry(entry).exports
@@ -32360,6 +32508,260 @@ export class CentralizedKernelWorker {
   }
 
   /** Kernel-owned sticky secure-execution state for one exact image. */
+  // -------------------------------------------------------------------------
+  // Experimental in-thread kernel (`direct-entry` kernels only).
+  //
+  // A process Worker instantiates the kernel module itself, on this kernel's
+  // shared memory, and runs eligible syscalls in its own thread under the big
+  // kernel lock. This
+  // Worker allocates each instance's thread descriptor (stack, TLS, scratch)
+  // and settles what direct syscalls leave behind when they ring the
+  // doorbell. Kernels without the exports never take this path.
+  // -------------------------------------------------------------------------
+
+  /**
+   * Diagnostics for in-thread kernels: the deepest use of any direct
+   * thread's own stack and of the shared kernel stack, and the live
+   * direct-thread count.
+   */
+  directStats(): { maxStackBytes: number; sharedStackBytes: number; liveThreads: number } | undefined {
+    let result: { maxStackBytes: number; sharedStackBytes: number; liveThreads: number } | undefined;
+    const deferred = this.#runKernelEntryNowOrReject("direct stats", (entry) => {
+      const stat = this.#kernelInstanceForEntry(entry).exports.kernel_direct_stat as
+        ((which: number) => number) | undefined;
+      if (typeof stat === "function") {
+        result = { maxStackBytes: stat(4) >>> 0, sharedStackBytes: stat(6) >>> 0, liveThreads: stat(5) >>> 0 };
+      }
+      return undefined;
+    });
+    return deferred ? undefined : result;
+  }
+
+  /**
+   * Per syscall number, how many calls the in-thread kernel served directly
+   * and how many it sent back to the channel (diagnostics; only syscalls
+   * with at least one call). Undefined without direct entries, or when the
+   * kernel is busy and the read had to be deferred.
+   */
+  directSyscallCounts(): { nr: number; direct: number; fallback: number }[] | undefined {
+    let result: { nr: number; direct: number; fallback: number }[] | undefined;
+    const deferred = this.#runKernelEntryNowOrReject("direct syscall counts", (entry) => {
+      const counts = this.#kernelInstanceForEntry(entry).exports.kernel_direct_syscall_counts as
+        ((nr: number) => bigint) | undefined;
+      if (typeof counts !== "function") return undefined;
+      result = [];
+      for (let nr = 0; nr < 512; nr++) {
+        const packed = counts(nr);
+        const direct = Number(packed & 0xffff_ffffn);
+        const fallback = Number(packed >> 32n);
+        if (direct !== 0 || fallback !== 0) result.push({ nr, direct, fallback });
+      }
+      return undefined;
+    });
+    return deferred ? undefined : result;
+  }
+
+  /** Current size of the kernel's linear memory (it never shrinks). */
+  get kernelMemoryBytes(): number {
+    return this.#kernelMemory?.buffer.byteLength ?? 0;
+  }
+
+  /** Set false to measure the channel path with a direct-entry kernel. */
+  static directSyscallsEnabled =
+    (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env
+      ?.KANDELO_DIRECT_SYSCALLS !== "0";
+  #directDoorbellArmed = false;
+
+  /**
+   * Owners of in-thread kernel descriptors: one per process Worker
+   * generation, named in its attachment. Process Workers create their own
+   * descriptors (stack, TLS, scratch in kernel memory) when they attach, so
+   * the kernel keeps the registry; this Worker only says when a generation
+   * is gone. Keyed by owner id; the generation is its pid and process Memory
+   * (a vfork child shares its parent's Memory under its own pid).
+   */
+  #directOwners = new Map<number, { pid: number; tid: number; memory: WebAssembly.Memory }>();
+  #nextDirectOwner = 0;
+
+  /**
+   * Free the in-thread kernel descriptors of the retired generation (`pid`,
+   * `memory`). The host's generation ledger calls this once that exact
+   * generation's Worker is retired, including an exec's superseded image,
+   * which never reaches a kernel detach.
+   */
+  /**
+   * Resolve once no Worker of process `pid` (only thread `tid`'s, when
+   * given) holds the kernel lock, so terminating it cannot stop it inside
+   * kernel code. A running direct syscall releases the lock within
+   * microseconds and a sleeping one has already released it. After
+   * `limitMs` the caller terminates anyway; releasing the Worker's owner
+   * then poisons a lock it still holds.
+   */
+  async waitForDirectLockRelease(pid: number, tid?: number, limitMs = 2000): Promise<void> {
+    const owners = new Set<number>();
+    for (const [owner, generation] of this.#directOwners) {
+      if (generation.pid === pid && (tid === undefined || generation.tid === tid)) owners.add(owner);
+    }
+    if (owners.size === 0) return;
+    const access = getWasmPosixKernelRuntimeAccess(this.#kernel);
+    const deadline = performance.now() + limitMs;
+    while (owners.has(access.directLockHolder()) && performance.now() < deadline) {
+      await access.waitForDirectLock();
+    }
+  }
+
+  releaseDirectGeneration(pid: number, memory: WebAssembly.Memory): void {
+    this.#releaseDirectOwners(pid, memory);
+  }
+
+  /**
+   * Free the descriptors of thread `tid`'s Worker in the generation (`pid`,
+   * `memory`) once that thread's Worker is gone; the process keeps running.
+   */
+  releaseDirectThread(pid: number, tid: number, memory: WebAssembly.Memory): void {
+    this.#releaseDirectOwners(pid, memory, tid);
+  }
+
+  #releaseDirectOwners(pid: number, memory: WebAssembly.Memory, tid?: number): void {
+    const owners: number[] = [];
+    const access = getWasmPosixKernelRuntimeAccess(this.#kernel);
+    for (const [owner, generation] of this.#directOwners) {
+      if (generation.pid !== pid || generation.memory !== memory) continue;
+      if (tid !== undefined && generation.tid !== tid) continue;
+      owners.push(owner);
+      // The Worker is gone. If it held the kernel lock it died inside kernel
+      // code, and the kernel state it was changing is unknown: fail the
+      // kernel instance truthfully instead of letting every entry wait on a
+      // lock nobody will release. Checked before any locked entry below.
+      if (access.directPoisonIfHolder(owner)) {
+        this.#failKernelInstance(new Error(
+          `${tid === undefined ? `process ${pid}'s` : `thread ${tid} of process ${pid}: its`} Worker ended `
+          + "while holding the kernel lock inside a direct syscall; the kernel state it was changing is unknown",
+        ));
+        return;
+      }
+    }
+    if (owners.length === 0) return;
+    this.#runOrDeferKernelEntry(`direct descriptor release pid=${pid}${tid === undefined ? "" : ` tid=${tid}`}`, (entry) => {
+      this.#releaseDirectDescriptorsWithinKernelEntry(owners, entry);
+      return undefined;
+    });
+  }
+
+  /** Every owner (process and thread Workers) of the generation (`pid`, `memory`). */
+  #directOwnersOf(pid: number, memory: WebAssembly.Memory): number[] {
+    const owners: number[] = [];
+    for (const [owner, generation] of this.#directOwners) {
+      if (generation.pid === pid && generation.memory === memory) owners.push(owner);
+    }
+    return owners;
+  }
+
+  /**
+   * Free the descriptors of `owners`, Workers that have been terminated.
+   * Called from `releaseDirectGeneration` and `releaseDirectThread`.
+   */
+  #releaseDirectDescriptorsWithinKernelEntry(
+    owners: readonly number[],
+    entry: KernelWorkerEntryContext,
+  ): void {
+    const release = this.#kernelInstanceForEntry(entry).exports.kernel_direct_release_owner as
+      ((owner: number) => number) | undefined;
+    for (const owner of owners) {
+      if (!this.#directOwners.delete(owner)) continue;
+      release?.(owner);
+    }
+  }
+
+  /**
+   * What a process Worker needs to run direct syscalls, or undefined when
+   * this kernel or host does not run them. Nothing is allocated here: the
+   * Worker attaches lazily, creating its own descriptor in kernel memory on
+   * its first eligible syscall (see host/src/direct/direct-kernel-instance.ts).
+   */
+  directAttachment(
+    pid: number,
+    tid: number,
+    processMemory: WebAssembly.Memory,
+  ): DirectKernelAttachment | undefined {
+    if (!CentralizedKernelWorker.directSyscallsEnabled) return undefined;
+    const access = getWasmPosixKernelRuntimeAccess(this.#kernel);
+    const module = access.module();
+    const memory = this.#kernelMemory;
+    if (module === null || access.directTls() === null || memory === null) return undefined;
+    // Owner 0 is never issued; ids wrap long before u32 matters in practice,
+    // and a live id is never reissued.
+    let owner = this.#nextDirectOwner;
+    do owner = (owner % 0xffff_fffe) + 1; while (this.#directOwners.has(owner));
+    this.#nextDirectOwner = owner;
+    this.#directOwners.set(owner, { pid, tid, memory: processMemory });
+    // The process Worker computes CLOCK_MONOTONIC and CLOCK_REALTIME itself,
+    // on this Worker's time base, so a direct clock_gettime agrees with one
+    // the channel answers.
+    const toNs = (t: { sec: number; nsec: number }): bigint => BigInt(t.sec) * 1_000_000_000n + BigInt(t.nsec);
+    const mono = toNs(this.io.clockGettime(1));
+    const real = toNs(this.io.clockGettime(0));
+    return {
+      module, memory, pid, tid, owner,
+      imports: access.directImports() ?? [],
+      clock: { timeOrigin: performance.timeOrigin, realtimeMinusMonotonicNs: real - mono },
+    };
+  }
+
+  /** Arm the doorbell direct syscalls ring (in-thread kernels only). */
+  #armDirectDoorbellAtInit(): void {
+    if (getWasmPosixKernelRuntimeAccess(this.#kernel).directTls() === null) return;
+    this.#runOrDeferKernelEntry("direct syscall doorbell setup", (entry) => {
+      const address = this.#kernelInstanceForEntry(entry).exports.kernel_direct_doorbell_addr as
+        (() => number) | undefined;
+      if (typeof address === "function") this.#armDirectDoorbell(address());
+      return undefined;
+    });
+  }
+
+  #armDirectDoorbell(address: number): void {
+    if (this.#directDoorbellArmed || address === 0 || this.#kernelMemory === null) return;
+    // Diagnostic only: measure direct syscalls without the doorbell drain.
+    if ((globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env
+      ?.KANDELO_DIRECT_NO_DOORBELL === "1") return;
+    // The doorbell is a static in low kernel memory, so a view of the current
+    // buffer stays valid when the memory grows. The kernel reported its
+    // address; a misaligned or out-of-range one is a broken kernel artifact.
+    if (address % 4 !== 0 || address + 4 > this.#kernelMemory.buffer.byteLength) {
+      throw new Error(`kernel direct doorbell address ${address} is outside kernel memory`);
+    }
+    this.#directDoorbellArmed = true;
+    const words = new Int32Array(this.#kernelMemory.buffer);
+    const index = address >>> 2;
+    const listen = (): void => {
+      if (this.#kernelFatalError !== null) return;
+      const seen = Atomics.load(words, index);
+      const waited = Atomics.waitAsync(words, index, seen);
+      const next = waited.async ? waited.value : Promise.resolve("not-equal");
+      void next.then(() => {
+        this.#runOrDeferKernelEntry("direct syscall doorbell", (entry) => {
+          // A direct syscall that ended its process (SIGPIPE, SIGXFSZ, a
+          // default action applied at signal handoff) left the pid here; run
+          // the same termination the channel path runs after such a call.
+          const takeExited = this.#kernelInstanceForEntry(entry).exports
+            .kernel_direct_take_exited as (() => number) | undefined;
+          for (let pid = takeExited?.() ?? 0; pid !== 0; pid = takeExited?.() ?? 0) {
+            const channel = this.processes.get(pid)?.channels[0];
+            if ((globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env
+              ?.KANDELO_DIRECT_DEBUG === "1") {
+              console.error(`[direct] pid ${pid} exited in a direct syscall; terminating`);
+            }
+            if (channel) this.#handleProcessTerminatedWithinKernelEntry(channel, entry);
+          }
+          this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+          return undefined;
+        });
+        listen();
+      });
+    };
+    listen();
+  }
+
   processSecureExec(pid: number): boolean {
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
     if (this.#kernelInstance === null) {
@@ -32371,7 +32773,7 @@ export class CentralizedKernelWorker {
       );
     }
     let marker: boolean | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `secure-exec query pid=${pid}`,
       (entry) => {
         marker = this.#processSecureExecWithinKernelEntry(pid, entry);
@@ -32422,7 +32824,7 @@ export class CentralizedKernelWorker {
     let pages = 0;
     let exportMissing = false;
     let completed = false;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       "kernel memory-page query",
       (entry) => {
         const fn = this.#kernelInstanceForEntry(entry).exports
@@ -33948,7 +34350,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("listener target selection");
     }
     let result: TcpListenerTarget | null | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `listener target selection port=${port}`,
       (entry) => {
         result = this.#pickListenerTargetWithinKernelEntry(port, entry);
@@ -34264,7 +34666,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("host pipe read");
     }
     let result: Uint8Array | null | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       "host pipe read",
       (entry) => {
         const chunks: Uint8Array[] = [];
@@ -34290,7 +34692,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("host pipe write");
     }
     let result: number | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       "host pipe write",
       (entry) => {
         result = this.writePipeChunked(pid, pipeIdx, exactData, entry);
@@ -34308,7 +34710,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("host pipe read close");
     }
     let result: number | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       "host pipe read close",
       (entry) => {
         result = (
@@ -34329,7 +34731,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("host pipe write close");
     }
     let result: number | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       "host pipe write close",
       (entry) => {
         result = (
@@ -34350,7 +34752,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("host pipe writer query");
     }
     let result: boolean | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       "host pipe writer query",
       (entry) => {
         const rawResult = (
@@ -34400,7 +34802,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("host connection injection");
     }
     let result: number | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `host connection injection pid=${pid} fd=${fd}`,
       (entry) => {
         const inject = entry.instance.exports.kernel_inject_connection as
@@ -34981,7 +35383,7 @@ export class CentralizedKernelWorker {
     if (this.#kernelEntryGate.shouldDeferVoidIngress) return EIO;
 
     let result: number | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `virtual TCP accept pid=${pid} fd=${listenerFd}`,
       (entry) => {
         const recvPipeIdx = this.#injectIncomingVirtualTcpConnection(
@@ -35348,7 +35750,7 @@ export class CentralizedKernelWorker {
       return EIO;
     }
     if (exactData.byteLength > 65536) return 90; // EMSGSIZE
-    const mustOwnInput = this.#kernelEntryGate.shouldDeferVoidIngress;
+    const mustOwnInput = this.#kernelEntryGate.mayDeferVoidIngress;
     const ownedDatagram: UdpDatagram = {
       srcAddr: mustOwnInput ? new Uint8Array(srcAddr) : srcAddr,
       srcPort: datagram.srcPort,
@@ -35359,6 +35761,8 @@ export class CentralizedKernelWorker {
     let synchronous = true;
     let immediateErrno = 0;
     let deliveryErrno = 0;
+    // A deferred datagram is still delivered, in order: this caller accepts a
+    // later run, so it defers rather than rejecting.
     const deferred = this.#runOrDeferKernelEntry(
       "virtual UDP datagram",
       (entry) => {
@@ -36083,3 +36487,21 @@ export class CentralizedKernelWorker {
 // instances prevents either prototype replacement or own-property shadowing
 // from redirecting a later entry-taking call and stealing its live context.
 kernelEntryIntrinsicObjectFreeze(CentralizedKernelWorker.prototype);
+
+/** What a process Worker needs to run its own kernel instance. */
+export interface DirectKernelAttachment {
+  module: WebAssembly.Module;
+  memory: WebAssembly.Memory;
+  pid: number;
+  tid: number;
+  /** The Worker generation that owns the descriptors this attach creates. */
+  owner: number;
+  imports: ImportSignature[];
+  clock: { timeOrigin: number; realtimeMinusMonotonicNs: bigint };
+}
+
+/** Control-arm spin budget before arming waitAsync (0 = off). */
+const CHANNEL_SPIN_NS = Number(
+  (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env
+    ?.KANDELO_CHANNEL_SPIN_NS ?? 0,
+);
