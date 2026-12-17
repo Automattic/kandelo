@@ -1783,9 +1783,8 @@ program builds against what `make install` or Homebrew put under
 `/usr/local` with no `-I` or `-L`. On Linux, clang and GCC search
 `/usr/local/include` before `/usr/include`, and Homebrew relies on that:
 it passes no `-I` or `-L` for its `/usr/local` prefix. The headers are
-system headers,
-as with `-isystem`, so warnings in them stay quiet. `cc -v -E -x c
-/dev/null` shows the order:
+system headers, as with `-isystem`, so warnings in them stay quiet.
+`cc -v -E -x c /dev/null` shows the order:
 
 ```
 #include <...> search starts here:
