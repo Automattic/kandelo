@@ -11444,7 +11444,7 @@ export class CentralizedKernelWorker {
    */
   ptyMasterWrite(ptyIdx: number, data: Uint8Array): void {
     const exactData = intrinsicUint8ArrayView(data, "PTY input");
-    const input = this.#kernelEntryGate.shouldDeferVoidIngress
+    const input = this.#kernelEntryGate.mayDeferVoidIngress
       ? new Uint8Array(exactData)
       : exactData;
     this.#runOrDeferKernelEntry(
@@ -35472,7 +35472,7 @@ export class CentralizedKernelWorker {
       return EIO;
     }
     if (exactData.byteLength > 65536) return 90; // EMSGSIZE
-    const mustOwnInput = this.#kernelEntryGate.shouldDeferVoidIngress;
+    const mustOwnInput = this.#kernelEntryGate.mayDeferVoidIngress;
     const ownedDatagram: UdpDatagram = {
       srcAddr: mustOwnInput ? new Uint8Array(srcAddr) : srcAddr,
       srcPort: datagram.srcPort,
@@ -35483,7 +35483,9 @@ export class CentralizedKernelWorker {
     let synchronous = true;
     let immediateErrno = 0;
     let deliveryErrno = 0;
-    const deferred = this.#runKernelEntryNowOrReject(
+    // A deferred datagram is still delivered, in order: this caller accepts a
+    // later run, so it defers rather than rejecting.
+    const deferred = this.#runOrDeferKernelEntry(
       "virtual UDP datagram",
       (entry) => {
         deliveryErrno = this.#injectUdpDatagramWithinKernelEntry(

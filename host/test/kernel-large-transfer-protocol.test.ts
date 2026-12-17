@@ -625,6 +625,74 @@ describe("kernel-owned large transfer reservation protocol", () => {
     ["wasm32", 4],
     ["wasm64", 8],
   ] as const)(
+    "%s delivers PTY, UDP, and mouse events in order with owned bytes while a direct syscall holds the kernel lock",
+    async (_name, pointerWidth) => {
+      const harness = makeTransferHarness(pointerWidth);
+      let lockFree = false;
+      let release: (() => void) | undefined;
+      harness.gate.setKernelLock({
+        enter: () => undefined,
+        exit: () => undefined,
+        tryEnter: () => lockFree,
+        waitForRelease: () => new Promise<void>((resolve) => { release = resolve; }),
+      });
+      const order: string[] = [];
+      const ptyBytes: number[][] = [];
+      const udpBytes: number[][] = [];
+      harness.kernelExports.kernel_inject_mouse_event = vi.fn(() => {
+        order.push("mouse");
+      });
+      harness.kernelExports.kernel_pty_master_write = vi.fn((
+        _pty: number,
+        pointer: number | bigint,
+        length: number,
+      ) => {
+        order.push("pty");
+        ptyBytes.push(Array.from(
+          harness.kernelBytes.slice(Number(pointer), Number(pointer) + length),
+        ));
+        return length;
+      });
+      harness.kernelExports.kernel_inject_datagram = vi.fn((
+        ...args: Array<number | bigint>
+      ) => {
+        const pointer = Number(args[11]);
+        const length = Number(args[12]);
+        order.push("udp");
+        udpBytes.push(Array.from(harness.kernelBytes.slice(pointer, pointer + length)));
+        return 0;
+      });
+      const ptyInput = new Uint8Array([1, 2, 3]);
+      const udpInput = new Uint8Array([4, 5, 6]);
+
+      harness.worker.ptyMasterWrite(7, ptyInput);
+      expect(harness.worker.injectUdpDatagram(harness.channel.pid, {
+        srcAddr: new Uint8Array([10, 0, 0, 1]),
+        srcPort: 1000,
+        dstAddr: new Uint8Array([10, 0, 0, 2]),
+        dstPort: 2000,
+        data: udpInput,
+      })).toBe(0);
+      harness.worker.injectMouseEvent(1, 2, 3);
+      ptyInput.fill(9);
+      udpInput.fill(9);
+      expect(order).toEqual([]);
+
+      lockFree = true;
+      release?.();
+      for (let i = 0; i < 5 && order.length < 3; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+      expect(order).toEqual(["pty", "udp", "mouse"]);
+      expect(ptyBytes).toEqual([[1, 2, 3]]);
+      expect(udpBytes).toEqual([[4, 5, 6]]);
+    },
+  );
+
+  it.each([
+    ["wasm32", 4],
+    ["wasm64", 8],
+  ] as const)(
     "%s preserves FIFO order and owned bytes for PTY, UDP, and mouse events",
     async (_name, pointerWidth) => {
       const harness = makeTransferHarness(pointerWidth);

@@ -520,6 +520,17 @@ export class KernelEntryGate {
     return this.#shouldDeferVoidIngress();
   }
 
+  /**
+   * Whether a deferrable void ingress started now may run later: the gate is
+   * owned, or a direct-entry kernel lock is installed, which a process Worker
+   * may hold. A caller that passes caller-owned buffers to such an ingress
+   * copies them when this is true, so later reuse of the buffer cannot change
+   * what the kernel receives.
+   */
+  get mayDeferVoidIngress(): boolean {
+    return this.#shouldDeferVoidIngress() || this.#kernelLock?.tryEnter !== undefined;
+  }
+
   #shouldDeferVoidIngress(): boolean {
     if (this.#runningProtocolTransactionStart) {
       // The transaction start itself may invoke reviewed public worker roots.
