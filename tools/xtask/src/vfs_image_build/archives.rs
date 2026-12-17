@@ -153,6 +153,42 @@ impl Archive {
         Ok(archive)
     }
 
+    /// The directive's declared fields, as `vfs-image entries --json` reports
+    /// them: each manifest key in camelCase, with the defaults the builder
+    /// applies filled in so a reader does not restate them.
+    pub(super) fn describe(&self, out: &mut serde_json::Map<String, serde_json::Value>) {
+        use serde_json::Value;
+        out.insert("url".into(), self.url.clone().into());
+        out.insert("base".into(), self.base.clone().into());
+        if let Some(src) = &self.src {
+            out.insert("src".into(), src.clone().into());
+        }
+        if self.format != Format::EagerZip {
+            let format = if self.is_zstd() { "zstd" } else { "zip" };
+            out.insert("format".into(), format.into());
+        }
+        if let Some(member) = &self.member {
+            out.insert("member".into(), member.clone().into());
+        }
+        if let Some(mode) = self.file_mode {
+            out.insert("fmode".into(), mode.into());
+        }
+        if let Some(mode) = self.dir_mode {
+            out.insert("dmode".into(), mode.into());
+        }
+        let policy = match self.mode_policy {
+            ModePolicy::Fixed => "fixed",
+            ModePolicy::PreserveExecutable => "preserve-executable",
+            ModePolicy::Preserve => "preserve",
+        };
+        out.insert("fmodePolicy".into(), policy.into());
+        out.insert("uid".into(), self.uid.into());
+        out.insert("gid".into(), self.gid.into());
+        if let Some(reference) = &self.replaces_archive {
+            out.insert("replacesArchive".into(), Value::from(reference.clone()));
+        }
+    }
+
     pub(super) fn shared_memory(
         base: String,
         package: String,

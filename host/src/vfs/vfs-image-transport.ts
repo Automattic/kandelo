@@ -87,7 +87,7 @@ export function decompressZipZstd(data: Uint8Array, size: number): Uint8Array {
   return decoded;
 }
 
-export function hasZstdFrameMagic(image: Uint8Array): boolean {
+function hasZstdFrameMagic(image: Uint8Array): boolean {
   return image.byteLength >= ZSTD_MAGIC_BYTES.length &&
     image[0] === ZSTD_MAGIC_BYTES[0] &&
     image[1] === ZSTD_MAGIC_BYTES[1] &&

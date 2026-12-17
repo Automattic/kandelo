@@ -1,18 +1,14 @@
 #!/usr/bin/env node
-// mkrootfs — build, inspect, extract, and augment kandelo rootfs
-// VFS images.
+// mkrootfs — build kandelo rootfs VFS images.
 //
 // Usage:
 //   mkrootfs build <manifest> <sourceTree> -o <output.kandelo-disk> [--compress] [options]
-//   mkrootfs inspect <image> [--metadata]
-//   mkrootfs extract <image> <outDir>
-//   mkrootfs add <image> <vfs-path> {--file <src>|--dir|--symlink <target>} [--mode=N] [--uid=N] [--gid=N] [--force]
+//
+// Inspect, extract and patch images with `cargo xtask vfs-image describe`,
+// `extract` and `add`.
 
-const USAGE = `Usage: mkrootfs {build|inspect|extract|add} ...
-  build   <manifest> <sourceTree> -o <output.kandelo-disk> [--compress] [options]
-  inspect <image> [--metadata]
-  extract <image> <outDir>
-  add     <image> <vfs-path> {--file <src>|--dir|--symlink <target>} [--mode=N] [--uid=N] [--gid=N] [--force]
+const USAGE = `Usage: mkrootfs build <manifest> <sourceTree> -o <output.kandelo-disk> [--compress] [options]
+Inspect, extract and patch images with cargo xtask vfs-image describe|extract|add.
 `;
 
 process.stdout.on("error", (error: NodeJS.ErrnoException) => {
@@ -33,18 +29,6 @@ async function main(argv: string[]): Promise<number> {
     case "build": {
       const { runBuild } = await import("./cli/build.ts");
       return await runBuild(argv.slice(3));
-    }
-    case "inspect": {
-      const { runInspect } = await import("./cli/inspect.ts");
-      return await runInspect(argv.slice(3));
-    }
-    case "extract": {
-      const { runExtract } = await import("./cli/extract.ts");
-      return await runExtract(argv.slice(3));
-    }
-    case "add": {
-      const { runAdd } = await import("./cli/add.ts");
-      return await runAdd(argv.slice(3));
     }
     default:
       process.stderr.write(`mkrootfs: unknown command "${cmd}"\n`);

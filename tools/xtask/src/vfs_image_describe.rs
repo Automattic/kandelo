@@ -136,7 +136,7 @@ fn hex(bytes: &[u8]) -> String {
 /// Decompress when the file is zstd-wrapped, otherwise take it as-is. A raw
 /// container is accepted so an intermediate can be inspected without a
 /// compression round trip.
-fn load_container(path: &Path) -> Result<Vec<u8>, String> {
+pub(crate) fn load_container(path: &Path) -> Result<Vec<u8>, String> {
     let raw = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     if raw.len() >= 4 && raw[..4] == ZSTD_MAGIC {
         zstd::decode_all(&raw[..]).map_err(|e| format!("{}: zstd decode: {e}", path.display()))
@@ -579,15 +579,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
         Some("prepare-shell-demo") => crate::vfs_image_build::shell_demo::run(&args[1..]),
         Some("prepare-shell-sdk") => crate::vfs_image_build::shell_sdk::run(&args[1..]),
         Some("prepare-shell-scummvm") => crate::vfs_image_build::scummvm::run(&args[1..]),
-        Some("describe") => {
-            let path = args.get(1).ok_or("usage: xtask vfs-image describe <image>")?;
-            let desc = describe(Path::new(path))?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&desc).map_err(|e| e.to_string())?
-            );
-            Ok(())
-        }
+        Some("entries") => crate::vfs_image_build::entries::run(&args[1..]),
+        Some("extract") => crate::vfs_image_build::edit::run_extract(&args[1..]),
+        Some("add") => crate::vfs_image_build::edit::run_add(&args[1..]),
+        Some("describe") => run_describe(&args[1..]),
         Some("diff") => {
             let a = args.get(1).ok_or("usage: xtask vfs-image diff <a> <b>")?;
             let b = args.get(2).ok_or("usage: xtask vfs-image diff <a> <b>")?;
@@ -611,8 +606,162 @@ pub fn run(args: &[String]) -> Result<(), String> {
             // the next question is always "how", and that needs the bytes.
             roundtrip(Path::new(path), args.get(2).map(Path::new))
         }
-        _ => Err("usage: xtask vfs-image <build|build-shell|prepare-rootfs|prepare-shell-demo|prepare-shell-sdk|prepare-shell-scummvm|prepare-perl-source|describe|diff|roundtrip> ...".to_string()),
+        _ => Err("usage: xtask vfs-image <build|build-shell|prepare-rootfs|prepare-shell-demo|prepare-shell-sdk|prepare-shell-scummvm|prepare-perl-source|entries|describe|extract|add|diff|roundtrip> ...".to_string()),
     }
+}
+
+const DESCRIBE_USAGE: &str = "usage: xtask vfs-image describe <image> [--format json|table]\n\
+Loads the image as the kernel does, refusing one built for another kernel ABI\n\
+or whose archive seals do not authenticate, and describes it.\n\
+json (the default) is the canonical description `vfs-image diff` compares.\n\
+table prints the image metadata, then one row per path: type, mode, UID, GID,\n\
+size of a regular file, and path (with `-> target` for a symlink).";
+
+fn run_describe(args: &[String]) -> Result<(), String> {
+    if args.iter().any(|arg| arg == "--help") {
+        println!("{DESCRIBE_USAGE}");
+        return Ok(());
+    }
+    let mut path = None;
+    let mut table = None;
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        match arg {
+            "--format" if table.is_none() => {
+                table = Some(match args.next() {
+                    Some("json") => false,
+                    Some("table") => true,
+                    other => return Err(format!("--format expects json or table, got {other:?}")),
+                });
+            }
+            _ if arg.starts_with('-') => {
+                return Err(format!(
+                    "unknown or repeated option {arg}\n{DESCRIBE_USAGE}"
+                ));
+            }
+            _ if path.is_none() => path = Some(arg),
+            _ => return Err(DESCRIBE_USAGE.into()),
+        }
+    }
+    let path = Path::new(path.ok_or(DESCRIBE_USAGE)?);
+    // Authenticate before printing anything: a description of an image whose
+    // sealed claims were altered would repeat those claims as fact.
+    let image = {
+        let result = crate::vfs_image_build::edit::load_checked(path);
+        runtime_core::rootfs::reset();
+        result?
+    };
+    let label = path.display().to_string();
+    let output = if table.unwrap_or(false) {
+        describe_table(&image, &label)?
+    } else {
+        let desc = describe_container(&image, &label)?;
+        format!(
+            "{}\n",
+            serde_json::to_string_pretty(&desc).map_err(|e| e.to_string())?
+        )
+    };
+    print_stdout(&output)
+}
+
+/// Write to stdout, treating a closed pipe as a reader that has seen enough
+/// (`describe ... | head`) rather than an error.
+pub(crate) fn print_stdout(text: &str) -> Result<(), String> {
+    use std::io::Write;
+    match std::io::stdout().lock().write_all(text.as_bytes()) {
+        Err(error) if error.kind() != std::io::ErrorKind::BrokenPipe => {
+            Err(format!("stdout: {error}"))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The human-readable form: a metadata line, then aligned rows sorted by path.
+fn describe_table(image: &[u8], label: &str) -> Result<String, String> {
+    let desc = describe_container(image, label)?;
+    let body = kandelo_image_fs::unwrap_vfsi(image).map_err(|e| format!("{label}: {e:?}"))?;
+    let fs = KandeloImageFs::mount(body.to_vec()).map_err(|e| format!("{label}: mount: {e:?}"))?;
+    let root = fs
+        .stat_ino(fs_root(&fs))
+        .map_err(|e| format!("{label}: stat /: {e:?}"))?;
+    let letter = |kind: &str| match kind {
+        "file" => "f",
+        "dir" => "d",
+        "symlink" => "l",
+        "fifo" => "p",
+        "chardev" => "c",
+        "blockdev" => "b",
+        "socket" => "s",
+        _ => "?",
+    };
+    let mut rows = vec![[
+        "type".to_owned(),
+        "mode".to_owned(),
+        "uid".to_owned(),
+        "gid".to_owned(),
+        "size".to_owned(),
+        "path".to_owned(),
+    ]];
+    rows.push([
+        "d".into(),
+        format!("{:04o}", root.mode & 0o7777),
+        root.uid.to_string(),
+        root.gid.to_string(),
+        "-".into(),
+        "/".into(),
+    ]);
+    // A deferred file's bytes are not in the image, so its inode records no
+    // length; the row shows the real length the file has when read.
+    let deferred: BTreeMap<&str, u64> = desc
+        .deferred
+        .iter()
+        .map(|file| (file.path.as_str(), file.real_size))
+        .collect();
+    for entry in &desc.entries {
+        let size = deferred
+            .get(entry.path.as_str())
+            .copied()
+            .unwrap_or(entry.size);
+        let path = match &entry.symlink_target {
+            Some(target) => format!("{} -> {target}", entry.path),
+            None => entry.path.clone(),
+        };
+        rows.push([
+            letter(entry.kind).into(),
+            format!("{:04o}", entry.mode & 0o7777),
+            entry.uid.to_string(),
+            entry.gid.to_string(),
+            if entry.kind == "file" {
+                size.to_string()
+            } else {
+                "-".into()
+            },
+            path,
+        ]);
+    }
+    let mut widths = [0; 5];
+    for row in &rows {
+        for (width, cell) in widths.iter_mut().zip(row) {
+            *width = (*width).max(cell.len());
+        }
+    }
+    let mut out = format!(
+        "metadata {}\n",
+        desc.container.metadata.as_deref().unwrap_or("null")
+    );
+    for row in rows {
+        for (width, cell) in widths.iter().zip(&row) {
+            out.push_str(&format!("{cell:<width$}  "));
+        }
+        out.push_str(&row[5]);
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+pub(crate) fn describe_table_for_test(image: &[u8]) -> String {
+    describe_table(image, "test image").unwrap()
 }
 
 /// Say which files INSIDE two images differ, for a caller that already knows
