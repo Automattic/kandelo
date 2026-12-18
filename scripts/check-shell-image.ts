@@ -8,7 +8,6 @@ import {
   requireOwnedDemoCommands,
   selectDemoConfig,
 } from "../images/vfs/scripts/shell-demo-contract";
-import { assertKandeloFilesystemLayout } from "../images/vfs/scripts/filesystem-layout";
 import { requireShellSessionFiles } from "../images/vfs/scripts/package-session-files";
 import { CANONICAL_SHELL_SELECTION, selectionIncludes } from "../images/vfs/scripts/shell-selection";
 import { KANDELO_DEMO_CONFIG_PATH } from "../web-libs/kandelo-session/src/demo-config";
@@ -25,7 +24,6 @@ const composed = composeSourceRootfsDemoConfig(
 const expected = selectDemoConfig(composed, selection);
 const fs = KandeloImageFs.create();
 fs.loadImage(new Uint8Array(readFileSync(image)));
-assertKandeloFilesystemLayout(fs);
 const stat = fs.lstat(KANDELO_DEMO_CONFIG_PATH);
 if ((stat.mode & 0o170000) !== 0o100000 || stat.deferred || stat.size !== expected.bytes.length) {
   throw new Error(`${KANDELO_DEMO_CONFIG_PATH} must be a resident copy of the selected profiles`);
@@ -36,4 +34,4 @@ if (!Buffer.from(actual).equals(expected.bytes)) {
 }
 requireOwnedDemoCommands(fs, actual, new Set(expected.included));
 requireShellSessionFiles(fs, owner => selectionIncludes(selection, owner));
-console.log(`Shell layout, demo and activity audit passed: ${image}`);
+console.log(`Shell demo and activity audit passed: ${image}`);

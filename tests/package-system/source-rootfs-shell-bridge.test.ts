@@ -26,7 +26,6 @@ import {
 } from "../../host/src/vfs/image-helpers";
 import type { ZipEntry } from "../../host/src/vfs/zip";
 import { composeSourceRootfsDemoConfig, requireOwnedDemoCommands, SOURCE_ROOTFS_KMS_PROFILES } from "../../images/vfs/scripts/shell-demo-contract";
-import { assertKandeloFilesystemLayout } from "../../images/vfs/scripts/filesystem-layout";
 import { machineMemoryGroup } from "../../web-libs/kandelo-session/src/machine-display";
 import { SHELL_LAZY_BINARY_SPECS, shellLazySpecDependency } from "../../images/vfs/lib/init/shell-program-manifests";
 import { SHELL_SESSION_PACKAGES } from "../../images/vfs/scripts/package-session-files";
@@ -1636,11 +1635,8 @@ describe("canonical source-rootfs shell", () => {
         { os: 3, attrs: 0o120777 << 16 },
       ],
     }));
-    // The shell recipe's audit (scripts/check-shell-image.ts) applies the
-    // layout to the composed image.
-    const fs = KandeloImageFs.create();
-    fs.loadImage(buildShellImage(paths, join(root, "invalid-layout.kandelo-disk")));
-    expect(() => assertKandeloFilesystemLayout(fs)).toThrow(
+    // The shell builder audits the layout of every image it composes.
+    expect(() => buildShellImage(paths, join(root, "invalid-layout.kandelo-disk"))).toThrow(
       "/usr/local/lib/npm/man/man1/npm.1: /usr/local is reserved for the administrator",
     );
   });

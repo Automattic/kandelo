@@ -28,6 +28,7 @@
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use wasm_posix_shared::Errno;
 
 use crate::kandelo_image_fs::{file_type, BlockSource, KandeloImageFs, ROOT_INO};
 
@@ -463,6 +464,148 @@ pub fn check_declared_abi(metadata: Option<&[u8]>, expected: u32) -> Result<(), 
     Err(PolicyViolation::DeclaredAbi { declared, expected })
 }
 
+/// The guest paths a Kandelo-provided image must not use
+/// (docs/filesystem-layout.md). Each predates the FHS layout and has a
+/// documented home now.
+const RETIRED_ROOTS: [&str; 6] = [
+    "/data",
+    "/sqlite",
+    "/php-src",
+    "/mysql-test",
+    "/var/www",
+    "/usr/wasm32posix",
+];
+
+const S_IFMT: u32 = 0o170000;
+const S_IFDIR: u32 = 0o040000;
+
+/// The names and metadata a layout audit reads. It never reads file
+/// contents, so a deferred file is judged without being fetched.
+///
+/// Two trees implement it: a mounted [`KandeloImageFs`] (the build tools
+/// auditing a finished image) and the image module's working tree (Node and
+/// browser code auditing an image they composed). One rule serves both.
+pub trait LayoutTree {
+    /// The `lstat` mode of `path`, or `None` when nothing is there.
+    fn lstat_mode(&self, path: &[u8]) -> Result<Option<u32>, Errno>;
+    /// The entry names of the directory `path` names, following a final
+    /// symlink as `opendir` does. `.` and `..` may be included.
+    fn names(&self, path: &[u8]) -> Result<Vec<Vec<u8>>, Errno>;
+}
+
+impl<S: BlockSource> LayoutTree for KandeloImageFs<S> {
+    fn lstat_mode(&self, path: &[u8]) -> Result<Option<u32>, Errno> {
+        match self.resolve(path, false) {
+            Ok(ino) => Ok(Some(self.stat_ino(ino)?.mode)),
+            Err(Errno::ENOENT) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn names(&self, path: &[u8]) -> Result<Vec<Vec<u8>>, Errno> {
+        let ino = self.resolve(path, true)?;
+        Ok(self.read_dir(ino)?.into_iter().map(|entry| entry.name).collect())
+    }
+}
+
+/// A layout audit that could not read the tree. It is never reported as a
+/// missing path: an unreadable directory is not an empty one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LayoutInspectError {
+    pub path: String,
+    pub errno: Errno,
+}
+
+/// Check an image against the Kandelo filesystem layout rules that names and
+/// metadata can show (docs/filesystem-layout.md):
+///
+/// * `/usr/local` belongs to the administrator: shipped images may create
+///   empty directories there but no files.
+/// * `/usr` is static: no directory under it is world-writable.
+/// * A command lives in `/bin` or `/usr/bin` (`/sbin` or `/usr/sbin`), not
+///   both.
+/// * The retired nonstandard roots are absent.
+///
+/// Every violation is collected and returned, so one build reports them all.
+pub fn layout_violations(tree: &impl LayoutTree) -> Result<Vec<String>, LayoutInspectError> {
+    let mut violations = Vec::new();
+    administrator_tree(tree, "/usr/local", &mut violations)?;
+    static_tree(tree, "/usr", &mut violations)?;
+    for (essential, ordinary) in [("/bin", "/usr/bin"), ("/sbin", "/usr/sbin")] {
+        for name in entries(tree, essential)? {
+            if lstat_mode(tree, &format!("{ordinary}/{name}"))?.is_some() {
+                violations.push(format!("{essential}/{name} duplicates {ordinary}/{name}"));
+            }
+        }
+    }
+    for path in RETIRED_ROOTS {
+        if lstat_mode(tree, path)?.is_some() {
+            violations.push(format!("{path}: use the documented FHS location"));
+        }
+    }
+    Ok(violations)
+}
+
+fn lstat_mode(tree: &impl LayoutTree, path: &str) -> Result<Option<u32>, LayoutInspectError> {
+    tree.lstat_mode(path.as_bytes())
+        .map_err(|errno| LayoutInspectError { path: path.into(), errno })
+}
+
+fn existing_mode(tree: &impl LayoutTree, path: &str) -> Result<u32, LayoutInspectError> {
+    lstat_mode(tree, path)?.ok_or_else(|| LayoutInspectError { path: path.into(), errno: Errno::ENOENT })
+}
+
+/// The names in `path`, or none when `path` does not exist.
+fn entries(tree: &impl LayoutTree, path: &str) -> Result<Vec<String>, LayoutInspectError> {
+    if lstat_mode(tree, path)?.is_none() {
+        return Ok(Vec::new());
+    }
+    let names = tree
+        .names(path.as_bytes())
+        .map_err(|errno| LayoutInspectError { path: path.into(), errno })?;
+    Ok(names
+        .into_iter()
+        .filter(|name| name != b"." && name != b"..")
+        .map(|name| String::from_utf8_lossy(&name).into_owned())
+        .collect())
+}
+
+fn administrator_tree(
+    tree: &impl LayoutTree,
+    path: &str,
+    violations: &mut Vec<String>,
+) -> Result<(), LayoutInspectError> {
+    for name in entries(tree, path)? {
+        let child = format!("{path}/{name}");
+        if existing_mode(tree, &child)? & S_IFMT == S_IFDIR {
+            administrator_tree(tree, &child, violations)?;
+        } else {
+            violations.push(format!("{child}: /usr/local is reserved for the administrator"));
+        }
+    }
+    Ok(())
+}
+
+fn static_tree(
+    tree: &impl LayoutTree,
+    path: &str,
+    violations: &mut Vec<String>,
+) -> Result<(), LayoutInspectError> {
+    for name in entries(tree, path)? {
+        let child = format!("{path}/{name}");
+        let mode = existing_mode(tree, &child)?;
+        if mode & S_IFMT == S_IFDIR {
+            if mode & 0o002 != 0 {
+                violations.push(format!(
+                    "{child}: mutable data must not use a world-writable directory in /usr"
+                ));
+            }
+            static_tree(tree, &child, violations)?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -816,5 +959,115 @@ mod tests {
     fn the_violation_names_the_limit_it_breached() {
         let err = check_declared_abi(Some(br#"{"kernelAbi":1}"#), 44).expect_err("mismatch");
         assert_eq!(err.breached(), alloc::vec!["declared kernel ABI"]);
+    }
+
+    /// Build an image from directories (mode given) and regular files.
+    fn layout_image(dirs: &[(&str, u32)], files: &[&str], links: &[(&str, &str)]) -> KandeloImageFs<Vec<u8>> {
+        use crate::kandelo_image_write::{Content, NoContent, KandeloImageConfig, KandeloImageWriter};
+        let mut w = KandeloImageWriter::mkfs(KandeloImageConfig {
+            size_bytes: 512 * 1024,
+            max_size_bytes: None,
+            growable_to_bytes: 512 * 1024,
+            now_ms: 0,
+        })
+        .expect("mkfs");
+        let mut inos: alloc::collections::BTreeMap<String, u32> = alloc::collections::BTreeMap::new();
+        inos.insert(String::new(), w.root());
+        let split = |path: &str| {
+            let (parent, leaf) = path.rsplit_once('/').unwrap();
+            (String::from(parent), String::from(leaf))
+        };
+        for (path, mode) in dirs {
+            let (parent, leaf) = split(path);
+            let ino = w.mkdir(inos[&parent], leaf.as_bytes(), *mode).expect("mkdir");
+            inos.insert(String::from(*path), ino);
+        }
+        for path in files {
+            let (parent, leaf) = split(path);
+            w.create_file(inos[&parent], leaf.as_bytes(), 0o755, Content::Bytes(b"x")).expect("create");
+        }
+        for (path, target) in links {
+            let (parent, leaf) = split(path);
+            w.symlink(inos[&parent], leaf.as_bytes(), target.as_bytes()).expect("symlink");
+        }
+        let body = w.finish().expect("finish").to_vec(&NoContent).expect("to_vec");
+        KandeloImageFs::mount(body).expect("mount")
+    }
+
+    const STANDARD_DIRS: &[(&str, u32)] = &[
+        ("/bin", 0o755),
+        ("/sbin", 0o755),
+        ("/usr", 0o755),
+        ("/usr/bin", 0o755),
+        ("/usr/sbin", 0o755),
+        ("/usr/local", 0o755),
+        ("/usr/local/bin", 0o755),
+        ("/var", 0o755),
+        ("/var/games", 0o755),
+        ("/var/games/quake", 0o777),
+        ("/tmp", 0o1777),
+    ];
+
+    #[test]
+    fn a_standard_tree_with_empty_administrator_directories_passes() {
+        let fs = layout_image(STANDARD_DIRS, &["/bin/sh", "/usr/bin/vim"], &[("/usr/bin/vi", "vim")]);
+        assert_eq!(layout_violations(&fs), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn every_violation_is_reported_from_one_run() {
+        let mut dirs = STANDARD_DIRS.to_vec();
+        dirs.extend([("/usr/share", 0o755), ("/usr/share/quake", 0o777), ("/var/www", 0o755)]);
+        let fs = layout_image(
+            &dirs,
+            &["/bin/cat", "/usr/bin/cat", "/usr/local/bin/editor", "/sbin/init"],
+            &[("/usr/sbin/init", "/sbin/init")],
+        );
+        assert_eq!(
+            layout_violations(&fs),
+            Ok(alloc::vec![
+                String::from("/usr/local/bin/editor: /usr/local is reserved for the administrator"),
+                String::from("/usr/share/quake: mutable data must not use a world-writable directory in /usr"),
+                String::from("/bin/cat duplicates /usr/bin/cat"),
+                String::from("/sbin/init duplicates /usr/sbin/init"),
+                String::from("/var/www: use the documented FHS location"),
+            ]),
+        );
+    }
+
+    #[test]
+    fn every_retired_root_is_refused() {
+        for root in RETIRED_ROOTS {
+            // Create the root and its parents as ordinary directories.
+            let mut dirs = Vec::new();
+            for (at, _) in root.match_indices('/').skip(1) {
+                dirs.push((&root[..at], 0o755));
+            }
+            dirs.push((root, 0o755));
+            let fs = layout_image(&dirs, &[], &[]);
+            assert_eq!(
+                layout_violations(&fs),
+                Ok(alloc::vec![alloc::format!("{root}: use the documented FHS location")]),
+            );
+        }
+    }
+
+    /// A tree that fails to answer is an error, never "absent".
+    struct Unreadable;
+    impl LayoutTree for Unreadable {
+        fn lstat_mode(&self, _path: &[u8]) -> Result<Option<u32>, Errno> {
+            Err(Errno::EIO)
+        }
+        fn names(&self, _path: &[u8]) -> Result<Vec<Vec<u8>>, Errno> {
+            Err(Errno::EIO)
+        }
+    }
+
+    #[test]
+    fn an_unreadable_tree_is_an_error_not_an_empty_one() {
+        assert_eq!(
+            layout_violations(&Unreadable),
+            Err(LayoutInspectError { path: String::from("/usr/local"), errno: Errno::EIO }),
+        );
     }
 }

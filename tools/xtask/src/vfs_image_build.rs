@@ -21,6 +21,7 @@ pub(crate) mod edit;
 pub(crate) mod entries;
 mod image_tree;
 mod inherit;
+pub(crate) mod layout;
 mod lazy_state;
 mod ordered_json;
 pub(crate) mod perl_source;

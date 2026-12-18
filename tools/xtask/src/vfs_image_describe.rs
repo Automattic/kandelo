@@ -579,6 +579,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         Some("prepare-shell-demo") => crate::vfs_image_build::shell_demo::run(&args[1..]),
         Some("prepare-shell-sdk") => crate::vfs_image_build::shell_sdk::run(&args[1..]),
         Some("prepare-shell-scummvm") => crate::vfs_image_build::scummvm::run(&args[1..]),
+        Some("check-layout") => crate::vfs_image_build::layout::run(&args[1..]),
         Some("entries") => crate::vfs_image_build::entries::run(&args[1..]),
         Some("extract") => crate::vfs_image_build::edit::run_extract(&args[1..]),
         Some("add") => crate::vfs_image_build::edit::run_add(&args[1..]),
@@ -606,7 +607,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             // the next question is always "how", and that needs the bytes.
             roundtrip(Path::new(path), args.get(2).map(Path::new))
         }
-        _ => Err("usage: xtask vfs-image <build|build-shell|prepare-rootfs|prepare-shell-demo|prepare-shell-sdk|prepare-shell-scummvm|prepare-perl-source|entries|describe|extract|add|diff|roundtrip> ...".to_string()),
+        _ => Err("usage: xtask vfs-image <build|build-shell|prepare-rootfs|prepare-shell-demo|prepare-shell-sdk|prepare-shell-scummvm|prepare-perl-source|check-layout|entries|describe|extract|add|diff|roundtrip> ...".to_string()),
     }
 }
 

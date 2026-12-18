@@ -175,6 +175,14 @@ export interface VfsImageFilesystem {
     requiredInodes: number;
   };
 
+  /**
+   * Where the tree breaks the Kandelo filesystem layout, one message per
+   * violation. The rule is Rust (`image_policy::layout_violations`); declared
+   * optional, and `assertKandeloFilesystemLayout` fails loudly when an
+   * implementation does not offer it.
+   */
+  layoutViolations?(): string[];
+
   /** The raw free-space primitive. Optional; no image-builder caller reads it. */
   statfs?(path: string): { bfree: number; frsize: number; ffree: number };
 
