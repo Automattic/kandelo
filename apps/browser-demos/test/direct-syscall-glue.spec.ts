@@ -14,9 +14,11 @@ import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures } from "./sup
 // Worker on a direct-entry kernel, and runs unchanged on an ordinary kernel.
 const probe = new URL("../../../host/test/fixtures/direct-syscall-probe.c", import.meta.url);
 const threadsProbe = new URL("../../../host/test/fixtures/direct-syscall-threads.c", import.meta.url);
+const cputimeProbe = new URL("../../../host/test/fixtures/direct-syscall-cputime.c", import.meta.url);
 
 let fixture: ReturnType<typeof compileSdkFixture>;
 let threads: ReturnType<typeof compileSdkFixture>;
+let cputime: ReturnType<typeof compileSdkFixture>;
 let directKernel: Uint8Array;
 test.use({ serviceWorkers: "block" });
 test.beforeAll(() => {
@@ -24,17 +26,19 @@ test.beforeAll(() => {
   directKernel = directEntryKernel();
   fixture = compileSdkFixture(probe, ["--kandelo-direct-syscalls"]);
   threads = compileSdkFixture(threadsProbe, ["-pthread", "--kandelo-direct-syscalls"]);
+  cputime = compileSdkFixture(cputimeProbe, ["-pthread", "--kandelo-direct-syscalls"]);
 });
 test.afterAll(() => {
   fixture?.cleanup();
   threads?.cleanup();
+  cputime?.cleanup();
 });
 
 function counted(counts: DirectSyscallCount[] | null, nr: number): DirectSyscallCount {
   return counts?.find(count => count.nr === nr) ?? { nr, direct: 0, fallback: 0 };
 }
 
-for (const program of ["single-threaded", "threaded"] as const)
+for (const program of ["single-threaded", "threaded", "cputime"] as const)
 for (const kind of ["direct-entry", "ordinary"] as const) {
   test(`a ${program} direct-glue program on a ${kind} kernel`, async ({ page, baseURL }) => {
     test.setTimeout(120_000);
@@ -42,7 +46,7 @@ for (const kind of ["direct-entry", "ordinary"] as const) {
     const image = KandeloImageFs.create();
     image.mkdir("/bin", 0o755);
     image.mkdir("/tmp", 0o1777);
-    const programPath = program === "threaded" ? threads.programPath : fixture.programPath;
+    const programPath = { "single-threaded": fixture, threaded: threads, cputime }[program].programPath;
     image.writeFile("/bin/probe", readFileSync(programPath), 0o755);
     const imageBytes = await image.saveImage();
     await page.route("**/__direct_kernel", route => route.fulfill({ body: Buffer.from(kernelBytes) }));
@@ -85,7 +89,15 @@ for (const kind of ["direct-entry", "ordinary"] as const) {
         return { ...state, status, counts, trace: trace.filter(event => event.pid === child.pid) };
       }, { url: new URL(`/@fs${module}`, baseURL).href, exitGroup: ABI_SYSCALLS.ExitGroup });
       expect(result.status, JSON.stringify(result)).toBe(0);
-      expect(result.stdout).toBe("ok\n");
+      if (program === "cputime") {
+        // A thread asleep in a blocking read, direct or on the channel, uses
+        // no CPU time.
+        const [, blocked, cpu] = /blocked_ms (\d+) cpu_ms (\d+)/.exec(result.stdout) ?? [];
+        expect(Number(blocked), result.stdout).toBeGreaterThanOrEqual(300);
+        expect(Number(cpu), result.stdout).toBeLessThan(100);
+      } else {
+        expect(result.stdout).toBe("ok\n");
+      }
       expect(result.stderr).toBe("");
       expect(result.diagnostics).toEqual([]);
       if (kind === "ordinary") {
@@ -94,7 +106,9 @@ for (const kind of ["direct-entry", "ordinary"] as const) {
         const counts = result.counts as DirectSyscallCount[] | null;
         expect(counts, "a direct-entry kernel reports its counters").not.toBeNull();
         expect(counted(counts, ABI_SYSCALLS.Getpid)).toMatchObject({ fallback: 0 });
-        if (program === "threaded") {
+        if (program === "cputime") {
+          expect(counted(counts, ABI_SYSCALLS.Read).direct, "the blocking read ran directly").toBeGreaterThanOrEqual(1);
+        } else if (program === "threaded") {
           // Four pthread Workers call getpid 1000 times; the ping-pong makes
           // 400 reads and writes across threads.
           expect(counted(counts, ABI_SYSCALLS.Getpid).direct).toBeGreaterThanOrEqual(4001);

@@ -1032,6 +1032,9 @@ fn locked_step(s: &mut LockedStep) {
             }
         }
     }
+    if s.woke {
+        note_direct_sleep(pid, tid, false);
+    }
     if s.woke && s.park != 0 {
         s.woke = false;
         return park_woke(s);
@@ -1079,6 +1082,7 @@ fn locked_step(s: &mut LockedStep) {
                 // descriptor can be destroyed.
                 unsafe { sleepq::register(pid, tid, WaitChannel::Pipe(idx), &t.wake) };
                 t.sleeps.fetch_add(1, Ordering::Relaxed);
+                note_direct_sleep(pid, tid, true);
                 s.outcome = Outcome::Sleep;
                 return;
             }
@@ -1105,7 +1109,26 @@ fn park_sleep(s: &mut LockedStep) {
     // SAFETY: as for a pipe sleep; the caller unregisters after the sleep.
     unsafe { sleepq::register(s.t.pid.get(), s.t.tid.get(), WaitChannel::Park(s.park), &s.t.wake) };
     s.t.sleeps.fetch_add(1, Ordering::Relaxed);
+    note_direct_sleep(s.t.pid.get(), s.t.tid.get(), true);
     s.outcome = Outcome::Sleep;
+}
+
+/// Record that thread `tid` of `pid` goes to sleep in a direct call
+/// (`begin`) or woke from it, so its CPU time leaves the sleep out
+/// (`runtime_core::cpu_time`). Runs with the kernel lock held.
+fn note_direct_sleep(pid: u32, tid: u32, begin: bool) {
+    let Ok(now) = crate::wait_park::now_ns(&mut WasmHostIO) else { return };
+    let now = now.max(0) as u64;
+    // SAFETY: the kernel lock is held and no other reference into the table
+    // is live across this call.
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    if let Some(proc) = table.get_mut(pid) {
+        if begin {
+            proc.cpu.begin_direct_sleep(tid, now);
+        } else {
+            proc.cpu.end_direct_sleep(tid, now);
+        }
+    }
 }
 
 /// A thread asleep on a claimed park woke: take the decided result, or end

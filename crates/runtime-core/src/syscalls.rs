@@ -11310,7 +11310,7 @@ pub fn sys_clock_gettime(
         let time = match clock {
             CpuClock::Process(pid) if pid == proc.pid => crate::cpu_time::process_cpu(proc, host)?,
             CpuClock::Thread(thread) if thread == proc.pid || proc.get_thread(thread).is_some() => {
-                crate::cpu_time::thread_cpu(host, proc.pid, thread)?
+                crate::cpu_time::thread_cpu(proc, host, thread)?
             }
             _ => return Err(Errno::EINVAL),
         };
@@ -22460,7 +22460,7 @@ pub fn sys_getrusage(
     }
     let time = match who {
         RUSAGE_SELF => crate::cpu_time::process_cpu(proc, host)?,
-        RUSAGE_THREAD => crate::cpu_time::thread_cpu(host, proc.pid, tid)?,
+        RUSAGE_THREAD => crate::cpu_time::thread_cpu(proc, host, tid)?,
         RUSAGE_CHILDREN => proc.cpu.children,
         _ => return Err(Errno::EINVAL),
     };

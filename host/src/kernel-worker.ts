@@ -32469,6 +32469,11 @@ export class CentralizedKernelWorker {
     processMemory: WebAssembly.Memory,
   ): DirectKernelAttachment | undefined {
     if (!CentralizedKernelWorker.directSyscallsEnabled) return undefined;
+    // The syscall log prints each channel call as the kernel Worker serves
+    // it; a direct call never passes through here, so while the log covers
+    // wasm32 processes (the only ones that call directly) every call takes
+    // the channel and the log stays complete.
+    if (this.config.enableSyscallLog || this.config.syscallLogPtrWidth === 4) return undefined;
     const access = getWasmPosixKernelRuntimeAccess(this.#kernel);
     const module = access.module();
     const memory = this.#kernelMemory;
