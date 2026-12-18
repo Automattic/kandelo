@@ -1,25 +1,52 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { composeSourceRootfsDemoConfig } from "../../images/vfs/scripts/shell-demo-contract";
 import {
   CANONICAL_SHELL_SELECTION,
-  filterDemoConfigForSelection,
   partialShellSelection,
   readShellContractPackageNames,
   requireProfileRequirementsDeclared,
   selectionIncludes,
 } from "../../images/vfs/scripts/shell-selection";
-import { parseKandeloDemoConfig, type KandeloDemoConfig } from "../../web-libs/kandelo-session/src/demo-config";
+import {
+  parseKandeloDemoConfig,
+  resolveDemoRequires,
+  type KandeloDemoConfig,
+} from "../../web-libs/kandelo-session/src/demo-config";
 
 const shellDir = new URL("../../packages/registry/shell/", import.meta.url);
 const basePath = new URL("source-rootfs-shell-demo.json", shellDir).pathname;
 const overlayPath = new URL("source-rootfs-shell-demo-profiles.json", shellDir).pathname;
 
-function trackedShellConfig(): KandeloDemoConfig {
-  const config = parseKandeloDemoConfig(
-    new TextDecoder().decode(composeSourceRootfsDemoConfig(basePath, overlayPath)),
-  );
-  if (config === null) throw new Error("unparseable composed demo config");
-  return config;
+/**
+ * The shell's demo document as the shell build composes it
+ * (`xtask vfs-image prepare-shell-demo`), for `packages` when given.
+ */
+function composedShellConfig(packages?: string[]): KandeloDemoConfig {
+  const dir = mkdtempSync(join(tmpdir(), "kandelo-shell-demo-"));
+  try {
+    const out = join(dir, "demo.json");
+    const args = ["vfs-image", "prepare-shell-demo", basePath, overlayPath, out];
+    if (packages !== undefined) {
+      writeFileSync(join(dir, "selection.json"), JSON.stringify({ schema: 1, packages }));
+      args.push("--selection", join(dir, "selection.json"));
+    }
+    execFileSync(process.env.WASM_POSIX_XTASK_BIN!, args, { stdio: "pipe" });
+    const config = parseKandeloDemoConfig(readFileSync(out, "utf8"));
+    if (config === null) throw new Error("unparseable composed demo config");
+    return config;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const trackedShellConfig = () => composedShellConfig();
+
+/** The packages `profile` requires that `packages` lacks. */
+function missing(profile: string, packages: string[]): string[] {
+  return resolveDemoRequires(trackedShellConfig(), profile).filter(name => !packages.includes(name));
 }
 
 const BASE = ["rootfs", "bash", "coreutils", "ncurses", "ca-certificates"];
@@ -35,46 +62,37 @@ describe("shell selection", () => {
     expect(selectionIncludes(partial, "ffmpeg")).toBe(false);
   });
 
-  it("keeps every profile for the canonical selection", () => {
+  it("keeps every profile without a selection", () => {
     const config = trackedShellConfig();
-    const result = filterDemoConfigForSelection(config, CANONICAL_SHELL_SELECTION);
-    expect(result.config).toEqual(config);
-    expect(result.excluded).toEqual([]);
-    expect(result.included.sort()).toEqual(Object.keys(config.profiles ?? {}).sort());
+    const tracked = [basePath, overlayPath].flatMap(path =>
+      Object.keys(JSON.parse(readFileSync(path, "utf8")).profiles ?? {}));
+    expect(Object.keys(config.profiles ?? {}).sort()).toEqual([...new Set(tracked)].sort());
   });
 
   it("keeps only the base shell profile for the base selection", () => {
-    const result = filterDemoConfigForSelection(trackedShellConfig(), partialShellSelection(BASE));
-    expect(result.included).toEqual(["shell"]);
-    expect(Object.keys(result.config.profiles ?? {})).toEqual(["shell"]);
-    expect(result.config.defaultProfile).toBe("shell");
-    expect(result.excluded).toContainEqual({ profile: "doom", missing: ["fbdoom"] });
+    const config = composedShellConfig(BASE);
+    expect(Object.keys(config.profiles ?? {})).toEqual(["shell"]);
+    expect(config.defaultProfile).toBe("shell");
+    expect(missing("doom", BASE)).toEqual(["fbdoom"]);
   });
 
   it("keeps a profile once its packages are selected", () => {
-    const result = filterDemoConfigForSelection(
-      trackedShellConfig(),
-      partialShellSelection([...BASE, "fbdoom"]),
-    );
-    expect(result.included.sort()).toEqual(["doom", "shell"]);
+    const config = composedShellConfig([...BASE, "fbdoom"]);
+    expect(Object.keys(config.profiles ?? {}).sort()).toEqual(["doom", "shell"]);
   });
 
   it("names the runtime helpers a named package's activity still needs", () => {
-    const result = filterDemoConfigForSelection(
-      trackedShellConfig(),
-      partialShellSelection([...BASE, "scummvm"]),
-    );
-    expect(result.included).not.toContain("scummvm");
-    expect(result.excluded).toContainEqual({ profile: "scummvm", missing: ["curl", "unzip", "python-browser-bundle"] });
+    const selected = [...BASE, "scummvm"];
+    expect(Object.keys(composedShellConfig(selected).profiles ?? {})).not.toContain("scummvm");
+    expect(missing("scummvm", selected)).toEqual(["curl", "unzip", "python-browser-bundle"]);
   });
 
   it("keeps DOS games only with its launcher and import tools", () => {
-    const config = trackedShellConfig();
-    const engineOnly = filterDemoConfigForSelection(config, partialShellSelection([...BASE, "dosbox-pure"]));
-    expect(engineOnly.excluded).toContainEqual({ profile: "dos-games", missing: ["curl", "unzip", "python-browser-bundle"] });
-    const complete = filterDemoConfigForSelection(config,
-      partialShellSelection([...BASE, "dosbox-pure", "curl", "unzip", "python-browser-bundle"]));
-    expect(complete.included.sort()).toEqual(["dos-games", "shell"]);
+    const engineOnly = [...BASE, "dosbox-pure"];
+    expect(Object.keys(composedShellConfig(engineOnly).profiles ?? {})).not.toContain("dos-games");
+    expect(missing("dos-games", engineOnly)).toEqual(["curl", "unzip", "python-browser-bundle"]);
+    const complete = composedShellConfig([...BASE, "dosbox-pure", "curl", "unzip", "python-browser-bundle"]);
+    expect(Object.keys(complete.profiles ?? {}).sort()).toEqual(["dos-games", "shell"]);
   });
 
   it("requires every declared requirement to be a shell package", () => {

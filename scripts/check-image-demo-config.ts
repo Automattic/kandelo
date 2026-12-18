@@ -21,7 +21,7 @@
  *
  * The source-rootfs shell image is the documented exception: its demo.json
  * is a deterministic merge of two tracked files (see
- * composeSourceRootfsDemoConfig in shell-demo-contract.ts), so no
+ * tools/xtask/src/vfs_image_build/shell_demo.rs), so no
  * single tracked file's bytes are ever baked for it. Byte-identity is a
  * single-source-image property (spec: "Authority and artifact flow" /
  * "Byte-identity, and the one exception"). `checkBakedEqualsTracked` skips
@@ -148,8 +148,7 @@ export function checkTrackedDemoConfigs(): void {
 /**
  * Tracked sources that are inputs to a COMPOSED image and therefore cannot
  * satisfy byte-identity on their own (spec: "Byte-identity, and the one
- * exception"). `composeSourceRootfsDemoConfig`
- * (xtask vfs-image build-shell) merges these two
+ * exception"). `xtask vfs-image build-shell` (shell_demo.rs) merges these two
  * files into the shell image's baked demo.json, so neither file's bytes
  * alone ever appear there. `checkBakedEqualsTracked` must skip exactly these
  * two paths, by name, and must never report success for them.
