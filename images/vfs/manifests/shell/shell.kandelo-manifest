@@ -44,6 +44,7 @@
 /var/run l 0777 0 0 target=/run
 /var/lock l 0777 0 0 target=/run/lock
 /etc/gitconfig f 0644 0 0 src=images/vfs/manifests/shell/files/etc/gitconfig
+/etc/man.conf f 0644 0 0 src=images/vfs/manifests/shell/files/etc/man.conf package=mandoc-browser-bundle
 /usr/bin/kandelo-preview f 0755 0 0 src=images/vfs/manifests/shell/files/usr/bin/kandelo-preview
 /etc/elinks d 0755 0 0
 /etc/elinks/elinks.conf f 0644 0 0 src=images/vfs/manifests/shell/files/etc/elinks/elinks.conf
@@ -231,7 +232,7 @@ archive url=programs/ncurses/terminfo.zip base=/usr fmode_policy=preserve packag
 /usr/bin/quake-activity f 0755 artifact=programs/tyrquake/quake-activity lazy_url=kandelo-lazy:programs/tyrquake/quake-activity package=tyrquake id=quake-activity
 /usr/libexec/kandelo/quake-load-pak f 0755 artifact=programs/tyrquake/quake-load-pak lazy_url=kandelo-lazy:programs/tyrquake/quake-load-pak package=tyrquake id=quake-load-pak
 /usr/bin/elinks f 0755 artifact=programs/elinks.wasm lazy_url=kandelo-lazy:programs/elinks.wasm package=elinks id=elinks
-/usr/bin/dmesg f 0755 artifact=programs/toybox/dmesg.wasm lazy_url=kandelo-lazy:programs/toybox/dmesg.wasm package=toybox id=dmesg
+/bin/dmesg f 0755 artifact=programs/toybox/dmesg.wasm lazy_url=kandelo-lazy:programs/toybox/dmesg.wasm package=toybox id=dmesg
 /usr/bin/logger f 0755 artifact=programs/toybox/logger.wasm lazy_url=kandelo-lazy:programs/toybox/logger.wasm package=toybox id=logger
 /bin/ps f 0755 artifact=programs/toybox/ps.wasm lazy_url=kandelo-lazy:programs/toybox/ps.wasm package=toybox id=ps
 /usr/bin/pgrep f 0755 artifact=programs/toybox/pgrep.wasm lazy_url=kandelo-lazy:programs/toybox/pgrep.wasm package=toybox id=pgrep

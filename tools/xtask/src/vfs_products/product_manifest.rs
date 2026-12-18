@@ -630,6 +630,17 @@ fn validate_boot(boot: &VfsBootContractV1) -> Result<(), String> {
     for value in &boot.argv {
         validate_bounded_string(value, 4_096, "boot argv value")?;
     }
+    if boot.argv[0] == "/sbin/dinit"
+        && !boot
+            .argv
+            .iter()
+            .enumerate()
+            .filter(|(_, arg)| matches!(arg.as_str(), "-p" | "--socket-path"))
+            .map(|(index, _)| boot.argv.get(index + 1).map(String::as_str))
+            .eq([Some("/run/kandelo-services/dinitctl")])
+    {
+        return Err("Dinit boot argv must select /run/kandelo-services/dinitctl exactly once".into());
+    }
     validate_absolute_posix_path(&boot.cwd)?;
     if boot.env.len() > 128 {
         return Err("boot environment exceeds 128 entries".to_string());
@@ -840,8 +851,8 @@ fn parse_path_flags(args: &[String], expected: &[&str]) -> Result<BTreeMap<Strin
 #[cfg(test)]
 mod tests {
     use super::{
-        load_product_catalog, parse_product_manifest, write_or_check_product_catalog,
-        CatalogWriteMode,
+        load_product_catalog, parse_product_manifest, validate_boot, write_or_check_product_catalog,
+        CatalogWriteMode, VfsBootContractV1,
     };
     use crate::vfs_products::canonical_json::canonical_json_bytes;
     use serde::Deserialize;
@@ -853,6 +864,27 @@ mod tests {
         include_str!("../../tests/fixtures/vfs-products/canonical/product.toml");
     const PRODUCT_JSON_FIXTURE: &[u8] =
         include_bytes!("../../tests/fixtures/vfs-products/canonical/product.json");
+
+    #[test]
+    fn dinit_boot_requires_one_canonical_socket_option() {
+        let mut boot = VfsBootContractV1 {
+            argv: ["/sbin/dinit", "--container", "-p", "/run/kandelo-services/dinitctl", "nginx"]
+                .map(String::from).to_vec(),
+            cwd: "/".into(),
+            uid: 0,
+            gid: 0,
+            env: BTreeMap::new(),
+        };
+        assert!(validate_boot(&boot).is_ok());
+        boot.argv[2] = "--socket-path".into();
+        assert!(validate_boot(&boot).is_ok());
+        boot.argv.extend(["-p".into(), "/tmp/dinitctl".into()]);
+        assert!(validate_boot(&boot).is_err());
+        boot.argv.drain(2..4);
+        assert!(validate_boot(&boot).is_err());
+        boot.argv.pop();
+        assert!(validate_boot(&boot).is_err());
+    }
 
     fn fixture_path(relative: &str) -> PathBuf {
         crate::repo_root().join(relative)

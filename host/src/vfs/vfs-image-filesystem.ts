@@ -1,5 +1,7 @@
 import type { HostFileOffset } from "../types";
 
+export type FilesystemLayoutScope = "general-purpose" | "product";
+
 /**
  * What an image builder reads off a stat, and nothing else.
  *
@@ -174,6 +176,14 @@ export interface VfsImageFilesystem {
     freeInodes: number;
     requiredInodes: number;
   };
+
+  /**
+   * Where the tree breaks the Kandelo filesystem layout, one message per
+   * violation. The rule is Rust (`image_policy::layout_violations`); declared
+   * optional, and `assertKandeloFilesystemLayout` fails loudly when an
+   * implementation does not offer it.
+   */
+  layoutViolations?(scope?: FilesystemLayoutScope): string[];
 
   /** The raw free-space primitive. Optional; no image-builder caller reads it. */
   statfs?(path: string): { bfree: number; frsize: number; ffree: number };

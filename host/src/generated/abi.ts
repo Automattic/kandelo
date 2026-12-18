@@ -815,7 +815,7 @@ export const SPAWN_MAX_ENVP_COUNT = 4096 as const;
 export const SPAWN_MAX_ACTION_COUNT = 1024 as const;
 export const SPAWN_WIRE_MAX_BYTES = 8417320 as const;
 
-export const HOST_ADAPTER_VERSION = 59 as const;
+export const HOST_ADAPTER_VERSION = 60 as const;
 export const WASM_INDIRECT_CALL_TRAPS = {"nullOrSignatureMismatch":2,"signatureMismatch":1} as const;
 export const PROCESS_MEMORY_ACCESS_READ = 1 as const;
 export const PROCESS_MEMORY_ACCESS_WRITE = 2 as const;
@@ -948,10 +948,15 @@ export const HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS = [
   "kernel_spawn_exec_target_prepare",
   "kernel_spawn_exec_target_prepare_handle",
   "kernel_spawn_process",
+  "kernel_syscall_history",
+  "kernel_syscall_history_forget",
+  "kernel_syscall_trace_drain",
+  "kernel_syscall_trace_set",
   "kernel_take_process_timer_cleanup",
   "kernel_tcp_connection_id",
   "kernel_thread_exit",
   "kernel_thread_has_deliverable",
+  "kernel_trace_syscall",
   "kernel_transfer_channel_execute",
   "kernel_transfer_io_execute",
   "kernel_transfer_scratch_begin",
@@ -1885,6 +1890,15 @@ export const ERRNO = {
   EOWNERDEAD: 130,
   ENOTRECOVERABLE: 131,
 } as const;
+
+/** Kernel syscall trace record layout (wasm_posix_shared::syscall_trace_wire). */
+export const SYSCALL_TRACE_T_NS_OFFSET = 0 as const;
+export const SYSCALL_TRACE_PID_OFFSET = 8 as const;
+export const SYSCALL_TRACE_TID_OFFSET = 12 as const;
+export const SYSCALL_TRACE_NR_OFFSET = 16 as const;
+export const SYSCALL_TRACE_TEXT_LEN_OFFSET = 20 as const;
+export const SYSCALL_TRACE_ARGS_OFFSET = 24 as const;
+export const SYSCALL_TRACE_HEADER_BYTES = 72 as const;
 
 export const ABI_SYSCALL_NAMES: Record<number, string> = {
   1: "open",

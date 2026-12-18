@@ -11,7 +11,7 @@ const dinitBinary = tryResolveBinary("programs/dinit/dinit.wasm");
 const dinitctlBinary = tryResolveBinary("programs/dinit/dinitctl.wasm");
 const coreutilsBinary = tryResolveBinary("programs/coreutils/coreutils.wasm");
 const hasArtifacts = !!dinitBinary && !!dinitctlBinary && !!coreutilsBinary;
-const SOCKET = "/tmp/dinitctl";
+const SOCKET = "/run/kandelo-services/dinitctl";
 const DAEMON_SECONDS = 100000;
 
 // Two sites share a scripted service whose stop takes a second. That service

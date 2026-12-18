@@ -114,7 +114,7 @@ gid = 0
 ephemeral = true
 
 [boot]
-argv = ["/sbin/dinit", "--container", "-p", "/tmp/dinitctl", "mariadb"]
+argv = ["/sbin/dinit", "--container", "-p", "/run/kandelo-services/dinitctl", "mariadb"]
 cwd = "/root"
 uid = 0
 gid = 0

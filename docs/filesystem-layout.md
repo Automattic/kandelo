@@ -1,17 +1,16 @@
 # Kandelo filesystem layout
 
-Kandelo-provided VFS images follow the
-[Filesystem Hierarchy Standard 3.0](https://www.debian.org/doc/packaging-manuals/fhs/fhs-3.0.html).
-This is a guest filesystem contract. It does not reorganize the build
-machine's files, package-cache layout, or arbitrary user-supplied images.
-Minimal and test images install the parts they need; they do not simulate
-missing platform capabilities to claim full-system FHS conformance.
+The Kandelo guest filesystem layout follows the placement rules in the
+[Filesystem Hierarchy Standard 3.0](https://specifications.freedesktop.org/fhs/latest/).
+Minimal products and test images install the directories and commands they
+use. The general-purpose layout and known gaps are documented below.
 
 ## Installed paths
 
 | Location | Kandelo use |
 |---|---|
-| `/bin` | Essential shell and user utilities needed for boot and recovery: bash, sh, login, grep, sed, ps, more, ed, tar, gzip and essential coreutils applets |
+| `/bin` | Essential shell and user utilities needed for boot and recovery, including `dmesg` and a standalone `kill` |
+| `/boot` | Empty in guest images because the embedding host loads the kernel |
 | `/sbin` | Boot and recovery administration, including dinit and kandelo-init |
 | `/lib` | Libraries required by essential programs, if any; static WebAssembly programs need no invented dynamic loader |
 | `/usr/bin` | Ordinary user commands, language runtimes, development tools, public Kandelo commands and game launchers |
@@ -28,7 +27,7 @@ missing platform capabilities to claim full-system FHS conformance.
 | `/usr/share/kandelo/rust-sdk` | The experimental Rust SDK's static build-component identity manifest |
 | `/usr/share` | Architecture-independent application data, manuals, terminfo, licenses and demo catalogs |
 | `/usr/local` | Local administrator additions; shipped images may create empty directories but install no files here |
-| `/etc` | Machine configuration, accounts, service definitions and Kandelo demo metadata |
+| `/etc` | Machine configuration, accounts, service definitions and Kandelo demo metadata. The shell installs `/etc/man.conf` for system and local manuals. |
 | `/srv/www` | Site content served by the machine, including its editable demo sites |
 | `/var/lib` | Persistent application state, including `/var/lib/mysql` and `/var/lib/redis` |
 | `/var/lib/kandelo-tests` | Writable upstream test work trees for SQLite, PHP and MariaDB, plus conformance runner fixtures |
@@ -36,6 +35,8 @@ missing platform capabilities to claim full-system FHS conformance.
 | `/var/log` | Logs; MariaDB logs use `/var/log/mysql` |
 | `/var/cache` | Regenerable application caches |
 | `/run` | Boot-lifetime state, sockets and PID files; `/var/run` links here and `/var/lock` links to `/run/lock` |
+| `/run/kandelo-services/dinitctl` | Dinit control socket in a root-owned directory with mode 0700 |
+| `/run/user/1000` | Private, maker-owned runtime directory with mode 0700 for desktop session sockets |
 | `/run/kandelo/profile` | The demo profile this boot runs (its id and a newline), written by the browser session so guest programs can read their profile's metadata in `/etc/kandelo/demo.json`; file 0644, absent on the Node host |
 | `/run/kandelo/hosts-connected` | Generated live computer names and aliases; root-owned directory 0755 and file 0644, atomically replaced by the kernel-worker network owner |
 | `/tmp`, `/var/tmp` | Temporary files, with mode 1777; MariaDB's private temporary directory is `/var/tmp/mysql` |
@@ -75,6 +76,13 @@ helpers and npm download separately.
 The installed `more`, `ed`, `tar`, `gzip`, `gunzip` and `zcat` commands use
 `/bin` as specified by FHS sections 3.4.2–3.4.3. Minimal images may omit
 them; omission does not justify a second location in images that provide them.
+
+The general-purpose images provide the standard directory skeleton, including
+`/etc/opt`, the administrator's `/usr/local` directories, and the standard
+`/var` directories. Known essential command gaps include `su`, `mount`,
+`umount` and `shutdown`. Guest mount management and machine shutdown
+depend on [platform capabilities](posix-status.md). The image checker treats
+kernel-mounted `/dev` as a runtime path.
 
 [Debian policy](https://www.debian.org/doc/debian-policy/ch-opersys.html)
 is useful for reserving `/usr/local` and separating configuration from state.
@@ -121,17 +129,25 @@ base-rootfs build also audits its artifact before stamping success. For a
 manual audit, run under the repository dev shell:
 
 ```sh
-node --import tsx scripts/check-image-layout.ts IMAGE.kandelo-disk
+cargo xtask vfs-image check-layout --general-purpose IMAGE.kandelo-disk
 ```
 
-The manual audit loads its reader through the selected package resolver.
-Image build recipes pass `--build-reader` to use the image module staged
-by the build before the package projection is published.
-It checks duplicate command locations, shipped files under `/usr/local`
-and retired nonstandard roots without fetching lazy content. It does not
-replace a placement review or prove that every installed application treats
-`/usr` as read-only. Image path changes require rebuilding the affected
-products; no kernel ABI change or migration of saved user images is implied.
+The rule is `layout_violations` in `crates/runtime-core/src/image_policy.rs`.
+The xtask runs it over image files, `xtask vfs-image build-shell` runs it
+over every shell it composes, and the image module runs it for Node and
+browser code that composes an image (`assertKandeloFilesystemLayout`).
+Product recipes that also check demo and activity metadata run
+`scripts/check-image-layout.ts`, which applies the same rule through the
+image module before the browser's metadata validators.
+`--general-purpose` checks the directory skeleton and supported
+essential commands in the base rootfs, shell, and build image. The default
+mode covers minimal products and test fixtures. Both check duplicate command
+locations, shipped files under `/usr/local`, world-writable directories in
+`/usr`, retired paths such as `/usr/etc`, and Dinit's socket directory. The
+audit inspects lazy paths without fetching file contents.
+The product manifest checker also validates the Dinit boot arguments.
+A placement review still needs to verify that applications can use `/usr`
+read-only. Rebuild affected products to apply image path changes.
 
 The default mounts keep `/var/log` and `/var/tmp` on the root image and its
 persistent overlay. `/tmp` and `/run` are scratch filesystems; a host may
@@ -141,10 +157,11 @@ kernel copies the image's directory layout and uid/gid/mode beneath `/run`
 into its fresh scratch filesystem; files, sockets and symlinks are omitted.
 This preserves user and service runtime directories without restoring stale
 PID files. Image inspection and composition do not perform boot initialization.
-The native scratch layout also creates `/run/kandelo` for OS-managed runtime
-state, including image-less boots. Connected-computer names belong here because
-they expire with the network session and boot; administrator overrides remain
-in `/etc/hosts`. Publication alone does not configure libc lookup order; see
+The kernel also supplies `/run/kandelo` for OS-managed runtime state and
+the private `/run/kandelo-services` directory so saved service images can
+boot even if they predate that manifest entry. Connected-computer names
+in `/run/kandelo` expire with the network session and boot. Administrators
+can override names in `/etc/hosts`. The libc lookup order is covered in
 the [worker publication contract](architecture.md).
 Guest-build input mounts must use canonical paths outside scratch filesystems.
 The build runner rejects `/tmp`, `/run`, and the standard `/var/run` and

@@ -105,6 +105,44 @@ fn stat(path: &str) -> Result<WasmStat, String> {
     rootfs::lstat(path.as_bytes()).map_err(|error| format!("lstat {path}: {error:?}"))
 }
 
+/// Read `size` bytes of a resident regular file from the loaded image.
+fn read_bytes(image: &[u8], path: &str, size: usize) -> Result<Vec<u8>, String> {
+    let mut bytes = vec![0; size];
+    let mut offset = 0;
+    while offset < bytes.len() {
+        let count = rootfs::read_file_at(
+            path.as_bytes(),
+            offset as i64,
+            &mut bytes[offset..],
+            super::compose::image_source(image),
+        )
+        .map_err(|error| format!("read {path}: {error:?}"))?;
+        if count == 0 {
+            return Err(format!("read {path}: short read at {offset}"));
+        }
+        offset += count;
+    }
+    Ok(bytes)
+}
+
+/// The bytes of the resident regular file `path` in the image
+/// [`load_checked`] loaded, refusing a deferred or larger-than-`max` file.
+pub(crate) fn read_resident_file(image: &[u8], path: &str, max: u64) -> Result<Vec<u8>, String> {
+    let st = stat(path)?;
+    if st.st_mode & mode::S_IFMT != mode::S_IFREG {
+        return Err(format!("{path} is not a regular file"));
+    }
+    let (is_deferred, ..) =
+        rootfs::lazy_info(path.as_bytes()).map_err(|error| format!("{path}: {error:?}"))?;
+    if is_deferred {
+        return Err(format!("{path} is deferred; it must be resident in the image"));
+    }
+    if st.st_size > max {
+        return Err(format!("{path} exceeds {max} bytes"));
+    }
+    read_bytes(image, path, st.st_size as usize)
+}
+
 fn read_link(path: &str) -> Result<String, String> {
     let mut buf = vec![0; 4096];
     let count = rootfs::readlink(path.as_bytes(), &mut buf)
@@ -170,22 +208,7 @@ fn collect(image: &[u8]) -> Result<(Vec<Node>, Vec<String>, Vec<String>), String
                     deferred.push(path);
                     continue;
                 }
-                let mut bytes = vec![0; st.st_size as usize];
-                let mut offset = 0;
-                while offset < bytes.len() {
-                    let count = rootfs::read_file_at(
-                        path.as_bytes(),
-                        offset as i64,
-                        &mut bytes[offset..],
-                        super::compose::image_source(image),
-                    )
-                    .map_err(|error| format!("read {path}: {error:?}"))?;
-                    if count == 0 {
-                        return Err(format!("read {path}: short read at {offset}"));
-                    }
-                    offset += count;
-                }
-                Kind::File(bytes)
+                Kind::File(read_bytes(image, &path, st.st_size as usize)?)
             }
             _ => {
                 special.push(path);

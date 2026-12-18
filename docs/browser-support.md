@@ -1455,7 +1455,7 @@ one command,
 `/usr/bin/omarchydesktop`, which starts a `dbus-daemon` session bus
 and the compositor, waits for both sockets and the compositor's Hyprland
 IPC socket, then starts **Quickshell 0.3.2** on the image's `shell.qml`.
-Nothing is staged by the page.
+The launcher uses maker's private `/run/user/1000` for all three socket paths.
 
 The desktop comes up bare: wallpaper and bar, no windows. As in Omarchy,
 the diamond at the bar's far left opens the Omarchy menu on click, so the
@@ -1470,7 +1470,7 @@ serves: **hyprland-global-shortcuts-v1**, so a `bind = ALT, G,
 global, quickshell:launcher` line in the compositor's config fires the
 shortcut the shell registered under that name (the shell never sees the
 key, only the press and release); the **Hyprland IPC** socket pair at
-`/tmp/hypr/wlcompositor/` — `j/`-prefixed JSON queries and the
+`$XDG_RUNTIME_DIR/hypr/wlcompositor/` — `j/`-prefixed JSON queries and the
 `event>>data` stream — for workspaces, the focused window, `dispatch exec`
 and `dispatch theme`; and **ext-session-lock-v1** and
 **ext-idle-notify-v1** for the lock screen and the idle monitor. The

@@ -18798,6 +18798,73 @@ pub extern "C" fn kernel_settle_wakeup_events() -> u32 {
     crate::wakeup::pending()
 }
 
+/// Note one syscall the host is about to run from a channel, with the
+/// arguments as the program passed them (each `i64` as its low and high
+/// 32 bits, so the call needs no BigInt), for the syscall trace and the
+/// process's failure history (`crate::syscall_trace`). The in-thread
+/// kernel's direct entry notes its own calls.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn kernel_trace_syscall(
+    pid: u32,
+    tid: u32,
+    nr: u32,
+    a0_lo: u32,
+    a0_hi: u32,
+    a1_lo: u32,
+    a1_hi: u32,
+    a2_lo: u32,
+    a2_hi: u32,
+    a3_lo: u32,
+    a3_hi: u32,
+    a4_lo: u32,
+    a4_hi: u32,
+    a5_lo: u32,
+    a5_hi: u32,
+) {
+    let join = |lo: u32, hi: u32| (((hi as u64) << 32) | lo as u64) as i64;
+    let args = [
+        join(a0_lo, a0_hi),
+        join(a1_lo, a1_hi),
+        join(a2_lo, a2_hi),
+        join(a3_lo, a3_hi),
+        join(a4_lo, a4_hi),
+        join(a5_lo, a5_hi),
+    ];
+    crate::syscall_trace::note(&mut WasmHostIO, pid, tid, nr, args);
+}
+
+/// Turn the live syscall trace on (1) or off (0); off drops what it held.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_syscall_trace_set(enabled: u32) {
+    crate::syscall_trace::set_enabled(enabled != 0);
+}
+
+/// Move whole live-trace records (`wasm_posix_shared::syscall_trace_wire`)
+/// into `out`, oldest first; returns how many. The rest stay queued.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_syscall_trace_drain(out_ptr: *mut u8, out_len: u32) -> u32 {
+    let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
+    crate::syscall_trace::drain(out).0
+}
+
+/// Copy `pid`'s recent syscalls, one indented line each, into `out` (as
+/// much as fits); returns the full length in bytes.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_syscall_history(pid: u32, out_ptr: *mut u8, out_len: u32) -> u32 {
+    let text = crate::syscall_trace::history(&mut WasmHostIO, pid);
+    let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
+    let copied = text.len().min(out.len());
+    out[..copied].copy_from_slice(&text.as_bytes()[..copied]);
+    text.len() as u32
+}
+
+/// The host retired `pid`'s registration: drop its syscall history.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_syscall_history_forget(pid: u32) {
+    crate::syscall_trace::forget_process(pid);
+}
+
 /// Re-decide parked waits and queue the records their outcomes produce.
 /// Each step is a flag read when nothing changed since the last pass.
 fn settle_wakeup_sources() {

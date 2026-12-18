@@ -301,7 +301,8 @@ fn check_image(
         .get(offset as usize..(offset + length) as usize)
         .ok_or("shell image body is outside the container")?;
     let fs = KandeloImageFs::mount(body)
-        .map_err(|error| format!("mount shell image for headroom check: {error:?}"))?;
+        .map_err(|error| format!("mount shell image for its checks: {error:?}"))?;
+    super::layout::check(&fs, "shell image", runtime_core::image_policy::LayoutScope::GeneralPurpose)?;
     let free = fs
         .statfs()
         .map_err(|error| format!("read shell image headroom: {error:?}"))?

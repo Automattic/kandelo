@@ -194,10 +194,9 @@ resolver_node() {
 # value the build below uses, including an `ROOTFS_ABI_VERSION` override
 # that never touches `lib.rs`.
 #
-# `xtask vfs-image` writes the image with runtime-core's image format code, and
-# the layout check reads it back through images/vfs/lib/kandelo-image-fs.ts over
-# the kandelo-image-module wasm, so both sources are inputs: a writer or reader
-# change must make the image stale.
+# `xtask vfs-image` writes the image with runtime-core's image format code and
+# audits its layout with runtime-core's layout rule, so a writer or rule change
+# must make the image stale.
 #
 # The fragment is an ordinary path argument: the shared helper hashes it like
 # any other input (an absolute path, as the package build passes, works too).
@@ -209,10 +208,6 @@ rootfs_input_hash() {
         tools/xtask/src \
         tools/xtask/Cargo.toml \
         Cargo.lock \
-        images/vfs/lib/kandelo-image-fs.ts \
-        images/vfs/scripts/filesystem-layout.ts \
-        scripts/check-image-layout.ts \
-        crates/kandelo-image-module \
         crates/wasm-artifact \
         crates/runtime-core/Cargo.toml \
         crates/runtime-core/src \
@@ -261,8 +256,8 @@ if [ "${ROOTFS_SEALED_BUILD:-0}" = "1" ]; then
         }
     done
 else
-    # Direct developer builds install the host dependencies the resolver and
-    # the layout check import.
+    # Direct developer builds install the host dependencies the resolver
+    # imports.
     if [ ! -d host/node_modules ]; then
         echo "==> Installing host/ dependencies..."
         (cd host && npm ci --no-audit --no-fund --prefer-offline --silent)
@@ -270,15 +265,6 @@ else
 fi
 
 mkdir -p "$(dirname "$OUT")"
-
-# The package graph stages its build readers before running image recipes.
-# Standalone builds, including the package-free CI fixture, own this prerequisite.
-if [ "${ROOTFS_STAGE_RESOLVER_BINARIES:-0}" != "1" ]; then
-    image_module_builder=crates/kandelo-image-module/build-wasm.sh
-    if ! bash "$image_module_builder" --verify-fresh; then
-        bash "$image_module_builder"
-    fi
-fi
 
 # Provisioning, not lookup: this materializes the `binaries/` tier (a checkout
 # that fetched release archives has nothing else). Which copy of a package the
@@ -332,7 +318,13 @@ esac
     --max-size "$ROOTFS_MAX_SIZE" \
     "${metadata_args[@]}"
 
-node --import tsx scripts/check-image-layout.ts --build-reader "$OUT"
+layout_args=()
+# Custom package fragments may build small fixtures on the standard tree.
+if [ "$ROOTFS_MANIFEST_PATH" = rootfs.kandelo-manifest ] &&
+   [ "$ROOTFS_PACKAGES" = images/rootfs/packages.kandelo-manifest ]; then
+    layout_args+=(--general-purpose)
+fi
+"$XTASK" vfs-image check-layout ${layout_args[@]+"${layout_args[@]}"} "$OUT"
 
 SIZE=$(wc -c < "$OUT" | tr -d ' ')
 echo "==> Built $OUT ($SIZE bytes)"

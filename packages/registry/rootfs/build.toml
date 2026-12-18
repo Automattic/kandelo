@@ -1,14 +1,5 @@
 script_path = "packages/registry/rootfs/build-rootfs-package.sh"
 inputs = [
-  "images/vfs/scripts/filesystem-layout.ts",
-  "scripts/check-image-layout.ts",
-  "web-libs/kandelo-session/src/demo-config.ts",
-  "web-libs/kandelo-session/src/demo-config-vfs.ts",
-  "web-libs/kandelo-session/src/package-sessions.ts",
-  "web-libs/kandelo-session/src/machine-display.ts",
-  "web-libs/kandelo-session/src/session-dependencies.ts",
-  "web-libs/kandelo-session/src/game-levels.ts",
-
   "packages/registry/rootfs/build-rootfs-package.sh",
   "scripts/build-rootfs.sh",
   "scripts/resolve-rootfs-package-sources.mjs",
@@ -21,42 +12,12 @@ inputs = [
   "rootfs.kandelo-manifest",
   "images/rootfs",
   "cargo:xtask",
-  "host/src/file-offset.ts",
   "host/src/generated/abi.ts",
-  "host/src/pathconf.ts",
-  "host/src/statfs.ts",
-  "host/src/types.ts",
-  "host/src/device-worker/ring.ts",
-  "host/src/kernel-entry-gate.ts",
-  "host/src/kernel-entry-retry.ts",
-  "host/src/kgpu/kgpu-host.ts",
-  "host/src/kgpu/protocol.ts",
-  "host/src/kgpu/records.ts",
-  "host/src/vfs/deferred-tree-limits.ts",
-  "host/src/vfs/tar.ts",
-  "host/src/vfs/types.ts",
-  "host/src/vfs/zip.ts",
-  "host/src/networking/byte-range-fetch.ts",
-  "host/src/vfs/lazy-archive-paths.ts",
-  "host/src/vfs/vfs-errors.ts",
-  "host/src/vfs/vfs-image-transport.ts",
-  "images/vfs/lib/kandelo-image-fs.ts",
-  # The image writer these builders drive (images/vfs/lib/kandelo-image-fs.ts
-  # loads local-binaries/kandelo_image_module32.wasm): its cargo closure and
-  # recipe, so a writer change invalidates the images it wrote.
-  "cargo:kandelo-image-module",
   "cargo:runtime-core",
-  "crates/kandelo-image-module/build-wasm.sh",
-  "host/src/vfs/image-integrity.ts",
-  "host/src/vfs/image-manifest-memory.ts",
-  "host/src/vfs/overlay-seal-codec.ts",
-  "host/src/vfs/storage-memory-budget.ts",
-  "images/vfs/lib/positioned-image-targets.ts",
   "host/src/generated/program-extensions.ts",
   "host/src/program-extensions.ts",
   "host/src/wasm-module-reflection.ts",
-  "host/src/vfs/image-helpers.ts",
 ]
 repo_url    = "https://github.com/Automattic/kandelo.git"
 commit      = "UNPUBLISHED"
-revision    = 20
+revision    = 21

@@ -30,9 +30,11 @@ in the layout document rather than copying a neighboring recipe's accident.
   identity. A presentation alias or a post-boot host fix is not an image fix.
 - Add new builder inputs to the affected recipes and bump revisions when
   output bytes change. Build through the normal resolver, including affected
-  dormant images. Run `scripts/check-image-layout.ts` on built products;
+  dormant images. Run `cargo xtask vfs-image check-layout` on built products;
   the automated audit catches common mistakes but is not a complete FHS
   conformance proof. Also boot and exercise changed paths on both hosts.
+  Use `--general-purpose` for the base rootfs, shell, and build image. Minimal
+  products and test fixtures use the default audit.
 
 See [packages and builds](packages-and-builds.md) and
 [browser and user behavior](browser-and-user.md) for the remaining contracts.

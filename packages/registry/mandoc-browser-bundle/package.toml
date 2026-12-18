@@ -1,7 +1,5 @@
 # Browser lazy-archive bundle for mandoc. Reshapes the mandoc package's
-# mandoc.wasm into a single root-relative zip (bin/mandoc + bin/man symlink +
-# etc/man.conf) that the shell overlay mounts at /usr/. The mandoc package
-# itself is untouched.
+# mandoc.wasm and its command symlinks into a ZIP mounted at /usr.
 kind = "program"
 name = "mandoc-browser-bundle"
 version = "1.14.6"

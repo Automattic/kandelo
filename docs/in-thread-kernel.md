@@ -226,7 +226,12 @@ memory grew from 10.1 to 12.3 MiB.
 The host uses the direct path only when the kernel has the `direct-entry`
 exports and the program imports `kernel_direct_syscall`, which only programs
 linked with libc's direct glue do. No package ships that glue yet. On Node,
-`KANDELO_DIRECT_SYSCALLS=0` turns the path off. `getDirectSyscallCounts()` on
+`KANDELO_DIRECT_SYSCALLS=0` turns the path off. While the kernel Worker's
+syscall log (`enableSyscallLog`, `KERNEL_SYSCALL_LOG` on Node, or
+`syscallLogPtrWidth: 4`) covers wasm32 processes, no Worker attaches, so the
+log shows every call. The syscall profiler (`WASM_POSIX_PROFILE`) times
+kernel Worker entries only and does not see direct calls.
+`getDirectSyscallCounts()` on
 `NodeKernelHost` and `BrowserKernel` reports, per syscall, how many calls ran
 directly and how many fell back.
 
@@ -301,6 +306,29 @@ then reports a kernel fault.
 sent back to the channel; the Node kernel Worker prints them at shutdown with
 `KANDELO_MEMORY_REPORT=1`.
 
+## CPU time
+
+The host estimates a thread's CPU time from its channel traffic
+(`runtime_core::cpu_time`): user time runs from one channel call's completion
+to the next. Direct calls fall in between, so their kernel work counts as user
+time. Their sleeps do not: the direct entry records when a thread goes to
+sleep in a direct call and when it wakes (`ProcessCpu::begin_direct_sleep`,
+`end_direct_sleep`, the clock read only on that path), and the kernel
+subtracts that time, including a sleep still in progress, as it leaves out a
+parked channel call.
+
+## Syscall trace
+
+The kernel records the syscall trace and each process's recent-syscall
+history itself (`crates/runtime-core/src/syscall_trace.rs`), so direct calls
+appear beside channel calls. Without a trace subscription, noting a call only
+stores its raw number and arguments in the process's history (see
+[profiling](profiling.md)). A direct call is noted once it passes the
+eligibility check; a call the entry refuses is noted when the channel runs it.
+A call that sleeps in the process Worker and is then taken over by the channel
+(the process stopped, or gained a shared mapping, while it slept) is noted
+twice.
+
 ## Tests
 
 - `crates/runtime-core` unit tests with `--features direct-entry,lock-order`:
@@ -319,8 +347,11 @@ sent back to the channel; the Node kernel Worker prints them at shutdown with
   results and the kernel's per-syscall counters. A threaded probe checks
   pthread Workers: four threads' `getpid` calls, pipe ping-pong between
   threads that sleep and wake in direct reads, and cancelling a thread asleep
-  in a direct read. `apps/browser-demos/test/direct-syscall-glue.spec.ts` runs
-  both probes in Chromium, Firefox and WebKit.
+  in a direct read. Other cases check that direct calls reach the syscall
+  trace with decoded arguments, that a thread asleep in a direct read uses no
+  CPU time (`direct-syscall-cputime.c`), and that the syscall log keeps every
+  call on the channel. `apps/browser-demos/test/direct-syscall-glue.spec.ts`
+  runs both probes in Chromium, Firefox and WebKit.
 
 The `cargo-workspace` CI suite runs the first three and builds both
 `direct-entry` kernel variants; the PR check type-checks `runtime-core` with

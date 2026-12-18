@@ -20,13 +20,14 @@ import { beforeAll, afterEach, describe, expect, it } from "vitest";
 import { ABI_VERSION } from "../../host/src/generated/abi";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { manifestEntries } from "../../images/vfs/lib/manifest-entries";
+import { installManifestNodes } from "../../images/vfs/scripts/install-manifest-nodes";
 import {
   ensureDirRecursive,
   writeVfsBinary,
 } from "../../host/src/vfs/image-helpers";
 import type { ZipEntry } from "../../host/src/vfs/zip";
-import { composeSourceRootfsDemoConfig, requireOwnedDemoCommands, SOURCE_ROOTFS_KMS_PROFILES } from "../../images/vfs/scripts/shell-demo-contract";
-import { assertKandeloFilesystemLayout } from "../../images/vfs/scripts/filesystem-layout";
+import { checkShellDemoConfig, requireOwnedDemoCommands, SOURCE_ROOTFS_KMS_PROFILES } from "../../images/vfs/scripts/shell-demo-contract";
+import { CANONICAL_SHELL_SELECTION } from "../../images/vfs/scripts/shell-selection";
 import { machineMemoryGroup } from "../../web-libs/kandelo-session/src/machine-display";
 import { SHELL_LAZY_BINARY_SPECS, shellLazySpecDependency } from "../../images/vfs/lib/init/shell-program-manifests";
 import { SHELL_SESSION_PACKAGES } from "../../images/vfs/scripts/package-session-files";
@@ -182,6 +183,8 @@ async function writeRootfs(
   // The producer that writes the source images this bridge composes from.
   const fs = KandeloImageFs.create();
   fs.setImageCapacity(maxByteLength);
+  installManifestNodes(fs, manifestEntries(join(repoRoot, "rootfs.kandelo-manifest"))
+    .filter(entry => entry.kind === "node" && (entry.type === "d" || entry.type === "l")));
   fs.registerLazyFile(
     "/bin/bash",
     "binaries/programs/wasm32/bash/bash.wasm",
@@ -189,12 +192,6 @@ async function writeRootfs(
     0o755,
     fixtureDigest(sdkFixture.ordinary),
   );
-  ensureDirRecursive(fs, "/bin");
-  ensureDirRecursive(fs, "/etc/kandelo");
-  // The base rootfs's exchange rule directory, where the shell composer
-  // adds the game machines' rules.
-  ensureDirRecursive(fs, "/etc/kandelo/exchange-handlers.d");
-  ensureDirRecursive(fs, "/etc/ssl/certs");
   for (const path of SHELL_CA_BUNDLE.guestPaths) {
     writeVfsBinary(fs, path, CA_FIXTURE, 0o644);
   }
@@ -215,18 +212,15 @@ async function writeRootfs(
     sdkFixture.ordinary,
     0o4755,
   );
-  // The real rootfs ships toybox's ps as a lazy file
-  // (images/rootfs/packages.kandelo-manifest). The shell declares the same
-  // program, and the composer keeps the base's entry because its size and
-  // digest match the shell's artifact (the SDK fixture, like every lazy
-  // program here).
-  fs.registerLazyFile(
-    "/bin/ps",
-    "binaries/programs/wasm32/toybox/ps.wasm",
-    sdkFixture.ordinary.length,
-    0o755,
-    fixtureDigest(sdkFixture.ordinary),
-  );
+  const programs = manifestEntries(join(repoRoot, "images/rootfs/packages.kandelo-manifest"));
+  // Keep the base's essential commands even when a test narrows the shell
+  // selection. Shared shell entries use the same fixture bytes and digest.
+  for (const entry of programs) {
+    if (entry.kind !== "node" || !entry.path.startsWith("/bin/") || !entry.lazyUrl ||
+        (entry.package !== "toybox" && entry.package !== "posix-utils-lite")) continue;
+    fs.registerLazyFile(entry.path, entry.lazyUrl, sdkFixture.ordinary.length, entry.mode,
+      fixtureDigest(sdkFixture.ordinary));
+  }
   writeVfsBinary(
     fs,
     EXPERIMENTAL_TERMINAL_SESSION_PATH,
@@ -258,7 +252,7 @@ async function writeRootfs(
       fixtureDigest(sdkFixture.ordinary),
     );
   }
-  for (const entry of manifestEntries(join(repoRoot, "images/rootfs/packages.kandelo-manifest"))) {
+  for (const entry of programs) {
     if (entry.kind !== "node" || entry.type !== "l" || !ROOTFS_LAZY_IDS.has(entry.package ?? "")) continue;
     ensureDirRecursive(fs, dirname(entry.path));
     fs.symlink(entry.target!, entry.path);
@@ -530,6 +524,11 @@ function buildShellImage(
     writeFileSync(selection, JSON.stringify({ schema: 1, packages: [...new Set(packages)].sort() }));
     build.push("--selection", selection);
   }
+  runXtask(build, env);
+  return new Uint8Array(readFileSync(outFile));
+}
+
+function runXtask(args: string[], env: Record<string, string> = {}): void {
   const options = {
     cwd: repoRoot,
     encoding: "utf8" as const,
@@ -538,12 +537,27 @@ function buildShellImage(
   };
   const xtask = process.env.WASM_POSIX_XTASK_BIN;
   if (xtask) {
-    execFileSync(xtask, build, options);
+    execFileSync(xtask, args, options);
   } else {
     const host = /^host: (.+)$/m.exec(execFileSync("rustc", ["-vV"], { encoding: "utf8" }))![1];
-    execFileSync("cargo", ["run", "--locked", "--quiet", "-p", "xtask", "--target", host, "--", ...build], options);
+    execFileSync("cargo", ["run", "--locked", "--quiet", "-p", "xtask", "--target", host, "--", ...args], options);
   }
-  return new Uint8Array(readFileSync(outFile));
+}
+
+/** Compose as the shell build does, then run the shell audit's document check. */
+function checkComposedShellDemo(basePath: string, overlayPath: string): string[] {
+  return checkShellDemoConfig(composeShellDemo(basePath, overlayPath), CANONICAL_SHELL_SELECTION, overlayPath);
+}
+
+/** Compose the shell demo document as the shell build does (shell_demo.rs). */
+function composeShellDemo(basePath: string, overlayPath: string): Uint8Array {
+  const out = join(mkdtempSync(join(tmpdir(), "kandelo-shell-demo-")), "demo.json");
+  try {
+    runXtask(["vfs-image", "prepare-shell-demo", basePath, overlayPath, out]);
+    return new Uint8Array(readFileSync(out));
+  } finally {
+    rmSync(dirname(out), { recursive: true, force: true });
+  }
 }
 
 /** Run the image's kandelo-page-terminal with a stand-in publisher and
@@ -1429,7 +1443,7 @@ describe("canonical source-rootfs shell", () => {
     );
 
     const composed = text(
-      composeSourceRootfsDemoConfig(basePath, reorderedOverlayPath),
+      composeShellDemo(basePath, reorderedOverlayPath),
     );
 
     // The base entries remain authoritative even when equivalent package
@@ -1452,7 +1466,7 @@ describe("canonical source-rootfs shell", () => {
         const basePath = join(root, `base-${id}.json`), mutatedOverlay = join(root, `overlay-${id}.json`);
         writeFileSync(basePath, JSON.stringify(base));
         writeFileSync(mutatedOverlay, JSON.stringify(overlay));
-        expect(() => composeSourceRootfsDemoConfig(basePath, mutatedOverlay), `${id} in the ${where}`)
+        expect(() => checkComposedShellDemo(basePath, mutatedOverlay), `${id} in the ${where}`)
           .toThrow(`source-rootfs profile ${id} must draw on the KMS display in the image's display group`);
       }
     }
@@ -1468,7 +1482,7 @@ describe("canonical source-rootfs shell", () => {
       const raw = readFileSync(source, "utf8");
       for (const retired of ["kgpu-display", "kms-gl-scanout"]) expect(raw, source).not.toContain(`"${retired}"`);
     }
-    const composed = parseKandeloDemoConfig(text(composeSourceRootfsDemoConfig(basePath, overlayPath)))!;
+    const composed = parseKandeloDemoConfig(text(composeShellDemo(basePath, overlayPath)))!;
     const kmsComputers = Object.keys(composed.profiles ?? {})
       .filter(id => resolveDemoRuntime(composed, id).features.includes("kms"));
     for (const id of kmsComputers) expect(resolveDemoRuntime(composed, id).memoryGroup, id).toEqual({ name: "display", memory: "512M", gpu: true });
@@ -1485,7 +1499,7 @@ describe("canonical source-rootfs shell", () => {
     base.profiles["new-gl-computer"] = JSON.parse(JSON.stringify(base.profiles.sdl2));
     const mutated = join(tempRoot(), "base-unpinned.json");
     writeFileSync(mutated, JSON.stringify(base));
-    expect(() => composeSourceRootfsDemoConfig(mutated, overlayPath))
+    expect(() => checkComposedShellDemo(mutated, overlayPath))
       .toThrow("source-rootfs profile new-gl-computer draws on the KMS display but is not in "
         + "SOURCE_ROOTFS_KMS_PROFILES");
   });
@@ -1512,7 +1526,7 @@ describe("canonical source-rootfs shell", () => {
         const compose = () => {
           writeFileSync(basePath, JSON.stringify(base));
           writeFileSync(mutatedOverlay, JSON.stringify(overlay));
-          return composeSourceRootfsDemoConfig(basePath, mutatedOverlay);
+          return checkComposedShellDemo(basePath, mutatedOverlay);
         };
         delete owner.profiles[id].runtime.memoryGroup;
         expect(compose, `${id} in the ${where}`).toThrow(/"kms" requires profiles\.[\w-]+\.runtime\.memoryGroup with "gpu": true/);
@@ -1550,7 +1564,7 @@ describe("canonical source-rootfs shell", () => {
     );
 
     const composed = parseKandeloDemoConfig(
-      text(composeSourceRootfsDemoConfig(basePath, overlayPath)),
+      text(composeShellDemo(basePath, overlayPath)),
     );
 
     expect(composed).not.toBeNull();
@@ -1611,13 +1625,8 @@ describe("canonical source-rootfs shell", () => {
       const overlayPath = join(root, "drifted-overlay.json");
       writeFileSync(overlayPath, JSON.stringify(overlay));
 
-      expect(() =>
-        composeSourceRootfsDemoConfig(
-          basePath,
-          overlayPath,
-        ),
-      ).toThrow(
-        "source-rootfs demo profile overlay drifts from base profile doom",
+      expect(() => composeShellDemo(basePath, overlayPath)).toThrow(
+        'demo overlay differs from existing profile "doom"',
       );
     },
   );
@@ -1636,11 +1645,8 @@ describe("canonical source-rootfs shell", () => {
         { os: 3, attrs: 0o120777 << 16 },
       ],
     }));
-    // The shell recipe's audit (scripts/check-shell-image.ts) applies the
-    // layout to the composed image.
-    const fs = KandeloImageFs.create();
-    fs.loadImage(buildShellImage(paths, join(root, "invalid-layout.kandelo-disk")));
-    expect(() => assertKandeloFilesystemLayout(fs)).toThrow(
+    // The shell builder audits the layout of every image it composes.
+    expect(() => buildShellImage(paths, join(root, "invalid-layout.kandelo-disk"))).toThrow(
       "/usr/local/lib/npm/man/man1/npm.1: /usr/local is reserved for the administrator",
     );
   });
@@ -1663,7 +1669,7 @@ describe("canonical source-rootfs shell", () => {
     );
 
     // The command check runs before the image is consulted.
-    const composed = composeSourceRootfsDemoConfig(demoConfigPath, demoProfileOverlayPath);
+    const composed = composeShellDemo(demoConfigPath, demoProfileOverlayPath);
     expect(() => requireOwnedDemoCommands(KandeloImageFs.create(), composed, new Set(["modeset"])))
       .toThrow("source-rootfs demo profile modeset must launch /usr/bin/modeset");
   });
@@ -1679,7 +1685,7 @@ describe("canonical source-rootfs shell", () => {
     overlay.profiles.unowned = {};
     writeFileSync(demoProfileOverlayPath, JSON.stringify(overlay));
 
-    expect(() => composeSourceRootfsDemoConfig(paths.demoConfigPath, demoProfileOverlayPath)).toThrow(
+    expect(() => checkComposedShellDemo(paths.demoConfigPath, demoProfileOverlayPath)).toThrow(
       `source-rootfs demo profile overlay must contain exactly the image-owned profiles: ${imageOwnedProfiles}`,
     );
   });

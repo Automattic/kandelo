@@ -4,10 +4,8 @@ commit = "UNPUBLISHED"
 revision = 9
 inputs = [
   "packages/registry/node-browser-bundle/build-node-browser-bundle.sh",
-  "images/vfs/scripts/build-node-zip.ts",
+  "cargo:xtask",
   "images/vfs/scripts/create-deterministic-zip.sh",
   "scripts/install-local-binary.sh",
   "scripts/wasm-artifact-guards.sh",
-  "package.json",
-  "package-lock.json",
 ]

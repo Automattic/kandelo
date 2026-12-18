@@ -180,6 +180,12 @@ import { WaitAsyncDeliveryBound } from "./wait-async-delivery-bound";
 import {
   ABI_KERNEL_EXPORT,
   ABI_SYSCALL_NAMES,
+  SYSCALL_TRACE_ARGS_OFFSET,
+  SYSCALL_TRACE_HEADER_BYTES,
+  SYSCALL_TRACE_NR_OFFSET,
+  SYSCALL_TRACE_PID_OFFSET,
+  SYSCALL_TRACE_TEXT_LEN_OFFSET,
+  SYSCALL_TRACE_T_NS_OFFSET,
   ABI_SYSCALLS,
   ENTROPY_READ_PENDING,
   IMAGE_REQUEST_EXEC_RETIRED,
@@ -1548,7 +1554,7 @@ function ownedPollRemainingMs(
  * Syscalls and any tooling that wants a live `strace`-equivalent.
  */
 export interface SyscallTraceEvent {
-  /** Monotonic time in milliseconds since the kernel-worker booted. */
+  /** The call's `CLOCK_MONOTONIC` time on the kernel's clock, in milliseconds. */
   t: number;
   pid: number;
   /** Linux syscall number from `shared::Syscall`. */
@@ -1564,6 +1570,42 @@ export interface SyscallTraceEvent {
   ];
   /** Human-readable syscall entry, including decoded pointer arguments when available. */
   decoded?: string;
+}
+
+/** Bytes leased per kernel syscall-trace drain and history read. */
+const SYSCALL_TRACE_DRAIN_BYTES = 32 * 1024;
+const SYSCALL_HISTORY_BYTES = 16 * 1024;
+
+/** Decode `count` `syscall_trace_wire` records from a kernel trace drain. */
+function parseSyscallTraceRecords(bytes: Uint8Array, count: number): SyscallTraceEvent[] {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const decoder = new TextDecoder();
+  const events: SyscallTraceEvent[] = [];
+  let at = 0;
+  for (let i = 0; i < count; i++) {
+    const textStart = at + SYSCALL_TRACE_HEADER_BYTES;
+    const end = textStart + (textStart <= bytes.byteLength
+      ? view.getUint32(at + SYSCALL_TRACE_TEXT_LEN_OFFSET, true)
+      : 0);
+    if (textStart > bytes.byteLength || end > bytes.byteLength) {
+      throw new Error(`kernel syscall trace record ${i} of ${count} overruns the drain buffer`);
+    }
+    const arg = (index: number): ChannelScalarValue => {
+      const value = view.getBigInt64(at + SYSCALL_TRACE_ARGS_OFFSET + index * 8, true);
+      return value >= BigInt(Number.MIN_SAFE_INTEGER) && value <= BigInt(Number.MAX_SAFE_INTEGER)
+        ? Number(value)
+        : value;
+    };
+    events.push({
+      t: Number(view.getBigUint64(at + SYSCALL_TRACE_T_NS_OFFSET, true)) / 1e6,
+      pid: view.getUint32(at + SYSCALL_TRACE_PID_OFFSET, true),
+      nr: view.getUint32(at + SYSCALL_TRACE_NR_OFFSET, true),
+      args: [arg(0), arg(1), arg(2), arg(3), arg(4), arg(5)],
+      decoded: decoder.decode(bytes.subarray(textStart, end)),
+    });
+    at = (end + 7) & ~7;
+  }
+  return events;
 }
 
 /**
@@ -1868,7 +1910,6 @@ interface ProcessRegistration {
   memory: WebAssembly.Memory;
   channels: ChannelInfo[];
   /** Crash diagnostics for the live process, carried across an exec. */
-  lastSyscalls?: string[];
   /** True only while a vfork child borrows its suspended parent's Memory. */
   borrowedAddressSpace: boolean;
   /** The original pthread reservation if fork resumed this image on its TLS. */
@@ -10792,7 +10833,6 @@ export class CentralizedKernelWorker {
         }
         const registration: ProcessRegistration = {
           pid, memory, source, channels, execGeneration, borrowedAddressSpace, inheritedThreadSlot,
-          lastSyscalls: existingRegistration?.lastSyscalls,
           ptrWidth, explicitMaxAddr: grouped !== undefined || explicitMaxAddr !== undefined,
           grouped: grouped && Object.freeze({ store: grouped.store, handle: grouped.handle, receipt: grouped.receipt }),
         };
@@ -11794,32 +11834,114 @@ export class CentralizedKernelWorker {
    * Returns an empty array if the kernel hasn't initialized yet or doesn't
    * expose the export (older kernels).
    */
-  // ── Syscall trace (opt-in live ring buffer) ────────────────────────────
+  // ── Syscall trace (opt-in live ring in the kernel) ─────────────────────
   //
-  // Off by default — zero cost when no subscriber. enableSyscallTrace()
-  // flips a flag; _handleSyscallInner pushes to this.syscallTraceRing
-  // when it's on. drainSyscallTrace() returns + clears the buffer; main
-  // thread polls every ~250ms via a worker→main request/response cycle.
+  // The kernel records and decodes every syscall, channel and direct
+  // (crates/runtime-core/src/syscall_trace.rs). enableSyscallTrace() turns
+  // its live ring on; the main thread polls drainSyscallTrace() every
+  // ~250 ms. The ring drops its oldest records past 4096, so a forgotten
+  // subscriber cannot grow kernel memory.
 
-  private syscallTraceEnabled = false;
-  private syscallTraceRing: SyscallTraceEvent[] = [];
-  /** Cap the ring so a forgotten subscriber can't blow memory. */
-  private syscallTraceCap = 4096;
+  /** The trace state a subscriber asked for, applied at the next entry. */
+  #syscallTraceWanted = false;
+  #syscallTraceApplied = false;
 
   enableSyscallTrace(): void {
-    this.syscallTraceEnabled = true;
+    this.#syscallTraceWanted = true;
+    this.#applySyscallTraceSwitch();
   }
 
   disableSyscallTrace(): void {
-    this.syscallTraceEnabled = false;
-    this.syscallTraceRing.length = 0;
+    this.#syscallTraceWanted = false;
+    this.#applySyscallTraceSwitch();
   }
 
+  #applySyscallTraceSwitch(): void {
+    if (!this.#initialized || this.#syscallTraceApplied === this.#syscallTraceWanted) return;
+    const wanted = this.#syscallTraceWanted;
+    this.#runOrDeferKernelEntry("syscall trace switch", (entry) => {
+      const set = this.#kernelInstanceForEntry(entry).exports.kernel_syscall_trace_set as (on: number) => void;
+      set(wanted ? 1 : 0);
+      this.#syscallTraceApplied = wanted;
+      return undefined;
+    });
+  }
+
+  /**
+   * The live trace records the kernel holds, oldest first; empty while the
+   * kernel is busy (they stay queued for the next poll).
+   */
   drainSyscallTrace(): SyscallTraceEvent[] {
-    if (this.syscallTraceRing.length === 0) return [];
-    const out = this.syscallTraceRing;
-    this.syscallTraceRing = [];
-    return out;
+    if (!this.#initialized) return [];
+    this.#applySyscallTraceSwitch();
+    if (!this.#syscallTraceApplied) return [];
+    const events: SyscallTraceEvent[] = [];
+    this.#runKernelEntryNowOrReject("syscall trace drain", (entry) => {
+      for (;;) {
+        const bytes = this.#requireMainScratchRegion().withLease((lease) => {
+          const count = this.#invokeEntryScratchExport(
+            entry,
+            lease,
+            "kernel_syscall_trace_drain",
+            [lease.exportPointer(0, SYSCALL_TRACE_DRAIN_BYTES), SYSCALL_TRACE_DRAIN_BYTES],
+          );
+          if (!Number.isSafeInteger(count) || count < 0) {
+            throw new KernelScratchError(`kernel syscall trace drain returned ${count}`, EIO);
+          }
+          return count === 0 ? null : { count, bytes: lease.copyOut(0, SYSCALL_TRACE_DRAIN_BYTES) };
+        });
+        if (bytes === null) break;
+        events.push(...parseSyscallTraceRecords(bytes.bytes, bytes.count));
+      }
+      return undefined;
+    });
+    return events;
+  }
+
+  /** Pass one channel syscall to the kernel's syscall trace. */
+  #traceChannelSyscallWithinKernelEntry(
+    channel: ChannelInfo,
+    syscallNr: number,
+    args: readonly ChannelScalarValue[],
+    entry: KernelWorkerEntryContext,
+  ): void {
+    const lo = (v: ChannelScalarValue | undefined): number =>
+      v === undefined ? 0 : typeof v === "bigint" ? Number(BigInt.asUintN(32, v)) : v >>> 0;
+    const hi = (v: ChannelScalarValue | undefined): number =>
+      v === undefined ? 0 : typeof v === "bigint"
+        ? Number(BigInt.asUintN(32, v >> 32n))
+        : Math.floor(v / 4294967296) >>> 0;
+    const trace = this.#kernelInstanceForEntry(entry).exports.kernel_trace_syscall as (...words: number[]) => void;
+    trace(
+      channel.pid, this.guestTidForChannel(channel), syscallNr,
+      lo(args[0]), hi(args[0]), lo(args[1]), hi(args[1]), lo(args[2]), hi(args[2]),
+      lo(args[3]), hi(args[3]), lo(args[4]), hi(args[4]), lo(args[5]), hi(args[5]),
+    );
+  }
+
+  /** `pid`'s recent syscalls as the kernel recorded them, or "". */
+  #syscallHistoryWithinKernelEntry(pid: number, entry: KernelWorkerEntryContext): string {
+    try {
+      return this.#requireMainScratchRegion().withLease((lease) => {
+        const length = this.#invokeEntryScratchExport(
+          entry,
+          lease,
+          "kernel_syscall_history",
+          [pid, lease.exportPointer(0, SYSCALL_HISTORY_BYTES), SYSCALL_HISTORY_BYTES],
+        );
+        const copied = Math.min(Math.max(0, length), SYSCALL_HISTORY_BYTES);
+        return new TextDecoder().decode(lease.copyOut(0, copied));
+      });
+    } catch {
+      // A failure report must not fail for want of its history (the scratch
+      // may already be leased by the call being reported).
+      return "";
+    }
+  }
+
+  /** The decoded form of `pid`'s latest syscall, for the syscall log. */
+  #lastSyscallLineWithinKernelEntry(pid: number, entry: KernelWorkerEntryContext): string {
+    return this.#syscallHistoryWithinKernelEntry(pid, entry).split("\n").at(-1)?.trim() ?? "";
   }
 
   enumProcs(): ProcessSnapshot[] {
@@ -12521,6 +12643,9 @@ export class CentralizedKernelWorker {
     this.activeChannels = this.activeChannels.filter((ch) => ch.pid !== pid);
     this.clearProcessThreadTransportState(pid);
     this.processes.delete(pid);
+    // Failure reports read the history until this exact registration goes.
+    const forget = this.#kernelInstanceForEntry(entry).exports.kernel_syscall_history_forget as (pid: number) => void;
+    forget(pid);
     // [RUNTIME-WORKAROUND: WEBKIT-WORKER-WAITASYNC-LOST-WAKE] No process
     // means no channel listener is left to deliver to.
     if (this.processes.size === 0) this.#waitAsyncDeliveryBound.stop();
@@ -15243,151 +15368,18 @@ export class CentralizedKernelWorker {
     return this.#kernelPointerWidth === 8 ? BigInt(exact) : exact;
   }
 
+  /** `pid`'s recent syscalls; "" when the kernel is busy or has none. */
   dumpLastSyscalls(pid: number): string {
-    return this.processes.get(pid)?.lastSyscalls?.join("\n") ?? "";
-  }
-
-  /** Read a null-terminated C string from process memory */
-  private readCString(memory: ProcessMemorySource, ptr: number, maxLen = 256): string {
-    if (ptr === 0) return "(null)";
-    if (memory instanceof GroupProcessAddressSpace) {
-      try {
-        const captured = captureProcessRead(memory);
-        const length = Math.max(0, Math.min(maxLen, captured.byteLength - ptr));
-        const nul = captured.findZero(ptr, length);
-        return new TextDecoder().decode(captured.readBytes(ptr, nul < 0 ? length : nul));
-      } catch { return "<unreadable>"; }
-    }
-    const mem = new Uint8Array(memory.buffer);
-    let len = 0;
-    while (len < maxLen && ptr + len < mem.length && mem[ptr + len] !== 0) len++;
-    // [RUNTIME-WORKAROUND: CHROMIUM-TEXTDECODER-REJECTS-SHARED-VIEWS] Suspected engine defect; the copy below is the workaround.
-    // TextDecoder.decode() rejects views over SharedArrayBuffer in Chrome;
-    // copy into a non-shared scratch first.
-    const copy = new Uint8Array(len);
-    copy.set(mem.subarray(ptr, ptr + len));
-    return new TextDecoder().decode(copy);
-  }
-
-  private readBytesPreview(memory: ProcessMemorySource, ptr: number, len: number, maxLen = 160): string {
-    if (ptr === 0 || len <= 0) return "";
-    if (memory instanceof GroupProcessAddressSpace) {
-      try {
-        const length = Math.max(0, Math.min(len, maxLen, memory.byteLength - ptr));
-        return new TextDecoder("utf-8", { fatal: false }).decode(memory.readBytes(ptr, length));
-      } catch { return "<unreadable>"; }
-    }
-    const mem = new Uint8Array(memory.buffer);
-    const capped = Math.max(0, Math.min(len, maxLen, mem.length - ptr));
-    if (capped <= 0) return "";
-    const copy = new Uint8Array(capped);
-    copy.set(mem.subarray(ptr, ptr + capped));
-    return new TextDecoder("utf-8", { fatal: false }).decode(copy);
-  }
-
-  private formatPollFds(memory: ProcessMemorySource, ptr: number, nfds: number): string {
-    if (ptr === 0 || nfds <= 0) return "";
-    const view = processDataView(memory);
-    const entries: string[] = [];
-    const capped = Math.min(nfds, 8);
-    for (let i = 0; i < capped; i++) {
-      const off = ptr + i * STRUCT_SIZE_WASM_POLL_FD;
-      if (off + STRUCT_SIZE_WASM_POLL_FD > view.byteLength) break;
-      const fd = view.getInt32(off + WASM_POLL_FD_FD_OFFSET, true);
-      const events = view.getInt16(
-        off + WASM_POLL_FD_EVENTS_OFFSET,
-        true,
-      );
-      const revents = view.getInt16(
-        off + WASM_POLL_FD_REVENTS_OFFSET,
-        true,
-      );
-      entries.push(`{fd:${fd},events:0x${(events & 0xffff).toString(16)},revents:0x${(revents & 0xffff).toString(16)}}`);
-    }
-    if (nfds > capped) entries.push("...");
-    return entries.join(",");
+    if (!this.#initialized) return "";
+    let history = "";
+    this.#runKernelEntryNowOrReject("syscall history", (entry) => {
+      history = this.#syscallHistoryWithinKernelEntry(pid, entry);
+      return undefined;
+    });
+    return history;
   }
 
   /** Format a syscall for logging, decoding path/string args from process memory */
-  private formatSyscallEntry(
-    channel: ChannelInfo,
-    syscallNr: number,
-    args: number[],
-    diagnosticArgs: readonly ChannelScalarValue[] = args,
-  ): string {
-    const name = SYSCALL_NAMES[syscallNr] ?? `syscall_${syscallNr}`;
-    const pid = channel.pid;
-    const tid = this.channelTids.get(`${pid}:${channel.channelOffset}`);
-    const tidSuffix = tid !== undefined ? `:t${tid}` : ``;
-
-    // Decode args based on syscall type
-    switch (syscallNr) {
-      case ABI_SYSCALLS.Open: // open(path, flags, mode)
-        return `[${pid}${tidSuffix}] open("${this.readCString(channel.source, args[0])}", 0x${(args[1] >>> 0).toString(16)}, 0o${(args[2] >>> 0).toString(8)})`;
-      case ABI_SYSCALLS.Openat: // openat(dirfd, path, flags, mode)
-        return `[${pid}${tidSuffix}] openat(${args[0]}, "${this.readCString(channel.source, args[1])}", 0x${(args[2] >>> 0).toString(16)}, 0o${(args[3] >>> 0).toString(8)})`;
-      case ABI_SYSCALLS.Stat: // stat(path, buf)
-        return `[${pid}${tidSuffix}] stat("${this.readCString(channel.source, args[0])}")`;
-      case ABI_SYSCALLS.Lstat: // lstat(path, buf)
-        return `[${pid}${tidSuffix}] lstat("${this.readCString(channel.source, args[0])}")`;
-      case ABI_SYSCALLS.Fstatat: // fstatat(dirfd, path, buf, flags)
-        return `[${pid}${tidSuffix}] fstatat(${args[0]}, "${this.readCString(channel.source, args[1])}", 0x${(args[3] >>> 0).toString(16)})`;
-      case ABI_SYSCALLS.Access: // access(path, mode)
-        return `[${pid}${tidSuffix}] access("${this.readCString(channel.source, args[0])}", ${args[1]})`;
-      case ABI_SYSCALLS.Faccessat: // faccessat(dirfd, path, mode, flags)
-        return `[${pid}${tidSuffix}] faccessat(${args[0]}, "${this.readCString(channel.source, args[1])}", ${args[2]})`;
-      case ABI_SYSCALLS.Chdir: // chdir(path)
-        return `[${pid}${tidSuffix}] chdir("${this.readCString(channel.source, args[0])}")`;
-      case ABI_SYSCALLS.Opendir: // opendir(path)
-        return `[${pid}${tidSuffix}] opendir("${this.readCString(channel.source, args[0])}")`;
-      case ABI_SYSCALLS.Readlink: // readlink(path, buf, bufsiz)
-        return `[${pid}${tidSuffix}] readlink("${this.readCString(channel.source, args[0])}", ${args[2]})`;
-      case ABI_SYSCALLS.Readlinkat: // readlinkat(dirfd, path, buf, bufsiz)
-        return `[${pid}${tidSuffix}] readlinkat(${args[0]}, "${this.readCString(channel.source, args[1])}", ${args[3]})`;
-      case ABI_SYSCALLS.Realpath: // realpath(path, buf, bufsiz)
-        return `[${pid}${tidSuffix}] realpath("${this.readCString(channel.source, args[0])}")`;
-      case ABI_SYSCALLS.Read: // read(fd, buf, count)
-        return `[${pid}${tidSuffix}] read(${args[0]}, ${args[2]})`;
-      case ABI_SYSCALLS.Write: // write(fd, buf, count)
-        return `[${pid}${tidSuffix}] write(${args[0]}, ${args[2]}, ${JSON.stringify(this.readBytesPreview(channel.source, args[1], args[2]))})`;
-      case ABI_SYSCALLS.Close: // close(fd)
-        return `[${pid}${tidSuffix}] close(${args[0]})`;
-      case ABI_SYSCALLS.Fstat: // fstat(fd, buf)
-        return `[${pid}${tidSuffix}] fstat(${args[0]})`;
-      case ABI_SYSCALLS.Fcntl: // fcntl(fd, cmd, arg)
-        return `[${pid}${tidSuffix}] fcntl(${args[0]}, ${args[1]}, ${args[2]})`;
-      case ABI_SYSCALLS.Mmap: // mmap(addr, len, prot, flags, fd, offset)
-        return `[${pid}${tidSuffix}] mmap(0x${args[0].toString(16)}, ${args[1]}, ${args[2]}, 0x${(args[3] >>> 0).toString(16)}, ${args[4]}, ${diagnosticArgs[5]})`;
-      case ABI_SYSCALLS.Pread:
-        return `[${pid}${tidSuffix}] pread(${args[0]}, 0x${args[1].toString(16)}, ${args[2]}, ${diagnosticArgs[3]})`;
-      case ABI_SYSCALLS.Pwrite:
-        return `[${pid}${tidSuffix}] pwrite(${args[0]}, 0x${args[1].toString(16)}, ${args[2]}, ${diagnosticArgs[3]})`;
-      case ABI_SYSCALLS.Ftruncate:
-        return `[${pid}${tidSuffix}] ftruncate(${args[0]}, ${diagnosticArgs[1]})`;
-      case ABI_SYSCALLS.Truncate:
-        return `[${pid}${tidSuffix}] truncate(0x${args[0].toString(16)}, ${diagnosticArgs[1]})`;
-      case ABI_SYSCALLS.Fallocate:
-        return `[${pid}${tidSuffix}] fallocate(${args[0]}, ${args[1]}, ${diagnosticArgs[2]}, ${diagnosticArgs[3]})`;
-      case ABI_SYSCALLS.Munmap: // munmap(addr, len)
-        return `[${pid}${tidSuffix}] munmap(0x${args[0].toString(16)}, ${args[1]})`;
-      case ABI_SYSCALLS.Brk: // brk(addr)
-        return `[${pid}${tidSuffix}] brk(0x${args[0].toString(16)})`;
-      case HOST_INTERCEPTED_SYSCALLS.SYS_EXECVE: // execve(path, argv, envp)
-        return `[${pid}${tidSuffix}] execve("${this.readCString(channel.source, args[0])}")`;
-      case HOST_INTERCEPTED_SYSCALLS.SYS_FORK: return `[${pid}${tidSuffix}] fork()`;
-      case HOST_INTERCEPTED_SYSCALLS.SYS_VFORK: return `[${pid}${tidSuffix}] vfork()`;
-      case ABI_SYSCALLS.Clone: // clone(flags, stack, ptid, tls, ctid)
-        return `[${pid}${tidSuffix}] clone(0x${(args[0] >>> 0).toString(16)})`;
-      case ABI_SYSCALLS.Exit: return `[${pid}${tidSuffix}] exit(${args[0]})`;
-      case ABI_SYSCALLS.Poll: // poll(fds, nfds, timeout)
-        return `[${pid}${tidSuffix}] poll(${args[1]}, ${args[2]}, [${this.formatPollFds(channel.source, args[0], args[1])}])`;
-      case ABI_SYSCALLS.Ioctl: // ioctl(fd, cmd, arg)
-        return `[${pid}${tidSuffix}] ioctl(${args[0]}, 0x${(args[1] >>> 0).toString(16)})`;
-      default:
-        return `[${pid}${tidSuffix}] ${name}(${diagnosticArgs.filter((_, i) => i < 3).join(", ")})`;
-    }
-  }
-
   /** Format a syscall return value for logging */
   private formatSyscallReturn(
     syscallNr: number,
@@ -16642,39 +16634,11 @@ export class CentralizedKernelWorker {
     }
     const diagnosticArgs = channelDiagnosticArguments(origArgs, adjustedArgs);
 
-    // The platform reports process failures before detaching the registration.
     const registration = this.processes.get(channel.pid);
-    if (registration) {
-      const history = registration.lastSyscalls ??= [];
-      history.push(`  ${this.formatSyscallEntry(
-        channel,
-        syscallNr,
-        origArgs,
-        diagnosticArgs,
-      )}`);
-      if (history.length > 30) history.shift();
-    }
-
-    // Opt-in live trace ring. enableSyscallTrace() flips the flag; the
-    // host polls via drainSyscallTrace(). Zero cost when off.
-    if (this.syscallTraceEnabled) {
-      if (this.syscallTraceRing.length >= this.syscallTraceCap) {
-        // Drop the oldest entry; a forgotten subscriber shouldn't blow memory.
-        this.syscallTraceRing.shift();
-      }
-      this.syscallTraceRing.push({
-        t: performance.now(),
-        pid: channel.pid,
-        nr: syscallNr,
-        args: diagnosticArgs,
-        decoded: this.formatSyscallEntry(
-          channel,
-          syscallNr,
-          origArgs,
-          diagnosticArgs,
-        ),
-      });
-    }
+    // The kernel records the call, as the program passed it, for the
+    // syscall trace and the process's failure history; the in-thread
+    // kernel records its direct calls the same way.
+    this.#traceChannelSyscallWithinKernelEntry(channel, syscallNr, diagnosticArgs, entry);
 
     // Syscall logging (enable globally via enableSyscallLog, or filter by
     // process pointer width via syscallLogPtrWidth — useful when a single
@@ -16685,12 +16649,7 @@ export class CentralizedKernelWorker {
     const logging = !!this.config.enableSyscallLog || matchesWidthFilter;
     let logEntry = "";
     if (logging) {
-      logEntry = this.formatSyscallEntry(
-        channel,
-        syscallNr,
-        origArgs,
-        diagnosticArgs,
-      );
+      logEntry = this.#lastSyscallLineWithinKernelEntry(channel.pid, entry);
     }
 
     if (channel.source instanceof GroupProcessAddressSpace
@@ -18087,13 +18046,8 @@ export class CentralizedKernelWorker {
         }
         // If the kernel throws (e.g., invalid memory access), complete the
         // channel with -EIO to unblock the process rather than deadlocking.
-        const recentSyscalls = this.dumpLastSyscalls(channel.pid);
-        const throwEntry = logEntry || this.formatSyscallEntry(
-          channel,
-          syscallNr,
-          origArgs,
-          diagnosticArgs,
-        );
+        const recentSyscalls = this.#syscallHistoryWithinKernelEntry(channel.pid, entry);
+        const throwEntry = logEntry || recentSyscalls.split("\n").at(-1)?.trim() || `syscall ${syscallNr}`;
         console.error(throwEntry + " = KERNEL THROW");
         if (recentSyscalls) {
           console.error(
@@ -18835,7 +18789,7 @@ export class CentralizedKernelWorker {
       ) {
         throw err;
       }
-      const recent = this.dumpLastSyscalls(channel.pid);
+      const recent = this.#syscallHistoryWithinKernelEntry(channel.pid, entry);
       console.error(
         (logEntry || `syscall ${syscallNr}`)
           + " = KERNEL THROW (record path)",
@@ -32515,6 +32469,11 @@ export class CentralizedKernelWorker {
     processMemory: WebAssembly.Memory,
   ): DirectKernelAttachment | undefined {
     if (!CentralizedKernelWorker.directSyscallsEnabled) return undefined;
+    // The syscall log prints each channel call as the kernel Worker serves
+    // it; a direct call never passes through here, so while the log covers
+    // wasm32 processes (the only ones that call directly) every call takes
+    // the channel and the log stays complete.
+    if (this.config.enableSyscallLog || this.config.syscallLogPtrWidth === 4) return undefined;
     const access = getWasmPosixKernelRuntimeAccess(this.#kernel);
     const module = access.module();
     const memory = this.#kernelMemory;

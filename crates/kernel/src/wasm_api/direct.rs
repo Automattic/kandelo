@@ -855,6 +855,8 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
     let cancel_wake = flags & channel::REQUEST_FLAG_CANCELLATION_POINT != 0
         && flags & channel::REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED != 0;
     let mut args = header_args(t.scratch);
+    // As the program passed them, before any path is staged: the trace.
+    let program_args = args;
     let record = flags & channel::REQUEST_FLAG_OPAQUE_RECORD != 0;
     let mut record_len = 0usize;
     if record {
@@ -909,6 +911,7 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
         woke: false,
         retry_token: 0,
         park: 0,
+        program_args,
         outcome: Outcome::Done,
         ret: 0,
         errno: 0,
@@ -992,6 +995,8 @@ struct LockedStep<'a> {
     retry_token: i64,
     /// The `wait_park` generation this thread sleeps on (a futex wait), or 0.
     park: u64,
+    /// The arguments as the program passed them, for the syscall trace.
+    program_args: [i64; 6],
     outcome: Outcome,
     ret: i64,
     errno: u32,
@@ -1015,12 +1020,20 @@ fn locked_step(s: &mut LockedStep) {
     if s.first {
         s.first = false;
         match eligible(nr, &s.args, pid, tid, t.image.get()) {
-            Some(guest_io) => s.guest_io = guest_io,
+            Some(guest_io) => {
+                s.guest_io = guest_io;
+                // Noted once it will run here, as the kernel Worker notes a
+                // channel call; a refused call is noted by the channel.
+                crate::syscall_trace::note(&mut WasmHostIO, pid, tid, nr, s.program_args);
+            }
             None => {
                 s.outcome = Outcome::Fallback;
                 return;
             }
         }
+    }
+    if s.woke {
+        note_direct_sleep(pid, tid, false);
     }
     if s.woke && s.park != 0 {
         s.woke = false;
@@ -1069,6 +1082,7 @@ fn locked_step(s: &mut LockedStep) {
                 // descriptor can be destroyed.
                 unsafe { sleepq::register(pid, tid, WaitChannel::Pipe(idx), &t.wake) };
                 t.sleeps.fetch_add(1, Ordering::Relaxed);
+                note_direct_sleep(pid, tid, true);
                 s.outcome = Outcome::Sleep;
                 return;
             }
@@ -1095,7 +1109,26 @@ fn park_sleep(s: &mut LockedStep) {
     // SAFETY: as for a pipe sleep; the caller unregisters after the sleep.
     unsafe { sleepq::register(s.t.pid.get(), s.t.tid.get(), WaitChannel::Park(s.park), &s.t.wake) };
     s.t.sleeps.fetch_add(1, Ordering::Relaxed);
+    note_direct_sleep(s.t.pid.get(), s.t.tid.get(), true);
     s.outcome = Outcome::Sleep;
+}
+
+/// Record that thread `tid` of `pid` goes to sleep in a direct call
+/// (`begin`) or woke from it, so its CPU time leaves the sleep out
+/// (`runtime_core::cpu_time`). Runs with the kernel lock held.
+fn note_direct_sleep(pid: u32, tid: u32, begin: bool) {
+    let Ok(now) = crate::wait_park::now_ns(&mut WasmHostIO) else { return };
+    let now = now.max(0) as u64;
+    // SAFETY: the kernel lock is held and no other reference into the table
+    // is live across this call.
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    if let Some(proc) = table.get_mut(pid) {
+        if begin {
+            proc.cpu.begin_direct_sleep(tid, now);
+        } else {
+            proc.cpu.end_direct_sleep(tid, now);
+        }
+    }
 }
 
 /// A thread asleep on a claimed park woke: take the decided result, or end

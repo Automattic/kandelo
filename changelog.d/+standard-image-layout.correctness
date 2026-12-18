@@ -1,0 +1,1 @@
+Kandelo's base images place `dmesg` in `/bin` and audit the standard filesystem layout. The shell reads manual-page configuration from `/etc/man.conf`. Service control and desktop sockets use private runtime directories under `/run`.

@@ -844,11 +844,15 @@ pub unsafe extern "C" fn sm_read_dir(
     out_len: usize,
 ) -> i32 {
     let path = unsafe { slice(path_ptr, path_len) };
-    let handle = match rootfs::opendir(path) {
-        Ok(handle) => handle,
-        Err(e) => return err(e),
-    };
+    match directory_names(path) {
+        Ok(names) => unsafe { write_length_prefixed(&names, out_ptr, out_len) },
+        Err(e) => err(e),
+    }
+}
 
+/// The names in the directory `path` names, `.` and `..` included.
+fn directory_names(path: &[u8]) -> Result<alloc::vec::Vec<alloc::vec::Vec<u8>>, Errno> {
+    let handle = rootfs::opendir(path)?;
     let mut names: alloc::vec::Vec<alloc::vec::Vec<u8>> = alloc::vec::Vec::new();
     let mut name_buf = alloc::vec![0u8; 256];
     loop {
@@ -857,13 +861,21 @@ pub unsafe extern "C" fn sm_read_dir(
             Ok(None) => break,
             Err(e) => {
                 rootfs::closedir(handle).ok();
-                return err(e);
+                return Err(e);
             }
         }
     }
     rootfs::closedir(handle).ok();
+    Ok(names)
+}
 
-    let required: usize = names.iter().map(|n| 4 + n.len()).sum();
+/// Write `u32 length | bytes` records, or return their total size when
+/// `out_len` is 0 (the module's size-probe convention).
+///
+/// # Safety
+/// `out_ptr`/`out_len` must describe a writable range when `out_len` is nonzero.
+unsafe fn write_length_prefixed<T: AsRef<[u8]>>(records: &[T], out_ptr: usize, out_len: usize) -> i32 {
+    let required: usize = records.iter().map(|r| 4 + r.as_ref().len()).sum();
     if out_len == 0 {
         // Size query. A caller allocating from this must not assume the tree
         // is unchanged between calls; nothing mutates it mid-build, which is
@@ -878,13 +890,70 @@ pub unsafe extern "C" fn sm_read_dir(
     }
     let out = unsafe { core::slice::from_raw_parts_mut(out_ptr as *mut u8, out_len) };
     let mut at = 0usize;
-    for name in &names {
-        out[at..at + 4].copy_from_slice(&(name.len() as u32).to_le_bytes());
+    for record in records {
+        let record = record.as_ref();
+        out[at..at + 4].copy_from_slice(&(record.len() as u32).to_le_bytes());
         at += 4;
-        out[at..at + name.len()].copy_from_slice(name);
-        at += name.len();
+        out[at..at + record.len()].copy_from_slice(record);
+        at += record.len();
     }
     at as i32
+}
+
+/// The module's working tree, as the layout audit reads it.
+struct MountedTree;
+
+impl runtime_core::image_policy::LayoutTree for MountedTree {
+    fn metadata(
+        &self,
+        path: &[u8],
+        follow: bool,
+    ) -> Result<Option<runtime_core::image_policy::LayoutMetadata>, Errno> {
+        let result = if follow {
+            rootfs::resolve_read_symlinks(path).and_then(|resolved| rootfs::lstat(&resolved))
+        } else {
+            rootfs::lstat(path)
+        };
+        match result {
+            Ok(stat) => Ok(Some(runtime_core::image_policy::LayoutMetadata {
+                mode: stat.st_mode,
+                uid: stat.st_uid,
+                gid: stat.st_gid,
+            })),
+            Err(Errno::ENOENT) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn names(&self, path: &[u8]) -> Result<alloc::vec::Vec<alloc::vec::Vec<u8>>, Errno> {
+        directory_names(path)
+    }
+}
+
+/// Audit the working tree against the Kandelo filesystem layout
+/// (`runtime_core::image_policy::layout_violations`).
+///
+/// Writes each violation as a `u32` length-prefixed UTF-8 message and returns
+/// the byte count, or the required size when `out_len` is 0. No violations is
+/// an empty record set. A tree that cannot be read returns its errno.
+/// A nonzero `general_purpose` also checks the system directory skeleton and
+/// essential commands.
+///
+/// The build tools run the same rule over finished image files; this entry
+/// point lets Node and browser code audit an image they composed without a
+/// second copy of the rule.
+///
+/// # Safety
+/// `out_ptr`/`out_len` must describe a writable range when `out_len` is nonzero.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sm_layout_violations(out_ptr: usize, out_len: usize, general_purpose: u32) -> i32 {
+    use runtime_core::image_policy::{LayoutScope, layout_violations};
+
+    let scope = if general_purpose == 0 { LayoutScope::Product } else { LayoutScope::GeneralPurpose };
+    match layout_violations(&MountedTree, scope) {
+        Ok(violations) => unsafe { write_length_prefixed(&violations, out_ptr, out_len) },
+        Err(error) => err(error.errno),
+    }
 }
 
 /// Every deferred file and declared archive in the tree, as one record set.
@@ -1983,6 +2052,56 @@ mod tests {
         assert_eq!(sm_reset(0o755, 0, 0), 0);
         let rc = with_path(b"/nope", |p, l| unsafe { sm_read_dir(p, l, 0, 0) });
         assert!(rc < 0, "a missing directory must be an error, not an empty listing, got {rc}");
+    }
+
+    fn layout_violations() -> alloc::vec::Vec<alloc::string::String> {
+        let required = unsafe { sm_layout_violations(0, 0, 0) };
+        assert!(required >= 0, "the audit must read the tree, got {required}");
+        if required == 0 {
+            return alloc::vec::Vec::new();
+        }
+        let buf = sm_alloc(required as usize);
+        let n = unsafe { sm_layout_violations(buf, required as usize, 0) };
+        assert_eq!(n, required);
+        let messages = unpack(buf, n as usize)
+            .into_iter()
+            .map(|bytes| alloc::string::String::from_utf8(bytes).expect("UTF-8"))
+            .collect();
+        unsafe { sm_free(buf, required as usize) };
+        messages
+    }
+
+    /// The working tree is audited by the same rule the build tools run on
+    /// finished images (`image_policy::layout_violations`).
+    #[test]
+    fn the_working_tree_is_audited_against_the_layout_rule() {
+        assert_eq!(sm_reset(0o755, 0, 0), 0);
+        for dir in [&b"/usr"[..], b"/usr/bin", b"/usr/local", b"/usr/local/bin", b"/bin"] {
+            assert_eq!(with_path(dir, |p, l| unsafe { sm_mkdir(p, l, 0o755, 0, 0) }), 0);
+        }
+        for file in [&b"/bin/sh"[..], b"/usr/bin/vim"] {
+            assert_eq!(
+                with_two(file, b"x", |pp, pl, cp, cl| unsafe { sm_write_file(pp, pl, 0o755, cp, cl) }),
+                0
+            );
+        }
+        assert!(layout_violations().is_empty(), "empty administrator directories are allowed");
+
+        assert_eq!(
+            with_two(b"/usr/bin/sh", b"x", |pp, pl, cp, cl| unsafe { sm_write_file(pp, pl, 0o755, cp, cl) }),
+            0
+        );
+        assert_eq!(
+            with_two(b"/usr/local/bin/editor", b"x", |pp, pl, cp, cl| unsafe { sm_write_file(pp, pl, 0o755, cp, cl) }),
+            0
+        );
+        assert_eq!(
+            layout_violations(),
+            alloc::vec![
+                alloc::string::String::from("/usr/local/bin/editor: /usr/local is reserved for the administrator"),
+                alloc::string::String::from("/bin/sh duplicates /usr/bin/sh"),
+            ],
+        );
     }
 
     /// What does the export emit -- the raw KIFS body, or the whole VFSI

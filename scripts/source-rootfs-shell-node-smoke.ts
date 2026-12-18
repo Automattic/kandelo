@@ -19,9 +19,8 @@ import {
   assertVfsImageFitsProfile,
   declaredVfsMaxByteLength,
 } from "../web-libs/kandelo-session/src/vfs-capacity";
-import {
-  composeSourceRootfsDemoConfig,
-} from "../images/vfs/scripts/shell-demo-contract";
+import { checkShellDemoConfig } from "../images/vfs/scripts/shell-demo-contract";
+import { CANONICAL_SHELL_SELECTION } from "../images/vfs/scripts/shell-selection";
 
 const {
   imagePath,
@@ -75,7 +74,7 @@ if (metadata?.kernelAbi !== ABI_VERSION) {
 // artifact says.
 const fs = KandeloImageFs.create();
 fs.loadImage(imageBytes);
-assertKandeloFilesystemLayout(fs);
+assertKandeloFilesystemLayout(fs, "general-purpose");
 const terminalSessionConfigBytes = readVfsFile(
   fs,
   EXPERIMENTAL_TERMINAL_SESSION_PATH,
@@ -97,10 +96,11 @@ if (
 ) {
   throw new Error("source-rootfs shell does not preserve its login session contract");
 }
-expectExactBytes(
+// The shell build composes the demo document; check what it composed.
+checkShellDemoConfig(
   readVfsFile(fs, KANDELO_DEMO_CONFIG_PATH),
-  composeSourceRootfsDemoConfig(demoConfigPath, demoProfileOverlayPath),
-  KANDELO_DEMO_CONFIG_PATH,
+  CANONICAL_SHELL_SELECTION,
+  demoProfileOverlayPath,
 );
 
 const binBash = fs.stat("/bin/bash");
@@ -117,6 +117,14 @@ if (
 }
 if (!fs.isPathDeferred("/bin/grep")) {
   throw new Error("source-rootfs shell unexpectedly materialized unrelated grep bytes");
+}
+for (const path of ["/bin/dmesg", "/bin/kill", "/usr/bin/man"]) {
+  if (!fs.isPathDeferred(path)) {
+    throw new Error(`source-rootfs shell unexpectedly materialized ${path}`);
+  }
+}
+if (!readVfsFile(fs, "/etc/man.conf").length) {
+  throw new Error("source-rootfs shell has no manual search configuration");
 }
 
 const shellBytes = readVfsFile(fs, "/bin/bash");

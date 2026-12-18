@@ -64,7 +64,7 @@ async function bootMachine(
     await host.init();
     await host.spawnFromVfs(
       "/sbin/dinit",
-      ["/sbin/dinit", "--container", "-p", "/tmp/dinitctl", "nginx"],
+      ["/sbin/dinit", "--container", "-p", "/run/kandelo-services/dinitctl", "nginx"],
       {
         env: ["HOME=/root", "PATH=/usr/local/bin:/usr/bin:/bin:/sbin:/usr/sbin"],
         cwd: "/",

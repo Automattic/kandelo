@@ -15,11 +15,13 @@ import { directEntryKernel } from "./support/direct-entry-kernel";
 // apps/browser-demos/test/direct-syscall-glue.spec.ts runs it in browsers.
 const probe = new URL("./fixtures/direct-syscall-probe.c", import.meta.url);
 const threadsProbe = new URL("./fixtures/direct-syscall-threads.c", import.meta.url);
+const cputimeProbe = new URL("./fixtures/direct-syscall-cputime.c", import.meta.url);
 
 let directKernel: Uint8Array;
 let direct: ReturnType<typeof compileSdkFixture>;
 let plain: ReturnType<typeof compileSdkFixture>;
 let threads: ReturnType<typeof compileSdkFixture>;
+let cputime: ReturnType<typeof compileSdkFixture>;
 let execWhileThreadRuns: ReturnType<typeof compileSdkFixture>;
 let execChild: ReturnType<typeof compileSdkFixture>;
 
@@ -32,6 +34,7 @@ beforeAll(() => {
   direct = compileSdkFixture(probe, ["--kandelo-direct-syscalls"]);
   plain = compileSdkFixture(probe);
   threads = compileSdkFixture(threadsProbe, ["-pthread", "--kandelo-direct-syscalls"]);
+  cputime = compileSdkFixture(cputimeProbe, ["-pthread", "--kandelo-direct-syscalls"]);
   const program = (name: string) => compileSdkFixture(
     new URL(`../../programs/${name}.c`, import.meta.url),
     ["-pthread", "--kandelo-direct-syscalls"],
@@ -45,6 +48,7 @@ afterAll(() => {
   direct?.cleanup();
   plain?.cleanup();
   threads?.cleanup();
+  cputime?.cleanup();
   execWhileThreadRuns?.cleanup();
   execChild?.cleanup();
 });
@@ -83,6 +87,52 @@ describe("libc's direct syscall glue", () => {
     }
     // Nothing outside the offered list reached the direct entry.
     expect(counted(counts, ABI_SYSCALLS.Pipe)).toEqual({ nr: ABI_SYSCALLS.Pipe, direct: 0, fallback: 0 });
+  });
+
+  it("puts direct calls in the kernel's syscall trace beside channel calls", async () => {
+    const result = await runCentralizedProgram({
+      programPath: direct.programPath,
+      kernelWasmBytes: directKernel,
+      captureDirectSyscallCounts: true,
+      captureSyscallTrace: true,
+    });
+    expect(result.stdout, JSON.stringify({ exitCode: result.exitCode, stderr: result.stderr })).toBe("ok\n");
+    const trace = result.syscallTrace ?? [];
+    const exit = trace.find(event => event.nr === ABI_SYSCALLS.ExitGroup);
+    expect(exit, "the program's exit_group, a channel call, is traced").toBeDefined();
+    const mine = trace.filter(event => event.pid === exit!.pid);
+    // Every getpid ran directly, and each appears in the trace once.
+    const getpid = counted(result.directSyscallCounts, ABI_SYSCALLS.Getpid);
+    expect(getpid.direct).toBeGreaterThanOrEqual(101);
+    expect(mine.filter(event => event.nr === ABI_SYSCALLS.Getpid)).toHaveLength(getpid.direct);
+    // The kernel decodes direct calls' guest pointers as it does channel calls'.
+    const decoded = mine.map(event => event.decoded ?? "");
+    expect(decoded).toContainEqual(expect.stringMatching(/open\("\/tmp\/direct-probe"/));
+    expect(decoded).toContainEqual(expect.stringMatching(/write\(\d+, 4, "ping"\)/));
+    // pipe is not offered to the direct entry; it reaches the trace through the channel.
+    expect(mine.some(event => event.nr === ABI_SYSCALLS.Pipe || event.nr === ABI_SYSCALLS.Pipe2)).toBe(true);
+    // Records are in the order the calls ran.
+    for (let i = 1; i < mine.length; i++) expect(mine[i].t).toBeGreaterThanOrEqual(mine[i - 1].t);
+  });
+
+  it("keeps every call on the channel while the syscall log is on", async () => {
+    // KERNEL_SYSCALL_LOG makes the Node kernel Worker log each channel call;
+    // a direct call would be missing from that log.
+    const previous = process.env.KERNEL_SYSCALL_LOG;
+    process.env.KERNEL_SYSCALL_LOG = "1";
+    try {
+      const result = await runCentralizedProgram({
+        programPath: direct.programPath,
+        kernelWasmBytes: directKernel,
+        captureDirectSyscallCounts: true,
+      });
+      expect(result.stdout, JSON.stringify({ exitCode: result.exitCode, stderr: result.stderr.slice(-2000) })).toBe("ok\n");
+      expect(result.exitCode).toBe(0);
+      expect((result.directSyscallCounts ?? []).filter(count => count.direct > 0)).toEqual([]);
+    } finally {
+      if (previous === undefined) delete process.env.KERNEL_SYSCALL_LOG;
+      else process.env.KERNEL_SYSCALL_LOG = previous;
+    }
   });
 
   it("runs the same program unchanged on an ordinary kernel", async () => {
@@ -135,6 +185,26 @@ describe("libc's direct syscall glue", () => {
     expect(result.stdout, JSON.stringify({ exitCode: result.exitCode, stderr: result.stderr })).toBe("ok\n");
     expect(result.exitCode).toBe(0);
   });
+
+  // A thread asleep in a direct read uses no CPU time, as on the channel,
+  // where a parked call counts as neither user nor system time.
+  for (const kind of ["direct-entry", "ordinary"] as const) {
+    it(`leaves a blocking read out of the thread's CPU time on a ${kind} kernel`, async () => {
+      const result = await runCentralizedProgram({
+        programPath: cputime.programPath,
+        ...(kind === "direct-entry" ? { kernelWasmBytes: directKernel } : {}),
+        captureDirectSyscallCounts: true,
+        timeout: 60_000,
+      });
+      expect(result.exitCode, JSON.stringify({ stdout: result.stdout, stderr: result.stderr })).toBe(0);
+      const [, blocked, cpu] = /blocked_ms (\d+) cpu_ms (\d+)/.exec(result.stdout) ?? [];
+      expect(Number(blocked), result.stdout).toBeGreaterThanOrEqual(300);
+      expect(Number(cpu), result.stdout).toBeLessThan(100);
+      if (kind === "direct-entry") {
+        expect(counted(result.directSyscallCounts, ABI_SYSCALLS.Read).direct, "the read ran directly").toBeGreaterThanOrEqual(1);
+      }
+    });
+  }
 
   // exec-while-thread-runs.test.ts with every thread making direct calls: a
   // thread of the image exec replaced must still reach the channel, where

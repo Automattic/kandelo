@@ -93,7 +93,7 @@ it("runs MariaDB mixed writes and source-free live recovery through the Node hos
         }), onStdout: accept, onStderr: accept });
       await host.init();
       let serviceExited = false;
-      const service = await host.spawnFromVfs("/sbin/dinit", ["dinit", "--container", "-p", "/tmp/dinitctl", "nginx"], {
+      const service = await host.spawnFromVfs("/sbin/dinit", ["dinit", "--container", "-p", "/run/kandelo-services/dinitctl", "nginx"], {
         cwd: "/", env: ["HOME=/root", "PATH=/usr/local/bin:/usr/bin:/bin:/sbin:/usr/sbin", "WP_APP_PATH=/", "WP_PROTO=http"],
       });
       void service.exit.then(() => { serviceExited = true; });

@@ -138,6 +138,112 @@ pub(super) fn prepare_files(
     prepare(load(base)?, load(overlay)?, selection, shell_dependencies)
 }
 
+/// What a built partial image says about itself, for `xtask partial-image`.
+#[derive(Debug, PartialEq)]
+pub(crate) struct PartialDescription {
+    /// The package selection the image metadata records.
+    pub selection: Vec<String>,
+    /// The demo profiles the image's own demo document lists.
+    pub activities: Vec<String>,
+    /// Each shell profile the selection leaves out, with the selected-out
+    /// packages it requires, in profile and `requires` order.
+    pub excluded: Vec<(String, Vec<String>)>,
+    /// The image's demo document, byte for byte.
+    pub demo_config: Vec<u8>,
+}
+
+const DEMO_CONFIG_PATH: &str = "/etc/kandelo/demo.json";
+
+/// Describe a built partial image from its own bytes, so what the browser
+/// and Node are told comes from the artifact rather than from what the build
+/// was asked to do.
+///
+/// The demo document was validated against the browser's demo contract by
+/// the recipe that built the image (`scripts/check-shell-image.ts` or
+/// `scripts/check-image-layout.ts --require-demo-config`), so this only
+/// reads it. The left-out activities are the shell's own profiles
+/// (`shell_dir`'s demo documents) whose packages the selection lacks: an
+/// image derived from the shell bakes its own demo document.
+pub(crate) fn describe_partial_image(
+    image_path: &Path,
+    shell_dir: &Path,
+) -> Result<PartialDescription, String> {
+    let label = image_path.display();
+    let (image, demo_config) = {
+        let read = super::edit::load_checked(image_path).and_then(|image| {
+            let demo = super::edit::read_resident_file(&image, DEMO_CONFIG_PATH, MAX_DEMO_BYTES as u64)?;
+            Ok((image, demo))
+        });
+        runtime_core::rootfs::reset();
+        read?
+    };
+    let metadata = runtime_core::kandelo_image_fs::metadata_section(&image)
+        .map_err(|error| format!("{label}: read image metadata: {error:?}"))?;
+    let metadata: serde_json::Value = match metadata {
+        Some(bytes) => serde_json::from_slice(bytes)
+            .map_err(|error| format!("{label}: invalid image metadata: {error}"))?,
+        None => serde_json::Value::Null,
+    };
+    let selection = metadata
+        .get("partialSelection")
+        .and_then(|value| value.get("packages"))
+        .and_then(serde_json::Value::as_array)
+        .and_then(|packages| {
+            packages
+                .iter()
+                .map(|name| name.as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>()
+        })
+        .ok_or_else(|| format!("{label} records no partial selection; it is not a partial image"))?;
+
+    let document: Object = serde_json::from_slice(&demo_config)
+        .map_err(|error| format!("{label}: {DEMO_CONFIG_PATH} is not a demo document: {error}"))?;
+    if !matches!(document.get("version"), Some(Value::Number(version)) if version.as_u64() == Some(1)) {
+        return Err(format!("{label}: {DEMO_CONFIG_PATH} has an unsupported version"));
+    }
+    let activities = match document.get("profiles") {
+        None => Vec::new(),
+        Some(Value::Object(profiles)) => profiles.0.iter().map(|(id, _)| id.clone()).collect(),
+        Some(_) => return Err(format!("{label}: {DEMO_CONFIG_PATH} profiles must be an object")),
+    };
+
+    let shell = prepare_files(
+        &shell_dir.join("source-rootfs-shell-demo.json"),
+        &shell_dir.join("source-rootfs-shell-demo-profiles.json"),
+        None,
+        None,
+    )?;
+    let excluded = excluded_profiles(&shell, &selection)?;
+    Ok(PartialDescription { selection, activities, excluded, demo_config })
+}
+
+/// The profiles of a composed demo document that require a package outside
+/// `selection`, each with the packages it lacks.
+fn excluded_profiles(
+    document: &[u8],
+    selection: &[String],
+) -> Result<Vec<(String, Vec<String>)>, String> {
+    let mut document: Object =
+        serde_json::from_slice(document).map_err(|error| error.to_string())?;
+    let mut excluded = Vec::new();
+    for (id, profile) in take_profiles(&mut document)?.0 {
+        requirements(&id, &profile)?;
+        let Value::Object(fields) = &profile else { unreachable!("checked by requirements") };
+        let Some(Value::Array(requires)) = fields.get("requires") else { continue };
+        let missing: Vec<String> = requires
+            .iter()
+            .filter_map(|package| match package {
+                Value::String(package) if !selection.contains(package) => Some(package.clone()),
+                _ => None,
+            })
+            .collect();
+        if !missing.is_empty() {
+            excluded.push((id, missing));
+        }
+    }
+    Ok(excluded)
+}
+
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
     if args == ["--help"] {
         println!("{USAGE}");
@@ -205,6 +311,75 @@ mod tests {
             )
             .unwrap_err()
             .contains("missing from this selection")
+        );
+    }
+
+    #[test]
+    fn lists_each_left_out_profile_with_the_packages_it_lacks() {
+        let document = br#"{"version":1,"profiles":{"shell":{"requires":[]},"web":{"requires":["php","nginx","curl"]},"less":{"requires":["less"]},"plain":{}}}"#;
+        let selection = ["curl".to_string(), "less".to_string()];
+        assert_eq!(
+            excluded_profiles(document, &selection).unwrap(),
+            vec![("web".to_string(), vec!["php".to_string(), "nginx".to_string()])],
+        );
+    }
+
+    #[test]
+    fn describes_a_partial_image_from_its_own_bytes() {
+        use crate::vfs_image_build::{build, lock_image_state_for_test, read_manifest};
+        let _image_state = lock_image_state_for_test();
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path();
+        let shell = repo.join("shell");
+        std::fs::create_dir(&shell).unwrap();
+        std::fs::write(
+            shell.join("source-rootfs-shell-demo.json"),
+            r#"{"version":1,"defaultProfile":"shell","profiles":{"shell":{}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            shell.join("source-rootfs-shell-demo-profiles.json"),
+            r#"{"version":1,"profiles":{"less":{"requires":["less"]},"vim":{"requires":["vim","ncurses"]}}}"#,
+        )
+        .unwrap();
+        let demo = "{\n  \"version\": 1,\n  \"profiles\": {\"shell\": {}, \"less\": {}}\n}\n";
+        std::fs::write(repo.join("demo.json"), demo).unwrap();
+        let manifest = repo.join("image.kandelo-manifest");
+        std::fs::write(
+            &manifest,
+            "/etc d 0755\n/etc/kandelo d 0755\n/etc/kandelo/demo.json f 0644 src=demo.json\n",
+        )
+        .unwrap();
+        let entries = read_manifest(&[manifest.to_str().unwrap()]).unwrap();
+        let metadata = br#"{"partialSelection":{"packages":["less","ncurses"]}}"#;
+        let bytes = build(
+            &entries,
+            repo,
+            repo,
+            8 << 20,
+            wasm_posix_shared::KANDELO_REFERENCE_EPOCH_MILLIS,
+            metadata,
+        )
+        .unwrap();
+        let image = repo.join("partial.kandelo-disk");
+        std::fs::write(&image, bytes).unwrap();
+
+        assert_eq!(
+            describe_partial_image(&image, &shell).unwrap(),
+            PartialDescription {
+                selection: vec!["less".into(), "ncurses".into()],
+                activities: vec!["shell".into(), "less".into()],
+                excluded: vec![("vim".into(), vec!["vim".into()])],
+                demo_config: demo.as_bytes().to_vec(),
+            },
+        );
+
+        let plain = build(&entries, repo, repo, 8 << 20, wasm_posix_shared::KANDELO_REFERENCE_EPOCH_MILLIS, b"{}").unwrap();
+        std::fs::write(&image, plain).unwrap();
+        assert!(
+            describe_partial_image(&image, &shell)
+                .unwrap_err()
+                .contains("records no partial selection")
         );
     }
 

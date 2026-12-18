@@ -350,6 +350,27 @@ pub mod direct_entry {
     }
 }
 
+/// One record of the kernel's live syscall trace (`kernel_syscall_trace_drain`):
+/// a fixed header, then the decoded call's UTF-8 text, padded to 8 bytes.
+pub mod syscall_trace_wire {
+    /// `CLOCK_MONOTONIC` nanoseconds, `u64`.
+    pub const T_NS_OFFSET: usize = 0;
+    pub const PID_OFFSET: usize = 8;
+    pub const TID_OFFSET: usize = 12;
+    /// The syscall number, `u32`.
+    pub const NR_OFFSET: usize = 16;
+    /// Bytes of text after the header, `u32`.
+    pub const TEXT_LEN_OFFSET: usize = 20;
+    /// Six `i64` arguments as the program passed them.
+    pub const ARGS_OFFSET: usize = 24;
+    pub const HEADER_BYTES: usize = 72;
+
+    /// Bytes one record with `text_len` bytes of text occupies.
+    pub const fn record_len(text_len: usize) -> usize {
+        (HEADER_BYTES + text_len + 7) & !7
+    }
+}
+
 /// Packed host/kernel wire layout for one process-table snapshot record.
 ///
 /// This record is not a native Rust or C structure: the `u64` field is
@@ -2638,7 +2659,11 @@ pub mod abi {
     ///     means (`kernel_image_request`). The host delivers every request
     ///     it observes on such an image's channels, including ones
     ///     published after the commit, until that image's Workers stop.
-    pub const HOST_ADAPTER_VERSION: u32 = 59;
+    /// 60: the kernel records the syscall trace and each process's recent
+    ///     syscalls (`kernel_trace_syscall`, `kernel_syscall_trace_set`,
+    ///     `kernel_syscall_trace_drain`, `kernel_syscall_history`,
+    ///     `kernel_syscall_history_forget`); the host no longer formats them.
+    pub const HOST_ADAPTER_VERSION: u32 = 60;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -2936,10 +2961,15 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_spawn_exec_target_prepare"),
         HostAdapterKernelExport::required("kernel_spawn_exec_target_prepare_handle"),
         HostAdapterKernelExport::required("kernel_spawn_process"),
+        HostAdapterKernelExport::required("kernel_syscall_history"),
+        HostAdapterKernelExport::required("kernel_syscall_history_forget"),
+        HostAdapterKernelExport::required("kernel_syscall_trace_drain"),
+        HostAdapterKernelExport::required("kernel_syscall_trace_set"),
         HostAdapterKernelExport::required("kernel_take_process_timer_cleanup"),
         HostAdapterKernelExport::required("kernel_tcp_connection_id"),
         HostAdapterKernelExport::required("kernel_thread_exit"),
         HostAdapterKernelExport::required("kernel_thread_has_deliverable"),
+        HostAdapterKernelExport::required("kernel_trace_syscall"),
         HostAdapterKernelExport::required("kernel_transfer_channel_execute"),
         HostAdapterKernelExport::required("kernel_transfer_io_execute"),
         HostAdapterKernelExport::required("kernel_transfer_scratch_begin"),

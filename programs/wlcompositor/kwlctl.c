@@ -1,6 +1,6 @@
 /*
  * kwlctl — the hyprctl analog: a tiny CLI + event tail over the compositor's
- * /tmp/kwlctl-0 control socket (PR14c). It speaks the newline-delimited line
+ * kwlctl-0 control socket in XDG_RUNTIME_DIR. It speaks the newline-delimited line
  * protocol wlcompositor's kwlctl IPC serves:
  *
  *   kwlctl clients | workspaces | activewindow   -> print the JSON reply
@@ -21,19 +21,16 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-#define KWLCTL_SOCKET_PATH "/tmp/kwlctl-0"
+#include "runtime-path.h"
 
 static int connect_kwlctl(void) {
+    struct sockaddr_un addr = {0};
+    addr.sun_family = AF_UNIX;
+    if (kwlctl_socket_path(addr.sun_path, sizeof(addr.sun_path)) < 0) {
+        perror("control socket path"); return -1;
+    }
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) { perror("socket"); return -1; }
-    /* KWLCTL_SOCKET points the CLI at another control socket — the smoke
-     * tests use it against the compositor's Hyprland-IPC pair. */
-    const char *path = getenv("KWLCTL_SOCKET");
-    if (!path) path = KWLCTL_SOCKET_PATH;
-    struct sockaddr_un addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sun_family = AF_UNIX;
-    strncpy(addr.sun_path, path, sizeof(addr.sun_path) - 1);
     /* The compositor may still be coming up; retry briefly like a wl client. */
     for (int i = 0; i < 200; i++) {
         if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) return fd;

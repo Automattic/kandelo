@@ -319,6 +319,11 @@ function makeScratchHarness(
     kernel_get_process_exit_signal: () => 0,
     kernel_pick_signal_target_tid: () => 0,
     kernel_set_current_tid: () => 0,
+    // The kernel records each syscall for its trace and history
+    // (crates/runtime-core/src/syscall_trace.rs); these fixtures keep none.
+    kernel_trace_syscall: () => undefined,
+    kernel_syscall_history: () => 0,
+    kernel_syscall_history_forget: () => undefined,
     kernel_thread_has_deliverable: () => 0,
     kernel_transfer_scratch_begin: (minimumCapacity: number | bigint) => {
       transferCapacity = Number(minimumCapacity);
@@ -444,9 +449,6 @@ function prepareGenericSyscallHarness(
   ptrWidth: 4 | 8,
 ): void {
   harness.worker.config = {};
-  harness.worker.syscallTraceEnabled = false;
-  harness.worker.syscallTraceRing = [];
-  harness.worker.syscallTraceCap = 64;
   harness.worker.channelTids = new Map();
   harness.worker.processes = new Map([
     [
@@ -499,23 +501,29 @@ function dispatchScratchBoundarySyscallWithArgs(
   dispatchScratchBoundarySyscall(harness);
 }
 
-it("retains bounded syscall diagnostics until the exact process registration detaches", () => {
+it("passes each syscall to the kernel's trace and forgets it with the exact registration", () => {
   const harness = makeScratchHarness();
   prepareGenericSyscallHarness(harness, 4);
   const { worker, channel } = harness;
-  for (let fd = 0; fd < 35; fd++) {
-    dispatchScratchBoundarySyscallWithArgs(harness, ABI_SYSCALLS.Fcntl, [fd, 1, 0]);
-  }
+  const traced = vi.fn();
+  const forgotten = vi.fn();
+  harness.kernelExports.kernel_trace_syscall = traced;
+  harness.kernelExports.kernel_syscall_history_forget = forgotten;
+  // AT_FDCWD (-100) checks the sign of the high half; a wasm32 `long` is
+  // 32 bits, so the program's third argument arrives as 2.
+  dispatchScratchBoundarySyscallWithArgs(harness, ABI_SYSCALLS.Fcntl, [-100, 1, 0x1_0000_0002]);
 
-  const history = worker.dumpLastSyscalls(channel.pid).split("\n");
-  expect(history).toHaveLength(30);
-  expect(history[0]).toContain("fcntl(5,");
-  expect(history.at(-1)).toContain("fcntl(34,");
+  expect(traced).toHaveBeenCalledTimes(1);
+  const [pid, , nr, a0lo, a0hi, a1lo, a1hi, a2lo, a2hi] = traced.mock.calls[0];
+  expect([pid, nr]).toEqual([channel.pid, ABI_SYSCALLS.Fcntl]);
+  expect([a0lo >>> 0, a0hi >>> 0]).toEqual([0xffff_ff9c, 0xffff_ffff]);
+  expect([a1lo, a1hi]).toEqual([1, 0]);
+  expect([a2lo, a2hi]).toEqual([2, 0]);
+
   expect(worker.deactivateProcess(channel.pid, sharedMemory(2))).toBe(false);
-  expect(worker.dumpLastSyscalls(channel.pid)).toBe(history.join("\n"));
-
+  expect(forgotten).not.toHaveBeenCalled();
   expect(worker.deactivateProcess(channel.pid, channel.memory)).toBe(true);
-  expect(worker.dumpLastSyscalls(channel.pid)).toBe("");
+  expect(forgotten).toHaveBeenCalledWith(channel.pid);
 });
 
 function invokeNetworkIoctlHandler(
