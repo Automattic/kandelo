@@ -13,6 +13,11 @@ sha2 = { version = "0.10", default-features = false }
 spin = { version = "=0.12.2", default-features = false, features = ["mutex", "spin_mutex"] }
 wasm-posix-shared = { path = "../shared" }
 
+[build-dependencies]
+wasm-posix-shared = { path = "../shared" }
+# Same pin as tools/xtask: the build checks the embedded syscall submit module.
+wasmparser = "0.247"
+
 [target.'cfg(any(target_arch = "wasm32", target_arch = "wasm64"))'.dependencies]
 dlmalloc = { version = "0.2.14", default-features = false }
 

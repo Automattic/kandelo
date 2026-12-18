@@ -371,6 +371,53 @@ pub mod syscall_trace_wire {
     }
 }
 
+/// The syscall submit module (`crates/syscall-submit`): how a host
+/// instantiates it and which export it hands a program as the
+/// `kandelo.syscall-submit.v1` import. The program-visible side of the
+/// interface is `kandelo_program_abi::program_extensions::syscall_submit_v1`.
+pub mod syscall_submit {
+    /// The module the submit module imports its host functions from.
+    pub const HOST_MODULE: &str = "kandelo_syscall_submit_host";
+    /// `() -> i64`: the Worker's heap safepoint; returns the next wait bound
+    /// in nanoseconds, or a value <= 0 for an unbounded wait.
+    pub const HOST_HEAP_SAFEPOINT: &str = "heap_safepoint";
+    /// `(channel: i64) -> i32`: the Worker's in-thread kernel entry; returns a
+    /// [`super::direct_entry`] result.
+    pub const HOST_DIRECT: &str = "direct";
+    /// The submit module imports the program's memory as `env.memory`.
+    pub const MEMORY_MODULE: &str = "env";
+    pub const MEMORY_NAME: &str = "memory";
+
+    /// Channel only; waits without a bound.
+    pub const EXPORT_CHANNEL_UNBOUNDED: &str = "submit_channel_unbounded";
+    /// Channel only; bounded waits that call the heap safepoint.
+    pub const EXPORT_CHANNEL_BOUNDED: &str = "submit_channel_bounded";
+    /// In-thread kernel first; waits without a bound.
+    pub const EXPORT_DIRECT_UNBOUNDED: &str = "submit_direct_unbounded";
+    /// In-thread kernel first; bounded waits that call the heap safepoint.
+    pub const EXPORT_DIRECT_BOUNDED: &str = "submit_direct_bounded";
+    /// Every export, each `(channel: i32, flags: i32, reserved: i32) -> i32`.
+    pub const EXPORTS: [&str; 4] = [
+        EXPORT_CHANNEL_UNBOUNDED,
+        EXPORT_CHANNEL_BOUNDED,
+        EXPORT_DIRECT_UNBOUNDED,
+        EXPORT_DIRECT_BOUNDED,
+    ];
+
+    /// The export a Worker uses, from the two facts fixed for its life.
+    pub const fn export(direct_kernel: bool, heap_safepoints: bool) -> &'static str {
+        match (direct_kernel, heap_safepoints) {
+            (false, false) => EXPORT_CHANNEL_UNBOUNDED,
+            (false, true) => EXPORT_CHANNEL_BOUNDED,
+            (true, false) => EXPORT_DIRECT_UNBOUNDED,
+            (true, true) => EXPORT_DIRECT_BOUNDED,
+        }
+    }
+
+    /// The first wait bound when the engine needs heap safepoints.
+    pub const FIRST_BOUND_NS: i64 = 100_000_000;
+}
+
 /// Packed host/kernel wire layout for one process-table snapshot record.
 ///
 /// This record is not a native Rust or C structure: the `u64` field is
@@ -2663,7 +2710,11 @@ pub mod abi {
     ///     syscalls (`kernel_trace_syscall`, `kernel_syscall_trace_set`,
     ///     `kernel_syscall_trace_drain`, `kernel_syscall_history`,
     ///     `kernel_syscall_history_forget`); the host no longer formats them.
-    pub const HOST_ADAPTER_VERSION: u32 = 60;
+    /// 61: the kernel carries the wasm32 syscall submit module
+    ///     (`kernel_syscall_submit_module32_ptr` and `_len`), which the host
+    ///     instantiates on each program's memory to supply its
+    ///     `kandelo.syscall-submit.v1` import.
+    pub const HOST_ADAPTER_VERSION: u32 = 61;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -2963,6 +3014,8 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_spawn_process"),
         HostAdapterKernelExport::required("kernel_syscall_history"),
         HostAdapterKernelExport::required("kernel_syscall_history_forget"),
+        HostAdapterKernelExport::required("kernel_syscall_submit_module32_len"),
+        HostAdapterKernelExport::required("kernel_syscall_submit_module32_ptr"),
         HostAdapterKernelExport::required("kernel_syscall_trace_drain"),
         HostAdapterKernelExport::required("kernel_syscall_trace_set"),
         HostAdapterKernelExport::required("kernel_take_process_timer_cleanup"),

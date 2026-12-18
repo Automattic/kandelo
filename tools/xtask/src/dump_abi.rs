@@ -1551,6 +1551,26 @@ fn render_ts_module() -> String {
         shared::direct_entry::FALLBACK,
         shared::direct_entry::EXITED,
     ));
+    {
+        use shared::syscall_submit as s;
+        out.push_str(&format!(
+            "/** The syscall submit module's host imports and exports (wasm_posix_shared::syscall_submit). */\n\
+             export const SYSCALL_SUBMIT_HOST_MODULE = {:?} as const;\n\
+             export const SYSCALL_SUBMIT_HOST_HEAP_SAFEPOINT = {:?} as const;\n\
+             export const SYSCALL_SUBMIT_HOST_DIRECT = {:?} as const;\n\
+             export const SYSCALL_SUBMIT_EXPORT_CHANNEL_UNBOUNDED = {:?} as const;\n\
+             export const SYSCALL_SUBMIT_EXPORT_CHANNEL_BOUNDED = {:?} as const;\n\
+             export const SYSCALL_SUBMIT_EXPORT_DIRECT_UNBOUNDED = {:?} as const;\n\
+             export const SYSCALL_SUBMIT_EXPORT_DIRECT_BOUNDED = {:?} as const;\n\n",
+            s::HOST_MODULE,
+            s::HOST_HEAP_SAFEPOINT,
+            s::HOST_DIRECT,
+            s::EXPORT_CHANNEL_UNBOUNDED,
+            s::EXPORT_CHANNEL_BOUNDED,
+            s::EXPORT_DIRECT_UNBOUNDED,
+            s::EXPORT_DIRECT_BOUNDED,
+        ));
+    }
 
     // The opt-in image receipts are program-visible even in one unpublished
     // ABI epoch. Project the shared source for checked host reply lengths.

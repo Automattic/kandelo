@@ -24,6 +24,7 @@ members = [
     "crates/wasm-local-root-spill",
     "crates/wasm-artifact",
     "crates/program-policy",
+    "crates/syscall-submit",
     "sdk/kandelo/continuation",
     "tools/xtask",
 ]
