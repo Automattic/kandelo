@@ -15,8 +15,9 @@
 // the syscall entry. The kernel reaches this process's memory only through
 // the bridge module below, which is bound to this one pid.
 
-import type { DirectKernelAttachment } from "../kernel-worker";
+import type { DirectKernelAttachment, DirectKernelPreparation } from "../kernel-worker";
 import { DIRECT_DONE, DIRECT_FALLBACK } from "../generated/abi";
+import { noteKernelMemoryInstance } from "../wasm-instance-retention";
 
 /**
  * bridge32.wat in this directory, assembled. It imports the kernel memory
@@ -95,6 +96,21 @@ function trampoline(): WebAssembly.Module {
 }
 
 /**
+ * procslots.wat in this directory, assembled (tools/xtask checks the copy).
+ * The kernel instance imports its host_proc_* functions from it; attach
+ * fills its table with this process's bridge32 exports.
+ */
+const PROCSLOTS_BASE64 =
+  "AGFzbQEAAAABCQFgBH9+f38BfwMEAwAAAAQFAXABAwMHUwQFdGFibGUBABRob3N0X3Byb2NfcmVhZF9ieXRlcwAAFWhvc3RfcHJvY193cml0ZV9ieXRlcwABGGhvc3RfcHJvY192YWxpZGF0ZV9yYW5nZQACCjEDDwAgACABIAIgA0EAEQAACw8AIAAgASACIANBAREAAAsPACAAIAEgAiADQQIRAAALABQEbmFtZQQHAQAEcHJvYwUEAQABdA==";
+let procSlotsModule: WebAssembly.Module | null = null;
+function procSlots(): WebAssembly.Module {
+  if (procSlotsModule === null) {
+    procSlotsModule = new WebAssembly.Module(Uint8Array.from(atob(PROCSLOTS_BASE64), (c) => c.charCodeAt(0)));
+  }
+  return procSlotsModule;
+}
+
+/**
  * The boot area's layout (`DirectBoot` in crates/kernel/src/wasm_api/direct.rs,
  * repr(C, align(16))): the lock word, padding, a 256-byte TLS block, then a
  * 32 KiB stack. Host code reaches it before the instance has a stack, so it
@@ -111,20 +127,25 @@ const env = (name: string): string | undefined => (isNode ? process.env[name] : 
  * configurations the in-thread kernel does not serve: wasm64 processes and grouped
  * address spaces.
  *
- * Nothing is instantiated until the process makes its Nth eligible syscall
- * (KANDELO_DIRECT_ATTACH_AFTER on Node, default 1): a process that never
- * makes one pays for neither a kernel instance nor kernel-memory stack and
- * scratch. Attach builds the guest-memory bridge and the kernel instance,
- * borrows the kernel's boot stack to create this thread's descriptor, moves
- * the instance to its own stack and TLS, and points the trampoline at the
- * kernel's export.
+ * Nothing is attached until the Worker makes its Nth eligible syscall
+ * (KANDELO_DIRECT_ATTACH_AFTER on Node, default 1): one that makes none uses
+ * no kernel-memory stack and scratch. Attach takes the kernel instance this
+ * Worker prepared while it waited as a spare (`prepareDirectKernel`), or
+ * instantiates one, binds it to this process's memory through the
+ * guest-memory bridge, borrows the kernel's boot stack to create this
+ * thread's descriptor, moves the instance to its own stack and TLS, and
+ * points the trampoline at the kernel's export.
  */
 export function attachDirectKernel(
   attachment: DirectKernelAttachment | undefined,
   processMemory: WebAssembly.Memory | unknown,
   ptrWidth: 4 | 8,
 ): DirectKernel | null {
-  if (!attachment || ptrWidth !== 4 || !(processMemory instanceof WebAssembly.Memory)) return null;
+  if (!attachment || ptrWidth !== 4 || !(processMemory instanceof WebAssembly.Memory)) {
+    // This process will not attach: let a prepared instance go.
+    prepared = null;
+    return null;
+  }
   const attachAfter = Math.max(1, Number(env("KANDELO_DIRECT_ATTACH_AFTER") ?? 1));
   const unsupportedImports = new Map<string, number>();
   let kernel: Record<string, unknown> | null = null;
@@ -168,26 +189,59 @@ export function attachDirectKernel(
   };
 }
 
-function instantiateAndAttach(
-  attachment: DirectKernelAttachment,
-  processMemory: WebAssembly.Memory,
-  unsupportedImports: Map<string, number>,
-): Record<string, unknown> {
-  const { module, memory, pid, tid, owner, imports, clock } = attachment;
-  const bridge = new WebAssembly.Instance(bridge32(), {
-    k: { memory },
-    p: { memory: processMemory },
-    b: { pid: new WebAssembly.Global({ value: "i32", mutable: false }, pid) },
-  }).exports as Record<string, WebAssembly.ExportValue>;
+/** A kernel instance not yet bound to a process: see `prepareDirectKernel`. */
+interface KernelInstance {
+  kernelId: number;
+  /** The kernel module instantiated on the shared kernel memory. */
+  instance: WebAssembly.Instance;
+  /** procslots.wat's table: filled with the process's bridge32 exports at attach. */
+  slots: WebAssembly.Table;
+  /** At attach: where this instance counts what it cannot serve, and the attachment's clock. */
+  bind(unsupportedImports: Map<string, number>, clock: DirectKernelAttachment["clock"]): void;
+}
 
-  const realMinusMono = BigInt(clock.realtimeMinusMonotonicNs);
+/** The last preparation this realm received, kept to prepare again after a process. */
+let preparation: DirectKernelPreparation | null = null;
+/** An instance prepared ahead of this realm's next attach. */
+let prepared: KernelInstance | null = null;
+
+/**
+ * Instantiate the kernel module now, so this Worker's next attach does not.
+ * A spare Worker receives its preparation from the kernel Worker while it
+ * waits for a process (see SpareWorkerPool); a Node realm that serves
+ * another process calls this again, without an argument, while it idles.
+ * Instantiation costs about 0.3 ms on Node, plus the garbage collection it
+ * often triggers, and none of it then falls on a process's first syscall.
+ * A failure leaves attach to instantiate, and report, as before.
+ */
+export function prepareDirectKernel(next?: DirectKernelPreparation): void {
+  if (next !== undefined) preparation = next;
+  if (preparation === null || prepared !== null) return;
+  try {
+    prepared = instantiateKernel(preparation);
+    bridge32();
+    trampoline();
+  } catch {
+    preparation = null;
+  }
+}
+
+function instantiateKernel(source: DirectKernelPreparation): KernelInstance {
+  const { kernelId, module, memory, imports } = source;
+  const slotsExports = new WebAssembly.Instance(procSlots()).exports as Record<string, WebAssembly.ExportValue>;
+  let unsupportedImports = new Map<string, number>();
+  let realMinusMono = 0n;
+  let timeOrigin = 0;
+  const unsupported = (name: string): void => {
+    unsupportedImports.set(name, (unsupportedImports.get(name) ?? 0) + 1);
+  };
   const monotonicNs = isNode
     ? (): bigint => process.hrtime.bigint()
-    : (): bigint => BigInt(Math.round((performance.timeOrigin + performance.now() - clock.timeOrigin) * 1e6));
+    : (): bigint => BigInt(Math.round((performance.timeOrigin + performance.now() - timeOrigin) * 1e6));
   const served: Record<string, WebAssembly.ExportValue | ((...args: never[]) => unknown)> = {
-    host_proc_read_bytes: bridge.host_proc_read_bytes,
-    host_proc_write_bytes: bridge.host_proc_write_bytes,
-    host_proc_validate_range: bridge.host_proc_validate_range,
+    host_proc_read_bytes: slotsExports.host_proc_read_bytes,
+    host_proc_write_bytes: slotsExports.host_proc_write_bytes,
+    host_proc_validate_range: slotsExports.host_proc_validate_range,
     host_is_thread_worker: () => 0,
     // A process Worker is never provably quiescent while it runs syscalls
     // itself, so shared-mapping proofs fall back to the conservative path.
@@ -226,9 +280,7 @@ function instantiateAndAttach(
       new Uint8Array(memory.buffer, start, count).set(bytes);
       return count;
     },
-    host_kernel_wake: () => {
-      unsupportedImports.set("host_kernel_wake", (unsupportedImports.get("host_kernel_wake") ?? 0) + 1);
-    },
+    host_kernel_wake: () => unsupported("host_kernel_wake"),
   };
   const envImports: Record<string, WebAssembly.ImportValue> = {};
   for (const imp of imports) {
@@ -244,11 +296,56 @@ function instantiateAndAttach(
     const name = imp.name;
     const i64 = imp.result === 0x7e;
     envImports[name] = () => {
-      unsupportedImports.set(name, (unsupportedImports.get(name) ?? 0) + 1);
+      unsupported(name);
       return imp.result === 0 ? undefined : i64 ? BigInt(-ENOSYS) : -ENOSYS;
     };
   }
-  const kernel = new WebAssembly.Instance(module, { env: envImports }).exports as Record<string, unknown>;
+  const instance = new WebAssembly.Instance(module, { env: envImports });
+  // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN]
+  // It imports the kernel memory; on JavaScriptCore it lives until its Worker ends.
+  noteKernelMemoryInstance(instance);
+  return {
+    kernelId,
+    instance,
+    slots: slotsExports.table as WebAssembly.Table,
+    bind(map, clock) {
+      unsupportedImports = map;
+      realMinusMono = BigInt(clock.realtimeMinusMonotonicNs);
+      timeOrigin = clock.timeOrigin;
+    },
+  };
+}
+
+/** The prepared instance if it belongs to this attachment's kernel. */
+function takePrepared(kernelId: number): KernelInstance | null {
+  const instance = prepared;
+  prepared = null;
+  return instance !== null && instance.kernelId === kernelId ? instance : null;
+}
+
+function instantiateAndAttach(
+  attachment: DirectKernelAttachment,
+  processMemory: WebAssembly.Memory,
+  unsupportedImports: Map<string, number>,
+): Record<string, unknown> {
+  const { kernelId, module, memory, imports, pid, tid, owner } = attachment;
+  // A Node realm that serves another process prepares for it from this.
+  preparation = { kernelId, module, memory, imports };
+  const bound = takePrepared(kernelId) ?? instantiateKernel(preparation);
+  const bridgeInstance = new WebAssembly.Instance(bridge32(), {
+    k: { memory },
+    p: { memory: processMemory },
+    b: { pid: new WebAssembly.Global({ value: "i32", mutable: false }, pid) },
+  });
+  // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN]
+  // It imports the kernel and the process memory.
+  noteKernelMemoryInstance(bridgeInstance);
+  const bridge = bridgeInstance.exports as Record<string, WebAssembly.ExportValue>;
+  bound.slots.set(0, bridge.host_proc_read_bytes);
+  bound.slots.set(1, bridge.host_proc_write_bytes);
+  bound.slots.set(2, bridge.host_proc_validate_range);
+  bound.bind(unsupportedImports, attachment.clock);
+  const kernel = bound.instance.exports as Record<string, unknown>;
   const stackPointer = kernel.__stack_pointer as WebAssembly.Global;
   const initTls = kernel.__wasm_init_tls as (p: number) => void;
   const tlsSize = Number((kernel.__tls_size as WebAssembly.Global | undefined)?.value ?? 0);

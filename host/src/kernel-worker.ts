@@ -32488,16 +32488,12 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * What a process Worker needs to run direct syscalls, or undefined when
-   * this kernel or host does not run them. Nothing is allocated here: the
-   * Worker attaches lazily, creating its own descriptor in kernel memory on
-   * its first eligible syscall (see host/src/direct/direct-kernel-instance.ts).
+   * What a spare Worker needs to instantiate a kernel instance before it is
+   * given a process (`prepareDirectKernel` in
+   * host/src/direct/direct-kernel-instance.ts), or undefined when this
+   * kernel or host does not run direct syscalls.
    */
-  directAttachment(
-    pid: number,
-    tid: number,
-    processMemory: WebAssembly.Memory,
-  ): DirectKernelAttachment | undefined {
+  directPreparation(): DirectKernelPreparation | undefined {
     if (!this.#directSyscallsEnabled) return undefined;
     // The syscall log prints each channel call as the kernel Worker serves
     // it; a direct call never passes through here, so while the log covers
@@ -32508,6 +32504,24 @@ export class CentralizedKernelWorker {
     const module = access.module();
     const memory = this.#kernelMemory;
     if (module === null || access.directTls() === null || memory === null) return undefined;
+    let kernelId = directKernelIds.get(memory);
+    if (kernelId === undefined) directKernelIds.set(memory, kernelId = ++lastDirectKernelId);
+    return { kernelId, module, memory, imports: access.directImports() ?? [] };
+  }
+
+  /**
+   * What a process Worker needs to run direct syscalls, or undefined when
+   * this kernel or host does not run them. Nothing is allocated here: the
+   * Worker attaches lazily, creating its own descriptor in kernel memory on
+   * its first eligible syscall (see host/src/direct/direct-kernel-instance.ts).
+   */
+  directAttachment(
+    pid: number,
+    tid: number,
+    processMemory: WebAssembly.Memory,
+  ): DirectKernelAttachment | undefined {
+    const preparation = this.directPreparation();
+    if (preparation === undefined) return undefined;
     // Owner 0 is never issued; ids wrap long before u32 matters in practice,
     // and a live id is never reissued.
     let owner = this.#nextDirectOwner;
@@ -32521,8 +32535,7 @@ export class CentralizedKernelWorker {
     const mono = toNs(this.io.clockGettime(1));
     const real = toNs(this.io.clockGettime(0));
     return {
-      module, memory, pid, tid, owner,
-      imports: access.directImports() ?? [],
+      ...preparation, pid, tid, owner,
       clock: { timeOrigin: performance.timeOrigin, realtimeMinusMonotonicNs: real - mono },
     };
   }
@@ -36307,15 +36320,27 @@ export class CentralizedKernelWorker {
 // from redirecting a later entry-taking call and stealing its live context.
 kernelEntryIntrinsicObjectFreeze(CentralizedKernelWorker.prototype);
 
-/** What a process Worker needs to run its own kernel instance. */
-export interface DirectKernelAttachment {
+/**
+ * Identifies one kernel memory, so a Worker never attaches an instance it
+ * prepared on another (a kernel Worker can boot a new kernel).
+ */
+const directKernelIds = new WeakMap<WebAssembly.Memory, number>();
+let lastDirectKernelId = 0;
+
+/** What a Worker needs to instantiate a kernel instance before its process exists. */
+export interface DirectKernelPreparation {
+  kernelId: number;
   module: WebAssembly.Module;
   memory: WebAssembly.Memory;
+  imports: ImportSignature[];
+}
+
+/** What a process Worker needs to run its own kernel instance. */
+export interface DirectKernelAttachment extends DirectKernelPreparation {
   pid: number;
   tid: number;
   /** The Worker generation that owns the descriptors this attach creates. */
   owner: number;
-  imports: ImportSignature[];
   clock: { timeOrigin: number; realtimeMinusMonotonicNs: bigint };
 }
 

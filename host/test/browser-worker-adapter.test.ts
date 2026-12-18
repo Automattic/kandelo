@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { BrowserWorkerAdapter } from "../src/worker-adapter-browser";
+import type { DirectKernelPreparation } from "../src/kernel-worker";
 
 // ---------------------------------------------------------------------------
 // Mock Web Worker for Node.js test environment
@@ -180,6 +181,33 @@ describe("BrowserWorkerAdapter", () => {
       handle.on("message", (message) => messages.push(message));
       spare.simulateMessage({ type: "ready", pid: 2 });
       expect(messages).toEqual([{ type: "ready", pid: 2 }]);
+    });
+
+    it("sends each spare it starts, and only spares, the direct-kernel preparation", () => {
+      const preparation = { kernelId: 7 } as unknown as DirectKernelPreparation;
+      let available: DirectKernelPreparation | undefined;
+      const adapter = new BrowserWorkerAdapter("worker.js");
+      adapter.setSparePreparation(() => available);
+      // No kernel yet: the first spares are sent nothing.
+      adapter.createWorker({ pid: 1 });
+      vi.runAllTimers();
+      expect(constructed.slice(1).map((worker) => worker.sentMessages)).toEqual([[], []]);
+      available = preparation;
+      adapter.createWorker({ pid: 2 });
+      vi.runAllTimers();
+      expect(constructed).toHaveLength(4);
+      // The launch Worker gets its init; the new spare gets the preparation first.
+      expect(constructed[0].sentMessages).toEqual([{ pid: 1 }]);
+      expect(constructed[1].sentMessages).toEqual([{ pid: 2 }]);
+      expect(constructed[3].sentMessages).toEqual([{ type: "direct_prepare", preparation }]);
+      // Spares are taken oldest first.
+      adapter.createWorker({ pid: 3 });
+      expect(constructed[2].sentMessages).toEqual([{ pid: 3 }]);
+      adapter.createWorker({ pid: 4 });
+      expect(constructed[3].sentMessages).toEqual([
+        { type: "direct_prepare", preparation },
+        { pid: 4 },
+      ]);
     });
 
     it("skips and terminates a spare that failed before a launch took it", () => {

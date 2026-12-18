@@ -4,6 +4,8 @@ import type { CentralizedWorkerInitMessage, CentralizedThreadInitMessage } from 
 import { runWithProcessWorkerQuiescence } from "./worker-quiescence";
 import { isJavaScriptCoreUserAgent } from "./runtime-memory-profile";
 import { retainWasmInstancesUntilWorkerEnds } from "./wasm-instance-retention";
+import { isDirectPrepareMessage } from "./worker-protocol";
+import { prepareDirectKernel } from "./direct/direct-kernel-instance";
 
 // Web Worker global scope
 const sw = globalThis as unknown as {
@@ -26,6 +28,12 @@ if (instancesOutliveThreads) retainWasmInstancesUntilWorkerEnds();
 // exact memory-quiescence fence. There is no separate shutdown postMessage
 // handler because a running guest can remain parked inside Wasm Atomics.wait.
 sw.onmessage = (e: MessageEvent) => {
+  // A spare's first message may be its direct-kernel preparation; the init
+  // follows.
+  if (isDirectPrepareMessage(e.data)) {
+    prepareDirectKernel(e.data.preparation);
+    return;
+  }
   sw.onmessage = null;
   void receiveGroupedWorkerInitialization(e.data,
     () => new Promise(resolve => { sw.onmessage = event => { sw.onmessage = null; resolve(event.data); }; }),

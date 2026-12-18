@@ -12,7 +12,14 @@ export interface WorkerHandle {
 
 export interface WorkerAdapter {
   createWorker(workerData: unknown): WorkerHandle;
+  /**
+   * In-thread kernel: what the adapter sends each spare Worker it starts, so
+   * the spare instantiates its kernel instance before a launch takes it
+   * (`DirectPrepareMessage`). Undefined: send nothing.
+   */
+  setSparePreparation?(preparation: () => DirectKernelPreparation | undefined): void;
 }
+
 
 // --- Mock implementation for testing ---
 
@@ -109,7 +116,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NODE_WORKER_INIT_BY_MESSAGE } from "./node-worker-initialization";
 import { compiledWorkerEntryIsCurrent } from "./compiled-worker-entry";
-import { SPARE_WORKERS, SpareWorkerPool } from "./spare-worker-pool";
+import { postSparePreparation, SPARE_WORKERS, SpareWorkerPool } from "./spare-worker-pool";
+import type { DirectKernelPreparation } from "./kernel-worker";
 
 // Wasm guest stacks consume the embedding worker's native stack when engines
 // recurse through Wasm frames. Keep the default high enough for stack-heavy
@@ -219,6 +227,7 @@ export class NodeWorkerAdapter implements WorkerAdapter {
   private _bundledSourceEntry: URL | false | undefined;
   private readonly initializeByMessage: boolean;
   private injectedVforkStartFailure = false;
+  private sparePreparation: (() => DirectKernelPreparation | undefined) | undefined;
   // WHY: a spare waits for Kandelo's init message, so only the built-in
   // entry, which reads that message, takes spares. An unused spare is
   // unref'd: it must not keep the embedding Node process alive.
@@ -229,6 +238,7 @@ export class NodeWorkerAdapter implements WorkerAdapter {
       worker.unref();
       worker.once("error", failed);
       worker.once("exit", failed);
+      postSparePreparation(worker, this.sparePreparation);
       return worker;
     },
     (worker) => void worker.terminate(),
@@ -448,6 +458,10 @@ export class NodeWorkerAdapter implements WorkerAdapter {
       spare ?? this.constructWorker(initialization.workerDataValue),
       initialization,
     );
+  }
+
+  setSparePreparation(preparation: () => DirectKernelPreparation | undefined): void {
+    this.sparePreparation = preparation;
   }
 
   /** Terminate the spare Workers. Launched Workers keep their own owners. */

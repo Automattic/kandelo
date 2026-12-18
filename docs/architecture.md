@@ -378,8 +378,11 @@ message. A fork child, an exec replacement, a `posix_spawn` child, or a thread
 takes a spare when one is ready, so starting the Worker realm is not on its
 launch path. The pool starts its first spares after the first launch, and
 refills on a later task, after the taking launch has posted its init. A spare
-holds no Memory, program, channel, or pid, and it is never parked in
+holds no process Memory, program, channel, or pid, and it is never parked in
 `Atomics.wait`, so `terminate()` reclaims an unused spare on every engine.
+With the in-thread kernel, the adapter first sends a new spare the kernel
+module and memory, and the spare instantiates its kernel instance while it
+waits ([in-thread kernel](in-thread-kernel.md#attaching-a-worker)).
 Machine destroy terminates the spares first. Node uses spares only for the
 built-in entry, which reads its init as a message; an unused spare is
 `unref()`'d so it does not keep the Node process alive. A spare that fails to
