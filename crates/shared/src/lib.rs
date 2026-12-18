@@ -294,22 +294,22 @@ pub mod fork_contract {
     pub const MODE_VFORK: u32 = Mode::Vfork as u32;
 }
 
-/// The in-thread kernel's `kernel.kernel_direct_syscall` import: which
-/// syscalls libc offers it and what it answers. The kernel decides each call's
-/// eligibility; libc skips the import for any syscall not listed here, since
-/// the kernel would refuse it. Projected into `abi_constants.h` and the host's
-/// generated ABI module so libc, the kernel and both hosts share one list.
+/// The in-thread kernel's entry, `kernel_direct_syscall`: which syscalls the
+/// syscall submit module (`crates/syscall-submit`) offers it and what it
+/// answers. The kernel decides each call's eligibility; the submit module
+/// skips the entry for any syscall not listed here, since the kernel would
+/// refuse it. The results are projected into the host's generated ABI module.
 pub mod direct_entry {
     use super::Syscall;
 
     /// The result is in the caller's channel.
     pub const DONE: i32 = 0;
-    /// Not run, with no side effect: libc sends the request on the channel.
+    /// Not run, with no side effect: the request goes on the channel.
     /// Distinct from every negated errno.
     pub const FALLBACK: i32 = 1;
     /// The call ended the process (a default signal action). The kernel
-    /// Worker completes termination; libc parks the thread until its Worker
-    /// is retired.
+    /// Worker completes termination; the submit module parks the thread
+    /// until its Worker is retired.
     pub const EXITED: i32 = 2;
 
     /// The syscall numbers the direct entry may run, before any per-call

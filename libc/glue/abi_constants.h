@@ -75,39 +75,6 @@
 #define WASM_POSIX_CHANNEL_SIG_ALT_SP_OFFSET 65592u
 #define WASM_POSIX_CHANNEL_SIG_ALT_SIZE_OFFSET 65600u
 
-/* kernel.kernel_direct_syscall results (wasm_posix_shared::direct_entry). */
-#define WASM_POSIX_DIRECT_DONE 0
-#define WASM_POSIX_DIRECT_FALLBACK 1
-#define WASM_POSIX_DIRECT_EXITED 2
-
-/* Syscalls libc offers the direct entry; the kernel refuses all others. */
-static inline int
-wasm_posix_direct_entry_offered(uint32_t nr)
-{
-switch (nr) {
-             case 28u:
-             case 29u:
-             case 40u:
-             case 6u:
-             case 11u:
-             case 12u:
-             case 93u:
-             case 1u:
-             case 69u:
-             case 2u:
-             case 3u:
-             case 4u:
-             case 64u:
-             case 65u:
-             case 5u:
-             case 119u:
-             case 200u:
-                 return 1;
-default:
-return 0;
-}
-}
-
 /* A known request without a lossless layout for this caller. */
 #define WASM_POSIX_IOCTL_UNSUPPORTED_SIZE UINT32_MAX
 

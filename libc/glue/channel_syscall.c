@@ -626,7 +626,28 @@ int32_t kernel_fork(int32_t mode);
 __attribute__((import_module("kernel"), import_name("kernel_exit")))
 _Noreturn void kernel_exit(int32_t status);
 
+#if defined(__wasm32__)
 /*
+ * Deliver the request this file wrote into the channel to the kernel
+ * (`kandelo.syscall-submit.v1`, docs/program-extensions.md). On 0 the channel
+ * holds the result. How the request travels is the host's decision: the
+ * host's submit module (crates/syscall-submit) runs it in this Worker's
+ * in-thread kernel when that kernel offers the call, and otherwise publishes
+ * PENDING, wakes the kernel Worker and waits, bounding each wait with the
+ * host's heap safepoint where its engine needs one. The import never calls
+ * back into this program, and it does not return when the host retires this
+ * thread. Nonzero only for flags this glue never sets.
+ */
+#include "kandelo-syscall-submit.h"
+__attribute__((import_module(KANDELO_SYSCALL_SUBMIT_MODULE),
+               import_name(KANDELO_SYSCALL_SUBMIT_IMPORT)))
+extern int32_t __kandelo_syscall_submit_v1(void *channel, int32_t flags,
+                                           int32_t reserved);
+#else
+/*
+ * wasm64 still waits on the channel itself, until a memory64 submit module
+ * exists.
+ *
  * [RUNTIME-WORKAROUND: JSC-BLOCKED-WAIT-GC-STARVATION] Heap safepoint for
  * engines that may keep a blocked thread's heap access.
  *
@@ -649,7 +670,8 @@ _Noreturn void kernel_exit(int32_t status);
  * value when its engine needs no safepoints. The first bound applies before
  * the host has answered; after a negative answer every wait in this image is
  * unbounded again. See docs/browser-support.md, "JavaScriptCore garbage
- * collection and blocked workers".
+ * collection and blocked workers". The wasm32 submit module applies the
+ * same policy.
  */
 __attribute__((import_module("kernel"), import_name("kernel_heap_safepoint")))
 int64_t kernel_heap_safepoint(void);
@@ -658,49 +680,6 @@ int64_t kernel_heap_safepoint(void);
 
 /* Shared by this image's threads; any thread may store the host's answer. */
 static int64_t heap_safepoint_bound_ns = HEAP_SAFEPOINT_FIRST_BOUND_NS;
-
-#ifdef KANDELO_DIRECT_SYSCALLS
-/*
- * Experimental in-thread kernel.
- *
- * The host passes the kernel instance this Worker owns, so the call runs the
- * kernel's handler in this thread: no channel wake, no kernel Worker. The
- * request is still the ordinary channel request written below; the kernel
- * reads it from this channel and writes the result and any caught-signal
- * record back into it. 0 means the result is in the channel. Any other
- * value means "use the channel": the kernel refused before any side effect
- * (WASM_POSIX_DIRECT_FALLBACK), or the call ended the process and the host
- * must finish termination (WASM_POSIX_DIRECT_EXITED). Hosts without a direct
- * kernel always answer WASM_POSIX_DIRECT_FALLBACK. The codes and the offered
- * syscalls come from wasm_posix_shared::direct_entry via abi_constants.h.
- *
- * Built only with -DKANDELO_DIRECT_SYSCALLS: the default sysroot does not
- * import this, so existing hosts and artifacts are unaffected.
- */
-__attribute__((import_module("kernel"), import_name("kernel_direct_syscall")))
-int32_t kernel_direct_syscall(uint64_t chan);
-
-/* The call ended this process (a default signal action). The kernel Worker
- * runs termination; this thread must not run guest code again. Park on the
- * idle channel until the host retires it (any status change), then trap out
- * of Wasm, as a retired channel wait does. */
-_Noreturn static void kandelo_direct_park_exited(void)
-{
-    int64_t bound = __atomic_load_n(&heap_safepoint_bound_ns, __ATOMIC_RELAXED);
-    for (;;) {
-        uintptr_t addr;
-        __asm__ volatile("global.get __channel_base\n" "local.set %0" : "=r"(addr));
-        int32_t *status = (int32_t *)(uintptr_t)(addr + CH_STATUS);
-        if (__c11_atomic_load((_Atomic int32_t *)status, __ATOMIC_SEQ_CST) != CH_IDLE)
-            __builtin_trap();
-        /* [RUNTIME-WORKAROUND: JSC-BLOCKED-WAIT-GC-STARVATION] bounded, as
-         * the channel wait is. */
-        if (__builtin_wasm_memory_atomic_wait32(status, CH_IDLE, bound > 0 ? bound : -1) == 2) {
-            bound = kernel_heap_safepoint();
-            __atomic_store_n(&heap_safepoint_bound_ns, bound, __ATOMIC_RELAXED);
-        }
-    }
-}
 #endif
 
 /*
@@ -2053,18 +2032,11 @@ restart_wait_syscall:
     }
     *(uint32_t *)(uintptr_t)(base + CH_REQUEST_FLAGS) = request_flags;
 
-#ifdef KANDELO_DIRECT_SYSCALLS
-    {
-        int32_t direct = wasm_posix_direct_entry_offered((uint32_t)n)
-            ? kernel_direct_syscall((uint64_t)get_channel_base())
-            : WASM_POSIX_DIRECT_FALLBACK;
-        if (direct == WASM_POSIX_DIRECT_EXITED)
-            kandelo_direct_park_exited();
-        /* The result is already in the channel: skip the channel round trip. */
-        if (direct == WASM_POSIX_DIRECT_DONE)
-            goto direct_done;
-    }
-#endif
+#if defined(__wasm32__)
+    if (__kandelo_syscall_submit_v1((void *)get_channel_base(), 0, 0) != 0)
+        __builtin_trap();
+    base = get_channel_base();
+#else
     /* Set status to PENDING and wake the kernel worker.
      * Use inline asm to read __channel_base directly from the wasm global,
      * bypassing any shadow stack spills that might be corrupted. */
@@ -2117,20 +2089,17 @@ restart_wait_syscall:
     /* Read result — re-read base from global for safety */
     base = get_channel_base();
 
-    /* Host-driven thread reclamation (execve-abandon / fork-replay /
-     * spawn-rollback): the pump published TEARDOWN + notified us precisely
-     * to unwind this thread WITHOUT resuming the (now-doomed or superseded)
-     * image. Do not read results or return to the caller. Trap so wasmtime
-     * unwinds the stack and the host OS thread exits, dropping its Store +
-     * SharedMemory. Inert until a host reclaims a channel: no pump writes
-     * CH_TEARDOWN today. */
+    /* TEARDOWN means the host wants this thread unwound without resuming
+     * the image: the native host (crates/host-native) publishes it when a
+     * syscall ended the process. Do not read results or return to the
+     * caller. Trap so the engine unwinds the stack and the host thread
+     * exits, dropping its store and memory. The wasm32 submit module
+     * (crates/syscall-submit) does the same. */
     if (__c11_atomic_load((_Atomic int32_t *)(uintptr_t)(base + CH_STATUS),
             __ATOMIC_SEQ_CST) == CH_TEARDOWN) {
         __builtin_trap();
     }
 
-#ifdef KANDELO_DIRECT_SYSCALLS
-direct_done:
 #endif
     result = (long)*(int64_t *)(uintptr_t)(base + CH_RETURN);
     err = *(int32_t *)(uintptr_t)(base + CH_ERRNO);

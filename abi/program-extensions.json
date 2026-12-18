@@ -528,6 +528,22 @@
     },
     {
       "errors": {
+        "INVALID_ARGUMENT": -22
+      },
+      "kind": "function",
+      "module": "kandelo.syscall-submit.v1",
+      "name": "__kandelo_syscall_submit_v1",
+      "params": [
+        "pointer",
+        "i32",
+        "i32"
+      ],
+      "results": [
+        "i32"
+      ]
+    },
+    {
+      "errors": {
         "ACCESS_DENIED": -13,
         "BAD_DESCRIPTOR": -9,
         "BUSY": -16,
