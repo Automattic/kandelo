@@ -151,7 +151,7 @@ fn read_link(path: &str) -> Result<String, String> {
         .map_err(|_| format!("{path}: symlink target is not UTF-8"))
 }
 
-fn child_names(path: &str) -> Result<Vec<String>, String> {
+pub(super) fn child_names(path: &str) -> Result<Vec<String>, String> {
     let handle =
         rootfs::opendir(path.as_bytes()).map_err(|error| format!("opendir {path}: {error:?}"))?;
     let mut names = Vec::new();

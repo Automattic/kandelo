@@ -8,9 +8,9 @@
 # Dockerfile installs it FROM this image. See
 # docs/plans/2026-12-10-kandelo-ci-container-design.md.
 #
-# Build it with images/ci-base/build-ci-base-image.sh, which prepares the
-# guest image (the `guest` build context) and runs `docker buildx build`
-# from the repository root.
+# Build it with images/ci-base/build-ci-base-image.sh, which composes the
+# guest image (the `guest` build context) with the Rust image builder and
+# runs `docker buildx build` from the repository root.
 
 ARG NIX_IMAGE=nixos/nix:2.36.0@sha256:746280551ddc1c72177d1a597c05eacac86dfaa18d5d649bf86411278bcd5470
 ARG DEBIAN_IMAGE=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0

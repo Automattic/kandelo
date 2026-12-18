@@ -414,6 +414,7 @@ fn build_shell(
             resolver_handoffs: true,
             reuse_inherited: true,
             inherited_manifest: Some(&repo.join("images/rootfs/packages.kandelo-manifest")),
+            materialize_lazy: None,
         },
         compose::Export {
             capacity: None,

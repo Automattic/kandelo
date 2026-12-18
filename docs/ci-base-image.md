@@ -16,10 +16,22 @@ images/ci-base/build-ci-base-image.sh                          # this machine's 
 images/ci-base/build-ci-base-image.sh --platform linux/amd64   # GitHub's runners
 ```
 
-The script composes the guest image with `./run.sh partial shell ...`,
-prepares it with `images/ci-base/prepare-guest-image.ts`, and runs
+The script builds the partial shell with `./run.sh partial shell ...`,
+composes the guest root over it with the Rust image builder, and runs
 `docker buildx build` with the prepared guest as the `guest` build
-context. The image is loaded into the local Docker daemon as
+context. Composing lays `images/ci-base/ci-base.kandelo-manifest` over the
+partial shell with `xtask vfs-image build --base ... --materialize-lazy
+local-binaries/source-only-v1`. That flag makes every lazy file the shell
+inherits resident in its own inode, keeping its owner, mode and links,
+with bytes read from the partial build's program view; runtime-core
+checks each file's and archive's SHA-256 as it does for a guest's lazy
+read, and the build fails if a resource is missing, differs, or declares
+no digest, or if anything is still lazy. `xtask vfs-image
+check-ci-base-guest` then checks the result and writes
+`guest-programs.txt`, every executable file, or symlink to one, in `/bin`,
+`/sbin`, `/usr/bin` and `/usr/sbin`, where the Dockerfile links the shim.
+The kernel is `xtask build-deps resolve kernel`'s. No guest boots while the
+image is built. The image is loaded into the local Docker daemon as
 `kandelo-ci-base:local` (`--tag` names another). The guest is the same
 for every platform, so `--guest local-binaries/ci-base/guest` reuses one
 already prepared. The script pushes nothing.
@@ -28,6 +40,16 @@ The guest has the shell's base programs, the developer SDK, git, curl,
 Ruby, Perl, tar and its compressors, and the autotools, gettext, pkgconf
 and texinfo. Every file is in the image: nothing is fetched lazily when a
 job first runs a program.
+
+The manifest also declares what the container and Homebrew rely on, each
+with its reason beside it: `/etc/homebrew/brew.env` (from
+`images/ci-base/brew.env`), a requirement that the base carry
+`/usr/lib/ruby/4.0.0/bootsnap.rb`, an empty `/.dockerenv`, and the
+`/usr/local` directories owned by the guest user. `check-ci-base-guest`
+refuses an image with a lazy file, an `/etc/os-release` without
+`ID=kandelo`, a `/bin/sh` that is not dash, or anything under `/usr/local`
+that is not a directory owned by 1000:1000, so a directory the shell adds
+there must be declared in the manifest.
 
 `/bin/sh` is dash, as on GitHub's Ubuntu runners, where Homebrew's Linux
 CI runs; Kandelo's other images keep bash. Configure scripts and make
