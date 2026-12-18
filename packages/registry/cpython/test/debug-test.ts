@@ -85,6 +85,7 @@ async function main() {
 
   const initData: CentralizedWorkerInitMessage = {
     type: "centralized_init",
+    syscallSubmit: kernelWorker.syscallSubmitModule(),
     pid,
     programBytes,
     memory,

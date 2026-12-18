@@ -733,6 +733,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
         });
         const childInitData: CentralizedWorkerInitMessage = {
           type: "centralized_init",
+          syscallSubmit: kernelWorker.syscallSubmitModule(),
           pid: childPid,
           programBytes: program.programBytes,
           programModule: program.programModule,
@@ -877,6 +878,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
 
         const childInitData: CentralizedWorkerInitMessage = {
           type: "centralized_init",
+          syscallSubmit: kernelWorker.syscallSubmitModule(),
           pid: childPid,
           programBytes: parentProgram,
           memory: childMemory,
@@ -1106,6 +1108,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
                 });
               const initData: CentralizedWorkerInitMessage = {
                 type: "centralized_init",
+                syscallSubmit: kernelWorker.syscallSubmitModule(),
                 pid: execPid,
                 programBytes: newProgramBytes,
                 programModule: newProgramModule,
@@ -1213,6 +1216,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
 
         const threadInitData: CentralizedThreadInitMessage = {
           type: "centralized_thread_init",
+          syscallSubmit: kernelWorker.syscallSubmitModule(),
           pid: clonePid,
           tid,
           programBytes: processProgramBytes.get(clonePid) ?? programBytes,
@@ -1410,6 +1414,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
   });
   const initData: CentralizedWorkerInitMessage = {
     type: "centralized_init",
+    syscallSubmit: kernelWorker.syscallSubmitModule(),
     pid,
     programBytes,
     memory,

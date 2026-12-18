@@ -7,6 +7,7 @@ import { ForkExternrefProcessOwner } from "../src/fork-externref-process-owner";
 import { ForkHostImportOwnerRuntime } from "../src/fork-host-import-runtime";
 import { computeProcessMemoryLayout, createProcessMemory } from "../src/process-memory";
 import type { CentralizedWorkerInitMessage } from "../src/worker-protocol";
+import { kernelSyscallSubmitModule } from "./support/syscall-submit-module";
 
 const helloWasm = tryResolveBinary("programs/wasm64/hello64.wasm");
 const hasBinary = !!helloWasm;
@@ -45,6 +46,7 @@ describe.skipIf(!hasBinary)("centralizedWorkerMain", () => {
     const initData: CentralizedWorkerInitMessage = {
       type: "centralized_init",
       pid: 100,
+      syscallSubmit: await kernelSyscallSubmitModule(),
       programBytes: loadProgramBytes(),
       memory,
       channelOffset,
@@ -61,6 +63,7 @@ describe.skipIf(!hasBinary)("centralizedWorkerMain", () => {
     const errorInitData: CentralizedWorkerInitMessage = {
       type: "centralized_init",
       pid: 101,
+      syscallSubmit: await kernelSyscallSubmitModule(),
       programBytes: new ArrayBuffer(0),
       memory,
       channelOffset,
@@ -112,6 +115,7 @@ describe("centralizedWorkerMain program bytes", () => {
       await centralizedWorkerMain(port as any, {
         type: "centralized_init",
         pid,
+        syscallSubmit: await kernelSyscallSubmitModule(),
         programBytes,
         memory: createProcessMemory(4, layout),
         channelOffset: layout.channelOffset,

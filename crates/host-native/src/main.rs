@@ -28,7 +28,7 @@ use wasm_posix_shared::{
         WPK_FORK_UNWIND_TAG_IMPORT_MODULE, WPK_FORK_UNWIND_TAG_IMPORT_NAME,
     },
     channel::*,
-    clock, wait_completion_wire as wait,
+    clock, direct_entry, syscall_submit, wait_completion_wire as wait,
 };
 use wasmtime::{
     Caller, Config, Engine, Extern, ExternType, FuncType, Global, GlobalType, Linker, Module,
@@ -538,13 +538,33 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
         .get_typed_func::<u32, u32>(&mut store, "kernel_alloc_scratch")?
         .call(&mut store, MIN_CHANNEL_SIZE as u32)?;
     ensure!(scratch != 0, "failed to allocate kernel channel scratch");
+    // The kernel's syscall submit module supplies the guest's
+    // `kandelo.syscall-submit.v1` import (run_guest). Compiled for the guest
+    // engine, which runs it on the guest's memory.
+    let submit_ptr = kernel
+        .get_typed_func::<(), u32>(&mut store, "kernel_syscall_submit_module32_ptr")?
+        .call(&mut store, ())?;
+    let submit_len = kernel
+        .get_typed_func::<(), u32>(&mut store, "kernel_syscall_submit_module32_len")?
+        .call(&mut store, ())?;
+    let submit_module = Module::new(
+        &guest_engine,
+        read(&kernel_mem, u64::from(submit_ptr), submit_len as usize)?,
+    )?;
 
     let guest_memory = guest_mem.clone();
     let (guest_done, guest_result) = std::sync::mpsc::channel();
     let guest_thread = thread::Builder::new()
         .stack_size(GUEST_THREAD_STACK)
         .spawn(move || {
-            let result = run_guest(&guest_engine, &guest_module, guest_memory, channel, startup);
+            let result = run_guest(
+                &guest_engine,
+                &guest_module,
+                &submit_module,
+                guest_memory,
+                channel,
+                startup,
+            );
             let _ = guest_done.send(result);
         })?;
     let bind = kernel.get_typed_func::<(u32, u32), i32>(&mut store, "kernel_set_current_tid")?;
@@ -770,6 +790,7 @@ fn startup_entry(
 fn run_guest(
     engine: &Engine,
     module: &Module,
+    submit_module: &Module,
     memory: SharedMemory,
     channel: u64,
     startup: Startup,
@@ -782,7 +803,7 @@ fn run_guest(
         },
     );
     let mut linker = Linker::new(engine);
-    linker.define(&mut store, "env", "memory", memory)?;
+    linker.define(&mut store, "env", "memory", memory.clone())?;
     link_process_objects(engine, module, &mut store, &mut linker)?;
     let base = Global::new(
         &mut store,
@@ -824,7 +845,38 @@ fn run_guest(
     // (libc/glue/channel_syscall.c). Undefined, it trapped any syscall that
     // waited 100 ms, which a loaded build machine reaches.
     linker.func_wrap("kernel", "kernel_heap_safepoint", || -> i64 { -1 })?;
-    use wasm_posix_shared::program_extensions::{clock_v1, stat_cache_v1};
+    use wasm_posix_shared::program_extensions::{clock_v1, stat_cache_v1, syscall_submit_v1};
+    // The kernel's submit module on the guest's memory. This runner has no
+    // in-thread kernel, and Wasmtime needs no heap safepoints, so the guest
+    // gets the channel export with unbounded waits; the module's host
+    // functions are defined only to instantiate it and are never called.
+    let mut submit_linker = Linker::new(engine);
+    submit_linker.define(
+        &mut store,
+        syscall_submit::MEMORY_MODULE,
+        syscall_submit::MEMORY_NAME,
+        memory.clone(),
+    )?;
+    submit_linker.func_wrap(
+        syscall_submit::HOST_MODULE,
+        syscall_submit::HOST_HEAP_SAFEPOINT,
+        || -> i64 { -1 },
+    )?;
+    submit_linker.func_wrap(
+        syscall_submit::HOST_MODULE,
+        syscall_submit::HOST_DIRECT,
+        |_channel: i64| -> i32 { direct_entry::FALLBACK },
+    )?;
+    let submit = submit_linker
+        .instantiate(&mut store, submit_module)?
+        .get_func(&mut store, syscall_submit::export(false, false))
+        .context("syscall submit module lacks its channel export")?;
+    linker.define(
+        &mut store,
+        syscall_submit_v1::MODULE,
+        syscall_submit_v1::IMPORT,
+        submit,
+    )?;
     linker.func_wrap(
         clock_v1::MODULE,
         clock_v1::IMPORT,

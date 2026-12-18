@@ -299,7 +299,10 @@ import {
   type ClipboardOfferResult,
   type GuestClipboardResult,
 } from "./clipboard";
-import { validateKernelHostAdapterManifest } from "./host-adapter-manifest";
+import {
+  readKernelSyscallSubmitModuleBytes,
+  validateKernelHostAdapterManifest,
+} from "./host-adapter-manifest";
 import {
   ABI_CONTRACT_SECTION,
   DEFAULT_KERNEL_MAX_PAGES,
@@ -3221,6 +3224,8 @@ export class CentralizedKernelWorker {
   }
   #kernelMemory: WebAssembly.Memory | null = null;
   #kernelPointerWidth: 4 | 8 = 4;
+  /** The kernel's wasm32 syscall submit module, compiled at initialization. */
+  #syscallSubmitModule: WebAssembly.Module | null = null;
   /**
    * Deferred-resource resolution: the host half of what the `/` image does not
    * carry, addressed by the URI the image recorded, and the scratch store the
@@ -7495,6 +7500,11 @@ export class CentralizedKernelWorker {
         }
         const abiVersion = abiVersionFn();
         validateKernelHostAdapterManifest(instance, this.#kernelMemory!);
+        // The kernel carries the submit module programs call to reach it
+        // (docs/program-extensions.md); compile it once for every Worker.
+        this.#syscallSubmitModule = new WebAssembly.Module(
+          readKernelSyscallSubmitModuleBytes(instance, this.#kernelMemory!),
+        );
 
         // Before anything else touches the kernel: an image builder's kernel
         // answers the wall clock and entropy from the build's seed and epoch
@@ -32455,6 +32465,18 @@ export class CentralizedKernelWorker {
       if (!this.#directOwners.delete(owner)) continue;
       release?.(owner);
     }
+  }
+
+  /**
+   * The compiled syscall submit module a process or thread Worker
+   * instantiates on its program's memory to supply the program's
+   * `kandelo.syscall-submit.v1` import (host/src/syscall-submit.ts).
+   */
+  syscallSubmitModule(): WebAssembly.Module {
+    if (this.#syscallSubmitModule === null) {
+      throw new Error("syscall submit module requested before kernel initialization");
+    }
+    return this.#syscallSubmitModule;
   }
 
   /**

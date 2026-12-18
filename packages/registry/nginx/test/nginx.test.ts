@@ -185,6 +185,7 @@ describe.skipIf(!nginxWasmPath)(
 
             const childInitData: CentralizedWorkerInitMessage = {
               type: "centralized_init",
+              syscallSubmit: kw.syscallSubmitModule(),
               pid: childPid,
               programBytes,
               memory: childMemory,
@@ -279,6 +280,7 @@ describe.skipIf(!nginxWasmPath)(
 
       const initData: CentralizedWorkerInitMessage = {
         type: "centralized_init",
+        syscallSubmit: kw.syscallSubmitModule(),
         pid: masterPid,
         programBytes,
         memory,

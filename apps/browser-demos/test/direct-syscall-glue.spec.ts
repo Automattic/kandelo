@@ -9,9 +9,9 @@ import { directEntryKernel } from "../../../host/test/support/direct-entry-kerne
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures } from "./support/browser-memory-boundary";
 
-// The browser half of host/test/direct-syscall-glue.test.ts: a program built
-// with `--kandelo-direct-syscalls` runs its eligible syscalls in its own
-// Worker on a direct-entry kernel, and runs unchanged on an ordinary kernel.
+// The browser half of host/test/direct-syscall-glue.test.ts: an SDK program
+// runs its eligible syscalls in its own Worker on a direct-entry kernel, and
+// runs unchanged on an ordinary kernel.
 const probe = new URL("../../../host/test/fixtures/direct-syscall-probe.c", import.meta.url);
 const threadsProbe = new URL("../../../host/test/fixtures/direct-syscall-threads.c", import.meta.url);
 const cputimeProbe = new URL("../../../host/test/fixtures/direct-syscall-cputime.c", import.meta.url);
@@ -24,9 +24,9 @@ test.use({ serviceWorkers: "block" });
 test.beforeAll(() => {
   test.setTimeout(600_000);
   directKernel = directEntryKernel();
-  fixture = compileSdkFixture(probe, ["--kandelo-direct-syscalls"]);
-  threads = compileSdkFixture(threadsProbe, ["-pthread", "--kandelo-direct-syscalls"]);
-  cputime = compileSdkFixture(cputimeProbe, ["-pthread", "--kandelo-direct-syscalls"]);
+  fixture = compileSdkFixture(probe);
+  threads = compileSdkFixture(threadsProbe, ["-pthread"]);
+  cputime = compileSdkFixture(cputimeProbe, ["-pthread"]);
 });
 test.afterAll(() => {
   fixture?.cleanup();
@@ -40,7 +40,7 @@ function counted(counts: DirectSyscallCount[] | null, nr: number): DirectSyscall
 
 for (const program of ["single-threaded", "threaded", "cputime"] as const)
 for (const kind of ["direct-entry", "ordinary"] as const) {
-  test(`a ${program} direct-glue program on a ${kind} kernel`, async ({ page, baseURL }) => {
+  test(`a ${program} program on a ${kind} kernel`, async ({ page, baseURL }) => {
     test.setTimeout(120_000);
     const kernelBytes = kind === "direct-entry" ? directKernel : readFileSync(resolveBinary("kernel.wasm"));
     const image = KandeloImageFs.create();

@@ -1,17 +1,19 @@
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ABI_SYSCALLS } from "../src/generated/abi";
+import { SYSCALL_SUBMIT_IMPORT, SYSCALL_SUBMIT_MODULE } from "../src/generated/program-extensions";
 import type { DirectSyscallCount } from "../src/kernel-protocol-shared";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 import { directEntryKernel } from "./support/direct-entry-kernel";
 
-// A program built with `--kandelo-direct-syscalls` offers each eligible
-// syscall to the in-thread kernel (docs/in-thread-kernel.md) before the
-// channel. This runs one through the normal SDK, libc glue, Node host and a
-// direct-entry kernel, and checks the kernel's own counters: the calls the
-// program makes ran in its Worker, and the results are the ones the channel
-// path gives. On an ordinary kernel the same program must run unchanged.
+// Every SDK program hands its requests to `kandelo.syscall-submit.v1`, and on
+// a direct-entry kernel the host's submit module offers each eligible syscall
+// to the Worker's in-thread kernel (docs/in-thread-kernel.md) before the
+// channel. This runs a program through the normal SDK, libc glue, Node host
+// and a direct-entry kernel, and checks the kernel's own counters: the calls
+// the program makes ran in its Worker, and the results are the ones the
+// channel path gives. On an ordinary kernel the same program runs unchanged.
 // apps/browser-demos/test/direct-syscall-glue.spec.ts runs it in browsers.
 const probe = new URL("./fixtures/direct-syscall-probe.c", import.meta.url);
 const threadsProbe = new URL("./fixtures/direct-syscall-threads.c", import.meta.url);
@@ -19,7 +21,6 @@ const cputimeProbe = new URL("./fixtures/direct-syscall-cputime.c", import.meta.
 
 let directKernel: Uint8Array;
 let direct: ReturnType<typeof compileSdkFixture>;
-let plain: ReturnType<typeof compileSdkFixture>;
 let threads: ReturnType<typeof compileSdkFixture>;
 let cputime: ReturnType<typeof compileSdkFixture>;
 let execWhileThreadRuns: ReturnType<typeof compileSdkFixture>;
@@ -31,13 +32,12 @@ function counted(counts: DirectSyscallCount[] | null | undefined, nr: number): D
 
 beforeAll(() => {
   directKernel = directEntryKernel();
-  direct = compileSdkFixture(probe, ["--kandelo-direct-syscalls"]);
-  plain = compileSdkFixture(probe);
-  threads = compileSdkFixture(threadsProbe, ["-pthread", "--kandelo-direct-syscalls"]);
-  cputime = compileSdkFixture(cputimeProbe, ["-pthread", "--kandelo-direct-syscalls"]);
+  direct = compileSdkFixture(probe);
+  threads = compileSdkFixture(threadsProbe, ["-pthread"]);
+  cputime = compileSdkFixture(cputimeProbe, ["-pthread"]);
   const program = (name: string) => compileSdkFixture(
     new URL(`../../programs/${name}.c`, import.meta.url),
-    ["-pthread", "--kandelo-direct-syscalls"],
+    ["-pthread"],
     { forkInstrument: true },
   );
   execWhileThreadRuns = program("exec-while-thread-runs");
@@ -46,19 +46,19 @@ beforeAll(() => {
 
 afterAll(() => {
   direct?.cleanup();
-  plain?.cleanup();
   threads?.cleanup();
   cputime?.cleanup();
   execWhileThreadRuns?.cleanup();
   execChild?.cleanup();
 });
 
-describe("libc's direct syscall glue", () => {
-  it("imports the direct entry only when built with --kandelo-direct-syscalls", () => {
-    const imports = (path: string) => WebAssembly.Module.imports(new WebAssembly.Module(readFileSync(path)))
-      .filter(entry => entry.module === "kernel" && entry.name === "kernel_direct_syscall");
-    expect(imports(direct.programPath)).toHaveLength(1);
-    expect(imports(plain.programPath)).toHaveLength(0);
+describe("the in-thread kernel behind kandelo.syscall-submit.v1", () => {
+  it("leaves the transport to the host: the program imports submit, not the kernel entry", () => {
+    const imports = WebAssembly.Module.imports(new WebAssembly.Module(readFileSync(direct.programPath)));
+    expect(imports.filter(entry => entry.module === SYSCALL_SUBMIT_MODULE))
+      .toEqual([{ module: SYSCALL_SUBMIT_MODULE, name: SYSCALL_SUBMIT_IMPORT, kind: "function" }]);
+    expect(imports.filter(entry => entry.module === "kernel"
+      && (entry.name === "kernel_direct_syscall" || entry.name === "kernel_heap_safepoint"))).toEqual([]);
   });
 
   it("runs eligible syscalls in the process Worker on a direct-entry kernel", async () => {
@@ -143,17 +143,6 @@ describe("libc's direct syscall glue", () => {
     expect(result.stdout, JSON.stringify({ exitCode: result.exitCode, stderr: result.stderr, diagnostics: result.hostDiagnostics })).toBe("ok\n");
     expect(result.exitCode).toBe(0);
     expect(result.directSyscallCounts).toBeNull();
-  });
-
-  it("leaves a program without the glue on the channel path", async () => {
-    const result = await runCentralizedProgram({
-      programPath: plain.programPath,
-      kernelWasmBytes: directKernel,
-      captureDirectSyscallCounts: true,
-    });
-    expect(result.stdout, JSON.stringify({ exitCode: result.exitCode, stderr: result.stderr, diagnostics: result.hostDiagnostics })).toBe("ok\n");
-    expect(result.exitCode).toBe(0);
-    expect(result.directSyscallCounts ?? []).toEqual([]);
   });
 
   it("runs pthread Workers' eligible syscalls in their own kernel instances", async () => {

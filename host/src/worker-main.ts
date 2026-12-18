@@ -2,6 +2,7 @@ import { processMetadataBytes, type ProcessMetadataEntry } from "./process-metad
 import { ProcessImportFailures } from "./process-import-failure";
 import { beginProcessWorkerExecution, isProcessWorkerStartupCanceled } from "./worker-quiescence";
 import { attachDirectKernel, directSyscallUnavailable, type DirectKernel } from "./direct/direct-kernel-instance";
+import { syscallSubmitImports } from "./syscall-submit";
 import { GROUPED_WORKER_EXTENSIONS } from './program-extensions';
 /**
  * Kernel worker entry points.
@@ -3811,6 +3812,16 @@ export async function centralizedWorkerMain(
       (kernelImports as Record<string, unknown>).kernel_direct_syscall = directKernel.syscall;
       directKernelForFaults = directKernel;
     }
+    // The program's `kandelo.syscall-submit.v1` import: the kernel's submit
+    // module on this memory, trying the direct kernel first when there is
+    // one (host/src/syscall-submit.ts).
+    const submitImports = syscallSubmitImports(module, {
+      module: initData.syscallSubmit,
+      memory,
+      ptrWidth,
+      direct: directKernel?.syscall,
+      groupedWait32: grouped?.wait32,
+    });
 
     // Check if the module has complete wpk_fork_* instrumentation exports,
     // and reject stale legacy fork artifacts before they can run.
@@ -4663,6 +4674,7 @@ export async function centralizedWorkerMain(
         {
           ...dlopenSupport.extensionImports,
           ...processContinuation.forkTablesImports(),
+          ...submitImports,
         },
       );
       const routedImportObject = processHostImportRuntime.routeImportObject(
@@ -5078,7 +5090,7 @@ export async function centralizedWorkerMain(
           } satisfies WorkerToHostMessage);
         },
         undefined,
-        dlopenSupport.extensionImports,
+        { ...dlopenSupport.extensionImports, ...submitImports },
       );
       if (!beginProcessWorkerExecution(startupPermit)) return;
       const instance = await WebAssembly.instantiate(module, grouped ? grouped.imports(importObject, channelOffset, importFailures) : importObject);
@@ -6430,6 +6442,13 @@ export async function centralizedThreadWorkerMain(
     if (threadDirectKernel) {
       (kernelImports as Record<string, unknown>).kernel_direct_syscall = threadDirectKernel.syscall;
     }
+    const threadSubmitImports = syscallSubmitImports(module, {
+      module: initData.syscallSubmit,
+      memory,
+      ptrWidth,
+      direct: threadDirectKernel?.syscall,
+      groupedWait32: grouped?.wait32,
+    });
     // pthread_exit leaves through kernel_exit, whose SYS_EXIT retires this
     // thread's channel: unmap its side-module TLS blocks first. A normal
     // return does the same before sendThreadExit below.
@@ -6673,6 +6692,7 @@ export async function centralizedThreadWorkerMain(
       {
         ...threadDlopenSupport.extensionImports,
         ...threadCoordinator?.forkTablesImports(),
+        ...threadSubmitImports,
       },
     );
     const routedThreadImportObject = threadHostImportRuntime

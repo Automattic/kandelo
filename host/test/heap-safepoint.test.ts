@@ -3,13 +3,15 @@
  * `vitest`) and JavaScriptCore (Bun, via `npm run test:teardown:bun`).
  *
  * JavaScriptCore is suspected (not confirmed) to keep a blocked worker's
- * heap access, so the syscall glue bounds each wait and calls
- * kernel.kernel_heap_safepoint after a timeout.
- * Under Node the host answers with an unbounded wait after the first
- * timeout; under Bun it keeps answering 100 ms, so the fixture's blocking
- * syscalls pass through several safepoints. Both must return the kernel's
- * result unchanged. See docs/browser-support.md, "JavaScriptCore garbage
- * collection and blocked workers".
+ * heap access, so a blocked system call waits in bounded steps and calls a
+ * heap safepoint after each timeout. A wasm32 program's waits run in the
+ * syscall submit module, whose bounded exports the host selects only on
+ * JavaScriptCore; wasm64 glue and programs built before the submit module
+ * call kernel.kernel_heap_safepoint themselves.
+ * Under Node the fixture gets the unbounded export; under Bun its blocking
+ * syscalls pass through several 100 ms safepoints. Both must return the
+ * kernel's result unchanged. See docs/browser-support.md, "JavaScriptCore
+ * garbage collection and blocked workers".
  */
 import { describe, expect, it } from "vitest";
 import { fileURLToPath } from "node:url";

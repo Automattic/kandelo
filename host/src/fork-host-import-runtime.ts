@@ -1,3 +1,4 @@
+import { isSyscallSubmitModuleExport } from "./syscall-submit";
 import { isForkExceptionReraiseImport } from "./fork-exception-provider";
 import type { TrapImportFailure } from "./process-import-failure";
 import {
@@ -457,6 +458,12 @@ export class ForkHostImportWorkerRuntime {
       // A JavaScript wrapper would move every GC reference across the
       // embedding boundary, which the table form never did. They run no host
       // code, so there is no host exception to normalize.
+      return localImplementation;
+    }
+    if (isSyscallSubmitModuleExport(localImplementation)) {
+      // WHY: as for the transit functions above. The syscall submit module
+      // (host/src/syscall-submit.ts) is Wasm that runs no host code, and it
+      // carries every syscall: a wrapper would put JavaScript on that path.
       return localImplementation;
     }
     if (signatureRequiresDirectWasmBoundary(imported.signature)) {
