@@ -36,27 +36,20 @@ node_wasm="$NODE_DIR/node.wasm"
 [ -f "$AMARO_DIR/lib/libnode-amaro.so" ] || fail "native Amaro dependency is missing"
 [ -f "$UNDICI_DIR/lib/libnode-undici-llhttp.so" ] || fail "native Undici parser dependency is missing"
 
-# Run the ZIP staging through the repo-locked tsx (never `npx`, which
-# would download a fresh tsx and fail offline). Point TMPDIR at a short /tmp
-# scratch dir so tsx's IPC socket path stays under the macOS unix-socket limit.
-DECLARED_TOOL_PATH="${KANDELO_DEV_SHELL_TOOL_PATH:-$PATH}"
-NODE_BIN="$(PATH="$DECLARED_TOOL_PATH" type -P node || true)"
-[ -n "$NODE_BIN" ] || fail "node is not available from KANDELO_DEV_SHELL_TOOL_PATH"
-TSX_CLI="$REPO_ROOT/node_modules/tsx/dist/cli.mjs"
-[ -f "$TSX_CLI" ] || fail "locked tsx CLI not found at $TSX_CLI"
-TSX_TMP="$(mktemp -d /tmp/kandelo-node.XXXXXX)"
-trap 'rm -rf -- "$TSX_TMP"' EXIT
+: "${WASM_POSIX_XTASK_BIN:?the Node bundle requires resolver-supplied xtask}"
 
 interpreter="$WORK_DIR/spidermonkey-node.wasm.zst"
 native_archive="$WORK_DIR/node-native.zip"
 npm_archive="$WORK_DIR/npm.zip"
+staged="$WORK_DIR/node-archives"
 zstd -q -f -9 -o "$interpreter" "$node_wasm"
-TMPDIR="$TSX_TMP" PATH="$DECLARED_TOOL_PATH" \
-    "$NODE_BIN" "$TSX_CLI" \
-    "$REPO_ROOT/images/vfs/scripts/build-node-zip.ts" \
-    "$SOURCE_DIR/deps/npm" "$native_archive" "$npm_archive" \
+rm -rf -- "$staged"
+"$WASM_POSIX_XTASK_BIN" vfs-image stage-node-archives \
+    "$SOURCE_DIR/deps/npm" "$staged" \
     "$AMARO_DIR/lib/libnode-amaro.so" "$AMARO_DIR/lib/libnode-amaro-shared.wasm" \
     "$UNDICI_DIR/lib/libnode-undici-llhttp.so" "$UNDICI_DIR/lib/libnode-undici-llhttp-shared.wasm"
+bash "$REPO_ROOT/images/vfs/scripts/create-deterministic-zip.sh" "$staged/native" "$native_archive"
+bash "$REPO_ROOT/images/vfs/scripts/create-deterministic-zip.sh" "$staged/npm" "$npm_archive"
 
 export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
 export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled
