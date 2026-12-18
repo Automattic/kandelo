@@ -54,48 +54,26 @@ function parseTracked(source: string, label: string): KandeloDemoConfig {
 }
 
 /**
- * Mirror of the shell build's demo composition
- * (tools/xtask/src/vfs_image_build/shell_demo.rs): the shell image is
- * the one COMPOSED image, so no single tracked file's bytes are its
- * `/etc/kandelo/demo.json`. The property that holds instead is deterministic
- * re-derivation — the overlay may only declare `version` and `profiles`, and
- * a profile it shares with the base must match the base structurally.
- *
- * The builder is the authority; this is the listing's copy of the same pure
- * function, and it applies the same two rules so a drifting overlay fails
- * here as well as there.
+ * The shell's listing identities: the base document with the profiles the
+ * overlay adds. The shell image is the one COMPOSED image, so no single
+ * tracked file is its `/etc/kandelo/demo.json`. The shell build
+ * (tools/xtask/src/vfs_image_build/shell_demo.rs) is the only authority on
+ * how the two compose and refuses an overlay that breaks its rules; the
+ * listing only needs each profile's identity, so it takes the union and
+ * leaves enforcement to the build.
  */
-function composeShellDemoConfig(
+function shellListingConfig(
   base: KandeloDemoConfig,
   overlay: KandeloDemoConfig,
 ): KandeloDemoConfig {
-  const strayOverlayKeys = Object.keys(overlay)
-    .filter((key) => key !== "version" && key !== "profiles")
-    .sort();
-  if (strayOverlayKeys.length > 0) {
-    throw new Error(
-      "source-rootfs demo profile overlay must contain only named profiles, "
-        + `but declares: ${strayOverlayKeys.join(", ")}`,
-    );
+  // The base's profiles in their order, then the ones the overlay adds.
+  const profiles = { ...(base.profiles ?? {}) };
+  for (const [id, profile] of Object.entries(overlay.profiles ?? {})) {
+    if (!Object.hasOwn(profiles, id)) profiles[id] = profile;
   }
-  const baseProfiles = base.profiles ?? {};
-  const overlayProfiles = overlay.profiles ?? {};
-  const profiles = { ...baseProfiles };
-  for (const [profileId, overlayProfile] of Object.entries(overlayProfiles)) {
-    const existing = baseProfiles[profileId];
-    if (existing !== undefined) {
-      if (JSON.stringify(existing) !== JSON.stringify(overlayProfile)) {
-        throw new Error(
-          `source-rootfs demo profile overlay drifts from base profile ${profileId}`,
-        );
-      }
-      continue;
-    }
-    profiles[profileId] = overlayProfile;
-  }
-  const composed: KandeloDemoConfig = { ...base, profiles };
-  validateKandeloDemoConfig(composed);
-  return composed;
+  const listing: KandeloDemoConfig = { ...base, profiles };
+  validateKandeloDemoConfig(listing);
+  return listing;
 }
 
 /**
@@ -110,7 +88,7 @@ export const TRACKED_DEMO_CONFIG_BY_PRODUCT: Readonly<
   "browser-web-stack": parseTracked(webStackSource, "web-stack-vfs/demo.json"),
   "browser-wordpress-family": parseTracked(wordpressFamilySource, "wordpress-family-vfs/demo.json"),
   "browser-redis": parseTracked(redisDemoSource, "redis-demo.json"),
-  "browser-main-shell": composeShellDemoConfig(
+  "browser-main-shell": shellListingConfig(
     parseTracked(shellDemoSource, "source-rootfs-shell-demo.json"),
     parseTracked(
       shellDemoProfilesSource,
