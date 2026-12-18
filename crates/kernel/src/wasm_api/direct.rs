@@ -561,7 +561,18 @@ pub extern "C" fn kernel_direct_doorbell_addr() -> usize {
     &DOORBELL as *const AtomicU32 as usize
 }
 
-/// Address of the kernel lock's state word (diagnostics).
+/// The kernel Worker calls this, without the lock, before it waits for a
+/// busy kernel lock to be released (after [`kernel_direct_bkl_try_enter`]
+/// failed). Marks a held lock contended so the holder's release wakes the
+/// Worker at once. Returns the state word value to wait on, or 0 when the
+/// lock is already free.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_direct_bkl_prepare_wait() -> u32 {
+    BKL.prepare_to_observe()
+}
+
+/// Address of the kernel lock's state word, which the kernel Worker waits
+/// on (see [`kernel_direct_bkl_prepare_wait`]).
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_direct_bkl_addr() -> usize {
     BKL.state_word() as *const AtomicU32 as usize

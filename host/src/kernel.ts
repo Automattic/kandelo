@@ -1657,10 +1657,12 @@ export class WasmPosixKernel {
         const setInterest = rawExports.kernel_direct_set_host_interest as ((v: number) => void) | undefined;
         const tryEnter = rawExports.kernel_direct_bkl_try_enter as (() => number) | undefined;
         const lockAddress = rawExports.kernel_direct_bkl_addr as (() => number) | undefined;
-        // Resolves when the lock word changes, or after 2 ms: an unlock that
-        // had no sleeping waiter does not notify, so the timeout is the
-        // retry tick while a process Worker holds the lock.
-        const waitForRelease = lockAddress
+        const prepareWait = rawExports.kernel_direct_bkl_prepare_wait as (() => number) | undefined;
+        // Resolves when the holder releases the lock. prepareWait marks a
+        // held lock contended, so the release wakes this wait at once (a
+        // release of an uncontended lock wakes no one); it returns 0 when
+        // the lock is already free. The 2 ms timeout is only a backstop.
+        const waitForRelease = lockAddress && prepareWait
           ? (): Promise<void> => {
             const memory = this.#memory;
             if (memory === null) return Promise.resolve();
@@ -1668,8 +1670,10 @@ export class WasmPosixKernel {
             if (address % 4 !== 0 || address + 4 > memory.buffer.byteLength) {
               throw new Error(`kernel lock address ${address} is outside kernel memory`);
             }
+            const expected = prepareWait();
+            if (expected === 0) return Promise.resolve();
             const word = new Int32Array(memory.buffer, address, 1);
-            const waited = Atomics.waitAsync(word, 0, Atomics.load(word, 0), 2);
+            const waited = Atomics.waitAsync(word, 0, expected, 2);
             return waited.async ? waited.value.then(() => undefined) : Promise.resolve();
           }
           : undefined;

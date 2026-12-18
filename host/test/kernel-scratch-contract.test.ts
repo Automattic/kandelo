@@ -743,6 +743,11 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     why: "kernel_direct_bkl_exit is ()->(): the kernel Worker releases one level of the kernel lock at the end of its kernel entry. No pointer or scratch authority crosses the call.",
   },
   {
+    key: "host/src/kernel.ts::WasmPosixKernel.init::kernel-export-direct-use::prepareWait()",
+    disposition: "kernel-control",
+    why: "kernel_direct_bkl_prepare_wait is ()->i32, called without the lock before waitForRelease waits: Rust marks a held lock contended, so its release wakes the wait, and returns the state word value to wait on, or 0 when the lock is free. No pointer or scratch authority crosses the call.",
+  },
+  {
     key: "host/src/kernel.ts::WasmPosixKernel.init::kernel-export-direct-use::lockAddress()",
     disposition: "kernel-control",
     why: "kernel_direct_bkl_addr is ()->i32: the address of the kernel lock's state word. The host only range- and alignment-checks it and waits on that one word (the reviewed waitForRelease view); it never writes it.",
@@ -1572,12 +1577,12 @@ const auditAllowances: AuditAllowance[] = [
   {
     key: "host/src/kernel.ts::WasmPosixKernel.init::kernel-view::new Int32Array(memory.buffer, address, 1)",
     disposition: "kernel-read",
-    why: "With a direct-entry kernel, the kernel Worker waits for the in-thread kernel's lock to change hands instead of blocking its event loop on it. The view covers the one lock state word reported by kernel_direct_bkl_addr, alignment- and range-checked against the current buffer; it is only loaded and waited on (Atomics.waitAsync, 2 ms timeout), never written or retained past the call.",
+    why: "With a direct-entry kernel, the kernel Worker waits for the in-thread kernel's lock to be released instead of blocking its event loop on it. The view covers the one lock state word reported by kernel_direct_bkl_addr, alignment- and range-checked against the current buffer; it is only waited on (Atomics.waitAsync for the value kernel_direct_bkl_prepare_wait returned, 2 ms backstop timeout), never written from JavaScript or retained past the call.",
   },
   {
-    key: "host/src/kernel.ts::WasmPosixKernel.init::kernel-view-escape::Atomics.waitAsync(word, 0, Atomics.load(word, 0), 2)",
+    key: "host/src/kernel.ts::WasmPosixKernel.init::kernel-view-escape::Atomics.waitAsync(word, 0, expected, 2)",
     disposition: "kernel-read",
-    why: "With a direct-entry kernel, the kernel Worker waits for the in-thread kernel's lock to change hands instead of blocking its event loop on it. The view covers the one lock state word reported by kernel_direct_bkl_addr, alignment- and range-checked against the current buffer; it is only loaded and waited on (Atomics.waitAsync, 2 ms timeout), never written or retained past the call.",
+    why: "With a direct-entry kernel, the kernel Worker waits for the in-thread kernel's lock to be released instead of blocking its event loop on it. The view covers the one lock state word reported by kernel_direct_bkl_addr, alignment- and range-checked against the current buffer; it is only waited on (Atomics.waitAsync for the value kernel_direct_bkl_prepare_wait returned, 2 ms backstop timeout), never written from JavaScript or retained past the call.",
   },
   {
     key: "host/src/browser-kernel-worker-entry.ts::handleExec.startAfterCommit::kernel-memory-escape::Object.defineProperty( initialPostFailureData, \"__kandeloTestInitialPostFailure\", { enumerable: true, get: () => { throw new Error(\"injected exec Worker construction failure\"); }, }, )",
