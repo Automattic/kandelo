@@ -18,8 +18,3 @@
 
 # @section services
 /etc/services f 0644 artifact=services package=rootfs
-
-# @section syslog
-/usr/sbin d 0755
-/usr/sbin/syslogd f 0755 artifact=syslogd package=sysklogd
-/var/log d 0755

@@ -24,7 +24,7 @@ mod inherit;
 pub(crate) mod layout;
 mod lazy_state;
 pub(crate) mod node_archives;
-mod ordered_json;
+pub(crate) mod ordered_json;
 pub(crate) mod perl_source;
 mod resolver_inputs;
 pub(crate) mod rootfs_packages;
