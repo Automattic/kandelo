@@ -15,15 +15,7 @@ import {
   type ResolvedDirectProgramPackageArtifact,
 } from "../../../host/src/binary-resolver";
 import {
-  saveImage,
-  sourceDateEpochMilliseconds,
-  type SaveImageOptions,
-} from "./vfs-image-helpers";
-import {
   SHELL_DERIVED_IMAGE_WRITER_IO_BUDGET_BYTES,
-  SHELL_DERIVED_VFS_MIN_FREE_BYTES,
-  SHELL_DERIVED_VFS_MIN_FREE_INODES,
-  SHELL_DERIVED_VFS_PROFILE_MAX_BYTES,
 } from "../../../web-libs/kandelo-session/src/vfs-capacity";
 import {
   EXPERIMENTAL_TERMINAL_SESSION_PATH,
@@ -34,9 +26,6 @@ export const PACKAGE_ROOTFS_SHELL_COMPOSITION = {
   schema: 1,
   kind: "package-rootfs-shell",
 } as const;
-
-const SHELL_DERIVED_CREATED_BY =
-  "images/vfs/scripts/savePackageShellDerivedVfsImage";
 
 export function createShellDerivedImageFilesystem(): KandeloImageFs {
   const fs = KandeloImageFs.create();
@@ -182,105 +171,6 @@ export function saveShellDerivedBuildGuestSnapshot(
   return fs.saveImage();
 }
 
-export function saveShellDerivedVfsImage(
-  fs: KandeloImageFs,
-  outFile: string,
-  options: Omit<
-    SaveImageOptions,
-    "headroom" | "expectedMaxByteLength" | "metadata"
-  > & { expectedMaxByteLength?: number } = {},
-): Promise<Uint8Array> {
-  const {
-    expectedMaxByteLength = SHELL_DERIVED_VFS_PROFILE_MAX_BYTES,
-    kernelAbi: requestedKernelAbi,
-    normalizeTimestampsMs =
-      sourceDateEpochMilliseconds(process.env.SOURCE_DATE_EPOCH),
-    ...saveOptions
-  } = options;
-  if (
-    expectedMaxByteLength !== SHELL_DERIVED_VFS_PROFILE_MAX_BYTES &&
-    (
-      !Number.isSafeInteger(expectedMaxByteLength) ||
-      expectedMaxByteLength <= SHELL_DERIVED_VFS_PROFILE_MAX_BYTES
-    )
-  ) {
-    throw new Error(
-      `${outFile} expectedMaxByteLength must use the standard ` +
-        `${SHELL_DERIVED_VFS_PROFILE_MAX_BYTES}-byte product profile or ` +
-        "an explicitly reviewed, strictly larger profile",
-    );
-  }
-
-  const inherited = requirePackageShellMetadata(
-    fs.getImageMetadata(),
-    outFile,
-  );
-  const kernelAbi = inherited.kernelAbi as number;
-  if (requestedKernelAbi !== undefined && requestedKernelAbi !== kernelAbi) {
-    throw new Error(
-      `${outFile} cannot replace inherited kernel ABI ${kernelAbi} ` +
-        `with ABI ${requestedKernelAbi}`,
-    );
-  }
-  validateExperimentalTerminalSession(fs);
-  const baseImage = requiredBaseImage(inherited, kernelAbi);
-  const abiSnapshotSha256 = inherited.abiSnapshotSha256;
-  if (
-    abiSnapshotSha256 !== undefined &&
-    (typeof abiSnapshotSha256 !== "string" ||
-      !/^[0-9a-f]{64}$/.test(abiSnapshotSha256))
-  ) {
-    throw new Error(`${outFile} has an invalid ABI snapshot binding`);
-  }
-
-  // An image built on a partial shell (docs/package-management.md "Partial
-  // images") is itself partial: it keeps the shell's record of what it
-  // carries, so it can never pass for one built on the canonical shell.
-  const partialSelection = inherited.partialSelection;
-  if (
-    partialSelection !== undefined &&
-    (typeof partialSelection !== "object" || partialSelection === null ||
-      (partialSelection as { schema?: unknown }).schema !== 1 ||
-      !Array.isArray((partialSelection as { packages?: unknown }).packages))
-  ) {
-    throw new Error(`${outFile} inherits an invalid partial shell selection`);
-  }
-  // Likewise an image built on a shell with optional packages added
-  // (`--with-package`) keeps that record, so it can never pass for one built
-  // on the standard shell.
-  const optionalPackages = inherited.optionalPackages;
-  if (
-    optionalPackages !== undefined &&
-    (typeof optionalPackages !== "object" || optionalPackages === null ||
-      (optionalPackages as { schema?: unknown }).schema !== 1 ||
-      !Array.isArray((optionalPackages as { packages?: unknown }).packages))
-  ) {
-    throw new Error(`${outFile} inherits an invalid optional shell package record`);
-  }
-
-  return saveImage(fs, outFile, {
-    ...saveOptions,
-    kernelAbi,
-    metadata: {
-      version: 1,
-      kernelAbi,
-      ...(abiSnapshotSha256 === undefined ? {} : { abiSnapshotSha256 }),
-      createdBy: SHELL_DERIVED_CREATED_BY,
-      capacity: { maxByteLength: expectedMaxByteLength },
-      baseImage,
-      shellComposition: PACKAGE_ROOTFS_SHELL_COMPOSITION,
-      ...(partialSelection === undefined ? {} : { partialSelection }),
-      ...(optionalPackages === undefined ? {} : { optionalPackages }),
-    },
-    normalizeTimestampsMs,
-    expectedMaxByteLength,
-    headroom: {
-      minimumFreeBytes: SHELL_DERIVED_VFS_MIN_FREE_BYTES,
-      minimumFreeInodes: SHELL_DERIVED_VFS_MIN_FREE_INODES,
-    },
-  });
-}
-
 function requirePackageShellMetadata(
   metadata: VfsImageMetadata | null,
   label: string,
@@ -295,32 +185,6 @@ function requirePackageShellMetadata(
     throw new Error(`${label} is not derived from the package shell`);
   }
   return metadata;
-}
-
-function requiredBaseImage(
-  metadata: VfsImageMetadata,
-  kernelAbi: number,
-): { sha256: string; bytes: number; kernelAbi: number } {
-  const value = metadata.baseImage;
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new Error("package shell derived image omits its direct base binding");
-  }
-  const record = value as Record<string, unknown>;
-  if (
-    typeof record.sha256 !== "string" ||
-    !/^[0-9a-f]{64}$/.test(record.sha256) ||
-    typeof record.bytes !== "number" ||
-    !Number.isSafeInteger(record.bytes) ||
-    record.bytes <= 0 ||
-    record.kernelAbi !== kernelAbi
-  ) {
-    throw new Error("package shell derived image has an invalid direct base binding");
-  }
-  return {
-    sha256: record.sha256,
-    bytes: record.bytes,
-    kernelAbi,
-  };
 }
 
 function isExactPackageShellComposition(value: unknown): boolean {

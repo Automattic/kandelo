@@ -357,10 +357,11 @@ async function withKernelSession(
  *
  * Everything seeded here is public -- anyone can rebuild it -- so nothing it
  * produces may remain a secret on a running machine. The image's first-boot
- * service replaces the WordPress keys and salts from the machine's real
- * entropy (`wordpressFirstBootSecretsService`), and the build installs with
- * public placeholder keys (`buildOnlyWordPressSecrets`). Why the image is
- * built this way rather than installed on first boot is recorded in
+ * service (`/etc/dinit.d/wordpress-secrets`, declared in the WordPress
+ * product manifests) replaces the WordPress keys and salts from the machine's
+ * real entropy, and the build installs with public placeholder keys
+ * (`buildOnlyWordPressSecrets`). Why the image is built this way rather than
+ * installed on first boot is recorded in
  * `docs/package-management.md` ("Reproducible VFS image packages").
  */
 function preinstallDeterminism(seed: number): NonNullable<NodeKernelHostOptions["imageBuildDeterminism"]> {

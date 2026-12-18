@@ -63,7 +63,7 @@ const PROBES: Record<string, string> = {
   patch: "patch --version | head -n 1",
   // The LLVM binary tools under their binutils names; each name selects the
   // tool's mode, so `ranlib`, `strip` and `addr2line` print their own usage.
-  // No plain `readelf` (see LLVM_BINARY_TOOL_SPECS).
+  // No plain `readelf` (see docs/posix-status.md).
   clang: "for t in ar ranlib nm strip objcopy objdump llvm-readelf size strings c++filt addr2line; do " +
     "\"$t\" --version | grep -q 'LLVM version' && echo \"llvm-tool-ok $t\"; done; " +
     "readlink /usr/bin/strip; command -v readelf || echo no-readelf",

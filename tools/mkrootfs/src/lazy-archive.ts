@@ -9,8 +9,6 @@ import { planLazyArchiveEntries } from "../../../host/src/vfs/lazy-archive-paths
 import type { ManifestArchive } from "./manifest.ts";
 import { requireArchiveContent, type ArchiveBundle } from "./validate.ts";
 
-export type ArtifactResolver = (artifact: string, owner?: string) => string;
-
 export interface LoadedLazyArchive extends ArchiveBundle {
   bytes: Uint8Array;
   integrity: { sha256: string; bytes: number };
@@ -19,10 +17,6 @@ export interface LoadedLazyArchive extends ArchiveBundle {
 
 export function archiveMemberPath(base: string, member: string): string {
   return `${base === "/" ? "" : base}/${member}`;
-}
-
-export function lazyArchiveArtifact(archive: ManifestArchive): string {
-  return archive.src ?? archive.url.replace(/^kandelo-lazy:/, "");
 }
 
 /** Index and hash the exact bytes that the hosts will fetch. */

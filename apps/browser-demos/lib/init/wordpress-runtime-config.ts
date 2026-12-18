@@ -94,8 +94,6 @@ export const WORDPRESS_SECRET_NAMES = [
  * and the demo's own "Log in as admin" action would stop at the question.
  * A site someone runs for real would keep the check.
  */
-export const WORDPRESS_DEMO_ADMIN_EMAIL_MU_PLUGIN_PATH =
-  "/srv/www/html/wp-content/mu-plugins/kandelo-admin-email.php";
 export const WORDPRESS_DEMO_ADMIN_EMAIL_MU_PLUGIN = `<?php
 // Kandelo demo images: the admin email is a placeholder and the install date
 // is the build's fixed epoch, so WordPress's admin email re-verification
