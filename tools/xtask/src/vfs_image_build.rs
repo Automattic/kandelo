@@ -23,6 +23,7 @@ mod image_tree;
 mod inherit;
 pub(crate) mod layout;
 mod lazy_state;
+pub(crate) mod node_archives;
 mod ordered_json;
 pub(crate) mod perl_source;
 mod resolver_inputs;
