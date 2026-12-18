@@ -82,6 +82,11 @@ it routes work through these commands. Key subcommands:
   prints the image's curated tests; `stage-stock` and `stage-results` prepare
   the stock mysql-test-run tree and the expected results the direct runners
   compare.
+- `image-family stage web-stack|wordpress-family <stage-dir> --activities
+  <json> --component <package>=<disk>...` — render the dinit services, nginx
+  configurations and service-activity files of `web-stack-vfs` or
+  `wordpress-family-vfs` from their component disks, for
+  `images/vfs/scripts/build-image-family.sh`.
 - `compute-cache-key-sha` — print one package's cache-key sha to stdout.
 - `set-build-commit` — stamp `[build].commit` in a `package.toml`.
 - `deqp-glsl-corpus <out-dir>` — stage dEQP's GLES 2 and GLES 3 shader corpora

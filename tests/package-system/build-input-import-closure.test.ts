@@ -32,14 +32,12 @@ describe("package build input import closure", () => {
       "host/src/process.ts",
       "host/src/kernel-worker.ts",
     ]) {
-      // Build guests and the legacy family builders track the host runtime.
+      // Images that run a build-time guest track the host runtime.
       expect(packagesAffectedBy(changedPath)).toEqual([
         "lamp",
         "nginx-php-vfs",
         "nginx-python-vfs",
-        "web-stack-vfs",
         "wordpress",
-        "wordpress-family-vfs",
       ]);
     }
 

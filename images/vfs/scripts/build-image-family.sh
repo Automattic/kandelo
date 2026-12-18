@@ -31,13 +31,14 @@ case "$family" in
     redis="$(component redis-vfs)"
     inputs=(--artifact "nginx-php-vfs=$base" --artifact "nginx-vfs=$static"
       --artifact "nginx-python-vfs=$python" --artifact "ruby-todo-vfs=$ruby" --artifact "redis-vfs=$redis")
-    config_inputs=("$base" "$static" "$python" "$redis")
+    components=(--component "nginx-php-vfs=$base" --component "nginx-vfs=$static"
+      --component "nginx-python-vfs=$python" --component "redis-vfs=$redis")
     ;;
   wordpress-family)
     base="$(component lamp)"
     wordpress="$(component wordpress)"
     inputs=(--artifact "wordpress=$wordpress")
-    config_inputs=("$base" "$wordpress")
+    components=(--component "lamp=$base" --component "wordpress=$wordpress")
     ;;
   *) echo "ERROR: unknown image family $family" >&2; exit 2 ;;
 esac
@@ -48,15 +49,21 @@ for program in "$control" "$syslogd"; do
 done
 
 mkdir -p -- "$(dirname "$output")"
-stage="$(mktemp -d "$(dirname "$output")/.$family-vfs.XXXXXX")"
-stage="$(realpath -- "$stage")"
-trap 'rm -rf -- "$stage"' EXIT
-node --import tsx images/vfs/scripts/stage-image-family.ts "$family" "$stage" "${config_inputs[@]}"
+work="$(mktemp -d "$(dirname "$output")/.$family-vfs.XXXXXX")"
+work="$(realpath -- "$work")"
+trap 'rm -rf -- "$work"' EXIT
+# Every file in $stage becomes an artifact of the image; the activity list
+# is an input to the stage, so it lives beside it.
+stage="$work/artifacts"
+activities="$work/activities.json"
+mkdir -- "$stage"
+node --import tsx images/vfs/scripts/image-family-browser-inputs.ts "$family" "$activities" "$stage"
+"$WASM_POSIX_XTASK_BIN" image-family stage "$family" "$stage" --activities "$activities" "${components[@]}"
 for file in "$stage"/*; do
   inputs+=(--artifact "${file##*/}=$file")
 done
 
-disk="$stage/$family-vfs.kandelo-disk"
+disk="$work/$family-vfs.kandelo-disk"
 "$WASM_POSIX_XTASK_BIN" vfs-image build "images/vfs/manifests/products/$family.kandelo-manifest#*" images/rootfs \
   --base "$base" --shell-derived --reuse-inherited --compress "${inputs[@]}" \
   --artifact "control=$(realpath -- "$control")" --artifact "syslogd=$(realpath -- "$syslogd")" -o "$disk"
