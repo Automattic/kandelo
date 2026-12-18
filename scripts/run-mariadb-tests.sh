@@ -197,6 +197,19 @@ is_expected_fail() {
     return 1
 }
 
+# The image manifest's curated selection, as the image build stages it
+# (tools/xtask/src/mariadb_test.rs). Run from the repository root.
+curated_mariadb_tests() {
+    if [ -n "${WASM_POSIX_XTASK_BIN:-}" ]; then
+        "$WASM_POSIX_XTASK_BIN" mariadb-test curated-names
+        return
+    fi
+    local host_target
+    host_target="$(rustc -vV | awk '/^host: / {print $2}')"
+    [ -n "$host_target" ] || { echo "ERROR: rustc did not report its host target" >&2; return 1; }
+    cargo run --release --locked --quiet -p xtask --target "$host_target" -- mariadb-test curated-names
+}
+
 # ── Main ──────────────────────────────────────────────────
 
 REPORT_MODE=false
@@ -248,10 +261,7 @@ if [ -z "${MARIADB_TEST_IMAGE:-}" ]; then
     if $LIST_MODE || $STOCK_MODE; then
         full_image=true
     elif [ "${#TEST_ARGS[@]}" -gt 0 ] && ! $full_image; then
-        curated_tests="$(node --import tsx --input-type=module -e '
-            import { curatedMariaDbTestNames } from "./images/vfs/scripts/mariadb-test-source-copy.ts";
-            console.log(curatedMariaDbTestNames().join("\n"));
-        ')"
+        curated_tests="$(curated_mariadb_tests)"
         for name in "${TEST_ARGS[@]}"; do
             if ! grep -Fxq -- "$name" <<< "$curated_tests"; then
                 full_image=true

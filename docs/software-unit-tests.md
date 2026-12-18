@@ -1006,6 +1006,9 @@ scripts/run-mariadb-tests.sh --stock --list main.shutdown_not_windows
 scripts/run-browser-mariadb-tests.sh --stock --list main.shutdown_not_windows
 ```
 
+`xtask mariadb-test` (`tools/xtask/src/mariadb_test.rs`) stages the image's
+tests and fixtures, the stock runners' fixture copy, and the expected results
+the direct Node runner compares, so every runner sees the same fixture edits.
 Both runners use the storage-engine, statistics, and stored-function defaults
 from the pinned upstream mysql-test-run configuration. The packaged
 `have_stat_tables.inc` applies its companion upstream option to the current

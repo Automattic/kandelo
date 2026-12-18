@@ -105,6 +105,7 @@ mod local_build;
 mod local_build_disk_guard;
 mod local_build_executor;
 mod local_build_timing;
+mod mariadb_test;
 mod package_archive_limits;
 mod package_matrix;
 mod package_source;
@@ -139,7 +140,7 @@ fn main() -> ExitCode {
         None => {
             eprintln!("usage: xtask <subcommand> [args...]");
             eprintln!(
-                "subcommands: vfs, wasm-indirect-call-report, dump-abi, check-program-env-imports, bundle-program, build-deps, compute-cache-key-sha, workspace-closure-sha, vfs-image, sort-package-matrix, partition-package-matrix, package-dependency-artifacts, package-source, php-test prepare-fixtures|stage, archive-extract-member, set-build-commit, local-build, check-determinism, bootstrap, clean, cache-gc, verify-fresh, check-rust-development, audit-fork-optimization, perf-program, test-failures, deqp-glsl-corpus, khronos-headers check|verify-upstream, runtime-workarounds check|list|run, autoconf-probes measure|update|check"
+                "subcommands: vfs, wasm-indirect-call-report, dump-abi, check-program-env-imports, bundle-program, build-deps, compute-cache-key-sha, workspace-closure-sha, vfs-image, sort-package-matrix, partition-package-matrix, package-dependency-artifacts, package-source, php-test prepare-fixtures|stage, mariadb-test stage|curated-names|stage-stock|stage-results, archive-extract-member, set-build-commit, local-build, check-determinism, bootstrap, clean, cache-gc, verify-fresh, check-rust-development, audit-fork-optimization, perf-program, test-failures, deqp-glsl-corpus, khronos-headers check|verify-upstream, runtime-workarounds check|list|run, autoconf-probes measure|update|check"
             );
             return ExitCode::from(2);
         }
@@ -183,6 +184,7 @@ fn main() -> ExitCode {
         "package-dependency-artifacts" => package_matrix::run_dependency_artifacts(rest),
         "package-source" => package_source::run(rest),
         "php-test" => php_test::run(rest),
+        "mariadb-test" => mariadb_test::run(rest),
         "archive-extract-member" => archive_extract_member::run(rest),
         "set-build-commit" => update_pkg_manifest::run(rest),
         "local-build" => local_build::run(rest),

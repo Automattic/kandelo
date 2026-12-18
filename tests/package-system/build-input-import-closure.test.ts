@@ -52,7 +52,7 @@ describe("package build input import closure", () => {
     // Builders that run TypeScript key the generated copy as well. The
     // Rust-only assemblers build and audit with xtask alone; the rootfs
     // builders still run the TypeScript binary resolver.
-    const rustOnly = ["kandelo-sdk", "mariadb-vfs"];
+    const rustOnly = ["kandelo-sdk", "mariadb-test", "mariadb-vfs"];
     expect(packagesAffectedBy("host/src/generated/abi.ts")).toEqual(
       packages.filter((name) => !rustOnly.includes(name)),
     );
