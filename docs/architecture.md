@@ -1254,9 +1254,9 @@ reason to stop the kernel worker, because every process shares it.
 `TEARDOWN` is not a syscall outcome. The host publishes it, with an
 `Atomics.notify`, to unwind a guest thread parked in the channel wait without
 letting it resume an image that is being replaced or rolled back (an
-abandoned `execve`, a fork-replay teardown, a `posix_spawn` rollback). The glue
-traps as soon as it observes the value and never reads `return_value` or
-`errno_value`.
+abandoned `execve`, a fork-replay teardown, a `posix_spawn` rollback). The
+waiter (the host's syscall submit module, or a wasm64 program's own glue)
+traps as soon as it observes the value and never returns to the program.
 
 A blocked syscall is not a status value either: the kernel answers it with
 `EAGAIN` and the host parks the channel (see "Blocking Syscalls and Retry").
@@ -1267,7 +1267,8 @@ A blocked syscall is not a status value either: the kernel answers it with
 Process Worker                          Kernel Worker (host)
 ─────────────                          ────────────────────
 1. Write syscall_number + args + request_flags
-   to channel
+   to channel; call kandelo.syscall-submit.v1
+   (steps 2-4 run in the host's submit module)
 2. Atomics.store(status, SYSCALL_READY)
 3. Atomics.notify(status)
 4. Atomics.wait(status, SYSCALL_READY)
@@ -1290,10 +1291,19 @@ Process Worker                          Kernel Worker (host)
 15. Return to caller
 ```
 
+Steps 2-4 run in the syscall submit module the kernel carries
+(`crates/syscall-submit`), which the host instantiates on the program's
+memory and passes to the program as its `kandelo.syscall-submit.v1` import
+([program extensions](program-extensions.md)). On a kernel with the
+experimental in-thread kernel, the module runs an eligible call there
+instead and skips steps 2-13 ([in-thread kernel](in-thread-kernel.md)).
+wasm64 programs, and programs linked before the extension, run steps 2-4
+in their own glue.
+
 Step 4 is a bounded wait on JavaScriptCore, a workaround for a suspected
 engine behavior (not a confirmed WebKit defect). When it times out with the
-request still pending, the glue calls the host import
-`kernel.kernel_heap_safepoint`, which allocates from JavaScript so the
+request still pending, the waiter calls the host's heap safepoint
+(`kernel.kernel_heap_safepoint` for the glue), which allocates from JavaScript so the
 worker's VM can finish a garbage collection that is suspected to have been
 handed to the blocked thread, and waits again on the same request. The host
 answers V8 and SpiderMonkey with an unbounded wait, so there the step is a

@@ -1,5 +1,5 @@
-;; WHY WebAssembly text: the program's kernel_direct_syscall import must be a
-;; Wasm function whose target the host can change after the program is
+;; WHY WebAssembly text: the syscall submit module's `direct` import must be a
+;; Wasm function whose target the host can change after the module is
 ;; instantiated (lazy attach), with no JavaScript on the fast path. A one-slot
 ;; funcref table does that; neither Rust nor C can build this module.
 ;;

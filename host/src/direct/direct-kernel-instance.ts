@@ -2,9 +2,10 @@
 //
 // A process Worker instantiates the kernel module itself, on the kernel's
 // shared memory, installs the stack and TLS block the kernel Worker
-// allocated for it, and hands the program the kernel's
-// `kernel_direct_syscall` export as a plain Wasm import. Eligible syscalls
-// then run in this thread with no JavaScript and no cross-Worker wakeup.
+// allocated for it, and hands the syscall submit module
+// (host/src/syscall-submit.ts) the kernel's `kernel_direct_syscall` export as
+// a plain Wasm import. Eligible syscalls then run in this thread with no
+// JavaScript and no cross-Worker wakeup.
 //
 // WHY JavaScript: this is host glue that instantiates Wasm modules in a
 // Worker, which only the JavaScript host can do (Implementation Language
@@ -43,9 +44,6 @@ class DirectAttachRefused extends Error {
     super(`kernel refused a direct thread for pid ${pid} tid ${tid}`);
   }
 }
-
-/** A placeholder for a program whose Worker has no direct kernel. */
-export const directSyscallUnavailable = (_chan: bigint): number => DIRECT_FALLBACK;
 
 export interface DirectKernel {
   syscall: (chan: bigint) => number;
@@ -108,7 +106,7 @@ const BOOT_STACK_TOP_OFFSET = 16 + 256 + 32 * 1024;
 const env = (name: string): string | undefined => (isNode ? process.env[name] : undefined);
 
 /**
- * The program's `kernel.kernel_direct_syscall` import for a Worker that may
+ * The submit module's in-thread kernel entry for a Worker that may
  * run direct syscalls. Returns null (the program keeps the channel path) for
  * configurations the prototype does not serve: wasm64 processes and grouped
  * address spaces.

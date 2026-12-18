@@ -4156,3 +4156,15 @@ call's arguments, as the program wrote them, to the required export
 len) -> len` and `kernel_syscall_history_forget(pid)` hold each process's
 last 30 calls until the host retires its registration. Rebuild the kernel
 and host together. Programs keep ABI 56.
+
+### Host adapter 61
+
+The kernel carries the wasm32 syscall submit module (`crates/syscall-submit`)
+and exports its location through the required exports
+`kernel_syscall_submit_module32_ptr` and `kernel_syscall_submit_module32_len`.
+The host compiles it once, instantiates it on each program's memory and links
+one of its exports to the program's `kandelo.syscall-submit.v1` import:
+channel or in-thread kernel, with or without bounded waits. Extension imports
+sit outside the program ABI digest, so programs keep ABI 56, and programs
+built before the extension keep their own channel transport. Rebuild the
+kernel and host together.

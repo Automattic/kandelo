@@ -796,6 +796,42 @@ Those builds require a host that declares this extension. Existing
 ABI-56 programs keep their original admission and syscall behavior.
 The extension does not change the filesystem disk format.
 
+## Syscall submit version 1
+
+Module `kandelo.syscall-submit.v1` supplies `__kandelo_syscall_submit_v1`:
+
+```text
+(channel: pointer, flags: i32, reserved: i32) -> i32
+```
+
+The program writes a request into its syscall channel exactly as for the
+channel path (number, arguments, request flags and any marshalled record)
+and calls the import. A return of 0 means the channel holds the result,
+as if the program had published `PENDING` and waited itself; the program
+then reads the result, stores `IDLE` and delivers signals as before.
+Version 1 defines no flags: a nonzero `flags` or `reserved` returns `-22`
+without touching the channel. The import does not return when the host
+retires the calling thread (exec, exit or teardown); the call traps
+instead.
+
+How the request reaches the kernel is the host's decision, not the
+program's. The kernel carries a small Wasm module for wasm32 programs
+(`crates/syscall-submit`); the host instantiates it on each program's
+memory and passes the program one of its exports. That export runs an
+eligible call in the Worker's [in-thread kernel](in-thread-kernel.md) when
+the kernel has one, and otherwise publishes the request and waits on the
+channel, bounding each wait with a heap safepoint on engines that need one
+(see "JavaScriptCore garbage collection and blocked workers" in
+`docs/browser-support.md`). It never calls program code, so a fork from a
+signal handler sees an ordinary leaf import. Grouped address spaces and
+memory64 programs get the same behavior from a JavaScript implementation,
+and the Wasmtime runner (`crates/host-native`) links the module itself.
+
+The SDK adds this import to memory32 programs that link the syscall glue;
+their syscalls all travel through it. Those builds require a host that
+declares this extension. Existing ABI-56 programs keep their own channel
+wait and their original admission.
+
 ## Process-shared POSIX synchronization version 1
 
 Module `kandelo.psync.v1` supplies `__kandelo_psync_v1`:
