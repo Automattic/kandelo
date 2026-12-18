@@ -3180,7 +3180,7 @@ export class CentralizedKernelWorker {
         || this.#statLeaseToken >= (1n << 64n) - 1n) return;
     // In-thread kernel: direct syscalls change files without this Worker
     // seeing them, so it cannot close a published lease in time.
-    if (CentralizedKernelWorker.directSyscallsEnabled
+    if (this.#directSyscallsEnabled
         && getWasmPosixKernelRuntimeAccess(this.#kernel).directTls() !== null) return;
     if (!this.#statLeasePublisher) {
       try {
@@ -7623,7 +7623,7 @@ export class CentralizedKernelWorker {
     if (this.config.kgpu !== undefined) this.setKgpuDisplay();
     if (this.#kgpuHost?.rendererAvailable) this.setKgpuRenderer(true);
     // In-thread kernels: have descriptors ready for the first process.
-    if (CentralizedKernelWorker.directSyscallsEnabled) this.#armDirectDoorbellAtInit();
+    if (this.#directSyscallsEnabled) this.#armDirectDoorbellAtInit();
   }
 
   #requireMainScratchRegion(): KernelScratchRegion {
@@ -32307,7 +32307,7 @@ export class CentralizedKernelWorker {
 
   /** Kernel-owned sticky secure-execution state for one exact image. */
   // -------------------------------------------------------------------------
-  // Experimental in-thread kernel (`direct-entry` kernels only).
+  // In-thread kernel (`direct-entry` kernels, the shipped default).
   //
   // A process Worker instantiates the kernel module itself, on this kernel's
   // shared memory, and runs eligible syscalls in its own thread under the big
@@ -32364,10 +32364,18 @@ export class CentralizedKernelWorker {
     return this.#kernelMemory?.buffer.byteLength ?? 0;
   }
 
-  /** Set false to measure the channel path with a direct-entry kernel. */
-  static directSyscallsEnabled =
-    (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env
-      ?.KANDELO_DIRECT_SYSCALLS !== "0";
+  /**
+   * Whether process and pthread Workers may run eligible syscalls in their
+   * own kernel instance (docs/in-thread-kernel.md): `KernelConfig.directSyscalls`
+   * (default true), and on Node `KANDELO_DIRECT_SYSCALLS=0` turns it off.
+   * Off, no Worker gets an attachment, so each links the syscall submit
+   * module's channel export (host/src/syscall-submit.ts).
+   */
+  get #directSyscallsEnabled(): boolean {
+    return this.config.directSyscalls !== false
+      && (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env
+        ?.KANDELO_DIRECT_SYSCALLS !== "0";
+  }
   #directDoorbellArmed = false;
 
   /**
@@ -32494,7 +32502,7 @@ export class CentralizedKernelWorker {
     tid: number,
     processMemory: WebAssembly.Memory,
   ): DirectKernelAttachment | undefined {
-    if (!CentralizedKernelWorker.directSyscallsEnabled) return undefined;
+    if (!this.#directSyscallsEnabled) return undefined;
     // The syscall log prints each channel call as the kernel Worker serves
     // it; a direct call never passes through here, so while the log covers
     // wasm32 processes (the only ones that call directly) every call takes

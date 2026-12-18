@@ -45,7 +45,7 @@ export type HostToWorkerMessage =
 export interface CentralizedWorkerInitMessage {
   statLeaseBinding?: StatLeaseBinding;
   /**
-   * Experimental in-thread kernel: the kernel module, its shared memory and
+   * In-thread kernel: the kernel module, its shared memory and
    * this Worker's thread descriptor. Present only with a `direct-entry`
    * kernel.
    */
@@ -173,7 +173,7 @@ export interface CentralizedThreadInitMessage {
   pid: number;
   tid: number;
   /**
-   * Experimental in-thread kernel: what this thread's Worker needs to run its
+   * In-thread kernel: what this thread's Worker needs to run its
    * own kernel instance, under an owner id of its own. Present only with a
    * `direct-entry` kernel.
    */

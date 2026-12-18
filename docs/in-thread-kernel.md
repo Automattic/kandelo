@@ -1,4 +1,4 @@
-# In-thread kernel (experimental)
+# In-thread kernel
 
 Normally every Kandelo system call travels from the calling process Worker to
 the kernel Worker and back. The in-thread kernel lets a process Worker run some
@@ -6,11 +6,13 @@ system calls itself, in its own instance of the kernel module on the shared
 kernel memory. A call it cannot run there falls back to the channel path
 unchanged.
 
-It is off everywhere by default. The kernel side exists only in kernels built
-with the `direct-entry` cargo feature (`crates/kernel`, which enables the
-`runtime-core` feature of the same name). Shipped kernels are built without it.
-`lock-order` adds the lock-order checker described below. On such a kernel
-every SDK program uses it with no change to the program: the program hands
+It is on by default for wasm32 programs on both JavaScript hosts. The kernel
+side is the `direct-entry` cargo feature of `crates/kernel` (which enables the
+`runtime-core` feature of the same name), a default feature, so shipped
+kernels have it; an embedder that does not run guests on several threads may
+build without it. `lock-order` adds the lock-order checker described below.
+The host option `directSyscalls: false` turns the path off. Every SDK program
+uses it with no change to the program: the program hands
 each request to the host's syscall submit module, which decides how it
 travels (see [The submit module](#the-submit-module)).
 
@@ -239,10 +241,12 @@ memory grew from 10.1 to 12.3 MiB.
 
 ## Host side
 
-The host uses the direct path only when the kernel has the `direct-entry`
-exports and the program imports `kandelo.syscall-submit.v1`, which every
-program linked with the current SDK does. On Node,
-`KANDELO_DIRECT_SYSCALLS=0` turns the path off. While the kernel Worker's
+The host uses the direct path when the kernel has the `direct-entry` exports
+and the program imports `kandelo.syscall-submit.v1`, which every program
+linked with the current SDK does. `directSyscalls: false` on `NodeKernelHost`
+or `BrowserKernel` (`KernelConfig.directSyscalls`) turns it off, and so does
+`KANDELO_DIRECT_SYSCALLS=0` on Node: no Worker then gets an attachment, and
+each links the submit module's channel export. While the kernel Worker's
 syscall log (`enableSyscallLog`, `KERNEL_SYSCALL_LOG` on Node, or
 `syscallLogPtrWidth: 4`) covers wasm32 processes, no Worker attaches, so the
 log shows every call. The syscall profiler (`WASM_POSIX_PROFILE`) times
@@ -357,8 +361,8 @@ twice.
   `direct-entry` kernel on one memory in Node, checking the failure rules and
   the observer case on the real lock.
 
-- `host/test/direct-syscall-glue.test.ts`: an SDK program run on a
-  `direct-entry` kernel and on an ordinary one through the Node host. It
+- `host/test/direct-syscall-glue.test.ts`: an SDK program run through the
+  Node host with direct syscalls on and off. It
   checks that the program imports the submit extension and not the kernel
   entry, the program's results and the kernel's per-syscall counters. A threaded probe checks
   pthread Workers: four threads' `getpid` calls, pipe ping-pong between
@@ -371,14 +375,11 @@ twice.
 
 The `cargo-workspace` CI suite runs the first three and builds both
 `direct-entry` kernel variants; the PR check type-checks `runtime-core` with
-the features. The `vitest` suite runs the glue test, which builds the
-`direct-entry` kernel into the same `target/direct-entry` directory.
+the features. The `vitest` suite runs the glue test on the shipped kernel.
 
 ## Limits
 
 - wasm64 processes and processes in shared-memory groups always use the
   channel.
-- Shipped kernels are built without `direct-entry`, so nothing uses the path
-  outside tests and experiments.
 - Rootfs file contents, host-backed mounts and host-backed descriptors
   (sockets, devices, host files) use the channel.
