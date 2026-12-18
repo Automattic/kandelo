@@ -73,6 +73,38 @@ impl LazyState {
         Ok(())
     }
 
+    pub(super) fn is_empty(&self) -> bool {
+        self.files.is_empty() && self.archives.is_empty()
+    }
+
+    /// Every deferred file as `(path, inode, size, archive, uri, digest)`, in
+    /// path order. `archive` is 0 for a standalone file; a member's address and
+    /// digest are its archive's.
+    pub(super) fn files(&self) -> impl Iterator<Item = (&[u8], u64, u64, u32, &[u8], &[u8])> {
+        self.files.iter().map(|(path, file)| {
+            (
+                path.as_slice(),
+                file.inode,
+                file.size,
+                file.archive,
+                file.uri.as_slice(),
+                file.digest.as_slice(),
+            )
+        })
+    }
+
+    /// Every declared archive as `(id, bytes, uri, digest)`.
+    pub(super) fn archives(&self) -> impl Iterator<Item = (u32, u64, &[u8], &[u8])> {
+        self.archives.iter().map(|(id, archive)| {
+            (
+                *id,
+                archive.bytes,
+                archive.uri.as_slice(),
+                archive.digest.as_slice(),
+            )
+        })
+    }
+
     fn decode(bytes: &[u8]) -> Result<Self, String> {
         let mut reader = Reader(bytes);
         let file_count = reader.u32()?;

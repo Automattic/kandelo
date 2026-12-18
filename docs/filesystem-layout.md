@@ -277,6 +277,18 @@ ceiling. With `--eager-overlay`, lazy artifact declarations install
 resident files, and lazy ZIP archives unpack into the disk. The eager
 overlay requires a fully resident base and validates the resulting image.
 
+With `--materialize-lazy <program-mirror>`, the builder first makes every
+deferred file the base inherits resident, standalone files and archive
+members alike, before inheritance rules and overlay checks see the base.
+Each `kandelo-lazy:programs/<arch>/<path>` address is read from
+`<program-mirror>/programs/<arch>/<path>`, as the hosts map those
+addresses, and runtime-core checks the size and SHA-256 the image
+declares before the bytes become the file's. A resource without a
+declared SHA-256 is refused. Each file keeps its inode, owner, mode and
+links. The output must defer nothing, so an overlay may not add lazy
+entries. The CI base image builds its guest this way from a partial
+shell and its program view (see [the CI base image](ci-base-image.md)).
+
 With `materialize=in-place`, a file overlay makes an inherited standalone
 lazy file resident. Its `src=` or `artifact=` supplies the bytes. The native
 builder checks the inherited size, SHA-256, mode, and ownership. It writes

@@ -14,6 +14,7 @@ use wasm_posix_shared::{Errno, KANDELO_REFERENCE_EPOCH_SECONDS};
 
 mod archives;
 mod artifact;
+pub(crate) mod ci_base;
 mod compose;
 mod derived;
 mod eager_budget;
@@ -23,6 +24,7 @@ mod image_tree;
 mod inherit;
 pub(crate) mod layout;
 mod lazy_state;
+mod materialize;
 pub(crate) mod node_archives;
 pub(crate) mod ordered_json;
 pub(crate) mod perl_source;
@@ -44,6 +46,9 @@ Use --metadata-json <file> and --inode-capacity <inodes> for product export sett
 Use --standalone-product to record the current ABI and validate a standalone product image.\n\
 Use --product-overlay with --base to record the current ABI and validate a product overlay.\n\
 Use --eager-overlay with --base to reuse lazy artifact declarations as resident files.\n\
+Use --materialize-lazy <program-mirror> with --base to make every inherited deferred file resident,\n\
+reading kandelo-lazy:programs/... from <program-mirror>/programs/... and checking each SHA-256;\n\
+the output must then defer nothing.\n\
 Use --created-by <name> or --metadata-json <file> for an eager overlay's metadata.\n\
 Use --shell-derived with --base to bind a product to its exact shell input and verify its profile.\n\
 Use --eager-budget <file> with --base and compression to enforce the image's eager-content limits.\n\
@@ -924,6 +929,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut base = None;
     let mut selection = None;
     let mut inherited_manifest = None;
+    let mut materialize_lazy = None;
     let mut overlay_metadata = None;
     let mut created_by = None;
     let mut shell_derived = false;
@@ -1000,6 +1006,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--base" => base = Some(Path::new(value)),
             "--selection" => selection = Some(Path::new(value)),
             "--inherited-manifest" => inherited_manifest = Some(Path::new(value)),
+            "--materialize-lazy" => materialize_lazy = Some(Path::new(value)),
             "--metadata-json" => overlay_metadata = Some(Path::new(value)),
             "--created-by" => {
                 if value.is_empty() || value.chars().any(char::is_control) {
@@ -1147,6 +1154,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--inherited-manifest",
             "--inode-capacity",
             "--reuse-inherited",
+            "--materialize-lazy",
         ] {
             if seen.contains(flag) {
                 return Err(format!("{flag} requires --base"));
@@ -1178,6 +1186,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 resolver_handoffs,
                 reuse_inherited,
                 inherited_manifest,
+                materialize_lazy,
             },
             compose::Export {
                 capacity,

@@ -1,6 +1,9 @@
 # Files the CI base image adds to the partial shell it is built on
 # (build-ci-base-image.sh lays this over it with `xtask vfs-image build
-# --base`). A package the canonical shell does not carry is placed here.
+# --base --materialize-lazy`, which also makes every inherited lazy file
+# resident). A package the canonical shell does not carry is placed here,
+# with the settings and paths the container and Homebrew rely on.
+# `xtask vfs-image check-ci-base-guest` checks the result.
 
 # @section dash
 # /bin/sh is dash, as on the Ubuntu runners Homebrew's Linux CI uses.
@@ -20,3 +23,52 @@
 /etc/containers/policy.json f 0644 artifact=skopeo-policy package=skopeo
 /etc/containers/registries.d d 0755 0 0
 /etc/containers/registries.d/default.yaml f 0644 artifact=skopeo-registries package=skopeo
+
+# @section homebrew
+# Homebrew's settings for a Kandelo machine. The first three are the agreed
+# Kandelo settings (kandelo-dev/homebrew-core AGENTS.md).
+#
+# HOMEBREW_TEST_TIMEOUT_SECS: upstream's `brew test` stops a test after
+# 300 s. `brew test ncurses` took 11m24s (684 s) in a Kandelo guest with
+# /usr/local seeded and SDK tool delegation on, on a busy Apple Silicon Mac
+# in December 2026 (Automattic/kandelo#1966), against 1m03s natively. 1800
+# s leaves that test 2.6 times its measured time. Lower it as process start
+# and delegation get faster. Upstream's test.rb reads it as private API, so
+# the image that installs Homebrew checks that it still does.
+#
+# HOMEBREW_BOOTSNAP_GEM_PATH: Homebrew loads bootsnap, which keeps its Ruby
+# files compiled and its load path listed between commands, only when this
+# names bootsnap's library. Homebrew sets it for its Portable Ruby, which
+# ships bootsnap, and leaves it to the environment for a system Ruby.
+# Kandelo's Ruby ships bootsnap as Portable Ruby does
+# (packages/registry/ruby/README.md, "Homebrew's bootsnap"). Homebrew
+# requires the library at this path, and a Ruby that moved it would turn
+# bootsnap off, so the build requires the file from the base.
+#
+# HOMEBREW_NO_VERIFY_ATTESTATIONS: TEMPORARY, revisit (see "Verify Kandelo
+# bottles' build attestations" in docs/future-improvements.md). `brew
+# test-bot --only-formulae` sets HOMEBREW_VERIFY_ATTESTATIONS for
+# homebrew/core, which on Kandelo is kandelo-dev/homebrew-core. Verifying
+# then installs `gh` from homebrew/core, which has no `gh` formula for
+# Kandelo, and checks each bottle against Homebrew's own attestations,
+# which Kandelo's bottles don't have. So test-bot could pour no bottle,
+# and failed installing the dependencies of the formula it built (ncurses).
+# Upstream's setting turns verification off. Only test-bot turns it on,
+# so Homebrew outside this image is unaffected.
+/etc/homebrew d 0755 0 0
+/etc/homebrew/brew.env f 0644 0 0 src=images/ci-base/brew.env
+/usr/lib/ruby/4.0.0/bootsnap.rb f 0644 inherit=required
+
+# @section container
+# setup-homebrew and Homebrew take a machine with /.dockerenv for a container.
+/.dockerenv f 0644 0 0 src=images/ci-base/dockerenv
+# The daemon serves the container's /usr/local to the guest user (uid and
+# gid 1000, `maker`), seeding it from this tree, which must have that one
+# owner (`seedFromImage`). It is Homebrew's prefix. The shell creates these
+# directories empty; check-ci-base-guest refuses anything else under
+# /usr/local, so a directory the shell adds there must be declared here.
+/usr/local d 0755 1000 1000
+/usr/local/bin d 0755 1000 1000
+/usr/local/lib d 0755 1000 1000
+/usr/local/sbin d 0755 1000 1000
+/usr/local/share d 0755 1000 1000
