@@ -49,6 +49,12 @@ export interface CentralizedWorkerInitMessage {
    * kernel.
    */
   direct?: DirectKernelAttachment;
+  /**
+   * The kernel's compiled syscall submit module (host/src/syscall-submit.ts).
+   * Every Worker receives it. Grouped address spaces and wasm64 programs
+   * submit in JavaScript and leave it unused.
+   */
+  syscallSubmit: WebAssembly.Module;
   type: "centralized_init";
   realtimeClock?: RealtimeClockBinding;
   pid: number;
@@ -170,6 +176,12 @@ export interface CentralizedThreadInitMessage {
    * `direct-entry` kernel.
    */
   direct?: DirectKernelAttachment;
+  /**
+   * The kernel's compiled syscall submit module (host/src/syscall-submit.ts).
+   * Every Worker receives it. Grouped address spaces and wasm64 programs
+   * submit in JavaScript and leave it unused.
+   */
+  syscallSubmit: WebAssembly.Module;
   /** Per-thread startup arbitration when its process exits during loading. */
   startupPermit?: Int32Array;
   programBytes: ArrayBuffer;

@@ -1419,7 +1419,13 @@ const auditAllowances: AuditAllowance[] = [
     key: "host/src/direct/direct-kernel-instance.ts::attachDirectKernel::wasm-instance-authority::new WebAssembly.Instance(trampoline(), { h: { first } })",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
-    why: "The syscall trampoline (trampoline.wat) defines no memory and imports only the first-call JavaScript entry. Its one-slot table later holds the attached kernel's kernel_direct_syscall export; the guest program imports only its call export.",
+    why: "The syscall trampoline (trampoline.wat) defines no memory and imports only the first-call JavaScript entry. Its one-slot table later holds the attached kernel's kernel_direct_syscall export; only the syscall submit module imports its call export, as its direct entry, and the guest program calls that module.",
+  },
+  {
+    key: "host/src/syscall-submit.ts::syscallSubmitFunction::wasm-instance-authority::new WebAssembly.Instance(options.module, { env: { memory }, [SYSCALL_SUBMIT_HOST_MODULE]: hostImports, })",
+    disposition: "non-kernel",
+    authorityOwner: "process-memory",
+    why: "The syscall submit module (crates/syscall-submit) imports only the program's own memory and two host functions: the heap safepoint and this Worker's in-thread kernel entry (or a fallback that sends every call to the channel). It is never given kernel memory, and its build check forbids data, tables, globals and a start function, so it owns no state in program memory.",
   },
   {
     key: "host/src/direct/direct-kernel-instance.ts::instantiateAndAttach::kernel-memory-escape::new WebAssembly.Instance(bridge32(), { k: { memory }, p: { memory: processMemory }, b: { pid: new WebAssembly.Global({ value: \"i32\", mutable: false }, pid) }, })",
@@ -1429,7 +1435,7 @@ const auditAllowances: AuditAllowance[] = [
   {
     key: "host/src/direct/direct-kernel-instance.ts::instantiateAndAttach::kernel-memory-escape::new WebAssembly.Instance(module, { env: envImports })",
     disposition: "kernel-control",
-    why: "This Worker's own kernel instance on the shared kernel Memory, the in-thread kernel's core. Its exports stay in this module: the guest receives only kernel_direct_syscall through the trampoline, and kernel policy runs in Rust under the kernel lock.",
+    why: "This Worker's own kernel instance on the shared kernel Memory, the in-thread kernel's core. Its exports stay in this module: only the syscall submit module reaches kernel_direct_syscall, through the trampoline, and kernel policy runs in Rust under the kernel lock.",
   },
   {
     key: "host/src/direct/direct-kernel-instance.ts::instantiateAndAttach::kernel-memory-store::envImports[imp.name] = memory",
@@ -1496,7 +1502,7 @@ const auditAllowances: AuditAllowance[] = [
     key: "host/src/direct/direct-kernel-instance.ts::instantiateAndAttach::wasm-instance-authority::new WebAssembly.Instance(module, { env: envImports })",
     disposition: "kernel-control",
     authorityOwner: "kernel",
-    why: "This Worker's own kernel instance on the shared kernel Memory, the in-thread kernel's core. Its exports stay in this module: the guest receives only kernel_direct_syscall through the trampoline, and kernel policy runs in Rust under the kernel lock.",
+    why: "This Worker's own kernel instance on the shared kernel Memory, the in-thread kernel's core. Its exports stay in this module: only the syscall submit module reaches kernel_direct_syscall, through the trampoline, and kernel policy runs in Rust under the kernel lock.",
   },
   {
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#armDirectDoorbell.listen::kernel-view-escape::Atomics.waitAsync(words, index, seen)",
@@ -2324,6 +2330,11 @@ const auditAllowances: AuditAllowance[] = [
     key: "host/src/host-adapter-manifest.ts::readKernelHostAdapterManifest::kernel-view::new IntrinsicDataView( buffer, pointer, HOST_ADAPTER_MANIFEST_SIZE, )",
     disposition: "kernel-read",
     why: "The fixed-size manifest view is created only after a lossless pointer conversion and complete current-buffer range proof, read synchronously, and never returned.",
+  },
+  {
+    key: "host/src/host-adapter-manifest.ts::readKernelSyscallSubmitModuleBytes::kernel-view::new IntrinsicUint8Array(buffer, pointer, length)",
+    disposition: "kernel-read",
+    why: "The view over the kernel's embedded syscall submit module is created only after the kernel/Memory pair is authenticated, both scalars convert losslessly and the range is proven against the current buffer. It is copied immediately with the captured slice and never returned; the caller compiles only the private copy.",
   },
   {
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.init::scratch-address-contract::runtimeAccess.instance()",

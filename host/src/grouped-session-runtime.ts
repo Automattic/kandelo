@@ -198,7 +198,8 @@ export class GroupedSessionRuntime {
         init = { type: 'centralized_init', pid, programBytes: bytes, programModule: module,
           channelOffset: layout.channelOffset, secureExec, argv, env, ptrWidth: 4,
           externrefGenerationId: generation.id, forkHostImports: endpoint.init,
-          kernelAbiVersion: this.kernel.getKernelAbiVersion(), kernelAbiContractDigest: this.kernel.getKernelAbiContractDigest() ?? undefined };
+          kernelAbiVersion: this.kernel.getKernelAbiVersion(), kernelAbiContractDigest: this.kernel.getKernelAbiContractDigest() ?? undefined,
+        syscallSubmit: this.kernel.syscallSubmitModule() };
       },
       startWorker: () => {
         if (this.closed || !worker.start()) throw Error('Grouped root start cancelled');

@@ -75,7 +75,8 @@ export async function launchGroupedThreadWorker(options: GroupedThreadWorkerOpti
         fnPtr: plan.entry.fnPtr, argPtr: plan.entry.argPtr, stackPtr: plan.entry.stackPtr, tlsPtr: plan.entry.tlsPtr,
         ctidPtr: plan.entry.ctidPtr, tls: plan.allocation.tls,
         ptrWidth: 4, kernelAbiVersion: kernel.getKernelAbiVersion(),
-        kernelAbiContractDigest: kernel.getKernelAbiContractDigest() ?? undefined };
+        kernelAbiContractDigest: kernel.getKernelAbiContractDigest() ?? undefined,
+        syscallSubmit: kernel.syscallSubmitModule() };
     },
     startWorker: () => { if (!ownership.worker.start()) throw Error('Native pthread constructor was cancelled'); },
     constructorUncertain: () => ownership.constructorUncertain,

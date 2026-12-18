@@ -1,5 +1,5 @@
 /*
- * Probe for libc's direct syscall glue (docs/in-thread-kernel.md): repeats
+ * Probe for the in-thread kernel path (docs/in-thread-kernel.md): repeats
  * each syscall the in-thread kernel may run, on kernel-owned objects (a pipe,
  * a /tmp file), and exits non-zero at the first wrong result. Used by
  * host/test/direct-syscall-glue.test.ts and

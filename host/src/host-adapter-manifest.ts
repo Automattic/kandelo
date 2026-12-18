@@ -49,6 +49,8 @@ const intrinsicSharedArrayBufferByteLength =
     )!.get!;
 const intrinsicDataViewGetUint16 = DataView.prototype.getUint16;
 const intrinsicDataViewGetUint32 = DataView.prototype.getUint32;
+const IntrinsicUint8Array = Uint8Array;
+const intrinsicTypedArraySlice = Uint8Array.prototype.slice;
 
 export interface HostAdapterManifest {
   magic: number;
@@ -165,6 +167,47 @@ export function readKernelHostAdapterManifest(
     channelDataSize: u32(view, "channelDataSize"),
     channelMinSize: u32(view, "channelMinSize"),
   };
+}
+
+/**
+ * Copy the kernel's embedded wasm32 syscall submit module
+ * (crates/syscall-submit) out of kernel memory.
+ *
+ * WHY here: this is the same read as the manifest above (two scalar exports
+ * naming a range of kernel data), so it shares the ownership check, the
+ * scalar-only export access and the range proof. The caller compiles the
+ * returned private copy; no view over kernel memory leaves this function.
+ */
+export function readKernelSyscallSubmitModuleBytes(
+  instance: WebAssembly.Instance,
+  memory: WebAssembly.Memory,
+): Uint8Array<ArrayBuffer> {
+  validateKernelEntryMemoryOwnership(instance, memory);
+  const pointer = wasmPointerToNumber(
+    requiredManifestExportValue(
+      instance,
+      "kernel_syscall_submit_module32_ptr",
+    ),
+    "kernel_syscall_submit_module32_ptr",
+  );
+  const length = wasmPointerToNumber(
+    requiredManifestExportValue(
+      instance,
+      "kernel_syscall_submit_module32_len",
+    ),
+    "kernel_syscall_submit_module32_len",
+  );
+  const buffer = wasmMemoryBuffer(memory);
+  const memoryByteLength = bufferByteLength(buffer);
+  if (length === 0 || length > memoryByteLength || pointer > memoryByteLength - length) {
+    throw new Error(
+      `kernel syscall submit module is out of bounds: ptr=${pointer} ` +
+        `len=${length} memory=${memoryByteLength}`,
+    );
+  }
+  const view = new IntrinsicUint8Array(buffer, pointer, length);
+  // slice() copies into a fresh, unshared ArrayBuffer.
+  return intrinsicApply(intrinsicTypedArraySlice, view, []) as Uint8Array<ArrayBuffer>;
 }
 
 export function validateKernelHostAdapterManifest(

@@ -15,6 +15,13 @@ import { EXIT_RETIRE_SIGNAL_CODE, type WorkerToHostMessage } from "../../src/wor
 
 const WASI = "wasi_snapshot_preview1";
 
+// WHY an empty module: these hand-built guests import no
+// kandelo.syscall-submit.v1, so the Worker never instantiates the submit
+// module, and this fixture also runs in browsers, where the kernel's real
+// module (host/test/support/syscall-submit-module.ts) cannot be booted from
+// Node files. The module has no exports, so any use would fail loudly.
+const UNUSED_SYSCALL_SUBMIT = new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
+
 function nameBytes(value: string): number[] {
   const bytes = new TextEncoder().encode(value);
   return [bytes.length, ...bytes];
@@ -88,7 +95,7 @@ export async function runWorkerImportGuest(mode: WorkerGuest, exitMarker = false
         }
       },
     } as unknown as Parameters<typeof centralizedWorkerMain>[0], {
-      type: "centralized_init", pid, memory, channelOffset, programBytes, secureExec: false,
+      type: "centralized_init", pid, memory, channelOffset, programBytes, secureExec: false, syscallSubmit: UNUSED_SYSCALL_SUBMIT,
     });
   } finally {
     Atomics.wait = wait;
