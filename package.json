@@ -26,10 +26,10 @@
     "vitepress": "^1.6.4"
   },
   "dependencies": {
-    "@noble/hashes": "2.4.0",
-    "fflate": "^0.8.3",
+    "@noble/hashes": "2.5.0",
+    "fflate": "^0.8.4",
     "fzstd": "^0.1.1",
     "unkernel": "0.3.0-261130-3ef745b",
-    "vite": "^8.3.1"
+    "vite": "^8.4.1"
   }
 }
