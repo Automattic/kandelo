@@ -111,7 +111,7 @@ export function moduleDeclaresPsync(module: WebAssembly.Module): boolean {
 }
 
 export function moduleDeclaresSignalSafepoint(module: WebAssembly.Module): boolean {
-  return WebAssembly.Module.imports(module).some((entry) =>
+  return wasmModuleImports(module).some((entry) =>
     entry.module === SIGNAL_SAFEPOINT_MODULE && entry.name === SIGNAL_SAFEPOINT_IMPORT && entry.kind === "function");
 }
 
