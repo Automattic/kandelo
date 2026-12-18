@@ -29,7 +29,11 @@ mod tests {
 
     #[test]
     fn the_embedded_direct_modules_match_their_text() {
-        for (file, constant) in [("trampoline.wat", "TRAMPOLINE_BASE64"), ("bridge32.wat", "BRIDGE32_BASE64")] {
+        for (file, constant) in [
+            ("trampoline.wat", "TRAMPOLINE_BASE64"),
+            ("bridge32.wat", "BRIDGE32_BASE64"),
+            ("procslots.wat", "PROCSLOTS_BASE64"),
+        ] {
             assert_eq!(
                 embedded(constant),
                 assembled(file),

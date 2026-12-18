@@ -1195,6 +1195,8 @@ async function handleInit(msg: InitMessage) {
     forkCopy: msg.config.forkCopy,
   });
   workerAdapter = new NodeWorkerAdapter();
+  // Read at each spare's start, once the kernel below exists.
+  workerAdapter.setSparePreparation(() => kernelWorker?.directPreparation());
   if (!hasRootfsImage && (msg.sessionSeedTrees?.length ?? 0) > 0) {
     throw new Error("sessionSeedTrees requires rootfsImage");
   }

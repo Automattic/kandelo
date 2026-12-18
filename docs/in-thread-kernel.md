@@ -251,10 +251,17 @@ and the program imports `kandelo.syscall-submit.v1`, which every program
 linked with the current SDK does. `directSyscalls: false` on `NodeKernelHost`
 or `BrowserKernel` (`KernelConfig.directSyscalls`) turns it off, and so does
 `KANDELO_DIRECT_SYSCALLS=0` on Node: no Worker then gets an attachment, and
-each links the submit module's channel export. While the kernel Worker's
-syscall log (`enableSyscallLog`, `KERNEL_SYSCALL_LOG` on Node, or
-`syscallLogPtrWidth: 4`) covers wasm32 processes, no Worker attaches, so the
-log shows every call. The syscall profiler (`WASM_POSIX_PROFILE`) times
+each links the submit module's channel export.
+
+A Worker attaches its kernel instance on its first eligible syscall
+(`KANDELO_DIRECT_ATTACH_AFTER` on Node names a later one; the calls before it
+use the channel). Attaching binds a kernel instance to the process and
+creates the thread's descriptor (below); each direct call then saves about
+33 µs over the channel.
+
+While the kernel Worker's syscall log (`enableSyscallLog`,
+`KERNEL_SYSCALL_LOG` on Node, or `syscallLogPtrWidth: 4`) covers wasm32
+processes, no Worker attaches, so the log shows every call. The syscall profiler (`WASM_POSIX_PROFILE`) times
 kernel Worker entries only and does not see direct calls.
 `getDirectSyscallCounts()` on
 `NodeKernelHost` and `BrowserKernel` reports, per syscall, how many calls ran
@@ -269,12 +276,25 @@ pid and its process memory). The submit module's `direct` import is a
 one-slot trampoline (`host/src/direct/trampoline.wat`). Its first call
 attaches:
 
-1. Instantiate the kernel module on the shared kernel memory, with a small
-   bridge module (`host/src/direct/bridge32.wat`) that copies between kernel
-   memory and this process's memory only, bounds-checked in Wasm.
-2. Take the kernel's boot area, run `kernel_direct_self_attach` on the boot
+1. Take the kernel instance the Worker prepared, or instantiate the kernel
+   module on the shared kernel memory now. The instance reaches process
+   memory through `host/src/direct/procslots.wat`, three forwarding exports
+   whose table is still empty.
+2. Instantiate the bridge module (`host/src/direct/bridge32.wat`), which
+   copies between kernel memory and this process's memory only,
+   bounds-checked in Wasm, and put its exports in that table.
+3. Take the kernel's boot area, run `kernel_direct_self_attach` on the boot
    stack, then move the instance to the new descriptor's stack and TLS.
-3. Store the kernel's `kernel_direct_syscall` export in the trampoline's slot.
+4. Store the kernel's `kernel_direct_syscall` export in the trampoline's slot.
+
+A spare Worker (`SpareWorkerPool`, [architecture](architecture.md)) prepares
+its instance before a launch takes it: the adapter sends it the kernel
+module, memory and import list (`DirectKernelPreparation`) as soon as it
+starts, and it instantiates while it waits. A Node realm that serves another
+process prepares again while it is idle. An instance prepared on another
+kernel memory is never used: each kernel memory has its own `kernelId`.
+Attaching from a prepared instance takes about 0.01 ms on Node, against
+0.4-0.6 ms to instantiate.
 
 Every later call goes from the program through the submit module straight
 into the kernel instance with no JavaScript. The few host imports a direct entry can reach (the clock and

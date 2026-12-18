@@ -29,3 +29,15 @@ export function retainWasmInstancesUntilWorkerEnds(): void {
 export function noteProcessMemoryInstance(instance: WebAssembly.Instance): void {
   if (retaining) retainedInstances.add(instance);
 }
+
+/**
+ * Record one in-thread kernel instance, or its guest-memory bridge: both
+ * import the kernel memory, which the kernel grows for as long as the
+ * machine runs. Retention keeps the garbage collector from destroying one
+ * (an unused prepared instance, or one whose attach was refused) while
+ * another thread grows that memory. The instance is still destroyed when its
+ * Worker ends, and the kernel memory may grow then; see the workaround entry.
+ */
+export function noteKernelMemoryInstance(instance: WebAssembly.Instance): void {
+  if (retaining) retainedInstances.add(instance);
+}
