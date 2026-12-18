@@ -182,6 +182,7 @@ if [ ! -f Makefile ]; then
         --disable-acl \
         --disable-xattr \
         --enable-single-binary=symlinks \
+        --enable-install-program=arch \
         --enable-no-install-program=stdbuf,pinky,who,users,uptime \
         2>&1 | tail -30
 
