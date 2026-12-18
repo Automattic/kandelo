@@ -8,8 +8,8 @@
 # exposes each page to scripts through NetSurf's libdom (the document tree)
 # and libcss (style). ELinks itself ships with scripts off
 # (`ecmascript.enable = 0`); the Kandelo shell image turns them on in
-# /etc/elinks/elinks.conf (host/src/shell-runtime-layout.ts), and a user can
-# turn them off again from the options manager or ~/.config/elinks.
+# /etc/elinks/elinks.conf (the shell manifest's runtime-layout section), and
+# a user can turn them off again from the options manager or ~/.config/elinks.
 #
 # Features deliberately left out, each because Kandelo has no package for the
 # library it needs. They are omitted, not stubbed, so `elinks -version` lists

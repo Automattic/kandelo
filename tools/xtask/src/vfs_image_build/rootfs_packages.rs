@@ -599,6 +599,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+    use wasm_artifact::original_program::{ORIGINAL_REFERENCE_SECTION, OriginalProgramReference};
 
     struct Fixture {
         dir: tempfile::TempDir,
@@ -831,5 +832,409 @@ mod tests {
             error.contains("canonical relative artifact path"),
             "{error}"
         );
+    }
+
+    const ORIGINAL_RESOLVER: &str = "programs/wasm32/fixture-package/fixture.wasm";
+    const ORIGINAL_BYTES: &[u8] = b"\0asm\x01\0\0\0the uninstrumented original";
+
+    fn sha(bytes: &[u8]) -> String {
+        format!("{:x}", Sha256::digest(bytes))
+    }
+
+    /// A Wasm module, with an original-program reference section when given
+    /// its payload.
+    fn wasm(reference: Option<&[u8]>) -> Vec<u8> {
+        let mut bytes = b"\0asm\x01\0\0\0".to_vec();
+        if let Some(payload) = reference {
+            let name = ORIGINAL_REFERENCE_SECTION.as_bytes();
+            let length = 1 + name.len() + payload.len();
+            assert!(length < 128);
+            bytes.extend_from_slice(&[0, length as u8, name.len() as u8]);
+            bytes.extend_from_slice(name);
+            bytes.extend_from_slice(payload);
+        }
+        bytes
+    }
+
+    fn referencing(length: u64, sha256: [u8; 32]) -> Vec<u8> {
+        wasm(Some(&OriginalProgramReference { length, sha256 }.encode()))
+    }
+
+    fn references_original() -> Vec<u8> {
+        referencing(
+            ORIGINAL_BYTES.len() as u64,
+            Sha256::digest(ORIGINAL_BYTES).into(),
+        )
+    }
+
+    fn original_rel_path() -> String {
+        format!(
+            "programs/wasm32/.originals/fixture-package/{}/fixture.wasm",
+            "c".repeat(64)
+        )
+    }
+
+    /// Write `program` and the read-only original, and describe them as the
+    /// dependency resolver does.
+    fn original_input(fixture: &Fixture, program: &[u8]) -> serde_json::Value {
+        let executable = fixture.write("dependency/fixture.wasm", program);
+        let original = fixture.write("originals/fixture.wasm", ORIGINAL_BYTES);
+        fs::set_permissions(&original, fs::Permissions::from_mode(0o444)).unwrap();
+        serde_json::json!({
+            "packageName": "fixture-package",
+            "resolverPath": ORIGINAL_RESOLVER,
+            "executablePath": executable,
+            "executableSize": program.len(),
+            "executableSha256": sha(program),
+            "original": {
+                "packageName": "fixture-package",
+                "path": original,
+                "relPath": original_rel_path(),
+                "sourceArtifact": "fixture.wasm",
+                "cacheKey": "c".repeat(64),
+                "mode": 0o444,
+                "size": ORIGINAL_BYTES.len(),
+                "sha256": sha(ORIGINAL_BYTES),
+            },
+        })
+    }
+
+    fn original_document(inputs: &[serde_json::Value]) -> serde_json::Value {
+        serde_json::json!({
+            "schema": 1,
+            "kind": "kandelo-dependency-original-inputs",
+            "consumerPackage": "rootfs",
+            "inputs": inputs,
+        })
+    }
+
+    fn read_handoff(fixture: &Fixture, document: &[u8], consumer: &str) -> Result<Handoff, String> {
+        let path = fixture.write("original-inputs.json", document);
+        Handoff::read(&path, consumer)
+    }
+
+    /// A fixture whose handoff describes `program` as the resolver selected it.
+    fn original_scenario(program: &[u8]) -> (Fixture, Handoff, PathBuf) {
+        let fixture = Fixture::new();
+        let input = original_input(&fixture, program);
+        let document = serde_json::to_vec(&original_document(&[input])).unwrap();
+        let handoff = read_handoff(&fixture, &document, "rootfs").unwrap();
+        let executable = fixture.root().join("dependency/fixture.wasm");
+        (fixture, handoff, executable)
+    }
+
+    #[test]
+    fn original_input_handoffs_refuse_foreign_or_malformed_documents() {
+        let fixture = Fixture::new();
+        let input = original_input(&fixture, &references_original());
+        let read = |document: &serde_json::Value| {
+            read_handoff(&fixture, &serde_json::to_vec(document).unwrap(), "rootfs")
+                .map(|handoff| handoff.inputs.len())
+        };
+        assert_eq!(read(&original_document(&[input.clone()])).unwrap(), 1);
+
+        let document = serde_json::to_vec(&original_document(&[input.clone()])).unwrap();
+        let error = read_handoff(&fixture, &document, "shell").err().unwrap();
+        assert!(error.contains("wrong consumer"), "{error}");
+        for (field, value) in [
+            ("schema", serde_json::json!(2)),
+            (
+                "kind",
+                serde_json::json!("kandelo-dependency-shared-memory-outputs"),
+            ),
+        ] {
+            let mut document = original_document(&[input.clone()]);
+            document[field] = value;
+            let error = read(&document).unwrap_err();
+            assert!(error.contains("wrong consumer"), "{field}: {error}");
+        }
+
+        let mut document = original_document(&[input.clone()]);
+        document["extra"] = true.into();
+        let error = read(&document).unwrap_err();
+        assert!(error.contains("unknown field `extra`"), "{error}");
+        let mut unknown = input.clone();
+        unknown["original"]["seal"] = true.into();
+        let error = read(&original_document(&[unknown])).unwrap_err();
+        assert!(error.contains("unknown field `seal`"), "{error}");
+
+        let error = read(&original_document(&[input.clone(), input.clone()])).unwrap_err();
+        assert!(error.contains("ownership or identity differs"), "{error}");
+
+        // An original is read-only: no write or execute bit.
+        for mode in [0o644, 0o555, 0o4444] {
+            let mut bad = input.clone();
+            bad["original"]["mode"] = mode.into();
+            let error = read(&original_document(&[bad])).unwrap_err();
+            assert!(
+                error.contains("ownership or identity differs"),
+                "{mode:o}: {error}"
+            );
+        }
+        let mut bad = input.clone();
+        bad["original"]["mode"] = (u64::from(u32::MAX) + 1).into();
+        let error = read(&original_document(&[bad])).unwrap_err();
+        assert!(
+            error.contains("invalid dependency original inputs"),
+            "{error}"
+        );
+
+        let mut bad = input.clone();
+        bad["packageName"] = "Fixture-Package".into();
+        let error = read(&original_document(&[bad])).unwrap_err();
+        assert!(error.contains("invalid original input package"), "{error}");
+
+        for (field, value) in [
+            ("resolverPath", "programs/wasm32/../fixture.wasm"),
+            (
+                "resolverPath",
+                "programs/wasm32/fixture-package/./fixture.wasm",
+            ),
+        ] {
+            let mut bad = input.clone();
+            bad[field] = value.into();
+            let error = read(&original_document(&[bad])).unwrap_err();
+            assert!(
+                error.contains("canonical relative artifact path"),
+                "{value}: {error}"
+            );
+        }
+        let mut bad = input.clone();
+        bad["original"]["relPath"] = "programs/wasm32/.originals/../fixture.wasm".into();
+        let error = read(&original_document(&[bad])).unwrap_err();
+        assert!(
+            error.contains("canonical relative artifact path"),
+            "{error}"
+        );
+
+        // A URL-significant character cannot reach a kandelo-lazy: address,
+        // even when the path is otherwise consistent.
+        for source in ["fix%20ture.wasm", "fixture.wasm?v=1", "fixture.wasm#x"] {
+            let mut bad = input.clone();
+            bad["original"]["sourceArtifact"] = source.into();
+            bad["original"]["relPath"] = format!(
+                "programs/wasm32/.originals/fixture-package/{}/{source}",
+                "c".repeat(64)
+            )
+            .into();
+            let error = read(&original_document(&[bad])).unwrap_err();
+            assert!(
+                error.contains("ownership or identity differs"),
+                "{source}: {error}"
+            );
+        }
+
+        // The handoff itself is read once, without following a link, and
+        // within its size limit.
+        let link = fixture.root().join("linked-inputs.json");
+        symlink(fixture.root().join("original-inputs.json"), &link).unwrap();
+        let error = Handoff::read(&link, "rootfs").err().unwrap();
+        assert!(error.contains("not an exact canonical path"), "{error}");
+
+        let mut padded = serde_json::to_vec(&original_document(&[input])).unwrap();
+        padded.resize(MAX_HANDOFF, b' ');
+        assert_eq!(
+            read_handoff(&fixture, &padded, "rootfs")
+                .unwrap()
+                .inputs
+                .len(),
+            1
+        );
+        padded.push(b' ');
+        let error = read_handoff(&fixture, &padded, "rootfs").err().unwrap();
+        assert!(
+            error.contains(&format!("must contain 1 through {MAX_HANDOFF} bytes")),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn original_for_admits_programs_without_an_original_and_refuses_bad_references() {
+        // Nothing to retain: no reference and no handoff record.
+        let fixture = Fixture::new();
+        let plain = fixture.write("plain.wasm", &wasm(None));
+        let other = "programs/wasm32/fixture-package/plain.wasm";
+        for bytes in [wasm(None), b"runtime data".to_vec()] {
+            assert!(
+                original_for(&[], "fixture-package", other, &plain, &bytes)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+
+        // A program that names an original must come with it.
+        let error = original_for(
+            &[],
+            "fixture-package",
+            other,
+            &plain,
+            &references_original(),
+        )
+        .err()
+        .unwrap();
+        assert!(
+            error.contains("references an original absent from its selected package"),
+            "{error}"
+        );
+
+        // The selected program and its original match.
+        let program = references_original();
+        let (_fixture, handoff, executable) = original_scenario(&program);
+        let original = original_for(
+            &handoff.inputs,
+            "fixture-package",
+            ORIGINAL_RESOLVER,
+            &executable,
+            &program,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(original.sha256, sha(ORIGINAL_BYTES));
+        // Another package's program is not matched to this original.
+        assert!(
+            original_for(
+                &handoff.inputs,
+                "other-package",
+                ORIGINAL_RESOLVER,
+                &executable,
+                &wasm(None)
+            )
+            .unwrap()
+            .is_none()
+        );
+
+        // A stripped program, a malformed reference, or a reference to other
+        // bytes cannot run as the original's program.
+        for (program, expected) in [
+            (
+                wasm(None),
+                "program reference differs from the selected original (ENOEXEC)",
+            ),
+            (wasm(Some(&[1, 0, 0, 0])), "invalid Wasm (ENOEXEC)"),
+            (
+                referencing(
+                    ORIGINAL_BYTES.len() as u64 + 1,
+                    Sha256::digest(ORIGINAL_BYTES).into(),
+                ),
+                "program reference differs from the selected original (ENOEXEC)",
+            ),
+            (
+                referencing(ORIGINAL_BYTES.len() as u64, [7; 32]),
+                "program reference differs from the selected original (ENOEXEC)",
+            ),
+        ] {
+            let (_fixture, handoff, executable) = original_scenario(&program);
+            let error = original_for(
+                &handoff.inputs,
+                "fixture-package",
+                ORIGINAL_RESOLVER,
+                &executable,
+                &program,
+            )
+            .err()
+            .unwrap();
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn original_for_refuses_files_that_changed_after_the_handoff() {
+        let program = references_original();
+        let (fixture, handoff, executable) = original_scenario(&program);
+        let check = |source: &Path, bytes: &[u8]| {
+            original_for(
+                &handoff.inputs,
+                "fixture-package",
+                ORIGINAL_RESOLVER,
+                source,
+                bytes,
+            )
+            .map(|original| original.map(|original| original.sha256.clone()))
+        };
+        assert_eq!(
+            check(&executable, &program).unwrap(),
+            Some(sha(ORIGINAL_BYTES))
+        );
+
+        // The executable: other bytes (still carrying the same reference) or
+        // another file.
+        let mut changed = program.clone();
+        changed.extend_from_slice(&[0, 2, 1, b'x']);
+        let error = check(&executable, &changed).unwrap_err();
+        assert!(
+            error.contains("prepared program differs from dependency original input"),
+            "{error}"
+        );
+        let copy = fixture.write("elsewhere/fixture.wasm", &program);
+        let error = check(&copy, &program).unwrap_err();
+        assert!(
+            error.contains("prepared program differs from dependency original input"),
+            "{error}"
+        );
+
+        // The original: its mode or its bytes.
+        let original = fixture.root().join("originals/fixture.wasm");
+        let set_mode =
+            |mode| fs::set_permissions(&original, fs::Permissions::from_mode(mode)).unwrap();
+        set_mode(0o440);
+        let error = check(&executable, &program).unwrap_err();
+        assert!(
+            error.contains("original mode differs from resolver input"),
+            "{error}"
+        );
+        for bytes in [
+            b"\0asm\x01\0\0\0the uninstrumented ORIGINAL".to_vec(),
+            [ORIGINAL_BYTES, b"!"].concat(),
+        ] {
+            set_mode(0o644);
+            fs::write(&original, &bytes).unwrap();
+            set_mode(0o444);
+            let error = check(&executable, &program).unwrap_err();
+            assert!(
+                error.contains("original bytes or mode differ from resolver input"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn retained_original_is_a_read_only_lazy_root_file_named_by_its_digest() {
+        let program = references_original();
+        let (fixture, handoff, executable) = original_scenario(&program);
+        let entry = retained_original(
+            Some(&handoff),
+            "fixture-package",
+            Path::new(ORIGINAL_RESOLVER),
+            &executable,
+            "shell.kandelo-manifest line 9",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            entry.path,
+            format!("/usr/lib/kandelo/originals/{}.wasm", sha(ORIGINAL_BYTES))
+        );
+        assert_eq!((entry.mode, entry.uid, entry.gid), (0o444, 0, 0));
+        assert_eq!(entry.package.as_deref(), Some("fixture-package"));
+        assert_eq!(entry.location, "shell.kandelo-manifest line 9");
+        assert!(!entry.materialize && entry.replaces.is_empty());
+        let Content::Lazy { url, size, digest } = &entry.content else {
+            panic!("a retained original is a lazy file");
+        };
+        assert_eq!(url, &format!("kandelo-lazy:{}", original_rel_path()));
+        assert_eq!(*size, ORIGINAL_BYTES.len() as u64);
+        assert_eq!(*digest, Some(Sha256::digest(ORIGINAL_BYTES).into()));
+
+        // A program with no original retains nothing, with or without a
+        // handoff.
+        let plain = fixture.write("dependency/plain.wasm", &wasm(None));
+        let resolver = Path::new("programs/wasm32/fixture-package/plain.wasm");
+        for handoff in [None, Some(&handoff)] {
+            assert!(
+                retained_original(handoff, "fixture-package", resolver, &plain, "line 1")
+                    .unwrap()
+                    .is_none()
+            );
+        }
     }
 }

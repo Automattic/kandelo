@@ -2,8 +2,8 @@
 
 TypeScript helpers that image composition scripts still import while they move
 to Rust: the declaration types in `manifest.ts`, archive and overlay checks in
-`validate.ts`, and lazy archive and lazy file registration in `lazy-archive.ts`
-and `lazy-file.ts`. Nothing here parses a manifest:
+`validate.ts`, and lazy archive registration in `lazy-archive.ts`. Nothing here
+parses a manifest:
 
 - build an image with `cargo xtask vfs-image build`;
 - read a manifest's declarations with `cargo xtask vfs-image entries --json`,

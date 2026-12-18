@@ -19,21 +19,14 @@ import { zipSync } from "fflate";
 import { beforeAll, afterEach, describe, expect, it } from "vitest";
 import { ABI_VERSION } from "../../host/src/generated/abi";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { measureEagerContent } from "../../images/vfs/scripts/image-eager-budget";
 import { manifestEntries } from "../../images/vfs/lib/manifest-entries";
 import {
   ensureDirRecursive,
   writeVfsBinary,
 } from "../../host/src/vfs/image-helpers";
 import type { ZipEntry } from "../../host/src/vfs/zip";
-import {
-  buildSourceRootfsShellImage,
-  formatDownloadSize,
-  loadScummvmFreewareCatalog,
-  scummvmFreewareMenuEntries,
-  SOURCE_ROOTFS_SHELL_EXTENDED_DEPENDENCIES,
-} from "./fixtures/legacy-source-rootfs-shell";
-import { composeSourceRootfsDemoConfig, SOURCE_ROOTFS_KMS_PROFILES } from "../../images/vfs/scripts/shell-demo-contract";
+import { composeSourceRootfsDemoConfig, requireOwnedDemoCommands, SOURCE_ROOTFS_KMS_PROFILES } from "../../images/vfs/scripts/shell-demo-contract";
+import { assertKandeloFilesystemLayout } from "../../images/vfs/scripts/filesystem-layout";
 import { machineMemoryGroup } from "../../web-libs/kandelo-session/src/machine-display";
 import { SHELL_LAZY_BINARY_SPECS, shellLazySpecDependency } from "../../images/vfs/lib/init/shell-program-manifests";
 import { SHELL_SESSION_PACKAGES } from "../../images/vfs/scripts/package-session-files";
@@ -69,9 +62,9 @@ import {
   parseExperimentalTerminalSession,
 } from "../../web-libs/kandelo-session/src/experimental-terminal-session";
 import { playwrightPort } from "../playwright-run";
-import { partialShellSelection } from "../../images/vfs/scripts/shell-selection";
 import {
   readShellDependencies,
+  readShellResolverDependencies,
 } from "../../packages/registry/shell/source-rootfs-shell-dependency-contract.mjs";
 import {
   assertSourceRootfsShellImage,
@@ -79,8 +72,6 @@ import {
 } from "../../scripts/assert-source-rootfs-shell-composition";
 
 import { prepareSharedMemorySdkFixture, fixtureDigest, type SdkImageFixture } from "./support/shared-memory-sdk-fixture";
-import { installSharedMemoryOutputs, loadSharedMemoryOutputs, type SharedMemoryOutput } from "../../images/vfs/scripts/shared-memory-outputs";
-import { installRuntimeSideModules, loadRuntimeSideModules, type RuntimeSideModule } from "../../images/vfs/scripts/runtime-side-modules";
 import { sharedMemoryProgramPath } from "../../host/src/shared-memory-program";
 let sdkFixture: SdkImageFixture;
 beforeAll(() => {
@@ -94,7 +85,6 @@ const repoRoot = resolve(import.meta.dirname, "..", "..");
 const canonicalPackageRoot = join(repoRoot, "packages/registry/shell");
 const canonicalPackageManifest = join(canonicalPackageRoot, "package.toml");
 
-const canonicalEagerBudget = join(canonicalPackageRoot, "eager-budget.json");
 const roots: string[] = [];
 const MiB = 1024 * 1024;
 const CA_FIXTURE = new TextEncoder().encode("rootfs CA fixture\n");
@@ -107,6 +97,40 @@ const ROOTFS_LAZY_IDS = new Set([
   "m4",
   "make",
 ]);
+
+/** The packages the shell reads through the artifact resolver (all but rootfs and bash). */
+const SHELL_RESOLVER_DEPENDENCIES: readonly string[] =
+  readShellResolverDependencies().map(({ name }: { name: string }) => name);
+
+interface ScummvmFreewareCatalog {
+  games: Array<{ id: string; title: string; url: string; sha256: string; bytes: number }>;
+  unavailable: Array<{ id: string; title: string; reason: string }>;
+}
+
+/** The tracked catalog the ScummVM machine fetches from; the builder validates it. */
+function loadScummvmFreewareCatalog(): ScummvmFreewareCatalog {
+  return JSON.parse(readFileSync(join(canonicalPackageRoot, "scummvm-freeware-games.json"), "utf8"));
+}
+
+/** "69 MB", or "59 KB" below a megabyte: the menu's and the script's size. */
+function formatDownloadSize(bytes: number): string {
+  return bytes >= 1_000_000
+    ? `${Math.round(bytes / 1_000_000)} MB`
+    : `${Math.max(1, Math.round(bytes / 1_000))} KB`;
+}
+
+/** The dock menu entries the catalog requires, in catalog order. */
+function scummvmFreewareMenuEntries(catalog: ScummvmFreewareCatalog) {
+  return [
+    ...catalog.games.map((game) => ({
+      id: game.id,
+      label: game.title,
+      detail: formatDownloadSize(game.bytes),
+      restart: `/usr/bin/scummvm-play ${game.id}`,
+    })),
+    ...catalog.unavailable.map((game) => ({ id: game.id, label: game.title, unavailable: game.reason })),
+  ];
+}
 
 interface SourceRootfsDemoOverlayFixture {
   profiles: {
@@ -191,9 +215,18 @@ async function writeRootfs(
     sdkFixture.ordinary,
     0o4755,
   );
-  // ps is supplied by the real base rootfs, rather than the shell's lazy
-  // overlay table. Use its SDK fixture source for closure verification.
-  writeVfsBinary(fs, "/bin/ps", sdkFixture.ordinary, 0o755);
+  // The real rootfs ships toybox's ps as a lazy file
+  // (images/rootfs/packages.kandelo-manifest). The shell declares the same
+  // program, and the composer keeps the base's entry because its size and
+  // digest match the shell's artifact (the SDK fixture, like every lazy
+  // program here).
+  fs.registerLazyFile(
+    "/bin/ps",
+    "binaries/programs/wasm32/toybox/ps.wasm",
+    sdkFixture.ordinary.length,
+    0o755,
+    fixtureDigest(sdkFixture.ordinary),
+  );
   writeVfsBinary(
     fs,
     EXPERIMENTAL_TERMINAL_SESSION_PATH,
@@ -346,7 +379,7 @@ function fixturePaths(root: string) {
     }),
   );
   const dependencyRoots = new Map<string, string>();
-  for (const dependency of SOURCE_ROOTFS_SHELL_EXTENDED_DEPENDENCIES) {
+  for (const dependency of SHELL_RESOLVER_DEPENDENCIES) {
     const dir = join(root, "dependencies", dependency);
     mkdirSync(dir, { recursive: true });
     dependencyRoots.set(dependency, dir);
@@ -458,21 +491,59 @@ function fixturePaths(root: string) {
     desktopDataPath,
     libinputQuirksPath,
     xkeyboardConfigPath,
-    archiveOverrides: {
-      "espeak-ng-data": espeakNgDataPath,
-      "desktop-data": desktopDataPath,
-      "libinput-quirks": libinputQuirksPath,
-      "xkeyboard-config": xkeyboardConfigPath,
-    },
     demoConfigPath,
     demoProfileOverlayPath,
-    // The real budget: fixture content is far below it, so only the tests
-    // that substitute a tighter budget exercise a rejection.
-    eagerBudgetPath: canonicalEagerBudget,
     dependencyRoots,
     resolveArtifact,
-    resolveOriginal: () => null,
   };
+}
+
+/**
+ * Compose the shell from this case's fixtures with `xtask vfs-image
+ * build-shell`, as packages/registry/shell/build-shell.sh does, and return the
+ * disk. `packages` composes a partial shell from exactly those packages.
+ */
+function buildShellImage(
+  paths: ReturnType<typeof fixturePaths>,
+  outFile: string,
+  packages?: readonly string[],
+): Uint8Array {
+  // The composer accepts only canonical resolver directories (on macOS the
+  // temporary directory is a symlink).
+  const root = realpathSync(dirname(paths.rootfsPath));
+  for (const [owner, archive] of [
+    ["desktop-data", paths.desktopDataPath],
+    ["desktop-data", paths.libinputQuirksPath],
+    ["desktop-data", paths.xkeyboardConfigPath],
+    ["espeak-ng", paths.espeakNgDataPath],
+  ]) {
+    writeFileSync(join(paths.dependencyRoots.get(owner)!, basename(archive)), readFileSync(archive));
+  }
+  const dependencies = new Map(Array.from(paths.dependencyRoots, ([owner, dir]) => [owner, realpathSync(dir)]));
+  for (const owner of ["rootfs", "bash", "ca-certificates"]) dependencies.set(owner, root);
+  const env = Object.fromEntries(Array.from(dependencies, ([owner, dir]) => [
+    `WASM_POSIX_DEP_${owner.replaceAll("-", "_").toUpperCase()}_DIR`, dir,
+  ]));
+  const build = ["vfs-image", "build-shell", "-o", outFile];
+  if (packages !== undefined) {
+    const selection = join(root, "selection.json");
+    writeFileSync(selection, JSON.stringify({ schema: 1, packages: [...new Set(packages)].sort() }));
+    build.push("--selection", selection);
+  }
+  const options = {
+    cwd: repoRoot,
+    encoding: "utf8" as const,
+    stdio: "pipe" as const,
+    env: { ...process.env, ...env, SOURCE_DATE_EPOCH: "0" },
+  };
+  const xtask = process.env.WASM_POSIX_XTASK_BIN;
+  if (xtask) {
+    execFileSync(xtask, build, options);
+  } else {
+    const host = /^host: (.+)$/m.exec(execFileSync("rustc", ["-vV"], { encoding: "utf8" }))![1];
+    execFileSync("cargo", ["run", "--locked", "--quiet", "-p", "xtask", "--target", host, "--", ...build], options);
+  }
+  return new Uint8Array(readFileSync(outFile));
 }
 
 /** Run the image's kandelo-page-terminal with a stand-in publisher and
@@ -489,62 +560,15 @@ function pageTerminalRequest(root: string, script: string, args: string[]): unkn
 }
 
 describe("canonical source-rootfs shell", () => {
-  // WHY a warm-up with its own deadline: the first image a run builds
-  // resolves real package artifacts through the binary resolver, and after
-  // the xtask binary is rebuilt that first resolution spent 50-60 s
-  // (measured after a touch of an xtask source; the next took 0.6 s). A
-  // touch changes no content digest, so nothing is re-keyed or rebuilt: the
-  // time is resolver freshness work whose cause is not yet attributed (Task
-  // 9's per-package side-module input digests, which walk cargo source
-  // closures, are the first suspect). Paying it here, once, lets every case
-  // keep the 5 s default whatever the file order or a -t filter selects, so
-  // a 60-fold slowdown in any case still fails (9c review M8).
+  // WHY a warm-up with its own deadline: without WASM_POSIX_XTASK_BIN the
+  // first build compiles xtask. Paying that here, once, lets every case keep
+  // a short deadline whatever the file order or a -t filter selects.
   beforeAll(async () => {
     const root = tempRoot();
     const paths = fixturePaths(root);
     await writeRootfs(paths.rootfsPath);
-    await buildSourceRootfsShellImage({ ...paths, outFile: join(root, "warm-up.vfs.zst"), sourceDateEpoch: "0" });
-  }, 300_000);
-
-  it("produces identical full shell disks from the same staged dependency outputs", async () => {
-    const root = realpathSync(tempRoot());
-    const paths = fixturePaths(root);
-    await writeRootfs(paths.rootfsPath);
-    const legacy = await buildSourceRootfsShellImage({
-      ...paths,
-      outFile: join(root, "legacy.kandelo-disk"),
-      sourceDateEpoch: "0",
-    });
-    for (const [owner, archive] of [
-      ["desktop-data", paths.desktopDataPath],
-      ["desktop-data", paths.libinputQuirksPath],
-      ["desktop-data", paths.xkeyboardConfigPath],
-      ["espeak-ng", paths.espeakNgDataPath],
-    ]) {
-      writeFileSync(join(paths.dependencyRoots.get(owner)!, basename(archive)), readFileSync(archive));
-    }
-    const dependencies = new Map(paths.dependencyRoots);
-    for (const owner of ["rootfs", "bash", "ca-certificates"]) dependencies.set(owner, root);
-    const env = Object.fromEntries(Array.from(dependencies, ([owner, dir]) => [
-      `WASM_POSIX_DEP_${owner.replaceAll("-", "_").toUpperCase()}_DIR`, dir,
-    ]));
-    const xtask = process.env.WASM_POSIX_XTASK_BIN;
-    const nativePath = join(root, "native.kandelo-disk");
-    const build = ["vfs-image", "build-shell", "-o", nativePath];
-    const options = { cwd: repoRoot, encoding: "utf8" as const, env: { ...process.env, ...env, SOURCE_DATE_EPOCH: "0" } };
-    let report: string;
-    if (xtask) {
-      report = execFileSync(xtask, build, options);
-    } else {
-      const host = /^host: (.+)$/m.exec(execFileSync("rustc", ["-vV"], { encoding: "utf8" }))![1];
-      report = execFileSync("cargo", ["run", "--locked", "--quiet", "-p", "xtask", "--target", host, "--", ...build], options);
-    }
-    expect(fixtureDigest(readFileSync(nativePath))).toEqual(fixtureDigest(legacy));
-    const filesystem = KandeloImageFs.create();
-    filesystem.loadImage(legacy);
-    const { eagerBytes, eagerFiles } = measureEagerContent(filesystem);
-    expect(report).toMatch(new RegExp(`budget: ${eagerBytes} / \\d+ eager bytes, ${eagerFiles} / \\d+ eager files`));
-  }, 120_000);
+    buildShellImage(paths, join(root, "warm-up.kandelo-disk"));
+  }, 600_000);
 
   it("classifies only the exact package-rootfs composition marker", () => {
     const sourceMetadata = {
@@ -730,11 +754,7 @@ describe("canonical source-rootfs shell", () => {
     const root = tempRoot();
     const paths = fixturePaths(root);
     await writeRootfs(paths.rootfsPath);
-    const image = await buildSourceRootfsShellImage({
-      ...paths,
-      outFile: join(root, "profile-d.kandelo-disk"),
-      sourceDateEpoch: "0",
-    });
+    const image = buildShellImage(paths, join(root, "profile-d.kandelo-disk"));
     const fs = KandeloImageFs.create();
     fs.loadImage(image);
 
@@ -760,18 +780,15 @@ describe("canonical source-rootfs shell", () => {
     const root = tempRoot();
     const paths = fixturePaths(root);
     await writeRootfs(paths.rootfsPath);
-    const image = await buildSourceRootfsShellImage({
-      ...paths,
-      selection: partialShellSelection([
-        "rootfs", "bash", "ncurses", "ca-certificates", ...ROOTFS_LAZY_IDS,
-        "sdl2-demo", "desktop-data", "sway", "swaybg", "foot",
-        "bibata-cursor-theme", "freeciv-browser-bundle", "modeset",
-        // The ScummVM computer runs the plugin engine (slice 7 Task 9).
-        "scummvm", "curl", "unzip", "python-browser-bundle",
-      ]),
-      outFile: join(root, "graphical-partial.kandelo-disk"),
-      sourceDateEpoch: "0",
-    });
+    const image = buildShellImage(paths, join(root, "graphical-partial.kandelo-disk"), [
+      // toybox is in the rootfs closure: the fixture rootfs ships its /bin/ps.
+      "rootfs", "bash", "ncurses", "ca-certificates", ...ROOTFS_LAZY_IDS,
+      "toybox",
+      "sdl2-demo", "desktop-data", "sway", "swaybg", "foot",
+      "bibata-cursor-theme", "freeciv-browser-bundle", "modeset",
+      // The ScummVM computer runs the plugin engine (slice 7 Task 9).
+      "scummvm", "curl", "unzip", "python-browser-bundle",
+    ]);
     const fs = KandeloImageFs.create();
     fs.loadImage(image);
     expect(() => fs.lstat("/usr/bin/sfwbar")).toThrow(/ENOENT/);
@@ -814,72 +831,6 @@ describe("canonical source-rootfs shell", () => {
     expect(config.profiles!["sway-sfwbar"]).toBeUndefined();
   });
 
-  it("adds the selected original even when its executable already exists in the base", async () => {
-    const root = tempRoot();
-    const paths = fixturePaths(root);
-    const source = await writeRootfs(paths.rootfsPath);
-    const original = Buffer.from("\0asm\x01\0\0\0");
-    const sha256 = createHash("sha256").update(original).digest("hex");
-    const reference = Buffer.alloc(44);
-    reference.writeUInt32LE(1);
-    reference.writeBigUInt64LE(BigInt(original.length), 4);
-    Buffer.from(sha256, "hex").copy(reference, 12);
-    const sectionName = Buffer.from("kandelo.original-program");
-    const program = Buffer.concat([original, Buffer.from([0, 1 + sectionName.length + reference.length, sectionName.length]), sectionName, reference]);
-    const executablePath = paths.resolveArtifact("programs/less.wasm", "less");
-    writeFileSync(executablePath, program);
-    const base = KandeloImageFs.create();
-    base.loadImage(source.image);
-    const programUri = "kandelo-lazy:preserved-base/less.wasm";
-    base.registerLazyFile("/usr/bin/less", programUri, program.length, 0o755,
-      createHash("sha256").update(program).digest("hex"));
-    const baseImage = await base.saveImage();
-    writeFileSync(paths.rootfsPath, baseImage);
-    const relPath = `programs/wasm32/.originals/less/${"a".repeat(64)}/originals/less.wasm`;
-    const image = await buildSourceRootfsShellImage({
-      ...paths,
-      resolveOriginal: (_resolverPath, dependency) => dependency === "less" ? {
-        path: join(root, "originals/less.wasm"), packageName: "less", sourceArtifact: "originals/less.wasm",
-        cacheKey: "a".repeat(64), relPath, size: original.length, sha256, mode: 0o444,
-      } : null,
-      outFile: join(root, "original.kandelo-disk"),
-      sourceDateEpoch: "0",
-    });
-    const composed = KandeloImageFs.create();
-    composed.loadImage(image);
-    expect(composed.lazyEntries().files.find(entry => entry.path === "/usr/bin/less")).toMatchObject({
-      uri: programUri, size: program.length,
-    });
-    expect(() => composed.lstat("/bin/less")).toThrow(/ENOENT/);
-    const originalPath = `/usr/lib/kandelo/originals/${sha256}.wasm`;
-    expect(composed.lstat(originalPath).mode & 0o7777).toBe(0o444);
-    expect(composed.lazyEntries().files.find(entry => entry.path === originalPath)).toMatchObject({
-      uri: `kandelo-lazy:${relPath}`, size: original.length,
-    });
-  });
-
-  it("does not resolve a resident base-owned program as an undeclared dependency", async () => {
-    const root = tempRoot();
-    const paths = fixturePaths(root);
-    const source = await writeRootfs(paths.rootfsPath);
-    const base = KandeloImageFs.create();
-    base.loadImage(source.image);
-    const programPath = SHELL_LAZY_BINARY_SPECS.find(spec => spec.id === "coreutils")!.vfsPath;
-    base.writeFile(programPath, Buffer.from("resident base program"), 0o755);
-    writeFileSync(paths.rootfsPath, await base.saveImage());
-    const dependencies: string[] = [];
-    await expect(buildSourceRootfsShellImage({
-      ...paths,
-      resolveArtifact: (resolverPath, dependency) => {
-        dependencies.push(dependency);
-        return paths.resolveArtifact(resolverPath, dependency);
-      },
-      outFile: join(root, "resident.kandelo-disk"),
-      sourceDateEpoch: "0",
-    })).rejects.toThrow(`source-rootfs shell omitted production lazy utility ${programPath}`);
-    expect(dependencies).not.toContain("coreutils");
-  });
-
   it("preserves ABI, capacity, and lazy identities while adding exact image-owned files", async () => {
     const root = tempRoot();
     const paths = fixturePaths(root);
@@ -899,16 +850,8 @@ describe("canonical source-rootfs shell", () => {
     const firstOut = join(root, "first.kandelo-disk");
     const secondOut = join(root, "second.kandelo-disk");
 
-    const first = await buildSourceRootfsShellImage({
-      ...paths,
-      outFile: firstOut,
-      sourceDateEpoch: "0",
-    });
-    const second = await buildSourceRootfsShellImage({
-      ...paths,
-      outFile: secondOut,
-      sourceDateEpoch: "0",
-    });
+    const first = buildShellImage(paths, firstOut);
+    const second = buildShellImage(paths, secondOut);
 
     expect(first).toEqual(second);
     expect(new Uint8Array(readFileSync(firstOut))).toEqual(first);
@@ -1679,78 +1622,7 @@ describe("canonical source-rootfs shell", () => {
     },
   );
 
-  it("rejects an implicit or wrong rootfs ABI before writing an output", async () => {
-    const root = tempRoot();
-    const paths = fixturePaths(root);
-    await writeRootfs(paths.rootfsPath, ABI_VERSION - 1);
-    const outFile = join(root, "wrong-abi.kandelo-disk");
-
-    await expect(
-      buildSourceRootfsShellImage({
-        ...paths,
-        outFile,
-        sourceDateEpoch: "0",
-      }),
-    ).rejects.toThrow(
-      `rootfs dependency must explicitly declare kernel ABI ${ABI_VERSION}`,
-    );
-    expect(existsSync(outFile)).toBe(false);
-  });
-
-  it("rejects terminal metadata that does not identify a rootfs executable", async () => {
-    const root = tempRoot();
-    const paths = fixturePaths(root);
-    await writeRootfs(paths.rootfsPath, ABI_VERSION, "/bin/missing");
-
-    await expect(
-      buildSourceRootfsShellImage({
-        ...paths,
-        outFile: join(root, "missing-shell.kandelo-disk"),
-        sourceDateEpoch: "0",
-      }),
-    ).rejects.toThrow("/bin/missing");
-  });
-
-  // WHY: lazy is the default for every program the shell adds, and eager
-  // programs accumulate one convenient addition at a time. A Wasm program
-  // threaded through an eagerly written input must fail the build, while
-  // the rootfs's own eager login (written by writeRootfs) stays allowed.
-  it("rejects a CA artifact that differs from the base image trust roots", async () => {
-    const root = tempRoot();
-    const paths = fixturePaths(root);
-    await writeRootfs(paths.rootfsPath);
-    writeFileSync(paths.caBundlePath, zipSync(Object.fromEntries(
-      SHELL_CA_BUNDLE.guestPaths.map(path => [path.slice(1), new TextEncoder().encode("different trust roots\n")]),
-    )));
-    const outFile = join(root, "wrong-ca.kandelo-disk");
-    await expect(buildSourceRootfsShellImage({ ...paths, outFile }))
-      .rejects.toThrow("rootfs CA bundle does not match its declared artifact");
-    expect(existsSync(outFile)).toBe(false);
-  });
-
-  it("rejects a Wasm program the composer would write eagerly", async () => {
-    const root = tempRoot();
-    const paths = fixturePaths(root);
-    await writeRootfs(paths.rootfsPath);
-    writeFileSync(paths.libinputQuirksPath,zipSync({
-      "rogue-helper":new Uint8Array([0x00,0x61,0x73,0x6d,0x01,0x00,0x00,0x00]),
-    }));
-
-    await expect(
-      buildSourceRootfsShellImage({
-        ...paths,
-        outFile: join(root, "eager-program.kandelo-disk"),
-        sourceDateEpoch: "0",
-      }),
-    ).rejects.toThrow(
-      "source-rootfs shell must add programs as lazy files " +
-        "(SHELL_LAZY_BINARY_SPECS), but wrote eager Wasm at: " +
-        "/usr/share/libinput/rogue-helper",
-    );
-    expect(existsSync(join(root, "eager-program.kandelo-disk"))).toBe(false);
-  });
-
-  it("rejects an invalid lazy archive layout before writing an output", async () => {
+  it("rejects a lazy archive whose deferred alias breaks the filesystem layout", async () => {
     const root = tempRoot();
     const paths = fixturePaths(root);
     await writeRootfs(paths.rootfsPath);
@@ -1764,78 +1636,18 @@ describe("canonical source-rootfs shell", () => {
         { os: 3, attrs: 0o120777 << 16 },
       ],
     }));
-    const outFile = join(root, "invalid-layout.kandelo-disk");
-    await expect(buildSourceRootfsShellImage({
-      ...paths, outFile, sourceDateEpoch: "0",
-    })).rejects.toThrow(
+    // The shell recipe's audit (scripts/check-shell-image.ts) applies the
+    // layout to the composed image.
+    const fs = KandeloImageFs.create();
+    fs.loadImage(buildShellImage(paths, join(root, "invalid-layout.kandelo-disk")));
+    expect(() => assertKandeloFilesystemLayout(fs)).toThrow(
       "/usr/local/lib/npm/man/man1/npm.1: /usr/local is reserved for the administrator",
     );
-    expect(existsSync(outFile)).toBe(false);
   });
 
-  it("rejects eager content over its checked-in budget before writing an output", async () => {
+  it("rejects a demo profile that no longer launches its owned executable", () => {
     const root = tempRoot();
     const paths = fixturePaths(root);
-    await writeRootfs(paths.rootfsPath);
-    // Real eager device data must still obey the image-wide content budget.
-    writeFileSync(paths.libinputQuirksPath,zipSync({
-      "oversized.quirks":new TextEncoder().encode("#".repeat(64*1024)),
-    }));
-    const eagerBudgetPath = join(root, "eager-budget.json");
-    const budget = JSON.parse(readFileSync(canonicalEagerBudget, "utf8"));
-    writeFileSync(eagerBudgetPath, JSON.stringify({
-      ...budget,
-      image: "fixture-shell",
-      maxEagerBytes: 32 * 1024,
-      measured: { ...budget.measured, eagerBytes: 32 * 1024 },
-    }));
-
-    let message = "";
-    try {
-      await buildSourceRootfsShellImage({
-        ...paths,
-        eagerBudgetPath,
-        outFile: join(root, "over-budget.kandelo-disk"),
-        sourceDateEpoch: "0",
-      });
-    } catch (error) {
-      message = (error as Error).message;
-    }
-    expect(message).toContain(
-      `fixture-shell image exceeds its eager-content budget in ${eagerBudgetPath}`,
-    );
-    expect(message).toMatch(/eager bytes: [\d,]+ exceeds the budget of 32,768/);
-    expect(message).toMatch(/65,536 +\/usr\/share\/libinput\/oversized.quirks/);
-    expect(existsSync(join(root, "over-budget.kandelo-disk"))).toBe(false);
-  });
-
-  it("rejects a compressed image over its checked-in budget before writing it", async () => {
-    const root = tempRoot();
-    const paths = fixturePaths(root);
-    await writeRootfs(paths.rootfsPath);
-    const eagerBudgetPath = join(root, "eager-budget.json");
-    const budget = JSON.parse(readFileSync(canonicalEagerBudget, "utf8"));
-    writeFileSync(eagerBudgetPath, JSON.stringify({
-      ...budget,
-      maxCompressedBytes: 100,
-      measured: { ...budget.measured, compressedBytes: 100 },
-    }));
-
-    await expect(
-      buildSourceRootfsShellImage({
-        ...paths,
-        eagerBudgetPath,
-        outFile: join(root, "over-budget.kandelo-disk"),
-        sourceDateEpoch: "0",
-      }),
-    ).rejects.toThrow(/compressed image bytes: [\d,]+ exceeds the budget of 100/);
-    expect(existsSync(join(root, "over-budget.kandelo-disk"))).toBe(false);
-  });
-
-  it("rejects a demo profile that no longer launches its owned executable", async () => {
-    const root = tempRoot();
-    const paths = fixturePaths(root);
-    await writeRootfs(paths.rootfsPath);
     const demo = JSON.parse(readFileSync(paths.demoConfigPath, "utf8"));
     delete demo.profiles.doom;
     delete demo.profiles.modeset;
@@ -1850,23 +1662,15 @@ describe("canonical source-rootfs shell", () => {
       ),
     );
 
-    await expect(
-      buildSourceRootfsShellImage({
-        ...paths,
-        demoConfigPath,
-        demoProfileOverlayPath,
-        outFile: join(root, "wrong-demo-command.kandelo-disk"),
-        sourceDateEpoch: "0",
-      }),
-    ).rejects.toThrow(
-      "source-rootfs demo profile modeset must launch /usr/bin/modeset",
-    );
+    // The command check runs before the image is consulted.
+    const composed = composeSourceRootfsDemoConfig(demoConfigPath, demoProfileOverlayPath);
+    expect(() => requireOwnedDemoCommands(KandeloImageFs.create(), composed, new Set(["modeset"])))
+      .toThrow("source-rootfs demo profile modeset must launch /usr/bin/modeset");
   });
 
-  it("rejects demo metadata for a program the source image does not own", async () => {
+  it("rejects demo metadata for a program the source image does not own", () => {
     const root = tempRoot();
     const paths = fixturePaths(root);
-    await writeRootfs(paths.rootfsPath);
     const demoProfileOverlayPath = join(root, "unowned-demo-profile.json");
     const overlay = JSON.parse(
       readFileSync(paths.demoProfileOverlayPath, "utf8"),
@@ -1875,14 +1679,7 @@ describe("canonical source-rootfs shell", () => {
     overlay.profiles.unowned = {};
     writeFileSync(demoProfileOverlayPath, JSON.stringify(overlay));
 
-    await expect(
-      buildSourceRootfsShellImage({
-        ...paths,
-        demoProfileOverlayPath,
-        outFile: join(root, "unowned-demo-profile.kandelo-disk"),
-        sourceDateEpoch: "0",
-      }),
-    ).rejects.toThrow(
+    expect(() => composeSourceRootfsDemoConfig(paths.demoConfigPath, demoProfileOverlayPath)).toThrow(
       `source-rootfs demo profile overlay must contain exactly the image-owned profiles: ${imageOwnedProfiles}`,
     );
   });
@@ -1898,7 +1695,7 @@ describe("canonical source-rootfs shell", () => {
     for (const dir of [outDir, workDir, rootfsDir, bashDir, toolDir]) {
       ensureDirRecursiveOnHost(dir);
     }
-    for (const dependency of SOURCE_ROOTFS_SHELL_EXTENDED_DEPENDENCIES) {
+    for (const dependency of SHELL_RESOLVER_DEPENDENCIES) {
       const dir = join(root, "extended", dependency);
       ensureDirRecursiveOnHost(dir);
       extendedDependencyDirs.set(dependency, dir);
@@ -1929,7 +1726,7 @@ for name in GH_TOKEN GITHUB_TOKEN NODE_OPTIONS NODE_PATH HTTP_PROXY HTTPS_PROXY;
 done
 if [[ "\${1:-}" == */packages/registry/shell/source-rootfs-shell-dependency-contract.mjs ]]; then
   [ "\${2:-}" = --print-resolver-owned ]
-  printf '%s\\n' ${SOURCE_ROOTFS_SHELL_EXTENDED_DEPENDENCIES.map(
+  printf '%s\\n' ${SHELL_RESOLVER_DEPENDENCIES.map(
     (dependency) => `'${dependency}'`,
   ).join(" ")}
   exit 0
@@ -2000,121 +1797,3 @@ printf '%s\\n' "source-rootfs-shell" >"$4"
 function ensureDirRecursiveOnHost(path: string): void {
   mkdirSync(path, { recursive: true });
 }
-
-describe("producer-owned shared-memory image outputs", () => {
-  function handoff() {
-    const root = realpathSync(tempRoot());
-    const archivePath = join(root, "probe-shared.zip");
-    writeFileSync(archivePath, sdkFixture.zip);
-    const output: SharedMemoryOutput = { packageName: "probe", sourceSha256: fixtureDigest(sdkFixture.ordinary),
-      archive: { path: archivePath, resolverPath: "programs/wasm32/probe/probe-shared.zip",
-        bytes: sdkFixture.zip.length, sha256: fixtureDigest(sdkFixture.zip) } };
-    const metadata = { schema: 1, kind: "kandelo-dependency-shared-memory-outputs", consumerPackage: "consumer", outputs: [output] };
-    const path = join(root, "inputs.json");
-    writeFileSync(path, JSON.stringify(metadata));
-    return { output, metadata, path };
-  }
-  it("installs a genuine SDK alternative as a normal lazy archive without desktop dependencies", () => {
-    const { output, path } = handoff();
-    const fs = KandeloImageFs.create();
-    try {
-      const outputs = loadSharedMemoryOutputs(path, "consumer");
-      expect(installSharedMemoryOutputs(fs, [...outputs, ...outputs])).toBe(1);
-      const installed = fs.stat(sharedMemoryProgramPath(output.sourceSha256));
-      expect(installed.deferred).toBe(true);
-      expect(installed.mode & 0o777).toBe(0o755);
-      expect(installed.size).toBe(sdkFixture.grouped.length);
-      expect(installed.archiveId).toBeGreaterThan(0);
-    } finally { fs.reset(); }
-  });
-  it("rejects wrong consumer, unsafe resolver paths and unknown handoff fields", () => {
-    const { path, metadata } = handoff();
-    expect(() => loadSharedMemoryOutputs(path, "another-consumer")).toThrow();
-    for (const resolverPath of ["programs/wasm32/../escape.zip", "https://example.test/file.zip", "programs/wasm64/probe.zip"]) {
-      writeFileSync(path, JSON.stringify({ ...metadata, outputs: [{ ...metadata.outputs[0], archive: { ...metadata.outputs[0].archive, resolverPath } }] }));
-      expect(() => loadSharedMemoryOutputs(path, "consumer")).toThrow();
-    }
-    writeFileSync(path, JSON.stringify({ ...metadata, extra: true }));
-    expect(() => loadSharedMemoryOutputs(path, "consumer")).toThrow();
-    writeFileSync(path, " ".repeat(4 * 1024 * 1024 + 1));
-    expect(() => loadSharedMemoryOutputs(path, "consumer")).toThrow("4 MiB");
-  });
-  it("rejects changed archives, malformed members and conflicting alternatives", () => {
-    const { output } = handoff();
-    const fs = KandeloImageFs.create();
-    try {
-      expect(() => installSharedMemoryOutputs(fs, [{ ...output, archive: { ...output.archive, sha256: "0".repeat(64) } }])).toThrow("changed");
-      const malformed = zipSync({ "wrong.wasm": sdkFixture.grouped });
-      const badPath = join(tempRoot(), "malformed.zip");
-      writeFileSync(badPath, malformed);
-      expect(() => installSharedMemoryOutputs(fs, [{ ...output, archive: { ...output.archive, path: badPath, bytes: malformed.length, sha256: fixtureDigest(malformed) } }])).toThrow("Invalid shared-memory package archive");
-      expect(() => installSharedMemoryOutputs(fs, [output, { ...output, archive: { ...output.archive, sha256: "0".repeat(64) } }])).toThrow("Conflicting");
-    } finally { fs.reset(); }
-  });
-});
-
-// A library side module that a program loads by name (SDL's libudev.so.1):
-// the resolver hands its library file and grouped variant to the image
-// (tools/xtask/src/runtime_side_modules.rs), each with its program-mirror
-// path, and the composer installs both as lazy files: the library at its
-// declared path and the variant at the library's content address, where a
-// memory-group process's loader finds it. No Wasm is stored eagerly, so the
-// shell's rule that it adds programs only as lazy files holds.
-describe("run-time library side modules", () => {
-  function handoff() {
-    const root = realpathSync(tempRoot());
-    const library = new TextEncoder().encode("\0asm library bytes");
-    const variant = new TextEncoder().encode("\0asm grouped variant bytes");
-    writeFileSync(join(root, "libudev.so"), library);
-    writeFileSync(join(root, "libudev-shared.wasm"), variant);
-    const module: RuntimeSideModule = { packageName: "libudev-zero", guestPath: "/usr/lib/libudev.so.1",
-      library: { path: join(root, "libudev.so"), resolverPath: "programs/wasm32/libudev-zero/lib/libudev.so",
-        bytes: library.length, sha256: fixtureDigest(library) },
-      variant: { path: join(root, "libudev-shared.wasm"), resolverPath: "programs/wasm32/libudev-zero/lib/libudev-shared.wasm",
-        bytes: variant.length, sha256: fixtureDigest(variant) } };
-    const metadata = { schema: 1, kind: "kandelo-dependency-runtime-side-modules", consumerPackage: "shell", modules: [module] };
-    const path = join(root, "runtime-side-modules.json");
-    writeFileSync(path, JSON.stringify(metadata));
-    return { module, metadata, path, library, variant };
-  }
-  it("installs the library at its path and its variant at the library's content address, both lazy", () => {
-    const { module, path, library, variant } = handoff();
-    const fs = KandeloImageFs.create();
-    try {
-      const modules = loadRuntimeSideModules(path, "shell");
-      // Two programs that load one library install it once.
-      expect(installRuntimeSideModules(fs, [...modules, ...modules])).toBe(1);
-      const variantPath = sharedMemoryProgramPath(module.library.sha256);
-      expect(variantPath).toBe(`/usr/libexec/kandelo/memory-group/${module.library.sha256}/program.wasm`);
-      expect(fs.stat("/usr/lib/libudev.so.1").mode & 0o777).toBe(0o755);
-      expect(fs.stat(variantPath).mode & 0o777).toBe(0o755);
-      // Lazy files: the image records address, size and digest, not bytes.
-      expect(fs.getLazyEntry("/usr/lib/libudev.so.1")).toEqual({ size: library.length, deferred: true });
-      expect(fs.getLazyEntry(variantPath)).toEqual({ size: variant.length, deferred: true });
-      const lazy = new Map(fs.lazyEntries().files.map((entry) => [entry.path, entry.uri]));
-      expect(lazy.get("/usr/lib/libudev.so.1")).toBe("kandelo-lazy:programs/wasm32/libudev-zero/lib/libudev.so");
-      expect(lazy.get(variantPath)).toBe("kandelo-lazy:programs/wasm32/libudev-zero/lib/libudev-shared.wasm");
-    } finally { fs.reset(); }
-  });
-  it("refuses a changed file, another library at the same path, and malformed handoffs", () => {
-    const { module, metadata, path } = handoff();
-    const fs = KandeloImageFs.create();
-    try {
-      expect(() => installRuntimeSideModules(fs, [{ ...module, variant: { ...module.variant, sha256: "0".repeat(64) } }])).toThrow("changed");
-      expect(() => installRuntimeSideModules(fs, [module, { ...module, library: { ...module.library, sha256: "1".repeat(64) } }])).toThrow("Conflicting");
-    } finally { fs.reset(); }
-    expect(() => loadRuntimeSideModules(path, "another-consumer")).toThrow();
-    for (const guestPath of ["usr/lib/libudev.so.1", "/usr/lib/../libudev.so.1", "/usr/lib/"]) {
-      writeFileSync(path, JSON.stringify({ ...metadata, modules: [{ ...metadata.modules[0], guestPath }] }));
-      expect(() => loadRuntimeSideModules(path, "shell"), guestPath).toThrow();
-    }
-    writeFileSync(path, JSON.stringify({ ...metadata, modules: [{ ...metadata.modules[0], extra: true }] }));
-    expect(() => loadRuntimeSideModules(path, "shell")).toThrow();
-    // A file without a program-mirror address cannot be lazy.
-    for (const resolverPath of [undefined, "lib/libudev.so", "programs/wasm32/../libudev.so", "programs/wasm32//x"]) {
-      writeFileSync(path, JSON.stringify({ ...metadata, modules: [{ ...metadata.modules[0],
-        library: { ...metadata.modules[0].library, resolverPath } }] }));
-      expect(() => loadRuntimeSideModules(path, "shell"), String(resolverPath)).toThrow();
-    }
-  });
-});

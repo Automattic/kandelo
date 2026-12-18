@@ -188,7 +188,8 @@ if [ ! -f Makefile.config ]; then
     #
     # --sysconfdir: the system-wide configuration is /etc/elinks/elinks.conf,
     # the path ELinks's own default prefix logic and Debian use. The shell
-    # image writes that file (host/src/shell-runtime-layout.ts).
+    # image writes that file (the runtime-layout section of
+    # images/vfs/manifests/shell/shell.kandelo-manifest).
     #
     # CPPFLAGS carries QuickJS's include directory because configure.ac
     # adds quickjs-ng's libraries from pkg-config but not its cflags.

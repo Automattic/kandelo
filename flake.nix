@@ -338,8 +338,9 @@
             # oras - used by trusted OCI artifact publish workflows to push
             # bytes to GitHub Packages / GHCR.
             pkgs.oras
-            # rsync — build-vim-zip.sh / build-shell-vfs-image.sh
-            #   use it to copy vim's runtime tree.
+            # rsync — packages/registry/vim/bundle-runtime.sh copies vim's
+            #   runtime tree; build-sqlite-test-vfs-image.sh copies the
+            #   SQLite test sources.
             # jq    — fetch-binaries / verify-release / publish-release
             #   parse manifest.json against expected schema.
             # unzip — sqlite source tarball is a .zip; tcl + several

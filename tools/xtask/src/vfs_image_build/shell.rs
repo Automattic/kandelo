@@ -581,6 +581,27 @@ mod tests {
     }
 
     #[test]
+    fn refuses_a_rootfs_built_for_another_kernel_abi() {
+        let none = BTreeSet::new();
+        for abi in [
+            (ABI_VERSION - 1).to_string(),
+            (ABI_VERSION + 1).to_string(),
+            format!("\"{ABI_VERSION}\""),
+            format!("{ABI_VERSION}.5"),
+            "null".to_string(),
+        ] {
+            let inherited =
+                format!(r#"{{"version":1,"kernelAbi":{abi},"createdBy":"mkrootfs build"}}"#);
+            let error = image_metadata(inherited.as_bytes(), None, &none).unwrap_err();
+            assert_eq!(
+                error,
+                format!("rootfs dependency must explicitly declare kernel ABI {ABI_VERSION}"),
+                "{abi}"
+            );
+        }
+    }
+
+    #[test]
     fn adds_optional_archives_to_the_standard_shell() {
         let repo = crate::repo_root();
         let recipe =

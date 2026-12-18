@@ -99,7 +99,7 @@ beforeAll(async () => {
     // SDL opens libudev.so.1 to find its input devices (the sdl2 package's
     // runtime_libraries): libudev-zero's side module where the composer
     // installs it, and its grouped variant at the library's content address
-    // (images/vfs/scripts/runtime-side-modules.ts).
+    // (tools/xtask/src/vfs_image_build/resolver_inputs.rs).
     const udev = join(resolvePackagePrefix('libudev-zero'), 'lib');
     const library = new Uint8Array(readFileSync(join(udev, 'libudev.so')));
     ensureDirRecursive(fs, '/usr/lib');
