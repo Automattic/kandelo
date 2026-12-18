@@ -620,6 +620,11 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     why: "Host49 kernel_background_step takes no arguments and runs one bounded step of Rust-owned background work, returning i32 flags. No pointer or scratch authority crosses the call.",
   },
   {
+    key: 'host/src/kernel-worker.ts::CentralizedKernelWorker.#breakGroupedCopyOnWrite::kernel-export-direct-use::breakPage(pid, address >>> 0)',
+    disposition: 'kernel-control', count: 1,
+    why: 'kernel_memory_group_break_cow takes two scalars: a pid and the virtual address the kernel Worker is about to write. Rust resolves the pid to its grouped image, decides whether the page breaks, picks the frame and rewrites the table. The i64 result is a physical address or a negative errno; no kernel pointer crosses.',
+  },
+  {
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#prepareMemoryGroupProgram::kernel-export-direct-use::(bind as CallableFunction)(ownerPid, target, image)",
     disposition: "kernel-control", count: 1,
     why: "kernel_launch_exec_target_bind_image takes three i32 control identities: owner PID, retained source target and retained implementation target. Rust reads the group from its own launch decision for that owner, and validates the same live owner, source digest and implementation admission before binding descriptors. No kernel pointer, byte range or scratch reservation crosses this exact synchronous lexical kernel entry; the return is an i32 status.",
@@ -733,6 +738,24 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   // kernel entry; it accepts no pointer and borrows no kernel memory.
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#drainAndProcessWakeupEventsWithinKernelEntry::kernel-export-direct-use::takePtyReadiness?.()",
+  ),
+  // Safepoint admission, stop acknowledgment, resume preflight and real
+  // timer wakes take scalar identities within a live kernel entry. The
+  // dequeue that copies a caught handler record still uses its scratch lease.
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#initializeOrdinarySignalWork::kernel-export-direct-use::initial(channel.pid, tid, generation)",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#registerProcess::kernel-export-direct-use::admitSafepoints(pid)",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#armRealTimerWake::kernel-export-direct-use::wake(pid)",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#noteJobStopTaskHeld::kernel-export-direct-use::acknowledge(pid, tid, generation)",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.resumeStoppedProcess::kernel-export-direct-use::preflight(pid, tid)",
   ),
   // kernel_signal_dequeue_has_work is (i32,i32)->i32: a pid and tid in, a boolean
   // out, within the existing kernel entry. It accepts no pointer and borrows no
@@ -1533,7 +1556,7 @@ const auditAllowances: AuditAllowance[] = [
     why: "Standalone translator offset oracle owns at most128pages of independent test memory in a disposable Node Worker. No Rust kernel or persistent browser/audio realm receives its storage; only copied check names leave the Worker.",
   },
   {
-    key: "crates/shared-memory-instrument/tests/fixtures/offsets-node.mjs::<module>::wasm-instance-authority::WebAssembly.instantiate(await readFile(workerData),{[G.MEMORY_GROUP_MODULE]:{memory},[G.MEMORY_GROUP_GROWTH_MODULE]:{[G.MEMORY_GROUP_GROWTH_IMPORT]:()=>{throw Error('Unexpected kernel growth in offset fixture');}}})",
+    key: "crates/shared-memory-instrument/tests/fixtures/offsets-node.mjs::<module>::wasm-instance-authority::WebAssembly.instantiate(await readFile(workerData),{[G.MEMORY_GROUP_MODULE]:{memory},[G.MEMORY_GROUP_GROWTH_MODULE]:{[G.MEMORY_GROUP_GROWTH_IMPORT]:()=>{throw Error('Unexpected kernel growth in offset fixture');}},[G.MEMORY_GROUP_COW_MODULE]:{[G.MEMORY_GROUP_COW_IMPORT]:()=>{throw Error('Unexpected copy-on-write break in offset fixture');}}})",
     disposition: "non-kernel",
     authorityOwner: "shared-memory",
     why: "The independent offset/split/atomic/overflow oracle instantiates only its translated fixture in its own bounded Worker-local test memory. Instance exports and views remain in that disposable Worker; no kernel memory participates.",
@@ -1545,10 +1568,10 @@ const auditAllowances: AuditAllowance[] = [
     why: "The translator's inline single-page path oracle owns at most 128 pages of independent test memory in a disposable Node Worker. No Rust kernel or persistent browser/audio realm receives its storage; only copied check names leave the Worker.",
   },
   {
-    key: "crates/shared-memory-instrument/tests/fixtures/fast-path-node.mjs::<module>::wasm-instance-authority::WebAssembly.instantiate(await readFile(workerData), { [G.MEMORY_GROUP_MODULE]: { memory }, [G.MEMORY_GROUP_GROWTH_MODULE]: { [G.MEMORY_GROUP_GROWTH_IMPORT]: () => { throw Error('Unexpected kernel growth in fast-path fixture'); } } })",
+    key: "crates/shared-memory-instrument/tests/fixtures/fast-path-node.mjs::<module>::wasm-instance-authority::WebAssembly.instantiate(await readFile(workerData), { [G.MEMORY_GROUP_MODULE]: { memory }, [G.MEMORY_GROUP_GROWTH_MODULE]: { [G.MEMORY_GROUP_GROWTH_IMPORT]: () => { throw Error('Unexpected kernel growth in fast-path fixture'); } }, [G.MEMORY_GROUP_COW_MODULE]: { [G.MEMORY_GROUP_COW_IMPORT]: breakCopyOnWrite } })",
     disposition: "non-kernel",
     authorityOwner: "shared-memory",
-    why: "The inline single-page path oracle instantiates only its translated fixture in its own bounded Worker-local test memory. Instance exports and views remain in that disposable Worker; no kernel memory participates.",
+    why: "The inline single-page path oracle instantiates only its translated fixture in its own bounded Worker-local test memory, with a copy-on-write break that only rewrites that memory's test page table. Instance exports and views remain in that disposable Worker; no kernel memory participates.",
   },
   {
     key: "crates/shared-memory-instrument/tests/fixtures/bench-runner.mjs::ordinary::wasm-memory-authority::new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true })",
@@ -1624,10 +1647,16 @@ const auditAllowances: AuditAllowance[] = [
     why: "The independent copy oracle and thread-attach fixture import only disposable Worker-owned test memory and a growth callback that throws if used. No Rust kernel or persistent page/audio realm receives this storage.",
   },
   {
-    key: "crates/shared-memory-instrument/tests/fixtures/runner.mjs::check::wasm-instance-authority::WebAssembly.instantiate(bytes,memoryImports(memory, delta => { growthRequests.push(delta >>> 0); return growthResult; }))",
+    key: "crates/shared-memory-instrument/tests/fixtures/runner.mjs::check::wasm-instance-authority::WebAssembly.instantiate(bytes,memoryImports(memory, delta => { growthRequests.push(delta >>> 0); return growthResult; }, address => cow.request(address)))",
     disposition: "non-kernel",
     authorityOwner: "shared-memory",
-    why: "The standalone translator fixture imports its bounded Worker-owned test memory. Its growth callback records a scalar delta and returns a chosen scalar result; it neither allocates frames nor publishes mappings. Actual allocation is tested against the Rust kernel separately.",
+    why: "The standalone translator fixture imports its bounded Worker-owned test memory. Its growth callback records a scalar delta and returns a chosen scalar result; its copy-on-write callback rewrites one synthetic page-table word in that same test memory. Neither allocates kernel frames nor publishes kernel mappings. Actual allocation and custody are tested against the Rust kernel separately.",
+  },
+  {
+    key: "crates/shared-memory-instrument/tests/fixtures/runner.mjs::check::wasm-instance-authority::WebAssembly.instantiate(bytes,{[G.MEMORY_GROUP_MODULE]:{memory},[G.MEMORY_GROUP_GROWTH_MODULE]:{[G.MEMORY_GROUP_GROWTH_IMPORT]:()=>-1}})",
+    disposition: "non-kernel",
+    authorityOwner: "shared-memory",
+    why: "Negative translator fixture omits the required copy-on-write import and requires instantiation refusal. Only disposable Worker-owned synthetic memory is supplied; no accepted instance or Rust kernel memory escapes.",
   },
   {
     key: "crates/shared-memory-instrument/tests/fixtures/runner.mjs::check::wasm-instance-authority::WebAssembly.instantiate(bytes,{[G.MEMORY_GROUP_MODULE]:{memory}})",
@@ -2143,10 +2172,10 @@ const auditAllowances: AuditAllowance[] = [
     why: "The disposable kernel Worker constructs the exact foreign backing resource issued by Rust after its group budget is admitted. This adapter retains only platform Memory/store objects and performs raw byte, growth and atomic operations; Rust owns images, page choice, mappings and retirement. The backing never reaches a persistent or main-thread realm.",
   },
   {
-    key: "host/src/memory-group-notification.ts::prepared::wasm-instance-authority::new WebAssembly.Instance(module, { env: { memory }, [G.MEMORY_GROUP_HOST_ACCESS_MODULE]: { publish: () => { if (!publication) return 1; try { publication.publish(); return 0; } catch (error) { publication.failed = true; publication.error = error; return 1; } } } })",
+    key: "host/src/memory-group-notification.ts::prepared::wasm-instance-authority::new WebAssembly.Instance(module, { env: { memory }, [G.MEMORY_GROUP_HOST_ACCESS_MODULE]: { publish: () => { if (!publication) return 1; try { publication.publish(); return 0; } catch (error) { publication.failed = true; publication.error = error; return 1; } }, break_copy_on_write: (address: number): bigint => { // Report failure as data; Rust returns it and the caller rethrows. const current = breaking; if (!current || current.failed) return BigInt(G.MEMORY_GROUP_HOST_ACCESS_METADATA); try { const answer = current.breakPage(address >>> 0); if (!Number.isSafeInteger(answer) || answer > 0xffffffff) throw new MemoryGroupProtocolFault('Invalid copy-on-write break answer'); return BigInt(answer); } catch (error) { current.failed = true; current.error = error; return BigInt(G.MEMORY_GROUP_HOST_ACCESS_METADATA); } } } })",
     disposition: "non-kernel",
     authorityOwner: "shared-memory",
-    why: "The normal Rust SDK primitive imports only an admitted foreign backing and one synchronous bounded publication callback. It creates no Memory and owns no allocation, identity, budgets or lifecycle. The generator rejects start/data initialization, memory/table growth and mutable instance writes. Rust owns translation, FIFO selection and lock cleanup. The callback catches native failures and reports status without unwinding through Rust; its exception/object references are cleared on return. It grants no kernel-entry or pointer authority. Weak-key caches retain actual platform bindings only.",
+    why: "The normal Rust SDK primitive imports only an admitted foreign backing, one synchronous bounded publication callback and the caller's copy-on-write break transport. It creates no Memory and owns no allocation, identity, budgets or lifecycle. The generator rejects start/data initialization, memory/table growth and mutable instance writes. Rust owns translation, FIFO selection and lock cleanup. The callback catches native failures and reports status without unwinding through Rust; its exception/object references are cleared on return. It grants no kernel-entry or pointer authority. Weak-key caches retain actual platform bindings only.",
   },
   {
     key: "tests/runtime-workarounds/JSC-GROUP-MUTEX-STORE-STALL/repro/contender.js::<module>::wasm-instance-authority::new WebAssembly.Instance(data.module,{env:{memory:data.memory}})",

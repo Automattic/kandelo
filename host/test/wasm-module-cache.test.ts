@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { WasmModuleCache } from "../src/wasm-module-cache";
 import { wasmModuleImports } from "../src/wasm-module-reflection";
 import { importsStatCache } from "../src/stat-lease";
-import { moduleDeclaresPsync } from "../src/program-extensions";
+import { moduleDeclaresPsync, moduleDeclaresSignalSafepoint } from "../src/program-extensions";
 
 /** An empty module plus one custom section, so `tag` changes the bytes. */
 function moduleBytes(tag: string, padding = 0): ArrayBuffer {
@@ -414,6 +414,7 @@ describe("program reflection in the kernel's realm", () => {
       expect(wasmModuleImports(module)).toEqual([{ module: "env", name: "callback", kind: "function" }]);
       expect(importsStatCache(module)).toBe(false);
       expect(moduleDeclaresPsync(module)).toBe(false);
+      expect(moduleDeclaresSignalSafepoint(module)).toBe(false);
     } finally {
       imports.mockRestore();
     }

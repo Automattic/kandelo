@@ -5,14 +5,14 @@ import { RECORD_COMPLETION_EXIT } from "./generated/abi";
 import { createGroupedWorkerCancellation } from './grouped-worker-initialization';
 import { encodeMemoryGroupCreate, encodeMemoryGroupName, type MemoryGroupAttributes } from './memory-group-launch';
 import { sharedMemoryProgramPath, MemoryGroupSourceDigests } from './shared-memory-program';
-import { GROUPED_WORKER_EXTENSIONS, moduleDeclaresPsync } from "./program-extensions";
+import { GROUPED_WORKER_EXTENSIONS, moduleDeclaresPsync, moduleDeclaresSignalSafepoint } from "./program-extensions";
 import type { HostDiagnostic } from "./host-diagnostic.js";
 import type { WorkerHandle } from "./worker-adapter";
 import { DeferredWorkerHandle } from "./deferred-worker-handle";
 import type { ThreadAllocation } from './thread-allocator';
 import { retryKernelEntryResult } from './kernel-entry-retry';
 import { GroupProcessAddressSpace, ProcessAddressFault, type NativeI32Observation } from "./process-address-space";
-import { captureProcessRead, processDataView, readProcessBytes, writeProcessBytes,
+import { captureProcessRead, processDataView, prepareProcessWrite, readProcessBytes, writeProcessBytes,
   fillProcessBytes, checkProcessWriteRange, processMemoryByteLength, prepareProcessNativeObservationI32, type CapturedProcessRead,
   type ProcessMemorySource } from "./process-memory-views";
 import {
@@ -25,7 +25,7 @@ import type { WasmIndirectCallTrap } from "./trap-signals";
 import { validateMemoryGroupLedgerUsage, type MemoryGroupLedgerUsage } from './memory-group-usage';
 import { GroupMemoryTransport, GroupMemoryStorageRefusal, type GroupImageLayout, type GroupReplicaLaunch,
   type PreparedGroupReplica, type GroupOperationEffect, type GroupExecControlEffect, type GroupCompletionEffect } from "./group-memory-transport";
-import { MEMORY_GROUP_MAXIMUM_PAGES, MEMORY_GROUP_SECTION } from "./generated/program-extensions";
+import { MEMORY_GROUP_HOST_ACCESS_NO_MEMORY, MEMORY_GROUP_HOST_ACCESS_PROTECTION, MEMORY_GROUP_MAXIMUM_PAGES, MEMORY_GROUP_SECTION } from "./generated/program-extensions";
 import { mergeChangedByteRuns } from "./shared-byte-runs";
 import { hostFilePositionToSafeNumber } from "./file-offset";
 import { assertVfsWatchPrefix, MAX_VFS_WATCH_PREFIXES } from "./vfs/vfs";
@@ -204,6 +204,7 @@ import {
   CH_STATUS,
   CH_SYSCALL,
   CH_TOTAL_SIZE,
+  SIGNAL_WORK_OFFSET,
   CHANNEL_REQUEST_FLAG_CANCELLATION_POINT,
   CHANNEL_REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED,
   CHANNEL_REQUEST_FLAGS_KNOWN_MASK,
@@ -261,6 +262,7 @@ import {
   SELECT_RETRY_BITMAP_BUDGET_BYTES,
   SIGNAL_ACTION_RESTART,
   SIGNAL_MASK_BYTES,
+  EXTENSION_REQUEST_SIGNAL_SAFEPOINT_V1,
   SPAWN_WIRE_MAX_BYTES,
   STRUCT_SIZE_WASM_POLL_FD,
   STRUCT_SIZE_WASM_STAT,
@@ -1741,6 +1743,8 @@ interface ChannelInfo {
    * record only into the channel that still carries its generation.
    */
   kernelWaitGeneration?: number;
+  /** The attached image can request delivery when no syscall is pending. */
+  signalSafepoints?: true;
   /**
    * Exec generation of the image this channel served, set when exec replaces
    * that image while the channel's thread is running guest code. The thread's
@@ -3525,6 +3529,23 @@ export class CentralizedKernelWorker {
     throw this.missingChannelTidError(channel);
   }
 
+  #initializeOrdinarySignalWork(
+    channel: ChannelInfo,
+    tid: number,
+    generation: bigint,
+    entry: KernelWorkerEntryContext,
+  ): void {
+    const initial = this.#kernelInstanceForEntry(entry).exports.kernel_signal_work_on_attach as
+      (pid: number, tid: number, generation: bigint) => number;
+    const work = initial(channel.pid, tid, generation);
+    if (work === -ERRNO.ENOENT) return;
+    if (work !== 0 && work !== 1) {
+      throw new KernelTaskBindingError(channel.pid, tid, -work, "Cannot initialize signal work");
+    }
+    Atomics.store(new Int32Array(channel.memory.buffer, channel.channelOffset + SIGNAL_WORK_OFFSET, 1), 0, work);
+    channel.signalSafepoints = true;
+  }
+
   private isMainProcessChannel(channel: ChannelInfo): boolean {
     return this.processes.get(channel.pid)?.channels[0] === channel;
   }
@@ -3899,6 +3920,22 @@ export class CentralizedKernelWorker {
       },
       getProcessAddressSpace: (pid: number): ProcessMemorySource | undefined =>
         this.processes.get(pid)?.source,
+      publishOrdinarySignalWork: (pid, tid, generation, work, holdForStop) => {
+        const registration = this.processes.get(pid);
+        if (!registration || registration.execGeneration !== generation
+          || registration.borrowedAddressSpace || registration.grouped) {
+          return -ERRNO.ESRCH;
+        }
+        const channel = registration.channels.find(candidate => this.guestTidForChannel(candidate) === tid);
+        if (!channel) return -ERRNO.ESRCH;
+        if (holdForStop && !this.#terminalProcessTeardown) this.stoppedPids.add(pid);
+        const address = channel.channelOffset + SIGNAL_WORK_OFFSET;
+        Atomics.store(new Int32Array(registration.memory.buffer, address, 1), 0, work);
+        // The closed gate keeps a PENDING guest from executing past its
+        // mailbox. Report the transport fact to Rust before this call returns.
+        return Number(holdForStop && !this.#terminalProcessTeardown
+          && this.loadChannelStatus(channel) === CH_PENDING);
+      },
       getProcessQuiescentEpoch: (pid: number): bigint =>
         this.#processQuiescentEpoch(pid),
       onProcessMemoryChanged: (pid: number): void => {
@@ -3926,29 +3963,11 @@ export class CentralizedKernelWorker {
         this.#kgpuHost?.onKick();
         this.callbacks.onKgpuKick?.();
       },
-      onAlarm: (seconds: number): number => {
+      onAlarm: (delayMs: bigint): number => {
         const pid = this.currentHandlePid;
         if (pid === 0) return 0;
-
         this.cancelAlarmTimerForProcess(pid);
-
-        if (seconds > 0) {
-          const timer = this.#registerTimeout(() => {
-            if (this.alarmTimers.get(pid) !== timer) return;
-            this.alarmTimers.delete(pid);
-            // WHY: the timer runs after the syscall import and its Rust entry
-            // have both returned. Open a fresh lexical scope instead of
-            // letting an asynchronous callback recover ambient Wasm authority.
-            this.#runOrDeferKernelEntry(
-              `alarm expiry pid=${pid}`,
-              (entry) => {
-                this.sendSignalToProcess(pid, SIGALRM, true, entry);
-                return undefined;
-              },
-            );
-          }, seconds * 1000);
-          this.alarmTimers.set(pid, timer);
-        }
+        if (delayMs > 0n) this.#armRealTimerWake(pid, delayMs);
         return 0;
       },
       onNetListen: (fd: number, port: number, addr: [number, number, number, number]): number => {
@@ -8724,7 +8743,8 @@ export class CentralizedKernelWorker {
     error: unknown,
     entry?: KernelWorkerEntryContext,
   ): void {
-    const errno = error instanceof KernelScratchError ? error.errno : EFAULT;
+    const errno = error instanceof KernelScratchError ? error.errno
+      : error instanceof ProcessAddressFault && error.reason === 'nomem' ? ERRNO.ENOMEM : EFAULT;
     this.completeChannelRawAndRelisten(channel, -1, errno, entry);
   }
 
@@ -9026,6 +9046,7 @@ export class CentralizedKernelWorker {
   #createMemoryGroupTransport(group: number): GroupMemoryTransport {
     return new GroupMemoryTransport(group, {
       memory: resource => getWasmPosixKernelRuntimeAccess(this.#kernel).groupMemory(resource),
+      breakCopyOnWrite: (pid, address) => this.#breakGroupedCopyOnWrite(undefined, pid, address),
       settleNative: (receipt, token) => {
         if (this.#kernelFatalError !== null) return; // retain Rust charges under fatal containment
         this.#runOrDeferKernelEntry('settle exact grouped native observation', next => {
@@ -9048,6 +9069,10 @@ export class CentralizedKernelWorker {
       try { reply = pending.store.operation(pending.receipt, command, pending.operation!, sequence, entry)!; }
       catch (error) { if (!(error instanceof GroupMemoryStorageRefusal)) throw error; refusal = error; return undefined; }
       if (!reply) this.#memoryGroupProtocolError('Missing native fork continuation');
+      if (reply.effect === MEMORY_GROUP_PROTOCOL.driver.effects.yield && reply.delay === 0) {
+        // A closed start gate may have made the stop waitable in Rust.
+        this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+      }
       if (start && reply.flags & MEMORY_GROUP_PROTOCOL.driver.flags.nativeExecute) {
         const issued = reply;
         entry.deferProtocolTransactionStart(() => { start(issued); return undefined; });
@@ -9465,6 +9490,9 @@ export class CentralizedKernelWorker {
       try { reply = pending.store.operation(pending.receipt, command, pending.operation!, sequence, entry)!; }
       catch (error) { if (!(error instanceof GroupMemoryStorageRefusal)) throw error; refusal = error; return undefined; }
       if (!reply) this.#memoryGroupProtocolError('Missing native pthread continuation');
+      if (reply.effect === MEMORY_GROUP_PROTOCOL.driver.effects.yield && reply.delay === 0) {
+        this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+      }
       if (start && reply.flags & MEMORY_GROUP_PROTOCOL.driver.flags.nativeExecute) {
         const issued = reply;
         entry.deferProtocolTransactionStart(() => { start(issued); return undefined; });
@@ -10877,6 +10905,13 @@ export class CentralizedKernelWorker {
             throw new Error("kernel_psync_admit_image refused the registration");
           }
         }
+        if (options?.directProgramModule && moduleDeclaresSignalSafepoint(options.directProgramModule)) {
+          const admitSafepoints = this.#kernelInstanceForEntry(entry).exports
+            .kernel_signal_safepoint_admit_image as (pid: number) => number;
+          if (admitSafepoints(pid) !== 0) {
+            throw new Error("kernel_signal_safepoint_admit_image refused the registration");
+          }
+        }
         // The kernel parses caller-native structures for this process, so it
         // must know the process's data model. The host contributes it when an
         // address space is first created, because the host is what read the
@@ -10905,6 +10940,9 @@ export class CentralizedKernelWorker {
           grouped.store.completion(grouped.receipt, MEMORY_GROUP_PROTOCOL.completion.commands.bind, entry,
             { channel: channel.channelOffset });
           this.#groupChannelBindings.set(channel, { store: grouped.store, receipt: grouped.receipt });
+        }
+        if (!grouped && !borrowedAddressSpace) {
+          this.#initializeOrdinarySignalWork(channels[0]!, pid, execGeneration, entry);
         }
         if (preparedExec) preparedExec.store.execControl(preparedExec.receipt, MEMORY_GROUP_PROTOCOL.exec_control.commands.installed, entry);
         entry.deferProtocolEffect(() => {
@@ -12062,6 +12100,26 @@ export class CentralizedKernelWorker {
       throw new Error("Kernel is not initialized for process removal");
     }
     this.removeFromKernelProcessTable(pid);
+  }
+
+  #armRealTimerWake(pid: number, delayMs: bigint): void {
+    const timer = this.#registerTimeout(() => {
+      this.#runOrDeferKernelEntry(`real timer wake pid=${pid}`, (entry) => {
+        // An alarm replacement or teardown can run while this entry is deferred.
+        if (this.alarmTimers.get(pid) !== timer) return undefined;
+        this.alarmTimers.delete(pid);
+        const wake = this.#kernelInstanceForEntry(entry).exports.kernel_real_timer_wake as (
+          pid: number,
+        ) => bigint;
+        const result = wake(pid);
+        if (result < 0n) return undefined;
+        const nextDelayMs = result >> 1n;
+        if (nextDelayMs > 0n) this.#armRealTimerWake(pid, nextDelayMs);
+        if ((result & 1n) !== 0n) this.sendSignalToProcess(pid, SIGALRM, false, entry);
+        return undefined;
+      });
+    }, Math.min(Number(delayMs), 2_147_483_647));
+    this.alarmTimers.set(pid, timer);
   }
 
   private cancelAlarmTimerForProcess(pid: number): void {
@@ -14193,6 +14251,8 @@ export class CentralizedKernelWorker {
       const store = registration.grouped!.store;
       store.completion(completionReceipt, MEMORY_GROUP_PROTOCOL.completion.commands.bind, entry, { channel: channelOffset });
       this.#groupChannelBindings.set(channel, { store, receipt: completionReceipt });
+    } else {
+      this.#initializeOrdinarySignalWork(channel, tid, execGeneration, entry);
     }
     entry.deferObserverEffect(() => {
       // WHY: weak target observation may enter arbitrary host code. The
@@ -14684,6 +14744,7 @@ export class CentralizedKernelWorker {
     cancel: () => void,
     onStartError?: (error: unknown) => boolean,
     expectedSource?: ProcessMemorySource,
+    tid = pid,
   ): ProcessWorkerStartDisposition {
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
     if (this.#kernelEntryGate.shouldDeferVoidIngress) {
@@ -14701,6 +14762,7 @@ export class CentralizedKernelWorker {
           onStartError,
           entry,
           expectedSource,
+          tid,
         );
       },
     );
@@ -14717,7 +14779,8 @@ export class CentralizedKernelWorker {
     cancel: () => void,
     onStartError: ((error: unknown) => boolean) | undefined,
     entry: KernelWorkerEntryContext,
-    expectedSource?: ProcessMemorySource,
+    expectedSource: ProcessMemorySource | undefined,
+    tid: number,
   ): ProcessWorkerStartDisposition {
     const registration = this.processes.get(pid);
     if (!registration || registration.memory !== expectedMemory
@@ -14770,7 +14833,12 @@ export class CentralizedKernelWorker {
     };
 
     if (state === PROCESS_STATE_STOPPED) {
-      return deferStart();
+      const disposition = deferStart();
+      const channel = registration.channels.find(candidate => this.guestTidForChannel(candidate) === tid);
+      if (channel?.signalSafepoints) {
+        this.#noteJobStopTaskHeld(pid, tid, registration.execGeneration, entry);
+      }
+      return disposition;
     }
     if (state !== PROCESS_STATE_RUNNING) {
       entry.deferProtocolEffect(() => {
@@ -15080,9 +15148,9 @@ export class CentralizedKernelWorker {
     // its settlement decrements BEFORE re-entry. A second native waiter can
     // steal notify(count=1) from the guest and strand a COMPLETE exit request.
     if ((this.pendingChannelListenerCounts?.get(channel) ?? 0) !== 0) return;
-    if (!this.#terminalProcessTeardown && this.deferChannelWhileStopped(channel)) return;
-
     const currentStatus = this.loadChannelStatus(channel);
+    if (!this.#terminalProcessTeardown && (!channel.signalSafepoints || currentStatus === CH_PENDING)
+      && this.deferChannelWhileStopped(channel)) return;
 
     if (currentStatus === CH_PENDING) {
       // Browser waitAsync reactions can chain with other microtasks. Give
@@ -15613,9 +15681,10 @@ export class CentralizedKernelWorker {
         }
         binding.token = groupRequest.token;
         if ((groupRequest.flags & protocol.flags.automatic) !== 0 || groupRequest.effect === protocol.effects.fatal) {
-          this.#driveGroupChannelEffect(channel, binding,
-            groupRequest.effect === protocol.effects.fatal ? groupRequest
-              : binding.store.completion(binding.receipt, protocol.commands.poll, entry, { token: binding.token }), entry);
+          const effect = groupRequest.effect === protocol.effects.fatal ? groupRequest
+            : binding.store.completion(binding.receipt, protocol.commands.poll, entry, { token: binding.token });
+          this.#driveGroupChannelEffect(channel, binding, effect, entry);
+          if (effect.effect === protocol.effects.stopped) this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
           return null;
         }
       }
@@ -15625,6 +15694,9 @@ export class CentralizedKernelWorker {
       if (selected.effect !== protocol.effects.dispatch) {
         this.#driveGroupChannelEffect(channel, binding, selected, entry);
         this.#finishSignalTermination(channel, entry);
+        if (selected.effect === protocol.effects.stopped) {
+          this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+        }
         return null;
       }
       groupRequest ??= selected;
@@ -16342,6 +16414,53 @@ export class CentralizedKernelWorker {
       dedupeKey,
     );
     if (deferred) channel.handling = true;
+  }
+
+  /** Run host writes into grouped process memory with a copy-on-write break
+   * bound to `entry`'s scoped kernel instance. Only grouped images can hold
+   * a copy-on-write page, so callers test for one first and write an
+   * ordinary process's memory directly, as before copy-on-write existed. */
+  #withCopyOnWriteEntry<T>(entry: KernelWorkerEntryContext | undefined, pid: number,
+    source: GroupProcessAddressSpace, operation: () => T): T {
+    return source.withCopyOnWriteBreak(address => this.#breakGroupedCopyOnWrite(entry, pid, address), operation);
+  }
+
+  /** `writeProcessBytes`, breaking copy-on-write first in a grouped image. */
+  #writeProcessBytes(entry: KernelWorkerEntryContext | undefined, pid: number,
+    source: ProcessMemorySource, address: number, bytes: Uint8Array): void {
+    if (source instanceof GroupProcessAddressSpace) {
+      this.#withCopyOnWriteEntry(entry, pid, source, () => source.writeBytes(address, bytes));
+    } else {
+      writeProcessBytes(source, address, bytes);
+    }
+  }
+
+  /** Store one little-endian 32-bit value, breaking copy-on-write first in
+   * a grouped image. */
+  #writeProcessInt32(entry: KernelWorkerEntryContext | undefined, pid: number,
+    source: ProcessMemorySource, address: number, value: number): void {
+    if (source instanceof GroupProcessAddressSpace) {
+      this.#withCopyOnWriteEntry(entry, pid, source, () => processDataView(source, address, 4).setInt32(0, value, true));
+    } else {
+      processDataView(source, address, 4).setInt32(0, value, true);
+    }
+  }
+
+  /** Transport only: Rust decides whether and how the page breaks. Without
+   * an entry the ordinary gated instance is used; the gate refuses it loudly
+   * inside a kernel export or a void ingress. */
+  #breakGroupedCopyOnWrite(entry: KernelWorkerEntryContext | undefined, pid: number, address: number): number {
+    const instance = this.#kernelInstanceIfAvailableForEntry(entry);
+    const breakPage = instance?.exports.kernel_memory_group_break_cow as
+      ((pid: number, address: number) => bigint) | undefined;
+    // A kernel without the export cannot break: the write faults as before.
+    if (typeof breakPage !== 'function') return MEMORY_GROUP_HOST_ACCESS_PROTECTION;
+    const result = breakPage(pid, address >>> 0);
+    if (typeof result !== 'bigint' || result > 0xffffffffn) throw new Error('Invalid kernel copy-on-write result');
+    if (result >= 0n) return Number(result);
+    if (result === -BigInt(ERRNO.ENOMEM)) return MEMORY_GROUP_HOST_ACCESS_NO_MEMORY;
+    if (result === -BigInt(ERRNO.EFAULT) || result === -BigInt(ERRNO.ESRCH)) return MEMORY_GROUP_HOST_ACCESS_PROTECTION;
+    throw new Error(`Kernel refused copy-on-write break: errno ${-result}`);
   }
 
   #kernelInstanceForEntry(
@@ -18562,7 +18681,7 @@ export class CentralizedKernelWorker {
           || (errVal === EINTR_ERRNO && DIRECT_READINESS_ADDRESS_SLOTS[syscallNr] !== undefined),
       );
       if (
-        routedMqNotification
+        (routedMqNotification || syscallNr === EXTENSION_REQUEST_SIGNAL_SAFEPOINT_V1)
         && this.#finishSignalTermination(channel, entry)
       ) return;
 
@@ -19345,8 +19464,24 @@ export class CentralizedKernelWorker {
     for (const write of prepared.outputWrites) {
       checkProcessWriteRange(channel.source, write.ptr, write.bytes.byteLength);
     }
-    for (const write of prepared.outputWrites) {
-      writeProcessBytes(channel.source, write.ptr, write.bytes);
+    const source = channel.source;
+    if (source instanceof GroupProcessAddressSpace) {
+      this.#withCopyOnWriteEntry(entry, channel.pid, source, () => {
+        // Break every output's copy-on-write pages before the first write, so
+        // a refused break (no free frame) leaves no partial completion behind.
+        // The kernel Worker's breaks are synchronous kernel calls on this
+        // thread, so no fork can alias a page again between the two passes.
+        for (const write of prepared.outputWrites) {
+          prepareProcessWrite(source, write.ptr, write.bytes.byteLength);
+        }
+        for (const write of prepared.outputWrites) {
+          writeProcessBytes(source, write.ptr, write.bytes);
+        }
+      });
+    } else {
+      for (const write of prepared.outputWrites) {
+        writeProcessBytes(source, write.ptr, write.bytes);
+      }
     }
     prepared.outputWrites = [];
     // The completion's effects on process memory are final here: its output
@@ -19384,7 +19519,30 @@ export class CentralizedKernelWorker {
       (this.deferredStoppedChannels ??= new Map()).set(channel, true);
     }
     channel.handling = true;
+    if (channel.signalSafepoints) {
+      // The listener can be called after an earlier entry was revoked.
+      // Recheck the live mailbox in its own entry before acknowledging it.
+      this.#runOrDeferKernelEntry('acknowledge held signal mailbox', next => {
+        this.#noteStoppedMailbox(channel, next);
+        return undefined;
+      });
+    }
     return true;
+  }
+
+  #noteStoppedMailbox(channel: ChannelInfo, entry: KernelWorkerEntryContext): void {
+    const registration = this.processes.get(channel.pid);
+    if (!registration || !this.isRegisteredChannel(channel) || !this.stoppedPids.has(channel.pid)
+      || this.#terminalProcessTeardown || this.loadChannelStatus(channel) !== CH_PENDING) return;
+    this.#noteJobStopTaskHeld(channel.pid, this.guestTidForChannel(channel), registration.execGeneration, entry);
+  }
+
+  #noteJobStopTaskHeld(pid: number, tid: number, generation: bigint, entry: KernelWorkerEntryContext): void {
+    const acknowledge = this.#kernelInstanceForEntry(entry).exports.kernel_note_job_stop_task_held as
+      (pid: number, tid: number, generation: bigint) => number;
+    const result = acknowledge(pid, tid, generation);
+    if (result < 0) throw new KernelTaskBindingError(pid, tid, -result, "Job-control stop boundary was refused");
+    if (result === 1) this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
   }
 
   /**
@@ -19486,16 +19644,23 @@ export class CentralizedKernelWorker {
       // kernel chose and leave this one parked with a handler record.
       if (channel.kernelWaitGeneration !== undefined) continue;
 
-      const channelView = processDataView(channel.source, channel.channelOffset);
-      let deliveredSignal = channelView.getUint32(CH_SIG_SIGNUM, true);
-      if (deliveredSignal > 0) {
-        // A caught signal may already have been attached before the syscall
-        // completion observed STOPPED, or by an earlier resume attempt whose
-        // later channel immediately stopped the process again.
-        preparedSignals.add(channel);
+      let deliveredSignal = 0;
+      if (channel.signalSafepoints && this.loadChannelStatus(channel) !== CH_PENDING) {
+        // Without an owned completion, the next safepoint request must
+        // still find the caught signal queued. Rust checks defaults here.
+        const preflight = this.#kernelInstanceForEntry(kernelEntry).exports.kernel_signal_resume_preflight as
+          (pid: number, tid: number) => number;
+        const tid = this.guestTidForChannel(channel);
+        const result = preflight(pid, tid);
+        if (result !== 0) throw new KernelTaskBindingError(pid, tid, -result, "Signal resume preflight failed");
       } else {
-        preparedSignals.delete(channel);
-        deliveredSignal = this.#dequeueSignalForDelivery(channel, kernelEntry);
+        const channelView = processDataView(channel.source, channel.channelOffset);
+        deliveredSignal = channelView.getUint32(CH_SIG_SIGNUM, true);
+        if (deliveredSignal === 0) {
+          preparedSignals.delete(channel);
+          deliveredSignal = this.#dequeueSignalForDelivery(channel, kernelEntry);
+        }
+        // Reuse a signal attached before this or a previous resume attempt.
         if (deliveredSignal > 0) preparedSignals.add(channel);
       }
 
@@ -20587,7 +20752,8 @@ export class CentralizedKernelWorker {
       channel.handling = true;
       return;
     }
-    if (this.deferChannelWhileStopped(channel)) return;
+    if ((!channel.signalSafepoints || !this.stoppedPids.has(channel.pid) || this.loadChannelStatus(channel) === CH_PENDING)
+      && this.deferChannelWhileStopped(channel)) return;
 
     // Clear handling flag so the poller can pick up this channel again
     channel.handling = false;
@@ -23649,9 +23815,9 @@ export class CentralizedKernelWorker {
         null,
         entry,
       );
-      if (attempt.read) writeProcessBytes(channel.source, readPtr, attempt.read);
-      if (attempt.write) writeProcessBytes(channel.source, writePtr, attempt.write);
-      if (attempt.except) writeProcessBytes(channel.source, exceptPtr, attempt.except);
+      if (attempt.read) this.#writeProcessBytes(entry, channel.pid, channel.source, readPtr, attempt.read);
+      if (attempt.write) this.#writeProcessBytes(entry, channel.pid, channel.source, writePtr, attempt.write);
+      if (attempt.except) this.#writeProcessBytes(entry, channel.pid, channel.source, exceptPtr, attempt.except);
     } catch (error) {
       this.#rethrowKernelEntryFatal(error);
       if (
@@ -23813,9 +23979,9 @@ export class CentralizedKernelWorker {
         snapshot.maskBytes,
         entry,
       );
-      if (attempt.read) writeProcessBytes(channel.source, readPtr, attempt.read);
-      if (attempt.write) writeProcessBytes(channel.source, writePtr, attempt.write);
-      if (attempt.except) writeProcessBytes(channel.source, exceptPtr, attempt.except);
+      if (attempt.read) this.#writeProcessBytes(entry, channel.pid, channel.source, readPtr, attempt.read);
+      if (attempt.write) this.#writeProcessBytes(entry, channel.pid, channel.source, writePtr, attempt.write);
+      if (attempt.except) this.#writeProcessBytes(entry, channel.pid, channel.source, exceptPtr, attempt.except);
     } catch (error) {
       this.#rethrowKernelEntryFatal(error);
       if (!this.#cancelHostOwnedKernelWait(channel, SYS_PSELECT6, entry)) {
@@ -25661,7 +25827,7 @@ export class CentralizedKernelWorker {
       return;
     }
     if (pidOutPtr !== 0) {
-      processDataView(channel.source, pidOutPtr, 4).setInt32(0, childPid, true);
+      this.#writeProcessInt32(entry, channel.pid, channel.source, pidOutPtr, childPid);
     }
     // Publish the spawn result before a waiter can consume the newly visible
     // status. Both writes occur within this serialized kernel entry.
@@ -26921,7 +27087,7 @@ export class CentralizedKernelWorker {
       // write only after Rust has committed the exact TID. Preflight above
       // guarantees this cannot strand ThreadInfo with a host RangeError.
       if ((flags & CLONE_PARENT_SETTID) !== 0) {
-        processDataView(channel.source, ptidPtr, 4).setInt32(0, tid, true);
+        this.#writeProcessInt32(entry, channel.pid, channel.source, ptidPtr, tid);
         cloneState.parentTidWritten = true;
       }
 
@@ -28542,7 +28708,11 @@ export class CentralizedKernelWorker {
         // doesn't touch.
       }
       if (zeroStart < zeroEnd) {
-        fillProcessBytes(source, zeroStart, zeroEnd - zeroStart, 0);
+        if (source instanceof GroupProcessAddressSpace) {
+          this.#withCopyOnWriteEntry(entry, pid, source, () => source.fillBytes(zeroStart, zeroEnd - zeroStart, 0));
+        } else {
+          fillProcessBytes(source, zeroStart, zeroEnd - zeroStart, 0);
+        }
       }
     }
 
@@ -28574,7 +28744,7 @@ export class CentralizedKernelWorker {
         alignWasmPageLength(origArgs[2]),
       );
       if (copyLen > 0 && movedPrefix) {
-        writeProcessBytes(source, newAddr, movedPrefix);
+        this.#writeProcessBytes(entry, pid, source, newAddr, movedPrefix);
       } else if (copyLen > 0) {
         const buf = processMemory.buffer;
         const totalBytes = buf.byteLength;
@@ -31155,7 +31325,7 @@ export class CentralizedKernelWorker {
 
       // The lease ended with owned bytes; the destination is a guest
       // virtual address even when this image shares physical storage.
-      writeProcessBytes(channel.source, mmapAddr + written, attempt.bytes);
+      this.#writeProcessBytes(entry, channel.pid, channel.source, mmapAddr + written, attempt.bytes);
 
       written += bytesRead;
       fileOffset += bytesRead;

@@ -1,5 +1,6 @@
 import {
   MEMGROUP_CREATE_BYTES,
+  MEMGROUP_COPY_ON_WRITE,
   MEMGROUP_CREATE_FIELDS,
   MEMGROUP_GPU,
   MEMGROUP_JOIN_EXISTING,
@@ -31,6 +32,9 @@ export interface MemoryGroupAttributes {
   readonly maximumTasks?: number;
   /** The machine's GPU device serves this group. At most one group. */
   readonly gpu?: boolean;
+  /** `fork` shares private pages until one side writes them, instead of
+   * copying them. Default false: fork copies, as it does outside a group. */
+  readonly copyOnWrite?: boolean;
   /** Permission bits, `0o700` style. Default `0o700`: same owner only. */
   readonly mode?: number;
 }
@@ -64,10 +68,11 @@ export function encodeMemoryGroupName(name: unknown): Uint8Array | null {
 /** The `MemgroupCreate` record for `attributes`, or null when a field cannot
  * be represented. The kernel validates every value. */
 export function encodeMemoryGroupCreate(attributes: MemoryGroupAttributes, joinExisting = false): Uint8Array | null {
-  const { memoryBytes, name, maximumProcesses = 0, maximumTasks = 0, gpu = false, mode = 0o700 } = attributes;
+  const { memoryBytes, name, maximumProcesses = 0, maximumTasks = 0, gpu = false, copyOnWrite = false,
+    mode = 0o700 } = attributes;
   if (typeof memoryBytes !== 'number' || !Number.isSafeInteger(memoryBytes) || memoryBytes <= 0
       || !u32(maximumProcesses) || !u32(maximumTasks) || !u32(mode) || typeof gpu !== 'boolean'
-      || typeof joinExisting !== 'boolean') return null;
+      || typeof copyOnWrite !== 'boolean' || typeof joinExisting !== 'boolean') return null;
   const encodedName = name === undefined ? new Uint8Array(0) : encodeMemoryGroupName(name);
   if (encodedName === null || (joinExisting && name === undefined)) return null;
   const record = new Uint8Array(MEMGROUP_CREATE_BYTES);
@@ -75,7 +80,8 @@ export function encodeMemoryGroupCreate(attributes: MemoryGroupAttributes, joinE
   view.setBigUint64(MEMGROUP_CREATE_FIELDS.memoryBytes, BigInt(memoryBytes), true);
   view.setUint32(MEMGROUP_CREATE_FIELDS.maximumProcesses, maximumProcesses, true);
   view.setUint32(MEMGROUP_CREATE_FIELDS.maximumTasks, maximumTasks, true);
-  view.setUint32(MEMGROUP_CREATE_FIELDS.flags, gpu ? MEMGROUP_GPU : 0, true);
+  view.setUint32(MEMGROUP_CREATE_FIELDS.flags,
+    (gpu ? MEMGROUP_GPU : 0) | (copyOnWrite ? MEMGROUP_COPY_ON_WRITE : 0), true);
   view.setUint32(MEMGROUP_CREATE_FIELDS.mode, mode, true);
   view.setUint32(MEMGROUP_CREATE_FIELDS.options, joinExisting ? MEMGROUP_JOIN_EXISTING : 0, true);
   record.set(encodedName, MEMGROUP_CREATE_FIELDS.name);

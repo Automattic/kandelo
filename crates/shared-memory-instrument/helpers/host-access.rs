@@ -16,11 +16,15 @@ use core::{
 };
 use group_access::Memory;
 
-#[link(wasm_import_module = "kandelo.host-memory.v2")]
+#[link(wasm_import_module = "kandelo.host-memory.v3")]
 unsafe extern "C" {
     /// Returns zero for a completed bounded platform publication. It must
     /// catch native callback exceptions rather than unwind through Rust.
     fn publish() -> u32;
+    /// The calling host's transport to the kernel's copy-on-write break for
+    /// this address space. It answers a physical address or a negative
+    /// result code, and catches native exceptions like `publish`.
+    fn break_copy_on_write(address: u32) -> i64;
 }
 
 struct Imported;
@@ -53,6 +57,9 @@ impl Memory for Imported {
             wasm32::memory_atomic_notify(address as *mut i32, count);
         }
     }
+    fn break_copy_on_write(&mut self, address: u32) -> i64 {
+        unsafe { break_copy_on_write(address) }
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -70,6 +77,10 @@ pub extern "C" fn check(root: u32, maximum: u32, address: u64, bytes: u64, right
 #[unsafe(no_mangle)]
 pub extern "C" fn span(root: u32, maximum: u32, address: u64, bytes: u64, rights: u32) -> u64 {
     group_access::span(&Imported, root, maximum, address, bytes, rights)
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn private(root: u32, maximum: u32, address: u64, bytes: u64, rights: u32) -> i32 {
+    group_access::private(&mut Imported, root, maximum, address, bytes, rights)
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn store(address: u32, value: u32) {

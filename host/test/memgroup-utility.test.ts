@@ -85,7 +85,7 @@ describe.skipIf(!built)('kandelo-memgroup in a guest', () => {
     await machine(async (host, output) => {
       expect(await memgroup(host, '--new', '--name', 'desktop', '--memory', '32M', '--', '/bin/member'), output.stderr).toBe(0);
       expect(output.stdout).toContain('proc image=desktop\n');
-      expect(output.stdout).toContain(`parent group name=desktop bytes=${32 * MiB} processes=1 gpu=0 allocated=1\n`);
+      expect(output.stdout).toContain(`parent group name=desktop bytes=${32 * MiB} processes=1 gpu=0 cow=0 allocated=1\n`);
       expect({ stderr: output.stderr, diagnostics: output.diagnostics }).toEqual({ stderr: '', diagnostics: [] });
       // The group ended with its only member.
       await expect.poll(() => host.getMemoryGroupUsage(), { timeout: 30_000 }).toEqual([]);
@@ -95,7 +95,7 @@ describe.skipIf(!built)('kandelo-memgroup in a guest', () => {
   it('finds the program on PATH and uses the default budget', async () => {
     await machine(async (host, output) => {
       expect(await memgroup(host, '--new', '--', 'member'), output.stderr).toBe(0);
-      expect(output.stdout).toContain(`parent group name= bytes=${64 * MiB} processes=1 gpu=0 allocated=1\n`);
+      expect(output.stdout).toContain(`parent group name= bytes=${64 * MiB} processes=1 gpu=0 cow=0 allocated=1\n`);
       expect(output.diagnostics).toEqual([]);
     });
   }, 120_000);
@@ -108,15 +108,15 @@ describe.skipIf(!built)('kandelo-memgroup in a guest', () => {
       // member.
       expect(await memgroup(host, '-n', 'desktop', '--create', '--memory', '32M', '--', '/bin/member', 'spawn',
         UTILITY, '-n', 'desktop', '--create', '--memory', '16M', '--', '/bin/member'), output.stderr).toBe(0);
-      expect(output.stdout).toContain(`parent group name=desktop bytes=${32 * MiB} processes=1 gpu=0 allocated=1\n`);
-      expect(output.stdout).toContain(`parent group name=desktop bytes=${32 * MiB} processes=2 gpu=0 allocated=1\n`);
+      expect(output.stdout).toContain(`parent group name=desktop bytes=${32 * MiB} processes=1 gpu=0 cow=0 allocated=1\n`);
+      expect(output.stdout).toContain(`parent group name=desktop bytes=${32 * MiB} processes=2 gpu=0 cow=0 allocated=1\n`);
       expect(output.stdout).toContain('spawned exit 0\n');
       expect({ stderr: output.stderr, diagnostics: output.diagnostics }).toEqual({ stderr: '', diagnostics: [] });
       // Once that group has ended, the same command creates it again.
       await expect.poll(() => host.getMemoryGroupUsage(), { timeout: 30_000 }).toEqual([]);
       output.stdout = '';
       expect(await memgroup(host, '-n', 'desktop', '--create', '--memory', '16M', '--', '/bin/member'), output.stderr).toBe(0);
-      expect(output.stdout).toContain(`parent group name=desktop bytes=${16 * MiB} processes=1 gpu=0 allocated=1\n`);
+      expect(output.stdout).toContain(`parent group name=desktop bytes=${16 * MiB} processes=1 gpu=0 cow=0 allocated=1\n`);
     });
   }, 180_000);
 
@@ -129,7 +129,7 @@ describe.skipIf(!built)('kandelo-memgroup in a guest', () => {
       output.stderr = '';
       expect(await memgroup(host, '--new', '--name', 'desktop', '--memory', '32M', '--', '/bin/member', 'spawn',
         UTILITY, '-n', 'desktop', '--', '/bin/member'), output.stderr).toBe(0);
-      expect(output.stdout).toContain(`parent group name=desktop bytes=${32 * MiB} processes=2 gpu=0 allocated=1\n`);
+      expect(output.stdout).toContain(`parent group name=desktop bytes=${32 * MiB} processes=2 gpu=0 cow=0 allocated=1\n`);
       expect(output.stderr).toBe('');
     });
   }, 180_000);
@@ -148,6 +148,16 @@ describe.skipIf(!built)('kandelo-memgroup in a guest', () => {
       // listing utility is itself a member while it runs: it has a grouped
       // build, so its parent's group continues in it.
       expect(output.stdout).toMatch(new RegExp(`^ +\\d+  build +open +32M +\\S+ +-? +${pid} \\d+$`, 'm'));
+      expect(output.diagnostics).toEqual([]);
+    });
+  }, 120_000);
+
+  it('creates a copy-on-write group only when asked', async () => {
+    await machine(async (host, output) => {
+      expect(await memgroup(host, '--new', '--name', 'cow', '--memory', '32M', '--copy-on-write', '--',
+        '/bin/member', 'spawn', UTILITY, '--list'), output.stderr).toBe(0);
+      expect(output.stdout).toContain(`parent group name=cow bytes=${32 * MiB} processes=1 gpu=0 cow=1 allocated=1\n`);
+      expect(output.stdout).toMatch(/^ +\d+  cow +open +32M +\S+ +copy-on-write +\d+ \d+$/m);
       expect(output.diagnostics).toEqual([]);
     });
   }, 120_000);
@@ -174,7 +184,7 @@ describe.skipIf(!built)('kandelo-memgroup in a guest', () => {
     await machine(async (host, output) => {
       expect(await memgroup(host, '--new', '--name', 'desktop', '--memory', '32M', '--', '/bin/member', 'spawn', '/bin/plain'),
         output.stderr).toBe(0);
-      expect(output.stdout).toContain(`parent group name=desktop bytes=${32 * MiB} processes=1 gpu=0 allocated=1\n`);
+      expect(output.stdout).toContain(`parent group name=desktop bytes=${32 * MiB} processes=1 gpu=0 cow=0 allocated=1\n`);
       // The child has no grouped build: it is outside every group.
       expect(output.stdout).toContain('proc image=none\n');
       expect(output.stdout).toMatch(/parent group none \(-\d+\)\n/);

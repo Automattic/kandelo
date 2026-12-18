@@ -73,7 +73,8 @@ pub struct MemoryGroupAttributes {
     pub maximum_processes: u32,
     /// Zero means no task quota of its own.
     pub maximum_tasks: u32,
-    /// `wasm_posix_shared::memgroup::MEMGROUP_GPU`.
+    /// `wasm_posix_shared::memgroup::MEMGROUP_GPU` and
+    /// `MEMGROUP_COPY_ON_WRITE`.
     pub flags: u32,
     /// Permission bits; only the low nine are kept.
     pub mode: u32,
@@ -447,6 +448,13 @@ impl MemoryGroups {
         Ok(entry.identity.flags & wasm_posix_shared::memgroup::MEMGROUP_GPU != 0)
     }
 
+    /// Whether a fork in `group` shares private pages copy-on-write: the
+    /// group was created with that attribute.
+    pub fn copies_on_write(&self, group: MemoryGroupId) -> Result<bool, Errno> {
+        let entry = self.groups.get(&group.0).ok_or(Errno::ENOENT)?;
+        Ok(entry.identity.flags & wasm_posix_shared::memgroup::MEMGROUP_COPY_ON_WRITE != 0)
+    }
+
     /// Whether the image `(pid, generation)` runs in the group the GPU
     /// serves.
     pub fn image_serves_gpu(&self, pid: u32, generation: u64) -> bool {
@@ -552,7 +560,12 @@ impl MemoryGroups {
             stat.uid,
             stat.gid,
             stat.mode,
-            if stat.flags & MEMGROUP_GPU != 0 { "gpu" } else { "" },
+            match (stat.flags & MEMGROUP_GPU != 0, stat.flags & MEMGROUP_COPY_ON_WRITE != 0) {
+                (true, true) => "gpu,copy-on-write",
+                (true, false) => "gpu",
+                (false, true) => "copy-on-write",
+                (false, false) => "",
+            },
             state,
             stat.memory_bytes,
             stat.allocated_bytes,
@@ -623,6 +636,12 @@ impl MemoryGroups {
     /// granules. Guests and hosts create groups with `create_owned`.
     #[cfg(test)]
     pub fn create(&mut self, limits: MemoryGroupLimits) -> Result<MemoryGroupId, Errno> {
+        self.create_with_flags(limits, 0)
+    }
+
+    /// Test support: `create` with these `MEMGROUP_*` attribute bits.
+    #[cfg(test)]
+    pub fn create_with_flags(&mut self, limits: MemoryGroupLimits, flags: u32) -> Result<MemoryGroupId, Errno> {
         self.create_group(
             limits,
             MemoryGroupIdentity {
@@ -630,7 +649,7 @@ impl MemoryGroups {
                 uid: 0,
                 gid: 0,
                 mode: 0o700,
-                flags: 0,
+                flags,
                 process_quota: true,
                 task_quota: true,
             },

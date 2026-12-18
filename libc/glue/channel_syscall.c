@@ -47,6 +47,7 @@
 #include <bits/kandelo_syscall_marshal.h>
 #include <bits/kandelo_thread_syscalls.h>
 #include "abi_constants.h"
+#include "kandelo-signal-safepoint.h"
 #include "kandelo-stat-cache.h"
 
 #ifdef __cplusplus
@@ -647,16 +648,20 @@ _Noreturn void kernel_exit(int32_t status);
  * kernel_heap_safepoint import allocates from JavaScript so the VM can finish
  * that collection, and returns the next bound in nanoseconds, or a negative
  * value when its engine needs no safepoints. The first bound applies before
- * the host has answered; after a negative answer every wait in this image is
- * unbounded again. See docs/browser-support.md, "JavaScriptCore garbage
- * collection and blocked workers".
+ * the host has answered. A negative answer makes every later wait in this
+ * image unbounded, but only once the call that received it has completed:
+ * that call keeps the answer in a local until its channel is IDLE again. See
+ * docs/browser-support.md, "JavaScriptCore garbage collection and blocked
+ * workers".
  */
 __attribute__((import_module("kernel"), import_name("kernel_heap_safepoint")))
 int64_t kernel_heap_safepoint(void);
 
 #define HEAP_SAFEPOINT_FIRST_BOUND_NS 100000000LL
 
-/* Shared by this image's threads; any thread may store the host's answer. */
+/* Shared by this image's threads. Any thread may store the host's answer,
+ * but only after its own channel's IDLE reset: between PENDING and that
+ * reset the store could reach a copy-on-write page (see __do_syscall_impl). */
 static int64_t heap_safepoint_bound_ns = HEAP_SAFEPOINT_FIRST_BOUND_NS;
 
 #ifdef KANDELO_DIRECT_SYSCALLS
@@ -1179,6 +1184,23 @@ void __kandelo_deliver_stack_fault(uintptr_t limit, uintptr_t base)
     int delivered;
     struct kandelo_stack_window window = { .limit = limit, .base = base };
     __deliver_pending_signal(get_channel_base(), &delivered, &window);
+}
+
+extern int KANDELO_SIGNAL_SAFEPOINT_IMPORT(uintptr_t, uint32_t, uint32_t)
+    __attribute__((import_module(KANDELO_SIGNAL_SAFEPOINT_MODULE),
+                   import_name("__kandelo_signal_safepoint_v1")));
+
+/* A compiler-inserted call can return through fork replay. Keep the runtime
+ * import entirely inside the transport phase, before invoking guest code. */
+void __kandelo_signal_safepoint(void)
+{
+    int saved_errno = errno;
+    int result = KANDELO_SIGNAL_SAFEPOINT_IMPORT(0, 0, 0);
+    errno = saved_errno;
+    if (result != 0)
+        __builtin_trap();
+    int delivered;
+    __deliver_pending_signal(get_channel_base(), &delivered, 0);
 }
 
 /* ================================================================== */
@@ -1927,10 +1949,14 @@ static long __do_syscall_impl(long n, long long a1, long long a2, long long a3,
                 (const void *)(act + 16),
                 sizeof(sigaction_in_wire.mask)
             );
-            if (handler > UINT32_MAX || flags > UINT32_MAX)
+            /* musl assigns the signed int sa_flags to an unsigned long.
+             * On wasm64 SA_RESETHAND therefore arrives sign-extended. */
+            const uint32_t flags_word = (uint32_t)flags;
+            if (handler > UINT32_MAX ||
+                (flags != flags_word && flags != (uint64_t)(int64_t)(int32_t)flags_word))
                 return -EINVAL;
             sigaction_in_wire.handler = (uint32_t)handler;
-            sigaction_in_wire.flags = (uint32_t)flags;
+            sigaction_in_wire.flags = flags_word;
             a2 = (long long)(uintptr_t)&sigaction_in_wire;
         }
         if (a3 != 0) {
@@ -2085,15 +2111,25 @@ restart_wait_syscall:
      * CRITICAL: Re-read __channel_base from the wasm global on every
      * iteration. The compiler at -O0 would spill the address to the
      * shadow stack, where cross-thread memory writes can corrupt it.
-     * Reading from the global (a per-instance register) is immune. */
+     * Reading from the global (a per-instance register) is immune.
+     *
+     * From the PENDING store above through the IDLE reset below, the kernel
+     * owns this channel: make no store except that IDLE reset itself, not
+     * even to the channel. A grouped fork can leave any private page
+     * copy-on-write, and breaking that alias sends
+     * MEMORY_GROUP_BREAK_COW_V1 on this same channel, which cannot carry
+     * it until the IDLE reset. */
+    /* [RUNTIME-WORKAROUND: JSC-BLOCKED-WAIT-GC-STARVATION] The wait is
+     * bounded so a JavaScriptCore VM can finish a collection it is
+     * suspected to have handed to this blocked thread; see the comment at
+     * kernel_heap_safepoint. The host's answer stays in `bound` while the
+     * request is pending and reaches heap_safepoint_bound_ns only after the
+     * IDLE reset, for the reason above. */
+    int64_t bound = __atomic_load_n(&heap_safepoint_bound_ns,
+                                    __ATOMIC_RELAXED);
+    int safepoint_answered = 0;
     {
-        /* [RUNTIME-WORKAROUND: JSC-BLOCKED-WAIT-GC-STARVATION] The wait is
-         * bounded so a JavaScriptCore VM can finish a collection it is
-         * suspected to have handed to this blocked thread; see the comment
-         * at kernel_heap_safepoint. */
         int wait_ret;
-        int64_t bound = __atomic_load_n(&heap_safepoint_bound_ns,
-                                        __ATOMIC_RELAXED);
         do {
             uintptr_t addr;
             __asm__ volatile(
@@ -2108,8 +2144,7 @@ restart_wait_syscall:
              * VM finish a collection, then keep waiting. */
             if (wait_ret == 2) {
                 bound = kernel_heap_safepoint();
-                __atomic_store_n(&heap_safepoint_bound_ns, bound,
-                                 __ATOMIC_RELAXED);
+                safepoint_answered = 1;
             }
         } while (wait_ret != 1);
     }
@@ -2138,6 +2173,10 @@ direct_done:
     /* Reset status to IDLE for next syscall */
     __c11_atomic_store((_Atomic int32_t *)(uintptr_t)(base + CH_STATUS),
                        CH_IDLE, __ATOMIC_SEQ_CST);
+
+    /* Now a copy-on-write store may break its alias on this channel. */
+    if (safepoint_answered)
+        __atomic_store_n(&heap_safepoint_bound_ns, bound, __ATOMIC_RELAXED);
 
     /* Record path: copy each OUT/InOut span's result bytes back to the caller's
      * pointer arg. On error the kernel produced no fresh output, so leave the

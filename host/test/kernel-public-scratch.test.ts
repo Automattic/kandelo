@@ -15,6 +15,8 @@ import {
   WasmPosixKernel,
 } from "../src/kernel";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
+import { KernelReentrantEntryError } from "../src/kernel-entry-gate";
+import type { HostDiagnostic } from "../src/host-diagnostic";
 
 function hostileBytes(length: number, reportedLength = 1): Uint8Array {
   class HostileBytes extends Uint8Array {}
@@ -1665,6 +1667,29 @@ describe("explicit grouped process byte imports", () => {
     const imports = kernel.testAuthority.buildImportObject(memory) as { env: Record<string, (...args: any[]) => any> };
     return { process, words, pte, access, kernelMemory: memory, env: imports.env };
   }
+  it("names a kernel copy-out that reaches an unbroken copy-on-write page", () => {
+    const process = new WebAssembly.Memory({ initial: 8, maximum: 8, shared: true });
+    const words = new Uint32Array(process.buffer), root = 65536, pte = root / 4 + 16;
+    // Page 1 is a writable copy-on-write alias of frame 6.
+    words[root / 4] = 2; words[pte] = 4 * 65536 | 3; words[pte + 1] = 6 * 65536 | 4 | 3;
+    // Inside a kernel entry the source's kernel break refuses to re-enter.
+    const access = new GroupProcessAddressSpace({ memory: process, root, maximumPages: 16, assertLive: () => {},
+      breakCopyOnWrite: () => { throw new KernelReentrantEntryError("kernel_memory_group_break_cow", "kernel_handle_channel"); } });
+    const diagnostics: HostDiagnostic[] = [];
+    const { kernel, memory } = kernelHarness({}, 4, {}, {
+      getProcessAddressSpace: () => access,
+      onHostDiagnostic: (diagnostic: HostDiagnostic) => diagnostics.push(diagnostic),
+    });
+    const { env } = kernel.testAuthority.buildImportObject(memory) as { env: Record<string, (...args: any[]) => any> };
+    new Uint8Array(memory.buffer, 4096, 4).set([1, 2, 3, 4]);
+    // A page without the bit takes the copy-out silently.
+    expect(env.host_proc_write_bytes(7, 16n, 4096, 4)).toBe(0);
+    expect(diagnostics).toEqual([]);
+    expect(env.host_proc_write_bytes(7, 65536n + 16n, 4096, 4)).toBe(-14);
+    expect(diagnostics).toEqual([expect.objectContaining({ pid: 7, source: "copy-on-write",
+      message: expect.stringContaining("runtime_core::copy_out") })]);
+    expect([...new Uint8Array(process.buffer, 6 * 65536 + 16, 4)]).toEqual([0, 0, 0, 0]);
+  });
   it("preserves direct completion for an explicit linear address-space adapter", () => {
     const process=new WebAssembly.Memory({initial:2,maximum:2,shared:true});
     const source=new LinearProcessAddressSpace(process);

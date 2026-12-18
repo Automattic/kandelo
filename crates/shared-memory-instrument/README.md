@@ -32,8 +32,10 @@ the access's bytes stay in one 64 KiB virtual page. That path makes the
 checked helper's checks for such an access, in effect: a bound root; base plus
 offset without unsigned wrap (the helper's 64-bit width and overflow checks);
 the page index below the page count (within one page this equals the helper's
-end-of-range check); the page entry's rights and a nonzero frame; and, for
-atomics, natural alignment. The page count it compares with is the instance's
+end-of-range check); the page entry's rights and a nonzero frame; for a store,
+an atomic read-modify-write, a wait or a notify, a clear copy-on-write bit
+(PTE bit 2), so such an access to a page `fork()` left shared takes the
+outlined path and its kernel break; and, for atomics, natural alignment. The page count it compares with is the instance's
 private copy (a module global that is not exported), not the root's word: the
 outlined path and the safe-point poll's checkpoint call re-read the root's
 count with an acquire load into it, and every instance starts it at 0, so the
@@ -58,7 +60,8 @@ order, and calls it unless the replica runs with no request pending. The
 queue, stop and checkpoint semantics are unchanged; the public extension and
 layout stay at version 3. `tests/translation.rs`
 (`inline_single_page_path_keeps_every_helper_check`) pins each boundary of the
-inline path; removing its extent, rights or single-page check fails it.
+inline path; removing its extent, rights, copy-on-write or single-page check
+fails it.
 
 The inline path removes calls, not checks: an access still costs two global
 reads (root and page count), the entry load and their compares. Engines inline

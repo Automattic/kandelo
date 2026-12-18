@@ -99,6 +99,23 @@ impl ProcessTable {
             .ok_or(Errno::EFAULT)
     }
 
+    /// Every live task of the caller's image with its completion channel.
+    /// Fork copies the pages these span instead of aliasing them.
+    pub fn group_fork_channels(
+        &mut self,
+        caller: ReceiptRecord,
+    ) -> Result<crate::IoBuffer<(ReceiptRecord, u32)>, Errno> {
+        let members = {
+            let (store, parent) = self.memory_groups().storage_owner(caller)?;
+            store.image_member_receipts(parent)?
+        };
+        let mut channels = crate::IoBuffer::try_with_capacity(members.len())?;
+        for member in members.iter().copied() {
+            channels.push((member, self.group_task_channel(member)?));
+        }
+        Ok(channels)
+    }
+
     pub(super) fn group_caller_word(
         &mut self,
         receipt: ReceiptRecord,

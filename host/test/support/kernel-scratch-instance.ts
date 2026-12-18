@@ -37,6 +37,7 @@ function signatures(
     kernel_memory_group_storage_fork: { parameters: [pointer, i32, pointer, i32, i32, pointer, i32], result: i32 },
     kernel_memory_group_storage_mapping: { parameters: [pointer, i32, i32, i64, i32, i64, i32], result: i32 },
     kernel_memory_group_storage_snapshot: { parameters: [i32, pointer, i32], result: i32 },
+    kernel_memory_group_break_cow: { parameters: [i32, i32], result: i64 },
     kernel_alloc_scratch: {
       parameters: [i32],
       result: pointer,
@@ -55,6 +56,14 @@ function signatures(
     },
     kernel_dequeue_signal: {
       parameters: [i32, i32, pointer, i32],
+      result: i32,
+    },
+    kernel_signal_resume_preflight: {
+      parameters: [i32, i32],
+      result: i32,
+    },
+    kernel_signal_work_on_attach: {
+      parameters: [i32, i32, i64],
       result: i32,
     },
     kernel_drain_audio: {
@@ -956,6 +965,10 @@ export function createKernelScratchTestInstance(
       // readiness to consume. Explicit mocks still support fault injection.
       if (name === "kernel_take_pty_readiness_changed" && implementation === undefined) {
         return 0;
+      }
+      // Registration fixtures default to executables without safepoints.
+      if (name === "kernel_signal_work_on_attach" && implementation === undefined) {
+        return -2; // ENOENT
       }
       // Neutral fresh-process generation for fixtures not modeling exec.
       // Generation/exec tests override this real scratch-writing export;

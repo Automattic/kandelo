@@ -37,7 +37,7 @@ describe('root launches into kernel-created memory groups', () => {
     expect(result.stderr).toBe('');
     expect(result.stdout).toMatch(new RegExp(
       '^proc image=desktop\nmember pid=\\d+\n'
-      + `parent group name=desktop bytes=${64 * MiB} processes=1 gpu=0 allocated=1\n$`));
+      + `parent group name=desktop bytes=${64 * MiB} processes=1 gpu=0 cow=0 allocated=1\n$`));
     expect(result.exitCode).toBe(0);
   }, 90_000);
 
@@ -47,7 +47,7 @@ describe('root launches into kernel-created memory groups', () => {
       memoryGroup: { create: { memoryBytes: 64 * MiB, name: 'desktop' } },
     });
     expect(result.stderr).toBe('');
-    expect(result.stdout).toContain(`child group name=desktop bytes=${64 * MiB} processes=2 gpu=0 allocated=1\n`);
+    expect(result.stdout).toContain(`child group name=desktop bytes=${64 * MiB} processes=2 gpu=0 cow=0 allocated=1\n`);
     expect(result.stdout).toContain('child exit 0\n');
     expect(result.exitCode).toBe(0);
   }, 90_000);

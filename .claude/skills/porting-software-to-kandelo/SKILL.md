@@ -195,6 +195,7 @@ cross build:
   `docs/porting-guide.md`.
 - **Wasm traces without names** mean `wasm-opt` stripped the name section; keep it for debugging rather than guessing from `wasm-function[N]`.
 - **A missing POSIX API is a platform gap**, not a package patch. Stub honestly or implement it in the kernel/libc.
+- **Signal handlers wait for a syscall.** A handler for Ctrl-C, `alarm()` or a timer does not run while a thread computes without making syscalls. That is a documented platform boundary, not a package bug; do not patch the program to make the signal arrive. See `docs/agent-guidance/debugging-and-posix.md` "POSIX And Process".
 
 ## Include reader-facing news
 

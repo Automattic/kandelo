@@ -59,6 +59,7 @@ pub struct Attributes {
     pub maximum_tasks: u32,
     pub mode: u32,
     pub gpu: bool,
+    pub copy_on_write: bool,
 }
 
 impl Default for Attributes {
@@ -70,6 +71,7 @@ impl Default for Attributes {
             maximum_tasks: 0,
             mode: 0o700,
             gpu: false,
+            copy_on_write: false,
         }
     }
 }
@@ -115,6 +117,8 @@ A new group (--new, or --create when the group does not exist) takes:
   --mode MODE      who may join, read and stop the group, as octal
                    permission bits (default 700: the owner only)
   --gpu            the machine's GPU serves this group (one group at a time)
+  --copy-on-write  fork shares memory pages until one side writes them,
+                   instead of copying them (default: fork copies)
 
 Without a program:
 
@@ -263,6 +267,10 @@ pub fn parse(args: &[String]) -> Result<Command, UsageError> {
                 attributes.gpu = true;
                 attribute_given = Some("--gpu");
             }
+            "--copy-on-write" => {
+                attributes.copy_on_write = true;
+                attribute_given = Some("--copy-on-write");
+            }
             other if other.starts_with('-') => {
                 return Err(UsageError(format!("unknown option '{other}'")));
             }
@@ -391,7 +399,7 @@ mod tests {
         );
         let parsed = parse(&args(&[
             "--new", "--name", "build", "--memory=128M", "--processes", "8", "--tasks", "32", "--mode", "750", "--gpu",
-            "--", "make", "-j4",
+            "--copy-on-write", "--", "make", "-j4",
         ]));
         assert_eq!(parsed, Ok(Command::New {
             attributes: Attributes {
@@ -401,6 +409,7 @@ mod tests {
                 maximum_tasks: 32,
                 mode: 0o750,
                 gpu: true,
+                copy_on_write: true,
             },
             join_existing: false,
             program: args(&["make", "-j4"]),

@@ -5,9 +5,10 @@ use wasmparser::{Parser, Payload, TypeRef};
 use wasm_posix_program_abi::program_extensions::{
     clock_v1 as clock, extension_import, is_extension_import_name, kgpu_v2 as kgpu2, klog_v1 as klog,
     stack_v1 as stack, stack_v2 as stack2,
-    memory_group_growth_v1 as growth, stat_cache_v1 as stat_cache,
+    GROUPED_KERNEL_IMPORTS, stat_cache_v1 as stat_cache,
     loader_v1 as loader, psync_v1 as psync, stack_fault_v1 as stack_fault,
     fork_tables_v1 as fork_tables, memgroup_v1 as memgroup,
+    signal_safepoint_v1 as signal_safepoint,
     ABI56_LOADER_IMPORTS,
     RESERVED_MODULE_PREFIX,
 };
@@ -30,6 +31,7 @@ pub const IMPLEMENTED: &[&str] = &[
     clock::MODULE,
     fork_tables::MODULE,
     memgroup::MODULE,
+    signal_safepoint::MODULE,
 ];
 
 /// The ABI-56 `env` table and resume import that `kandelo.fork-tables.v1`
@@ -96,12 +98,21 @@ fn describe_fork_tables_failures(facts: &ArtifactFacts, failures: &mut Vec<Strin
 /// Read the psync declaration from an executable that already passed
 /// artifact policy. Only the import section is needed at exec commit.
 pub fn declares_psync(bytes: &[u8]) -> bool {
+    declares_function(bytes, psync::MODULE, psync::IMPORT)
+}
+
+/// Read the signal safepoint declaration from an admitted executable.
+pub fn declares_signal_safepoint(bytes: &[u8]) -> bool {
+    declares_function(bytes, signal_safepoint::MODULE, signal_safepoint::IMPORT)
+}
+
+fn declares_function(bytes: &[u8], module: &str, name: &str) -> bool {
     for payload in Parser::new(0).parse_all(bytes) {
         match payload {
             Ok(Payload::Version { .. } | Payload::TypeSection(_) | Payload::CustomSection(_)) => {}
             Ok(Payload::ImportSection(reader)) => {
                 return reader.into_iter().flatten().flatten().flatten().any(|(_, import)| {
-                    import.module == psync::MODULE && import.name == psync::IMPORT
+                    import.module == module && import.name == name
                         && matches!(import.ty, TypeRef::Func(_) | TypeRef::FuncExact(_))
                 });
             }
@@ -144,16 +155,19 @@ pub fn describe_failures(facts: &ArtifactFacts, supported: &[&str]) -> Vec<Strin
             }
             continue;
         }
-        if import.module == growth::MODULE && supported.contains(&growth::MODULE) {
+        // Growth and copy-on-write: each module has one (i32) -> i32 function.
+        if let Some(&(module, name)) = GROUPED_KERNEL_IMPORTS.iter()
+            .find(|(module, _)| import.module == *module && supported.contains(module))
+        {
             let matches: Vec<_> = facts.function_import_entries.iter()
-                .filter(|entry| entry.module == growth::MODULE && entry.name == growth::IMPORT).collect();
-            if import.name != growth::IMPORT || import.kind != DescriptorKind::Function
+                .filter(|entry| entry.module == module && entry.name == name).collect();
+            if import.name != name || import.kind != DescriptorKind::Function
                 || facts.memory_pointer_widths.as_slice() != [4] || matches.len() != 1
                 || matches.iter().any(|entry| entry.params.len() != 1 || entry.results.len() != 1
                     || entry.params[0].code != 0x7f || entry.params[0].heap_type.is_some() || entry.params[0].shared
                     || entry.results[0].code != 0x7f || entry.results[0].heap_type.is_some() || entry.results[0].shared)
             {
-                failures.push(format!("incompatible grouped growth import {}.{}", import.module, import.name));
+                failures.push(format!("incompatible grouped kernel import {}.{}", import.module, import.name));
             }
             continue;
         }

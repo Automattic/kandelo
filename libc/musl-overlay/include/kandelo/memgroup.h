@@ -16,6 +16,7 @@
 #define MEMGROUP_OP_KILL (5)
 
 #define MEMGROUP_GPU (1u)
+#define MEMGROUP_COPY_ON_WRITE (2u)
 #define MEMGROUP_CLOEXEC (1u)
 #define MEMGROUP_JOIN_EXISTING (1u)
 #define MEMGROUP_RIGHT_JOIN (1u)
@@ -43,7 +44,7 @@ struct memgroup_create {
 	uint64_t memory_bytes; /* budget in bytes, rounded up by the kernel; not 0 */
 	uint32_t maximum_processes; /* 0: no quota of its own */
 	uint32_t maximum_tasks; /* 0: no quota of its own */
-	uint32_t flags; /* MEMGROUP_GPU */
+	uint32_t flags; /* MEMGROUP_GPU, MEMGROUP_COPY_ON_WRITE */
 	uint32_t mode; /* permission bits, 0700 style */
 	uint32_t fd_flags; /* MEMGROUP_CLOEXEC */
 	uint32_t options; /* MEMGROUP_JOIN_EXISTING: open a live group of this name instead of EEXIST */
@@ -72,7 +73,7 @@ struct memgroup_stat {
 	int32_t fd; /* needs MEMGROUP_RIGHT_READ; MEMGROUP_NO_FD: the caller's own group */
 	uint32_t id;
 	uint32_t state; /* MEMGROUP_STATE_* */
-	uint32_t flags; /* MEMGROUP_GPU */
+	uint32_t flags; /* MEMGROUP_GPU, MEMGROUP_COPY_ON_WRITE */
 	uint32_t mode;
 	uint32_t uid;
 	uint32_t gid;

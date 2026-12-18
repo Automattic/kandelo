@@ -51,6 +51,9 @@ export interface SdkExecutionOptions {
   execSuccess?: boolean;
   execOldThreads?: boolean;
   anonymousShared?: boolean;
+  /** Create the group with the copy-on-write attribute, so fork shares
+   * private pages instead of copying them. */
+  copyOnWrite?: boolean;
   execFinishExit?: boolean;
   execSignal?: 'commit' | 'stopped' | 'bound' | 'constructed' | 'ready' | 'delivered';
   execTerminationPool?: boolean;
@@ -841,7 +844,8 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
           // The kernel creates the group; a machine of several cycles keeps
           // it, and each cycle's root joins it by name.
           const fixture = machine?.group ?? await fixtureMemoryGroup(kernel, { name: 'sdk-execution',
-            memoryBytes: (options.physicalPages ?? 2048) * 65536, maximumProcesses: 4, maximumTasks: 8 });
+            memoryBytes: (options.physicalPages ?? 2048) * 65536, maximumProcesses: 4, maximumTasks: 8,
+            copyOnWrite: options.copyOnWrite === true });
           if (machine) machine.group = fixture;
           const group = fixture.group;
           await fixture.join(pid);

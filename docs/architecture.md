@@ -71,6 +71,23 @@ native or graphics lookup. Kernel process-byte imports, extent validation,
 syscall planning and completion use that source. The native snapshot comparator
 remains on its direct path; grouped comparisons request an owned read.
 
+In a group created with the copy-on-write attribute, a grouped fork leaves
+untouched private pages shared and marked copy-on-write; without it, fork
+copies them. Every writer breaks such a page through the kernel before it
+stores. Host writes, atomic stores, read-modify-writes and notifies through a
+grouped source call the Rust access helper's `private` first, which breaks
+each copy-on-write page of the range and translates it again; reads and
+preflight checks never break. A process Worker sends request 608 on its own
+idle channel. The kernel Worker calls the `kernel_memory_group_break_cow`
+export through the scoped instance of the entry that makes the write. Rust
+copy-outs inside a kernel entry break at write time through
+`runtime_core::copy_out::CopyOutHost`. A grouped source offers no engine
+observation by virtual address: the kernel Worker arms observations only on
+physical words Rust selected. See
+[copy-on-write fork](shared-memory-groups.md#copy-on-write-fork) for custody,
+failure, the pages fork still copies, the syscall-channel invariant and known
+boundaries.
+
 Kernel image access outlives any one execution replica. Native channel listeners
 pin the exact physical word they armed until the engine promise settles, even
 after source revocation or a page-table change. Notification alone proves no
@@ -1812,7 +1829,9 @@ ordinary fork child runs. An ordinary fork child that immediately calls
 `exec()` therefore pays for both the discarded fork copy and the replacement
 program memory. Kandelo's
 non-forking `posix_spawn()` path avoids that copy when the caller can describe
-the requested child entirely with spawn actions and attributes.
+the requested child entirely with spawn actions and attributes. A fork inside an
+opt-in memory group shares untouched private pages copy-on-write instead; see
+[copy-on-write fork](shared-memory-groups.md#copy-on-write-fork).
 
 The copy has two modes, selected with the `forkCopy` option of
 `NodeKernelHost` and `BrowserKernel` and passed to the kernel worker's
@@ -11237,7 +11256,9 @@ internal retry is still blocked, the host publishes `EINTR` without discarding
 the prepared `CH_SIG` record. Libc runs the handler before deciding whether
 `SA_RESTART` permits resubmitting that syscall.
 
-Features: RT signal queuing with `si_value`, cross-process `kill`/`killpg`, `sigaltstack` with shadow stack swap, `sigsuspend`, `sigtimedwait`, `setitimer`/`alarm` via host timers.
+Features include RT signal queuing with `si_value`, cross-process
+`kill`/`killpg`, `sigaltstack` with shadow stack swap, `sigsuspend` and
+`sigtimedwait`.
 
 The exception is a channel request whose completion is owned by
 process-worker JavaScript. Its ABI 43 request flag tells the kernel not to
@@ -11252,7 +11273,14 @@ Exact-thread delivery never degrades into process-wide delivery. `tkill` and
 process; TID 0 and unknown or exited TIDs return `ESRCH`. Cross-process
 exact-thread delivery is not yet supported.
 
-POSIX timer scheduling is split at an explicit ownership boundary. The shared
+`alarm()` and `setitimer(ITIMER_REAL)` share one monotonic timer in Rust.
+The shared Node/browser host schedules wakeups and calls
+`kernel_real_timer_wake`. Rust checks whether the deadline has passed,
+queues `SIGALRM` and advances a periodic timer to the next deadline on its
+original phase. Fork children start with the timer disarmed. Exec keeps
+the live timer.
+
+Scheduling for timers created by `timer_create()` uses a separate path. The shared
 Node/browser host owns wall-clock `setTimeout`/`setInterval` scheduling, while
 the kernel owns the timer object, notification-pending state, exact
 `SIGEV_THREAD_ID` target, `SI_TIMER` metadata, overrun accounting, and queued

@@ -216,6 +216,42 @@ impl ProcessTable {
         self.group_completions().bindings.publish_io(prepared);
         Ok(())
     }
+    pub(crate) fn publish_group_signal_work(
+        &mut self,
+        receipt: ReceiptRecord,
+        work: bool,
+        stopped: bool,
+        host: &mut dyn HostIO,
+    ) -> Result<(), Errno> {
+        let binding = match self.completion_binding(receipt) {
+            Ok(binding) if !(binding.detached || binding.fatal || binding.exec_retired
+                || binding.natural_exit || binding.process_exit) => binding,
+            Ok(_) | Err(Errno::ESRCH) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let (store, admission) = self.memory_groups().storage_owner(receipt)?;
+        let mut memory = HostMemory { resource: store.resource(), host };
+        if store.write_signal_work(&mut memory, admission, binding.channel, work).is_err() {
+            self.fail_group_completion_image(receipt, host)?;
+            return Ok(());
+        }
+        if stopped {
+            let status = store.completion_word(&memory, admission, binding.channel + C::STATUS_OFFSET as u32);
+            match status {
+                Ok(status) if status == ChannelStatus::Pending as u32 => self.note_group_job_stop_task_held(receipt),
+                Ok(_) => (),
+                Err(_) => { self.fail_group_completion_image(receipt, host)?; }
+            }
+        }
+        Ok(())
+    }
+
+    fn note_group_job_stop_task_held(&mut self, receipt: ReceiptRecord) {
+        if let Some(process) = self.get_mut(receipt.pid) {
+            process.note_job_stop_task_held(receipt.tid, receipt.generation);
+        }
+    }
+
     pub fn capture_group_channel_request(
         &mut self,
         receipt: ReceiptRecord,
@@ -278,6 +314,22 @@ impl ProcessTable {
         store.retain_completion(admission)?;
         // The next PENDING publication consumes the prior signal record.
         // Host ACK alone cannot prove that the guest already read it.
+        // One exception: libc resets IDLE before it copies out the data
+        // words and reads the record, and a store there to a copy-on-write
+        // page publishes request 608 first. That request has flags 0 and
+        // REQUEST_FLAG_DEFER_SIGNAL_DELIVERY, so no signal is prepared and
+        // its publication writes neither the signal area nor the data
+        // words; the prior record survives for libc to read. An
+        // extension request that wrote either would corrupt that record.
+        // libc's __do_syscall_impl (libc/glue/channel_syscall.c) keeps the
+        // other two windows free of copy-on-write stores: while it writes
+        // a request's header with the channel still IDLE, before the
+        // CH_PENDING atomic store, it stores only channel words; and from
+        // that store through the CH_IDLE reset (the completion wait and
+        // its heap-safepoint call) it makes no store except the CH_IDLE
+        // reset itself, not even to the channel, because the kernel owns
+        // this channel and it could not carry request 608. The
+        // heap-safepoint bound is stored after the reset for that reason.
         binding.signal = None;
         binding.signal_written = false;
         let automatic = invalid || binding.process_exit || binding.exec_retired;
@@ -307,6 +359,7 @@ impl ProcessTable {
             self.fail_group_completion_image(receipt, host)?;
             return Err(Errno::EIO);
         }
+        self.note_group_job_stop_task_held(receipt);
         Ok(Captured {
             token,
             syscall,
@@ -643,6 +696,7 @@ impl ProcessTable {
         if store.status(admission)? & (S::STOPPING | S::STOPPED) != 0
             || store.status(admission)? & S::SOURCE_LIVE == 0 { return Ok(NativeStart::Dead); }
         if self.get(receipt.pid).is_some_and(|process| process.state == ProcessState::Stopped) {
+            self.note_group_job_stop_task_held(receipt);
             return Ok(NativeStart::Stopped);
         }
         // A newly constructed image has no result carrying a caught handler.
@@ -651,6 +705,7 @@ impl ProcessTable {
         let (process, locks) = self.task_and_advisory_locks(receipt.pid, receipt.tid).ok_or(Errno::ESRCH)?;
         crate::signal::deliver_pending_signals_for_tid_with_locks(process, locks, host, receipt.tid)?;
         self.preflight_group_completion_signals(receipt, host, false)?;
+        self.note_group_job_stop_task_held(receipt);
         Ok(match self.get(receipt.pid) {
             Some(process) if process.exec_generation == receipt.generation && process.exit_signal == 0 =>
                 match process.state { ProcessState::Running => NativeStart::Ready,
@@ -863,6 +918,34 @@ impl ProcessTable {
             self.complete_group_channel_request(receipt, token, value, 0)?;
             return self.poll_group_channel_completion(receipt, token, host);
         }
+        if call.syscall == wasm_posix_shared::extension_requests::MEMORY_GROUP_BREAK_COW_V1 {
+            use wasm_posix_shared::channel as CH;
+            let (store, admission) = self.memory_groups().storage_owner(receipt)?;
+            let resource = store.resource();
+            let mut memory = HostMemory { resource, host };
+            let address = store.completion_word(&memory, admission, binding.channel + CH::ARGS_OFFSET as u32)?;
+            let high = store.completion_word(&memory, admission, binding.channel + CH::ARGS_OFFSET as u32 + 4)?;
+            let broken = if high != 0 { Err(Errno::EINVAL) } else {
+                store.break_copy_on_write_for_guest(&mut memory, admission, address)
+            };
+            // A refusal is -1 with its errno, and nothing changed. ENOMEM: no
+            // frame for a copy. EFAULT: the page lost its read rights while
+            // the request was in flight. The helper traps on either. EINVAL:
+            // a malformed request, which the host reports as a transport fault.
+            let (value, errno) = match broken {
+                Ok(physical) => (i64::from(physical), 0),
+                Err(error @ (Errno::ENOMEM | Errno::EFAULT | Errno::EINVAL)) => (-1, error as u32),
+                Err(Errno::EAGAIN) => return Ok(Effect::Retry { delay: 1 }),
+                Err(Errno::EIO) => return self.fail_group_completion_image(receipt, host),
+                Err(error) => return Err(error),
+            };
+            // Like growth, an intrinsic with no libc signal-return shim.
+            binding.call.as_mut().unwrap().flags |= C::REQUEST_FLAG_DEFER_SIGNAL_DELIVERY;
+            binding.call.as_mut().unwrap().dispatched = true;
+            self.set_completion_binding(binding);
+            self.complete_group_channel_request(receipt, token, value, errno)?;
+            return self.poll_group_channel_completion(receipt, token, host);
+        }
         binding.call.as_mut().unwrap().dispatched = true;
         self.set_completion_binding(binding);
         Ok(Effect::Dispatch)
@@ -961,6 +1044,10 @@ impl ProcessTable {
         match request.command {
             C::BIND => {
                 self.bind_group_completion_channel(record, request.channel)?;
+                if let Some(work) = self.signal_work_on_attach(record.pid, record.tid, record.generation)? {
+                    let stopped = self.get(record.pid).is_some_and(|process| process.state == ProcessState::Stopped);
+                    self.publish_group_signal_work(record, work, stopped, host)?;
+                }
                 return Ok(self.completion_reply(record, 0, E::ACKNOWLEDGED));
             }
             C::CAPTURE | C::CAPTURE_DISPATCH | C::CAPTURE_EXECUTE => {
@@ -969,12 +1056,14 @@ impl ProcessTable {
                     Err(_) if self.completion_binding(record)?.fatal => return Ok(self.completion_reply(record, 0, E::FATAL)),
                     Err(error) => return Err(error),
                 };
-                // The intrinsic can complete during dispatch and select a
-                // different task's interrupt token. Expose the caller's token
-                // to the host first for that path and automatic completion.
+                // The intrinsics (growth and copy-on-write break) complete
+                // during dispatch and can select a different task's interrupt
+                // token. Expose the caller's token to the host first for
+                // those paths and automatic completion.
                 if request.command != C::CAPTURE
                     && !call.automatic
                     && call.syscall != wasm_posix_shared::extension_requests::MEMORY_GROUP_GROW_V1
+                    && call.syscall != wasm_posix_shared::extension_requests::MEMORY_GROUP_BREAK_COW_V1
                 {
                     return self.group_channel_dispatch_reply(record, call.token, host);
                 }

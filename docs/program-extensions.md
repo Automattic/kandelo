@@ -210,6 +210,36 @@ assignment would fail again, so the trampoline calls the import with
 `may_catch` 0 and the process dies with `SIGSEGV`. `reserved` must be 0.
 A non-zero result is a negative errno and the trampoline traps.
 
+## Signal safepoint version 1
+
+Module `kandelo.signal-safepoint.v1` supplies `__kandelo_signal_safepoint_v1`.
+
+```text
+(reserved_address: pointer, reserved_1: i32, reserved_2: i32) -> i32
+```
+
+All three arguments must be zero. The libc trampoline calls this import to
+send channel request 609 on the executing task's own channel. The executable
+declares the extension at admission, so Rust can publish the initial work
+hint before the guest runs.
+The import returns zero or a negative errno. Invalid reserved arguments
+return `-EINVAL`. A `vfork` child sharing the parent's control storage keeps
+the poll disabled. If it calls the import directly, it receives `-EOPNOTSUPP`.
+
+The read-only work hint is an atomic 32-bit word at channel offset 65,608.
+Zero means no work observed. One requests a check for a deliverable
+signal or a job-control stop. Rust owns the pending sets, masks, stop
+state and work decision. For grouped executions Rust stores the hint
+through the task's translated channel copy-out. The grouped guest can
+bind the translated private word once at initialization, then read it
+atomically at each poll.
+
+The completion owner uses ordinary signal selection and writes a caught
+signal to `CH_SIG`. Libc runs the handler after the transport import
+returns. This preserves the guest continuation for fork and nonlocal
+jumps. Current SDK coverage is limited to explicitly designated functions
+in main executables with a libc trampoline.
+
 ## Kernel log version 1
 
 Module `kandelo.klog.v1` supplies `__kandelo_klogctl_v1`:
@@ -587,7 +617,7 @@ not set the caller's `errno`.
 
 | Op | Record | Result |
 |---|---|---|
-| `MEMGROUP_OP_CREATE` | `struct memgroup_create`: memory budget in bytes, process and task quotas, `MEMGROUP_GPU`, mode, optional name, `MEMGROUP_CLOEXEC`, and the option `MEMGROUP_JOIN_EXISTING` | A group descriptor carrying every right, or for a group joined with `MEMGROUP_JOIN_EXISTING` the rights its mode grants the caller |
+| `MEMGROUP_OP_CREATE` | `struct memgroup_create`: memory budget in bytes, process and task quotas, the attributes `MEMGROUP_GPU` and `MEMGROUP_COPY_ON_WRITE`, mode, optional name, `MEMGROUP_CLOEXEC`, and the option `MEMGROUP_JOIN_EXISTING` | A group descriptor carrying every right, or for a group joined with `MEMGROUP_JOIN_EXISTING` the rights its mode grants the caller |
 | `MEMGROUP_OP_OPEN` | `struct memgroup_open`: a name, or an id when the name is empty; the rights wanted; `MEMGROUP_CLOEXEC` | A group descriptor carrying those rights |
 | `MEMGROUP_OP_SET_EXEC` | `struct memgroup_set_exec`: a descriptor with the join right, or `MEMGROUP_NO_FD` to clear | 0 |
 | `MEMGROUP_OP_STAT` | `struct memgroup_stat`: a descriptor with the read right, or `MEMGROUP_NO_FD` for the caller's own group | 0, and the record filled in |
@@ -972,7 +1002,7 @@ imports an unknown name or signature, or imports the peek without the
 exported table. A host without the interface refuses the module before
 instantiation.
 
-## Shared-memory execution and private growth
+## Shared-memory execution, private growth and copy-on-write
 
 A grouped executable requires the shared memory import
 `kandelo.memory-group.v3.memory` and the function import
@@ -996,5 +1026,31 @@ refuse these required interfaces. The kernel-host transport is request 601,
 versioned with the host adapter rather than the program digest.
 
 This grows a process's private virtual memory. Resizing shared objects remains
-a follow-up. See [shared-memory groups](shared-memory-groups.md) for the
+a follow-up.
+
+A grouped executable also requires the function import
+`kandelo.memory-group-cow.v1.__kandelo_memory_group_break_cow_v1`:
+
+```text
+(virtual_address: i32) -> i32
+```
+
+Grouped fork shares each untouched private page between parent and child,
+marked by bit 2 of its page-table entry. A store, an atomic read-modify-write,
+an atomic wait or a notify on such a page first calls this import with the
+virtual address. The actual kernel gives the page a frame that only the
+calling image names, copying it if another image still shares the frame, and
+rewrites every entry of the caller's table that names it. The result is the
+physical address for the virtual one. It is -1 when the kernel refuses: the
+channel errno is `ENOMEM` when no frame is free, or `EFAULT` when the page lost
+its read rights. The translated program then traps, and no entry or byte has
+changed. Reads, including atomic loads, never call it. The copy keeps the
+page's rights, so a wait on a read-only page breaks it too. The program
+re-reads its entry after the call and asks again if a sibling thread's fork
+aliased the frame meanwhile.
+
+The normal SDK translator adds the exact import and `kernelCopyOnWrite: 1`
+metadata; grouped admission refuses an artifact without both. The kernel-host
+transport is request 608, versioned with the host adapter. Caught signals stay
+pending, as for growth. See [shared-memory groups](shared-memory-groups.md) for the
 complete executable, ownership and preview limits.

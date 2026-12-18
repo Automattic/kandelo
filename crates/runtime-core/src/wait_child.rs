@@ -206,8 +206,11 @@ impl ChildWait {
     ) -> Result<i32, Errno> {
         let model = data_model(task)?;
         let mut write = |addr: u64, bytes: &[u8]| -> Result<(), Errno> {
-            if addr != 0 && host.proc_write_bytes(task.pid as i32, addr, bytes) < 0 {
-                return Err(Errno::EFAULT);
+            if addr != 0 {
+                let written = host.proc_write_bytes(task.pid as i32, addr, bytes);
+                if written < 0 {
+                    return Err(crate::copy_out::copy_out_error(written));
+                }
             }
             Ok(())
         };
@@ -245,8 +248,9 @@ impl ChildWait {
         if let ChildWaitOutput::Waitid { siginfo, .. } = self.output {
             let zero = [0u8; 160];
             let len = data_model(task)?.siginfo_size();
-            if host.proc_write_bytes(task.pid as i32, siginfo, &zero[..len]) < 0 {
-                return Err(Errno::EFAULT);
+            let written = host.proc_write_bytes(task.pid as i32, siginfo, &zero[..len]);
+            if written < 0 {
+                return Err(crate::copy_out::copy_out_error(written));
             }
         }
         Ok(0)

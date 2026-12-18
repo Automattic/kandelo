@@ -28,9 +28,9 @@ static void report(const char *who)
 		printf("%s group none (%d)\n", who, r);
 		return;
 	}
-	printf("%s group name=%s bytes=%llu processes=%u gpu=%u allocated=%d\n", who, stat.name,
+	printf("%s group name=%s bytes=%llu processes=%u gpu=%u cow=%u allocated=%d\n", who, stat.name,
 	       (unsigned long long)stat.memory_bytes, stat.processes, stat.flags & MEMGROUP_GPU,
-	       stat.allocated_bytes > 0);
+	       !!(stat.flags & MEMGROUP_COPY_ON_WRITE), stat.allocated_bytes > 0);
 }
 
 int main(int argc, char **argv)

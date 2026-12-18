@@ -18,11 +18,11 @@ const availableProbes = [
   { name: "exec-signal-pool", source: "grouped-sdk-exec-handoff.c", markers: [], partial: "", groupedOnly: true, oldExecThreads: true },
   { name: "exec-pool-rollback", source: "grouped-sdk-exec-rollback.c", markers: ["grouped-sdk-exec-rollback PASS 16 callback"], partial: "", groupedOnly: true },
   { name: "pthread-pool-rollback", source: "grouped-sdk-pthread-launch-rollback.c", markers: ["grouped-sdk-pthread-launch-rollback PASS 16"], partial: "", groupedOnly: true },
-  { name: "fork-pool-rollback", source: "grouped-sdk-fork-launch-rollback.c", markers: ["grouped-sdk-fork-launch-rollback PASS 16"], partial: "", groupedOnly: true },
-  { name: "fork-registration-rollback", source: "grouped-sdk-fork-launch-rollback.c", markers: ["grouped-sdk-fork-launch-rollback PASS 16"], partial: "", groupedOnly: true },
-  { name: "fork-replay-rollback", source: "grouped-sdk-fork-launch-rollback.c", markers: ["grouped-sdk-fork-launch-rollback PASS 16"], partial: "", groupedOnly: true },
+  { name: "fork-pool-rollback", source: "grouped-sdk-fork-launch-rollback.c", markers: ["grouped-sdk-fork-launch-rollback PASS 16"], partial: "", groupedOnly: true, copyOnWrite: true },
+  { name: "fork-registration-rollback", source: "grouped-sdk-fork-launch-rollback.c", markers: ["grouped-sdk-fork-launch-rollback PASS 16"], partial: "", groupedOnly: true, copyOnWrite: true },
+  { name: "fork-replay-rollback", source: "grouped-sdk-fork-launch-rollback.c", markers: ["grouped-sdk-fork-launch-rollback PASS 16"], partial: "", groupedOnly: true, copyOnWrite: true },
   { name: "shared-file", source: "grouped-sdk-shared-file.c", markers: ["grouped-sdk-shared-file PASS"], partial: "", groupedOnly: true },
-  { name: "anonymous-shared", source: "grouped-sdk-anonymous-shared.c", markers: ["grouped-sdk-anonymous-shared PASS"], partial: "", groupedOnly: true },
+  { name: "anonymous-shared", source: "grouped-sdk-anonymous-shared.c", markers: ["grouped-sdk-anonymous-shared PASS"], partial: "", groupedOnly: true, copyOnWrite: true },
   { name: "exec-signal-commit", source: "grouped-sdk-exec-handoff.c", markers: [], partial: "", groupedOnly: true, oldExecThreads: true },
   { name: "exec-signal-stopped", source: "grouped-sdk-exec-handoff.c", markers: [], partial: "", groupedOnly: true, oldExecThreads: true },
   { name: "exec-exit-finish", source: "grouped-sdk-exec-handoff.c", targetSource: "grouped-sdk-exec-exit-target.c", markers: [], partial: "", groupedOnly: true, oldExecThreads: true },
@@ -40,12 +40,18 @@ const availableProbes = [
   { name: "private-file", source: "grouped-sdk-private-file.c", markers: ["grouped-sdk-private-file PASS"], partial: "ordinary-private-file-growth-unsupported" },
   { name: "native-wait-exit", source: "grouped-sdk-native-wait-exit.c", markers: ["grouped-sdk-native-wait-exit PASS wait32-wait64-kill-peer-notify"], partial: "", groupedOnly: true },
   { name: "forced-exit", source: "grouped-sdk-forced-exit.c", markers: ["wait-blocked PASS", "wait-busy PASS", "wait-crash PASS", "grouped-sdk-forced-exit PASS"], partial: "", groupedOnly: true },
-  { name: "pthread-fork", source: "grouped-sdk-pthread-fork.c", markers: ["grouped-sdk-pthread-fork PASS"], partial: "", groupedOnly: true },
-  { name: "fork", source: "grouped-sdk-fork.c", markers: ["grouped-fork-child PASS", "grouped-sdk-fork PASS"], partial: "", groupedOnly: true },
+  { name: "pthread-fork", source: "grouped-sdk-pthread-fork.c", markers: ["grouped-sdk-pthread-fork PASS"], partial: "", groupedOnly: true, copyOnWrite: true },
+  { name: "fork", source: "grouped-sdk-fork.c", markers: ["grouped-fork-child PASS", "grouped-sdk-fork PASS"], partial: "", groupedOnly: true, copyOnWrite: true },
+  // The same program in a group without the copy-on-write attribute, where
+  // fork copies every private page.
+  { name: "copying-fork", source: "grouped-sdk-fork.c", markers: ["grouped-fork-child PASS", "grouped-sdk-fork PASS"], partial: "", groupedOnly: true },
+  { name: "shared-copy-out", source: "grouped-sdk-shared-copy-out.c", markers: ["grouped-sdk-shared-copy-out PASS"], partial: "", groupedOnly: true, copyOnWrite: true },
+  { name: "copy-on-write-grace", source: "grouped-sdk-copy-on-write-grace.c", markers: ["grouped-sdk-copy-on-write-grace PASS"], partial: "", groupedOnly: true, copyOnWrite: true },
   { name: "pthread", source: "grouped-sdk-pthread.c", markers: ["grouped-sdk-pthread PASS tls-init-growth-wait32-wait64-join"], partial: "", groupedOnly: true },
   { name: "pthread-launch-rollback", source: "grouped-sdk-pthread-launch-rollback.c", markers: ["grouped-sdk-pthread-launch-rollback PASS 16"], partial: "", groupedOnly: true },
   { name: "pthread-constructor-failure", source: "grouped-sdk-pthread-launch-rollback.c", markers: [], partial: "", groupedOnly: true },
   { name: "pthread-rollback", source: "grouped-sdk-pthread-rollback.c", markers: ["grouped-sdk-pthread-rollback PASS"], partial: "", groupedOnly: true },
+  { name: "pthread-detached", source: "grouped-sdk-pthread-detached.c", markers: ["grouped-sdk-pthread-detached PASS"], partial: "", groupedOnly: true },
   { name: "pthread-churn", source: "grouped-sdk-pthread-churn.c", markers: ["grouped-sdk-pthread-churn PASS 256"], partial: "", groupedOnly: true },
 ];
 const selectedProbe = process.env.KANDELO_GROUPED_SDK_PROBE;
@@ -74,7 +80,9 @@ function prepareProbe(name: string) {
 
 afterAll(() => groupedFixtures.cleanup());
 
-if (!selectedProbe || ['fork', 'pthread', 'pthread-churn'].includes(selectedProbe)) it.each(['fork', 'pthread', 'pthread-churn'].filter(name => probes.some(probe => probe.name === name)))('runs the same %s C program through the normal ordinary Node host', async probe => {
+const ordinaryNodeProbes = ['fork', 'shared-copy-out', 'pthread', 'pthread-churn', 'pthread-detached']
+  .filter(name => probes.some(probe => probe.name === name));
+if (ordinaryNodeProbes.length) it.each(ordinaryNodeProbes)('runs the same %s C program through the normal ordinary Node host', async probe => {
   const fixture = prepareProbe(probe);
   const result = await runCentralizedProgram({ programPath: fixture.ordinary.programPath,
     argv: [`grouped-sdk-${probe}`, 'ordinary'], timeout: 30_000, maxPages: 2048, useDefaultRootfs: false });
@@ -97,7 +105,7 @@ for (const probe of probes) for (const grouped of [false, true]) {
       workerData: { grouped, trace: true, rejectForkLaunchCount: probe.name.startsWith("fork-") ? 16 : undefined, rejectForkStage: probe.name === "fork-pool-rollback" ? "pool" : probe.name === "fork-replay-rollback" ? "replay" : "registration", forcedLifecycle: probe.name === "forced-exit", nativeWaitLifecycle: probe.name === "native-wait-exit", rejectThreadLaunchCount: probe.name === "pthread-launch-rollback" ? 16 : undefined, threadPoolRollback: probe.name === "pthread-pool-rollback",
         uncertainThreadConstructor: probe.name === "pthread-constructor-failure", physicalPages: ["pthread-rollback", "exec-allocation-rollback"].includes(probe.name) ? 196 : undefined,
         maximumVirtualPages: probe.name === 'exec-virtual-rollback' ? 160 : undefined, execTargetPath, execFinishExit: probe.name === 'exec-exit-finish', execSuccess: probe.name === 'exec-exit-finish' || probe.name === 'exec-handoff' || probe.name === 'exec-handoff-threads' || probe.name.startsWith('exec-signal-'), execOldThreads: probe.name === 'exec-exit-finish' || probe.name === 'exec-handoff-threads' || probe.name.startsWith('exec-signal-'),
-        anonymousShared: probe.name === 'anonymous-shared', execTerminationPool: probe.name === 'exec-signal-pool', execSignal: probe.name === 'exec-signal-commit' ? 'commit' : ['exec-signal-stopped', 'exec-signal-pool'].includes(probe.name) ? 'stopped' : probe.name === 'exec-signal-bound' ? 'bound' : probe.name === 'exec-signal-constructed' ? 'constructed' : probe.name === 'exec-signal-ready' ? 'ready' : probe.name === 'exec-signal-delivered' ? 'delivered' : undefined,
+        anonymousShared: ['anonymous-shared', 'shared-copy-out'].includes(probe.name), copyOnWrite: 'copyOnWrite' in probe && probe.copyOnWrite === true, execTerminationPool: probe.name === 'exec-signal-pool', execSignal: probe.name === 'exec-signal-commit' ? 'commit' : ['exec-signal-stopped', 'exec-signal-pool'].includes(probe.name) ? 'stopped' : probe.name === 'exec-signal-bound' ? 'bound' : probe.name === 'exec-signal-constructed' ? 'constructed' : probe.name === 'exec-signal-ready' ? 'ready' : probe.name === 'exec-signal-delivered' ? 'delivered' : undefined,
         execPrecommitStop: probe.name === 'exec-precommit-stop' ? 'deactivate' : probe.name === 'exec-precommit-retire' ? 'retire' : undefined, execPoolRollback: probe.name === 'exec-pool-rollback', execPrecommitFailure: probe.name === 'exec-allocation-rollback' ? 'allocation' : ['exec-callback-rollback', 'exec-pool-rollback', 'exec-precommit-stop', 'exec-precommit-retire'].includes(probe.name) ? 'callback' : probe.name === 'exec-virtual-rollback' ? 'virtual' : undefined, imageModulePath: join(repository, "local-binaries/kandelo_image_module32.wasm"), kernelPath: resolveBinary("kernel.wasm"),
         ordinaryPath: ordinary!.programPath, programPath: grouped ? groupedPath : ordinary!.programPath },
     });

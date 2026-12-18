@@ -44,7 +44,7 @@ fn a_peer_scan_refreshes_the_backing_extent_for_newly_visible_frames() {
     // Model a grow between the first extent read and a later frame observation.
     memory.next_reported_pages.set(Some(first_extent));
     let mut selected = [false; 32];
-    storage.image_pages(&memory, key, &mut selected, false).unwrap();
+    storage.image_pages(&memory, key, &mut selected, false, None).unwrap();
     assert!(selected[payload as usize]);
 }
 
@@ -77,9 +77,11 @@ fn corrupt_root_limits_cannot_authorize_retirement() {
 fn epoch_exhaustion_refuses_without_wrapping_or_requesting_another_checkpoint() {
     let (_groups, mut storage, mut memory, root) = image(32);
     let descriptor = storage.descriptor(root).unwrap();
-    storage.next_epoch = u64::from(u32::MAX);
+    // Bit 31 marks a grace request, so the last epoch is just below it.
+    let last = layout::REPLICA_REQUEST_GRACE - 1;
+    storage.next_epoch = u64::from(last);
     let epoch = storage.begin_image_pause(&mut memory, root).unwrap();
-    assert_eq!(epoch, u32::MAX);
+    assert_eq!(epoch, last);
     memory
         .atomic_store(descriptor.replica + layout::REPLICA_ACK, epoch)
         .unwrap();
@@ -89,7 +91,7 @@ fn epoch_exhaustion_refuses_without_wrapping_or_requesting_another_checkpoint() 
         storage.begin_image_pause(&mut memory, root),
         Err(Errno::EOVERFLOW)
     );
-    assert_eq!(storage.next_epoch, u64::from(u32::MAX) + 1);
+    assert_eq!(storage.next_epoch, u64::from(last) + 1);
     assert_eq!(
         memory
             .atomic_load(descriptor.replica + layout::REPLICA_REQUEST)
@@ -97,6 +99,53 @@ fn epoch_exhaustion_refuses_without_wrapping_or_requesting_another_checkpoint() 
         0
     );
     assert_eq!(storage.snapshot(&mut memory).unwrap(), before);
+}
+
+#[test]
+fn checkpoint_idle_word_tracks_each_member_through_pause_resume_and_stop() {
+    let (mut groups, mut storage, mut memory, root) = image(32);
+    let thread = groups.prepare_thread(root, 101).unwrap();
+    storage.prepare_thread(&mut memory, thread).unwrap();
+    groups.start(thread).unwrap();
+    storage.publish(thread).unwrap();
+    let root_words = storage.descriptor(root).unwrap();
+    let thread_words = storage.descriptor(thread).unwrap();
+    let idle = |memory: &Memory, replica| {
+        memory
+            .atomic_load(replica + layout::REPLICA_CHECKPOINT_IDLE)
+            .unwrap()
+    };
+    let both_idle = |memory: &Memory, expected| {
+        assert_eq!(idle(memory, root_words.replica), expected);
+        assert_eq!(idle(memory, thread_words.replica), expected);
+    };
+    both_idle(&memory, 1);
+    let epoch = storage.begin_image_pause(&mut memory, root).unwrap();
+    both_idle(&memory, 0);
+    storage.resume_image(&mut memory, root, epoch).unwrap();
+    both_idle(&memory, 1);
+
+    let epoch = storage.begin_image_pause(&mut memory, root).unwrap();
+    storage.request_stop(&mut memory, thread).unwrap();
+    storage.resume_image(&mut memory, root, epoch).unwrap();
+    assert_eq!(idle(&memory, root_words.replica), 1);
+    assert_eq!(idle(&memory, thread_words.replica), 0);
+
+    storage.revoke_source(&mut memory, root).unwrap();
+    both_idle(&memory, 0);
+}
+
+#[test]
+fn resuming_a_revoked_source_does_not_reenable_idle() {
+    let (_groups, mut storage, mut memory, root) = image(32);
+    let descriptor = storage.descriptor(root).unwrap();
+    let epoch = storage.begin_image_pause(&mut memory, root).unwrap();
+    storage.revoke_source(&mut memory, root).unwrap();
+    storage.resume_image(&mut memory, root, epoch).unwrap();
+    assert_eq!(
+        memory.atomic_load(descriptor.replica + layout::REPLICA_CHECKPOINT_IDLE),
+        Ok(0),
+    );
 }
 
 #[test]
@@ -121,6 +170,10 @@ fn a_partially_written_barrier_contains_every_member_without_returning_storage()
     assert_eq!(snapshot[4], 2);
     assert_eq!(snapshot[5], before);
     for descriptor in descriptors {
+        assert_eq!(
+            memory.atomic_load(descriptor.replica + layout::REPLICA_CHECKPOINT_IDLE),
+            Ok(0),
+        );
         assert_eq!(
             memory
                 .atomic_load(descriptor.replica + layout::REPLICA_RUN)
@@ -162,7 +215,7 @@ fn malformed_or_tail_ptes_keep_the_complete_allocation_at_both_root_capacities()
             let invalid = match corruption {
                 0 => memory.current_pages().unwrap() * PAGE | 3,
                 1 => 3,
-                2 => saved | 4,
+                2 => saved | 8,
                 _ => memory
                     .atomic_load(descriptor.root + layout::ROOT_HEADER_BYTES)
                     .unwrap(),
@@ -204,13 +257,13 @@ fn fork_refuses_malformed_and_tail_ptes_before_reserving_child_storage() {
             let invalid = match corruption {
                 0 => memory.current_pages().unwrap() * PAGE | 3,
                 1 => 3,
-                2 => saved | 4,
+                2 => saved | 8,
                 _ => memory.atomic_load(pte).unwrap(),
             };
             let before = storage.snapshot(&mut memory).unwrap()[5];
             memory.atomic_store(at, invalid).unwrap();
             assert_eq!(
-                storage.prepare_private_fork(&mut memory, parent, epoch, child),
+                storage.prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)], true),
                 Err(Errno::EIO)
             );
             assert_eq!(storage.snapshot(&mut memory).unwrap()[5], before);
@@ -223,7 +276,7 @@ fn fork_refuses_malformed_and_tail_ptes_before_reserving_child_storage() {
             );
             memory.atomic_store(at, saved).unwrap();
             storage
-                .prepare_private_fork(&mut memory, parent, epoch, child)
+                .prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)], true)
                 .unwrap();
             storage.cancel_unpublished(&mut memory, child).unwrap();
             assert_eq!(storage.snapshot(&mut memory).unwrap()[5], before);
@@ -234,12 +287,15 @@ fn fork_refuses_malformed_and_tail_ptes_before_reserving_child_storage() {
 #[test]
 fn fork_contention_and_growth_refusal_preserve_the_parent_and_retryable_child() {
     let (mut groups, mut storage, mut memory, parent) = image(32);
+    // Pages 2-3 lie outside the channel, so a completed fork would alias them.
+    assert_eq!(storage.grow_private(&mut memory, parent, 2), Ok(2));
     let root = storage.descriptor(parent).unwrap();
     let epoch = storage.begin_image_pause(&mut memory, parent).unwrap();
     let child = groups.prepare_image(parent.group(), 101, 1).unwrap();
     let before = storage.snapshot(&mut memory).unwrap()[5];
+    let unforked = super::lifecycle_tests::custody(&storage, &memory, parent);
     assert_eq!(
-        storage.prepare_private_fork(&mut memory, parent, epoch, child),
+        storage.prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)], true),
         Err(Errno::EAGAIN)
     );
     memory
@@ -248,27 +304,30 @@ fn fork_contention_and_growth_refusal_preserve_the_parent_and_retryable_child() 
     for lock in [root.root + layout::ROOT_GROW_LOCK, layout::CONTROL] {
         memory.atomic_store(lock, 1).unwrap();
         assert_eq!(
-            storage.prepare_private_fork(&mut memory, parent, epoch, child),
+            storage.prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)], true),
             Err(Errno::EAGAIN)
         );
         assert_eq!(memory.atomic_load(lock).unwrap(), 1);
         memory.atomic_store(lock, 0).unwrap();
         assert_eq!(storage.snapshot(&mut memory).unwrap()[5], before);
+        assert_eq!(super::lifecycle_tests::custody(&storage, &memory, parent), unforked);
         assert_eq!(storage.descriptor(child), Err(Errno::ESRCH));
     }
     memory.refuse_growth = true;
     assert_eq!(
-        storage.prepare_private_fork(&mut memory, parent, epoch, child),
+        storage.prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)], true),
         Err(Errno::ENOMEM)
     );
     assert_eq!(storage.snapshot(&mut memory).unwrap()[5], before);
+    assert_eq!(super::lifecycle_tests::custody(&storage, &memory, parent), unforked);
     assert_eq!(storage.descriptor(child), Err(Errno::ESRCH));
     memory.refuse_growth = false;
     storage
-        .prepare_private_fork(&mut memory, parent, epoch, child)
+        .prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)], true)
         .unwrap();
     storage.cancel_unpublished(&mut memory, child).unwrap();
     assert_eq!(storage.snapshot(&mut memory).unwrap()[5], before);
+    assert_eq!(super::lifecycle_tests::custody(&storage, &memory, parent), unforked);
     storage.resume_image(&mut memory, parent, epoch).unwrap();
 }
 
@@ -302,7 +361,7 @@ fn fork_requires_a_current_parent_barrier_without_an_unpublished_mapping() {
         .unwrap();
     let staged = storage.snapshot(&mut memory).unwrap()[5];
     assert_eq!(
-        storage.prepare_private_fork(&mut memory, parent, epoch, child),
+        storage.prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)], true),
         Err(Errno::EBUSY)
     );
     assert_eq!(storage.snapshot(&mut memory).unwrap()[5], staged);
@@ -310,12 +369,12 @@ fn fork_requires_a_current_parent_barrier_without_an_unpublished_mapping() {
     storage.cancel_mapping(&mut memory, parent, 77).unwrap();
     let before = storage.snapshot(&mut memory).unwrap()[5];
     assert_eq!(
-        storage.prepare_private_fork(&mut memory, parent, epoch, thread),
+        storage.prepare_private_fork(&mut memory, parent, epoch, thread, &[(parent.record(), 16)], true),
         Err(Errno::EINVAL)
     );
     storage.resume_image(&mut memory, parent, epoch).unwrap();
     assert_eq!(
-        storage.prepare_private_fork(&mut memory, parent, epoch, child),
+        storage.prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)], true),
         Err(Errno::EAGAIN)
     );
     let next = storage.begin_image_pause(&mut memory, parent).unwrap();
@@ -324,12 +383,12 @@ fn fork_requires_a_current_parent_barrier_without_an_unpublished_mapping() {
         .atomic_store(root.replica + layout::REPLICA_ACK, next)
         .unwrap();
     assert_eq!(
-        storage.prepare_private_fork(&mut memory, parent, epoch, child),
+        storage.prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)], true),
         Err(Errno::EAGAIN)
     );
     assert_eq!(storage.snapshot(&mut memory).unwrap()[5], before);
     storage
-        .prepare_private_fork(&mut memory, parent, next, child)
+        .prepare_private_fork(&mut memory, parent, next, child, &[(parent.record(), 16)], true)
         .unwrap();
     storage.cancel_unpublished(&mut memory, child).unwrap();
     assert_eq!(storage.snapshot(&mut memory).unwrap()[5], before);

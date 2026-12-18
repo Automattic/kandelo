@@ -561,6 +561,25 @@ pub mod memory_group_growth_v1 {
     pub const VERSION: u32 = 1;
 }
 
+/// The grouped SDK asks the kernel for a private frame before a write-class
+/// access to a page that `fork()` left shared copy-on-write (PTE bit 2).
+/// `(virtual address) -> physical address`, or -1 when the kernel refuses.
+/// Like growth, this required namespace is independent of the base ABI and
+/// of the physical layout namespace; no ordinary executable requests it.
+pub mod memory_group_cow_v1 {
+    pub const MODULE: &str = "kandelo.memory-group-cow.v1";
+    pub const IMPORT: &str = "__kandelo_memory_group_break_cow_v1";
+    pub const VERSION: u32 = 1;
+}
+
+/// The grouped SDK's kernel requests, each a function `(i32) -> i32` in its
+/// own module. The translator adds every one; grouped admission requires
+/// each exactly once.
+pub const GROUPED_KERNEL_IMPORTS: &[(&str, &str)] = &[
+    (memory_group_growth_v1::MODULE, memory_group_growth_v1::IMPORT),
+    (memory_group_cow_v1::MODULE, memory_group_cow_v1::IMPORT),
+];
+
 /// Report a synchronous fault without requiring space on the faulting stack.
 pub mod stack_fault_v1 {
     pub const MODULE: &str = "kandelo.stack-fault.v1";
@@ -626,6 +645,14 @@ pub mod clock_v1 {
     ];
 }
 
+/// Complete a guest-owned signal poll after the guest reaches a safepoint.
+pub mod signal_safepoint_v1 {
+    pub const MODULE: &str = "kandelo.signal-safepoint.v1";
+    pub const IMPORT: &str = "__kandelo_signal_safepoint_v1";
+    /// The aligned poll word follows the ABI-56 channel's data area.
+    pub const WORK_OFFSET: u32 = 65_608;
+}
+
 /// Every implemented extension, by module and its single function import.
 /// Each has the signature `(pointer, i32, i32) -> i32`.
 pub const EXTENSIONS: &[(&str, &str)] = &[
@@ -639,6 +666,7 @@ pub const EXTENSIONS: &[(&str, &str)] = &[
     (stack_fault_v1::MODULE, stack_fault_v1::IMPORT),
     (clock_v1::MODULE, clock_v1::IMPORT),
     (memgroup_v1::MODULE, memgroup_v1::IMPORT),
+    (signal_safepoint_v1::MODULE, signal_safepoint_v1::IMPORT),
 ];
 
 /// The function import a known extension module supplies.
@@ -651,7 +679,7 @@ pub fn extension_import(module: &str) -> Option<&'static str> {
 
 /// Whether a name is one of the extension functions, imported from any module.
 pub fn is_extension_import_name(name: &str) -> bool {
-    name == memory_group_growth_v1::IMPORT
+    GROUPED_KERNEL_IMPORTS.iter().any(|(_, import)| *import == name)
         || fork_tables_v1::function(name).is_some()
         || EXTENSIONS.iter().any(|(_, import)| *import == name)
 }

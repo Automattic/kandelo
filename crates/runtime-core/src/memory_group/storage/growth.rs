@@ -18,6 +18,17 @@ impl Storage {
         if image.mapping.is_some() || image.pause.is_some() {
             return Err(Errno::EAGAIN);
         }
+        // Shares whose copy-on-write grace has passed return their frames
+        // first. A frame a pending grace would free is worth a retry.
+        self.settle_grace(memory)?;
+        match self.grow_locked(memory, key, root, delta) {
+            Err(Errno::ENOMEM) if self.grace_could_free() => Err(Errno::EAGAIN),
+            result => result,
+        }
+    }
+
+    fn grow_locked(&mut self, memory: &mut impl PhysicalMemory, key: ImageKey, root: u32, delta: u32,
+    ) -> Result<u32, Errno> {
         if memory.atomic_compare_exchange(root + layout::ROOT_GROW_LOCK, 0, 1)? != 0 {
             return Err(Errno::EAGAIN);
         }

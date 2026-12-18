@@ -57,7 +57,7 @@ impl Storage {
         {
             return Err(Errno::EBUSY);
         }
-        let epoch = u32::try_from(self.next_epoch).map_err(|_| Errno::EOVERFLOW)?;
+        let epoch = self.peek_epoch()?;
         // Validate every member before freezing membership or requesting any
         // checkpoint. A prepared thread cannot be silently omitted.
         for (serial, _) in image.replicas.iter() {
@@ -78,7 +78,10 @@ impl Storage {
             }
             member.pause = Some(epoch);
             let control = member.scratch.ok_or(Errno::EIO)?.address();
+            // The request precedes clearing idle: a task clearing an older
+            // grace request restores idle, then rereads the request.
             memory.atomic_store(control + layout::REPLICA_REQUEST, epoch)?;
+            memory.atomic_store(control + layout::REPLICA_CHECKPOINT_IDLE, 0)?;
             // Change the gate predicate as well as notifying it: a pause must
             // not lose its wake between a replay wait's check and atomic wait.
             memory.atomic_compare_exchange(control + layout::REPLICA_FORK_REPLAY, layout::REPLAY_PENDING, layout::REPLAY_PAUSED)?;
@@ -132,12 +135,14 @@ impl Storage {
         epoch: u32,
     ) -> Result<(), Errno> {
         let key = self.owned(admission)?.image;
-        if self.images.get(&key).ok_or(Errno::ESRCH)?.pause != Some(epoch) {
+        let image = self.images.get(&key).ok_or(Errno::ESRCH)?;
+        if image.pause != Some(epoch) {
             return Err(Errno::ESRCH);
         }
-        if self.images.get(&key).unwrap().mapping.is_some() {
+        if image.mapping.is_some() {
             return Err(Errno::EBUSY);
         }
+        let can_run_idle = image.source_live && !image.stopping;
         let result = self.replicas.try_for_each_mut_entry(|_, member| {
             if member.image != key
                 || member.exposure == Exposure::Stopped
@@ -153,6 +158,9 @@ impl Storage {
             memory.atomic_compare_exchange(control + layout::REPLICA_FORK_REPLAY, layout::REPLAY_PAUSED, layout::REPLAY_PENDING)?;
             memory.atomic_notify(control + layout::REPLICA_REQUEST, u32::MAX)?;
             memory.atomic_notify(control + layout::REPLICA_FORK_REPLAY, u32::MAX)?;
+            if can_run_idle && member.exposure == Exposure::Exposed {
+                memory.atomic_store(control + layout::REPLICA_CHECKPOINT_IDLE, 1)?;
+            }
             member.pause = None;
             Ok(())
         });
@@ -161,6 +169,10 @@ impl Storage {
             return Err(error);
         }
         self.images.get_mut(&key).unwrap().pause = None;
+        if let Err(error) = self.repost_grace(memory, key) {
+            self.contain_image(memory, key);
+            return Err(error);
+        }
         Ok(())
     }
 
@@ -254,12 +266,27 @@ impl Storage {
         admission: GroupAdmission,
     ) -> Result<(), Errno> {
         let (key, root, _) = self.control(memory, admission)?;
-        self.images.get_mut(&key).unwrap().source_live = false;
+        self.images.get_mut(&key).ok_or(Errno::ESRCH)?.source_live = false;
+        // The stop precedes clearing idle: a task clearing a grace request
+        // restores idle, then rechecks the run words.
         memory.atomic_store(root + layout::ROOT_RUN, 0)?;
         memory.atomic_notify(root + layout::ROOT_RUN, u32::MAX)?;
+        let image = self.images.get(&key).unwrap();
+        for (serial, _) in image.replicas.iter() {
+            let member = self.replicas.get(serial).ok_or(Errno::EIO)?;
+            let control = member.scratch.ok_or(Errno::EIO)?.address();
+            memory.atomic_store(control + layout::REPLICA_CHECKPOINT_IDLE, 0)?;
+        }
         Ok(())
     }
 
+    /// Stop `key` without freeing anything. Its Worker may still read every
+    /// frame its table names until a stop fact proves otherwise, so it keeps
+    /// its copy-on-write shares too: freeing a frame whose count reached zero
+    /// could hand bytes another process writes later to a contained reader.
+    /// An exposed image drops its shares when it is retired after that fact
+    /// (`release_stopped_image`). An unexposed contained image keeps every
+    /// charge, its own pages and its shares alike.
     pub(super) fn contain_image(&mut self, memory: &mut impl PhysicalMemory, key: ImageKey) {
         if let Some(image) = self.images.get_mut(&key) {
             image.source_live = false;
@@ -276,7 +303,9 @@ impl Storage {
             member.exposure = Exposure::Quarantined;
             member.pause = None;
             if let Some(scratch) = member.scratch {
+                // Stop, then clear idle, as `wait_queue::stop` does.
                 let _ = memory.atomic_store(scratch.address() + layout::REPLICA_RUN, 0);
+                let _ = memory.atomic_store(scratch.address() + layout::REPLICA_CHECKPOINT_IDLE, 0);
             }
             member.pending_wait_drain = true;
             Ok(())

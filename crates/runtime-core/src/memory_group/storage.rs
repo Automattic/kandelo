@@ -16,6 +16,9 @@ use crate::{
 use wasm_posix_shared::{program_extensions::memory_group_v3 as layout, Errno};
 
 const PAGE: u32 = layout::PAGE_BYTES;
+/// Page-table-entry bit 2: the frame is aliased copy-on-write. Bits 0-1 are
+/// the access rights; bits 3-15 are reserved and must stay clear.
+pub(super) const COPY_ON_WRITE: u32 = layout::PTE_COPY_ON_WRITE;
 mod device_io;
 mod fork;
 mod growth;
@@ -33,6 +36,7 @@ mod inspection;
 mod resident;
 pub(crate) mod completion;
 mod operation;
+mod grace;
 #[cfg(test)]
 mod contract_tests;
 pub(crate) use progress::ProgressTarget;
@@ -83,6 +87,18 @@ struct Image {
     pause: Option<u32>,
     mapping: Option<crate::IoBox<mapping::Mapping>>,
     objects: PreparedMap<u64, u8>,
+    fork: Option<ForkOrigin>,
+    /// Copy-on-write shares this image gave up by breaking, each with the
+    /// grace epoch its other tasks must pass. The frame stays in custody,
+    /// counted, until then (see `grace`).
+    deferred: IoBuffer<(u32, u32)>,
+}
+/// An unpublished fork child records the paused parent and the frames its
+/// preparation first moved into copy-on-write custody. Cancelling the child
+/// returns exactly those frames to the parent. Publication drops the record.
+struct ForkOrigin {
+    parent: ImageKey,
+    aliased: IoBuffer<u32>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum References { Unbound, Bound, Detaching, Detached }
@@ -101,6 +117,10 @@ struct Replica {
     containment: Containment,
     worker_fact: u32,
     pending_completions: u32,
+    /// The latest grace epoch this task must pass before its image's
+    /// deferred copy-on-write shares up to it can be dropped; 0 when it owes
+    /// none.
+    grace: u32,
 }
 struct NativePin {
     image: ImageKey,
@@ -148,6 +168,65 @@ pub(crate) struct Storage {
     objects: PreparedMap<u64, SharedObject>,
     operations: PreparedMap<u64, operation::ImageOperation>,
     next_operation: u64,
+    /// Copy-on-write custody, indexed by physical page: the number of images
+    /// whose table names the frame with `COPY_ON_WRITE` set, counted once per
+    /// image however many of its virtual pages alias it, plus the shares
+    /// breaks have deferred until a grace epoch passes (`Image::deferred`).
+    /// `0` means the frame is not copy-on-write. A frame in custody is in no
+    /// image's `payload`.
+    cow_shares: CowShares,
+    /// The number of deferred shares across every image: zero lets a break
+    /// or an allocation skip settling grace.
+    deferred_shares: u32,
+}
+
+/// The copy-on-write custody counts, and how many frames have a nonzero
+/// count. A group whose counter is zero has no marked entry anywhere, so a
+/// kernel copy-out into it needs no page-table walk. Every count change goes
+/// through [`CowShares::set`], which keeps the counter exact.
+pub(super) struct CowShares {
+    counts: IoBuffer<u32>,
+    frames: u32,
+}
+
+impl CowShares {
+    fn new(maximum_pages: u32) -> Result<Self, Errno> {
+        Ok(Self { counts: IoBuffer::try_filled(maximum_pages as usize, 0)?, frames: 0 })
+    }
+
+    /// Set the count of `frame`, entering or leaving custody as it moves
+    /// between zero and nonzero.
+    pub(super) fn set(&mut self, frame: usize, sharers: u32) {
+        let count = &mut self.counts[frame];
+        match (*count == 0, sharers == 0) {
+            (true, false) => self.frames += 1,
+            (false, true) => self.frames -= 1,
+            _ => {}
+        }
+        *count = sharers;
+    }
+
+    /// The number of frames in copy-on-write custody.
+    pub(super) fn frames(&self) -> u32 {
+        self.frames
+    }
+
+    #[cfg(test)]
+    pub(super) fn as_slice(&self) -> &[u32] {
+        self.counts.as_slice()
+    }
+
+    #[cfg(test)]
+    pub(super) fn iter(&self) -> core::slice::Iter<'_, u32> {
+        self.counts.iter()
+    }
+}
+
+impl core::ops::Index<usize> for CowShares {
+    type Output = u32;
+    fn index(&self, frame: usize) -> &u32 {
+        &self.counts[frame]
+    }
 }
 
 impl Storage {
@@ -156,6 +235,12 @@ impl Storage {
     }
     pub(crate) fn backing(&self) -> GroupBackingLease {
         self.backing
+    }
+    /// True when no frame of this healthy group is in copy-on-write custody,
+    /// so no entry carries `COPY_ON_WRITE` and a kernel copy-out breaks
+    /// nothing. A poisoned owner answers false: its break refuses with `EIO`.
+    pub(crate) fn copy_outs_need_no_break(&self) -> bool {
+        !self.poisoned && self.cow_shares.frames() == 0
     }
     pub(crate) fn resolve(
         &self,
@@ -212,6 +297,8 @@ impl Storage {
             objects: PreparedMap::new(),
             operations: PreparedMap::new(),
             next_operation: 1,
+            cow_shares: CowShares::new(maximum_pages)?,
+            deferred_shares: 0,
         })
     }
 
@@ -295,6 +382,8 @@ impl Storage {
             pause: None,
             mapping: None,
             objects: PreparedMap::new(),
+            fork: None,
+            deferred: IoBuffer::new(),
         };
         image
             .replicas
@@ -315,6 +404,7 @@ impl Storage {
                 containment: Containment::Unissued,
                 worker_fact: 0,
                 pending_completions: 0,
+                grace: 0,
             },
         )?;
         // All metadata custody precedes the one physical reservation. Busy and
@@ -381,6 +471,7 @@ impl Storage {
                 containment: Containment::Unissued,
                 worker_fact: 0,
                 pending_completions: 0,
+                grace: 0,
             },
         )?;
         entry.value_mut().scratch = Some(self.pool()?.allocate_contiguous(memory, pages)?);
@@ -450,7 +541,11 @@ impl Storage {
             .get_mut(&admission.record().serial)
             .unwrap()
             .exposure = Exposure::Exposed;
-        self.images.get_mut(&key).unwrap().exposed = true;
+        let image = self.images.get_mut(&key).unwrap();
+        image.exposed = true;
+        // Exposure ends unpublished rollback, and with it the exact parent
+        // restoration a cancelled fork would perform.
+        image.fork = None;
         Ok(descriptor)
     }
 
@@ -471,13 +566,23 @@ impl Storage {
                 || self.replicas.values().any(|replica| replica.image == key && replica.pending_completions != 0)) {
             return Err(Errno::EAGAIN);
         }
-        if root && (image.exposed || image.replicas.len() != 1) {
+        // An unexposed image's only task never ran, so it owes no grace and
+        // no break of this image deferred a share.
+        if root && (image.exposed || image.replicas.len() != 1 || !image.deferred.is_empty()) {
             return Err(Errno::EBUSY);
         }
         let controls = image.allocation.ok_or(Errno::EIO)?.controls;
         let scratch = replica.scratch.ok_or(Errno::EIO)?;
+        // A fork child also leaves copy-on-write custody. Frames it was the
+        // last sharer of are returned with its own pages.
+        let release = if root {
+            Some(self.plan_share_release(memory, key)?)
+        } else {
+            None
+        };
+        let freed = release.as_ref().map_or(0, |release| release.freed().count());
         let length = if root {
-            image.payload.len() + controls.pages as usize
+            image.payload.len() + controls.pages as usize + freed
         } else {
             0
         } + scratch.pages as usize;
@@ -491,6 +596,11 @@ impl Storage {
         for page in scratch.first..scratch.first + scratch.pages {
             pages.push(page);
         }
+        if let Some(release) = &release {
+            for page in release.freed() {
+                pages.push(page);
+            }
+        }
         pages.sort_unstable();
         if self
             .pins
@@ -500,7 +610,10 @@ impl Storage {
         {
             return Err(Errno::EAGAIN);
         }
-        self.pool()?.release_checked(memory, &pages, |_| Ok(true))?;
+        match release {
+            Some(release) => self.release_with_shares(memory, release, &pages, |_| Ok(true))?,
+            None => self.pool()?.release_checked(memory, &pages, |_| Ok(true))?,
+        }
         self.replicas.remove(&admission.record().serial);
         crate::memory_group::note_storage_released();
         if root {
@@ -586,6 +699,7 @@ fn initialize_replica(
         bytes[at as usize..at as usize + 4].copy_from_slice(&value.to_le_bytes())
     };
     word(&mut bytes, layout::REPLICA_RUN, 1);
+    word(&mut bytes, layout::REPLICA_CHECKPOINT_IDLE, 1);
     word(&mut bytes, layout::REPLICA_ROOT, root);
     word(
         &mut bytes,

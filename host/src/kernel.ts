@@ -2,7 +2,7 @@ import { GroupMemoryResources, GroupMemoryResourceError } from "./group-memory-r
 import { readImportSignatures, type ImportSignature } from "./direct/wasm-import-signatures";
 import type { HostDiagnostic } from "./host-diagnostic.js";
 import { recordComparisonMemoryShape, lookupComparisonMemoryShape, getSnapshotComparatorModule } from "./process-snapshot-comparator";
-import { GroupProcessAddressSpace, processAddressFromWasm, type ProcessAddressSpace } from "./process-address-space";
+import { GroupProcessAddressSpace, ProcessAddressFault, processAddressFromWasm, type ProcessAddressSpace } from "./process-address-space";
 import { MemoryGroupProtocolFault } from "./memory-group-protocol";
 /**
  * WasmPosixKernel — Loads the kernel Wasm module and provides host
@@ -87,6 +87,7 @@ import {
   createKernelEntryGatedInstance,
   createKernelEntryScopedInstance,
   KernelEntryGate,
+  KernelReentrantEntryError,
 } from "./kernel-entry-gate";
 
 export type KernelPointer = number | bigint;
@@ -808,7 +809,8 @@ export interface KmsDisplayReportResult {
 }
 
 export interface KernelCallbacks {
-  onAlarm?: (seconds: number) => number;
+  onAlarm?: (delayMs: bigint) => number;
+  publishOrdinarySignalWork?: (pid: number, tid: number, generation: bigint, work: number, holdForStop: boolean) => number;
   onPosixTimer?: (timerId: number, signo: number, valueMs: number, intervalMs: number) => number;
   onNetListen?: (fd: number, port: number, addr: [number, number, number, number]) => number;
   /** Packed IPv4 source in network byte order, or a negative errno. */
@@ -2453,8 +2455,8 @@ export class WasmPosixKernel {
         host_fchown: (handle: bigint, uid: number, gid: number): number => {
           return this.#hostFchown(handle, uid, gid);
         },
-        host_set_alarm: (seconds: number): number => {
-          return this.#hostSetAlarm(seconds);
+        host_set_alarm: (delayMs: bigint): number => {
+          return this.#hostSetAlarm(delayMs);
         },
         host_set_posix_timer: (timerId: number, signo: number, valueMsLo: number, valueMsHi: number, intervalMsLo: number, intervalMsHi: number): number => {
           const valueMs = (valueMsHi >>> 0) * 0x100000000 + (valueMsLo >>> 0);
@@ -2704,6 +2706,9 @@ export class WasmPosixKernel {
         // so an out-of-range address is rejected by the buffer it misses
         // rather than by an assumed pointer width — a truer check, and one
         // that needs no new callback on this class.
+        host_proc_publish_signal_work: (pid: number, tid: number, generation: bigint, work: number, holdForStop: number): number =>
+          this.callbacks.publishOrdinarySignalWork?.(pid >>> 0, tid >>> 0, BigInt.asUintN(64, generation), work, holdForStop !== 0)
+            ?? NEG_ERRNO_BY_NAME.ESRCH,
         host_proc_write_bytes: (
           pid: number,
           addr: bigint,
@@ -2724,7 +2729,15 @@ export class WasmPosixKernel {
               addressSpace.writeBytes(pointer, source);
               return 0;
             }
-          } catch {
+          } catch (caught) {
+            // A refused copy-on-write break means no frame was free.
+            if (caught instanceof ProcessAddressFault && caught.reason === 'nomem') return -12;
+            // Rust breaks copy-on-write before every copy-out it makes inside
+            // a kernel entry (runtime_core::copy_out). Reaching an unbroken
+            // alias here means a kernel copy-out site skipped that, and the
+            // host may not re-enter the kernel to break it. Name the defect
+            // instead of letting it pass as the guest's EFAULT.
+            if (caught instanceof KernelReentrantEntryError) this.#reportUnroutedCopyOut(pid, addr, len);
             return -14;
           }
           // A host write into process memory is a mutation-epoch event, so a
@@ -2950,6 +2963,17 @@ export class WasmPosixKernel {
 
   /** Resolve once per import: a missing or retired explicit image must never
    * expose another source returned by the graphics/native callback. */
+  /** A kernel copy-out reached a copy-on-write page Rust did not break. */
+  #reportUnroutedCopyOut(pid: number, addr: bigint, len: number): void {
+    const message = `Kernel copy-out of ${len} bytes to pid ${pid} at 0x${addr.toString(16)} ` +
+      "reached a copy-on-write page the kernel did not break first; the syscall fails with EFAULT. " +
+      "Route that copy-out through runtime_core::copy_out.";
+    try {
+      if (this.callbacks.onHostDiagnostic) this.callbacks.onHostDiagnostic({ pid, source: "copy-on-write", message });
+      else console.error(message);
+    } catch { /* Keep the guest's EFAULT if a diagnostic sink fails. */ }
+  }
+
   #resolveProcessAddressSpace(pid: number): ProcessAddressSpace | WebAssembly.Memory | undefined {
     const explicit = this.callbacks.getProcessAddressSpace;
     return explicit
@@ -4232,9 +4256,9 @@ export class WasmPosixKernel {
 
   // ---- Phase 14: Alarm ----
 
-  #hostSetAlarm(seconds: number): number {
+  #hostSetAlarm(delayMs: bigint): number {
     if (this.callbacks.onAlarm) {
-      return this.callbacks.onAlarm(seconds);
+      return this.callbacks.onAlarm(delayMs);
     }
     return 0;
   }

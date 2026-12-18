@@ -1,10 +1,11 @@
-import { CH_TOTAL_SIZE, WASM_PAGE_SIZE, PAGES_PER_THREAD, extractGlobalConstants } from "./constants";
+import { WASM_PAGE_SIZE, PAGES_PER_THREAD, extractGlobalConstants } from "./constants";
 import { FORK_SAVE_BUFFER_SIZE, growMemoryToCover } from "./process-memory";
 import { fillProcessBytes } from './process-memory-views';
 import {
   PROCESS_MEMORY_THREAD_SLOT_CHANNEL_PRIMARY_PAGE,
   PROCESS_MEMORY_THREAD_SLOT_FORK_SAVE_PAGE,
   PROCESS_MEMORY_THREAD_SLOT_TLS_PAGE,
+  SIGNAL_WORK_OFFSET,
 } from "./generated/abi";
 
 export interface ThreadTlsRequirements {
@@ -218,8 +219,9 @@ export class ThreadPageAllocator {
       throw error;
     }
 
-    // Zero channel, TLS, and the per-thread fork save buffer.
-    fillProcessBytes(memory, channelOffset, CH_TOTAL_SIZE, 0);
+    // Zero the channel and its reserved work word even on borrowed vfork
+    // slots, which never receive a signal work publication from the kernel.
+    fillProcessBytes(memory, channelOffset, SIGNAL_WORK_OFFSET + Int32Array.BYTES_PER_ELEMENT, 0);
     fillProcessBytes(memory, controlOffset, WASM_PAGE_SIZE, 0);
     if (largeTls) fillProcessBytes(memory, tls.offset, tls.byteLength, 0);
     fillProcessBytes(memory, forkSaveOffset, WASM_PAGE_SIZE, 0);

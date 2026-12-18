@@ -122,8 +122,9 @@ impl SigWait {
                 },
                 model,
             )?;
-            if host.proc_write_bytes(task.pid as i32, self.info, bytes) < 0 {
-                return Err(Errno::EFAULT);
+            let written = host.proc_write_bytes(task.pid as i32, self.info, bytes);
+            if written < 0 {
+                return Err(crate::copy_out::copy_out_error(written));
             }
         }
         Ok(taken.signum as i32)
