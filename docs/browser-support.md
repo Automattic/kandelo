@@ -4948,9 +4948,12 @@ before its mitigation), and the WebKit cases of
 `apps/browser-demos/test/php-web-image-cli.spec.ts` passed 9 of 9.
 
 **Workaround.** On JavaScriptCore each syscall wait is bounded at 100 ms.
-After a timeout the glue calls the host import `kernel.kernel_heap_safepoint`
-(ABI 52), which allocates a small `ArrayBuffer` and keeps waiting on the same
-request. Under this hypothesis the allocation gives the VM an allocation
+After a timeout the waiter calls the host's heap safepoint, which allocates a
+small `ArrayBuffer` and keeps waiting on the same request. The waiter is the
+host's syscall submit module for current wasm32 programs (its bounded exports
+import the safepoint), and the program's own glue for wasm64 programs and
+programs linked before `kandelo.syscall-submit.v1` (the `kernel.kernel_heap_safepoint`
+import, ABI 52). Under this hypothesis the allocation gives the VM an allocation
 slow path at which it finishes the handed-off collection and releases its
 helpers, so a blocked process is expected to hold a collection for at most
 one interval instead of indefinitely. The kernel's answer, and the
@@ -4958,8 +4961,8 @@ syscall's blocking and errno semantics, are unchanged; the timeout is not
 visible to the program. V8 and SpiderMonkey are not known to need
 safepoints, so on Chromium, Firefox, and Node the host answers the first
 timeout with an unbounded wait and the process waits exactly as before. The
-host import lives in `host/src/heap-safepoint.ts`; the bounded wait is in
-`libc/glue/channel_syscall.c`.
+host import lives in `host/src/heap-safepoint.ts`; the bounded waits are in
+`crates/syscall-submit` and, for wasm64, `libc/glue/channel_syscall.c`.
 
 The cost on JavaScriptCore is one wakeup per blocked thread per 100 ms. A
 standalone reproduction (24 workers that start a collection and then block)

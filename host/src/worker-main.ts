@@ -1,7 +1,7 @@
 import { processMetadataBytes, type ProcessMetadataEntry } from "./process-metadata-entry";
 import { ProcessImportFailures } from "./process-import-failure";
 import { beginProcessWorkerExecution, isProcessWorkerStartupCanceled } from "./worker-quiescence";
-import { attachDirectKernel, directSyscallUnavailable, type DirectKernel } from "./direct/direct-kernel-instance";
+import { attachDirectKernel, type DirectKernel } from "./direct/direct-kernel-instance";
 import { syscallSubmitImports } from "./syscall-submit";
 import { GROUPED_WORKER_EXTENSIONS } from './program-extensions';
 /**
@@ -606,12 +606,6 @@ function buildKernelImports(
   };
 
   return {
-    // Experimental in-thread kernel entry. A process or thread Worker with a
-    // direct kernel replaces this with its kernel instance's export;
-    // everywhere else (grouped processes, wasm64, stock kernels) it means
-    // "use the channel".
-    kernel_direct_syscall: directSyscallUnavailable,
-
     // CRT argv support
     kernel_get_argc: (): number => metadata.argv.length,
     kernel_argv_read: (index: number, bufPtr: number | bigint, bufMax: number): number => {
@@ -3229,12 +3223,7 @@ function buildImportObject(
     env: importFailures.wrapModule(envImports, isForkExceptionReraiseImport),
   };
   if (Object.keys(kernelImports).length > 0) {
-    importObject.kernel = importFailures.wrapModule(
-      kernelImports,
-      // The direct syscall entry is a kernel Wasm export: keep the call
-      // Wasm-to-Wasm. Its failures are kernel failures, not import faults.
-      (name) => name === "kernel_direct_syscall",
-    );
+    importObject.kernel = importFailures.wrapModule(kernelImports);
   }
   return importObject;
 }
@@ -3803,15 +3792,11 @@ export async function centralizedWorkerMain(
       },
       grouped?.wait32,
     );
-    // Experimental in-thread kernel: libc built with direct syscalls imports
-    // kernel.kernel_direct_syscall. It is the kernel instance's own export,
-    // so the call stays inside Wasm. Without a direct kernel the import
-    // always answers "use the channel".
+    // Experimental in-thread kernel, which the submit module below calls.
+    // Its entry is the kernel instance's own export, so the call stays
+    // inside Wasm.
     const directKernel = grouped ? null : attachDirectKernel(initData.direct, memory, ptrWidth);
-    if (directKernel) {
-      (kernelImports as Record<string, unknown>).kernel_direct_syscall = directKernel.syscall;
-      directKernelForFaults = directKernel;
-    }
+    if (directKernel) directKernelForFaults = directKernel;
     // The program's `kandelo.syscall-submit.v1` import: the kernel's submit
     // module on this memory, trying the direct kernel first when there is
     // one (host/src/syscall-submit.ts).
@@ -6434,14 +6419,9 @@ export async function centralizedThreadWorkerMain(
       },
       grouped?.wait32,
     );
-    // As in the process Worker: libc built with direct syscalls imports
-    // kernel.kernel_direct_syscall, here this thread's own kernel instance
-    // under its own owner id. Without one the import answers "use the
-    // channel".
+    // As in the process Worker: this thread's own kernel instance under its
+    // own owner id, which the submit module below calls.
     threadDirectKernel = grouped ? null : attachDirectKernel(initData.direct, memory, ptrWidth);
-    if (threadDirectKernel) {
-      (kernelImports as Record<string, unknown>).kernel_direct_syscall = threadDirectKernel.syscall;
-    }
     const threadSubmitImports = syscallSubmitImports(module, {
       module: initData.syscallSubmit,
       memory,

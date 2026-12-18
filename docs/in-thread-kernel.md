@@ -9,28 +9,31 @@ unchanged.
 It is off everywhere by default. The kernel side exists only in kernels built
 with the `direct-entry` cargo feature (`crates/kernel`, which enables the
 `runtime-core` feature of the same name). Shipped kernels are built without it.
-`lock-order` adds the lock-order checker described below. Programs use it only
-when compiled with `kandelo-cc --kandelo-direct-syscalls`, which no package
-does yet (see [libc's direct glue](#libcs-direct-glue)).
+`lock-order` adds the lock-order checker described below. On such a kernel
+every SDK program uses it with no change to the program: the program hands
+each request to the host's syscall submit module, which decides how it
+travels (see [The submit module](#the-submit-module)).
 
 The kernel side is `crates/kernel/src/wasm_api/direct.rs`,
 `crates/runtime-core/src/kernel_sync/` and `crates/runtime-core/src/sleepq.rs`;
-the host side is `host/src/direct/` and the in-thread kernel parts of
-`host/src/kernel-worker.ts`, `host/src/kernel-entry-gate.ts` and
+the submit module is `crates/syscall-submit`; the host side is
+`host/src/direct/`, `host/src/syscall-submit.ts` and the in-thread kernel
+parts of `host/src/kernel-worker.ts`, `host/src/kernel-entry-gate.ts` and
 `host/src/kernel.ts`.
 
 ## Request path
 
 libc marshals the request into the process's own channel exactly as for the
-channel path, then calls the `kernel_direct_syscall` export of its kernel
-instance:
+channel path and calls its `kandelo.syscall-submit.v1` import. For a syscall
+the in-thread kernel may run, the host's submit module calls the
+`kernel_direct_syscall` export of the Worker's kernel instance:
 
 1. The entry copies the 72-byte channel header (and a marshalled record, if
    the call has one) from process memory into the thread's kernel scratch.
 2. It takes the kernel lock and switches to the shared kernel stack.
 3. It checks eligibility (below). An ineligible call returns
-   `DIRECT_FALLBACK` before any side effect, and libc sends the same request
-   on the channel.
+   `DIRECT_FALLBACK` before any side effect, and the submit module sends the
+   same request on the channel.
 4. It runs the ordinary channel dispatcher on the scratch copy.
 5. Before releasing the lock it applies exit signals, dequeues one caught
    signal into the thread's signal area, and rings the doorbell if the kernel
@@ -41,30 +44,39 @@ instance:
 The program then unmarshals the result and delivers a signal as it does after
 a channel call.
 
-## libc's direct glue
+## The submit module
 
-`libc/glue/channel_syscall.c` offers a syscall to the direct entry only when it
-is compiled with `-DKANDELO_DIRECT_SYSCALLS`, which
-`kandelo-cc --kandelo-direct-syscalls` passes when it compiles the glue into a
-program (a user's own `-D` does not reach the glue, which the SDK compiles with
-fixed flags). Such a program imports `kernel.kernel_direct_syscall`; any other
-program has no such import and always uses the channel.
+Programs do not choose between the in-thread kernel and the channel. libc
+writes the request into the channel and calls one import,
+`kandelo.syscall-submit.v1` ([program extensions](program-extensions.md)).
+When it returns, the result is in the channel, whichever way it got there.
 
-The glue writes the request into the channel as usual, then calls the import
-for the syscalls the direct entry may run and handles its answer:
+The host supplies that import from the syscall submit module
+(`crates/syscall-submit`), a small Wasm module the kernel carries and the
+kernel Worker hands to every process and pthread Worker. Each Worker
+instantiates it on its program's memory and passes the program one of its
+exports, chosen from two facts fixed for the Worker's life: whether it has an
+in-thread kernel, and whether its engine needs heap safepoints. The module
+keeps no state of its own in the program's memory, and it never calls program
+code, so to fork instrumentation it is a leaf import like any other.
+
+With an in-thread kernel, the module offers the kernel only the syscalls the
+direct entry may run, and handles its answer:
 
 | Answer | Meaning |
 |---|---|
-| `WASM_POSIX_DIRECT_DONE` | The result is in the channel; skip the channel round trip. |
-| `WASM_POSIX_DIRECT_FALLBACK` | Not run, no side effect: send the request on the channel. |
-| `WASM_POSIX_DIRECT_EXITED` | The call ended the process; park until the Worker is retired. |
+| `DIRECT_DONE` | The result is in the channel; skip the channel round trip. |
+| `DIRECT_FALLBACK` | Not run, no side effect: send the request on the channel. |
+| `DIRECT_EXITED` | The call ended the process; park until the Worker is retired. |
 
 The offered syscalls and the answers are defined once, in
-`wasm_posix_shared::direct_entry`; `cargo xtask dump-abi` projects them into
-`libc/glue/abi_constants.h` and `host/src/generated/abi.ts`, and the kernel's
-own list is the same constant. A host without a direct-entry kernel answers
-`WASM_POSIX_DIRECT_FALLBACK` to every call, so the same program runs on any
-kernel.
+`wasm_posix_shared::direct_entry`; the submit module and the kernel read the
+same constant, and `cargo xtask dump-abi` projects the answers into
+`host/src/generated/abi.ts`. Because the list lives in the module, a Worker
+whose program never makes an eligible call never attaches a kernel instance.
+
+Programs linked before the extension existed keep the glue they were built
+with and always use the channel.
 
 ## Which calls run in the process Worker
 
@@ -184,8 +196,8 @@ A default signal action can end the process during a direct call: `SIGPIPE`,
 `SIGXFSZ`, or a default action applied when a signal is handed off. The entry
 then queues the pid for the kernel Worker (`kernel_direct_take_exited`), rings
 the doorbell, and returns `DIRECT_EXITED`. The kernel Worker runs the same
-termination it runs after such a channel call, and libc parks the thread
-until its Worker is retired.
+termination it runs after such a channel call, and the submit module parks
+the thread until its Worker is retired.
 
 The doorbell is also rung when a direct call produced wake records that a
 request the kernel Worker parked on the channel path may be waiting for. The
@@ -224,8 +236,8 @@ memory grew from 10.1 to 12.3 MiB.
 ## Host side
 
 The host uses the direct path only when the kernel has the `direct-entry`
-exports and the program imports `kernel_direct_syscall`, which only programs
-linked with libc's direct glue do. No package ships that glue yet. On Node,
+exports and the program imports `kandelo.syscall-submit.v1`, which every
+program linked with the current SDK does. On Node,
 `KANDELO_DIRECT_SYSCALLS=0` turns the path off. While the kernel Worker's
 syscall log (`enableSyscallLog`, `KERNEL_SYSCALL_LOG` on Node, or
 `syscallLogPtrWidth: 4`) covers wasm32 processes, no Worker attaches, so the
@@ -240,9 +252,9 @@ directly and how many fell back.
 The kernel Worker hands each process Worker and each pthread Worker a
 `DirectKernelAttachment`: the kernel module, the kernel memory, the pid and
 tid, and an owner id of that Worker's own within its process generation (a
-pid and its process memory). The program's
-`kernel_direct_syscall` import is a one-slot trampoline
-(`host/src/direct/trampoline.wat`). Its first call attaches:
+pid and its process memory). The submit module's `direct` import is a
+one-slot trampoline (`host/src/direct/trampoline.wat`). Its first call
+attaches:
 
 1. Instantiate the kernel module on the shared kernel memory, with a small
    bridge module (`host/src/direct/bridge32.wat`) that copies between kernel
@@ -251,8 +263,8 @@ pid and its process memory). The program's
    stack, then move the instance to the new descriptor's stack and TLS.
 3. Store the kernel's `kernel_direct_syscall` export in the trampoline's slot.
 
-Every later call goes from the program straight into the kernel instance with
-no JavaScript. The few host imports a direct entry can reach (the clock and
+Every later call goes from the program through the submit module straight
+into the kernel instance with no JavaScript. The few host imports a direct entry can reach (the clock and
 random bytes) check their kernel destinations and answer `EFAULT` instead of
 throwing while the kernel lock is held. Process and pthread Workers of wasm32
 processes outside shared-memory groups attach; each thread has its own kernel
@@ -341,10 +353,10 @@ twice.
   `direct-entry` kernel on one memory in Node, checking the failure rules and
   the observer case on the real lock.
 
-- `host/test/direct-syscall-glue.test.ts`: a C program compiled with and
-  without `--kandelo-direct-syscalls`, run on a `direct-entry` kernel and on an
-  ordinary one through the Node host. It checks the import, the program's
-  results and the kernel's per-syscall counters. A threaded probe checks
+- `host/test/direct-syscall-glue.test.ts`: an SDK program run on a
+  `direct-entry` kernel and on an ordinary one through the Node host. It
+  checks that the program imports the submit extension and not the kernel
+  entry, the program's results and the kernel's per-syscall counters. A threaded probe checks
   pthread Workers: four threads' `getpid` calls, pipe ping-pong between
   threads that sleep and wake in direct reads, and cancelling a thread asleep
   in a direct read. Other cases check that direct calls reach the syscall
@@ -362,7 +374,7 @@ the features. The `vitest` suite runs the glue test, which builds the
 
 - wasm64 processes and processes in shared-memory groups always use the
   channel.
-- No package is built with `--kandelo-direct-syscalls` yet, so nothing uses
-  the path outside tests and experiments.
+- Shipped kernels are built without `direct-entry`, so nothing uses the path
+  outside tests and experiments.
 - Rootfs file contents, host-backed mounts and host-backed descriptors
   (sockets, devices, host files) use the channel.

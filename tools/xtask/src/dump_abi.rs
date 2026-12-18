@@ -1510,7 +1510,7 @@ fn render_ts_module() -> String {
         shared::abi::ABI_KERNEL_EXPORT
     ));
     out.push_str(&format!(
-        "/** kernel.kernel_direct_syscall results (wasm_posix_shared::direct_entry). */\n\
+        "/** The in-thread kernel entry's results (wasm_posix_shared::direct_entry). */\n\
          export const DIRECT_DONE = {} as const;\n\
          export const DIRECT_FALLBACK = {} as const;\n\
          export const DIRECT_EXITED = {} as const;\n\n",

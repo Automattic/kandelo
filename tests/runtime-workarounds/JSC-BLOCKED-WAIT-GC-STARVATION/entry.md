@@ -40,11 +40,15 @@ blocked workers".
 
 ## Workaround and its cost
 
-On JSC each syscall wait is bounded at 100 ms. After a timeout the glue
-(`libc/glue/channel_syscall.c`) calls the host import
-`kernel.kernel_heap_safepoint` (ABI 52, `host/src/heap-safepoint.ts`), which
+On JSC each syscall wait is bounded at 100 ms. After a timeout the waiter
+calls the host's heap safepoint (`host/src/heap-safepoint.ts`), which
 allocates a small `ArrayBuffer`, giving the VM an allocation slow path, and
-keeps waiting on the same request. The syscall's result, blocking and errno
+keeps waiting on the same request. For current wasm32 programs the waiter is
+the syscall submit module (`crates/syscall-submit`): the host picks its
+bounded exports on JSC, and they import the safepoint. wasm64 programs and
+programs linked before `kandelo.syscall-submit.v1` wait in their own glue
+(`libc/glue/channel_syscall.c`) and call the process import
+`kernel.kernel_heap_safepoint` (ABI 52). The syscall's result, blocking and errno
 semantics do not change. V8 and SpiderMonkey get a negative bound on the
 first timeout and wait without a timeout from then on.
 
@@ -58,7 +62,8 @@ still required and no outside-engine cause is established by that change.
 
 Cost: one wakeup per blocked thread per 100 ms on JSC; a new required
 process import, so an ABI bump (51) and a rebuild of every program; the
-glue's wait loop is more complex. The import's declaration in
+waits are more complex, and the submit module has bounded and unbounded
+variants of each export. The import's declaration in
 `crates/shared/src/lib.rs` (`HEAP_SAFEPOINT_PROCESS_IMPORT`) is a further
 site; it is described by the ABI version comment there but carries no tag.
 

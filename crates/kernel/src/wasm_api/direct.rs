@@ -6,12 +6,13 @@
 //! kernel Worker's instance, then installed by the host through the exported
 //! `__stack_pointer` and `__wasm_init_tls`), and its own thread descriptor.
 //!
-//! The guest's libc calls [`kernel_direct_syscall`] with the address of its
-//! own syscall channel. The kernel copies the request out of process memory
-//! through `host_proc_read_bytes`, which in a process Worker is bound to a
-//! small multi-memory bridge for this process only, dispatches it with the
-//! same code the channel path uses, and copies the result back. No
-//! JavaScript runs and no other Worker wakes.
+//! The program's `kandelo.syscall-submit.v1` import, the syscall submit
+//! module, calls [`kernel_direct_syscall`] through its host with the address
+//! of the calling thread's syscall channel. The kernel copies the request out
+//! of process memory through `host_proc_read_bytes`, which in a process
+//! Worker is bound to a small multi-memory bridge for this process only,
+//! dispatches it with the same code the channel path uses, and copies the
+//! result back. No JavaScript runs and no other Worker wakes.
 //!
 //! Every kernel entry, from any instance, holds [`BKL`]. A syscall that must
 //! block releases the lock and sleeps on its thread's wake word
@@ -102,7 +103,7 @@ pub extern "C" fn kernel_direct_take_exited() -> u32 {
 /// the kernel Worker's instance.
 const KERNEL_WORKER_THREAD: u32 = 1;
 
-/// Returned by [`kernel_direct_syscall`] when libc must use the channel.
+/// Returned by [`kernel_direct_syscall`] when the caller must use the channel.
 pub const DIRECT_FALLBACK: i32 = wasm_posix_shared::direct_entry::FALLBACK;
 /// The process exited during the syscall (a default signal action). The
 /// kernel Worker completes termination (doorbell, `kernel_direct_take_exited`);
