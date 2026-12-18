@@ -1,5 +1,6 @@
 /** Worker-local diagnostic metadata; filenames never authorize file access. */
 import { sha256 } from "@noble/hashes/sha2.js";
+import { decodeProgramText, type ProgramBytes } from "./program-bytes";
 import { readWasmFunctionImports } from "./constants";
 
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -52,7 +53,7 @@ class Reader {
   text(maximum: number): string {
     const length = this.u32();
     require(length <= maximum && length <= this.end - this.position, "string exceeds budget or section");
-    const text = decoder.decode(this.bytes.subarray(this.position, this.position + length));
+    const text = decodeProgramText(decoder, this.bytes.subarray(this.position, this.position + length));
     this.position += length;
     return text;
   }
@@ -101,7 +102,7 @@ class SourceMap {
     require(view.getBigUint64(8, true) === BigInt(code.start), "stale map: Code section moved");
     const digest = sha256(module.subarray(code.start, code.end));
     require(digest.every((byte, index) => byte === input[16 + index]), "stale map: code changed");
-    const json = JSON.parse(decoder.decode(input.subarray(48)));
+    const json = JSON.parse(decodeProgramText(decoder, input.subarray(48)));
     require(json && json.version === 3 && json.sections === undefined && (json.sourceRoot === undefined || json.sourceRoot === ""), "expected flat source-map v3");
     require(Array.isArray(json.sources) && json.sources.length <= FILES, "source file budget exceeded");
     let pathBytes = 0;
@@ -330,7 +331,7 @@ export class WasmDebugInfo {
   private readonly bodies: Float64Array;
   private readonly imported: number;
   private readonly map?: SourceMap;
-  constructor(bytes: ArrayBuffer) {
+  constructor(bytes: ProgramBytes) {
     const input = new Uint8Array(bytes);
     const all = sections(input);
     const code = all.filter(section => section.id === 10);

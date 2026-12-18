@@ -1,4 +1,5 @@
 import { processMetadataBytes, type ProcessMetadataEntry } from "./process-metadata-entry";
+import { isSharedProgramBytes, privateProgramBytes, type ProgramBytes } from "./program-bytes";
 import { ProcessImportFailures } from "./process-import-failure";
 import { beginProcessWorkerExecution, isProcessWorkerStartupCanceled } from "./worker-quiescence";
 import { attachDirectKernel, type DirectKernel } from "./direct/direct-kernel-instance";
@@ -1310,7 +1311,7 @@ export function buildDlopenImports(
   workerIdentity = 1,
   memoryOwnership: "copied" | "borrowed" = "copied",
   forkSideModuleContract?: ForkSideModuleContract,
-  stackProgramBytes?: ArrayBuffer | (() => ArrayBuffer),
+  stackProgramBytes?: ProgramBytes | (() => ProgramBytes),
   statLeaseBinding?: StatLeaseBinding,
   groupedWait32?: GroupedWorkerWait32,
   groupedSideModule?: GroupedSideModuleBinding,
@@ -3656,7 +3657,9 @@ export async function centralizedWorkerMain(
     // first capture, so they are kept for the process's lifetime.
     let retainProgramBytes = false;
     const releaseProgramBytes = () => {
-      if (!retainProgramBytes) programBytes.transfer(0);
+      // A shared image is the kernel's one copy; this Worker only drops its
+      // reference.
+      if (!retainProgramBytes && !isSharedProgramBytes(programBytes)) programBytes.transfer(0);
     };
     const ptrWidth = initData.ptrWidth ?? 4;
     // The kernel host's check covers ordinary launch; a grouped Worker
@@ -3673,14 +3676,14 @@ export async function centralizedWorkerMain(
           artifactPolicy.failures.join("; "),
       );
     }
-    const prepared = grouped ? grouped.takePreparedProgram(programBytes) : initData.programModule;
-    const module = prepared ?? await WebAssembly.compile(programBytes);
+    const prepared = grouped ? grouped.takePreparedProgram(privateProgramBytes(programBytes)) : initData.programModule;
+    const module = prepared ?? await WebAssembly.compile(privateProgramBytes(programBytes));
     // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] JavaScriptCore
     // cannot reflect a fork artifact's imports; answer from its bytes.
     registerWasmModuleReflection(module, programBytes);
     retainProgramBytes = wasmModuleImports(module)
       .some((entry) => entry.module === STACK_MODULE || entry.module === STACK2_MODULE);
-    grouped?.validate(module, programBytes, pid, pid);
+    grouped?.validate(module, privateProgramBytes(programBytes), pid, pid);
     if (grouped && ptrWidth !== 4) throw new Error("Grouped execution requires memory32");
     // --- WASI module detection and handling ---
     if (isWasiModule(module)) {
@@ -3914,7 +3917,7 @@ export async function centralizedWorkerMain(
         );
       }
       const mainTemplateId = initData.programTemplateId
-        ?? await computeForkModuleTemplateId(programBytes);
+        ?? await computeForkModuleTemplateId(privateProgramBytes(programBytes));
       const forkContinuation = new LinkedForkContinuation(
         memory,
         linkedFrameFormat,
@@ -5226,7 +5229,7 @@ const EXPORT_NAME_DECODER = new TextDecoder();
  * We find this function by looking at the export wrapper's call target.
  * Returns the i32.const value, or -1 if detection fails.
  */
-function detectChannelBaseTlsOffset(programBytes: ArrayBuffer): number {
+function detectChannelBaseTlsOffset(programBytes: ProgramBytes): number {
   const src = new Uint8Array(programBytes);
   if (src.length < 8) return -1;
 
@@ -5425,7 +5428,7 @@ function setupChannelBase(
   module: WebAssembly.Module,
   memory: ProcessMemorySource,
   channelOffset: number,
-  programBytes?: ArrayBuffer,
+  programBytes?: ProgramBytes,
   ptrWidth: 4 | 8 = 4,
 ): void {
   // If the module imports env.__channel_base as a global, the channel offset was
@@ -6143,15 +6146,15 @@ export async function centralizedThreadWorkerMain(
   };
 
   try {
-    if (grouped) assertDeferredGroupedStart(initData.programBytes);
+    if (grouped) assertDeferredGroupedStart(privateProgramBytes(initData.programBytes));
     // Strip the start section AND neuter the constructor function body to prevent
     // constructors from re-running. Thread instances share memory with the main
     // thread; re-running constructors would clobber global state.
     let programBytes: ArrayBuffer | null = null;
     if (grouped || !initData.programModule) {
-      programBytes = patchWasmForThread(initData.programBytes);
+      programBytes = patchWasmForThread(privateProgramBytes(initData.programBytes));
     }
-    const prepared = grouped ? grouped.takePreparedProgram(initData.programBytes) : initData.programModule;
+    const prepared = grouped ? grouped.takePreparedProgram(privateProgramBytes(initData.programBytes)) : initData.programModule;
     const module = prepared ?? new WebAssembly.Module(programBytes!);
     // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] JavaScriptCore
     // cannot reflect a fork artifact's imports; answer from its bytes.
@@ -6160,7 +6163,7 @@ export async function centralizedThreadWorkerMain(
       programBytes ?? initData.programBytes,
     );
 
-    grouped?.validate(module, programBytes ?? initData.programBytes, pid, tid);
+    grouped?.validate(module, programBytes ?? privateProgramBytes(initData.programBytes), pid, tid);
     if (grouped && ptrWidth !== 4) throw new Error("Grouped threads require memory32");
     const hasForkInstrumentation = hasCompleteForkInstrumentation(module, pid);
     if (hasForkInstrumentation) {
@@ -6223,7 +6226,7 @@ export async function centralizedThreadWorkerMain(
         )
       : null;
     const threadTemplateId = hasForkInstrumentation
-      ? initData.programTemplateId ?? await computeForkModuleTemplateId(initData.programBytes)
+      ? initData.programTemplateId ?? await computeForkModuleTemplateId(privateProgramBytes(initData.programBytes))
       : null;
     const newThreadModuleStateArena = (): ForkModuleStateArena =>
       new ForkModuleStateArena(
@@ -6585,7 +6588,7 @@ export async function centralizedThreadWorkerMain(
       tid,
       undefined,
       readForkSideModuleContract(module),
-      () => programBytes ?? patchWasmForThread(initData.programBytes),
+      () => programBytes ?? patchWasmForThread(privateProgramBytes(initData.programBytes)),
       undefined,
       grouped?.wait32,
       installedGroupedSideModule(grouped),

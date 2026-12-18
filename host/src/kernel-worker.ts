@@ -1,4 +1,5 @@
 import { copyProcessMetadataEntry, processMetadataBytes, type ProcessMetadataEntry } from "./process-metadata-entry";
+import type { ProgramBytes } from "./program-bytes";
 import { CERT_BYTES, importsStatCache, StatLeasePublisher, type StatLeaseBinding } from "./stat-lease";
 import type { ImportSignature } from "./direct/wasm-import-signatures";
 import { RECORD_COMPLETION_EXIT } from "./generated/abi";
@@ -2245,7 +2246,7 @@ export interface GroupedForkLaunchRequest {
 }
 
 export interface ResolvedSpawnProgram {
-  programBytes: ArrayBuffer;
+  programBytes: ProgramBytes;
   programModule: WebAssembly.Module;
   argv: ProcessMetadataEntry[];
   /** The memory group the kernel decided this child runs in, or undefined
@@ -26096,6 +26097,7 @@ export class CentralizedKernelWorker {
       prepareInterpreterTarget: (interpreter) => this.execTargetPrepare(pid, pid, AT_FDCWD, interpreter, 0),
       commitTarget: (target, size, consumed) => this.kernelInitialExecCommit(pid, target, size, consumed),
       compileModule: (bytes, contentId) => this.wasmModules.programModule(bytes, contentId),
+      shareProgramImage: bytes => this.wasmModules.sharedProgramImage(bytes),
     }, async (request) => {
       const metadata = this.validateExecMetadata(request.argv, request.envp, detectPtrWidth(request.targetBytes));
       return metadata < 0 ? metadata : callback(request);
@@ -26142,6 +26144,7 @@ export class CentralizedKernelWorker {
             markTargetConsumed,
           ),
         compileModule: (bytes, contentId) => this.wasmModules.programModule(bytes, contentId),
+        shareProgramImage: bytes => this.wasmModules.sharedProgramImage(bytes),
       }, async (request) => ({
         // onSpawn owns no replacement image before commit. If a future host
         // adds staged resources, they must remain bounded to this hook.
@@ -26229,6 +26232,7 @@ export class CentralizedKernelWorker {
             expectedCaller,
           ),
         compileModule: (bytes, contentId) => this.wasmModules.programModule(bytes, contentId),
+        shareProgramImage: bytes => this.wasmModules.sharedProgramImage(bytes),
         prepareImage: group === undefined ? undefined
           : (target, bytes, prepare) => this.#prepareMemoryGroupProgram(pid, target, bytes, prepare),
         prepareBackend: grouped ? (target, bytes) => this.#prepareGroupedExecBackend(expectedCaller, target, bytes) : undefined,
@@ -33879,7 +33883,7 @@ export class CentralizedKernelWorker {
    */
   programArtifactPolicy(
     module: WebAssembly.Module | undefined,
-    bytes: ArrayBuffer,
+    bytes: ProgramBytes,
   ): WasmArtifactPolicyInspection | undefined {
     if (module === undefined) return undefined;
     let inspection = this.#programArtifactPolicies.get(module);

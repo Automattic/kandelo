@@ -1,3 +1,4 @@
+import type { ProgramBytes } from "./program-bytes";
 import { CH_TOTAL_SIZE, WASM_PAGE_SIZE, PAGES_PER_THREAD, extractGlobalConstants } from "./constants";
 import { FORK_SAVE_BUFFER_SIZE, growMemoryToCover } from "./process-memory";
 import { fillProcessBytes } from './process-memory-views';
@@ -18,7 +19,7 @@ export interface ThreadTlsAllocation {
 }
 
 /** Decode the executable's linker-defined TLS layout before starting a pthread. */
-export function readThreadTlsRequirements(programBytes: ArrayBuffer): ThreadTlsRequirements {
+export function readThreadTlsRequirements(programBytes: ProgramBytes): ThreadTlsRequirements {
   const globals = extractGlobalConstants(programBytes, ["__tls_size", "__tls_align"], true);
   const size = globals.get("__tls_size");
   const align = globals.get("__tls_align");

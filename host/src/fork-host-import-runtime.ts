@@ -1,5 +1,6 @@
 import { isSyscallSubmitModuleExport } from "./syscall-submit";
 import { isForkExceptionReraiseImport } from "./fork-exception-provider";
+import type { ProgramBytes } from "./program-bytes";
 import type { TrapImportFailure } from "./process-import-failure";
 import {
   FORK_TABLES_GC_TRANSIT_GET,
@@ -486,7 +487,7 @@ export class ForkHostImportWorkerRuntime {
    * Dynamic-linker Proxies call routeFunction at property resolution.
    */
   routeImportObject(
-    programBytes: ArrayBuffer,
+    programBytes: ProgramBytes,
     imports: WebAssembly.Imports,
     functionImports = readWasmFunctionImports(programBytes),
   ): WebAssembly.Imports {

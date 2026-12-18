@@ -39,6 +39,7 @@
  */
 
 import { registerWasmModuleReflection } from "./wasm-module-reflection";
+import { privateProgramBytes, type ProgramBytes } from "./program-bytes";
 
 /** Which instantiation shape of a program's bytes a module was compiled for. */
 export type WasmModuleVariant = "program" | "thread";
@@ -201,7 +202,13 @@ export class WasmModuleCache {
    * The process record retains the admitted buffer and its identity, so fork
    * and thread creation can use the running image after its file is unlinked.
    */
-  readonly #identities = new WeakMap<ArrayBuffer, ContentIdentity>();
+  readonly #identities = new WeakMap<ProgramBytes, ContentIdentity>();
+  /** The one shared copy of each identified image, while any Worker or
+   * process record holds it. See program-bytes.ts. */
+  readonly #sharedImages = new Map<string, WeakRef<SharedArrayBuffer>>();
+  readonly #sharedImageFinalizer = new FinalizationRegistry<string>((id) => {
+    if (this.#sharedImages.get(id)?.deref() === undefined) this.#sharedImages.delete(id);
+  });
   readonly #kernelScopes = new WeakMap<WebAssembly.Instance, bigint>();
   #nextScope = 0n;
   readonly #retained = new Map<string, RetainedEntry>();
@@ -253,26 +260,26 @@ export class WasmModuleCache {
    * `WebAssembly.CompileError`) when the bytes do not compile; failures are
    * never cached.
    */
-  async programModule(bytes: ArrayBuffer, proof?: KernelExecContentIdentity): Promise<WebAssembly.Module> {
+  async programModule(bytes: ProgramBytes, proof?: KernelExecContentIdentity): Promise<WebAssembly.Module> {
     const identity = this.#identify(bytes, proof);
     return this.#getOrCompile(
       "program",
       identity,
-      () => this.#compileBytes(bytes),
+      () => this.#compileBytes(privateProgramBytes(bytes)),
     );
   }
 
   /** A launch may transport the module only when this cache already bound
    * its exact, kernel-owned immutable byte buffer to the requested variant.
    * A new buffer, a cleared cache, or an expired module uses byte compilation. */
-  cachedModuleForOwnedBytes(bytes: ArrayBuffer, variant: WasmModuleVariant): WebAssembly.Module | undefined {
+  cachedModuleForOwnedBytes(bytes: ProgramBytes, variant: WasmModuleVariant): WebAssembly.Module | undefined {
     const identity = this.#identities.get(bytes);
     if (!identity || identity.byteLength !== bytes.byteLength) return undefined;
     return this.#entries.get(`${variant}:${identity.id}`)?.ref.deref();
   }
 
   /** Copy the fork template ID for this exact, already identified program buffer. */
-  programTemplateId(bytes: ArrayBuffer): Uint8Array | undefined {
+  programTemplateId(bytes: ProgramBytes): Uint8Array | undefined {
     const identity = this.#identities.get(bytes);
     if (identity?.byteLength !== bytes.byteLength) return undefined;
     // The init message gets its own copy of the cached template ID.
@@ -285,22 +292,41 @@ export class WasmModuleCache {
    * them unchanged, the thread module is the program module itself.
    */
   async threadModule(
-    programBytes: ArrayBuffer,
+    programBytes: ProgramBytes,
     patchForThread: (bytes: ArrayBuffer) => ArrayBuffer,
   ): Promise<WebAssembly.Module> {
     const identity = this.#identify(programBytes);
     return this.#getOrCompile("thread", identity, () => {
-      const patched = patchForThread(programBytes);
-      if (patched !== programBytes) {
+      const source = privateProgramBytes(programBytes);
+      const patched = patchForThread(source);
+      if (patched !== source) {
         this.#stats.threadCompiles += 1;
         return this.#compileBytes(patched);
       }
       return this.#getOrCompile(
         "program",
         identity,
-        () => this.#compileBytes(programBytes),
+        () => this.#compileBytes(source),
       );
     });
+  }
+
+  /**
+   * The shared copy of an image this cache identified, created on first
+   * use and reused by every later launch of the same content while any
+   * holder keeps it. Every Worker that runs the image shares it instead of
+   * receiving its own copy.
+   */
+  sharedProgramImage(bytes: ArrayBuffer): SharedArrayBuffer {
+    const identity = this.#identify(bytes);
+    const existing = this.#sharedImages.get(identity.id)?.deref();
+    if (existing && existing.byteLength === bytes.byteLength) return existing;
+    const image = new SharedArrayBuffer(bytes.byteLength);
+    new Uint8Array(image).set(new Uint8Array(bytes));
+    this.#identities.set(image, identity);
+    this.#sharedImages.set(identity.id, new WeakRef(image));
+    this.#sharedImageFinalizer.register(image, identity.id);
+    return image;
   }
 
   stats(): WasmModuleCacheStats {
@@ -339,6 +365,7 @@ export class WasmModuleCache {
   clear(): void {
     this.#entries.clear();
     this.#inflight.clear();
+    this.#sharedImages.clear();
     this.#retained.clear();
     this.#retainedBytes = 0;
     this.#retainedLargeBytes = 0;
@@ -347,7 +374,7 @@ export class WasmModuleCache {
     this.#cancelSweep();
   }
 
-  #identify(bytes: ArrayBuffer, proof?: KernelExecContentIdentity): ContentIdentity {
+  #identify(bytes: ProgramBytes, proof?: KernelExecContentIdentity): ContentIdentity {
     const known = this.#identities.get(bytes);
     if (known && known.byteLength === bytes.byteLength) return known;
     const byteLength = bytes.byteLength;

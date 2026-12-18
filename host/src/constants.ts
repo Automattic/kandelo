@@ -1,4 +1,5 @@
 import { describeProgramExtensionFailures, isProgramExtensionImportName } from "./program-extensions";
+import { decodeProgramText, type ProgramBytes } from "./program-bytes";
 import {
   FORK_TABLES_MODULE,
   FORK_TABLES_RESUME_PEEK,
@@ -128,7 +129,7 @@ export const PAGES_PER_THREAD = PROCESS_MEMORY_PAGES_PER_THREAD_SLOT;
 export const PAGES_PER_THREAD_SLOT = PROCESS_MEMORY_PAGES_PER_THREAD_SLOT;
 
 /** Return true when bytes start with a WebAssembly module header. */
-export function isWasmModuleBytes(programBytes: ArrayBuffer): boolean {
+export function isWasmModuleBytes(programBytes: ProgramBytes): boolean {
   const src = new Uint8Array(programBytes);
   return src.length >= 8 &&
     src[0] === 0x00 &&
@@ -623,7 +624,7 @@ const WASM_NAME_DECODER = new TextDecoder();
 function readName(src: Uint8Array, pos: number): [string, number] {
   const [len, lenBytes] = readULEB128(src, pos);
   pos += lenBytes;
-  const name = WASM_NAME_DECODER.decode(src.subarray(pos, pos + len));
+  const name = decodeProgramText(WASM_NAME_DECODER, src.subarray(pos, pos + len));
   return [name, pos + len];
 }
 
@@ -823,7 +824,7 @@ function readLimits(
  * memory architecture, descriptor, and function types as one atomic contract.
  */
 function readWasmForkArtifactFacts(
-  programBytes: ArrayBuffer,
+  programBytes: ProgramBytes,
   retainExportFacts = true,
 ): WasmForkArtifactFacts {
   const src = new Uint8Array(programBytes);
@@ -2216,7 +2217,7 @@ function describeForkArtifactContractFailures(
  * a side module cannot defer a malformed reconstruction recipe until replay.
  */
 export function describeWasmForkArtifactContractFailures(
-  programBytes: ArrayBuffer,
+  programBytes: ProgramBytes,
 ): string[] {
   try {
     return describeForkArtifactContractFailures(
@@ -2239,7 +2240,7 @@ export function describeWasmForkArtifactContractFailures(
  * accidentally reinterpret the same scalar words under a different type.
  */
 export function readWasmFunctionImports(
-  programBytes: ArrayBuffer,
+  programBytes: ProgramBytes,
 ): readonly WasmFunctionImportType[] {
   return Object.freeze(
     readWasmForkArtifactFacts(programBytes, false).functionImportEntries.map(
@@ -2267,7 +2268,7 @@ export function readWasmFunctionImports(
 
 /** Return the exact parameter/result arity for one core function index. */
 export function readWasmFunctionArity(
-  programBytes: ArrayBuffer,
+  programBytes: ProgramBytes,
   functionIndex: number,
 ): Readonly<{ parameters: number; results: number }> | null {
   if (!Number.isSafeInteger(functionIndex) || functionIndex < 0) return null;
@@ -2331,7 +2332,7 @@ function decodedExternalKind(
  * function/global/table contract above.
  */
 export function readWasmImportDescriptors(
-  programBytes: ArrayBuffer,
+  programBytes: ProgramBytes,
 ): readonly DecodedWasmImportDescriptor[] {
   const src = new Uint8Array(programBytes);
   if (!hasWasmMagic(src)) return [];
@@ -2382,7 +2383,7 @@ export function readWasmImportDescriptors(
 }
 
 /** Return import names in `module.field` form. */
-export function readWasmImportNames(programBytes: ArrayBuffer): string[] {
+export function readWasmImportNames(programBytes: ProgramBytes): string[] {
   return readWasmImportDescriptors(programBytes).map(
     ({ module, name }) => `${module}.${name}`,
   );
@@ -2390,7 +2391,7 @@ export function readWasmImportNames(programBytes: ArrayBuffer): string[] {
 
 /** Decode every export name and kind in declaration order. */
 export function readWasmExportDescriptors(
-  programBytes: ArrayBuffer,
+  programBytes: ProgramBytes,
 ): readonly DecodedWasmExportDescriptor[] {
   const src = new Uint8Array(programBytes);
   if (!hasWasmMagic(src)) return [];
@@ -2426,12 +2427,12 @@ export function readWasmExportDescriptors(
 }
 
 /** Return all export names from a wasm module. */
-export function readWasmExportNames(programBytes: ArrayBuffer): string[] {
+export function readWasmExportNames(programBytes: ProgramBytes): string[] {
   return readWasmExportDescriptors(programBytes).map(({ name }) => name);
 }
 
 /** Return all custom-section names from a wasm module. */
-export function readWasmCustomSectionNames(programBytes: ArrayBuffer): string[] {
+export function readWasmCustomSectionNames(programBytes: ProgramBytes): string[] {
   const src = new Uint8Array(programBytes);
   if (!hasWasmMagic(src)) return [];
 
@@ -2473,7 +2474,7 @@ export const ABI_CONTRACT_SECTION = "kandelo.abi.contract";
  * Mirrors {@link readWasmCustomSectionNames}' walker but exposes the payload.
  */
 export function readWasmCustomSectionPayload(
-  programBytes: ArrayBuffer,
+  programBytes: ProgramBytes,
   name: string,
 ): Uint8Array | null {
   const src = new Uint8Array(programBytes);
@@ -2512,7 +2513,7 @@ function abiContractDigestsEqual(a: Uint8Array, b: Uint8Array): boolean {
  * scan would also match a mere mention, and the kernel itself carries the
  * word in the artifact checker it links.
  */
-export function wasmContainsLegacyAsyncify(programBytes: ArrayBuffer): boolean {
+export function wasmContainsLegacyAsyncify(programBytes: ProgramBytes): boolean {
   try {
     return readWasmExportNames(programBytes).some((name) => name.startsWith("asyncify_"));
   } catch {
@@ -2520,11 +2521,11 @@ export function wasmContainsLegacyAsyncify(programBytes: ArrayBuffer): boolean {
   }
 }
 
-export function wasmImportsKernelFork(programBytes: ArrayBuffer): boolean {
+export function wasmImportsKernelFork(programBytes: ProgramBytes): boolean {
   return readWasmImportNames(programBytes).includes("kernel.kernel_fork");
 }
 
-export function wasmHasCompleteForkInstrumentation(programBytes: ArrayBuffer): boolean {
+export function wasmHasCompleteForkInstrumentation(programBytes: ProgramBytes): boolean {
   try {
     const facts = readWasmForkArtifactFacts(programBytes);
     const hasForkSurface = WPK_FORK_REQUIRED_EXPORTS.some(({ name }) =>
@@ -2539,7 +2540,7 @@ export function wasmHasCompleteForkInstrumentation(programBytes: ArrayBuffer): b
   }
 }
 
-export function wasmIsRelocatableObject(programBytes: ArrayBuffer): boolean {
+export function wasmIsRelocatableObject(programBytes: ProgramBytes): boolean {
   return hasRelocatableObjectSections(readWasmCustomSectionNames(programBytes));
 }
 
@@ -2567,7 +2568,7 @@ interface WasmArtifactPolicyOptions {
 }
 
 export function describeWasmArtifactPolicyFailures(
-  programBytes: ArrayBuffer,
+  programBytes: ProgramBytes,
   options?: WasmArtifactPolicyOptions,
 ): string[] {
   return inspectWasmArtifactPolicy(programBytes, options).failures;
@@ -2583,7 +2584,7 @@ export interface WasmArtifactPolicyInspection {
 }
 
 export function inspectWasmArtifactPolicy(
-  programBytes: ArrayBuffer,
+  programBytes: ProgramBytes,
   options: WasmArtifactPolicyOptions = {},
 ): WasmArtifactPolicyInspection {
   const failures: string[] = [];
@@ -2820,13 +2821,13 @@ function skipGlobalEntry(src: Uint8Array, pos: number): number {
  * and stack region (avoids heap/shadow-stack overlap for programs with
  * large data sections like mariadbd).
  */
-export function extractHeapBase(programBytes: ArrayBuffer): bigint | null {
+export function extractHeapBase(programBytes: ProgramBytes): bigint | null {
   return extractGlobalConstants(programBytes, ["__heap_base"]).get("__heap_base") ?? null;
 }
 
 /** A missing export is absent from the map. An unsupported definition maps to null. */
 export function extractGlobalConstants(
-  programBytes: ArrayBuffer,
+  programBytes: ProgramBytes,
   names: readonly string[],
   immutable = false,
 ): ReadonlyMap<string, bigint | null> {
@@ -2863,7 +2864,7 @@ export function extractGlobalConstants(
       const [exportCount, countBytes] = readULEB128(src, pos); pos += countBytes;
       for (let i = 0; i < exportCount; i++) {
         const [nameLen, nameLenBytes] = readULEB128(src, pos); pos += nameLenBytes;
-        const name = WASM_NAME_DECODER.decode(src.subarray(pos, pos + nameLen)); pos += nameLen;
+        const name = decodeProgramText(WASM_NAME_DECODER, src.subarray(pos, pos + nameLen)); pos += nameLen;
         const kind = src[pos++];
         const [idx, idxBytes] = readULEB128(src, pos); pos += idxBytes;
         if (names.includes(name)) {
@@ -2914,7 +2915,7 @@ export function extractGlobalConstants(
  * a different `ABI_VERSION` than the running kernel.
  */
 function extractI32ConstFunctionExport(
-  programBytes: ArrayBuffer,
+  programBytes: ProgramBytes,
   exportName: string,
 ): number | null {
   const src = new Uint8Array(programBytes);
@@ -2944,7 +2945,7 @@ function extractI32ConstFunctionExport(
       const [exportCount, countBytes] = readULEB128(src, pos); pos += countBytes;
       for (let i = 0; i < exportCount; i++) {
         const [nameLen, nameLenBytes] = readULEB128(src, pos); pos += nameLenBytes;
-        const name = WASM_NAME_DECODER.decode(src.subarray(pos, pos + nameLen)); pos += nameLen;
+        const name = decodeProgramText(WASM_NAME_DECODER, src.subarray(pos, pos + nameLen)); pos += nameLen;
         const kind = src[pos++];
         const [idx, idxBytes] = readULEB128(src, pos); pos += idxBytes;
         if (kind === 0 && name === exportName) {
@@ -3082,7 +3083,7 @@ function extractI32ConstFunctionExport(
   return extractFromFunc(abiFuncIndex);
 }
 
-export function extractAbiVersion(programBytes: ArrayBuffer): number | null {
+export function extractAbiVersion(programBytes: ProgramBytes): number | null {
   return extractI32ConstFunctionExport(programBytes, "__abi_version");
 }
 
@@ -3092,7 +3093,7 @@ export function extractAbiVersion(programBytes: ArrayBuffer): number | null {
  * The SDK emits this as a constant-return export. A missing export means the
  * binary predates the declaration and should use the host default.
  */
-export function extractThreadSlotDeclaration(programBytes: ArrayBuffer): number | null {
+export function extractThreadSlotDeclaration(programBytes: ProgramBytes): number | null {
   return extractI32ConstFunctionExport(
     programBytes,
     PROCESS_MEMORY_THREAD_SLOT_DECL_EXPORT,
@@ -3104,7 +3105,7 @@ export function extractThreadSlotDeclaration(programBytes: ArrayBuffer): number 
  * section for a memory import with the memory64 flag (bit 2 of flags byte).
  * Returns 4 for wasm32, 8 for wasm64.
  */
-export function detectPtrWidth(programBytes: ArrayBuffer): 4 | 8 {
+export function detectPtrWidth(programBytes: ProgramBytes): 4 | 8 {
   const src = new Uint8Array(programBytes);
   if (src.length < 8) return 4;
 

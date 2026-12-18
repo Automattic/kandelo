@@ -1,4 +1,5 @@
 import { processMetadataText, type ProcessMetadataEntry } from "./process-metadata-entry";
+import { privateProgramBytes } from "./program-bytes";
 import { GroupedWorkerObjects } from './grouped-worker-objects';
 import { CentralizedKernelWorker, type CentralizedKernelCallbacks } from './kernel-worker';
 import type { ProcessMemoryLayout } from './process-memory';
@@ -277,7 +278,9 @@ export class GroupedSessionRuntime {
       },
       retain: owner => {
         const layout = request.groupedExec!.layout;
-        this.processes.set(owner.pid, { owner, bytes: request.targetBytes,
+        // Grouped exec targets are never shared (exec-target.ts), so this
+        // returns the admitted buffer itself.
+        this.processes.set(owner.pid, { owner, bytes: privateProgramBytes(request.targetBytes),
           module: request.targetModule, layout });
       },
       onTerminated: (_signal, status) => {

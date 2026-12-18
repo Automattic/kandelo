@@ -1,5 +1,6 @@
 /** Synchronous capture in the executing process worker, with no trace-ID cache. */
 import * as wire from "./generated/program-extensions";
+import type { ProgramBytes } from "./program-bytes";
 import { checkedWasmGuestPointerOffset, type WasmGuestPointer } from "./wasm-guest-pointer";
 import { WasmDebugInfo, type SourceLocation } from "./wasm-debug-info";
 import { checkProcessWriteRange, writeProcessBytes, type ProcessMemorySource } from "./process-memory-views";
@@ -84,7 +85,7 @@ function stackRecords(
 export function createStackCaptureImport(
   memory: ProcessMemorySource,
   ptrWidth: 4 | 8,
-  programBytes: ArrayBuffer | (() => ArrayBuffer),
+  programBytes: ProgramBytes | (() => ProgramBytes),
   singleGuestModule: () => boolean,
   capture: () => string = captureWasmStackText,
   version: 1 | 2 = 1,

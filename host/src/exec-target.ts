@@ -9,6 +9,7 @@ import { waitForDeferredFetch } from "./vfs/rootfs-lazy-archives";
 import { KernelReentrantEntryError } from "./kernel-entry-gate";
 import { retryKernelEntryResult } from "./kernel-entry-retry";
 import type { KernelExecContentIdentity } from "./wasm-module-cache";
+import type { ProgramBytes } from "./program-bytes";
 
 const EAGAIN = 11;
 const EFBIG = 27;
@@ -294,7 +295,9 @@ export interface PreparedExecLaunchRequest {
   diagnosticPath: string;
   readonly argv: ProcessMetadataEntry[];
   readonly envp: ProcessMetadataEntry[];
-  readonly targetBytes: ArrayBuffer;
+  /** The kernel-admitted image, shared across Workers when the kernel
+   * supplies `shareProgramImage`. */
+  readonly targetBytes: ProgramBytes;
   readonly targetModule: WebAssembly.Module;
   readonly groupedExec?: GroupedExecReservation;
   /** The memory group the kernel decided this image runs in, or undefined
@@ -334,6 +337,9 @@ export interface PreparedExecLaunchOptions {
   ) => number;
   /** Compile, or reuse the module already compiled for, exactly these bytes. */
   readonly compileModule: CompileWasmModule;
+  /** The one shared copy of the compiled image for every Worker that runs
+   * it, after `compileModule` identified these bytes. */
+  readonly shareProgramImage?: (bytes: ArrayBuffer) => ProgramBytes;
   /** Only the shared launcher sees the retained token. Backend preparation
    * returns an opaque context, never commit/target authority to callbacks. */
   readonly prepareBackend?: (target: number, bytes: ArrayBuffer) => PreparedExecBackend | Promise<PreparedExecBackend>;
@@ -506,7 +512,9 @@ export async function launchPreparedExecTarget(
       diagnosticPath: finalDiagnosticPath,
       argv: launchArgv,
       envp: [...options.envp],
-      targetBytes,
+      // Grouped images keep their own byte handling; only ordinary Workers
+      // share the image.
+      targetBytes: grouped ? targetBytes : options.shareProgramImage?.(targetBytes) ?? targetBytes,
       targetModule,
       ...(backend ? { groupedExec: backend.reservation } : {}),
       ...(memoryGroup > 0 ? { memoryGroup } : {}),
