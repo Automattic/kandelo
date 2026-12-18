@@ -7,6 +7,13 @@
 //! serving the thread's syscalls, and time parked in a blocking syscall
 //! counts as neither. Both are upper bounds on the CPU the thread used.
 //!
+//! A thread running the in-thread kernel (`docs/in-thread-kernel.md`) makes
+//! direct calls between channel requests, which the host sees as user time.
+//! The kernel subtracts the time such a thread spent asleep in a direct call
+//! ([`ProcessCpu::begin_direct_sleep`], [`ProcessCpu::end_direct_sleep`]), so
+//! a blocked direct read or futex wait counts as neither, like a parked
+//! channel call. The kernel work a direct call does stays in user time.
+//!
 //! The kernel owns the totals. A thread's time is folded into its process's
 //! [`ProcessCpu::gone`] when the thread exits, when exec discards the old
 //! image's threads, and when the process exits. A parent that reaps a child
@@ -15,6 +22,8 @@
 //!
 //! An image-build kernel (`image_build_determinism`) reads every CPU time
 //! as zero, so build output cannot depend on timing.
+
+use alloc::collections::BTreeMap;
 
 use crate::process::{HostIO, Process, ProcessState};
 use wasm_posix_shared::{Errno, KernelRusage};
@@ -75,27 +84,71 @@ fn ns(sec: i64, usec: i64) -> u64 {
         .saturating_add((usec.max(0) as u64).saturating_mul(1_000))
 }
 
-/// A process's CPU time that no live thread carries any more.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// A process's CPU time that no live thread carries any more, and the time
+/// its live threads spent asleep in direct calls.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProcessCpu {
     /// Threads that exited, the threads of images exec replaced and, once the
     /// process has exited, all of its threads.
     pub gone: CpuTime,
     /// Children reaped by `wait`, with the children they reaped.
     pub children: CpuTime,
+    /// Live threads' time asleep in direct calls, by thread ID.
+    direct_sleep: BTreeMap<u32, DirectSleep>,
 }
 
-/// The live thread `tid`'s CPU time. A thread the host has no channel for
-/// yet has used none.
-pub fn thread_cpu(host: &mut dyn HostIO, pid: u32, tid: u32) -> Result<CpuTime, Errno> {
+/// One thread's time asleep in direct calls since its channel's CPU count
+/// began (its image's start).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct DirectSleep {
+    total_ns: u64,
+    /// The `CLOCK_MONOTONIC` time the current sleep began.
+    since_ns: Option<u64>,
+}
+
+impl ProcessCpu {
+    /// Thread `tid` goes to sleep in a direct call at `now_ns`.
+    pub fn begin_direct_sleep(&mut self, tid: u32, now_ns: u64) {
+        self.direct_sleep.entry(tid).or_default().since_ns = Some(now_ns);
+    }
+
+    /// Thread `tid` woke from its direct-call sleep at `now_ns`.
+    pub fn end_direct_sleep(&mut self, tid: u32, now_ns: u64) {
+        if let Some(sleep) = self.direct_sleep.get_mut(&tid) {
+            if let Some(since) = sleep.since_ns.take() {
+                sleep.total_ns = sleep.total_ns.saturating_add(now_ns.saturating_sub(since));
+            }
+        }
+    }
+
+    /// Thread `tid`'s time asleep in direct calls, with a sleep in progress
+    /// counted up to `now_ns` (read only when one is).
+    fn direct_sleep_ns(&self, tid: u32, now_ns: impl FnOnce() -> Option<u64>) -> u64 {
+        let Some(sleep) = self.direct_sleep.get(&tid) else { return 0 };
+        let current = match sleep.since_ns {
+            Some(since) => now_ns().map_or(0, |now| now.saturating_sub(since)),
+            None => 0,
+        };
+        sleep.total_ns.saturating_add(current)
+    }
+}
+
+/// The live thread `tid`'s CPU time: the host's estimate, less the time it
+/// spent asleep in direct calls. A thread the host has no channel for yet
+/// has used none.
+pub fn thread_cpu(proc: &Process, host: &mut dyn HostIO, tid: u32) -> Result<CpuTime, Errno> {
     if crate::image_build_determinism::is_enabled() {
         return Ok(CpuTime::default());
     }
-    match host.task_cpu_time(pid, tid) {
-        Ok((user_ns, system_ns)) => Ok(CpuTime::new(user_ns, system_ns)),
-        Err(Errno::ESRCH) => Ok(CpuTime::default()),
-        Err(error) => Err(error),
-    }
+    let (user_ns, system_ns) = match host.task_cpu_time(proc.pid, tid) {
+        Ok(time) => time,
+        Err(Errno::ESRCH) => return Ok(CpuTime::default()),
+        Err(error) => return Err(error),
+    };
+    let asleep = proc.cpu.direct_sleep_ns(tid, || {
+        crate::wait_park::now_ns(host).ok().map(|ns| ns.max(0) as u64)
+    });
+    Ok(CpuTime::new(user_ns.saturating_sub(asleep), system_ns))
 }
 
 /// The process's live thread IDs: the main thread, then the others.
@@ -110,7 +163,7 @@ pub fn process_cpu(proc: &Process, host: &mut dyn HostIO) -> Result<CpuTime, Err
         return Ok(total);
     }
     for tid in live_tids(proc) {
-        total = total.saturating_add(thread_cpu(host, proc.pid, tid)?);
+        total = total.saturating_add(thread_cpu(proc, host, tid)?);
     }
     Ok(total)
 }
@@ -118,19 +171,20 @@ pub fn process_cpu(proc: &Process, host: &mut dyn HostIO) -> Result<CpuTime, Err
 /// Fold thread `tid`'s time into the process before the thread goes away.
 /// Exit cannot fail, so a host that cannot answer contributes nothing.
 pub fn fold_thread(proc: &mut Process, host: &mut dyn HostIO, tid: u32) {
-    let time = thread_cpu(host, proc.pid, tid).unwrap_or_default();
+    let time = thread_cpu(proc, host, tid).unwrap_or_default();
     proc.cpu.gone = proc.cpu.gone.saturating_add(time);
+    proc.cpu.direct_sleep.remove(&tid);
 }
 
 /// Fold every live thread's time into the process: at exec, whose new image
 /// starts its threads' counts afresh, and at exit.
 pub fn fold_all_threads(proc: &mut Process, host: &mut dyn HostIO) {
-    let pid = proc.pid;
     let mut total = CpuTime::default();
     for tid in live_tids(proc) {
-        total = total.saturating_add(thread_cpu(host, pid, tid).unwrap_or_default());
+        total = total.saturating_add(thread_cpu(proc, host, tid).unwrap_or_default());
     }
     proc.cpu.gone = proc.cpu.gone.saturating_add(total);
+    proc.cpu.direct_sleep.clear();
 }
 
 #[cfg(test)]
@@ -145,6 +199,22 @@ mod tests {
         assert_eq!((rusage.ru_stime_sec, rusage.ru_stime_usec), (0, 1_999));
         assert_eq!(rusage.ru_maxrss, 0);
         assert_eq!(CpuTime::from_rusage(&rusage), CpuTime::new(3_000_456_000, 1_999_000));
+    }
+
+    #[test]
+    fn direct_sleeps_add_up_per_thread() {
+        let mut cpu = ProcessCpu::default();
+        cpu.begin_direct_sleep(5, 1_000);
+        cpu.end_direct_sleep(5, 4_000);
+        cpu.begin_direct_sleep(5, 10_000);
+        // A sleep in progress counts up to now, read only then.
+        assert_eq!(cpu.direct_sleep_ns(5, || Some(12_500)), 5_500);
+        cpu.end_direct_sleep(5, 11_000);
+        assert_eq!(cpu.direct_sleep_ns(5, || panic!("no sleep in progress")), 4_000);
+        assert_eq!(cpu.direct_sleep_ns(6, || panic!("never slept")), 0);
+        // A wake without a recorded start changes nothing.
+        cpu.end_direct_sleep(6, 20_000);
+        assert_eq!(cpu.direct_sleep_ns(6, || None), 0);
     }
 
     #[test]

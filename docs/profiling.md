@@ -119,7 +119,7 @@ measurement evidence. A sample with a wrong result fails the run.
 
 ## Syscall Profiler
 
-The host runtime includes a built-in syscall profiler that measures every syscall handled by the kernel worker. It is zero-cost when disabled — no data structures are allocated and no timing code runs.
+The host runtime includes a built-in syscall profiler that measures every syscall handled by the kernel worker. It is zero-cost when disabled — no data structures are allocated and no timing code runs. Calls the in-thread kernel runs in a process Worker (`docs/in-thread-kernel.md`) never reach the kernel worker, so the profiler does not see them; `getDirectSyscallCounts()` counts them per syscall.
 
 ### Enabling
 
