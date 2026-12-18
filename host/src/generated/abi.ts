@@ -10,6 +10,15 @@ export const DIRECT_DONE = 0 as const;
 export const DIRECT_FALLBACK = 1 as const;
 export const DIRECT_EXITED = 2 as const;
 
+/** The syscall submit module's host imports and exports (wasm_posix_shared::syscall_submit). */
+export const SYSCALL_SUBMIT_HOST_MODULE = "kandelo_syscall_submit_host" as const;
+export const SYSCALL_SUBMIT_HOST_HEAP_SAFEPOINT = "heap_safepoint" as const;
+export const SYSCALL_SUBMIT_HOST_DIRECT = "direct" as const;
+export const SYSCALL_SUBMIT_EXPORT_CHANNEL_UNBOUNDED = "submit_channel_unbounded" as const;
+export const SYSCALL_SUBMIT_EXPORT_CHANNEL_BOUNDED = "submit_channel_bounded" as const;
+export const SYSCALL_SUBMIT_EXPORT_DIRECT_UNBOUNDED = "submit_direct_unbounded" as const;
+export const SYSCALL_SUBMIT_EXPORT_DIRECT_BOUNDED = "submit_direct_bounded" as const;
+
 export const GL_QUERY_REPLY_MAGIC = 1196510259 as const;
 export const GL_IMAGE_MUTATION_LEGACY_REPLY_BYTES = 12 as const;
 export const GL_IMAGE_ATTACHMENT_CONTAINER_REPLY_BYTES = 16 as const;
@@ -815,7 +824,7 @@ export const SPAWN_MAX_ENVP_COUNT = 4096 as const;
 export const SPAWN_MAX_ACTION_COUNT = 1024 as const;
 export const SPAWN_WIRE_MAX_BYTES = 8417320 as const;
 
-export const HOST_ADAPTER_VERSION = 60 as const;
+export const HOST_ADAPTER_VERSION = 61 as const;
 export const WASM_INDIRECT_CALL_TRAPS = {"nullOrSignatureMismatch":2,"signatureMismatch":1} as const;
 export const PROCESS_MEMORY_ACCESS_READ = 1 as const;
 export const PROCESS_MEMORY_ACCESS_WRITE = 2 as const;
@@ -950,6 +959,8 @@ export const HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS = [
   "kernel_spawn_process",
   "kernel_syscall_history",
   "kernel_syscall_history_forget",
+  "kernel_syscall_submit_module32_len",
+  "kernel_syscall_submit_module32_ptr",
   "kernel_syscall_trace_drain",
   "kernel_syscall_trace_set",
   "kernel_take_process_timer_cleanup",

@@ -954,6 +954,7 @@ dependencies = [
  "sha2",
  "spin",
  "wasm-posix-shared",
+ "wasmparser 0.247.0",
 ]
 
 [[package]]
@@ -1060,6 +1061,13 @@ dependencies = [
  "toml",
  "wasm-artifact",
  "wasm-posix-program-abi",
+]
+
+[[package]]
+name = "kandelo-syscall-submit"
+version = "0.1.0"
+dependencies = [
+ "wasm-posix-shared",
 ]
 
 [[package]]
