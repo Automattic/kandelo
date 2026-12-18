@@ -122,7 +122,14 @@ def check(base=None, event=None):
             # Aggregation consumes entries already reviewed with their changes.
             if not any(re.fullmatch(r"changelog/updates/[0-9.]+\.md", p) for p in changed):
                 payload = json.loads(Path(event).read_text()) if event else {}
-                body = payload.get("pull_request", {}).get("body") or ""
+                pull = payload.get("pull_request", {})
+                # Dependabot PRs bump dependency versions. Their outcomes
+                # reach readers through the changes that use them, and the
+                # bot cannot write a fragment or an omission reason.
+                if (pull.get("user") or {}).get("login") == "dependabot[bot]":
+                    print("Changelog not required: Dependabot pull request.", file=sys.stderr)
+                    return
+                body = pull.get("body") or ""
                 # Keep accepting the original label for existing PR bodies.
                 omission = r"(?:\*\*Changelog omitted\.\*\*|Changelog: none)"
                 if not re.search(rf"(?im)^{omission}[ \t]+\S[^\r\n]*\r?$", body):

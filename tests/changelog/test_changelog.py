@@ -205,6 +205,19 @@ Additional package details for the same outcome.
         self.commit("Browser: Add a change with an entry")
         self.run_cli("check", "--base", base)
 
+    def test_dependabot_pull_requests_need_no_entry(self):
+        base = self.git("rev-parse", "HEAD")
+        (self.repo / "package-lock.json").write_text("{}")
+        self.commit("Bump a dependency")
+        event = self.repo / "event.json"
+        for login, accepted in (("dependabot[bot]", True), ("dependabot", False), ("someone", False)):
+            with self.subTest(login=login):
+                event.write_text(json.dumps({"pull_request": {"user": {"login": login}, "body": "Bumps a package."}}))
+                self.run_cli("check", "--base", base, "--event", str(event), ok=accepted)
+        (self.repo / "CHANGELOG.md").write_text("stale")
+        event.write_text(json.dumps({"pull_request": {"user": {"login": "dependabot[bot]"}}}))
+        self.assertIn("stale", self.run_cli("check", "--base", base, "--event", str(event), ok=False).stderr)
+
     def test_dirty_untracked_and_duplicate_prepare_preserve_fragments(self):
         path = self.fragment()
         self.assertIn("error", self.run_cli("prepare", "--date", "2026-11-09", ok=False).stderr)
