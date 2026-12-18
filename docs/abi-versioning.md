@@ -4144,8 +4144,9 @@ and host together. Programs keep ABI 56.
 ### Host adapter 60
 
 The kernel records every syscall a process makes, on the channel path and on
-the in-thread kernel's direct path, and decodes it when it happens
-(`crates/runtime-core/src/syscall_trace.rs`). The host passes each channel
+the in-thread kernel's direct path (`crates/runtime-core/src/syscall_trace.rs`):
+raw in each process's history, decoded when the history is read, and decoded
+at the call while a trace subscriber is active. The host passes each channel
 call's arguments, as the program wrote them, to the required export
 `kernel_trace_syscall(pid, tid, nr, a0_lo, a0_hi, …, a5_lo, a5_hi)`; each
 `i64` travels as its low and high 32 bits. The required exports
