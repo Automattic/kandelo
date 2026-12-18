@@ -37,8 +37,7 @@ case "$check" in
         npm --prefix apps/browser-demos ci --no-audit --no-fund
         (
             cd apps/browser-demos
-            # The network worker test needs the compiled VFS image module.
-            git ls-files -z -- '*.test.ts' ':!pages/network/network-demo-worker.test.ts' |
+            git ls-files -z -- '*.test.ts' |
                 xargs -0 node --import tsx/esm --test --
         )
         ;;

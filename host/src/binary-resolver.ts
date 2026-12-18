@@ -822,7 +822,15 @@ const CHECKER_BUILD_SCRUBBED_ENV = [
   "LDFLAGS",
 ] as const;
 
-function prepareProgramIndexChecker(sourceRepoRoot: string): string {
+/**
+ * The `xtask` binary that checks and regenerates the program index for
+ * `sourceRepoRoot`: `WASM_POSIX_XTASK_BIN` when set, otherwise a release
+ * build in a private target directory, prepared once per process. A change
+ * to its Rust inputs makes that build take minutes, so a test runner prepares
+ * it once and hands the path to its workers through `WASM_POSIX_XTASK_BIN`
+ * (see host/test/global-setup.ts).
+ */
+export function prepareProgramIndexChecker(sourceRepoRoot: string): string {
   const explicit = process.env.WASM_POSIX_XTASK_BIN;
   if (explicit !== undefined) {
     const explicitPath = isAbsolute(explicit)

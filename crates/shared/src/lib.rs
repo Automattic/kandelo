@@ -330,7 +330,7 @@ pub mod direct_entry {
 
     /// The syscall numbers the direct entry may run, before any per-call
     /// check.
-    pub const SYSCALLS: [u32; 16] = [
+    pub const SYSCALLS: [u32; 17] = [
         Syscall::Getpid as u32,
         Syscall::Getppid as u32,
         Syscall::ClockGettime as u32,
@@ -349,6 +349,8 @@ pub mod direct_entry {
         // musl's lseek uses _llseek wherever the arch defines it, as both
         // Kandelo arches do.
         crate::abi::extended_syscalls::SYS_LLSEEK,
+        // The kernel runs only the wake commands directly.
+        crate::abi::extended_syscalls::SYS_FUTEX,
     ];
 
     /// Whether `nr` is one of [`SYSCALLS`].

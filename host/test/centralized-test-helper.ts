@@ -457,7 +457,14 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
   const timeoutPromise = new Promise<never>((_, reject) => {
     timeoutId = setTimeout(
-      () => reject(new Error(`Program timed out after ${timeout}ms`)),
+      // Carry what the program said before it stopped: a hang is otherwise
+      // indistinguishable from slowness.
+      () => reject(new Error(
+        `Program timed out after ${timeout}ms\n`
+        + `stdout (tail): ${JSON.stringify(stdout.slice(-2000))}\n`
+        + `stderr (tail): ${JSON.stringify(stderr.slice(-2000))}\n`
+        + `host diagnostics: ${JSON.stringify(hostDiagnostics.slice(-20))}`,
+      )),
       timeout,
     );
   });
@@ -496,7 +503,13 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
     }
   } finally {
     if (timeoutId !== undefined) clearTimeout(timeoutId);
+    const destroyStarted = performance.now();
     await host.destroy().catch(() => {});
+    const destroyMs = performance.now() - destroyStarted;
+    // A teardown this slow is a bug to find, not a cost to absorb.
+    if (destroyMs > 5_000) {
+      console.warn(`[centralized-test-helper] host.destroy() took ${Math.round(destroyMs)} ms for ${options.programPath}`);
+    }
   }
 
   const totalLen = stdoutChunks.reduce((sum, c) => sum + c.length, 0);

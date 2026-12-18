@@ -49,7 +49,7 @@ import {
 import {
   resolvePolicyBoundVfsWasmArtifact,
   tryResolveVfsArtifact,
-} from "../../images/vfs/scripts/shell-vfs-build";
+} from "../../images/vfs/scripts/package-shell-vfs-build";
 
 const cleanupDirs = new Set<string>();
 const cleanupEmptyDirs = new Set<string>();

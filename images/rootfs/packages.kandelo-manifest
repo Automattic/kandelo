@@ -175,6 +175,34 @@
 # toybox
 /usr/bin/dmesg f 0755 0 0 artifact=programs/wasm32/toybox/dmesg.wasm package=toybox lazy_url=binaries/programs/wasm32/toybox/dmesg.wasm
 /usr/bin/logger f 0755 0 0 artifact=programs/wasm32/toybox/logger.wasm package=toybox lazy_url=binaries/programs/wasm32/toybox/logger.wasm
+/bin/ps f 0755 0 0 artifact=programs/wasm32/toybox/ps.wasm package=toybox lazy_url=binaries/programs/wasm32/toybox/ps.wasm
+/usr/bin/pgrep f 0755 0 0 artifact=programs/wasm32/toybox/pgrep.wasm package=toybox lazy_url=binaries/programs/wasm32/toybox/pgrep.wasm
+/usr/bin/pkill f 0755 0 0 artifact=programs/wasm32/toybox/pkill.wasm package=toybox lazy_url=binaries/programs/wasm32/toybox/pkill.wasm
+/bin/kill f 0755 0 0 artifact=programs/wasm32/toybox/kill.wasm package=toybox lazy_url=binaries/programs/wasm32/toybox/kill.wasm
+/usr/bin/killall f 0755 0 0 artifact=programs/wasm32/toybox/killall.wasm package=toybox lazy_url=binaries/programs/wasm32/toybox/killall.wasm
+/usr/bin/pidof f 0755 0 0 artifact=programs/wasm32/toybox/pidof.wasm package=toybox lazy_url=binaries/programs/wasm32/toybox/pidof.wasm
+/usr/bin/pwdx f 0755 0 0 artifact=programs/wasm32/toybox/pwdx.wasm package=toybox lazy_url=binaries/programs/wasm32/toybox/pwdx.wasm
+/usr/bin/renice f 0755 0 0 artifact=programs/wasm32/toybox/renice.wasm package=toybox lazy_url=binaries/programs/wasm32/toybox/renice.wasm
+/usr/bin/setsid f 0755 0 0 artifact=programs/wasm32/toybox/setsid.wasm package=toybox lazy_url=binaries/programs/wasm32/toybox/setsid.wasm
+/usr/bin/watch f 0755 0 0 artifact=programs/wasm32/toybox/watch.wasm package=toybox lazy_url=binaries/programs/wasm32/toybox/watch.wasm
+/usr/bin/xxd f 0755 0 0 artifact=programs/wasm32/toybox/xxd.wasm package=toybox lazy_url=binaries/programs/wasm32/toybox/xxd.wasm
+/usr/bin/getopt f 0755 0 0 artifact=programs/wasm32/toybox/getopt.wasm package=toybox lazy_url=binaries/programs/wasm32/toybox/getopt.wasm
+/usr/bin/flock f 0755 0 0 artifact=programs/wasm32/toybox/flock.wasm package=toybox lazy_url=binaries/programs/wasm32/toybox/flock.wasm
+/usr/bin/cpio f 0755 0 0 artifact=programs/wasm32/toybox/cpio.wasm package=toybox lazy_url=binaries/programs/wasm32/toybox/cpio.wasm
+/usr/bin/rev f 0755 0 0 artifact=programs/wasm32/toybox/rev.wasm package=toybox lazy_url=binaries/programs/wasm32/toybox/rev.wasm
+/usr/bin/uuidgen f 0755 0 0 artifact=programs/wasm32/toybox/uuidgen.wasm package=toybox lazy_url=binaries/programs/wasm32/toybox/uuidgen.wasm
+/usr/bin/dos2unix f 0755 0 0 artifact=programs/wasm32/toybox/dos2unix.wasm package=toybox lazy_url=binaries/programs/wasm32/toybox/dos2unix.wasm
+/usr/bin/unix2dos f 0755 0 0 artifact=programs/wasm32/toybox/unix2dos.wasm package=toybox lazy_url=binaries/programs/wasm32/toybox/unix2dos.wasm
+/bin/hostname f 0755 0 0 artifact=programs/wasm32/toybox/hostname.wasm package=toybox lazy_url=binaries/programs/wasm32/toybox/hostname.wasm
+/usr/bin/fallocate f 0755 0 0 artifact=programs/wasm32/toybox/fallocate.wasm package=toybox lazy_url=binaries/programs/wasm32/toybox/fallocate.wasm
+/usr/bin/fsync f 0755 0 0 artifact=programs/wasm32/toybox/fsync.wasm package=toybox lazy_url=binaries/programs/wasm32/toybox/fsync.wasm
+/usr/bin/mountpoint f 0755 0 0 artifact=programs/wasm32/toybox/mountpoint.wasm package=toybox lazy_url=binaries/programs/wasm32/toybox/mountpoint.wasm
+/usr/bin/sha3sum f 0755 0 0 artifact=programs/wasm32/toybox/sha3sum.wasm package=toybox lazy_url=binaries/programs/wasm32/toybox/sha3sum.wasm
+/usr/bin/crc32 f 0755 0 0 artifact=programs/wasm32/toybox/crc32.wasm package=toybox lazy_url=binaries/programs/wasm32/toybox/crc32.wasm
+/usr/bin/ts f 0755 0 0 artifact=programs/wasm32/toybox/ts.wasm package=toybox lazy_url=binaries/programs/wasm32/toybox/ts.wasm
+/usr/bin/ascii f 0755 0 0 artifact=programs/wasm32/toybox/ascii.wasm package=toybox lazy_url=binaries/programs/wasm32/toybox/ascii.wasm
+/usr/bin/count f 0755 0 0 artifact=programs/wasm32/toybox/count.wasm package=toybox lazy_url=binaries/programs/wasm32/toybox/count.wasm
+/usr/bin/unicode f 0755 0 0 artifact=programs/wasm32/toybox/unicode.wasm package=toybox lazy_url=binaries/programs/wasm32/toybox/unicode.wasm
 
 # patch
 /usr/bin/patch f 0755 0 0 artifact=programs/wasm32/patch.wasm package=patch lazy_url=binaries/programs/wasm32/patch.wasm
@@ -203,9 +231,6 @@
 /usr/bin/ngettext f 0755 0 0 artifact=programs/wasm32/posix-utils-lite/ngettext.wasm package=posix-utils-lite lazy_url=binaries/programs/wasm32/posix-utils-lite/ngettext.wasm
 /usr/bin/nm f 0755 0 0 artifact=programs/wasm32/posix-utils-lite/nm.wasm package=posix-utils-lite lazy_url=binaries/programs/wasm32/posix-utils-lite/nm.wasm
 /usr/bin/pax f 0755 0 0 artifact=programs/wasm32/posix-utils-lite/pax.wasm package=posix-utils-lite lazy_url=binaries/programs/wasm32/posix-utils-lite/pax.wasm
-/usr/bin/pgrep f 0755 0 0 artifact=programs/wasm32/posix-utils-lite/pgrep.wasm package=posix-utils-lite lazy_url=binaries/programs/wasm32/posix-utils-lite/pgrep.wasm
-/bin/ps f 0755 0 0 artifact=programs/wasm32/posix-utils-lite/ps.wasm package=posix-utils-lite lazy_url=binaries/programs/wasm32/posix-utils-lite/ps.wasm
-/usr/bin/renice f 0755 0 0 artifact=programs/wasm32/posix-utils-lite/renice.wasm package=posix-utils-lite lazy_url=binaries/programs/wasm32/posix-utils-lite/renice.wasm
 /usr/bin/strings f 0755 0 0 artifact=programs/wasm32/posix-utils-lite/strings.wasm package=posix-utils-lite lazy_url=binaries/programs/wasm32/posix-utils-lite/strings.wasm
 /usr/bin/strip f 0755 0 0 artifact=programs/wasm32/posix-utils-lite/strip.wasm package=posix-utils-lite lazy_url=binaries/programs/wasm32/posix-utils-lite/strip.wasm
 /usr/bin/uncompress f 0755 0 0 artifact=programs/wasm32/posix-utils-lite/uncompress.wasm package=posix-utils-lite lazy_url=binaries/programs/wasm32/posix-utils-lite/uncompress.wasm

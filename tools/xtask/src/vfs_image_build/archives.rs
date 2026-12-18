@@ -891,4 +891,119 @@ mod tests {
             assert!(parse(line).is_err(), "{line}");
         }
     }
+
+    fn zip_of(members: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, bytes) in members {
+            archive
+                .start_file(*name, SimpleFileOptions::default().unix_permissions(0o644))
+                .unwrap();
+            archive.write_all(bytes).unwrap();
+        }
+        archive.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn refuses_a_ca_replacement_archive_that_differs_from_the_base() {
+        let _image_state = super::super::lock_image_state_for_test();
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path();
+        let bundle = b"-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----\n";
+        fs::write(repo.join("bundle.pem"), bundle).unwrap();
+        let declaration = super::super::parse_entry(
+            "lazy-archive url=kandelo-lazy:ca.zip base=/etc/ssl id=ca-certificates replaces=/etc/ssl/cert.pem",
+            "archives line 1".into(),
+        )
+        .unwrap()
+        .unwrap();
+        let entries = [declaration];
+        let verify = |members: &[(&str, &[u8])], base_mode: u32| {
+            fs::write(repo.join("ca.zip"), zip_of(members)).unwrap();
+            rootfs::reset();
+            rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
+            let base: Vec<_> = [
+                "/etc d 0755",
+                "/etc/ssl d 0755",
+                "/etc/ssl/cert.pem f 0644 src=bundle.pem",
+            ]
+            .iter()
+            .map(|line| {
+                super::super::parse_entry(line, "base".into())
+                    .unwrap()
+                    .unwrap()
+            })
+            .collect();
+            super::super::apply_entries(&base, repo, repo, None, &mut 0x7fff_0000).unwrap();
+            rootfs::chmod(b"/etc/ssl/cert.pem", base_mode).unwrap();
+            let result = plan(&entries, repo).and_then(|planned| {
+                planned[0].verify_resident_replacements(|_, _| Err(Errno::EIO))
+            });
+            rootfs::reset();
+            result
+        };
+        verify(&[("cert.pem", bundle)], 0o644).unwrap();
+        let mismatch =
+            "archives line 1: base file /etc/ssl/cert.pem does not match the replacement archive";
+        let changed = b"-----BEGIN CERTIFICATE-----\nchanged\n-----END CERTIFICATE-----\n";
+        let error = verify(&[("cert.pem", changed)], 0o644).unwrap_err();
+        assert_eq!(error, mismatch);
+        let longer = [&bundle[..], b"extra\n"].concat();
+        let error = verify(&[("cert.pem", &longer)], 0o644).unwrap_err();
+        assert_eq!(error, mismatch);
+        let error = verify(&[("cert.pem", bundle)], 0o600).unwrap_err();
+        assert_eq!(error, mismatch);
+        let error = verify(&[("cert.pem", bundle), ("extra.pem", bundle)], 0o644).unwrap_err();
+        assert!(
+            error.contains("archive must contain exactly its replacement files"),
+            "{error}"
+        );
+        let error = verify(&[("other.pem", bundle)], 0o644).unwrap_err();
+        assert!(
+            error.contains("archive contains undeclared replacement /etc/ssl/other.pem"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_shared_memory_archive_holds_only_its_program() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path().canonicalize().unwrap();
+        let path = root.join("variant.zip");
+        let open_variant = |members: &[(&str, &[u8])]| {
+            let bytes = zip_of(members);
+            fs::write(&path, &bytes).unwrap();
+            let spec = Archive::shared_memory(
+                "/usr/libexec/kandelo/memory-group/fixture".into(),
+                "producer".into(),
+                "kandelo-lazy:programs/wasm32/producer/variant.zip".into(),
+                path.to_str().unwrap().into(),
+                bytes.len(),
+                Sha256::digest(&bytes).into(),
+            );
+            open(&spec, "fixture", &root).map(|planned| {
+                planned
+                    .paths()
+                    .map(|(path, directory)| (path.to_owned(), directory))
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(
+            open_variant(&[("program.wasm", b"\0asm")]).unwrap(),
+            [(
+                "/usr/libexec/kandelo/memory-group/fixture/program.wasm".to_owned(),
+                false
+            )]
+        );
+        for members in [
+            &[("program.wasm", &b"\0asm"[..]), ("extra.wasm", b"\0asm")][..],
+            &[("other.wasm", b"\0asm")],
+            &[("bin/program.wasm", b"\0asm")],
+        ] {
+            let error = open_variant(members).unwrap_err();
+            assert_eq!(
+                error,
+                "shared-memory archive must contain only program.wasm"
+            );
+        }
+    }
 }

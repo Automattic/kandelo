@@ -19026,7 +19026,10 @@ fn settle_wakeup_sources() {
             settle_epoll_waits(now);
         }
     }
-    if settle_parks() {
+    // A direct sleeper's park with a deadline (in-thread kernel) also needs
+    // the host's park timer re-armed, which the completion settle does.
+    let direct_deadlines = crate::wait_park::with(|parks| parks.take_direct_deadlines_changed());
+    if settle_parks() || direct_deadlines {
         crate::wakeup::push(0, wasm_posix_shared::wakeup_event_wire::TYPE_WAIT_COMPLETE);
     }
     apply_signal_work();

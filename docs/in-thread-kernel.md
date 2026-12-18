@@ -77,6 +77,7 @@ kernel.
 | `pread`, `pwrite` | the descriptor is a tmpfs file |
 | `fstat`, `lseek` | the descriptor is a tmpfs or rootfs file |
 | `close` | the descriptor is a tmpfs or rootfs file or a kernel pipe |
+| `futex` | `FUTEX_WAIT`, `FUTEX_WAKE`, `FUTEX_WAIT_BITSET` or `FUTEX_WAKE_BITSET`; requeue and wake-op use the channel |
 
 A call from a thread of a process image that `exec` replaced always falls
 back: the channel path answers it with the exec retirement marker, which ends
@@ -167,6 +168,16 @@ descriptor, sleeps in the kernel rather than falling back:
 Arming the wake word while still holding the lock, before deciding to sleep,
 is what prevents lost wakeups.
 
+A futex wait parks in the kernel's `wait_park`, exactly as a channel wait
+does, and the thread then claims the park (`Parks::claim_direct`) and sleeps
+on its wake word under the park's wait channel. Whatever ends the park -- a
+`FUTEX_WAKE` from either path, its deadline, or the kernel Worker's signal and
+cancellation sweeps -- stores the result for that thread and wakes it, with no
+completion queued for the kernel Worker to publish. A woken sleeper takes the
+result, or withdraws the park itself on a pending signal or cancellation
+(`EINTR`). A park with a deadline rings the doorbell, so the kernel Worker
+re-arms its park timer to cover it.
+
 ## Exits and the doorbell
 
 A default signal action can end the process during a direct call: `SIGPIPE`,
@@ -180,7 +191,9 @@ The doorbell is also rung when a direct call produced wake records that a
 request the kernel Worker parked on the channel path may be waiting for. The
 kernel Worker publishes whether it holds such requests
 (`kernel_direct_set_host_interest`) as the last step of each of its entries,
-under the lock.
+under the lock. A direct `FUTEX_WAKE` that ends waits the kernel parked
+(`wait_park`) also rings it, so the kernel Worker publishes each waiter's
+result to its channel.
 
 ## Failure rules
 

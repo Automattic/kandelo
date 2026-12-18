@@ -597,4 +597,45 @@ mod tests {
                 .collect()
         );
     }
+
+    #[test]
+    fn optional_archives_do_not_collide_with_the_shell_manifest_archives() {
+        let repo = crate::repo_root();
+        let list = OptionalPackages::read(&repo).unwrap();
+        let manifest = repo.join("images/vfs/manifests/shell/shell.kandelo-manifest");
+        let report =
+            crate::vfs_image_build::entries::report(manifest.to_str().unwrap(), Some("*")).unwrap();
+        let archives: Vec<&serde_json::Value> = report["stages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|stage| stage["entries"].as_array().unwrap())
+            .filter(|entry| entry["kind"] == "lazy-archive")
+            .collect();
+        assert!(
+            !archives.is_empty(),
+            "the shell manifest declares no lazy archives"
+        );
+        let field = |key: &str| -> BTreeSet<&str> {
+            archives
+                .iter()
+                .filter_map(|entry| entry[key].as_str())
+                .collect()
+        };
+        let (ids, urls) = (field("id"), field("url"));
+        for spec in &list.specs {
+            assert!(
+                !ids.contains(spec.id.as_str()),
+                "{}: id {} is also a shell archive id",
+                spec.name,
+                spec.id
+            );
+            let url = format!("kandelo-lazy:{}", spec.resolver_path);
+            assert!(
+                !urls.contains(url.as_str()),
+                "{}: {url} is also a shell archive",
+                spec.name
+            );
+        }
+    }
 }

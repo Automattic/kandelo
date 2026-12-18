@@ -1623,4 +1623,128 @@ mod tests {
         assert!(error.contains("descends through non-directory"));
         assert!(paths.iter().all(|path| error.contains(path)));
     }
+
+    #[test]
+    fn records_the_digest_of_a_lazy_artifact_from_its_resolved_bytes() {
+        let _image_state = lock_image_state_for_test();
+        let work = tempfile::tempdir().unwrap();
+        let entries: Vec<_> = [
+            "/bin d 0755",
+            "/bin/tool f 0755 artifact=tool.wasm lazy_url=kandelo-lazy:programs/wasm32/tool.wasm",
+        ]
+        .iter()
+        .map(|line| parse_entry(line, "fixture".into()).unwrap().unwrap())
+        .collect();
+        for bytes in [
+            &b"\0asm\x01\0\0\0resolved tool"[..],
+            b"other resolved bytes",
+        ] {
+            fs::write(work.path().join("tool.wasm"), bytes).unwrap();
+            rootfs::reset();
+            rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
+            apply_entries(&entries, work.path(), work.path(), None, &mut 0x7fff_0000).unwrap();
+            let (deferred, _, size, archive) = rootfs::lazy_info(b"/bin/tool").unwrap();
+            let (uri, digest) = rootfs::deferred_source(b"/bin/tool").unwrap();
+            rootfs::reset();
+            assert!(deferred);
+            assert_eq!((size, archive), (bytes.len() as u64, 0));
+            assert_eq!(uri, b"kandelo-lazy:programs/wasm32/tool.wasm");
+            assert_eq!(digest.as_slice(), Sha256::digest(bytes).as_slice());
+        }
+    }
+
+    #[test]
+    fn shell_derived_images_take_at_least_the_standard_capacity() {
+        let _image_state = lock_image_state_for_test();
+        let work = tempfile::tempdir().unwrap();
+        let dir = work.path();
+        fs::write(dir.join("login"), b"#!/bin/sh\n").unwrap();
+        fs::write(
+            dir.join("session.json"),
+            r#"{"version":1,"kind":"kandelo-experimental-terminal-session","initial":{"path":"/bin/login","argv":["login"],"uid":0,"gid":0}}"#,
+        )
+        .unwrap();
+        let shell_manifest = dir.join("shell.kandelo-manifest");
+        fs::write(
+            &shell_manifest,
+            concat!(
+                "/bin d 0755\n",
+                "/bin/login f 0755 src=login\n",
+                "/etc d 0755\n",
+                "/etc/kandelo d 0755\n",
+                "/etc/kandelo/experimental-terminal-session.json f 0644 src=session.json\n",
+            ),
+        )
+        .unwrap();
+        let metadata = format!(
+            r#"{{"version":1,"kernelAbi":{},"createdBy":"build-source-rootfs-shell-image","shellComposition":{{"schema":1,"kind":"package-rootfs-shell"}}}}"#,
+            wasm_posix_shared::ABI_VERSION
+        );
+        let shell = build(
+            &read_manifest(&[shell_manifest.to_str().unwrap()]).unwrap(),
+            dir,
+            dir,
+            4 << 20,
+            wasm_posix_shared::KANDELO_REFERENCE_EPOCH_MILLIS,
+            metadata.as_bytes(),
+        )
+        .unwrap();
+        let base = dir.join("shell.kandelo-disk");
+        fs::write(&base, shell).unwrap();
+        let overlay = dir.join("overlay.kandelo-manifest");
+        fs::write(&overlay, "/home d 0755\n").unwrap();
+        let derive = |capacity: Option<u64>, output: &str| {
+            let mut args = vec![
+                overlay.to_str().unwrap().to_owned(),
+                dir.to_str().unwrap().to_owned(),
+                "--base".to_owned(),
+                base.to_str().unwrap().to_owned(),
+                "--shell-derived".to_owned(),
+                // The derived-image headroom check needs 8,192 free inodes,
+                // more than this small base would otherwise export.
+                "--inode-capacity".to_owned(),
+                "65536".to_owned(),
+                "-o".to_owned(),
+                dir.join(output).to_str().unwrap().to_owned(),
+            ];
+            if let Some(capacity) = capacity {
+                args.extend(["--max-size".to_owned(), capacity.to_string()]);
+            }
+            run(&args)?;
+            let image = fs::read(dir.join(output)).unwrap();
+            let container = crate::vfs_image_describe::describe_container(&image, output)
+                .unwrap()
+                .container;
+            let metadata: serde_json::Value =
+                serde_json::from_str(container.metadata.as_deref().unwrap()).unwrap();
+            Ok::<_, String>((container.growth_ceiling_bytes, metadata))
+        };
+
+        for capacity in [derived::STANDARD_CAPACITY - 1, 4 << 20, 1 << 53] {
+            let error = derive(Some(capacity), "refused.kandelo-disk").unwrap_err();
+            assert_eq!(
+                error,
+                "--shell-derived capacity must be at least the standard profile and fit in a safe integer",
+                "{capacity}"
+            );
+            assert!(!dir.join("refused.kandelo-disk").exists());
+        }
+
+        for (requested, expected) in [
+            (None, derived::STANDARD_CAPACITY),
+            (
+                Some(derived::STANDARD_CAPACITY + (1 << 20)),
+                derived::STANDARD_CAPACITY + (1 << 20),
+            ),
+        ] {
+            let (ceiling, metadata) = derive(requested, "derived.kandelo-disk").unwrap();
+            fs::remove_file(dir.join("derived.kandelo-disk")).unwrap();
+            assert_eq!(ceiling, expected);
+            assert_eq!(metadata["capacity"]["maxByteLength"], expected);
+            assert_eq!(
+                metadata["createdBy"],
+                "images/vfs/scripts/savePackageShellDerivedVfsImage"
+            );
+        }
+    }
 }

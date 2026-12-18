@@ -457,8 +457,8 @@ the package build, writing no image, when any of three limits is exceeded:
 | `maxEagerFiles` | Count of the same files | Many small files cost directory and inode records and boot work beyond their bytes |
 | `maxCompressedBytes` | Size of the zstd-19 `shell.kandelo-disk` | What a visitor downloads; also catches growth in lazy-file records and directories that adds no eager bytes |
 
-The measurement (`images/vfs/scripts/image-eager-budget.ts`) walks the
-composer's own tree just before serialization, so it runs on the normal
+The measurement (`tools/xtask/src/vfs_image_build/eager_budget.rs`) walks
+the composer's own tree just before serialization, so it runs on the normal
 package path rather than as a separate check over a published artifact.
 `xtask vfs-image describe` reads the written image the way the kernel does
 and agrees with it: the eager set is its entries of `kind` `file` that
@@ -1092,7 +1092,7 @@ its variant from the library's validated cache entry, each with its size,
 SHA-256 and program-mirror path. The shell composer installs both as lazy
 files, like every program it adds: the library at its guest path and the
 variant at `/usr/libexec/kandelo/memory-group/<sha256 of the library>/program.wasm`
-(`images/vfs/scripts/runtime-side-modules.ts`); two packages that load one
+(`tools/xtask/src/vfs_image_build/resolver_inputs.rs`); two packages that load one
 library install it once, and different bytes at one path are refused. A
 static link is not a run-time load: libinput links libudev.a and lists
 nothing, so a compositor image carries no `libudev.so.1` on its account.

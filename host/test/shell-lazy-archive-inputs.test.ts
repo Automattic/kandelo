@@ -29,7 +29,7 @@ import {
   SHELL_LAZY_DATA_ARCHIVE_SPECS,
   type ShellLazyArchiveSpec,
 } from "../../images/vfs/scripts/shell-lazy-archives";
-import { resolveVfsArtifact } from "../../images/vfs/scripts/shell-vfs-build";
+import { resolveVfsArtifact } from "../../images/vfs/scripts/package-shell-vfs-build";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { extractZipEntry, parseZipCentralDirectory } from "../src/vfs/zip";
 

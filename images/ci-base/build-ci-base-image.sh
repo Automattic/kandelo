@@ -38,6 +38,7 @@ GUEST_PACKAGES=(
   gcc-aliases                                            # gcc as clang, as on macOS
   git curl ruby-browser-bundle perl-browser-bundle       # Homebrew itself
   tar gzip bzip2 xz                                      # bottles and sources
+  unzip                                                  # brew pr-pull's CI artifacts
   autoconf autoconf-archive automake libtool gettext pkgconf texinfo  # formula builds
   which                                                  # setup-homebrew
 )
@@ -69,9 +70,13 @@ if [ -z "$guest" ]; then
     set -euo pipefail
     xtask=(cargo run --locked --quiet -p xtask --target "$(rustc -vV | sed -n "s/^host: //p")" --)
     dash="$("${xtask[@]}" build-deps resolve dash)"
+    skopeo="$("${xtask[@]}" build-deps resolve skopeo)"
     "${xtask[@]}" vfs-image build "images/ci-base/ci-base.kandelo-manifest#*" images/rootfs \
       --base local-binaries/partial/shell-partial.kandelo-disk --compress \
-      --artifact "dash=$dash/dash.wasm" -o "$1"
+      --artifact "dash=$dash/dash.wasm" \
+      --artifact "skopeo=$skopeo/skopeo.wasm" \
+      --artifact "skopeo-policy=$skopeo/containers/policy.json" \
+      --artifact "skopeo-registries=$skopeo/containers/registries.d/default.yaml" -o "$1"
     npx tsx images/ci-base/prepare-guest-image.ts "$1" "$2"
   ' compose "$composed" "$guest"
 fi
