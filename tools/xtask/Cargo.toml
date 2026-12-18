@@ -40,6 +40,9 @@ base64 = "0.22"
 # `cargo update` should not silently break the snapshot generator.
 wasmparser = "0.247"
 sha2 = "0.10"
+# `php-test prepare-fixtures` re-signs PHP's no-phar fixture, whose phar
+# signature is SHA-1. Same RustCrypto family and `digest` version as sha2.
+sha1 = "0.10"
 toml = "0.8"
 # In-place TOML edit for the publish-time `[build].commit` writeback
 # (Phase A-bis Task 5). Preserves comments and formatting; the parsing

@@ -40,7 +40,7 @@ import {
 import { NodeKernelHost } from "../host/src/node-kernel-host";
 import { ABI_SYSCALL_NAMES } from "../host/src/generated/abi";
 import { ensureSourceExtract } from "../images/vfs/scripts/source-extract-helper";
-import { preparePhpTestFixtures } from "../images/vfs/scripts/php-test-fixtures";
+import { prepareRuntimeMetadataXtask } from "./package-runtime-file";
 import {
   normalizePhpExtensionName as normalizeExtensionName,
   resolvePhpTestRuntime,
@@ -2211,9 +2211,18 @@ async function main() {
   const sourceRoot = copySourceRootForNodeRunner(sourceInputRoot, 0);
   const runners: PhpRunner[] = [];
   try {
-    preparePhpTestFixtures(
-      sourceRoot,
-      join(REPO_ROOT, "tests/php-fixtures"),
+    // tools/xtask/src/php_test/fixtures.rs owns the fixture maintenance;
+    // the PHPT image stager applies the same edits to its own copy.
+    execFileSync(
+      prepareRuntimeMetadataXtask(REPO_ROOT),
+      [
+        "php-test",
+        "prepare-fixtures",
+        sourceRoot,
+        join(REPO_ROOT, "tests/php-fixtures"),
+      ],
+      // Keep stdout free for --json reports.
+      { cwd: REPO_ROOT, stdio: ["ignore", 2, 2] },
     );
     const runtime = resolvePhpTestRuntime(REPO_ROOT);
     const { phpPath, extensions: sharedExtensionPaths, icuData: icuRuntime } = runtime;
