@@ -30,7 +30,6 @@ pub(crate) const MANIFEST_NAME: &str = "partial.json";
 const SHELL_CONTENTS: &str = "images/vfs/manifests/shell";
 const SHELL_MANIFEST: &str = "packages/registry/shell/package.toml";
 const SHELL_BUILD: &str = "packages/registry/shell/build.toml";
-const DESCRIBER: &str = "images/vfs/scripts/describe-partial-image.ts";
 /// The registry root that shadows `shell` with the partial selection.
 const OVERLAY_ROOT: &str = "local-binaries/partial/registry";
 
@@ -207,14 +206,6 @@ pub(crate) fn check_named_packages(
 pub(crate) struct ExcludedActivity {
     pub profile: String,
     pub missing: Vec<String>,
-}
-
-/// What `describe-partial-image.ts` reads from the built image.
-#[derive(Debug, serde::Deserialize)]
-struct ImageReport {
-    selection: Vec<String>,
-    included: Vec<String>,
-    excluded: Vec<ExcludedActivity>,
 }
 
 /// `partial.json`: what the browser and Node read to find and describe the
@@ -549,25 +540,13 @@ pub(crate) fn run(args: Vec<String>) -> Result<(), String> {
         .map_err(|error| format!("copy {} from {built_dir}: {error}", request.image.output))?;
 
     // Describe the image from its own bytes.
+    let report = crate::vfs_image_build::shell_demo::describe_partial_image(
+        &image_path,
+        &repo.join("packages/registry/shell"),
+    )?;
     let demo_path = out_dir.join("demo.json");
-    let report_path = out_dir.join("report.json.partial-tmp");
-    let status = Command::new("node")
-        .current_dir(&repo)
-        .arg(repo.join("node_modules/tsx/dist/cli.mjs"))
-        .arg(repo.join(DESCRIBER))
-        .arg("--image").arg(&image_path)
-        .arg("--demo-out").arg(&demo_path)
-        .arg("--report-out").arg(&report_path)
-        .status()
-        .map_err(|error| format!("run {DESCRIBER}: {error}"))?;
-    if !status.success() {
-        return Err(format!("{DESCRIBER} failed ({status})"));
-    }
-    let report: ImageReport = serde_json::from_slice(
-        &std::fs::read(&report_path).map_err(|error| format!("read {}: {error}", report_path.display()))?,
-    )
-    .map_err(|error| format!("parse image report: {error}"))?;
-    let _ = std::fs::remove_file(&report_path);
+    std::fs::write(&demo_path, &report.demo_config)
+        .map_err(|error| format!("write {}: {error}", demo_path.display()))?;
     let selection_recorded: BTreeSet<String> = report.selection.iter().cloned().collect();
     if selection_recorded != selection {
         return Err(format!(
@@ -589,8 +568,12 @@ pub(crate) fn run(args: Vec<String>) -> Result<(), String> {
         bytes: bytes.len() as u64,
         packages: request.packages.iter().cloned().collect::<BTreeSet<_>>().into_iter().collect(),
         selection: selection.iter().cloned().collect(),
-        activities: report.included,
-        excluded_activities: report.excluded,
+        activities: report.activities,
+        excluded_activities: report
+            .excluded
+            .into_iter()
+            .map(|(profile, missing)| ExcludedActivity { profile, missing })
+            .collect(),
         built_at: now_rfc3339(),
     };
     let manifest_path = out_dir.join(MANIFEST_NAME);
