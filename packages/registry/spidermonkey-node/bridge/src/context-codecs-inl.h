@@ -639,6 +639,197 @@ void ReportNodeSymbolToStringError(JSContext* cx) {
   JS_ReportErrorNumberASCII(cx, format, nullptr, JSMSG_SYMBOL_TO_STRING);
 }
 
+// V8's JSReceiver::GetDataProperty: the value of the first property found on
+// the prototype chain, or undefined when that property is an accessor or the
+// lookup would run code (proxies, resolve hooks, interceptors).
+JS::Value NodeDataProperty(JSContext* cx, JSObject* object, jsid id) {
+  js::NativeObject* holder = nullptr;
+  js::PropertyResult prop;
+  if (!js::LookupPropertyPure(cx, object, id, &holder, &prop) ||
+      !prop.isNativeProperty() || !prop.propertyInfo().isDataProperty()) {
+    return JS::UndefinedValue();
+  }
+  return holder->getSlot(prop.propertyInfo().slot());
+}
+
+bool IsRealmPrototypeMethod(JSContext* cx, const JS::Value& value,
+                            JSProtoKey key, js::PropertyName* name) {
+  JSObject* proto = cx->global()->maybeGetPrototype(key);
+  return proto && value.isObject() &&
+         NodeDataProperty(cx, proto, js::NameToId(name)) == value;
+}
+
+const char* NodeBuiltinClassName(JSContext* cx, JS::HandleObject object) {
+  if (JS::IsCallable(object)) return "Function";
+  js::ESClass cls = js::ESClass::Other;
+  if (!JS::GetBuiltinClass(cx, object, &cls)) return nullptr;
+  switch (cls) {
+    case js::ESClass::Array: return "Array";
+    case js::ESClass::Arguments: return "Arguments";
+    case js::ESClass::Error: return "Error";
+    case js::ESClass::Boolean: return "Boolean";
+    case js::ESClass::Number: return "Number";
+    case js::ESClass::String: return "String";
+    case js::ESClass::BigInt: return "BigInt";
+    case js::ESClass::Date: return "Date";
+    case js::ESClass::RegExp: return "RegExp";
+    case js::ESClass::ArrayBuffer: return "ArrayBuffer";
+    case js::ESClass::SharedArrayBuffer: return "SharedArrayBuffer";
+    case js::ESClass::Map: return "Map";
+    case js::ESClass::Set: return "Set";
+    default: return "Object";
+  }
+}
+
+bool AppendNodeString(JSContext* cx, std::string& out, JS::HandleValue value) {
+  JS::RootedString string(cx, value.toString());
+  auto bytes = JS_EncodeStringToUTF8(cx, string);
+  if (!bytes) return false;
+  out += bytes.get();
+  return true;
+}
+
+// V8's Object::NoSideEffectsToString for an object, as messages show it:
+// an error's "name: message", "#<Constructor>" for objects whose toString is
+// Object.prototype.toString, and "[object Tag]" otherwise.
+bool NodeObjectDiagnostic(JSContext* cx, JS::HandleObject object,
+                          std::string& out) {
+  const auto& names = cx->names();
+  if (object->is<JSFunction>()) {
+    // V8 shows a function's source, eliding the middle of long source.
+    JS::RootedFunction function(cx, &object->as<JSFunction>());
+    JS::RootedString source(cx, JS_DecompileFunction(cx, function));
+    if (!source) return false;
+    size_t length = JS_GetStringLength(source);
+    if (length > 128) {
+      JS::RootedString head(cx, JS_NewDependentString(cx, source, 0, 111));
+      JS::RootedString tail(cx, JS_NewDependentString(cx, source, length - 2, 2));
+      if (!head || !tail) return false;
+      JS::RootedValue headValue(cx, JS::StringValue(head));
+      JS::RootedValue tailValue(cx, JS::StringValue(tail));
+      if (!AppendNodeString(cx, out, headValue)) return false;
+      out += "...<omitted>...";
+      return AppendNodeString(cx, out, tailValue);
+    }
+    JS::RootedValue sourceValue(cx, JS::StringValue(source));
+    return AppendNodeString(cx, out, sourceValue);
+  }
+  JS::RootedValue toString(cx,
+                           NodeDataProperty(cx, object, js::NameToId(names.toString)));
+  if (object->is<js::ErrorObject>() ||
+      IsRealmPrototypeMethod(cx, toString, JSProto_Error, names.toString)) {
+    JS::RootedValue name(cx, NodeDataProperty(cx, object, js::NameToId(names.name)));
+    JS::RootedValue message(cx,
+                            NodeDataProperty(cx, object, js::NameToId(names.message)));
+    std::string nameText = "Error", messageText;
+    if (name.isString()) {
+      nameText.clear();
+      if (!AppendNodeString(cx, nameText, name)) return false;
+    }
+    if (message.isString() && !AppendNodeString(cx, messageText, message)) {
+      return false;
+    }
+    if (nameText.empty()) out += messageText;
+    else if (messageText.empty()) out += nameText;
+    else out += nameText + ": " + messageText;
+    return true;
+  }
+  if (IsRealmPrototypeMethod(cx, toString, JSProto_Object, names.toString)) {
+    JS::RootedValue constructor(
+        cx, NodeDataProperty(cx, object, js::NameToId(names.constructor)));
+    if (constructor.isObject() && constructor.toObject().is<JSFunction>()) {
+      JS::RootedFunction function(cx, &constructor.toObject().as<JSFunction>());
+      JS::RootedString name(cx);
+      if (!JS_GetFunctionId(cx, function, &name)) return false;
+      if (name && JS_GetStringLength(name) != 0) {
+        auto bytes = JS_EncodeStringToUTF8(cx, name);
+        if (!bytes) return false;
+        out += "#<";
+        out += bytes.get();
+        out += ">";
+        return true;
+      }
+    }
+  }
+  JS::RootedId tagId(cx, JS::PropertyKey::Symbol(
+                             cx->wellKnownSymbols().toStringTag));
+  JS::RootedValue tag(cx, NodeDataProperty(cx, object, tagId));
+  out += "[object ";
+  if (tag.isString()) {
+    if (!AppendNodeString(cx, out, tag)) return false;
+  } else {
+    const char* builtin = NodeBuiltinClassName(cx, object);
+    if (!builtin) return false;
+    out += builtin;
+  }
+  out += "]";
+  return true;
+}
+
+// V8 formats a property key with the same side-effect-free conversion.
+bool NodePropertyKeyDiagnostic(JSContext* cx, JS::HandleId id, std::string& out) {
+  JS::RootedValue key(cx);
+  if (!JS_IdToValue(cx, id, &key)) return false;
+  if (key.isSymbol()) {
+    JS::RootedSymbol symbol(cx, key.toSymbol());
+    JS::RootedString description(cx, JS::GetSymbolDescription(cx, symbol));
+    out += "Symbol(";
+    if (description) {
+      auto bytes = JS_EncodeStringToUTF8(cx, description);
+      if (!bytes) return false;
+      out += bytes.get();
+    }
+    out += ")";
+    return true;
+  }
+  JS::RootedString string(cx, JS::ToString(cx, key));
+  if (!string) return false;
+  auto bytes = JS_EncodeStringToUTF8(cx, string);
+  if (!bytes) return false;
+  out += bytes.get();
+  return true;
+}
+
+void ReportNodeGetterOnlyError(JSContext* cx, JS::HandleObject holder,
+                               JS::HandleId id) {
+  std::string key, owner;
+  try {
+    if (!NodePropertyKeyDiagnostic(cx, id, key) ||
+        !NodeObjectDiagnostic(cx, holder, owner)) {
+      return;
+    }
+  } catch (const std::bad_alloc&) {
+    JS_ReportOutOfMemory(cx);
+    return;
+  }
+  auto format = [](void*, unsigned) -> const JSErrorFormatString* {
+    static constexpr auto error = NodeDiagnosticFormat(
+        "JSMSG_GETTER_ONLY", node_diagnostics::kGetterOnly);
+    return &error;
+  };
+  JS_ReportErrorNumberUTF8(cx, format, nullptr, 0, key.c_str(), owner.c_str());
+}
+
+void ReportNodeArrayBufferLengthError(
+    JSContext* cx, JS::RealmCreationOptions::ArrayBufferLengthKind kind) {
+  if (kind == JS::RealmCreationOptions::ArrayBufferLengthKind::MaxByteLength) {
+    auto format = [](void*, unsigned) -> const JSErrorFormatString* {
+      static constexpr auto error = NodeDiagnosticFormat(
+          "NodeInvalidArrayBufferMaxLength",
+          node_diagnostics::kInvalidArrayBufferMaxLength);
+      return &error;
+    };
+    JS_ReportErrorNumberASCII(cx, format, nullptr, 0);
+    return;
+  }
+  auto format = [](void*, unsigned) -> const JSErrorFormatString* {
+    static constexpr auto error = NodeDiagnosticFormat(
+        "NodeInvalidArrayBufferLength", node_diagnostics::kInvalidArrayBufferLength);
+    return &error;
+  };
+  JS_ReportErrorNumberASCII(cx, format, nullptr, 0);
+}
+
 void ReportNodeStringRepeatError(JSContext* cx, double count) {
   if (node_diagnostics::IsInvalidRepeatCount(count)) {
     JS::RootedValue value(cx, JS::DoubleValue(count));
@@ -716,6 +907,8 @@ Local<Context> Context::New(Isolate* isolate,ExtensionConfiguration* extensions,
   options.creationOptions().setTypedArrayLengthErrorReporter(ReportNodeTypedArrayLength);
   options.creationOptions().setStringRepeatErrorReporter(ReportNodeStringRepeatError);
   options.creationOptions().setSymbolToStringErrorReporter(ReportNodeSymbolToStringError);
+  options.creationOptions().setGetterOnlyErrorReporter(ReportNodeGetterOnlyError);
+  options.creationOptions().setArrayBufferLengthErrorReporter(ReportNodeArrayBufferLengthError);
   options.creationOptions().setPrivateReadErrorReporter(ReportNodePrivateReadError);
   options.creationOptions().setCaptureCallReceivers(true);
   options.creationOptions().setNodeNativeFunctionSource(true);

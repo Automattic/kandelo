@@ -169,6 +169,34 @@ package READMEs or `docs/package-management.md` summarize and link to it.
 After editing a patch, check that it still applies with
 `patch --fuzz=0` to the pinned source.
 
+## Work that must be replaced
+
+Mark work the maintainer tolerates for now but does not accept as the
+design with this tag, so nobody mistakes it for the intended solution or
+builds on it:
+
+```text
+[KANDELO-MUST-REPLACE]
+```
+
+Put it in a comment at every site, in that site's comment syntax: a
+patch header line (`# [KANDELO-MUST-REPLACE] ...`), a code or test comment,
+or a docs checklist item. In the same comment, say why the work is
+tolerated, who decided that and where, and what should replace it. In a
+patch, the Exit line names the replacement. Track the replacement in the
+owning package README or the relevant reference doc.
+
+The tag marks a known design debt to migrate away from, not a temporary
+workaround for an outside defect (use `[RUNTIME-WORKAROUND: <ID>]` for
+those) and not an upstream candidate (`# @suggest-upstream`). List every
+site with:
+
+```sh
+rg -n '\[KANDELO-MUST-REPLACE\]'
+```
+
+Remove the tag together with the work it marks.
+
 ## Upstream submission candidates
 
 Mark a package patch that may be suitable for upstream review with this

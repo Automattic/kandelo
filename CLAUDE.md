@@ -77,6 +77,9 @@ Workarounds are acceptable only at explicit compatibility boundaries: upstream
 defects, browser sandbox limits, host platform constraints, unavailable
 hardware capabilities, or intentionally unsupported behavior. A workaround must
 document the boundary it belongs to and must not hide a platform defect.
+Work the maintainer tolerates for now but wants replaced carries a
+`[KANDELO-MUST-REPLACE]` comment naming its replacement; see
+[work that must be replaced](docs/agent-guidance/packages-and-builds.md#work-that-must-be-replaced).
 
 Demos are consumers of Kandelo, not alternate implementations of Kandelo. Demo
 code must not bypass, simulate, or paper over runtime, VFS, package, libc,

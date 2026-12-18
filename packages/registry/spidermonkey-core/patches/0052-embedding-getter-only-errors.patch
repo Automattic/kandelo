@@ -1,0 +1,107 @@
+# Purpose: let an embedding format a failed strict assignment to an accessor
+# property that has no setter, given the object that owns the accessor.
+# js/public/RealmOptions.h adds the realm's GetterOnlyErrorReporter.
+# js/src/jsapi.cpp finds the accessor's holder again with a pure lookup when
+# ObjectOpResult reports JSMSG_GETTER_ONLY, and passes it to the reporter.
+#
+# Reason: Node code and tests observe V8's message, "Cannot set property
+# origin of [object URL] which has only a getter". It names the holder, here
+# URL.prototype, not the assignment target. SpiderMonkey reports "setting
+# getter-only property "origin"", and ObjectOpResult keeps only the error
+# code, so the bridge cannot recover the holder after the fact.
+# Node test parallel/test-whatwg-url-custom-properties asserts this text.
+#
+# [KANDELO-MUST-REPLACE] Tolerated, not accepted: Node compatibility
+# belongs in the Node bridge, not in SpiderMonkey's core behavior. Kept
+# only until the bridge can do this itself (PR #2120 review, 2026-12-20).
+# Exit names the replacement.
+#
+# Justification: the bridge cannot yet see which object owns the accessor,
+# because ObjectOpResult keeps only the error code. The engine keeps its
+# algorithm and its message when no reporter is set or the lookup would
+# have side effects (proxies, resolve hooks, interceptors). The bridge
+# already owns the Node wording.
+#
+# Exit: drop when the bridge produces V8's message without changing engine
+# behavior, for example by rewording the TypeError the engine throws for
+# JSMSG_GETTER_ONLY and finding the holder from the bridge, or when Node
+# stops asserting V8's wording. Tracked in the spidermonkey-core README.
+--- a/js/public/RealmOptions.h
++++ b/js/public/RealmOptions.h
+@@ -267,6 +267,20 @@ class JS_PUBLIC_API RealmCreationOptions {
+     return *this;
+   }
+ 
++  // Called when a strict assignment fails because the accessor that defines
++  // the property has no setter. The holder is the object that owns that
++  // accessor, which can differ from the assignment target.
++  using GetterOnlyErrorReporter = void (*)(JSContext*, HandleObject holder,
++                                           HandleId id);
++  GetterOnlyErrorReporter getGetterOnlyErrorReporter() const {
++    return getterOnlyErrorReporter_;
++  }
++  RealmCreationOptions& setGetterOnlyErrorReporter(
++      GetterOnlyErrorReporter reporter) {
++    getterOnlyErrorReporter_ = reporter;
++    return *this;
++  }
++
+   bool getToSourceEnabled() const { return toSource_; }
+   RealmCreationOptions& setToSourceEnabled(bool flag) {
+     toSource_ = flag;
+@@ -329,6 +343,7 @@ class JS_PUBLIC_API RealmCreationOptions {
+   bool toSource_ = false;
+   bool nodeNativeFunctionSource_ = false;
+   SymbolToStringErrorReporter symbolToStringErrorReporter_ = nullptr;
++  GetterOnlyErrorReporter getterOnlyErrorReporter_ = nullptr;
+ 
+   bool secureContext_ = false;
+   bool freezeBuiltins_ = false;
+--- a/js/src/jsapi.cpp
++++ b/js/src/jsapi.cpp
+@@ -156,6 +156,34 @@ static bool ErrorTakesObjectArgument(unsigned msg) {
+   return argCount == 2;
+ }
+ 
++// An embedder can format a getter-only failure with the accessor's holder.
++// The failure itself carries only the error code, so find the holder again
++// without side effects. The prototype chain cannot change between the failed
++// [[Set]] and this report. Proxies, resolve hooks and interceptors make the
++// lookup impure, and those failures keep the engine's message.
++static bool ReportGetterOnlyWithHolder(JSContext* cx, HandleObject obj,
++                                       HandleId id) {
++  JS::Realm* realm = cx->realm();
++  auto reporter =
++      realm ? realm->creationOptions().getGetterOnlyErrorReporter() : nullptr;
++  if (!reporter) {
++    return false;
++  }
++  NativeObject* holder = nullptr;
++  PropertyResult prop;
++  if (!LookupPropertyPure(cx, obj, id, &holder, &prop) ||
++      !prop.isNativeProperty()) {
++    return false;
++  }
++  PropertyInfo info = prop.propertyInfo();
++  if (!info.isAccessorProperty() || holder->getSetter(info)) {
++    return false;
++  }
++  RootedObject rootedHolder(cx, holder);
++  reporter(cx, rootedHolder, id);
++  return true;
++}
++
+ bool JS::ObjectOpResult::reportError(JSContext* cx, HandleObject obj,
+                                      HandleId id) {
+   static_assert(unsigned(OkCode) == unsigned(JSMSG_NOT_AN_ERROR),
+@@ -169,6 +197,10 @@ bool JS::ObjectOpResult::reportError(JSContext* cx, HandleObject obj,
+     return ReportValueError(cx, code_, JSDVG_IGNORE_STACK, val, nullptr);
+   }
+ 
++  if (code_ == JSMSG_GETTER_ONLY && ReportGetterOnlyWithHolder(cx, obj, id)) {
++    return false;
++  }
++
+   if (ErrorTakesArguments(code_)) {
+     UniqueChars propName =
+         IdToPrintableUTF8(cx, id, IdToPrintableBehavior::IdIsPropertyKey);
