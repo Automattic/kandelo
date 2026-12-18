@@ -27,6 +27,7 @@ inputs = [
   "images/rootfs/etc/services",
   "images/vfs/scripts/mariadb-test-source-copy.ts",
   "images/vfs/scripts/source-extract-helper.ts",
+  "scripts/package-runtime-file.ts",
   "images/vfs/scripts/vfs-image-helpers.ts",
   "images/vfs/scripts/filesystem-layout.ts",
   "web-libs/kandelo-session/src/game-levels.ts",

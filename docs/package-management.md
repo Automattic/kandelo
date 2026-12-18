@@ -2152,9 +2152,10 @@ Two shared locations outside the work root are intentionally written during
 builds and are safe under concurrency. `scripts/run-wasm-fork-instrument.sh`
 rebuilds `tools/bin/wasm-fork-instrument` when its input-hash stamp is stale,
 staging under a per-process name and publishing with `mv`. The VFS image
-builders' source cache (`images/vfs/scripts/source-extract-helper.ts`, under
-`$XDG_CACHE_HOME/kandelo` or `~/.cache/kandelo`) downloads to a per-process
-partial file and extracts to a per-process directory before renaming it into
+builders' source cache (`cargo xtask package-source`, under
+`$XDG_CACHE_HOME/kandelo/vfs-build-sources` or
+`~/.cache/kandelo/vfs-build-sources`) publishes each verified archive
+atomically and extracts to a per-process directory before renaming it into
 place.
 
 ### Toolchain on PATH
