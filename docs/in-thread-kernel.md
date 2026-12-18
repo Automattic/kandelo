@@ -301,6 +301,18 @@ then reports a kernel fault.
 sent back to the channel; the Node kernel Worker prints them at shutdown with
 `KANDELO_MEMORY_REPORT=1`.
 
+## Syscall trace
+
+The kernel records the syscall trace and each process's recent-syscall
+history itself (`crates/runtime-core/src/syscall_trace.rs`), so direct calls
+appear beside channel calls. Without a trace subscription, noting a call only
+stores its raw number and arguments in the process's history (see
+[profiling](profiling.md)). A direct call is noted once it passes the
+eligibility check; a call the entry refuses is noted when the channel runs it.
+A call that sleeps in the process Worker and is then taken over by the channel
+(the process stopped, or gained a shared mapping, while it slept) is noted
+twice.
+
 ## Tests
 
 - `crates/runtime-core` unit tests with `--features direct-entry,lock-order`:
@@ -319,8 +331,9 @@ sent back to the channel; the Node kernel Worker prints them at shutdown with
   results and the kernel's per-syscall counters. A threaded probe checks
   pthread Workers: four threads' `getpid` calls, pipe ping-pong between
   threads that sleep and wake in direct reads, and cancelling a thread asleep
-  in a direct read. `apps/browser-demos/test/direct-syscall-glue.spec.ts` runs
-  both probes in Chromium, Firefox and WebKit.
+  in a direct read. Another case checks that direct calls reach the syscall
+  trace with decoded arguments. `apps/browser-demos/test/direct-syscall-glue.spec.ts`
+  runs both probes in Chromium, Firefox and WebKit.
 
 The `cargo-workspace` CI suite runs the first three and builds both
 `direct-entry` kernel variants; the PR check type-checks `runtime-core` with

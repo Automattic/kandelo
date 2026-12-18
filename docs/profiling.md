@@ -191,6 +191,17 @@ The syscall trace subscription is independent of the timing profiler. Call
 events. The returned function removes the subscription. Host shutdown or
 worker failure clears subscriptions and stops trace polling automatically.
 
+The kernel itself records the trace (`crates/runtime-core/src/syscall_trace.rs`):
+every channel syscall and every call the in-thread kernel runs in a process
+Worker. While a subscription is active, each call is timestamped and its
+arguments are decoded from guest memory at the call; the kernel keeps the
+last 4096 such records and drops older ones, and the host drains them every
+250 ms. With no subscription the kernel only keeps each process's last 30
+calls as raw numbers and arguments, which costs no clock read or
+guest-memory read per call. The kernel Worker prints them when a process
+fails, decoding them then, so a string or buffer argument shows what guest
+memory holds at the report, not necessarily what the call saw.
+
 ## Kernel Worker allocation profile
 
 On Node, `KANDELO_HEAP_PROFILE=<file>` makes the kernel Worker run V8's

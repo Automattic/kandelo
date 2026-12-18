@@ -4140,3 +4140,19 @@ written or `-errno`; `-ENOSYS` makes the kernel look names up one call at a
 time. The kernel's path walk uses it for the names it is about to look up
 on a host mount (`crates/runtime-core/src/hostdir.rs`). Rebuild the kernel
 and host together. Programs keep ABI 56.
+
+### Host adapter 60
+
+The kernel records every syscall a process makes, on the channel path and on
+the in-thread kernel's direct path (`crates/runtime-core/src/syscall_trace.rs`):
+raw in each process's history, decoded when the history is read, and decoded
+at the call while a trace subscriber is active. The host passes each channel
+call's arguments, as the program wrote them, to the required export
+`kernel_trace_syscall(pid, tid, nr, a0_lo, a0_hi, …, a5_lo, a5_hi)`; each
+`i64` travels as its low and high 32 bits. The required exports
+`kernel_syscall_trace_set(enabled)` and
+`kernel_syscall_trace_drain(out, len) -> count` run the live trace, in the
+`syscall_trace_wire` record format, and `kernel_syscall_history(pid, out,
+len) -> len` and `kernel_syscall_history_forget(pid)` hold each process's
+last 30 calls until the host retires its registration. Rebuild the kernel
+and host together. Programs keep ABI 56.

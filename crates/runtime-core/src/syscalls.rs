@@ -25021,7 +25021,7 @@ pub(crate) mod tests {
         sigsuspend_error: bool,
         clock_time: (i64, i64),
         clock_error: Option<Errno>,
-        clock_gettime_calls: usize,
+        pub(crate) clock_gettime_calls: usize,
         /// When set, CLOCK_MONOTONIC (1) reads return this instead of
         /// `clock_time`, letting tests model hosts where the monotonic and
         /// realtime epochs differ (Node: hrtime-since-boot vs Unix epoch).

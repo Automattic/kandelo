@@ -85,6 +85,32 @@ describe("libc's direct syscall glue", () => {
     expect(counted(counts, ABI_SYSCALLS.Pipe)).toEqual({ nr: ABI_SYSCALLS.Pipe, direct: 0, fallback: 0 });
   });
 
+  it("puts direct calls in the kernel's syscall trace beside channel calls", async () => {
+    const result = await runCentralizedProgram({
+      programPath: direct.programPath,
+      kernelWasmBytes: directKernel,
+      captureDirectSyscallCounts: true,
+      captureSyscallTrace: true,
+    });
+    expect(result.stdout, JSON.stringify({ exitCode: result.exitCode, stderr: result.stderr })).toBe("ok\n");
+    const trace = result.syscallTrace ?? [];
+    const exit = trace.find(event => event.nr === ABI_SYSCALLS.ExitGroup);
+    expect(exit, "the program's exit_group, a channel call, is traced").toBeDefined();
+    const mine = trace.filter(event => event.pid === exit!.pid);
+    // Every getpid ran directly, and each appears in the trace once.
+    const getpid = counted(result.directSyscallCounts, ABI_SYSCALLS.Getpid);
+    expect(getpid.direct).toBeGreaterThanOrEqual(101);
+    expect(mine.filter(event => event.nr === ABI_SYSCALLS.Getpid)).toHaveLength(getpid.direct);
+    // The kernel decodes direct calls' guest pointers as it does channel calls'.
+    const decoded = mine.map(event => event.decoded ?? "");
+    expect(decoded).toContainEqual(expect.stringMatching(/open\("\/tmp\/direct-probe"/));
+    expect(decoded).toContainEqual(expect.stringMatching(/write\(\d+, 4, "ping"\)/));
+    // pipe is not offered to the direct entry; it reaches the trace through the channel.
+    expect(mine.some(event => event.nr === ABI_SYSCALLS.Pipe || event.nr === ABI_SYSCALLS.Pipe2)).toBe(true);
+    // Records are in the order the calls ran.
+    for (let i = 1; i < mine.length; i++) expect(mine[i].t).toBeGreaterThanOrEqual(mine[i - 1].t);
+  });
+
   it("runs the same program unchanged on an ordinary kernel", async () => {
     const result = await runCentralizedProgram({
       programPath: direct.programPath,

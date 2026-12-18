@@ -855,6 +855,8 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
     let cancel_wake = flags & channel::REQUEST_FLAG_CANCELLATION_POINT != 0
         && flags & channel::REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED != 0;
     let mut args = header_args(t.scratch);
+    // As the program passed them, before any path is staged: the trace.
+    let program_args = args;
     let record = flags & channel::REQUEST_FLAG_OPAQUE_RECORD != 0;
     let mut record_len = 0usize;
     if record {
@@ -909,6 +911,7 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
         woke: false,
         retry_token: 0,
         park: 0,
+        program_args,
         outcome: Outcome::Done,
         ret: 0,
         errno: 0,
@@ -992,6 +995,8 @@ struct LockedStep<'a> {
     retry_token: i64,
     /// The `wait_park` generation this thread sleeps on (a futex wait), or 0.
     park: u64,
+    /// The arguments as the program passed them, for the syscall trace.
+    program_args: [i64; 6],
     outcome: Outcome,
     ret: i64,
     errno: u32,
@@ -1015,7 +1020,12 @@ fn locked_step(s: &mut LockedStep) {
     if s.first {
         s.first = false;
         match eligible(nr, &s.args, pid, tid, t.image.get()) {
-            Some(guest_io) => s.guest_io = guest_io,
+            Some(guest_io) => {
+                s.guest_io = guest_io;
+                // Noted once it will run here, as the kernel Worker notes a
+                // channel call; a refused call is noted by the channel.
+                crate::syscall_trace::note(&mut WasmHostIO, pid, tid, nr, s.program_args);
+            }
             None => {
                 s.outcome = Outcome::Fallback;
                 return;

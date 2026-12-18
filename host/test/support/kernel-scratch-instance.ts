@@ -681,6 +681,16 @@ function signatures(
       parameters: [i32, i32],
       result: i32,
     },
+    kernel_trace_syscall: {
+      parameters: [i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32],
+    },
+    kernel_syscall_history: {
+      parameters: [i32, pointer, i32],
+      result: i32,
+    },
+    kernel_syscall_history_forget: {
+      parameters: [i32],
+    },
     kernel_inject_connection: {
       parameters: [i32, i32, i32, i32, i32, i32, i32, i32],
       result: i32,
