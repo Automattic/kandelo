@@ -43,4 +43,4 @@ VFS="$OUT_DIR/kandelo-build-image.kandelo-disk"
     'images/vfs/manifests/build-image.kandelo-manifest#*' images/rootfs \
     --base "$EAGER_ROOTFS" --eager-overlay --created-by build-kandelo-build-image \
     --resolver-artifacts --compress -o "$VFS"
-"$WASM_POSIX_XTASK_BIN" vfs-image check-layout "$VFS"
+"$WASM_POSIX_XTASK_BIN" vfs-image check-layout --general-purpose "$VFS"

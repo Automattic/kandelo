@@ -2,7 +2,7 @@
 import { maybeDecompressImage } from "../../../host/src/vfs/vfs-image-transport";
 import { ERRNO, OPEN_FLAGS } from "../../../host/src/generated/abi";
 import { createStorageHasher } from "../../../host/src/vfs/overlay-seal-codec";
-import type { VfsImageMetadata } from "../../../host/src/vfs/vfs-image-filesystem";
+import type { FilesystemLayoutScope, VfsImageMetadata } from "../../../host/src/vfs/vfs-image-filesystem";
 import type { ZipEntry } from "../../../host/src/vfs/zip";
 import { persistentImageIdentityWords, snapshotPersistentImageReadBinding, type PersistentImageReadBinding } from "../../../host/src/vfs/image-integrity";
 import { PositionedImageTargets, type PositionedImageTarget } from "./positioned-image-targets";
@@ -135,7 +135,7 @@ interface ModuleExports extends Partial<PersistentWriterExports> {
     normalizeTimestampsMs: bigint,
   ): number;
   sm_check_headroom(minBytes: bigint, minInodes: bigint, o: number, ol: number): number;
-  sm_layout_violations(o: number, ol: number): number;
+  sm_layout_violations(o: number, ol: number, generalPurpose: number): number;
   sm_lazy_entries(o: number, ol: number): number;
   sm_export_image_read(offset: bigint, o: number, ol: number): number;
   sm_image_read(offset: bigint, o: number, ol: number): number;
@@ -773,13 +773,18 @@ export class KandeloImageFs {
    * the same function the build tools run over finished images. It reads
    * names and metadata only, so deferred files are never fetched.
    */
-  layoutViolations(): string[] {
-    const required = this.check(this.exports.sm_layout_violations(0, 0), "layoutViolations", "/");
+  layoutViolations(scope: FilesystemLayoutScope = "product"): string[] {
+    const inspect = this.exports.sm_layout_violations;
+    if (typeof inspect !== "function" || inspect.length !== 3) {
+      throw new Error("Image module lacks the scoped filesystem layout audit; rebuild the image module");
+    }
+    const generalPurpose = Number(scope === "general-purpose");
+    const required = this.check(inspect(0, 0, generalPurpose), "layoutViolations", "/");
     if (required === 0) return [];
     const out = this.exports.sm_alloc(required);
     if (out === 0) throw new Error("kandelo-image-module: allocation failed");
     try {
-      const n = this.check(this.exports.sm_layout_violations(out, required), "layoutViolations", "/");
+      const n = this.check(inspect(out, required, generalPurpose), "layoutViolations", "/");
       return lengthPrefixedStrings(this.mem.subarray(out, out + n));
     } finally {
       this.exports.sm_free(out, required);

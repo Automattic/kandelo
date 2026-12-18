@@ -74,6 +74,12 @@ test("the exact source-rootfs product shell runs Bash, Vim, and NetHack", async 
   );
   await runShellScript(
     page,
+    'test -d /var/lib/misc && test -x /bin/dmesg && /bin/kill -0 "$$" && ' +
+      'test -f /etc/man.conf && test ! -e /usr/etc/man.conf && man -w kill',
+    "/usr/share/man/man1/kill.1",
+  );
+  await runShellScript(
+    page,
     "less --version >/tmp/source-rootfs-less.out 2>&1 && " +
       "printf 'SOURCE_ROOTFS_LESS_OK\\n'",
     "SOURCE_ROOTFS_LESS_OK",

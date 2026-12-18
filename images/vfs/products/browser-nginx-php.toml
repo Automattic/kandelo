@@ -56,7 +56,7 @@ gid = 0
 ephemeral = true
 
 [boot]
-argv = ["/sbin/dinit", "--container", "-p", "/tmp/dinitctl", "nginx"]
+argv = ["/sbin/dinit", "--container", "-p", "/run/kandelo-services/dinitctl", "nginx"]
 cwd = "/root"
 uid = 0
 gid = 0

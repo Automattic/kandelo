@@ -58,17 +58,17 @@ function loadDemoConfig(path: string, label: string): KandeloDemoConfig {
 const SOURCE_ROOTFS_DEMO_COMMANDS = {
   "cage": {
     executable: "/usr/bin/cage",
-    command: "LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/tmp FONTCONFIG_FILE=/usr/share/kandelo/fonts/fonts.conf /usr/bin/cage -- /usr/bin/foot --config=/usr/share/kandelo/sway/foot.ini",
+    command: "LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/run/user/1000 FONTCONFIG_FILE=/usr/share/kandelo/fonts/fonts.conf /usr/bin/cage -- /usr/bin/foot --config=/usr/share/kandelo/sway/foot.ini",
     memoryGroup: true,
   },
   "sway": {
     executable: "/usr/bin/sway",
-    command: "LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/tmp XDG_CONFIG_HOME=/usr/share/kandelo FONTCONFIG_FILE=/usr/share/kandelo/fonts/fonts.conf /usr/bin/sway -c /usr/share/kandelo/sway/config",
+    command: "LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/run/user/1000 XDG_CONFIG_HOME=/usr/share/kandelo FONTCONFIG_FILE=/usr/share/kandelo/fonts/fonts.conf /usr/bin/sway -c /usr/share/kandelo/sway/config",
     memoryGroup: true,
   },
   "sway-sfwbar": {
     executable: "/usr/bin/sway",
-    command: "LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/tmp XDG_CONFIG_HOME=/usr/share/kandelo FONTCONFIG_FILE=/usr/share/kandelo/fonts/fonts.conf /usr/bin/sway -c /etc/xdg/sfwbar/sway.config",
+    command: "LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/run/user/1000 XDG_CONFIG_HOME=/usr/share/kandelo FONTCONFIG_FILE=/usr/share/kandelo/fonts/fonts.conf /usr/bin/sway -c /etc/xdg/sfwbar/sway.config",
     memoryGroup: true,
   },
   "dos-games": {

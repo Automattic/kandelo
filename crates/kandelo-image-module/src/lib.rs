@@ -904,9 +904,22 @@ unsafe fn write_length_prefixed<T: AsRef<[u8]>>(records: &[T], out_ptr: usize, o
 struct MountedTree;
 
 impl runtime_core::image_policy::LayoutTree for MountedTree {
-    fn lstat_mode(&self, path: &[u8]) -> Result<Option<u32>, Errno> {
-        match rootfs::lstat(path) {
-            Ok(stat) => Ok(Some(stat.st_mode)),
+    fn metadata(
+        &self,
+        path: &[u8],
+        follow: bool,
+    ) -> Result<Option<runtime_core::image_policy::LayoutMetadata>, Errno> {
+        let result = if follow {
+            rootfs::resolve_read_symlinks(path).and_then(|resolved| rootfs::lstat(&resolved))
+        } else {
+            rootfs::lstat(path)
+        };
+        match result {
+            Ok(stat) => Ok(Some(runtime_core::image_policy::LayoutMetadata {
+                mode: stat.st_mode,
+                uid: stat.st_uid,
+                gid: stat.st_gid,
+            })),
             Err(Errno::ENOENT) => Ok(None),
             Err(e) => Err(e),
         }
@@ -923,6 +936,8 @@ impl runtime_core::image_policy::LayoutTree for MountedTree {
 /// Writes each violation as a `u32` length-prefixed UTF-8 message and returns
 /// the byte count, or the required size when `out_len` is 0. No violations is
 /// an empty record set. A tree that cannot be read returns its errno.
+/// A nonzero `general_purpose` also checks the system directory skeleton and
+/// essential commands.
 ///
 /// The build tools run the same rule over finished image files; this entry
 /// point lets Node and browser code audit an image they composed without a
@@ -931,8 +946,11 @@ impl runtime_core::image_policy::LayoutTree for MountedTree {
 /// # Safety
 /// `out_ptr`/`out_len` must describe a writable range when `out_len` is nonzero.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sm_layout_violations(out_ptr: usize, out_len: usize) -> i32 {
-    match runtime_core::image_policy::layout_violations(&MountedTree) {
+pub unsafe extern "C" fn sm_layout_violations(out_ptr: usize, out_len: usize, general_purpose: u32) -> i32 {
+    use runtime_core::image_policy::{LayoutScope, layout_violations};
+
+    let scope = if general_purpose == 0 { LayoutScope::Product } else { LayoutScope::GeneralPurpose };
+    match layout_violations(&MountedTree, scope) {
         Ok(violations) => unsafe { write_length_prefixed(&violations, out_ptr, out_len) },
         Err(error) => err(error.errno),
     }
@@ -2037,13 +2055,13 @@ mod tests {
     }
 
     fn layout_violations() -> alloc::vec::Vec<alloc::string::String> {
-        let required = unsafe { sm_layout_violations(0, 0) };
+        let required = unsafe { sm_layout_violations(0, 0, 0) };
         assert!(required >= 0, "the audit must read the tree, got {required}");
         if required == 0 {
             return alloc::vec::Vec::new();
         }
         let buf = sm_alloc(required as usize);
-        let n = unsafe { sm_layout_violations(buf, required as usize) };
+        let n = unsafe { sm_layout_violations(buf, required as usize, 0) };
         assert_eq!(n, required);
         let messages = unpack(buf, n as usize)
             .into_iter()

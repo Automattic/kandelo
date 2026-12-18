@@ -41,13 +41,22 @@ describe("Kandelo FHS image layout", () => {
   });
 
   it("keeps installed FHS recovery tools in /bin", () => {
-    const manifest = readFileSync(new URL("../../images/rootfs/packages.kandelo-manifest", import.meta.url), "utf8");
-    for (const command of ["more", "ed"]) {
-      expect(manifest).toMatch(new RegExp(`^/bin/${command} f `, "m"));
-      expect(manifest).not.toMatch(new RegExp(`^/usr/bin/${command} `, "m"));
+    const manifest = manifestEntries(
+      fileURLToPath(new URL("../../images/rootfs/packages.kandelo-manifest", import.meta.url)),
+    );
+    for (const command of ["dmesg", "hostname", "kill", "more", "ed"]) {
+      const paths = manifest.flatMap(entry =>
+        entry.kind === "node" && [`/bin/${command}`, `/usr/bin/${command}`].includes(entry.path)
+          ? [entry.path] : []);
+      expect(paths).toEqual([`/bin/${command}`]);
     }
-    for (const [id, paths] of [["tar", ["/bin/tar"]], ["gzip", ["/bin/gzip", "/bin/gunzip", "/bin/zcat"]]] as const) {
-      const spec = SHELL_LAZY_BINARY_SPECS.find(s => s.id === id)!;
+    for (const [id, paths] of [
+      ["dmesg", ["/bin/dmesg"]], ["hostname", ["/bin/hostname"]], ["kill", ["/bin/kill"]],
+      ["tar", ["/bin/tar"]], ["gzip", ["/bin/gzip", "/bin/gunzip", "/bin/zcat"]],
+    ] as const) {
+      const specs = SHELL_LAZY_BINARY_SPECS.filter(spec => spec.id === id);
+      expect(specs).toHaveLength(1);
+      const spec = specs[0]!;
       expect([spec.vfsPath, ...spec.symlinks]).toEqual(paths);
     }
   });
@@ -70,6 +79,38 @@ describe("Kandelo FHS image layout", () => {
     expect(read).not.toHaveBeenCalled();
   });
 
+  it("rejects configuration beneath /usr even when it is lazy", () => {
+    const fs = KandeloImageFs.create();
+    ensureDirRecursive(fs, "/usr/etc");
+    fs.registerLazyFile("/usr/etc/man.conf", "https://invalid.example/man.conf", 100, 0o644);
+    const read = vi.spyOn(fs, "readFile");
+    expect(() => assertKandeloFilesystemLayout(fs)).toThrow("/usr/etc");
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("requires the system layout only for general-purpose images", () => {
+    const fs = KandeloImageFs.create();
+    ensureDirRecursive(fs, "/bin");
+    writeVfsFile(fs, "/bin/kill", "not executable", 0o644);
+    expect(() => assertKandeloFilesystemLayout(fs)).not.toThrow();
+    expect(() => assertKandeloFilesystemLayout(fs, "general-purpose"))
+      .toThrow(/\/boot: expected a directory[\s\S]*\/bin\/kill: expected an executable/);
+  });
+
+  it("requires the Dinit socket directory to be private and root-owned", () => {
+    const fs = KandeloImageFs.create();
+    ensureDirRecursive(fs, "/sbin");
+    writeVfsFile(fs, "/sbin/dinit", "dinit", 0o755);
+    expect(() => assertKandeloFilesystemLayout(fs)).toThrow("/run/kandelo-services");
+    ensureDirRecursive(fs, "/run/kandelo-services", 0o755);
+    expect(() => assertKandeloFilesystemLayout(fs)).toThrow("mode 0700");
+    fs.chmod("/run/kandelo-services", 0o700);
+    fs.chown("/run/kandelo-services", 1000, 1000);
+    expect(() => assertKandeloFilesystemLayout(fs)).toThrow("root-owned");
+    fs.chown("/run/kandelo-services", 0, 0);
+    expect(() => assertKandeloFilesystemLayout(fs)).not.toThrow();
+  });
+
   it.each(["/data", "/sqlite", "/php-src", "/mysql-test", "/var/www", "/usr/wasm32posix"])("rejects retired product root %s", path => {
     const fs = KandeloImageFs.create();
     ensureDirRecursive(fs, path);
@@ -86,6 +127,9 @@ describe("Kandelo FHS image layout", () => {
 
   it("retains /var/tmp and logs across Node reboots while clearing runtime files", async () => {
     const image = new Uint8Array(readFileSync(resolveBinary("programs/wasm32/shell.kandelo-disk")));
+    const fs = KandeloImageFs.create();
+    fs.loadImage(image);
+    assertKandeloFilesystemLayout(fs, "general-purpose");
     const directory = mkdtempSync(join(tmpdir(), "kandelo-fhs-reboot-"));
     let closed = true;
     try {

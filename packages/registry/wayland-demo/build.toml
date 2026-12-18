@@ -3,6 +3,7 @@ inputs = [
   "packages/registry/wayland-demo/build-wayland-demo.sh",
   "packages/registry/wayland-demo/wldesktop",
   "programs/wlcompositor/wlcompositor.c",
+  "programs/wlcompositor/runtime-path.h",
   "programs/wlterm/wlterm.c",
   "programs/wlterm/vt100.c",
   "programs/wlterm/vt100.h",
@@ -75,4 +76,4 @@ inputs = [
 ]
 repo_url    = "https://github.com/Automattic/kandelo.git"
 commit      = ""
-revision    = 19
+revision    = 20

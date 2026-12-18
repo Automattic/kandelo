@@ -1,5 +1,7 @@
 import type { HostFileOffset } from "../types";
 
+export type FilesystemLayoutScope = "general-purpose" | "product";
+
 /**
  * What an image builder reads off a stat, and nothing else.
  *
@@ -181,7 +183,7 @@ export interface VfsImageFilesystem {
    * optional, and `assertKandeloFilesystemLayout` fails loudly when an
    * implementation does not offer it.
    */
-  layoutViolations?(): string[];
+  layoutViolations?(scope?: FilesystemLayoutScope): string[];
 
   /** The raw free-space primitive. Optional; no image-builder caller reads it. */
   statfs?(path: string): { bfree: number; frsize: number; ffree: number };

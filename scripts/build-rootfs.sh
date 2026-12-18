@@ -318,7 +318,13 @@ esac
     --max-size "$ROOTFS_MAX_SIZE" \
     "${metadata_args[@]}"
 
-"$XTASK" vfs-image check-layout "$OUT"
+layout_args=()
+# Custom package fragments may build small fixtures on the standard tree.
+if [ "$ROOTFS_MANIFEST_PATH" = rootfs.kandelo-manifest ] &&
+   [ "$ROOTFS_PACKAGES" = images/rootfs/packages.kandelo-manifest ]; then
+    layout_args+=(--general-purpose)
+fi
+"$XTASK" vfs-image check-layout ${layout_args[@]+"${layout_args[@]}"} "$OUT"
 
 SIZE=$(wc -c < "$OUT" | tr -d ' ')
 echo "==> Built $OUT ($SIZE bytes)"

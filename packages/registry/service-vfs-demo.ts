@@ -67,7 +67,7 @@ export async function bootDinitServiceVfs(options: BootDinitServiceOptions): Pro
   });
   await host.init();
 
-  const argv = ["/sbin/dinit", "--container", "-p", "/tmp/dinitctl"];
+  const argv = ["/sbin/dinit", "--container", "-p", "/run/kandelo-services/dinitctl"];
   if (options.target) argv.push(options.target);
 
   // WHY: dinit belongs to the imported image. Resolve it through the

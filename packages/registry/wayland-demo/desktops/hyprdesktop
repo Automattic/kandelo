@@ -8,11 +8,21 @@
 # close, +J/K focus, +1..9 workspaces) from the config below. Ctrl remains
 # available to terminal/editor applications; Cmd/Super is not a desktop alias.
 #
-# The socket is fixed at /tmp/wayland-0 (see wldesktop for why /tmp); waiting
-# on it rather than sleeping keeps a slow first boot correct.
+# Wait for the socket in the user's runtime directory before starting clients.
 set -u
 
-SOCKET=/tmp/wayland-0
+uid=$(id -u) || exit 1
+export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$uid}
+if [ "${XDG_RUNTIME_DIR#/}" = "$XDG_RUNTIME_DIR" ] ||
+   [ ! -d "$XDG_RUNTIME_DIR" ] ||
+   [ "$(stat -c %u:%a -- "$XDG_RUNTIME_DIR")" != "$uid:700" ]; then
+    echo "hyprdesktop: expected a private runtime directory at $XDG_RUNTIME_DIR" >&2
+    exit 1
+fi
+case ${WAYLAND_DISPLAY:-wayland-0} in
+    /*) SOCKET=$WAYLAND_DISPLAY ;;
+    *) SOCKET=$XDG_RUNTIME_DIR/${WAYLAND_DISPLAY:-wayland-0} ;;
+esac
 
 WLC_LAYOUT=dwindle \
 WLC_CONFIG=/usr/share/kandelo/hyprland/wlcompositor.conf \

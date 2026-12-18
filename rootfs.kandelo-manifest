@@ -18,16 +18,26 @@
 # either be redundant or actively misleading.
 
 # ── Top-level system directories ───────────────────────────────────
+/boot            d  0755  0  0
 /etc             d  0755  0  0
 /etc/kandelo     d  0755  0  0
+/etc/opt         d  0755  0  0
 /tmp             d  1777  0  0
 /home            d  0755  0  0
 /root            d  0700  0  0
 /srv             d  0755  0  0
 /var             d  0755  0  0
+/var/cache       d  0755  0  0
+/var/lib         d  0755  0  0
+/var/lib/misc    d  0755  0  0
+/var/local       d  0755  0  0
 /var/log         d  0755  0  0
+/var/opt         d  0755  0  0
+/var/spool       d  0755  0  0
 /run             d  0755  0  0
 /run/lock        d  0755  0  0
+/run/user        d  0755  0  0
+/run/user/1000   d  0700  1000 1000
 /var/run         l  0777  0  0  target=/run
 /var/lock        l  0777  0  0  target=/run/lock
 /var/tmp         d  1777  0  0
@@ -43,10 +53,18 @@
 /usr/lib         d  0755  0  0
 /usr/local       d  0755  0  0
 /usr/local/bin   d  0755  0  0
-/usr/local/sbin  d  0755  0  0
+/usr/local/etc   d  0755  0  0
+/usr/local/games d  0755  0  0
+/usr/local/include d 0755 0  0
 /usr/local/lib   d  0755  0  0
+/usr/local/man   d  0755  0  0
+/usr/local/sbin  d  0755  0  0
 /usr/local/share d  0755  0  0
+/usr/local/share/man  d 0755 0 0
+/usr/local/share/misc d 0755 0 0
+/usr/local/src   d  0755  0  0
 /usr/share       d  0755  0  0
+/usr/share/man   d  0755  0  0
 /usr/share/misc  d  0755  0  0
 /usr/libexec     d  0755  0  0
 /usr/libexec/kandelo  d  0755  0  0

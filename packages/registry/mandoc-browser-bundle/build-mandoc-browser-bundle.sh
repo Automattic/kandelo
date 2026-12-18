@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 #
 # Build the browser lazy-archive bundle for mandoc. Reshapes the mandoc
-# package's mandoc.wasm into a root-relative man.zip (bin/mandoc + bin/man
-# symlink + etc/man.conf). Consumers see the bare zip at
+# package's mandoc.wasm and command symlinks into man.zip. Consumers see the bare zip at
 # programs/wasm32/man.zip.
 set -euo pipefail
 

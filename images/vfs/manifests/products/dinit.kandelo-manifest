@@ -11,6 +11,8 @@
 # @section runtime
 /var/log d 0755 chmod=always
 /run d 0755 chmod=always
+# The runtime scratch mount recreates this private directory before Dinit starts.
+/run/kandelo-services d 0700 0 0 chmod=always
 /etc/dinit.d d 0755
 /etc/dinit.d/env f 0644 src=images/vfs/manifests/products/dinit/files/etc/dinit.d/env
 

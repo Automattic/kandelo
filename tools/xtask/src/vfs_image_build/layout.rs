@@ -5,35 +5,41 @@
 //! module runs the same function over the tree Node and browser code compose,
 //! so a build, a test and a browser page cannot disagree about a layout.
 
-use runtime_core::image_policy::{LayoutInspectError, layout_violations};
+use runtime_core::image_policy::{LayoutInspectError, LayoutScope, layout_violations};
 use runtime_core::kandelo_image_fs::{BlockSource, KandeloImageFs, kandelo_image_span};
 use std::path::Path;
 
-const USAGE: &str = "usage: xtask vfs-image check-layout <image>...\n\
+const USAGE: &str = "usage: xtask vfs-image check-layout [--general-purpose] <image>...\n\
 Loads each image as the kernel does and checks it against the Kandelo\n\
 filesystem layout (docs/filesystem-layout.md): no files under /usr/local,\n\
 no world-writable directories in /usr, no command in both /bin and /usr/bin\n\
-(or /sbin and /usr/sbin), and none of the retired nonstandard roots.\n\
+(or /sbin and /usr/sbin), none of the retired nonstandard roots, and a private Dinit\n\
+socket directory when Dinit is installed. --general-purpose also requires the\n\
+system directory skeleton and essential commands.\n\
 Reads names and metadata only; deferred files are never fetched.";
 
 pub fn run(args: &[String]) -> Result<(), String> {
-    if args.is_empty() || args.iter().any(|arg| arg == "--help" || arg.starts_with('-')) {
+    let (scope, paths) = match args.split_first() {
+        Some((option, paths)) if option == "--general-purpose" => (LayoutScope::GeneralPurpose, paths),
+        _ => (LayoutScope::Product, args),
+    };
+    if paths.is_empty() || paths.iter().any(|arg| arg.starts_with('-')) {
         return Err(USAGE.into());
     }
-    for path in args {
+    for path in paths {
         let image = {
             let loaded = super::edit::load_checked(Path::new(path));
             runtime_core::rootfs::reset();
             loaded?
         };
-        check_image(&image, path)?;
+        check_image(&image, path, scope)?;
         println!("FHS layout audit passed: {path}");
     }
     Ok(())
 }
 
 /// Audit an image container's bytes.
-pub(crate) fn check_image(image: &[u8], label: &str) -> Result<(), String> {
+fn check_image(image: &[u8], label: &str, scope: LayoutScope) -> Result<(), String> {
     let (offset, length) = kandelo_image_span(&image)
         .map_err(|error| format!("{label}: inspect image container: {error:?}"))?;
     let body = image
@@ -41,12 +47,16 @@ pub(crate) fn check_image(image: &[u8], label: &str) -> Result<(), String> {
         .ok_or_else(|| format!("{label}: image body is outside the container"))?;
     let fs = KandeloImageFs::mount(body)
         .map_err(|error| format!("{label}: mount image for layout audit: {error:?}"))?;
-    check(&fs, label)
+    check(&fs, label, scope)
 }
 
 /// Audit a mounted image.
-pub(crate) fn check<S: BlockSource>(fs: &KandeloImageFs<S>, label: &str) -> Result<(), String> {
-    let violations = layout_violations(fs).map_err(|LayoutInspectError { path, errno }| {
+pub(crate) fn check<S: BlockSource>(
+    fs: &KandeloImageFs<S>,
+    label: &str,
+    scope: LayoutScope,
+) -> Result<(), String> {
+    let violations = layout_violations(fs, scope).map_err(|LayoutInspectError { path, errno }| {
         format!("{label}: read {path} for layout audit: {errno:?}")
     })?;
     if violations.is_empty() {
@@ -85,6 +95,10 @@ mod tests {
             "/bin d 0755\n/bin/sh f 0755 src=x\n/usr d 0755\n/usr/local d 0755\n/usr/local/bin d 0755\n",
         );
         run(&[clean.display().to_string()]).unwrap();
+        let strict = run(&["--general-purpose".into(), clean.display().to_string()]).unwrap_err();
+        assert!(strict.contains("/boot: expected a directory"));
+        assert!(strict.contains("/bin/kill: expected an executable essential command"));
+        assert!(!strict.contains("/bin/sh: expected an executable essential command"));
 
         let (_bad_dir, bad) = image(
             "/bin d 0755\n/bin/sh f 0755 src=x\n/usr d 0755\n/usr/bin d 0755\n\

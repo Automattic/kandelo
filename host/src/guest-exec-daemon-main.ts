@@ -4,7 +4,7 @@
  * The first guest shim of a container starts it, with only
  * `KANDELO_GUEST_SOCKET` in its environment; everything else comes from the
  * configuration file the image carries (`KANDELO_GUEST_CONFIG`, default
- * `/opt/kandelo/etc/guest-daemon.json`). It boots one machine, then serves
+ * `/etc/opt/kandelo/guest-daemon.json`). It boots one machine, then serves
  * shims on the socket until it is stopped.
  *
  * `--seed` boots the machine and stops it again. Booting creates each
@@ -22,7 +22,7 @@ import { GuestExecDaemon } from "./guest-exec-daemon";
 import { NodeKernelHost } from "./node-kernel-host";
 import { SDK_DRIVER_PROGRAMS } from "./sdk-tool-delegation";
 
-/** `/opt/kandelo/etc/guest-daemon.json`, written when the image is built. */
+/** `/etc/opt/kandelo/guest-daemon.json`, written when the image is built. */
 export interface GuestDaemonConfig {
   /** The guest root image (`.kandelo-disk`). */
   image: string;
@@ -96,7 +96,7 @@ async function main(): Promise<void> {
   // The shebang that starts the daemon can pass only one argument to node.
   setFlagsFromString("--no-lazy");
   const seedOnly = process.argv.includes("--seed");
-  const configPath = process.env.KANDELO_GUEST_CONFIG || "/opt/kandelo/etc/guest-daemon.json";
+  const configPath = process.env.KANDELO_GUEST_CONFIG || "/etc/opt/kandelo/guest-daemon.json";
   const socketPath = process.env.KANDELO_GUEST_SOCKET || "/run/kandelo/guest.sock";
   const config = readConfig(configPath);
   Object.assign(process.env, config.env ?? {});

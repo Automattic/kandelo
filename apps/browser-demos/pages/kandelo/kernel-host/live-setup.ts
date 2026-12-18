@@ -370,7 +370,7 @@ function hostSuppliedInitEnv(): string[] {
  * shared by every dinit machine rather than an argv copied per machine.
  */
 function dinitContainerArgv(target: string): string[] {
-  return ["/sbin/dinit", "--container", "-p", "/tmp/dinitctl", target];
+  return ["/sbin/dinit", "--container", "-p", "/run/kandelo-services/dinitctl", target];
 }
 
 class BootSuperseded extends Error {

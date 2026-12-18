@@ -173,7 +173,7 @@
 /usr/bin/sdiff f 0755 0 0 artifact=programs/wasm32/diffutils/sdiff.wasm package=diffutils lazy_url=binaries/programs/wasm32/diffutils/sdiff.wasm
 
 # toybox
-/usr/bin/dmesg f 0755 0 0 artifact=programs/wasm32/toybox/dmesg.wasm package=toybox lazy_url=binaries/programs/wasm32/toybox/dmesg.wasm
+/bin/dmesg f 0755 0 0 artifact=programs/wasm32/toybox/dmesg.wasm package=toybox lazy_url=binaries/programs/wasm32/toybox/dmesg.wasm
 /usr/bin/logger f 0755 0 0 artifact=programs/wasm32/toybox/logger.wasm package=toybox lazy_url=binaries/programs/wasm32/toybox/logger.wasm
 /bin/ps f 0755 0 0 artifact=programs/wasm32/toybox/ps.wasm package=toybox lazy_url=binaries/programs/wasm32/toybox/ps.wasm
 /usr/bin/pgrep f 0755 0 0 artifact=programs/wasm32/toybox/pgrep.wasm package=toybox lazy_url=binaries/programs/wasm32/toybox/pgrep.wasm
