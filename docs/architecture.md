@@ -1302,9 +1302,9 @@ Steps 2-4 run in the syscall submit module the kernel carries
 (`crates/syscall-submit`), which the host instantiates on the program's
 memory and passes to the program as its `kandelo.syscall-submit.v2` import
 (`.v1` for programs linked before host adapter 64;
-[program extensions](program-extensions.md)). On a kernel with the
-experimental in-thread kernel, the module runs an eligible call there
-instead and skips steps 2-13 ([in-thread kernel](in-thread-kernel.md)).
+[program extensions](program-extensions.md)). With the in-thread kernel,
+which is on by default, the module runs an eligible call there instead and
+skips steps 2-13 ([in-thread kernel](in-thread-kernel.md)).
 wasm64 programs, and programs linked before the extension, run steps 2-4
 in their own glue.
 
@@ -1636,11 +1636,12 @@ nesting rule), so successive expiries of a periodic timerfd shorter than
 4 ms are delivered about 4 ms apart in a browser; the expiration count read
 from the descriptor stays exact.
 
-### In-thread kernel (experimental)
+### In-thread kernel
 
-Kernels built with the `direct-entry` cargo feature (no shipped kernel is)
-let a process Worker run some system calls itself, in its own instance of
-the kernel module on the shared kernel memory, under one kernel lock. A call
+Kernels built with the `direct-entry` cargo feature, a default feature that
+shipped kernels have, let a process Worker run some system calls itself, in
+its own instance of the kernel module on the shared kernel memory, under one
+kernel lock. A call
 it cannot run there uses the channel above unchanged. See
 [In-thread kernel](in-thread-kernel.md).
 

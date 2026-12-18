@@ -551,13 +551,13 @@ case "$suite" in
             deqp-glsl-corpus "$deqp_glsl_corpus"
         KANDELO_DEQP_GLSL_CORPUS="$deqp_glsl_corpus" \
             cargo test --workspace --exclude xtask --target "$HOST_TARGET"
-        # The in-thread kernel (docs/in-thread-kernel.md) is compiled only
-        # with the direct-entry feature, which no shipped kernel enables, so
-        # the workspace run above never builds it. Test its Rust code, build
-        # both Wasm kernel variants in their own target directory (the
-        # ordinary kernel artifact stays untouched) and check each one's lock
-        # with several instances on one memory, and model-check the kernel
-        # lock with loom in its standalone workspace.
+        # The in-thread kernel (docs/in-thread-kernel.md): direct-entry is a
+        # default feature of the kandelo crate, so the workspace run above
+        # tests it, but not with the lock-order checker. Test that, build the
+        # shipped (direct-entry) and debug (lock-order) Wasm kernels in their
+        # own target directory (the ordinary kernel artifact stays untouched),
+        # check each one's lock with several instances on one memory, and
+        # model-check the kernel lock with loom in its standalone workspace.
         cargo test -p runtime-core --lib --target "$HOST_TARGET" \
             --features direct-entry,lock-order
         for features in direct-entry direct-entry,lock-order; do

@@ -457,8 +457,8 @@ export class KernelEntryGate {
     this.#statLeaseFence = fence;
   }
   /**
-   * The in-thread kernel's big kernel lock (experimental `direct-entry`
-   * kernels). Process Workers run some syscalls in their own kernel
+   * The in-thread kernel's big kernel lock (`direct-entry` kernels, the
+   * shipped default). Process Workers run some syscalls in their own kernel
    * instances on the shared kernel memory; every entry this Worker makes
    * must hold the same lock. A whole void ingress holds it, because its
    * exports share ambient state (the bound task) between calls. The lock

@@ -1,7 +1,10 @@
 #![cfg_attr(any(target_arch = "wasm32", target_arch = "wasm64"), no_std)]
 #![cfg_attr(any(target_arch = "wasm32", target_arch = "wasm64"), no_main)]
 #![cfg_attr(target_arch = "wasm64", feature(simd_wasm64))]
-#![cfg_attr(feature = "direct-entry", feature(thread_local, stdarch_wasm_atomic_wait, asm_experimental_arch))]
+#![cfg_attr(
+    all(feature = "direct-entry", target_arch = "wasm32"),
+    feature(thread_local, stdarch_wasm_atomic_wait, asm_experimental_arch)
+)]
 
 extern crate alloc;
 extern crate wasm_posix_shared;

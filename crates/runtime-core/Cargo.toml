@@ -32,7 +32,7 @@ vfs-events = []
 # Diagnostic build: count the shared-mapping quiescence proofs a comparison
 # confirmed (memory.rs `CleanStamp`). Never enabled for a shipped kernel.
 shared-mapping-proof-verify = []
-# Experimental in-thread kernel: syscalls run in the calling process's own
+# In-thread kernel (docs/in-thread-kernel.md): syscalls run in the calling process's own
 # Worker against the shared kernel memory.
 direct-entry = []
 # Debug builds of the in-thread kernel: lockdep-style lock-order checking.

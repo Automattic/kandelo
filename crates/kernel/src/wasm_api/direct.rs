@@ -1,4 +1,4 @@
-//! Experimental in-thread kernel entry (`direct-entry` feature).
+//! In-thread kernel entry (`direct-entry` feature, on in shipped kernels).
 //!
 //! Every process Worker (and each of its thread Workers) instantiates the
 //! kernel module against the one shared kernel memory. The instance gets its
