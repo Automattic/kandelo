@@ -603,6 +603,16 @@ comes before the first use of a string equal to the file's unmapped name
 the string shares the CFI check's copy, which changes the order and names
 of that object's string data and drops the string's DWARF variable.
 
+The plugin makes one deliberate change to the code that ships, because it
+is in every compile. A C program may define `main` with a third parameter,
+the environment, as macOS, Linux and the BSDs accept. On wasm32, clang gives
+`main(void)` and `main(int, char **)` the entry names crt1 calls
+(`__main_void` and `__main_argc_argv`), but a three-parameter `main` keeps
+the name `main`, so crt1 reached libc's adapter for `void main()` and the
+program trapped. For such a `main` the plugin defines a weak
+`__main_argc_argv` that calls it with `environ`, so such programs build
+unchanged. A program that defines its own `__main_argc_argv` keeps it.
+
 The facts carry no build paths when the compile maps them away with
 `-ffile-prefix-map` or `-fmacro-prefix-map`: file names are remapped the
 way `__FILE__` is. Anonymous structs and unions are named by the scope and

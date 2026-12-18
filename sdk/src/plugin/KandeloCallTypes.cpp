@@ -3,8 +3,11 @@
 // (crates/kandelo-cc/src/plugin.rs, docs/sdk-guide.md "Compiler facts").
 //
 // It gives wasm-fork-instrument source-level facts about calls without
-// changing the code that ships (docs/plans/2026-10-02-fork-sinks.md).
+// changing the code that ships (docs/plans/2026-10-02-fork-sinks.md), with
+// one exception, made here because the plugin is in every compile:
 //
+// 0. Pipeline start: a three-parameter main(argc, argv, envp) gets the
+//    __main_argc_argv entry that crt1 calls (MainEnvpPass).
 // 1. Pipeline start (before any optimization): clang has emitted CFI type
 //    tests (-Xclang -fsanitize=cfi-icall plus -fwhole-program-vtables). For
 //    every indirect call guarded by a test, attach the test's type id to the
@@ -69,6 +72,7 @@
 #include "llvm/Demangle/Demangle.h"
 #include "llvm/IR/CFG.h"
 #include "llvm/IR/Constants.h"
+#include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/IntrinsicInst.h"
@@ -287,6 +291,46 @@ std::map<const Module *, std::string> &flowFacts() {
   static std::map<const Module *, std::string> m;
   return m;
 }
+
+// A C program may define main with a third parameter, the environment, as
+// macOS, Linux and the BSDs accept. On wasm32, clang gives main(void) and
+// main(int, char **) the entry names crt1 calls (__main_void and
+// __main_argc_argv), but a three-parameter main keeps the name main. crt1
+// then reached libc's void-main adapter, which calls main with no
+// arguments, and the program trapped on the signature mismatch. Define
+// __main_argc_argv for such a main: call it with environ, the environment
+// those systems pass. The definition is weak, so a program that supplies
+// its own __main_argc_argv keeps it. This is the plugin's one change to the
+// code that ships; it runs before TagPass, so the wrapper's calls get facts.
+struct MainEnvpPass : PassInfoMixin<MainEnvpPass> {
+  PreservedAnalyses run(Module &M, ModuleAnalysisManager &) {
+    Function *Main = M.getFunction("main");
+    if (!Main || Main->isDeclaration() || M.getFunction("__main_argc_argv"))
+      return PreservedAnalyses::all();
+    FunctionType *FT = Main->getFunctionType();
+    if (FT->isVarArg() || FT->getNumParams() != 3 ||
+        !FT->getReturnType()->isIntegerTy(32) ||
+        !FT->getParamType(0)->isIntegerTy(32) ||
+        !FT->getParamType(1)->isPointerTy() ||
+        !FT->getParamType(2)->isPointerTy())
+      return PreservedAnalyses::all();
+    Type *I32 = FT->getReturnType();
+    Type *Ptr = FT->getParamType(1);
+    Function *Entry =
+        Function::Create(FunctionType::get(I32, {I32, Ptr}, false),
+                         GlobalValue::WeakAnyLinkage, "__main_argc_argv", M);
+    // Compile it as main is compiled (target features, optimization level).
+    for (const Attribute &A : Main->getAttributes().getFnAttrs())
+      Entry->addFnAttr(A);
+    Constant *Environ = M.getOrInsertGlobal("environ", Ptr);
+    IRBuilder<> B(BasicBlock::Create(M.getContext(), "entry", Entry));
+    Value *Env = B.CreateLoad(Ptr, Environ, "environ");
+    Value *Ret = B.CreateCall(
+        Main, {Entry->getArg(0), Entry->getArg(1), Env}, "status");
+    B.CreateRet(Ret);
+    return PreservedAnalyses::none();
+  }
+};
 
 struct TagPass : PassInfoMixin<TagPass> {
   PreservedAnalyses run(Module &M, ModuleAnalysisManager &) {
@@ -973,7 +1017,10 @@ struct EmitPass : PassInfoMixin<EmitPass> {
 // half registers them when `-add-plugin kandelo-fncasts` activates it.
 void kandeloRegisterCallTypesPasses(PassBuilder &PB) {
   PB.registerPipelineStartEPCallback(
-      [](ModulePassManager &MPM, OptimizationLevel) { MPM.addPass(TagPass()); });
+      [](ModulePassManager &MPM, OptimizationLevel) {
+        MPM.addPass(MainEnvpPass());
+        MPM.addPass(TagPass());
+      });
   PB.registerOptimizerLastEPCallback(
       [](ModulePassManager &MPM, OptimizationLevel, ThinOrFullLTOPhase) { MPM.addPass(EmitPass()); });
 }
