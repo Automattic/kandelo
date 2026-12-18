@@ -130,19 +130,19 @@
   },
   "devDependencies": {
     "@playwright/test": "^1.66.0",
-    "@types/node": "^26.3.0",
+    "@types/node": "^26.6.11",
     "@typescript/native": "npm:typescript@^7.0.2",
     "esbuild": "^0.28.2",
     "tsup": "^9.0.0",
-    "tsx": "^4.23.12",
+    "tsx": "^4.23.15",
     "typedoc": "^0.28.20",
     "typescript": "npm:@typescript/typescript6@^6.0.2",
-    "vite": "^8.3.2",
-    "vitest": "^5.0.3"
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
   },
   "dependencies": {
-    "@noble/hashes": "2.4.0",
-    "fflate": "^0.8.3",
+    "@noble/hashes": "2.5.0",
+    "fflate": "^0.8.4",
     "fzstd": "^0.1.1",
     "unkernel": "0.3.0-261130-3ef745b"
   }
