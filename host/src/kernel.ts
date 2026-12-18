@@ -100,7 +100,7 @@ interface WasmPosixKernelRuntimeAccess {
    * resource. The kernel ends a group it created by rule, so the owner of
    * the transports learns it here. The listener only detaches host objects. */
   readonly onGroupMemoryDropped: (listener: (resource: bigint) => void) => void;
-  /** Compiled kernel module (experimental in-thread kernel instances). */
+  /** Compiled kernel module (in-thread kernel instances). */
   readonly module: () => WebAssembly.Module | null;
   /** TLS block size and alignment for in-thread instances, or null. */
   readonly directTls: () => { size: number; align: number } | null;
@@ -1642,7 +1642,7 @@ export class WasmPosixKernel {
         this.#kernelEntryGate,
       );
       this.#module = module;
-      // Experimental in-thread kernel (`direct-entry` kernels only): every
+      // In-thread kernel (`direct-entry` kernels, the shipped default): every
       // entry from this Worker takes the big kernel lock that process
       // Workers take in their own kernel instances. Recursive for this
       // Worker, so nested export calls inside one ingress are free of

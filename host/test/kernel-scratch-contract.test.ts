@@ -604,6 +604,169 @@ const reviewedScalarKernelExportCall = (
 });
 
 const reviewedScalarKernelExportCalls: AuditAllowance[] = [
+  // tests/kernel-sync/direct-kernel-check.mjs drives several instances of
+  // the compiled kernel on one shared memory to check the kernel lock: it
+  // takes and releases the lock, reads its holder, poisons it, and reads
+  // the lock word's address for a test observer to wait on. Every call is
+  // scalar in and out; the harness lends no kernel range or scratch.
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::k.kernel_direct_bkl_enter()"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::k.kernel_direct_bkl_exit()"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel.kernel_direct_bkl_enter()", 2),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel.kernel_direct_bkl_exit()"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel2.kernel_direct_bkl_enter()"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel2.kernel_direct_lock_holder()", 2),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel2.kernel_direct_poison_if_holder(pid2 + 1)"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel2.kernel_direct_poison_if_holder(pid2)"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel3.kernel_direct_bkl_addr()"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::proc.kernel_direct_bkl_enter()", 2),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::proc.kernel_direct_poison_if_held(0)"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::proc2.kernel_direct_bkl_enter()"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::proc3.kernel_direct_bkl_enter()"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::proc3.kernel_direct_bkl_exit()"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::unattached.kernel_direct_poison_if_held(0)"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/wasm-types.mjs::selfAttach::kernel-export-direct-use::k.kernel_direct_attach(desc)"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/wasm-types.mjs::selfAttach::kernel-export-direct-use::k.kernel_direct_self_attach(4096, k.__tls_size.value, k.__tls_align.value, pid, pid, pid)"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/wasm-types.mjs::selfAttach::kernel-export-direct-use::k.kernel_direct_thread_stack_top(desc)"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/wasm-types.mjs::selfAttach::kernel-export-direct-use::k.kernel_direct_thread_tls_block(desc)"),
+  // In-thread kernel (direct-entry kernels, the shipped default): calls of
+  // the kernel_direct_* exports, from the kernel Worker and from a process
+  // Worker's own kernel instance.
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::attachDirectKernel::kernel-export-direct-use::(kernel.kernel_direct_poison_if_held as (booting: number) => number)(0)",
+    disposition: "kernel-control",
+    why: "After a trap in this Worker: kernel_direct_poison_if_held (i32)->i32 takes a boot flag (0 here) and poisons the kernel lock if this thread holds it, touching only the lock's atomics; it returns 0 or 1. No pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::attachDirectKernel::kernel-export-direct-use::(kernel.kernel_direct_stat as (w: number) => number)(which)",
+    disposition: "kernel-control",
+    why: "kernel_direct_stat is (i32)->i32: a diagnostic counter selector in, its value out. No pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::attachDirectKernel.first::kernel-export-direct-use::syscall(chan)",
+    disposition: "kernel-control",
+    why: "The attaching call itself. kernel_direct_syscall is (i64)->i32: it takes the program's channel address in its own process memory and returns a DIRECT_* code. Rust reads and writes that channel through this process's bridge32 (bounds-checked in Wasm); no kernel pointer, borrowed range or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::attachDirectKernel.first::kernel-export-direct-use::table.set(0, syscall as unknown as WebAssembly.ExportValue)",
+    disposition: "kernel-control",
+    why: "Stores this Worker's own kernel instance's kernel_direct_syscall export in the trampoline's one-slot table, so later calls go program to kernel with no JavaScript. The program reaches it only through the trampoline's call export, which passes the program's channel address. kernel_direct_syscall is (i64)->i32: it takes the program's channel address in its own process memory and returns a DIRECT_* code. Rust reads and writes that channel through this process's bridge32 (bounds-checked in Wasm); no kernel pointer, borrowed range or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::debugSyscall::kernel-export-direct-use::direct(chan)",
+    disposition: "kernel-control",
+    why: "KANDELO_DIRECT_DEBUG only: the same call through a JavaScript wrapper that counts results. kernel_direct_syscall is (i64)->i32: it takes the program's channel address in its own process memory and returns a DIRECT_* code. Rust reads and writes that channel through this process's bridge32 (bounds-checked in Wasm); no kernel pointer, borrowed range or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateAndAttach::kernel-export-direct-use::(kernel.kernel_direct_attach as (d: number) => number)(desc)",
+    disposition: "kernel-control",
+    why: "Takes the descriptor handle kernel_direct_self_attach returned and makes it this instance's current thread; it returns an i32 status. No other pointer, borrowed range or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateAndAttach::kernel-export-direct-use::(kernel.kernel_direct_poison_if_held as (booting: number) => number)(1)",
+    disposition: "kernel-control",
+    why: "After a failed attach: kernel_direct_poison_if_held (i32)->i32 with the boot flag 1 poisons the kernel lock if the boot owner holds it, touching only the lock's atomics; it returns 0 or 1. No pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateAndAttach::kernel-export-direct-use::(kernel.kernel_direct_self_attach as (s: number, ts: number, ta: number, pid: number, tid: number, owner: number) => number)( directStackBytes(), tlsSize, tlsAlign, pid, tid, owner)",
+    disposition: "kernel-control",
+    why: "kernel_direct_self_attach runs on the boot stack under the boot-area word and takes only scalars: stack bytes, the kernel's TLS size and alignment, pid, tid and the owner generation id. Rust allocates the thread's descriptor and returns its kernel address, or 0 when it refuses the thread. The host treats that address as an opaque handle: it passes it only to kernel_direct_thread_stack_top, kernel_direct_thread_tls_block and kernel_direct_attach on this same instance, and never reads or writes kernel memory through it.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateAndAttach::kernel-export-direct-use::(kernel.kernel_direct_thread_stack_top as (d: number) => number)(desc)",
+    disposition: "kernel-control",
+    why: "Takes the descriptor handle kernel_direct_self_attach returned and returns the top of that descriptor's stack in kernel memory, which Rust allocated. The host stores it only in this instance's own __stack_pointer global; it never reads or writes kernel memory there.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateAndAttach::kernel-export-direct-use::(kernel.kernel_direct_thread_tls_block as (d: number) => number)(desc)",
+    disposition: "kernel-control",
+    why: "Takes the descriptor handle kernel_direct_self_attach returned and returns that descriptor's TLS block in kernel memory, which Rust allocated, or 0. The host passes it only to this instance's own __wasm_init_tls; it never reads or writes kernel memory there.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#armDirectDoorbell.listen::kernel-export-direct-use::takeExited?.()",
+    disposition: "kernel-control",
+    count: 2,
+    why: "kernel_direct_take_exited is ()->i32: it returns the next pid a direct syscall ended, or 0, within the existing kernel entry. No pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#armDirectDoorbellAtInit::kernel-export-direct-use::address()",
+    disposition: "kernel-control",
+    why: "kernel_direct_doorbell_addr is ()->i32: the address of the kernel's static doorbell word. The host only range- and alignment-checks it and waits on that one word (the reviewed #armDirectDoorbell view); it never writes it.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#releaseDirectDescriptorsWithinKernelEntry::kernel-export-direct-use::release?.(owner)",
+    disposition: "kernel-control",
+    why: "kernel_direct_release_owner is (i32)->i32: a Worker generation id in, the count of descriptors Rust freed out, within the existing kernel entry. No pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.directStats::kernel-export-direct-use::stat(4)",
+    disposition: "kernel-control",
+    why: "kernel_direct_stat is (i32)->i32: a diagnostic counter selector in, its value out. No pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.directStats::kernel-export-direct-use::stat(5)",
+    disposition: "kernel-control",
+    why: "kernel_direct_stat is (i32)->i32: a diagnostic counter selector in, its value out. No pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.directStats::kernel-export-direct-use::stat(6)",
+    disposition: "kernel-control",
+    why: "kernel_direct_stat is (i32)->i32: a diagnostic counter selector in, its value out. No pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.directSyscallCounts::kernel-export-direct-use::counts(nr)",
+    disposition: "kernel-control",
+    why: "kernel_direct_syscall_counts is (i32)->i64: a syscall number in, its direct and fallback counts packed in one integer out, within the existing kernel entry. No pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.handleThreadCancel::kernel-export-direct-use::(this.#kernelInstanceForEntry(entry).exports.kernel_direct_cancel_task as ((pid: number, tid: number) => void) | undefined)?.(channel.pid, targetTid)",
+    disposition: "kernel-control",
+    why: "kernel_direct_cancel_task is (i32,i32)->(): a pid and tid in, within the existing kernel entry; Rust marks and wakes that task's descriptor if it sleeps in a direct syscall. No pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel.ts::WasmPosixKernel.constructor::kernel-export-direct-use::this.#directLockHolder?.()",
+    disposition: "kernel-control",
+    why: "kernel_direct_lock_holder is ()->i32: the Worker generation id whose direct thread holds the kernel lock, or 0, read from one atomic without the lock. No pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel.ts::WasmPosixKernel.constructor::kernel-export-direct-use::this.#directPoisonIfHolder?.(owner)",
+    disposition: "kernel-control",
+    why: "kernel_direct_poison_if_holder is (i32)->i32: a Worker generation id in; after that Worker is gone it poisons the kernel lock if the generation held it, touching only the lock's atomics, and returns 0 or 1. No pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel.ts::WasmPosixKernel.init::kernel-export-direct-use::enter()",
+    disposition: "kernel-control",
+    why: "kernel_direct_bkl_enter is ()->(): the kernel Worker takes the kernel lock (recursively) around its own kernel entry. No pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel.ts::WasmPosixKernel.init::kernel-export-direct-use::exit()",
+    disposition: "kernel-control",
+    why: "kernel_direct_bkl_exit is ()->(): the kernel Worker releases one level of the kernel lock at the end of its kernel entry. No pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel.ts::WasmPosixKernel.init::kernel-export-direct-use::lockAddress()",
+    disposition: "kernel-control",
+    why: "kernel_direct_bkl_addr is ()->i32: the address of the kernel lock's state word. The host only range- and alignment-checks it and waits on that one word (the reviewed waitForRelease view); it never writes it.",
+  },
+  {
+    key: "host/src/kernel.ts::WasmPosixKernel.init::kernel-export-direct-use::setInterest(this.#directHostInterest() ? 1 : 0)",
+    disposition: "kernel-control",
+    why: "kernel_direct_set_host_interest is (i32)->(): a boolean, under the kernel lock at the end of the kernel Worker's outermost entry, telling direct entries whether it holds parked requests. No pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel.ts::WasmPosixKernel.init::kernel-export-direct-use::this.#directLockHolder = lockHolder as () => number",
+    disposition: "kernel-control",
+    why: "Keeps kernel_direct_lock_holder, a ()->i32 scalar export, for the reviewed call in the constructor's runtime access.",
+  },
+  {
+    key: "host/src/kernel.ts::WasmPosixKernel.init::kernel-export-direct-use::this.#directPoisonIfHolder = poisonIfHolder as (owner: number) => number",
+    disposition: "kernel-control",
+    why: "Keeps kernel_direct_poison_if_holder, an (i32)->i32 scalar export, for the reviewed call in the constructor's runtime access.",
+  },
+  {
+    key: "host/src/kernel.ts::WasmPosixKernel.init::kernel-export-direct-use::tryEnter()",
+    disposition: "kernel-control",
+    why: "kernel_direct_bkl_try_enter is ()->i32: the kernel Worker tries to take the kernel lock and returns 1 or 0, so it defers an entry instead of blocking its event loop. No pointer or scratch authority crosses the call.",
+  },
   {
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.rootfsResolutionKernel::kernel-export-direct-use::restart(request)",
     disposition: "kernel-control", count: 1,

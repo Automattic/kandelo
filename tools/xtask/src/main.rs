@@ -83,6 +83,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
 
+mod direct_wasm;
 mod khronos_headers;
 mod vfs_image_build;
 mod vfs_image_describe;

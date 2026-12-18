@@ -3637,7 +3637,7 @@ export async function centralizedWorkerMain(
 ): Promise<void> {
   let processHostImportRuntime: ForkHostImportWorkerRuntime | null = null;
   let kernelExitStatus: number | null = null;
-  // Experimental in-thread kernel: kept here so the failure path below can
+  // In-thread kernel: kept here so the failure path below can
   // tell a trap inside kernel code from a guest trap.
   let directKernelForFaults: DirectKernel | null = null;
   const importFailures = processImportFailures(
@@ -3792,7 +3792,7 @@ export async function centralizedWorkerMain(
       },
       grouped?.wait32,
     );
-    // Experimental in-thread kernel, which the submit module below calls.
+    // In-thread kernel, which the submit module below calls.
     // Its entry is the kernel instance's own export, so the call stays
     // inside Wasm.
     const directKernel = grouped ? null : attachDirectKernel(initData.direct, memory, ptrWidth);
@@ -6057,7 +6057,7 @@ export async function centralizedThreadWorkerMain(
   let processDlopenOwner: ProcessAtomicI32 | undefined;
   let pthreadForkLockHeld = false;
   let kernelThreadExitStatus: number | null = null;
-  // Experimental in-thread kernel: this thread's own kernel instance, if it
+  // In-thread kernel: this thread's own kernel instance, if it
   // runs direct syscalls (see the process Worker's `directKernelForFaults`).
   let threadDirectKernel: DirectKernel | null = null;
   // The thread's loader, once it exists: its side-module TLS blocks are

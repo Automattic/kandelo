@@ -1,4 +1,4 @@
-// Experimental in-thread kernel: the process-Worker side.
+// In-thread kernel: the process-Worker side.
 //
 // A process Worker instantiates the kernel module itself, on the kernel's
 // shared memory, installs the stack and TLS block the kernel Worker
@@ -108,7 +108,7 @@ const env = (name: string): string | undefined => (isNode ? process.env[name] : 
 /**
  * The submit module's in-thread kernel entry for a Worker that may
  * run direct syscalls. Returns null (the program keeps the channel path) for
- * configurations the prototype does not serve: wasm64 processes and grouped
+ * configurations the in-thread kernel does not serve: wasm64 processes and grouped
  * address spaces.
  *
  * Nothing is instantiated until the process makes its Nth eligible syscall
