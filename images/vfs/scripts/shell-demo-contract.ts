@@ -1,4 +1,4 @@
-/** The shell demo's checked-in profile, launch and selection contracts. */
+/** The shell demo's profile, launch and selection contracts, checked on the composed document. */
 import { lstatSync, readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
@@ -6,12 +6,11 @@ import {
   MAX_KANDELO_DEMO_CONFIG_BYTES,
   parseKandeloDemoConfig,
   resolveDemoInit,
+  resolveDemoRequires,
   resolveDemoRuntime,
   validateKandeloDemoConfig,
-  type KandeloDemoConfig,
 } from "../../../web-libs/kandelo-session/src/demo-config";
 import {
-  filterDemoConfigForSelection,
   partialShellSelection,
   readShellContractPackageNames,
   requireProfileRequirementsDeclared,
@@ -40,19 +39,6 @@ export function decodeUtf8(bytes: Uint8Array, label: string): string {
   } catch (error) {
     throw new Error(`${label} must contain valid UTF-8`, { cause: error });
   }
-}
-
-function loadDemoConfig(path: string, label: string): KandeloDemoConfig {
-  const bytes = readRegularInput(path, "demo config");
-  if (bytes.byteLength > MAX_KANDELO_DEMO_CONFIG_BYTES) {
-    throw new Error(`${label} exceeds ${MAX_KANDELO_DEMO_CONFIG_BYTES} bytes`);
-  }
-  const config = parseKandeloDemoConfig(decodeUtf8(bytes, label));
-  if (config === null) {
-    throw new Error(`${label} has an unsupported version`);
-  }
-  validateKandeloDemoConfig(config);
-  return config;
 }
 
 const SOURCE_ROOTFS_DEMO_COMMANDS = {
@@ -130,112 +116,88 @@ const SOURCE_ROOTFS_DEMO_COMMANDS = {
   },
 } as const;
 
-/** Compose the base profile data and the shell overlay for independent validation. */
-export function composeSourceRootfsDemoConfig(
-  basePath: string,
+/**
+ * Check the demo document a shell image carries against the browser's demo
+ * contract and the shell's own profile pins.
+ *
+ * `xtask vfs-image build-shell` composes the document from the shell's
+ * tracked base and profile overlay (tools/xtask/src/vfs_image_build/
+ * shell_demo.rs), refusing overlay drift and filtering profiles to the
+ * selection. This checks what it composed.
+ *
+ * WHY TypeScript: the checks read the document through the browser's own
+ * validator and resolvers (`web-libs/kandelo-session`), so the build and
+ * the browser judge it with one implementation. Removal condition: the demo
+ * contract moves to Rust.
+ *
+ * Returns the profiles the image carries.
+ */
+export function checkShellDemoConfig(
+  bytes: Uint8Array,
+  selection: ShellSelection,
   profileOverlayPath: string,
-): Uint8Array {
-  const base = loadDemoConfig(basePath, "base demo config");
-  const overlay = loadDemoConfig(
-    profileOverlayPath,
+): string[] {
+  if (bytes.byteLength > MAX_KANDELO_DEMO_CONFIG_BYTES) {
+    throw new Error(`shell demo config exceeds ${MAX_KANDELO_DEMO_CONFIG_BYTES} bytes`);
+  }
+  const config = parseKandeloDemoConfig(decodeUtf8(bytes, "shell demo config"));
+  if (config === null) throw new Error("shell demo config has an unsupported version");
+  validateKandeloDemoConfig(config);
+  requireProfileRequirementsDeclared(config, readShellContractPackageNames());
+
+  // The overlay holds exactly the image-owned profiles, each of which has a
+  // launch command pinned below.
+  const overlay = JSON.parse(decodeUtf8(
+    readRegularInput(profileOverlayPath, "source-rootfs demo profile overlay"),
     "source-rootfs demo profile overlay",
-  );
-  // Composition merges `profiles` and takes every other top-level field
-  // verbatim from the base, so anything else the overlay declares is silently
-  // discarded. Reject by ALLOW-LIST rather than by naming the block keys: an
-  // enumeration of known blocks rots the moment KandeloDemoConfig grows a key
-  // (it already missed `identity`, `runtime`, `init`, `web`, `display`, and
-  // `defaultProfile`), and a rotted guard is worse than none because it reads
-  // as protection.
-  const strayOverlayKeys = Object.keys(overlay)
-    .filter((key) => key !== "version" && key !== "profiles")
-    .sort();
-  if (strayOverlayKeys.length > 0) {
-    throw new Error(
-      "source-rootfs demo profile overlay must contain only named profiles, "
-        + `but declares: ${strayOverlayKeys.join(", ")}`,
-    );
-  }
-  const baseProfiles = base.profiles ?? {};
-  const overlayProfiles = overlay.profiles ?? {};
-  if (Object.keys(overlayProfiles).length === 0) {
-    throw new Error("source-rootfs demo profile overlay has no profiles");
-  }
+  )) as { profiles?: Record<string, unknown> };
   const expectedProfileIds = Object.keys(SOURCE_ROOTFS_DEMO_COMMANDS).sort();
-  const actualProfileIds = Object.keys(overlayProfiles).sort();
-  if (
-    actualProfileIds.length !== expectedProfileIds.length ||
-    actualProfileIds.some(
-      (profileId, index) => profileId !== expectedProfileIds[index],
-    )
-  ) {
+  const overlayProfileIds = Object.keys(overlay.profiles ?? {}).sort();
+  if (!isDeepStrictEqual(overlayProfileIds, expectedProfileIds)) {
     throw new Error(
       "source-rootfs demo profile overlay must contain exactly the " +
         `image-owned profiles: ${expectedProfileIds.join(", ")}`,
     );
   }
+
+  const included = Object.keys(config.profiles ?? {});
+  const present = new Set(included);
+  if (selection.kind === "canonical") {
+    for (const id of [...expectedProfileIds, ...SOURCE_ROOTFS_KMS_PROFILES]) {
+      if (!present.has(id)) throw new Error(`shell demo config has no ${id} profile`);
+    }
+  } else {
+    for (const id of included) {
+      const missing = resolveDemoRequires(config, id).filter((pkg) => !selection.packages.has(pkg));
+      if (missing.length) {
+        throw new Error(`partial shell keeps profile ${id} without ${missing.join(", ")}`);
+      }
+    }
+  }
   for (const [id, expected] of Object.entries(SOURCE_ROOTFS_DEMO_COMMANDS)) {
-    if ("memoryGroup" in expected && resolveDemoRuntime(overlay, id).memoryGroup === undefined) {
+    if (present.has(id) && "memoryGroup" in expected && resolveDemoRuntime(config, id).memoryGroup === undefined) {
       throw new Error(`source-rootfs profile ${id} must declare its memory group`);
     }
   }
-  const composedProfiles = { ...baseProfiles };
-  for (const profileId of Object.keys(overlayProfiles)) {
-    if (Object.hasOwn(baseProfiles, profileId)) {
-      // WHY: a package-owned base may already carry these profiles. Accept
-      // only an exact structural match so the overlay can neither override nor
-      // silently drift from the shared product contract.
-      if (
-        !isDeepStrictEqual(baseProfiles[profileId], overlayProfiles[profileId])
-      ) {
-        throw new Error(
-          `source-rootfs demo profile overlay drifts from base profile ${profileId}`,
-        );
-      }
-      continue;
-    }
-    const overlayProfile = overlayProfiles[profileId];
-    if (overlayProfile === undefined) {
-      throw new Error(
-        `source-rootfs demo profile overlay omits profile ${profileId}`,
-      );
-    }
-    composedProfiles[profileId] = overlayProfile;
-  }
-  const composed: KandeloDemoConfig = {
-    ...base,
-    profiles: composedProfiles,
-  };
-  validateKandeloDemoConfig(composed);
-  // The other direction: a profile that draws on the KMS display must be
-  // pinned too, so a later edit that drops its feature is caught (Task 9
-  // review M7). Adding a KMS computer means adding it to the list.
+  // A profile that draws on the KMS display must be pinned, so a later edit
+  // that drops its feature is caught (Task 9 review M7). Adding a KMS
+  // computer means adding it to the list.
   const pinned = new Set<string>(SOURCE_ROOTFS_KMS_PROFILES);
-  for (const id of Object.keys(composed.profiles ?? {})) {
-    if (resolveDemoRuntime(composed, id).features.includes("kms") && !pinned.has(id)) {
+  for (const id of included) {
+    if (resolveDemoRuntime(config, id).features.includes("kms") && !pinned.has(id)) {
       throw new Error(`source-rootfs profile ${id} draws on the KMS display but is not in `
         + `SOURCE_ROOTFS_KMS_PROFILES; pin it there`);
     }
   }
   for (const id of SOURCE_ROOTFS_KMS_PROFILES) {
-    if (composed.profiles?.[id] === undefined) {
-      throw new Error(`source-rootfs demo config has no ${id} profile, a KMS computer`);
-    }
-    const runtime = resolveDemoRuntime(composed, id);
+    if (!present.has(id)) continue;
+    const runtime = resolveDemoRuntime(config, id);
     if (!runtime.features.includes("kms") || !isDeepStrictEqual(runtime.memoryGroup, SOURCE_ROOTFS_DISPLAY_MEMORY_GROUP)) {
       throw new Error(`source-rootfs profile ${id} must draw on the KMS display in the image's display group `
         + `(the kms feature and memoryGroup ${JSON.stringify(SOURCE_ROOTFS_DISPLAY_MEMORY_GROUP)})`);
     }
   }
-  const bytes = new TextEncoder().encode(
-    `${JSON.stringify(composed, null, 2)}\n`,
-  );
-  if (bytes.byteLength > MAX_KANDELO_DEMO_CONFIG_BYTES) {
-    throw new Error(
-      `composed demo config exceeds ${MAX_KANDELO_DEMO_CONFIG_BYTES} bytes`,
-    );
-  }
-  return bytes;
+  return included;
 }
 
 /**
@@ -267,30 +229,6 @@ export const SOURCE_ROOTFS_DISPLAY_MEMORY_GROUP = { name: "display", memory: "51
 export const SOURCE_ROOTFS_KMS_PROFILES = [
   "freeciv", "modeset", "scummvm", "sdl2", "love", "raylib", "ffplay", "ffmpeg-video", "cage", "sway", "sway-sfwbar",
 ] as const;
-
-/**
- * The composed demo config filtered to `selection`, as the bytes to bake.
- *
- * Every profile's `requires` is first checked against the shell contract, so
- * a requirement can never name a package the shell does not have. The
- * canonical selection bakes exactly the composed bytes.
- */
-export function selectDemoConfig(
-  composed: Uint8Array,
-  selection: ShellSelection,
-): { bytes: Uint8Array; included: string[] } {
-  const config = parseKandeloDemoConfig(decodeUtf8(composed, "composed demo config"));
-  if (config === null) throw new Error("composed demo config has an unsupported version");
-  requireProfileRequirementsDeclared(config, readShellContractPackageNames());
-  const filtered = filterDemoConfigForSelection(config, selection);
-  if (selection.kind === "canonical") {
-    return { bytes: composed, included: filtered.included };
-  }
-  return {
-    bytes: new TextEncoder().encode(`${JSON.stringify(filtered.config, null, 2)}\n`),
-    included: filtered.included,
-  };
-}
 
 export function requireOwnedDemoCommands(
   fs: VfsImageFilesystem,

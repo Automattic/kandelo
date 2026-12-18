@@ -19,9 +19,8 @@ import {
   assertVfsImageFitsProfile,
   declaredVfsMaxByteLength,
 } from "../web-libs/kandelo-session/src/vfs-capacity";
-import {
-  composeSourceRootfsDemoConfig,
-} from "../images/vfs/scripts/shell-demo-contract";
+import { checkShellDemoConfig } from "../images/vfs/scripts/shell-demo-contract";
+import { CANONICAL_SHELL_SELECTION } from "../images/vfs/scripts/shell-selection";
 
 const {
   imagePath,
@@ -97,10 +96,11 @@ if (
 ) {
   throw new Error("source-rootfs shell does not preserve its login session contract");
 }
-expectExactBytes(
+// The shell build composes the demo document; check what it composed.
+checkShellDemoConfig(
   readVfsFile(fs, KANDELO_DEMO_CONFIG_PATH),
-  composeSourceRootfsDemoConfig(demoConfigPath, demoProfileOverlayPath),
-  KANDELO_DEMO_CONFIG_PATH,
+  CANONICAL_SHELL_SELECTION,
+  demoProfileOverlayPath,
 );
 
 const binBash = fs.stat("/bin/bash");

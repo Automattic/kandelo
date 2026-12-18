@@ -5,9 +5,9 @@
  * (images/vfs/manifests/shell) declares.
  * A PARTIAL shell — built by `./run.sh partial` so a developer can iterate on
  * a few packages without building the whole shell — carries the rootfs base
- * plus the packages they named. The composer asks this module, step by step,
- * whether a package's files belong in the image, and filters the image's
- * activities to the ones whose packages are present.
+ * plus the packages they named. `xtask vfs-image build-shell` composes it and
+ * filters its activities to the ones whose packages are present; this module
+ * answers the shell audit's questions about the selection.
  *
  * WHY an explicit canonical variant rather than "a partial selection that
  * happens to list everything": the canonical composer's completeness checks
@@ -21,7 +21,6 @@ import {
 } from "../../../packages/registry/shell/source-rootfs-shell-dependency-contract.mjs";
 import {
   resolveDemoRequires,
-  validateKandeloDemoConfig,
   type KandeloDemoConfig,
 } from "../../../web-libs/kandelo-session/src/demo-config";
 
@@ -40,57 +39,6 @@ export function partialShellSelection(packages: Iterable<string>): ShellSelectio
 /** Whether `pkg`'s files belong in an image composed for `selection`. */
 export function selectionIncludes(selection: ShellSelection, pkg: string): boolean {
   return selection.kind === "canonical" ? canonicalPackageNames.has(pkg) : selection.packages.has(pkg);
-}
-
-/** A profile left out of a partial image, and the packages it lacked. */
-export interface ExcludedProfile {
-  profile: string;
-  missing: string[];
-}
-
-export interface FilteredDemoConfig {
-  config: KandeloDemoConfig;
-  included: string[];
-  excluded: ExcludedProfile[];
-}
-
-/**
- * Keep only the profiles whose `requires` packages are all selected.
- *
- * A profile missing a package is left out of the image entirely: an image
- * must not list an activity it cannot run. The canonical selection keeps the
- * config unchanged.
- */
-export function filterDemoConfigForSelection(
-  config: KandeloDemoConfig,
-  selection: ShellSelection,
-): FilteredDemoConfig {
-  const profiles = config.profiles ?? {};
-  if (selection.kind === "canonical") {
-    return { config, included: Object.keys(profiles), excluded: [] };
-  }
-  const kept: Record<string, NonNullable<KandeloDemoConfig["profiles"]>[string]> = {};
-  const included: string[] = [];
-  const excluded: ExcludedProfile[] = [];
-  for (const [profileId, profile] of Object.entries(profiles)) {
-    const missing = resolveDemoRequires(config, profileId)
-      .filter((pkg) => !selection.packages.has(pkg));
-    if (missing.length === 0) {
-      kept[profileId] = profile;
-      included.push(profileId);
-    } else {
-      excluded.push({ profile: profileId, missing });
-    }
-  }
-  const filtered: KandeloDemoConfig = { ...config, profiles: kept };
-  if (config.defaultProfile !== undefined && !Object.hasOwn(kept, config.defaultProfile)) {
-    throw new Error(
-      `partial shell dropped the default profile ${config.defaultProfile}; ` +
-        "it must not require anything beyond the base",
-    );
-  }
-  validateKandeloDemoConfig(filtered);
-  return { config: filtered, included, excluded };
 }
 
 /** Every direct package in the validated shell recipe. */

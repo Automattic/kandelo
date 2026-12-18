@@ -54,8 +54,8 @@ function parseTracked(source: string, label: string): KandeloDemoConfig {
 }
 
 /**
- * Mirror of `composeSourceRootfsDemoConfig`
- * (images/vfs/scripts/build-source-rootfs-shell-image.ts): the shell image is
+ * Mirror of the shell build's demo composition
+ * (tools/xtask/src/vfs_image_build/shell_demo.rs): the shell image is
  * the one COMPOSED image, so no single tracked file's bytes are its
  * `/etc/kandelo/demo.json`. The property that holds instead is deterministic
  * re-derivation — the overlay may only declare `version` and `profiles`, and
