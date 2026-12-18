@@ -142,28 +142,6 @@ if ! grep -q '^#define HAVE_PSELECT 1' src/config.h; then
     exit 1
 fi
 
-# --- Provide __main_argc_argv ---
-# Clang for wasm32 renames `int main(int, char **)` to __main_argc_argv,
-# which the CRT calls. make's main takes envp as a third argument, which
-# clang does not rename, so give the CRT the 2-arg entry point and pass
-# environ as envp, as the C runtime does on other POSIX systems.
-cat > kandelo-main.c <<'EOF'
-extern int main(int argc, char **argv, char **envp);
-extern char **environ;
-int __main_argc_argv(int argc, char **argv) {
-    return main(argc, argv, environ);
-}
-EOF
-wasm32posix-cc -c kandelo-main.c -o kandelo-main.o
-if ! grep -q 'kandelo-main\.o' Makefile; then
-    sed -i.bak 's|^LIBS = \(.*\)$|LIBS = \1 kandelo-main.o|' Makefile
-    rm -f Makefile.bak
-    if ! grep -q '^LIBS = .*kandelo-main\.o' Makefile; then
-        echo "ERROR: failed to add kandelo-main.o to make's LIBS" >&2
-        exit 1
-    fi
-fi
-
 # --- Build ---
 echo "==> Building make..."
 make -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)" 2>&1 | tail -30

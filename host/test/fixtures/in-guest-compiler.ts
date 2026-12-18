@@ -29,6 +29,16 @@ export const guestCompilerCases = [
     source: '#include <stdio.h>\nvoid main(void) { puts("guest void main OK"); }\n',
   },
   {
+    // A third parameter, the environment, as macOS, Linux and the BSDs accept.
+    name: "envp-main",
+    compiler: "cc",
+    extension: "c",
+    args: " kandelo",
+    exitCode: 29,
+    output: "guest envp main OK",
+    source: '#include <stdio.h>\n#include <string.h>\nextern char **environ;\nint main(int argc, char **argv, char **envp) { if (argc != 2 || strcmp(argv[1], "kandelo") || envp != environ) return 9; puts("guest envp main OK"); return 29; }\n',
+  },
+  {
     name: "mmap-writeback",
     compiler: "cc",
     extension: "c",
