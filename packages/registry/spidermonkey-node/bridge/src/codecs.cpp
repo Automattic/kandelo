@@ -263,6 +263,31 @@ static Frame& Current(Isolate* isolate) {
 namespace {void CheckNativePrimitiveAccess(Frame&);JSObject* NativePrimitiveRealm(Frame&);}
 static void CaptureNativeException(State&);
 static void CompleteNativeApiException(State&,bool);
+static bool CanReplacePendingException(JSContext* cx) {
+  return cx->exceptionStatus() == JS::ExceptionStatus::Throwing &&
+         !cx->isNativeExecutionTerminating() && !cx->isPropagatingForcedReturn();
+}
+
+// Native code can construct a replacement for an ordinary pending exception.
+// Restore the original failure unless the operation raises a new one.
+class NativeErrorConstruction {
+ public:
+  explicit NativeErrorConstruction(JSContext* cx) : cx_(cx) {
+    if (CanReplacePendingException(cx)) saved_.emplace(cx);
+  }
+
+  ~NativeErrorConstruction() {
+    if (saved_ &&
+        (cx_->isNativeExecutionTerminating() || cx_->isPropagatingForcedReturn())) {
+      saved_->drop();
+    }
+  }
+
+ private:
+  JSContext* cx_;
+  std::optional<JS::AutoSaveExceptionState> saved_;
+};
+
 // A JavaScript call can reenter native code. Only the handler at the returning
 // API depth may catch its failure; an outer native handler must let intervening
 // JavaScript catch/finally blocks run first.
@@ -635,8 +660,13 @@ Local<Context> Isolate::GetCurrentContext() {
   if(!global)return {};return frame.OwnContext(global);
 }
 void Isolate::ThrowException(Local<Value> value) {
-  auto& f = Current(this);
-  if (!value.IsEmpty() && !JS_IsExceptionPending(f.cx)) JS_SetPendingException(f.cx, Input(value));
+  auto* cx = Current(this).cx;
+  if (value.IsEmpty()) return;
+  if (JS_IsExceptionPending(cx)) {
+    if (!CanReplacePendingException(cx)) return;
+    JS_ClearPendingException(cx);
+  }
+  JS_SetPendingException(cx, Input(value));
 }
 bool Isolate::HasPendingException(){
   auto state=owner.lock();CHECK(state&&state->cx==js::TlsContext.get());state->AssertForeground();
@@ -661,7 +691,9 @@ static Local<Value> Error(Isolate* isolate, JSExnType type, const char* code, st
 }
 static Local<Value> IntrinsicError(Local<String> input,Local<Value> options,JSExnType kind) {
   NativeNoScriptEntry nativeEntry(*Frame::current);if(nativeEntry.Terminated())return {};
-  auto& f=*Frame::current;if(JS_IsExceptionPending(f.cx))return {};
+  auto& f = *Frame::current;
+  NativeErrorConstruction errorConstruction(f.cx);
+  if (JS_IsExceptionPending(f.cx)) return {};
   StressCollection(f);
   // Keep the original constructor factory's cause access and stack/location
   // ordering. No replaceable global Error binding or automatic checkpoint runs.
@@ -690,7 +722,11 @@ Local<Value> Exception::ReferenceError(Local<String> input,Local<Value> options)
 Local<Value> Exception::TypeError(Local<String> input,Local<Value> options) { return IntrinsicError(input,options,JSEXN_TYPEERR); }
 Local<Value> Exception::SyntaxError(Local<String> input,Local<Value> options) { return IntrinsicError(input,options,JSEXN_SYNTAXERR); }
 MaybeLocal<Object> Value::ToObject(Local<Context> context) {
-  auto& f=Current(context->isolate);NativeEntry nativeEntry(f,context);if(nativeEntry.Terminated())return {};if(JS_IsExceptionPending(f.cx))return {};
+  auto& f = Current(context->isolate);
+  NativeEntry nativeEntry(f, context);
+  if (nativeEntry.Terminated()) return {};
+  NativeErrorConstruction errorConstruction(f.cx);
+  if (JS_IsExceptionPending(f.cx)) return {};
   Context::Scope home(context);JS::RootedValue value(f.cx,cell().value);
   if(!JS_WrapValue(f.cx,&value))return {};
   JS::RootedObject object(f.cx,JS::ToObject(f.cx,value));if(!object)return {};
@@ -730,7 +766,11 @@ MaybeLocal<String> JSON::Stringify(Local<Context> context,Local<Value> input) {
   if(!text)return {};JS::RootedValue result(frame.cx,JS::StringValue(text));return frame.Own<String>(result);
 }
 Maybe<bool> Object::Set(Local<Context> context, Local<Value> property, Local<Value> input) {
-  auto& f = Current(context->isolate);NativeEntry nativeEntry(f,context);if(nativeEntry.Terminated())return {}; if (JS_IsExceptionPending(f.cx)) return {};
+  auto& f = Current(context->isolate);
+  NativeEntry nativeEntry(f, context);
+  if (nativeEntry.Terminated()) return {};
+  NativeErrorConstruction errorConstruction(f.cx);
+  if (JS_IsExceptionPending(f.cx)) return {};
   Context::Scope home(context);
   JS::RootedObject object(f.cx, &cell().value.toObject()); JS::RootedId id(f.cx);
   JS::RootedValue name(f.cx, Input(property)), value(f.cx, Input(input));
@@ -830,7 +870,9 @@ Local<String> String::Concat(Isolate* isolate, Local<String> left, Local<String>
   JS::RootedValue value(f.cx, JS::StringValue(string)); return f.Own<String>(value);
 }
 MaybeLocal<String> String::NewFromOneByte(Isolate* isolate, const uint8_t* bytes, NewStringType type, int length) {
-  auto& f = Current(isolate); if (JS_IsExceptionPending(f.cx)) return {};
+  auto& f = Current(isolate);
+  NativeErrorConstruction errorConstruction(f.cx);
+  if (JS_IsExceptionPending(f.cx)) return {};
   JS::RootedObject global(f.cx,NativePrimitiveRealm(f));if(!global)return {};
   JSAutoRealm home(f.cx,global);
   StressCollection(f);
@@ -839,7 +881,9 @@ MaybeLocal<String> String::NewFromOneByte(Isolate* isolate, const uint8_t* bytes
   JS::RootedValue value(f.cx, JS::StringValue(string)); return f.Own<String>(value);
 }
 MaybeLocal<String> String::NewFromTwoByte(Isolate* isolate, const uint16_t* bytes, NewStringType type, int length) {
-  auto& f = Current(isolate); if (JS_IsExceptionPending(f.cx)) return {};
+  auto& f = Current(isolate);
+  NativeErrorConstruction errorConstruction(f.cx);
+  if (JS_IsExceptionPending(f.cx)) return {};
   JS::RootedObject global(f.cx,NativePrimitiveRealm(f));if(!global)return {};
   JSAutoRealm home(f.cx,global);
   StressCollection(f);
@@ -848,7 +892,9 @@ MaybeLocal<String> String::NewFromTwoByte(Isolate* isolate, const uint16_t* byte
   JS::RootedValue value(f.cx, JS::StringValue(string)); return f.Own<String>(value);
 }
 MaybeLocal<String> String::NewFromUtf8(Isolate* isolate, const char* bytes, NewStringType type, int length) {
-  auto& f = Current(isolate); if (JS_IsExceptionPending(f.cx)) return {};
+  auto& f = Current(isolate);
+  NativeErrorConstruction errorConstruction(f.cx);
+  if (JS_IsExceptionPending(f.cx)) return {};
   CHECK_GE(length,-1);
   if(length==-1){const size_t count=std::strlen(bytes);CHECK_LE(count,size_t(INT_MAX));length=int(count);}
   JS::RootedObject global(f.cx,NativePrimitiveRealm(f));if(!global)return {};
