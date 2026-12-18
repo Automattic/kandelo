@@ -347,6 +347,7 @@ host/test/login.test.ts	prepared-product
 host/test/long-timeout.test.ts	source-only
 host/test/love-audio.test.ts	prepared-product
 host/test/lseek-invalid-guest.test.ts	prepared-product
+host/test/main-envp.test.ts	prepared-product
 host/test/main-worker-absence.test.ts	source-only
 host/test/main-worker-fence-identity.test.ts	source-only
 host/test/mako-smoke.test.ts	prepared-product
