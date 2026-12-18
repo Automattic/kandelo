@@ -167,7 +167,7 @@ import {
   ForkProcessContinuationCoordinator,
   type ForkBorrowedReplayWorkspaceRequirements,
 } from "./fork-process-continuation";
-import { forkResumeTargetsFromInstance } from "./fork-resume-catalog";
+import { forkResumeSourceFromInstance } from "./fork-resume-catalog";
 import {
   ForkExternrefTokenCache,
   ForkExternrefTokenRecipeProvider,
@@ -1097,7 +1097,7 @@ function createProcessDylinkActivationOwner(
           });
           options.coordinator.registerActivation(
             registration,
-            forkResumeTargetsFromInstance(request.module, instance),
+            forkResumeSourceFromInstance(request.module, instance),
           );
           registered = true;
           prepared = false;
@@ -4727,7 +4727,7 @@ export async function centralizedWorkerMain(
       });
       processContinuation.registerActivation(
         mainRegistration,
-        forkResumeTargetsFromInstance(module, instance),
+        forkResumeSourceFromInstance(module, instance),
       );
       importedStatePlanner?.registerInstance(0, instance);
       if (initData.isForkChild) {
@@ -6717,7 +6717,7 @@ export async function centralizedThreadWorkerMain(
           templateId: threadTemplateId,
           exceptionProvider: threadExceptionProvider,
         }),
-        forkResumeTargetsFromInstance(module, instance),
+        forkResumeSourceFromInstance(module, instance),
       );
       try {
         // The pthread bootstrap consumes passive element segments, so static

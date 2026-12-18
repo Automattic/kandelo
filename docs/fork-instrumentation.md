@@ -1306,8 +1306,13 @@ call paid for it, whether or not the program forked.
 Resume slots are process-wide. A transport in one module may resume a thunk
 another module exported, so the host mirrors each activation's thunks into
 every activation's exported table at the same slot. The resume table is not
-guest state: it is outside table tracking and module-state capture, and each
-fresh Worker fills it from the resume catalogs. Programs instrumented before
+guest state: it is outside table tracking and module-state capture. Each
+fresh Worker reserves slots from the resume catalogs and fills a slot when
+replay first selects its function, before the peek returns it. Reading a
+funcref out of a table makes the engine create a JavaScript function, and V8
+gives each one an entry in a dispatch table that the whole embedding process
+shares, so filling every slot of a large program in every Worker exhausted
+that table. Programs instrumented before
 this interface import the `env` tables and peek instead, and both hosts
 still run them; a module never mixes the two forms.
 
@@ -2462,11 +2467,16 @@ representation is selected by value class:
 
 - scalar locals, parameters, arguments, and carryovers use the linked frame;
 - `funcref` values use an activation-scoped immutable function catalog.
-  Each registry snapshots the instrumenter's fixed function ordinals on
-  activation registration. Fork capture, replay, peer-table checkpoints and
-  short table patches share that snapshot. Registration and removal require
-  an idle registry. The inverse index is built on the first non-null encode
-  after a membership change. Unregister and clear release the snapshots.
+  Each registry keeps each activation's catalog table, indexed by the
+  instrumenter's fixed function ordinals, from activation registration.
+  Fork capture, replay, peer-table checkpoints and short table patches
+  share those tables. Replay reads one entry when it decodes it. The
+  inverse index, which reads every entry, is built on the first non-null
+  encode after a membership change, so only a Worker that captures or
+  journals pays for it: reading an entry makes the engine create a
+  JavaScript function, and V8 gives each one an entry in a dispatch table
+  that the whole embedding process shares. Registration and removal
+  require an idle registry. Unregister and clear release the tables.
   [Fork catalog measurement](measurements/2026-11-26-fork-function-catalog.md)
 - static references use the fresh instance's static-root catalog;
 - concrete and abstract GC references use versioned typed struct/array/i31

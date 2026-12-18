@@ -15,7 +15,7 @@ import {
   ForkModuleStateArena,
 } from "../src/fork-module-state";
 import { ForkProcessContinuationCoordinator } from "../src/fork-process-continuation";
-import { forkResumeTargetsFromInstance } from "../src/fork-resume-catalog";
+import { forkResumeSourceFromInstance } from "../src/fork-resume-catalog";
 import {
   createForkUnwindTag,
   FORK_UNWIND_TAG_IMPORT_NAME,
@@ -124,7 +124,7 @@ export class SingleActivationForkRuntime {
         templateId: computeForkModuleTemplateIdSync(this.options.moduleBytes),
         exceptionProvider: this.exceptionProvider,
       }),
-      forkResumeTargetsFromInstance(this.options.module, instance),
+      forkResumeSourceFromInstance(this.options.module, instance),
     );
     if (options.bootstrap ?? true) this.registry.bootstrapActivation(0);
   }
