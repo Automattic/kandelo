@@ -2707,8 +2707,8 @@ completeness check unchanged; with one it holds the image to that
 selection: every file a selected package owns is present, every file an
 unselected package owns is absent. The image's metadata records the
 selection (`partialSelection`), and
-`images/vfs/scripts/describe-partial-image.ts` reads the selection and
-activities back from the built image for `partial.json`.
+`xtask partial-image` reads the selection and activities back from the
+built image for `partial.json`.
 
 Because the narrowed `shell` recipe and every image built on it have their
 own cache keys, they sit in the shared on-disk cache beside the canonical
