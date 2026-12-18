@@ -190,3 +190,35 @@ fn observer_cannot_strand_a_contender() {
         observer.join().unwrap();
     });
 }
+
+/// The kernel Worker marks a held lock contended before it waits on the lock
+/// word (`prepare_to_observe`, `kernel_direct_bkl_prepare_wait`), so the
+/// holder's release wakes it with no timeout, while a real contender still
+/// gets the lock. Nothing wakes the observer here except the release: a lost
+/// wake is a deadlock loom reports.
+#[test]
+fn marked_observer_is_woken_by_the_release() {
+    bounded(3).check(|| {
+        let lock = Arc::new(KernelLock::new());
+        lock.acquire::<LoomFutex>(1, 0);
+        let contender = {
+            let lock = lock.clone();
+            thread::spawn(move || {
+                lock.acquire::<LoomFutex>(2, 0);
+                lock.release::<LoomFutex>(2);
+            })
+        };
+        let observer = {
+            let lock = lock.clone();
+            thread::spawn(move || {
+                let expected = lock.prepare_to_observe();
+                if expected != 0 {
+                    LoomFutex::wait(lock.state_word(), expected);
+                }
+            })
+        };
+        lock.release::<LoomFutex>(1);
+        contender.join().unwrap();
+        observer.join().unwrap();
+    });
+}

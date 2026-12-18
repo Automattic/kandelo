@@ -4245,6 +4245,11 @@
     },
     {
       "kind": "func",
+      "name": "kernel_direct_bkl_prepare_wait",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_direct_bkl_try_enter",
       "signature": "() -> (i32)"
     },

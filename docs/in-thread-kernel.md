@@ -122,6 +122,11 @@ Worker's and each process Worker's (`KernelLock`, `kernel_sync/mod.rs`).
   wake that reached such an observer would leave the real sleepers asleep on
   a free lock. Each woken sleeper marks the word contended again; one takes
   the lock and the rest sleep.
+- Before such an observer waits, `kernel_direct_bkl_prepare_wait` marks a held
+  lock contended, so its release wakes the observer at once. A release of an
+  uncontended lock wakes no one, so an observer that only watched the word
+  would see the release at its own timeout (2 ms on the JavaScript hosts, now
+  only a backstop).
 - A thread that must block releases every level, sleeps on its wake word
   (below) and takes the lock back at the same depth.
 - `BKL_HOLDER` records which Worker (its owner id, below) holds the lock, so
@@ -354,8 +359,9 @@ twice.
 - `crates/runtime-core` unit tests with `--features direct-entry,lock-order`:
   the lock, the lock-order checker and the sleep queue.
 - `tests/kernel-sync`: the same lock module compiled standalone, with loom
-  models of mutual exclusion, contended wakeups, the sleep handoff and a
-  passive observer on the lock word. Its model futex wakes exactly as many
+  models of mutual exclusion, contended wakeups, the sleep handoff, a passive
+  observer on the lock word, and an observer that marks the lock contended
+  before it waits and must be woken by the release. Its model futex wakes exactly as many
   waiters as asked, so a lost single wake is visible to it.
 - `tests/kernel-sync/direct-kernel-check.mjs`: several instances of a built
   `direct-entry` kernel on one memory in Node, checking the failure rules and

@@ -115,6 +115,25 @@ impl KernelLock {
         &self.state
     }
 
+    /// Prepare to wait for the lock without taking it (a host observer that
+    /// waits on [`KernelLock::state_word`] outside this protocol, such as the
+    /// kernel Worker deferring an entry). A held lock is marked contended,
+    /// so its release wakes the observer; an observer that only watched the
+    /// word would see a release only at its own timeout, because a release
+    /// of an uncontended lock does not wake. Returns the state to wait on
+    /// ([`CONTENDED`]), or [`UNLOCKED`] when the lock is free and the
+    /// observer should retry now. A spurious contended mark costs the next
+    /// release one wake call, as in any three-state futex mutex.
+    pub fn prepare_to_observe(&self) -> u32 {
+        match self
+            .state
+            .compare_exchange(LOCKED, CONTENDED, Ordering::Relaxed, Ordering::Relaxed)
+        {
+            Ok(_) => CONTENDED,
+            Err(state) => state,
+        }
+    }
+
     /// Mark the lock unusable and wake every waiter, which then aborts.
     /// Called for a holder that trapped inside kernel code: as with a robust
     /// futex's dead owner, but the kernel cannot repair a half-done update,
@@ -485,6 +504,39 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(20));
         lock.poison::<YieldFutex>();
         assert!(waiter.join().is_err(), "the waiter aborts instead of waiting forever");
+    }
+
+    /// Counts wake calls, so a test can tell whether a release woke anyone.
+    struct CountingFutex;
+    static WAKES: AtomicU32 = AtomicU32::new(0);
+    impl Futex for CountingFutex {
+        fn wait(word: &AtomicU32, expected: u32) {
+            YieldFutex::wait(word, expected);
+        }
+        fn wake(_word: &AtomicU32, _count: u32) {
+            WAKES.fetch_add(1, Ordering::Relaxed);
+        }
+        fn relax() {
+            YieldFutex::relax();
+        }
+    }
+
+    #[test]
+    fn an_observer_of_a_held_lock_is_woken_by_its_release() {
+        let lock = KernelLock::new();
+        assert_eq!(lock.prepare_to_observe(), UNLOCKED, "a free lock: retry now");
+        lock.acquire::<CountingFutex>(1, 0);
+        let before = WAKES.load(Ordering::Relaxed);
+        assert_eq!(lock.prepare_to_observe(), CONTENDED);
+        assert_eq!(lock.prepare_to_observe(), CONTENDED, "marking again is harmless");
+        assert_eq!(lock.state_word().load(Ordering::Relaxed), CONTENDED);
+        lock.release::<CountingFutex>(1);
+        assert_eq!(WAKES.load(Ordering::Relaxed), before + 1, "the release wakes the observer");
+        assert_eq!(lock.state_word().load(Ordering::Relaxed), UNLOCKED);
+        // The observer took nothing: the next acquisition is uncontended.
+        assert!(lock.try_acquire(2));
+        lock.release::<CountingFutex>(2);
+        assert_eq!(WAKES.load(Ordering::Relaxed), before + 1, "no mark, no wake");
     }
 
     #[test]
