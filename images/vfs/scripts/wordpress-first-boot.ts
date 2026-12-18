@@ -64,7 +64,6 @@ import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesys
  *   with shared or missing keys.
  */
 import { installProductManifest } from "./product-manifest";
-import type { DinitService } from "./dinit-image-helpers";
 import {
   WORDPRESS_DEFAULT_ADMIN_PASSWORD,
   WORDPRESS_DEFAULT_ADMIN_USER,
@@ -74,9 +73,6 @@ import {
   WORDPRESS_SECRET_NAMES,
 } from "../../../apps/browser-demos/lib/init/wordpress-runtime-config";
 
-export const WORDPRESS_SECRETS_SERVICE = "wordpress-secrets";
-export const WORDPRESS_ADMIN_REHASH_MU_PLUGIN_PATH =
-  "/srv/www/html/wp-content/mu-plugins/kandelo-admin-rehash.php";
 /** The option recording that this machine re-salted the admin hash. */
 export const WORDPRESS_ADMIN_REHASH_MARKER = "kandelo_admin_hash_resalted";
 export const WORDPRESS_SECRETS_SCRIPT = "/usr/sbin/kandelo-wordpress-secrets";
@@ -218,15 +214,4 @@ export function populateWordPressFirstBootSecrets(fs: VfsImageFilesystem): void 
     "secrets-script": new TextEncoder().encode(wordpressSecretsScript()),
     "secrets-placeholder": new TextEncoder().encode(WORDPRESS_SECRETS_PLACEHOLDER),
   });
-}
-
-/** PHP-FPM depends on this service, so no WordPress code runs without secrets. */
-export function wordpressFirstBootSecretsService(): DinitService {
-  return {
-    name: WORDPRESS_SECRETS_SERVICE,
-    type: "scripted",
-    command: `/bin/bash ${WORDPRESS_SECRETS_SCRIPT}`,
-    logfile: "/var/log/wordpress-secrets.log",
-    restart: false,
-  };
 }

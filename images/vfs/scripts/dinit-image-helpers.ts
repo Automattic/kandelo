@@ -18,7 +18,7 @@ import { FILE_MODES } from "../../../host/src/generated/abi";
  * target it can complete immediately and dinit will then stop the tree.
  */
 import { readFileSync, existsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import {
   hasVfsErrorCode,
   writeVfsFile,
@@ -325,70 +325,6 @@ export interface AddDinitInitOptions {
   services?: Uint8Array;
 }
 
-export interface PathReadinessServiceOptions {
-  /** Service name; becomes /etc/dinit.d/<name>. */
-  name: string;
-  /** Filesystem path whose existence marks readiness. */
-  path: string;
-  /** Services that must be started before the readiness check runs. */
-  dependsOn?: string[];
-  /** Private service script written into the image, under /usr/libexec/kandelo. */
-  scriptPath?: string;
-  /** Human-readable label used in timeout output. */
-  label?: string;
-  /** Maximum wait before the service fails. Defaults to 60 seconds. */
-  timeoutSeconds?: number;
-  /** Optional service logfile. Omitted by default, matching other quiet helpers. */
-  logfile?: string;
-}
-
-export function addPathReadinessService(
-  fs: VfsImageFilesystem,
-  options: PathReadinessServiceOptions,
-): DinitService {
-  const scriptPath = options.scriptPath ?? `/usr/libexec/kandelo/${options.name}`;
-  const timeoutSeconds = options.timeoutSeconds ?? 60;
-  const label = options.label ?? options.name;
-
-  ensureDirRecursive(fs, dirname(scriptPath));
-  writeVfsFile(
-    fs,
-    scriptPath,
-    `#!/bin/sh
-set -u
-
-path=${shellSingleQuote(options.path)}
-label=${shellSingleQuote(label)}
-i=0
-
-while [ "$i" -lt ${timeoutSeconds} ]; do
-    if [ -S "$path" ] || [ -e "$path" ]; then
-        exit 0
-    fi
-    sleep 1
-    i=$((i + 1))
-done
-
-echo "$label readiness timed out waiting for $path" >&2
-exit 1
-`,
-    0o755,
-  );
-
-  return {
-    name: options.name,
-    type: "scripted",
-    command: `/bin/sh ${scriptPath}`,
-    dependsOn: options.dependsOn,
-    logfile: options.logfile,
-    restart: false,
-  };
-}
-
-function shellSingleQuote(value: string): string {
-  return `'${value.replace(/'/g, "'\\''")}'`;
-}
-
 /**
  * Add the dinit binary, basic rootfs files, and per-service config
  * files. Optionally adds an implicit `boot` service.
@@ -506,14 +442,4 @@ export function addDinitInit(
   for (const svc of services) {
     writeVfsFile(fs, `/etc/dinit.d/${svc.name}`, renderService(svc));
   }
-}
-
-/** Install the common init files followed by a product's declared services. */
-export function addDinitManifest(
-  fs: VfsImageFilesystem,
-  fragment: string,
-  options: Pick<AddDinitInitOptions, "binaries" | "services">,
-): void {
-  addDinitInit(fs, [], { ...options, boot: false });
-  installProductManifest(fs, fragment);
 }

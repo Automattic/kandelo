@@ -1,7 +1,7 @@
 # mkrootfs
 
 TypeScript helpers that image composition scripts still import while they move
-to Rust: the declaration types in `manifest.ts`, archive and overlay checks in
+to Rust: the declaration types in `manifest.ts`, manifest path checks in
 `validate.ts`, and lazy archive registration in `lazy-archive.ts`. Nothing here
 parses a manifest:
 

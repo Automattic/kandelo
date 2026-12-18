@@ -217,15 +217,15 @@ control overlay on coarse-pointer devices (`presentation.touchControls`).
 
 The file is not generated at build time. Commit the JSON next to the
 package that owns the image, list it in `TRACKED_DEMO_CONFIG_SOURCES`
-(`images/vfs/scripts/tracked-demo-config.ts`), and have the build script
-copy it in verbatim:
+(`images/vfs/scripts/tracked-demo-config.ts`), and install it from the
+image's manifest:
 
-```ts
-writeTrackedDemoConfig(fs, "packages/registry/my-image/my-demo.json");
+```text
+/etc/kandelo/demo.json f 0644 src=packages/registry/my-image/my-demo.json
 ```
 
-`writeTrackedDemoConfig` writes the reviewed file byte-for-byte, so the
-bytes you review are the bytes that ship. The tracked file looks like this:
+The image builder copies the reviewed file byte-for-byte, so the bytes you
+review are the bytes that ship. The tracked file looks like this:
 
 ```json
 {

@@ -195,15 +195,15 @@ entry ID after restoring the image.
 
 Write the metadata as a TRACKED JSON FILE next to the package that owns the
 image, list it in `TRACKED_DEMO_CONFIG_SOURCES`
-(`images/vfs/scripts/tracked-demo-config.ts`), and bake it from the build
-script with:
+(`images/vfs/scripts/tracked-demo-config.ts`), and install it from the
+image's manifest:
 
-```typescript
-writeTrackedDemoConfig(fs, "packages/registry/python-vfs/python-demo.json");
+```text
+/etc/kandelo/demo.json f 0644 src=packages/registry/<image>/<name>-demo.json
 ```
 
-`writeTrackedDemoConfig` copies the reviewed file byte-for-byte to
-`/etc/kandelo/demo.json`. Nothing constructs this object in TypeScript: the
+The image builder copies the reviewed file byte-for-byte to
+`/etc/kandelo/demo.json`. No build step constructs this object: the
 tracked file is the artifact, which is what lets a reviewer read exactly what
 ships and what lets tooling aggregate machine metadata without building any
 image.

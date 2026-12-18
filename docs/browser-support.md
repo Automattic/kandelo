@@ -3371,20 +3371,21 @@ The legacy image used to distribute the canonical shell has a 512 MiB filesystem
 copy that shell and add their own application tree use a separate 768 MiB
 profile: the image writer accounts free data bytes and free inodes
 separately against the declared ceiling, so merely having free data space
-does not guarantee that another file can be created. `saveShellDerivedVfsImage()` rejects a product build
-unless at least 64 MiB of data blocks and 8,192 inode slots remain after its
-immutable contents are written. This makes runtime allocation space a checked
-artifact contract instead of allowing an image to build successfully and then
-fail with `ENOSPC` during normal browser initialization. The shared save helper
-also preserves the shell's ABI and exact package-shell composition while
-rebinding the exact shell artifact as the derived product's direct base and
-replacing its builder id and capacity. It validates the inherited experimental
-terminal-session declaration and requires
-the serialized artifact's encoded growth ceiling and capacity metadata to equal
-the 768 MiB product profile. A future product that intentionally needs a larger
-reviewed profile must pass that exact ceiling explicitly rather than silently
-drifting from its browser consumer; an override cannot select a smaller
-profile. Host-tree copies fail the build on any read or VFS write error.
+does not guarantee that another file can be created. `cargo xtask vfs-image
+build --base <shell> --shell-derived` (`tools/xtask/src/vfs_image_build/derived.rs`)
+rejects a product build unless at least 64 MiB of data blocks and 8,192 inode
+slots remain after its immutable contents are written. This makes runtime
+allocation space a checked artifact contract instead of allowing an image to
+build successfully and then fail with `ENOSPC` during normal browser
+initialization. The composer also preserves the shell's ABI and exact
+package-shell composition while rebinding the exact shell artifact as the
+derived product's direct base and replacing its builder id and capacity. It
+validates the inherited experimental terminal-session declaration and
+requires the serialized artifact's encoded growth ceiling and capacity
+metadata to equal the 768 MiB product profile. A future product that
+intentionally needs a larger reviewed profile must pass that exact ceiling
+explicitly rather than silently drifting from its browser consumer; an
+override cannot select a smaller profile. Host-tree copies fail the build on any read or VFS write error.
 Intentional omissions are declared through the copy helper's `exclude` option,
 and every unexcluded symlink must be preserved explicitly or the build fails.
 
@@ -3583,12 +3584,12 @@ preferences with the image instead of hardcoding them in the page loader.
 }
 ```
 
-The tracked JSON file **is** the artifact. A VFS build script never
-constructs this object in TypeScript: it calls `writeTrackedDemoConfig(fs,
-"packages/registry/<image>/<name>-demo.json")` from
-`images/vfs/scripts/tracked-demo-config.ts`, which copies the reviewed file
-byte-for-byte to `/etc/kandelo/demo.json`. Every tracked source is listed in
-`TRACKED_DEMO_CONFIG_SOURCES` in that same module, and
+The tracked JSON file **is** the artifact. No build step constructs this
+object: the image's manifest installs it with
+`/etc/kandelo/demo.json f 0644 src=packages/registry/<image>/<name>-demo.json`,
+and the image builder copies the reviewed file byte-for-byte. Every tracked
+source is listed in `TRACKED_DEMO_CONFIG_SOURCES` in
+`images/vfs/scripts/tracked-demo-config.ts`, and
 `scripts/check-image-demo-config.ts` validates all of them and
 byte-compares each single-source image's baked copy against its tracked
 source. Images without
@@ -4189,9 +4190,8 @@ lazy formats do not gain compatibility shims.
 2. Create `images/vfs/scripts/build-<name>-vfs-image.sh` — shell wrapper that runs the TypeScript script
 3. If the image is consumed by Kandelo, add a tracked
    `packages/registry/<image>/<name>-demo.json`, list it in
-   `TRACKED_DEMO_CONFIG_SOURCES`, and bake it with
-   `writeTrackedDemoConfig(fs, "<that path>")` from
-   `images/vfs/scripts/tracked-demo-config.ts`
+   `TRACKED_DEMO_CONFIG_SOURCES`, and install it from the image's manifest
+   with `/etc/kandelo/demo.json f 0644 src=<that path>`
 4. If the image is consumed by the Kandelo UI, expose it through a gallery
    manifest, preset, or direct `vfs` URL so the UI can fetch the `.kandelo-disk`
    image and boot it; the UI reads presentation metadata from the image with

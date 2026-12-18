@@ -57,8 +57,8 @@ VERIFIED_SOURCE_DIR="${WASM_POSIX_DEP_SOURCE_DIR:-}"
 NETHACK_HACKDIR="${NETHACK_HACKDIR:-/usr/share/nethack}"
 # The shared playground (saves, scores, bones, lock file), owned by group
 # `games` and written through the set-group-ID binary, as Debian and Fedora
-# install it. The shell image creates it: see installNethackGames() in
-# images/vfs/scripts/shell-lazy-archives.ts.
+# install it. The shell image creates it: see the nethack-state section of
+# images/vfs/manifests/shell/shell.kandelo-manifest.
 NETHACK_VAR_PLAYGROUND="${NETHACK_VAR_PLAYGROUND:-/var/games/nethack}"
 # The platform name in the version banner and help menu. See the
 # include/unixconf.h patch for why it is pinned rather than detected.

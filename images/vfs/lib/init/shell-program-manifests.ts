@@ -1,4 +1,3 @@
-import type { VfsImageFilesystem } from "../../../../host/src/vfs/vfs-image-filesystem";
 import { readShellManifestFragment, validateShellFragments } from "./shell-manifest-files.ts";
 
 export interface VfsBinarySpec {
@@ -12,43 +11,11 @@ export interface VfsBinarySpec {
   url: string;
   /** The package whose build supplies the artifact. */
   dependency: string;
-  /** Base-image placeholder paths this program replaces. The base rootfs
-   *  installs posix-utils-lite stand-ins there; a composer that installs
-   *  this program removes them first, so its own path or alias wins. */
-  displaces: readonly string[];
 }
-
-export const SHELL_LAZY_URL_PREFIX = "kandelo-lazy:";
 
 /** The package whose output provides `spec`'s file. */
 export function shellLazySpecDependency(spec: VfsBinarySpec): string {
   return spec.dependency;
-}
-
-/** The base-image placeholder paths `spec`'s program replaces. */
-export function shellLazySpecDisplaces(spec: VfsBinarySpec): readonly string[] {
-  return spec.displaces;
-}
-
-/**
- * Remove the base-image placeholders a program replaces, so its own path and
- * aliases can claim them. Symlinking over an existing entry is a silent
- * no-op, which would leave the placeholder in place.
- */
-export function displaceBasePlaceholders(fs: VfsImageFilesystem, paths: readonly string[]): void {
-  for (const path of paths) {
-    try {
-      fs.lstat(path);
-    } catch {
-      continue;
-    }
-    fs.unlink(path);
-  }
-}
-
-/** The lazy file's permission bits. */
-export function shellLazySpecMode(spec: VfsBinarySpec): number {
-  return spec.mode;
 }
 
 export function shellLazyPlaceholderUrl(spec: VfsBinarySpec): string {
@@ -57,11 +24,12 @@ export function shellLazyPlaceholderUrl(spec: VfsBinarySpec): string {
 
 const programSections = ["programs", "llvm-programs", "dev-programs", "wasm-tools"] as const;
 const fragments = programSections.map(readShellManifestFragment);
-const archiveLinks = readShellManifestFragment("archive-links");
 validateShellFragments([...programSections, "archive-links"]);
 
 function readPrograms(entries: ReturnType<typeof readShellManifestFragment>): VfsBinarySpec[] {
   const programs = new Map<string, VfsBinarySpec & { symlinks: string[] }>();
+  // Base-image placeholder paths each program replaces (replaces=).
+  const displaces = new Map<string, readonly string[]>();
   const ids = new Set<string>();
   for (const entry of entries) {
     if (entry.kind === "node" && entry.type === "l") continue;
@@ -74,8 +42,8 @@ function readPrograms(entries: ReturnType<typeof readShellManifestFragment>): Vf
     programs.set(entry.path, {
       id: entry.id, dependency: entry.package, resolverPath: entry.artifact,
       url: entry.lazyUrl, vfsPath: entry.path, symlinks: [], mode: entry.mode,
-      displaces: entry.replaces ?? [],
     });
+    displaces.set(entry.path, entry.replaces ?? []);
   }
   for (const entry of entries) {
     if (entry.kind !== "node" || entry.type !== "l") continue;
@@ -86,7 +54,7 @@ function readPrograms(entries: ReturnType<typeof readShellManifestFragment>): Vf
     target.symlinks.push(entry.path);
   }
   for (const program of programs.values()) {
-    for (const path of program.displaces) {
+    for (const path of displaces.get(program.vfsPath)!) {
       if (path !== program.vfsPath && !program.symlinks.includes(path)) {
         throw new Error(`${program.vfsPath}: replaces= names a path the program does not install: ${path}`);
       }
@@ -96,12 +64,5 @@ function readPrograms(entries: ReturnType<typeof readShellManifestFragment>): Vf
 }
 
 const [programs, llvmPrograms, devPrograms, wasmTools] = fragments.map(readPrograms);
-export const LLVM_BINARY_TOOL_SPECS = llvmPrograms;
 export const DEV_TOOL_BINARY_SPECS = devPrograms;
 export const SHELL_LAZY_BINARY_SPECS = [...programs, ...llvmPrograms, ...devPrograms, ...wasmTools];
-export const SHELL_ARCHIVE_SYMLINKS = archiveLinks.map(entry => {
-  if (entry.kind !== "node" || entry.type !== "l" || !entry.package || !entry.target) {
-    throw new Error(`${entry.source} line ${entry.lineNumber}: expected a package-owned symlink`);
-  }
-  return { dependency: entry.package, path: entry.path, target: entry.target };
-});

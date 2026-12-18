@@ -442,8 +442,8 @@ function fixturePaths(root: string) {
     "libexec/freeciv/client.wasm": [sdkFixture.ordinary, { os: 3, attrs: 0o100755 << 16 }],
     "libexec/freeciv/server.wasm": [sdkFixture.ordinary, { os: 3, attrs: 0o100755 << 16 }],
   }));
-  // WHY: populateTerminfoDatabase unpacks this eagerly (unlike the lazy
-  // archives above) and refuses an archive with no files.
+  // WHY: the shell build unpacks this eagerly (unlike the lazy archives
+  // above), and it refuses an archive with no files.
   writeFileSync(
     join(
       dependencyRoots.get(NCURSES_TERMINFO_RUNTIME_FILE.dependency)!,
