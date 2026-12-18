@@ -4,6 +4,8 @@ import type { CentralizedWorkerInitMessage, CentralizedThreadInitMessage } from 
 import { runWithProcessWorkerQuiescence } from "./worker-quiescence";
 import { receiveGroupedWorkerInitialization } from "./grouped-worker-initialization";
 import { isNodeWorkerInitByMessage } from "./node-worker-initialization";
+import { isDirectPrepareMessage, type DirectPrepareMessage } from "./worker-protocol";
+import { prepareDirectKernel } from "./direct/direct-kernel-instance";
 
 /** @internal Exported so one-shot process-init ownership can be tested. */
 export function receiveNodeWorkerInit(
@@ -11,13 +13,25 @@ export function receiveNodeWorkerInit(
     once(event: "message", listener: (value: unknown) => void): unknown;
   },
   workerDataValue: unknown,
+  prepare: (message: DirectPrepareMessage) => void = (message) => prepareDirectKernel(message.preparation),
 ): Promise<unknown> {
   // WHY: `wasm-posix-host/worker-entry` is a public entry point. Existing
   // embedders may start it directly with workerData, while Kandelo's built-in
   // adapter deliberately keeps process memory out of Node's workerData startup
   // path and sends one message instead.
   if (isNodeWorkerInitByMessage(workerDataValue)) {
-    return new Promise<unknown>((resolve) => port.once("message", resolve));
+    // A spare may first receive its direct-kernel preparation.
+    return new Promise<unknown>((resolve) => {
+      const receive = (value: unknown): void => {
+        if (!isDirectPrepareMessage(value)) {
+          resolve(value);
+          return;
+        }
+        prepare(value);
+        port.once("message", receive);
+      };
+      port.once("message", receive);
+    });
   }
   if (workerDataValue === undefined) {
     return Promise.reject(new Error("Node worker initialization is missing"));
@@ -89,8 +103,9 @@ if (parentPort) {
   };
   const run = async (): Promise<void> => {
     // An idle realm waits for the adapter's next init message
-    // (NodeWorkerHandle.terminate returns its Worker to the spare pool).
-    while (await activate()) { /* next process */ }
+    // (NodeWorkerHandle.terminate returns its Worker to the spare pool),
+    // with a kernel instance prepared again if it had one.
+    while (await activate()) prepareDirectKernel();
   };
   void run();
 }

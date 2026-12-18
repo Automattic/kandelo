@@ -378,8 +378,11 @@ message. A fork child, an exec replacement, a `posix_spawn` child, or a thread
 takes a spare when one is ready, so starting the Worker realm is not on its
 launch path. The pool starts its first spares after the first launch, and
 refills on a later task, after the taking launch has posted its init. A spare
-holds no Memory, program, channel, or pid, and it is never parked in
+holds no process Memory, program, channel, or pid, and it is never parked in
 `Atomics.wait`, so `terminate()` reclaims an unused spare on every engine.
+With the in-thread kernel, the adapter first sends a new spare the kernel
+module and memory, and the spare instantiates its kernel instance while it
+waits ([in-thread kernel](in-thread-kernel.md#attaching-a-worker)).
 Machine destroy ends the spares first and waits until each has ended. A
 browser Worker loads its entry module graph after construction, and
 `terminate()` cancels whatever part of that load is still in flight, so the

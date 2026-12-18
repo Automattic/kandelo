@@ -95,6 +95,22 @@ memory while its siblings are being terminated. The faithful reproduction
 below did not crash through 30 process exits per run with the workaround's
 behavior.
 
+The in-thread kernel (`docs/in-thread-kernel.md`) widens the exposure to the
+kernel memory. Every process and thread worker that runs direct syscalls,
+and every spare worker that prepares for one, holds a kernel instance and a
+guest-memory bridge that import the kernel memory, and the kernel grows that
+memory for as long as the machine runs. Retention covers these instances too
+(`noteKernelMemoryInstance`, recorded in
+`host/src/direct/direct-kernel-instance.ts`), so the collector never destroys
+an unused prepared instance or one whose attach was refused. It cannot cover
+worker teardown: a process worker ends at exit while the kernel may still
+grow. A probe in which one thread grew the kernel memory by about 125 MiB in
+64 KiB tmpfs writes while its process forked and reaped about 226 children,
+each attaching a kernel instance and ending its worker, did not crash in
+three WebKit runs (2026-12-18). Kandelo grows the kernel memory far less
+often than the reproduction grows its memory, so this is a narrow window,
+not an absence of the defect.
+
 ## Evidence
 
 All runs on macOS through `tests/runtime-workarounds/driver.mjs`, one

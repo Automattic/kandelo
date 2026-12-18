@@ -9,6 +9,8 @@ import {
 import { runWithProcessWorkerQuiescence } from "./worker-quiescence";
 import { isJavaScriptCoreUserAgent } from "./runtime-memory-profile";
 import { retainWasmInstancesUntilWorkerEnds } from "./wasm-instance-retention";
+import { isDirectPrepareMessage } from "./worker-protocol";
+import { prepareDirectKernel } from "./direct/direct-kernel-instance";
 
 // Web Worker global scope
 const sw = globalThis as unknown as {
@@ -31,6 +33,12 @@ if (instancesOutliveThreads) retainWasmInstancesUntilWorkerEnds();
 // exact memory-quiescence fence. There is no separate shutdown postMessage
 // handler because a running guest can remain parked inside Wasm Atomics.wait.
 sw.onmessage = (e: MessageEvent) => {
+  // A spare's first message may be its direct-kernel preparation; the init
+  // follows.
+  if (isDirectPrepareMessage(e.data)) {
+    prepareDirectKernel(e.data.preparation);
+    return;
+  }
   sw.onmessage = null;
   // The adapter ends a spare no launch took (worker-adapter-browser.ts).
   // Answering from here proves this entry finished loading.

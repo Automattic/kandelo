@@ -1122,6 +1122,8 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
 
   // Create worker adapter for spawning sub-workers
   workerAdapter = new BrowserWorkerAdapter(msg.workerEntryUrl);
+  // Read at each spare's start, once the kernel below exists.
+  workerAdapter.setSparePreparation(() => kernelWorker?.directPreparation());
 
   // Create CentralizedKernelWorker
   const prepareExecLaunch = async (request: PreparedExecLaunchRequest) => {
