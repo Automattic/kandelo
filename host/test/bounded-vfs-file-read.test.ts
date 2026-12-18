@@ -38,7 +38,7 @@ it("bounds checked whole-file reads without truncating links, short reads or exe
     const boot = async (existing: boolean) => {
       active = new NodeKernelHost({ rootfsImageFile: fixture.path, rootfsPersistentImageBinding: fixture.binding,
         experimentalResizablePersistencePath: join(directory, "journal"), requireExistingRootfsPersistence: existing,
-        kernelMaxPages: 1024, maxPages: 1024, maxWorkers: 1, maxVfsFileReadBytes: 1024,
+        kernelMaxPages: 1024, maxPages: 1024, maxVfsFileReadBytes: 1024,
         extraMounts: [{ mountPoint: "/foreign", hostPath: foreign }] });
       await active.init(kernelBytes.buffer.slice(kernelBytes.byteOffset, kernelBytes.byteOffset + kernelBytes.byteLength) as ArrayBuffer);
       return active;

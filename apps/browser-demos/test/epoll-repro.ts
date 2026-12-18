@@ -50,7 +50,6 @@ async function main() {
 
   const kw = createCentralizedKernelWorkerTestDouble({
     config: {
-      maxWorkers: 4,
       dataBufferSize: PAGE_SIZE,
       useSharedMemory: true,
     },

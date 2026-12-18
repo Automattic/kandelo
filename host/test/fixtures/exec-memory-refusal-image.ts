@@ -6,7 +6,7 @@ import { resolveBinary } from "../../src/binary-resolver";
 export const EXEC_MEMORY_REFUSAL_LIMITS = {
   maxPages: 4096,
   kernelMaxPages: 12288,
-  maxProcessMemoryBytes: 48 * 1024 * 1024,
+  maxTotalProcessMemoryBytes: 48 * 1024 * 1024,
 } as const;
 
 export async function createExecMemoryRefusalImage(): Promise<Uint8Array> {

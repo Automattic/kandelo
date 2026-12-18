@@ -15,7 +15,7 @@ self.onmessage = async ({ data }: MessageEvent<{
   const { name, kernelWasm, base, interrupt } = data;
   try {
     const worker = new CentralizedKernelWorker(
-      { maxWorkers: 1, dataBufferSize: 65536, useSharedMemory: true, kernelMaxPages: 1024 },
+      { dataBufferSize: 65536, useSharedMemory: true, kernelMaxPages: 1024 },
       new VirtualPlatformIO([], new BrowserTimeProvider()),
     );
     const release = await acquireBrowserPersistenceJournalLease(name);

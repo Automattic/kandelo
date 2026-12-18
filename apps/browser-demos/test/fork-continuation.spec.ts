@@ -78,7 +78,6 @@ async function runBrowserFixture(
       let stderr = "";
       const diagnostics: Array<{ source: string; message: string }> = [];
       const kernel = new BrowserKernel({
-        maxWorkers: 4,
         ...(maxMemoryPages === undefined ? {} : { maxMemoryPages }),
         onStdout: (data: Uint8Array) => {
           stdout += decoder.decode(data);

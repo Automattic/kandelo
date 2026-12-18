@@ -250,7 +250,7 @@ async function machine(compositor: 'cage' | 'sway', files: File[], image?: Uint8
   channel.port2.on('message', (m: { sequence: number }) => channel.port2.postMessage({ type: 'frame-ack', sequence: m.sequence }));
   channel.port2.unref();
   const host = new NodeKernelHost({
-    rootfsImage: image ?? await sessionRootfs(compositor, files), maxPages: 16384, ...(image ? {} : { kernelMaxPages: 2048 }), maxWorkers: 16,
+    rootfsImage: image ?? await sessionRootfs(compositor, files), maxPages: 16384, ...(image ? {} : { kernelMaxPages: 2048 }), maxTotalProcessMemoryBytes: 16 * 1024 ** 3,
     memoryGroups: TEST_MEMORY_GROUPS,
     kgpuWebGL2Factory: new URL(`./support/kgpu-webgl2-double.ts?trace=${traceName}${doubleParams ? `&${doubleParams}` : ''}`,
       import.meta.url).href,

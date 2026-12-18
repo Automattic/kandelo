@@ -467,7 +467,6 @@ async function main() {
                 runnerFilesystem.experimentalResizablePersistencePath! + ".base",
             );
         host = new NodeKernelHost({
-            maxWorkers: 4,
             // Exec authority stays in the image; local bytes only supply
             // its declared lazy transport.
             ...(persistentImage ?? { rootfsImage: rootfs?.rootfsImage ?? runnerFilesystem.rootfsImage }),
@@ -547,7 +546,6 @@ async function main() {
                     throw new Error(`persistent runner shutdown sync failed: ${shutdownFailure}`);
                 }
                 const reopened = new NodeKernelHost({
-                    maxWorkers: 4,
                     ...persistentImage,
                     rootfsLazyUrlBase: rootfs?.rootfsLazyUrlBase,
                     rootfsLazyAssets: rootfs?.rootfsLazyAssets,

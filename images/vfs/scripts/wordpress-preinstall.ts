@@ -188,7 +188,7 @@ export async function preinstallWordPressMariaDb(
     console.log(`[wp-preinstall:mariadb] wrote ${written} /var/lib/mysql entries`);
   }, {
     determinismSeed: DETERMINISM_SEED_WORDPRESS_MARIADB_INSTALL,
-    maxWorkers: 16,
+    maxTotalProcessMemoryBytes: 16 * 1024 ** 3,
     dataBufferSize: 256 * 1024,
     programs,
   });

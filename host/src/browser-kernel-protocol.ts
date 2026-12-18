@@ -244,7 +244,6 @@ export interface InitMessage {
     /** `BrowserKernelOptions.displayPort` (transferred), if any: where the
      * presenter's frames go (Task 8b). */
     displayPort?: MessagePort;
-    maxWorkers: number;
     maxMemoryPages: number;
     /** Ceiling for the kernel's own wasm address space, in 64 KiB pages. */
     kernelMaxPages: number;
@@ -256,7 +255,7 @@ export interface InitMessage {
      * Sampled live-allocation admission budget. Unmediated memory.grow can
      * cross it until the next allocation observes current byte lengths.
      */
-    maxProcessMemoryBytes: number;
+    maxTotalProcessMemoryBytes: number;
     /** Fork address-space copy mode; the allocator defaults to `"sparse"`. */
     forkCopy?: ForkAddressSpaceCopy;
     /** Host default pthread slots for process-wasm declarations of -1. */

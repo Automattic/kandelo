@@ -17,7 +17,7 @@ function moduleExporting(name: string): ArrayBuffer {
 
 function kernelWorker(): CentralizedKernelWorker {
   return new CentralizedKernelWorker(
-    { maxWorkers: 1, dataBufferSize: 65536, useSharedMemory: true },
+    { dataBufferSize: 65536, useSharedMemory: true },
     new NodePlatformIO(),
   );
 }

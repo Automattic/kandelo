@@ -59,7 +59,6 @@ describe.skipIf(!!SKIP_REASON)("WordPress HTTP Server (fetchInKernel)", () => {
 
     let stderr = "";
     const host = new NodeKernelHost({
-      maxWorkers: 4,
       onStderr: (_pid, data) => {
         stderr += new TextDecoder().decode(data);
       },

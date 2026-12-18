@@ -21,7 +21,7 @@ describe.skipIf(!available)("Rust native build dependencies inside Kandelo", () 
     const { image, assets } = await createRustCargoImage(bundle!, rustNativeDependencyFiles(readFileSync(fixturePath!)));
     const work = mkdtempSync(join(tmpdir(), "kandelo-rust-native-dependencies-"));
     const host = new NodeKernelHost({
-      rootfsImage: image, rootfsLazyAssets: assets, maxWorkers: 8,
+      rootfsImage: image, rootfsLazyAssets: assets, maxTotalProcessMemoryBytes: 8 * 1024 ** 3,
       experimentalResizablePersistencePath: join(work, "journal"),
     });
     try {

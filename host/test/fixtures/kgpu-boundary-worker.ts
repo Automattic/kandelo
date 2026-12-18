@@ -51,7 +51,7 @@ async function execute() {
   let stdout = '', stderr = '', fatal: string | undefined, kicks = 0;
   const diagnostics: string[] = [];
   const exited = new Promise<number>(resolve => { exitResolve = resolve; });
-  const kernel = new CentralizedKernelWorker({ maxWorkers: 16, dataBufferSize: 65536, useSharedMemory: true, kernelMaxPages: 1024 }, new NodePlatformIO(), {
+  const kernel = new CentralizedKernelWorker({ dataBufferSize: 65536, useSharedMemory: true, kernelMaxPages: 1024 }, new NodePlatformIO(), {
     onExit: (pid, code) => { session.exit(pid, code); }, onGroupedFork: r => session.fork(r), onGroupedClone: r => session.clone(r),
     onGroupedExec: r => session.exec(r), onThreadExit: (pid, tid) => session.threadExit(pid, tid),
     onKernelFatal: e => { fatal = e.message; }, onHostDiagnostic: e => diagnostics.push(JSON.stringify(e)),

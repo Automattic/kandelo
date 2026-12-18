@@ -34,7 +34,7 @@ async function main() {
       buildHint: "./run.sh build nginx-python-vfs",
     },
     target: "nginx",
-    maxWorkers: 12,
+    maxTotalProcessMemoryBytes: 3 * 1024 ** 3,
     maxPages: 4096,
     // WHY no PYTHONHOME/PYTHONDONTWRITEBYTECODE here: pid 1 is dinit, and
     // the notes-app service reads those from its own env-file inside the

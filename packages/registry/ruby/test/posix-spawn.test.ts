@@ -51,7 +51,7 @@ describe(
         // An ordinary fork would need a second full Memory and fail before it
         // could report ENOENT. Reaching the failed exec proves CRuby selected
         // Kandelo's borrowed-memory vfork transaction.
-        maxProcessMemoryBytes: initialAddressSpaceBytes(rubyBinary),
+        maxTotalProcessMemoryBytes: initialAddressSpaceBytes(rubyBinary),
         captureForkCount: true,
         onProcessEvent: (event) => events.push(event.kind),
         useDefaultRootfs: false,
@@ -104,7 +104,7 @@ describe(
         // Root is intentionally in CRuby's privileged ordinary-fork branch.
         // With no room for a cloned Memory, both its initial attempt and the
         // documented post-GC retry fail with ENOMEM.
-        maxProcessMemoryBytes: initialAddressSpaceBytes(rubyBinary),
+        maxTotalProcessMemoryBytes: initialAddressSpaceBytes(rubyBinary),
         onProcessEvent: (event) => events.push(event.kind),
         useDefaultRootfs: false,
         timeout: 180_000,

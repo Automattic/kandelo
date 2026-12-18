@@ -52,7 +52,6 @@ describe.skipIf(manifest === null || kernelPath === null || !manifest?.packages.
 
       let stdout = "", stderr = "";
       const host = new NodeKernelHost({
-        maxWorkers: 4,
         rootfsImage: image(),
         onStdout: (_p, d) => { stdout += new TextDecoder().decode(d); },
         onStderr: (_p, d) => { stderr += new TextDecoder().decode(d); },

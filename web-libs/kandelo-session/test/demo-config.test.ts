@@ -6,7 +6,8 @@ import { TRACKED_DEMO_CONFIG_SOURCES } from "../../../images/vfs/scripts/tracked
 import {
   MAX_KANDELO_DEMO_CONFIG_BYTES,
   MAX_REQUESTED_MEMORY_PAGES,
-  MAX_REQUESTED_WORKERS,
+  MAX_REQUESTED_TOTAL_PROCESS_MEMORY_BYTES,
+  RETIRED_MAX_WORKERS_REQUEST,
   parseKandeloDemoConfig,
   validateKandeloDemoConfig,
   resolveDemoWeb,
@@ -64,7 +65,7 @@ describe("runtime block", () => {
       runtime: {
         memoryGroup: { name: "display", memory: "512M", gpu: true },
         features: ["kms", "evdev-input"],
-        requests: { memoryPages: 4096, maxWorkers: 12 },
+        requests: { memoryPages: 4096, totalProcessMemoryBytes: 3 * 1024 ** 3 },
       },
     }))).not.toThrow();
   });
@@ -181,12 +182,25 @@ describe("runtime block", () => {
     );
   });
 
-  it("rejects an absurd maxWorkers request", () => {
+  it("rejects an absurd totalProcessMemoryBytes request", () => {
     expect(() => validateKandeloDemoConfig(withProfile({
-      runtime: { requests: { maxWorkers: 100000 } },
-    }))).toThrow(
-      new RegExp(`maxWorkers exceeds the ${MAX_REQUESTED_WORKERS}-worker ceiling`),
-    );
+      runtime: { requests: { totalProcessMemoryBytes: MAX_REQUESTED_TOTAL_PROCESS_MEMORY_BYTES + 1 } },
+    }))).toThrow(/totalProcessMemoryBytes exceeds the/);
+  });
+
+  it("accepts a totalProcessMemoryBytes request at the ceiling", () => {
+    expect(() => validateKandeloDemoConfig(withProfile({
+      runtime: { requests: { totalProcessMemoryBytes: MAX_REQUESTED_TOTAL_PROCESS_MEMORY_BYTES } },
+    }))).not.toThrow();
+  });
+
+  // maxWorkers limited no workers; it only sized the total process memory.
+  // An image that still declares it must learn the replacement, not have
+  // the request silently ignored.
+  it("rejects the retired maxWorkers request and names its replacement", () => {
+    expect(() => validateKandeloDemoConfig(withProfile({
+      runtime: { requests: { maxWorkers: 12 } },
+    }))).toThrow(`profiles.m.runtime.requests.${RETIRED_MAX_WORKERS_REQUEST}`);
   });
 
   it("rejects a non-integer memoryPages request", () => {
@@ -197,8 +211,8 @@ describe("runtime block", () => {
 
   it("rejects a zero or negative request", () => {
     expect(() => validateKandeloDemoConfig(withProfile({
-      runtime: { requests: { maxWorkers: 0 } },
-    }))).toThrow(/maxWorkers must be a positive integer/);
+      runtime: { requests: { totalProcessMemoryBytes: 0 } },
+    }))).toThrow(/totalProcessMemoryBytes must be a positive integer/);
   });
 
   // `network` was descriptive only — it gated no socket syscall — and a

@@ -238,15 +238,25 @@ export function RETIRED_RUNTIME_FEATURE(name: string): string {
  * declare, so a hostile `?vfs=` image cannot request unbounded allocation.
  */
 export interface DemoResourceRequests {
+  /** Per-process address-space ceiling, in 64 KiB pages. */
   memoryPages?: number;
-  maxWorkers?: number;
+  /**
+   * Total live process memory across every process in the machine, in
+   * bytes. Not a per-process size and not a process count.
+   */
+  totalProcessMemoryBytes?: number;
 }
 
 /** 16384 pages = 1 GiB, matching the largest legitimate machine today
  *  (wordpress-mariadb). */
 export const MAX_REQUESTED_MEMORY_PAGES = 16384;
-/** Comfortably above wordpress-mariadb's 24 without permitting worker floods. */
-export const MAX_REQUESTED_WORKERS = 64;
+/** 64 GiB: above any legitimate machine's total (wordpress-mariadb asks for
+ *  24 GiB) without letting an image request unbounded allocation. */
+export const MAX_REQUESTED_TOTAL_PROCESS_MEMORY_BYTES = 64 * 1024 * 1024 * 1024;
+
+/** The refusal of the retired `maxWorkers` request. */
+export const RETIRED_MAX_WORKERS_REQUEST =
+  "maxWorkers was removed: it limited no workers and only sized the total process memory; declare totalProcessMemoryBytes, the total live process memory in bytes";
 
 /**
  * WHAT THIS MACHINE RUNS. A profile with no `init` block boots the image's
@@ -700,11 +710,14 @@ function normalizeResourceRequests(
     );
   }
   if (value.maxWorkers !== undefined) {
-    requests.maxWorkers = boundedCount(
-      value.maxWorkers,
-      `${field}.maxWorkers`,
-      MAX_REQUESTED_WORKERS,
-      "worker",
+    throw new Error(`${field}.${RETIRED_MAX_WORKERS_REQUEST}`);
+  }
+  if (value.totalProcessMemoryBytes !== undefined) {
+    requests.totalProcessMemoryBytes = boundedCount(
+      value.totalProcessMemoryBytes,
+      `${field}.totalProcessMemoryBytes`,
+      MAX_REQUESTED_TOTAL_PROCESS_MEMORY_BYTES,
+      "byte",
     );
   }
   return requests;

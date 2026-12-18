@@ -39,7 +39,7 @@ async function run(host: NodeKernelHost, path: string, argv: string[]) {
   return result;
 }
 
-const host = new NodeKernelHost({ rootfsImage: image, rootfsLazyAssets: assets, maxWorkers: 8 });
+const host = new NodeKernelHost({ rootfsImage: image, rootfsLazyAssets: assets, maxTotalProcessMemoryBytes: 8 * 1024 ** 3 });
 try {
   await host.init(kernel.slice(0));
   const version = await run(host, "/usr/bin/swift-frontend", ["swift-frontend", "--version"]);

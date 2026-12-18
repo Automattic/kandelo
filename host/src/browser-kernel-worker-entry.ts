@@ -150,7 +150,6 @@ import {
   computeProcessMemoryLayout,
   createProcessMemoryRetirementPressureHook,
   DEFAULT_PROCESS_THREAD_SLOTS,
-  deriveProcessMemoryRetirementAdmissionThresholds,
   FORK_SAVE_BUFFER_SIZE,
   ProcessMemoryCapacityError,
   ProcessMemoryAllocator,
@@ -1042,16 +1041,12 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
       : undefined,
     // The sampled byte budget is the concurrency authority. Keep the count
     // ceiling high enough that small address spaces do not inherit the
-    // historically unenforced maxWorkers value as a new process-count limit.
+    // removed maxWorkers setting's value as a new process-count limit.
     maxMemories: Math.max(
       1,
-      Math.floor(msg.config.maxProcessMemoryBytes / PAGE_SIZE),
+      Math.floor(msg.config.maxTotalProcessMemoryBytes / PAGE_SIZE),
     ),
-    maxTotalBytes: msg.config.maxProcessMemoryBytes,
-    ...deriveProcessMemoryRetirementAdmissionThresholds(
-      msg.config.maxWorkers,
-      msg.config.maxProcessMemoryBytes,
-    ),
+    maxTotalBytes: msg.config.maxTotalProcessMemoryBytes,
     retirementPressureHook: processMemoryRetirementPressureHook,
     forkCopy: msg.config.forkCopy,
   });
@@ -1208,7 +1203,6 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
 
   kernelWorker = new CentralizedKernelWorker(
     {
-      maxWorkers: msg.config.maxWorkers,
       dataBufferSize: PAGE_SIZE,
       useSharedMemory: true,
       defaultThreadSlots,

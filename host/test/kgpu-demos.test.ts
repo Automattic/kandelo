@@ -568,7 +568,7 @@ describe('Freeciv and ScummVM to their first swap (slice 6 Task 2b; plugin Scumm
     let stdout = '', stderr = '';
     const diagnostics: string[] = [];
     const host = new NodeKernelHost({
-      rootfsImage: new Uint8Array(readFileSync(join(partialDir, partial!.file))), maxWorkers: 16,
+      rootfsImage: new Uint8Array(readFileSync(join(partialDir, partial!.file))), maxTotalProcessMemoryBytes: 16 * 1024 ** 3,
       memoryGroups: TEST_MEMORY_GROUPS,
       kgpuWebGL2Factory: new URL('./support/kgpu-webgl2-double.ts', import.meta.url).href,
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
@@ -631,7 +631,7 @@ describe('an SDL2 Wayland client without a renderer (slice 7 Task 3c)', () => {
     without('freeciv-browser-bundle') || without('sway') ? ' (needs ./run.sh partial shell sway freeciv-browser-bundle ...)' : ''}`, async () => {
     let stderr = '';
     const host = new NodeKernelHost({
-      rootfsImage: new Uint8Array(readFileSync(join(partialDir, partial!.file))), maxWorkers: 16,
+      rootfsImage: new Uint8Array(readFileSync(join(partialDir, partial!.file))), maxTotalProcessMemoryBytes: 16 * 1024 ** 3,
       memoryGroups: TEST_MEMORY_GROUPS,
       // No kgpuWebGL2Factory: the GPU worker runs the null backend.
       onStdout: () => {},
@@ -689,7 +689,7 @@ describe('a grouped exec that outgrows the kernel heap (slice 6 D6-1, D6-2)', ()
       const image = new Uint8Array(readFileSync(join(partialDir, partial!.file)));
       expect(sha256(image), 'partial image digest').toBe(partial!.sha256);
       const host = new NodeKernelHost({
-        rootfsImage: image, maxWorkers: 16, kernelMaxPages,
+        rootfsImage: image, maxTotalProcessMemoryBytes: 16 * 1024 ** 3, kernelMaxPages,
         memoryGroups: TEST_MEMORY_GROUPS,
         onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
         onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },

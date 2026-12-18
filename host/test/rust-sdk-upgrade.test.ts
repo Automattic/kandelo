@@ -35,7 +35,7 @@ describe.skipIf(!available)("Persistent Rust SDK upgrades", () => {
     const options = {
       rootfsImage: image,
       rootfsLazyAssets: assets,
-      maxWorkers: 8,
+      maxTotalProcessMemoryBytes: 8 * 1024 ** 3,
       experimentalResizablePersistencePath: join(disk, "journal"),
     };
     writeFileSync(join(directory, "initial.vfs"), image);

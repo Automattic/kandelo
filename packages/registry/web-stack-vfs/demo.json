@@ -20,7 +20,7 @@
       },
       "runtime": {
         "requests": {
-          "maxWorkers": 24,
+          "totalProcessMemoryBytes": 25769803776,
           "memoryPages": 16384
         }
       },
@@ -71,7 +71,7 @@
       },
       "runtime": {
         "requests": {
-          "maxWorkers": 24,
+          "totalProcessMemoryBytes": 25769803776,
           "memoryPages": 16384
         }
       },
@@ -122,7 +122,7 @@
       },
       "runtime": {
         "requests": {
-          "maxWorkers": 24,
+          "totalProcessMemoryBytes": 25769803776,
           "memoryPages": 16384
         }
       },
@@ -169,7 +169,7 @@
       },
       "runtime": {
         "requests": {
-          "maxWorkers": 24,
+          "totalProcessMemoryBytes": 25769803776,
           "memoryPages": 16384
         }
       },
@@ -246,7 +246,7 @@
       },
       "runtime": {
         "requests": {
-          "maxWorkers": 24,
+          "totalProcessMemoryBytes": 25769803776,
           "memoryPages": 16384
         }
       }

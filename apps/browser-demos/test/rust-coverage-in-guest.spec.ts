@@ -51,7 +51,7 @@ test("guest Cargo coverage reports real branches, children, threads and unit tes
       const [{ BrowserKernel }, { exerciseRustCoverage }] = await Promise.all([
         import(options.kernelModule), import(options.fixtureModule),
       ]);
-      const host = new BrowserKernel({ kernelOwnedFs: true, maxWorkers: 8 });
+      const host = new BrowserKernel({ kernelOwnedFs: true, maxTotalProcessMemoryBytes: 8 * 1024 ** 3 });
       const name = `rust-coverage-${crypto.randomUUID()}`;
       try {
         await host.initFromImage({

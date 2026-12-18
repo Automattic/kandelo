@@ -15,7 +15,7 @@ test("persistent Node HTTP timeout waves retire only host and unaccepted owners"
     const image = await httpRetirementImage(directory);
     host = new NodeKernelHost({ rootfsImageFile: image.path, rootfsPersistentImageBinding: image.binding,
       experimentalResizablePersistencePath: join(directory, "journal"),
-      kernelMaxPages: 1024, maxWorkers: 1, maxPages: 1024,
+      kernelMaxPages: 1024, maxPages: 1024,
       onStdout: (_pid, bytes) => transcript.append(bytes), onStderr: (_pid, bytes) => transcript.append(bytes) });
     closed = false;
     await host.init();

@@ -18,7 +18,7 @@ self.onmessage = async event => {
   try {
     image = await source.createSyncAccessHandle();
     const input = image!;
-    const worker = new CentralizedKernelWorker({ maxWorkers: 1, dataBufferSize: 65536,
+    const worker = new CentralizedKernelWorker({ dataBufferSize: 65536,
       useSharedMemory: true, kernelMaxPages: 1024 }, new VirtualPlatformIO([], new BrowserTimeProvider()),
     { onKernelFatal: error => fatalErrors.push(String(error)) });
     configureRootfsOverlayFromImage(worker, { imageLength: input.getSize(), persistentImageBinding: binding,

@@ -41,7 +41,7 @@ describe("asynchronous process memory admission", () => {
       },
     });
     await expect(allocator.acquireWhenAvailable(request)).rejects.toMatchObject({
-      name: "ProcessMemoryCapacityError", errno: 12, cause: exhausted,
+      name: "ProcessMemoryEngineRefusalError", errno: 12, cause: exhausted,
       requestedBytes: WASM_PAGE_SIZE, chargedBytes: 0, maxTotalBytes: WASM_PAGE_SIZE,
     });
     expect(allocator.getRetirementStats()).toMatchObject({

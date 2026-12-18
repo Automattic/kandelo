@@ -287,7 +287,7 @@ describe('kgpu host', () => {
     const diagnostics: string[] = [];
     let stdout = '', stderr = '';
     const host = new NodeKernelHost({
-      rootfsImage: new Uint8Array(readFileSync(image)), maxWorkers: 8, maxPages: 2048,
+      rootfsImage: new Uint8Array(readFileSync(image)), maxTotalProcessMemoryBytes: 1 * 1024 ** 3, maxPages: 2048,
       memoryGroups: TEST_MEMORY_GROUPS,
       kgpuWebGL2Factory: new URL('./support/kgpu-webgl2-double.ts', import.meta.url).href,
       onGpuDeviceState: state => states.push(state),
@@ -344,7 +344,7 @@ describe('kgpu host', () => {
     // projection exists. Reporting an idle GPU must not open that index.
     const kernel = Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer;
     const emptyRoot = mkdtempSync(join(directory, 'unpublished-'));
-    const host = new NodeKernelHost({ maxWorkers: 2 });
+    const host = new NodeKernelHost();
     try {
       vi.stubEnv('WASM_POSIX_RESOLUTION_POLICY', 'source-only-v1');
       vi.stubEnv('WASM_POSIX_SOURCE_ONLY_BINARY_ROOT', emptyRoot);
@@ -365,7 +365,7 @@ describe('kgpu host', () => {
     // restartGpu() brings the device up.
     const states: { state: string; resets: number; delayMs?: number }[] = [];
     const host = new NodeKernelHost({
-      rootfsImage: new Uint8Array(readFileSync(image)), maxWorkers: 8, maxPages: 2048,
+      rootfsImage: new Uint8Array(readFileSync(image)), maxTotalProcessMemoryBytes: 1 * 1024 ** 3, maxPages: 2048,
       memoryGroups: TEST_MEMORY_GROUPS,
       kgpuWebGL2Factory: new URL('./support/kgpu-webgl2-double.ts?lose=first-clear', import.meta.url).href,
       onGpuDeviceState: state => states.push(state),

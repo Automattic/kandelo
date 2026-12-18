@@ -21,7 +21,7 @@ describe.skipIf(!available)("Cargo inside Kandelo", () => {
     const [kernel, bundle] = paths.map(path => readFileSync(path!));
     const { image, assets } = await createRustCargoImage(bundle!);
     const work = mkdtempSync(join(tmpdir(), "kandelo-cargo-"));
-    const options = { rootfsImage: image, rootfsLazyAssets: assets, maxWorkers: 8,
+    const options = { rootfsImage: image, rootfsLazyAssets: assets, maxTotalProcessMemoryBytes: 8 * 1024 ** 3,
       experimentalResizablePersistencePath: join(work, "journal") };
     let host: NodeKernelHost | undefined;
     let sequence = 0;

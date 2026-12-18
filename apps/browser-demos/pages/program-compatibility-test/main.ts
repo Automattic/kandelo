@@ -25,7 +25,7 @@ async function shutdownKernel() {
 const fixture = {
   async initialize(imageUrl: string, persistentName?: string) {
     if (kernel) throw new Error("The compatibility kernel is already initialized");
-    const owner = new BrowserKernel({ memoryProfile: "constrained", maxWorkers: 4 });
+    const owner = new BrowserKernel({ memoryProfile: "constrained" });
     kernel = owner;
     const [moduleResponse, imageResponse] = await phase("fetch image and kernel", () => Promise.all([fetch(kernelUrl), fetch(imageUrl)]));
     if (!moduleResponse.ok || !imageResponse.ok) throw new Error("Compatibility fixture download failed");
@@ -46,7 +46,7 @@ const fixture = {
   async reopen() {
     if (!persistent) throw new Error("No persistent compatibility computer exists");
     await shutdownKernel();
-    const owner = new BrowserKernel({ memoryProfile: "constrained", maxWorkers: 4 });
+    const owner = new BrowserKernel({ memoryProfile: "constrained" });
     kernel = owner;
     await owner.initFromOpfsImage({
       kernelWasm: persistent.kernelWasm, vfsImageFile: persistent.source.file,

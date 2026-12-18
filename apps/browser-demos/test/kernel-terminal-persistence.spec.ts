@@ -54,7 +54,6 @@ for (const { stopped, resume } of [
           const boot = async (requireExisting: boolean) => {
             const kernel = new BrowserKernel({
               kernelOwnedFs: true,
-              maxWorkers: 4,
               onHostDiagnostic: (event: { message: string }) => diagnostics.push(event.message),
               onProcessEvent: (event: { kind: string; exitStatus?: number }) => {
                 if (event.kind === "exit") exits.push(event.exitStatus ?? -1);

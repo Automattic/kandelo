@@ -31,7 +31,7 @@ it("runs Linux commands from the installed package and stops the instance on hos
   let stderr = "";
   const instances: LinuxInstance[] = [];
   const host = new NodeKernelHost({
-    maxWorkers: 16,
+    maxTotalProcessMemoryBytes: 16 * 1024 ** 3,
     rootfsImage: readFileSync(join(partialDir, manifest.file)),
     linux: {
       engine: {

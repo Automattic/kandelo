@@ -42,7 +42,7 @@ async function main() {
         : "./run.sh build mariadb-vfs",
     },
     target,
-    maxWorkers: 12,
+    maxTotalProcessMemoryBytes: 12 * 1024 ** 3,
   });
 
   installSignalHandlers(host);

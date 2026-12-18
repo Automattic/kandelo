@@ -31,7 +31,7 @@ async function main() {
       buildHint: "./run.sh build nginx-php-vfs",
     },
     target: "nginx",
-    maxWorkers: 12,
+    maxTotalProcessMemoryBytes: 3 * 1024 ** 3,
     maxPages: 4096,
     configure: (fs) => {
       rewriteNginxListenPort(fs, port);

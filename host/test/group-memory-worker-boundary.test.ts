@@ -20,7 +20,7 @@ import { fixtureMemoryGroup } from './support/fixture-memory-group';
 // copied allocator participates. SDK tests additionally run real guest Workers.
 async function harness() {
   const io = new VirtualPlatformIO([{ mountPoint: '/', backend: new FixedTreeBackend({ '/': { mode: 0o040755, ino: 1 } }) }], new NodeTimeProvider());
-  const config = { maxWorkers: 1, dataBufferSize: 65536, useSharedMemory: true };
+  const config = { dataBufferSize: 65536, useSharedMemory: true };
   const kernel = new WasmPosixKernel(config, io);
   await kernel.init(Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))));
   const access = getWasmPosixKernelRuntimeAccess(kernel), instance = access.instance()!;

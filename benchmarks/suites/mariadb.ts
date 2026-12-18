@@ -211,7 +211,7 @@ async function startMariaDB(programs: MariaDBPrograms, dataDir: string, bootstra
     processOutput.set(pid, entry);
   };
   const host = new NodeKernelHost({
-    maxWorkers: 8,
+    maxTotalProcessMemoryBytes: 8 * 1024 ** 3,
     enableTcpNetwork: true,
     // InnoDB writes log files in 1MB+ chunks; increase from 64KB default
     dataBufferSize: engineArgs.some(a => a.includes("InnoDB")) ? 2 * 1024 * 1024 : undefined,

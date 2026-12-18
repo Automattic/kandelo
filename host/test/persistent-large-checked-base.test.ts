@@ -30,7 +30,7 @@ describe("checked image wider than wasm32 memory", () => {
       const host = new NodeKernelHost({ rootfsImageFile: fixture.path,
         rootfsPersistentImageBinding: { identitySha256: fixture.identitySha256, dataCachePages: 2, indexCachePages: 2 },
         experimentalResizablePersistencePath: join(directory, "journal"), requireExistingRootfsPersistence: existing,
-        kernelMaxPages: 12288, maxPages: 1024, maxWorkers: 1 });
+        kernelMaxPages: 12288, maxPages: 1024 });
       try { await host.init(kernelBytes.buffer.slice(kernelBytes.byteOffset, kernelBytes.byteOffset + kernelBytes.byteLength) as ArrayBuffer); }
       catch (error) { await host.destroy(); throw error; }
       return host;

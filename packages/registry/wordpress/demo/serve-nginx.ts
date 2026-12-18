@@ -29,7 +29,7 @@ async function main() {
       buildHint: "./run.sh build wp-vfs",
     },
     target: "nginx",
-    maxWorkers: 12,
+    maxTotalProcessMemoryBytes: 3 * 1024 ** 3,
     maxPages: 4096,
     configure: (fs) => configureWordPressRuntime(fs, {
       port,

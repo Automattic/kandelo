@@ -19,7 +19,7 @@ describe.skipIf(!available)("Rust developer tools inside Kandelo", () => {
     const { image, assets } = await createRustCargoImage(bundle!, rustDevtoolFiles);
     const work = mkdtempSync(join(tmpdir(), "kandelo-rust-devtools-"));
     const host = new NodeKernelHost({
-      rootfsImage: image, rootfsLazyAssets: assets, maxWorkers: 8,
+      rootfsImage: image, rootfsLazyAssets: assets, maxTotalProcessMemoryBytes: 8 * 1024 ** 3,
       experimentalResizablePersistencePath: join(work, "journal"),
     });
     try {

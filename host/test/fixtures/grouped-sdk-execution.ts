@@ -698,7 +698,7 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
           }
         },
       };
-      const kernel = machine?.kernel ?? new CentralizedKernelWorker({ maxWorkers: 4, dataBufferSize: 65536,
+      const kernel = machine?.kernel ?? new CentralizedKernelWorker({ dataBufferSize: 65536,
         useSharedMemory: true, kernelMaxPages: 1024 }, options.io, callbacks);
       if (machine) {
         if (machine.callbacks) Object.assign(machine.callbacks, callbacks);

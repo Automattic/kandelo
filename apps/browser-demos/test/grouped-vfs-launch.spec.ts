@@ -204,7 +204,7 @@ for (const enabled of [false, true])
             const diagnostics: unknown[] = [];
             const exits: unknown[] = [];
             const rejected: unknown[] = [];
-            const host = new BrowserKernel({ maxWorkers: 16, maxMemoryPages: 2048, kernelMaxPages: 1024,
+            const host = new BrowserKernel({ maxTotalProcessMemoryBytes: 2 * 1024 ** 3, maxMemoryPages: 2048, kernelMaxPages: 1024,
                 onStdout: (b: Uint8Array) => stdout += new TextDecoder().decode(b),
                 onStderr: (b: Uint8Array) => stderr += new TextDecoder().decode(b),
                 onHostDiagnostic: (e: unknown) => diagnostics.push(e) });
@@ -276,7 +276,7 @@ test('rolls back initial grouped allocation refusals and preserves ordinary exec
         let stdout = '', stderr = '';
         const diagnostics: unknown[] = [];
         let refused = 0;
-        const host = new BrowserKernel({ maxWorkers: 16, maxMemoryPages: 2048, kernelMaxPages: 1024,
+        const host = new BrowserKernel({ maxTotalProcessMemoryBytes: 2 * 1024 ** 3, maxMemoryPages: 2048, kernelMaxPages: 1024,
             onStdout: (bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
             onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
             onHostDiagnostic: (event: unknown) => diagnostics.push(event) });
@@ -322,7 +322,7 @@ test('runs public browser DRM fork and direct-alias controls through normal VFS 
     const result = await page.evaluate(async ({root, out}) => {
         const {BrowserKernel} = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
         let stdout = '', stderr = ''; const diagnostics: unknown[] = [], rows: any[] = [];
-        const host = new BrowserKernel({maxWorkers: 16, maxMemoryPages: 2048, kernelMaxPages: 1024,
+        const host = new BrowserKernel({maxTotalProcessMemoryBytes: 2 * 1024 ** 3, maxMemoryPages: 2048, kernelMaxPages: 1024,
             onStdout: (bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
             onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
             onHostDiagnostic: (event: unknown) => diagnostics.push(event)});

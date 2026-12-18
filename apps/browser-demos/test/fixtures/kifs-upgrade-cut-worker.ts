@@ -32,7 +32,7 @@ self.onmessage = async ({ data }: MessageEvent<{
     try {
       const image = await data.base.createSyncAccessHandle();
       const worker = new CentralizedKernelWorker(
-        { maxWorkers: 1, dataBufferSize: 65536, useSharedMemory: true, kernelMaxPages: 1024 },
+        { dataBufferSize: 65536, useSharedMemory: true, kernelMaxPages: 1024 },
         new VirtualPlatformIO([], new BrowserTimeProvider()),
       );
       try {

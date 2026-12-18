@@ -51,7 +51,7 @@ async function runPartialShell(args: string[], stdin: Buffer): Promise<number> {
     throw new Error("The partial shell image changed while opening it. Retry the command.");
   }
   const host = new NodeKernelHost({
-    maxWorkers: 8,
+    maxTotalProcessMemoryBytes: 8 * 1024 ** 3,
     rootfsImage: image,
     linux: manifest.packages.includes("linux-run") ? {} : undefined,
     onStdout: (_pid, data) => process.stdout.write(data),
@@ -95,7 +95,7 @@ async function main() {
   const programBytes = loadBytes(dashBinary);
 
   const host = new NodeKernelHost({
-    maxWorkers: 8,
+    maxTotalProcessMemoryBytes: 8 * 1024 ** 3,
     onStdout: (_pid, data) => process.stdout.write(data),
     onStderr: (_pid, data) => process.stderr.write(data),
   });

@@ -96,7 +96,7 @@ describe.skipIf(extended === null || kernelPath === null)("shell with optional c
     let stderr = "";
     const lazy: string[] = [];
     const host = new NodeKernelHost({
-      maxWorkers: 10,
+      maxTotalProcessMemoryBytes: 10 * 1024 ** 3,
       rootfsImage: imageBytes(),
       // DUB fetches its dependency from code.dlang.org.
       enableTcpNetwork: true,

@@ -56,7 +56,6 @@ describe.skipIf(!hasBinaries)("teardown reclamation of Atomics.wait-blocked work
   it("wakes a blocked daemon to a cooperative exit on destroy", async () => {
     const exits = new Map<number, number | undefined>();
     const host = new NodeKernelHost({
-      maxWorkers: 4,
       onProcessEvent: (e) => {
         if (e.kind === "exit") exits.set(e.pid, e.exitStatus);
       },

@@ -148,7 +148,7 @@ describe.skipIf(manifest === null || kernelPath === null)("partial image", () =>
     const host = new NodeKernelHost({
       // Test the explicit opt-in with its selected prepared image. Production
       // hosts never infer this capability from image metadata.
-      maxWorkers: 8,
+      maxTotalProcessMemoryBytes: 8 * 1024 ** 3,
       memoryGroups: TEST_MEMORY_GROUPS,
       rootfsImage: imageBytes(),
       onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },

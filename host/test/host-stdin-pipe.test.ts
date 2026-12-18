@@ -60,7 +60,6 @@ describe("host-supplied stdin", () => {
     let readerReady!: () => void;
     const reading = new Promise<void>(resolve => { readerReady = resolve; });
     const host = new NodeKernelHost({
-      maxWorkers: 4,
       rootfsImage: "default",
       onStdout: (_pid, bytes) => {
         stdout += new TextDecoder().decode(bytes);
@@ -115,7 +114,6 @@ describe("host-supplied stdin", () => {
     it("survives input after the reader closed fd 0 and after it exited", async () => {
       let out = "";
       const host = new NodeKernelHost({
-        maxWorkers: 4,
         rootfsImage: "default",
         onStdout: (_p, d) => { out += new TextDecoder().decode(d); },
       });
@@ -142,7 +140,6 @@ describe("host-supplied stdin", () => {
     it("delivers input addressed to a forked child through its inherited stdin", async () => {
       let out = "";
       const host = new NodeKernelHost({
-        maxWorkers: 4,
         rootfsImage: "default",
         onStdout: (_p, d) => { out += new TextDecoder().decode(d); },
       });

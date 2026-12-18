@@ -252,7 +252,7 @@ the image's `presentation`:
 
 A profile may also declare `identity` (listing title, summary, accent, glyph,
 and optionally base image and package list), `runtime` (declared features,
-a descriptive `network` flag, and clamped `memoryPages`/`maxWorkers`
+a descriptive `network` flag, and clamped `memoryPages`/`totalProcessMemoryBytes`
 requests), `init` (a bare dinit service name), `web` (required ports and an
 optional readiness probe path), `display` (minimum usable surface), and a
 top-level `defaultProfile`. See "Kandelo demo metadata" in

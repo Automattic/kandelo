@@ -19,7 +19,7 @@ self.onmessage = async (event: MessageEvent<{ name: string; mode: "fixed" | "res
     const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle("kandelo-persistent-overlay");
     image = await (await directory.getFileHandle(`${name}.base`)).createSyncAccessHandle();
     const worker = new CentralizedKernelWorker(
-      { maxWorkers: 1, dataBufferSize: 65536, useSharedMemory: true, kernelMaxPages: 1024 },
+      { dataBufferSize: 65536, useSharedMemory: true, kernelMaxPages: 1024 },
       new VirtualPlatformIO([], new BrowserTimeProvider()),
     );
     const source = image;

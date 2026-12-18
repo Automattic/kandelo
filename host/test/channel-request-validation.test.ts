@@ -39,7 +39,6 @@ describe("syscall channel request validation", () => {
     let stderr = "";
     const diagnostics: HostDiagnostic[] = [];
     const host = new NodeKernelHost({
-      maxWorkers: 4,
       onStdout: (_pid, data) => {
         stdout += new TextDecoder().decode(data);
       },

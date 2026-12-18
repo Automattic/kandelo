@@ -21,7 +21,7 @@
       "runtime": {
         "requests": {
           "memoryPages": 16384,
-          "maxWorkers": 24
+          "totalProcessMemoryBytes": 25769803776
         }
       },
       "init": {
@@ -83,7 +83,7 @@
       "runtime": {
         "requests": {
           "memoryPages": 16384,
-          "maxWorkers": 24
+          "totalProcessMemoryBytes": 25769803776
         }
       },
       "init": {

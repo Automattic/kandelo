@@ -1033,7 +1033,6 @@ class NodePhpRunner implements PhpRunner {
     const binaryMountRoot = this.ensureBinaryMountRoot();
     const extensionMountRoot = this.ensureExtensionMountRoot();
     const host = new NodeKernelHost({
-      maxWorkers: 4,
       rootfsImage: "default",
       enableTcpNetwork: this.enableTcpNetwork,
       // Each runner has its own guest ports. Publishing them into one shared

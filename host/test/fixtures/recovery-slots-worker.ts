@@ -12,7 +12,7 @@ let storage: OverlayStorageFile | undefined;
 let result: Record<string, unknown> = {};
 const failures: string[] = [];
 try {
-  const worker = new CentralizedKernelWorker({ maxWorkers: 1, dataBufferSize: 65536,
+  const worker = new CentralizedKernelWorker({ dataBufferSize: 65536,
     useSharedMemory: true, kernelMaxPages: 1024, rootfsMetadataBytes: budget }, new NodePlatformIO());
   descriptor = openSync(imagePath, "r");
   configureRootfsOverlayFromImage(worker, { imageLength: statSync(imagePath).size,

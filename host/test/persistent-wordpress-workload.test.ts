@@ -85,7 +85,7 @@ it("runs MariaDB mixed writes and source-free live recovery through the Node hos
       logs = "";
       const persistent = phase !== "memory-baseline";
       const started = performance.now();
-      host = new NodeKernelHost({ maxWorkers: 16, maxPages: 4096, kernelMaxPages: 12288,
+      host = new NodeKernelHost({ maxTotalProcessMemoryBytes: 4 * 1024 ** 3, maxPages: 4096, kernelMaxPages: 12288,
         ...(persistent ? { rootfsImageFile: checkedPath, rootfsPersistentImageBinding: binding,
           experimentalResizablePersistencePath: join(directory, "journal"),
           requireExistingRootfsPersistence: phase === "persistent-reopen" } : {

@@ -183,7 +183,6 @@ test("BrowserKernel session supervises one real login lifecycle per logical PTY"
 
       const diagnostics: string[] = [];
       const kernel = new BrowserKernel({
-        maxWorkers: 4,
         env: ["TERM=xterm-kandelo", "PATH=/usr/local/bin:/usr/bin:/bin"],
         onHostDiagnostic(diagnostic: { message: string }) {
           diagnostics.push(diagnostic.message);

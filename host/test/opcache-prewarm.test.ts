@@ -116,7 +116,7 @@ describe.skipIf(!OPCACHE_AVAILABLE)("opcache prewarmer", () => {
     // bytecode under its own SAPI identity.
     writeVfsFile(fs, filename, "<?php this is invalid php ;\n");
     const chunks: Buffer[] = [];
-    const host = new NodeKernelHost({ rootfsImage: await fs.saveImage(), maxWorkers: 8,
+    const host = new NodeKernelHost({ rootfsImage: await fs.saveImage(), maxTotalProcessMemoryBytes: 8 * 1024 ** 3,
       onStdout: (_pid, bytes) => chunks.push(Buffer.from(bytes)),
     });
     try {

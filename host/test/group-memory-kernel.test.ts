@@ -16,7 +16,7 @@ import { encodeMemoryGroupCreate } from '../src/memory-group-launch';
 
 it('uses the real Rust kernel for storage preparation, exposure and exact pinned retirement', async () => {
   const io = new VirtualPlatformIO([{ mountPoint: '/', backend: new FixedTreeBackend({ '/': { mode: 0o040755, ino: 1 } }) }], new NodeTimeProvider());
-  const kernel = new WasmPosixKernel({ maxWorkers: 1, dataBufferSize: 65536, useSharedMemory: true }, io);
+  const kernel = new WasmPosixKernel({ dataBufferSize: 65536, useSharedMemory: true }, io);
   await kernel.init(Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))));
   const access = getWasmPosixKernelRuntimeAccess(kernel);
   const instance = access.instance()!;

@@ -274,7 +274,7 @@ async function startMariaDB(
     processOutput.set(pid, entry);
   };
   const host = new NodeKernelHost({
-    maxWorkers: 8,
+    maxTotalProcessMemoryBytes: 8 * 1024 ** 3,
     enableTcpNetwork: true,
     dataBufferSize: engine === "InnoDB" ? 2 * 1024 * 1024 : undefined,
     onStdout: (pid, data) => appendOutput(pid, "stdout", data),

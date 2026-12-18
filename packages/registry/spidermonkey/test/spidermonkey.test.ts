@@ -308,7 +308,6 @@ describe.skipIf(!jsWasm)("SpiderMonkey js shell", () => {
     let stdout = "";
     let stderr = "";
     const host = new NodeKernelHost({
-      maxWorkers: 4,
       rootfsImage: "default",
       extraMounts: [{ mountPoint: "/mnt", hostPath: tempDir, readonly: true }],
       onStdout: (_pid, data) => {

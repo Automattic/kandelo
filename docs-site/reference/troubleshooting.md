@@ -91,3 +91,23 @@ may omit another field only from an anonymous bodyless GET and reports the
 omission. Credentialed, body-bearing, and non-GET requests fail before proxy
 dispatch when they contain unsupported fields. These failures describe a
 browser transport limit; changing an npm package or registry URL is not a fix.
+
+## A Busy Build Fails With "Resource temporarily unavailable" or "Cannot allocate memory"
+
+Every Kandelo process gets its own WebAssembly memory, and the browser or
+Node.js frees an ended process's memory only when its garbage collector
+runs. Nothing can ask it to run sooner. A build that starts many short
+processes, such as `make -j`, makes Kandelo pace new processes and wait out
+refusals while ended ones are collected, so most bursts only slow down.
+
+- `fork`, `exec` or `posix_spawn` failing with `EAGAIN` ("Resource
+  temporarily unavailable", or a shell's "Cannot fork") means collection did
+  not catch up within Kandelo's deadline. Retrying the command, or running
+  fewer jobs at once, usually succeeds.
+- `ENOMEM` ("Cannot allocate memory") means the processes still running fill
+  the engine's limit or the machine's process-memory budget on their own.
+  Run fewer jobs at once. Safari's limit is the smallest, especially on iPhone
+  and iPad.
+
+The timing these rely on is a browser and JavaScript platform limit, not a
+guarantee. See [Process memory reclamation](https://github.com/Automattic/kandelo/blob/main/docs/browser-support.md#process-memory-reclamation).

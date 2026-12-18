@@ -57,7 +57,6 @@ const { rootfs, kernel } = withProgramIndexFreshness(() => ({
 let stdout: Buffer[] = [];
 let stderr: Buffer[] = [];
 const host = new NodeKernelHost({
-  maxWorkers: 4,
   rootfsImage: rootfs.rootfsImage,
   onStdout: (_pid, data) => { stdout.push(Buffer.from(data)); },
   onStderr: (_pid, data) => { stderr.push(Buffer.from(data)); },

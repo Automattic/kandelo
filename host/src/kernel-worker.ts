@@ -3032,7 +3032,6 @@ export function createCentralizedKernelWorkerTestDouble(
     CentralizedKernelWorker,
     [
       options.config ?? {
-        maxWorkers: 1,
         dataBufferSize: 65_536,
         useSharedMemory: true,
       },

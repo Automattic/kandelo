@@ -469,7 +469,6 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
         "NPM_CONFIG_UPDATE_NOTIFIER=false",
       ];
       const host = new NodeKernelHost({
-        maxWorkers: 4,
         rootfsImage: "default",
         extraMounts: [
           { mountPoint: "/tmp", hostPath: tmpMountDir, readonly: false },
@@ -612,7 +611,6 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     let stdout = "";
     let stderr = "";
     const host = new NodeKernelHost({
-      maxWorkers: 4,
       rootfsImage: "default",
       extraMounts: [{ mountPoint: "/mnt", hostPath: tempDir, readonly: true }],
       onStdout: (_pid, data) => {
@@ -662,7 +660,6 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     let stdout = "";
     let stderr = "";
     const host = new NodeKernelHost({
-      maxWorkers: 4,
       rootfsImage: "default",
       extraMounts: [{ mountPoint: "/mnt", hostPath: tempDir, readonly: true }],
       onStdout: (_pid, data) => {
@@ -709,7 +706,6 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     let stdout = "";
     let stderr = "";
     const host = new NodeKernelHost({
-      maxWorkers: 4,
       rootfsImage: "default",
       extraMounts: [{ mountPoint: "/mnt", hostPath: tempDir, readonly: true }],
       onStdout: (_pid, data) => {
@@ -761,7 +757,6 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     let stdout = "";
     let stderr = "";
     const host = new NodeKernelHost({
-      maxWorkers: 4,
       rootfsImage: "default",
       extraMounts: [{ mountPoint: "/mnt", hostPath: tempDir, readonly: true }],
       onStdout: (_pid, data) => {
@@ -806,7 +801,6 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     let stdout = "";
     let stderr = "";
     const host = new NodeKernelHost({
-      maxWorkers: 4,
       rootfsImage: "default",
       extraMounts: [{ mountPoint: "/mnt", hostPath: tempDir, readonly: true }],
       onStdout: (_pid, data) => {

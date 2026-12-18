@@ -133,7 +133,7 @@ describe.skipIf(!nginxWasmPath)(
       };
 
       const kw = new CentralizedKernelWorker(
-        { maxWorkers: 8, dataBufferSize: 65536, useSharedMemory: true },
+        { dataBufferSize: 65536, useSharedMemory: true },
         io,
         {
           onFork: async ({

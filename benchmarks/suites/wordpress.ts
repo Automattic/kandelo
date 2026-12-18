@@ -123,7 +123,6 @@ async function measureHttpFirstResponse(
     | undefined;
 
   const host = new NodeKernelHost({
-    maxWorkers: 4,
     onStdout: () => {},
     onStderr: (_pid, data) => {
       stderr += new TextDecoder().decode(data);
