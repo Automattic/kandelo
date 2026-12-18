@@ -1,11 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  stageMariaDbStockSources, useDeterministicMariaDbDumpDnsFixture,
-} from "../../../../images/vfs/scripts/mariadb-test-source-copy";
 import { ensureSourceExtract } from "../../../../images/vfs/scripts/source-extract-helper";
+import { prepareRuntimeMetadataXtask } from "../../../../scripts/package-runtime-file";
 
 const repoRoot = fileURLToPath(new URL("../../../..", import.meta.url));
 const fixturePatches = [
@@ -19,13 +16,13 @@ const fixturePatches = [
 function prepareMariaDbStockSources(scratch: string) {
   const source = ensureSourceExtract("mariadb", repoRoot);
   const fixtures = join(scratch, "mysql-test");
-  stageMariaDbStockSources(join(source, "mysql-test"), fixtures);
-  execFileSync("git", ["apply", "--whitespace=nowarn", ...fixturePatches], {
-    cwd: fixtures,
-    env: { ...process.env, GIT_CEILING_DIRECTORIES: scratch },
-  });
-  const dumpFixture = join(fixtures, "main", "mysqldump.test");
-  writeFileSync(dumpFixture, useDeterministicMariaDbDumpDnsFixture(readFileSync(dumpFixture)));
+  // tools/xtask/src/mariadb_test.rs copies the suite with the assertions it
+  // shares with the image runners, applies these patches, then makes the
+  // mysqldump unknown-host check deterministic.
+  execFileSync(prepareRuntimeMetadataXtask(repoRoot), [
+    "mariadb-test", "stage-stock", join(source, "mysql-test"), fixtures,
+    ...fixturePatches.flatMap(patch => ["--patch", patch]),
+  ], { cwd: repoRoot, stdio: ["ignore", 2, 2] });
   return { fixtures, charsets: join(source, "sql/share/charsets") };
 }
 

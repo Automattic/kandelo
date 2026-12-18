@@ -78,8 +78,7 @@ mkdir -p -- "$(dirname "$output")"
 stage="$(mktemp -d "$(dirname "$output")/.mariadb-test-vfs.XXXXXX")"
 stage="$(realpath -- "$stage")"
 trap 'rm -rf -- "$stage"' EXIT
-node --import tsx "$SCRIPT_DIR/mariadb-test-source-copy.ts" "$stage/mysql-test" "$suite" \
-  "$stage/bootstrap-fixtures"
+"${xtask[@]}" mariadb-test stage "$stage/mysql-test" "$suite" "$stage/bootstrap-fixtures"
 unzip -q "$WASM_POSIX_DEP_MARIADB_DIR/mariadb-errmsg.zip" -d "$stage/message-catalogs"
 
 # Use shared upstream MTR defaults in both test hosts.

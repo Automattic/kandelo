@@ -1,5 +1,7 @@
 /** Run mysql-test through the packaged MariaDB guest on the supported Node host. */
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
@@ -10,11 +12,8 @@ import { resolveBinary } from "../../../../host/src/binary-resolver";
 import { hostMountSpecFromProductMounts, type VfsMountIntentV1 } from "../../../../host/src/vfs/product-mount-contract";
 import catalog from "../../../../images/vfs/products/generated/catalog.json";
 import { MARIADB_GID, MARIADB_UID } from "../../../../images/vfs/scripts/mariadb-image-helpers";
-import {
-  curatedMariaDbTestNames,
-  readMariaDbTestResult,
-} from "../../../../images/vfs/scripts/mariadb-test-source-copy";
 import { ensureSourceExtract } from "../../../../images/vfs/scripts/source-extract-helper";
+import { prepareRuntimeMetadataXtask } from "../../../../scripts/package-runtime-file";
 
 import { MARIADB_TEST_ROOT as testRoot, MARIADB_TEST_SOCKET, mariaDbTestEnvironment } from "./environment";
 import { mariaDbTestNamesInImage } from "./image-cases";
@@ -24,10 +23,21 @@ const port = 3306;
 const bootTimeoutMs = 120_000;
 const repoRoot = fileURLToPath(new URL("../../../..", import.meta.url));
 const legacySuite = join(repoRoot, "packages/registry/mariadb/mariadb-install/mysql-test");
-const curatedTests = new Set(curatedMariaDbTestNames());
+// tools/xtask/src/mariadb_test.rs owns the curated selection and the
+// expected results the image runners compare; the image build stages the
+// same tests.
+const xtask = prepareRuntimeMetadataXtask(repoRoot);
+const curatedTests = new Set(
+  execFileSync(xtask, ["mariadb-test", "curated-names"], { cwd: repoRoot, encoding: "utf8" })
+    .split("\n")
+    .filter(name => name !== ""),
+);
 
 interface ResultFiles {
+  /** The upstream mysql-test tree; recorded results are written back here. */
   directory: string;
+  /** The tree's main/*.result files as the runner compares them. */
+  compared: string;
   record: boolean;
 }
 
@@ -68,7 +78,8 @@ async function runGuest(
     ];
     const guestResult = `/tmp/${test}.result`;
     if (resultFiles && resultPath) {
-      await host.writeFileToVfs(guestResult, readMariaDbTestResult(resultPath), resultFiles.record ? 0o666 : 0o644);
+      const compared = readFileSync(join(resultFiles.compared, "main", `${test}.result`));
+      await host.writeFileToVfs(guestResult, compared, resultFiles.record ? 0o666 : 0o644);
       argv.push(`--result-file=${guestResult}`);
       if (resultFiles.record) argv.push("--record");
     }
@@ -182,10 +193,20 @@ async function main(): Promise<void> {
     const hasLegacyResults = existsSync(join(legacySuite, "main"));
     if (record && !hasLegacyResults) throw new Error(`Recording results requires a writable test source at ${legacySuite}`);
     const directory = hasLegacyResults ? legacySuite : join(ensureSourceExtract("mariadb", repoRoot), "mysql-test");
-    resultFiles = { directory, record };
+    resultFiles = { directory, compared: mkdtempSync(join(tmpdir(), "kandelo-mariadb-results-")), record };
   }
-  for (let next = 0; next < tests.length;) {
-    next = await runGuest(image, tests, next, timeoutMs, resultFiles);
+  try {
+    if (resultFiles) {
+      // Keep stdout for the JSON test reports.
+      execFileSync(xtask, ["mariadb-test", "stage-results", resultFiles.directory, resultFiles.compared], {
+        cwd: repoRoot, stdio: ["ignore", 2, 2],
+      });
+    }
+    for (let next = 0; next < tests.length;) {
+      next = await runGuest(image, tests, next, timeoutMs, resultFiles);
+    }
+  } finally {
+    if (resultFiles) rmSync(resultFiles.compared, { recursive: true, force: true });
   }
 }
 

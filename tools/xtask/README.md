@@ -76,6 +76,12 @@ it routes work through these commands. Key subcommands:
   <runtime.json>` stages the inputs of `php-test.kandelo-disk` for
   `images/vfs/scripts/build-php-test-vfs-image.sh`; `--print-fingerprint`
   prints the inputs' fingerprint.
+- `mariadb-test stage <dest> curated|all <bootstrap-dir>` — stage the
+  mysql-test tree and bootstrap SQL fixtures of `mariadb-test.kandelo-disk`
+  for `images/vfs/scripts/build-mariadb-test-vfs-image.sh`. `curated-names`
+  prints the image's curated tests; `stage-stock` and `stage-results` prepare
+  the stock mysql-test-run tree and the expected results the direct runners
+  compare.
 - `compute-cache-key-sha` — print one package's cache-key sha to stdout.
 - `set-build-commit` — stamp `[build].commit` in a `package.toml`.
 - `deqp-glsl-corpus <out-dir>` — stage dEQP's GLES 2 and GLES 3 shader corpora
