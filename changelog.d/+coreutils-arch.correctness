@@ -1,0 +1,1 @@
+**`arch` prints the machine name.** `/usr/bin/arch` linked to coreutils, which was built without `arch`, so it printed `unknown program 'arch'`. coreutils now builds `arch`, which prints `wasm32`, as `uname -m` does.
