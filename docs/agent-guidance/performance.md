@@ -10,8 +10,8 @@ regression," "neutral," and "harmless" are claims when presented as facts. If
 you did not measure, say that performance was not measured.
 
 Explicit performance work, broad performance claims, and syscall hot-path
-changes require all benchmark suites on both Node and browser, with before/after
-comparison. Narrower benchmark scopes are acceptable only for non-performance
+changes require all benchmark suites on Node and in every supported browser
+(Chromium, Firefox and WebKit), with before/after comparison per engine. Narrower benchmark scopes are acceptable only for non-performance
 changes with plausible performance risk, or for claims that are explicitly
 bounded to one app, host, or subsystem.
 
@@ -29,7 +29,7 @@ Full performance suite:
 
 ```bash
 npx tsx benchmarks/run.ts --rounds=3
-npx tsx benchmarks/run.ts --host=browser --rounds=3
+npx tsx benchmarks/run.ts --host=browser --rounds=3   # Chromium, Firefox and WebKit
 npx tsx benchmarks/compare.ts benchmarks/results/before.json benchmarks/results/after.json
 ```
 

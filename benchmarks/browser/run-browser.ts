@@ -2,11 +2,12 @@
  * Playwright harness for running benchmarks in the browser.
  *
  * 1. Starts the Vite dev server
- * 2. Navigates to the benchmark page
+ * 2. Launches one browser engine (Chromium, Firefox or WebKit) and navigates
+ *    to the benchmark page
  * 3. Calls window.__runBenchmark() for each suite
  * 4. Collects and returns results
  */
-import { chromium, type Browser, type Page } from "playwright";
+import { chromium, firefox, webkit, type Browser, type Page } from "playwright";
 import { createServer, type ViteDevServer } from "vite";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from "fs";
 import { resolve, dirname } from "path";
@@ -19,6 +20,8 @@ import {
   type BenchmarkRuntimeArtifactSelections,
 } from "../artifact-selection.js";
 import { withRejectingTimeout } from "../timeout.js";
+import type { BrowserRuntime } from "../types.js";
+import { SILENT_AUDIO_INIT_SCRIPT } from "../../apps/browser-demos/playwright-audio.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const browserDir = resolve(__dirname, "../../apps/browser-demos");
@@ -165,7 +168,17 @@ export interface BrowserBenchmarkOptions {
   suites?: string[];
   rounds?: number;
   runtimeSelections?: BenchmarkRuntimeArtifactSelections;
+  /** The engine to measure (default Chromium). */
+  browserRuntime?: BrowserRuntime;
 }
+
+export interface BrowserBenchmarkRun {
+  results: Record<string, Record<string, number>>;
+  /** The engine version Playwright launched, when a suite ran. */
+  browserVersion?: string;
+}
+
+const BROWSER_TYPES = { chromium, firefox, webkit };
 
 function median(values: number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
@@ -177,8 +190,10 @@ function median(values: number[]): number {
 
 export async function runBrowserBenchmarks(
   options: BrowserBenchmarkOptions = {},
-): Promise<Record<string, Record<string, number>>> {
+): Promise<BrowserBenchmarkRun> {
   const requestedSuiteNames = options.suites ?? BROWSER_SUITES;
+  const browserRuntime = options.browserRuntime ?? "chromium";
+  let browserVersion: string | undefined;
   const rounds = options.rounds ?? 3;
   const results: Record<string, Record<string, number>> = {};
   const suiteNames: string[] = [];
@@ -200,7 +215,7 @@ export async function runBrowserBenchmarks(
   }
 
   if (suiteNames.length === 0) {
-    return results;
+    return { results };
   }
 
   const runtimeSelections = options.runtimeSelections ??
@@ -233,8 +248,12 @@ export async function runBrowserBenchmarks(
   // Launch browser
   let browser: Browser | null = null;
   try {
-    browser = await chromium.launch({ args: ["--mute-audio"] });
+    browser = await BROWSER_TYPES[browserRuntime].launch();
+    browserVersion = browser.version();
     const context = await browser.newContext();
+    // Silent like every automated browser run (the shared Playwright audio
+    // policy): guest PCM keeps running, only the physical output is muted.
+    await context.addInitScript({ content: SILENT_AUDIO_INIT_SCRIPT });
     const page: Page = await context.newPage();
 
     // Surface page-side log() calls and errors so suite-skip reasons (e.g.
@@ -263,7 +282,7 @@ export async function runBrowserBenchmarks(
 
     // Run each suite
     for (const suiteName of suiteNames) {
-      console.log(`\n--- ${suiteName} (browser) ---`);
+      console.log(`\n--- ${suiteName} (${browserRuntime}) ---`);
       const roundResults: Record<string, number[]> = {};
 
       for (let r = 0; r < rounds; r++) {
@@ -300,5 +319,5 @@ export async function runBrowserBenchmarks(
     await server.close();
   }
 
-  return results;
+  return { results, browserVersion };
 }

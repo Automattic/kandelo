@@ -4,7 +4,8 @@
  *
  * Usage:
  *   npx tsx benchmarks/run.ts                        # All suites, Node.js
- *   npx tsx benchmarks/run.ts --host=browser         # All suites, browser
+ *   npx tsx benchmarks/run.ts --host=browser         # All suites, every browser
+ *   npx tsx benchmarks/run.ts --host=browser --browser-runtime=webkit
  *   npx tsx benchmarks/run.ts --suite=wordpress      # Single suite
  *   npx tsx benchmarks/run.ts --rounds=5             # Multiple rounds (median)
  */
@@ -30,7 +31,9 @@ import type {
   BenchmarkOutput,
   ForkBenchSymbolReport,
   BenchmarkSuite,
+  BrowserRuntime,
 } from "./types.js";
+import { BROWSER_RUNTIMES } from "./types.js";
 import type { BrowserBenchmarkAssetSelection } from "./browser/run-browser.js";
 import {
   BENCHMARK_STATIC_ARTIFACTS,
@@ -48,10 +51,23 @@ import { compiledWorkerEntryIsCurrent } from "../host/src/compiled-worker-entry.
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "..");
 
-function parseArgs(argv: string[]): { host: "node" | "browser"; suite?: string; rounds: number } {
+function parseBrowserRuntimes(value: string): BrowserRuntime[] {
+  if (value === "all") return [...BROWSER_RUNTIMES];
+  if ((BROWSER_RUNTIMES as readonly string[]).includes(value)) return [value as BrowserRuntime];
+  console.error(`Invalid browser runtime: ${value}. Must be ${BROWSER_RUNTIMES.join(", ")} or all.`);
+  process.exit(1);
+}
+
+function parseArgs(argv: string[]): {
+  host: "node" | "browser";
+  suite?: string;
+  rounds: number;
+  browserRuntimes: BrowserRuntime[];
+} {
   let host: "node" | "browser" = "node";
   let suite: string | undefined;
   let rounds = 3;
+  let browserRuntimes: BrowserRuntime[] = [...BROWSER_RUNTIMES];
 
   const args = argv.slice(2);
   for (let i = 0; i < args.length; i++) {
@@ -70,6 +86,10 @@ function parseArgs(argv: string[]): { host: "node" | "browser"; suite?: string; 
         process.exit(1);
       }
       host = v;
+    } else if (arg.startsWith("--browser-runtime=")) {
+      browserRuntimes = parseBrowserRuntimes(arg.slice("--browser-runtime=".length));
+    } else if (arg === "--browser-runtime") {
+      browserRuntimes = parseBrowserRuntimes(args[++i] ?? "");
     } else if (arg.startsWith("--suite=")) {
       suite = arg.slice(8);
     } else if (arg === "--suite") {
@@ -91,6 +111,9 @@ function parseArgs(argv: string[]): { host: "node" | "browser"; suite?: string; 
 
 Options:
   --host=node|browser   Execution host (default: node)
+  --browser-runtime=chromium|firefox|webkit|all
+                        Browser engine for --host=browser (default: all, each
+                        with its own results file)
   --suite=<name>        Run a single suite
   --rounds=<n>          Number of rounds per suite (default: 3, reports median)
 `);
@@ -98,7 +121,7 @@ Options:
     }
   }
 
-  return { host, suite, rounds };
+  return { host, suite, rounds, browserRuntimes };
 }
 
 function median(values: number[]): number {
@@ -691,7 +714,7 @@ async function runSuites(
 }
 
 async function main() {
-  const { host, suite: suiteFilter, rounds } = parseArgs(process.argv);
+  const { host, suite: suiteFilter, rounds, browserRuntimes } = parseArgs(process.argv);
 
   if (host === "browser") {
     // Browser execution via Playwright
@@ -710,29 +733,37 @@ async function main() {
     });
     logArtifacts(artifacts);
     assertRequiredBenchmarkArtifacts(artifacts);
-    const results = await runBrowserBenchmarks({
-      suites: suiteNames,
-      rounds,
-      runtimeSelections,
-    });
+    // Each engine runs on its own and gets its own results file, so a
+    // before/after comparison stays within one engine.
+    for (const browserRuntime of browserRuntimes) {
+      console.log(`\n=== ${browserRuntime} ===`);
+      const { results, browserVersion } = await runBrowserBenchmarks({
+        suites: suiteNames,
+        rounds,
+        runtimeSelections,
+        browserRuntime,
+      });
 
-    const output: BenchmarkOutput = {
-      timestamp: new Date().toISOString(),
-      platform: os.platform(),
-      arch: os.arch(),
-      nodeVersion: process.version,
-      host: "browser",
-      rounds,
-      artifacts,
-      suites: results,
-    };
+      const output: BenchmarkOutput = {
+        timestamp: new Date().toISOString(),
+        platform: os.platform(),
+        arch: os.arch(),
+        nodeVersion: process.version,
+        host: "browser",
+        browserRuntime,
+        ...(browserVersion === undefined ? {} : { browserVersion }),
+        rounds,
+        artifacts,
+        suites: results,
+      };
 
-    const resultsDir = resolve(__dirname, "results");
-    mkdirSync(resultsDir, { recursive: true });
-    const filename = `benchmark-browser-${Date.now()}.json`;
-    const filepath = resolve(resultsDir, filename);
-    writeFileSync(filepath, JSON.stringify(output, null, 2) + "\n");
-    console.log(`\nResults saved to ${filepath}`);
+      const resultsDir = resolve(__dirname, "results");
+      mkdirSync(resultsDir, { recursive: true });
+      const filename = `benchmark-browser-${browserRuntime}-${Date.now()}.json`;
+      const filepath = resolve(resultsDir, filename);
+      writeFileSync(filepath, JSON.stringify(output, null, 2) + "\n");
+      console.log(`\nResults saved to ${filepath}`);
+    }
     return;
   }
 

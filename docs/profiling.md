@@ -278,8 +278,12 @@ the prerequisite before running it.
 # All suites on Node.js (3 rounds each, reports median)
 scripts/dev-shell.sh npx tsx benchmarks/run.ts
 
-# All suites in the browser (via Playwright)
+# All suites in every supported browser: Chromium, Firefox and WebKit
+# (via Playwright), one results file per engine
 scripts/dev-shell.sh npx tsx benchmarks/run.ts --host=browser
+
+# One engine
+scripts/dev-shell.sh npx tsx benchmarks/run.ts --host=browser --browser-runtime=webkit
 
 # Single suite
 scripts/dev-shell.sh npx tsx benchmarks/run.ts --suite=syscall-io
@@ -295,7 +299,11 @@ scripts/dev-shell.sh npx tsx benchmarks/run.ts --suite=spawn-scratch --rounds=3
 scripts/dev-shell.sh npx tsx benchmarks/run.ts --host=browser --suite=spawn-scratch --rounds=3
 ```
 
-Results are saved as JSON in `benchmarks/results/`.
+Results are saved as JSON in `benchmarks/results/`. A browser run writes one
+file per engine (`benchmark-browser-<engine>-<time>.json`), which records the
+engine and its version; compare files of the same engine. Engines differ
+widely (Firefox and WebKit are often slower than Chromium), so a result from
+one engine says nothing about another.
 
 Each result records the selected benchmark artifact paths, sizes, and SHA-256
 digests for that host's measurements. The application evidence covers

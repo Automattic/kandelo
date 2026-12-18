@@ -56,12 +56,19 @@ export interface BenchmarkArtifacts {
   forkBench: ForkBenchSymbolReport;
 }
 
+/** The browser engines Kandelo supports, each benchmarked on its own. */
+export const BROWSER_RUNTIMES = ["chromium", "firefox", "webkit"] as const;
+export type BrowserRuntime = typeof BROWSER_RUNTIMES[number];
+
 export interface BenchmarkOutput {
   timestamp: string;
   platform: string;
   arch: string;
   nodeVersion: string;
   host: "node" | "browser";
+  /** The engine a browser run used, and its version. */
+  browserRuntime?: BrowserRuntime;
+  browserVersion?: string;
   rounds: number;
   artifacts?: BenchmarkArtifacts;
   suites: Record<string, Record<string, number>>;
