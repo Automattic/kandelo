@@ -32,12 +32,13 @@ COREUTILS_WASM="$COREUTILS_DIR/coreutils.wasm"
 
 # The GNU coreutils 9.6 tool set, minus the tools this build disables via
 # --enable-no-install-program=stdbuf,pinky,who,users,uptime (see
-# packages/registry/coreutils/build-coreutils.sh).
+# packages/registry/coreutils/build-coreutils.sh), and minus kill: images
+# install toybox's /bin/kill, so toybox-docs owns kill(1).
 TOOLS=(
     arch b2sum base32 base64 basename basenc cat chcon chgrp chmod chown chroot
     cksum comm cp csplit cut date dd df dir dircolors dirname du echo env
     expand expr factor false fmt fold groups head hostid id install join
-    kill link ln logname ls md5sum mkdir mkfifo mknod mktemp mv nice nl
+    link ln logname ls md5sum mkdir mkfifo mknod mktemp mv nice nl
     nohup nproc numfmt od paste pathchk pr printenv printf ptx pwd readlink
     realpath rm rmdir runcon seq sha1sum sha224sum sha256sum sha384sum
     sha512sum shred shuf sleep sort split stat stty sum sync tac tail tee
