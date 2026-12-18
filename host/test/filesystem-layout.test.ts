@@ -76,12 +76,6 @@ describe("Kandelo FHS image layout", () => {
     expect(() => assertKandeloFilesystemLayout(fs)).toThrow(path);
   });
 
-  it("does not hide inspection errors as missing directories", () => {
-    const fs = KandeloImageFs.create();
-    vi.spyOn(fs, "lstat").mockImplementation(() => { throw new Error("read failed"); });
-    expect(() => assertKandeloFilesystemLayout(fs)).toThrow("read failed");
-  });
-
   it("rejects mutable game directories in /usr while allowing game state in /var/games", () => {
     const fs = KandeloImageFs.create();
     ensureDirRecursive(fs, "/var/games/quake", 0o755);

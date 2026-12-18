@@ -158,5 +158,5 @@ env -u SOURCE_DATE_EPOCH "${xtask[@]}" vfs-image build "$manifest#layout" images
   --artifact "message-catalogs=$stage/message-catalogs" --artifact "mtr-schema=$stage/mtr-schema.sql" \
   --artifact "services=$REPO_ROOT/images/rootfs/etc/services" --artifact "mysql-test=$stage/mysql-test" \
   -o "$disk"
-node --import tsx scripts/check-image-layout.ts --build-reader "$disk"
+"${xtask[@]}" vfs-image check-layout "$disk"
 mv -f -- "$disk" "$output"

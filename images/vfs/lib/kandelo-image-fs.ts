@@ -135,6 +135,7 @@ interface ModuleExports extends Partial<PersistentWriterExports> {
     normalizeTimestampsMs: bigint,
   ): number;
   sm_check_headroom(minBytes: bigint, minInodes: bigint, o: number, ol: number): number;
+  sm_layout_violations(o: number, ol: number): number;
   sm_lazy_entries(o: number, ol: number): number;
   sm_export_image_read(offset: bigint, o: number, ol: number): number;
   sm_image_read(offset: bigint, o: number, ol: number): number;
@@ -758,17 +759,28 @@ export class KandeloImageFs {
     try {
       const n = this.withPath(path, (p, pl) =>
         this.check(this.exports.sm_read_dir(p, pl, out, required), "readdir", path));
-      const bytes = this.mem.subarray(out, out + n);
-      const names: string[] = [];
-      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-      let at = 0;
-      while (at + 4 <= bytes.byteLength) {
-        const len = view.getUint32(at, true);
-        at += 4;
-        names.push(decoder.decode(bytes.subarray(at, at + len)));
-        at += len;
-      }
-      return names;
+      return lengthPrefixedStrings(this.mem.subarray(out, out + n));
+    } finally {
+      this.exports.sm_free(out, required);
+    }
+  }
+
+  /**
+   * Where this tree breaks the Kandelo filesystem layout
+   * (docs/filesystem-layout.md), one message per violation.
+   *
+   * The rule is `layout_violations` in `crates/runtime-core/src/image_policy.rs`,
+   * the same function the build tools run over finished images. It reads
+   * names and metadata only, so deferred files are never fetched.
+   */
+  layoutViolations(): string[] {
+    const required = this.check(this.exports.sm_layout_violations(0, 0), "layoutViolations", "/");
+    if (required === 0) return [];
+    const out = this.exports.sm_alloc(required);
+    if (out === 0) throw new Error("kandelo-image-module: allocation failed");
+    try {
+      const n = this.check(this.exports.sm_layout_violations(out, required), "layoutViolations", "/");
+      return lengthPrefixedStrings(this.mem.subarray(out, out + n));
     } finally {
       this.exports.sm_free(out, required);
     }
@@ -2161,6 +2173,20 @@ export class KandeloImageFs {
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+
+/** Decode the module's `u32` length-prefixed UTF-8 records. */
+function lengthPrefixedStrings(bytes: Uint8Array): string[] {
+  const records: string[] = [];
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let at = 0;
+  while (at + 4 <= bytes.byteLength) {
+    const len = view.getUint32(at, true);
+    at += 4;
+    records.push(decoder.decode(bytes.subarray(at, at + len)));
+    at += len;
+  }
+  return records;
+}
 
 /**
  * Field order of the module's stat record: eight little-endian `u64`s.

@@ -33,7 +33,6 @@ describe("package build input import closure", () => {
       "host/src/kernel-worker.ts",
     ]) {
       // Build guests and the legacy family builders track the host runtime.
-      // The Rust assemblers that only run a layout audit track its VFS reader.
       expect(packagesAffectedBy(changedPath)).toEqual([
         "lamp",
         "nginx-php-vfs",
@@ -44,13 +43,25 @@ describe("package build input import closure", () => {
       ]);
     }
 
-    // Every image builder stamps `kernelAbi` into the image it writes, so the
-    // generated ABI constants are in every derived image's cache identity.
-    expect(packagesAffectedBy("host/src/generated/abi.ts")).toEqual(packages);
-    // So is the image writer every builder drives.
+    // Every image builder stamps `kernelAbi` into the image it writes. xtask
+    // writes every image, and its cargo closure carries the Rust ABI version,
+    // so every derived image keys it.
+    for (const packageName of packages) {
+      expect(declaredInputs(packageName), packageName).toContain("cargo:xtask");
+    }
+    // Builders that run TypeScript key the generated copy as well. The
+    // Rust-only assemblers build and audit with xtask alone; the rootfs
+    // builders still run the TypeScript binary resolver.
+    const rustOnly = ["kandelo-sdk", "mariadb-vfs"];
+    expect(packagesAffectedBy("host/src/generated/abi.ts")).toEqual(
+      packages.filter((name) => !rustOnly.includes(name)),
+    );
+    // Builders that drive the image module through its TypeScript binding
+    // key it.
     expect(
       packagesAffectedBy("images/vfs/lib/kandelo-image-fs.ts"),
-    ).toEqual(packages);
+    ).toEqual(packages.filter((name) =>
+      ![...rustOnly, "kandelo-build-image", "rootfs"].includes(name)));
 
     expect(
       packagesAffectedBy(
@@ -240,6 +251,12 @@ describe("package build input import closure", () => {
     }
   });
 });
+
+function declaredInputs(packageName: string): string[] {
+  return parseBuildInputs(
+    readFileSync(join(repoRoot, "packages", "registry", packageName, "build.toml"), "utf8"),
+  );
+}
 
 function packagesAffectedBy(changedPath: string): string[] {
   const absoluteChangedPath = resolve(repoRoot, changedPath);

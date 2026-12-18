@@ -1,0 +1,109 @@
+//! `xtask vfs-image check-layout`: audit finished images against the Kandelo
+//! filesystem layout (docs/filesystem-layout.md).
+//!
+//! The rule is `runtime_core::image_policy::layout_violations`. The image
+//! module runs the same function over the tree Node and browser code compose,
+//! so a build, a test and a browser page cannot disagree about a layout.
+
+use runtime_core::image_policy::{LayoutInspectError, layout_violations};
+use runtime_core::kandelo_image_fs::{BlockSource, KandeloImageFs, kandelo_image_span};
+use std::path::Path;
+
+const USAGE: &str = "usage: xtask vfs-image check-layout <image>...\n\
+Loads each image as the kernel does and checks it against the Kandelo\n\
+filesystem layout (docs/filesystem-layout.md): no files under /usr/local,\n\
+no world-writable directories in /usr, no command in both /bin and /usr/bin\n\
+(or /sbin and /usr/sbin), and none of the retired nonstandard roots.\n\
+Reads names and metadata only; deferred files are never fetched.";
+
+pub fn run(args: &[String]) -> Result<(), String> {
+    if args.is_empty() || args.iter().any(|arg| arg == "--help" || arg.starts_with('-')) {
+        return Err(USAGE.into());
+    }
+    for path in args {
+        let image = {
+            let loaded = super::edit::load_checked(Path::new(path));
+            runtime_core::rootfs::reset();
+            loaded?
+        };
+        check_image(&image, path)?;
+        println!("FHS layout audit passed: {path}");
+    }
+    Ok(())
+}
+
+/// Audit an image container's bytes.
+pub(crate) fn check_image(image: &[u8], label: &str) -> Result<(), String> {
+    let (offset, length) = kandelo_image_span(&image)
+        .map_err(|error| format!("{label}: inspect image container: {error:?}"))?;
+    let body = image
+        .get(offset as usize..(offset + length) as usize)
+        .ok_or_else(|| format!("{label}: image body is outside the container"))?;
+    let fs = KandeloImageFs::mount(body)
+        .map_err(|error| format!("{label}: mount image for layout audit: {error:?}"))?;
+    check(&fs, label)
+}
+
+/// Audit a mounted image.
+pub(crate) fn check<S: BlockSource>(fs: &KandeloImageFs<S>, label: &str) -> Result<(), String> {
+    let violations = layout_violations(fs).map_err(|LayoutInspectError { path, errno }| {
+        format!("{label}: read {path} for layout audit: {errno:?}")
+    })?;
+    if violations.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "Invalid Kandelo image layout in {label}:\n{}",
+        violations.join("\n")
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vfs_image_build::{build, lock_image_state_for_test, read_manifest};
+    use std::fs;
+    use wasm_posix_shared::KANDELO_REFERENCE_EPOCH_MILLIS;
+
+    fn image(manifest: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path();
+        fs::write(repo.join("x"), "x").unwrap();
+        let path = repo.join("image.kandelo-manifest");
+        fs::write(&path, manifest).unwrap();
+        let entries = read_manifest(&[path.to_str().unwrap()]).unwrap();
+        let bytes = build(&entries, repo, repo, 8 << 20, KANDELO_REFERENCE_EPOCH_MILLIS, b"").unwrap();
+        let out = repo.join("image.kandelo-disk");
+        fs::write(&out, bytes).unwrap();
+        (workspace, out)
+    }
+
+    #[test]
+    fn a_conforming_image_passes_and_a_violating_one_names_every_violation() {
+        let _image_state = lock_image_state_for_test();
+        let (_clean_dir, clean) = image(
+            "/bin d 0755\n/bin/sh f 0755 src=x\n/usr d 0755\n/usr/local d 0755\n/usr/local/bin d 0755\n",
+        );
+        run(&[clean.display().to_string()]).unwrap();
+
+        let (_bad_dir, bad) = image(
+            "/bin d 0755\n/bin/sh f 0755 src=x\n/usr d 0755\n/usr/bin d 0755\n\
+             /usr/bin/sh f 0755 src=x\n/usr/local d 0755\n/usr/local/tool f 0755 src=x\n",
+        );
+        let label = bad.display().to_string();
+        assert_eq!(
+            run(&[label.clone()]),
+            Err(format!(
+                "Invalid Kandelo image layout in {label}:\n\
+                 /usr/local/tool: /usr/local is reserved for the administrator\n\
+                 /bin/sh duplicates /usr/bin/sh"
+            )),
+        );
+    }
+
+    #[test]
+    fn options_and_an_empty_argument_list_print_usage() {
+        assert_eq!(run(&[]), Err(USAGE.into()));
+        assert_eq!(run(&["--json".into()]), Err(USAGE.into()));
+    }
+}

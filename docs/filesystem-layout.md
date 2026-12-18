@@ -121,14 +121,19 @@ base-rootfs build also audits its artifact before stamping success. For a
 manual audit, run under the repository dev shell:
 
 ```sh
-node --import tsx scripts/check-image-layout.ts IMAGE.kandelo-disk
+cargo xtask vfs-image check-layout IMAGE.kandelo-disk
 ```
 
-The manual audit loads its reader through the selected package resolver.
-Image build recipes pass `--build-reader` to use the image module staged
-by the build before the package projection is published.
-It checks duplicate command locations, shipped files under `/usr/local`
-and retired nonstandard roots without fetching lazy content. It does not
+The rule is `layout_violations` in `crates/runtime-core/src/image_policy.rs`.
+The xtask runs it over image files, `xtask vfs-image build-shell` runs it
+over every shell it composes, and the image module runs it for Node and
+browser code that composes an image (`assertKandeloFilesystemLayout`).
+Product recipes that also check demo and activity metadata run
+`scripts/check-image-layout.ts`, which applies the same rule through the
+image module before the browser's metadata validators.
+It checks duplicate command locations, shipped files under `/usr/local`,
+world-writable directories in `/usr` and retired nonstandard roots without
+fetching lazy content. It does not
 replace a placement review or prove that every installed application treats
 `/usr` as read-only. Image path changes require rebuilding the affected
 products; no kernel ABI change or migration of saved user images is implied.
