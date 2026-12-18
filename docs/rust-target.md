@@ -550,6 +550,16 @@ into Rust frames (Rust here is `panic = "abort"` and does not unwind),
 so a C++ API called from Rust catches its exceptions and returns
 errors.
 
+**Which Rust symbols a program exports.** Both target specs set
+`"default-visibility": "hidden"`. A `#[no_mangle]` or `extern "C"` item
+keeps default visibility, so C code and `dlsym` still find it and an
+`-rdynamic` program still exports it. Rust-ABI symbols do not: these
+targets build no Rust `dylib` or proc-macro that could link against them
+from another module. Before this, a C program linked with `-rdynamic`
+exported every Rust function in its static libraries. Node, which links
+the `kandelo-ffi-adapter` crate, exported about 22,000 of them, and V8
+creates a JavaScript function object for every export of every instance.
+
 **What both sides share.** The Rust and C compiler runtimes both define
 the 128-bit arithmetic helpers (`__multi3`, `__udivti3`, ...); they link
 together without conflict. A program is fork-instrumented if any part
