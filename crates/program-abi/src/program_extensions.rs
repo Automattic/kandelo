@@ -372,6 +372,26 @@ pub mod stat_cache_v1 {
     ];
 }
 
+/// Deliver the request a program wrote into its syscall channel.
+///
+/// `(channel: pointer, flags: i32, reserved: i32) -> i32`. The program fills
+/// in its channel as for any request (number, arguments, request flags and
+/// any record) and calls the import; on 0 the channel holds the result,
+/// exactly as when the program had published `PENDING` and waited itself.
+/// How the request reached the kernel (the Worker's in-thread kernel or the
+/// kernel Worker) is the host's decision, not the program's. Version 1
+/// defines no flags; nonzero `flags` or `reserved` answers
+/// `INVALID_ARGUMENT` without touching the channel. The import never returns
+/// when the host retires the calling thread. The host's implementation
+/// never calls back into the program, so the call is a leaf for fork
+/// instrumentation. See docs/program-extensions.md.
+pub mod syscall_submit_v1 {
+    pub const MODULE: &str = "kandelo.syscall-submit.v1";
+    pub const IMPORT: &str = "__kandelo_syscall_submit_v1";
+    pub const INVALID_ARGUMENT: i32 = -22;
+    pub const ERRORS: &[(&str, i32)] = &[("INVALID_ARGUMENT", INVALID_ARGUMENT)];
+}
+
 /// Negotiates ordinary channel requests for process-shared POSIX objects.
 pub mod psync_v1 {
     pub const MODULE: &str = "kandelo.psync.v1";
@@ -639,6 +659,7 @@ pub const EXTENSIONS: &[(&str, &str)] = &[
     (stack_fault_v1::MODULE, stack_fault_v1::IMPORT),
     (clock_v1::MODULE, clock_v1::IMPORT),
     (memgroup_v1::MODULE, memgroup_v1::IMPORT),
+    (syscall_submit_v1::MODULE, syscall_submit_v1::IMPORT),
 ];
 
 /// The function import a known extension module supplies.

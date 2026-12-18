@@ -788,15 +788,6 @@ fn emits_explicit_process_thread_slot_declarations_into_the_glue_compile() {
 }
 
 #[test]
-fn links_the_glue_direct_syscall_path_only_when_asked() {
-    let args = build(&["--kandelo-direct-syscalls", "foo.c", "-o", "foo.wasm"]);
-    assert!(has(&args, "-DKANDELO_DIRECT_SYSCALLS"));
-    assert!(!has(&args, "--kandelo-direct-syscalls"));
-    let args = build(&["foo.c", "-o", "foo.wasm"]);
-    assert!(!has(&args, "-DKANDELO_DIRECT_SYSCALLS"));
-}
-
-#[test]
 fn pins_lld_to_the_same_resolved_llvm_tree_as_clang() {
     let args = build(&["foo.c", "-o", "foo.wasm"]);
 

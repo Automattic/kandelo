@@ -882,9 +882,6 @@ fn build_clang_args_internal(
             if thread_slots != THREAD_SLOT_USE_HOST_DEFAULT {
                 args.push(thread_slot_declaration_define(thread_slots));
             }
-            if parsed.direct_syscalls {
-                args.push(crate::flags::DIRECT_SYSCALLS_DEFINE.into());
-            }
             let glue = match glue_objects {
                 Some(objects) => objects.clone(),
                 None => glue_sources(toolchain, links_cxx_runtime(language, &filtered)),
@@ -1128,12 +1125,9 @@ pub fn compile_executable_glue(
     if parsed.shared {
         return Ok(None);
     }
-    let mut defines: Vec<String> = executable_thread_slot_define(user_args, arch)?
+    let defines: Vec<String> = executable_thread_slot_define(user_args, arch)?
         .into_iter()
         .collect();
-    if parsed.direct_syscalls {
-        defines.push(crate::flags::DIRECT_SYSCALLS_DEFINE.to_string());
-    }
     let dir = TempDir::new("kandelo-glue-")?;
     let sources = glue_sources(toolchain, links_cxx_runtime(language, &filtered));
     let (cxx_sources, c_sources): (Vec<String>, Vec<String>) = sources

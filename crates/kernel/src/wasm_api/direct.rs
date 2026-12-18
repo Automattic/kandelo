@@ -621,7 +621,8 @@ const CLOCK_REALTIME: i64 = wasm_posix_shared::clock::CLOCK_REALTIME as i64;
 const CLOCK_MONOTONIC: i64 = wasm_posix_shared::clock::CLOCK_MONOTONIC as i64;
 
 /// The syscalls this entry may run, before any per-call check. Everything
-/// else falls back. libc offers only these (`wasm_posix_direct_entry_offered`).
+/// else falls back. The syscall submit module (crates/syscall-submit) offers
+/// only these.
 fn direct_syscall(nr: u32) -> bool {
     wasm_posix_shared::direct_entry::offered(nr)
 }

@@ -269,12 +269,6 @@ fn parse_handles_output_without_a_space() {
 }
 
 #[test]
-fn parse_reads_the_direct_syscalls_flag() {
-    assert!(parsed(&["--kandelo-direct-syscalls", "foo.c"]).direct_syscalls);
-    assert!(!parsed(&["foo.c"]).direct_syscalls);
-}
-
-#[test]
 fn parse_reads_explicit_thread_slot_declarations() {
     assert_eq!(
         parsed(&["--kandelo-thread-slots=3", "foo.c"]).thread_slots,
