@@ -1,0 +1,209 @@
+{
+  "host": "node",
+  "wasmSha256": "930832c252c83868a7009469317e4c65447d9c990c90be05613ddc38662f2464",
+  "coreSha256": "6607a33609fe5dbaf8078b679ca3046038b55fb94d018500087af997346bfee4",
+  "arch": "arm64",
+  "platform": "darwin",
+  "osRelease": "27.2.0",
+  "cpu": "Apple M3 Max",
+  "engine": {
+    "node": "v24.22.1",
+    "v8": "13.6.233.17-node.58",
+    "workerStackSizeMb": 32
+  },
+  "result": {
+    "cfg": {
+      "probeCap": 33554432,
+      "budget": 256,
+      "depths": [
+        100000,
+        1000000,
+        10000000
+      ],
+      "benchDepth": 100,
+      "benchIters": 500000,
+      "benchTrials": 9
+    },
+    "env": {
+      "wasmFnv1a": "a971867d",
+      "wasmBytes": 780,
+      "crossOriginIsolated": null
+    },
+    "baseline": {
+      "maxOk": 2080768,
+      "firstFail": 2097152,
+      "failure": "RangeError: Maximum call stack size exceeded"
+    },
+    "probes": [
+      {
+        "depth": 1024,
+        "ok": true,
+        "correct": true
+      },
+      {
+        "depth": 2048,
+        "ok": true,
+        "correct": true
+      },
+      {
+        "depth": 4096,
+        "ok": true,
+        "correct": true
+      },
+      {
+        "depth": 8192,
+        "ok": true,
+        "correct": true
+      },
+      {
+        "depth": 16384,
+        "ok": true,
+        "correct": true
+      },
+      {
+        "depth": 32768,
+        "ok": true,
+        "correct": true
+      },
+      {
+        "depth": 65536,
+        "ok": true,
+        "correct": true
+      },
+      {
+        "depth": 131072,
+        "ok": true,
+        "correct": true
+      },
+      {
+        "depth": 262144,
+        "ok": true,
+        "correct": true
+      },
+      {
+        "depth": 524288,
+        "ok": true,
+        "correct": true
+      },
+      {
+        "depth": 1048576,
+        "ok": true,
+        "correct": true
+      },
+      {
+        "depth": 2097152,
+        "ok": false,
+        "err": "RangeError: Maximum call stack size exceeded"
+      },
+      {
+        "depth": 1572864,
+        "ok": true,
+        "correct": true
+      },
+      {
+        "depth": 1835008,
+        "ok": true,
+        "correct": true
+      },
+      {
+        "depth": 1966080,
+        "ok": true,
+        "correct": true
+      },
+      {
+        "depth": 2031616,
+        "ok": true,
+        "correct": true
+      },
+      {
+        "depth": 2064384,
+        "ok": true,
+        "correct": true
+      },
+      {
+        "depth": 2080768,
+        "ok": true,
+        "correct": true
+      }
+    ],
+    "deep": {
+      "env": {
+        "wasmFnv1a": "a971867d",
+        "wasmBytes": 780,
+        "crossOriginIsolated": null
+      },
+      "runs": [
+        {
+          "depth": 100000,
+          "ok": true,
+          "ms": 1.4321669999999358,
+          "correct": true,
+          "got": 185191760,
+          "want": 185191760,
+          "segments": 390,
+          "rewinds": 390,
+          "maxSavedBytes": 400920,
+          "drained": true
+        },
+        {
+          "depth": 1000000,
+          "ok": true,
+          "ms": 9.155499999999847,
+          "correct": true,
+          "got": -1530002144,
+          "want": -1530002144,
+          "segments": 3906,
+          "rewinds": 3906,
+          "maxSavedBytes": 4015368,
+          "drained": true
+        },
+        {
+          "depth": 10000000,
+          "ok": true,
+          "ms": 98.0607500000001,
+          "correct": true,
+          "got": -230935744,
+          "want": -230935744,
+          "segments": 39062,
+          "rewinds": 39062,
+          "maxSavedBytes": 40155736,
+          "drained": true
+        }
+      ]
+    },
+    "bench": {
+      "env": {
+        "wasmFnv1a": "a971867d",
+        "wasmBytes": 780,
+        "crossOriginIsolated": null
+      },
+      "plainNs": [
+        1.1436574999999993,
+        1.1206841600000008,
+        1.1208100000000014,
+        1.1004999999999927,
+        1.1000808400000006,
+        1.0867749999999978,
+        1.0994658400000026,
+        1.1119808199999988,
+        1.122782500000003
+      ],
+      "segNs": [
+        1.446643320000003,
+        1.4095691600000009,
+        1.3404716600000028,
+        1.3081658400000016,
+        1.312190840000003,
+        1.3331433199999994,
+        1.3187175000000024,
+        1.369491680000001,
+        1.33231084
+      ],
+      "resultsMatch": true,
+      "plainMedianNs": 1.1119808199999988,
+      "segMedianNs": 1.3331433199999994,
+      "overheadPct": 19.88905707923998
+    }
+  },
+  "wallSeconds": 3.744
+}
