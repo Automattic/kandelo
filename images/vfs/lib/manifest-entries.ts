@@ -5,22 +5,79 @@
 // directories a product makes writable). They ask `cargo xtask vfs-image
 // entries --json`, the image builder's own parser, so a manifest cannot mean
 // one thing to the builder and another to a script. Nothing here reads the
-// grammar: this file runs the command and reshapes its JSON. Removal
-// condition: the remaining TypeScript composers move to Rust.
+// grammar: this file runs the command and reshapes its JSON into the types
+// below. Its remaining callers are the shell build's dependency reader and
+// image audit, the browser demos' Vite config, and TypeScript tests and the
+// fixture helpers that compose images in-process. Removal condition: those
+// callers move to Rust.
 
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type {
-  ArchiveFileModePolicy,
-  ManifestArchive,
-  ManifestEntry,
-  ManifestNode,
-  NodeType,
-} from "../../../tools/mkrootfs/src/manifest.ts";
 
-export type { ManifestArchive, ManifestEntry, ManifestNode };
+type NodeType = "d" | "f" | "l";
+type ArchiveFileModePolicy = "fixed" | "preserve-executable" | "preserve";
+
+export interface ManifestNode {
+  kind: "node";
+  path: string;
+  type: NodeType;
+  mode: number;
+  uid: number;
+  gid: number;
+  group?: string;
+  /** 1-indexed line number in the source manifest; used for downstream error reporting. */
+  lineNumber: number;
+  source?: string;
+  src?: string;
+  artifact?: string;
+  artifactSource?: string;
+  treeExclude?: string[];
+  requires?: string[];
+  package?: string;
+  id?: string;
+  replaces?: string[];
+  materialize?: "in-place";
+  inherit?: string;
+  chmod?: "always";
+  archiveMember?: string;
+  lazyUrl?: string;
+  lazySize?: number;
+  /**
+   * The SHA-256 the fetched bytes must hash to, as 64 lowercase hex
+   * characters. Optional: a manifest written before the field existed carries
+   * none, and such a file is fetched with its length as the only check — which
+   * is what every lazy binary had until the image format gained somewhere to
+   * put a digest.
+   */
+  lazyDigest?: string;
+  target?: string;
+}
+
+export interface ManifestArchive {
+  kind: "archive" | "lazy-archive";
+  url: string;
+  base: string;
+  fmode?: number;
+  fmodePolicy: ArchiveFileModePolicy;
+  package?: string;
+  id?: string;
+  replaces?: string[];
+  replacesArchive?: string;
+  src?: string;
+  /** The file a `format=zstd` archive decompresses to, relative to `base`. */
+  member?: string;
+  format?: "zip" | "zstd";
+  dmode?: number;
+  uid: number;
+  gid: number;
+  /** 1-indexed line number in the source manifest; used for downstream error reporting. */
+  lineNumber: number;
+  source?: string;
+}
+
+export type ManifestEntry = ManifestNode | ManifestArchive;
 
 /**
  * A lazy archive also carries the resolver path the builder indexes it from:

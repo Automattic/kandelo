@@ -244,6 +244,16 @@ deferred. `format=zstd` declares a standalone compressed file with a `.zst`
 address; `member=` names the file it decompresses to, relative to `base=`. The builder looks up a lazy archive by `src=` when
 specified, or by its address with the `kandelo-lazy:` prefix removed.
 
+The builder takes ZIP members as written rather than normalizing them into
+another guest path. Each member name must be valid UTF-8 and a canonical
+relative POSIX path: no leading `/`, backslash, NUL, empty component, `.` or
+`..`. Unix ZIP symlinks become guest symlinks whose target must be non-empty
+UTF-8 without NUL. The target is kept verbatim, so a relative target such as
+`../../shared/curl` resolves as it would on any POSIX system.
+`fmode_policy=preserve-executable` takes only the execute bits, and only from
+entries a Unix host wrote; the ZIP's read, write, set-ID and sticky bits stay
+out. Keep the default fixed `fmode=` for an archive you do not trust.
+
 `cargo xtask vfs-image build` accepts repeatable `--manifest-fragment` arguments in
 declaration order. It checks duplicate node paths and collisions across
 fragment boundaries, including conflicts with archive members and descendants

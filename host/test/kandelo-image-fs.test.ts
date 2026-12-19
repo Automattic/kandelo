@@ -1397,7 +1397,7 @@ describe("registering an archive into a loaded image", () => {
 
 describe("reading through a symlink", () => {
   it("returns the whole file, not the first bytes of it", () => {
-    // A SILENT TRUNCATION, found by a builder test in `tools/mkrootfs`.
+    // A SILENT TRUNCATION, found by a test of the former TypeScript image builder.
     //
     // `readFile` sized its buffer with `lstat`, which answers about the LINK —
     // and a link's size is the length of its target string. The read itself

@@ -3,8 +3,14 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ensureDirRecursive, symlink, writeVfsBinary } from "../../../host/src/vfs/image-helpers";
 import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
-import type { ManifestEntry } from "../../../tools/mkrootfs/src/manifest.ts";
-import { validateManifestEntries } from "../../../tools/mkrootfs/src/validate.ts";
+import type { ManifestEntry, ManifestNode } from "../lib/manifest-entries.ts";
+
+// WHY TypeScript: installs manifest declarations into an in-process image
+// for TypeScript tests: through product-manifest.ts and its fixture helpers,
+// the shell's profile scripts (shell-lazy-archives.ts), and tests that lay
+// out a filesystem directly. Image builds install declarations with
+// `cargo xtask vfs-image build`. Removal condition: those tests build their
+// fixtures with the Rust builder.
 
 const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
 
@@ -15,7 +21,7 @@ export function installManifestNodes(
   includes: (owner: string) => boolean = () => true,
   resolveArtifact?: (artifact: string, owner: string) => string | Uint8Array,
 ): void {
-  validateManifestEntries([...entries]);
+  validateManifestEntries(entries);
   for (const entry of entries) {
     if (entry.package && !includes(entry.package)) continue;
     if (entry.kind !== "node") {
@@ -49,4 +55,87 @@ export function installManifestNodes(
       throw new Error(`${entry.source} line ${entry.lineNumber}: static overlay entry needs a directory, symlink, or src= file`);
     }
   }
+}
+
+/**
+ * Refuse aliased, duplicate, or nested-below-a-file node paths before the
+ * image is touched, citing manifest lines. Rust has checked every declaration
+ * it parsed; this covers the nodes product-manifest.ts adds while expanding a
+ * staged tree, which Rust never sees, against each other and the declarations.
+ */
+function validateManifestEntries(entries: readonly ManifestEntry[]): void {
+  // Filesystem path resolution collapses repeated separators plus "." and
+  // ".." components. Reject aliases here rather than letting validation
+  // reason about a raw spelling while later writes operate on a different
+  // canonical inode.
+  for (const entry of entries) {
+    if (entry.kind !== "node") continue;
+    validateCanonicalAbsoluteVfsPath(
+      entry.path,
+      `manifest path ${JSON.stringify(entry.path)} (line ${entry.lineNumber})`,
+    );
+  }
+
+  const seen = new Map<string, ManifestNode>();
+  for (const e of entries) {
+    if (e.kind !== "node") continue;
+    const prior = seen.get(e.path);
+    if (prior) {
+      throw new Error(
+        `duplicate manifest path "${e.path}" — declared on ${manifestLocation(prior)} and ${manifestLocation(e)}`,
+      );
+    }
+    seen.set(e.path, e);
+  }
+  for (const node of seen.values()) {
+    for (const ancestor of ancestorPaths(node.path)) {
+      if (ancestor === node.path) continue;
+      const parent = seen.get(ancestor);
+      if (parent && parent.type !== "d") {
+        throw new Error(
+          `manifest path "${node.path}" (${manifestLocation(node)}) descends through ` +
+          `manifest ${nodeTypeName(parent)} "${ancestor}" (${manifestLocation(parent)})`,
+        );
+      }
+    }
+  }
+}
+
+function nodeTypeName(node: ManifestNode): string {
+  switch (node.type) {
+    case "d": return "directory";
+    case "f": return "file";
+    case "l": return "symlink";
+  }
+}
+
+function ancestorPaths(path: string): string[] {
+  const parts = path.split("/").filter(Boolean);
+  const ancestors = ["/"];
+  let current = "";
+  for (let i = 0; i < parts.length - 1; i++) {
+    current += `/${parts[i]}`;
+    ancestors.push(current);
+  }
+  return ancestors;
+}
+
+function validateCanonicalAbsoluteVfsPath(
+  path: string,
+  context: string,
+): void {
+  let valid = path.startsWith("/") && !path.includes("\0") && !path.includes("\\");
+  if (valid && path !== "/") {
+    const segments = path.slice(1).split("/");
+    valid = segments.every(
+      (segment) => segment !== "" && segment !== "." && segment !== "..",
+    );
+  }
+  if (!valid) {
+    throw new Error(`${context} is not a canonical absolute POSIX path`);
+  }
+}
+
+function manifestLocation(entry: ManifestEntry): string {
+  return entry.source ? `${entry.source} line ${entry.lineNumber}` : `line ${entry.lineNumber}`;
 }

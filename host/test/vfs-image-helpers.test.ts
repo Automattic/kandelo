@@ -15,8 +15,6 @@ import { describe, expect, it, vi } from "vitest";
 import {
   assertVfsImageCapacity,
   assertVfsImageHeadroom,
-  BASH_SHELL_PATHS,
-  installBashAsPosixShell,
   saveImage,
   sourceDateEpochMilliseconds,
   walkAndWrite,
@@ -71,52 +69,6 @@ async function expectArtifactInspectionFailure(
     rmSync(root, { recursive: true, force: true });
   }
 }
-
-describe("installBashAsPosixShell", () => {
-  // Every Kandelo image binds /bin/sh to bash. Before this helper existed,
-  // three image builders each wrote their own shell links and drifted to
-  // dash while the rootfs and the shell image used bash -- so the same
-  // `#!/bin/sh` script ran under different shells depending on the image.
-  it("installs bash and resolves every POSIX shell path to it", () => {
-    const fs = KandeloImageFs.create();
-    fs.mkdir("/bin", 0o755);
-    fs.mkdir("/usr", 0o755);
-    fs.mkdir("/usr/bin", 0o755);
-    // Not Wasm-magic bytes: the image writer admits Wasm programs through the
-    // artifact reader, and this test is about the links, not admission.
-    const bash = new TextEncoder().encode("bash");
-
-    installBashAsPosixShell(fs, bash);
-
-    expect(fs.readFile("/bin/bash")).toEqual(bash);
-    expect(fs.stat("/bin/bash").mode & 0o777).toBe(0o755);
-    expect([...BASH_SHELL_PATHS].sort()).toEqual(["/bin/sh"]);
-    for (const path of BASH_SHELL_PATHS) {
-      expect(fs.readlink(path)).toBe("/bin/bash");
-      // Follows the link to the same bytes -- /bin/sh IS bash, not a copy.
-      expect(fs.readFile(path)).toEqual(bash);
-    }
-  });
-
-  it("leaves another shell at its own name without letting it claim /bin/sh", () => {
-    const fs = KandeloImageFs.create();
-    fs.mkdir("/bin", 0o755);
-    fs.mkdir("/usr", 0o755);
-    fs.mkdir("/usr/bin", 0o755);
-    const dash = new Uint8Array([0x64, 0x61, 0x73, 0x68]);
-    writeVfsBinary(fs, "/bin/dash", dash);
-
-    installBashAsPosixShell(fs, new Uint8Array([0x62, 0x61, 0x73, 0x68]));
-
-    expect(fs.readFile("/bin/dash")).toEqual(dash);
-    expect(fs.readlink("/bin/sh")).toBe("/bin/bash");
-  });
-
-  it("refuses an empty bash rather than publishing a broken /bin/sh", () => {
-    const fs = KandeloImageFs.create();
-    expect(() => installBashAsPosixShell(fs, new Uint8Array())).toThrow(/empty/);
-  });
-});
 
 describe("walkAndWrite", () => {
   it("copies files, directories, modes, and requested symlinks while honoring exclusions", () => {

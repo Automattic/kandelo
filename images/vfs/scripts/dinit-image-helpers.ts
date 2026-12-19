@@ -229,7 +229,7 @@ export const DINIT_SERVICE_ENV: Readonly<Record<string, string>> = Object.fromEn
  * is a `key = value` line; multiple `depends-on` lines for multi-dep
  * services.
  */
-export function renderService(svc: DinitService): string {
+function renderService(svc: DinitService): string {
   const lines: string[] = [];
   lines.push(`type = ${svc.type ?? "process"}`);
   if (svc.command) lines.push(`command = ${svc.command}`);

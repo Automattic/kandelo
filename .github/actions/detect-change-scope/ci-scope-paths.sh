@@ -15,8 +15,6 @@ package_archive_changed_files() {
     -e '^sdk/(bin|kandelo|src)/' \
     -e '^tools/xtask/Cargo\.toml$' \
     -e '^tools/xtask/src/(archive_stage|archive_stage_cli|build_deps|host_tool_probe|main|package_archive_name|package_matrix|pkg_manifest|publication_policy|source_extract|util)\.rs$' \
-    -e '^tools/mkrootfs/src/' \
-    -e '^tools/mkrootfs/(package(-lock)?\.json|tsconfig\.json)$' \
     -e '^crates/fork-instrument/(Cargo\.toml|src/)' \
     -e '^crates/kandelo-cc/(Cargo\.toml|src/)' \
     -e '^libc/(glue|musl-overlay)(/|$)' \
@@ -25,7 +23,7 @@ package_archive_changed_files() {
     -e '^examples/lsof\.c$' \
     -e '^\.github/actions/(exact-main-package-rebuild|package-archive-build|package-toolchain|fetch-submodules|download-run-artifacts)/' \
     -e '^\.github/scripts/download-dependency-artifacts\.sh$' \
-    -e '^(Cargo\.(lock|toml)|flake\.(nix|lock)|rust-toolchain\.toml|\.gitmodules|package(-lock)?\.json|host/package(-lock)?\.json|sdk/package(-lock)?\.json|tools/mkrootfs/package(-lock)?\.json)$' \
+    -e '^(Cargo\.(lock|toml)|flake\.(nix|lock)|rust-toolchain\.toml|\.gitmodules|package(-lock)?\.json|host/package(-lock)?\.json|sdk/package(-lock)?\.json)$' \
     -e '^scripts/(build-fork-instrument-tool|build-kandelo-cc|build-musl|calltypes-plugin|check-libcxx-toolchain-version|dev-shell|install-local-binary|install-overlay-headers|run-wasm-fork-instrument)\.sh$' \
     | grep -vE \
       -e '^packages/registry/[^/]+/(demo|test)(/|$)' \
