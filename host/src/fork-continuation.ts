@@ -563,11 +563,18 @@ export class LinkedForkContinuation {
    */
   takeFrameForResume(): number {
     const node = this.replayNode;
-    if (this.root === 0 || node === 0 || this.replayOwnership !== "owned") {
-      throw new Error(`${this.label}: no owned linked frame is left to resume`);
+    if (this.root === 0 || node === 0 || this.replayOwnership === null) {
+      throw new Error(`${this.label}: no linked frame is left to resume`);
     }
+    // A borrowed (vfork) child reads the parent's frames without consuming
+    // them; `nextFrame` leaves their nodes committed for the parent.
     const size = this.readPtr(node + 8 + this.format.ptrWidth);
     return this.fromGuestPtr(this.nextFrame(this.asGuestPtr(size)));
+  }
+
+  /** How many frames the current capture has committed. */
+  committedFrameCount(): number {
+    return Number(this.committedFrames);
   }
 
   /** Whether committed frames remain to replay or resume. */

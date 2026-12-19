@@ -73,6 +73,16 @@ const cases: readonly Case[] = [
     contains: ["CHILD_THREAD: saved=42", "PARENT_THREAD: saved=42", "PASS"],
   },
   {
+    name: "P-08 vfork",
+    source: program("p_08_vfork.c"),
+    contains: ["PRE_VFORK", "PARENT: child=", "PASS: P-08"],
+  },
+  {
+    name: "a vfork child resumes from the parent's frames, and so does the parent",
+    source: new URL("../../../host/test/fixtures/fork-vfork-deep.c", import.meta.url),
+    contains: ["PRE_VFORK", "PARENT: sum=110", "PASS"],
+  },
+  {
     name: "a fork the kernel refuses resumes the parent with errno",
     source: new URL("../../../host/test/fixtures/fork-refused-resume.c", import.meta.url),
     contains: ["REFUSED: ", "saved=42", "RECOVERED", "PASS"],

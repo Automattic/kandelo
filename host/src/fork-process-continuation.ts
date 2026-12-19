@@ -40,6 +40,7 @@ import type {
 } from "./fork-reference-segments";
 import { processDataView, processMemoryByteLength, type ProcessMemorySource } from "./process-memory-views";
 import type { ForkResumeFrame } from "./fork-on-demand-resume";
+import { onDemandBorrowedFrameArrayOffset } from "./vfork-workspace";
 
 const WPK_FORK_NORMAL = 0;
 const WPK_FORK_UNWINDING = 1;
@@ -778,7 +779,9 @@ export class ForkProcessContinuationCoordinator {
    * frame and its replay event, as replay's frame imports would.
    *
    * Only the main program's frames are supported: a stack that crosses a
-   * side module needs one generator per module (phase 4 of the design).
+   * side module needs one generator per module (phase 4 of the design). A
+   * borrowed (vfork) child reads the parent's frames without consuming
+   * them, so the parent resumes from the same frames after exec or _exit.
    */
   takeOnDemandFrames(): ForkResumeFrame[] {
     if (
@@ -789,9 +792,6 @@ export class ForkProcessContinuationCoordinator {
       throw new Error(
         `${this.label}: on-demand frames requested while process continuation is ${this.phase}`,
       );
-    }
-    if (this.replayOwnership !== "owned") {
-      throw new Error(`${this.label}: on-demand resume of a borrowed continuation is not supported`);
     }
     const active = this.activeActivations();
     const main = active[0];
@@ -866,6 +866,16 @@ export class ForkProcessContinuationCoordinator {
         throw new RangeError(
           `${this.label}: borrowed replay prefix size exceeds JavaScript precision`,
         );
+      }
+    }
+    if (this.resumesOnDemand()) {
+      // The child resumes through generated code, which reads each frame's
+      // payload address from a frame array; it cannot map one in the
+      // parent's address space, so the array follows the prefixes.
+      prefixBytes = onDemandBorrowedFrameArrayOffset(prefixBytes)
+        + 4 * this.activeActivations()[0]!.continuation.committedFrameCount();
+      if (!Number.isSafeInteger(prefixBytes)) {
+        throw new RangeError(`${this.label}: borrowed frame array size exceeds JavaScript precision`);
       }
     }
     return {

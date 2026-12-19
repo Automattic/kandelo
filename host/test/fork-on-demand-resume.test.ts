@@ -1,14 +1,16 @@
 /**
- * On-demand fork resume, end to end: the coverage fixtures for main-thread
- * fork, built with `wasm-fork-instrument --resume on-demand`, run through
- * the kernel's resume generator instead of in-body replay.
+ * On-demand fork resume, end to end: fork fixtures built with
+ * `wasm-fork-instrument --resume on-demand` run through the kernel's resume
+ * generator instead of in-body replay.
  *
- * The fixtures are fork-instrument-coverage's P-* cases (a child and its
- * parent resuming, a fork from inside generated code, a deep continuation,
- * a fork from a pthread and from its cleanup handler), a pthread-forked child returning from its start
- * routine, and a fork the kernel refuses after the frames were saved. P-11's frame-storage failure is not here: in on-demand mode it
+ * The fixtures are fork-instrument-coverage's P-* and K-03 cases (a child
+ * and its parent resuming, a fork from inside generated code, a deep
+ * continuation, a fork from a pthread and from its cleanup handler, vfork),
+ * a vfork child several frames deep, a pthread-forked child returning from
+ * its start routine, and a fork the kernel refuses after the frames were
+ * saved. P-11's frame-storage failure is not here: in on-demand mode it
  * traps until phase 4 adds its landing.
- * See docs/plans/2026-12-18-on-demand-fork-resume-design.md, phase 3.
+ * See docs/plans/2026-12-18-on-demand-fork-resume-design.md.
  */
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
@@ -68,6 +70,16 @@ const cases: readonly Case[] = [
     name: "a child forked from a pthread returns from its start routine",
     source: new URL("./fixtures/fork-thread-return.c", import.meta.url),
     contains: ["CHILD_THREAD: saved=42", "PARENT_THREAD: saved=42", "PASS"],
+  },
+  {
+    name: "P-08 vfork",
+    source: "p_08_vfork.c",
+    contains: ["PRE_VFORK", "PARENT: child=", "PASS: P-08"],
+  },
+  {
+    name: "a vfork child resumes from the parent's frames, and so does the parent",
+    source: new URL("./fixtures/fork-vfork-deep.c", import.meta.url),
+    contains: ["PRE_VFORK", "PARENT: sum=110", "PASS"],
   },
   {
     name: "a fork the kernel refuses resumes the parent with errno",

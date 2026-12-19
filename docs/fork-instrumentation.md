@@ -2187,9 +2187,15 @@ resumes the same way in its own Worker, with its start function as the
 outermost frame, and so does the child, whose only thread it is: when the
 start function returns, the child exits with status 0. A thread Worker's
 generator reads the program's original bytes, because the thread variant
-blanks the constructor body and so moves every code offset after it. The
-host supports main-program stacks; a sink-rooted, vfork-borrowed or
-side-module stack fails loudly.
+blanks the constructor body and so moves every code offset after it. A
+vfork child resumes from the parked parent's frames without consuming
+them, and the parent resumes from the same frames after the child's exec
+or _exit. The child cannot map memory in the parent's address space, so
+its frame array follows the activation prefixes in its borrowed
+workspace: the parent declares 4 bytes per frame in the prefix size it
+measures before vfork, and a stack too deep for the fork save buffer
+(61,440 bytes) makes vfork fail with `EAGAIN`, as an oversized prefix
+does. A sink-rooted or side-module stack fails loudly.
 
 The generator runs on a private memory whose declared maximum is 64 MiB
 plus 4 bytes per resume-map byte (about 65 MiB for bash, 67 MiB for

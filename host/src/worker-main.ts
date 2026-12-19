@@ -421,13 +421,21 @@ function resumeOnDemandInWorker(options: {
   readonly memory: ProcessMemorySource;
   readonly channelOffset: number;
   readonly groupedWait32?: GroupedWorkerWait32;
+  /**
+   * A borrowed (vfork) child's frame array, reserved in its workspace: it may
+   * not map memory in the parked parent's address space.
+   */
+  readonly borrowedFrameArray?: (bytes: number) => number;
   readonly fork: () => unknown;
 }): unknown {
   const { label, memory, channelOffset, groupedWait32 } = options;
   const frames = options.continuation.takeOnDemandFrames();
   const size = Math.ceil((frames.length * 4) / WASM_PAGE_SIZE) * WASM_PAGE_SIZE;
-  const frameArray = continuationMmap(memory, channelOffset, size, `${label} frames`, groupedWait32);
-  let released = false;
+  const borrowed = options.borrowedFrameArray;
+  const frameArray = borrowed
+    ? borrowed(frames.length * 4)
+    : continuationMmap(memory, channelOffset, size, `${label} frames`, groupedWait32);
+  let released = borrowed !== undefined;
   const release = () => {
     if (released) return;
     released = true;
@@ -4994,7 +5002,7 @@ export async function centralizedWorkerMain(
             adoptEarlyReferences,
             decodedChildReferences ?? undefined,
           );
-          borrowedWorkspace.assertAttachComplete();
+          borrowedWorkspace.assertAttachComplete(resumesOnDemand);
           borrowedReplayAttached = true;
         } else {
           processContinuation.attachChild(
@@ -5157,6 +5165,11 @@ export async function centralizedWorkerMain(
               memory,
               channelOffset,
               groupedWait32: grouped?.wait32,
+              // A vfork child resumes only once, from the parent's frames;
+              // a later fork in it would be before exec or _exit.
+              borrowedFrameArray: borrowedWorkspace && processContinuation.phaseName() === "child-replay"
+                ? (bytes) => borrowedWorkspace.reserveFrameArray(bytes)
+                : undefined,
               fork: () => kernelImports.kernel_fork(Number(forkMode)),
             });
           };
