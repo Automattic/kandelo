@@ -42,9 +42,14 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         }
     }
     let package = package.ok_or(USAGE)?;
-    let tree = source_tree(&crate::repo_root(), &package, prefer.as_deref(), &cache_home()?)?;
-    println!("{}", tree.display());
+    println!("{}", tree(&package, prefer.as_deref())?.display());
     Ok(())
+}
+
+/// The source tree of `packages/registry/<package>`: `prefer` when it is an
+/// existing directory, else the extracted copy of the pinned archive.
+pub(crate) fn tree(package: &str, prefer: Option<&Path>) -> Result<PathBuf, String> {
+    source_tree(&crate::repo_root(), package, prefer, &cache_home()?)
 }
 
 /// `$XDG_CACHE_HOME/kandelo`, else `$HOME/.cache/kandelo`.

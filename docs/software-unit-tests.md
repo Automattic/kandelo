@@ -424,7 +424,11 @@ directory at `/kandelo-bin`, and runs tests from `/php-src` to match upstream
 `run-tests.php` working-directory semantics. The browser host uses the
 `php-test` Vite page and `apps/browser-demos/public/php-test.kandelo-disk`. The
 harness fingerprints the inputs and rebuilds a stale image automatically;
-`--rebuild-vfs` forces a rebuild when diagnosing the builder itself.
+`--rebuild-vfs` forces a rebuild when diagnosing the builder itself. Both hosts
+run a copy of php-src with Kandelo's fixture maintenance applied by
+`xtask php-test prepare-fixtures` (`tools/xtask/src/php_test/fixtures.rs`);
+`images/vfs/scripts/build-php-test-vfs-image.sh` stages the image's PHPT tree
+from such a copy with `xtask php-test stage`.
 
 Recommended commands while iterating:
 

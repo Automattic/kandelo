@@ -108,6 +108,7 @@ mod local_build_timing;
 mod package_archive_limits;
 mod package_matrix;
 mod package_source;
+mod php_test;
 mod partial_image;
 mod shell_optional;
 mod perf_program;
@@ -138,7 +139,7 @@ fn main() -> ExitCode {
         None => {
             eprintln!("usage: xtask <subcommand> [args...]");
             eprintln!(
-                "subcommands: vfs, wasm-indirect-call-report, dump-abi, check-program-env-imports, bundle-program, build-deps, compute-cache-key-sha, workspace-closure-sha, vfs-image, sort-package-matrix, partition-package-matrix, package-dependency-artifacts, package-source, archive-extract-member, set-build-commit, local-build, check-determinism, bootstrap, clean, cache-gc, verify-fresh, check-rust-development, audit-fork-optimization, perf-program, test-failures, deqp-glsl-corpus, khronos-headers check|verify-upstream, runtime-workarounds check|list|run, autoconf-probes measure|update|check"
+                "subcommands: vfs, wasm-indirect-call-report, dump-abi, check-program-env-imports, bundle-program, build-deps, compute-cache-key-sha, workspace-closure-sha, vfs-image, sort-package-matrix, partition-package-matrix, package-dependency-artifacts, package-source, php-test prepare-fixtures|stage, archive-extract-member, set-build-commit, local-build, check-determinism, bootstrap, clean, cache-gc, verify-fresh, check-rust-development, audit-fork-optimization, perf-program, test-failures, deqp-glsl-corpus, khronos-headers check|verify-upstream, runtime-workarounds check|list|run, autoconf-probes measure|update|check"
             );
             return ExitCode::from(2);
         }
@@ -181,6 +182,7 @@ fn main() -> ExitCode {
         "partition-package-matrix" => package_matrix::run_partition(rest),
         "package-dependency-artifacts" => package_matrix::run_dependency_artifacts(rest),
         "package-source" => package_source::run(rest),
+        "php-test" => php_test::run(rest),
         "archive-extract-member" => archive_extract_member::run(rest),
         "set-build-commit" => update_pkg_manifest::run(rest),
         "local-build" => local_build::run(rest),

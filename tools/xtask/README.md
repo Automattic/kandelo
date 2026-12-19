@@ -71,6 +71,11 @@ it routes work through these commands. Key subcommands:
 - `archive-extract-member` — stream one exact regular member from a package
   `.tar.zst` archive into a new file, publishing it only after the complete
   archive has validated.
+- `php-test prepare-fixtures <php-src> <fixture-root>` — apply Kandelo's
+  PHPT fixture maintenance to a php-src copy. `php-test stage <dir> --runtime
+  <runtime.json>` stages the inputs of `php-test.kandelo-disk` for
+  `images/vfs/scripts/build-php-test-vfs-image.sh`; `--print-fingerprint`
+  prints the inputs' fingerprint.
 - `compute-cache-key-sha` — print one package's cache-key sha to stdout.
 - `set-build-commit` — stamp `[build].commit` in a `package.toml`.
 - `deqp-glsl-corpus <out-dir>` — stage dEQP's GLES 2 and GLES 3 shader corpora
