@@ -1,8 +1,37 @@
-import { WASM_INDIRECT_CALL_TRAPS } from "./generated/abi";
+import { HOST_PROCESS_FAILURES, WASM_INDIRECT_CALL_TRAPS } from "./generated/abi";
+
+// WHY TypeScript: recognizing an engine's trap message is a host
+// observation. Only the JavaScript engine running the Worker sees the error
+// text, and its wording differs per engine. What the observation means for
+// the guest (the signal) is the kernel's decision: each trap category names
+// a Rust `HostProcessFailure` cause, and the signal is read from the
+// bindings generated from `runtime_core::host_process_failure::signal`.
 
 export const SIGILL = 4;
 export const SIGFPE = 8;
+export const SIGKILL = 9;
 export const SIGSEGV = 11;
+
+/** A host-observed reason a process ended without the kernel seeing it exit. */
+export type HostProcessFailureCause = keyof typeof HOST_PROCESS_FAILURES;
+
+/** The wire value `kernel_mark_process_failed` takes for `cause`. */
+export function hostProcessFailureCode(cause: HostProcessFailureCause): number {
+  return HOST_PROCESS_FAILURES[cause].cause;
+}
+
+/**
+ * The signal the kernel records for `cause` when no indirect-call trap was
+ * observed. The host reads it only to report the status the kernel records.
+ */
+export function hostProcessFailureSignal(cause: HostProcessFailureCause): number {
+  return HOST_PROCESS_FAILURES[cause].signal;
+}
+
+/** The shell-style status (128 + signal) the kernel records for `cause`. */
+export function hostProcessFailureExitStatus(cause: HostProcessFailureCause): number {
+  return signalExitStatus(hostProcessFailureSignal(cause));
+}
 
 export type WasmIndirectCallTrap =
   typeof WASM_INDIRECT_CALL_TRAPS[keyof typeof WASM_INDIRECT_CALL_TRAPS];
@@ -32,23 +61,29 @@ export type WasmCrashCategory =
 
 export interface WasmCrashSignalClassification {
   category: WasmCrashCategory;
+  cause: HostProcessFailureCause;
   signum: number;
-  signalName: "SIGILL" | "SIGFPE" | "SIGSEGV";
+  signalName: string;
   matched: string;
 }
 
 interface TrapPattern {
   category: WasmCrashCategory;
-  signum: number;
-  signalName: WasmCrashSignalClassification["signalName"];
+  cause: HostProcessFailureCause;
   patterns: RegExp[];
 }
+
+const SIGNAL_NAMES: Readonly<Record<number, string>> = {
+  [SIGILL]: "SIGILL",
+  [SIGFPE]: "SIGFPE",
+  [SIGKILL]: "SIGKILL",
+  [SIGSEGV]: "SIGSEGV",
+};
 
 const TRAP_PATTERNS: TrapPattern[] = [
   {
     category: "arithmetic",
-    signum: SIGFPE,
-    signalName: "SIGFPE",
+    cause: "arithmeticTrap",
     patterns: [
       /divide by zero/i,
       /division by zero/i,
@@ -59,8 +94,7 @@ const TRAP_PATTERNS: TrapPattern[] = [
   },
   {
     category: "memory",
-    signum: SIGSEGV,
-    signalName: "SIGSEGV",
+    cause: "memoryFault",
     patterns: [
       /memory access out of bounds/i,
       /out of bounds memory access/i,
@@ -72,8 +106,7 @@ const TRAP_PATTERNS: TrapPattern[] = [
   },
   {
     category: "bounds",
-    signum: SIGSEGV,
-    signalName: "SIGSEGV",
+    cause: "memoryFault",
     patterns: [
       /RuntimeError:[^\n]*\bindex out of bounds\b/i,
       /table index (?:is )?out of bounds/i,
@@ -84,8 +117,7 @@ const TRAP_PATTERNS: TrapPattern[] = [
   },
   {
     category: "illegal-instruction",
-    signum: SIGILL,
-    signalName: "SIGILL",
+    cause: "illegalInstruction",
     patterns: [
       /\bunreachable\b/i,
       /call_indirect.*null/i,
@@ -102,8 +134,7 @@ const TRAP_PATTERNS: TrapPattern[] = [
   },
   {
     category: "stack",
-    signum: SIGSEGV,
-    signalName: "SIGSEGV",
+    cause: "memoryFault",
     patterns: [
       /maximum call stack/i,
       /call stack size exceeded/i,
@@ -129,10 +160,12 @@ export function classifyWasmCrashSignal(reason: unknown): WasmCrashSignalClassif
     for (const pattern of group.patterns) {
       const match = pattern.exec(text);
       if (!match) continue;
+      const signum = hostProcessFailureSignal(group.cause);
       return {
         category: group.category,
-        signum: group.signum,
-        signalName: group.signalName,
+        cause: group.cause,
+        signum,
+        signalName: SIGNAL_NAMES[signum] ?? `signal ${signum}`,
         matched: match[0],
       };
     }
@@ -145,11 +178,15 @@ export function signalExitStatus(signum: number): number {
   return 128 + signum;
 }
 
-export function classifiedSignalOrFallback(
+/**
+ * The cause to report for a Worker failure: its classified engine trap, or
+ * `fallback` when the message names none.
+ */
+export function classifiedFailureCauseOrFallback(
   reason: unknown,
-  fallback: number = SIGSEGV,
-): number {
-  return classifyWasmCrashSignal(reason)?.signum ?? fallback;
+  fallback: HostProcessFailureCause = "workerLost",
+): HostProcessFailureCause {
+  return classifyWasmCrashSignal(reason)?.cause ?? fallback;
 }
 
 export function classifiedTrapExitStatus(reason: unknown): number | null {

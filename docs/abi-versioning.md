@@ -4169,3 +4169,19 @@ channel or in-thread kernel, with or without bounded waits. Extension imports
 sit outside the program ABI digest, so programs keep ABI 56, and programs
 built before the extension keep their own channel transport. Rebuild the
 kernel and host together.
+
+### Host adapter 62
+
+The host no longer chooses the signal for a process that ended without the
+kernel seeing it exit. It reports what it observed to the required export
+`kernel_mark_process_failed(pid, cause, trap) -> i32`, where `cause` is a
+`shared::abi::HostProcessFailure` (a refused Worker start, a Worker that failed
+before its program ran or was lost, a classified engine trap, vfork
+containment, a post-commit exec failure, a protocol failure or machine
+teardown) and `trap` is zero or a `WasmIndirectCallTrap`. The kernel decides
+the signal (`runtime_core::host_process_failure::signal`: `SIGKILL` for a
+refused start and teardown) and records the reason in the kernel log. The
+export `kernel_mark_process_signaled(pid, signum, trap)` is removed. The
+generated `HOST_PROCESS_FAILURES` binding carries each cause's wire value and
+signal, which the host reads only to report the status the kernel records.
+Rebuild the kernel and host together. Programs keep ABI 56.

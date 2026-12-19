@@ -10,6 +10,7 @@ import {
   CH_RETURN,
   CH_SYSCALL,
   CH_TOTAL_SIZE,
+  HOST_PROCESS_FAILURES,
 } from "../src/generated/abi";
 
 const ESRCH = 3;
@@ -61,9 +62,9 @@ describe("kernel_handle_channel", () => {
       callerTid: number,
       mode: number,
     ) => number;
-    const markProcessSignaled = instance.exports.kernel_mark_process_signaled as (
+    const markProcessFailed = instance.exports.kernel_mark_process_failed as (
       pid: number,
-      signum: number,
+      cause: number,
       trap: number,
     ) => number;
     const reapExitedChild = instance.exports.kernel_reap_exited_child as (
@@ -87,7 +88,7 @@ describe("kernel_handle_channel", () => {
 
     expect(parentPid).toBeGreaterThan(0);
     expect(childPid).toBeGreaterThan(0);
-    expect(markProcessSignaled(childPid, 11, 0)).toBe(0);
+    expect(markProcessFailed(childPid, HOST_PROCESS_FAILURES.workerLost.cause, 0)).toBe(0);
     expect(reapExitedChild(parentPid, childPid)).toBe(0);
 
     channel.fill(0);
@@ -152,9 +153,9 @@ describe("kernel_handle_channel", () => {
         pathPtr, path.byteLength, 0, 0, headerPtr, header.byteLength, 0o755, 1,
       ),
     ).toBeGreaterThanOrEqual(0);
-    const markProcessSignaled = instance.exports.kernel_mark_process_signaled as (
+    const markProcessFailed = instance.exports.kernel_mark_process_failed as (
       pid: number,
-      signum: number,
+      cause: number,
       trap: number,
     ) => number;
     const reapExitedChild = instance.exports.kernel_reap_exited_child as (
@@ -173,11 +174,12 @@ describe("kernel_handle_channel", () => {
     const childPid = spawnProcess(parentPid, parentPid, 0x100n, path.byteLength, 0x200n, 40);
 
     expect(childPid).toBeGreaterThan(0);
-    expect(markProcessSignaled(childPid, 15, 0)).toBe(0);
+    // The kernel decides the signal for a refused Worker start: SIGKILL.
+    expect(markProcessFailed(childPid, HOST_PROCESS_FAILURES.workerStartRefused.cause, 0)).toBe(0);
     expect(reapExitedChild(parentPid, childPid)).toBe(-10);
 
-    expect(publishSpawnChild(parentPid, childPid)).toBe(15);
-    expect(getExitSignal(childPid)).toBe(15);
+    expect(publishSpawnChild(parentPid, childPid)).toBe(9);
+    expect(getExitSignal(childPid)).toBe(9);
     expect(reapExitedChild(parentPid, childPid)).toBe(0);
     expect(getExitSignal(childPid)).toBe(-ESRCH);
   });

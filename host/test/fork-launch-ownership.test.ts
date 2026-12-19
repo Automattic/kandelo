@@ -18,7 +18,7 @@ import { EXIT_RETIRE_SIGNAL_CODE } from "../src/worker-protocol";
 import { emptyProcessTimerCleanup, installKernelWorkerTestScratch } from "./kernel-worker-test-scratch";
 import {
   CHANNEL_STATUS_COMPLETE, CHANNEL_STATUS_PENDING, CH_ARGS, CH_ARG_SIZE,
-  CH_STATUS, CH_SYSCALL, CH_RETURN, CH_ERRNO, CH_SIG_SIGNUM, CH_SIG_SI_CODE, ERRNO, HOST_INTERCEPTED_SYSCALLS, WPK_FORK_LINKED_FRAME_POINTER_WIDTHS,
+  CH_STATUS, CH_SYSCALL, CH_RETURN, CH_ERRNO, CH_SIG_SIGNUM, CH_SIG_SI_CODE, ERRNO, HOST_INTERCEPTED_SYSCALLS, WPK_FORK_LINKED_FRAME_POINTER_WIDTHS, HOST_PROCESS_FAILURES,
 } from "../src/generated/abi";
 
 const PARENT = 77;
@@ -61,7 +61,7 @@ function makeHarness(onFork: ForkHandler, width: 4 | 8) {
       kernel_get_process_state: vi.fn(() => 0),
       kernel_set_current_tid: vi.fn(() => 0),
       kernel_remove_process: removed,
-      kernel_mark_process_signaled: signaled,
+      kernel_mark_process_failed: signaled,
       kernel_publish_process_exit: vi.fn(() => 0),
       kernel_take_process_timer_cleanup: timerCleanup,
       kernel_get_fd_accept_wake_idx: vi.fn(() => 42),
@@ -99,7 +99,7 @@ const removed = (h: ReturnType<typeof makeHarness>) =>
 
 async function expectFatalParentRetirement(h: ReturnType<typeof makeHarness>) {
   await vi.waitFor(() => expect(h.onExit).toHaveBeenCalledExactlyOnceWith(PARENT, 128 + 11));
-  expect(h.signaled).toHaveBeenCalledExactlyOnceWith(PARENT, 11, 0);
+  expect(h.signaled).toHaveBeenCalledExactlyOnceWith(PARENT, HOST_PROCESS_FAILURES.protocolFailure.cause, 0);
   // Rust records signal death; the old mailbox wakes with the terminal
   // retirement marker so its parked Worker can unwind.
   expect(h.completion()).toEqual({status: CHANNEL_STATUS_COMPLETE, result: -1, errno: 4});

@@ -21,6 +21,7 @@ import {
   CH_SIG_SI_CODE,
   CH_STATUS,
   CH_SYSCALL,
+  HOST_PROCESS_FAILURES,
 } from "../src/generated/abi";
 import { installKernelWorkerTestScratch, emptyProcessTimerCleanup } from "./kernel-worker-test-scratch";
 import { ProcessMemoryCreatorGate } from "../src/process-memory-creator-gate";
@@ -146,7 +147,7 @@ function makeCloneHarness(
         kernel_get_process_state: vi.fn(() => 0),
         kernel_get_process_exec_generation: getExecGeneration,
         kernel_get_parent_pid: vi.fn(() => 1),
-        kernel_mark_process_signaled: markProcessSignaled,
+        kernel_mark_process_failed: markProcessSignaled,
         kernel_publish_process_exit: vi.fn(() => 0),
         kernel_take_process_timer_cleanup: emptyProcessTimerCleanup(kernelMemory),
         kernel_handle_channel: kernelHandleChannel,
@@ -997,7 +998,7 @@ describe("clone teardown ownership", () => {
     try {
       h.dispatch(cloneArgs());
       await vi.waitFor(() => expect(h.onExit).toHaveBeenCalledOnce());
-      expect(h.markProcessSignaled).toHaveBeenCalledExactlyOnceWith(PID, 11, 0);
+      expect(h.markProcessSignaled).toHaveBeenCalledExactlyOnceWith(PID, HOST_PROCESS_FAILURES.protocolFailure.cause, 0);
       expect(h.onExit).toHaveBeenCalledExactlyOnceWith(PID, 139);
       expect(consoleError).toHaveBeenCalledWith(expect.stringContaining("FATAL could not roll back allocated tid"));
       // The dead caller is woken only with EINTR and the private SIGKILL

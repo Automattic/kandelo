@@ -1,14 +1,15 @@
 import type { WorkerErrorMessage } from "./worker-protocol";
 import {
-  classifiedTrapExitStatus,
-  SIGSEGV,
+  classifyWasmCrashSignal,
+  type HostProcessFailureCause,
+  signalExitStatus,
 } from "./trap-signals";
 
 export type ThreadWorkerFailureDisposition =
   | {
     kind: "guest-fatal-trap";
     exitStatus: number;
-    signum: number;
+    cause: HostProcessFailureCause;
   }
   | {
     kind: "host-thread-failure";
@@ -29,21 +30,17 @@ export function removeThreadWorkerRegistryEntry<T>(
   return true;
 }
 
-function signalFromExitStatus(exitStatus: number): number | null {
-  return exitStatus >= 128 ? (exitStatus - 128) & 0x7f : null;
-}
-
 export function threadWorkerFailureDisposition(
   reason: unknown,
   importFailureTrap?: WorkerErrorMessage["importFailureTrap"],
 ): ThreadWorkerFailureDisposition {
-  const exitStatus = classifiedTrapExitStatus(importFailureTrap ?? reason);
-  if (exitStatus === null) {
+  const classification = classifyWasmCrashSignal(importFailureTrap ?? reason);
+  if (classification === null) {
     return { kind: "host-thread-failure" };
   }
   return {
     kind: "guest-fatal-trap",
-    exitStatus,
-    signum: signalFromExitStatus(exitStatus) ?? SIGSEGV,
+    exitStatus: signalExitStatus(classification.signum),
+    cause: classification.cause,
   };
 }

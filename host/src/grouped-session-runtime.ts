@@ -95,7 +95,7 @@ export class GroupedSessionRuntime {
     if (!this.current(process)) return;
     const { pid, handle } = process.owner;
     this.report(pid, error);
-    void retry(() => this.kernel.recordMemoryGroupCrash(handle, 11, trap)).catch(failure => this.report(pid, failure));
+    void retry(() => this.kernel.recordMemoryGroupCrash(handle, 'workerLost', trap)).catch(failure => this.report(pid, failure));
   }
   private message(process: Process, message: WorkerToHostMessage): void {
     if (!this.current(process)) return;

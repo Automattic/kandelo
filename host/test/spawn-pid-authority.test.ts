@@ -793,7 +793,7 @@ function createTaskAuthorityHarness(
     kernel_get_parent_pid: vi.fn(() => -1),
     kernel_get_process_exec_generation: initialProcessExecGeneration(kernelMemory),
     kernel_get_process_exit_signal: vi.fn(() => -1),
-    kernel_mark_process_signaled: vi.fn(() => 0),
+    kernel_mark_process_failed: vi.fn(() => 0),
     kernel_set_current_tid: vi.fn(() => 0),
     ...(options.kernelExports ?? {}),
   };

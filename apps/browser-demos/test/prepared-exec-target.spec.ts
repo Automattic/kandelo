@@ -105,12 +105,13 @@ test("a replacement Worker failure after exact-target commit is fatal", async ({
   expect(result.stdout).not.toContain("argc=2");
   expect(result.stdout).not.toContain("PARENT_REAPED_EXEC_CHILD");
   expect(result.stdout).not.toContain("PASS: VFORK_LIFECYCLE");
-  // The parent resumes, observes the child's fatal SIGSEGV status instead of
-  // the fixture's ordinary status 42, and truthfully fails that cycle.
+  // The parent resumes, observes the child's SIGKILL status (its replacement
+  // Worker could not start) instead of the fixture's ordinary status 42, and
+  // truthfully fails that cycle.
   expect(result.exitCode).toBe(5);
   expect(result.diagnostics).toEqual([
     expect.objectContaining({
-      status: 139,
+      status: 137,
       source: "exec post-commit transition",
       message: expect.stringContaining("injected exec Worker construction failure"),
     }),

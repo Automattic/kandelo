@@ -2538,6 +2538,48 @@
     "storage": "private-fixed-Float32-and-Int32-inline-payload-banks; WebGL2-source-offset-length"
   },
   "host_adapter": {
+    "host_process_failures": {
+      "addressSpaceContained": {
+        "cause": 7,
+        "signal": 11
+      },
+      "arithmeticTrap": {
+        "cause": 5,
+        "signal": 8
+      },
+      "execTransitionFailed": {
+        "cause": 8,
+        "signal": 11
+      },
+      "hostTeardown": {
+        "cause": 10,
+        "signal": 9
+      },
+      "illegalInstruction": {
+        "cause": 6,
+        "signal": 4
+      },
+      "memoryFault": {
+        "cause": 4,
+        "signal": 11
+      },
+      "protocolFailure": {
+        "cause": 9,
+        "signal": 11
+      },
+      "workerLost": {
+        "cause": 3,
+        "signal": 11
+      },
+      "workerStartRefused": {
+        "cause": 1,
+        "signal": 9
+      },
+      "workerStartupFailed": {
+        "cause": 2,
+        "signal": 11
+      }
+    },
     "kernel_export_lifecycles": [
       {
         "name": "kernel_publish_process_exit",
@@ -2555,7 +2597,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 61,
+      "required_host_adapter_version": 62,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2765,7 +2807,7 @@
       "kernel_kgpu_set_renderer",
       "kernel_kgpu_watchdog",
       "kernel_kms_report_display",
-      "kernel_mark_process_signaled",
+      "kernel_mark_process_failed",
       "kernel_pcm_claim_transport",
       "kernel_pcm_clock_update",
       "kernel_pcm_reconcile",
@@ -2822,7 +2864,7 @@
       "kernel_wait_next_timeout_ns"
     ],
     "required_worker_features": 7,
-    "version": 61,
+    "version": 62,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4923,7 +4965,7 @@
     },
     {
       "kind": "func",
-      "name": "kernel_mark_process_signaled",
+      "name": "kernel_mark_process_failed",
       "signature": "(i32,i32,i32) -> (i32)"
     },
     {

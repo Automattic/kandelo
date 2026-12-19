@@ -11,11 +11,13 @@ import { MockWorkerHandle, type WorkerHandle } from "../src/worker-adapter";
 import { ProcessMemoryAllocator, acquireForkMemoryClone, FORK_SAVE_BUFFER_SIZE } from "../src/process-memory";
 import { ProcessGenerationObservations, type ProcessGenerationEventData } from "../src/process-generation-observation";
 import {
-  ForkReplayGateCoordinator, observeForkReplayWorker, retireForkReplayWorker, waitForForkReplayRetirement,
+  ForkReplayGateCoordinator, ForkReplayWorkerStartupError, observeForkReplayWorker, retireForkReplayWorker,
+  waitForForkReplayRetirement,
 } from "../src/fork-replay-gate";
+import { formatHostErrorDiagnostic } from "../src/host-diagnostic";
 import { VforkLifetimeCoordinator, VforkAddressSpaceBusyError } from "../src/vfork-lifetime";
 import { ExactProcessGenerationDetachLedger } from "../src/process-generation-detach";
-import { signalExitStatus } from "../src/trap-signals";
+import { hostProcessFailureExitStatus, signalExitStatus } from "../src/trap-signals";
 import { signalFromExitStatus } from "../src/process-lifecycle";
 import { ABI_VERSION, CH_TOTAL_SIZE } from "../src/generated/abi";
 import type { CentralizedKernelWorker } from "../src/kernel-worker";
@@ -134,11 +136,12 @@ function actualMainLaunchControl(host: Host, ptrWidth: 4 | 8, vfork: boolean, mo
     cancelProcessWorkerStartup, prepareProcessWorkerAbsence, sealProcessWorkerAbsence,
     processWorkerRetirementProven, waitForProcessWorkerRetirement,
     traceVforkMechanism() {}, injectVforkWorkerStartFailure: false, injectedVforkWorkerStartFailure: false, acquireForkMemoryClone, DeferredWorkerHandle, createWorkerAbsence, createWorkerQuiescence,
-    ForkReplayGateCoordinator, retireForkReplayWorker, waitForForkReplayRetirement, VforkAddressSpaceBusyError, observeForkReplayWorker: (gate: ForkReplayGateCoordinator, ...rest: any[]) => {
+    ForkReplayGateCoordinator, ForkReplayWorkerStartupError, formatHostErrorDiagnostic, formatError: formatHostErrorDiagnostic,
+    retireForkReplayWorker, waitForForkReplayRetirement, VforkAddressSpaceBusyError, observeForkReplayWorker: (gate: ForkReplayGateCoordinator, ...rest: any[]) => {
       replay = gate; (observeForkReplayWorker as any)(gate, ...rest);
     },
     retryKernelEntryResult: async (operation: () => unknown) => operation(), waitForProcessTeardowns: async () => {},
-    CH_TOTAL_SIZE, FORK_SAVE_BUFFER_SIZE, WASM_PAGE_SIZE: PAGE, PAGE_SIZE: PAGE, PAGES_PER_THREAD: 1, PROCESS_FORK_MODE_VFORK: 1, SIGSEGV: 11,
+    CH_TOTAL_SIZE, FORK_SAVE_BUFFER_SIZE, WASM_PAGE_SIZE: PAGE, PAGE_SIZE: PAGE, PAGES_PER_THREAD: 1, PROCESS_FORK_MODE_VFORK: 1, hostProcessFailureExitStatus,
     kernelWorker,
     externrefProcessOwner: {generationId: (value: {id: number}) => value.id, forkGenerationFromContinuation: () => ({generation: {id: 2}}), releaseGeneration: vi.fn()},
     forkHostImportOwnerRuntime: {createWorker: () => ({init: {}, close() {}})}, bindForkHostImports() {},

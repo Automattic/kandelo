@@ -4,8 +4,9 @@ import { describe, expect, it, vi } from "vitest";
 import { MockWorkerHandle } from "../src/worker-adapter";
 import { createWorkerQuiescence } from "../src/worker-quiescence";
 import {
-  classifiedSignalOrFallback,
+  classifiedFailureCauseOrFallback,
   classifiedTrapExitStatus,
+  hostProcessFailureExitStatus,
   observeWasmIndirectCallTrap,
   signalExitStatus,
 } from "../src/trap-signals";
@@ -54,9 +55,9 @@ function listenerControl(host: Host, ptrWidth: 4 | 8) {
     intentionallyTerminated, processTeardowns:new Map(), kernelWorker:{notifyHostProcessCrashed:vi.fn()},
     async finishProcessExit(pid:number,status:number,worker:MockWorkerHandle) {finalizations(pid,status,worker);},
     handleExit(pid:number,status:number,_signal:number,worker:MockWorkerHandle) {finalizations(pid,status,worker);},
-    classifiedSignalOrFallback,classifiedTrapExitStatus,observeWasmIndirectCallTrap,signalExitStatus,signalFromExitStatus,
+    classifiedFailureCauseOrFallback,classifiedTrapExitStatus,hostProcessFailureExitStatus,observeWasmIndirectCallTrap,signalExitStatus,signalFromExitStatus,
     reportHostDiagnostic:diagnostics,formatProcessFailureContext:()=>"source control context",
-    handleVmInterruptTimer:timerDispatches, dispatchForkHostImport:unexpected,SIGSEGV:11 };
+    handleVmInterruptTimer:timerDispatches, dispatchForkHostImport:unexpected };
   const install = new Function(...Object.keys(dependencies), code + "\nreturn installProcessWorkerListeners;")(
     ...Object.values(dependencies)) as (worker: MockWorkerHandle, pid: number) => void;
   install(original.worker, PID); install(other.worker, OTHER);

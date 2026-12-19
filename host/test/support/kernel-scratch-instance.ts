@@ -463,7 +463,7 @@ function signatures(
       parameters: [pointer, i32],
       result: i32,
     },
-    kernel_mark_process_signaled: {
+    kernel_mark_process_failed: {
       parameters: [i32, i32, i32],
       result: i32,
     },

@@ -92,11 +92,12 @@ import {
 } from "./constants";
 import { ThreadExitCoordinator } from "./thread-exit-coordinator";
 import {
-  classifiedSignalOrFallback,
+  classifiedFailureCauseOrFallback,
   classifiedTrapExitStatus,
+  hostProcessFailureExitStatus,
+  type HostProcessFailureCause,
   observeWasmIndirectCallTrap,
   signalExitStatus,
-  SIGSEGV,
   type WasmIndirectCallTrap,
 } from "./trap-signals";
 import {
@@ -119,6 +120,7 @@ import {
 import { RootfsSnapshotGate } from "./rootfs-snapshot-gate";
 import {
   ForkReplayGateCoordinator,
+  ForkReplayWorkerStartupError,
   observeForkReplayWorker,
   retireForkReplayWorker,
   waitForForkReplayRetirement,
@@ -506,12 +508,12 @@ async function awaitFinalizedProcessTeardown(
   pid: number,
   exitStatus: number,
   expectedWorker: ProcessInfo["worker"],
-  crashSignum?: number,
+  cause?: HostProcessFailureCause,
   reason: VforkExactCompletionReason =
     signalFromExitStatus(exitStatus) === null ? "exit" : "signal",
 ): Promise<void> {
   if (!processTeardowns.has(expectedWorker)) {
-    handleExit(pid, exitStatus, crashSignum, expectedWorker, reason);
+    handleExit(pid, exitStatus, cause, expectedWorker, reason);
   }
   await processTeardowns.get(expectedWorker);
 }
@@ -1908,7 +1910,7 @@ function installProcessWorkerListeners(
   let exited = false;
   const finalize = (
     status: number,
-    crashSignum?: number,
+    cause?: HostProcessFailureCause,
     failure?: Pick<HostDiagnostic, "source" | "message"> & { trap?: WasmIndirectCallTrap },
   ) => {
     if (exited) return;
@@ -1928,7 +1930,7 @@ function installProcessWorkerListeners(
       handleExit(
         pid,
         status,
-        crashSignum,
+        cause,
         worker,
         failure === undefined
           ? (signalFromExitStatus(status) === null ? "exit" : "signal")
@@ -1939,7 +1941,8 @@ function installProcessWorkerListeners(
   };
 
   // Status conventions match the Node host:
-  //   128+signal — classified Wasm trap, or generic SIGSEGV when a worker
+  //   128+signal — classified Wasm trap, or the kernel's signal for a
+  //         lost Worker (SIGSEGV) when a worker
   //         dies without a trap reason. Matches Linux signal-death status.
   //   -1  — worker-main caught an unclassified instantiation/init error
   //         and posted {type:"error"}.
@@ -1953,11 +1956,11 @@ function installProcessWorkerListeners(
     ) {
       traceVforkMechanism("worker_crashed", `child=${pid}`);
     }
-    const signum = classifiedSignalOrFallback(err);
-    const status = signalExitStatus(signum);
+    const cause = classifiedFailureCauseOrFallback(err);
+    const status = hostProcessFailureExitStatus(cause);
     finalize(
       status,
-      signum,
+      cause,
       {
         source: "worker.onerror",
         message: `[kernel-worker] worker error pid=${pid}: ${err.message}`,
@@ -1978,10 +1981,10 @@ function installProcessWorkerListeners(
     // If "exit" fires without a prior "error" (worker died via some path
     // we don't yet model), still treat it as a crash.
     if (exited) return;
-    const status = signalExitStatus(SIGSEGV);
+    const status = hostProcessFailureExitStatus("workerLost");
     finalize(
       status,
-      SIGSEGV,
+      "workerLost",
       {
         source: "worker exit event",
         message:
@@ -2017,11 +2020,11 @@ function installProcessWorkerListeners(
     // their independent exact-realm checks.
     if (m.type === "error" && m.pid === pid) {
       const trapReason = m.importFailureTrap ?? m.message;
-      const signum = classifiedSignalOrFallback(trapReason);
+      const cause = classifiedFailureCauseOrFallback(trapReason);
       const status = classifiedTrapExitStatus(trapReason) ?? -1;
       finalize(
         status,
-        signum,
+        cause,
         {
           source: "worker-main error message",
           message: `[process-worker] ${m.message ?? "unknown error"}`,
@@ -2091,7 +2094,7 @@ async function containVforkAddressSpace(
   childGeneration: ProcessInfo,
   parentPid: number,
 ): Promise<number[]> {
-  const status = signalExitStatus(SIGSEGV);
+  const status = hostProcessFailureExitStatus("addressSpaceContained");
   reportHostDiagnostic({
     pid: parentPid,
     status,
@@ -2107,7 +2110,7 @@ async function containVforkAddressSpace(
     await finishProcessExit(
       disposition.childPid,
       status,
-      SIGSEGV,
+      "addressSpaceContained",
       childGeneration.worker,
       "trap",
     );
@@ -2116,7 +2119,7 @@ async function containVforkAddressSpace(
     await finishProcessExit(
       parentPid,
       status,
-      SIGSEGV,
+      "addressSpaceContained",
       disposition.parentGeneration.worker,
       "trap",
     );
@@ -2449,7 +2452,7 @@ async function handleVfork(
         childPid,
         signal > 0 ? signalExitStatus(signal) : 0,
         childWorker,
-        signal > 0 ? signal : undefined,
+        undefined, // Rust already recorded this death.
         signal > 0 ? "signal" : "exit",
       );
       return finishVforkDisposition(
@@ -2472,14 +2475,14 @@ async function handleVfork(
           childPid,
           signal > 0 ? signalExitStatus(signal) : 0,
           childWorker,
-          signal > 0 ? signal : undefined,
+          undefined, // Rust already recorded this death.
           signal > 0 ? "signal" : "exit",
         );
       } else if (phase === "borrowing" && startFailure === undefined) {
         await finishProcessExit(
           childPid,
-          signalExitStatus(SIGSEGV),
-          SIGSEGV,
+          hostProcessFailureExitStatus("workerStartupFailed"),
+          "workerStartupFailed",
           childWorker,
           "trap",
         );
@@ -2776,7 +2779,19 @@ async function handleOrdinaryFork(
         childMemory,
         () => {
           workerStartAttempted = true;
-          worker.start();
+          try {
+            worker.start();
+          } catch (startError) {
+            // The parent is still parked in fork(): fail the fork itself
+            // rather than return a child that never ran. The rollback below
+            // reports this as a Worker startup failure, which the kernel
+            // answers with EAGAIN (`runtime_core::fork::launch_errno`).
+            forkReplay.cancel(new ForkReplayWorkerStartupError(
+              `Fork child ${childPid} Worker could not start: ${formatError(startError)}`,
+              { cause: startError },
+            ));
+            throw startError;
+          }
         },
         () => {
           forkReplay.cancel(
@@ -2787,6 +2802,9 @@ async function handleOrdinaryFork(
           forkHostImports.close();
           void launchedWorker.terminate();
         },
+        // The cancelled replay above carries the failure to the fork
+        // rollback, so the kernel need not treat it as a fault.
+        () => true,
       ),
     );
     if (startDisposition === "stale") {
@@ -2807,7 +2825,6 @@ async function handleOrdinaryFork(
         childPid,
         signal > 0 ? signalExitStatus(signal) : 0,
         worker,
-        signal > 0 ? signal : undefined,
       );
       return [];
     }
@@ -2838,7 +2855,6 @@ async function handleOrdinaryFork(
         childPid,
         signal > 0 ? signalExitStatus(signal) : 0,
         launchedWorker,
-        signal > 0 ? signal : undefined,
       );
       return [];
     }
@@ -3102,7 +3118,7 @@ async function handleExec(
           pid,
           signalExitStatus(handoffExitSignal),
           initiatingInfo.worker,
-          handoffExitSignal,
+          undefined, // Rust already recorded this death.
           "signal",
         );
         return 0;
@@ -3253,21 +3269,14 @@ async function handleExec(
                 error,
               );
             }
-            const message = formatError(error);
-            reportHostDiagnostic({
+            // The old image is gone, so the process cannot resume it: the
+            // refused replacement start ends the process (SIGKILL).
+            return failProcessWorkerStart(
               pid,
-              status: signalExitStatus(SIGSEGV),
-              source: "exec post-commit transition",
-              message: `[exec] post-commit transition failed: ${message}`,
-            });
-            handleExit(
-              pid,
-              signalExitStatus(SIGSEGV),
-              SIGSEGV,
-              replacementWorker,
-              "trap",
+              replacementWorker as DeferredWorkerHandle,
+              "exec post-commit transition",
+              error,
             );
-            return true;
           },
         ),
       );
@@ -3297,7 +3306,7 @@ async function handleExec(
           pid,
           signal > 0 ? signalExitStatus(signal) : 0,
           replacementWorker,
-          signal > 0 ? signal : undefined,
+          undefined, // Rust already recorded this death.
           signal > 0 ? "signal" : "exit",
         );
         return 0;
@@ -3351,7 +3360,7 @@ async function handleExec(
             pid,
             "exec replacement rollback",
             detachResult,
-            signalExitStatus(SIGSEGV),
+            hostProcessFailureExitStatus("execTransitionFailed"),
           );
         }
       }
@@ -3378,15 +3387,15 @@ async function handleExec(
       try {
         reportHostDiagnostic({
           pid,
-          status: signalExitStatus(SIGSEGV),
+          status: hostProcessFailureExitStatus("execTransitionFailed"),
           source: "exec post-commit transition",
           message: `[exec] post-commit transition failed: ${message}`,
         });
       } catch {
         // A closed host port must not prevent kernel-side reap.
       }
-      try { kernelWorker.notifyHostProcessCrashed(pid, SIGSEGV); } catch { /* best-effort */ }
-      handleExit(pid, signalExitStatus(SIGSEGV), SIGSEGV);
+      try { kernelWorker.notifyHostProcessCrashed(pid, "execTransitionFailed"); } catch { /* best-effort */ }
+      handleExit(pid, hostProcessFailureExitStatus("execTransitionFailed"), "execTransitionFailed");
       return 0;
     }
   };
@@ -3513,7 +3522,7 @@ async function handleJoinExec(
           pid,
           signalExitStatus(handoffExitSignal),
           initiatingInfo.worker,
-          handoffExitSignal,
+          undefined, // Rust already recorded this death.
           "signal",
         );
         return 0;
@@ -3546,15 +3555,15 @@ async function handleJoinExec(
       try {
         reportHostDiagnostic({
           pid,
-          status: signalExitStatus(SIGSEGV),
+          status: hostProcessFailureExitStatus("execTransitionFailed"),
           source: "exec post-commit transition",
           message: `[exec] post-commit transition into a memory group failed: ${message}`,
         });
       } catch {
         // A closed host port must not prevent kernel-side reap.
       }
-      try { kernelWorker.notifyHostProcessCrashed(pid, SIGSEGV); } catch { /* best-effort */ }
-      handleExit(pid, signalExitStatus(SIGSEGV), SIGSEGV);
+      try { kernelWorker.notifyHostProcessCrashed(pid, "execTransitionFailed"); } catch { /* best-effort */ }
+      handleExit(pid, hostProcessFailureExitStatus("execTransitionFailed"), "execTransitionFailed");
       return 0;
     }
   };
@@ -3634,7 +3643,7 @@ async function handleLeaveExec(
         // retires and its exit publishes through the grouped exit path.
         memoryLease.release();
         superseded.restore();
-        handleExit(pid, signalExitStatus(handoffExitSignal), handoffExitSignal);
+        handleExit(pid, signalExitStatus(handoffExitSignal));
         return 0;
       }
 
@@ -3726,6 +3735,8 @@ async function handleLeaveExec(
             processForkHostImports.close();
             void worker.terminate();
           },
+          // The grouped image is gone, so a refused start ends the process.
+          (error) => failProcessWorkerStart(pid, worker, "exec post-commit transition", error),
         ),
       );
       if (startDisposition === "stale") {
@@ -3742,7 +3753,7 @@ async function handleLeaveExec(
           pid,
           signal > 0 ? signalExitStatus(signal) : 0,
           worker,
-          signal > 0 ? signal : undefined,
+          undefined, // Rust already recorded this death.
           signal > 0 ? "signal" : "exit",
         );
         return 0;
@@ -3768,7 +3779,7 @@ async function handleLeaveExec(
           },
         });
         if (detachResult.status !== "released") {
-          reportRetainedProcessGeneration(pid, "exec replacement rollback", detachResult, signalExitStatus(SIGSEGV));
+          reportRetainedProcessGeneration(pid, "exec replacement rollback", detachResult, hostProcessFailureExitStatus("execTransitionFailed"));
         }
       }
       if (session.has(pid)) superseded?.restore();
@@ -3776,15 +3787,15 @@ async function handleLeaveExec(
       try {
         reportHostDiagnostic({
           pid,
-          status: signalExitStatus(SIGSEGV),
+          status: hostProcessFailureExitStatus("execTransitionFailed"),
           source: "exec post-commit transition",
           message: `[exec] post-commit transition out of a memory group failed: ${message}`,
         });
       } catch {
         // A closed host port must not prevent kernel-side reap.
       }
-      try { kernelWorker.notifyHostProcessCrashed(pid, SIGSEGV); } catch { /* best-effort */ }
-      handleExit(pid, signalExitStatus(SIGSEGV), SIGSEGV);
+      try { kernelWorker.notifyHostProcessCrashed(pid, "execTransitionFailed"); } catch { /* best-effort */ }
+      handleExit(pid, hostProcessFailureExitStatus("execTransitionFailed"), "execTransitionFailed");
       return 0;
     }
   };
@@ -3918,9 +3929,24 @@ async function handlePosixSpawn(
       programArtifactPolicy: kernelWorker.programArtifactPolicy(programModule, programBytes),
     };
 
-    newWorker = new DeferredWorkerHandle(
-      () => workerAdapter.createWorker(initData),
-    );
+    newWorker = new DeferredWorkerHandle(() => {
+      // Test-only fault boundary: a child spawned with this variable gets
+      // the start-message failure Chromium reports when it refuses
+      // resources (`DataCloneError: ... out of memory`), from the real
+      // Worker postMessage, at the point the kernel's deferred start calls it.
+      if (envp.some(value =>
+        processMetadataText(value) === "KANDELO_TEST_SPAWN_WORKER_START_FAILURE=once")) {
+        const refusedInitData = { ...initData };
+        Object.defineProperty(refusedInitData, "__kandeloTestInitialPostFailure", {
+          enumerable: true,
+          get: () => {
+            throw new Error("injected posix_spawn Worker start failure");
+          },
+        });
+        return workerAdapter.createWorker(refusedInitData);
+      }
+      return workerAdapter.createWorker(initData);
+    });
     const worker = newWorker;
     bindForkHostImports(worker, processForkHostImports);
     childGeneration = {
@@ -3957,6 +3983,9 @@ async function handlePosixSpawn(
           processForkHostImports.close();
           void worker.terminate();
         },
+        // posix_spawn already returned this pid to the parent, so a refused
+        // start ends the child, which the parent reaps (SIGKILL).
+        (error) => failProcessWorkerStart(childPid, worker, "posix_spawn Worker start", error),
       ),
     );
     if (startDisposition === "stale") {
@@ -3974,7 +4003,6 @@ async function handlePosixSpawn(
         childPid,
         signal > 0 ? signalExitStatus(signal) : 0,
         worker,
-        signal > 0 ? signal : undefined,
       );
       return 0;
     }
@@ -4247,7 +4275,7 @@ async function handleClone(
     kernelWorker.finalizeThreadExit(pid, tid, alloc.channelOffset);
     if (!awaitQuiescence) void terminateThreadEntry();
     if (disposition.kind === "guest-fatal-trap") {
-      handleExit(pid, disposition.exitStatus, disposition.signum, undefined, "signal", trap);
+      handleExit(pid, disposition.exitStatus, disposition.cause, undefined, "signal", trap);
     }
   };
 
@@ -4336,10 +4364,46 @@ async function handleClone(
 
 }
 
+/**
+ * End a launched process whose Worker the engine refused to construct or
+ * start: the constructor threw, or the start message could not be delivered
+ * (Chromium throws `DataCloneError: ... out of memory` from postMessage).
+ * Only this process ends; the kernel records the refused start (SIGKILL) and
+ * its parent reaps it like any process the system killed. Mirrors
+ * `failProcessWorkerStart` in host/src/node-kernel-worker-entry.ts.
+ *
+ * WHY TypeScript: Worker construction and postMessage are engine resources
+ * only the JavaScript host can reach. The host only reports what it saw;
+ * Rust (`runtime_core::host_process_failure`) decides the signal.
+ *
+ * Returns true so the kernel's deferred start treats the failure as handled
+ * rather than as a kernel fault.
+ */
+function failProcessWorkerStart(
+  pid: number,
+  worker: ProcessInfo["worker"],
+  source: string,
+  error: unknown,
+): true {
+  const status = hostProcessFailureExitStatus("workerStartRefused");
+  try {
+    reportHostDiagnostic({
+      pid,
+      status,
+      source,
+      message: `[process-worker] pid=${pid}: Worker could not start: ${formatError(error)}`,
+    });
+  } catch {
+    // A closed host port must not prevent kernel-side reap.
+  }
+  handleExit(pid, status, "workerStartRefused", worker, "trap");
+  return true;
+}
+
 function handleExit(
   pid: number,
   exitStatus: number,
-  crashSignum?: number,
+  cause?: HostProcessFailureCause,
   expectedWorker = processes.get(pid)?.worker,
   vforkReason: VforkExactCompletionReason =
     signalFromExitStatus(exitStatus) === null ? "exit" : "signal",
@@ -4349,7 +4413,7 @@ function handleExit(
   void finishProcessExit(
     pid,
     exitStatus,
-    crashSignum,
+    cause,
     expectedWorker,
     vforkReason,
     trap,
@@ -4359,7 +4423,10 @@ function handleExit(
 async function finishProcessExit(
   pid: number,
   exitStatus: number,
-  crashSignum: number = signalFromExitStatus(exitStatus) ?? SIGSEGV,
+  // What the host observed if the Worker ended without the kernel seeing an
+  // exit. Omitted when Rust already recorded the death (its report is then a
+  // no-op) or the Worker posted an exit: a lost Worker either way.
+  cause: HostProcessFailureCause = "workerLost",
   expectedWorker = processes.get(pid)?.worker,
   vforkReason: VforkExactCompletionReason =
     signalFromExitStatus(exitStatus) === null ? "exit" : "signal",
@@ -4394,7 +4461,7 @@ async function finishProcessExit(
     // `hostReaped`: when the kernel already processed a clean
     // SYS_EXIT_GROUP for this pid, this is a no-op. Mirrors
     // `finalizeProcessWorker` in host/src/node-kernel-worker-entry.ts.
-    try { kernelWorker.notifyHostProcessCrashed(pid, crashSignum, trap); } catch { /* best-effort */ }
+    try { kernelWorker.notifyHostProcessCrashed(pid, cause, trap); } catch { /* best-effort */ }
 
     // Keep the pid registered until the process worker is gone. musl's
     // _Exit() loops on SYS_exit after SYS_exit_group returns; while worker

@@ -768,7 +768,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
           if (workers.get(childPid) !== childWorker) return;
           const message = reason instanceof Error ? reason.message : String(reason);
           stderr += `[spawn child ${childPid}] ${message}\n`;
-          try { kernelWorker.notifyHostProcessCrashed(childPid, SIGSEGV); } catch { /* best-effort */ }
+          try { kernelWorker.notifyHostProcessCrashed(childPid, "workerLost"); } catch { /* best-effort */ }
           try { kernelWorker.deactivateProcess(childPid); } catch { /* best-effort */ }
           workers.delete(childPid);
           processProgramBytes.delete(childPid);
@@ -928,7 +928,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
           if (workers.get(childPid) !== childWorker) return;
           const message = reason instanceof Error ? reason.message : String(reason);
           stderr += `[fork child ${childPid}] ${message}\n`;
-          try { kernelWorker.notifyHostProcessCrashed(childPid, SIGSEGV); } catch { /* best-effort */ }
+          try { kernelWorker.notifyHostProcessCrashed(childPid, "workerLost"); } catch { /* best-effort */ }
           try { kernelWorker.deactivateProcess(childPid); } catch { /* best-effort */ }
           workers.delete(childPid);
           processProgramBytes.delete(childPid);
@@ -1147,7 +1147,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
                 await currentWorker.terminate().catch(() => {});
                 workers.delete(execPid);
               }
-              try { kernelWorker.notifyHostProcessCrashed(execPid, SIGSEGV); } catch { /* best-effort */ }
+              try { kernelWorker.notifyHostProcessCrashed(execPid, "workerLost"); } catch { /* best-effort */ }
               try { kernelWorker.deactivateProcess(execPid); } catch { /* best-effort */ }
               processProgramBytes.delete(execPid);
               processMemories.delete(execPid);
