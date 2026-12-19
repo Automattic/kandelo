@@ -7876,9 +7876,20 @@ pub(crate) fn fstat_ofd(proc: &Process, host: &mut dyn HostIO, ofd_idx: usize) -
         } else {
             S_IFIFO | 0o600
         };
+        // Each pipe has its own inode, shared by both of its ends, as on
+        // macOS, Linux and the BSDs. Programs compare st_dev and st_ino to
+        // tell whether two descriptors are the same file: coreutils cat
+        // refuses to copy its input to an output in append mode when they
+        // match, so every pipe sharing one inode stopped cat copying a
+        // here-document to a pipe that gawk had set O_APPEND on.
+        let st_ino = if ofd.file_type == FileType::Pipe && ofd.host_handle < 0 {
+            0x5049_5000_0000 + (-ofd.host_handle) as u64 // "PIP" + pipe index + 1
+        } else {
+            0
+        };
         Ok(WasmStat {
             st_dev: 0,
-            st_ino: 0,
+            st_ino,
             st_mode: mode,
             st_nlink: 0,
             st_uid: 0,
@@ -27927,6 +27938,22 @@ pub(crate) mod tests {
         let stat = sys_fstat(&mut proc, &mut host, read_fd).unwrap();
 
         assert_eq!(stat.st_mode & S_IFIFO, S_IFIFO);
+    }
+
+    #[test]
+    fn test_fstat_pipe_inode_identifies_the_pipe() {
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+
+        let (first_read, first_write) = sys_pipe(&mut proc).unwrap();
+        let (second_read, _second_write) = sys_pipe(&mut proc).unwrap();
+        let first = sys_fstat(&mut proc, &mut host, first_read).unwrap();
+        let first_write = sys_fstat(&mut proc, &mut host, first_write).unwrap();
+        let second = sys_fstat(&mut proc, &mut host, second_read).unwrap();
+
+        assert_ne!(first.st_ino, 0);
+        assert_eq!((first.st_dev, first.st_ino), (first_write.st_dev, first_write.st_ino));
+        assert_ne!((first.st_dev, first.st_ino), (second.st_dev, second.st_ino));
     }
 
     #[test]
