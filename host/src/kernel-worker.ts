@@ -9695,7 +9695,7 @@ export class CentralizedKernelWorker {
     this.#memoryGroupReplicas.set(state.handle, state.store); this.#groupExecImages.set(state.handle, state);
     const reservation: GroupedExecReservation = Object.freeze({ kind: 'memory-group-exec', layout });
     state.reservation = reservation; this.#groupExecReservations.set(reservation, state);
-    return { reservation, supportedProgramExtensions: GROUPED_WORKER_EXTENSIONS,
+    return { reservation,
       rollback: outcome => {
         if (outcome === 'uncertain') return this.#memoryGroupProtocolError('Uncertain grouped exec retains replacement storage');
         return this.#cancelGroupedExecPreparation(state, false);
@@ -26083,7 +26083,6 @@ export class CentralizedKernelWorker {
       kernel: this as PreparedExecKernel,
       prepareImage: group === undefined ? undefined
         : (target, bytes, prepare) => this.#prepareMemoryGroupProgram(pid, target, bytes, prepare),
-      groupedProgramExtensions: GROUPED_WORKER_EXTENSIONS,
       decideBackend: target => this.execTargetBackend(pid, target),
       ownerPid: pid,
       pid,
@@ -26120,7 +26119,6 @@ export class CentralizedKernelWorker {
         kernel: this as PreparedExecKernel,
         prepareImage: group === undefined ? undefined
           : (target, bytes, prepare) => this.#prepareMemoryGroupProgram(childPid, target, bytes, prepare),
-        groupedProgramExtensions: GROUPED_WORKER_EXTENSIONS,
         decideBackend: target => this.execTargetBackend(childPid, target),
         ownerPid: childPid,
         pid: childPid,
@@ -26193,7 +26191,6 @@ export class CentralizedKernelWorker {
       const group = await retryKernelEntryResult(() => this.memoryGroupLaunchTarget(pid));
       return await launchPreparedExecTarget({
         kernel: this as PreparedExecKernel,
-        groupedProgramExtensions: GROUPED_WORKER_EXTENSIONS,
         decideBackend: target => this.execTargetBackend(pid, target),
         ownerPid: pid,
         pid,

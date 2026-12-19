@@ -858,10 +858,9 @@ pub enum Admission {
 }
 
 /// Decide what a retained target is, from the exact bytes it committed to:
-/// a `#!` script, or else a program judged by `wasm-artifact`. The host has
-/// read the whole target by now, so nothing here touches the file again.
-/// The full fork-instrumentation contract is not judged here; the host still
-/// checks it until the fork decoders move into `wasm-artifact`.
+/// a `#!` script, or else a program judged by `wasm-artifact`, including the
+/// fork-artifact contract. The host has read the whole target by now, so
+/// nothing here touches the file again.
 pub fn admit(
     proc: &Process,
     owner_pid: u32,
@@ -893,6 +892,9 @@ fn admit_profile(
     }
     let policy = wasm_artifact::ArtifactPolicy {
         expected_abi: Some(expected_abi),
+        // An unlinked object has not been instrumented, so the contract does
+        // not apply to it; it fails as an executable for other reasons.
+        fork_contract: wasm_artifact::ForkContractCheck::UnlessRelocatableObject,
         ..wasm_artifact::ArtifactPolicy::default()
     };
     let report = if grouped {
