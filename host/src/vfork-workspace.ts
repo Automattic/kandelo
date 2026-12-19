@@ -44,18 +44,6 @@ function alignUp(value: number, alignment: number, label: string): number {
   return aligned;
 }
 
-/** Alignment of the on-demand frame array after the activation prefixes. */
-export const ON_DEMAND_FRAME_ARRAY_ALIGNMENT = 16;
-
-/**
- * Where an on-demand vfork child's frame array starts within the prefix
- * range, after `prefixBytes` of activation prefixes. It takes 4 bytes per
- * frame; the parent declares the sum as its prefix requirement.
- */
-export function onDemandBorrowedFrameArrayOffset(prefixBytes: number): number {
-  return Math.ceil(prefixBytes / ON_DEMAND_FRAME_ARRAY_ALIGNMENT) * ON_DEMAND_FRAME_ARRAY_ALIGNMENT;
-}
-
 /**
  * Child-private mutable ranges inside a shared vfork address space.
  *
@@ -172,38 +160,10 @@ export class BorrowedVforkWorkspace {
     );
   }
 
-  /**
-   * The on-demand frame array: the rest of the prefix range after the
-   * activation prefixes, which the parent measured as exactly `bytes`
-   * (`onDemandBorrowedFrameArrayOffset`). Generated resume code reads the
-   * frames' payload addresses from it; it is child-owned, so nothing frees it
-   * before exec or _exit.
-   */
-  reserveFrameArray(bytes: number): number {
-    const address = alignUp(
-      this.prefixCursor,
-      ON_DEMAND_FRAME_ARRAY_ALIGNMENT,
-      `${this.label} frame array`,
-    );
-    const end = checkedEnd(address, bytes, `${this.label} frame array`);
-    if (end !== this.prefixEnd) {
-      throw new RangeError(
-        `${this.label} frame array of ${bytes} bytes does not fill the `
-          + `${this.prefixEnd - address} bytes admission left for it`,
-      );
-    }
-    this.prefixCursor = end;
-    return address;
-  }
-
-  /**
-   * Prove that capture's exact prefix measure and scratch lifetime matched.
-   * With `frameArray`, the prefix range's rest is the on-demand frame array,
-   * reserved and checked exactly when the child resumes.
-   */
-  assertAttachComplete(frameArray = false): void {
+  /** Prove that capture's exact prefix measure and scratch lifetime matched. */
+  assertAttachComplete(): void {
     const prefixBytes = this.prefixCursor - this.layout.prefixAddress;
-    if (frameArray ? prefixBytes > this.layout.prefixBytes : prefixBytes !== this.layout.prefixBytes) {
+    if (prefixBytes !== this.layout.prefixBytes) {
       throw new Error(
         `${this.label} consumed ${prefixBytes} prefix bytes; `
           + `admission declared ${this.layout.prefixBytes}`,

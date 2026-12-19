@@ -785,17 +785,33 @@ pub mod abi {
     /// program's export names above; functions use
     /// `WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX` followed by the index into
     /// `WPK_FORK_RESUME_FUNCTIONS_EXPORT`. Module
-    /// `WPK_FORK_RESUME_GENERATED_RESUME_MODULE` provides the frame array's
-    /// address (an immutable i32 global), the cursor (a mutable i32 global
-    /// the host sets to the same address), and the leaf function that the
-    /// innermost frame's in-flight call returns through. The module exports
-    /// the outermost frame's continuation, which takes no arguments, as
-    /// `WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT`.
+    /// `WPK_FORK_RESUME_GENERATED_RESUME_MODULE` provides the cursor (a
+    /// mutable i32 global the host sets to the outermost frame's node), the
+    /// depth (a mutable i32 global the host sets to 0), and the leaf function
+    /// that the innermost frame's in-flight call returns through. Each
+    /// continuation reads its payload at `cursor +
+    /// WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET`, then moves the cursor to the
+    /// node at `cursor + WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET` (the linked
+    /// frame chain's next node inward, 0 after the innermost) and adds one to
+    /// the depth. The module exports the outermost frame's continuation,
+    /// which takes no arguments, as `WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT`.
+    ///
+    /// WHY walk the chain: the committed frames are already a linked list in
+    /// program memory, outermost first from the tail. Reading them in place
+    /// means resuming never maps memory, so a parent resumes after a
+    /// successful fork, and a failed capture resumes in place, even when the
+    /// address space is full.
     pub const WPK_FORK_RESUME_GENERATED_PROGRAM_MODULE: &str = "program";
     pub const WPK_FORK_RESUME_GENERATED_RESUME_MODULE: &str = "resume";
     pub const WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX: &str = "__wpk_fork_resume_function_";
-    pub const WPK_FORK_RESUME_GENERATED_FRAMES_IMPORT: &str = "frames";
     pub const WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT: &str = "cursor";
+    pub const WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT: &str = "depth";
+    /// A wasm32 linked frame node's payload follows its header: magic u32,
+    /// version u16, state u16, then the previous node, payload size and node
+    /// size as one pointer each, padded to
+    /// `WPK_FORK_LINKED_FRAME_RECORD_ALIGNMENT`.
+    pub const WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET: u32 = 24;
+    pub const WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET: u32 = 8;
     pub const WPK_FORK_RESUME_GENERATED_LEAF_IMPORT: &str = "leaf";
     pub const WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT: &str = "resume";
 

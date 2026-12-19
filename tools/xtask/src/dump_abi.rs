@@ -2438,12 +2438,12 @@ fn render_ts_module() -> String {
             shared::abi::WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX,
         ),
         (
-            "WPK_FORK_RESUME_GENERATED_FRAMES_IMPORT",
-            shared::abi::WPK_FORK_RESUME_GENERATED_FRAMES_IMPORT,
-        ),
-        (
             "WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT",
             shared::abi::WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT,
+        ),
+        (
+            "WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT",
+            shared::abi::WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT,
         ),
         (
             "WPK_FORK_RESUME_GENERATED_LEAF_IMPORT",
@@ -2512,6 +2512,14 @@ fn render_ts_module() -> String {
         (
             "WPK_FORK_RESUME_MODULE_MAX_PAGES",
             shared::abi::WPK_FORK_RESUME_MODULE_MAX_PAGES,
+        ),
+        (
+            "WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET",
+            u64::from(shared::abi::WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET),
+        ),
+        (
+            "WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET",
+            u64::from(shared::abi::WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET),
         ),
     ] {
         out.push_str(&format!("export const {name} = {value} as const;\n"));

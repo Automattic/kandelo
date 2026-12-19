@@ -9,8 +9,8 @@
 //! has type `() -> R_F`:
 //!
 //! 1. It restores the locals and scratch the rest of `F` reads from its
-//!    frame's payload, whose address is the frame array entry at the cursor
-//!    global, then advances the cursor.
+//!    frame's payload, in the linked frame node at the cursor global, then
+//!    moves the cursor to the next node inward.
 //! 2. It enters a peeled copy of `F`'s shipped body: one wrapper per
 //!    construct enclosing call `k`, the operand stack of each rebuilt by
 //!    copying the instrumented body's own landing restore code.

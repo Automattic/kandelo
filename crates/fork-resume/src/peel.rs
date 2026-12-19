@@ -26,11 +26,13 @@ use alloc::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use wasm_encoder::{Instruction, reencode::Reencode};
+use wasm_posix_program_abi::abi;
 use wasmparser::{BlockType, FrameKind, FunctionBody, Operator, ValType};
 
-/// The generated module's cursor global: the address of the next frame's
-/// entry in the frame array. See `module::FRAMES`.
-use crate::module::CURSOR;
+/// The generated module's cursor and depth globals: the next frame's node
+/// in the linked frame chain, and how many frames have been taken. See
+/// `module::CURSOR`.
+use crate::module::{CURSOR, DEPTH};
 /// Upper bound on a function's locals, the limit engines share.
 const MAX_LOCALS: u64 = 50_000;
 
@@ -478,12 +480,17 @@ pub(crate) fn continuation<'p, 'a>(
             prologue.push(Instruction::LocalSet(local));
         }
     }
-    // The next frame's entry follows.
+    // The next frame is the node this one links to.
     prologue.extend([
         Instruction::GlobalGet(CURSOR),
-        Instruction::I32Const(4),
+        Instruction::I32Const(abi::WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET as i32),
         Instruction::I32Add,
+        Instruction::Call(access[0]),
         Instruction::GlobalSet(CURSOR),
+        Instruction::GlobalGet(DEPTH),
+        Instruction::I32Const(1),
+        Instruction::I32Add,
+        Instruction::GlobalSet(DEPTH),
     ]);
     prologue.extend(before);
     let mut before = prologue;
@@ -701,10 +708,14 @@ struct Restore<'l> {
 }
 
 impl Restore<'_> {
-    /// This frame's payload pointer: the frame array entry at the cursor,
+    /// This frame's payload pointer: the payload of the node at the cursor,
     /// which the prologue advances only at its end.
-    fn payload(&self) -> [Instruction<'static>; 2] {
-        [Instruction::GlobalGet(CURSOR), Instruction::Call(self.access[0])]
+    fn payload(&self) -> [Instruction<'static>; 3] {
+        [
+            Instruction::GlobalGet(CURSOR),
+            Instruction::I32Const(abi::WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET as i32),
+            Instruction::I32Add,
+        ]
     }
 
     /// Push `address + offset`.

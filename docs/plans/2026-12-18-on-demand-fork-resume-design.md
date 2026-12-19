@@ -160,8 +160,8 @@ and keeps 0.4 and 1.8 MB.
 For frame `(F, k)` it emits one function `() -> R_F` that declares only the
 locals it uses:
 
-- restore the saved locals the rest of `F` reads from the payload whose
-  address is the frame array entry at the `cursor` global (scalar loads,
+- restore the saved locals the rest of `F` reads from the payload of the
+  frame node at the `cursor` global (scalar loads,
   scratch region `memory.copy`, reference decodes through the program's
   existing reference imports), then advance the cursor. The payload pointer
   is re-read rather than kept in a local, which would enlarge every resumed
@@ -198,15 +198,19 @@ per program and site and assemble a module per stack, and the host can
 cache compiled modules by the stack's site sequence, which repeats when a
 program forks from the same place. Recursion shares one function, which
 calls itself; a site whose next frame differs by depth picks it with a
-comparison on the cursor, or a `br_table` when there are many.
+comparison on the depth, or a `br_table` when there are many.
 
 ### Linking and the leaf
 
-The host writes the payload pointers to a frame array in program memory,
-outermost first, and instantiates the generated module with the array's
-address (`resume.frames`), a mutable cursor global set to the same address
-(`resume.cursor`) and the leaf (`resume.leaf`), then calls the entry export
-`resume`. Because each continuation calls the next directly, the resumed
+The generated code reads the committed frame chain in place: the host
+instantiates the generated module with a mutable cursor global set to the
+outermost frame's node (`resume.cursor`), a mutable depth global set to 0
+(`resume.depth`) and the leaf (`resume.leaf`), then calls the entry export
+`resume`. Each continuation reads its payload after its node's header,
+then moves the cursor to the node's previous (next inward) node and adds
+one to the depth. (The first version wrote the payload pointers to a frame
+array in program memory; mapping it needed memory after the fork had
+already happened, and a failed capture could not map it at all.) Because each continuation calls the next directly, the resumed
 stack is a real chain of engine frames: exceptions, a later fork's unwind
 and stack traces pass through it as through the original frames, and each
 frame is no larger than its function needs.

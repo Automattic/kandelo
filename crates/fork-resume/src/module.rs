@@ -42,12 +42,14 @@ pub struct Generated {
     pub bytes: Vec<u8>,
 }
 
-/// Global imported as `resume.frames`: the frame array's address.
-pub(crate) const FRAMES: u32 = 0;
-/// Global imported as `resume.cursor`: the address of the next frame's entry
-/// in the frame array. The host sets it to the frame array's address; each
-/// continuation takes its payload from there and advances it.
-pub(crate) const CURSOR: u32 = 1;
+/// Global imported as `resume.cursor`: the next frame's node in the linked
+/// frame chain. The host sets it to the outermost frame's node; each
+/// continuation takes its payload from there and moves it to the node's
+/// previous (next inward) node.
+pub(crate) const CURSOR: u32 = 0;
+/// Global imported as `resume.depth`: how many continuations have taken
+/// their frame. The host sets it to 0; each continuation adds one.
+pub(crate) const DEPTH: u32 = 1;
 /// Program globals follow the two resume globals.
 const GLOBAL_BASE: u32 = 2;
 /// A site whose call goes to more than one next frame tests the depth with
@@ -178,8 +180,8 @@ impl<'p> Imports<'p> {
         }
         // The resume globals come first in the global index space.
         for (name, mutable) in [
-            (abi::WPK_FORK_RESUME_GENERATED_FRAMES_IMPORT, false),
             (abi::WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT, true),
+            (abi::WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT, true),
         ] {
             section.import(
                 abi::WPK_FORK_RESUME_GENERATED_RESUME_MODULE,
@@ -449,8 +451,8 @@ pub fn generate<S: Source + ?Sized>(
 }
 
 /// Call the next frame for a site whose frames are at the depths in `next`.
-/// The prologue has advanced the cursor to the entry after this frame's, so
-/// `cursor - frames` is four times the next frame's depth.
+/// The prologue has added this frame to the depth, so the depth is the
+/// next frame's.
 fn dispatch(
     out: &mut Function,
     next: &[(usize, Next)],
@@ -475,15 +477,10 @@ fn dispatch(
         .copied()
         .filter(|&(_, target)| target != default)
         .collect();
-    let offset = |out: &mut Function| {
-        out.instruction(&Instruction::GlobalGet(CURSOR));
-        out.instruction(&Instruction::GlobalGet(FRAMES));
-        out.instruction(&Instruction::I32Sub);
-    };
     if exceptions.len() <= MAX_COMPARISONS {
         for &(depth, target) in &exceptions {
-            offset(out);
-            out.instruction(&Instruction::I32Const(4 * (depth as i32 + 1)));
+            out.instruction(&Instruction::GlobalGet(DEPTH));
+            out.instruction(&Instruction::I32Const(depth as i32 + 1));
             out.instruction(&Instruction::I32Eq);
             out.instruction(&Instruction::If(results));
             out.instruction(&Instruction::Call(function(target)));
@@ -513,9 +510,7 @@ fn dispatch(
     for _ in &targets {
         out.instruction(&Instruction::Block(wasm_encoder::BlockType::Empty));
     }
-    offset(out);
-    out.instruction(&Instruction::I32Const(2));
-    out.instruction(&Instruction::I32ShrU);
+    out.instruction(&Instruction::GlobalGet(DEPTH));
     out.instruction(&Instruction::I32Const(lowest as i32 + 1));
     out.instruction(&Instruction::I32Sub);
     out.instruction(&Instruction::BrTable(Cow::Owned(table), label(default)));

@@ -27,8 +27,8 @@ import {
   WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX,
   WPK_FORK_RESUME_FUNCTIONS_EXPORT,
   WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT,
+  WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT,
   WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT,
-  WPK_FORK_RESUME_GENERATED_FRAMES_IMPORT,
   WPK_FORK_RESUME_GENERATED_LEAF_IMPORT,
   WPK_FORK_RESUME_GENERATED_PROGRAM_MODULE,
   WPK_FORK_RESUME_GENERATED_RESUME_MODULE,
@@ -46,6 +46,8 @@ import {
   WPK_FORK_RESUME_MODULE_MEMORY_MODULE,
   WPK_FORK_RESUME_MODULE_MEMORY_NAME,
   WPK_FORK_RESUME_MODULE_VERSION,
+  WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET,
+  WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET,
 } from "./generated/abi";
 import { processDataView, type ProcessMemorySource } from "./process-memory-views";
 import { forkResumeGeneratorMaxPages } from "./runtime-memory-profile";
@@ -333,14 +335,14 @@ export interface OnDemandResumeOptions {
   /** The program instance whose frames these are. */
   readonly program: WebAssembly.Instance;
   readonly memory: ProcessMemorySource;
-  /** The saved stack, outermost frame first. */
-  readonly frames: readonly ForkResumeFrame[];
   /**
-   * Guest address of `4 * frames.length` bytes for the frame array the
-   * continuations read. It may be released when `leaf` is called: by then
-   * every continuation has read its payload.
+   * The saved stack, outermost frame first. Each payload is in a linked
+   * frame node whose previous node holds the next frame's, as the committed
+   * chain links them; the continuations walk those links. The nodes may be
+   * released when `leaf` is called: by then every continuation has read its
+   * payload.
    */
-  readonly frameArray: number;
+  readonly frames: readonly ForkResumeFrame[];
   /** Returns the result of the innermost frame's in-flight call. */
   readonly leaf: () => unknown;
 }
@@ -352,6 +354,7 @@ export interface OnDemandResumeOptions {
  */
 export function resumeOnDemand(options: OnDemandResumeOptions): unknown {
   const { label, program, frames } = options;
+  if (frames.length === 0) throw new Error(`${label}: no frames to resume`);
   const module = options.code.module(frames, label);
   const exports = program.exports;
   const functions = exports[WPK_FORK_RESUME_FUNCTIONS_EXPORT];
@@ -377,13 +380,33 @@ export function resumeOnDemand(options: OnDemandResumeOptions): unknown {
       programImports[entry.name] = value as WebAssembly.ImportValue;
     }
   }
-  // Each continuation takes its payload from the cursor and advances it.
-  const cursor = new WebAssembly.Global({ value: "i32", mutable: true }, options.frameArray);
+  // The continuations follow the nodes' links, not this list, so the list
+  // must be exactly the chain they will walk.
+  const view = processDataView(options.memory);
+  frames.forEach((frame, depth) => {
+    const node = frame.payload - WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET;
+    const previous = view.getUint32(node + WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET, true);
+    const next = frames[depth + 1];
+    const expected = next ? next.payload - WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET : 0;
+    if (previous !== expected) {
+      throw new Error(
+        `${label}: frame ${depth} links to node 0x${previous.toString(16)}, `
+        + `not 0x${expected.toString(16)}`,
+      );
+    }
+  });
+  // Each continuation takes its payload from the cursor's node and moves the
+  // cursor to the next node inward.
+  const cursor = new WebAssembly.Global(
+    { value: "i32", mutable: true },
+    frames[0]!.payload - WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET,
+  );
+  const depth = new WebAssembly.Global({ value: "i32", mutable: true }, 0);
   const instance = new WebAssembly.Instance(module, {
     [WPK_FORK_RESUME_GENERATED_PROGRAM_MODULE]: programImports,
     [WPK_FORK_RESUME_GENERATED_RESUME_MODULE]: {
-      [WPK_FORK_RESUME_GENERATED_FRAMES_IMPORT]: options.frameArray,
       [WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT]: cursor,
+      [WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT]: depth,
       [WPK_FORK_RESUME_GENERATED_LEAF_IMPORT]: options.leaf,
     },
   });
@@ -392,9 +415,5 @@ export function resumeOnDemand(options: OnDemandResumeOptions): unknown {
     throw new Error(`${label}: generated resume code exports no ${WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT}`);
   }
 
-  const view = processDataView(options.memory);
-  frames.forEach((frame, depth) => {
-    view.setUint32(options.frameArray + depth * 4, frame.payload, true);
-  });
   return (entry as () => unknown)();
 }

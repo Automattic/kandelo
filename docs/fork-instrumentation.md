@@ -2177,9 +2177,13 @@ each saved stack, which the resume map locates. Its memory and indexing
 time do not grow with the program's code. After a
 fork the Worker hands it the saved frames, outermost first. It compiles
 the module the generator returns, instantiates it against the program with
-the frame array's address, and calls its entry, the outermost frame's
-continuation. Each continuation restores the locals its function still
-reads and calls the next frame's continuation directly, so the resumed
+a cursor at the outermost frame's node, and calls its entry, the outermost
+frame's continuation. Each continuation reads its payload from the node at
+the cursor and moves the cursor along the node's link to the next frame
+inward, so resuming reads the committed chain where capture left it and
+never maps memory: a parent resumes after a successful fork even when its
+address space is full. Each continuation restores the locals its function
+still reads and calls the next frame's continuation directly, so the resumed
 stack is a real chain of engine frames. The innermost calls a leaf that
 returns the fork result, in the child, in the parent and after a failed
 fork alike (`host/src/fork-on-demand-resume.ts`). A pthread that forks
@@ -2190,12 +2194,7 @@ generator reads the program's original bytes, because the thread variant
 blanks the constructor body and so moves every code offset after it. A
 vfork child resumes from the parked parent's frames without consuming
 them, and the parent resumes from the same frames after the child's exec
-or _exit. The child cannot map memory in the parent's address space, so
-its frame array follows the activation prefixes in its borrowed
-workspace: the parent declares 4 bytes per frame in the prefix size it
-measures before vfork, and a stack too deep for the fork save buffer
-(61,440 bytes) makes vfork fail with `EAGAIN`, as an oversized prefix
-does. A sink-rooted or side-module stack fails loudly.
+or _exit. A sink-rooted or side-module stack fails loudly.
 
 The generator runs on a private memory whose declared maximum is 64 MiB
 plus 4 bytes per resume-map byte (about 65 MiB for bash, 67 MiB for

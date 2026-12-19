@@ -21,8 +21,9 @@ use wasmtime::{
 };
 
 const ROOT: i32 = 0x1_0000;
-const PAYLOADS: u32 = 0x3_0000;
-const FRAME_ARRAY: u32 = 0x3_f000;
+/// Where the test hands out linked frame nodes.
+const NODES: u32 = 0x3_0000;
+const NODE_HEADER: u32 = abi::WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET;
 const SP_INIT: i32 = 0x8000;
 const RESULT_ADDR: usize = 512;
 
@@ -187,7 +188,10 @@ struct Host {
     /// Reserved frames in reservation order (innermost first): payload, size.
     frames: Vec<(u32, u32)>,
     commits: usize,
-    next_payload: u32,
+    next_node: u32,
+    /// The last node reserved, which the next one links to, as the host's
+    /// linked frame chain does.
+    last_node: u32,
     leaf: i32,
     /// Finished reference vectors, by ordinal, and ones being built.
     vectors: Vec<Vec<i32>>,
@@ -282,8 +286,11 @@ fn host_function(store: &mut Store<Host>, module: &str, name: &str, ty: FuncType
                 (fork_resume_v1::MODULE, fork_resume_v1::FRAME_RESERVE) => {
                     let size = params[0].unwrap_i32() as u32;
                     let host = caller.data_mut();
-                    let payload = host.next_payload;
-                    host.next_payload += (size + 15) & !15;
+                    let node = host.next_node;
+                    let payload = node + NODE_HEADER;
+                    let previous = host.last_node;
+                    host.next_node += (NODE_HEADER + size + 15) & !15;
+                    host.last_node = node;
                     host.frames.push((payload, size));
                     results[0] = Val::I32(payload as i32);
                     // Hand out zeroed storage, so frames compare only the bytes
@@ -292,8 +299,10 @@ fn host_function(store: &mut Store<Host>, module: &str, name: &str, ty: FuncType
                     let memory = program_export(&mut caller, "memory")?
                         .into_memory()
                         .context("memory export is not a memory")?;
-                    memory.data_mut(&mut caller)[payload as usize..(payload + size) as usize]
-                        .fill(0);
+                    let data = memory.data_mut(&mut caller);
+                    data[node as usize..(payload + size) as usize].fill(0);
+                    let link = (node + abi::WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET) as usize;
+                    data[link..link + 4].copy_from_slice(&previous.to_le_bytes());
                 }
                 (fork_resume_v1::MODULE, fork_resume_v1::FRAME_COMMIT) => {
                     caller.data_mut().commits += 1
@@ -419,7 +428,7 @@ fn new_store(engine: &Engine, schedule: &[Fork]) -> Store<Host> {
         engine,
         Host {
             schedule: schedule.to_vec(),
-            next_payload: PAYLOADS,
+            next_node: NODES,
             // Ordinal zero stays unused, so a frame without references
             // (zero at payload offset 12) never names a vector.
             vectors: vec![Vec::new()],
@@ -578,6 +587,7 @@ fn finish_unwind(
     let memory = memory(store, instance).data(&*store).to_vec();
     let mut frames = std::mem::take(&mut store.data_mut().frames);
     store.data_mut().commits = 0;
+    store.data_mut().last_node = 0;
     frames.reverse();
     ensure!(!frames.is_empty(), "unwind saved no frames");
     let vectors = store.data().vectors.clone();
@@ -637,15 +647,16 @@ fn resume(
     let functions = child
         .get_table(&mut store, abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT)
         .context("program exports no function table")?;
-    let frames = Global::new(
-        &mut store,
-        GlobalType::new(ValType::I32, Mutability::Const),
-        Val::I32(FRAME_ARRAY as i32),
-    )?;
+    // The continuations walk the chain from the outermost frame's node.
     let cursor = Global::new(
         &mut store,
         GlobalType::new(ValType::I32, Mutability::Var),
-        Val::I32(FRAME_ARRAY as i32),
+        Val::I32((capture.frames[0].0 - NODE_HEADER) as i32),
+    )?;
+    let depth = Global::new(
+        &mut store,
+        GlobalType::new(ValType::I32, Mutability::Var),
+        Val::I32(0),
     )?;
     let leaf_type = FuncType::new(engine, [], [ValType::I32]);
     let leaf_func = Func::new(&mut store, leaf_type, |caller, _, results| {
@@ -657,12 +668,12 @@ fn resume(
         imports.push(match (import.module(), import.name()) {
             (
                 abi::WPK_FORK_RESUME_GENERATED_RESUME_MODULE,
-                abi::WPK_FORK_RESUME_GENERATED_FRAMES_IMPORT,
-            ) => frames.into(),
-            (
-                abi::WPK_FORK_RESUME_GENERATED_RESUME_MODULE,
                 abi::WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT,
             ) => cursor.into(),
+            (
+                abi::WPK_FORK_RESUME_GENERATED_RESUME_MODULE,
+                abi::WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT,
+            ) => depth.into(),
             (
                 abi::WPK_FORK_RESUME_GENERATED_RESUME_MODULE,
                 abi::WPK_FORK_RESUME_GENERATED_LEAF_IMPORT,
@@ -683,14 +694,6 @@ fn resume(
         });
     }
     let generated_instance = Instance::new(&mut store, &resume_module, &imports)?;
-    // The frame array: payload pointers, outermost first.
-    let mut array = Vec::new();
-    for &(payload, _) in &capture.frames {
-        array.extend_from_slice(&payload.to_le_bytes());
-    }
-    let at = FRAME_ARRAY as usize;
-    memory.data_mut(&mut store)[at..at + array.len()].copy_from_slice(&array);
-
     let outer = generated_instance
         .get_typed_func::<(), i32>(&mut store, abi::WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT)?;
     match outer.call(&mut store, ()) {

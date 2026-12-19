@@ -572,11 +572,6 @@ export class LinkedForkContinuation {
     return this.fromGuestPtr(this.nextFrame(this.asGuestPtr(size)));
   }
 
-  /** How many frames the current capture has committed. */
-  committedFrameCount(): number {
-    return Number(this.committedFrames);
-  }
-
   /** Whether committed frames remain to replay or resume. */
   hasFramesToResume(): boolean {
     return this.replayNode !== 0;

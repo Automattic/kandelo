@@ -40,7 +40,6 @@ import type {
 } from "./fork-reference-segments";
 import { processDataView, processMemoryByteLength, type ProcessMemorySource } from "./process-memory-views";
 import type { ForkResumeFrame } from "./fork-on-demand-resume";
-import { onDemandBorrowedFrameArrayOffset } from "./vfork-workspace";
 
 const WPK_FORK_NORMAL = 0;
 const WPK_FORK_UNWINDING = 1;
@@ -866,16 +865,6 @@ export class ForkProcessContinuationCoordinator {
         throw new RangeError(
           `${this.label}: borrowed replay prefix size exceeds JavaScript precision`,
         );
-      }
-    }
-    if (this.resumesOnDemand()) {
-      // The child resumes through generated code, which reads each frame's
-      // payload address from a frame array; it cannot map one in the
-      // parent's address space, so the array follows the prefixes.
-      prefixBytes = onDemandBorrowedFrameArrayOffset(prefixBytes)
-        + 4 * this.activeActivations()[0]!.continuation.committedFrameCount();
-      if (!Number.isSafeInteger(prefixBytes)) {
-        throw new RangeError(`${this.label}: borrowed frame array size exceeds JavaScript precision`);
       }
     }
     return {

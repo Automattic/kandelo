@@ -406,12 +406,10 @@ function clearDeferredSignalDelivery(
 
 /**
  * Resume an on-demand fork program's saved stack in this Worker, from the
- * process's main entry or a pthread's start function alike: take the frames,
- * map the frame array the continuations read through `channelOffset`, and run
- * the generated code. `fork` is the leaf, the fork import replay would have
- * reached; the frame array is released before it runs, since every
- * continuation has read its payload by then. Returns what the outermost
- * frame's function returns.
+ * process's main entry or a pthread's start function alike: take the frames
+ * and run the generated code, which reads them where the committed chain
+ * holds them. `fork` is the leaf, the fork import replay would have reached.
+ * Returns what the outermost frame's function returns.
  */
 function resumeOnDemandInWorker(options: {
   readonly label: string;
@@ -419,45 +417,16 @@ function resumeOnDemandInWorker(options: {
   readonly continuation: { takeOnDemandFrames(): ForkResumeFrame[] };
   readonly program: WebAssembly.Instance;
   readonly memory: ProcessMemorySource;
-  readonly channelOffset: number;
-  readonly groupedWait32?: GroupedWorkerWait32;
-  /**
-   * A borrowed (vfork) child's frame array, reserved in its workspace: it may
-   * not map memory in the parked parent's address space.
-   */
-  readonly borrowedFrameArray?: (bytes: number) => number;
   readonly fork: () => unknown;
 }): unknown {
-  const { label, memory, channelOffset, groupedWait32 } = options;
-  const frames = options.continuation.takeOnDemandFrames();
-  const size = Math.ceil((frames.length * 4) / WASM_PAGE_SIZE) * WASM_PAGE_SIZE;
-  const borrowed = options.borrowedFrameArray;
-  const frameArray = borrowed
-    ? borrowed(frames.length * 4)
-    : continuationMmap(memory, channelOffset, size, `${label} frames`, groupedWait32);
-  let released = borrowed !== undefined;
-  const release = () => {
-    if (released) return;
-    released = true;
-    continuationMunmap(memory, channelOffset, frameArray, size, `${label} frames`, groupedWait32);
-  };
-  try {
-    return resumeOnDemand({
-      label,
-      code: options.code,
-      program: options.program,
-      memory,
-      frames,
-      frameArray,
-      leaf: () => {
-        release();
-        return options.fork();
-      },
-    });
-  } finally {
-    // A failure before the leaf, such as a generator error.
-    release();
-  }
+  return resumeOnDemand({
+    label: options.label,
+    code: options.code,
+    program: options.program,
+    memory: options.memory,
+    frames: options.continuation.takeOnDemandFrames(),
+    leaf: options.fork,
+  });
 }
 
 function continuationMmap(
@@ -5002,7 +4971,7 @@ export async function centralizedWorkerMain(
             adoptEarlyReferences,
             decodedChildReferences ?? undefined,
           );
-          borrowedWorkspace.assertAttachComplete(resumesOnDemand);
+          borrowedWorkspace.assertAttachComplete();
           borrowedReplayAttached = true;
         } else {
           processContinuation.attachChild(
@@ -5163,13 +5132,6 @@ export async function centralizedWorkerMain(
               continuation: processContinuation,
               program: instance,
               memory,
-              channelOffset,
-              groupedWait32: grouped?.wait32,
-              // A vfork child resumes only once, from the parent's frames;
-              // a later fork in it would be before exec or _exit.
-              borrowedFrameArray: borrowedWorkspace && processContinuation.phaseName() === "child-replay"
-                ? (bytes) => borrowedWorkspace.reserveFrameArray(bytes)
-                : undefined,
               fork: () => kernelImports.kernel_fork(Number(forkMode)),
             });
           };
@@ -7106,8 +7068,6 @@ export async function centralizedThreadWorkerMain(
         continuation: threadProcessContinuation!,
         program: instance,
         memory,
-        channelOffset,
-        groupedWait32: grouped?.wait32,
         fork: () => kernelImports.kernel_fork(Number(forkMode)),
       }) as number | bigint;
     };
