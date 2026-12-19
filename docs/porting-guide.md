@@ -1198,31 +1198,31 @@ source_roles = []
 That dependency entry does not itself make a product selectable. A product
 also needs a VFS-producing package whose declared output filename equals the
 product manifest's `output`, plus a `[[products]]` binding in
-`packages/sets/local-supported.toml`. The checked-in Ruby todo product is the
+`packages/sets/local-supported.toml`. The checked-in Web Stack product is the
 executable example:
 
 ```toml
-# images/vfs/products/browser-ruby-todo.toml
-id = "browser-ruby-todo"
-output = "ruby-todo-vfs.kandelo-disk"
+# images/vfs/products/browser-web-stack.toml
+id = "browser-web-stack"
+output = "web-stack-vfs.kandelo-disk"
 ```
 
 ```toml
-# packages/registry/ruby-todo-vfs/package.toml
-name = "ruby-todo-vfs"
+# packages/registry/web-stack-vfs/package.toml
+name = "web-stack-vfs"
 
 [[outputs]]
-name = "ruby-todo-vfs"
-wasm = "ruby-todo-vfs.kandelo-disk"
+name = "web-stack-vfs"
+wasm = "web-stack-vfs.kandelo-disk"
 fork_instrumentation = "disabled"
 ```
 
 ```toml
 # packages/sets/local-supported.toml
 [[products]]
-id = "browser-ruby-todo"
-package = "ruby-todo-vfs"
-manifest = "images/vfs/products/browser-ruby-todo.toml"
+id = "browser-web-stack"
+package = "web-stack-vfs"
+manifest = "images/vfs/products/browser-web-stack.toml"
 ```
 
 Exercise that registered product through the same local DAG used by other
@@ -1236,7 +1236,7 @@ scripts/dev-shell.sh bash -lc '
     --set packages/sets/local-supported.toml \
     --source-cache-root "$HOME/.cache/kandelo/source-only" \
     --output-root "$PWD/local-binaries/source-only-v1" \
-    --product browser-ruby-todo \
+    --product browser-web-stack \
     --jobs 16
 '
 ```

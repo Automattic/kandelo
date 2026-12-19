@@ -1,8 +1,8 @@
 /**
- * serve.ts — Run the Redis service VFS on the Node host.
+ * serve.ts — Run the Web Stack image's Redis service on the Node host.
  *
- * dinit starts redis-server from /etc/dinit.d/redis, matching the
- * browser service demo.
+ * dinit starts redis-server from /etc/dinit.d/redis, the server behind the
+ * browser's Redis voting board activity.
  *
  * Usage:
  *   npx tsx packages/registry/redis/demo/serve.ts [port]
@@ -22,12 +22,12 @@ import {
 async function main() {
   const port = parsePort(process.argv[2] ?? "6379");
 
-  console.log("Booting Redis VFS with dinit...");
+  console.log("Booting the Web Stack image's Redis service with dinit...");
   const { host, exitPromise } = await bootDinitServiceVfs({
     image: {
-      relPath: "programs/redis-vfs.kandelo-disk",
-      publicFile: "redis.kandelo-disk",
-      buildHint: "./run.sh build redis-vfs",
+      relPath: "programs/web-stack-vfs.kandelo-disk",
+      publicFile: "web-stack-vfs.kandelo-disk",
+      buildHint: "./run.sh build web-stack-vfs",
     },
     target: "redis",
     maxWorkers: 8,

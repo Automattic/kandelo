@@ -1,50 +1,113 @@
+# The web-stack family image: one shell-derived machine that runs the nginx,
+# nginx + PHP, nginx + Python, Ruby and Redis web activities, one at a time,
+# on port 8080. images/vfs/scripts/build-image-family.sh builds it on the
+# shell. The `php` and `python` sections are also the inputs of the two
+# build-time guest steps (PHP opcache and Python bytecode prewarm), so each
+# carries only what its step compiles.
+
 # @section php
-copy /etc/nginx/php.conf image=nginx-php-vfs src=/etc/nginx/nginx.conf type=f package=nginx-php-vfs
+/tmp d 1777
+/usr/sbin d 0755
+/run d 0755
+/var d 0755
+/srv/www d 0755 1000 1000
+/srv/www/html d 0755 1000 1000
+/etc/nginx d 0755
+/tmp/nginx_client_temp d 0755
+/tmp/nginx_fastcgi_temp d 0755
+/usr/sbin/nginx f 0755 artifact=programs/nginx/nginx.wasm package=nginx
+/usr/sbin/php-fpm f 0755 artifact=programs/php/php-fpm.wasm package=php
+/usr/lib/php/extensions d 0755
+/etc/nginx/nginx.conf f 0644 src=images/vfs/manifests/products/web-stack/files/etc/nginx/nginx.conf
+/etc/nginx/php.conf f 0644 src=images/vfs/manifests/products/web-stack/files/etc/nginx/nginx.conf
+/etc/nginx/fastcgi_params f 0644 src=images/vfs/manifests/products/web-stack/files/etc/nginx/fastcgi_params
+/etc/php-fpm.conf f 0644 src=images/vfs/manifests/products/web-stack/files/etc/php-fpm.conf
+/etc/php.ini f 0644 src=images/vfs/manifests/products/web-stack/files/etc/php.ini
+/srv/www/fpm-router.php f 0644 1000 1000 src=images/vfs/manifests/products/web-stack/files/srv/www/fpm-router.php
+/srv/www/html/index.php f 0644 1000 1000 src=images/vfs/manifests/products/web-stack/files/srv/www/html/index.php
+/srv/www/html/adminer.php f 0644 1000 1000 artifact=adminer package=adminer
+/srv/www/html/seed.sql f 0644 1000 1000 src=images/vfs/manifests/products/web-stack/files/srv/www/html/seed.sql
+/srv/www/html/info.php f 0644 1000 1000 src=images/vfs/manifests/products/web-stack/files/srv/www/html/info.php
+/var/lib/php-demo d 0777 1000 1000
+
+# @section opcache
+/var/cache/opcache d 0755 65534 65534 artifact=opcache package=web-stack-vfs
+
+# @section python
+/usr/bin d 0755
+/usr/lib/python3.13 d 0755
+/usr/share/licenses/cpython d 0755
+/srv/www d 0755 1000 1000
+/srv/www/notes d 0755 1000 1000
+/var/lib/notes d 0755 1000 1000
+/usr/bin/python3 f 0755 artifact=programs/cpython/python.wasm package=cpython replaces=/usr/bin/python3
+/srv/www/notes/app.py f 0644 src=images/vfs/manifests/products/web-stack/files/srv/www/notes/app.py
+/srv/www/notes/schema.sql f 0644 src=images/vfs/manifests/products/web-stack/files/srv/www/notes/schema.sql
+/srv/www/notes/seed.sql f 0644 src=images/vfs/manifests/products/web-stack/files/srv/www/notes/seed.sql
+/srv/www/notes/static/index.html f 0644 src=images/vfs/manifests/products/web-stack/files/srv/www/notes/static/index.html
+/srv/www/notes/test_app.py f 0644 src=images/vfs/manifests/products/web-stack/files/srv/www/notes/test_app.py
+
+archive url=programs/cpython/python-runtime.zip base=/usr package=cpython replaces_archive=kandelo-lazy:programs/wasm32/python-browser-bundle/python.zip
+
+# @section bytecode
+/ d 0755 artifact=bytecode package=web-stack-vfs
+
+# @include dinit.kandelo-manifest#binaries
+# @include dinit.kandelo-manifest#accounts
+# @include dinit.kandelo-manifest#runtime
+
+# @section services
+/etc/services f 0644 inherit=required
+/etc/dinit.d/php-fpm f 0644 src=images/vfs/manifests/products/web-stack/files/etc/dinit.d/php-fpm
 /etc/dinit.d/web-php f 0644 artifact=web-php package=web-stack-vfs
 
 # @section static
-copy /srv/www/static image=nginx-vfs src=/srv/www/html type=d package=nginx-vfs
-/etc/nginx/static.conf f 0644 artifact=static-config package=web-stack-vfs
-
-# @section static-service
+/srv/www/static d 0755 1000 1000
+/srv/www/static/index.html f 0644 1000 1000 src=images/vfs/manifests/products/web-stack/files/srv/www/static/index.html
+/etc/nginx/static.conf f 0644 src=images/vfs/manifests/products/web-stack/files/etc/nginx/static.conf
 /etc/dinit.d/web-static f 0644 artifact=web-static package=web-stack-vfs
 
-# @section python
-copy /usr/bin/python3 image=nginx-python-vfs src=/usr/bin/python3 type=f package=nginx-python-vfs
-copy /usr/lib/python3.13 image=nginx-python-vfs src=/usr/lib/python3.13 type=d package=nginx-python-vfs
-copy /usr/share/licenses/cpython image=nginx-python-vfs src=/usr/share/licenses/cpython type=d package=nginx-python-vfs
-copy /srv/www/notes image=nginx-python-vfs src=/srv/www/notes type=d package=nginx-python-vfs
-copy /var/lib/notes image=nginx-python-vfs src=/var/lib/notes type=d package=nginx-python-vfs
-copy /etc/dinit.d/notes-app image=nginx-python-vfs src=/etc/dinit.d/notes-app type=f package=nginx-python-vfs
-copy /etc/dinit.d/env-python image=nginx-python-vfs src=/etc/dinit.d/env-python type=f package=nginx-python-vfs
-copy /etc/nginx/python.conf image=nginx-python-vfs src=/etc/nginx/nginx.conf type=f package=nginx-python-vfs
+# @section python-services
+/etc/nginx/python.conf f 0644 src=images/vfs/manifests/products/web-stack/files/etc/nginx/python.conf
+/etc/dinit.d/notes-app f 0644 src=images/vfs/manifests/products/web-stack/files/etc/dinit.d/notes-app
+/etc/dinit.d/env-python f 0644 src=images/vfs/manifests/products/web-stack/files/etc/dinit.d/env-python
 /etc/dinit.d/web-python f 0644 artifact=web-python package=web-stack-vfs
-replace-archive kandelo-lazy:programs/wasm32/python-browser-bundle/python.zip package=nginx-python-vfs
 
 # @section ruby
-copy /usr image=ruby-todo-vfs src=/usr type=d package=ruby-todo-vfs
-copy /var/lib/todo image=ruby-todo-vfs src=/var/lib/todo type=d package=ruby-todo-vfs
-replace-archive kandelo-lazy:programs/wasm32/ruby.zip package=ruby-todo-vfs
-
-# @section ruby-service
-/etc/dinit.d/web-ruby f 0644 artifact=web-ruby package=web-stack-vfs
+# The service runs a resident Ruby, so the runtime replaces the shell's
+# on-demand archive.
+/usr/bin/ruby f 0755 artifact=programs/ruby/ruby.wasm package=ruby replaces=/usr/bin/ruby
+/usr/share/kandelo/ruby-todo d 0755 artifact=todo-app package=web-stack-vfs
 /var/lib/todo d 0755 1000 1000
+/etc/dinit.d/web-ruby f 0644 artifact=web-ruby package=web-stack-vfs
+
+archive url=programs/ruby/ruby-runtime.zip base=/ package=ruby replaces_archive=kandelo-lazy:programs/wasm32/ruby.zip
 
 # @section redis
-copy /srv/www/redis-board image=redis-vfs src=/srv/www/redis-board type=d package=redis-vfs
-copy /usr/lib/php/phar.so image=redis-vfs src=/usr/lib/php/phar.so type=f package=redis-vfs
-copy /usr/share/licenses/phpcacheadmin image=redis-vfs src=/usr/share/licenses/phpcacheadmin type=d package=redis-vfs
-copy /usr/sbin/redis-server image=redis-vfs src=/usr/sbin/redis-server type=f package=redis-vfs
-copy /usr/bin/redis-cli image=redis-vfs src=/usr/bin/redis-cli type=f package=redis-vfs replaces=/usr/bin/redis-cli
-/etc/dinit.d/redis f 0644 artifact=redis-service package=web-stack-vfs
+# The board runs on the shell's PHP CLI with the phar extension.
+/usr/sbin/redis-server f 0755 artifact=programs/redis/redis-server.wasm package=redis
+/usr/bin/redis-cli f 0755 artifact=programs/redis/redis-cli.wasm package=redis replaces=/usr/bin/redis-cli
+/usr/lib/php d 0755
+/usr/lib/php/phar.so f 0755 artifact=programs/php/phar.so package=php
+/srv/www/redis-board d 0755
+/srv/www/redis-board/router.php f 0644 src=images/vfs/manifests/products/web-stack/files/srv/www/redis-board/router.php
+/srv/www/redis-board/index.html f 0644 src=images/vfs/manifests/products/web-stack/files/srv/www/redis-board/index.html
+/srv/www/redis-board/admin d 0755
+/srv/www/redis-board/admin/assets d 0755 artifact=admin-source artifact_src=assets package=phpcacheadmin-source
+/srv/www/redis-board/admin/src d 0755 artifact=admin-source artifact_src=src package=phpcacheadmin-source
+/srv/www/redis-board/admin/templates d 0755 artifact=admin-source artifact_src=templates package=phpcacheadmin-source
+/srv/www/redis-board/admin/index.php f 0644 artifact=admin-source artifact_src=index.php package=phpcacheadmin-source
+/srv/www/redis-board/admin/config.dist.php f 0644 artifact=admin-source artifact_src=config.dist.php package=phpcacheadmin-source
+/srv/www/redis-board/admin/predis.phar f 0644 artifact=admin-source artifact_src=predis.phar package=phpcacheadmin-source
+/srv/www/redis-board/admin/twig.phar f 0644 artifact=admin-source artifact_src=twig.phar package=phpcacheadmin-source
+/srv/www/redis-board/admin/LICENSE f 0644 artifact=admin-source artifact_src=LICENSE package=phpcacheadmin-source
+/srv/www/redis-board/admin/README.md f 0644 artifact=admin-source artifact_src=README.md package=phpcacheadmin-source
+/srv/www/redis-board/admin/config.php f 0644 src=images/vfs/manifests/products/web-stack/files/srv/www/redis-board/admin/config.php
+/usr/share/licenses/phpcacheadmin d 0755
+/usr/share/licenses/phpcacheadmin/THIRD-PARTY-NOTICES.txt f 0644 src=images/vfs/manifests/products/web-stack/files/usr/share/licenses/phpcacheadmin/THIRD-PARTY-NOTICES.txt
+/etc/dinit.d/redis f 0644 src=images/vfs/manifests/products/web-stack/files/etc/dinit.d/redis
 /etc/dinit.d/web-redis f 0644 artifact=web-redis package=web-stack-vfs
-
-# @section redis-data
 /var/lib/redis d 0755
-
-# @section obsolete
-remove /etc/dinit.d/nginx package=web-stack-vfs
-remove /usr/share/kandelo/sessions/nginx-php-vfs.json package=web-stack-vfs
 
 # @section sessions
 /usr/share/kandelo/sessions d 0755

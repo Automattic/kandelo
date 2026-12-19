@@ -15,7 +15,7 @@ export const SERVICE_DEMO_ENV = [
 ];
 
 export interface ServiceVfsImageRef {
-  /** Resolver path, for example `programs/nginx-vfs.kandelo-disk`. */
+  /** Resolver path, for example `programs/web-stack-vfs.kandelo-disk`. */
   relPath: string;
   /** Fallback filename under apps/browser-demos/public for local builds. */
   publicFile: string;
@@ -117,8 +117,11 @@ export function readVfsText(fs: KandeloImageFs, path: string): string {
   return new TextDecoder().decode(readVfsBytes(fs, path));
 }
 
-export function rewriteNginxListenPort(fs: KandeloImageFs, port: number): void {
-  const path = "/etc/nginx/nginx.conf";
+export function rewriteNginxListenPort(
+  fs: KandeloImageFs,
+  port: number,
+  path = "/etc/nginx/nginx.conf",
+): void {
   const conf = readVfsText(fs, path);
   const updated = conf.replace(/listen\s+8080\b/g, `listen ${port}`);
   writeVfsFile(fs, path, updated);

@@ -236,8 +236,7 @@ describe("init and web blocks", () => {
   });
 
   // A machine can boot a program from the image directly as pid 1 instead
-  // of naming a dinit target — e.g. ruby-todo, which deliberately ships no
-  // dinit tree at all (see images/vfs/products/browser-ruby-todo.toml).
+  // of naming a dinit target, with no dinit tree at all.
   it("accepts a direct-program init with no dinit tree", () => {
     expect(() => validateKandeloDemoConfig(withProfile({
       init: {
@@ -623,7 +622,7 @@ describe("profile-only schema", () => {
 
 describe("tracked demo-config sources", () => {
   it("declares every tracked source", () => {
-    expect(TRACKED_DEMO_CONFIG_SOURCES.length).toBe(11);
+    expect(TRACKED_DEMO_CONFIG_SOURCES.length).toBe(6);
   });
 
   it.each(TRACKED_DEMO_CONFIG_SOURCES)("%s parses and validates", (relPath) => {

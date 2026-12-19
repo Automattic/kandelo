@@ -37,7 +37,7 @@ test("KMS activities declare a bounded display scale without putting it in invit
   }
   const wrong = JSON.parse(source("termchat")); wrong.offers[0].launch.displayScale = 1.5;
   assert.throws(() => parsePackageSessions(JSON.stringify(wrong)));
-  const web = JSON.parse(source("nginx-vfs")); web.joins[0].launch.displayScale = 1.5;
+  const web = JSON.parse(source("web-stack-vfs")); web.joins[0].launch.displayScale = 1.5;
   assert.throws(() => parsePackageSessions(JSON.stringify(web)));
   assert.ok(!JSON.stringify(sessionPresentation(manifest, manifest.offers[0], { values: { name: "host" } })).includes("displayScale"));
 });
@@ -119,7 +119,7 @@ test("preboot display details are bounded, contain no commands, and must match t
 });
 
 test("all shipped activities fit in bounded invitations with participant and dependency display details", () => {
-  const packages = ["fbdoom", "tyrquake", "termchat", "freeciv-browser-bundle", "netcat", "php", "python-browser-bundle", "nginx-vfs", "nginx-php-vfs", "nginx-python-vfs", "lamp", "wordpress", "ruby-todo-vfs", "redis-vfs"];
+  const packages = ["fbdoom", "tyrquake", "termchat", "freeciv-browser-bundle", "netcat", "php", "python-browser-bundle", "web-stack-vfs", "wordpress-family-vfs", "lamp", "wordpress"];
   for (const name of packages) {
     const manifest = parsePackageSessions(source(name));
     for (const type of manifest.offers) {
@@ -319,7 +319,7 @@ test("dependency source arguments come from identified data; display and hosting
 
 
 test("service declarations share existing servers and require an installed host", async () => {
-  for (const pkg of ["nginx-vfs", "nginx-php-vfs", "nginx-python-vfs", "wordpress", "lamp", "ruby-todo-vfs", "redis-vfs"]) {
+  for (const pkg of ["web-stack-vfs", "wordpress-family-vfs", "wordpress", "lamp"]) {
     const m = parsePackageSessions(source(pkg));
     assert.equal(m.offers[0].launch, undefined);
     assert.equal(m.offers[0].attachExisting, true);
@@ -339,23 +339,23 @@ test("service declarations share existing servers and require an installed host"
 
 
 test("client definitions resolve invitations without advertising server installation", async () => {
-  const bytes = new TextEncoder().encode(source("nginx-vfs"));
+  const bytes = new TextEncoder().encode(source("web-stack-vfs"));
   const client = await loadPackageSessions({
-    readVfsDir: async path => path === PACKAGE_SESSION_CLIENTS_DIR ? [{ name: "nginx-vfs.json" }] : null,
+    readVfsDir: async path => path === PACKAGE_SESSION_CLIENTS_DIR ? [{ name: "web-stack-vfs.json" }] : null,
     readFile: async () => bytes,
   });
   assert.equal(client[0].clientOnly, true);
-  const both = await loadPackageSessions({ readVfsDir: async () => [{ name: "nginx-vfs.json" }], readFile: async () => bytes });
+  const both = await loadPackageSessions({ readVfsDir: async () => [{ name: "web-stack-vfs.json" }], readFile: async () => bytes });
   assert.equal(both.length, 1);
   assert.equal(both[0].clientOnly, false);
   await assert.rejects(loadPackageSessions({
-    readVfsDir: async () => [{ name: "nginx-vfs.json" }],
-    readFile: async path => path.startsWith(PACKAGE_SESSION_CLIENTS_DIR) ? bytes : new TextEncoder().encode(source("nginx-vfs").replace("nginx website", "different website")),
+    readVfsDir: async () => [{ name: "web-stack-vfs.json" }],
+    readFile: async path => path.startsWith(PACKAGE_SESSION_CLIENTS_DIR) ? bytes : new TextEncoder().encode(source("web-stack-vfs").replace("Web Stack website", "different website")),
   }), /conflicting/);
 });
 
 test("website activities declare bounded local or Kandelo preview destinations", () => {
-  const value = JSON.parse(source("nginx-vfs"));
+  const value = JSON.parse(source("web-stack-vfs"));
   assert.deepEqual(parsePackageSessions(JSON.stringify(value)).joins[0].launch, { surface: "web", host: "network.host", port: 8080, path: "/" });
   assert.throws(() => sessionCommand(value.offers[0], value.joins[0], {}), /opens a preview/);
   for (const mutation of [
@@ -440,9 +440,9 @@ test("level selection is host setup and command construction enforces the select
 });
 
 test("join contracts tolerate host-only edits but still reject different commands and unverified old links", async () => {
-  const old = parsePackageSessions(source("redis-vfs"));
-  delete old.offers[0].warning;
-  const current = parsePackageSessions(source("redis-vfs"));
+  const old = parsePackageSessions(source("web-stack-vfs"));
+  const current = parsePackageSessions(source("web-stack-vfs"));
+  current.offers[0].warning = "Invited people can change this website's data.";
   const digest = await sessionProcedureDigest(old, old.offers[0]);
   assert.equal(await sessionProcedureDigest(current, current.offers[0]), digest);
   const installed = [{ manifest: current, sha256: "b".repeat(64), procedureSha256: { service: digest } }];

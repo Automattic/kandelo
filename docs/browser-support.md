@@ -4168,9 +4168,8 @@ Shell-derived packages consume that resolved image as a declared dependency.
 Their builders preserve capacity, ABI identity, package-backed lazy transports
 and seals, and record the exact shell digest and byte count in their own
 metadata. A revision bump on the shell therefore changes the cache key of
-`nginx-vfs`, `nginx-php-vfs`, `nginx-python-vfs`, `lamp`, and `wordpress`
-through the
-normal dependency graph.
+`web-stack-vfs`, `lamp`, and `wordpress` (and through them
+`wordpress-family-vfs`) through the normal dependency graph.
 
 Hosted GitHub Pages publication is disabled, and package activation does not
 dispatch a deployment. The normal `run.sh browser` path and pull-request browser suite

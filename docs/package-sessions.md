@@ -384,10 +384,8 @@ Termchat’s received-file storage is unchanged. No kernel ABI change is involve
 | netcat | One-to-one TCP text connection on a selected unprivileged port |
 | python-browser-bundle | Python’s built-in HTTP directory server; guest Kandelo web preview |
 | php | PHP’s built-in HTTP server; guest Kandelo web preview |
-| nginx-vfs, nginx-php-vfs, nginx-python-vfs | Share the running website; guest Kandelo web preview |
+| web-stack-vfs | Share whichever website the Web Stack machine is running (nginx, nginx + PHP, nginx + Python, the Ruby todo app or the Redis voting board, whose phpCacheAdmin console lets guests edit the board's Redis data); guest Kandelo web preview |
 | wordpress, lamp | Share WordPress with SQLite or MariaDB; guest Kandelo web preview. The MariaDB image also offers a WordPress MySQL connection in an interactive SQL terminal. |
-| ruby-todo-vfs | Share the running todo app; guest Kandelo web preview |
-| redis-vfs | Share a live voting board and phpCacheAdmin command console/key browser. PHP serves both against the same Redis database. Guest Kandelo web preview. |
 
 Service images own their declarations, embedded by the image builder. The
 standard shell carries identical client-only definitions under

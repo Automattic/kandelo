@@ -913,18 +913,6 @@ name = "nginx"
 class = "user-software"
 
 [[packages]]
-name = "nginx-php-vfs"
-class = "browser-product"
-
-[[packages]]
-name = "nginx-python-vfs"
-class = "browser-product"
-
-[[packages]]
-name = "nginx-vfs"
-class = "browser-product"
-
-[[packages]]
 name = "node"
 class = "user-software"
 
@@ -1022,10 +1010,6 @@ class = "user-software"
 
 [[packages]]
 name = "ruby-docs"
-class = "browser-product"
-
-[[packages]]
-name = "ruby-todo-vfs"
 class = "browser-product"
 
 [[packages]]
@@ -1373,26 +1357,6 @@ package_dependencies = ["dinit"]
 root_mirror_packages = ["kernel"]
 
 [[products]]
-id = "browser-nginx"
-package = "nginx-vfs"
-manifest = "images/vfs/products/browser-nginx.toml"
-
-[[products]]
-id = "browser-nginx-php"
-package = "nginx-php-vfs"
-manifest = "images/vfs/products/browser-nginx-php.toml"
-
-[[products]]
-id = "browser-nginx-python"
-package = "nginx-python-vfs"
-manifest = "images/vfs/products/browser-nginx-python.toml"
-
-[[products]]
-id = "browser-ruby-todo"
-package = "ruby-todo-vfs"
-manifest = "images/vfs/products/browser-ruby-todo.toml"
-
-[[products]]
 id = "browser-wordpress"
 package = "wordpress"
 manifest = "images/vfs/products/browser-wordpress.toml"
@@ -1452,17 +1416,8 @@ reason = "deferred software"
 
 
 [[packages]]
-name = "redis-vfs"
-class = "user-software"
-
-[[packages]]
 name = "mariadb-vfs"
 class = "test-support"
-
-[[products]]
-id = "browser-redis"
-package = "redis-vfs"
-manifest = "images/vfs/products/browser-redis.toml"
 
 [[packages]]
 name = "cargo"

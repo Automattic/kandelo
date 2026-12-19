@@ -655,7 +655,7 @@ function checkPagesGallery({ catalog, galleryPath, pagesProducts, rosterPath }) 
   }
 }
 
-/** `nginx-vfs.kandelo-disk` → `nginx`, `shell.kandelo-disk` → `shell`, `rootfs.vfs` →
+/** `web-stack-vfs.kandelo-disk` → `web-stack`, `shell.kandelo-disk` → `shell`, `rootfs.vfs` →
  *  `rootfs`. The gallery scoping names the image, not the artifact file. */
 function vfsImageNameForOutput(output) {
   return output.replace(/(?:-vfs)?\.(?:kandelo-disk|vfs(?:\.zst)?)$/u, "");

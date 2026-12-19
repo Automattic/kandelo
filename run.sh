@@ -421,9 +421,6 @@ has_texlive_vfs()   { pkg_has_output texlive texlive-bundle.json || [ -f "$REPO_
 
 # Non-package targets — these live outside the package system; their
 # layout is hand-rolled and doesn't go through `output-path`.
-has_nginx_vfs()     { has_resolvable programs/nginx-vfs.kandelo-disk; }
-has_redis_vfs()     { has_resolvable programs/redis-vfs.kandelo-disk; }
-has_nginx_php_vfs() { has_resolvable programs/nginx-php-vfs.kandelo-disk; }
 has_web_stack_vfs() { has_resolvable programs/web-stack-vfs.kandelo-disk; }
 has_wordpress_family_vfs() { has_resolvable programs/wordpress-family-vfs.kandelo-disk; }
 has_ncurses()       { pkg_has_output ncurses clear.wasm && pkg_has_output ncurses tic.wasm && pkg_has_output ncurses tput.wasm; }
@@ -1311,44 +1308,12 @@ build_lamp_vfs() {
     bootstrap_target browser-lamp
 }
 
-build_nginx_vfs() {
-    # Declared VFS product; the engine resolves shell/nginx/dinit and runs
-    # images/vfs/scripts/build-nginx-vfs-image.sh (unchanged script), which
-    # is also the nginx-vfs package's own [build] script_path.
-    bootstrap_target browser-nginx
-}
-
-build_redis_vfs() {
-    bootstrap_target browser-redis
-}
-
 build_web_stack_vfs() {
     bootstrap_target browser-web-stack
 }
 
 build_wordpress_family_vfs() {
     bootstrap_target browser-wordpress-family
-}
-
-build_nginx_php_vfs() {
-    # Declared VFS product; the engine resolves shell/nginx/php/dinit and
-    # runs images/vfs/scripts/build-nginx-php-vfs-image.sh (unchanged
-    # script), which is also the nginx-php-vfs package's own build script.
-    bootstrap_target browser-nginx-php
-}
-
-build_nginx_python_vfs() {
-    # Declared VFS product; the engine resolves shell/nginx/cpython/dinit and
-    # runs images/vfs/scripts/build-nginx-python-vfs-image.sh (unchanged
-    # script), which is also the nginx-python-vfs package's own build script.
-    bootstrap_target browser-nginx-python
-}
-
-build_ruby_todo_vfs() {
-    # Declared VFS product; the engine resolves ruby and runs
-    # images/vfs/scripts/build-ruby-todo-vfs-image.sh, the ruby-todo-vfs
-    # package's own build script.
-    bootstrap_target browser-ruby-todo
 }
 
 build_texlive() {
@@ -1741,13 +1706,8 @@ build_target() {
         wp-vfs)     build_wp_vfs ;;
         erlang)     build_erlang ;;
         lamp-vfs)   build_lamp_vfs ;;
-        nginx-vfs)  build_nginx_vfs ;;
-        redis-vfs)  build_redis_vfs ;;
         web-stack-vfs) build_web_stack_vfs ;;
         wordpress-family-vfs) build_wordpress_family_vfs ;;
-        nginx-php-vfs) build_nginx_php_vfs ;;
-        nginx-python-vfs) build_nginx_python_vfs ;;
-        ruby-todo-vfs) build_ruby_todo_vfs ;;
         bc)         build_bc ;;
         file)       build_file ;;
         less)       build_less ;;
@@ -1797,7 +1757,7 @@ build_target() {
 # sysroot/sysroot64 are NOT listed: they're toolchain prerequisites for source
 # builds, and any `build_X` whose prebuilt is missing calls `need_sysroot`
 # lazily.
-BROWSER_DEPS=(kernel rootfs programs dash bash coreutils grep sed bc file less m4 make tar curl-cli wget gzip bzip2 xz zstd zip unzip nano lsof vim vim-zip nethack nethack-zip fbdoom git dinit msmtpd nginx nginx-vfs php php-fpm nginx-php-vfs nginx-python-vfs mariadb mariadb-vfs mariadb-test mariadb64 mariadb64-vfs shell-vfs spidermonkey-node node wp-vfs lamp-vfs ruby-todo-vfs redis-vfs web-stack-vfs wordpress-family-vfs foot)
+BROWSER_DEPS=(kernel rootfs programs dash bash coreutils grep sed bc file less m4 make tar curl-cli wget gzip bzip2 xz zstd zip unzip nano lsof vim vim-zip nethack nethack-zip fbdoom git dinit msmtpd nginx php php-fpm mariadb mariadb-vfs mariadb-test mariadb64 mariadb64-vfs shell-vfs spidermonkey-node node wp-vfs lamp-vfs web-stack-vfs wordpress-family-vfs foot)
 
 build_browser() {
     for t in "${BROWSER_DEPS[@]}"; do
@@ -1836,15 +1796,11 @@ build_all() {
     build_nethack
     build_git
     build_nginx
-    build_nginx_vfs
     build_php
     build_php_fpm
-    build_nginx_php_vfs
-    build_nginx_python_vfs
     build_mariadb
     build_mariadb_vfs
     build_redis
-    build_redis_vfs
     build_dinit
     build_msmtpd
     build_cpython
@@ -2051,24 +2007,10 @@ clean_target() {
             rm -f "$REPO_ROOT/apps/browser-demos/public/lamp.kandelo-disk" \
                   "$REPO_ROOT/local-binaries/programs/wasm32/lamp.kandelo-disk"
             warn "Cleaned LAMP VFS image" ;;
-        nginx-vfs)
-            xtask_clean_target nginx-vfs
-            rm -f "$REPO_ROOT/apps/browser-demos/public/nginx-vfs.kandelo-disk" \
-                  "$REPO_ROOT/local-binaries/programs/wasm32/nginx-vfs.kandelo-disk"
-            warn "Cleaned nginx VFS image" ;;
-        redis-vfs)
-            rm -f "$REPO_ROOT/apps/browser-demos/public/redis.kandelo-disk" \
-                  "$REPO_ROOT/local-binaries/programs/wasm32/redis-vfs.kandelo-disk"
-            warn "Cleaned Redis VFS image" ;;
         web-stack-vfs|wordpress-family-vfs)
             xtask_clean_target "$target"
             pkg_remove_local_output "$target" "$target.kandelo-disk" wasm32
             warn "Cleaned $target image" ;;
-        nginx-php-vfs)
-            xtask_clean_target nginx-php-vfs
-            rm -f "$REPO_ROOT/apps/browser-demos/public/nginx-php-vfs.kandelo-disk" \
-                  "$REPO_ROOT/local-binaries/programs/wasm32/nginx-php-vfs.kandelo-disk"
-            warn "Cleaned nginx + PHP-FPM VFS image" ;;
         erlang)
             rm -rf "$REPO_ROOT/packages/registry/erlang/erlang-src" \
                    "$REPO_ROOT/packages/registry/erlang/erlang-install" \
@@ -2560,7 +2502,7 @@ cmd_setup() {
 cmd_partial() {
     if [ $# -eq 0 ]; then
         err "Usage: $0 partial <image> [package...] [--with-tests] [--jobs N]"
-        err "Images: shell, nginx, nginx-php, nginx-python, wordpress, lamp, web-stack, wordpress-family"
+        err "Images: shell, wordpress, lamp, web-stack, wordpress-family"
         exit 1
     fi
     local_build_events_env
@@ -2585,8 +2527,8 @@ cmd_run() {
 
     case "$example" in
         nginx)
-            build_nginx_vfs
-            step "Starting nginx"
+            build_web_stack_vfs
+            step "Starting nginx (the Web Stack static site)"
             exec npx tsx "$REPO_ROOT/packages/registry/nginx/demo/serve.ts" "$@"
             ;;
         mariadb)
@@ -2605,8 +2547,8 @@ cmd_run() {
             exec npx tsx "$REPO_ROOT/packages/registry/mariadb/demo/serve.ts" "$@"
             ;;
         redis)
-            build_redis_vfs
-            step "Starting Redis"
+            build_web_stack_vfs
+            step "Starting Redis (the Web Stack Redis service)"
             exec npx tsx "$REPO_ROOT/packages/registry/redis/demo/serve.ts" "$@"
             ;;
         wordpress)
@@ -3091,14 +3033,11 @@ cmd_list() {
     echo "  fbdoom      fbDOOM (framebuffer DOOM via /dev/fb0) $(has_fbdoom && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  git         Git 2.47.1                             $(has_git && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  nginx       nginx 1.24 Wasm binary                $(has_nginx && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
-    echo "  nginx-vfs   nginx service VFS image               $(has_nginx_vfs && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  php         PHP 8.3 CLI binary                    $(has_php && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  php-fpm     PHP-FPM Wasm binary                   $(has_php_fpm && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
-    echo "  nginx-php-vfs nginx + PHP-FPM VFS image           $(has_nginx_php_vfs && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  mariadb     MariaDB 10.5 Wasm binary (wasm32)     $(has_mariadb && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  mariadb64   MariaDB 10.5 Wasm binary (wasm64)     $(has_mariadb64 && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  redis       Redis 7.2 Wasm binary                 $(has_redis && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
-    echo "  redis-vfs   Redis service VFS image               $(has_redis_vfs && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  dinit       dinit service supervisor              $(has_dinit && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  msmtpd      Local SMTP capture server             $(has_msmtpd && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  cpython     CPython 3.13 Wasm binary              $(has_cpython && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
@@ -3129,8 +3068,8 @@ cmd_list() {
     echo ""
     echo "${BOLD}Run examples:${RESET}"
     echo "  ./run.sh run shell                   Interactive shell (dash + coreutils + grep + sed)"
-    echo "  ./run.sh run nginx [port]            nginx HTTP server"
-    echo "  ./run.sh run redis [port]            Redis key-value store"
+    echo "  ./run.sh run nginx [port]            nginx static site from the Web Stack image"
+    echo "  ./run.sh run redis [port]            Redis from the Web Stack image"
     echo "  ./run.sh run mariadb                 MariaDB standalone"
     echo "  ./run.sh run wordpress [port]        WordPress (nginx + PHP-FPM + SQLite)"
     echo "  ./run.sh run wordpress-nginx [port]  WordPress (nginx + PHP-FPM + SQLite)"

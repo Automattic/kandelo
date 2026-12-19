@@ -53,7 +53,7 @@ for path in \
 done
 
 for path in \
-  packages/registry/nginx/demo/run.sh \
+  packages/registry/nginx/demo/serve.ts \
   packages/sets/ci.toml \
   sdk/test/integration.test.ts \
   crates/kandelo-cc/tests/driver.rs \

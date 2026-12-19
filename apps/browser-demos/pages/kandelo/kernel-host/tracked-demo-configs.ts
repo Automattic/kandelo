@@ -1,4 +1,3 @@
-import redisDemoSource from "../../../../../packages/registry/redis-vfs/redis-demo.json?raw";
 import webStackSource from "../../../../../packages/registry/web-stack-vfs/demo.json?raw";
 import wordpressFamilySource from "../../../../../packages/registry/wordpress-family-vfs/demo.json?raw";
 // The gallery LISTING's view of every first-party machine, aggregated from
@@ -31,18 +30,10 @@ import shellDemoSource
   from "../../../../../packages/registry/shell/source-rootfs-shell-demo.json?raw";
 import shellDemoProfilesSource
   from "../../../../../packages/registry/shell/source-rootfs-shell-demo-profiles.json?raw";
-import nginxDemoSource
-  from "../../../../../packages/registry/nginx/nginx-demo.json?raw";
-import nginxPhpDemoSource
-  from "../../../../../packages/registry/nginx/nginx-php-demo.json?raw";
-import nginxPythonDemoSource
-  from "../../../../../packages/registry/nginx-python-vfs/nginx-python-demo.json?raw";
 import wordpressDemoSource
   from "../../../../../packages/registry/wordpress/wordpress-demo.json?raw";
 import lampDemoSource
   from "../../../../../packages/registry/wordpress/lamp-demo.json?raw";
-import rubyTodoDemoSource
-  from "../../../../../packages/registry/ruby/ruby-todo-demo.json?raw";
 
 function parseTracked(source: string, label: string): KandeloDemoConfig {
   const config = parseKandeloDemoConfig(source);
@@ -87,7 +78,6 @@ export const TRACKED_DEMO_CONFIG_BY_PRODUCT: Readonly<
 > = Object.freeze({
   "browser-web-stack": parseTracked(webStackSource, "web-stack-vfs/demo.json"),
   "browser-wordpress-family": parseTracked(wordpressFamilySource, "wordpress-family-vfs/demo.json"),
-  "browser-redis": parseTracked(redisDemoSource, "redis-demo.json"),
   "browser-main-shell": shellListingConfig(
     parseTracked(shellDemoSource, "source-rootfs-shell-demo.json"),
     parseTracked(
@@ -95,13 +85,6 @@ export const TRACKED_DEMO_CONFIG_BY_PRODUCT: Readonly<
       "source-rootfs-shell-demo-profiles.json",
     ),
   ),
-  "browser-nginx": parseTracked(nginxDemoSource, "nginx-demo.json"),
-  "browser-nginx-php": parseTracked(nginxPhpDemoSource, "nginx-php-demo.json"),
-  "browser-nginx-python": parseTracked(
-    nginxPythonDemoSource,
-    "nginx-python-demo.json",
-  ),
   "browser-wordpress": parseTracked(wordpressDemoSource, "wordpress-demo.json"),
   "browser-lamp": parseTracked(lampDemoSource, "lamp-demo.json"),
-  "browser-ruby-todo": parseTracked(rubyTodoDemoSource, "ruby-todo-demo.json"),
 });

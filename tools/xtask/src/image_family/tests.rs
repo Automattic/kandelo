@@ -272,7 +272,19 @@ fn image_family_cli_names_each_family_component() {
             .collect())
     };
     assert!(
-        stage(&["web-stack", "/nonexistent", "--activities", "/nonexistent"])
+        stage(&[
+            "web-stack",
+            "/nonexistent",
+            "--activities",
+            "/nonexistent",
+            "--component",
+            "nginx-php-vfs=/x"
+        ])
+        .unwrap_err()
+        .contains("takes the components")
+    );
+    assert!(
+        stage(&["wordpress-family", "/nonexistent", "--activities", "/nonexistent"])
             .unwrap_err()
             .contains("takes the components")
     );
@@ -307,4 +319,28 @@ fn image_family_cli_names_each_family_component() {
         .unwrap_err()
         .contains("given twice")
     );
+}
+
+#[test]
+fn web_stack_renders_each_declared_activity_from_its_tracked_service() {
+    let services: serde_json::Value = serde_json::from_str(
+        &repo_text("packages/registry/web-stack-vfs/services.json").unwrap(),
+    )
+    .unwrap();
+    let mut declared: Vec<&str> = services["services"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|service| service["id"].as_str().unwrap())
+        .collect();
+    let rendered = render_web_stack().unwrap();
+    let mut names: Vec<&str> = rendered.iter().map(|(name, _)| name.as_str()).collect();
+    declared.sort_unstable();
+    names.sort_unstable();
+    assert_eq!(names, declared);
+    for (name, service) in &rendered {
+        let tracked = repo_text(&format!("{WEB_STACK_SERVICES}/{name}")).unwrap();
+        assert_eq!(*service, with_syslog_wait(&tracked));
+        assert!(service.ends_with("waits-for = syslogd\n"), "{name}");
+    }
 }

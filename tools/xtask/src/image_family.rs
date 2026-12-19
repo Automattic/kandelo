@@ -3,16 +3,19 @@
 //!
 //! A family image (`web-stack-vfs`, `wordpress-family-vfs`) is one machine
 //! that runs several web activities, one at a time, on the same port.
-//! `images/vfs/scripts/build-image-family.sh` composes it from the exact
-//! component disks its recipe stages. Most of the family's dinit services and
-//! nginx configurations are the components' own files with a few exact
-//! rewrites, so this command reads those files out of the component disks,
-//! rewrites them, and adds what the family itself owns: the per-activity
-//! services, the service-activity control files (`/etc/kandelo/services.json`,
-//! `/etc/dinit.d/machine`, `/usr/libexec/kandelo-service`,
-//! `/sbin/kandelo-init`) and the syslogd service. Each output is written to
-//! `<stage-dir>/<key>`, where `vfs-image build` takes it as
-//! `--artifact <key>=<file>` for the family's product manifest.
+//! `images/vfs/scripts/build-image-family.sh` composes it. `web-stack` is
+//! built from packages on the shell, and its per-activity services are
+//! tracked files under `images/vfs/manifests/products/web-stack/files`.
+//! `wordpress-family` is built from the exact `lamp` and `wordpress` disks
+//! its recipe stages; its services and nginx configurations are those
+//! images' own files with a few exact rewrites, so this command reads them
+//! out of the component disks and rewrites them. For both families it adds
+//! a syslog wait to each activity service, and renders the service-activity
+//! control files (`/etc/kandelo/services.json`, `/etc/dinit.d/machine`,
+//! `/usr/libexec/kandelo-service`, `/sbin/kandelo-init`) and the syslogd
+//! service. Each output is written to `<stage-dir>/<key>`, where
+//! `vfs-image build` takes it as `--artifact <key>=<file>` for the family's
+//! product manifest.
 //!
 //! The activity list is `--activities`: the family's `services.json` as the
 //! browser's validator normalizes it, written by
@@ -27,9 +30,9 @@ use std::path::{Path, PathBuf};
 use crate::vfs_image_build::ordered_json::{Object, Value};
 
 const USAGE: &str = "usage: xtask image-family stage web-stack|wordpress-family <stage-dir> \
---activities <json> --component <package>=<disk>...\n\
-web-stack takes the nginx-php-vfs, nginx-vfs, nginx-python-vfs and redis-vfs disks;\n\
-wordpress-family takes the lamp and wordpress disks. <json> is the family's\n\
+--activities <json> [--component <package>=<disk>...]\n\
+web-stack takes no components; wordpress-family takes the lamp and wordpress\n\
+disks. <json> is the family's\n\
 services.json as images/vfs/scripts/image-family-browser-inputs.ts writes it.\n\
 Writes one file per generated artifact into <stage-dir>, which must exist.";
 
@@ -48,8 +51,13 @@ const SYSLOGD: &str = "syslogd";
 /// image's own `/etc/syslog.conf`, which the family manifest requires.
 const SYSLOGD_SERVICE: &str = "type = process\ncommand = /usr/sbin/syslogd -F -s\nenv-file = /etc/dinit.d/env\nrestart = true\n";
 
-/// The nginx service every web-stack component ships.
+/// The nginx service the LAMP component ships.
 const NGINX_SERVICE: &str = "/etc/dinit.d/nginx";
+
+/// The web-stack activity services, tracked under this directory by name.
+const WEB_STACK_SERVICES: &str = "images/vfs/manifests/products/web-stack/files/etc/dinit.d";
+const WEB_STACK_ACTIVITIES: [&str; 5] =
+    ["web-php", "web-static", "web-python", "web-ruby", "web-redis"];
 
 /// Run before an activity starts or is enabled. A WordPress activity's
 /// backend is selected before nginx serves it.
@@ -127,12 +135,7 @@ impl Family {
     /// The component disks this family reads, by package.
     fn components(self) -> &'static [&'static str] {
         match self {
-            Self::WebStack => &[
-                "nginx-php-vfs",
-                "nginx-vfs",
-                "nginx-python-vfs",
-                "redis-vfs",
-            ],
+            Self::WebStack => &[],
             Self::WordPressFamily => &["lamp", "wordpress"],
         }
     }
@@ -167,12 +170,7 @@ fn run_stage(
             .map_err(|e| format!("read {}: {e}", activities.display()))?,
     )?;
     let files = match family {
-        Family::WebStack => render_web_stack(
-            disk("nginx-php-vfs"),
-            disk("nginx-vfs"),
-            disk("nginx-python-vfs"),
-            disk("redis-vfs"),
-        )?,
+        Family::WebStack => render_web_stack()?,
         Family::WordPressFamily => render_wordpress_family(disk("lamp"), disk("wordpress"))?,
     };
     for (name, content) in family_artifacts(files, &activities, family.preflight())? {
@@ -301,64 +299,14 @@ fn with_syslog_wait(service: &str) -> String {
 // ---------------------------------------------------------------------------
 // web-stack
 
-fn render_web_stack(
-    php: &Path,
-    static_app: &Path,
-    python: &Path,
-    redis: &Path,
-) -> Result<Vec<(String, String)>, String> {
-    let [php_service] = component_texts(php, [NGINX_SERVICE])?;
-    let [static_config] = component_texts(static_app, ["/etc/nginx/nginx.conf"])?;
-    let [python_service] = component_texts(python, [NGINX_SERVICE])?;
-    let [redis_service, redis_board] =
-        component_texts(redis, ["/etc/dinit.d/redis", "/etc/dinit.d/redis-board"])?;
-    let own = "images/vfs/manifests/products/web-stack/files/etc/dinit.d";
-    Ok(vec![
-        (
-            "web-php".into(),
-            with_syslog_wait(&substitute(
-                NGINX_SERVICE,
-                php_service,
-                &[("/etc/nginx/nginx.conf", "/etc/nginx/php.conf")],
-            )?),
-        ),
-        (
-            "static-config".into(),
-            substitute(
-                "/etc/nginx/nginx.conf",
-                static_config,
-                &[("/srv/www/html", "/srv/www/static")],
-            )?,
-        ),
-        (
-            "web-static".into(),
-            with_syslog_wait(&repo_text(&format!("{own}/web-static"))?),
-        ),
-        (
-            "web-python".into(),
-            with_syslog_wait(&substitute(
-                NGINX_SERVICE,
-                python_service,
-                &[("/etc/nginx/nginx.conf", "/etc/nginx/python.conf")],
-            )?),
-        ),
-        (
-            "web-ruby".into(),
-            with_syslog_wait(&repo_text(&format!("{own}/web-ruby"))?),
-        ),
-        (
-            "redis-service".into(),
-            substitute(
-                "/etc/dinit.d/redis",
-                redis_service,
-                &[(
-                    r#"--save "" --appendonly no"#,
-                    r#"--save "" --appendonly yes"#,
-                )],
-            )?,
-        ),
-        ("web-redis".into(), with_syslog_wait(&redis_board)),
-    ])
+fn render_web_stack() -> Result<Vec<(String, String)>, String> {
+    WEB_STACK_ACTIVITIES
+        .into_iter()
+        .map(|name| {
+            let service = repo_text(&format!("{WEB_STACK_SERVICES}/{name}"))?;
+            Ok((name.to_owned(), with_syslog_wait(&service)))
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------

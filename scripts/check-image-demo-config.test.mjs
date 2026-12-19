@@ -99,7 +99,7 @@ describe("tracked demo-config checker", () => {
     const fixture = `
       export const TRACKED_DEMO_CONFIG_SOURCES = [
         "packages/registry/node//node-demo.json",
-        "packages/registry/nginx/nginx-demo.json",
+        "packages/registry/wordpress/wordpress-demo.json",
       ] as const;
     `;
     expect(() => parseTrackedSourcePaths(fixture))
@@ -148,7 +148,7 @@ describe("baked-equals-tracked", () => {
   });
 
   it("throws a descriptive error when the baked bytes differ from the tracked source", async () => {
-    const relPath = "packages/registry/nginx/nginx-demo.json";
+    const relPath = "packages/registry/web-stack-vfs/demo.json";
     const artifactRelPath = SINGLE_SOURCE_IMAGE_ARTIFACTS[relPath];
     const badImage = await buildImageWithDemoJson(
       new TextEncoder().encode('{"version":1,"profiles":{"nginx":{}}}'),

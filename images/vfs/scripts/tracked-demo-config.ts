@@ -50,13 +50,8 @@ export function loadTrackedDemoConfig(
 export const TRACKED_DEMO_CONFIG_SOURCES = [
   "packages/registry/web-stack-vfs/demo.json",
   "packages/registry/wordpress-family-vfs/demo.json",
-  "packages/registry/redis-vfs/redis-demo.json",
   "packages/registry/shell/source-rootfs-shell-demo.json",
   "packages/registry/shell/source-rootfs-shell-demo-profiles.json",
-  "packages/registry/nginx/nginx-demo.json",
-  "packages/registry/nginx/nginx-php-demo.json",
-  "packages/registry/nginx-python-vfs/nginx-python-demo.json",
   "packages/registry/wordpress/wordpress-demo.json",
   "packages/registry/wordpress/lamp-demo.json",
-  "packages/registry/ruby/ruby-todo-demo.json",
 ] as const;

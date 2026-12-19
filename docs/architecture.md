@@ -5671,9 +5671,8 @@ from the canonical rootfs (`images/vfs/lib/rootfs-etc-overlay.ts`).
 
 | Demo | VFS Image | Build Script | Boot pattern |
 |------|-----------|-------------|--------------|
-| nginx | `nginx-vfs.kandelo-disk` | `build-nginx-vfs-image.sh` | `kernel.boot` → dinit → nginx |
-| nginx-php | `nginx-php-vfs.kandelo-disk` | `build-nginx-php-vfs-image.sh` | `kernel.boot` → dinit → php-fpm + nginx |
-| Redis | `redis-vfs.kandelo-disk` | `build-redis-vfs-image.sh` | `kernel.boot` → dinit → redis-server |
+| Web Stack (nginx, nginx + PHP, nginx + Python, Ruby todo, Redis board) | `web-stack-vfs.kandelo-disk` | `build-image-family.sh web-stack` | `kernel.boot` → `/sbin/kandelo-init <activity>` → dinit → the activity's services |
+| WordPress family (SQLite, MariaDB) | `wordpress-family-vfs.kandelo-disk` | `build-image-family.sh wordpress-family` | `kernel.boot` → `/sbin/kandelo-init <activity>` → dinit → the activity's services |
 | MariaDB | `mariadb-vfs.kandelo-disk` | `build-mariadb-vfs-image.sh` | `kernel.boot` → dinit → mariadb-bootstrap → mariadbd |
 | WordPress | `wordpress.kandelo-disk` | `build-wp-vfs-image.sh` | `kernel.boot` → dinit → php-fpm + nginx (SQLite WP) |
 | LAMP | `lamp.kandelo-disk` | `build-lamp-vfs-image.sh` | `kernel.boot` → dinit → mariadb + php-fpm + nginx |

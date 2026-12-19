@@ -7936,8 +7936,8 @@ mod tests {
 
     /// Whether `body` contains a real `bootstrap_target <id>` call — not
     /// just `id` as a substring of a longer, differently-named id (so a
-    /// `browser-nginx-php` body doesn't falsely satisfy an expectation of
-    /// `browser-nginx`).
+    /// `browser-wordpress-family` body doesn't falsely satisfy an expectation
+    /// of `browser-wordpress`).
     fn body_calls_bootstrap_target(body: &str, id: &str) -> bool {
         let needle = format!("bootstrap_target {id}");
         let mut search_from = 0;
@@ -8030,10 +8030,13 @@ mod tests {
             ("build_shell_vfs", Expectation::FoldedProduct("browser-main-shell")),
             ("build_wp_vfs", Expectation::FoldedProduct("browser-wordpress")),
             ("build_lamp_vfs", Expectation::FoldedProduct("browser-lamp")),
-            ("build_nginx_vfs", Expectation::FoldedProduct("browser-nginx")),
             (
-                "build_nginx_php_vfs",
-                Expectation::FoldedProduct("browser-nginx-php"),
+                "build_web_stack_vfs",
+                Expectation::FoldedProduct("browser-web-stack"),
+            ),
+            (
+                "build_wordpress_family_vfs",
+                Expectation::FoldedProduct("browser-wordpress-family"),
             ),
             // MariaDB test images are packages without active browser products.
             // NOTE: keep this table's folded (fn, id) pairs and the
@@ -8064,7 +8067,6 @@ mod tests {
                     target: "mariadb-vfs64",
                 },
             ),
-            ("build_redis_vfs", Expectation::FoldedProduct("browser-redis")),
             // texlive-vfs has no `[[products]]`/`[[packages]]` entry AND no
             // manifest under images/vfs/products at all (unlike the other
             // dormant composites, which at least have a written manifest);
@@ -8108,12 +8110,12 @@ mod tests {
         }
 
         // images/vfs/products/*.toml manifests exist for these composites,
-        // including promoted Redis and the retired standalone MariaDB recipes.
+        // including the retired standalone MariaDB recipes.
         // There is no manifest for texlive (confirming Stage 4 left it bash for a
         // different, more fundamental reason: no manifest, no product/package
         // declaration, and its bash builder has a host-tool-availability
         // skip that isn't itself expressible as a manifest dependency).
-        for id in ["browser-mariadb-wasm32", "browser-mariadb-wasm64", "browser-redis"] {
+        for id in ["browser-mariadb-wasm32", "browser-mariadb-wasm64"] {
             let manifest = repo.join("images/vfs/products").join(format!("{id}.toml"));
             assert!(manifest.is_file(), "expected product manifest at {}", manifest.display());
         }

@@ -171,14 +171,8 @@ export const SINGLE_SOURCE_IMAGE_ARTIFACTS: Record<string, string> = {
   "packages/registry/web-stack-vfs/demo.json": "programs/wasm32/web-stack-vfs.kandelo-disk",
   "packages/registry/wordpress-family-vfs/demo.json":
     "programs/wasm32/wordpress-family-vfs.kandelo-disk",
-  "packages/registry/redis-vfs/redis-demo.json": "programs/wasm32/redis-vfs.kandelo-disk",
-  "packages/registry/nginx/nginx-demo.json": "programs/wasm32/nginx-vfs.kandelo-disk",
-  "packages/registry/nginx/nginx-php-demo.json": "programs/wasm32/nginx-php-vfs.kandelo-disk",
-  "packages/registry/nginx-python-vfs/nginx-python-demo.json":
-    "programs/wasm32/nginx-python-vfs.kandelo-disk",
   "packages/registry/wordpress/wordpress-demo.json": "programs/wasm32/wordpress.kandelo-disk",
   "packages/registry/wordpress/lamp-demo.json": "programs/wasm32/lamp.kandelo-disk",
-  "packages/registry/ruby/ruby-todo-demo.json": "programs/wasm32/ruby-todo-vfs.kandelo-disk",
 };
 
 const O_RDONLY = 0;

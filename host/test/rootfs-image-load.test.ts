@@ -42,10 +42,7 @@ const PRODUCTION_IMAGES = [
   "shell.kandelo-disk",
   "wordpress.kandelo-disk",
   "lamp.kandelo-disk",
-  "nginx-php-vfs.kandelo-disk",
-  "nginx-python-vfs.kandelo-disk",
-  "nginx-vfs.kandelo-disk",
-  "ruby-todo-vfs.kandelo-disk",
+  "web-stack-vfs.kandelo-disk",
   "kandelo-sdk.kandelo-disk",
   "mariadb-test.kandelo-disk",
 ] as const;
