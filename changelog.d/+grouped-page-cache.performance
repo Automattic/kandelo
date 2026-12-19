@@ -1,0 +1,6 @@
+**Programs in memory groups run tight loops faster.** Loads and stores in
+loops that make no calls reuse the page translation they already checked,
+instead of rechecking the page table on every access. Decoder-style work such
+as Vorbis audio in LÖVE runs 13-17% faster on Node, Chromium, Firefox and
+WebKit. Grouped programs grow by about 5-8% compressed. See
+[the translator notes](https://github.com/Automattic/kandelo/blob/main/crates/shared-memory-instrument/README.md#function-local-page-cache).

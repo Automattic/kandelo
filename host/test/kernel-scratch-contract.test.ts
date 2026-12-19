@@ -1575,6 +1575,18 @@ const auditAllowances: AuditAllowance[] = [
     why: "The inline single-page path oracle instantiates only its translated fixture in its own bounded Worker-local test memory. Instance exports and views remain in that disposable Worker; no kernel memory participates.",
   },
   {
+    key: "crates/shared-memory-instrument/tests/fixtures/page-cache-node.mjs::<module>::wasm-memory-authority::new WebAssembly.Memory({ initial: 64, maximum: 128, shared: true })",
+    disposition: "non-kernel",
+    authorityOwner: "shared-memory",
+    why: "The translator's page-cache oracle owns at most 128 pages of independent test memory in a disposable Node Worker, shared only with its own peer Worker for the pause case. No Rust kernel or persistent browser/audio realm receives its storage; only copied check names and one copied result word leave the Workers.",
+  },
+  {
+    key: "crates/shared-memory-instrument/tests/fixtures/page-cache-node.mjs::instantiate::wasm-instance-authority::WebAssembly.instantiate(await readFile(path), imports)",
+    disposition: "non-kernel",
+    authorityOwner: "shared-memory",
+    why: "The page-cache oracle instantiates only its translated fixture against that Worker-local memory, a test hook and a growth import that throws; exports stay in the disposable Workers and no kernel memory participates.",
+  },
+  {
     key: "crates/shared-memory-instrument/tests/fixtures/bench-runner.mjs::ordinary::wasm-memory-authority::new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true })",
     disposition: "non-kernel",
     authorityOwner: "shared-memory",
