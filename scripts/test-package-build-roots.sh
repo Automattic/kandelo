@@ -634,8 +634,11 @@ kandelo_package_stage_verified_source fixture "$verified_dest" "$source_root" \
 cmp -s "$source_root/subdir/payload.txt" "$verified_dest/subdir/payload.txt" ||
     fail "verified source directory was not copied exactly"
 for arch in wasm32 wasm64; do
-    [ "$("$verified_dest/subdir/config.sub" "$arch-kandelo")" = "$arch-unknown-kandelo" ] ||
-        fail "staged GNU config.sub did not recognize $arch Kandelo"
+    for spelling in "$arch-kandelo" "$arch-unknown-kandelo" "$arch-kandelo-musl" \
+        "$arch-unknown-kandelo-musl"; do
+        [ "$("$verified_dest/subdir/config.sub" "$spelling")" = "$arch-unknown-kandelo-musl" ] ||
+            fail "staged GNU config.sub did not recognize $spelling"
+    done
 done
 [ "$("$verified_dest/subdir/config.sub" --time-stamp)" = 2024-01-01 ] ||
     fail "staged GNU config.sub lost its upstream options"

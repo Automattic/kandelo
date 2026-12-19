@@ -14,9 +14,11 @@ impl WasmArch {
         }
     }
 
-    /// Canonical GNU configure host for Kandelo.
+    /// Canonical GNU configure host for Kandelo. It names the kernel and the
+    /// C library, as `linux-musl` does on Linux, because Autoconf and gnulib
+    /// tell a musl libc only from a host matching `*-musl*`.
     pub fn kandelo_host_triple(self) -> String {
-        format!("{}-unknown-kandelo", self.as_str())
+        format!("{}-unknown-kandelo-musl", self.as_str())
     }
 }
 

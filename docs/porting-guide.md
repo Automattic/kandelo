@@ -220,7 +220,7 @@ wasm32posix-configure \
 ```
 
 SDL2 2.32.x needs the Kandelo package's platform-classification patch to
-recognize `wasm32-unknown-kandelo` as a Unix target. Refresh its bundled GNU
+recognize `wasm32-unknown-kandelo-musl` as a Unix target. Refresh its bundled GNU
 config scripts as described in the [SDK guide](sdk-guide.md#autoconf-projects).
 
 For SDL3, configure a truthful Kandelo CMake toolchain and retain:
