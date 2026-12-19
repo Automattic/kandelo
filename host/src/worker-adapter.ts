@@ -231,7 +231,9 @@ export class NodeWorkerAdapter implements WorkerAdapter {
       worker.once("exit", failed);
       return worker;
     },
-    (worker) => void worker.terminate(),
+    // A Node Worker can be terminated mid-start: it has no module requests to
+    // cancel. terminate() resolves once the thread has stopped.
+    (worker) => worker.terminate(),
   );
 
   constructor(
@@ -450,9 +452,12 @@ export class NodeWorkerAdapter implements WorkerAdapter {
     );
   }
 
-  /** Terminate the spare Workers. Launched Workers keep their own owners. */
-  dispose(): void {
-    this.spares.dispose();
+  /**
+   * Terminate the spare Workers; resolves once each has stopped. Launched
+   * Workers keep their own owners.
+   */
+  dispose(): Promise<void> {
+    return this.spares.dispose();
   }
 
   private constructWorker(workerDataValue: unknown): Worker {

@@ -195,18 +195,51 @@ describe("BrowserWorkerAdapter", () => {
       expect(ready.sentMessages).toEqual([{ pid: 2 }]);
     });
 
-    it("terminates its spares on dispose and starts no more", () => {
+    it("ends each spare on dispose only after its entry answers, and starts no more", async () => {
       const adapter = new BrowserWorkerAdapter("worker.js");
       adapter.createWorker({ pid: 1 });
       vi.runAllTimers();
-      adapter.dispose();
+      const [launched, loaded, loading] = constructed;
+      let disposed = false;
+      const disposal = adapter.dispose().then(() => { disposed = true; });
 
-      expect(constructed[0].terminated).toBe(false);
-      expect(constructed.slice(1).every((worker) => worker.terminated)).toBe(true);
+      // Terminating a Worker whose entry is still loading cancels its module
+      // requests, so dispose asks each spare to end and waits for its entry.
+      for (const spare of [loaded, loading]) {
+        expect(spare.sentMessages).toEqual([{ type: "spare_retire" }]);
+        expect(spare.terminated).toBe(false);
+      }
+      loaded.simulateMessage({ type: "spare_retired" });
+      expect(loaded.terminated).toBe(true);
+      await Promise.resolve();
+      expect(disposed).toBe(false);
+      expect(loading.terminated).toBe(false);
+      loading.simulateMessage({ type: "spare_retired" });
+      await disposal;
+      expect(loading.terminated).toBe(true);
+      expect(launched.terminated).toBe(false);
+
       adapter.createWorker({ pid: 2 });
       vi.runAllTimers();
       expect(constructed).toHaveLength(4);
       expect(constructed[3].sentMessages).toEqual([{ pid: 2 }]);
+    });
+
+    it("ends a spare on dispose when its entry fails to load", async () => {
+      const adapter = new BrowserWorkerAdapter("worker.js");
+      adapter.createWorker({ pid: 1 });
+      vi.runAllTimers();
+      const [, failedEarly, failsLater] = constructed;
+      failedEarly.simulateError("worker entry failed to load");
+      const disposal = adapter.dispose();
+
+      // A spare that already failed has no entry to answer.
+      expect(failedEarly.sentMessages).toEqual([]);
+      expect(failedEarly.terminated).toBe(true);
+      expect(failsLater.terminated).toBe(false);
+      failsLater.simulateError("worker entry failed to load");
+      await disposal;
+      expect(failsLater.terminated).toBe(true);
     });
   });
 

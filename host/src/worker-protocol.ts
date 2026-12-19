@@ -223,6 +223,35 @@ export interface WorkerTerminateMessage {
   type: "terminate";
 }
 
+/**
+ * Ends a spare Worker that no launch took. It is the spare's first and only
+ * message; the entry answers with {@link SpareWorkerRetiredMessage} from its
+ * event loop and closes. Only the browser adapter and entry exchange these,
+ * before any launch owns the Worker, so neither belongs to the launch
+ * message unions above and below (worker-adapter-browser.ts).
+ */
+export interface SpareWorkerRetireMessage {
+  type: "spare_retire";
+}
+
+/** A retiring spare's answer: its entry has loaded and it is closing. */
+export interface SpareWorkerRetiredMessage {
+  type: "spare_retired";
+}
+
+export const SPARE_WORKER_RETIRE: SpareWorkerRetireMessage = Object.freeze({ type: "spare_retire" });
+export const SPARE_WORKER_RETIRED: SpareWorkerRetiredMessage = Object.freeze({ type: "spare_retired" });
+
+export function isSpareWorkerRetireMessage(value: unknown): value is SpareWorkerRetireMessage {
+  return typeof value === "object" && value !== null
+    && (value as { type?: unknown }).type === SPARE_WORKER_RETIRE.type;
+}
+
+export function isSpareWorkerRetiredMessage(value: unknown): value is SpareWorkerRetiredMessage {
+  return typeof value === "object" && value !== null
+    && (value as { type?: unknown }).type === SPARE_WORKER_RETIRED.type;
+}
+
 // --- Worker → Host messages ---
 
 export type WorkerToHostMessage =

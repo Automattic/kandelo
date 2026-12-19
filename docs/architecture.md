@@ -380,7 +380,14 @@ launch path. The pool starts its first spares after the first launch, and
 refills on a later task, after the taking launch has posted its init. A spare
 holds no Memory, program, channel, or pid, and it is never parked in
 `Atomics.wait`, so `terminate()` reclaims an unused spare on every engine.
-Machine destroy terminates the spares first. Node uses spares only for the
+Machine destroy ends the spares first and waits until each has ended. A
+browser Worker loads its entry module graph after construction, and
+`terminate()` cancels whatever part of that load is still in flight, so the
+browser adapter first posts `spare_retire`. The entry answers from its event
+loop, after the load, and closes; the adapter then terminates it. A spare that
+already failed is terminated at once. A Node Worker has no module requests to
+cancel, so Node terminates its spares directly and waits for each thread to
+stop. Node uses spares only for the
 built-in entry, which reads its init as a message; an unused spare is
 `unref()`'d so it does not keep the Node process alive. A spare that fails to
 start before a launch takes it is terminated, and the launch takes the next
