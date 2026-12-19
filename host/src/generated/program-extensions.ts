@@ -35,6 +35,9 @@ export const FORK_TABLES_RESUME_PEEK = "__kandelo_fork_resume_peek_v1" as const;
 export const FORK_TABLES_GC_TRANSIT_GET = "__kandelo_fork_gc_transit_get_v1" as const;
 export const FORK_TABLES_GC_TRANSIT_SET = "__kandelo_fork_gc_transit_set_v1" as const;
 export const FORK_TABLES_RESUME_TABLE_EXPORT = "__kandelo_fork_resume_table_v1" as const;
+export const FORK_RESUME_MODULE = "kandelo.fork-resume.v1" as const;
+export const FORK_RESUME_FRAME_RESERVE = "__kandelo_fork_frame_reserve_v1" as const;
+export const FORK_RESUME_FRAME_COMMIT = "__kandelo_fork_frame_commit_v1" as const;
 export const STACK_MAX_PACKET_BYTES = 65536 as const;
 export const STACK_MAX_FRAMES = 128 as const;
 export const STACK_MAX_NAME_BYTES = 4096 as const;
@@ -102,6 +105,10 @@ export const FORK_TABLES_FUNCTIONS = [
   { name: "__kandelo_fork_resume_peek_v1", params: [127], results: [127] },
   { name: "__kandelo_fork_gc_transit_get_v1", params: [127], results: [110] },
   { name: "__kandelo_fork_gc_transit_set_v1", params: [127, 110], results: [] },
+] as const;
+export const FORK_RESUME_FUNCTIONS = [
+  { name: "__kandelo_fork_frame_reserve_v1", params: [127], results: [127] },
+  { name: "__kandelo_fork_frame_commit_v1", params: [127], results: [] },
 ] as const;
 export const ABI56_LOADER_IMPORTS = ["__wasm_dlclose", "__wasm_dlerror", "__wasm_dlopen", "__wasm_dlopen_commit", "__wasm_dlopen_main", "__wasm_dlopen_next", "__wasm_dlopen_prepare", "__wasm_dlsym"] as const;
 export const LOADER_ACTIVATION_FUNCTIONS = ["fork"] as const;

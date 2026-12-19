@@ -2137,8 +2137,13 @@ Why a pass after instrumentation is safe:
 
 ### On-demand resume (in development)
 
-`--resume on-demand` emits capture code only: no replay preamble, gates or
-landing dispatch. The output carries the capability bit
+`--resume on-demand` emits capture code only: no replay preamble, gates,
+landing dispatch, frame-restore helpers or resume thunks, and its call
+helpers make the call without a replay branch. The program imports its
+frame storage from the
+[`kandelo.fork-resume.v1`](program-extensions.md#fork-resume-version-1)
+extension and none of the replay frame imports. The output carries the
+capability bit
 `WPK_FORK_CAP_ON_DEMAND_RESUME` and a `kandelo.wpk_fork.resume_map` section
 that tells `crates/fork-resume` how to generate the code that resumes saved
 frames, and it exports every global, table, memory and tag by index plus
@@ -2167,9 +2172,9 @@ stacks on the main thread; a sink-rooted, fork-from-thread, vfork-borrowed
 or side-module stack fails loudly.
 
 The capability bit stays outside `WPK_FORK_CAP_KNOWN_MASK`, whose value is
-part of the program digest: hosts accept it separately
-(`HOST_FORK_CAP_ACCEPTED_MASK`), and package admission still rejects it as
-an unknown flag, so no package uses the mode yet. See the
+part of the program digest. Package installation and the hosts accept it
+only beside the `kandelo.fork-resume.v1` declaration, so replay and
+on-demand programs install and run side by side. See the
 [design](plans/2026-12-18-on-demand-fork-resume-design.md).
 
 Package installation determines side-module roles from the exact Wasm

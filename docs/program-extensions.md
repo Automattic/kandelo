@@ -1130,6 +1130,43 @@ imports an unknown name or signature, or imports the peek without the
 exported table. A host without the interface refuses the module before
 instantiation.
 
+## Fork resume version 1
+
+Module `kandelo.fork-resume.v1` declares a program whose saved fork frames
+are resumed by code the host generates, not by replay code compiled into
+the program (`wasm-fork-instrument --resume on-demand`; see
+[on-demand resume](fork-instrumentation.md#on-demand-resume-in-development)).
+The program saves its frames as a replay program does, but never reads them
+back, so it imports its frame storage from this module and none of the
+replay imports.
+
+| Import | Signature | Meaning |
+|---|---|---|
+| `__kandelo_fork_frame_reserve_v1` | `(i32) -> i32` | Reserve a frame payload of the given size in the current fork capture; 0 means frame storage is exhausted |
+| `__kandelo_fork_frame_commit_v1` | `(i32) -> ()` | Commit the frame reserved at the payload address |
+
+The functions mean what `env.__wpk_fork_frame_reserve` and
+`env.__wpk_fork_frame_commit` mean for a replay program. A module importing
+this interface must also:
+
+- carry the on-demand bit `WPK_FORK_CAP_ON_DEMAND_RESUME` in its
+  `kandelo.wpk_fork.capabilities` section, which no other program may claim;
+- carry exactly one `kandelo.wpk_fork.resume_map` section, in the format
+  `WPK_FORK_RESUME_MAP_VERSION` describes in `crates/program-abi`;
+- export one 32-bit funcref table, `__wpk_fork_resume_functions`, holding
+  every function the generated code may call;
+- have one 32-bit process memory. Version 1 is not defined for memory64.
+
+It must not import `env.__wpk_fork_frame_reserve`, `commit`, `next` or
+`peek`, or `kandelo.fork-tables.v1.__kandelo_fork_resume_peek_v1`.
+Admission refuses a module that breaks any of these rules, imports an
+unknown name or signature, or claims the capability bit without importing
+this interface. A host without the interface refuses the module before
+instantiation. The resume map format and the exports the generated code
+imports are part of this version: packages are built before the kernel that
+resumes them, so an incompatible change to either needs a new module
+version. The generated code itself is internal to the host and its kernel.
+
 ## Shared-memory execution and private growth
 
 A grouped executable requires the shared memory import

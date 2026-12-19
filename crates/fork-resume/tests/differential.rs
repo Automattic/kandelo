@@ -13,6 +13,7 @@ use std::ffi::OsStr;
 use fork_instrument::{Options, ResumeMode, pipeline};
 use fork_resume::{Program, Site};
 use wasm_posix_program_abi::abi;
+use wasm_posix_program_abi::program_extensions::fork_resume_v1;
 use wasmtime::{
     Caller, Config, Engine, Error, Extern, ExternType, Func, FuncType, Global, GlobalType,
     Instance, Memory, Module, Mutability, Ref, Result, Store, Table, Tag, Val, ValType, bail,
@@ -278,7 +279,7 @@ fn host_function(store: &mut Store<Host>, module: &str, name: &str, ty: FuncType
                         }
                     });
                 }
-                (_, abi::WPK_FORK_FRAME_IMPORT_RESERVE) => {
+                (fork_resume_v1::MODULE, fork_resume_v1::FRAME_RESERVE) => {
                     let size = params[0].unwrap_i32() as u32;
                     let host = caller.data_mut();
                     let payload = host.next_payload;
@@ -294,9 +295,8 @@ fn host_function(store: &mut Store<Host>, module: &str, name: &str, ty: FuncType
                     memory.data_mut(&mut caller)[payload as usize..(payload + size) as usize]
                         .fill(0);
                 }
-                (_, abi::WPK_FORK_FRAME_IMPORT_COMMIT) => caller.data_mut().commits += 1,
-                (_, abi::WPK_FORK_FRAME_IMPORT_NEXT) => {
-                    bail!("on-demand programs must not replay frames")
+                (fork_resume_v1::MODULE, fork_resume_v1::FRAME_COMMIT) => {
+                    caller.data_mut().commits += 1
                 }
                 // A minimal reference vector and funcref codec: functions are
                 // encoded by their position in the program's function catalog.
@@ -378,6 +378,23 @@ fn host_function(store: &mut Store<Host>, module: &str, name: &str, ty: FuncType
 fn instantiate(store: &mut Store<Host>, module: &Module) -> Result<Instance> {
     let mut imports = Vec::new();
     for import in module.imports() {
+        // An on-demand program reads no frame back: it imports frame storage
+        // from `kandelo.fork-resume.v1` and none of the replay imports.
+        ensure!(
+            !matches!(
+                (import.module(), import.name()),
+                (
+                    "env",
+                    abi::WPK_FORK_FRAME_IMPORT_RESERVE
+                        | abi::WPK_FORK_FRAME_IMPORT_COMMIT
+                        | abi::WPK_FORK_FRAME_IMPORT_NEXT
+                        | abi::WPK_FORK_FRAME_IMPORT_PEEK
+                ) | (_, "__kandelo_fork_resume_peek_v1")
+            ),
+            "on-demand program imports the replay import {}.{}",
+            import.module(),
+            import.name()
+        );
         imports.push(match import.ty() {
             ExternType::Func(ty) => host_function(store, import.module(), import.name(), ty).into(),
             ExternType::Tag(ty) => Tag::new(&mut *store, &ty)?.into(),

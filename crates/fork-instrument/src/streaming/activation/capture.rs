@@ -525,7 +525,11 @@ where
         }
         output.instruction(&Instruction::Call(boundary));
         output.instruction(&ptr_const(plan.environment.pointer, i64::from(layout.size)));
-        output.instruction(&Instruction::Call(runtime.frame_next));
+        output.instruction(&Instruction::Call(
+            runtime
+                .frame_next
+                .context("a fork sink replays its own frame through the frame import")?,
+        ));
         output.instruction(&Instruction::Drop);
         output.instruction(&Instruction::Br(0));
     } else {
@@ -620,14 +624,22 @@ fn restore_scalars(
         emission.scalar_codecs.is_some() && plan.catches.selector.is_none();
     if let Some(codecs) = emission.scalar_codecs {
         output.instruction(&ptr_const(pointer_type, i64::from(layout.size)));
-        output.instruction(&Instruction::Call(codecs.restore));
+        output.instruction(&Instruction::Call(
+            codecs
+                .restore
+                .context("restoring a replayed frame needs its restore codec")?,
+        ));
         if let Some(selector) = plan.catches.selector {
             layout.emit_set(selector, output, limit)?;
         }
     } else {
         output.instruction(&Instruction::GlobalGet(runtime.buf_global));
         output.instruction(&ptr_const(pointer_type, i64::from(layout.size)));
-        output.instruction(&Instruction::Call(runtime.frame_next));
+        output.instruction(&Instruction::Call(
+            runtime
+                .frame_next
+                .context("restoring a replayed frame needs the frame import")?,
+        ));
         output.instruction(&store(pointer_type, frame_field(plan, pointer_type, 0)));
         emit_frame_address(plan, runtime, output);
         output.instruction(&Instruction::GlobalSet(runtime.frame_global));

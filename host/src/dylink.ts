@@ -14,6 +14,7 @@ import {
   type ProcessMemorySource,
 } from "./process-memory-views";
 import {
+  FORK_RESUME_MODULE,
   FORK_TABLES_MODULE,
   LOADER_PROGRAM_EXPORTS,
   MEMORY_GROUP_GROWTH_IMPORT,
@@ -40,7 +41,8 @@ import {
 import {
   describeWasmForkArtifactContractFailures,
   extractAbiVersion,
-  HOST_FORK_CAP_ACCEPTED_MASK,
+  acceptedForkCapabilities,
+  forkResumeDeclarationFailure,
   readWasmFunctionImports,
   type WasmFunctionImportType,
   WPK_FORK_CORE_FRAME_IMPORT_NAMES,
@@ -250,9 +252,12 @@ export function readForkInstrumentCapabilityClaim(
         `expected ${FORK_CAPABILITIES_VERSION}`,
     );
   }
-  if ((data[1]! & ~HOST_FORK_CAP_ACCEPTED_MASK) !== 0) {
+  const declaresForkResume = wasmModuleImports(module).some((entry) => entry.module === FORK_RESUME_MODULE);
+  if ((data[1]! & ~acceptedForkCapabilities(declaresForkResume)) !== 0) {
     throw new Error(`unknown fork-instrument capability flags 0x${data[1]!.toString(16)}`);
   }
+  const declaration = forkResumeDeclarationFailure(data[1]!, declaresForkResume);
+  if (declaration !== null) throw new Error(declaration);
   return { present: true, flags: data[1]! };
 }
 

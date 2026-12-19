@@ -750,6 +750,64 @@
       "results": []
     },
     {
+      "kind": "function",
+      "memory64": false,
+      "module": "kandelo.fork-resume.v1",
+      "name": "__kandelo_fork_frame_reserve_v1",
+      "params": [
+        "i32"
+      ],
+      "required_exports": [
+        {
+          "element": "funcref",
+          "kind": "table",
+          "name": "__wpk_fork_resume_functions",
+          "table64": false
+        }
+      ],
+      "required_sections": [
+        {
+          "name": "kandelo.wpk_fork.resume_map",
+          "version": 2
+        },
+        {
+          "flags": 8,
+          "name": "kandelo.wpk_fork.capabilities"
+        }
+      ],
+      "results": [
+        "i32"
+      ]
+    },
+    {
+      "kind": "function",
+      "memory64": false,
+      "module": "kandelo.fork-resume.v1",
+      "name": "__kandelo_fork_frame_commit_v1",
+      "params": [
+        "i32"
+      ],
+      "required_exports": [
+        {
+          "element": "funcref",
+          "kind": "table",
+          "name": "__wpk_fork_resume_functions",
+          "table64": false
+        }
+      ],
+      "required_sections": [
+        {
+          "name": "kandelo.wpk_fork.resume_map",
+          "version": 2
+        },
+        {
+          "flags": 8,
+          "name": "kandelo.wpk_fork.capabilities"
+        }
+      ],
+      "results": []
+    },
+    {
       "initialPages": 1,
       "kind": "memory",
       "maximumPages": 65536,

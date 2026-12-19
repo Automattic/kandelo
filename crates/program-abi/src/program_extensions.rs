@@ -840,6 +840,44 @@ pub mod fork_tables_v1 {
     }
 }
 
+/// Frame storage for programs whose saved frames are resumed by generated
+/// code (`wasm-fork-instrument --resume on-demand`).
+///
+/// WHY an extension: an on-demand program carries no replay code. Its
+/// capture saves frames as replay programs do, but nothing in the program
+/// reads them back: the host generates continuation code from the
+/// program's resume map and calls it. Importing frame storage from this
+/// module declares that contract, so admission accepts the program's
+/// on-demand capability bit only beside it, and a host that cannot generate
+/// resume code refuses the program before instantiation. A module importing
+/// this interface imports none of the replay frame imports
+/// (`env.__wpk_fork_frame_reserve/commit/next/peek`,
+/// `kandelo.fork-tables.v1.__kandelo_fork_resume_peek_v1`).
+pub mod fork_resume_v1 {
+    pub const MODULE: &str = "kandelo.fork-resume.v1";
+    /// `(size: i32) -> i32`. Reserve a frame payload of `size` bytes in the
+    /// current fork capture; 0 means frame storage is exhausted.
+    pub const FRAME_RESERVE: &str = "__kandelo_fork_frame_reserve_v1";
+    /// `(payload: i32) -> ()`. Commit the frame reserved at `payload`.
+    pub const FRAME_COMMIT: &str = "__kandelo_fork_frame_commit_v1";
+
+    /// The value types of each function, in the binary shorthand encoding.
+    /// Version 1 is defined for 32-bit process memory only.
+    pub const I32: u8 = 0x7f;
+    pub const FUNCTIONS: &[(&str, &[u8], &[u8])] = &[
+        (FRAME_RESERVE, &[I32], &[I32]),
+        (FRAME_COMMIT, &[I32], &[]),
+    ];
+
+    /// The declared signature of one function of this interface.
+    pub fn function(name: &str) -> Option<(&'static [u8], &'static [u8])> {
+        FUNCTIONS
+            .iter()
+            .find(|(candidate, _, _)| *candidate == name)
+            .map(|(_, params, results)| (*params, *results))
+    }
+}
+
 /// A synchronous CLOCK_REALTIME reading from the process worker's host.
 pub mod clock_v1 {
     pub const MODULE: &str = "kandelo.clock.v1";
@@ -883,6 +921,7 @@ pub fn extension_import(module: &str) -> Option<&'static str> {
 pub fn is_extension_import_name(name: &str) -> bool {
     name == memory_group_growth_v1::IMPORT
         || fork_tables_v1::function(name).is_some()
+        || fork_resume_v1::function(name).is_some()
         || EXTENSIONS.iter().any(|(_, import)| *import == name)
 }
 

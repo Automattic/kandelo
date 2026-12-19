@@ -14,7 +14,9 @@ use wasm_encoder::{FuncType, Function, Instruction, MemArg, ValType};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FrameCodecPair {
     pub save: u32,
-    pub restore: u32,
+    /// Replay's restore helper. On-demand output has none: generated code
+    /// restores the frame.
+    pub restore: Option<u32>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Recipe {
@@ -88,12 +90,13 @@ impl FrameCodecCatalog {
             selector: shape.catch_selector,
             commits: shape.commits,
         };
-        let restore = Recipe::Restore {
+        let restore = self.runtime.frame_next.is_some().then(|| Recipe::Restore {
             scalars: shape.scalars.clone(),
             selector: shape.catch_selector,
-        };
-        let missing = [&save, &restore]
+        });
+        let missing = [Some(&save), restore.as_ref()]
             .into_iter()
+            .flatten()
             .filter(|key| !self.helpers.contains_key(*key))
             .count();
         let charge = shape
@@ -130,7 +133,7 @@ impl FrameCodecCatalog {
             .context("frame codec type index overflow")?;
         self.estimated = estimated;
         let save = self.intern(save);
-        let restore = self.intern(restore);
+        let restore = restore.map(|recipe| self.intern(recipe));
         Ok(FrameCodecPair { save, restore })
     }
     fn intern(&mut self, recipe: Recipe) -> u32 {
@@ -214,19 +217,23 @@ impl FrozenFrameCodecs {
             selector: shape.catch_selector,
             commits: shape.commits,
         };
-        let restore = Recipe::Restore {
+        let restore = self.runtime.frame_next.is_some().then(|| Recipe::Restore {
             scalars: shape.scalars.clone(),
             selector: shape.catch_selector,
-        };
+        });
         Ok(FrameCodecPair {
             save: *self
                 .helpers
                 .get(&save)
                 .context("frame save shape was not frozen")?,
-            restore: *self
-                .helpers
-                .get(&restore)
-                .context("frame restore shape was not frozen")?,
+            restore: restore
+                .map(|recipe| {
+                    self.helpers
+                        .get(&recipe)
+                        .copied()
+                        .context("frame restore shape was not frozen")
+                })
+                .transpose()?,
         })
     }
     pub fn declarations(&self) -> &FrozenDeclarations {
@@ -295,7 +302,10 @@ impl FrozenFrameCodecs {
             Recipe::Restore { scalars, selector } => {
                 f.instruction(&Instruction::GlobalGet(r.buf_global));
                 f.instruction(&Instruction::LocalGet(0));
-                f.instruction(&Instruction::Call(r.frame_next));
+                f.instruction(&Instruction::Call(
+                    r.frame_next
+                        .context("a restore codec needs the replay frame import")?,
+                ));
                 f.instruction(&Instruction::LocalTee(1));
                 f.instruction(&store(pointer, arg(pointer, 0)));
                 f.instruction(&Instruction::LocalGet(1));

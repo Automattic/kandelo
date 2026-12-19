@@ -8,6 +8,9 @@ import {
   ForkActivationRegistry,
 } from "./fork-activation-registry";
 import {
+  FORK_RESUME_FRAME_COMMIT,
+  FORK_RESUME_FRAME_RESERVE,
+  FORK_RESUME_MODULE,
   FORK_TABLES_MODULE,
   FORK_TABLES_RESUME_PEEK,
   FORK_TABLES_RESUME_TABLE_EXPORT,
@@ -262,32 +265,10 @@ export class ForkProcessContinuationCoordinator {
     activationId: number,
     onReservationAbort?: (errno: number) => void,
   ): Record<string, WebAssembly.ImportValue> {
-    assertActivationId(activationId);
-    const binding = this.prepared.get(activationId)
-      ?? this.activations.get(activationId);
-    if (!binding) {
-      throw new Error(
-        `${this.label}: fork activation ${activationId} has no continuation binding`,
-      );
-    }
-    const continuation = binding.continuation;
+    const { continuation, reserve, commit } = this.frameStorage(activationId, onReservationAbort);
     return {
-      [WPK_FORK_FRAME_IMPORT_RESERVE]: (size: number | bigint) => {
-        const payload = continuation.reserveFrame(size);
-        if ((payload === 0 || payload === 0n) && onReservationAbort) {
-          onReservationAbort(continuation.abortErrno());
-        }
-        return payload;
-      },
-      [WPK_FORK_FRAME_IMPORT_COMMIT]: (payload: WasmGuestPointer): void => {
-        continuation.commitFrame(payload);
-        const functionOrdinal = this.readFunctionOrdinal(
-          payload,
-          continuation,
-          "committed",
-        );
-        this.events.recordCommit(activationId, functionOrdinal);
-      },
+      [WPK_FORK_FRAME_IMPORT_RESERVE]: reserve,
+      [WPK_FORK_FRAME_IMPORT_COMMIT]: commit,
       [WPK_FORK_FRAME_IMPORT_PEEK]: (size: number | bigint) => {
         const event = this.requireSelectedEvent(activationId, "peek");
         const payload = continuation.peekFrame(size);
@@ -329,6 +310,62 @@ export class ForkProcessContinuationCoordinator {
         this.resumeTable.slotFor(this.events.peek()),
       [WPK_FORK_RESUME_IMPORT_TABLE]:
         this.resumeTable.table as unknown as WebAssembly.ImportValue,
+    };
+  }
+
+  /**
+   * The `kandelo.fork-resume.v1` namespace for one activation: the same
+   * frame storage as the `env` imports, for an on-demand program, whose
+   * frames generated code resumes. It has no replay imports.
+   */
+  forkResumeImports(
+    activationId: number,
+    onReservationAbort?: (errno: number) => void,
+  ): WebAssembly.Imports {
+    const { reserve, commit } = this.frameStorage(activationId, onReservationAbort);
+    return {
+      [FORK_RESUME_MODULE]: {
+        [FORK_RESUME_FRAME_RESERVE]: reserve,
+        [FORK_RESUME_FRAME_COMMIT]: commit,
+      },
+    };
+  }
+
+  private frameStorage(
+    activationId: number,
+    onReservationAbort: ((errno: number) => void) | undefined,
+  ): {
+    readonly continuation: LinkedForkContinuation;
+    readonly reserve: (size: number | bigint) => WasmGuestPointer;
+    readonly commit: (payload: WasmGuestPointer) => void;
+  } {
+    assertActivationId(activationId);
+    const binding = this.prepared.get(activationId)
+      ?? this.activations.get(activationId);
+    if (!binding) {
+      throw new Error(
+        `${this.label}: fork activation ${activationId} has no continuation binding`,
+      );
+    }
+    const continuation = binding.continuation;
+    return {
+      continuation,
+      reserve: (size) => {
+        const payload = continuation.reserveFrame(size);
+        if ((payload === 0 || payload === 0n) && onReservationAbort) {
+          onReservationAbort(continuation.abortErrno());
+        }
+        return payload;
+      },
+      commit: (payload) => {
+        continuation.commitFrame(payload);
+        const functionOrdinal = this.readFunctionOrdinal(
+          payload,
+          continuation,
+          "committed",
+        );
+        this.events.recordCommit(activationId, functionOrdinal);
+      },
     };
   }
 

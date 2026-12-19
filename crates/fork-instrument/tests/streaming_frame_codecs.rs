@@ -106,7 +106,7 @@ fn artifact(wide: bool, selector: bool, commits: bool) -> Vec<u8> {
     .unwrap();
     module.export("save", ExportKind::Func, pair.save).unwrap();
     module
-        .export("restore", ExportKind::Func, pair.restore)
+        .export("restore", ExportKind::Func, pair.restore.unwrap())
         .unwrap();
     module
         .export(

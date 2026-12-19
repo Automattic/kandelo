@@ -4766,6 +4766,9 @@ export async function centralizedWorkerMain(
         {
           ...dlopenSupport.extensionImports,
           ...processContinuation.forkTablesImports(),
+          ...processContinuation.forkResumeImports(0, (errno) => {
+            processContinuation.beginCaptureAbort(errno);
+          }),
           ...submitImports,
         },
       );
@@ -6854,6 +6857,9 @@ export async function centralizedThreadWorkerMain(
       {
         ...threadDlopenSupport.extensionImports,
         ...threadCoordinator?.forkTablesImports(),
+        ...threadCoordinator?.forkResumeImports(0, (errno) => {
+          threadCoordinator.beginCaptureAbort(errno);
+        }),
         ...threadSubmitImports,
       },
     );

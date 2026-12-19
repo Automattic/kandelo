@@ -299,29 +299,28 @@ frames too, so nothing generated is pinned beyond the current stack.
 
 ## ABI
 
-Until the flip the on-demand mode is additive: replay artifacts are
-unchanged, and the new capability bit, resume-map format and export names
-are new constants in `crates/program-abi`. The capability bit stays outside
-`WPK_FORK_CAP_KNOWN_MASK`, whose value is part of the program-contract
-digest: adding it would invalidate every built program. Package admission
-still rejects it as an unknown flag. Since phase 3 the hosts accept it
-through a separate `HOST_FORK_CAP_ACCEPTED_MASK`, and the generator they
-run is the one the kernel embeds, built from the same tree as the
-instrumenter. The snapshot records the kernel exports that carry the
-generator. The kernel build checks the generator's interface (its exports,
-memory limits and `WPK_FORK_RESUME_MODULE_VERSION`). Neither records the
-resume map, which only the instrumenter and generator read and which the
-campaign may still change. Open question for
-the maintainer: whether on-demand programs should instead declare a
-program extension outside the digest, or the snapshot should record the
-bit and the map now at the cost of a world rebuild. The flip is
-program-visible: removed exports and imports (replay
-controls, resume catalog and table, peek and next imports), the entity and
-function-table exports, a single resume control, the generated-module import
-contract, the new custom section, and the landing protocol. It needs an
-`ABI_VERSION` bump, a regenerated `abi/snapshot.json`, and a rebuild of
-every fork-using package and of the SDK. Old artifacts fail admission
-loudly, as today.
+On-demand resume ships first as a program extension, beside replay
+(maintainer decision, 2026-12-19). An on-demand program imports its frame
+storage from `kandelo.fork-resume.v1` and none of the replay frame imports
+([program extensions](../program-extensions.md#fork-resume-version-1)).
+The capability bit stays outside `WPK_FORK_CAP_KNOWN_MASK`, whose value is
+part of the program digest: adding it would invalidate every built program.
+Package installation and the hosts accept the bit only beside the
+declaration, and a host without the extension refuses the program before
+instantiation. Replay artifacts are unchanged. The extension's version
+covers the resume map format and the exports the generated code imports,
+because packages are built before the kernel that resumes them; an
+incompatible change to either after the extension lands needs a new module
+version. The snapshot records the kernel exports that carry the generator,
+and the kernel build checks the generator's interface (its exports, memory
+limits and `WPK_FORK_RESUME_MODULE_VERSION`).
+
+The hard switch to on-demand only is the last phase and is decided
+separately. It is program-visible: removed exports and imports (replay
+controls, resume catalog and table), a single resume control, and the
+landing protocol. It needs an `ABI_VERSION` bump, a regenerated
+`abi/snapshot.json`, and a rebuild of every fork-using package and of the
+SDK. Old artifacts fail admission loudly, as today.
 
 ## Phases and gates
 

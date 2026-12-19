@@ -142,7 +142,11 @@ impl SinkEntry {
         for &signature in &self.signatures {
             body.instruction(&Instruction::End);
             body.instruction(&Instruction::I32Const(0));
-            body.instruction(&Instruction::Call(self.runtime.resume_peek));
+            body.instruction(&Instruction::Call(
+                self.runtime
+                    .resume_peek
+                    .context("a fork sink resumes through the replay peek")?,
+            ));
             body.instruction(&Instruction::CallIndirect {
                 type_index: signature,
                 table_index: self.runtime.resume_table,

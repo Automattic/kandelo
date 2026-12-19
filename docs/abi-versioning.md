@@ -4267,6 +4267,21 @@ every process Worker. A Worker running a program built with
 memory after its first fork, and uses it to resume each saved stack
 ([on-demand resume](fork-instrumentation.md#on-demand-resume-in-development)). The module
 interface is `WPK_FORK_RESUME_MODULE_*` in `crates/program-abi/src/lib.rs`.
-Hosts accept the on-demand capability bit, which stays outside
-`WPK_FORK_CAP_KNOWN_MASK` and the program digest, so programs keep ABI 56.
-Rebuild the kernel and host together.
+The capability bit stays outside `WPK_FORK_CAP_KNOWN_MASK` and the
+program digest, so programs keep ABI 56. Rebuild the kernel and host
+together.
+
+### The `kandelo.fork-resume.v1` extension
+
+An on-demand program declares the
+[program extension](program-extensions.md#fork-resume-version-1)
+`kandelo.fork-resume.v1` by importing its frame storage from it instead of
+`env`. It imports none of the replay frame imports
+(`env.__wpk_fork_frame_reserve/commit/next/peek` and the fork-tables resume
+peek) and no longer exports the fork-tables resume table. Package
+installation and the hosts accept the on-demand capability bit only beside
+that declaration, and a host without the extension refuses such a program
+before instantiation. Every program-surface section, the program digest and
+`HOST_ADAPTER_VERSION` are unchanged, so replay programs build and run as
+before. Programs built with `--resume on-demand` before the extension
+carry the bit without the declaration and are refused; reinstrument them.

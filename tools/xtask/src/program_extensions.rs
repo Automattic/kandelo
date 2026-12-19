@@ -4,7 +4,7 @@ use wasm_posix_shared::program_extensions::{
     self, clock_v1 as clock, kgpu_v2 as kgpu2, klog_v1 as klog, loader_v1 as loader, loader_v2 as loader2, stack_v1 as stack,
     stack_v2 as stack2,
     stat_cache_v1 as stat_cache, memory_group_v3 as group, memory_group_growth_v1 as growth,
-    fork_tables_v1 as fork_tables,
+    fork_tables_v1 as fork_tables, fork_resume_v1 as fork_resume,
 };
 use wasm_posix_shared::program_extensions::{
     memgroup_v1 as memgroup, psync_v1 as psync, stack_fault_v1 as stack_fault,
@@ -75,6 +75,9 @@ fn outputs() -> Vec<(&'static str, String)> {
         ("FORK_TABLES_GC_TRANSIT_GET", fork_tables::GC_TRANSIT_GET),
         ("FORK_TABLES_GC_TRANSIT_SET", fork_tables::GC_TRANSIT_SET),
         ("FORK_TABLES_RESUME_TABLE_EXPORT", fork_tables::RESUME_TABLE_EXPORT),
+        ("FORK_RESUME_MODULE", fork_resume::MODULE),
+        ("FORK_RESUME_FRAME_RESERVE", fork_resume::FRAME_RESERVE),
+        ("FORK_RESUME_FRAME_COMMIT", fork_resume::FRAME_COMMIT),
     ] {
         ts.push_str(&format!("export const {name} = {value:?} as const;\n"));
     }
@@ -105,6 +108,13 @@ fn outputs() -> Vec<(&'static str, String)> {
     }
     ts.push_str("export const FORK_TABLES_FUNCTIONS = [\n");
     for (name, params, results) in fork_tables::FUNCTIONS {
+        ts.push_str(&format!(
+            "  {{ name: {name:?}, params: {params:?}, results: {results:?} }},\n"
+        ));
+    }
+    ts.push_str("] as const;\n");
+    ts.push_str("export const FORK_RESUME_FUNCTIONS = [\n");
+    for (name, params, results) in fork_resume::FUNCTIONS {
         ts.push_str(&format!(
             "  {{ name: {name:?}, params: {params:?}, results: {results:?} }},\n"
         ));
@@ -302,6 +312,30 @@ fn outputs() -> Vec<(&'static str, String)> {
                         "element":"funcref","table64":false,"maximum":null,
                     }])
                 } else { serde_json::json!([]) },
+            })
+        }));
+    extensions.extend(fork_resume::FUNCTIONS.iter().map(|(name, params, results)| {
+            use wasm_posix_shared::abi;
+            let value = |code: &u8| match *code {
+                fork_resume::I32 => "i32",
+                _ => unreachable!("undeclared fork-resume value type"),
+            };
+            serde_json::json!({
+                "module":fork_resume::MODULE,"name":name,"kind":"function",
+                "params":params.iter().map(value).collect::<Vec<_>>(),
+                "results":results.iter().map(value).collect::<Vec<_>>(),
+                "required_exports":[{
+                    "name":abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT,"kind":"table",
+                    "element":"funcref","table64":false,
+                }],
+                "required_sections":[{
+                    "name":abi::WPK_FORK_RESUME_MAP_SECTION,
+                    "version":abi::WPK_FORK_RESUME_MAP_VERSION,
+                },{
+                    "name":abi::WPK_FORK_CAPABILITIES_SECTION,
+                    "flags":abi::WPK_FORK_CAP_ON_DEMAND_RESUME,
+                }],
+                "memory64":false,
             })
         }));
     extensions.push(serde_json::json!({

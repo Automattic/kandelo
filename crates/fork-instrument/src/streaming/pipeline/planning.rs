@@ -19,7 +19,10 @@ pub(super) fn plan<'a>(
     let source_types = SourceTypes::new(scan);
     let gc_plan =
         NativeGcPlan::discover(scan, &source_types, &mut RoundtripReencoder, limits.gc_plan)?;
-    let mut inputs = RuntimeInputs::default();
+    let mut inputs = RuntimeInputs {
+        on_demand: options.on_demand,
+        ..RuntimeInputs::default()
+    };
     let combined_source = options.combined.clone();
     if let Some(source) = &combined_source {
         // Slot zero means "no saved frame"; activation ordinals start at 1.

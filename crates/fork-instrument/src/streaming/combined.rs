@@ -1124,7 +1124,11 @@ pub fn emit_enter_transport(
     output.instruction(&I32GeU);
     output.instruction(&If(BlockType::Empty));
     output.instruction(&I32Const(helper_signature as i32));
-    output.instruction(&Call(runtime.resume_peek));
+    output.instruction(&Call(
+        runtime
+            .resume_peek
+            .expect("combined continuations always plan the replay peek"),
+    ));
     output.instruction(&LocalTee(slot_local));
     output.instruction(&If(BlockType::Empty));
     emit_resume_call(runtime, resume_signature, slot_local, output);

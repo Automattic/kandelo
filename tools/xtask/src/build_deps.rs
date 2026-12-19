@@ -16170,6 +16170,7 @@ fn validate_linked_frame_descriptor(
 fn validate_fork_capabilities(
     sections: &[Vec<u8>],
     required_flags: u8,
+    declares_fork_resume: bool,
 ) -> Result<(), String> {
     use wasm_posix_shared::abi;
 
@@ -16200,7 +16201,16 @@ fn validate_fork_capabilities(
         ));
     }
     let flags = capability[1];
-    if flags & !abi::WPK_FORK_CAP_KNOWN_MASK != 0 {
+    // WHY: on-demand resume is outside the known mask, which is part of the
+    // program digest. A program may claim it only beside its
+    // `kandelo.fork-resume.v1` declaration; the shared extension policy
+    // checks the two agree and the rest of that contract.
+    let known = if declares_fork_resume {
+        abi::WPK_FORK_CAP_KNOWN_MASK | abi::WPK_FORK_CAP_ON_DEMAND_RESUME
+    } else {
+        abi::WPK_FORK_CAP_KNOWN_MASK
+    };
+    if flags & !known != 0 {
         return Err(format!(
             "{} has unknown flags 0x{flags:02x}",
             abi::WPK_FORK_CAPABILITIES_SECTION
@@ -16534,6 +16544,9 @@ fn wasm_artifact_policy_failures_with_extensions(
     if let Err(error) = validate_fork_capabilities(
         &facts.fork_capabilities,
         required_capabilities,
+        facts.function_imports.keys().any(|(module, _)| {
+            module == wasm_posix_shared::program_extensions::fork_resume_v1::MODULE
+        }),
     ) {
         failures.push(error);
     }
