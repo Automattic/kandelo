@@ -1,4 +1,4 @@
-//! Sleep queue for the experimental in-thread kernel.
+//! Sleep queue for the in-thread kernel.
 //!
 //! A thread that runs a syscall directly (in its own Worker, under the big
 //! kernel lock) and finds it must block registers here, arms its per-thread

@@ -541,7 +541,7 @@ async function terminateTrackedWorker(
 ): Promise<void> {
   intentionallyTerminated.add(worker as object);
   forkHostImportsByWorker.get(worker as object)?.close();
-  // Experimental in-thread kernel: never stop a Worker inside kernel code.
+  // In-thread kernel: never stop a Worker inside kernel code.
   // Wait (bounded) until it holds no kernel lock: a thread Worker for its own
   // thread, a process Worker for any of the process's.
   const thread = directThreadWorkers.get(worker as object);
@@ -1195,6 +1195,8 @@ async function handleInit(msg: InitMessage) {
     forkCopy: msg.config.forkCopy,
   });
   workerAdapter = new NodeWorkerAdapter();
+  // Read at each spare's start, once the kernel below exists.
+  workerAdapter.setSparePreparation(() => kernelWorker?.directPreparation());
   if (!hasRootfsImage && (msg.sessionSeedTrees?.length ?? 0) > 0) {
     throw new Error("sessionSeedTrees requires rootfsImage");
   }
@@ -1321,6 +1323,7 @@ async function handleInit(msg: InitMessage) {
       maxVfsFileReadBytes: msg.config.maxVfsFileReadBytes,
       defaultThreadSlots,
       enableSyscallLog: !!process.env.KERNEL_SYSCALL_LOG,
+      directSyscalls: msg.config.directSyscalls,
       publishTcpListeners: msg.publishTcpListeners,
       // Node has no WebGL renderer (D-6), so the audit has no context to
       // instrument here; the option is still parsed for host parity.

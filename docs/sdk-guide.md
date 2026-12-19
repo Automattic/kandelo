@@ -1144,7 +1144,7 @@ The count is a resource limit, not a static memory slab reservation. The host dy
 
 ### How system calls reach the kernel
 
-A wasm32 executable's syscall glue writes each request into the thread's channel and hands it to the host through the `kandelo.syscall-submit.v1` import ([program extensions](program-extensions.md)). The host decides how it travels: over the channel to the kernel Worker, or, on a kernel built with the experimental `direct-entry` feature, through the Worker's own [in-thread kernel](in-thread-kernel.md). Nothing in the build selects the path. wasm64 executables still wait on the channel themselves.
+A wasm32 executable's syscall glue writes each request into the thread's channel and hands it to the host through the `kandelo.syscall-submit.v1` import ([program extensions](program-extensions.md)). The host decides how it travels: over the channel to the kernel Worker, or, by default, through the Worker's own [in-thread kernel](in-thread-kernel.md). Nothing in the build selects the path. wasm64 executables still wait on the channel themselves.
 
 ### Flags silently ignored
 

@@ -3,7 +3,7 @@ import type { ProcessMetadataEntry } from "./process-metadata-entry";
 import type { ProgramBytes } from "./program-bytes";
 import type { StatLeaseBinding } from "./stat-lease";
 import type { RealtimeClockBinding } from "./vfs/time";
-import type { DirectKernelAttachment } from "./kernel-worker";
+import type { DirectKernelAttachment, DirectKernelPreparation } from "./kernel-worker";
 import type { MemoryGroupTaskReceipt } from "./memory-group-protocol";
 import type { ThreadTlsAllocation } from "./thread-allocator";
 import type { WasmIndirectCallTrap } from "./trap-signals";
@@ -31,7 +31,24 @@ export const EXEC_RETIRE_SIGNAL_CODE = MEMORY_GROUP_PROTOCOL.completion.retireme
 /** Host-only unwind after Rust already committed exit; never issue SYS_EXIT. */
 export const EXIT_RETIRE_SIGNAL_CODE = MEMORY_GROUP_PROTOCOL.completion.retirement_codes.exit;
 
+/**
+ * In-thread kernel: sent to a spare Worker as soon as it starts, before any
+ * init message, so it can instantiate its kernel instance while it waits
+ * (`prepareDirectKernel`). A Worker may receive at most one, and the init
+ * that follows does not depend on it.
+ */
+export interface DirectPrepareMessage {
+  type: "direct_prepare";
+  preparation: DirectKernelPreparation;
+}
+
+export function isDirectPrepareMessage(value: unknown): value is DirectPrepareMessage {
+  return typeof value === "object" && value !== null
+    && (value as { type?: unknown }).type === "direct_prepare";
+}
+
 export type HostToWorkerMessage =
+  | DirectPrepareMessage
   | CentralizedWorkerInitMessage
   | CentralizedThreadInitMessage
   | WorkerTerminateMessage
@@ -45,7 +62,7 @@ export type HostToWorkerMessage =
 export interface CentralizedWorkerInitMessage {
   statLeaseBinding?: StatLeaseBinding;
   /**
-   * Experimental in-thread kernel: the kernel module, its shared memory and
+   * In-thread kernel: the kernel module, its shared memory and
    * this Worker's thread descriptor. Present only with a `direct-entry`
    * kernel.
    */
@@ -173,7 +190,7 @@ export interface CentralizedThreadInitMessage {
   pid: number;
   tid: number;
   /**
-   * Experimental in-thread kernel: what this thread's Worker needs to run its
+   * In-thread kernel: what this thread's Worker needs to run its
    * own kernel instance, under an owner id of its own. Present only with a
    * `direct-entry` kernel.
    */

@@ -4097,9 +4097,21 @@
   ],
   "kernel_exports": [
     {
+      "kind": "global",
+      "mutable": false,
+      "name": "KANDELO_DIRECT_BOOT",
+      "type": "i32"
+    },
+    {
       "kind": "func",
       "name": "__abi_version",
       "signature": "() -> (i32)"
+    },
+    {
+      "kind": "global",
+      "mutable": true,
+      "name": "__stack_pointer",
+      "type": "i32"
     },
     {
       "kind": "func",
@@ -4210,6 +4222,121 @@
       "kind": "func",
       "name": "kernel_device_pinned_frames",
       "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_attach",
+      "signature": "(i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_bkl_addr",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_bkl_enter",
+      "signature": "() -> ()"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_bkl_exit",
+      "signature": "() -> ()"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_bkl_prepare_wait",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_bkl_try_enter",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_boot_stack_top",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_boot_tls",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_cancel_task",
+      "signature": "(i32,i32) -> ()"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_doorbell_addr",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_lock_holder",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_poison_if_held",
+      "signature": "(i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_poison_if_holder",
+      "signature": "(i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_release_owner",
+      "signature": "(i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_self_attach",
+      "signature": "(i32,i32,i32,i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_set_host_interest",
+      "signature": "(i32) -> ()"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_stat",
+      "signature": "(i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_syscall",
+      "signature": "(i64) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_syscall_counts",
+      "signature": "(i32) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_take_exited",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_thread_stack_top",
+      "signature": "(i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_thread_tls_block",
+      "signature": "(i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_wake_process",
+      "signature": "(i32) -> ()"
     },
     {
       "kind": "func",
@@ -6613,7 +6740,7 @@
       "kind": "memory",
       "maximum_pages": 16384,
       "memory64": false,
-      "minimum_pages": 22,
+      "minimum_pages": 23,
       "module": "env",
       "name": "memory",
       "shared": true

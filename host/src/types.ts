@@ -14,6 +14,12 @@ export interface KernelConfig {
   defaultThreadSlots?: number;
   /** Log every syscall with decoded args and return values to stderr */
   enableSyscallLog?: boolean;
+  /**
+   * Let process and pthread Workers run eligible syscalls in their own
+   * kernel instance (docs/in-thread-kernel.md). Default true; false sends
+   * every syscall through the kernel Worker's channel.
+   */
+  directSyscalls?: boolean;
   /** Permit native TCP listener publication when the host supplies that capability. */
   publishTcpListeners?: boolean;
   /** Log syscalls only for processes with this ptrWidth (4 or 8). Useful when

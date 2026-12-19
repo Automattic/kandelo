@@ -522,7 +522,7 @@ async function terminateTrackedWorker(
 ): Promise<void> {
   intentionallyTerminated.add(worker as object);
   forkHostImportsByWorker.get(worker as object)?.close();
-  // Experimental in-thread kernel: never stop a Worker inside kernel code.
+  // In-thread kernel: never stop a Worker inside kernel code.
   // Wait (bounded) until it holds no kernel lock: a thread Worker for its own
   // thread, a process Worker for any of the process's.
   const thread = directThreadWorkers.get(worker as object);
@@ -1120,6 +1120,8 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
 
   // Create worker adapter for spawning sub-workers
   workerAdapter = new BrowserWorkerAdapter(msg.workerEntryUrl);
+  // Read at each spare's start, once the kernel below exists.
+  workerAdapter.setSparePreparation(() => kernelWorker?.directPreparation());
 
   // Create CentralizedKernelWorker
   const prepareExecLaunch = async (request: PreparedExecLaunchRequest) => {
@@ -1218,6 +1220,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
       maxVfsFileReadBytes: msg.config.maxVfsFileReadBytes,
       enableSyscallLog: msg.config.enableSyscallLog,
       syscallLogPtrWidth: msg.config.syscallLogPtrWidth,
+      directSyscalls: msg.config.directSyscalls,
       // The logical processors the browser may run workers on.
       cpuCount: navigator.hardwareConcurrency || undefined,
       // The kgpu GPU worker: every machine is a kgpu display machine, with a

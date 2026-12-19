@@ -1,4 +1,4 @@
-# In-thread kernel (experimental)
+# In-thread kernel
 
 Normally every Kandelo system call travels from the calling process Worker to
 the kernel Worker and back. The in-thread kernel lets a process Worker run some
@@ -6,11 +6,13 @@ system calls itself, in its own instance of the kernel module on the shared
 kernel memory. A call it cannot run there falls back to the channel path
 unchanged.
 
-It is off everywhere by default. The kernel side exists only in kernels built
-with the `direct-entry` cargo feature (`crates/kernel`, which enables the
-`runtime-core` feature of the same name). Shipped kernels are built without it.
-`lock-order` adds the lock-order checker described below. On such a kernel
-every SDK program uses it with no change to the program: the program hands
+It is on by default for wasm32 programs on both JavaScript hosts. The kernel
+side is the `direct-entry` cargo feature of `crates/kernel` (which enables the
+`runtime-core` feature of the same name), a default feature, so shipped
+kernels have it; an embedder that does not run guests on several threads may
+build without it. `lock-order` adds the lock-order checker described below.
+The host option `directSyscalls: false` turns the path off. Every SDK program
+uses it with no change to the program: the program hands
 each request to the host's syscall submit module, which decides how it
 travels (see [The submit module](#the-submit-module)).
 
@@ -84,7 +86,7 @@ with and always use the channel.
 |---|---|
 | `getpid`, `getppid` | always |
 | `clock_gettime` | `CLOCK_REALTIME` or `CLOCK_MONOTONIC`; CPU clocks are host-accounted |
-| `open`, `openat`, `stat`, `lstat`, `fstatat` | the whole namespace is kernel-owned: no host serves `/`, no host-backed mount, no persistent overlay |
+| `open`, `openat`, `stat`, `lstat`, `fstatat` | the whole namespace is kernel-owned: no host serves `/`, no host-backed mount, no persistent overlay, and `/` is not a KIFS volume (its blocks are in host storage) |
 | `read`, `write` | the descriptor is a tmpfs file or a kernel pipe |
 | `pread`, `pwrite` | the descriptor is a tmpfs file |
 | `fstat`, `lseek` | the descriptor is a tmpfs or rootfs file |
@@ -120,6 +122,11 @@ Worker's and each process Worker's (`KernelLock`, `kernel_sync/mod.rs`).
   wake that reached such an observer would leave the real sleepers asleep on
   a free lock. Each woken sleeper marks the word contended again; one takes
   the lock and the rest sleep.
+- Before such an observer waits, `kernel_direct_bkl_prepare_wait` marks a held
+  lock contended, so its release wakes the observer at once. A release of an
+  uncontended lock wakes no one, so an observer that only watched the word
+  would see the release at its own timeout (2 ms on the JavaScript hosts, now
+  only a backstop).
 - A thread that must block releases every level, sleeps on its wake word
   (below) and takes the lock back at the same depth.
 - `BKL_HOLDER` records which Worker (its owner id, below) holds the lock, so
@@ -235,13 +242,22 @@ memory grew from 10.1 to 12.3 MiB.
 
 ## Host side
 
-The host uses the direct path only when the kernel has the `direct-entry`
-exports and the program imports `kandelo.syscall-submit.v1`, which every
-program linked with the current SDK does. On Node,
-`KANDELO_DIRECT_SYSCALLS=0` turns the path off. While the kernel Worker's
-syscall log (`enableSyscallLog`, `KERNEL_SYSCALL_LOG` on Node, or
-`syscallLogPtrWidth: 4`) covers wasm32 processes, no Worker attaches, so the
-log shows every call. The syscall profiler (`WASM_POSIX_PROFILE`) times
+The host uses the direct path when the kernel has the `direct-entry` exports
+and the program imports `kandelo.syscall-submit.v1`, which every program
+linked with the current SDK does. `directSyscalls: false` on `NodeKernelHost`
+or `BrowserKernel` (`KernelConfig.directSyscalls`) turns it off, and so does
+`KANDELO_DIRECT_SYSCALLS=0` on Node: no Worker then gets an attachment, and
+each links the submit module's channel export.
+
+A Worker attaches its kernel instance on its first eligible syscall
+(`KANDELO_DIRECT_ATTACH_AFTER` on Node names a later one; the calls before it
+use the channel). Attaching binds a kernel instance to the process and
+creates the thread's descriptor (below); each direct call then saves about
+33 µs over the channel.
+
+While the kernel Worker's syscall log (`enableSyscallLog`,
+`KERNEL_SYSCALL_LOG` on Node, or `syscallLogPtrWidth: 4`) covers wasm32
+processes, no Worker attaches, so the log shows every call. The syscall profiler (`WASM_POSIX_PROFILE`) times
 kernel Worker entries only and does not see direct calls.
 `getDirectSyscallCounts()` on
 `NodeKernelHost` and `BrowserKernel` reports, per syscall, how many calls ran
@@ -256,12 +272,25 @@ pid and its process memory). The submit module's `direct` import is a
 one-slot trampoline (`host/src/direct/trampoline.wat`). Its first call
 attaches:
 
-1. Instantiate the kernel module on the shared kernel memory, with a small
-   bridge module (`host/src/direct/bridge32.wat`) that copies between kernel
-   memory and this process's memory only, bounds-checked in Wasm.
-2. Take the kernel's boot area, run `kernel_direct_self_attach` on the boot
+1. Take the kernel instance the Worker prepared, or instantiate the kernel
+   module on the shared kernel memory now. The instance reaches process
+   memory through `host/src/direct/procslots.wat`, three forwarding exports
+   whose table is still empty.
+2. Instantiate the bridge module (`host/src/direct/bridge32.wat`), which
+   copies between kernel memory and this process's memory only,
+   bounds-checked in Wasm, and put its exports in that table.
+3. Take the kernel's boot area, run `kernel_direct_self_attach` on the boot
    stack, then move the instance to the new descriptor's stack and TLS.
-3. Store the kernel's `kernel_direct_syscall` export in the trampoline's slot.
+4. Store the kernel's `kernel_direct_syscall` export in the trampoline's slot.
+
+A spare Worker (`SpareWorkerPool`, [architecture](architecture.md)) prepares
+its instance before a launch takes it: the adapter sends it the kernel
+module, memory and import list (`DirectKernelPreparation`) as soon as it
+starts, and it instantiates while it waits. A Node realm that serves another
+process prepares again while it is idle. An instance prepared on another
+kernel memory is never used: each kernel memory has its own `kernelId`.
+Attaching from a prepared instance takes about 0.01 ms on Node, against
+0.4-0.6 ms to instantiate.
 
 Every later call goes from the program through the submit module straight
 into the kernel instance with no JavaScript. The few host imports a direct entry can reach (the clock and
@@ -346,15 +375,16 @@ twice.
 - `crates/runtime-core` unit tests with `--features direct-entry,lock-order`:
   the lock, the lock-order checker and the sleep queue.
 - `tests/kernel-sync`: the same lock module compiled standalone, with loom
-  models of mutual exclusion, contended wakeups, the sleep handoff and a
-  passive observer on the lock word. Its model futex wakes exactly as many
+  models of mutual exclusion, contended wakeups, the sleep handoff, a passive
+  observer on the lock word, and an observer that marks the lock contended
+  before it waits and must be woken by the release. Its model futex wakes exactly as many
   waiters as asked, so a lost single wake is visible to it.
 - `tests/kernel-sync/direct-kernel-check.mjs`: several instances of a built
   `direct-entry` kernel on one memory in Node, checking the failure rules and
   the observer case on the real lock.
 
-- `host/test/direct-syscall-glue.test.ts`: an SDK program run on a
-  `direct-entry` kernel and on an ordinary one through the Node host. It
+- `host/test/direct-syscall-glue.test.ts`: an SDK program run through the
+  Node host with direct syscalls on and off. It
   checks that the program imports the submit extension and not the kernel
   entry, the program's results and the kernel's per-syscall counters. A threaded probe checks
   pthread Workers: four threads' `getpid` calls, pipe ping-pong between
@@ -367,14 +397,11 @@ twice.
 
 The `cargo-workspace` CI suite runs the first three and builds both
 `direct-entry` kernel variants; the PR check type-checks `runtime-core` with
-the features. The `vitest` suite runs the glue test, which builds the
-`direct-entry` kernel into the same `target/direct-entry` directory.
+the features. The `vitest` suite runs the glue test on the shipped kernel.
 
 ## Limits
 
 - wasm64 processes and processes in shared-memory groups always use the
   channel.
-- Shipped kernels are built without `direct-entry`, so nothing uses the path
-  outside tests and experiments.
 - Rootfs file contents, host-backed mounts and host-backed descriptors
   (sockets, devices, host files) use the channel.

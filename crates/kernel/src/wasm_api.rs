@@ -19730,5 +19730,5 @@ pub extern "C" fn kernel_rootfs_stat_lease(
     }
 }
 
-#[cfg(feature = "direct-entry")]
+#[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
 pub mod direct;

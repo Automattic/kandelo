@@ -5,13 +5,12 @@ import { resolveBinary } from "../../../host/src/binary-resolver";
 import { ABI_SYSCALLS } from "../../../host/src/generated/abi";
 import type { DirectSyscallCount } from "../../../host/src/kernel-protocol-shared";
 import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
-import { directEntryKernel } from "../../../host/test/support/direct-entry-kernel";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures } from "./support/browser-memory-boundary";
 
 // The browser half of host/test/direct-syscall-glue.test.ts: an SDK program
-// runs its eligible syscalls in its own Worker on a direct-entry kernel, and
-// runs unchanged on an ordinary kernel.
+// runs its eligible syscalls in its own Worker, and runs unchanged with
+// BrowserKernel's `directSyscalls: false`.
 const probe = new URL("../../../host/test/fixtures/direct-syscall-probe.c", import.meta.url);
 const threadsProbe = new URL("../../../host/test/fixtures/direct-syscall-threads.c", import.meta.url);
 const cputimeProbe = new URL("../../../host/test/fixtures/direct-syscall-cputime.c", import.meta.url);
@@ -19,11 +18,9 @@ const cputimeProbe = new URL("../../../host/test/fixtures/direct-syscall-cputime
 let fixture: ReturnType<typeof compileSdkFixture>;
 let threads: ReturnType<typeof compileSdkFixture>;
 let cputime: ReturnType<typeof compileSdkFixture>;
-let directKernel: Uint8Array;
 test.use({ serviceWorkers: "block" });
 test.beforeAll(() => {
   test.setTimeout(600_000);
-  directKernel = directEntryKernel();
   fixture = compileSdkFixture(probe);
   threads = compileSdkFixture(threadsProbe, ["-pthread"]);
   cputime = compileSdkFixture(cputimeProbe, ["-pthread"]);
@@ -39,10 +36,10 @@ function counted(counts: DirectSyscallCount[] | null, nr: number): DirectSyscall
 }
 
 for (const program of ["single-threaded", "threaded", "cputime"] as const)
-for (const kind of ["direct-entry", "ordinary"] as const) {
-  test(`a ${program} program on a ${kind} kernel`, async ({ page, baseURL }) => {
+for (const kind of ["on", "off"] as const) {
+  test(`a ${program} program with direct syscalls ${kind}`, async ({ page, baseURL }) => {
     test.setTimeout(120_000);
-    const kernelBytes = kind === "direct-entry" ? directKernel : readFileSync(resolveBinary("kernel.wasm"));
+    const kernelBytes = readFileSync(resolveBinary("kernel.wasm"));
     const image = KandeloImageFs.create();
     image.mkdir("/bin", 0o755);
     image.mkdir("/tmp", 0o1777);
@@ -57,10 +54,10 @@ for (const kind of ["direct-entry", "ordinary"] as const) {
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
     try {
-      const result = await page.evaluate(async ({ url, exitGroup }) => {
+      const result = await page.evaluate(async ({ url, exitGroup, directSyscalls }) => {
         const { BrowserKernel } = await import(/* @vite-ignore */ url);
         const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
-        const kernel = new BrowserKernel({ kernelOwnedFs: true,
+        const kernel = new BrowserKernel({ kernelOwnedFs: true, directSyscalls,
           onStdout: (data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
           onStderr: (data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
           onHostDiagnostic: (value: unknown) => state.diagnostics.push(value),
@@ -87,7 +84,7 @@ for (const kind of ["direct-entry", "ordinary"] as const) {
         unsubscribe();
         await kernel.terminateProcess(child.pid, 0);
         return { ...state, status, counts, trace: trace.filter(event => event.pid === child.pid) };
-      }, { url: new URL(`/@fs${module}`, baseURL).href, exitGroup: ABI_SYSCALLS.ExitGroup });
+      }, { url: new URL(`/@fs${module}`, baseURL).href, exitGroup: ABI_SYSCALLS.ExitGroup, directSyscalls: kind === "on" });
       expect(result.status, JSON.stringify(result)).toBe(0);
       if (program === "cputime") {
         // A thread asleep in a blocking read, direct or on the channel, uses
@@ -100,11 +97,13 @@ for (const kind of ["direct-entry", "ordinary"] as const) {
       }
       expect(result.stderr).toBe("");
       expect(result.diagnostics).toEqual([]);
-      if (kind === "ordinary") {
-        expect(result.counts).toBeNull();
+      if (kind === "off") {
+        // No Worker attached, so the kernel ran nothing directly.
+        const counts = (result.counts ?? []) as DirectSyscallCount[];
+        expect(counts.reduce((total, count) => total + count.direct, 0)).toBe(0);
       } else {
         const counts = result.counts as DirectSyscallCount[] | null;
-        expect(counts, "a direct-entry kernel reports its counters").not.toBeNull();
+        expect(counts, "the kernel reports its counters").not.toBeNull();
         expect(counted(counts, ABI_SYSCALLS.Getpid)).toMatchObject({ fallback: 0 });
         if (program === "cputime") {
           expect(counted(counts, ABI_SYSCALLS.Read).direct, "the blocking read ran directly").toBeGreaterThanOrEqual(1);

@@ -1,4 +1,4 @@
-//! Experimental in-thread kernel entry (`direct-entry` feature).
+//! In-thread kernel entry (`direct-entry` feature, on in shipped kernels).
 //!
 //! Every process Worker (and each of its thread Workers) instantiates the
 //! kernel module against the one shared kernel memory. The instance gets its
@@ -561,7 +561,18 @@ pub extern "C" fn kernel_direct_doorbell_addr() -> usize {
     &DOORBELL as *const AtomicU32 as usize
 }
 
-/// Address of the kernel lock's state word (diagnostics).
+/// The kernel Worker calls this, without the lock, before it waits for a
+/// busy kernel lock to be released (after [`kernel_direct_bkl_try_enter`]
+/// failed). Marks a held lock contended so the holder's release wakes the
+/// Worker at once. Returns the state word value to wait on, or 0 when the
+/// lock is already free.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_direct_bkl_prepare_wait() -> u32 {
+    BKL.prepare_to_observe()
+}
+
+/// Address of the kernel lock's state word, which the kernel Worker waits
+/// on (see [`kernel_direct_bkl_prepare_wait`]).
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_direct_bkl_addr() -> usize {
     BKL.state_word() as *const AtomicU32 as usize
@@ -917,6 +928,7 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
         outcome: Outcome::Done,
         ret: 0,
         errno: 0,
+        ring: false,
     };
     loop {
         run_on_shared_stack(&mut step);
@@ -935,6 +947,9 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
             }
             Outcome::Exited => {
                 drop(bkl);
+                if step.ring {
+                    notify_doorbell();
+                }
                 return DIRECT_EXITED;
             }
         }
@@ -944,6 +959,9 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
     let sig = t.sig.0.get() as usize;
     bkl.0 = me();
     drop(bkl);
+    if step.ring {
+        notify_doorbell();
+    }
 
     // 6. Publish the result into the guest's channel (no lock: scratch and
     //    the guest channel belong to this thread).
@@ -1002,6 +1020,9 @@ struct LockedStep<'a> {
     outcome: Outcome,
     ret: i64,
     errno: u32,
+    /// The doorbell was bumped under the lock; notify the kernel Worker once
+    /// the lock is released (`notify_doorbell`).
+    ring: bool,
 }
 
 impl LockedStep<'_> {
@@ -1202,7 +1223,7 @@ fn finish(s: &mut LockedStep, ret: i64, errno: u32) {
     // each completion to its waiter's channel.
     let completions = crate::wait_park::with(|parks| parks.pending_completions()) != 0;
     if completions {
-        ring_doorbell();
+        bump_doorbell(s);
     }
     if crate::wakeup::pending() != 0 || crate::process_table::has_pending_exits() {
         let host_waits = HOST_INTEREST.load(Ordering::Relaxed) != 0
@@ -1211,7 +1232,7 @@ fn finish(s: &mut LockedStep, ret: i64, errno: u32) {
             crate::wakeup::discard_pipe_events();
         }
         if host_waits || crate::wakeup::pending() != 0 || crate::process_table::has_pending_exits() {
-            ring_doorbell();
+            bump_doorbell(s);
         }
     }
     s.outcome = Outcome::Done;
@@ -1310,6 +1331,20 @@ fn signal_pending(t: &DirectThread) -> bool {
 
 fn ring_doorbell() {
     DOORBELL.fetch_add(1, Ordering::Release);
+    notify_doorbell();
+}
+
+/// Ring the doorbell for a finished call, but wake the kernel Worker only
+/// after this thread releases the kernel lock: woken while the lock is still
+/// held, the Worker's entry finds it busy and waits for the lock word to
+/// change, an extra round trip on every direct call that leaves it work
+/// (a pipe write that readies a reader parked on the channel).
+fn bump_doorbell(s: &mut LockedStep) {
+    DOORBELL.fetch_add(1, Ordering::Release);
+    s.ring = true;
+}
+
+fn notify_doorbell() {
     unsafe {
         core::arch::wasm32::memory_atomic_notify(
             &DOORBELL as *const AtomicU32 as *mut i32,
