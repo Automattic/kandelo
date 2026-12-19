@@ -38,6 +38,7 @@ import {
   dylinkActivationOwnerRole,
   dylinkRefusesMapping,
   parseDylinkSection,
+  forkResumesOnDemand,
   readForkInstrumentCapabilityClaim,
   requireCppExceptionTag,
   requireLongjmpTag,
@@ -175,6 +176,7 @@ import {
   type ForkBorrowedReplayWorkspaceRequirements,
 } from "./fork-process-continuation";
 import { forkResumeSourceFromInstance } from "./fork-resume-catalog";
+import { ForkResumeGenerator, resumeOnDemand } from "./fork-on-demand-resume";
 import {
   ForkExternrefTokenCache,
   ForkExternrefTokenRecipeProvider,
@@ -3743,9 +3745,10 @@ export async function centralizedWorkerMain(
     // WHY: the kernel keeps its own copy of the program bytes, and a running
     // process never reads them again. Detaching frees them at once: an idle
     // process worker waits in Atomics.wait and rarely collects garbage.
-    // The one exception is a program that imports a stack-capture
-    // extension (v1 or v2): its import reads these bytes for debug metadata on the
-    // first capture, so they are kept for the process's lifetime.
+    // Two kinds of program keep them for the process's lifetime: one that
+    // imports a stack-capture extension (v1 or v2), whose import reads them
+    // for debug metadata on the first capture, and an on-demand fork
+    // program, whose resume code is generated from them after each fork.
     let retainProgramBytes = false;
     const releaseProgramBytes = () => {
       // A shared image is the kernel's one copy; this Worker only drops its
@@ -3773,7 +3776,8 @@ export async function centralizedWorkerMain(
     // cannot reflect a fork artifact's imports; answer from its bytes.
     registerWasmModuleReflection(module, programBytes);
     retainProgramBytes = wasmModuleImports(module)
-      .some((entry) => entry.module === STACK_MODULE || entry.module === STACK2_MODULE);
+      .some((entry) => entry.module === STACK_MODULE || entry.module === STACK2_MODULE)
+      || forkResumesOnDemand(module);
     grouped?.validate(module, privateProgramBytes(programBytes), pid, pid);
     if (grouped && ptrWidth !== 4) throw new Error("Grouped execution requires memory32");
     // --- WASI module detection and handling ---
@@ -3910,6 +3914,7 @@ export async function centralizedWorkerMain(
     // and reject stale legacy fork artifacts before they can run.
     const hasForkInstrumentation = hasCompleteForkInstrumentation(module, pid);
     const forkCapabilityClaim = readForkInstrumentCapabilityClaim(module);
+    const resumesOnDemand = forkResumesOnDemand(module);
     const dylinkOwnerRole = dylinkActivationOwnerRole(
       module,
       forkCapabilityClaim,
@@ -4307,6 +4312,7 @@ export async function centralizedWorkerMain(
       processContinuation.prepareActivation({
         activationId: 0,
         continuation: forkContinuation,
+        resumesOnDemand,
         ...(borrowedForkChild
           ? {
               publishProcessLaunchRoot: (address: number) => {
@@ -4996,6 +5002,19 @@ export async function centralizedWorkerMain(
         const sinkSignature = replayRoot && replayRoot.activationId === 0
           ? forkBoundaries.get(replayRoot.functionOrdinal)
           : undefined;
+        if (
+          resumesOnDemand
+          && (sinkSignature !== undefined
+            || (initData.isForkChild && initData.forkChildThreadFnPtr != null))
+        ) {
+          // Resuming from a sink or a thread's entry needs generated code
+          // rooted there; on-demand resume supports main-thread stacks only.
+          throw new Error(
+            `pid=${pid}: on-demand fork resume of a ` +
+              `${sinkSignature !== undefined ? "sink-rooted" : "fork-from-thread"} ` +
+              "child is not supported",
+          );
+        }
         if (sinkSignature !== undefined) {
           // The continuation is rooted at a fork boundary: the frames above
           // the sink (including _start or the pthread entry) were never
@@ -5045,6 +5064,55 @@ export async function centralizedWorkerMain(
           };
           replayEntry = () => {
             resumeThread(fnIdx, threadArg);
+          };
+        } else if (resumesOnDemand) {
+          if (ptrWidth !== 4) {
+            throw new Error(`pid=${pid}: on-demand fork resume requires memory32`);
+          }
+          lexicalEntry = start;
+          // The generator is loaded on the first resume and kept: later
+          // forks of this process reuse its parse of the program.
+          let generator: ForkResumeGenerator | undefined;
+          replayEntry = () => {
+            generator ??= ForkResumeGenerator.load(
+              initData.forkResume,
+              new Uint8Array(programBytes),
+              `pid=${pid}`,
+            );
+            const frames = processContinuation.takeOnDemandFrames();
+            const label = `pid=${pid}: fork resume`;
+            const size = Math.ceil((frames.length * 4) / WASM_PAGE_SIZE) * WASM_PAGE_SIZE;
+            const frameArray = continuationMmap(
+              memory,
+              channelOffset,
+              size,
+              `${label} frames`,
+              grouped?.wait32,
+            );
+            let released = false;
+            const release = () => {
+              if (released) return;
+              released = true;
+              continuationMunmap(memory, channelOffset, frameArray, size, `${label} frames`, grouped?.wait32);
+            };
+            try {
+              resumeOnDemand({
+                label,
+                generator,
+                program: instance,
+                memory,
+                frames,
+                frameArray,
+                leaf: () => {
+                  // Every continuation has read its payload by now.
+                  release();
+                  return kernelImports.kernel_fork(Number(forkMode));
+                },
+              });
+            } finally {
+              // A failure before the leaf, such as a generator error.
+              release();
+            }
           };
         } else {
           lexicalEntry = start;

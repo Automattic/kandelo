@@ -556,6 +556,25 @@ export class LinkedForkContinuation {
     return this.asGuestPtr(payload);
   }
 
+  /**
+   * Validate and consume the next committed frame without knowing its size
+   * in advance, for on-demand resume: generated code, not a replay import,
+   * reads the payload. Returns the payload address.
+   */
+  takeFrameForResume(): number {
+    const node = this.replayNode;
+    if (this.root === 0 || node === 0 || this.replayOwnership !== "owned") {
+      throw new Error(`${this.label}: no owned linked frame is left to resume`);
+    }
+    const size = this.readPtr(node + 8 + this.format.ptrWidth);
+    return this.fromGuestPtr(this.nextFrame(this.asGuestPtr(size)));
+  }
+
+  /** Whether committed frames remain to replay or resume. */
+  hasFramesToResume(): boolean {
+    return this.replayNode !== 0;
+  }
+
   private validateNextFrame(expected: number): ValidatedReplayNode {
     const node = this.replayNode;
     if (this.root === 0 || node === 0 || this.replayOwnership === null) {

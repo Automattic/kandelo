@@ -1,0 +1,99 @@
+/**
+ * On-demand fork resume, end to end: the coverage fixtures for main-thread
+ * fork, built with `wasm-fork-instrument --resume on-demand`, run through
+ * the kernel's resume generator instead of in-body replay.
+ *
+ * The fixtures are fork-instrument-coverage's P-* cases that fork from the
+ * main thread (a child and its parent resuming, a fork from inside generated
+ * code, a deep continuation) and a fork the kernel refuses after the frames
+ * were saved. P-11's frame-storage failure is not here: in on-demand mode it
+ * traps until phase 4 adds its landing.
+ * See docs/plans/2026-12-18-on-demand-fork-resume-design.md, phase 3.
+ */
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { forkResumesOnDemand } from "../src/dylink";
+import { runCentralizedProgram } from "./centralized-test-helper";
+import { compileSdkFixture } from "./support/compile-sdk-fixture";
+
+const ON_DEMAND = ["--resume", "on-demand", "--post-optimize", "none"];
+const BUILD_TIMEOUT_MS = 120_000;
+
+interface Case {
+  readonly name: string;
+  readonly source: string | URL;
+  readonly contains: readonly string[];
+  readonly maxProcessMemoryBytes?: number;
+}
+
+const cases: readonly Case[] = [
+  {
+    name: "P-01 child and parent resume",
+    source: "p_01_fork_main_thread.c",
+    contains: ["PRE_FORK", "CHILD: pid=", "PARENT: child=", "PASS: P-01"],
+  },
+  {
+    name: "P-03 child inherits a locked mutex",
+    source: "p_03_fork_holding_mutex.c",
+    contains: ["LOCKED", "PRE_FORK", "CHILD: trylock=EBUSY", "CHILD: unlocked", "PASS: P-03"],
+  },
+  {
+    name: "P-07 a resumed child forks again from generated code",
+    source: "p_07_recursive_fork.c",
+    contains: [
+      "PARENT: pre-fork-1",
+      "CHILD: pre-fork-2",
+      "GRANDCHILD: ok",
+      "CHILD: child=",
+      "PARENT: child=",
+      "PASS: P-07",
+    ],
+  },
+  {
+    name: "P-10 a deep linked continuation",
+    source: "p_10_deep_linked_continuation.c",
+    contains: ["PRE_DEEP_FORK", "DEEP_CHILD: ok", "DEEP_PARENT: child=", "PASS: P-10"],
+  },
+  {
+    name: "a fork the kernel refuses resumes the parent with errno",
+    source: new URL("./fixtures/fork-refused-resume.c", import.meta.url),
+    contains: ["REFUSED: ", "saved=42", "RECOVERED", "PASS"],
+    // A few of the fixture's 64 MiB copies fill it.
+    maxProcessMemoryBytes: 400 * 1024 * 1024,
+  },
+];
+
+// Replay runs the same fixtures as the baseline: a case that fails there is
+// a fixture problem, not an on-demand one.
+const modes = [
+  { mode: "replay", args: [] as string[] },
+  { mode: "on-demand", args: ON_DEMAND },
+] as const;
+
+describe.each(modes)("$mode fork resume", ({ mode, args }) => {
+  it.each(cases)("$name", async ({ source, contains, maxProcessMemoryBytes }) => {
+    const url = typeof source === "string"
+      ? new URL(`../../programs/${source}`, import.meta.url)
+      : source;
+    const fixture = compileSdkFixture(
+      url,
+      [],
+      { forkInstrument: true, forkInstrumentArgs: args, timeout: BUILD_TIMEOUT_MS },
+    );
+    try {
+      const bytes = readFileSync(fixture.programPath);
+      expect(forkResumesOnDemand(new WebAssembly.Module(bytes))).toBe(mode === "on-demand");
+      const result = await runCentralizedProgram({
+        programPath: fixture.programPath,
+        argv: ["fork-on-demand"],
+        timeout: 20_000,
+        useDefaultRootfs: false,
+        maxProcessMemoryBytes,
+      });
+      expect(result.exitCode, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`).toBe(0);
+      for (const fragment of contains) expect(result.stdout).toContain(fragment);
+    } finally {
+      fixture.cleanup();
+    }
+  }, BUILD_TIMEOUT_MS + 30_000);
+});

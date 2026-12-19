@@ -8,6 +8,8 @@ export { stampFixtureAbiContract };
 
 interface FixtureOptions {
   forkInstrument?: boolean;
+  /** Extra wasm-fork-instrument arguments, such as `--resume on-demand`. */
+  forkInstrumentArgs?: string[];
   arch?: "wasm32" | "wasm64";
   timeout?: number;
 }
@@ -28,7 +30,7 @@ function makeFixtureScratch(): string {
 /** Build and stamp a test-owned guest using the current SDK and ABI contract. */
 export function compileSdkFixture(
   source: URL, linkArgs: string[] = [],
-  { forkInstrument = false, arch = "wasm32", timeout }: FixtureOptions = {},
+  { forkInstrument = false, forkInstrumentArgs = [], arch = "wasm32", timeout }: FixtureOptions = {},
 ) {
   const scratch = makeFixtureScratch();
   const cleanup = () => rmSync(scratch, { recursive: true, force: true });
@@ -40,6 +42,7 @@ export function compileSdkFixture(
     ], { cwd: root, stdio: "pipe", timeout });
     if (forkInstrument) execFileSync("bash", [
       join(root, "scripts/run-wasm-fork-instrument.sh"), linked, "-o", programPath,
+      ...forkInstrumentArgs,
     ], { cwd: root, stdio: "pipe", timeout });
     stampFixtureAbiContract(programPath);
     return { programPath, cleanup };

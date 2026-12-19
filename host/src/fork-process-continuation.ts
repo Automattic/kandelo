@@ -36,6 +36,7 @@ import type {
   DecodedSegmentedForkReferenceTransaction,
 } from "./fork-reference-segments";
 import { processDataView, processMemoryByteLength, type ProcessMemorySource } from "./process-memory-views";
+import type { ForkResumeFrame } from "./fork-on-demand-resume";
 
 const WPK_FORK_NORMAL = 0;
 const WPK_FORK_UNWINDING = 1;
@@ -88,6 +89,13 @@ export interface ForkProcessActivationBinding {
   readonly publishProcessLaunchRoot?: (address: number) => void;
   /** Read the copied or borrowed process launch root after instantiation. */
   readonly readProcessLaunchRoot?: () => number;
+  /**
+   * The activation was instrumented for on-demand resume: it has no in-body
+   * replay, and the host resumes its frames through generated code
+   * (host/src/fork-on-demand-resume.ts). Its rewind control only restores
+   * the fork-time globals.
+   */
+  readonly resumesOnDemand?: boolean;
 }
 
 interface CompleteForkProcessActivation extends ForkProcessActivationBinding {
@@ -633,6 +641,12 @@ export class ForkProcessContinuationCoordinator {
       this.registry.restoreModuleState();
       for (const activation of this.activeActivations()) {
         activation.continuation.beginAbortReplay(errno);
+        if (activation.resumesOnDemand) {
+          // The leaf returns the errno; resume itself is the same as after
+          // a successful fork.
+          this.restoreOnDemandActivation(activation);
+          continue;
+        }
         invokeForkContinuationBegin(
           requireExportFunction(activation, "wpk_fork_abort_begin"),
           activation.root,
@@ -713,6 +727,69 @@ export class ForkProcessContinuationCoordinator {
 
   phaseName(): ProcessContinuationPhase {
     return this.phase;
+  }
+
+  /** Whether the continuation being resumed belongs to on-demand activations. */
+  resumesOnDemand(): boolean {
+    const active = this.activeActivations();
+    return active.length > 0 && active.every((activation) => activation.resumesOnDemand);
+  }
+
+  /**
+   * Take the saved stack of an on-demand continuation, outermost frame
+   * first, for the host to resume through generated code. Consumes every
+   * frame and its replay event, as replay's frame imports would.
+   *
+   * Only the main program's frames are supported: a stack that crosses a
+   * side module needs one generator per module (phase 4 of the design).
+   */
+  takeOnDemandFrames(): ForkResumeFrame[] {
+    if (
+      this.phase !== "parent-replay"
+      && this.phase !== "child-replay"
+      && this.phase !== "abort-replay"
+    ) {
+      throw new Error(
+        `${this.label}: on-demand frames requested while process continuation is ${this.phase}`,
+      );
+    }
+    if (this.replayOwnership !== "owned") {
+      throw new Error(`${this.label}: on-demand resume of a borrowed continuation is not supported`);
+    }
+    const active = this.activeActivations();
+    const main = active[0];
+    if (active.length !== 1 || main?.activationId !== 0 || !main.resumesOnDemand) {
+      throw new Error(
+        `${this.label}: on-demand resume supports only main-program frames, `
+        + `not activations ${active.map(({ activationId }) => activationId).join(", ")}`,
+      );
+    }
+    const continuation = main.continuation;
+    const frames: ForkResumeFrame[] = [];
+    while (continuation.hasFramesToResume()) {
+      const event = this.requireSelectedEvent(0, "resume");
+      const payload = continuation.takeFrameForResume();
+      const ordinal = this.readFunctionOrdinal(payload, continuation, "resumed");
+      if (ordinal !== event.functionOrdinal) {
+        throw new Error(
+          `${this.label}: resume selected 0:${event.functionOrdinal}, `
+          + `but the frame belongs to 0:${ordinal}`,
+        );
+      }
+      this.events.consume(0, ordinal);
+      frames.push({
+        payload,
+        ordinal,
+        call: processDataView(this.memory).getUint32(payload + 4, true),
+      });
+    }
+    if (this.events.peek() !== null) {
+      throw new Error(`${this.label}: replay events remain after the last on-demand frame`);
+    }
+    if (frames.length === 0) {
+      throw new Error(`${this.label}: on-demand continuation has no frames`);
+    }
+    return frames;
   }
 
   /**
@@ -819,6 +896,10 @@ export class ForkProcessContinuationCoordinator {
   ): void {
     for (const activation of this.activeActivations()) {
       if (beginContinuation) activation.continuation.beginReplay();
+      if (activation.resumesOnDemand) {
+        this.restoreOnDemandActivation(activation);
+        continue;
+      }
       invokeForkContinuationBegin(
         requireExportFunction(activation, "wpk_fork_rewind_begin"),
         activation.replayRoot,
@@ -829,6 +910,22 @@ export class ForkProcessContinuationCoordinator {
     }
   }
 
+  /**
+   * Restore an on-demand activation's fork-time globals and leave it in the
+   * normal state: generated code, which runs as ordinary calls, does the rest.
+   */
+  private restoreOnDemandActivation(activation: CompleteForkProcessActivation): void {
+    invokeForkContinuationBegin(
+      requireExportFunction(activation, "wpk_fork_rewind_begin"),
+      activation.replayRoot,
+      activation.continuation.format.ptrWidth,
+      `${this.label}: activation ${activation.activationId} global restore`,
+    );
+    this.requireActivationState(activation, WPK_FORK_REWINDING, "restore globals");
+    requireExportFunction(activation, "wpk_fork_rewind_end")();
+    this.requireActivationState(activation, WPK_FORK_NORMAL, "restore globals");
+  }
+
   private finishTransaction(abortReplay: boolean): void {
     let failure: unknown;
     const borrowed = this.replayOwnership === "borrowed";
@@ -836,6 +933,15 @@ export class ForkProcessContinuationCoordinator {
       throw new Error(`${this.label}: borrowed child cannot own abort replay`);
     }
     for (const activation of this.activeActivations()) {
+      if (activation.resumesOnDemand) {
+        // Restored and left normal before generated code ran.
+        try {
+          this.requireActivationState(activation, WPK_FORK_NORMAL, "finish resume");
+        } catch (error) {
+          failure ??= error;
+        }
+        continue;
+      }
       try {
         requireExportFunction(
           activation,

@@ -1,0 +1,133 @@
+/**
+ * On-demand fork resume in the browser host: the fixtures and cases of
+ * host/test/fork-on-demand-resume.test.ts, run in both instrumentation
+ * modes. Replay is the baseline, so a case that fails there is a fixture
+ * problem, not an on-demand one.
+ */
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { expect, test } from "../playwright-test";
+import { resolveBinary } from "../../../host/src/binary-resolver";
+import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
+import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
+
+const ON_DEMAND = ["--resume", "on-demand", "--post-optimize", "none"];
+const BUILD_TIMEOUT_MS = 120_000;
+
+interface Case {
+  readonly name: string;
+  readonly source: URL;
+  readonly contains: readonly string[];
+  readonly maxProcessMemoryBytes?: number;
+  /**
+   * Why the case is expected to fail on this engine and mode: a documented
+   * platform boundary, not a defect of the case.
+   */
+  readonly knownFailure?: (browserName: string, mode: string) => string | undefined;
+}
+
+const program = (name: string) => new URL(`../../../programs/${name}`, import.meta.url);
+
+const cases: readonly Case[] = [
+  {
+    name: "P-01 child and parent resume",
+    source: program("p_01_fork_main_thread.c"),
+    contains: ["PRE_FORK", "CHILD: pid=", "PARENT: child=", "PASS: P-01"],
+  },
+  {
+    name: "P-03 child inherits a locked mutex",
+    source: program("p_03_fork_holding_mutex.c"),
+    contains: ["LOCKED", "PRE_FORK", "CHILD: trylock=EBUSY", "CHILD: unlocked", "PASS: P-03"],
+  },
+  {
+    name: "P-07 a resumed child forks again from generated code",
+    source: program("p_07_recursive_fork.c"),
+    contains: ["PARENT: pre-fork-1", "CHILD: pre-fork-2", "GRANDCHILD: ok", "CHILD: child=", "PARENT: child=", "PASS: P-07"],
+  },
+  {
+    name: "P-10 a deep linked continuation",
+    source: program("p_10_deep_linked_continuation.c"),
+    contains: ["PRE_DEEP_FORK", "DEEP_CHILD: ok", "DEEP_PARENT: child=", "PASS: P-10"],
+    // 4,096 frames exceed the engine stack (docs/browser-support.md#engine-stack-depth):
+    // WebKit's in either mode, and Chromium's when resumed through generated
+    // continuations, whose V8 frames are larger. Measured edges are in
+    // docs/plans/2026-12-18-on-demand-fork-resume-design.md (Risks).
+    knownFailure: (browserName, mode) =>
+      browserName === "webkit"
+        ? "WebKit's engine stack is shallower than 4,096 frames in both modes"
+        : browserName === "chromium" && mode === "on-demand"
+          ? "Chromium resumes about 3,600 generated frames, fewer than replay"
+          : undefined,
+  },
+  {
+    name: "a fork the kernel refuses resumes the parent with errno",
+    source: new URL("../../../host/test/fixtures/fork-refused-resume.c", import.meta.url),
+    contains: ["REFUSED: ", "saved=42", "RECOVERED", "PASS"],
+    // A few of the fixture's 64 MiB copies fill it.
+    maxProcessMemoryBytes: 400 * 1024 * 1024,
+  },
+];
+
+const modes = [
+  { mode: "replay", args: [] as string[] },
+  { mode: "on-demand", args: ON_DEMAND },
+] as const;
+
+for (const { mode, args } of modes) {
+  test.describe(`${mode} fork resume`, () => {
+    test.use({ serviceWorkers: "block" });
+    for (const { name, source, contains, maxProcessMemoryBytes, knownFailure } of cases) {
+      test(name, async ({ page, baseURL, browserName }) => {
+        const reason = knownFailure?.(browserName, mode);
+        test.fail(reason !== undefined, reason);
+        test.setTimeout(BUILD_TIMEOUT_MS + 60_000);
+        const fixture = compileSdkFixture(source, [], {
+          forkInstrument: true,
+          forkInstrumentArgs: args,
+          timeout: BUILD_TIMEOUT_MS,
+        });
+        try {
+          const kernelBytes = readFileSync(resolveBinary("kernel.wasm"));
+          const image = KandeloImageFs.create();
+          image.mkdir("/bin", 0o755);
+          image.writeFile("/bin/probe", readFileSync(fixture.programPath), 0o755);
+          const imageBytes = await image.saveImage();
+          await page.route("**/__fork_kernel", (route) => route.fulfill({ body: kernelBytes }));
+          await page.route("**/__fork_image", (route) => route.fulfill({ body: Buffer.from(imageBytes) }));
+          const errors: string[] = [];
+          page.on("pageerror", (error) => errors.push(error.message));
+          await page.goto(new URL("/trap-signal-test.html", baseURL).href);
+          const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+          const result = await page.evaluate(async ({ url, maxProcessMemoryBytes }) => {
+            const { BrowserKernel } = await import(/* @vite-ignore */ url);
+            const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
+            const kernel = new BrowserKernel({
+              kernelOwnedFs: true,
+              ...(maxProcessMemoryBytes === undefined ? {} : { maxProcessMemoryBytes }),
+              onStdout: (data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
+              onStderr: (data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
+              onHostDiagnostic: (value: unknown) => state.diagnostics.push(value),
+            });
+            await kernel.initFromImage({
+              kernelWasm: await (await fetch("/__fork_kernel")).arrayBuffer(),
+              vfsImage: new Uint8Array(await (await fetch("/__fork_image")).arrayBuffer()),
+            });
+            const child = await kernel.spawnFromVfs("/bin/probe", ["probe"], { uid: 1000, gid: 1000 });
+            const status = await child.exit;
+            await kernel.terminateProcess(child.pid, 0);
+            return { ...state, status };
+          }, { url: new URL(`/@fs${module}`, baseURL).href, maxProcessMemoryBytes });
+          expect(errors).toEqual([]);
+          expect(
+            result.status,
+            `stdout:\n${result.stdout}\nstderr:\n${result.stderr}\n`
+              + `diagnostics:\n${JSON.stringify(result.diagnostics, null, 2)}`,
+          ).toBe(0);
+          for (const fragment of contains) expect(result.stdout).toContain(fragment);
+        } finally {
+          fixture.cleanup();
+        }
+      });
+    }
+  });
+}

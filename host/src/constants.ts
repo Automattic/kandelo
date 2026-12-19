@@ -15,6 +15,7 @@ import {
   WPK_FORK_CAPABILITIES_SECTION,
   WPK_FORK_CAPABILITIES_VERSION,
   WPK_FORK_CAP_KNOWN_MASK,
+  WPK_FORK_CAP_ON_DEMAND_RESUME,
   WPK_FORK_CAP_REQUIRED_FLAGS,
   WPK_FORK_EXCEPTION_CODEC_HEADER_SIZE,
   WPK_FORK_EXCEPTION_CODEC_SECTION,
@@ -637,6 +638,17 @@ function readName(src: Uint8Array, pos: number): [string, number] {
  */
 export const WPK_FORK_EXPORTS = WPK_FORK_REQUIRED_EXPORTS.map(({ name }) => name);
 
+/**
+ * The fork capability flags these hosts accept: the base ABI's flags and
+ * on-demand resume.
+ *
+ * WHY on-demand resume is outside `WPK_FORK_CAP_KNOWN_MASK`: that mask is
+ * part of the program ABI snapshot, and hosts that cannot resume such a
+ * program must reject it as carrying an unknown flag. These hosts resume it
+ * through the kernel's generator (host/src/fork-on-demand-resume.ts).
+ */
+export const HOST_FORK_CAP_ACCEPTED_MASK = WPK_FORK_CAP_KNOWN_MASK | WPK_FORK_CAP_ON_DEMAND_RESUME;
+
 export interface WasmFunctionSignature {
   readonly params: readonly number[];
   readonly results: readonly number[];
@@ -1164,7 +1176,7 @@ function validateForkCapabilities(sections: Uint8Array[]): string[] {
     ];
   }
   const flags = capability[1]!;
-  if ((flags & ~WPK_FORK_CAP_KNOWN_MASK) !== 0) {
+  if ((flags & ~HOST_FORK_CAP_ACCEPTED_MASK) !== 0) {
     return [
       `${WPK_FORK_CAPABILITIES_SECTION} has unknown flags 0x${flags.toString(16)}`,
     ];

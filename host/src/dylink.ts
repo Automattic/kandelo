@@ -33,13 +33,14 @@ import {
   WPK_FORK_CAPABILITIES_VERSION,
   WPK_FORK_CAP_ACTIVATION_STATE_SAFE,
   WPK_FORK_CAP_DYLINK_MAIN,
-  WPK_FORK_CAP_KNOWN_MASK,
+  WPK_FORK_CAP_ON_DEMAND_RESUME,
   WPK_FORK_CAP_SIDE_ENTRY,
   WPK_FORK_REQUIRED_EXPORTS,
 } from "./generated/abi";
 import {
   describeWasmForkArtifactContractFailures,
   extractAbiVersion,
+  HOST_FORK_CAP_ACCEPTED_MASK,
   readWasmFunctionImports,
   type WasmFunctionImportType,
   WPK_FORK_CORE_FRAME_IMPORT_NAMES,
@@ -222,7 +223,6 @@ export const FORK_CAPABILITIES_VERSION = WPK_FORK_CAPABILITIES_VERSION;
 export const FORK_CAP_SIDE_ENTRY = WPK_FORK_CAP_SIDE_ENTRY;
 export const FORK_CAP_DYLINK_MAIN = WPK_FORK_CAP_DYLINK_MAIN;
 export const FORK_CAP_ACTIVATION_STATE_SAFE = WPK_FORK_CAP_ACTIVATION_STATE_SAFE;
-const FORK_CAP_KNOWN_MASK = WPK_FORK_CAP_KNOWN_MASK;
 export const FORK_CAPABILITIES_REQUIRED_ABI = 17;
 
 export interface ForkInstrumentCapabilityClaim {
@@ -250,7 +250,7 @@ export function readForkInstrumentCapabilityClaim(
         `expected ${FORK_CAPABILITIES_VERSION}`,
     );
   }
-  if ((data[1]! & ~FORK_CAP_KNOWN_MASK) !== 0) {
+  if ((data[1]! & ~HOST_FORK_CAP_ACCEPTED_MASK) !== 0) {
     throw new Error(`unknown fork-instrument capability flags 0x${data[1]!.toString(16)}`);
   }
   return { present: true, flags: data[1]! };
@@ -259,6 +259,14 @@ export function readForkInstrumentCapabilityClaim(
 /** Return just the validated flags for callers that do not need presence. */
 export function readForkInstrumentCapabilities(module: WebAssembly.Module): number {
   return readForkInstrumentCapabilityClaim(module).flags;
+}
+
+/**
+ * Whether the artifact resumes saved frames through generated code rather
+ * than in-body replay (`wasm-fork-instrument --resume on-demand`).
+ */
+export function forkResumesOnDemand(module: WebAssembly.Module): boolean {
+  return (readForkInstrumentCapabilities(module) & WPK_FORK_CAP_ON_DEMAND_RESUME) !== 0;
 }
 
 /**

@@ -2147,9 +2147,22 @@ names exact offsets in the instrumented code, so the mode runs no
 post-optimizer and refuses any `--post-optimize` level other than `none`. It
 does not yet support the SDK's guest-local continuations, fork sinks or
 legacy exception handling on the fork path, and a frame-storage failure
-traps. No package or host uses it yet: the capability bit is outside
-`WPK_FORK_CAP_KNOWN_MASK`, so hosts and package admission reject such a
-program as carrying an unknown flag. See the
+traps.
+
+The kernel carries the generator as a Wasm module (host adapter 62). After
+a fork, the process Worker hands it the program bytes, which it keeps for
+the process's lifetime, and the saved frames, outermost first. It compiles
+the module the generator returns, links its continuations into a resume
+table and calls the outermost. The innermost calls a leaf that returns the
+fork result, in the child, in the parent and after a failed fork alike
+(`host/src/fork-on-demand-resume.ts`). The host supports main-program
+stacks on the main thread; a sink-rooted, fork-from-thread, vfork-borrowed
+or side-module stack fails loudly.
+
+The capability bit stays outside `WPK_FORK_CAP_KNOWN_MASK`, whose value is
+part of the program digest: hosts accept it separately
+(`HOST_FORK_CAP_ACCEPTED_MASK`), and package admission still rejects it as
+an unknown flag, so no package uses the mode yet. See the
 [design](plans/2026-12-18-on-demand-fork-resume-design.md).
 
 Package installation determines side-module roles from the exact Wasm

@@ -245,6 +245,15 @@ instantiate, table writes, the worker gate.
 A forked child starts with the parent's cache: `WebAssembly.Module` objects
 can be sent to the child worker with the fork launch.
 
+Phase 3 status: the kernel embeds the generator module
+(`crates/kernel/build/fork_resume.rs`, host adapter 62), the host compiles
+it at kernel init and sends it with each process launch, and the Worker
+instantiates it on a private memory at its first resume. Until the flip the
+frames still come from the TypeScript coordinator's linked chain and
+journal (`takeOnDemandFrames`), and the leaf is the existing replay branch
+of `kernel_fork`, so the child's commit gate is unchanged. Nothing is
+cached yet: each resume generates and compiles a module for its own stack.
+
 ### Code lifetime
 
 A cached continuation module is kept while any stack might call it and
@@ -259,16 +268,20 @@ frames too, so nothing generated is pinned beyond the current stack.
 Until the flip the on-demand mode is additive: replay artifacts are
 unchanged, and the new capability bit, resume-map format and export names
 are new constants in `crates/program-abi`. The capability bit stays outside
-`WPK_FORK_CAP_KNOWN_MASK`, so today's hosts and package admission reject an
-on-demand program as carrying an unknown flag instead of loading one they
-cannot resume. Until hosts accept the bit, only the instrumenter and the
-generator, built from the same tree, read the resume map. So the snapshot
-does not record it yet: recording it would change the program-contract
-digest and invalidate every built program for a format no host reads and
-the campaign may still change. Phase 3 adds the bit to the mask
-and records the capability, the resume map and the export and import
-names in `abi/snapshot.json`, which changes the digest and rebuilds every
-package. The flip is program-visible: removed exports and imports (replay
+`WPK_FORK_CAP_KNOWN_MASK`, whose value is part of the program-contract
+digest: adding it would invalidate every built program. Package admission
+still rejects it as an unknown flag. Since phase 3 the hosts accept it
+through a separate `HOST_FORK_CAP_ACCEPTED_MASK`, and the generator they
+run is the one the kernel embeds, built from the same tree as the
+instrumenter. The snapshot records the kernel exports that carry the
+generator. The kernel build checks the generator's interface (its exports,
+memory limits and `WPK_FORK_RESUME_MODULE_VERSION`). Neither records the
+resume map, which only the instrumenter and generator read and which the
+campaign may still change. Open question for
+the maintainer: whether on-demand programs should instead declare a
+program extension outside the digest, or the snapshot should record the
+bit and the map now at the cost of a world rebuild. The flip is
+program-visible: removed exports and imports (replay
 controls, resume catalog and table, peek and next imports), the entity and
 function-table exports, a single resume control, the generated-module import
 contract, the new custom section, and the landing protocol. It needs an
@@ -339,3 +352,27 @@ mode switch.
   report the net change per package (expected a large net reduction).
 - Generator memory: workers keep program bytes for generation. A later
   step can read function bodies on demand from the executable instead.
+  The generator's own memory declares a maximum sized from the program
+  (about 100 MB for CPython); WebKit charges a declared maximum at
+  construction, so this must be measured and budgeted in
+  `host/src/runtime-memory-profile.ts` before packages use the mode.
+- Engine stack depth. A resumed stack runs as generated continuations, not
+  the program's own frames, so the depth an engine can resume changes.
+  Measured 2026-12-18 with a one-local recursive function forking at depth
+  N (child and parent must both finish):
+
+  | Engine | Replay | On demand |
+  |---|---|---|
+  | Chromium | passes 4,096 (not bounded above) | passes 3,584, fails 3,712 |
+  | Firefox | passes 4,096 | passes 4,096 |
+  | WebKit | passes 384, fails 512 | passes 896; at 1,024 the child fails |
+
+  WebKit gains because the capture-only body is smaller than the replay
+  body. Chromium loses at least 12%: V8 gives the generated continuation,
+  which takes the frame array and depth as parameters and calls through
+  the resume table, a larger frame than the program's own function. Shrink
+  the continuation's frame (for example, keep the depth in a global) and
+  re-measure before the flip. Both are the documented
+  [engine stack depth](../browser-support.md#engine-stack-depth) boundary,
+  which P-10 (4,096 frames) crosses on WebKit in both modes and on
+  Chromium on demand.
