@@ -3,7 +3,8 @@
 Review baseline: `6d5ebb19b24572480edebd5dc355dfca36ae63c6`.
 This is the adaptation review for the develop/daily-promotion policy proposed
 in [PR #1689](https://github.com/Automattic/kandelo/pull/1689).
-Replacement daily automation is not implemented or enabled by this review.
+This review records the transition decisions at that baseline. For the
+daily workflow and rollout, see [Development and daily promotion](development-workflow.md#daily-validation-and-promotion).
 
 ## Disabled execution entry points
 
