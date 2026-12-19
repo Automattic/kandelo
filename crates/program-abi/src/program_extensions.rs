@@ -864,11 +864,14 @@ pub mod fork_resume_v1 {
     pub const FRAME_RESERVE: &str = "__kandelo_fork_frame_reserve_v1";
     /// `(payload: i32) -> ()`. Commit the frame reserved at `payload`.
     pub const FRAME_COMMIT: &str = "__kandelo_fork_frame_commit_v1";
-    /// `() -> ()`. End a capture whose storage ran out at the frame just
-    /// committed: the host turns it into a failed fork and puts, in slot 0 of
-    /// the table the program exports as `IN_PLACE_TABLE`, a function `() ->
-    /// R` (R being the committing function's results) that resumes that
-    /// frame and every frame below it, with the fork returning `-ENOMEM`.
+    /// `() -> ()`. End the capture at the frame just committed. Either its
+    /// storage ran out there, and the host turns the capture into a failed
+    /// fork, or the frame is a fork sink (a boundary in
+    /// `kandelo.wpk_fork.boundaries`, whose callers never unwind), and the
+    /// host forks. Then it puts, in slot 0 of the table the program exports
+    /// as `IN_PLACE_TABLE`, a function `() -> R` (R being the committing
+    /// function's results) that resumes that frame and every frame below it,
+    /// with the fork returning its result (`-ENOMEM` when storage ran out).
     /// The frame calls it through `call_indirect` and returns its results.
     pub const RESUME_IN_PLACE: &str = "__kandelo_fork_resume_in_place_v1";
     /// A funcref table of at least one slot.

@@ -156,7 +156,16 @@ pub(super) fn plan<'a>(
                 .index(ordinal)
                 .context("native pipeline boundary import disappeared")
         })
-        .transpose()?;
+        .transpose()?
+        // An on-demand sink saves its frame and calls the in-place resume
+        // import, which forks and hands back the generated continuation of
+        // the sink and the frames below it.
+        .or_else(|| {
+            options
+                .on_demand
+                .then(|| runtime.indices().resume_in_place)
+                .flatten()
+        });
     let activations = NativeActivations::plan(
         scan,
         &mut runtime,
@@ -243,6 +252,7 @@ pub(super) fn plan<'a>(
         scan,
         &mut runtime,
         &options.boundaries,
+        options.on_demand,
         &activations,
         &mut module,
         &mut cursor,

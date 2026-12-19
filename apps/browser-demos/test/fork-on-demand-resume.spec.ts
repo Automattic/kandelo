@@ -113,6 +113,11 @@ const cases: readonly Case[] = [
         ? "WebKit's engine stack is shallower than 4,096 frames in both modes"
         : undefined,
   },
+  {
+    name: "fork sinks resume in place, and a sink-rooted child forks again",
+    source: new URL("../../../host/test/fixtures/fork-sink.c", import.meta.url),
+    contains: ["PRE_FORK", "SINK 1: 111", "SINK 2: 130", "SINK 3: 119", "VFORK_SINK: 158", "PASS"],
+  },
 ];
 
 const modes = [

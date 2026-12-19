@@ -878,7 +878,10 @@ pub mod abi {
     /// capture, forks, and begins parent replay before it returns. Such a
     /// module also exports `wpk_fork_resume_sink(sig_index)`, the child entry
     /// for a continuation rooted at a boundary, and lists its boundary
-    /// functions in `kandelo.wpk_fork.boundaries`.
+    /// functions in `kandelo.wpk_fork.boundaries`. An on-demand program's
+    /// sinks call `kandelo.fork-resume.v1`'s in-place import instead; it has
+    /// neither the import nor the entry, and its boundary records carry the
+    /// entry case `u32::MAX`.
     pub const WPK_FORK_BOUNDARY_IMPORT: &str = "__wpk_fork_boundary";
     pub const WPK_FORK_RESUME_SINK_EXPORT: &str = "wpk_fork_resume_sink";
     pub const WPK_FORK_BOUNDARIES_SECTION: &str = "kandelo.wpk_fork.boundaries";

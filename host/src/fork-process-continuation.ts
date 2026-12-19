@@ -752,6 +752,16 @@ export class ForkProcessContinuationCoordinator {
   }
 
   /**
+   * Whether the current capture's frame storage ran out, so the frame that
+   * took the room kept for it ends the capture as a failed fork. Otherwise a
+   * frame that ends an on-demand capture in place is a sink.
+   */
+  captureStorageExhausted(): boolean {
+    this.requirePhase("capture", "check capture storage");
+    return this.orderedActivations()[0]?.continuation.storageExhaustion() != null;
+  }
+
+  /**
    * End an on-demand capture whose frame storage ran out at the frame just
    * committed, the one calling the in-place resume import, as a failed fork.
    * Unlike replay's capture abort nothing unwinds further: the host resumes

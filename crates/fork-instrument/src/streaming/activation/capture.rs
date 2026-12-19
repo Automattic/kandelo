@@ -406,8 +406,8 @@ where
     );
     if emission.on_demand {
         ensure!(
-            emission.boundary.is_none(),
-            "on-demand activations have no sink boundary"
+            emission.boundary.is_none() || emission.boundary == runtime.resume_in_place,
+            "an on-demand sink ends the capture through the in-place resume import"
         );
         ensure!(
             emission.in_place_type.is_some()
@@ -523,24 +523,33 @@ where
     output.instruction(&Instruction::End);
     save_frame(plan, emission, &mut output, limits.output_bytes)?;
     if let (true, Some(ty)) = (emission.on_demand, emission.in_place_type) {
-        // Storage ran out at this frame, the capture's last: resume it and
-        // the frames below it in place, where the fork returns -ENOMEM, and
-        // return what this function returns. The host ends the capture and
-        // puts the entry in the in-place table; calling it from here keeps
-        // a JavaScript frame off the stack. Labels: restart 0, outer try 1,
-        // escaping exception 2, normal exit 3, plus this `if`.
-        output.instruction(&Instruction::GlobalGet(runtime.in_place_global.unwrap()));
-        output.instruction(&Instruction::If(BlockType::Empty));
+        // The capture ends at this frame when storage ran out here, or always
+        // at a sink, whose callers never unwind. Resume this frame and the
+        // frames below it in place, where the fork returns its result (the
+        // child's pid, or -ENOMEM when storage ran out), and return what this
+        // function returns. The host ends the capture and puts the entry in
+        // the in-place table; calling it from here keeps a JavaScript frame
+        // off the stack. Labels: restart 0, outer try 1, escaping exception
+        // 2, normal exit 3, plus the `if` outside a sink.
+        let sink = emission.boundary.is_some();
+        if !sink {
+            output.instruction(&Instruction::GlobalGet(runtime.in_place_global.unwrap()));
+            output.instruction(&Instruction::If(BlockType::Empty));
+        }
         output.instruction(&Instruction::Call(runtime.resume_in_place.unwrap()));
         output.instruction(&Instruction::I32Const(0));
         output.instruction(&Instruction::CallIndirect {
             type_index: ty,
             table_index: runtime.resume_table,
         });
-        output.instruction(&Instruction::Br(4));
-        output.instruction(&Instruction::End);
+        output.instruction(&Instruction::Br(if sink { 3 } else { 4 }));
+        if !sink {
+            output.instruction(&Instruction::End);
+        }
     }
-    if let Some(boundary) = emission.boundary {
+    if emission.on_demand && emission.boundary.is_some() {
+        // The sink returned above.
+    } else if let Some(boundary) = emission.boundary {
         if let Some(combined) = runtime.combined {
             // A sink boundary ends only a fork capture; a local capture
             // saves the frame like any other and continues. Analysis keeps

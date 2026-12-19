@@ -236,7 +236,7 @@ the child after it has posted its readiness and passed the commit gate
 | Parent after fork | unwinds fully and replays | same path; leaf returns the pid |
 | `fork()` fails | abort replay (state 3) | same path; leaf returns `-errno` |
 | Frame storage fails mid-unwind | the live frame restarts its loop and replays committed frames | the frame that takes the room kept for it saves itself, resumes itself and the frames below it in place and returns; leaf returns `-ENOMEM` |
-| Fork sink | the sink commits its frame, calls the boundary, replays itself | the sink's landing calls the boundary, which forks and resumes the frames below in place |
+| Fork sink | the sink commits its frame, calls the boundary, replays itself | the sink commits its frame and calls the in-place import, which forks; it resumes itself and the frames below in place and returns. A sink-rooted child starts at the sink's continuation |
 | Fork inside a catch | frame records the catch arm; replay rethrows into the handler | the call site is ordinary code inside the handler; the `exnref` local is restored like any reference. Legacy `try`/`catch` on the fork path is translated to `try_table` first |
 | Fork from a pthread | child entered through `wpk_fork_resume_thread` | the thread start function is frame 0; the host treats its return as today |
 | Borrowed vfork | child replays the parent's nodes without consuming them | continuations only read payloads, so the child resumes from the parent's frames and the parent resumes later from the same frames |

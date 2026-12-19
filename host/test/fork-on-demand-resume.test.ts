@@ -10,12 +10,15 @@
  * its start routine, a fork the kernel refuses after the frames were
  * saved, and P-11, whose frame storage runs out mid-capture: on demand the
  * frame it runs out at saves itself into the room kept for it and resumes
- * in place, and the fork returns ENOMEM.
+ * in place, and the fork returns ENOMEM. Last, fork sinks: the sink saves
+ * itself and resumes itself and the frames below it in place after the fork,
+ * and a child starts at the sink's frame.
  * See docs/plans/2026-12-18-on-demand-fork-resume-design.md.
  */
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { forkResumesOnDemand } from "../src/dylink";
+import { WPK_FORK_BOUNDARIES_SECTION } from "../src/generated/abi";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
@@ -28,6 +31,8 @@ interface Case {
   readonly contains: readonly string[];
   readonly maxProcessMemoryBytes?: number;
   readonly maxPages?: number;
+  /** The instrumenter must plan fork sinks (boundaries) for the fixture. */
+  readonly sinks?: boolean;
 }
 
 const cases: readonly Case[] = [
@@ -107,6 +112,12 @@ const cases: readonly Case[] = [
     // The fixture fills its address space; keep that small.
     maxPages: 384,
   },
+  {
+    name: "fork sinks resume in place, and a sink-rooted child forks again",
+    source: new URL("./fixtures/fork-sink.c", import.meta.url),
+    contains: ["PRE_FORK", "SINK 1: 111", "SINK 2: 130", "SINK 3: 119", "VFORK_SINK: 158", "PASS"],
+    sinks: true,
+  },
 ];
 
 // Replay runs the same fixtures as the baseline: a case that fails there is
@@ -117,7 +128,7 @@ const modes = [
 ] as const;
 
 describe.each(modes)("$mode fork resume", ({ mode, args }) => {
-  it.each(cases)("$name", async ({ source, contains, maxProcessMemoryBytes, maxPages }) => {
+  it.each(cases)("$name", async ({ source, contains, maxProcessMemoryBytes, maxPages, sinks }) => {
     const url = typeof source === "string"
       ? new URL(`../../programs/${source}`, import.meta.url)
       : source;
@@ -128,7 +139,11 @@ describe.each(modes)("$mode fork resume", ({ mode, args }) => {
     );
     try {
       const bytes = readFileSync(fixture.programPath);
-      expect(forkResumesOnDemand(new WebAssembly.Module(bytes))).toBe(mode === "on-demand");
+      const module = new WebAssembly.Module(bytes);
+      expect(forkResumesOnDemand(module)).toBe(mode === "on-demand");
+      if (sinks) {
+        expect(WebAssembly.Module.customSections(module, WPK_FORK_BOUNDARIES_SECTION)).toHaveLength(1);
+      }
       const result = await runCentralizedProgram({
         programPath: fixture.programPath,
         argv: ["fork-on-demand"],

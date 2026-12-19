@@ -16,6 +16,7 @@ impl SinkEntry {
         scan: &Scan<'_>,
         runtime: &mut NativeRuntime,
         boundaries: &BTreeSet<u32>,
+        on_demand: bool,
         activations: &NativeActivations<'_>,
         module: &mut ModuleDeclarationBuilder<'_, '_>,
         cursor: &mut Cursor,
@@ -31,7 +32,20 @@ impl SinkEntry {
         let mut by_results = BTreeMap::new();
         let mut entries = Vec::new();
         let mut remaining = budget;
-        for &function in boundaries {
+        if on_demand {
+            // WHY: an on-demand child starts at generated code for its saved
+            // frames, so there is no sink entry. The section still names the
+            // boundaries: the host must refuse a sink-rooted child whose
+            // outermost frame returns, because the frames above it were never
+            // captured. No sink entry case exists, so the case is u32::MAX.
+            for &function in boundaries {
+                let entry = activations
+                    .entry(function)
+                    .context("sink boundary lacks an activation")?;
+                entries.push((entry.ordinal, u32::MAX));
+            }
+        }
+        for &function in boundaries.iter().filter(|_| !on_demand) {
             remaining = remaining
                 .checked_sub(128)
                 .context("sink entries exceed metadata budget")?;
@@ -84,6 +98,8 @@ impl SinkEntry {
         let mut functions = Vec::new();
         let descriptor = if entries.is_empty() {
             None
+        } else if on_demand {
+            Some(Self::descriptor_bytes(&entries)?)
         } else {
             let ty = cursor
                 .ty
@@ -96,13 +112,7 @@ impl SinkEntry {
                 ExportKind::Func,
                 cursor.function,
             )?;
-            let mut data = b"KFSB\x01\0\0\0".to_vec();
-            data.extend_from_slice(&u32::try_from(entries.len())?.to_le_bytes());
-            for (ordinal, signature) in entries {
-                data.extend_from_slice(&ordinal.to_le_bytes());
-                data.extend_from_slice(&signature.to_le_bytes());
-            }
-            Some(data)
+            Some(Self::descriptor_bytes(&entries)?)
         };
         let declarations = FrozenDeclarations::new(types, functions, budget)?;
         cursor.advance(&declarations)?;
@@ -112,6 +122,17 @@ impl SinkEntry {
             descriptor,
             runtime: runtime.indices(),
         })
+    }
+    /// `kandelo.wpk_fork.boundaries`: "KFSB", u16 version 1, u16 0, u32
+    /// count, then count x (u32 activation ordinal, u32 sink entry case).
+    fn descriptor_bytes(entries: &[(u32, u32)]) -> Result<Vec<u8>> {
+        let mut data = b"KFSB\x01\0\0\0".to_vec();
+        data.extend_from_slice(&u32::try_from(entries.len())?.to_le_bytes());
+        for (ordinal, signature) in entries {
+            data.extend_from_slice(&ordinal.to_le_bytes());
+            data.extend_from_slice(&signature.to_le_bytes());
+        }
+        Ok(data)
     }
     pub fn declarations(&self) -> &FrozenDeclarations {
         &self.declarations

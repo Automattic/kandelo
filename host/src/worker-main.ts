@@ -438,11 +438,14 @@ function resumeOnDemandInWorker(options: {
 }
 
 /**
- * The `kandelo.fork-resume.v1` in-place resume import: the frame just
- * committed is the last its capture could hold. End the capture as a failed
- * fork and put the function that resumes it and the frames below it, the
- * fork returning the errno through `fork` (the leaf), in slot 0 of the
- * program's in-place table, which the frame calls next.
+ * The `kandelo.fork-resume.v1` in-place resume import: the capture ends at
+ * the frame just committed. Either its storage ran out there, and the fork
+ * fails, or the frame is a sink (docs/plans/2026-10-02-fork-sinks.md), whose
+ * callers never unwind, and `completeCapturedFork` forks now, as replay's
+ * `env.__wpk_fork_boundary` does. Then put the function that resumes the
+ * frame and the frames below it, the fork returning its result through
+ * `fork` (the leaf), in slot 0 of the program's in-place table, which the
+ * frame calls next.
  */
 function resumeInPlace(options: {
   readonly label: string;
@@ -450,6 +453,7 @@ function resumeInPlace(options: {
   readonly coordinator: ForkProcessContinuationCoordinator;
   readonly program: WebAssembly.Instance | null;
   readonly memory: ProcessMemorySource;
+  readonly completeCapturedFork: () => void;
   readonly fork: () => unknown;
 }): void {
   const { label, code, coordinator, program } = options;
@@ -460,7 +464,11 @@ function resumeInPlace(options: {
   if (!(table instanceof WebAssembly.Table)) {
     throw new Error(`${label}: on-demand program exports no ${FORK_RESUME_IN_PLACE_TABLE} table`);
   }
-  coordinator.beginInPlaceAbort();
+  if (coordinator.captureStorageExhausted()) {
+    coordinator.beginInPlaceAbort();
+  } else {
+    options.completeCapturedFork();
+  }
   table.set(0, prepareOnDemandResume({
     label,
     code,
@@ -4857,6 +4865,7 @@ export async function centralizedWorkerMain(
               coordinator: processContinuation,
               program: processInstance,
               memory,
+              completeCapturedFork,
               fork: () => kernelImports.kernel_fork(Number(forkMode)),
             }),
           ),
@@ -5098,14 +5107,7 @@ export async function centralizedWorkerMain(
         const sinkSignature = replayRoot && replayRoot.activationId === 0
           ? forkBoundaries.get(replayRoot.functionOrdinal)
           : undefined;
-        if (resumesOnDemand && sinkSignature !== undefined) {
-          // Resuming from a sink needs the sink's landing (phase 4 of the
-          // on-demand design); until then a sink-rooted child fails loudly.
-          throw new Error(
-            `pid=${pid}: on-demand fork resume of a sink-rooted child is not supported`,
-          );
-        }
-        if (sinkSignature !== undefined) {
+        if (sinkSignature !== undefined && !resumesOnDemand) {
           // The continuation is rooted at a fork boundary: the frames above
           // the sink (including _start or the pthread entry) were never
           // captured, and the sink cannot return. It stays the root for any
@@ -5201,6 +5203,16 @@ export async function centralizedWorkerMain(
               memory,
               fork: () => kernelImports.kernel_fork(Number(forkMode)),
             });
+            if (sinkSignature !== undefined) {
+              // A child rooted at a sink resumes from the sink's frame, whose
+              // callers were never captured: like replay's sink entry, it
+              // has nothing to return to.
+              throw new Error(
+                `pid=${pid}: fork child returned through its sink frame ` +
+                  `(function ordinal ${replayRoot!.functionOrdinal}); the frames ` +
+                  "above it were never captured",
+              );
+            }
           };
         } else {
           lexicalEntry = start;
@@ -5732,7 +5744,8 @@ function setupChannelBase(
  */
 /**
  * Boundary functions of a fork-instrumented module (`kandelo.wpk_fork.boundaries`):
- * function ordinal -> index of its `wpk_fork_resume_sink` signature case.
+ * function ordinal -> index of its `wpk_fork_resume_sink` signature case
+ * (0xffffffff in an on-demand program, which has no sink entry).
  *
  * A boundary is a sink (docs/plans/2026-10-02-fork-sinks.md): the child can
  * never return through it, so the parent's unwind stops there and the frames
@@ -6956,6 +6969,7 @@ export async function centralizedThreadWorkerMain(
             coordinator: threadCoordinator,
             program: instance,
             memory,
+            completeCapturedFork: completeThreadCapturedFork,
             fork: () => kernelImports.kernel_fork(Number(forkMode)),
           }),
         ),

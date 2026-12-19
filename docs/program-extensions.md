@@ -1144,16 +1144,22 @@ replay imports.
 |---|---|---|
 | `__kandelo_fork_frame_reserve_v1` | `(i32) -> i32` | Reserve a frame payload of the given size in the current fork capture; 0 means frame storage is exhausted. Bit 0 set means the payload took the room the host keeps for the last frame, and the frame must resume in place |
 | `__kandelo_fork_frame_commit_v1` | `(i32) -> ()` | Commit the frame reserved at the payload address |
-| `__kandelo_fork_resume_in_place_v1` | `() -> ()` | After committing a frame whose reservation had bit 0 set: end the capture as a failed fork and store the entry of the continuation that resumes the committed frames, this one outermost, in slot 0 of `__kandelo_fork_resume_in_place` |
+| `__kandelo_fork_resume_in_place_v1` | `() -> ()` | After committing a frame whose reservation had bit 0 set, or a fork sink's frame: end the capture (as a failed fork when storage ran out, by forking at a sink) and store the entry of the continuation that resumes the committed frames, this one outermost, in slot 0 of `__kandelo_fork_resume_in_place` |
 
 The reserve and commit functions mean what `env.__wpk_fork_frame_reserve`
 and `env.__wpk_fork_frame_commit` mean for a replay program, except for
 bit 0. The host keeps room for that last frame in every capture, so every
 module importing this interface must import the resume-in-place function.
-The frame calls the stored entry, whose type is `() -> R` for its
-function's results `R`, and returns its results; the fork returns
-`-ENOMEM`
+A fork sink, a function whose fork child never returns to its caller,
+calls it after committing its own frame instead of continuing the unwind,
+as a replay program calls `env.__wpk_fork_boundary`. The frame calls the
+stored entry, whose type is `() -> R` for its function's results `R`, and
+returns its results; the fork returns its result, `-ENOMEM` when storage
+ran out
 ([on-demand resume](fork-instrumentation.md#on-demand-resume-in-development)).
+A program with sinks lists them in `kandelo.wpk_fork.boundaries`, as a
+replay program does, but has no `wpk_fork_resume_sink` entry, so each
+record's sink entry case is `0xffffffff`.
 A module importing this interface must also:
 
 - export a 32-bit funcref table named `__kandelo_fork_resume_in_place`

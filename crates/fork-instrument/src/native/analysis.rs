@@ -106,11 +106,8 @@ pub fn analyze<'a>(
             dlopen_contract: None,
         },
     };
-    // On-demand resume has no sink protocol yet: a sink resumes the frames
-    // below it in place, which the generated-resume landing does not do.
     if participates
         && options.sinks
-        && options.resume == crate::ResumeMode::Replay
         && !side_module
         && options.entry_import == "kernel.kernel_fork"
     {

@@ -84,10 +84,6 @@ impl<'a> NativePipeline<'a> {
                 options.combined.is_none(),
                 "on-demand resume does not yet support the SDK's guest-local continuations"
             );
-            ensure!(
-                options.boundaries.is_empty(),
-                "on-demand resume does not yet support fork sinks"
-            );
         }
         let mut components = planning::plan(&scan, reaching, options, limits)?;
         if on_demand {

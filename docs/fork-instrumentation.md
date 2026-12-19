@@ -2165,8 +2165,8 @@ source code, so generated code in a grouped process addresses memory through
 the group's translation without either the generator or the host knowing
 about groups (`crates/shared-memory-instrument/src/resume.rs`). On-demand
 side modules are not translated yet. It
-does not yet support the SDK's guest-local continuations, fork sinks or
-legacy exception handling on the fork path.
+does not yet support the SDK's guest-local continuations or legacy
+exception handling on the fork path.
 
 When frame storage runs out mid-capture, the fork fails with `ENOMEM` and
 the process keeps running, as in replay mode, but without replaying. The
@@ -2183,6 +2183,18 @@ through that table and returns what it returns. The table call keeps a
 JavaScript frame off the resumed stack and works for any result type. The
 leaf returns `-ENOMEM`, and the frames above the failing one never unwound,
 so they return normally. Each activation pays a few bytes for the check.
+
+[Fork sinks](#fork-sinks-and-compiler-facts) work the same way. The sink
+analysis runs in both modes. A sink saves and commits its frame, then calls
+the same import, and the host, finding storage intact, forks
+(`completeCapturedFork`) instead of failing the capture. In the parent
+the entry resumes the sink and the frames below it, the leaf returns the
+child's pid, and the sink returns to its uninstrumented callers. A child
+whose outermost frame is a sink starts at that frame's generated code, and
+if the sink returns, the host fails the process, as replay's
+`wpk_fork_resume_sink` does, because the frames above it were never
+captured. On-demand output lists its sinks in `kandelo.wpk_fork.boundaries`
+for that check and exports no `wpk_fork_resume_sink`.
 
 The kernel carries the generator as a Wasm module (host adapter 62). The
 process Worker keeps the program bytes for the process's lifetime, and the
@@ -2209,7 +2221,7 @@ generator reads the program's original bytes, because the thread variant
 blanks the constructor body and so moves every code offset after it. A
 vfork child resumes from the parked parent's frames without consuming
 them, and the parent resumes from the same frames after the child's exec
-or _exit. A sink-rooted or side-module stack fails loudly.
+or _exit. A side-module stack fails loudly.
 
 The generator runs on a private memory whose declared maximum is 64 MiB
 plus 4 bytes per resume-map byte (about 65 MiB for bash, 67 MiB for
