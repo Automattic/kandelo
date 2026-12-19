@@ -2532,14 +2532,17 @@ fn path_under_foreign(path: &[u8]) -> bool {
 
 /// Whether every path in the namespace resolves inside the kernel (the
 /// in-kernel rootfs and tmpfs): no host serves `/`, no host-backed mount is
-/// registered, and no persistent overlay journals rootfs changes to host
-/// storage. The in-thread kernel runs path syscalls in a process Worker only
-/// then, because those need the kernel Worker's host handles and storage.
+/// registered, no persistent overlay journals rootfs changes to host
+/// storage, and `/` is not a KIFS volume, whose blocks the kernel reads and
+/// writes through the host's storage handle (`host_overlay_*`). The in-thread
+/// kernel runs path syscalls in a process Worker only then, because those
+/// need the kernel Worker's host handles and storage.
 #[cfg(feature = "direct-entry")]
 pub fn namespace_is_kernel_owned() -> bool {
     is_enabled()
         && host_root_handle().is_none()
         && PERSISTENT_ROOTFS.lock().is_none()
+        && ROOTFS.with(|state| state.kifs.is_none())
         && FOREIGN_MOUNTS.with(|prefixes| prefixes.is_empty())
         && MOUNT_ROOTS.with(|roots| roots.is_empty())
 }
@@ -12723,6 +12726,23 @@ mod tests {
             metadata_json: None,
             kernel_lazy: None,
         }).unwrap()
+    }
+
+    /// A KIFS root keeps its blocks in host storage, so the in-thread
+    /// kernel must leave its path syscalls to the kernel Worker.
+    #[cfg(feature = "direct-entry")]
+    #[test]
+    fn a_kifs_root_is_not_a_kernel_owned_namespace() {
+        use crate::kifs_v3::{KifsNamespace, DEFAULT_VOLUME_BLOCKS};
+        let _guard = TestGuard::acquire();
+        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
+        KifsNamespace::format(storage.clone(), DEFAULT_VOLUME_BLOCKS, [7; 32], kifs_mount::now_timestamp()).unwrap();
+        mount_kifs_v3(Box::new(storage), [7; 32]).unwrap();
+        // The kernel enables the rootfs once its root is mounted.
+        let previous = set_enabled(true);
+        let kernel_owned = namespace_is_kernel_owned();
+        set_enabled(previous);
+        assert!(!kernel_owned);
     }
 
     #[test]
