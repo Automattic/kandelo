@@ -3767,6 +3767,7 @@ instrumenter's other special cases for the import: dynamic-linker detection,
 the closure seed, the contract inventory count and the sink planner's refusal.
 The planner must still refuse an imported `__wasm_longjmp`. Replace the
 retained-import guards in `host/src/constants.ts`,
+`crates/wasm-artifact/src/fork_contract.rs`,
 `scripts/wasm-artifact-guards.sh` and `tools/xtask/src/build_deps.rs` with
 ordinary undeclared-import rejection. Drop the `__wasm_dlopen` source
 heuristic in `kandelo-cc` and the name from the Go toolchain patch's

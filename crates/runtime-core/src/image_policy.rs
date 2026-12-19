@@ -299,6 +299,7 @@ pub fn check_wasm_artifacts<S: BlockSource>(
                 required_exports: &[],
                 forbidden_exports: &[],
                 forbid_fork_instrumentation: disabled,
+                fork_contract: wasm_artifact::policy::ForkContractCheck::Skip,
             };
             let report = wasm_artifact::describe_artifact_policy_failures(&bytes, &policy);
             for failure in report.failures {

@@ -96,6 +96,10 @@ it routes work through these commands. Key subcommands:
   `crates/kandelo-glsl/tests/deqp_corpus.rs`.
 - `stamp-abi-contract` — stamp locally built programs with the current ABI
   contract digest; refuses an existing mismatched stamp.
+- `artifact-policy <wasm>...` — judge artifacts with the `wasm-artifact`
+  policy, including the fork-artifact contract. `--requests <file|->` takes a
+  JSON batch and prints JSON results; `host/test/artifact-policy-parity.test.ts`
+  uses it to compare the Rust and TypeScript policies.
 
 ## Always build/test xtask with `--target <host>`
 
