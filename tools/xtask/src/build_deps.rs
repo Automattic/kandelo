@@ -7572,6 +7572,12 @@ fn compute_sha_with_identity_context_for_platform(
                     h.update(b",");
                     h.update(optimization.post().as_str().as_bytes());
                     h.update([b',', u8::from(optimization.requires_facts())]);
+                    // Appended only when set, so replay profiles keep
+                    // their keys.
+                    if optimization.resume() != crate::pkg_manifest::ForkResume::Replay {
+                        h.update(b",resume=");
+                        h.update(optimization.resume().as_str().as_bytes());
+                    }
                 }
                 if let Some(source) = &out.shared_memory_from {
                     h.update(b"|shared_memory_from="); h.update(source.as_bytes());
@@ -18895,6 +18901,7 @@ fn output_metadata_value(m: &DepsManifest, output: &crate::pkg_manifest::Program
         "fork_pre_optimize": output.fork_optimization.pre().as_str(),
         "fork_post_optimize": output.fork_optimization.post().as_str(),
         "fork_require_facts": output.fork_optimization.requires_facts(),
+        "fork_resume": output.fork_optimization.resume().as_str(),
     });
     if let Some(original) = &output.original_wasm {
         value["original_wasm"] = serde_json::json!(original);
@@ -27106,6 +27113,19 @@ wasm = "two.wasm"
 
         std::fs::write(&path, package_default.replace(second, &format!("{second}\nfork_optimization = {{ require_facts = true }}"))).unwrap();
         assert!(registry.load("probe").unwrap_err().contains("cannot require facts after pre-optimization"));
+
+        // Explicit replay keeps the key; on-demand resume is keyed and
+        // reaches the installer, and refuses a post-optimizer.
+        std::fs::write(&path, format!("fork_optimization = {{ resume = \"replay\" }}\n{original}")).unwrap();
+        assert_eq!(sha_of(&registry, "probe"), reference);
+        let on_demand = original.replace(second, &format!("{second}\nfork_optimization = {{ resume = \"on-demand\" }}"));
+        std::fs::write(&path, &on_demand).unwrap();
+        assert_ne!(sha_of(&registry, "probe"), reference);
+        let manifest = registry.load("probe").unwrap();
+        assert_eq!(output_metadata_value(&manifest, &manifest.program_outputs[0])["fork_resume"], "replay");
+        assert_eq!(output_metadata_value(&manifest, &manifest.program_outputs[1])["fork_resume"], "on-demand");
+        std::fs::write(&path, original.replace(second, &format!("{second}\nfork_optimization = {{ resume = \"on-demand\", post = \"O2\" }}"))).unwrap();
+        assert!(registry.load("probe").unwrap_err().contains("runs no post-optimizer"));
     }
 
     #[test]

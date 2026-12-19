@@ -416,7 +416,7 @@ install_local_binary() {
     local declared_artifact="$requested_artifact"
     local declared_policy=""
     local original_artifact=""
-    local pre_optimize=none post_optimize=Os require_facts=false
+    local pre_optimize=none post_optimize=Os require_facts=false resume=replay
     if [ "$install_local_mirror" = "1" ] || [ -n "${WASM_POSIX_INSTALL_OUTPUT_METADATA:-}" ]; then
         if [ "$install_local_mirror" = "1" ]; then
             host_target="$(rustc -vV 2>/dev/null | awk '/^host/ {print $2}')"
@@ -463,18 +463,20 @@ install_local_binary() {
             const pre = value.fork_pre_optimize ?? "none";
             const post = value.fork_post_optimize ?? "Os";
             const requireFacts = value.fork_require_facts ?? false;
+            const resume = value.fork_resume ?? "replay";
             if (!["none", "O2", "Oz"].includes(pre) || !["Os", "O2", "Oz"].includes(post) ||
-                typeof requireFacts !== "boolean" || (pre !== "none" && requireFacts)) {
+                typeof requireFacts !== "boolean" || (pre !== "none" && requireFacts) ||
+                !["replay", "on-demand"].includes(resume) || (resume === "on-demand" && post !== "Os")) {
                 throw new Error("invalid fork optimization metadata");
             }
             process.stdout.write(
-              `${value.mirror_path}\t${value.fork_instrumentation}\t${value.source_artifact}\t${pre}\t${post}\t${requireFacts}\t${value.original_wasm ?? ""}`,
+              `${value.mirror_path}\t${value.fork_instrumentation}\t${value.source_artifact}\t${pre}\t${post}\t${requireFacts}\t${resume}\t${value.original_wasm ?? ""}`,
             );
           ' "$metadata")"; then
             echo "install_local_binary: invalid output metadata for '$program:$requested_artifact'" >&2
             return 1
         fi
-        IFS=$'\t' read -r mirror_path declared_policy declared_artifact pre_optimize post_optimize require_facts original_artifact <<<"$fields"
+        IFS=$'\t' read -r mirror_path declared_policy declared_artifact pre_optimize post_optimize require_facts resume original_artifact <<<"$fields"
         if ! _wasm_posix_require_portable_relative_path "$mirror_path" \
             || ! _wasm_posix_require_portable_relative_path "$declared_artifact"; then
             echo "install_local_binary: xtask returned an unsafe output path" >&2
@@ -489,7 +491,8 @@ install_local_binary() {
     fi
 
     local fork_profile=0
-    if [ "$pre_optimize" != none ] || [ "$post_optimize" != Os ] || [ "$require_facts" = true ]; then
+    if [ "$pre_optimize" != none ] || [ "$post_optimize" != Os ] || [ "$require_facts" = true ] \
+        || [ "$resume" != replay ]; then
         if [ "$arch" != wasm32 ] || [ "$declared_policy" != auto ]; then
             echo "install_local_binary: fork optimization requires an auto-instrumented wasm32 output" >&2
             return 1
@@ -570,7 +573,12 @@ install_local_binary() {
                 if [ "$pre_optimize" != none ]; then
                     instrument_args+=(--pre-optimize "$pre_optimize")
                 fi
-                if [ "$post_optimize" != Os ]; then
+                if [ "$resume" = on-demand ]; then
+                    # The resume map names exact offsets in the instrumented
+                    # code, so on-demand output runs no post-optimizer; the
+                    # instrumenter defaults to none in this mode.
+                    instrument_args+=(--resume on-demand)
+                elif [ "$post_optimize" != Os ]; then
                     instrument_args+=(--post-optimize "$post_optimize")
                 fi
                 if [ "$require_facts" = true ]; then

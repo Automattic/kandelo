@@ -992,6 +992,14 @@ post = "Os"
 to true when the output must use compiler facts with at least one linked
 function binding. It is incompatible with pre-optimization.
 
+`resume` chooses how the output resumes its saved fork frames: `replay`
+(the default) compiles replay code into the program, and `on-demand`
+emits capture code only and lets the host generate the resuming code
+(the [`kandelo.fork-resume.v1`](program-extensions.md#fork-resume-version-1)
+extension; see [on-demand resume](fork-instrumentation.md#on-demand-resume-in-development)).
+On-demand output runs no post-optimizer, because its resume map names
+exact offsets in the instrumented code, so it refuses an explicit `post`.
+
 The installer applies nondefault profiles to raw wasm32 main executables
 that import `kernel.kernel_fork` and use `fork_instrumentation = "auto"`.
 Pass the original link to `install_local_binary` for a profiled output.
