@@ -56,5 +56,5 @@ test("native constructor rejection retains ENOMEM through asynchronous admission
       worker.terminate();
     }
   });
-  expect(result).toEqual({ name: "ProcessMemoryCapacityError", errno: 12, chargedBytes: 0 });
+  expect(result).toEqual({ name: "ProcessMemoryEngineRefusalError", errno: 12, chargedBytes: 0 });
 });

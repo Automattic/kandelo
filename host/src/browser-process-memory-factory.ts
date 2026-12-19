@@ -1,5 +1,8 @@
 import { recordComparisonMemoryShape } from "./process-snapshot-comparator";
-import type { ProcessMemoryAllocationRequest } from "./process-memory";
+import {
+  isEngineMemoryRefusal,
+  type ProcessMemoryAllocationRequest,
+} from "./process-memory";
 
 // Both realms use the same admitted descriptor. Keep this function independent
 // of modules and retained generations so its source can enter the worker blob.
@@ -27,7 +30,9 @@ function allocateMemoryWorkerMain(construct: typeof createProcessMemory): void {
     } catch (error) {
       self.postMessage({
         error: String(error),
-        constructorErrorName: error instanceof Error ? error.name : undefined,
+        // Same rule as isEngineMemoryRefusal, which this realm cannot import.
+        refused: error instanceof RangeError
+          || (error !== null && typeof error !== "object" && typeof error !== "function"),
       });
       return;
     }
@@ -97,8 +102,12 @@ export class BrowserProcessMemoryFactory {
             memory = createProcessMemory(descriptor);
             error = undefined;
           } catch (ownerError) {
+            // Keep a non-Error engine refusal recognizable as one.
             error = ownerError instanceof Error
-              ? ownerError : new Error(String(ownerError));
+              ? ownerError
+              : isEngineMemoryRefusal(ownerError)
+                ? new RangeError(String(ownerError), { cause: ownerError })
+                : new Error(String(ownerError));
           }
         }
         if (!error && memory) {
@@ -124,11 +133,10 @@ export class BrowserProcessMemoryFactory {
           } else {
             const message = typeof event.data?.error === "string"
               ? event.data.error : "Invalid process memory reply";
-            finish(typeof event.data?.error === "string"
-              && event.data.constructorErrorName === "RangeError"
-              ? new RangeError(message) : new Error(message), undefined,
-              typeof event.data?.error === "string"
-                && event.data.constructorErrorName === "RangeError");
+            const refused = typeof event.data?.error === "string"
+              && event.data.refused === true;
+            finish(refused ? new RangeError(message) : new Error(message),
+              undefined, refused);
           }
         };
         worker.onerror = (event) => finish(new Error(event.message));
