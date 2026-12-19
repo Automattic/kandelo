@@ -347,8 +347,9 @@ privacy and verification accurately. Image-owned demo metadata belongs in
 Read [performance guidance](docs/agent-guidance/performance.md) before
 performance claims or syscall hot-path changes. Correctness and host parity
 come first. Explicit performance work, broad claims and syscall hot-path
-changes require all benchmark suites on Node and browser with before/after
-comparison. Bound narrower evidence explicitly; if unmeasured, say so.
+changes require all benchmark suites on Node and in every supported browser
+(Chromium, Firefox, WebKit) with before/after comparison. Bound narrower
+evidence explicitly; if unmeasured, say so.
 
 Do not repeat known-bad `host/src/kernel-worker.ts` changes: syscall argument
 count tables, syscall classification sets, cached channel `DataView` or
