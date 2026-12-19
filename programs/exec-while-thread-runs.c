@@ -9,6 +9,9 @@
  * every other thread of a process that execs. In the later rounds the
  * thread keeps creating threads, so exec usually commits while its clone
  * waits for the new thread to start; the clone's answer must end it too.
+ * In the last rounds the thread waits on a condition variable nobody
+ * signals, so exec commits while it is asleep in the kernel and exec must
+ * wake it to end it, whichever path its futex wait took.
  * Prints the slowest round so the test can check that exec does not wait
  * out the host's retirement limit for that thread.
  */
@@ -18,7 +21,7 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { ROUNDS = 8 };
+enum { ROUNDS = 12 };
 
 static void *compute(void *arg) {
     (void)arg;
@@ -43,6 +46,15 @@ static void *spawn(void *arg) {
     return NULL;
 }
 
+static pthread_mutex_t park_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t never = PTHREAD_COND_INITIALIZER;
+
+static void *park(void *arg) {
+    pthread_mutex_lock(&park_lock);
+    for (;;) pthread_cond_wait(&never, &park_lock);
+    return arg;
+}
+
 static double now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -60,7 +72,8 @@ int main(void) {
         }
         if (pid == 0) {
             pthread_t thread;
-            void *(*body)(void *) = round < ROUNDS / 2 ? compute : spawn;
+            void *(*body)(void *) = round < ROUNDS / 3 ? compute
+                : round < 2 * ROUNDS / 3 ? spawn : park;
             if (pthread_create(&thread, NULL, body, NULL) != 0) _exit(2);
             struct timespec pause = { 0, 20 * 1000 * 1000 };
             nanosleep(&pause, NULL);

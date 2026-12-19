@@ -1041,7 +1041,7 @@ impl Parks {
         for wakeup in self.queue.cancel_task(pid, tid) {
             self.forget(wakeup);
         }
-        self.direct.retain(|_, park| park.pid != pid || park.tid != tid);
+        self.retire_direct(|park| park.pid == pid && park.tid == tid);
     }
 
     /// The process image is gone (exit, exec, removal): drop every park
@@ -1051,9 +1051,29 @@ impl Parks {
             self.forget(wakeup);
         }
         self.completions.retain(|c| c.pid != pid);
-        self.direct.retain(|_, park| park.pid != pid);
+        self.retire_direct(|park| park.pid == pid);
         self.released_retry_bindings.retain(|&(p, _, _)| p != pid);
         self.finished_epoll.retain(|&(p, _, _, _)| p != pid);
+    }
+
+    /// Drop the direct claims `retired` selects, and wake each sleeper. A
+    /// channel waiter of a retired image is ended by the host's retirement
+    /// marker, but a direct sleeper waits on its own wake word, which only
+    /// the kernel notifies: left asleep, it would hold its Worker until the
+    /// host gave up and terminated it. Woken, it finds no result and its
+    /// call no longer eligible, and goes back to the channel, which answers
+    /// it with that marker.
+    fn retire_direct(&mut self, mut retired: impl FnMut(&DirectPark) -> bool) {
+        self.direct.retain(|&generation, park| {
+            if !retired(park) {
+                return true;
+            }
+            #[cfg(feature = "direct-entry")]
+            crate::sleepq::wake_park(generation);
+            #[cfg(not(feature = "direct-entry"))]
+            let _ = generation;
+            false
+        });
     }
 
     /// Move up to `max` records into `out`; the rest stay queued in order.
