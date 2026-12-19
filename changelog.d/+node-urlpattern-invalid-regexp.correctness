@@ -1,0 +1,1 @@
+**Node's `URLPattern` reports an invalid pattern as a `TypeError` instead of crashing.** A pattern whose regular expression part does not compile, such as `new URLPattern({ pathname: '/(\\m)' })`, now throws a catchable `TypeError` as upstream Node does. Before, the guest `node` process aborted with `Empty native codec local`.
