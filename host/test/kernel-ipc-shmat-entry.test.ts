@@ -38,6 +38,8 @@ const KERNEL_EXPORT_NAMES = [
   "kernel_ipc_shmat_for_task",
   "kernel_ipc_shmdt_for_process",
   "kernel_set_current_tid",
+  // Every channel syscall reports to the kernel's syscall trace.
+  "kernel_trace_syscall",
   "kernel_validate_task",
   ...SYSV_MIRROR_EXPORT_NAMES,
 ] as const;

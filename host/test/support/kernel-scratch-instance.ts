@@ -962,6 +962,14 @@ export function createKernelScratchTestInstance(
       // Ordinary synthetic descriptors are not entropy producers. Tests for
       // entropy continuations override these exports explicitly.
       if (implementation === undefined && name === "kernel_entropy_read_cancel") return 0;
+      // Every channel syscall is reported to the kernel's syscall trace and
+      // failure history, and every process removal forgets that history.
+      // Fixtures that do not model the trace have nothing to record; a test
+      // that checks the trace still supplies these exports.
+      if (implementation === undefined
+        && (name === "kernel_trace_syscall" || name === "kernel_syscall_history_forget")) {
+        return;
+      }
       // Structural fixtures without terminal mutations have no coalesced
       // readiness to consume. Explicit mocks still support fault injection.
       if (name === "kernel_take_pty_readiness_changed" && implementation === undefined) {
