@@ -2253,6 +2253,10 @@ fn render_ts_module() -> String {
         shared::abi::WPK_FORK_RESUME_MAP_SECTION
     ));
     out.push_str(&format!(
+        "export const WPK_FORK_RESUME_HEADER_SECTION = {:?} as const;\n",
+        shared::abi::WPK_FORK_RESUME_HEADER_SECTION
+    ));
+    out.push_str(&format!(
         "export const WPK_FORK_CAP_SIDE_ENTRY = {} as const;\n",
         shared::abi::WPK_FORK_CAP_SIDE_ENTRY
     ));
@@ -2518,8 +2522,16 @@ fn render_ts_module() -> String {
             u64::from(shared::abi::WPK_FORK_RESUME_MAP_VERSION),
         ),
         (
-            "WPK_FORK_RESUME_MAP_MAX_PAYLOAD_OFFSET",
-            shared::abi::WPK_FORK_RESUME_MAP_MAX_PAYLOAD_OFFSET as u64,
+            "WPK_FORK_RESUME_HEADER_VERSION",
+            u64::from(shared::abi::WPK_FORK_RESUME_HEADER_VERSION),
+        ),
+        (
+            "WPK_FORK_RESUME_HEADER_MAX_PAYLOAD_OFFSET",
+            shared::abi::WPK_FORK_RESUME_HEADER_MAX_PAYLOAD_OFFSET as u64,
+        ),
+        (
+            "WPK_FORK_RESUME_HEADER_SIZE",
+            shared::abi::WPK_FORK_RESUME_HEADER_SIZE as u64,
         ),
         (
             "WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET",

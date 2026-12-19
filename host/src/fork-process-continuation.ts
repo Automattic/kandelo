@@ -108,6 +108,8 @@ interface CompleteForkProcessActivation extends ForkProcessActivationBinding {
   root: number;
   /** Prefix passed to this Worker's replay entry point. */
   replayRoot: number;
+  /** Whether its replay resume thunks are in `resumeTable`. */
+  readonly replayResume: boolean;
 }
 
 function assertActivationId(value: number): void {
@@ -174,7 +176,7 @@ export class ForkProcessContinuationCoordinator {
    * Bind frame imports before the Wasm instance exists.
    *
    * Instantiation then calls `registerActivation` with the reflected exports
-   * and resume catalog. Splitting these steps avoids a circular dependency
+   * and, for a replay program, its resume catalog. Splitting these steps avoids a circular dependency
    * between imports and the instance that implements the codecs.
    */
   prepareActivation(binding: ForkProcessActivationBinding): void {
@@ -210,9 +212,14 @@ export class ForkProcessContinuationCoordinator {
     this.prepared.set(binding.activationId, binding);
   }
 
+  /**
+   * `resumeSource` is the instance's replay resume catalog. An on-demand
+   * program has none: generated code resumes its frames, so it passes
+   * `undefined` and takes no resume-table slots.
+   */
   registerActivation(
     registration: ForkActivationRegistration,
-    resumeSource: ForkResumeSource,
+    resumeSource: ForkResumeSource | undefined,
   ): void {
     this.requireIdle("register a module activation");
     const binding = this.prepared.get(registration.activationId);
@@ -222,15 +229,17 @@ export class ForkProcessContinuationCoordinator {
       );
     }
     this.registry.registerActivation(registration);
-    try {
-      this.resumeTable.registerActivation(
-        registration.activationId,
-        resumeSource,
-        moduleResumeTable(registration.instance),
-      );
-    } catch (error) {
-      this.registry.unregisterActivation(registration.activationId);
-      throw error;
+    if (resumeSource !== undefined) {
+      try {
+        this.resumeTable.registerActivation(
+          registration.activationId,
+          resumeSource,
+          moduleResumeTable(registration.instance),
+        );
+      } catch (error) {
+        this.registry.unregisterActivation(registration.activationId);
+        throw error;
+      }
     }
     this.prepared.delete(registration.activationId);
     this.activations.set(registration.activationId, {
@@ -238,13 +247,14 @@ export class ForkProcessContinuationCoordinator {
       registration,
       root: 0,
       replayRoot: 0,
+      replayResume: resumeSource !== undefined,
     });
   }
 
   unregisterActivation(activationId: number): void {
     this.requireIdle("unregister a module activation");
     const activation = this.getActivation(activationId);
-    this.resumeTable.unregisterActivation(activationId);
+    if (activation.replayResume) this.resumeTable.unregisterActivation(activationId);
     this.registry.unregisterActivation(activationId);
     this.activations.delete(activationId);
   }

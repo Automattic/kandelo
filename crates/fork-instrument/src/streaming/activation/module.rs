@@ -42,7 +42,9 @@ pub struct ActivationModuleOptions {
 #[derive(Clone, Copy, Debug)]
 pub struct NativeActivationEntry {
     pub ordinal: u32,
-    pub resume: u32,
+    /// The replay resume thunk. On-demand output has none: generated code
+    /// resumes its frames.
+    pub resume: Option<u32>,
 }
 pub struct NativeActivations<'a> {
     source: &'a [u8],

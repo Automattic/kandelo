@@ -36,9 +36,11 @@ import {
   WPK_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH,
   WPK_FORK_RESUME_MODULE_EXPORT_GENERATE,
   WPK_FORK_RESUME_MODULE_EXPORT_LOAD,
-  WPK_FORK_RESUME_MAP_MAX_PAYLOAD_OFFSET,
+  WPK_FORK_RESUME_HEADER_MAX_PAYLOAD_OFFSET,
+  WPK_FORK_RESUME_HEADER_SECTION,
+  WPK_FORK_RESUME_HEADER_SIZE,
+  WPK_FORK_RESUME_HEADER_VERSION,
   WPK_FORK_RESUME_MAP_SECTION,
-  WPK_FORK_RESUME_MAP_VERSION,
   WPK_FORK_RESUME_MODULE_EXPORT_OUTPUT,
   WPK_FORK_RESUME_MODULE_EXPORT_SECTIONS,
   WPK_FORK_RESUME_MODULE_EXPORT_SITES,
@@ -141,7 +143,7 @@ export class ForkResumePrograms {
 
 type GeneratorExports = {
   [WPK_FORK_RESUME_MODULE_EXPORT_VERSION]: () => number;
-  [WPK_FORK_RESUME_MODULE_EXPORT_SECTIONS]: (capabilities: number, map: number) => number;
+  [WPK_FORK_RESUME_MODULE_EXPORT_SECTIONS]: (capabilities: number, header: number, map: number) => number;
   [WPK_FORK_RESUME_MODULE_EXPORT_LOAD]: (length: number) => number;
   [WPK_FORK_RESUME_MODULE_EXPORT_SITES]: (count: number) => number;
   [WPK_FORK_RESUME_MODULE_EXPORT_GENERATE]: (count: number) => number;
@@ -161,21 +163,22 @@ function customSection(module: WebAssembly.Module, name: string, label: string):
 
 /**
  * The largest frame payload an on-demand program saves, from its resume
- * map's header. Frame storage keeps room for one such frame in every
- * capture, so a capture that runs out can still save the frame it ran out
- * at and resume in place.
+ * header. Frame storage keeps room for one such frame in every capture, so
+ * a capture that runs out can still save the frame it ran out at and
+ * resume in place. The header is a few bytes, so reading it does not copy
+ * the resume map; the generator checks the value against the map.
  */
 export function forkResumeLargestPayload(programModule: WebAssembly.Module, label: string): number {
-  const map = customSection(programModule, WPK_FORK_RESUME_MAP_SECTION, label);
-  const view = new DataView(map.buffer, map.byteOffset, map.byteLength);
-  if (map.byteLength < WPK_FORK_RESUME_MAP_MAX_PAYLOAD_OFFSET + 4) {
-    throw new Error(`${label}: resume map is too short for its header`);
+  const header = customSection(programModule, WPK_FORK_RESUME_HEADER_SECTION, label);
+  if (header.byteLength !== WPK_FORK_RESUME_HEADER_SIZE) {
+    throw new Error(`${label}: resume header has ${header.byteLength} bytes, not ${WPK_FORK_RESUME_HEADER_SIZE}`);
   }
+  const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
   const version = view.getUint16(4, true);
-  if (version !== WPK_FORK_RESUME_MAP_VERSION) {
-    throw new Error(`${label}: resume map version ${version} is not ${WPK_FORK_RESUME_MAP_VERSION}`);
+  if (version !== WPK_FORK_RESUME_HEADER_VERSION) {
+    throw new Error(`${label}: resume header version ${version} is not ${WPK_FORK_RESUME_HEADER_VERSION}`);
   }
-  return view.getUint32(WPK_FORK_RESUME_MAP_MAX_PAYLOAD_OFFSET, true);
+  return view.getUint32(WPK_FORK_RESUME_HEADER_MAX_PAYLOAD_OFFSET, true);
 }
 
 /** The generator module instance and the programs it has indexed. */
@@ -280,17 +283,29 @@ export class ForkResumeGenerator implements ForkResumeSource {
     ));
   }
 
-  /** Index `program` in `instance`. */
-  static #index(instance: GeneratorInstance, program: ForkResumeProgram, label: string): void {
+  /** Index `program`, whose resume map is `map`, in `instance`. */
+  static #index(
+    instance: GeneratorInstance,
+    program: ForkResumeProgram,
+    map: Uint8Array,
+    label: string,
+  ): void {
     const capabilities = customSection(program.module, WPK_FORK_CAPABILITIES_SECTION, label);
-    const map = customSection(program.module, WPK_FORK_RESUME_MAP_SECTION, label);
+    const header = customSection(program.module, WPK_FORK_RESUME_HEADER_SECTION, label);
     const exports = instance.exports;
-    const at = exports[WPK_FORK_RESUME_MODULE_EXPORT_SECTIONS](capabilities.byteLength, map.byteLength);
+    const at = exports[WPK_FORK_RESUME_MODULE_EXPORT_SECTIONS](
+      capabilities.byteLength,
+      header.byteLength,
+      map.byteLength,
+    );
     if (at === 0) {
       throw new Error(`${label}: fork resume generator cannot hold a ${map.byteLength}-byte resume map`);
     }
-    new Uint8Array(instance.memory.buffer, at, capabilities.byteLength).set(capabilities);
-    new Uint8Array(instance.memory.buffer, at + capabilities.byteLength, map.byteLength).set(map);
+    let offset = at;
+    for (const section of [capabilities, header, map]) {
+      new Uint8Array(instance.memory.buffer, offset, section.byteLength).set(section);
+      offset += section.byteLength;
+    }
     const number = instance.bytes.length;
     instance.bytes.push(program.bytes);
     const loaded = ForkResumeGenerator.#run(
@@ -308,33 +323,42 @@ export class ForkResumeGenerator implements ForkResumeSource {
     instance.loaded.set(program.key, number);
   }
 
-  /** Every program indexed and not forgotten, in load order. */
-  readonly #held: ForkResumeProgram[] = [];
+  /**
+   * Every program indexed and not forgotten, in load order, with its resume
+   * map's length, so sizing a replacement copies no map.
+   */
+  readonly #held: { readonly program: ForkResumeProgram; readonly mapLength: number }[] = [];
 
   /**
    * Make sure every program in `programs` is indexed, replacing the
    * generator with a larger one if their maps would not fit.
    */
   #ensure(programs: readonly ForkResumeProgram[], label: string): GeneratorInstance {
-    const missing = programs.filter((program, index) =>
-      !this.#held.some(({ key }) => key === program.key)
-      && programs.findIndex(({ key }) => key === program.key) === index);
+    const missing = programs
+      .filter((program, index) =>
+        !this.#held.some((held) => held.program.key === program.key)
+        && programs.findIndex(({ key }) => key === program.key) === index)
+      .map((program) => ({
+        program,
+        map: customSection(program.module, WPK_FORK_RESUME_MAP_SECTION, label),
+      }));
     if (this.#instance !== undefined && missing.length === 0) return this.#instance;
-    const mapBytes = [...this.#held, ...missing].reduce(
-      (total, program) => total + customSection(program.module, WPK_FORK_RESUME_MAP_SECTION, label).byteLength,
-      0,
-    );
+    const mapBytes = this.#held.reduce((total, held) => total + held.mapLength, 0)
+      + missing.reduce((total, { map }) => total + map.byteLength, 0);
     const maximum = forkResumeGeneratorMaxPages(mapBytes);
     if (this.#instance === undefined || maximum > this.#instance.maximum) {
       // Drop the old instance, its memory and its reservation first.
       this.#instance = undefined;
       const replacement = new GeneratorInstance(this.#module, maximum, label);
-      for (const program of this.#held) ForkResumeGenerator.#index(replacement, program, label);
+      for (const { program } of this.#held) {
+        const map = customSection(program.module, WPK_FORK_RESUME_MAP_SECTION, label);
+        ForkResumeGenerator.#index(replacement, program, map, label);
+      }
       this.#instance = replacement;
     }
-    for (const program of missing) {
-      ForkResumeGenerator.#index(this.#instance, program, label);
-      this.#held.push(program);
+    for (const { program, map } of missing) {
+      ForkResumeGenerator.#index(this.#instance, program, map, label);
+      this.#held.push({ program, mapLength: map.byteLength });
     }
     return this.#instance;
   }
@@ -345,7 +369,7 @@ export class ForkResumeGenerator implements ForkResumeSource {
    * with that key again indexes it afresh.
    */
   forget(key: string): void {
-    const held = this.#held.findIndex((program) => program.key === key);
+    const held = this.#held.findIndex(({ program }) => program.key === key);
     if (held >= 0) this.#held.splice(held, 1);
     const instance = this.#instance;
     const number = instance?.loaded.get(key);

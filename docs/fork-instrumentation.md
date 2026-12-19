@@ -2144,9 +2144,12 @@ frame storage from the
 [`kandelo.fork-resume.v1`](program-extensions.md#fork-resume-version-1)
 extension and none of the replay frame imports. The output carries the
 capability bit
-`WPK_FORK_CAP_ON_DEMAND_RESUME` and a `kandelo.wpk_fork.resume_map` section
+`WPK_FORK_CAP_ON_DEMAND_RESUME`, a `kandelo.wpk_fork.resume_map` section
 that tells `crates/fork-resume` how to generate the code that resumes saved
-frames, and it exports every global, table, memory and tag by index plus
+frames, and a 12-byte `kandelo.wpk_fork.resume_header` with the largest
+frame payload, which a forking process reads without copying the map. It
+has no replay resume thunks and no `__wpk_fork_resume_catalog`, so the
+host takes no replay resume-table slots for it. It exports every global, table, memory and tag by index plus
 `__wpk_fork_resume_functions`, a table of every function. It also adds three
 memory accessors (load i32, load i64 and copy), which the resume map names.
 Generated code reaches program memory only through them and the bodies it
@@ -2171,8 +2174,8 @@ exception handling on the fork path.
 When frame storage runs out mid-capture, the fork fails with `ENOMEM` and
 the process keeps running, as in replay mode, but without replaying. The
 host keeps room for one more frame at the end of the active chunk: the
-node header plus the largest payload, which the resume map's header
-records. If the next chunk cannot be mapped, the frame being saved takes
+node header plus the largest payload, which the resume header records
+and the generator checks against the map. If the next chunk cannot be mapped, the frame being saved takes
 that room and `reserve` returns its payload address with bit 0 set. The
 frame saves and commits as usual, then calls
 `__kandelo_fork_resume_in_place_v1`. The host seals the capture as an

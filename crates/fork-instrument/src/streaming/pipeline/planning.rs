@@ -199,7 +199,11 @@ pub(super) fn plan<'a>(
                 .get_mut(entry.ordinal as usize)
                 .context("activation ordinal outside the local resume table")?;
             ensure!(slot.is_none(), "duplicate activation ordinal");
-            *slot = Some(entry.resume);
+            *slot = Some(
+                entry
+                    .resume
+                    .context("a local continuation activation has no resume thunk")?,
+            );
         }
         let resumes = resumes
             .into_iter()
@@ -269,6 +273,7 @@ pub(super) fn plan<'a>(
         &mut module,
         &mut cursor,
         limits,
+        options.on_demand,
     )?;
     let mut parts = vec![
         runtime.function_declarations(),

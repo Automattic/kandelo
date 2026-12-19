@@ -13,7 +13,7 @@
 //! The kernel builds and embeds this module (`crates/kernel/build/
 //! fork_resume.rs`); the names and limits are
 //! `wasm_posix_program_abi::abi::WPK_FORK_RESUME_MODULE_*`. Interface
-//! version 2, all integers little-endian. It imports:
+//! version 3, all integers little-endian. It imports:
 //!
 //! - `env.memory`: its private memory.
 //! - `env.fr_read(program, offset, length, destination) -> i32`: copy
@@ -23,9 +23,11 @@
 //! It exports:
 //!
 //! - `fr_version() -> u32`: the interface version.
-//! - `fr_sections(capabilities_length, map_length) -> pointer`: room for the
-//!   contents of the program's `WPK_FORK_CAPABILITIES_SECTION`, followed by
-//!   those of its `WPK_FORK_RESUME_MAP_SECTION`; 0 on failure.
+//! - `fr_sections(capabilities_length, header_length, map_length) ->
+//!   pointer`: room for the contents of the program's
+//!   `WPK_FORK_CAPABILITIES_SECTION`, followed by those of its
+//!   `WPK_FORK_RESUME_HEADER_SECTION` and its `WPK_FORK_RESUME_MAP_SECTION`;
+//!   0 on failure.
 //! - `fr_load(length) -> i32`: index the next program, `length` bytes,
 //!   through `fr_read`, with the sections written there. Programs are
 //!   numbered 0, 1, ... in load order. The activation count, or negative on
@@ -115,7 +117,8 @@ mod module {
         }
     }
 
-    static SECTIONS: State<(Vec<u8>, usize)> = State(UnsafeCell::new((Vec::new(), 0)));
+    /// The sections' bytes, and where the header and the map start.
+    static SECTIONS: State<(Vec<u8>, [usize; 2])> = State(UnsafeCell::new((Vec::new(), [0; 2])));
     static PROGRAMS: State<Vec<(Host, Program)>> = State(UnsafeCell::new(Vec::new()));
     static SITES: State<Vec<u8>> = State(UnsafeCell::new(Vec::new()));
     static OUTPUT: State<Vec<u8>> = State(UnsafeCell::new(Vec::new()));
@@ -150,9 +153,10 @@ mod module {
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn fr_sections(capabilities: usize, map: usize) -> usize {
+    pub extern "C" fn fr_sections(capabilities: usize, header: usize, map: usize) -> usize {
         let Some(total) = capabilities
-            .checked_add(map)
+            .checked_add(header)
+            .and_then(|total| total.checked_add(map))
             .filter(|&total| total <= MAX_SECTIONS)
         else {
             return 0;
@@ -163,7 +167,7 @@ mod module {
             return 0;
         }
         bytes.resize(total, 0);
-        *split = capabilities;
+        *split = [capabilities, capabilities + header];
         bytes.as_mut_ptr() as usize
     }
 
@@ -175,8 +179,9 @@ mod module {
             length,
         };
         let (sections, split) = SECTIONS.get();
-        let (capabilities, map) = sections.split_at(*split);
-        let loaded = Program::load(&host, capabilities, map, WINDOW);
+        let (capabilities, rest) = sections.split_at(split[0]);
+        let (header, map) = rest.split_at(split[1] - split[0]);
+        let loaded = Program::load(&host, capabilities, header, map, WINDOW);
         *sections = Vec::new();
         match loaded {
             Ok(program) => {

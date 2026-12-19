@@ -104,8 +104,7 @@ reference-vector recording. Three changes make it resumable from outside:
    that no longer exists.
 3. **A resume map.** A custom section `kandelo.wpk_fork.resume_map`
    (format next to `WPK_FORK_RESUME_MAP_SECTION` in `crates/program-abi`)
-   records the largest payload in its header, for the room the host keeps,
-   and, per activation ordinal: the output function index, where that
+   records, per activation ordinal: the output function index, where that
    function's body lies in the Code section, the payload size, where each
    saved scalar goes (a local, or an offset from the
    scratch base), the scratch spill region, the catch selector and each
@@ -315,8 +314,10 @@ for mariadb's wasm64 outputs, which are fork-instrumented (2026-12-19).
 On the JavaScript hosts each process worker loads the generator as a Wasm
 module (built from the same crate) on its first resume. The worker keeps its
 program bytes, which the generator reads through its `fr_read` import, and
-passes the resume map and capabilities from the compiled module's custom
-sections. With one shared copy of each program image per kernel (#2109),
+passes the capabilities, resume header and resume map from the compiled
+module's custom sections. The header (`kandelo.wpk_fork.resume_header`,
+12 bytes) holds the largest payload, which every forking process needs
+for the room it keeps; reading it copies no map. With one shared copy of each program image per kernel (#2109),
 the bytes a worker keeps are that copy, not its own. The worker calls the
 generator, compiles the result, instantiates it
 with imports taken from the program instance (function catalog, exported
@@ -408,12 +409,17 @@ replay bash crashed on it, so neither ratio says much.
 The aim is that a running program holds no bytes it does not use. The
 work, in order:
 
-1. Read the largest frame payload from a small header instead of copying
-   the whole map out of the module. Today each process copies it once to
-   read four bytes, and the generator's sizing copies it again for its
-   length. Drop the replay catalog tables and sections from on-demand output
-   if nothing on the on-demand path reads them; every instance holds them
-   (bash 1,933 and 2,519 slots, CPython 7,903 and 9,282).
+1. Done. A 12-byte `kandelo.wpk_fork.resume_header` holds the largest
+   frame payload, which left the map's header, so a forking process no
+   longer copies the whole map to read four bytes, and the generator's
+   sizing no longer copies every map again for its length. On-demand
+   output declares no replay resume thunks and no resume catalog, and its
+   activations take no host resume-table slots; the function catalog
+   stays, because function-reference recipes use it. Without the name and
+   build-key sections, bash went from 1,943,152 to 1,899,703 bytes (656,509
+   to 643,000 compressed, -2.1%) and CPython from 11,373,629 to 11,154,322
+   (3,158,948 to 3,108,820, -1.6%); code shrank by 18 KB and 100 KB, and
+   each instance drops a 1,933- and a 7,903-slot table.
 2. A new map version: call and region offsets relative to the previous
    one, and no function-body offsets, which the Code section gives (35%
    and 39% smaller compressed). Limit `__wpk_fork_resume_functions` to the
@@ -423,10 +429,10 @@ work, in order:
    runs from a build directory, as a copy or as another user, with no
    option to choose. The package installer splits it out as its last step,
    after instrumentation and grouped translation, as packaging tools move
-   debug information to `/usr/lib/debug`. The program keeps a small
-   reference section with the map's absolute path, full SHA-256, length and
-   largest payload, and carries either the map or the reference, never
-   both. The map goes to
+   debug information to `/usr/lib/debug`. The program's resume header
+   gains the map's absolute path, full SHA-256 and length, and the program
+   carries either the map or those fields, never both; the header itself
+   stays, so an embedded map's largest payload is read the same way. The map goes to
    `/usr/lib/kandelo/fork-resume/<package>/<program>.<sha256-16>.map`:
    the owning package and the output name for people, and the first 16 hex
    digits of the map's own hash, so `sha256sum` matches the name. It ships

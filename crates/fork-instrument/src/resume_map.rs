@@ -109,6 +109,15 @@ pub struct ResumeMap {
 }
 
 impl ResumeMap {
+    /// The largest payload of any entry, which the resume header records.
+    pub fn largest_payload(&self) -> u32 {
+        self.entries
+            .iter()
+            .map(|entry| entry.record.payload_size)
+            .max()
+            .unwrap_or(0)
+    }
+
     /// Move every offset, for example with code that a later rewrite moved.
     pub fn translate(&mut self, mut map: impl FnMut(u64) -> u64) {
         for entry in &mut self.entries {
@@ -141,12 +150,6 @@ impl ResumeMap {
         out.extend_from_slice(&abi::WPK_FORK_RESUME_MAP_MAGIC);
         out.extend_from_slice(&abi::WPK_FORK_RESUME_MAP_VERSION.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
-        let max_payload = entries
-            .iter()
-            .map(|entry| entry.record.payload_size)
-            .max()
-            .unwrap_or(0);
-        out.extend_from_slice(&max_payload.to_le_bytes());
         for accessor in self.accessors {
             accessor.encode(&mut out);
         }
@@ -314,15 +317,25 @@ pub fn attach(
 ) -> Result<crate::artifact_io::MappedArtifact> {
     use std::io::Write;
     let data = map.encode(artifact.bytes())?;
-    let mut section = Vec::new();
-    wasm_encoder::CustomSection {
-        name: abi::WPK_FORK_RESUME_MAP_SECTION.into(),
-        data: data.into(),
-    }
-    .encode(&mut section);
+    let mut header = abi::WPK_FORK_RESUME_HEADER_MAGIC.to_vec();
+    header.extend_from_slice(&abi::WPK_FORK_RESUME_HEADER_VERSION.to_le_bytes());
+    header.extend_from_slice(&0u16.to_le_bytes());
+    header.extend_from_slice(&map.largest_payload().to_le_bytes());
+    debug_assert_eq!(header.len(), abi::WPK_FORK_RESUME_HEADER_SIZE);
     let mut spool = crate::artifact_io::ArtifactSpool::new(output_limit)?;
     spool.write_all(artifact.bytes())?;
-    spool.write_all(&[0])?;
-    spool.write_all(&section)?;
+    for (name, data) in [
+        (abi::WPK_FORK_RESUME_HEADER_SECTION, header),
+        (abi::WPK_FORK_RESUME_MAP_SECTION, data),
+    ] {
+        let mut section = Vec::new();
+        wasm_encoder::CustomSection {
+            name: name.into(),
+            data: data.into(),
+        }
+        .encode(&mut section);
+        spool.write_all(&[0])?;
+        spool.write_all(&section)?;
+    }
     spool.freeze()
 }

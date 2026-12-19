@@ -161,17 +161,21 @@ fn describe_fork_resume_failures(facts: &ArtifactFacts, failures: &mut Vec<Strin
             abi::WPK_FORK_CAP_ON_DEMAND_RESUME
         ));
     }
-    let maps = facts
-        .custom_section_names
-        .iter()
-        .filter(|name| *name == abi::WPK_FORK_RESUME_MAP_SECTION)
-        .count();
-    if maps != 1 {
-        failures.push(format!(
-            "{} requires exactly one {} section, found {maps}",
-            fork_resume::MODULE,
-            abi::WPK_FORK_RESUME_MAP_SECTION
-        ));
+    for section in [
+        abi::WPK_FORK_RESUME_HEADER_SECTION,
+        abi::WPK_FORK_RESUME_MAP_SECTION,
+    ] {
+        let found = facts
+            .custom_section_names
+            .iter()
+            .filter(|name| *name == section)
+            .count();
+        if found != 1 {
+            failures.push(format!(
+                "{} requires exactly one {section} section, found {found}",
+                fork_resume::MODULE,
+            ));
+        }
     }
     let funcref_table = |name: &str, minimum: u64| {
         let exported = facts
@@ -571,10 +575,16 @@ mod tests {
             )
         };
         let on_demand = abi::WPK_FORK_CAP_REQUIRED_FLAGS | abi::WPK_FORK_CAP_ON_DEMAND_RESUME;
-        let map = format!(
+        let resume_header = format!(
+            r#"(@custom "{}" "\00")"#,
+            abi::WPK_FORK_RESUME_HEADER_SECTION
+        );
+        let map_only = format!(
             r#"(@custom "{}" "\02\00")"#,
             abi::WPK_FORK_RESUME_MAP_SECTION
         );
+        // Admission counts the sections; the generator reads them.
+        let map = format!("{resume_header} {map_only}");
         let functions = format!(
             r#"(table (export "{}") 1 funcref) (table (export "{}") 1 funcref)"#,
             abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT,
@@ -618,10 +628,16 @@ mod tests {
                 "{imports} {functions} {} {map}",
                 capability(abi::WPK_FORK_CAP_REQUIRED_FLAGS)
             ),
-            // No resume map, two of them, or no function table.
+            // No resume map or header, two of either, or no function table.
             format!("{imports} {functions} {}", capability(on_demand)),
+            format!("{imports} {functions} {} {map_only}", capability(on_demand)),
+            format!("{imports} {functions} {} {resume_header}", capability(on_demand)),
             format!(
-                "{imports} {functions} {} {map} {map}",
+                "{imports} {functions} {} {map} {map_only}",
+                capability(on_demand)
+            ),
+            format!(
+                "{imports} {functions} {} {map} {resume_header}",
                 capability(on_demand)
             ),
             format!("{imports} {} {map}", capability(on_demand)),

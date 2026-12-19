@@ -1172,6 +1172,10 @@ A module importing this interface must also:
   `WPK_FORK_RESUME_MAP_VERSION` describes in `crates/program-abi`. It names
   the program's three memory accessors, through which the generated code
   reaches program memory;
+- carry exactly one `kandelo.wpk_fork.resume_header` section, in the format
+  `WPK_FORK_RESUME_HEADER_VERSION` describes, with the largest payload of
+  any map entry. The host reads it to size frame storage, and the generator
+  refuses a program whose header and map disagree;
 - export one 32-bit funcref table, `__wpk_fork_resume_functions`, holding
   every function the generated code may call;
 - have one process memory, memory32 or memory64.
@@ -1181,7 +1185,7 @@ It must not import `env.__wpk_fork_frame_reserve`, `commit`, `next` or
 Admission refuses a module that breaks any of these rules, imports an
 unknown name or signature, or claims the capability bit without importing
 this interface. A host without the interface refuses the module before
-instantiation. The resume map format and the exports the generated code
+instantiation. The resume header and map formats and the exports the generated code
 imports are part of this version: packages are built before the kernel that
 resumes them, so an incompatible change to either needs a new module
 version. The generated code itself is internal to the host and its kernel.

@@ -277,11 +277,13 @@ impl Components<'_> {
                 crate::static_reference_catalog::FORMAT_SECTION,
                 self.catalogs.roots.descriptor(),
             ),
-            (
-                crate::instrument::RESUME_CATALOG_SECTION,
-                self.catalogs.resume.descriptor().to_vec(),
-            ),
         ];
+        if let Some(resume) = &self.catalogs.resume {
+            descriptors.push((
+                crate::instrument::RESUME_CATALOG_SECTION,
+                resume.descriptor().to_vec(),
+            ));
+        }
         if let Some(data) = self.sinks.descriptor() {
             descriptors.push((crate::instrument::BOUNDARIES_SECTION, data.to_vec()));
         }

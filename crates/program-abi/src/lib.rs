@@ -719,13 +719,26 @@ pub mod abi {
         WPK_FORK_CAP_SIDE_ENTRY | WPK_FORK_CAP_DYLINK_MAIN | WPK_FORK_CAP_ACTIVATION_STATE_SAFE;
     pub const WPK_FORK_CAP_REQUIRED_FLAGS: u8 = WPK_FORK_CAP_ACTIVATION_STATE_SAFE;
 
+    /// What a host needs from an on-demand program's resume map without
+    /// reading the map: magic `KFRH`, version u16 LE, flags u16 LE (zero),
+    /// and the largest payload size of any map entry as a u32 LE at
+    /// `WPK_FORK_RESUME_HEADER_MAX_PAYLOAD_OFFSET`. The host keeps room for
+    /// one frame that large in every fork capture (see
+    /// `program_extensions::fork_resume_v1::FRAME_RESERVE`), and the
+    /// generator checks the value against the map.
+    ///
+    /// WHY a section of its own: an engine copies a custom section whole to
+    /// hand it out, and the map is hundreds of kilobytes. Every forking
+    /// process needs these four bytes; only a generator needs the map.
+    pub const WPK_FORK_RESUME_HEADER_SECTION: &str = "kandelo.wpk_fork.resume_header";
+    pub const WPK_FORK_RESUME_HEADER_MAGIC: [u8; 4] = *b"KFRH";
+    pub const WPK_FORK_RESUME_HEADER_VERSION: u16 = 1;
+    pub const WPK_FORK_RESUME_HEADER_MAX_PAYLOAD_OFFSET: usize = 8;
+    pub const WPK_FORK_RESUME_HEADER_SIZE: usize = 12;
+
     /// Where generated resume code re-enters each on-demand activation.
     ///
-    /// Header: magic `KFRM`, version u16 LE, flags u16 LE (zero), and the
-    /// largest entry's payload size as a u32 LE at
-    /// `WPK_FORK_RESUME_MAP_MAX_PAYLOAD_OFFSET`. The host reads only that
-    /// field, to keep room for one more frame in every fork capture (see
-    /// `program_extensions::fork_resume_v1::FRAME_RESERVE`). Every
+    /// Header: magic `KFRM`, version u16 LE and flags u16 LE (zero). Every
     /// integer after the header is an unsigned LEB128 u32. Then the function indices
     /// of the program's three memory accessors, in this order: load i32
     /// `(address i32) -> i32`, load i64 `(address i32) -> i64` and copy
@@ -760,9 +773,8 @@ pub mod abi {
     /// `docs/plans/2026-12-18-on-demand-fork-resume-design.md`.
     pub const WPK_FORK_RESUME_MAP_SECTION: &str = "kandelo.wpk_fork.resume_map";
     pub const WPK_FORK_RESUME_MAP_MAGIC: [u8; 4] = *b"KFRM";
-    pub const WPK_FORK_RESUME_MAP_VERSION: u16 = 4;
-    pub const WPK_FORK_RESUME_MAP_MAX_PAYLOAD_OFFSET: usize = 8;
-    pub const WPK_FORK_RESUME_MAP_HEADER_SIZE: usize = 12;
+    pub const WPK_FORK_RESUME_MAP_VERSION: u16 = 5;
+    pub const WPK_FORK_RESUME_MAP_HEADER_SIZE: usize = 8;
     /// How many memory accessors follow the resume map's header.
     pub const WPK_FORK_RESUME_MAP_ACCESSORS: usize = 3;
     pub const WPK_FORK_RESUME_SLOT_LOCAL: u8 = 0;
@@ -837,8 +849,9 @@ pub mod abi {
     /// `WPK_FORK_RESUME_MODULE_IMPORT_READ`, `(program, offset, length,
     /// destination) -> status`, through which it reads each program it has
     /// loaded. Version 2 loads several programs and takes three-word sites
-    /// (program, activation, call).
-    pub const WPK_FORK_RESUME_MODULE_VERSION: u32 = 2;
+    /// (program, activation, call). Version 3 takes each program's resume
+    /// header beside its capabilities and map.
+    pub const WPK_FORK_RESUME_MODULE_VERSION: u32 = 3;
     pub const WPK_FORK_RESUME_MODULE_MEMORY_MODULE: &str = "env";
     pub const WPK_FORK_RESUME_MODULE_MEMORY_NAME: &str = "memory";
     pub const WPK_FORK_RESUME_MODULE_IMPORT_READ: &str = "fr_read";
@@ -855,7 +868,7 @@ pub mod abi {
     /// Every export with its parameter and result counts; all are i32.
     pub const WPK_FORK_RESUME_MODULE_EXPORTS: [(&str, usize, usize); 8] = [
         (WPK_FORK_RESUME_MODULE_EXPORT_VERSION, 0, 1),
-        (WPK_FORK_RESUME_MODULE_EXPORT_SECTIONS, 2, 1),
+        (WPK_FORK_RESUME_MODULE_EXPORT_SECTIONS, 3, 1),
         (WPK_FORK_RESUME_MODULE_EXPORT_LOAD, 1, 1),
         (WPK_FORK_RESUME_MODULE_EXPORT_SITES, 1, 1),
         (WPK_FORK_RESUME_MODULE_EXPORT_GENERATE, 1, 1),

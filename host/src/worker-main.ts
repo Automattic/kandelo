@@ -1249,7 +1249,7 @@ function createProcessDylinkActivationOwner(
           });
           options.coordinator.registerActivation(
             registration,
-            forkResumeSourceFromInstance(request.module, instance),
+            resumesOnDemand ? undefined : forkResumeSourceFromInstance(request.module, instance),
           );
           registered = true;
           if (resumesOnDemand) {
@@ -5014,7 +5014,7 @@ export async function centralizedWorkerMain(
       });
       processContinuation.registerActivation(
         mainRegistration,
-        forkResumeSourceFromInstance(module, instance),
+        resumesOnDemand ? undefined : forkResumeSourceFromInstance(module, instance),
       );
       importedStatePlanner?.registerInstance(0, instance);
       if (initData.isForkChild) {
@@ -7109,7 +7109,7 @@ export async function centralizedThreadWorkerMain(
           templateId: threadTemplateId,
           exceptionProvider: threadExceptionProvider,
         }),
-        forkResumeSourceFromInstance(module, instance),
+        threadResumesOnDemand ? undefined : forkResumeSourceFromInstance(module, instance),
       );
       try {
         // The pthread bootstrap consumes passive element segments, so static

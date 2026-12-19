@@ -118,7 +118,7 @@ impl NativeLegacyLoader {
         Ok(Some(NativeLoaderActivation {
             entry: NativeActivationEntry {
                 ordinal: options.function_ordinal,
-                resume,
+                resume: Some(resume),
             },
             support,
             codecs,

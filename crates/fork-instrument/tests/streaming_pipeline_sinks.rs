@@ -106,6 +106,7 @@ fn on_demand_sinks_end_the_capture_in_place_without_a_sink_entry() {
     let mut imports = Vec::new();
     let mut exports = Vec::new();
     let mut boundaries = Vec::new();
+    let mut sections = Vec::new();
     for payload in wasmparser::Parser::new(0).parse_all(&output) {
         match payload.unwrap() {
             wasmparser::Payload::ImportSection(reader) => {
@@ -124,6 +125,9 @@ fn on_demand_sinks_end_the_capture_in_place_without_a_sink_entry() {
             {
                 boundaries.push(section.data().to_vec());
             }
+            wasmparser::Payload::CustomSection(section) => {
+                sections.push(section.name().to_owned());
+            }
             _ => {}
         }
     }
@@ -133,6 +137,18 @@ fn on_demand_sinks_end_the_capture_in_place_without_a_sink_entry() {
     assert!(!imports.iter().any(|name| name.ends_with(abi::WPK_FORK_BOUNDARY_IMPORT)));
     assert!(!exports.iter().any(|name| name == abi::WPK_FORK_RESUME_SINK_EXPORT));
     assert!(exports.iter().any(|name| name == v1::IN_PLACE_TABLE));
+    // Generated code resumes the frames, so there are no replay resume
+    // thunks to catalog.
+    assert!(
+        !exports
+            .iter()
+            .any(|name| name == fork_instrument::instrument::RESUME_CATALOG_EXPORT)
+    );
+    assert!(
+        !sections
+            .iter()
+            .any(|name| name == fork_instrument::instrument::RESUME_CATALOG_SECTION)
+    );
     // The section still names both boundaries, with no sink entry case.
     let [data] = boundaries.as_slice() else {
         panic!("expected one boundaries section, found {}", boundaries.len());

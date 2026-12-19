@@ -767,8 +767,12 @@
       ],
       "required_sections": [
         {
+          "name": "kandelo.wpk_fork.resume_header",
+          "version": 1
+        },
+        {
           "name": "kandelo.wpk_fork.resume_map",
-          "version": 4
+          "version": 5
         },
         {
           "flags": 8,
@@ -797,8 +801,12 @@
       ],
       "required_sections": [
         {
+          "name": "kandelo.wpk_fork.resume_header",
+          "version": 1
+        },
+        {
           "name": "kandelo.wpk_fork.resume_map",
-          "version": 4
+          "version": 5
         },
         {
           "flags": 8,
@@ -830,8 +838,12 @@
       ],
       "required_sections": [
         {
+          "name": "kandelo.wpk_fork.resume_header",
+          "version": 1
+        },
+        {
           "name": "kandelo.wpk_fork.resume_map",
-          "version": 4
+          "version": 5
         },
         {
           "flags": 8,

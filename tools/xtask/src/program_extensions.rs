@@ -343,6 +343,9 @@ fn outputs() -> Vec<(&'static str, String)> {
                 "results":results.iter().map(value).collect::<Vec<_>>(),
                 "required_exports":required_exports,
                 "required_sections":[{
+                    "name":abi::WPK_FORK_RESUME_HEADER_SECTION,
+                    "version":abi::WPK_FORK_RESUME_HEADER_VERSION,
+                },{
                     "name":abi::WPK_FORK_RESUME_MAP_SECTION,
                     "version":abi::WPK_FORK_RESUME_MAP_VERSION,
                 },{

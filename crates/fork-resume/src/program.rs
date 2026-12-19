@@ -91,13 +91,15 @@ struct Entry {
 
 impl Program {
     /// Index the on-demand program `source`, given the contents of its
-    /// `WPK_FORK_CAPABILITIES_SECTION` and `WPK_FORK_RESUME_MAP_SECTION`.
+    /// `WPK_FORK_CAPABILITIES_SECTION`, `WPK_FORK_RESUME_HEADER_SECTION` and
+    /// `WPK_FORK_RESUME_MAP_SECTION`.
     ///
     /// It reads `window` bytes at a time, up to the start of the Code
     /// section. A section before the code longer than that is read whole.
     pub fn load<S: Source + ?Sized>(
         source: &S,
         capabilities: &[u8],
+        resume_header: &[u8],
         resume_map: &[u8],
         window: usize,
     ) -> Result<Self> {
@@ -231,9 +233,12 @@ impl Program {
             start += consumed;
         }
 
+        let declared_payload = map::header_largest_payload(resume_header)?;
+        let mut largest_payload = 0;
         let mut entries = Vec::new();
         let code_length = program.code.len();
         let accessors = map::decode_each(resume_map, |activation, offset, base| {
+            largest_payload = largest_payload.max(activation.payload_size);
             ensure!(
                 (program.imported_functions as usize..program.functions.len())
                     .contains(&(activation.function as usize)),
@@ -267,6 +272,12 @@ impl Program {
             });
             Ok(())
         })?;
+        // The host keeps room for a frame this large in every capture.
+        ensure!(
+            declared_payload == largest_payload,
+            "resume header declares a largest payload of {declared_payload} bytes, \
+             but the map's largest is {largest_payload}"
+        );
         // Each accessor must have the signature its position names, because
         // generated code calls it without seeing its body. Addresses and
         // lengths take the memory's pointer type.
@@ -293,11 +304,13 @@ impl Program {
     /// bytes at a time as [`Program::load`] does.
     pub fn parse(bytes: &[u8], window: usize) -> Result<Self> {
         let mut capabilities = None;
+        let mut resume_header = None;
         let mut resume_map = None;
         for payload in Parser::new(0).parse_all(bytes) {
             if let Payload::CustomSection(section) = payload? {
                 let slot = match section.name() {
                     abi::WPK_FORK_CAPABILITIES_SECTION => &mut capabilities,
+                    abi::WPK_FORK_RESUME_HEADER_SECTION => &mut resume_header,
                     abi::WPK_FORK_RESUME_MAP_SECTION => &mut resume_map,
                     _ => continue,
                 };
@@ -308,6 +321,7 @@ impl Program {
         Self::load(
             bytes,
             capabilities.context("program has no fork capabilities section")?,
+            resume_header.context("on-demand program has no resume header")?,
             resume_map.context("on-demand program has no resume map")?,
             window,
         )

@@ -125,14 +125,18 @@ pub(super) fn plan<'a>(
             body.type_index,
             limits.metadata_bytes,
         )?;
-        let resume = support.resume_thunk_with_references(
-            runtime.function_index(function)?,
-            &params,
-            &plan.results,
-            &plan.continuation.frame,
-            &plan.continuation.references,
-            &kinds,
-        )?;
+        let resume = if options.on_demand {
+            None
+        } else {
+            Some(support.resume_thunk_with_references(
+                runtime.function_index(function)?,
+                &params,
+                &plan.results,
+                &plan.continuation.frame,
+                &plan.continuation.references,
+                &kinds,
+            )?)
+        };
         entries.insert(
             function,
             NativeActivationEntry {

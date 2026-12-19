@@ -896,6 +896,7 @@ fn the_generator_reads_only_what_it_uses() -> Result<()> {
     ] {
         let bytes = instrument(&wat::parse_str(fixture)?)?;
         let (capabilities, code_start) = layout(&bytes, abi::WPK_FORK_CAPABILITIES_SECTION)?;
+        let (header, _) = layout(&bytes, abi::WPK_FORK_RESUME_HEADER_SECTION)?;
         let (map, _) = layout(&bytes, abi::WPK_FORK_RESUME_MAP_SECTION)?;
         let mut expected: Option<Vec<Vec<u8>>> = None;
         for window in [1, 61, 1 << 20] {
@@ -904,7 +905,7 @@ fn the_generator_reads_only_what_it_uses() -> Result<()> {
                 reads: Default::default(),
             };
             let program =
-                Program::load(&source, capabilities, map, window).map_err(Error::from_anyhow)?;
+                Program::load(&source, capabilities, header, map, window).map_err(Error::from_anyhow)?;
             let reads = source.reads.take();
             let mut next = 0;
             for read in &reads {
@@ -946,6 +947,7 @@ fn the_generator_reads_only_what_it_uses() -> Result<()> {
 fn a_resume_map_that_does_not_match_the_code_is_refused() -> Result<()> {
     let bytes = instrument(&wat::parse_str(LOOP_FIXTURE)?)?;
     let (capabilities, code_start) = layout(&bytes, abi::WPK_FORK_CAPABILITIES_SECTION)?;
+    let (header, _) = layout(&bytes, abi::WPK_FORK_RESUME_HEADER_SECTION)?;
     let (map, _) = layout(&bytes, abi::WPK_FORK_RESUME_MAP_SECTION)?;
     // Move every body three bytes later, as if code had been rewritten
     // after the map was written. Indexing stops before the code, so it
@@ -953,7 +955,7 @@ fn a_resume_map_that_does_not_match_the_code_is_refused() -> Result<()> {
     let at = code_start + 1;
     let shifted: Vec<u8> = [&bytes[..at], &[0x0b; 3], &bytes[at..]].concat();
     let program =
-        Program::load(&shifted[..], capabilities, map, 1 << 20).map_err(Error::from_anyhow)?;
+        Program::load(&shifted[..], capabilities, header, map, 1 << 20).map_err(Error::from_anyhow)?;
     let sites: Vec<Site> = program.sites().collect();
     let mut refused = 0;
     for &site in &sites {

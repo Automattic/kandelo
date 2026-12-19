@@ -232,10 +232,14 @@ impl<'s, 'a> Emitter<'s, 'a> {
         }
         parts.push(activations.declarations());
         let declarations = FrozenDeclarations::concatenate(&parts, budget)?;
-        let resumes: Vec<_> = activations
+        let resumes = activations
             .entries()
-            .map(|(_, entry)| entry.resume)
-            .collect();
+            .map(|(_, entry)| {
+                entry
+                    .resume
+                    .context("a local continuation activation has no resume thunk")
+            })
+            .collect::<Result<Vec<_>>>()?;
         if let LocalContinuationEntities::Linked { resume_table, .. } = entities {
             let ty = scan.types.as_ref().table_at(resume_table);
             ensure!(

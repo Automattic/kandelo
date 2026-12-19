@@ -33,7 +33,7 @@ pub fn emit(input: &[u8], shared_codecs: bool) -> Vec<u8> {
                 .then(|| {
                     plan.activations()
                         .entry(*function)
-                        .map(|entry| (format!("resume_{name}"), entry.resume))
+                        .and_then(|entry| Some((format!("resume_{name}"), entry.resume?)))
                 })
                 .flatten()
         })
