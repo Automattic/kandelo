@@ -1416,6 +1416,11 @@ const auditAllowances: AuditAllowance[] = [
     why: "A test-only copy of the exec start data that throws on structured clone, to inject a Worker construction failure. It carries the same DirectKernelAttachment as the real start data and never reaches a Worker, because its clone fails.",
   },
   {
+    key: "host/src/browser-kernel-worker-entry.ts::handlePosixSpawn::kernel-memory-escape::Object.defineProperty(refusedInitData, \"__kandeloTestInitialPostFailure\", { enumerable: true, get: () => { throw new Error(\"injected posix_spawn Worker start failure\"); }, })",
+    disposition: "kernel-control",
+    why: "A test-only copy of the posix_spawn start data that throws on structured clone, to inject a Worker start failure. It carries the same DirectKernelAttachment as the real start data and never reaches a Worker, because its clone fails.",
+  },
+  {
     key: "host/src/direct/direct-kernel-instance.ts::attachDirectKernel::wasm-instance-authority::new WebAssembly.Instance(trampoline(), { h: { first } })",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
