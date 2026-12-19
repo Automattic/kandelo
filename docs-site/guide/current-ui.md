@@ -28,6 +28,14 @@ The static deployment uses a service worker to add the required isolation
 headers. Reload if an old worker is still active. Clearing site data also
 removes local computers; export important files before doing so.
 
+If Kandelo cannot install its service worker or store data, it shows what it
+checked and the likely cause before booting. When storage is full, it lists
+the computers and cached downloads stored at that address with their sizes,
+and deletes one only after you confirm. Firefox counts every port of the same
+host (such as `127.0.0.1:5191` and `127.0.0.1:5192`) against one storage
+limit; another hostname, such as `localhost`, has separate storage. See
+[service worker and storage setup failures](https://github.com/Automattic/kandelo/blob/main/docs/browser-support.md#service-worker-and-storage-setup-failures).
+
 ## Local Development
 
 From a Kandelo checkout:
