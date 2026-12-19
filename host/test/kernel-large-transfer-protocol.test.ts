@@ -627,22 +627,23 @@ describe("kernel-owned large transfer reservation protocol", () => {
     ["wasm32", 4],
     ["wasm64", 8],
   ] as const)(
-    "%s delivers PTY, UDP, and mouse events in order with owned bytes while a direct syscall holds the kernel lock",
+    "%s delivers PTY, UDP, and mouse events in order, each under the kernel lock, without queueing them",
     async (_name, pointerWidth) => {
+      // The kernel Worker waits for a kernel lock a process Worker holds
+      // instead of queueing the event, so each runs at once under the lock.
       const harness = makeTransferHarness(pointerWidth);
-      let lockFree = false;
-      let release: (() => void) | undefined;
+      let held = 0;
+      const heldDuring: number[] = [];
       harness.gate.setKernelLock({
-        enter: () => undefined,
-        exit: () => undefined,
-        tryEnter: () => lockFree,
-        waitForRelease: () => new Promise<void>((resolve) => { release = resolve; }),
+        enter: () => { held++; },
+        exit: () => { held--; },
       });
       const order: string[] = [];
       const ptyBytes: number[][] = [];
       const udpBytes: number[][] = [];
       harness.kernelExports.kernel_inject_mouse_event = vi.fn(() => {
         order.push("mouse");
+        heldDuring.push(held);
       });
       harness.kernelExports.kernel_pty_master_write = vi.fn((
         _pty: number,
@@ -650,6 +651,7 @@ describe("kernel-owned large transfer reservation protocol", () => {
         length: number,
       ) => {
         order.push("pty");
+        heldDuring.push(held);
         ptyBytes.push(Array.from(
           harness.kernelBytes.slice(Number(pointer), Number(pointer) + length),
         ));
@@ -661,6 +663,7 @@ describe("kernel-owned large transfer reservation protocol", () => {
         const pointer = Number(args[11]);
         const length = Number(args[12]);
         order.push("udp");
+        heldDuring.push(held);
         udpBytes.push(Array.from(harness.kernelBytes.slice(pointer, pointer + length)));
         return 0;
       });
@@ -678,14 +681,10 @@ describe("kernel-owned large transfer reservation protocol", () => {
       harness.worker.injectMouseEvent(1, 2, 3);
       ptyInput.fill(9);
       udpInput.fill(9);
-      expect(order).toEqual([]);
-
-      lockFree = true;
-      release?.();
-      for (let i = 0; i < 5 && order.length < 3; i++) {
-        await new Promise((resolve) => setTimeout(resolve, 0));
-      }
       expect(order).toEqual(["pty", "udp", "mouse"]);
+      // Held (recursively: the ingress and its export each take it).
+      expect(heldDuring.map((depth) => depth > 0)).toEqual([true, true, true]);
+      expect(held).toBe(0);
       expect(ptyBytes).toEqual([[1, 2, 3]]);
       expect(udpBytes).toEqual([[4, 5, 6]]);
     },

@@ -768,11 +768,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     why: "Keeps kernel_direct_poison_if_holder, an (i32)->i32 scalar export, for the reviewed call in the constructor's runtime access.",
   },
   {
-    key: "host/src/kernel.ts::WasmPosixKernel.init::kernel-export-direct-use::tryEnter()",
-    disposition: "kernel-control",
-    why: "kernel_direct_bkl_try_enter is ()->i32: the kernel Worker tries to take the kernel lock and returns 1 or 0, so it defers an entry instead of blocking its event loop. No pointer or scratch authority crosses the call.",
-  },
-  {
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.rootfsResolutionKernel::kernel-export-direct-use::restart(request)",
     disposition: "kernel-control", count: 1,
     why: "Host49 kernel_resolve_restart takes one Rust-issued resolution request id and restarts its received count; it returns an i32 status. No kernel pointer, byte range or scratch reservation crosses the call.",

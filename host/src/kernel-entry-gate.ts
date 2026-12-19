@@ -66,8 +66,6 @@ const intrinsicApply = Reflect.apply;
 const intrinsicReflectGet = Reflect.get;
 const intrinsicArrayPush = Array.prototype.push;
 const intrinsicArrayShift = Array.prototype.shift;
-const intrinsicArrayUnshift = Array.prototype.unshift;
-const intrinsicPromiseThen = Promise.prototype.then;
 const intrinsicConsoleError = console.error;
 const intrinsicObjectCreate = Object.create;
 const intrinsicObjectDefineProperty = Object.defineProperty;
@@ -242,14 +240,7 @@ export class KernelReentrantEntryError extends IntrinsicError {
 export interface KernelEntryLock {
   enter(): void;
   exit(): void;
-  /** Take the lock without sleeping; false while a process Worker holds it. */
-  tryEnter?(): boolean;
-  /** Settles when the lock may have been released. */
-  waitForRelease?(): Promise<void>;
 }
-
-/** Returned by a deferrable void ingress that found the kernel lock busy. */
-const KERNEL_LOCK_BUSY: unique symbol = Symbol("kernel lock busy");
 
 // WHY: façade wrappers call this per export. A direct call with the argument
 // array avoids allocating an operation closure plus a Reflect.apply argument
@@ -465,7 +456,6 @@ export class KernelEntryGate {
    * is recursive for this Worker.
    */
   #kernelLock: KernelEntryLock | null = null;
-  #kernelLockWaitArmed = false;
   /** @internal */
   setKernelLock(lock: KernelEntryLock): void {
     if (this.#kernelLock !== null) throw new IntrinsicError("kernel lock already installed");
@@ -528,7 +518,7 @@ export class KernelEntryGate {
    * what the kernel receives.
    */
   get mayDeferVoidIngress(): boolean {
-    return this.#shouldDeferVoidIngress() || this.#kernelLock?.tryEnter !== undefined;
+    return this.#shouldDeferVoidIngress();
   }
 
   #shouldDeferVoidIngress(): boolean {
@@ -822,34 +812,9 @@ export class KernelEntryGate {
       );
       return true;
     }
-    const effects = this.#runVoidIngress(label, operation, true);
-    if (effects === KERNEL_LOCK_BUSY) {
-      if (whenBusy === "reject") return true;
-      if (dedupeKey !== undefined) {
-        intrinsicApply(intrinsicSetAdd, this.#deferredKeys, [dedupeKey]);
-      }
-      intrinsicApply(
-        intrinsicArrayPush,
-        this.#deferred,
-        [{ kind: "void-ingress", label, operation, dedupeKey }],
-      );
-      this.#waitForKernelLock();
-      return true;
-    }
+    const effects = this.#runVoidIngress(label, operation);
     this.#runDetachedEffects(label, effects);
     return false;
-  }
-
-  /** Retry deferred ingress once the kernel lock may be free. */
-  #waitForKernelLock(): void {
-    const wait = this.#kernelLock?.waitForRelease;
-    if (this.#kernelLockWaitArmed || wait === undefined) return;
-    this.#kernelLockWaitArmed = true;
-    const resume = (): void => {
-      this.#kernelLockWaitArmed = false;
-      this.#scheduleDrain();
-    };
-    intrinsicApply(intrinsicPromiseThen, wait(), [resume, resume]);
   }
 
   #runDetachedEffects(
@@ -971,8 +936,7 @@ export class KernelEntryGate {
       scope: KernelVoidIngressScope,
       effects: KernelEntryEffectRegistrar,
     ) => undefined,
-    mayDefer = false,
-  ): KernelDetachedEffect[] | typeof KERNEL_LOCK_BUSY {
+  ): KernelDetachedEffect[] {
     if (this.#fatalError !== null) throw this.#fatalError;
     if (
       this.#activeExportName !== null
@@ -987,18 +951,17 @@ export class KernelEntryGate {
           ?? "kernel cleanup",
       );
     }
-    // WHY: blocking on a lock a process Worker holds would also block this
-    // Worker's event loop, so it could never learn that the holder's Worker
-    // went away (releaseDirectGeneration poisons a dead holder's lock). A
-    // deferrable ingress takes the lock before touching any gate state and
-    // otherwise goes back to the FIFO until the lock may be free (or, for a
-    // run-or-reject caller, reports busy without being retained).
+    // WHY: this Worker takes the kernel lock as every holder does, sleeping
+    // until it is released. A process Worker holds it only while its own
+    // kernel instance runs one syscall's kernel code, which never waits on
+    // this Worker (a direct sleep releases the lock first), so the release
+    // always comes. A holder that fails inside kernel code poisons the lock
+    // (`poisonIfHeld` in its Worker; `releaseDirectGeneration` for a Worker
+    // that ended), and a poisoned lock makes this enter trap: the kernel
+    // fails truthfully instead of waiting. Deferring or refusing an entry
+    // because a process Worker was in the kernel would make every
+    // result-bearing entry fail intermittently.
     const kernelLock = this.#kernelLock;
-    let lockHeld = false;
-    if (mayDefer && kernelLock?.tryEnter !== undefined) {
-      if (!kernelLock.tryEnter()) return KERNEL_LOCK_BUSY;
-      lockHeld = true;
-    }
     const detachedEffects = intrinsicObjectSetPrototypeOf(
       [],
       null,
@@ -1018,10 +981,18 @@ export class KernelEntryGate {
       deferObserverEffect: (effectOperation: () => undefined): undefined =>
         registerVoidIngressEffect(scope, "observer", effectOperation),
     });
-    this.#statLeaseFence?.();
+    // Taken before any gate state changes, so an enter that traps on a
+    // poisoned lock leaves the gate as it was.
+    kernelLock?.enter();
+    try {
+      this.#statLeaseFence?.();
+    } catch (cause) {
+      kernelLock?.exit();
+      closeVoidIngressScope(scope);
+      throw cause;
+    }
     this.#activeVoidIngressLabel = label;
     this.#activeVoidIngressToken = scope;
-    if (!lockHeld) kernelLock?.enter();
     try {
       const result: unknown = operation(scope, effectRegistrar);
       // WHY: a Promise would extend this authority beyond the synchronous
@@ -1123,17 +1094,7 @@ export class KernelEntryGate {
             const effects = this.#runVoidIngress(
               next.label,
               next.operation,
-              true,
             );
-            if (effects === KERNEL_LOCK_BUSY) {
-              // Back to the head of the FIFO, so ingress order is unchanged.
-              intrinsicApply(intrinsicArrayUnshift, this.#deferred, [next]);
-              if (next.dedupeKey !== undefined) {
-                intrinsicApply(intrinsicSetAdd, this.#deferredKeys, [next.dedupeKey]);
-              }
-              this.#waitForKernelLock();
-              break;
-            }
             this.#runDetachedEffects(next.label, effects);
           } catch (cause) {
             if (this.#fatalError !== null) continue;

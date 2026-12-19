@@ -79,6 +79,10 @@ impl SleepQueue {
         self.wake_where(|s| s.pid == pid);
     }
 
+    pub fn wake_task(&self, pid: u32, tid: u32) {
+        self.wake_where(|s| s.pid == pid && s.tid == tid);
+    }
+
     pub fn wake_all(&self) {
         self.wake_where(|_| true);
     }
@@ -158,6 +162,11 @@ pub fn wake_process(pid: u32) {
     table().wake_process(pid);
 }
 
+/// Wake the sleeper of task `pid`/`tid`.
+pub fn wake_task(pid: u32, tid: u32) {
+    table().wake_task(pid, tid);
+}
+
 /// Wake every sleeper (signal generation; host teardown).
 pub fn wake_all() {
     table().wake_all();
@@ -200,6 +209,39 @@ mod tests {
 
         queue.wake_all();
         assert!(!a.is_armed(), "wake_all reaches every sleeper");
+    }
+
+    #[test]
+    fn a_task_wake_reaches_only_that_task() {
+        let mut queue = SleepQueue::new();
+        let (a, b) = (WakeWord::new(), WakeWord::new());
+        unsafe {
+            queue.register(5, 6, WaitChannel::Park(1), &a);
+            queue.register(5, 7, WaitChannel::Park(2), &b);
+        }
+        queue.wake_task(5, 7);
+        assert!(a.is_armed() && !b.is_armed());
+    }
+
+    #[test]
+    fn retiring_parks_wakes_the_direct_sleepers_of_that_image() {
+        // Exec and exit drop a process's parks (wait_park::retire_process);
+        // a thread asleep in a direct syscall must wake to leave its park,
+        // or exec waits for a thread that never reaches the channel.
+        let (exec_sleeper, other, thread) = (WakeWord::new(), WakeWord::new(), WakeWord::new());
+        unsafe {
+            register(900_001, 900_002, WaitChannel::Park(41), &exec_sleeper);
+            register(900_003, 900_003, WaitChannel::Park(42), &other);
+            register(900_004, 900_005, WaitChannel::Pipe(3), &thread);
+        }
+        crate::wait_park::retire_process(900_001);
+        crate::wait_park::retire_task(900_004, 900_005);
+        assert!(!exec_sleeper.is_armed(), "the retired image's sleeper wakes");
+        assert!(!thread.is_armed(), "the retired task's sleeper wakes");
+        assert!(other.is_armed(), "another process's sleeper keeps sleeping");
+        unregister(&exec_sleeper);
+        unregister(&other);
+        unregister(&thread);
     }
 
     #[test]

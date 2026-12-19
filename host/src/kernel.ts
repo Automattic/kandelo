@@ -1655,10 +1655,10 @@ export class WasmPosixKernel {
         const enter = rawExports.kernel_direct_bkl_enter as () => void;
         const exit = rawExports.kernel_direct_bkl_exit as () => void;
         const setInterest = rawExports.kernel_direct_set_host_interest as ((v: number) => void) | undefined;
-        const tryEnter = rawExports.kernel_direct_bkl_try_enter as (() => number) | undefined;
         const lockAddress = rawExports.kernel_direct_bkl_addr as (() => number) | undefined;
         const prepareWait = rawExports.kernel_direct_bkl_prepare_wait as (() => number) | undefined;
-        // Resolves when the holder releases the lock. prepareWait marks a
+        // Resolves when the holder releases the lock (Worker termination waits
+        // with it for a Worker to leave the kernel). prepareWait marks a
         // held lock contended, so the release wakes this wait at once (a
         // release of an uncontended lock wakes no one); it returns 0 when
         // the lock is already free. The 2 ms timeout is only a backstop.
@@ -1683,14 +1683,6 @@ export class WasmPosixKernel {
         let depth = 0;
         this.#kernelEntryGate.setKernelLock({
           enter: () => { enter(); depth++; },
-          tryEnter: tryEnter && lockAddress
-            ? () => {
-              if (tryEnter() !== 1) return false;
-              depth++;
-              return true;
-            }
-            : undefined,
-          waitForRelease,
           exit: () => {
             // Last act of an outermost entry, still under the lock: tell
             // direct entries whether this Worker holds parked requests.

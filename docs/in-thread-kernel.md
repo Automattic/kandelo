@@ -86,11 +86,11 @@ with and always use the channel.
 |---|---|
 | `getpid`, `getppid` | always |
 | `clock_gettime` | `CLOCK_REALTIME` or `CLOCK_MONOTONIC`; CPU clocks are host-accounted |
-| `open`, `openat`, `stat`, `lstat`, `fstatat` | the whole namespace is kernel-owned: no host serves `/`, no host-backed mount, no persistent overlay, and `/` is not a KIFS volume (its blocks are in host storage) |
-| `read`, `write` | the descriptor is a tmpfs file or a kernel pipe |
-| `pread`, `pwrite` | the descriptor is a tmpfs file |
-| `fstat`, `lseek` | the descriptor is a tmpfs or rootfs file |
-| `close` | the descriptor is a tmpfs or rootfs file or a kernel pipe |
+| `open`, `openat`, `stat`, `lstat`, `fstatat` | the whole namespace is kernel-owned: no host serves `/`, no host-backed mount, no persistent overlay, and `/` is not a KIFS volume (its blocks are in host storage). An open that must wait (a FIFO with no peer yet) goes to the kernel Worker, which parks it |
+| `read`, `write` | the descriptor is a tmpfs file whose bytes are in kernel memory (not a host-backed exchange file or group storage) or a kernel pipe |
+| `pread`, `pwrite` | the descriptor is such a tmpfs file |
+| `fstat`, `lseek` | the descriptor is such a tmpfs file, or a rootfs file in a kernel-owned namespace |
+| `close` | the descriptor is such a tmpfs file, a kernel pipe, or a rootfs file in a kernel-owned namespace |
 | `futex` | `FUTEX_WAIT`, `FUTEX_WAKE`, `FUTEX_WAIT_BITSET` or `FUTEX_WAKE_BITSET`; requeue and wake-op use the channel |
 
 A call from a thread of a process image that `exec` replaced always falls
@@ -118,7 +118,7 @@ Worker's and each process Worker's (`KernelLock`, `kernel_sync/mod.rs`).
   microseconds, and no holder sleeps while holding the lock.
 - Releasing a contended lock wakes every sleeper, not one. The host also
   waits on the lock word without taking the lock (the kernel Worker watches
-  it before retrying a deferred entry or terminating a Worker), and a single
+  it before terminating a Worker), and a single
   wake that reached such an observer would leave the real sleepers asleep on
   a free lock. Each woken sleeper marks the word contended again; one takes
   the lock and the rest sleep.
@@ -300,25 +300,39 @@ Attaching from a prepared instance takes about 0.01 ms on Node, against
 Every later call goes from the program through the submit module straight
 into the kernel instance with no JavaScript. The few host imports a direct entry can reach (the clock and
 random bytes) check their kernel destinations and answer `EFAULT` instead of
-throwing while the kernel lock is held. Process and pthread Workers of wasm32
+throwing while the kernel lock is held. Every other host import belongs to the
+kernel Worker; the eligibility rules above keep direct calls away from them.
+Should one be reached anyway, the instance answers `ENOSYS` and logs a console
+error naming the import, so the gap is visible rather than a silent failure.
+Process and pthread Workers of wasm32
 processes outside shared-memory groups attach; each thread has its own kernel
 instance, stack and descriptor.
 
 ### The kernel Worker
 
-Every kernel entry from the kernel Worker takes the kernel lock too. To keep
-its event loop free while a process Worker holds the lock, the entry gate
-(`host/src/kernel-entry-gate.ts`) treats entries in three ways:
+Every kernel entry from the kernel Worker takes the kernel lock too, and
+waits for it like any other holder. A process Worker holds the lock only
+while its instance runs one syscall's kernel code, which never waits on the
+kernel Worker (a direct sleep releases the lock first), so the release always
+comes. A holder that fails inside kernel code poisons the lock: a process
+Worker whose direct syscall traps does so itself (`poisonIfHeld` in
+`host/src/worker-main.ts`), and the kernel Worker does it for a Worker that
+went away holding the lock (below). The kernel Worker's wait then traps, and
+the kernel instance fails with that cause instead of hanging. The entry gate
+(`host/src/kernel-entry-gate.ts`) therefore never defers or refuses an entry
+because a process Worker is in the kernel; it still queues or refuses one
+while the kernel Worker itself is inside another entry, as without the
+in-thread kernel.
 
-- Entries that accept running later (channel handling, the doorbell, the
-  background step and other queued work) try the lock and, if it is busy,
-  go back to the gate's queue. The kernel Worker retries them when the lock
-  word changes (`Atomics.waitAsync`, 2 ms ticks).
-- Entries whose caller retries on its own (process registration, exec
-  commit, host pipe I/O, signal delivery and about 40 more) run now or are
-  rejected without being kept: a queued copy would also run later, so the
-  operation would run twice.
-- Immediate entries and calls that return a result take the lock blocking.
+A Worker that an engine ends without running any of its code (a crash, not a
+trap) fires its `error` or `exit` event in the kernel Worker. Both hosts
+check that Worker's generation with `kernel_direct_poison_if_holder` before
+making any kernel entry for it (`failIfDirectWorkerHeldLock`), because an
+entry made first would wait on a holder that is gone. Not detected: the
+kernel Worker is already waiting for the lock when the holder dies, so it
+never gets to handle the event and waits for a release that never comes.
+Such a Worker was in the middle of changing kernel state, so the machine
+could not continue either way.
 
 When a direct call ends its process or leaves work for parked channel
 requests, it rings the doorbell, a word the kernel Worker waits on. The

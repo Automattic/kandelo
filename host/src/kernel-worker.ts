@@ -32491,24 +32491,41 @@ export class CentralizedKernelWorker {
     this.#releaseDirectOwners(pid, memory, tid);
   }
 
-  #releaseDirectOwners(pid: number, memory: WebAssembly.Memory, tid?: number): void {
-    const owners: number[] = [];
+  /**
+   * A Worker of generation (`pid`, `memory`) (only thread `tid`'s, when
+   * given) has ended or failed. If it still holds the kernel lock it died
+   * inside kernel code, and the kernel state it was changing is unknown:
+   * poison the lock, fail the kernel instance, and return true.
+   *
+   * Call it before any kernel entry made on that Worker's behalf. The
+   * kernel Worker takes the lock blocking, so an entry made first would
+   * wait forever on a holder that is gone. Lock-free: it reads the holder
+   * word and touches only the lock's atomics.
+   */
+  failIfDirectWorkerHeldLock(pid: number, memory: WebAssembly.Memory, tid?: number): boolean {
     const access = getWasmPosixKernelRuntimeAccess(this.#kernel);
     for (const [owner, generation] of this.#directOwners) {
       if (generation.pid !== pid || generation.memory !== memory) continue;
       if (tid !== undefined && generation.tid !== tid) continue;
-      owners.push(owner);
-      // The Worker is gone. If it held the kernel lock it died inside kernel
-      // code, and the kernel state it was changing is unknown: fail the
-      // kernel instance truthfully instead of letting every entry wait on a
-      // lock nobody will release. Checked before any locked entry below.
       if (access.directPoisonIfHolder(owner)) {
         this.#failKernelInstance(new Error(
           `${tid === undefined ? `process ${pid}'s` : `thread ${tid} of process ${pid}: its`} Worker ended `
           + "while holding the kernel lock inside a direct syscall; the kernel state it was changing is unknown",
         ));
-        return;
+        return true;
       }
+    }
+    return false;
+  }
+
+  #releaseDirectOwners(pid: number, memory: WebAssembly.Memory, tid?: number): void {
+    // Checked before the locked entry below (see failIfDirectWorkerHeldLock).
+    if (this.failIfDirectWorkerHeldLock(pid, memory, tid)) return;
+    const owners: number[] = [];
+    for (const [owner, generation] of this.#directOwners) {
+      if (generation.pid !== pid || generation.memory !== memory) continue;
+      if (tid !== undefined && generation.tid !== tid) continue;
+      owners.push(owner);
     }
     if (owners.length === 0) return;
     this.#runOrDeferKernelEntry(`direct descriptor release pid=${pid}${tid === undefined ? "" : ` tid=${tid}`}`, (entry) => {
@@ -34849,6 +34866,18 @@ export class CentralizedKernelWorker {
           timer = nextTimer;
         } catch (cause) {
           this.#rethrowKernelEntryFatal(cause);
+          if (cause instanceof KernelReentrantEntryError) {
+            // Another entry, or a process Worker in its in-thread kernel,
+            // owns the kernel; a refused pipe entry had no effect, so poll
+            // again on a later turn.
+            const nextTimer = this.#registerTimeout(() => {
+              if (timer !== nextTimer) return;
+              timer = null;
+              tick();
+            }, 1);
+            timer = nextTimer;
+            return;
+          }
           finish(undefined, { cause }, true);
         }
       };

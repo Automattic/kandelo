@@ -233,7 +233,17 @@ function instantiateKernel(source: DirectKernelPreparation): KernelInstance {
   let realMinusMono = 0n;
   let timeOrigin = 0;
   const unsupported = (name: string): void => {
-    unsupportedImports.set(name, (unsupportedImports.get(name) ?? 0) + 1);
+    const count = (unsupportedImports.get(name) ?? 0) + 1;
+    unsupportedImports.set(name, count);
+    // Reaching one means the direct entry's eligibility let through a call
+    // that needs the kernel Worker, and the program got ENOSYS for it. Say
+    // so once per import, so the gap is visible instead of a silent failure.
+    if (count === 1) {
+      console.error(
+        `[in-thread kernel] a direct syscall reached host import ${name}, which only the kernel Worker serves; `
+        + "the call failed with ENOSYS. The direct entry's eligibility must send such calls to the kernel Worker.",
+      );
+    }
   };
   const monotonicNs = isNode
     ? (): bigint => process.hrtime.bigint()

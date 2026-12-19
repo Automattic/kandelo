@@ -11,7 +11,7 @@
 //   3. A Worker that held the lock and went away without a trap handler is
 //      detected by the kernel Worker through the holder word.
 //   4. A passive observer waiting on the lock word (as the kernel Worker does
-//      before retrying a deferred entry) cannot take the release's wakeup
+//      before terminating a Worker) cannot take the release's wakeup
 //      from a contender sleeping on the lock.
 // Exits 0 when every expectation holds.
 // Usage (in scripts/dev-shell.sh): node direct-kernel-check.mjs <kernel.wasm>

@@ -647,12 +647,16 @@ async function detachExactProcessGeneration(options: {
     pid,
     generation,
     memory: generation.memory,
+    // The exit continuation runs on a later host turn, where another entry
+    // (an HTTP pump, a deferred ingress, a process Worker holding the
+    // in-thread kernel's lock) may own the kernel; wait for it as launches
+    // do. The memory argument keeps a retry exact to this generation.
     detach: () => {
       if (operation === "none") return true;
       if (operation === "deactivate") {
-        return kernelWorker.deactivateProcess(pid, generation.memory);
+        return retryKernelEntryResult(() => kernelWorker.deactivateProcess(pid, generation.memory));
       }
-      return kernelWorker.unregisterProcess(pid, generation.memory);
+      return retryKernelEntryResult(() => kernelWorker.unregisterProcess(pid, generation.memory));
     },
     settle: () => {
       if (operation === "none") return;
@@ -757,6 +761,9 @@ async function finalizeProcessWorker(
   // destroy because the kernel never marked the child as a zombie.
   // Idempotent via `hostReaped`: when the kernel already processed
   // a clean SYS_EXIT_GROUP for this pid, this is a no-op.
+  // Before any kernel entry for this process: a Worker that died holding the
+  // kernel lock would make that entry wait forever.
+  if (kernelWorker.failIfDirectWorkerHeldLock(pid, cur.memory)) return;
   try { kernelWorker.notifyHostProcessCrashed(pid, cause, trap); } catch { /* best-effort */ }
 
   // WHY: ordinary exits and crashes must share one teardown funnel. Keeping a
@@ -4101,6 +4108,12 @@ async function handleClone(
       source: "thread worker failure",
       message: `[kernel-worker] pid=${pid} tid=${tid}: ${reason}`,
     });
+    // Before any kernel entry for this thread: a Worker that died holding
+    // the kernel lock would make that entry wait forever.
+    if (kernelWorker.failIfDirectWorkerHeldLock(pid, memory, tid)) {
+      void terminateThreadEntry();
+      return;
+    }
     kernelWorker.finalizeThreadExit(pid, tid, alloc.channelOffset);
     if (!awaitQuiescence) void terminateThreadEntry();
     if (disposition.kind === "guest-fatal-trap") {

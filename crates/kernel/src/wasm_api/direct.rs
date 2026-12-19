@@ -472,27 +472,6 @@ pub extern "C" fn kernel_direct_bkl_enter() {
     }
 }
 
-/// Try to take the kernel lock for a kernel-Worker entry without sleeping:
-/// spin as an acquisition would, then give up. Returns 1 when taken (release
-/// with [`kernel_direct_bkl_exit`]), 0 when busy. The kernel Worker defers the
-/// entry instead of blocking, so it keeps processing Worker exits while a
-/// process Worker holds the lock. Traps on a poisoned lock, like an entry.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_direct_bkl_try_enter() -> u32 {
-    let id = me();
-    for _ in 0..DEFAULT_SPINS {
-        if BKL.is_poisoned() {
-            core::arch::wasm32::unreachable();
-        }
-        if BKL.try_acquire(id) {
-            lock_order::acquire(lock_order::BKL_CLASS);
-            return 1;
-        }
-        core::hint::spin_loop();
-    }
-    0
-}
-
 /// Release one level taken by [`kernel_direct_bkl_enter`].
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_direct_bkl_exit() {
@@ -658,11 +637,13 @@ fn futex_direct(op: u32) -> bool {
 /// What a descriptor refers to, for eligibility.
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum FdKind {
-    /// A tmpfs regular file: its bytes live in kernel memory.
+    /// A tmpfs regular file whose bytes live in kernel memory (not
+    /// host-backed, not in group storage).
     KernelFile,
-    /// A rootfs regular file. Its metadata is in kernel memory, but its
-    /// bytes may be paged from the image through `host_image_read` (or
-    /// copied up from it on write), which process Workers cannot serve yet.
+    /// A rootfs regular file. Its bytes may be paged from the image through
+    /// `host_image_read` (or copied up from it on write), and with a
+    /// persistent overlay or a KIFS root its metadata is read through the
+    /// overlay storage; process Workers can serve neither yet.
     RootfsFile,
     /// A kernel pipe (also FIFOs); carries the pipe index.
     Pipe(u32),
@@ -678,7 +659,10 @@ fn fd_kind(proc: &Process, fd: i32) -> FdKind {
     };
     match ofd.file_type {
         FileType::Pipe if ofd.host_handle < 0 => FdKind::Pipe((-(ofd.host_handle + 1)) as u32),
-        FileType::Regular if crate::tmpfs::is_tmpfs_file_handle(ofd.host_handle) => FdKind::KernelFile,
+        // Only a tmpfs file whose bytes are in kernel memory: a host-backed
+        // file (an exchange source) or one in group storage reads through
+        // the kernel Worker's host imports.
+        FileType::Regular if crate::tmpfs::is_kernel_data_file_handle(ofd.host_handle) => FdKind::KernelFile,
         FileType::Regular if crate::rootfs::is_rootfs_file_handle(ofd.host_handle) => FdKind::RootfsFile,
         _ => FdKind::Other,
     }
@@ -723,14 +707,23 @@ fn eligible(nr: u32, args: &[i64; 6], pid: u32, tid: u32, image: u64) -> Option<
             FdKind::KernelFile | FdKind::Pipe(_) => Some(true),
             FdKind::RootfsFile | FdKind::Other => None,
         },
-        SYS_CLOSE => (fd_kind(proc, args[0] as i32) != FdKind::Other).then_some(false),
+        SYS_CLOSE => match fd_kind(proc, args[0] as i32) {
+            FdKind::KernelFile | FdKind::Pipe(_) => Some(false),
+            FdKind::RootfsFile => crate::rootfs::namespace_is_kernel_owned().then_some(false),
+            FdKind::Other => None,
+        },
         SYS_PREAD | SYS_PWRITE => (fd_kind(proc, args[0] as i32) == FdKind::KernelFile).then_some(true),
         // A wake completes kernel-owned parks; a wait parks in `wait_park`
         // like the channel's, and its thread sleeps on its wake word.
         SYS_FUTEX => futex_direct(args[1] as u32).then_some(false),
-        SYS_LSEEK | SYS_LLSEEK | SYS_FSTAT => {
-            matches!(fd_kind(proc, args[0] as i32), FdKind::KernelFile | FdKind::RootfsFile).then_some(false)
-        }
+        // A rootfs file's size and metadata come from the image only when the
+        // namespace is kernel-owned; with a persistent overlay or a KIFS root
+        // they are read through the kernel Worker's overlay storage.
+        SYS_LSEEK | SYS_LLSEEK | SYS_FSTAT => match fd_kind(proc, args[0] as i32) {
+            FdKind::KernelFile => Some(false),
+            FdKind::RootfsFile => crate::rootfs::namespace_is_kernel_owned().then_some(false),
+            FdKind::Pipe(_) | FdKind::Other => None,
+        },
         _ => Some(false),
     }
 }
@@ -992,7 +985,9 @@ enum Outcome {
     Done,
     /// Registered on the sleep queue; sleep on the wake word, then step again.
     Sleep,
-    /// Not eligible (no side effect happened); libc uses the channel.
+    /// Not eligible (no side effect happened, or only one the channel's
+    /// replay of the same call expects, as a waiting open's); libc uses the
+    /// channel.
     Fallback,
     /// A default signal action ended the process.
     Exited,
@@ -1081,6 +1076,14 @@ fn locked_step(s: &mut LockedStep) {
         }
     }
     let (ret, errno) = dispatch_locked(t, s.guest_io, s.transport, s.retry_token);
+    if errno == Errno::EAGAIN as u32 && matches!(nr, SYS_OPEN | SYS_OPENAT) {
+        // An open that must wait (a FIFO with no peer yet) records its
+        // waiter and reports EAGAIN; the kernel Worker parks such an open
+        // and replays it, and the replay finds the waiter. Handing the call
+        // to the channel is that replay, so the kernel Worker does the wait.
+        s.outcome = Outcome::Fallback;
+        return;
+    }
     if errno == Errno::EAGAIN as u32 && matches!(nr, SYS_READ | SYS_WRITE) {
         let table = unsafe { &*PROCESS_TABLE.0.get() };
         let pipe = table.get(pid).and_then(|p| match fd_kind(p, s.args[0] as i32) {
@@ -1099,7 +1102,15 @@ fn locked_step(s: &mut LockedStep) {
                 s.release_token();
                 return finish(s, -1, Errno::EINTR as u32);
             }
-            if kernel_is_fd_nonblock(pid, s.args[0] as i32) == 0 && !signal_pending(t) {
+            let blocking = kernel_is_fd_nonblock(pid, s.args[0] as i32) == 0;
+            if blocking && signal_pending(t) {
+                // A signal already pending when the call would park interrupts
+                // it, as the channel path's park does; libc runs the handler
+                // (and SA_RESTART).
+                s.release_token();
+                return finish(s, -1, Errno::EINTR as u32);
+            }
+            if blocking {
                 // SAFETY: the descriptor outlives the registration; the
                 // caller unregisters it after the sleep, before the
                 // descriptor can be destroyed.
