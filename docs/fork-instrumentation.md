@@ -2135,6 +2135,23 @@ Why a pass after instrumentation is safe:
   exists to inspect the transform's raw output; shipped artifacts do not use
   it.
 
+### On-demand resume (in development)
+
+`--resume on-demand` emits capture code only: no replay preamble, gates or
+landing dispatch. The output carries the capability bit
+`WPK_FORK_CAP_ON_DEMAND_RESUME` and a `kandelo.wpk_fork.resume_map` section
+that tells `crates/fork-resume` how to generate the code that resumes saved
+frames, and it exports every global, table, memory and tag by index plus
+`__wpk_fork_resume_functions`, a table of every function. The resume map
+names exact offsets in the instrumented code, so the mode runs no
+post-optimizer and refuses any `--post-optimize` level other than `none`. It
+does not yet support the SDK's guest-local continuations, fork sinks or
+legacy exception handling on the fork path, and a frame-storage failure
+traps. No package or host uses it yet: the capability bit is outside
+`WPK_FORK_CAP_KNOWN_MASK`, so hosts and package admission reject such a
+program as carrying an unknown flag. See the
+[design](plans/2026-12-18-on-demand-fork-resume-design.md).
+
 Package installation determines side-module roles from the exact Wasm
 custom sections. A `dylink.0` string in executable data, such as LLVM's
 object-format support, does not require continuation instrumentation.

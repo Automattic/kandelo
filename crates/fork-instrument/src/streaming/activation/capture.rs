@@ -29,6 +29,109 @@ pub struct NativeActivationPlan {
     pub legacy: NativeLegacyPlan,
 }
 impl NativeActivationPlan {
+    /// The resume record of this activation after on-demand emission.
+    pub fn resume_record(
+        &self,
+        ordinal: u32,
+        runtime: NativeRuntimeIndices,
+        dispatch: crate::streaming::DispatchRecord,
+    ) -> Result<ActivationResumeRecord> {
+        let layout = &self.continuation.frame;
+        let slot = |key: LocalKey| -> Result<ResumeSlot> {
+            Ok(
+                match layout
+                    .scratch
+                    .as_ref()
+                    .and_then(|scratch| scratch.offsets.get(&key))
+                {
+                    Some(&(_, offset)) => ResumeSlot::Scratch(offset),
+                    None => ResumeSlot::Local(layout.local_index(key)?),
+                },
+            )
+        };
+        let mut fields = Vec::new();
+        for field in &layout.fields {
+            if is_stored_in_wasm_local(layout, field.local) {
+                fields.push(ResumeField {
+                    slot: slot(field.local)?,
+                    ty: field.ty,
+                    offset: field.offset,
+                });
+            }
+        }
+        let scratch = layout
+            .scratch
+            .as_ref()
+            .map(|scratch| {
+                Ok::<_, anyhow::Error>((
+                    layout.local_index(scratch.base)?,
+                    scratch.node_spill_start,
+                    scratch.spill_bytes,
+                ))
+            })
+            .transpose()?;
+        let mut catch_arms = Vec::new();
+        if self.catches.selector.is_some() {
+            for arm in &layout.catch {
+                let mut fields = Vec::with_capacity(arm.fields.len());
+                for field in &arm.fields {
+                    fields.push(ResumeField {
+                        slot: slot(field.local)?,
+                        ty: field.ty,
+                        offset: field.offset,
+                    });
+                }
+                catch_arms.push((arm.selector, fields));
+            }
+        }
+        let plan = &self.continuation.references;
+        let references = match &self.reference_io {
+            Some(io)
+                if !plan.slots.is_empty()
+                    || plan.null_locals_by_call.iter().any(|n| !n.is_empty()) =>
+            {
+                let mut calls = Vec::with_capacity(plan.slots_by_call.len());
+                for (slots, nulls) in plan.slots_by_call.iter().zip(&plan.null_locals_by_call) {
+                    let slots = slots
+                        .iter()
+                        .map(|&index| {
+                            Ok((
+                                layout.local_index(plan.slots[index].local)?,
+                                io.decoder(index, runtime.codecs)?,
+                            ))
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    let nulls = nulls
+                        .iter()
+                        .map(|&(local, _)| layout.local_index(local))
+                        .collect::<Result<Vec<_>>>()?;
+                    calls.push((slots, nulls));
+                }
+                Some(ResumeReferences {
+                    vector_get: runtime.reference_vector_get,
+                    calls,
+                })
+            }
+            Some(_) => None,
+            None => {
+                ensure!(
+                    plan.slots.is_empty(),
+                    "reference frame I/O is not installed for an on-demand activation"
+                );
+                None
+            }
+        };
+        Ok(ActivationResumeRecord {
+            ordinal,
+            payload_size: layout.size,
+            fields,
+            scratch,
+            selector: self.catches.selector.map(slot).transpose()?,
+            catch_arms,
+            references,
+            dispatch,
+        })
+    }
     #[allow(clippy::too_many_arguments)]
     pub fn plan<T: Reencode>(
         scan: &Scan<'_>,
@@ -177,6 +280,57 @@ pub struct ActivationEmission {
     pub scalar_codecs: Option<FrameCodecPair>,
     /// A frozen sink boundary import, if this activation owns a capture root.
     pub boundary: Option<u32>,
+    /// Emit no replay code: the activation is resumed by generated code that
+    /// reads the returned [`ActivationResumeRecord`].
+    pub on_demand: bool,
+}
+
+/// Where a restored value goes: a Wasm local, or a byte offset from the
+/// activation's scratch base.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResumeSlot {
+    Local(u32),
+    Scratch(u32),
+}
+
+/// How each call's live reference locals come back: by position in the
+/// frame's reference vector (the ordinal at payload offset 12), read with
+/// `vector_get` and converted by a decoder helper, or set to null.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResumeReferences {
+    pub vector_get: u32,
+    /// Indexed by call ordinal: `(local, decoder)` per vector position, and
+    /// the locals that are null at that call.
+    pub calls: Vec<(Vec<(u32, u32)>, Vec<u32>)>,
+}
+
+/// A saved scalar: where it goes, its type and its payload offset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResumeField {
+    pub slot: ResumeSlot,
+    pub ty: ValType,
+    pub offset: u32,
+}
+
+/// What a resume generator needs to re-enter one on-demand activation, in
+/// output index spaces. Offsets are relative to the start of the emitted
+/// function body (its local declarations included).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActivationResumeRecord {
+    pub ordinal: u32,
+    pub payload_size: u32,
+    /// Saved scalars held in Wasm locals.
+    pub fields: Vec<ResumeField>,
+    /// Scratch spill storage: `(base local, payload offset, bytes)`; the
+    /// generator copies the bytes back to the restored base.
+    pub scratch: Option<(u32, u32, u32)>,
+    /// Where the catch selector lives; it is saved at payload offset 8.
+    pub selector: Option<ResumeSlot>,
+    /// Per catch arm: its selector value and the payload it saves.
+    pub catch_arms: Vec<(u32, Vec<ResumeField>)>,
+    /// Reference locals, restored from the frame's reference vector.
+    pub references: Option<ResumeReferences>,
+    pub dispatch: crate::streaming::DispatchRecord,
 }
 
 /// Linked-frame wrapper, including explicit catch ownership and live restart.
@@ -196,6 +350,7 @@ pub fn emit_native_activation<T: ContinuationHooks>(
     emission: ActivationEmission,
     hooks: &mut T,
     limits: DispatchLimits,
+    record: Option<&mut crate::streaming::DispatchRecord>,
 ) -> Result<Function>
 where
     T::Error: std::error::Error + Send + Sync + 'static,
@@ -203,6 +358,10 @@ where
     let continuation = &plan.continuation;
     let layout = &continuation.frame;
     let runtime = emission.runtime;
+    ensure!(
+        emission.on_demand == record.is_some(),
+        "on-demand activations must record their re-entry offsets"
+    );
     ensure!(
         plan.environment.memory.is_some(),
         "activation requires linear memory"
@@ -242,36 +401,60 @@ where
         emission.scalar_codecs.is_none() || shape.is_some(),
         "scalar codec is unavailable for this activation shape"
     );
+    if emission.on_demand {
+        ensure!(
+            emission.boundary.is_none(),
+            "on-demand activations have no sink boundary"
+        );
+        ensure!(
+            plan.legacy.delegates.is_empty() && plan.legacy.regions.is_empty(),
+            "on-demand resume does not yet support legacy exception handling on the fork path"
+        );
+    }
     let mut output = layout.new_function();
-    output.instruction(&Instruction::GlobalGet(runtime.state_global));
-    output.instruction(&Instruction::I32Const(crate::runtime::STATE_REWINDING));
-    output.instruction(&Instruction::I32GeU);
-    output.instruction(&Instruction::If(BlockType::Empty));
-    // Replay restores the scratch base saved at capture and leaves the stack
-    // pointer at its restored fork-time value; only a normal entry reserves.
-    restore_scalars(plan, emission, &mut output, limits.output_bytes)?;
-    if let Some(io) = &plan.reference_io {
-        io.emit_restore(
-            &continuation.references,
-            layout,
-            plan.environment,
-            runtime,
-            &mut output,
-            limits.output_bytes,
-        )?;
+    if emission.on_demand {
+        // Generated resume code restores the frame; normal entry only
+        // reserves scratch.
+        if layout.scratch.is_some() {
+            layout.emit_scratch_reserve(&mut output, limits.output_bytes)?;
+        }
+    } else {
+        output.instruction(&Instruction::GlobalGet(runtime.state_global));
+        output.instruction(&Instruction::I32Const(crate::runtime::STATE_REWINDING));
+        output.instruction(&Instruction::I32GeU);
+        output.instruction(&Instruction::If(BlockType::Empty));
+        // Replay restores the scratch base saved at capture and leaves the stack
+        // pointer at its restored fork-time value; only a normal entry reserves.
+        restore_scalars(plan, emission, &mut output, limits.output_bytes)?;
+        if let Some(io) = &plan.reference_io {
+            io.emit_restore(
+                &continuation.references,
+                layout,
+                plan.environment,
+                runtime,
+                &mut output,
+                limits.output_bytes,
+            )?;
+        }
+        if layout.scratch.is_some() {
+            output.instruction(&Instruction::Else);
+            layout.emit_scratch_reserve(&mut output, limits.output_bytes)?;
+        }
+        output.instruction(&Instruction::End);
     }
-    if layout.scratch.is_some() {
-        output.instruction(&Instruction::Else);
-        layout.emit_scratch_reserve(&mut output, limits.output_bytes)?;
-    }
-    output.instruction(&Instruction::End);
     output.instruction(&Instruction::Block(emission.result_block)); // common normal exit
     output.instruction(&Instruction::Block(BlockType::Result(ValType::EXNREF))); // escaping exception
     output.instruction(&Instruction::TryTable(
         BlockType::Empty,
         Cow::Owned(vec![Catch::AllRef { label: 0 }]),
     ));
-    output.instruction(&Instruction::Loop(BlockType::Empty)); // live abort/boundary restart
+    // Live abort/boundary restart. An on-demand activation never restarts, but
+    // keeps the label so every depth below stays the same.
+    output.instruction(&if emission.on_demand {
+        Instruction::Block(BlockType::Empty)
+    } else {
+        Instruction::Loop(BlockType::Empty)
+    });
     layout.emit_scratch_reseed(runtime.state_global, &mut output, limits.output_bytes)?;
     output.instruction(&Instruction::Block(BlockType::Empty)); // selected postamble
     output.instruction(&Instruction::Block(BlockType::Empty)); // private catch landing
@@ -303,6 +486,7 @@ where
         },
         limits,
         plan.split_loop,
+        record,
     )?;
     output.instruction(&Instruction::Br(6)); // source fallthrough returns through cleanup
     output.instruction(&Instruction::End);
@@ -319,7 +503,14 @@ where
     output.instruction(&ptr_const(plan.environment.pointer, i64::from(layout.size)));
     output.instruction(&Instruction::Call(emission.frame_select));
     output.instruction(&Instruction::BrIf(0));
-    output.instruction(&Instruction::Br(1));
+    if emission.on_demand {
+        // TODO(on-demand phase 4): resume the frames already saved below this
+        // one in place and continue with -ENOMEM from fork. Until then a fork
+        // that runs out of frame storage traps instead of restarting.
+        output.instruction(&Instruction::Unreachable);
+    } else {
+        output.instruction(&Instruction::Br(1));
+    }
     output.instruction(&Instruction::End);
     save_frame(plan, emission, &mut output, limits.output_bytes)?;
     if let Some(boundary) = emission.boundary {

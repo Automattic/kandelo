@@ -170,6 +170,14 @@ impl NativeReferenceIo {
         }
         Ok(Self { classes, runs })
     }
+    /// The decoder helper that restores reference slot `index`.
+    pub fn decoder(&self, index: usize, codecs: NativeReferenceCodecs) -> Result<u32> {
+        Ok(self
+            .classes
+            .get(index)
+            .context("reference slot out of range")?
+            .decoder(codecs))
+    }
     pub fn emit_restore(
         &self,
         plan: &FrameReferencePlan,

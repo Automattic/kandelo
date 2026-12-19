@@ -157,8 +157,14 @@ pub fn run(
     }
     let mut artifact = output.bytes;
     let mut source_map = output.source_map;
+    let mut resume_map = output.resume_map;
     let instrumented = output.decision.participates;
     let optimized = instrumented && settings.optimize != "none";
+    anyhow::ensure!(
+        !(optimized && options.resume == crate::ResumeMode::OnDemand),
+        "on-demand resume output cannot be optimized after instrumentation: its resume map \
+         names exact offsets in the instrumented code"
+    );
     if optimized {
         (artifact, source_map) = optimize::run(
             &artifact,
@@ -186,7 +192,10 @@ pub fn run(
                      shadow-stack check: {reason}"
                 );
             }
-            // The checks move every later instruction; the map must move too.
+            // The checks move every later instruction; the maps must move too.
+            if let Some(map) = &mut resume_map {
+                map.translate(|offset| guarded.offsets.translate(offset));
+            }
             if let Some(map) = &source_map {
                 let limits = crate::debug_info::Limits::default();
                 source_map = Some(
@@ -209,6 +218,9 @@ pub fn run(
         Err(error) => {
             return Err(anyhow::anyhow!(error).context("shadow-stack guard"));
         }
+    }
+    if let Some(map) = &resume_map {
+        artifact = crate::resume_map::attach(&artifact, map, settings.output_bytes)?;
     }
     if let Some(original) = settings.original {
         artifact = attach_original_reference(&artifact, original, settings.output_bytes)?;

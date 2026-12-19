@@ -197,6 +197,7 @@ impl NativeLoaderActivation {
                 result_block: self.support.lookup_block_type(&[], &[ValType::I32])?,
                 scalar_codecs,
                 boundary: None,
+                on_demand: false,
             },
             &mut calls::Calls {
                 mapping,
@@ -207,6 +208,7 @@ impl NativeLoaderActivation {
                 metadata_bytes: self.limits.metadata_bytes,
                 work: self.limits.work,
             },
+            None,
         )
     }
     pub fn emit_helper(&self, ordinal: u32, limit: usize) -> Result<Function> {

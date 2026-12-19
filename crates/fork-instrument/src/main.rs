@@ -225,6 +225,21 @@ fn main() -> Result<()> {
         } else {
             fork_instrument::SideModules::TracedEntries
         },
+        resume: if cli.resume == "on-demand" {
+            fork_instrument::ResumeMode::OnDemand
+        } else {
+            fork_instrument::ResumeMode::Replay
+        },
+    };
+    let post_optimize = match (opts.resume, cli.post_optimize.as_deref()) {
+        (fork_instrument::ResumeMode::OnDemand, None | Some("none")) => "none",
+        (fork_instrument::ResumeMode::OnDemand, Some(level)) => anyhow::bail!(
+            "--resume=on-demand cannot be combined with --post-optimize={level}: \
+             its resume map names exact offsets in the instrumented output"
+        ),
+        (fork_instrument::ResumeMode::Replay, level) => {
+            level.unwrap_or(pipeline::DEFAULT_POST_OPTIMIZE)
+        }
     };
 
     if cli.sink_report {
@@ -318,7 +333,7 @@ fn main() -> Result<()> {
         input,
         &opts,
         pipeline::Settings {
-            optimize: &cli.post_optimize,
+            optimize: post_optimize,
             wasm_opt: &wasm_opt,
             keep_names: cli.keep_names,
             debug_map: cli.debug_map,

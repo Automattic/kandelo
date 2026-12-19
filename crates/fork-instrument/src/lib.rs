@@ -26,6 +26,7 @@ pub mod native;
 pub mod original_artifact;
 pub mod pipeline;
 mod progress;
+pub mod resume_map;
 pub mod runtime;
 pub mod sink;
 pub mod static_reference_catalog;
@@ -68,6 +69,33 @@ pub struct Options {
     /// For a program that can dlopen (with facts): which side-module entries
     /// the instrumented main program is prepared for. See [`SideModules`].
     pub side_modules: SideModules,
+    /// How saved frames are resumed. See [`ResumeMode`].
+    pub resume: ResumeMode,
+}
+
+/// `--resume`: how a fork-capable program's saved frames are resumed.
+///
+/// WHY two modes: the campaign in
+/// `docs/plans/2026-12-18-on-demand-fork-resume-design.md` replaces in-body
+/// replay with generated resume modules. Both kinds of artifact exist until
+/// every fork-using package is built on demand; then `Replay` is removed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ResumeMode {
+    /// Every activation carries replay code that re-enters it from a frame.
+    #[default]
+    Replay,
+    /// Activations carry capture code only, plus a resume map. The output
+    /// must not be optimized afterwards, so that the map stays exact.
+    OnDemand,
+}
+
+impl ResumeMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Replay => "replay",
+            Self::OnDemand => "on-demand",
+        }
+    }
 }
 
 /// `--side-modules`: what the instrumented main program assumes about the
@@ -106,6 +134,7 @@ impl Default for Options {
             facts: true,
             effective_types: true,
             side_modules: SideModules::default(),
+            resume: ResumeMode::default(),
         }
     }
 }

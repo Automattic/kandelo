@@ -170,6 +170,7 @@ pub(super) fn plan<'a>(
                 .iter()
                 .map(|&function| (function, boundary.expect("reserved boundary callback")))
                 .collect(),
+            on_demand: options.on_demand,
         },
         limits.activations,
     )?;

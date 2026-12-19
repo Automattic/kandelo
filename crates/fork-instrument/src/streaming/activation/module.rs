@@ -36,6 +36,8 @@ pub struct ActivationModuleOptions {
     pub table_guards: BTreeMap<u32, u32>,
     /// Original function index -> final sink-boundary callback.
     pub boundaries: BTreeMap<u32, u32>,
+    /// Emit activations without replay code and report their resume records.
+    pub on_demand: bool,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct NativeActivationEntry {
@@ -210,8 +212,10 @@ impl<'a> NativeActivations<'a> {
             result_block: self.support.lookup_block_type(&[], &plan.results)?,
             scalar_codecs,
             boundary: self.options.boundaries.get(&body.function).copied(),
+            on_demand: self.options.on_demand,
         };
-        emit_native_activation(
+        let mut record = self.options.on_demand.then(DispatchRecord::default);
+        let output = emit_native_activation(
             body,
             &plan,
             emission,
@@ -225,6 +229,14 @@ impl<'a> NativeActivations<'a> {
                 metadata_bytes: self.limits.continuation.metadata_bytes,
                 work: self.limits.continuation.work,
             },
-        )
+            record.as_mut(),
+        )?;
+        if let Some(record) = record {
+            hooks.record_activation_resume(
+                body.function,
+                plan.resume_record(entry.ordinal, emission.runtime, record)?,
+            )?;
+        }
+        Ok(output)
     }
 }

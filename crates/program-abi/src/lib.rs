@@ -708,9 +708,84 @@ pub mod abi {
     pub const WPK_FORK_CAP_SIDE_ENTRY: u8 = 1 << 0;
     pub const WPK_FORK_CAP_DYLINK_MAIN: u8 = 1 << 1;
     pub const WPK_FORK_CAP_ACTIVATION_STATE_SAFE: u8 = 1 << 2;
+    /// Activations carry capture code only. The host resumes saved frames
+    /// through generated modules described by `WPK_FORK_RESUME_MAP_SECTION`.
+    /// This bit is deliberately outside `WPK_FORK_CAP_KNOWN_MASK`: the hosts
+    /// cannot resume such programs yet, so their loaders reject it as an
+    /// unknown flag. Host resume adds it to the mask.
+    pub const WPK_FORK_CAP_ON_DEMAND_RESUME: u8 = 1 << 3;
+    /// The flags a program loader accepts.
     pub const WPK_FORK_CAP_KNOWN_MASK: u8 =
         WPK_FORK_CAP_SIDE_ENTRY | WPK_FORK_CAP_DYLINK_MAIN | WPK_FORK_CAP_ACTIVATION_STATE_SAFE;
     pub const WPK_FORK_CAP_REQUIRED_FLAGS: u8 = WPK_FORK_CAP_ACTIVATION_STATE_SAFE;
+
+    /// Where generated resume code re-enters each on-demand activation.
+    ///
+    /// Little-endian. Header: magic `KFRM`, version u16, flags u16 (zero),
+    /// entry count u32. Entries are sorted by activation ordinal; each is
+    /// eleven u32 fields (ordinal, function index, payload size, flags,
+    /// scratch base local, scratch payload offset, scratch bytes, field
+    /// count, call count, region count, catch arm count), then the catch
+    /// selector field when `WPK_FORK_RESUME_FLAG_CATCH_SELECTOR` is set, the
+    /// reference-vector getter's function index (u32) when
+    /// `WPK_FORK_RESUME_FLAG_REFERENCES` is set, the fields, the calls
+    /// indexed by call ordinal (restore start, call start, call end), the
+    /// region landings (restore start, enter start), the reference landings
+    /// when `WPK_FORK_RESUME_FLAG_REFERENCES` is set (one per call: slot
+    /// count u32, null count u32, per vector position a local u32 and its
+    /// decoder's function index u32, then the null locals u32) and the catch
+    /// arms (selector value u32, field count u32, fields). A field is
+    /// a slot u32 (a local index, or a byte offset from the scratch base), a
+    /// value type byte, a slot kind byte, two zero bytes and a payload offset
+    /// u32. Code offsets are relative to the start of the function body,
+    /// after its size prefix. The call instruction is the last one in
+    /// `call start..call end`. See
+    /// `docs/plans/2026-12-18-on-demand-fork-resume-design.md`.
+    pub const WPK_FORK_RESUME_MAP_SECTION: &str = "kandelo.wpk_fork.resume_map";
+    pub const WPK_FORK_RESUME_MAP_MAGIC: [u8; 4] = *b"KFRM";
+    pub const WPK_FORK_RESUME_MAP_VERSION: u16 = 1;
+    pub const WPK_FORK_RESUME_MAP_HEADER_SIZE: usize = 12;
+    pub const WPK_FORK_RESUME_MAP_ENTRY_SIZE: usize = 44;
+    pub const WPK_FORK_RESUME_MAP_FIELD_SIZE: usize = 12;
+    pub const WPK_FORK_RESUME_MAP_CALL_SIZE: usize = 12;
+    pub const WPK_FORK_RESUME_MAP_REGION_SIZE: usize = 8;
+    pub const WPK_FORK_RESUME_MAP_ARM_SIZE: usize = 8;
+    pub const WPK_FORK_RESUME_SLOT_LOCAL: u8 = 0;
+    pub const WPK_FORK_RESUME_SLOT_SCRATCH: u8 = 1;
+    pub const WPK_FORK_RESUME_FLAG_CATCH_SELECTOR: u32 = 1 << 0;
+    pub const WPK_FORK_RESUME_FLAG_REFERENCES: u32 = 1 << 1;
+    pub const WPK_FORK_RESUME_FLAG_SCRATCH: u32 = 1 << 2;
+    pub const WPK_FORK_RESUME_FLAG_KNOWN_MASK: u32 = WPK_FORK_RESUME_FLAG_CATCH_SELECTOR
+        | WPK_FORK_RESUME_FLAG_REFERENCES
+        | WPK_FORK_RESUME_FLAG_SCRATCH;
+    /// Export-name prefixes under which an on-demand program exposes each
+    /// global, table, memory and tag by its index, so generated resume code
+    /// can import the same entities.
+    pub const WPK_FORK_RESUME_GLOBAL_EXPORT_PREFIX: &str = "__wpk_fork_resume_global_";
+    pub const WPK_FORK_RESUME_TABLE_EXPORT_PREFIX: &str = "__wpk_fork_resume_table_";
+    pub const WPK_FORK_RESUME_MEMORY_EXPORT_PREFIX: &str = "__wpk_fork_resume_memory_";
+    pub const WPK_FORK_RESUME_TAG_EXPORT_PREFIX: &str = "__wpk_fork_resume_tag_";
+    /// A funcref table holding every function of an on-demand program at its
+    /// function index, imports included. Generated code calls instrumenter
+    /// helpers and imports as well as source functions, so the catalog of
+    /// source functions is not enough.
+    pub const WPK_FORK_RESUME_FUNCTIONS_EXPORT: &str = "__wpk_fork_resume_functions";
+    /// Imports of a generated resume module. Program entities come from
+    /// module `WPK_FORK_RESUME_GENERATED_PROGRAM_MODULE` under the program's
+    /// export names above; functions use
+    /// `WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX` followed by the index into
+    /// `WPK_FORK_RESUME_FUNCTIONS_EXPORT`. Module
+    /// `WPK_FORK_RESUME_GENERATED_RESUME_MODULE` provides the resume table
+    /// (funcref, indexed by frame depth) and the leaf function that the
+    /// innermost frame's in-flight call returns through.
+    pub const WPK_FORK_RESUME_GENERATED_PROGRAM_MODULE: &str = "program";
+    pub const WPK_FORK_RESUME_GENERATED_RESUME_MODULE: &str = "resume";
+    pub const WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX: &str = "__wpk_fork_resume_function_";
+    pub const WPK_FORK_RESUME_GENERATED_TABLE_IMPORT: &str = "table";
+    pub const WPK_FORK_RESUME_GENERATED_LEAF_IMPORT: &str = "leaf";
+    /// Export of a generated module's leaf thunk, the resume-table entry
+    /// after the innermost frame.
+    pub const WPK_FORK_RESUME_GENERATED_LEAF_EXPORT: &str = "leaf";
 
     pub const WPK_FORK_FRAME_IMPORT_MODULE: &str = "env";
     pub const WPK_FORK_FRAME_IMPORT_RESERVE: &str = "__wpk_fork_frame_reserve";

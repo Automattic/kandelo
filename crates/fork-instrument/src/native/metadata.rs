@@ -26,6 +26,9 @@ pub(super) fn write(
     if decision.side_module {
         capabilities |= abi::WPK_FORK_CAP_SIDE_ENTRY;
     }
+    if options.resume == crate::ResumeMode::OnDemand {
+        capabilities |= abi::WPK_FORK_CAP_ON_DEMAND_RESUME;
+    }
     if !decision.side_module
         && decision.dynamic_linker
         && !decision.entry_imports.is_empty()

@@ -11,6 +11,7 @@ pub(super) struct Emitter<'s, 'a> {
     pub components: &'s mut Components<'a>,
     pub ir: IrLimits,
     pub debug: &'s mut Option<crate::debug_info::Recorder>,
+    pub resume: &'s mut Option<crate::resume_map::Recorder>,
 }
 macro_rules! remap {
     ($name:ident, $($field:ident).+) => {
@@ -46,6 +47,9 @@ impl FunctionTransform for Emitter<'_, '_> {
     fn place_function(&mut self, code_relative_body_start: u64) -> Result<()> {
         if let Some(debug) = self.debug {
             debug.place_function(code_relative_body_start)?;
+        }
+        if let Some(resume) = self.resume {
+            resume.place_function(code_relative_body_start)?;
         }
         Ok(())
     }
@@ -86,6 +90,7 @@ impl FunctionTransform for Emitter<'_, '_> {
                 state: &components.state.rewrites,
                 guards: None,
                 debug: self.debug.as_mut(),
+                resume: self.resume.as_mut(),
             },
             limit,
         )
@@ -177,6 +182,7 @@ struct Sources<'a> {
     /// Set only for a body emitted without continuation code.
     guards: Option<GuardPlan>,
     debug: Option<&'a mut crate::debug_info::Recorder>,
+    resume: Option<&'a mut crate::resume_map::Recorder>,
 }
 impl Reencode for Sources<'_> {
     type Error = ImportIndexError;
@@ -192,6 +198,22 @@ impl Reencode for Sources<'_> {
 impl NativeSourceHooks for Sources<'_> {
     fn begin_plain_function(&mut self, body: &FunctionIr<'_>) {
         self.guards = Some(self.state.plan_guards(body));
+    }
+    fn record_activation_resume(
+        &mut self,
+        function: u32,
+        record: crate::streaming::ActivationResumeRecord,
+    ) -> Result<()> {
+        let output = self
+            .runtime
+            .function_index(function)
+            .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+        self.resume
+            .as_mut()
+            .ok_or_else(|| {
+                anyhow::anyhow!("on-demand activation emitted without a resume recorder")
+            })?
+            .record(output, record)
     }
     fn record_source_range(
         &mut self,
