@@ -8274,6 +8274,12 @@ pub fn procfs_fd_target_stat(
 
 /// fcntl operations on a file descriptor.
 pub fn sys_fcntl(proc: &mut Process, fd: i32, cmd: u32, arg: u32) -> Result<i32, Errno> {
+    // POSIX: EBADF when fd is not an open descriptor, whatever the command.
+    // Check it before the command, as macOS, Linux and the BSDs do: musl's
+    // F_GETOWN tries F_GETOWN_EX first and, on EINVAL, returns the raw
+    // F_GETOWN result, so an EINVAL here for a bad fd reached the caller
+    // as a negative owner instead of -1 with EBADF.
+    proc.fd_table.get(fd)?;
     match cmd {
         F_DUPFD_QUERY => {
             let first = proc.fd_table.get(fd)?.ofd_ref.0;
@@ -40278,6 +40284,17 @@ pub(crate) mod tests {
         let mut proc = Process::new(1);
         let result = sys_fcntl(&mut proc, 0, 9, 0); // F_GETOWN
         assert_eq!(result, Ok(0));
+    }
+
+    #[test]
+    fn test_fcntl_rejects_a_bad_fd_before_the_command() {
+        let mut proc = Process::new(1);
+        // musl's F_GETOWN first tries F_GETOWN_EX (16), which the kernel
+        // doesn't implement, and falls back only on EINVAL.
+        assert_eq!(sys_fcntl(&mut proc, -1, 16, 0), Err(Errno::EBADF));
+        assert_eq!(sys_fcntl(&mut proc, 99, 16, 0), Err(Errno::EBADF));
+        assert_eq!(sys_fcntl(&mut proc, -1, F_GETOWN, 0), Err(Errno::EBADF));
+        assert_eq!(sys_fcntl(&mut proc, 0, 16, 0), Err(Errno::EINVAL));
     }
 
     #[test]
