@@ -1,0 +1,81 @@
+runtime: Use generated Kandelo channel constants
+
+The runtime wrote its own copy of the Kandelo syscall channel layout:
+the header offsets, the status values and the signal area's signum,
+handler and old-mask offsets. Nothing checked that copy against the
+kernel's definition in crates/shared, so a layout change on the Kandelo
+side would have broken Go programs silently.
+
+Drop the hand-written constants. Kandelo's `cargo xtask dump-abi`
+generates them from the Rust definitions into
+sdk/go/generated/src/runtime/zchannel_kandelo.go, and
+kandelo_go_patch_sources adds that file to the tree after this patch
+series. The ABI check fails when the committed file drifts. The signal
+code's kandeloSigHandler and kandeloSigOldMask become the generated
+chSigHandler and chSigOldMask; the values are unchanged.
+
+This patch lives with the rest of the Kandelo port and goes when the
+port does.
+
+diff --git a/src/runtime/channel_kandelo.go b/src/runtime/channel_kandelo.go
+index 9c377338..b11e2d44 100644
+--- a/src/runtime/channel_kandelo.go
++++ b/src/runtime/channel_kandelo.go
+@@ -40,25 +40,8 @@ var kandeloChannelBase uint32
+ 
+ const _NSIG = 65
+ 
+-// Channel region layout, offsets relative to the channel base. Must match
+-// crates/shared/src/lib.rs (mod channel) in the Kandelo repository.
+-const (
+-	chStatus    = 0     // u32, atomic
+-	chNumber    = 4     // u32 syscall number
+-	chArgs      = 8     // 6 * i64 arguments
+-	chReturn    = 56    // i64 return value
+-	chErrno     = 64    // i32 errno value
+-	chFlags     = 68    // u32 request flags (always 0 for a plain syscall)
+-	chSigSignum = 65552 // u32 pending signal / terminal retirement marker
+-)
+-
+-// ChannelStatus values (crates/shared/src/lib.rs).
+-const (
+-	chIdle     uint32 = 0
+-	chPending  uint32 = 1
+-	chComplete uint32 = 2
+-	chError    uint32 = 3
+-)
++// The channel layout and status constants (chStatus, chIdle, ...) are
++// generated from Kandelo's Rust ABI definitions into zchannel_kandelo.go.
+ 
+ // Kandelo syscall numbers (the kernel's own numbering).
+ const (
+diff --git a/src/runtime/signal_kandelo.go b/src/runtime/signal_kandelo.go
+index 5019bb49..5f360962 100644
+--- a/src/runtime/signal_kandelo.go
++++ b/src/runtime/signal_kandelo.go
+@@ -16,11 +16,6 @@ import (
+ 	"unsafe"
+ )
+ 
+-const (
+-	kandeloSigHandler = 65556
+-	kandeloSigOldMask = 65572
+-)
+-
+ type kandeloSigaction struct {
+ 	handler uint32
+ 	flags   uint32
+@@ -185,10 +180,10 @@ func kandeloDeliverSignals() {
+ 			KeepAlive(&notifications)
+ 			continue
+ 		}
+-		handler := *(*uint32)(unsafe.Pointer(base + kandeloSigHandler))
++		handler := *(*uint32)(unsafe.Pointer(base + chSigHandler))
+ 		// The mask is an unaligned 64-bit wire value, shared with wasm32 C.
+-		oldMask := uint64(*(*uint32)(unsafe.Pointer(base + kandeloSigOldMask))) |
+-			uint64(*(*uint32)(unsafe.Pointer(base + kandeloSigOldMask + 4)))<<32
++		oldMask := uint64(*(*uint32)(unsafe.Pointer(base + chSigOldMask))) |
++			uint64(*(*uint32)(unsafe.Pointer(base + chSigOldMask + 4)))<<32
+ 		*(*uint32)(unsafe.Pointer(base + chSigSignum)) = 0
+ 		if handler != kandeloSignalHandler || handler == 0 {
+ 			throw("unknown Kandelo Go signal handler")

@@ -41,7 +41,7 @@ kandelo_go_prepare_toolchain() {
     fi
     git clone --quiet --shared --no-checkout "$WASM_POSIX_BUILD_GIT_UPSTREAM_GO_DIR" "$toolchain" || return
     git -C "$toolchain" checkout --quiet --detach "$upstream" || return
-    kandelo_go_patch_sources "$toolchain" "$repo/sdk/go/patches" || return
+    kandelo_go_patch_sources "$toolchain" "$repo/sdk/go" || return
     kandelo_go_build_host_tools "$toolchain" "$work" "$upstream" || return
     mkdir -p "$work/gocache" "$work/tmp" || return
     export KANDELO_GO_ROOT="$toolchain" GOCACHE="$work/gocache" GOTMPDIR="$work/tmp"

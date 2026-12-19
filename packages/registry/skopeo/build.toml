@@ -9,6 +9,7 @@ inputs = [
   "scripts/run-wasm-fork-instrument.sh",
   "scripts/wasm-artifact-guards.sh",
   "sdk/bin/wasm32posix-go",
+  "sdk/go/generated",
   "sdk/go/patches",
   "sdk/go/x-sys",
   "sdk/go/x-term",

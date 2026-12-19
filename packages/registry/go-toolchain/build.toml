@@ -8,6 +8,7 @@ inputs = [
   "scripts/run-wasm-fork-instrument.sh",
   "scripts/wasm-artifact-guards.sh",
   "sdk/bin/wasm32posix-go",
+  "sdk/go/generated",
   "sdk/go/patches",
 ]
 repo_url = "https://github.com/Automattic/kandelo.git"
