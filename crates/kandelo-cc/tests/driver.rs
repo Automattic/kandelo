@@ -1393,6 +1393,42 @@ fn guest_cxx_compiles_search_libcxx_headers_before_the_local_ones() {
     assert!(has(&args, "/tmp/sysroot/include/c++/v1"), "{args:?}");
 }
 
+/// A guest toolchain whose sysroot holds musl's `<stdc-predef.h>`.
+fn toolchain_with_stdc_predef(name: &str) -> (Toolchain, String) {
+    let sysroot = std::env::temp_dir().join(format!("kandelo-cc-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(sysroot.join("include")).unwrap();
+    std::fs::write(sysroot.join("include/stdc-predef.h"), "#define __STDC_ISO_10646__ 201206L\n")
+        .unwrap();
+    let sysroot = sysroot.to_str().unwrap().to_string();
+    (Toolchain { sysroot, ..guest_toolchain() }, "stdc-predef.h".to_string())
+}
+
+#[test]
+fn a_compile_reads_musls_stdc_predef_header_first() {
+    let (toolchain, header) = toolchain_with_stdc_predef("predef");
+    for command in [&["-c", "a.c", "-o", "a.o"][..], &["-E", "a.c"], &["a.c", "-o", "a.wasm"]] {
+        let args = build_for(&toolchain, Language::C, command);
+        let at = index_of(&args, &header).expect("stdc-predef include");
+        assert_eq!(args[at - 1], "-include", "{command:?}: {args:?}");
+    }
+    assert!(has(&build_for(&toolchain, Language::Cxx, &["-c", "a.cpp"]), &header));
+}
+
+#[test]
+fn a_sysroot_without_stdc_predef_includes_nothing() {
+    let args = build_for(&guest_toolchain(), Language::C, &["-c", "a.c"]);
+    assert!(!joined_contains(&args, "stdc-predef.h"), "{args:?}");
+}
+
+#[test]
+fn nostdinc_and_freestanding_leave_out_stdc_predef() {
+    let (toolchain, header) = toolchain_with_stdc_predef("nostdinc");
+    for option in ["-nostdinc", "--no-standard-includes", "-nostdlibinc", "-ffreestanding"] {
+        let args = build_for(&toolchain, Language::C, &[option, "-c", "a.c"]);
+        assert!(!has(&args, &header), "{option}: {args:?}");
+    }
+}
+
 #[test]
 fn nostdinc_and_nostdlibinc_leave_out_the_local_headers() {
     for option in ["-nostdinc", "--no-standard-includes", "-nostdlibinc"] {
