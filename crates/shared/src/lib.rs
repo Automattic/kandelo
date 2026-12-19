@@ -3075,7 +3075,9 @@ pub mod abi {
     ///     (`kernel_exec_request_begin`).
     /// 81: the kernel finds and reads the program an exec request asks for,
     ///     a script's interpreter included (`kernel_exec_request_resolve`).
-    pub const HOST_ADAPTER_VERSION: u32 = 81;
+    /// 82: `kernel_exec_request_resolve` also judges the fork-instrumentation
+    ///     contract.
+    pub const HOST_ADAPTER_VERSION: u32 = 82;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;

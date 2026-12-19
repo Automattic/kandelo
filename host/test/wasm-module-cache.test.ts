@@ -407,20 +407,24 @@ describe("WasmModuleCache", () => {
     expect(cache.sharedProgramImage(other)).not.toBe(image);
   });
 
-  it("finds the module of bytes the kernel identified, without compiling", async () => {
-    let compiles = 0;
-    const cache = new WasmModuleCache({ compile: (bytes) => { compiles++; return WebAssembly.compile(bytes); } });
+  it("finds the shared image of content the kernel identified, without its bytes", async () => {
+    const cache = new WasmModuleCache();
     const kernel = {} as WebAssembly.Instance;
-    const bytes = moduleBytes("known");
-    expect(cache.compiledProgramModule(copy(bytes), { kernel, version: 5n })).toBeUndefined();
-    expect(compiles).toBe(0);
-    const module = await cache.programModule(copy(bytes), { kernel, version: 5n });
-    expect(cache.compiledProgramModule(copy(bytes), { kernel, version: 5n })).toBe(module);
+    const bytes = moduleBytes("known"), size = bytes.byteLength;
+    expect(cache.sharedImageOf({ kernel, version: 5n }, size)).toBeUndefined();
+    await cache.programModule(bytes, { kernel, version: 5n });
+    const image = cache.sharedProgramImage(bytes);
+    expect(cache.sharedImageOf({ kernel, version: 5n }, size)).toBe(image);
+    expect(cache.sharedProgramImage(image)).toBe(image);
     // Another version, another kernel and another length are other programs.
-    expect(cache.compiledProgramModule(copy(bytes), { kernel, version: 6n })).toBeUndefined();
-    expect(cache.compiledProgramModule(copy(bytes), { kernel: {} as WebAssembly.Instance, version: 5n })).toBeUndefined();
-    expect(cache.compiledProgramModule(moduleBytes("longer name"), { kernel, version: 5n })).toBeUndefined();
-    expect(compiles).toBe(1);
+    expect(cache.sharedImageOf({ kernel, version: 6n }, size)).toBeUndefined();
+    expect(cache.sharedImageOf({ kernel: {} as WebAssembly.Instance, version: 5n }, size)).toBeUndefined();
+    expect(cache.sharedImageOf({ kernel, version: 5n }, size + 1)).toBeUndefined();
+
+    const archived = moduleBytes("archived"), archiveKey = new Uint8Array(32).fill(3);
+    await cache.programModule(archived, { archiveKey });
+    const archivedImage = cache.sharedProgramImage(archived);
+    expect(cache.sharedImageOf({ archiveKey }, archived.byteLength)).toBe(archivedImage);
   });
 
   it("drops a shared image once no holder keeps it", async () => {

@@ -44,7 +44,6 @@ import {
   IMAGE_REQUEST_EXEC_RETIRED,
 } from "../src/generated/abi";
 import { EXEC_RETIRE_SIGNAL_CODE } from "../src/worker-protocol";
-import { GROUPED_WORKER_EXTENSIONS } from "../src/program-extensions";
 import { KernelReentrantEntryError } from "../src/kernel-entry-gate";
 import { installKernelWorkerTestScratch } from "./kernel-worker-test-scratch";
 
@@ -398,82 +397,22 @@ describe("opaque prepared exec target launch", () => {
     });
   });
 
-  describe("admission", () => {
-    // Imports `kernel.kernel_fork` with none of the fork instrumentation, so
-    // the fork-artifact contract (still a host check) rejects it.
-    const uninstrumentedForkCaller = new Uint8Array([
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
-      0x01, 0x05, 0x01, 0x60, 0x00, 0x01, 0x7f,
-      0x02, 0x16, 0x01,
-      0x06, ...new TextEncoder().encode("kernel"),
-      0x0b, ...new TextEncoder().encode("kernel_fork"),
-      0x00, 0x00,
-    ]);
-
-    function admissionLaunch(
-      options: Partial<PreparedExecLaunchOptions> = {},
-      identity?: ReturnType<NonNullable<PreparedExecKernel["execTargetContentIdentity"]>>,
-      overrides: Partial<PreparedExecKernel> = {},
-    ) {
-      const compiled: number[] = [];
-      const callback = vi.fn(async () => -5);
-      const kernel = launchKernel(uninstrumentedForkCaller, {
-        execTargetContentIdentity: () => identity, ...overrides,
+  it("reports the errno and the reason of a request that finds no program", async () => {
+    for (const [refusal, message] of [
+      ["ABI 49, expected 50", "prepared exec target is not runnable: ABI 49, expected 50"],
+      ["", "the kernel could not prepare the exec target"],
+    ]) {
+      const kernel = launchKernel(preparedExecFixture, {
+        execRequestResolve: () => -8, execRequestRefusal: () => refusal,
       });
-      const launch = launchPreparedExecTarget(launchOptions(kernel, {
-        compileModule: async (bytes) => {
-          compiled.push(bytes.byteLength);
-          return WebAssembly.compile(privateProgramBytes(bytes));
-        },
-        ...options,
-      }), callback);
-      return { launch, kernel, compiled, callback };
-    }
-
-    it("reports the errno and the reason of a request that finds no program", async () => {
-      for (const [refusal, message] of [
-        ["ABI 49, expected 50", "prepared exec target is not runnable: ABI 49, expected 50"],
-        ["", "the kernel could not prepare the exec target"],
-      ]) {
-        const { launch, kernel, compiled, callback } = admissionLaunch({}, undefined, {
-          execRequestResolve: () => -8, execRequestRefusal: () => refusal,
-        });
-        await expect(launch).rejects.toMatchObject({ errno: 8, message });
-        expect(kernel.execRequestEnd).toHaveBeenCalledExactlyOnceWith(7, 5);
-        expect(kernel.execTargetCancel).not.toHaveBeenCalled();
-        expect(compiled).toEqual([]);
-        expect(callback).not.toHaveBeenCalled();
-      }
-    });
-
-    it("still applies the host fork-artifact contract the kernel does not judge yet", async () => {
-      const { launch, kernel, compiled, callback } = admissionLaunch();
-      await expect(launch).rejects.toMatchObject({ errno: 8 });
-      expect(kernel.execTargetCancel).toHaveBeenCalledExactlyOnceWith(7, 31);
-      expect(compiled).toEqual([]);
+      const compileModule = vi.fn(), callback = vi.fn(async () => -5);
+      await expect(launchPreparedExecTarget(launchOptions(kernel, { compileModule }), callback))
+        .rejects.toMatchObject({ errno: 8, message });
+      expect(kernel.execRequestEnd).toHaveBeenCalledExactlyOnceWith(7, 5);
+      expect(kernel.execTargetCancel).not.toHaveBeenCalled();
+      expect(compileModule).not.toHaveBeenCalled();
       expect(callback).not.toHaveBeenCalled();
-    });
-
-    it("skips the host contract only for identified bytes that passed it in an ordinary launch", async () => {
-      // The bytes fail the contract, so a launch that goes on did not check them.
-      const identity = { kernel: {} as WebAssembly.Instance, version: 5n };
-      const passed = vi.fn(() => true);
-      const known = admissionLaunch({ passedArtifactPolicy: passed }, identity);
-      await expect(known.launch).resolves.toBe(-5);
-      expect(passed).toHaveBeenCalledExactlyOnceWith(expect.any(ArrayBuffer), identity);
-      expect(known.compiled).toEqual([uninstrumentedForkCaller.byteLength]);
-
-      for (const [options, proof] of [
-        [{ passedArtifactPolicy: () => false }, identity],
-        [{ passedArtifactPolicy: () => true }, undefined],
-        [{ passedArtifactPolicy: () => true, decideBackend: () => 3 }, identity],
-        [{}, identity],
-      ] as const) {
-        const { launch, callback } = admissionLaunch(options, proof);
-        await expect(launch).rejects.toMatchObject({ errno: 8 });
-        expect(callback).not.toHaveBeenCalled();
-      }
-    });
+    }
   });
 
   it("cancels one precommit callback failure but never cancels after commit", async () => {
@@ -2234,10 +2173,7 @@ describe("prepared exec backend ownership", () => {
       layout: Object.freeze(computeProcessMemoryLayout({ ptrWidth: 4, maxPages: 512, heapBase: 0 })) });
     const rollback = vi.fn<PreparedExecBackend['rollback']>(() => {});
     const committed = vi.fn(() => { events.push("committed"); });
-    // The memory-group exec backend admits the grouped worker's extension set,
-    // as kernel-worker.ts's real backend does; fixtures built since the stat
-    // cache landed require kandelo.stat-cache.v1.
-    const prepareBackend = vi.fn(() => ({ reservation, supportedProgramExtensions: GROUPED_WORKER_EXTENSIONS, rollback, committed }));
+    const prepareBackend = vi.fn(() => ({ reservation, rollback, committed }));
     const cancel = vi.fn(() => { events.push("target-cancel"); return 0; });
     const options: PreparedExecLaunchOptions = {
       ...launchOptions(launchKernel(preparedExecFixture, { execTargetCancel: cancel })), prepareBackend,

@@ -7,6 +7,7 @@ use wasm_artifact::fork_contract::{
 };
 use wasm_artifact::{ArtifactPolicy, ForkContractCheck, describe_artifact_policy_failures};
 use wasm_posix_program_abi::abi::{self, ProgramArtifactValueType as P};
+use wasm_posix_program_abi::program_extensions::fork_resume_v1 as fork_resume;
 
 /// What to change in the otherwise complete module.
 #[derive(Clone)]
@@ -20,6 +21,8 @@ struct Fixture {
     static_root_element: &'static str,
     native_start: bool,
     abi_marker: bool,
+    fork_resume: bool,
+    unwind_tag: bool,
 }
 
 impl Fixture {
@@ -37,6 +40,8 @@ impl Fixture {
             static_root_element: "anyref",
             native_start: false,
             abi_marker: true,
+            fork_resume: false,
+            unwind_tag: true,
         }
     }
 
@@ -88,11 +93,20 @@ impl Fixture {
                 value(&table.element)
             ));
         }
-        out.push_str(&format!(
-            "  (import {:?} {:?} (tag))\n",
-            abi::WPK_FORK_UNWIND_TAG_IMPORT_MODULE,
-            abi::WPK_FORK_UNWIND_TAG_IMPORT_NAME
-        ));
+        if self.fork_resume {
+            out.push_str(&format!(
+                "  (import {:?} {:?} (func (param i32) (result i32)))\n",
+                fork_resume::MODULE,
+                fork_resume::FRAME_RESERVE
+            ));
+        }
+        if self.unwind_tag {
+            out.push_str(&format!(
+                "  (import {:?} {:?} (tag))\n",
+                abi::WPK_FORK_UNWIND_TAG_IMPORT_MODULE,
+                abi::WPK_FORK_UNWIND_TAG_IMPORT_NAME
+            ));
+        }
         let memory64 = self.memory64.unwrap_or(pw == 8);
         out.push_str(if memory64 {
             "  (memory i64 1)\n"
@@ -290,6 +304,40 @@ fn rejects_capability_shapes_that_omit_the_safety_claim() {
             .iter()
             .any(|f| f.ends_with("has unknown flags 0x80"))
     );
+}
+
+#[test]
+fn a_program_resumed_on_demand_claims_and_declares_it() {
+    // The host stores its frames, so it imports none of the `env` core.
+    let mut fixture = Fixture::new(4);
+    fixture.fork_resume = true;
+    fixture.omit_imports = wasm_artifact::fork_contract::CORE_FRAME_IMPORT_NAMES.to_vec();
+    let flags = abi::WPK_FORK_CAP_REQUIRED_FLAGS;
+    let on_demand = flags | abi::WPK_FORK_CAP_ON_DEMAND_RESUME;
+    fixture.capability = Some(vec![abi::WPK_FORK_CAPABILITIES_VERSION, on_demand]);
+    assert_eq!(contract(&fixture), Vec::<String>::new());
+
+    let mut without_tag = fixture.clone();
+    without_tag.unwind_tag = false;
+    assert!(
+        contract(&without_tag)
+            .iter()
+            .any(|f| f.starts_with("missing required private fork-unwind tag import"))
+    );
+
+    let mut undeclared = fixture.clone();
+    undeclared.fork_resume = false;
+    assert!(
+        contract(&undeclared)
+            .iter()
+            .any(|f| f.ends_with("has unknown flags 0xc"))
+    );
+
+    fixture.capability = Some(vec![abi::WPK_FORK_CAPABILITIES_VERSION, flags]);
+    assert!(contract(&fixture).contains(&format!(
+        "{} requires the on-demand resume capability bit 0x8",
+        fork_resume::MODULE
+    )));
 }
 
 #[test]

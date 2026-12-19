@@ -1,6 +1,5 @@
 import type { ProcessMetadataEntry } from "./process-metadata-entry";
 import type { ProcessMemoryLayout } from "./process-memory";
-import { describeWasmArtifactPolicyFailures } from "./constants";
 import {
   CH_DATA_SIZE,
   MAX_REPORTABLE_TRANSFER_BYTES,
@@ -8,7 +7,7 @@ import {
 import { waitForDeferredFetch } from "./vfs/rootfs-lazy-archives";
 import { KernelReentrantEntryError } from "./kernel-entry-gate";
 import { retryKernelEntryResult } from "./kernel-entry-retry";
-import { privateProgramBytes, type ProgramBytes } from "./program-bytes";
+import type { ProgramBytes } from "./program-bytes";
 import type { KernelExecContentIdentity } from "./wasm-module-cache";
 
 const EAGAIN = 11;
@@ -256,7 +255,6 @@ export interface GroupedExecReservation {
 
 export interface PreparedExecBackend {
   readonly reservation: GroupedExecReservation;
-  readonly supportedProgramExtensions: ReadonlySet<string>;
   readonly rollback: (outcome: "uncommitted" | "rejected" | "uncertain") => void | Promise<void>;
   /** Synchronous publication before startAfterCommit, without yielding. */
   readonly committed: () => void;
@@ -305,9 +303,6 @@ export interface PreparedExecLaunchOptions {
   readonly prepareLibraries?: (
     module: WebAssembly.Module, bytes: ProgramBytes, grouped: boolean,
   ) => Promise<void>;
-  /** Whether bytes of this identity already passed the ordinary artifact
-   * policy in this kernel. Omitted, every launch checks them. */
-  readonly passedArtifactPolicy?: (bytes: ProgramBytes, identity: KernelExecContentIdentity) => boolean;
   /** The one shared copy of the compiled image for every Worker that runs
    * it, after `compileModule` identified these bytes. */
   readonly shareProgramImage: (bytes: ProgramBytes) => SharedArrayBuffer;
@@ -322,9 +317,6 @@ export interface PreparedExecLaunchOptions {
   /** Bind a descriptor-backed SDK implementation before final admission.
    * Return the exact bytes the kernel bound, or null when no variant exists. */
   readonly prepareImage?: (target: number, bytes: ArrayBuffer) => Promise<Uint8Array<ArrayBuffer> | null>;
-  /** The extension set a grouped image may import. It applies only when the
-   * kernel decides the image runs in a group. */
-  readonly groupedProgramExtensions?: ReadonlySet<string>;
   /** Ask the kernel which backend the retained target runs on: 0 for
    * ordinary, a group id, or a negated errno. Omitted where no memory group
    * can apply. */
@@ -385,31 +377,14 @@ export async function launchPreparedExecTarget(
     if (options.prepareBackend && grouped) {
       backend = await retryKernelEntryResult(() => options.prepareBackend!(target));
     }
-    // All admission checks run on these bytes. The kernel can attest their
-    // verified archive extent or identify a file version it has seen before.
+    // The kernel judged these exact bytes. It can attest their verified
+    // archive extent or identify a file version it has seen before.
     const identity = await retryKernelEntryResult(() => kernel.execTargetContentIdentity?.(pid, target));
     if (targetBytes === undefined && identity !== undefined && options.sharedImageOf) {
       const size = await retryKernelEntryResult(() => kernel.execTargetSize(pid, target));
       targetBytes = options.sharedImageOf(identity, Number(size));
     }
     const programBytes = targetBytes ?? (await copyPreparedExecTarget(kernel, pid, target)).buffer;
-    // The kernel judged these exact bytes; the host adds only the fork
-    // contract, which the kernel cannot judge until the fork work lands. It
-    // need not read bytes that passed the same check in an earlier launch.
-    const refusal = !backend && memoryGroup === 0 && identity !== undefined
-        && options.passedArtifactPolicy?.(programBytes, identity) === true
-      ? ""
-      : describeWasmArtifactPolicyFailures(privateProgramBytes(programBytes), {
-          supportedProgramExtensions: backend?.supportedProgramExtensions
-            ?? (memoryGroup > 0 ? options.groupedProgramExtensions : undefined),
-        }).join("; ");
-    if (refusal !== "") {
-      throw new PreparedExecTargetError(
-        `prepared exec target is not runnable: ${refusal}`,
-        ENOEXEC,
-      );
-    }
-
     let targetModule: WebAssembly.Module;
     try {
       targetModule = await options.compileModule(programBytes, identity);
