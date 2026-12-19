@@ -827,10 +827,12 @@ signal handler sees an ordinary leaf import. Grouped address spaces and
 memory64 programs get the same behavior from a JavaScript implementation,
 and the Wasmtime runner (`crates/host-native`) links the module itself.
 
-The SDK adds this import to memory32 programs that link the syscall glue;
-their syscalls all travel through it. Those builds require a host that
-declares this extension. Existing ABI-56 programs keep their own channel
-wait and their original admission.
+The SDK adds this import to memory32 programs that link the syscall glue,
+and the Go runtime (`sdk/go/patches`) imports it as well; their syscalls
+all travel through it. Those builds require a host that declares this
+extension. Existing ABI-56 programs, and Go programs built before the Go
+runtime imported it, keep their own channel wait and their original
+admission.
 
 ## Process-shared POSIX synchronization version 1
 
