@@ -1,4 +1,13 @@
-import { lstatSync, lutimesSync, statSync, utimesSync, type BigIntStats } from "node:fs";
+import {
+  chmodSync,
+  fchmodSync,
+  fstatSync,
+  lstatSync,
+  lutimesSync,
+  statSync,
+  utimesSync,
+  type BigIntStats,
+} from "node:fs";
 import { join } from "node:path";
 import { ACCESS_MODES, FILE_MODES } from "../generated/abi";
 import type { StatResult } from "../types";
@@ -125,6 +134,69 @@ export function synthesizePosixMode(nativeMode: number): number {
   return type | perms;
 }
 
+/** Native access to an entry, for recording a status change on it. */
+export interface NativeStatusAccess {
+  /** Set the entry's native permission bits. */
+  chmod(nativeMode: number): void;
+  /** Read the entry's native status. */
+  stat(): BigIntStats;
+}
+
+/** Native access to the entry at `nativePath`, following a final symlink. */
+export function pathAccess(nativePath: string): NativeStatusAccess {
+  return {
+    chmod: nativeMode => chmodSync(nativePath, nativeMode),
+    stat: () => statSync(nativePath, { bigint: true }),
+  };
+}
+
+/** Native access to the entry open as `fd`. */
+export function descriptorAccess(fd: number): NativeStatusAccess {
+  return {
+    chmod: nativeMode => fchmodSync(fd, nativeMode),
+    stat: () => fstatSync(fd, { bigint: true }),
+  };
+}
+
+/**
+ * Have the host file system record a status change of the entry `s`
+ * describes, without changing the entry, and return its status afterward.
+ *
+ * WHY: a guest chmod or chown lives only in the metadata overlay, but it
+ * still changes the file's ctime. The host file system stamps mtime and
+ * atime with its own clock, often to the nanosecond; `Date.now()` is a
+ * different clock, truncated to the millisecond. A ctime from `Date.now()`
+ * can land before the mtime of a file created earlier, which no Unix shows:
+ * macOS, Linux and the BSDs stamp every timestamp from one clock. A native
+ * chmod to the entry's own permission bits changes nothing but its ctime,
+ * which the host file system then stamps from that clock.
+ *
+ * Returns undefined, leaving the caller to stamp the change itself, where
+ * that chmod could change more than the ctime or doesn't stamp it: a
+ * symlink (Linux has no lchmod; a chmod would reach the target), an entry
+ * with a set-ID bit (an unprivileged chmod can clear S_ISGID), a Windows
+ * host, or a chmod the host refuses.
+ */
+export function stampNativeStatusChange(
+  s: BigIntStats,
+  native: NativeStatusAccess,
+): BigIntStats | undefined {
+  const nativeMode = checkedNumber(s.mode, "st_mode");
+  if (
+    SYNTHESIZE_POSIX_MODE ||
+    (nativeMode & S_IFMT) === S_IFLNK ||
+    (nativeMode & SET_ID_BITS) !== 0
+  ) {
+    return undefined;
+  }
+  try {
+    native.chmod(nativeMode & 0o7777);
+    return native.stat();
+  } catch {
+    return undefined;
+  }
+}
+
 interface VirtualMetadata {
   mode?: number;
   uid?: number;
@@ -194,13 +266,20 @@ export class NativeMetadataOverlay {
     };
   }
 
-  chmod(s: BigIntStats, mode: number): void {
+  /**
+   * Record a guest chmod. `changed` is the entry's native status once the
+   * host file system has recorded the change (see `stampNativeStatusChange`):
+   * for a file the guest just created, its status at creation. Without it,
+   * the change is stamped with `Date.now()`.
+   */
+  chmod(s: BigIntStats, mode: number, changed?: BigIntStats): void {
     const metadata = this.metadataFor(s);
     metadata.mode = mode & MODE_CHANGE_MASK;
-    metadata.ctimeMs = Date.now();
+    this.recordStatusChange(metadata, changed);
   }
 
-  chown(s: BigIntStats, uid: number, gid: number): void {
+  /** Record a guest chown. `changed` is as for `chmod`. */
+  chown(s: BigIntStats, uid: number, gid: number, changed?: BigIntStats): void {
     const metadata = this.metadataFor(s);
     if (uid !== UID_GID_UNCHANGED) metadata.uid = uid;
     if (gid !== UID_GID_UNCHANGED) metadata.gid = gid;
@@ -209,7 +288,7 @@ export class NativeMetadataOverlay {
     if (nextMode !== mode) {
       metadata.mode = nextMode & MODE_CHANGE_MASK;
     }
-    metadata.ctimeMs = Date.now();
+    this.recordStatusChange(metadata, changed);
   }
 
   utimensat(
@@ -343,6 +422,21 @@ export class NativeMetadataOverlay {
 
     if (metadata.atimeMs === undefined && metadata.mtimeMs === undefined) {
       delete metadata.nativeCtimeMs;
+    }
+  }
+
+  private recordStatusChange(
+    metadata: VirtualMetadata,
+    changed: BigIntStats | undefined,
+  ): void {
+    if (changed === undefined) {
+      metadata.ctimeMs = Date.now();
+      return;
+    }
+    // The native ctime is the change time now. It moved for this change, not
+    // for another native writer, so time overrides from utimensat still hold.
+    if (metadata.nativeCtimeMs !== undefined) {
+      metadata.nativeCtimeMs = checkedMilliseconds(changed.ctimeNs, "st_ctime");
     }
   }
 
