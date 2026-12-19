@@ -1340,6 +1340,12 @@ pub fn note_signal_generated() {
 
 pub fn retire_process(pid: u32) {
     with(|p| p.retire_process(pid));
+    // A thread of the image asleep in a direct syscall (a futex wait whose
+    // park was just dropped, or a pipe read) has no channel request for the
+    // host to answer. Wake it: it finds its image retired and takes its call
+    // to the channel, where exec's retirement marker or the exit ends it.
+    #[cfg(feature = "direct-entry")]
+    crate::sleepq::wake_process(pid);
     // Host-retried DRM sync-object waits keep their fence snapshot outside
     // this queue; the same lifecycle ends them.
     crate::dri::syncobj::forget_process(pid);
@@ -1350,6 +1356,10 @@ pub fn retire_process(pid: u32) {
 
 pub fn retire_task(pid: u32, tid: u32) {
     with(|p| p.retire_task(pid, tid));
+    // As for `retire_process`: a direct sleeper of the task must wake to
+    // leave its dropped park.
+    #[cfg(feature = "direct-entry")]
+    crate::sleepq::wake_task(pid, tid);
     crate::dri::syncobj::forget_task(pid, tid);
 }
 

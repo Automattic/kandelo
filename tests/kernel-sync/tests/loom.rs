@@ -155,8 +155,7 @@ fn sleep_preserves_recursion_depth() {
 }
 
 /// The host also waits on the lock word without taking part in the lock
-/// protocol: the kernel Worker watches it before retrying a deferred entry or
-/// terminating a Worker. When the holder releases a contended lock, its wake
+/// protocol: the kernel Worker watches it before terminating a Worker. When the holder releases a contended lock, its wake
 /// must still reach the sleeping contender. With a single wake, loom finds the
 /// order in which the observer takes it and the contender sleeps on a free
 /// lock forever (a deadlock): 100 forked processes hit exactly this.

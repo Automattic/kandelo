@@ -4250,11 +4250,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_direct_bkl_try_enter",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_direct_boot_stack_top",
       "signature": "() -> (i32)"
     },
