@@ -1,6 +1,5 @@
 import type { ProcessMetadataEntry } from "./process-metadata-entry";
 import type { ProcessMemoryLayout } from "./process-memory";
-import { describeWasmArtifactPolicyFailures } from "./constants";
 import {
   CH_DATA_SIZE,
   MAX_REPORTABLE_TRANSFER_BYTES,
@@ -283,7 +282,6 @@ export interface GroupedExecReservation {
 
 export interface PreparedExecBackend {
   readonly reservation: GroupedExecReservation;
-  readonly supportedProgramExtensions: ReadonlySet<string>;
   readonly rollback: (outcome: "uncommitted" | "rejected" | "uncertain") => void | Promise<void>;
   /** Synchronous publication before startAfterCommit, without yielding. */
   readonly committed: () => void;
@@ -341,9 +339,6 @@ export interface PreparedExecLaunchOptions {
    * Return the exact bytes the kernel bound, or null when no variant exists. */
   readonly prepareImage?: (target: number, bytes: ArrayBuffer,
     prepareImageTarget: (path: string) => number) => Promise<Uint8Array<ArrayBuffer> | null>;
-  /** The extension set a grouped image may import. It applies only when the
-   * kernel decides the image runs in a group. */
-  readonly groupedProgramExtensions?: ReadonlySet<string>;
   /** Ask the kernel which backend the retained target runs on: 0 for
    * ordinary, a group id, or a negated errno. Omitted where no memory group
    * can apply. */
@@ -468,17 +463,10 @@ export async function launchPreparedExecTarget(
     if (admission.kind !== "refused" && options.prepareBackend && grouped) {
       backend = await retryKernelEntryResult(() => options.prepareBackend!(target, targetBytes));
     }
-    // The kernel judged these exact bytes; the host adds only the fork
-    // contract, which the kernel cannot judge until the fork work lands.
-    const refusal = admission.kind === "refused"
-      ? admission.reason
-      : describeWasmArtifactPolicyFailures(targetBytes, {
-          supportedProgramExtensions: backend?.supportedProgramExtensions
-            ?? (memoryGroup > 0 ? options.groupedProgramExtensions : undefined),
-        }).join("; ");
-    if (refusal !== "") {
+    // The kernel judged these exact bytes, fork-artifact contract included.
+    if (admission.kind === "refused") {
       throw new PreparedExecTargetError(
-        `prepared exec target is not runnable: ${refusal}`,
+        `prepared exec target is not runnable: ${admission.reason}`,
         ENOEXEC,
       );
     }

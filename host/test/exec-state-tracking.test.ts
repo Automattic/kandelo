@@ -44,7 +44,6 @@ import {
   IMAGE_REQUEST_EXEC_RETIRED,
 } from "../src/generated/abi";
 import { EXEC_RETIRE_SIGNAL_CODE } from "../src/worker-protocol";
-import { GROUPED_WORKER_EXTENSIONS } from "../src/program-extensions";
 import { KernelReentrantEntryError } from "../src/kernel-entry-gate";
 import { installKernelWorkerTestScratch } from "./kernel-worker-test-scratch";
 
@@ -531,17 +530,6 @@ describe("opaque prepared exec target launch", () => {
   });
 
   describe("admission the kernel decides", () => {
-    // Imports `kernel.kernel_fork` with none of the fork instrumentation, so
-    // the fork-artifact contract (still a host check) rejects it.
-    const uninstrumentedForkCaller = new Uint8Array([
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
-      0x01, 0x05, 0x01, 0x60, 0x00, 0x01, 0x7f,
-      0x02, 0x16, 0x01,
-      0x06, ...new TextEncoder().encode("kernel"),
-      0x0b, ...new TextEncoder().encode("kernel_fork"),
-      0x00, 0x00,
-    ]);
-
     function admissionLaunch(
       targets: Map<number, Uint8Array>,
       admit: (target: number) => ExecTargetAdmission,
@@ -597,17 +585,6 @@ describe("opaque prepared exec target launch", () => {
         errno: 8,
         message: expect.stringContaining("ABI 49, expected 50"),
       });
-      expect(cancelled).toEqual([41]);
-      expect(compiled).toEqual([]);
-      expect(callback).not.toHaveBeenCalled();
-    });
-
-    it("still applies the host fork-artifact contract the kernel does not judge yet", async () => {
-      const { launch, cancelled, compiled, callback } = admissionLaunch(
-        new Map([[41, uninstrumentedForkCaller]]),
-        () => ({ kind: "program" }),
-      );
-      await expect(launch).rejects.toMatchObject({ errno: 8 });
       expect(cancelled).toEqual([41]);
       expect(compiled).toEqual([]);
       expect(callback).not.toHaveBeenCalled();
@@ -2857,7 +2834,7 @@ describe("prepared exec backend ownership", () => {
     // The memory-group exec backend admits the grouped worker's extension set,
     // as kernel-worker.ts's real backend does; fixtures built since the stat
     // cache landed require kandelo.stat-cache.v1.
-    const prepareBackend = vi.fn(() => ({ reservation, supportedProgramExtensions: GROUPED_WORKER_EXTENSIONS, rollback, committed }));
+    const prepareBackend = vi.fn(() => ({ reservation, rollback, committed }));
     const cancel = vi.fn(() => { events.push("target-cancel"); return 0; });
     const options: PreparedExecLaunchOptions = {
       kernel: { execTargetSize: () => BigInt(preparedExecFixture.byteLength),
