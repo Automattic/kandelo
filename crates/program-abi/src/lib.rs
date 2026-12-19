@@ -721,35 +721,33 @@ pub mod abi {
 
     /// Where generated resume code re-enters each on-demand activation.
     ///
-    /// Little-endian. Header: magic `KFRM`, version u16, flags u16 (zero),
-    /// entry count u32. Entries are sorted by activation ordinal; each is
-    /// eleven u32 fields (ordinal, function index, payload size, flags,
-    /// scratch base local, scratch payload offset, scratch bytes, field
-    /// count, call count, region count, catch arm count), then the catch
-    /// selector field when `WPK_FORK_RESUME_FLAG_CATCH_SELECTOR` is set, the
-    /// reference-vector getter's function index (u32) when
-    /// `WPK_FORK_RESUME_FLAG_REFERENCES` is set, the fields, the calls
-    /// indexed by call ordinal (restore start, call start, call end), the
-    /// region landings (restore start, enter start), the reference landings
-    /// when `WPK_FORK_RESUME_FLAG_REFERENCES` is set (one per call: slot
-    /// count u32, null count u32, per vector position a local u32 and its
-    /// decoder's function index u32, then the null locals u32) and the catch
-    /// arms (selector value u32, field count u32, fields). A field is
-    /// a slot u32 (a local index, or a byte offset from the scratch base), a
-    /// value type byte, a slot kind byte, two zero bytes and a payload offset
-    /// u32. Code offsets are relative to the start of the function body,
-    /// after its size prefix. The call instruction is the last one in
-    /// `call start..call end`. See
+    /// Header: magic `KFRM`, version u16 LE, flags u16 LE (zero). Every
+    /// integer after it is an unsigned LEB128 u32. Then the entry count and
+    /// the entries in increasing ordinal order. Each entry holds the
+    /// ordinal's gap from the previous ordinal plus one (from zero for the
+    /// first), the function index, the payload size and the entry flags;
+    /// the scratch base local, scratch payload offset and scratch bytes when
+    /// `WPK_FORK_RESUME_FLAG_SCRATCH` is set; the field, call, region and
+    /// catch arm counts; the catch selector field when
+    /// `WPK_FORK_RESUME_FLAG_CATCH_SELECTOR` is set; the reference-vector
+    /// getter's function index when `WPK_FORK_RESUME_FLAG_REFERENCES` is
+    /// set. Then the fields; the calls indexed by call ordinal (restore
+    /// start, then call start minus restore start, then call end minus call
+    /// start); the region landings (restore start, then enter start minus
+    /// restore start); when `WPK_FORK_RESUME_FLAG_REFERENCES` is set, one
+    /// reference landing per call (slot count, null count, per vector
+    /// position a local and its decoder's function index, then the null
+    /// locals); and the catch arms (selector value, field count, fields). A
+    /// field is a slot (a local index, or a byte offset from the scratch
+    /// base), a value type byte, a slot kind byte and a payload offset; the
+    /// two bytes are raw. Code offsets are relative to the start of the
+    /// function body, after its size prefix. The call instruction is the
+    /// last one in `call start..call end`. See
     /// `docs/plans/2026-12-18-on-demand-fork-resume-design.md`.
     pub const WPK_FORK_RESUME_MAP_SECTION: &str = "kandelo.wpk_fork.resume_map";
     pub const WPK_FORK_RESUME_MAP_MAGIC: [u8; 4] = *b"KFRM";
     pub const WPK_FORK_RESUME_MAP_VERSION: u16 = 1;
-    pub const WPK_FORK_RESUME_MAP_HEADER_SIZE: usize = 12;
-    pub const WPK_FORK_RESUME_MAP_ENTRY_SIZE: usize = 44;
-    pub const WPK_FORK_RESUME_MAP_FIELD_SIZE: usize = 12;
-    pub const WPK_FORK_RESUME_MAP_CALL_SIZE: usize = 12;
-    pub const WPK_FORK_RESUME_MAP_REGION_SIZE: usize = 8;
-    pub const WPK_FORK_RESUME_MAP_ARM_SIZE: usize = 8;
+    pub const WPK_FORK_RESUME_MAP_HEADER_SIZE: usize = 8;
     pub const WPK_FORK_RESUME_SLOT_LOCAL: u8 = 0;
     pub const WPK_FORK_RESUME_SLOT_SCRATCH: u8 = 1;
     pub const WPK_FORK_RESUME_FLAG_CATCH_SELECTOR: u32 = 1 << 0;

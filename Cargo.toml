@@ -14,6 +14,7 @@ members = [
     "crates/host-native",
     "crates/fork-instrument",
     "crates/fork-instrument-capi",
+    "crates/fork-resume",
     "crates/kandelo-ffi-adapter",
     "crates/shared-memory-instrument",
     "crates/stack-check",

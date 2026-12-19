@@ -64,7 +64,9 @@ Capture keeps today's frame format, frame storage imports
 (`__wpk_fork_frame_reserve`/`commit`), unwind tag, module-state and
 reference-vector recording. Three changes make it resumable from outside:
 
-1. **One landing per call site.** Each fork-path call is wrapped in its own
+1. **One landing per call site** (phase 4; phases 1–3 keep today's single
+   function-wide handler and its call selector, and a frame-storage failure
+   traps). Each fork-path call is wrapped in its own
    `try_table` whose catch lands right after the call:
 
    ```wasm
@@ -92,21 +94,33 @@ reference-vector recording. Three changes make it resumable from outside:
    so the instrumenter's record of the shipped bodies stays exact. The
    post-pass bought 3–6% of code size, mostly by simplifying replay code
    that no longer exists.
-3. **A resume map.** A custom section `kandelo.wpk_fork.resume_map` records,
-   per activation ordinal: the output function index, payload size, the slot
-   layout (local index, type, payload offset for every saved scalar; the
-   scratch base and spill region), the reference slots, and per call index
-   the path of landings from the function's top level to the call
-   (instruction ordinals of each enclosing construct opener and of the
-   carryover re-push that precedes it) and the call's result types.
+3. **A resume map.** A custom section `kandelo.wpk_fork.resume_map`
+   (format next to `WPK_FORK_RESUME_MAP_SECTION` in `crates/program-abi`)
+   records, per activation ordinal: the output function index, payload
+   size, where each saved scalar goes (a local, or an offset from the
+   scratch base), the scratch spill region, the catch selector and each
+   catch arm's payload, each call's reference slots (vector position, local,
+   decoder helper) and null locals, and the byte offsets of every landing's
+   restore code in the shipped body. A call landing records where its
+   restore code starts and where the call instruction ends; a region
+   landing records where its restore code starts and where the construct it
+   enters begins. That restore code is the instrumenter's own: it re-pushes
+   the carryovers, arguments and any `if` condition from the dedicated
+   locals the activation keeps them in, so the generator copies it instead
+   of needing a carryover layout of its own. Offsets are recorded while
+   emitting and moved with the code by the shadow-stack guard pass.
 
-The program also exports, under private names, every defined global, tag and
-table that function bodies on the fork path use, and a
-`wpk_fork_resume_begin(buf)` control that restores the scalar-global snapshot
-with the state left at normal. Function bodies that use passive segment
-instructions (`memory.init`, `data.drop`, `table.init`, `elem.drop`) cannot be
-copied into another module; the instrumenter refuses such a function on the
-fork path.
+The program also exports every global, table, memory and tag by index
+(`__wpk_fork_resume_global_<n>` and so on; imported ones are re-exported),
+and a funcref table `__wpk_fork_resume_functions` holding every function at
+its function index, imports included. The function catalog is not enough:
+copied code calls instrumenter helpers (frame selection, codecs, reference
+vectors) and imports as well as source functions. To restore the
+scalar-global snapshot with the state left at normal, the host calls the
+existing `wpk_fork_rewind_begin(buf)` and then `wpk_fork_rewind_end()`; the
+flip replaces the pair with one control. Function bodies that use passive
+segment instructions (`memory.init`, `data.drop`, `table.init`, `elem.drop`)
+cannot be copied into another module; the generator refuses them.
 
 Replay-only output disappears: preamble restore, gates, landing dispatch,
 argument re-materialization, split loops, transports' rewind branches,
@@ -136,11 +150,21 @@ For frame `(F, k)` it emits one function `(param $frames i32 $depth i32)
   original identity.
 
 Loops on the path become `block X { block R { tail of the iteration; br X }
-loop copy }`; only the outermost restarted loop is copied, and deeper loop
-heads are reached through a selector (the spike's shared copy). Remainders
-that cannot be reached are pruned. Calls the continuation does not resume go
-to the program's own functions through imports resolved from
-`__wpk_fork_function_catalog`.
+loop copy }`. Each loop on the path that the remainder can restart gets one
+full copy, so a continuation is at most the function's size times the loop
+depth; the spike's shared copy (one copy of the outermost restarted loop,
+deeper heads reached through a selector) is a later size optimization.
+Remainders that cannot be reached are pruned. Every other call goes to the
+program's own functions through imports resolved from
+`__wpk_fork_resume_functions`.
+
+Restoring a frame mirrors what replay's preamble did: scalar fields into
+their locals, the scratch spill region back to the restored scratch base,
+the catch selector and the latest catch arm's payload, then the reference
+slots that the saved call's landing needs, read from the frame's reference
+vector and decoded through the program's own helpers. Because the call is
+known when the code is generated, the per-call guards replay needed are
+gone.
 
 Continuations depend only on `(F, k)`, never on the stack shape, so the
 generator caches them per program and site. A resume needing new sites
@@ -176,6 +200,35 @@ the child after it has posted its readiness and passed the commit gate
 | dlopened side module | each module is an activation; the journal orders frames; resume tables are mirrored in every module | each module ships its own resume map; one generated module spans modules, importing each instance's functions and the exact globals, GOT entries, memory and table that instance was given. The child still recreates side modules at their original bases first. Cached continuations are keyed by module and dropped at `dlclose` |
 | Local continuations (Ruby and D fibers) | in-body replay inside the instance, no host | the enter transport calls a host import that prepares `T` from the record's frames (cache hit after the first switch), then `call_indirect T[0]` from Wasm, so no JavaScript frame sits on the fiber's stack |
 
+### Side modules
+
+A program that loads libraries with `dlopen` runs several instances that
+share memory and the indirect function table. Each module is instrumented on
+its own and ships its own resume map, function table export and entity
+exports, so each module instance gets its own generator input, keyed by its
+bytes.
+
+A saved stack can mix frames from several instances: the main program calls
+into a library that calls back into the program before `fork` is reached.
+The frame storage imports each instance is given are distinct, so the host
+records which instance committed each frame, as the journal does today. The
+host then generates continuations per instance, one module per instance and
+cache miss, each importing that instance's functions, globals (its GOT
+entries and `__memory_base` / `__table_base` included), memory and tables.
+All of them go into the one resume table `T`: a continuation reaches the
+next frame through `call_indirect T[depth+1]`, and canonical type equality
+makes that call work across modules, so a frame in a library can resume a
+frame in the main program and the reverse.
+
+The child still recreates each side module at its original memory and table
+bases before resuming, as today, because the frames hold absolute addresses
+and table indices. A library instrumented for complete side-module boundary
+coverage (`env.fork`) treats every function import and unresolved indirect
+call as a possible fork boundary; a continuation's in-flight call can be any
+call, so those boundaries need nothing special. `dlclose` drops the cached
+continuations of the closed module. A library that cannot fork is refused
+under the `traced-entries` contract, as today.
+
 ### Host surface
 
 On the JavaScript hosts each process worker loads the generator as a Wasm
@@ -203,12 +256,25 @@ frames too, so nothing generated is pinned beyond the current stack.
 
 ## ABI
 
-Program-visible: removed exports and imports (replay controls, resume
-catalog and table, peek and next imports), new exports (private globals,
-tags, `wpk_fork_resume_begin`), the new `T` import and leaf imports, the new
-custom section, and the landing protocol. This needs an `ABI_VERSION` bump,
-a regenerated `abi/snapshot.json`, and a rebuild of every fork-using package
-and of the SDK. Old artifacts fail admission loudly, as today.
+Until the flip the on-demand mode is additive: replay artifacts are
+unchanged, and the new capability bit, resume-map format and export names
+are new constants in `crates/program-abi`. The capability bit stays outside
+`WPK_FORK_CAP_KNOWN_MASK`, so today's hosts and package admission reject an
+on-demand program as carrying an unknown flag instead of loading one they
+cannot resume. Until hosts accept the bit, only the instrumenter and the
+generator, built from the same tree, read the resume map. So the snapshot
+does not record it yet: recording it would change the program-contract
+digest and invalidate every built program for a format no host reads and
+the campaign may still change. Phase 3 adds the bit to the mask
+and records the capability, the resume map and the export and import
+names in `abi/snapshot.json`, which changes the digest and rebuilds every
+package. The flip is program-visible: removed exports and imports (replay
+controls, resume catalog and table, peek and next imports), the entity and
+function-table exports, a single resume control, the generated-module import
+contract, the new custom section, and the landing protocol. It needs an
+`ABI_VERSION` bump, a regenerated `abi/snapshot.json`, and a rebuild of
+every fork-using package and of the SDK. Old artifacts fail admission
+loudly, as today.
 
 ## Phases and gates
 
@@ -217,15 +283,30 @@ instrumenter gets an on-demand mode, and the host picks the resume path from
 the artifact's capability section. The last phase deletes replay and the
 mode switch.
 
-1. **Instrumenter on-demand mode.** Per-call landings, no replay output, the
-   resume map, the private exports, `wpk_fork_resume_begin`. Gate: Rust
-   tests that validate output across the existing fixture corpus and check
-   the map against the emitted bodies; a Wasmtime harness that runs capture
-   and checks the saved frames.
+1. **Instrumenter on-demand mode.** No replay output, the resume map, the
+   entity and function-table exports (`--resume on-demand`, with
+   `--post-optimize none`). Per-call landings move to phase 4.
+   Status: built. bash and CPython instrument and validate; their code
+   sections are 1,418,078 and 7,071,240 bytes (today's full output: 1,753,745
+   and 9,230,802). Their resume maps, in LEB128 with code offsets stored as
+   deltas within each call and region, are 156,676 and 850,007 bytes
+   (69,327 and 344,708 after zstd -19, beside 384,941 and 1,701,425 bytes of
+   compressed code). The first, fixed-width format was 3.2 times larger.
 2. **Generator crate.** Port and harden the spike's peeling. Gate: Rust
    differential tests under Wasmtime: for each fixture, run to the fork,
    capture, generate, resume, and compare the result and memory with an
    uninstrumented run; fork again from inside generated code.
+   Status: built (`crates/fork-resume`, `no_std`, also builds for
+   `wasm32-unknown-unknown`). The differential tests cover loops, `if`
+   arms, shadow-stack frames, carryovers, a mutable global, forks inside a
+   `try_table` body and after its catch lands, and a typed function
+   reference live across the fork. A second fork from generated code saves
+   byte-identical frames. Every one of bash's 13,478 and CPython's 69,977
+   (activation, call) sites generates a module that validates; the mean is
+   0.20 and 0.69 ms per site including validation, the worst 1.5 and
+   6.7 ms (CPython's interpreter loop, 528 KB). Exception references in
+   frames (bash's setjmp/longjmp) generate and validate but run only through
+   the host's exception codec, so phase 3 is their first execution test.
 3. **Host resume for main-program fork.** Child, parent and failed fork on
    Node and browsers. Gate: host fork tests, bash `( : )` and command
    substitution loops, CPython `os.fork()` and `subprocess`, on Node,
@@ -242,6 +323,13 @@ mode switch.
 
 ## Risks and open questions
 
+- The resume map is still about a fifth of the compressed code. For
+  CPython, fields are 38% of it, calls 33% and regions 20%.
+  Delta-encoding field payload offsets, merging the type and slot-kind
+  bytes, and storing call offsets relative to the previous call would
+  shrink it further if download size shows it.
+- Each generated module repeats the program's whole type section; trim it
+  to the types the continuations use if compile time shows it.
 - Per-call `try_table` landings are new; their steady-state cost must be
   measured against today's single function-wide handler (expected zero-cost
   on all engines, not yet measured).

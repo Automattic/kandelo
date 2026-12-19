@@ -1,0 +1,783 @@
+//! Resume on-demand captures through generated code under Wasmtime and
+//! compare with the uninstrumented program.
+//!
+//! Each scenario gives `kernel_fork` a schedule: return a value, or start an
+//! unwind. A capture is resumed in a fresh instance that holds a copy of the
+//! capturing instance's memory, the way a fork child does. Generated code
+//! must produce the same results, memory effects and shadow-stack balance as
+//! the uninstrumented program given the same fork results, and a fork taken
+//! from inside generated code must save the same frames as the shipped body
+//! saves at that point.
+use std::ffi::OsStr;
+
+use fork_instrument::{Options, ResumeMode, pipeline};
+use fork_resume::{Program, Site};
+use wasm_posix_program_abi::abi;
+use wasmtime::{
+    Caller, Config, Engine, Error, Extern, ExternType, Func, FuncType, Global, Instance, Memory,
+    Module, Ref, RefType, Result, Store, Table, TableType, Tag, Val, ValType, bail, ensure,
+    error::Context, format_err,
+};
+
+const ROOT: i32 = 0x1_0000;
+const PAYLOADS: u32 = 0x3_0000;
+const FRAME_ARRAY: u32 = 0x3_f000;
+const SP_INIT: i32 = 0x8000;
+const RESULT_ADDR: usize = 512;
+
+/// A loop whose body forks from either arm of an `if`, through a callee with
+/// a shadow-stack frame, with operand carryovers in both functions and a
+/// mutable global updated after the loop.
+const LOOP_FIXTURE: &str = r#"
+(module
+  (import "kernel" "kernel_fork" (func $fork (result i32)))
+  (memory (export "memory") 4)
+  (global $sp (export "__stack_pointer") (mut i32) (i32.const 0x8000))
+  (global $runs (mut i32) (i32.const 0))
+  (func $inner (param $x i32) (result i32) (local $fp i32)
+    (global.set $sp (local.tee $fp (i32.sub (global.get $sp) (i32.const 32))))
+    (i32.store (local.get $fp) (i32.add (local.get $x) (i32.const 5)))
+    local.get $x
+    i32.const 100
+    i32.mul
+    call $fork
+    i32.add
+    (i32.load (local.get $fp))
+    i32.add
+    (global.set $sp (i32.add (local.get $fp) (i32.const 32))))
+  (func (export "run") (result i32) (local $i i32) (local $acc i32)
+    (block $done
+      (loop $again
+        (local.set $acc
+          (i32.add
+            (local.get $acc)
+            (i32.mul
+              (i32.const 3)
+              (if (result i32) (i32.and (local.get $i) (i32.const 1))
+                (then (call $inner (local.get $i)))
+                (else
+                  (i32.add
+                    (i32.const 1000)
+                    (call $inner (i32.add (local.get $i) (i32.const 7)))))))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br_if $again (i32.lt_u (local.get $i) (i32.const 4)))))
+    (i32.store (i32.const 512) (local.get $acc))
+    (global.set $runs (i32.add (global.get $runs) (i32.const 1)))
+    (global.get $runs)
+    (i32.mul (i32.const 100000))
+    (local.get $acc)
+    i32.add))
+"#;
+
+/// Forks inside a `try_table` body and again after its catch lands, the
+/// shape setjmp/longjmp lowers to, in a loop that re-enters the try.
+const CATCH_FIXTURE: &str = r#"
+(module
+  (import "kernel" "kernel_fork" (func $fork (result i32)))
+  (memory (export "memory") 4)
+  (global $sp (export "__stack_pointer") (mut i32) (i32.const 0x8000))
+  (tag $jump (param i32 i64))
+  (func $inner (param $x i32) (result i32)
+    local.get $x
+    i32.const 100
+    i32.mul
+    call $fork
+    i32.add)
+  (func (export "run") (result i32) (local $i i32) (local $acc i32) (local $r i32) (local $wide i64)
+    (loop $again
+      (block $caught (result i32 i64)
+        (try_table (catch $jump $caught)
+          (local.set $r (call $inner (i32.add (local.get $i) (i32.const 3))))
+          (throw $jump
+            (i32.add (local.get $r) (i32.const 1))
+            (i64.extend_i32_u (i32.mul (local.get $r) (i32.const 3)))))
+        unreachable)
+      local.set $wide
+      local.set $r
+      (local.set $acc
+        (i32.add
+          (local.get $acc)
+          (i32.add
+            (i32.mul (local.get $r) (i32.const 2))
+            (call $inner (i32.wrap_i64 (local.get $wide))))))
+      ;; A second fork before the try is entered again, while the catch is
+      ;; still the latest one.
+      (local.set $acc (i32.add (local.get $acc) (call $inner (local.get $acc))))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br_if $again (i32.lt_u (local.get $i) (i32.const 2))))
+    (i32.store (i32.const 512) (local.get $acc))
+    local.get $acc))
+"#;
+
+/// Keeps a typed function reference live across forks and calls it
+/// afterwards. Restoring it narrows the decoded `funcref`.
+const REFERENCE_FIXTURE: &str = r#"
+(module
+  (import "kernel" "kernel_fork" (func $fork (result i32)))
+  (memory (export "memory") 4)
+  (global $sp (export "__stack_pointer") (mut i32) (i32.const 0x8000))
+  (type $unary (func (param i32) (result i32)))
+  (func $double (type $unary) (i32.mul (local.get 0) (i32.const 2)))
+  (func $triple (type $unary) (i32.mul (local.get 0) (i32.const 3)))
+  (elem declare func $double $triple)
+  (func $inner (param $x i32) (result i32)
+    local.get $x
+    i32.const 100
+    i32.mul
+    call $fork
+    i32.add)
+  (func (export "run") (result i32) (local $f (ref null $unary)) (local $acc i32)
+    (local.set $f
+      (select (result (ref null $unary))
+        (ref.func $double) (ref.func $triple) (i32.load (i32.const 600))))
+    (local.set $acc (call $inner (i32.const 2)))
+    (local.set $acc
+      (i32.add (local.get $acc) (call_ref $unary (local.get $acc) (local.get $f))))
+    (local.set $f (ref.func $triple))
+    (local.set $acc (i32.add (local.get $acc) (call $inner (local.get $acc))))
+    (local.set $acc
+      (i32.add (local.get $acc) (call_ref $unary (local.get $acc) (local.get $f))))
+    (i32.store (i32.const 512) (local.get $acc))
+    local.get $acc))
+"#;
+
+#[derive(Clone, Copy, Debug)]
+enum Fork {
+    Return(i32),
+    Unwind,
+}
+
+#[derive(Default)]
+struct Host {
+    schedule: Vec<Fork>,
+    forks: usize,
+    /// Reserved frames in reservation order (innermost first): payload, size.
+    frames: Vec<(u32, u32)>,
+    commits: usize,
+    next_payload: u32,
+    leaf: i32,
+    /// Finished reference vectors, by ordinal, and ones being built.
+    vectors: Vec<Vec<i32>>,
+    building: Vec<Vec<i32>>,
+    /// The program instance. Host imports look exports up here, not on the
+    /// caller: generated code calls some imports directly.
+    program: Option<Instance>,
+}
+
+fn engine() -> Engine {
+    let mut config = Config::new();
+    config.wasm_exceptions(true);
+    config.wasm_function_references(true);
+    config.wasm_gc(true);
+    Engine::new(&config).expect("engine")
+}
+
+fn zero(ty: &ValType) -> Val {
+    match ty {
+        ValType::I32 => Val::I32(0),
+        ValType::I64 => Val::I64(0),
+        ValType::F32 => Val::F32(0),
+        ValType::F64 => Val::F64(0),
+        ValType::V128 => Val::V128(0u128.into()),
+        ValType::Ref(r) => Val::null_ref(r.heap_type()),
+    }
+}
+
+fn call_export(caller: &mut Caller<'_, Host>, name: &str, args: &[Val]) -> Result<()> {
+    let func = program_export(caller, name)?
+        .into_func()
+        .with_context(|| format!("{name} is not a function"))?;
+    func.call(&mut *caller, args, &mut [])
+}
+
+fn program_export(caller: &mut Caller<'_, Host>, name: &str) -> Result<Extern> {
+    let program = caller
+        .data()
+        .program
+        .context("program is not instantiated")?;
+    program
+        .get_export(&mut *caller, name)
+        .with_context(|| format!("program does not export {name}"))
+}
+
+/// Which function a reference denotes. WHY: Wasmtime gives each instance
+/// that imports a function its own `VMFuncRef` copy, so a `ref.func` of an
+/// import in generated code and the program's catalog entry for the same
+/// function have different raw pointers. A copy keeps the callee's entry
+/// point and instance context (`array_call` at offset 0 and `vmctx` at
+/// offset 24 of Wasmtime 48's `VMFuncRef`); compare those.
+fn function_identity(caller: &mut Caller<'_, Host>, func: &Func) -> (usize, usize) {
+    let raw = func.to_raw(&mut *caller).cast::<usize>();
+    // SAFETY: `raw` points at a live `VMFuncRef` owned by this store, which
+    // is at least four words long.
+    unsafe { (raw.read(), raw.add(3).read()) }
+}
+
+fn catalog(caller: &mut Caller<'_, Host>) -> Result<Table> {
+    program_export(caller, fork_instrument::FUNCTION_CATALOG_EXPORT)?
+        .into_table()
+        .context("function catalog is not a table")
+}
+
+fn host_function(store: &mut Store<Host>, module: &str, name: &str, ty: FuncType) -> Func {
+    let module = module.to_string();
+    let name = name.to_string();
+    Func::new(
+        &mut *store,
+        ty.clone(),
+        move |mut caller, params, results| {
+            match (module.as_str(), name.as_str()) {
+                ("kernel", "kernel_fork") => {
+                    let host = caller.data_mut();
+                    let action = *host
+                        .schedule
+                        .get(host.forks)
+                        .context("fork beyond the schedule")?;
+                    host.forks += 1;
+                    results[0] = Val::I32(match action {
+                        Fork::Return(value) => value,
+                        Fork::Unwind => {
+                            call_export(
+                                &mut caller,
+                                abi::WPK_FORK_EXPORT_UNWIND_BEGIN,
+                                &[Val::I32(ROOT)],
+                            )?;
+                            0
+                        }
+                    });
+                }
+                (_, abi::WPK_FORK_FRAME_IMPORT_RESERVE) => {
+                    let size = params[0].unwrap_i32() as u32;
+                    let host = caller.data_mut();
+                    let payload = host.next_payload;
+                    host.next_payload += (size + 15) & !15;
+                    host.frames.push((payload, size));
+                    results[0] = Val::I32(payload as i32);
+                    // Hand out zeroed storage, so frames compare only the bytes
+                    // the program wrote; a resumed instance inherits the earlier
+                    // capture's frames.
+                    let memory = program_export(&mut caller, "memory")?
+                        .into_memory()
+                        .context("memory export is not a memory")?;
+                    memory.data_mut(&mut caller)[payload as usize..(payload + size) as usize]
+                        .fill(0);
+                }
+                (_, abi::WPK_FORK_FRAME_IMPORT_COMMIT) => caller.data_mut().commits += 1,
+                (_, abi::WPK_FORK_FRAME_IMPORT_NEXT) => {
+                    bail!("on-demand programs must not replay frames")
+                }
+                // A minimal reference vector and funcref codec: functions are
+                // encoded by their position in the program's function catalog.
+                ("env", "__wpk_fork_ref_vector_begin") => {
+                    let host = caller.data_mut();
+                    host.building.push(Vec::new());
+                    results[0] = Val::I32(host.building.len() as i32 - 1);
+                }
+                ("env", "__wpk_fork_ref_vector_append") => {
+                    let handle = params[0].unwrap_i32() as usize;
+                    let value = params[1].unwrap_i32();
+                    caller.data_mut().building[handle].push(value);
+                }
+                ("env", "__wpk_fork_ref_vector_finish") => {
+                    let handle = params[0].unwrap_i32() as usize;
+                    let host = caller.data_mut();
+                    let vector = std::mem::take(&mut host.building[handle]);
+                    host.vectors.push(vector);
+                    results[0] = Val::I32(host.vectors.len() as i32 - 1);
+                }
+                ("env", "__wpk_fork_ref_vector_get") => {
+                    let vector = params[0].unwrap_i32() as usize;
+                    let position = params[1].unwrap_i32() as usize;
+                    results[0] = Val::I32(
+                        *caller
+                            .data()
+                            .vectors
+                            .get(vector)
+                            .and_then(|v| v.get(position))
+                            .context("reference vector entry out of range")?,
+                    );
+                }
+                ("env", "__wpk_fork_ref_encode_funcref") => {
+                    let catalog = catalog(&mut caller)?;
+                    results[0] = Val::I32(match params[0].unwrap_funcref() {
+                        None => -1,
+                        Some(func) => {
+                            let identity = function_identity(&mut caller, func);
+                            let size = catalog.size(&caller);
+                            let mut found = None;
+                            for index in 0..size {
+                                let entry =
+                                    catalog.get(&mut caller, index).context("catalog entry")?;
+                                if let Some(Some(entry)) = entry.as_func() {
+                                    if function_identity(&mut caller, entry) == identity {
+                                        found = Some(index as i32);
+                                        break;
+                                    }
+                                }
+                            }
+                            found.context("funcref is not in the function catalog")?
+                        }
+                    });
+                }
+                ("env", "__wpk_fork_ref_decode_funcref") => {
+                    let index = params[0].unwrap_i32();
+                    results[0] = if index < 0 {
+                        Val::FuncRef(None)
+                    } else {
+                        let catalog = catalog(&mut caller)?;
+                        let entry = catalog
+                            .get(&mut caller, index as u64)
+                            .context("catalog entry")?;
+                        Val::FuncRef(entry.as_func().flatten().copied())
+                    };
+                }
+                _ => {
+                    for (result, ty) in results.iter_mut().zip(ty.results()) {
+                        *result = zero(&ty);
+                    }
+                }
+            }
+            Ok(())
+        },
+    )
+}
+
+/// Instantiate `module` with host imports for everything it imports.
+fn instantiate(store: &mut Store<Host>, module: &Module) -> Result<Instance> {
+    let mut imports = Vec::new();
+    for import in module.imports() {
+        imports.push(match import.ty() {
+            ExternType::Func(ty) => host_function(store, import.module(), import.name(), ty).into(),
+            ExternType::Tag(ty) => Tag::new(&mut *store, &ty)?.into(),
+            ExternType::Global(ty) => {
+                let value = zero(ty.content());
+                Global::new(&mut *store, ty, value)?.into()
+            }
+            ExternType::Table(ty) => {
+                let element = Ref::null(ty.element().heap_type());
+                Table::new(&mut *store, ty, element)?.into()
+            }
+            ExternType::Memory(ty) => Memory::new(&mut *store, ty)?.into(),
+        });
+    }
+    let instance = Instance::new(&mut *store, module, &imports)?;
+    store.data_mut().program = Some(instance);
+    Ok(instance)
+}
+
+fn new_store(engine: &Engine, schedule: &[Fork]) -> Store<Host> {
+    Store::new(
+        engine,
+        Host {
+            schedule: schedule.to_vec(),
+            next_payload: PAYLOADS,
+            // Ordinal zero stays unused, so a frame without references
+            // (zero at payload offset 12) never names a vector.
+            vectors: vec![Vec::new()],
+            ..Default::default()
+        },
+    )
+}
+
+fn memory(store: &mut Store<Host>, instance: Instance) -> Memory {
+    instance.get_memory(&mut *store, "memory").expect("memory")
+}
+
+fn stack_pointer(store: &mut Store<Host>, instance: Instance) -> i32 {
+    instance
+        .get_global(&mut *store, "__stack_pointer")
+        .expect("stack pointer")
+        .get(&mut *store)
+        .unwrap_i32()
+}
+
+fn fork_state(store: &mut Store<Host>, instance: Instance) -> Result<i32> {
+    instance
+        .get_typed_func::<(), i32>(&mut *store, abi::WPK_FORK_EXPORT_STATE)?
+        .call(&mut *store, ())
+}
+
+/// What a run returns and leaves behind.
+#[derive(Debug, PartialEq, Eq)]
+struct Outcome {
+    result: i32,
+    stored: i32,
+    stack_pointer: i32,
+}
+
+fn outcome(store: &mut Store<Host>, instance: Instance, result: i32) -> Outcome {
+    let memory = memory(store, instance);
+    let bytes = &memory.data(&*store)[RESULT_ADDR..RESULT_ADDR + 4];
+    Outcome {
+        result,
+        stored: i32::from_le_bytes(bytes.try_into().unwrap()),
+        stack_pointer: stack_pointer(store, instance),
+    }
+}
+
+/// The uninstrumented program with every fork returning the given values.
+fn reference(engine: &Engine, input: &[u8], results: &[i32]) -> Result<Outcome> {
+    let schedule: Vec<Fork> = results.iter().map(|&r| Fork::Return(r)).collect();
+    let mut store = new_store(engine, &schedule);
+    let module = Module::new(engine, input)?;
+    let instance = instantiate(&mut store, &module)?;
+    let result = instance
+        .get_typed_func::<(), i32>(&mut store, "run")?
+        .call(&mut store, ())?;
+    ensure!(
+        store.data().forks == results.len(),
+        "reference run forked an unexpected number of times"
+    );
+    Ok(outcome(&mut store, instance, result))
+}
+
+fn instrument(input: &[u8]) -> Result<Vec<u8>> {
+    let options = Options {
+        resume: ResumeMode::OnDemand,
+        ..Default::default()
+    };
+    let artifact = pipeline::run(
+        input,
+        &options,
+        pipeline::Settings {
+            optimize: "none",
+            wasm_opt: OsStr::new("wasm-opt"),
+            keep_names: false,
+            debug_map: false,
+            debug_map_if_present: false,
+            output_bytes: 1 << 30,
+            original: None,
+            require_facts: false,
+        },
+    )
+    .map_err(Error::from_anyhow)?;
+    Ok(artifact.bytes().to_vec())
+}
+
+/// A finished unwind: the capturing instance's memory and its frames,
+/// outermost first, as (payload, size).
+struct Capture {
+    memory: Vec<u8>,
+    frames: Vec<(u32, u32)>,
+    vectors: Vec<Vec<i32>>,
+    /// Vectors from `first_vector` on were made by this capture.
+    first_vector: usize,
+}
+
+impl Capture {
+    fn sites(&self) -> Vec<Site> {
+        self.frames
+            .iter()
+            .map(|&(payload, _)| {
+                let at = |offset: u32| {
+                    let start = (payload + offset) as usize;
+                    u32::from_le_bytes(self.memory[start..start + 4].try_into().unwrap())
+                };
+                Site {
+                    ordinal: at(0),
+                    call: at(4),
+                }
+            })
+            .collect()
+    }
+    /// Each frame's payload, with a reference-vector ordinal made by this
+    /// capture replaced by the vector's contents, so captures made in
+    /// different instances compare equal.
+    fn payloads(&self) -> Vec<(Vec<u8>, Option<Vec<i32>>)> {
+        self.frames
+            .iter()
+            .map(|&(payload, size)| {
+                let mut bytes = self.memory[payload as usize..(payload + size) as usize].to_vec();
+                let ordinal = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+                let vector =
+                    (ordinal >= self.first_vector && ordinal < self.vectors.len()).then(|| {
+                        bytes[12..16].fill(0xff);
+                        self.vectors[ordinal].clone()
+                    });
+                (bytes, vector)
+            })
+            .collect()
+    }
+}
+
+/// Finish an unwind that `run` started, or fail if it returned normally.
+fn finish_unwind(
+    store: &mut Store<Host>,
+    instance: Instance,
+    run: Result<()>,
+    first_vector: usize,
+) -> Result<Capture> {
+    let error = match run {
+        Ok(()) => bail!("run returned instead of unwinding"),
+        Err(error) => error,
+    };
+    ensure!(
+        error.downcast_ref::<wasmtime::ThrownException>().is_some(),
+        "fork did not unwind: {error:?}"
+    );
+    ensure!(
+        fork_state(store, instance)? == 1,
+        "fork state is not unwinding"
+    );
+    ensure!(
+        store.data().commits == store.data().frames.len(),
+        "unwind left reserved frames uncommitted"
+    );
+    instance
+        .get_typed_func::<(), ()>(&mut *store, abi::WPK_FORK_EXPORT_UNWIND_END)?
+        .call(&mut *store, ())?;
+    let memory = memory(store, instance).data(&*store).to_vec();
+    let mut frames = std::mem::take(&mut store.data_mut().frames);
+    store.data_mut().commits = 0;
+    frames.reverse();
+    ensure!(!frames.is_empty(), "unwind saved no frames");
+    let vectors = store.data().vectors.clone();
+    Ok(Capture {
+        memory,
+        frames,
+        vectors,
+        first_vector,
+    })
+}
+
+/// Run the instrumented program in a fresh instance until it unwinds.
+fn capture(engine: &Engine, module: &Module, schedule: &[Fork]) -> Result<Capture> {
+    let mut store = new_store(engine, schedule);
+    let instance = instantiate(&mut store, module)?;
+    let run = instance
+        .get_typed_func::<(), i32>(&mut store, "run")?
+        .call(&mut store, ())
+        .map(drop);
+    finish_unwind(&mut store, instance, run, 1)
+}
+
+/// Resume `capture` in a fresh instance through generated code. The leaf
+/// returns `leaf`; later forks follow `schedule`. Returns the outcome, or
+/// the capture of a further unwind.
+fn resume(
+    engine: &Engine,
+    bytes: &[u8],
+    module: &Module,
+    capture: &Capture,
+    leaf: i32,
+    schedule: &[Fork],
+) -> Result<std::result::Result<Outcome, Capture>> {
+    let mut store = new_store(engine, schedule);
+    store.data_mut().leaf = leaf;
+    store.data_mut().vectors = capture.vectors.clone();
+    let child = instantiate(&mut store, module)?;
+    let memory = memory(&mut store, child);
+    memory.data_mut(&mut store)[..capture.memory.len()].copy_from_slice(&capture.memory);
+    // Restore the fork-time globals and return to normal state.
+    child
+        .get_typed_func::<i32, ()>(&mut store, abi::WPK_FORK_EXPORT_REWIND_BEGIN)?
+        .call(&mut store, ROOT)?;
+    child
+        .get_typed_func::<(), ()>(&mut store, abi::WPK_FORK_EXPORT_REWIND_END)?
+        .call(&mut store, ())?;
+
+    let program = Program::parse(bytes).map_err(Error::from_anyhow)?;
+    let sites = capture.sites();
+    let generated = fork_resume::generate(&program, &sites, Some(&[fork_resume::ValType::I32]))
+        .map_err(Error::from_anyhow)?;
+    wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
+        .validate_all(&generated.bytes)
+        .context("generated module does not validate")?;
+    let resume_module = Module::new(engine, &generated.bytes)?;
+
+    let functions = child
+        .get_table(&mut store, abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT)
+        .context("program exports no function table")?;
+    let table = Table::new(
+        &mut store,
+        TableType::new(RefType::FUNCREF, sites.len() as u32 + 1, None),
+        Ref::Func(None),
+    )?;
+    let leaf_type = FuncType::new(engine, [], [ValType::I32]);
+    let leaf_func = Func::new(&mut store, leaf_type, |caller, _, results| {
+        results[0] = Val::I32(caller.data().leaf);
+        Ok(())
+    });
+    let mut imports: Vec<Extern> = Vec::new();
+    for import in resume_module.imports() {
+        imports.push(match (import.module(), import.name()) {
+            (
+                abi::WPK_FORK_RESUME_GENERATED_RESUME_MODULE,
+                abi::WPK_FORK_RESUME_GENERATED_TABLE_IMPORT,
+            ) => table.into(),
+            (
+                abi::WPK_FORK_RESUME_GENERATED_RESUME_MODULE,
+                abi::WPK_FORK_RESUME_GENERATED_LEAF_IMPORT,
+            ) => leaf_func.into(),
+            (abi::WPK_FORK_RESUME_GENERATED_PROGRAM_MODULE, name) => {
+                if let Some(index) = name.strip_prefix(abi::WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX)
+                {
+                    let index: u64 = index.parse()?;
+                    let element = functions.get(&mut store, index).context("function index")?;
+                    Extern::Func(*element.unwrap_func().context("null function")?)
+                } else {
+                    child
+                        .get_export(&mut store, name)
+                        .with_context(|| format!("program does not export {name}"))?
+                }
+            }
+            (module, name) => bail!("unexpected generated import {module}.{name}"),
+        });
+    }
+    let generated_instance = Instance::new(&mut store, &resume_module, &imports)?;
+    for (depth, name) in generated
+        .exports
+        .iter()
+        .map(String::as_str)
+        .chain([abi::WPK_FORK_RESUME_GENERATED_LEAF_EXPORT])
+        .enumerate()
+    {
+        let func = generated_instance
+            .get_func(&mut store, name)
+            .with_context(|| format!("generated module does not export {name}"))?;
+        table.set(&mut store, depth as u64, Ref::Func(Some(func)))?;
+    }
+    // The frame array: payload pointers, outermost first.
+    let mut array = Vec::new();
+    for &(payload, _) in &capture.frames {
+        array.extend_from_slice(&payload.to_le_bytes());
+    }
+    let at = FRAME_ARRAY as usize;
+    memory.data_mut(&mut store)[at..at + array.len()].copy_from_slice(&array);
+
+    let outer =
+        generated_instance.get_typed_func::<(i32, i32), i32>(&mut store, &generated.exports[0])?;
+    match outer.call(&mut store, (FRAME_ARRAY as i32, 0)) {
+        Ok(result) => {
+            ensure!(
+                fork_state(&mut store, child)? == 0,
+                "resume left a fork state"
+            );
+            Ok(Ok(outcome(&mut store, child, result)))
+        }
+        Err(error) => finish_unwind(&mut store, child, Err(error), capture.vectors.len()).map(Err),
+    }
+}
+
+/// Every fork position in turn: capture there, resume, and compare.
+fn every_fork_position(fixture: &str, forks: usize, frames: usize) -> Result<()> {
+    let engine = engine();
+    let input = wat::parse_str(fixture)?;
+    let bytes = instrument(&input)?;
+    let module = Module::new(&engine, &bytes)?;
+    let results: Vec<i32> = (0..forks as i32).map(|n| 11 + n).collect();
+    let expected = reference(&engine, &input, &results)?;
+    for fork in 0..forks {
+        let mut schedule: Vec<Fork> = results[..fork].iter().map(|&r| Fork::Return(r)).collect();
+        schedule.push(Fork::Unwind);
+        let saved = capture(&engine, &module, &schedule)?;
+        ensure!(
+            saved.frames.len() == frames,
+            "expected {frames} frames, saved {}",
+            saved.frames.len()
+        );
+        let later: Vec<Fork> = results[fork + 1..]
+            .iter()
+            .map(|&r| Fork::Return(r))
+            .collect();
+        let resumed = resume(&engine, &bytes, &module, &saved, results[fork], &later)?
+            .map_err(|_| format_err!("resume unwound unexpectedly"))?;
+        assert_eq!(resumed, expected, "fork {fork}");
+        assert_eq!(resumed.stack_pointer, SP_INIT, "fork {fork}");
+    }
+    Ok(())
+}
+
+/// Capture at fork `first`, resume, and fork again at the next fork from
+/// inside generated code. That capture must save what the shipped body saves
+/// at the same point, and must resume too.
+fn fork_inside_generated_code(fixture: &str, forks: usize, first: usize) -> Result<()> {
+    let engine = engine();
+    let input = wat::parse_str(fixture)?;
+    let bytes = instrument(&input)?;
+    let module = Module::new(&engine, &bytes)?;
+    let results: Vec<i32> = (0..forks as i32).map(|n| 21 + n).collect();
+    let returns = |range: std::ops::Range<usize>| -> Vec<Fork> {
+        results[range].iter().map(|&r| Fork::Return(r)).collect()
+    };
+
+    let mut schedule = returns(0..first);
+    schedule.push(Fork::Unwind);
+    let saved = capture(&engine, &module, &schedule)?;
+    let second = match resume(
+        &engine,
+        &bytes,
+        &module,
+        &saved,
+        results[first],
+        &[Fork::Unwind],
+    )? {
+        Err(capture) => capture,
+        Ok(outcome) => bail!("second fork did not unwind: {outcome:?}"),
+    };
+    let mut schedule = returns(0..first + 1);
+    schedule.push(Fork::Unwind);
+    let direct = capture(&engine, &module, &schedule)?;
+    assert_eq!(
+        second.sites(),
+        direct.sites(),
+        "first capture at fork {first}"
+    );
+    assert_eq!(
+        second.payloads(),
+        direct.payloads(),
+        "first capture at fork {first}"
+    );
+
+    let resumed = resume(
+        &engine,
+        &bytes,
+        &module,
+        &second,
+        results[first + 1],
+        &returns(first + 2..forks),
+    )?
+    .map_err(|_| format_err!("resume unwound unexpectedly"))?;
+    assert_eq!(
+        resumed,
+        reference(&engine, &input, &results)?,
+        "first capture at fork {first}"
+    );
+    Ok(())
+}
+
+#[test]
+fn loop_captures_resume_like_the_uninstrumented_program() -> Result<()> {
+    every_fork_position(LOOP_FIXTURE, 4, 2)
+}
+
+#[test]
+fn loop_forks_inside_generated_code_save_the_original_frames() -> Result<()> {
+    for first in 0..3 {
+        fork_inside_generated_code(LOOP_FIXTURE, 4, first)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn catch_captures_resume_like_the_uninstrumented_program() -> Result<()> {
+    every_fork_position(CATCH_FIXTURE, 6, 2)
+}
+
+#[test]
+fn catch_forks_inside_generated_code_save_the_original_frames() -> Result<()> {
+    for first in 0..5 {
+        fork_inside_generated_code(CATCH_FIXTURE, 6, first)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn reference_captures_resume_like_the_uninstrumented_program() -> Result<()> {
+    every_fork_position(REFERENCE_FIXTURE, 2, 2)
+}
+
+#[test]
+fn reference_forks_inside_generated_code_save_the_original_frames() -> Result<()> {
+    fork_inside_generated_code(REFERENCE_FIXTURE, 2, 0)
+}

@@ -132,7 +132,9 @@ impl ResumeMap {
         out.extend_from_slice(&abi::WPK_FORK_RESUME_MAP_MAGIC);
         out.extend_from_slice(&abi::WPK_FORK_RESUME_MAP_VERSION.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&u32::try_from(entries.len())?.to_le_bytes());
+        let count = |n: usize| u32::try_from(n).context("resume map count overflow");
+        count(entries.len())?.encode(&mut out);
+        let mut next_ordinal = 0;
         for entry in entries {
             let range = bodies
                 .get(entry.function as usize)
@@ -153,28 +155,23 @@ impl ResumeMap {
             if record.references.is_some() {
                 flags |= abi::WPK_FORK_RESUME_FLAG_REFERENCES;
             }
-            let (scratch_base, scratch_offset, scratch_bytes) = match record.scratch {
-                Some(scratch) => {
-                    flags |= abi::WPK_FORK_RESUME_FLAG_SCRATCH;
-                    scratch
-                }
-                None => (0, 0, 0),
-            };
-            for value in [
-                record.ordinal,
-                entry.function,
-                record.payload_size,
-                flags,
-                scratch_base,
-                scratch_offset,
-                scratch_bytes,
-                u32::try_from(record.fields.len())?,
-                u32::try_from(entry.calls.len())?,
-                u32::try_from(entry.regions.len())?,
-                u32::try_from(record.catch_arms.len())?,
-            ] {
-                out.extend_from_slice(&value.to_le_bytes());
+            if record.scratch.is_some() {
+                flags |= abi::WPK_FORK_RESUME_FLAG_SCRATCH;
             }
+            (record.ordinal - next_ordinal).encode(&mut out);
+            next_ordinal = record.ordinal + 1;
+            entry.function.encode(&mut out);
+            record.payload_size.encode(&mut out);
+            flags.encode(&mut out);
+            if let Some((base, offset, bytes)) = record.scratch {
+                base.encode(&mut out);
+                offset.encode(&mut out);
+                bytes.encode(&mut out);
+            }
+            count(record.fields.len())?.encode(&mut out);
+            count(entry.calls.len())?.encode(&mut out);
+            count(entry.regions.len())?.encode(&mut out);
+            count(record.catch_arms.len())?.encode(&mut out);
             if let Some(slot) = record.selector {
                 encode_field(
                     &mut out,
@@ -190,35 +187,44 @@ impl ResumeMap {
                     references.calls.len() == entry.calls.len(),
                     "reference landings do not match the calls"
                 );
-                out.extend_from_slice(&references.vector_get.to_le_bytes());
+                references.vector_get.encode(&mut out);
             }
             for &field in &record.fields {
                 encode_field(&mut out, field)?;
             }
-            for call in &entry.calls {
-                for &offset in call {
-                    out.extend_from_slice(&relative(offset)?.to_le_bytes());
-                }
+            for &[restore, start, end] in &entry.calls {
+                let [restore, start, end] = [relative(restore)?, relative(start)?, relative(end)?];
+                ensure!(
+                    restore <= start && start < end,
+                    "resume map call offsets are out of order"
+                );
+                restore.encode(&mut out);
+                (start - restore).encode(&mut out);
+                (end - start).encode(&mut out);
             }
-            for region in &entry.regions {
-                for &offset in region {
-                    out.extend_from_slice(&relative(offset)?.to_le_bytes());
-                }
+            for &[restore, enter] in &entry.regions {
+                let [restore, enter] = [relative(restore)?, relative(enter)?];
+                ensure!(
+                    restore <= enter,
+                    "resume map region offsets are out of order"
+                );
+                restore.encode(&mut out);
+                (enter - restore).encode(&mut out);
             }
             for (slots, nulls) in record.references.iter().flat_map(|r| &r.calls) {
-                out.extend_from_slice(&u32::try_from(slots.len())?.to_le_bytes());
-                out.extend_from_slice(&u32::try_from(nulls.len())?.to_le_bytes());
+                count(slots.len())?.encode(&mut out);
+                count(nulls.len())?.encode(&mut out);
                 for &(local, decoder) in slots {
-                    out.extend_from_slice(&local.to_le_bytes());
-                    out.extend_from_slice(&decoder.to_le_bytes());
+                    local.encode(&mut out);
+                    decoder.encode(&mut out);
                 }
                 for &local in nulls {
-                    out.extend_from_slice(&local.to_le_bytes());
+                    local.encode(&mut out);
                 }
             }
             for (selector, fields) in &record.catch_arms {
-                out.extend_from_slice(&selector.to_le_bytes());
-                out.extend_from_slice(&u32::try_from(fields.len())?.to_le_bytes());
+                selector.encode(&mut out);
+                count(fields.len())?.encode(&mut out);
                 for &field in fields {
                     encode_field(&mut out, field)?;
                 }
@@ -233,11 +239,10 @@ fn encode_field(out: &mut Vec<u8>, field: ResumeField) -> Result<()> {
         ResumeSlot::Local(local) => (local, abi::WPK_FORK_RESUME_SLOT_LOCAL),
         ResumeSlot::Scratch(offset) => (offset, abi::WPK_FORK_RESUME_SLOT_SCRATCH),
     };
-    out.extend_from_slice(&slot.to_le_bytes());
+    slot.encode(out);
     out.push(value_type_byte(field.ty)?);
     out.push(kind);
-    out.extend_from_slice(&[0; 2]);
-    out.extend_from_slice(&field.offset.to_le_bytes());
+    field.offset.encode(out);
     Ok(())
 }
 
