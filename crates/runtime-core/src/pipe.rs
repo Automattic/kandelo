@@ -639,6 +639,11 @@ pub struct PipeBuffer {
     socket_write_shutdown: bool,
     tcp_connection_id: u32,
     stream_reset: bool,
+    /// A TCP endpoint shut its receive half with `shutdown(SHUT_RD)`. Its
+    /// reads are end-of-file and the peer's later bytes are dropped, but the
+    /// peer's writes still succeed: a read shutdown sends nothing to the
+    /// peer on macOS, Linux and the BSDs.
+    tcp_read_discard: bool,
     /// Index of this pipe in the PipeTable (for wakeup events).
     pipe_idx: u32,
     /// True if this pipe backs a named FIFO (see `crate::fifo`). FIFO pipes
@@ -721,7 +726,28 @@ impl PipeBuffer {
         }
     }
     pub fn read_shutdown(&self) -> bool {
-        self.socket_read_shutdown
+        self.socket_read_shutdown || self.tcp_read_discard
+    }
+
+    /// `shutdown(SHUT_RD)` on a TCP endpoint whose pipes stay with the
+    /// connection. Local reads become end-of-file and bytes already queued
+    /// are dropped. Unlike `shutdown_read`, the peer isn't told: its writes
+    /// keep succeeding and are discarded, as a read shutdown behaves on
+    /// macOS, Linux and the BSDs.
+    pub fn shutdown_tcp_read(&mut self) {
+        if self.tcp_read_discard || self.socket_read_shutdown {
+            return;
+        }
+        self.tcp_read_discard = true;
+        self.urgent_byte = None;
+        self.head = 0;
+        self.tail = 0;
+        self.len = 0;
+        crate::epoll::notify(
+            crate::epoll::Source::Pipe(self.pipe_idx, crate::wakeup::WAKE_READABLE),
+            0x2041,
+        );
+        crate::wakeup::push(self.pipe_idx, crate::wakeup::WAKE_READABLE);
     }
     pub fn write_shutdown(&self) -> bool {
         self.socket_write_shutdown
@@ -811,6 +837,9 @@ impl PipeBuffer {
         if !self.has_readers() || !self.is_read_end_open() {
             return Err(Errno::EPIPE);
         }
+        if self.tcp_read_discard {
+            return Ok(prefix.len() + 1);
+        }
         // Only the last byte is urgent. A short write accepts the regular
         // prefix it could queue, so the sender can retry the remaining bytes.
         let written = self.try_write(prefix)?;
@@ -882,6 +911,7 @@ impl PipeBuffer {
             socket_write_shutdown: false,
             tcp_connection_id: 0,
             stream_reset: false,
+            tcp_read_discard: false,
             pipe_idx: 0,
             is_fifo: false,
             fifo_read_only_count: 0,
@@ -1367,6 +1397,9 @@ impl PipeBuffer {
     /// SCM_RIGHTS uses this so the carrier bytes and their ownership record
     /// become visible as one transaction before a waiter may run.
     fn write_without_wakeup(&mut self, data: &[u8]) -> Result<usize, Errno> {
+        if self.tcp_read_discard {
+            return Ok(data.len());
+        }
         if self.read_count == 0 {
             return Ok(if self.orphaned_read { data.len() } else { 0 });
         }
@@ -1665,7 +1698,7 @@ impl PipeBuffer {
     /// The last real reader becomes an orphaned discard sink while a writer is
     /// still open. This is the pipe-backed equivalent of an operating system
     /// retaining a TCP control block after the application closes its socket.
-    /// Explicit read shutdown uses `close_read_end` instead.
+    /// An abortive close uses `close_read_end` instead.
     pub fn close_read_end_orderly(&mut self) {
         self.read_count = self.read_count.saturating_sub(1);
         if self.read_count == 0 {

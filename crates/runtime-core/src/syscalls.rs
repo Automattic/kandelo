@@ -14705,8 +14705,11 @@ pub fn sys_shutdown(
     }
     if let Some(recv_idx) = recv_idx {
         if let Some(pipe) = pipe_table.get_mut(recv_idx) {
-            pipe.shutdown_read();
-            if !retain_pipes {
+            if retain_pipes {
+                // Loopback TCP: the peer's writes keep succeeding.
+                pipe.shutdown_tcp_read();
+            } else {
+                pipe.shutdown_read();
                 pipe.close_read_end();
             }
             // Wake a local reader that was blocked before shut_rd became true.
@@ -37430,6 +37433,44 @@ pub(crate) mod tests {
             assert!(pipes.get(send_idx).is_none());
             assert!(pipes.get(recv_idx).is_none());
         }
+        sys_close(&mut proc, &mut host, listener).unwrap();
+    }
+
+    #[test]
+    fn tcp_peer_read_shutdown_keeps_writes_succeeding() {
+        use wasm_posix_shared::socket::*;
+
+        // gnulib's test-select: the peer reads, shuts its read half and
+        // closes, and the next write to it must still succeed, as on macOS,
+        // Linux and the BSDs, where a read shutdown sends nothing to the peer.
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        let listener = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
+        let addr = [2, 0, 0x46, 0xb7, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+        sys_bind(&mut proc, &mut host, listener, &addr).unwrap();
+        sys_listen(&mut proc, &mut host, listener, 4).unwrap();
+        let client = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
+        sys_connect(&mut proc, &mut host, client, &addr).unwrap();
+        let peer = sys_accept(&mut proc, &mut host, listener).unwrap();
+
+        assert_eq!(sys_write(&mut proc, &mut host, client, b"queued"), Ok(6));
+        sys_shutdown(&mut proc, &mut host, peer, SHUT_RD).unwrap();
+        let mut buf = [0u8; 8];
+        assert_eq!(sys_read(&mut proc, &mut host, peer, &mut buf), Ok(0));
+        assert_eq!(sys_write(&mut proc, &mut host, client, b"foo"), Ok(3));
+        assert_eq!(sys_write(&mut proc, &mut host, client, b"bar"), Ok(3));
+        assert_eq!(sys_read(&mut proc, &mut host, peer, &mut buf), Ok(0));
+
+        // The peer can still send, and its close is orderly.
+        assert_eq!(sys_write(&mut proc, &mut host, peer, b"reply"), Ok(5));
+        assert_eq!(sys_read(&mut proc, &mut host, client, &mut buf), Ok(5));
+        assert_eq!(&buf[..5], b"reply");
+        sys_close(&mut proc, &mut host, peer).unwrap();
+        assert_eq!(sys_write(&mut proc, &mut host, client, b"foo"), Ok(3));
+        assert!(!proc.signals.is_pending(wasm_posix_shared::signal::SIGPIPE));
+        assert_eq!(sys_read(&mut proc, &mut host, client, &mut buf), Ok(0));
+
+        sys_close(&mut proc, &mut host, client).unwrap();
         sys_close(&mut proc, &mut host, listener).unwrap();
     }
 
