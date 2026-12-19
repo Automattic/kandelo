@@ -1,0 +1,1 @@
+`open` and `openat` with `O_DIRECTORY` now fail with `ENOTDIR` on device nodes such as `/dev/null`, `/dev/ptmx` and `/dev/tty`, as on macOS, Linux and the BSDs, instead of opening them.
