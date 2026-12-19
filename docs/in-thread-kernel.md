@@ -86,7 +86,7 @@ with and always use the channel.
 |---|---|
 | `getpid`, `getppid` | always |
 | `clock_gettime` | `CLOCK_REALTIME` or `CLOCK_MONOTONIC`; CPU clocks are host-accounted |
-| `open`, `openat`, `stat`, `lstat`, `fstatat` | the whole namespace is kernel-owned: no host serves `/`, no host-backed mount, no persistent overlay |
+| `open`, `openat`, `stat`, `lstat`, `fstatat` | the whole namespace is kernel-owned: no host serves `/`, no host-backed mount, no persistent overlay, and `/` is not a KIFS volume (its blocks are in host storage) |
 | `read`, `write` | the descriptor is a tmpfs file or a kernel pipe |
 | `pread`, `pwrite` | the descriptor is a tmpfs file |
 | `fstat`, `lseek` | the descriptor is a tmpfs or rootfs file |
