@@ -1,5 +1,5 @@
 import { processMetadataBytes, type ProcessMetadataEntry } from "./process-metadata-entry";
-import { isSharedProgramBytes, privateProgramBytes, type ProgramBytes } from "./program-bytes";
+import { decodeProgramText, isSharedProgramBytes, privateProgramBytes, type ProgramBytes } from "./program-bytes";
 import { ProcessImportFailures } from "./process-import-failure";
 import { beginProcessWorkerExecution, isProcessWorkerStartupCanceled } from "./worker-quiescence";
 import { attachDirectKernel, type DirectKernel } from "./direct/direct-kernel-instance";
@@ -5318,7 +5318,7 @@ function detectChannelBaseTlsOffset(programBytes: ProgramBytes): number {
       for (let i = 0; i < exportCount; i++) {
         const [nameLen, nameLenBytes] = readLEB128(src, pos);
         pos += nameLenBytes;
-        const name = EXPORT_NAME_DECODER.decode(src.subarray(pos, pos + nameLen));
+        const name = decodeProgramText(EXPORT_NAME_DECODER, src.subarray(pos, pos + nameLen));
         pos += nameLen;
         const kind = src[pos++];
         const [idx, idxBytes] = readLEB128(src, pos);
