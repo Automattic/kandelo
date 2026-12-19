@@ -7,6 +7,7 @@ host/test/accept-signal-guest.test.ts	prepared-product
 host/test/advisory-lock-kernel.test.ts	prepared-product
 host/test/advisory-lock-retry.test.ts	source-only
 host/test/append-contract.test.ts	source-only
+host/test/artifact-policy-parity.test.ts	prepared-product
 host/test/at-empty-path.test.ts	prepared-product
 host/test/audio-activity-latch.test.ts	source-only
 host/test/audio-integration.test.ts	prepared-product

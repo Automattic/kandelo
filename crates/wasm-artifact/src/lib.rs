@@ -20,19 +20,21 @@
 //! that did not.
 //!
 //! This crate is `no_std + alloc`, so one judgement can run inside the wasm32
-//! kernel and in native tooling alike. Its consumer in this tree is the
+//! kernel and in native tooling alike. Its consumers in this tree are the
+//! kernel's exec admission (`crates/runtime-core/src/exec_target.rs`), the
 //! image-build policy (`crates/runtime-core/src/image_policy.rs`, reached by
-//! the kernel and by `crates/kandelo-image-module`); the three readers above
-//! still keep their own code.
+//! the kernel and by `crates/kandelo-image-module`) and `cargo xtask
+//! artifact-policy`; the three readers above still keep their own code.
 //!
-//! # What it does not do
+//! # The fork-artifact contract
 //!
-//! It does not judge the fork-artifact contract (the `wpk_fork` descriptor
-//! byte formats and their cross-module invariants). The TypeScript host's
-//! fork-artifact validation in `host/src/constants.ts` is the authority for
-//! fork-instrumented artifacts. This crate recognizes that fork surface exists
-//! (so a policy can forbid it), reads module facts, and checks the ABI epoch,
-//! contract digest and required/forbidden exports.
+//! [`fork_contract`] judges the `wpk_fork` descriptor formats and their
+//! cross-module invariants. It is a port of the validator in
+//! `host/src/constants.ts`, which stays the authority the hosts use until
+//! they switch to this crate (campaign F3 of the Rust port). Until then
+//! `host/test/artifact-policy-parity.test.ts` requires both to report the same
+//! failures. [`ArtifactPolicy::fork_contract`] opts a policy into the check;
+//! the existing kernel callers leave it off.
 
 #![cfg_attr(any(target_arch = "wasm32", target_arch = "wasm64"), no_std)]
 
@@ -42,6 +44,7 @@ mod abi_contract;
 pub use abi_contract::stamp as stamp_abi_contract;
 
 pub mod facts;
+pub mod fork_contract;
 #[cfg(feature = "grouped-memory")]
 pub mod grouped_memory;
 pub mod original_program;
@@ -53,7 +56,7 @@ pub use facts::{
     detect_pointer_width, is_wasm_module, read_artifact_facts, read_custom_section, read_heap_base,
     read_i32_const_export, ArtifactFacts, FactsError, Signature, ValueType,
 };
-pub use policy::{describe_artifact_policy_failures, ArtifactPolicy};
+pub use policy::{describe_artifact_policy_failures, ArtifactPolicy, ForkContractCheck};
 
 /// The custom section carrying the 32-byte ABI-contract digest.
 ///

@@ -10,9 +10,8 @@
 //! afterwards, rather than re-walked per question.
 //!
 //! This walker is deliberately *not* a validator. It decodes and records; the
-//! judgements live in `crate::policy`. It records `wpk_fork` descriptor bytes
-//! but does not decode them: the fork-artifact contract is judged by the
-//! TypeScript host (`host/src/constants.ts`), not by this crate.
+//! judgements live in `crate::policy` and `crate::fork_contract`. It records
+//! `wpk_fork` descriptor bytes; `crate::fork_contract` decodes them.
 
 use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
@@ -261,6 +260,13 @@ pub fn binary_value_type(ty: ValType) -> BinaryValueType {
     }
 }
 
+/// A function signature in canonical binary encoding.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BinarySignature {
+    pub params: Vec<BinaryValueType>,
+    pub results: Vec<BinaryValueType>,
+}
+
 /// One import entry, in declaration order, reduced to identity and kind.
 ///
 /// The keyed maps above answer "what is imported under this name"; this answers
@@ -438,6 +444,10 @@ pub struct GlobalImport {
 #[derive(Debug, Clone)]
 pub struct Table {
     pub element: ValueType,
+    /// The element type in its canonical binary encoding. The fork contract
+    /// requires exact element types (`anyref`, `funcref`), which the family
+    /// in [`Self::element`] cannot tell apart from their subtypes.
+    pub element_type: BinaryValueType,
     pub table64: bool,
     pub minimum: u64,
     pub maximum: Option<u64>,
@@ -485,6 +495,9 @@ pub struct ArtifactFacts {
     pub exports: BTreeMap<String, Vec<ExportEntry>>,
     /// Export name -> signature, for function exports only.
     pub function_exports: BTreeMap<String, Vec<Signature>>,
+    /// The same signatures in their canonical binary encoding. The fork
+    /// contract compares exact types, not families.
+    pub function_export_types: BTreeMap<String, Vec<BinarySignature>>,
     /// Pointer width (4 or 8) of every memory, imported and defined.
     pub memory_pointer_widths: Vec<u8>,
     /// Payloads of each `wpk_fork` descriptor family, in section order.
@@ -568,6 +581,7 @@ pub fn is_wasm_module(bytes: &[u8]) -> bool {
 fn table_from(ty: &TableType, func_type_indices: &[bool]) -> Table {
     Table {
         element: ref_type_family(ty.element_type, func_type_indices),
+        element_type: binary_value_type(ValType::Ref(ty.element_type)),
         table64: ty.table64,
         minimum: ty.initial,
         maximum: ty.maximum,
@@ -899,6 +913,16 @@ pub fn read_artifact_facts(bytes: &[u8]) -> Result<ArtifactFacts, FactsError> {
                     "exported function {name} refers to unknown type {type_index}"
                 ))
             })?;
+        let (params, results) = type_binary_signatures
+            .get(type_index as usize)
+            .cloned()
+            .flatten()
+            .unwrap_or_default();
+        facts
+            .function_export_types
+            .entry(name.clone())
+            .or_default()
+            .push(BinarySignature { params, results });
         facts
             .function_exports
             .entry(name)

@@ -35,6 +35,27 @@ pub struct ArtifactPolicy<'a> {
     /// Whether *any* fork-instrumentation surface is itself a failure, used for
     /// artifacts that must be free of the transform.
     pub forbid_fork_instrumentation: bool,
+    /// Whether to judge the full fork-artifact contract
+    /// ([`crate::fork_contract`]).
+    pub fork_contract: ForkContractCheck,
+}
+
+/// When the full fork-artifact contract is judged.
+///
+/// The contract applies to a module that carries fork surface or imports
+/// `kernel.kernel_fork`; this chooses whether the policy asks at all.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum ForkContractCheck {
+    /// Do not judge it. The default for the callers that predate the port
+    /// (the kernel's exec admission and image policy), whose hosts still
+    /// judge the contract in `host/src/constants.ts`.
+    #[default]
+    Skip,
+    /// Judge it unless the module is an unlinked relocatable object, which
+    /// has not been instrumented yet. The TypeScript policy's default.
+    UnlessRelocatableObject,
+    /// Judge it.
+    Always,
 }
 
 /// The verdict, separating hard failures from rollout warnings.
@@ -46,6 +67,8 @@ pub struct ArtifactPolicy<'a> {
 pub struct ArtifactPolicyReport {
     pub failures: Vec<String>,
     pub warnings: Vec<String>,
+    /// The policy named an ABI epoch and the artifact declares none.
+    pub abi_marker_missing: bool,
 }
 
 impl ArtifactPolicyReport {
@@ -66,7 +89,7 @@ pub fn describe_artifact_policy_failures(
         Err(error) => {
             return ArtifactPolicyReport {
                 failures: alloc::vec![error.0],
-                warnings: Vec::new(),
+                ..ArtifactPolicyReport::default()
             };
         }
     };
@@ -96,8 +119,9 @@ pub fn describe_facts_policy_failures_with_extensions(
     policy: &ArtifactPolicy<'_>,
     supported: &[&str],
 ) -> ArtifactPolicyReport {
+    // The failures are reported in the order `host/src/constants.ts` reports
+    // them, so the differential parity test can compare the two lists.
     let mut report = ArtifactPolicyReport::default();
-    report.failures.extend(crate::program_extensions::describe_failures(facts, supported));
 
     if facts.contains_legacy_asyncify {
         report.failures.push(String::from("contains asyncify_"));
@@ -160,7 +184,12 @@ pub fn describe_facts_policy_failures_with_extensions(
         ));
     }
 
+    report
+        .failures
+        .extend(crate::program_extensions::describe_failures(facts, supported));
+
     let has_fork_surface = facts.has_fork_artifact_surface();
+    report.abi_marker_missing = policy.expected_abi.is_some() && declared_abi.is_none();
 
     // The fork capability bits name an ABI-epoch contract. Without the marker,
     // copied capability metadata could make a previous epoch's transform look
@@ -194,11 +223,22 @@ pub fn describe_facts_policy_failures_with_extensions(
         ));
     }
 
-    // The full fork-artifact contract (the `wpk_fork` descriptor formats and
-    // their cross-module invariants) is deliberately NOT judged here. The
-    // TypeScript host's fork-artifact validation (`host/src/constants.ts`) is
-    // the authority for it, and this crate answers only the questions above. A report from this function is
-    // therefore not a statement that a fork-instrumented artifact is sound.
+    let judge_contract = match policy.fork_contract {
+        ForkContractCheck::Skip => false,
+        ForkContractCheck::UnlessRelocatableObject => !facts.is_relocatable_object,
+        ForkContractCheck::Always => true,
+    };
+    if judge_contract && (has_fork_surface || facts.imports_kernel_fork) {
+        let contract = crate::fork_contract::describe_facts_fork_contract_failures(facts);
+        if !contract.is_empty() {
+            report.failures.extend(contract);
+            report.failures.push(String::from(
+                "Fork instrumentation is versioned but not stable across Kandelo releases. \
+                 Rebuild user-built forking programs with the current Kandelo SDK, or install \
+                 a compatible package update. Automatic re-instrumentation is unavailable.",
+            ));
+        }
+    }
 
     report
 }

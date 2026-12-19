@@ -900,7 +900,7 @@ fn admit_profile(
             Ok(facts) => wasm_artifact::grouped_memory::describe_failures(bytes, &facts, &policy),
             Err(error) => wasm_artifact::policy::ArtifactPolicyReport {
                 failures: alloc::vec![error.0],
-                warnings: Vec::new(),
+                ..Default::default()
             },
         }
     } else {
