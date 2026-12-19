@@ -217,40 +217,41 @@ impl Reencode for Imports<'_, '_> {
     }
 }
 
-/// Generate continuations for `sites`. With `leaf_results`, also define the
-/// leaf thunk `(param i32 i32) (result leaf_results)`, which calls the
-/// imported leaf function.
-pub fn generate(
-    program: &Program<'_>,
-    sites: &[Site],
-    leaf_results: Option<&[ValType]>,
-) -> Result<Generated> {
+/// Generate continuations for `sites`, a saved stack from outermost to
+/// innermost frame. With `leaf`, also define the leaf thunk
+/// `(param i32 i32) (result R)`, where `R` is the result of the innermost
+/// frame's in-flight call; the thunk calls the imported leaf function.
+pub fn generate(program: &Program<'_>, sites: &[Site], leaf: bool) -> Result<Generated> {
     let mut imports = Imports::new(program);
-    let leaf = leaf_results
-        .map(|results| imports.function_type(&[], results))
-        .map(|ty| (ty, leaf_results.unwrap()));
     let mut bodies: Vec<(u32, Function)> = Vec::with_capacity(sites.len() + 1);
     let mut exports = Vec::with_capacity(sites.len());
-    let mut seen = BTreeMap::new();
+    let mut seen: BTreeMap<Site, (usize, Vec<ValType>)> = BTreeMap::new();
+    let mut innermost_results = None;
     for &site in sites {
         let name = site.export_name();
         exports.push(name.clone());
-        if seen.contains_key(&site) {
+        if let Some(&(_, ref results)) = seen.get(&site) {
+            innermost_results = Some(results.clone());
             continue;
         }
         let activation = program.activation(site.ordinal)?;
-        let (ty, body) = peel::continuation(program, &mut imports, activation, site.call)
+        let continuation = peel::continuation(program, &mut imports, activation, site.call)
             .with_context(|| format!("resume site {}:{}", site.ordinal, site.call))?;
-        seen.insert(site, bodies.len());
-        bodies.push((ty, body));
+        innermost_results = Some(continuation.call_results.clone());
+        seen.insert(site, (bodies.len(), continuation.call_results));
+        bodies.push((continuation.ty, continuation.body));
     }
     if let Some(why) = imports.unsupported {
         bail!("unsupported: {why}");
     }
-    let leaf_thunk = leaf.map(|(import_ty, results)| {
-        let ty = imports.function_type(&[ValType::I32, ValType::I32], results);
-        (import_ty, ty)
-    });
+    let leaf_thunk = if leaf {
+        let results = innermost_results.context("a leaf needs at least one frame")?;
+        let import_ty = imports.function_type(&[], &results);
+        let ty = imports.function_type(&[ValType::I32, ValType::I32], &results);
+        Some((import_ty, ty))
+    } else {
+        None
+    };
 
     let mut types = TypeSection::new();
     if let Some(range) = program.type_section.clone() {
@@ -293,7 +294,7 @@ pub fn generate(
         functions.function(*ty);
         code.function(body);
     }
-    for (&site, &index) in &seen {
+    for (&site, &(index, _)) in &seen {
         export_section.export(
             &site.export_name(),
             ExportKind::Func,

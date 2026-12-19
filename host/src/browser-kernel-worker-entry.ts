@@ -1726,6 +1726,7 @@ async function handleSpawn(msg: Extract<MainToKernelMessage, { type: "spawn" }>)
       const initData: CentralizedWorkerInitMessage = {
         type: "centralized_init",
         syscallSubmit: kernelWorker.syscallSubmitModules(),
+        forkResume: kernelWorker.forkResumeModule(),
         realtimeClock: kernelWorker.getWorkerRealtimeClock(),
         direct: kernelWorker.directAttachment(pid, pid, memory),
         statLeaseBinding: kernelWorker.createStatLeaseBinding(pid, memory, ptrWidth, programModule),
@@ -2269,6 +2270,7 @@ async function handleVfork(
     const childInitData: CentralizedWorkerInitMessage = {
       type: "centralized_init",
       syscallSubmit: kernelWorker.syscallSubmitModules(),
+      forkResume: kernelWorker.forkResumeModule(),
       realtimeClock: kernelWorker.getWorkerRealtimeClock(),
       direct: kernelWorker.directAttachment(childPid, childPid, parentMemory),
       pid: childPid,
@@ -2682,6 +2684,7 @@ async function handleOrdinaryFork(
     const childInitData: CentralizedWorkerInitMessage = {
       type: "centralized_init",
       syscallSubmit: kernelWorker.syscallSubmitModules(),
+      forkResume: kernelWorker.forkResumeModule(),
       realtimeClock: kernelWorker.getWorkerRealtimeClock(),
       direct: kernelWorker.directAttachment(childPid, childPid, childMemory),
       pid: childPid,
@@ -3117,6 +3120,7 @@ async function handleExec(
       const execInitData: CentralizedWorkerInitMessage = {
         type: "centralized_init",
         syscallSubmit: kernelWorker.syscallSubmitModules(),
+        forkResume: kernelWorker.forkResumeModule(),
         realtimeClock: kernelWorker.getWorkerRealtimeClock(),
         direct: kernelWorker.directAttachment(pid, pid, newMemory),
         statLeaseBinding: kernelWorker.createStatLeaseBinding(pid, newMemory, ptrWidth, programModule),
@@ -3650,6 +3654,7 @@ async function handleLeaveExec(
       const initData: CentralizedWorkerInitMessage = {
         type: "centralized_init",
         syscallSubmit: kernelWorker.syscallSubmitModules(),
+        forkResume: kernelWorker.forkResumeModule(),
         statLeaseBinding: kernelWorker.createStatLeaseBinding(pid, memory, ptrWidth, programModule),
         pid,
         programBytes: bytes,
@@ -3883,6 +3888,7 @@ async function handlePosixSpawn(
     const initData: CentralizedWorkerInitMessage = {
       type: "centralized_init",
       syscallSubmit: kernelWorker.syscallSubmitModules(),
+      forkResume: kernelWorker.forkResumeModule(),
       realtimeClock: kernelWorker.getWorkerRealtimeClock(),
       direct: kernelWorker.directAttachment(childPid, childPid, newMemory),
       pid: childPid,

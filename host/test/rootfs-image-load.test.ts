@@ -25,6 +25,7 @@ import { describe, expect, it } from "vitest";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { VFS_IMAGE_FLAG_HAS_KERNEL_LAZY } from "../src/vfs/vfs-image-transport";
+import { readImportedMemoryLimits } from "../src/constants";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, "../..");
@@ -47,6 +48,14 @@ const PRODUCTION_IMAGES = [
   "mariadb-test.kandelo-disk",
 ] as const;
 
+/** The kernel Wasm's declared memory minimum, in pages. */
+function kernelMemoryPages(bytes: Uint8Array): number {
+  const copy = bytes.slice().buffer;
+  const limits = readImportedMemoryLimits(copy);
+  if (limits === null) throw new Error("kernel Wasm imports no memory");
+  return limits.minimum;
+}
+
 /** Scratch chunk for reading the RXPT export back out of kernel memory. */
 const EXPORT_CHUNK = 64 * 1024;
 
@@ -67,10 +76,10 @@ async function instantiateKernel(
   image: Uint8Array | PositionedImage,
 ): Promise<KernelUnderTest> {
   const module = await WebAssembly.compile(kernelBytes as BufferSource);
-  // Matches `host/src/kernel.ts`'s kernel memory: shared, with headroom above
-  // the linker-derived minimum.
+  // Matches `host/src/kernel.ts`'s kernel memory: shared, starting at the
+  // kernel Wasm's declared minimum.
   const memory = new WebAssembly.Memory({
-    initial: 24,
+    initial: kernelMemoryPages(kernelBytes),
     maximum: 16384,
     shared: true,
   });
@@ -317,7 +326,7 @@ describe("in-kernel rootfs base tree: image parse vs host-walked manifest", () =
     const kernelBytes = new Uint8Array(readFileSync(kernelPath!));
     const module = await WebAssembly.compile(kernelBytes as BufferSource);
     const memory = new WebAssembly.Memory({
-      initial: 24,
+      initial: kernelMemoryPages(kernelBytes),
       maximum: 16384,
       shared: true,
     });

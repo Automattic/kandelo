@@ -309,7 +309,7 @@ import {
   type GuestClipboardResult,
 } from "./clipboard";
 import {
-  readKernelSyscallSubmitModuleBytes,
+  readKernelEmbeddedModuleBytes,
   validateKernelHostAdapterManifest,
 } from "./host-adapter-manifest";
 import {
@@ -3235,6 +3235,7 @@ export class CentralizedKernelWorker {
   #kernelPointerWidth: 4 | 8 = 4;
   /** The kernel's syscall submit modules, compiled at initialization. */
   #syscallSubmitModules: SyscallSubmitModules | null = null;
+  #forkResumeModule: WebAssembly.Module | null = null;
   /**
    * Deferred-resource resolution: the host half of what the `/` image does not
    * carry, addressed by the URI the image recorded, and the scratch store the
@@ -7513,8 +7514,13 @@ export class CentralizedKernelWorker {
         // The kernel carries the submit modules programs call to reach it
         // (docs/program-extensions.md); compile each once for every Worker.
         this.#syscallSubmitModules = compileSyscallSubmitModules(
-          readKernelSyscallSubmitModuleBytes(instance, this.#kernelMemory!, 32),
-          readKernelSyscallSubmitModuleBytes(instance, this.#kernelMemory!, 64),
+          readKernelEmbeddedModuleBytes(instance, this.#kernelMemory!, "syscallSubmit32"),
+          readKernelEmbeddedModuleBytes(instance, this.#kernelMemory!, "syscallSubmit64"),
+        );
+        // It also carries the generator that resumes on-demand fork programs
+        // (crates/fork-resume); Workers instantiate it on their first resume.
+        this.#forkResumeModule = new WebAssembly.Module(
+          readKernelEmbeddedModuleBytes(instance, this.#kernelMemory!, "forkResume"),
         );
 
         // Before anything else touches the kernel: an image builder's kernel
@@ -32627,6 +32633,18 @@ export class CentralizedKernelWorker {
     let kernelId = directKernelIds.get(memory);
     if (kernelId === undefined) directKernelIds.set(memory, kernelId = ++lastDirectKernelId);
     return { kernelId, module, memory, imports: access.directImports() ?? [], growGate };
+  }
+
+  /**
+   * The kernel's compiled fork resume generator (crates/fork-resume), which a
+   * process Worker instantiates to resume an on-demand fork program
+   * (host/src/fork-on-demand-resume.ts).
+   */
+  forkResumeModule(): WebAssembly.Module {
+    if (this.#forkResumeModule === null) {
+      throw new Error("fork resume module requested before kernel initialization");
+    }
+    return this.#forkResumeModule;
   }
 
   /**

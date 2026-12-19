@@ -4255,3 +4255,18 @@ restores a handler's mask and decides `SA_RESTART` for both widths, and libc
 no longer carries its own restart list. Programs keep ABI 56; memory64
 programs built with this SDK need this host. Rebuild the kernel and host
 together.
+
+### Host adapter 67
+
+The kernel carries the wasm32 fork resume generator (`crates/fork-resume`,
+built by `crates/kernel/build/fork_resume.rs`) and exports its location
+through the required exports `kernel_fork_resume_module32_ptr` and
+`kernel_fork_resume_module32_len`. The host compiles it once and sends it to
+every process Worker. A Worker running a program built with
+`wasm-fork-instrument --resume on-demand` instantiates it on a private
+memory after its first fork, and uses it to resume each saved stack
+([on-demand resume](fork-instrumentation.md#on-demand-resume-in-development)). The module
+interface is `WPK_FORK_RESUME_MODULE_*` in `crates/program-abi/src/lib.rs`.
+Hosts accept the on-demand capability bit, which stays outside
+`WPK_FORK_CAP_KNOWN_MASK` and the program digest, so programs keep ABI 56.
+Rebuild the kernel and host together.

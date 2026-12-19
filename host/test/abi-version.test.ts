@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolveBinary } from "../src/binary-resolver";
-import { detectPtrWidth } from "../src/constants";
+import { detectPtrWidth, readImportedMemoryLimits } from "../src/constants";
 import {
   FORK_ANYREF_TRANSIT_IMPORT,
   ForkAnyrefTransitTable,
@@ -39,78 +39,29 @@ describe("ABI version marker", () => {
     );
   }
 
-  /**
-   * Declared page minimum of the module's memory import. The linker derives it
-   * from `-Wl,-z,stack-size`, so reading it here keeps the stub memory below
-   * correct without re-tuning this test whenever that flag moves.
-   */
+  /** Declared page minimum of the module's memory import. */
   function memoryImportPages(bytes: Uint8Array): number {
-    let at = 8;
-    const uleb = (): number => {
-      let value = 0;
-      let shift = 0;
-      for (;;) {
-        const byte = bytes[at++]!;
-        value |= (byte & 0x7f) << shift;
-        if ((byte & 0x80) === 0) return value;
-        shift += 7;
-      }
-    };
-    const skipRefType = (): void => {
-      const head = bytes[at++]!;
-      if (head === 0x63 || head === 0x64) uleb();
-    };
-    const skipLimits = (): void => {
-      const flags = uleb();
-      uleb();
-      if ((flags & 1) !== 0) uleb();
-    };
-    while (at < bytes.length) {
-      const sectionId = bytes[at++]!;
-      const sectionSize = uleb();
-      const sectionEnd = at + sectionSize;
-      if (sectionId !== 2) {
-        at = sectionEnd;
-        continue;
-      }
-      for (let remaining = uleb(); remaining > 0; remaining--) {
-        // Skip the module and field names. `at += uleb()` would read `at`
-        // before uleb() advances it past the length, dropping that byte.
-        for (let name = 0; name < 2; name++) {
-          const length = uleb();
-          at += length;
-        }
-        const kind = bytes[at++]!;
-        if (kind === 0x02) {
-          uleb();
-          return uleb();
-        }
-        if (kind === 0x00) uleb();
-        else if (kind === 0x01) { skipRefType(); skipLimits(); }
-        else if (kind === 0x03) { skipRefType(); at++; }
-        else { at++; uleb(); }
-      }
-      at = sectionEnd;
-    }
-    throw new Error("module declares no memory import");
+    const limits = readImportedMemoryLimits(toArrayBuffer(bytes));
+    if (limits === null) throw new Error("module declares no memory import");
+    return limits.minimum;
   }
 
   async function instantiateKernelOnly(
     bytes: Uint8Array,
   ): Promise<WebAssembly.Instance> {
     const ptrWidth = detectPtrWidth(toArrayBuffer(bytes));
-    // Match host/src/kernel.ts. Keep headroom above the kernel Wasm's
-    // linker-derived minimum without re-tuning this test per change.
+    // Match host/src/kernel.ts: start at the kernel Wasm's declared minimum.
+    const initial = memoryImportPages(bytes);
     const memory =
       ptrWidth === 8
         ? new WebAssembly.Memory({
-            initial: 24n,
+            initial: BigInt(initial),
             maximum: 16384n,
             shared: true,
             address: "i64",
           } as unknown as WebAssembly.MemoryDescriptor)
         : new WebAssembly.Memory({
-            initial: 24,
+            initial,
             maximum: 16384,
             shared: true,
           });

@@ -2669,18 +2669,18 @@ const auditAllowances: AuditAllowance[] = [
     why: "This standalone Node source-control runner instantiates the before/after GTK accessibility handler fixture with an empty import object, so it receives no kernel or process Memory. check-a11y-signal-contracts.sh links the extracted handler-definition recorders with a separate marshaller-type caller freestanding, with --no-entry and only run_case/recorded_arg exported; it admits no unresolved imports. Each instance owns only private fixture storage and remains local to this runner.",
   },
   {
-    key: 'host/src/kernel.ts::WasmPosixKernel.#createKernelMemory::wasm-memory-authority::new IntrinsicWasmMemory({ initial: 24n, maximum: intrinsicBigInt(maximumPages), shared: true, address: "i64", } as unknown as WebAssembly.MemoryDescriptor)',
+    key: 'host/src/kernel.ts::WasmPosixKernel.#createKernelMemory::wasm-memory-authority::new IntrinsicWasmMemory({ initial: intrinsicBigInt(initialPages), maximum: intrinsicBigInt(maximumPages), shared: true, address: "i64", } as unknown as WebAssembly.MemoryDescriptor)',
     disposition: "kernel-control",
     authorityOwner: "kernel",
     why:
-      "This true-private memory64 branch creates the dedicated kernel linear memory at the host memory profile's ceiling.",
+      "This true-private memory64 branch creates the dedicated kernel linear memory at the kernel Wasm's declared minimum, with the host memory profile's ceiling.",
   },
   {
-    key: "host/src/kernel.ts::WasmPosixKernel.#createKernelMemory::wasm-memory-authority::new IntrinsicWasmMemory({ // The linker minimum is 24 pages; the ceiling remains the host budget. initial: 24, maximum: maximumPages, shared: true, })",
+    key: "host/src/kernel.ts::WasmPosixKernel.#createKernelMemory::wasm-memory-authority::new IntrinsicWasmMemory({ // The linker's minimum; the ceiling remains the host budget. initial: initialPages, maximum: maximumPages, shared: true, })",
     disposition: "kernel-control",
     authorityOwner: "kernel",
     why:
-      "This true-private memory32 branch creates the dedicated kernel linear memory at the host memory profile's ceiling.",
+      "This true-private memory32 branch creates the dedicated kernel linear memory at the kernel Wasm's declared minimum, with the host memory profile's ceiling.",
   },
   {
     key: "host/src/kernel.ts::WasmPosixKernel.init::wasm-instance-authority::intrinsicApply( intrinsicWasmInstantiate, WebAssembly, [module, importObject], )",
@@ -2780,9 +2780,9 @@ const auditAllowances: AuditAllowance[] = [
     why: "The fixed-size manifest view is created only after a lossless pointer conversion and complete current-buffer range proof, read synchronously, and never returned.",
   },
   {
-    key: "host/src/host-adapter-manifest.ts::readKernelSyscallSubmitModuleBytes::kernel-view::new IntrinsicUint8Array(buffer, pointer, length)",
+    key: "host/src/host-adapter-manifest.ts::readKernelEmbeddedModuleBytes::kernel-view::new IntrinsicUint8Array(buffer, pointer, length)",
     disposition: "kernel-read",
-    why: "The view over the kernel's embedded syscall submit module is created only after the kernel/Memory pair is authenticated, both scalars convert losslessly and the range is proven against the current buffer. It is copied immediately with the captured slice and never returned; the caller compiles only the private copy.",
+    why: "The view over a module the kernel embeds (the syscall submit module or the fork resume generator) is created only after the kernel/Memory pair is authenticated, both scalars convert losslessly and the range is proven against the current buffer. It is copied immediately with the captured slice and never returned; the caller compiles only the private copy.",
   },
   {
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.init::scratch-address-contract::runtimeAccess.instance()",

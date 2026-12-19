@@ -785,6 +785,37 @@ pub mod abi {
     /// after the innermost frame.
     pub const WPK_FORK_RESUME_GENERATED_LEAF_EXPORT: &str = "leaf";
 
+    /// The resume generator as a Wasm module (`crates/fork-resume`,
+    /// `src/module_abi.rs`). The kernel embeds it and the JavaScript hosts
+    /// instantiate it on a private memory imported as
+    /// `WPK_FORK_RESUME_MODULE_MEMORY_MODULE`.`WPK_FORK_RESUME_MODULE_MEMORY_NAME`,
+    /// whose maximum the host may set up to
+    /// `WPK_FORK_RESUME_MODULE_MAX_PAGES`.
+    pub const WPK_FORK_RESUME_MODULE_VERSION: u32 = 1;
+    pub const WPK_FORK_RESUME_MODULE_MEMORY_MODULE: &str = "env";
+    pub const WPK_FORK_RESUME_MODULE_MEMORY_NAME: &str = "memory";
+    pub const WPK_FORK_RESUME_MODULE_INITIAL_PAGES: u64 = 32;
+    pub const WPK_FORK_RESUME_MODULE_MAX_PAGES: u64 = 8192;
+    pub const WPK_FORK_RESUME_MODULE_EXPORT_VERSION: &str = "fr_version";
+    pub const WPK_FORK_RESUME_MODULE_EXPORT_PROGRAM: &str = "fr_program";
+    pub const WPK_FORK_RESUME_MODULE_EXPORT_LOAD: &str = "fr_load";
+    pub const WPK_FORK_RESUME_MODULE_EXPORT_SITES: &str = "fr_sites";
+    pub const WPK_FORK_RESUME_MODULE_EXPORT_GENERATE: &str = "fr_generate";
+    pub const WPK_FORK_RESUME_MODULE_EXPORT_OUTPUT: &str = "fr_output";
+    pub const WPK_FORK_RESUME_MODULE_EXPORT_ERROR: &str = "fr_error";
+    pub const WPK_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH: &str = "fr_error_length";
+    /// Every export with its parameter and result counts; all are i32.
+    pub const WPK_FORK_RESUME_MODULE_EXPORTS: [(&str, usize, usize); 8] = [
+        (WPK_FORK_RESUME_MODULE_EXPORT_VERSION, 0, 1),
+        (WPK_FORK_RESUME_MODULE_EXPORT_PROGRAM, 1, 1),
+        (WPK_FORK_RESUME_MODULE_EXPORT_LOAD, 0, 1),
+        (WPK_FORK_RESUME_MODULE_EXPORT_SITES, 1, 1),
+        (WPK_FORK_RESUME_MODULE_EXPORT_GENERATE, 2, 1),
+        (WPK_FORK_RESUME_MODULE_EXPORT_OUTPUT, 0, 1),
+        (WPK_FORK_RESUME_MODULE_EXPORT_ERROR, 0, 1),
+        (WPK_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH, 0, 1),
+    ];
+
     pub const WPK_FORK_FRAME_IMPORT_MODULE: &str = "env";
     pub const WPK_FORK_FRAME_IMPORT_RESERVE: &str = "__wpk_fork_frame_reserve";
     pub const WPK_FORK_FRAME_IMPORT_COMMIT: &str = "__wpk_fork_frame_commit";

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolveBinary } from "../src/binary-resolver";
-import { detectPtrWidth } from "../src/constants";
+import { detectPtrWidth, readImportedMemoryLimits } from "../src/constants";
 import {
   ABI_SYSCALLS,
   CH_ARGS,
@@ -24,15 +24,17 @@ async function instantiateKernelOnly(
   imports: Record<string, unknown> = {},
 ): Promise<WebAssembly.Instance> {
   const ptrWidth = detectPtrWidth(toArrayBuffer(bytes));
+  // Match host/src/kernel.ts: start at the kernel Wasm's declared minimum.
+  const initial = readImportedMemoryLimits(toArrayBuffer(bytes))!.minimum;
   const memory = ptrWidth === 8
     ? new WebAssembly.Memory({
-        initial: 24n,
+        initial: BigInt(initial),
         maximum: 16384n,
         shared: true,
         address: "i64",
       } as unknown as WebAssembly.MemoryDescriptor)
     : new WebAssembly.Memory({
-        initial: 24,
+        initial,
         maximum: 16384,
         shared: true,
       });

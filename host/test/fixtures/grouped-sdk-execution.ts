@@ -644,7 +644,7 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
           // no production method/prototype or source is replaced.
           const forkKernel = options.rejectForkLaunchCount ? Object.fromEntries([
             'runMemoryGroupForkLaunch', 'observeMemoryGroupReplicaWorker', 'sealMemoryGroupReplicaWorkerAbsence', 'registerMemoryGroupProcess',
-            'processSecureExec', 'getKernelAbiVersion', 'getKernelAbiContractDigest', 'syscallSubmitModules',
+            'processSecureExec', 'getKernelAbiVersion', 'getKernelAbiContractDigest', 'syscallSubmitModules', 'forkResumeModule',
             'shouldLaunchPendingChild', 'directAttachmentForGroupedTask',
             'waitForMemoryGroupReplicaQuiescence', 'deactivateMemoryGroupProcess', 'releaseMemoryGroupWorkerReferences',
           ].map(name => [name, (...args: any[]) => {
@@ -873,6 +873,7 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
             }, onDiagnostic: error => diagnostics.push(String(error)) });
           init = { type: "centralized_init", pid, programBytes, channelOffset: layout.channelOffset,
             syscallSubmit: kernel.syscallSubmitModules(),
+            forkResume: kernel.forkResumeModule(),
             // A direct-entry kernel gives the ordinary process its own kernel
             // instance here; a grouped one gets its attachment with its launch,
             // once its registration names the group memory (deliverLaunch).

@@ -1932,6 +1932,24 @@ pub extern "C" fn kernel_syscall_submit_module64_len() -> u32 {
     SYSCALL_SUBMIT_MODULE64.len() as u32
 }
 
+/// The wasm32 fork resume generator (`crates/fork-resume`), built and checked
+/// by this crate's build script. A JavaScript host compiles it once and
+/// instantiates it in each process Worker that resumes an on-demand fork
+/// program (`wasm_posix_shared::abi::WPK_FORK_RESUME_MODULE_*`).
+static FORK_RESUME_MODULE32: &[u8] = include_bytes!(env!("KANDELO_FORK_RESUME32_WASM"));
+
+/// Offset in kernel Wasm memory of the embedded fork resume generator.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_fork_resume_module32_ptr() -> usize {
+    FORK_RESUME_MODULE32.as_ptr() as usize
+}
+
+/// Size in bytes of the embedded fork resume generator.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_fork_resume_module32_len() -> u32 {
+    FORK_RESUME_MODULE32.len() as u32
+}
+
 /// Allocate a scratch buffer from the kernel's own heap allocator.
 /// Returns the offset in kernel Wasm memory. The caller must ensure
 /// the buffer is not freed (it lives for the lifetime of the kernel).

@@ -72,7 +72,7 @@ import {
 } from "./generated/abi";
 import { DriCleanupFault } from "./dri/cleanup-fault.js";
 import { isKernelExportFailure } from "./kernel-entry-gate.js";
-import { DEFAULT_KERNEL_MAX_PAGES, detectPtrWidth, WASM_PAGE_SIZE } from "./constants";
+import { DEFAULT_KERNEL_MAX_PAGES, readImportedMemoryLimits, WASM_PAGE_SIZE } from "./constants";
 import { createHeapSafepointImport } from "./heap-safepoint";
 import {
   allocateKernelScratchRegion,
@@ -1447,24 +1447,26 @@ export class WasmPosixKernel {
     }
   }
 
-  #createKernelMemory(pointerWidth: 4 | 8): WebAssembly.Memory {
+  #createKernelMemory(pointerWidth: 4 | 8, initialPages: number): WebAssembly.Memory {
     // The ceiling is a host budget, not a kernel requirement: the kernel Wasm
-    // starts at 24 pages and grows on demand. Engines that charge a declared
-    // `maximum` against a reservation pool pass a smaller one.
+    // starts at its declared minimum and grows on demand. Engines that charge
+    // a declared `maximum` against a reservation pool pass a smaller one.
     const maximumPages = this.config.kernelMaxPages ?? DEFAULT_KERNEL_MAX_PAGES;
-    if (!Number.isSafeInteger(maximumPages) || maximumPages < 24) {
-      throw new Error(`invalid kernel maximum pages: ${maximumPages}`);
+    if (!Number.isSafeInteger(maximumPages) || maximumPages < initialPages) {
+      throw new Error(
+        `invalid kernel maximum pages: ${maximumPages} (the kernel needs ${initialPages})`,
+      );
     }
     const memory = pointerWidth === 8
       ? new IntrinsicWasmMemory({
-          initial: 24n,
+          initial: intrinsicBigInt(initialPages),
           maximum: intrinsicBigInt(maximumPages),
           shared: true,
           address: "i64",
         } as unknown as WebAssembly.MemoryDescriptor)
       : new IntrinsicWasmMemory({
-          // The linker minimum is 24 pages; the ceiling remains the host budget.
-          initial: 24,
+          // The linker's minimum; the ceiling remains the host budget.
+          initial: initialPages,
           maximum: maximumPages,
           shared: true,
         });
@@ -1641,10 +1643,10 @@ export class WasmPosixKernel {
   async init(wasmBytes: BufferSource): Promise<void> {
     this.#beginInitialization();
     try {
-      const { module, pointerWidth } =
+      const { module, pointerWidth, initialPages } =
         await this.#compileKernelModule(wasmBytes);
       this.#kernelPtrWidth = pointerWidth;
-      const memory = this.#createKernelMemory(pointerWidth);
+      const memory = this.#createKernelMemory(pointerWidth, initialPages);
       this.#memoryGeneration = intrinsicObjectFreeze({});
       this.#memory = memory;
       const importObject = this.#buildImportObject(memory);
@@ -1783,12 +1785,14 @@ export class WasmPosixKernel {
 
   async #compileKernelModule(
     wasmBytes: BufferSource,
-  ): Promise<{ module: WebAssembly.Module; pointerWidth: 4 | 8 }> {
-    // WHY: view subclasses can spoof public span getters. Pointer-width
+  ): Promise<{ module: WebAssembly.Module; pointerWidth: 4 | 8; initialPages: number }> {
+    // WHY: view subclasses can spoof public span getters. Memory-import
     // parsing and engine compilation must consume one identical immutable
     // snapshot or imports can normalize every pointer for the wrong Wasm ABI.
     const wasmSnapshot = bufferSourceToArrayBuffer(wasmBytes);
-    const pointerWidth = detectPtrWidth(wasmSnapshot);
+    const limits = readImportedMemoryLimits(wasmSnapshot);
+    if (limits === null) throw new Error("kernel Wasm imports no memory");
+    const pointerWidth = (limits.flags & 0x04) !== 0 ? 8 : 4;
     const module = this.#testEngine === undefined
       ? await intrinsicApply(
           intrinsicWasmCompile,
@@ -1796,7 +1800,7 @@ export class WasmPosixKernel {
           [wasmSnapshot],
         ) as WebAssembly.Module
       : await this.#testEngine.compile(wasmSnapshot);
-    return { module, pointerWidth };
+    return { module, pointerWidth, initialPages: limits.minimum };
   }
 
   #abortInitialization(error: unknown): never {

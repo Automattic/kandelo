@@ -578,8 +578,7 @@ fn resume(
 
     let program = Program::parse(bytes).map_err(Error::from_anyhow)?;
     let sites = capture.sites();
-    let generated = fork_resume::generate(&program, &sites, Some(&[fork_resume::ValType::I32]))
-        .map_err(Error::from_anyhow)?;
+    let generated = fork_resume::generate(&program, &sites, true).map_err(Error::from_anyhow)?;
     wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
         .validate_all(&generated.bytes)
         .context("generated module does not validate")?;

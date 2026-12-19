@@ -169,41 +169,58 @@ export function readKernelHostAdapterManifest(
   };
 }
 
+/** The Wasm modules the kernel carries for its hosts. */
+const KERNEL_EMBEDDED_MODULES = {
+  /** crates/syscall-submit for memory32 programs. */
+  syscallSubmit32: {
+    pointer: "kernel_syscall_submit_module32_ptr",
+    length: "kernel_syscall_submit_module32_len",
+    label: "syscall submit module",
+  },
+  /** crates/syscall-submit for memory64 programs. */
+  syscallSubmit64: {
+    pointer: "kernel_syscall_submit_module64_ptr",
+    length: "kernel_syscall_submit_module64_len",
+    label: "memory64 syscall submit module",
+  },
+  /** crates/fork-resume: the resume generator for on-demand fork programs. */
+  forkResume: {
+    pointer: "kernel_fork_resume_module32_ptr",
+    length: "kernel_fork_resume_module32_len",
+    label: "fork resume module",
+  },
+} as const;
+
 /**
- * Copy one of the kernel's embedded syscall submit modules
- * (crates/syscall-submit), for memory32 or memory64 programs, out of kernel
- * memory.
+ * Copy a Wasm module the kernel embeds out of kernel memory: a syscall
+ * submit module, for memory32 or memory64 programs, or the fork resume
+ * generator.
  *
  * WHY here: this is the same read as the manifest above (two scalar exports
  * naming a range of kernel data), so it shares the ownership check, the
  * scalar-only export access and the range proof. The caller compiles the
  * returned private copy; no view over kernel memory leaves this function.
  */
-export function readKernelSyscallSubmitModuleBytes(
+export function readKernelEmbeddedModuleBytes(
   instance: WebAssembly.Instance,
   memory: WebAssembly.Memory,
-  width: 32 | 64,
+  which: keyof typeof KERNEL_EMBEDDED_MODULES,
 ): Uint8Array<ArrayBuffer> {
+  const exports = KERNEL_EMBEDDED_MODULES[which];
   validateKernelEntryMemoryOwnership(instance, memory);
-  const pointerExport = width === 64
-    ? "kernel_syscall_submit_module64_ptr"
-    : "kernel_syscall_submit_module32_ptr";
-  const lengthExport = width === 64
-    ? "kernel_syscall_submit_module64_len"
-    : "kernel_syscall_submit_module32_len";
   const pointer = wasmPointerToNumber(
-    requiredManifestExportValue(instance, pointerExport),
-    pointerExport,
+    requiredManifestExportValue(instance, exports.pointer),
+    exports.pointer,
   );
   const length = wasmPointerToNumber(
-    requiredManifestExportValue(instance, lengthExport),
-    lengthExport,
+    requiredManifestExportValue(instance, exports.length),
+    exports.length,
   );
   const buffer = wasmMemoryBuffer(memory);
   const memoryByteLength = bufferByteLength(buffer);
   if (length === 0 || length > memoryByteLength || pointer > memoryByteLength - length) {
     throw new Error(
-      `kernel syscall submit module is out of bounds: ptr=${pointer} ` +
+      `kernel ${exports.label} is out of bounds: ptr=${pointer} ` +
         `len=${length} memory=${memoryByteLength}`,
     );
   }

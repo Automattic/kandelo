@@ -273,6 +273,7 @@ export const WPK_FORK_CAPABILITIES_VERSION = 1 as const;
 export const WPK_FORK_CAP_SIDE_ENTRY = 1 as const;
 export const WPK_FORK_CAP_DYLINK_MAIN = 2 as const;
 export const WPK_FORK_CAP_ACTIVATION_STATE_SAFE = 4 as const;
+export const WPK_FORK_CAP_ON_DEMAND_RESUME = 8 as const;
 export const WPK_FORK_CAP_KNOWN_MASK = 7 as const;
 export const WPK_FORK_CAP_REQUIRED_FLAGS = 4 as const;
 export const WPK_FORK_EXCEPTION_CODEC_SECTION = "kandelo.wpk_fork.exception_codec" as const;
@@ -306,6 +307,25 @@ export const WPK_FORK_RESUME_IMPORT_TABLE = "__wpk_fork_resume_table" as const;
 export const WPK_FORK_BOUNDARY_IMPORT = "__wpk_fork_boundary" as const;
 export const WPK_FORK_RESUME_SINK_EXPORT = "wpk_fork_resume_sink" as const;
 export const WPK_FORK_BOUNDARIES_SECTION = "kandelo.wpk_fork.boundaries" as const;
+export const WPK_FORK_RESUME_FUNCTIONS_EXPORT = "__wpk_fork_resume_functions" as const;
+export const WPK_FORK_RESUME_GENERATED_PROGRAM_MODULE = "program" as const;
+export const WPK_FORK_RESUME_GENERATED_RESUME_MODULE = "resume" as const;
+export const WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX = "__wpk_fork_resume_function_" as const;
+export const WPK_FORK_RESUME_GENERATED_TABLE_IMPORT = "table" as const;
+export const WPK_FORK_RESUME_GENERATED_LEAF_IMPORT = "leaf" as const;
+export const WPK_FORK_RESUME_MODULE_MEMORY_MODULE = "env" as const;
+export const WPK_FORK_RESUME_MODULE_MEMORY_NAME = "memory" as const;
+export const WPK_FORK_RESUME_MODULE_EXPORT_VERSION = "fr_version" as const;
+export const WPK_FORK_RESUME_MODULE_EXPORT_PROGRAM = "fr_program" as const;
+export const WPK_FORK_RESUME_MODULE_EXPORT_LOAD = "fr_load" as const;
+export const WPK_FORK_RESUME_MODULE_EXPORT_SITES = "fr_sites" as const;
+export const WPK_FORK_RESUME_MODULE_EXPORT_GENERATE = "fr_generate" as const;
+export const WPK_FORK_RESUME_MODULE_EXPORT_OUTPUT = "fr_output" as const;
+export const WPK_FORK_RESUME_MODULE_EXPORT_ERROR = "fr_error" as const;
+export const WPK_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH = "fr_error_length" as const;
+export const WPK_FORK_RESUME_MODULE_VERSION = 1 as const;
+export const WPK_FORK_RESUME_MODULE_INITIAL_PAGES = 32 as const;
+export const WPK_FORK_RESUME_MODULE_MAX_PAGES = 8192 as const;
 export const WPK_FORK_IMPORTED_GLOBALS_MAGIC = [75, 70, 73, 71] as const;
 export const WPK_FORK_IMPORTED_GLOBALS_VERSION = 2 as const;
 export const WPK_FORK_IMPORTED_GLOBALS_HEADER_SIZE = 16 as const;
@@ -828,7 +848,7 @@ export const SPAWN_MAX_ENVP_COUNT = 4096 as const;
 export const SPAWN_MAX_ACTION_COUNT = 1024 as const;
 export const SPAWN_WIRE_MAX_BYTES = 8417320 as const;
 
-export const HOST_ADAPTER_VERSION = 66 as const;
+export const HOST_ADAPTER_VERSION = 67 as const;
 export const WASM_INDIRECT_CALL_TRAPS = {"nullOrSignatureMismatch":2,"signatureMismatch":1} as const;
 /** Host-observed process failures: the cause the host reports to
  * kernel_mark_process_failed, and the signal the kernel decides it
@@ -895,6 +915,8 @@ export const HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS = [
   "kernel_exec_target_size",
   "kernel_fork_launch_errno",
   "kernel_fork_process",
+  "kernel_fork_resume_module32_len",
+  "kernel_fork_resume_module32_ptr",
   "kernel_get_cwd",
   "kernel_get_dirfd_path",
   "kernel_get_fd_path",

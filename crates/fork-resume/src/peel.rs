@@ -73,12 +73,21 @@ struct Peeler<'p, 'a, 'i> {
 
 /// Return the type index and body of the continuation for `activation`
 /// stopped at call ordinal `call`.
+/// One generated continuation.
+pub(crate) struct Continuation {
+    /// Type index of `(param i32 i32) (result R_F)`.
+    pub ty: u32,
+    pub body: Function,
+    /// The results of the in-flight call, which the next frame returns.
+    pub call_results: Vec<ValType>,
+}
+
 pub(crate) fn continuation<'p, 'a>(
     program: &'p Program<'a>,
     imports: &mut Imports<'p, 'a>,
     activation: &Activation,
     call: u32,
-) -> Result<(u32, Function)> {
+) -> Result<Continuation> {
     let memory = program
         .memories
         .first()
@@ -466,7 +475,11 @@ pub(crate) fn continuation<'p, 'a>(
     let ty = peeler
         .imports
         .function_type(&[ValType::I32, ValType::I32], signature.results());
-    Ok((ty, peeler.out))
+    Ok(Continuation {
+        ty,
+        body: peeler.out,
+        call_results: callee.results().to_vec(),
+    })
 }
 
 /// Frame restore code: moves saved scalars from the payload to their slots.

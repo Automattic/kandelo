@@ -600,6 +600,7 @@ name = "fork-resume"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "dlmalloc",
  "fork-instrument",
  "wasm-encoder 0.247.0",
  "wasm-posix-program-abi",

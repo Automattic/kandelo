@@ -9,6 +9,19 @@ description = "Generates Wasm modules that resume fork frames saved by on-demand
 [lib]
 path = "src/lib.rs"
 
+# The generator as a Wasm module for the JavaScript hosts. The kernel builds
+# and embeds it (crates/kernel/build/fork_resume.rs); its interface is in
+# `src/module_abi.rs`.
+[[bin]]
+name = "fork-resume-module"
+path = "src/module_abi.rs"
+required-features = ["standalone"]
+test = false
+bench = false
+
+[features]
+standalone = ["dep:dlmalloc"]
+
 [dependencies]
 # no_std + alloc: the same library runs natively and as a Wasm module that
 # Kandelo's JavaScript hosts load in each process worker.
@@ -16,6 +29,9 @@ anyhow = { version = "1", default-features = false }
 wasmparser = { version = "0.247", default-features = false, features = ["validate", "features", "simd"] }
 wasm-encoder = { version = "0.247", default-features = false, features = ["wasmparser"] }
 wasm-posix-program-abi = { path = "../program-abi" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+dlmalloc = { version = "0.2.14", default-features = false, optional = true }
 
 [dev-dependencies]
 fork-instrument = { path = "../fork-instrument" }

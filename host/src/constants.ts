@@ -113,8 +113,9 @@ export const DEFAULT_MAX_PAGES = PROCESS_MEMORY_DEFAULT_MAX_PAGES;
 /**
  * Default ceiling for the kernel's own wasm address space (1 GiB).
  *
- * The kernel Wasm starts at 24 pages and grows on demand; this is a host
- * budget, overridable per host via `KernelConfig.kernelMaxPages`.
+ * The kernel Wasm starts at its memory import's declared minimum and grows
+ * on demand; this is a host budget, overridable per host via
+ * `KernelConfig.kernelMaxPages`.
  */
 export const DEFAULT_KERNEL_MAX_PAGES = 16384;
 
@@ -3111,8 +3112,20 @@ export function extractThreadSlotDeclaration(programBytes: ProgramBytes): number
  * Returns 4 for wasm32, 8 for wasm64.
  */
 export function detectPtrWidth(programBytes: ProgramBytes): 4 | 8 {
+  const limits = readImportedMemoryLimits(programBytes);
+  return limits !== null && (limits.flags & 0x04) !== 0 ? 8 : 4;
+}
+
+/**
+ * The limits of a module's imported memory, or null when it imports none.
+ * A host that creates that memory must give it at least `minimum` pages,
+ * which the linker derives from the module's static data and stack.
+ */
+export function readImportedMemoryLimits(
+  programBytes: ProgramBytes,
+): { flags: number; minimum: number; maximum: number | null } | null {
   const src = new Uint8Array(programBytes);
-  if (src.length < 8) return 4;
+  if (src.length < 8) return null;
 
   // Skip magic + version (8 bytes)
   let offset = 8;
@@ -3131,9 +3144,8 @@ export function detectPtrWidth(programBytes: ProgramBytes): 4 | 8 {
         const [fieldLen, fieldLenBytes] = readULEB128(src, pos); pos += fieldLenBytes + fieldLen;
         const kind = src[pos++];
         if (kind === 2) {
-          const limits = readLimits(src, pos);
-          if ((limits.flags & 0x04) !== 0) return 8;
-          return 4;
+          const { flags, minimum, maximum } = readLimits(src, pos);
+          return { flags, minimum, maximum };
         }
         // Skip non-memory imports
         if (kind === 0) { const [, n] = readULEB128(src, pos); pos += n; }
@@ -3156,5 +3168,5 @@ export function detectPtrWidth(programBytes: ProgramBytes): 4 | 8 {
     offset = contentOffset + sectionSize;
   }
 
-  return 4; // default wasm32
+  return null;
 }

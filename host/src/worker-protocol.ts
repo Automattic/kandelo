@@ -74,6 +74,13 @@ export interface CentralizedWorkerInitMessage {
    * width. Grouped address spaces submit in JavaScript and leave them unused.
    */
   syscallSubmit: SyscallSubmitModules;
+  /**
+   * The kernel's compiled fork resume generator (crates/fork-resume). A
+   * Worker running an on-demand fork program instantiates it on its first
+   * resume (host/src/fork-on-demand-resume.ts); other Workers leave it
+   * unused.
+   */
+  forkResume: WebAssembly.Module;
   type: "centralized_init";
   realtimeClock?: RealtimeClockBinding;
   pid: number;

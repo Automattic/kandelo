@@ -2821,7 +2821,10 @@ pub mod abi {
     ///     (`kernel_syscall_submit_module64_ptr` and `_len`), which the host
     ///     instantiates on each wasm64 program's memory in place of its
     ///     JavaScript implementation.
-    pub const HOST_ADAPTER_VERSION: u32 = 66;
+    /// 67: the kernel carries the wasm32 fork resume generator
+    ///     (`kernel_fork_resume_module32_ptr` and `_len`), which a process
+    ///     Worker instantiates to resume an on-demand fork program.
+    pub const HOST_ADAPTER_VERSION: u32 = 67;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -2989,6 +2992,8 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_exec_target_size"),
         HostAdapterKernelExport::required("kernel_fork_launch_errno"),
         HostAdapterKernelExport::required("kernel_fork_process"),
+        HostAdapterKernelExport::required("kernel_fork_resume_module32_len"),
+        HostAdapterKernelExport::required("kernel_fork_resume_module32_ptr"),
         HostAdapterKernelExport::required("kernel_get_cwd"),
         HostAdapterKernelExport::required("kernel_get_dirfd_path"),
         HostAdapterKernelExport::required("kernel_get_fd_path"),
