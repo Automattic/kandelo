@@ -319,6 +319,21 @@ fn match_virtual_device(path: &[u8]) -> Option<VirtualDevice> {
     }
 }
 
+/// `open` and `openat` serve the character devices below in the kernel,
+/// before the paths that check `O_DIRECTORY`. None is a directory, so
+/// `O_DIRECTORY` fails with `ENOTDIR` on them, as it does for any
+/// non-directory on macOS, Linux and the BSDs.
+fn refuse_directory_open_of_device_node(resolved: &[u8], oflags: u32) -> Result<(), Errno> {
+    let device_node = match_virtual_device(resolved).is_some()
+        || resolved == b"/dev/ptmx"
+        || resolved.starts_with(b"/dev/pts/")
+        || resolved == b"/dev/tty";
+    if oflags & O_DIRECTORY != 0 && device_node {
+        return Err(Errno::ENOTDIR);
+    }
+    Ok(())
+}
+
 /// Return content for dynamic files that cannot be owned by rootfs.kandelo-disk.
 ///
 /// Static `/etc` policy and data, including OpenSSL configuration and trust
@@ -3659,6 +3674,8 @@ pub fn sys_open(
             }
         };
     }
+
+    refuse_directory_open_of_device_node(&resolved, oflags)?;
 
     // Virtual device nodes — handle in-kernel, no host call
     if let Some(dev) = match_virtual_device(&resolved) {
@@ -17586,6 +17603,8 @@ pub fn sys_openat(
             }
         };
     }
+
+    refuse_directory_open_of_device_node(&resolved, oflags)?;
 
     // Virtual device nodes — handle in-kernel, no host call
     if let Some(dev) = match_virtual_device(&resolved) {
@@ -35834,6 +35853,31 @@ pub(crate) mod tests {
                 "{path:?}",
             );
         }
+    }
+
+    #[test]
+    fn test_open_directory_on_a_device_node_is_enotdir() {
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        for path in [
+            b"/dev/null".as_slice(),
+            b"/dev/zero",
+            b"/dev/urandom",
+            b"/dev/ptmx",
+            b"/dev/tty",
+        ] {
+            assert_eq!(
+                sys_open(&mut proc, &mut host, path, O_RDONLY | O_DIRECTORY, 0),
+                Err(Errno::ENOTDIR),
+                "open {path:?}",
+            );
+            assert_eq!(
+                sys_openat(&mut proc, &mut host, AT_FDCWD, path, O_RDONLY | O_DIRECTORY, 0),
+                Err(Errno::ENOTDIR),
+                "openat {path:?}",
+            );
+        }
+        assert!(sys_open(&mut proc, &mut host, b"/dev/null", O_RDONLY, 0).is_ok());
     }
 
     #[test]
