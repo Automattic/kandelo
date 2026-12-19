@@ -505,6 +505,8 @@ that needs a libc function the program does not link.
 # clang's resource directory, as reported by `clang -print-resource-dir`,
 # the same three ways to /usr/lib/llvm/lib/clang/<major>, where Kandelo
 # installs it.
+-include stdc-predef.h             # When <sysroot>/include has it, unless
+                                   # -nostdinc, -nostdlibinc or -ffreestanding
 
 # Builds for a Kandelo guest only (see "Default search directories"):
 -isystem /usr/local/include        # After the caller's -I and -isystem
@@ -517,6 +519,15 @@ defines the conventional reserved Unix macros because Kandelo supplies a Unix
 and POSIX userspace; it deliberately does not define Linux, FreeBSD, WASI, or
 Emscripten platform macros. This lets upstream source choose generic Unix
 interfaces such as OSS without misrepresenting the kernel it will run on.
+
+musl's `<stdc-predef.h>` is read before every translation unit, as GCC
+reads it for glibc and musl targets and clang reads it on Linux. It
+defines `__STDC_ISO_10646__`, which tells programs that `wchar_t` holds
+Unicode code points, and `__STDC_IEC_559__`, `__STDC_UTF_16__` and
+`__STDC_UTF_32__`. Without it, gnulib, for one, took Kandelo's `wchar_t`
+for an unknown encoding and classified wide characters with its own
+tables instead of musl's `isw*` functions. The SDK names it by its bare
+name, so clang finds the sysroot's copy as a system header.
 
 The file, debug, and macro prefix maps cover paths owned and injected by the
 SDK. Linked Wasm debug information and `__FILE__` strings therefore do not

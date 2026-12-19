@@ -681,6 +681,41 @@ fn local_include_flags(
     flags
 }
 
+/// musl's `<stdc-predef.h>`, read before each translation unit. musl ships
+/// it for the compiler to include on its own, as GCC does for glibc and musl
+/// targets and clang's Linux driver does, when the sysroot has it. Delegated
+/// compiles accept only driver options, so this is `-include` rather than
+/// clang's `-fsystem-include-if-exists`, checked against the sysroot first.
+/// The bare name finds the sysroot's copy as a system header, as those
+/// compilers do: an absolute path would make it a user header, warned about
+/// under `-Wreserved-macro-identifier` and listed in `-MMD` dependencies.
+/// It defines `__STDC_ISO_10646__` (`wchar_t` values are Unicode code
+/// points), `__STDC_IEC_559__`, `__STDC_UTF_16__` and `__STDC_UTF_32__`.
+/// Clang's wasm32 target includes nothing, so programs took Kandelo's
+/// `wchar_t` for an unknown encoding: gnulib, for one, then classifies wide
+/// characters with its own tables instead of musl's `isw*` functions.
+///
+/// `-nostdinc`, `-nostdlibinc` and `-ffreestanding` leave it out, as they do
+/// on Linux. The flags are marked as possibly unused, like the local include
+/// flags, because an assembly-only compile preprocesses nothing.
+fn stdc_predef_flags(toolchain: &Toolchain, filtered: &[String]) -> Vec<String> {
+    let given = |names: &[&str]| filtered.iter().any(|arg| names.contains(&arg.as_str()));
+    if given(&["-nostdinc", "--no-standard-includes", "-nostdlibinc", "-ffreestanding"]) {
+        return Vec::new();
+    }
+    if !std::path::Path::new(&join(&toolchain.sysroot, "include/stdc-predef.h")).is_file() {
+        return Vec::new();
+    }
+    [
+        "--start-no-unused-arguments",
+        "-include",
+        "stdc-predef.h",
+        "--end-no-unused-arguments",
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_clang_args_internal(
     user_args: &[String],
@@ -801,6 +836,7 @@ fn build_clang_args_internal(
     // in DWARF.
     let mut sdk_compile_args = if may_run_compile {
         let mut maps = local_include_flags(toolchain, language, &filtered);
+        maps.extend(stdc_predef_flags(toolchain, &filtered));
         maps.extend(sdk_source_prefix_map_flags(toolchain, arch));
         maps.extend(clang_resource_prefix_map_flags(toolchain, &filtered));
         maps.extend(recipe_work_prefix_map_flags());
