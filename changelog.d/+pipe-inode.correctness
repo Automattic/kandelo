@@ -1,0 +1,1 @@
+Each pipe now has its own inode number, as on macOS, Linux and the BSDs, so `cat` copies a here-document to a pipe in append mode instead of reporting "input file is output file".
