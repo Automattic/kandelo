@@ -510,6 +510,8 @@ function installProcessWorkerListeners(
       handleVmInterruptTimer(message, pid, process);
     } else if (message.type === "fork_host_import") {
       dispatchForkHostImport(worker, message);
+    } else if (message.type === "fork_resume_module" && message.pid === pid) {
+      kernelWorker.rememberForkResumeModule(process.programModule, message);
     }
   });
   installCrashSafetyNet(worker, pid);
@@ -1834,6 +1836,7 @@ async function handleSpawn(msg: SpawnMessage) {
         type: "centralized_init",
         syscallSubmit: kernelWorker.syscallSubmitModules(),
         forkResume: kernelWorker.forkResumeModule(),
+        forkResumeModules: kernelWorker.forkResumeModules(programModule),
         realtimeClock: kernelWorker.getWorkerRealtimeClock(),
         direct: kernelWorker.directAttachment(pid, pid, memory),
         statLeaseBinding: kernelWorker.createStatLeaseBinding(pid, memory, ptrWidth, programModule),
@@ -2225,6 +2228,7 @@ async function handleVfork(
       type: "centralized_init",
       syscallSubmit: kernelWorker.syscallSubmitModules(),
       forkResume: kernelWorker.forkResumeModule(),
+      forkResumeModules: kernelWorker.forkResumeModules(parentInfo.programModule),
       realtimeClock: kernelWorker.getWorkerRealtimeClock(),
       direct: kernelWorker.directAttachment(childPid, childPid, parentMemory),
       pid: childPid,
@@ -2624,6 +2628,7 @@ async function handleOrdinaryFork(
       type: "centralized_init",
       syscallSubmit: kernelWorker.syscallSubmitModules(),
       forkResume: kernelWorker.forkResumeModule(),
+      forkResumeModules: kernelWorker.forkResumeModules(parentInfo.programModule),
       realtimeClock: kernelWorker.getWorkerRealtimeClock(),
       direct: kernelWorker.directAttachment(childPid, childPid, childMemory),
       pid: childPid,
@@ -3027,6 +3032,7 @@ async function handleExec(
         type: "centralized_init",
         syscallSubmit: kernelWorker.syscallSubmitModules(),
         forkResume: kernelWorker.forkResumeModule(),
+        forkResumeModules: kernelWorker.forkResumeModules(programModule),
         realtimeClock: kernelWorker.getWorkerRealtimeClock(),
         direct: kernelWorker.directAttachment(pid, pid, newMemory),
         statLeaseBinding: kernelWorker.createStatLeaseBinding(pid, newMemory, newPtrWidth, programModule),
@@ -3542,6 +3548,7 @@ async function handleLeaveExec(
         type: "centralized_init",
         syscallSubmit: kernelWorker.syscallSubmitModules(),
         forkResume: kernelWorker.forkResumeModule(),
+        forkResumeModules: kernelWorker.forkResumeModules(programModule),
         statLeaseBinding: kernelWorker.createStatLeaseBinding(pid, memory, ptrWidth, programModule),
         pid,
         programBytes,
@@ -3758,6 +3765,7 @@ async function handlePosixSpawn(
       type: "centralized_init",
       syscallSubmit: kernelWorker.syscallSubmitModules(),
       forkResume: kernelWorker.forkResumeModule(),
+      forkResumeModules: kernelWorker.forkResumeModules(programModule),
       realtimeClock: kernelWorker.getWorkerRealtimeClock(),
       direct: kernelWorker.directAttachment(childPid, childPid, memory),
       pid: childPid,

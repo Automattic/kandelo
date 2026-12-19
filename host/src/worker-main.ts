@@ -176,7 +176,7 @@ import {
   type ForkBorrowedReplayWorkspaceRequirements,
 } from "./fork-process-continuation";
 import { forkResumeSourceFromInstance } from "./fork-resume-catalog";
-import { ForkResumeGenerator, resumeOnDemand } from "./fork-on-demand-resume";
+import { ForkResumeCode, ForkResumeGenerator, resumeOnDemand } from "./fork-on-demand-resume";
 import {
   ForkExternrefTokenCache,
   ForkExternrefTokenRecipeProvider,
@@ -5075,17 +5075,31 @@ export async function centralizedWorkerMain(
             throw new Error(`pid=${pid}: on-demand fork resume requires memory32`);
           }
           lexicalEntry = start;
-          // The generator is loaded on the first resume and kept: the
-          // parent resumes here after each of its forks and reuses its
-          // index of the program. It reads the retained program bytes.
-          let generator: ForkResumeGenerator | undefined;
-          replayEntry = () => {
-            generator ??= ForkResumeGenerator.load(
+          // The parent resumes here after each of its forks, so the
+          // compiled modules, and the generator loaded at the first miss,
+          // are kept for this program's life in the Worker. It starts with
+          // the modules the kernel worker collected for this program, and
+          // reports each it compiles so later launches, its fork children
+          // first, can skip generating. The generator reads the retained
+          // program bytes.
+          const code = new ForkResumeCode(
+            () => ForkResumeGenerator.load(
               initData.forkResume,
               module,
               new Uint8Array(programBytes),
               `pid=${pid}`,
-            );
+            ),
+            initData.forkResumeModules,
+            (shape, compiled) => {
+              port.postMessage({
+                type: "fork_resume_module",
+                pid,
+                shape,
+                module: compiled,
+              } satisfies WorkerToHostMessage);
+            },
+          );
+          replayEntry = () => {
             const frames = processContinuation.takeOnDemandFrames();
             const label = `pid=${pid}: fork resume`;
             const size = Math.ceil((frames.length * 4) / WASM_PAGE_SIZE) * WASM_PAGE_SIZE;
@@ -5105,7 +5119,7 @@ export async function centralizedWorkerMain(
             try {
               resumeOnDemand({
                 label,
-                generator,
+                code,
                 program: instance,
                 memory,
                 frames,

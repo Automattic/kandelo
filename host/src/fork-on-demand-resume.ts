@@ -84,8 +84,8 @@ function customSection(module: WebAssembly.Module, name: string, label: string):
 
 /**
  * The generator loaded with one program. A Worker creates it on its first
- * resume and keeps it, so a later resume in the same Worker reuses its
- * index of the program.
+ * resume that misses its {@link ForkResumeCode} cache and keeps it, so a
+ * later miss in the same Worker reuses its index of the program.
  */
 export class ForkResumeGenerator {
   readonly #exports: GeneratorExports;
@@ -214,9 +214,122 @@ export class ForkResumeGenerator {
   }
 }
 
+/**
+ * A stack's shape: its sites, outermost first. Generated code depends only
+ * on these and the program (crates/fork-resume reads nothing else from a
+ * frame when generating), so one module resumes every stack of a shape;
+ * payload addresses reach it at instantiation.
+ */
+export function forkResumeStackShape(frames: readonly ForkResumeFrame[]): string {
+  return frames.map((frame) => `${frame.ordinal}.${frame.call}`).join(" ");
+}
+
+/** The generator, as far as {@link ForkResumeCode} uses it. */
+export interface ForkResumeSource {
+  generate(frames: readonly ForkResumeFrame[], label: string): Uint8Array<ArrayBuffer>;
+}
+
+/** A compiled resume module and the stack shape it resumes. */
+export type ForkResumeModuleEntry = readonly [shape: string, module: WebAssembly.Module];
+
+/**
+ * Compiled resume modules of one program by stack shape, keeping the
+ * {@link ForkResumeModuleCache.LIMIT} most recently used, because WebKit
+ * charges compiled code against the page's budget. Dropping a module is
+ * always safe: an engine keeps an instance's code alive while it is on a
+ * stack.
+ */
+export class ForkResumeModuleCache {
+  static readonly LIMIT = 16;
+  /** Least recently used first. */
+  readonly #modules = new Map<string, WebAssembly.Module>();
+
+  constructor(entries: Iterable<ForkResumeModuleEntry> = []) {
+    for (const [shape, module] of entries) this.set(shape, module);
+  }
+
+  /** The module for `shape`, now the most recently used. */
+  get(shape: string): WebAssembly.Module | undefined {
+    const module = this.#modules.get(shape);
+    if (module !== undefined) {
+      this.#modules.delete(shape);
+      this.#modules.set(shape, module);
+    }
+    return module;
+  }
+
+  set(shape: string, module: WebAssembly.Module): void {
+    this.#modules.delete(shape);
+    if (this.#modules.size >= ForkResumeModuleCache.LIMIT) {
+      this.#modules.delete(this.#modules.keys().next().value!);
+    }
+    this.#modules.set(shape, module);
+  }
+
+  /** Every cached module, least recently used first. */
+  entries(): ForkResumeModuleEntry[] {
+    return [...this.#modules];
+  }
+
+  get size(): number {
+    return this.#modules.size;
+  }
+}
+
+/**
+ * One program's resume code in one Worker.
+ *
+ * A program that forks from the same place again, as a shell's loop of
+ * subshells does, resumes the same shape each time, so the module is
+ * generated and compiled once. Reusing it also lets an engine tier the
+ * continuations up across forks instead of starting from new code each time.
+ * The Worker starts with the modules the kernel worker has collected for
+ * the program (a fork child gets what its parent compiled), and reports
+ * each module it compiles itself with `compiled`. The generator is loaded on
+ * the first miss, so a Worker whose resumes all hit never instantiates it or
+ * reserves its memory.
+ */
+export class ForkResumeCode {
+  readonly #load: () => ForkResumeSource;
+  readonly #compiled: ((shape: string, module: WebAssembly.Module) => void) | undefined;
+  #generator: ForkResumeSource | undefined;
+  readonly #modules: ForkResumeModuleCache;
+
+  constructor(
+    load: () => ForkResumeSource,
+    seed: Iterable<ForkResumeModuleEntry> = [],
+    compiled?: (shape: string, module: WebAssembly.Module) => void,
+  ) {
+    this.#load = load;
+    this.#compiled = compiled;
+    this.#modules = new ForkResumeModuleCache(seed);
+  }
+
+  /** The module resuming `frames`, compiled for its shape if not cached. */
+  module(frames: readonly ForkResumeFrame[], label: string): WebAssembly.Module {
+    const shape = forkResumeStackShape(frames);
+    const cached = this.#modules.get(shape);
+    if (cached !== undefined) return cached;
+    this.#generator ??= this.#load();
+    const module = new WebAssembly.Module(this.#generator.generate(frames, label));
+    this.#modules.set(shape, module);
+    this.#compiled?.(shape, module);
+    return module;
+  }
+
+  /** Whether the generator has been loaded. */
+  get loaded(): boolean {
+    return this.#generator !== undefined;
+  }
+
+  get size(): number {
+    return this.#modules.size;
+  }
+}
+
 export interface OnDemandResumeOptions {
   readonly label: string;
-  readonly generator: ForkResumeGenerator;
+  readonly code: ForkResumeCode;
   /** The program instance whose frames these are. */
   readonly program: WebAssembly.Instance;
   readonly memory: ProcessMemorySource;
@@ -239,8 +352,7 @@ export interface OnDemandResumeOptions {
  */
 export function resumeOnDemand(options: OnDemandResumeOptions): unknown {
   const { label, program, frames } = options;
-  const bytes = options.generator.generate(frames, label);
-  const module = new WebAssembly.Module(bytes);
+  const module = options.code.module(frames, label);
   const exports = program.exports;
   const functions = exports[WPK_FORK_RESUME_FUNCTIONS_EXPORT];
   if (!(functions instanceof WebAssembly.Table)) {

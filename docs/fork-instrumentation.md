@@ -2188,9 +2188,13 @@ or side-module stack fails loudly.
 
 The generator runs on a private memory whose declared maximum is 64 MiB
 plus 4 bytes per resume-map byte (about 65 MiB for bash, 67 MiB for
-CPython). Each process Worker that has resumed keeps its generator, the
-forking parent included, so a live process holds that ceiling beside its
-own. JavaScriptCore charges declared maxima at construction, so the host's
+CPython). A process Worker keeps compiled resume modules by stack shape
+(the 16 most recently used) and loads the generator only at a resume
+whose shape it lacks. Workers report the modules they compile to the
+kernel worker, which seeds each later launch of the same program with
+them, so a fork child resuming its parent's stack usually never loads the
+generator. A Worker that has loaded it, the forking parent included,
+keeps it and holds that ceiling beside its own. JavaScriptCore charges declared maxima at construction, so the host's
 reservation budget counts it (`forkResumeGeneratorMaxPages` in
 `host/src/runtime-memory-profile.ts`). The 64 MiB base is provisional and
 covers generating for function bodies up to about 300 KB; a larger body

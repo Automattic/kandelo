@@ -101,6 +101,8 @@ export class GroupedSessionRuntime {
     if (!this.current(process)) return;
     if (message.type === 'error' && message.pid === process.owner.pid) {
       this.fault(process, Error(message.message), message.wasmIndirectCallTrap);
+    } else if (message.type === 'fork_resume_module' && message.pid === process.owner.pid) {
+      this.kernel.rememberForkResumeModule(process.module, message);
     }
   }
 
@@ -201,7 +203,7 @@ export class GroupedSessionRuntime {
           externrefGenerationId: generation.id, forkHostImports: endpoint.init,
           kernelAbiVersion: this.kernel.getKernelAbiVersion(), kernelAbiContractDigest: this.kernel.getKernelAbiContractDigest() ?? undefined,
         syscallSubmit: this.kernel.syscallSubmitModules(),
-        forkResume: this.kernel.forkResumeModule() };
+        forkResume: this.kernel.forkResumeModule(), forkResumeModules: this.kernel.forkResumeModules(module) };
       },
       startWorker: () => {
         if (this.closed || !worker.start()) throw Error('Grouped root start cancelled');

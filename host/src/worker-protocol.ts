@@ -3,6 +3,7 @@ import type { ProcessMetadataEntry } from "./process-metadata-entry";
 import type { ProgramBytes } from "./program-bytes";
 import type { StatLeaseBinding } from "./stat-lease";
 import type { SyscallSubmitModules } from "./syscall-submit";
+import type { ForkResumeModuleEntry } from "./fork-on-demand-resume";
 import type { RealtimeClockBinding } from "./vfs/time";
 import type { DirectKernelAttachment, DirectKernelPreparation } from "./kernel-worker";
 import type { MemoryGroupTaskReceipt } from "./memory-group-protocol";
@@ -81,6 +82,13 @@ export interface CentralizedWorkerInitMessage {
    * unused.
    */
   forkResume: WebAssembly.Module;
+  /**
+   * Resume modules other Workers running this program compiled, by stack
+   * shape, from the kernel worker's cache (`CentralizedKernelWorker
+   * #forkResumeModules`). A fork child resuming its parent's stack finds the
+   * module here and need not load the generator.
+   */
+  forkResumeModules?: readonly ForkResumeModuleEntry[];
   type: "centralized_init";
   realtimeClock?: RealtimeClockBinding;
   pid: number;
@@ -291,7 +299,8 @@ export type WorkerToHostMessage =
   | ExecRequestMessage
   | ExecCompleteMessage
   | VmInterruptTimerMessage
-  | ForkHostImportWakeMessage;
+  | ForkHostImportWakeMessage
+  | ForkResumeModuleMessage;
 
 export interface WorkerReadyMessage {
   type: "ready";
@@ -367,6 +376,17 @@ export interface VmInterruptTimerMessage {
   timedOutPtr: number;
   vmInterruptPtr: number;
   seconds: number;
+}
+
+/**
+ * A resume module this Worker compiled for its program, which the kernel
+ * worker keeps for the program's later launches (fork children first).
+ */
+export interface ForkResumeModuleMessage {
+  type: "fork_resume_module";
+  pid: number;
+  shape: string;
+  module: WebAssembly.Module;
 }
 
 export interface ForkHostImportWakeMessage {

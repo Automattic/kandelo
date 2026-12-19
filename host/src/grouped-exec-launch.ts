@@ -77,7 +77,7 @@ export function prepareGroupedExecWorker(options: GroupedExecWorkerOptions): Pre
               forkHostImports: endpoint.init, kernelAbiVersion: kernel.getKernelAbiVersion(),
               kernelAbiContractDigest: kernel.getKernelAbiContractDigest() ?? undefined,
         syscallSubmit: kernel.syscallSubmitModules(),
-        forkResume: kernel.forkResumeModule() };
+        forkResume: kernel.forkResumeModule(), forkResumeModules: kernel.forkResumeModules(request.targetModule) };
             const message = (value: any) => {
               if (value.type === 'fork_host_import') {
                 if (!endpoint.dispatch(value.wake)) throw Error('Stale grouped exec host-import wake');

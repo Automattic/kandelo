@@ -1,6 +1,7 @@
 import { copyProcessMetadataEntry, processMetadataBytes, type ProcessMetadataEntry } from "./process-metadata-entry";
 import type { ProgramBytes } from "./program-bytes";
 import { compileSyscallSubmitModules, type SyscallSubmitModules } from "./syscall-submit";
+import { ForkResumeModuleCache, type ForkResumeModuleEntry } from "./fork-on-demand-resume";
 import { CERT_BYTES, importsStatCache, StatLeasePublisher, type StatLeaseBinding } from "./stat-lease";
 import type { ImportSignature } from "./direct/wasm-import-signatures";
 import { RECORD_COMPLETION_EXIT } from "./generated/abi";
@@ -331,7 +332,7 @@ import {
 import { VforkAddressSpaceBusyError } from "./vfork-lifetime";
 import { readForkContinuationAnchor } from "./fork-continuation";
 import { ForkReplayWorkerStartupError } from "./fork-replay-gate";
-import { EXEC_RETIRE_SIGNAL_CODE, EXIT_RETIRE_SIGNAL_CODE } from "./worker-protocol";
+import { EXEC_RETIRE_SIGNAL_CODE, EXIT_RETIRE_SIGNAL_CODE, type ForkResumeModuleMessage } from "./worker-protocol";
 import {
   PCM_CONTROL,
   PCM_CONTROL_BYTES,
@@ -3236,6 +3237,14 @@ export class CentralizedKernelWorker {
   /** The kernel's syscall submit modules, compiled at initialization. */
   #syscallSubmitModules: SyscallSubmitModules | null = null;
   #forkResumeModule: WebAssembly.Module | null = null;
+  /**
+   * Compiled fork-resume modules by program (its compiled program module,
+   * which fork children inherit) and stack shape. Process Workers report
+   * what they compile, and each launch of the program starts with them, so
+   * a fork child resuming its parent's stack need not generate. The weak key
+   * drops a program's modules with the program.
+   */
+  readonly #forkResumeModules = new WeakMap<WebAssembly.Module, ForkResumeModuleCache>();
   /**
    * Deferred-resource resolution: the host half of what the `/` image does not
    * carry, addressed by the URI the image recorded, and the scratch store the
@@ -32645,6 +32654,34 @@ export class CentralizedKernelWorker {
       throw new Error("fork resume module requested before kernel initialization");
     }
     return this.#forkResumeModule;
+  }
+
+  /**
+   * The resume modules Workers have compiled for `program`, for a launch's
+   * `forkResumeModules`, or undefined when there are none.
+   */
+  forkResumeModules(program: WebAssembly.Module | undefined): ForkResumeModuleEntry[] | undefined {
+    if (program === undefined) return undefined;
+    const entries = this.#forkResumeModules.get(program)?.entries();
+    return entries !== undefined && entries.length > 0 ? entries : undefined;
+  }
+
+  /**
+   * Keep a resume module a Worker running `program` reported compiling.
+   * The caller has checked the message came from that program's current
+   * Worker. Anything that is not a module and a shape is refused, since the
+   * module will be instantiated by the program's other Workers.
+   */
+  rememberForkResumeModule(program: WebAssembly.Module, message: ForkResumeModuleMessage): void {
+    if (typeof message.shape !== "string" || !(message.module instanceof WebAssembly.Module)) {
+      throw new Error(`pid=${message.pid}: malformed fork resume module report`);
+    }
+    let cache = this.#forkResumeModules.get(program);
+    if (cache === undefined) {
+      cache = new ForkResumeModuleCache();
+      this.#forkResumeModules.set(program, cache);
+    }
+    cache.set(message.shape, message.module);
   }
 
   /**

@@ -110,7 +110,7 @@ export async function launchGroupedForkWorker(options: GroupedForkWorkerOptions)
         forkChildThreadArgPtr: request.continuation.kind === 'thread' ? request.continuation.argPtr : undefined,
         kernelAbiVersion: kernel.getKernelAbiVersion(), kernelAbiContractDigest: kernel.getKernelAbiContractDigest() ?? undefined,
         syscallSubmit: kernel.syscallSubmitModules(),
-        forkResume: kernel.forkResumeModule() };
+        forkResume: kernel.forkResumeModule(), forkResumeModules: kernel.forkResumeModules(options.programModule) };
     },
     startWorker: () => { if (!ownership.worker.start()) throw Error('Native fork constructor was cancelled'); },
     constructorUncertain: () => ownership.constructorUncertain,

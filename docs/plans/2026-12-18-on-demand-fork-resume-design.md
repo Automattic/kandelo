@@ -301,8 +301,15 @@ it at kernel init and sends it with each process launch, and the Worker
 instantiates it on a private memory at its first resume. Until the flip the
 frames still come from the TypeScript coordinator's linked chain and
 journal (`takeOnDemandFrames`), and the leaf is the existing replay branch
-of `kernel_fork`, so the child's commit gate is unchanged. Nothing is
-cached yet: each resume generates and compiles a module for its own stack.
+of `kernel_fork`, so the child's commit gate is unchanged. Each Worker
+keeps compiled modules by stack shape, the 16 most recently used
+(`ForkResumeCode`), and loads the generator only on a miss. It reports
+each module it compiles to the kernel worker, which keeps them per
+program (keyed by the compiled program module fork children inherit) and
+seeds every launch of that program with them. The report races the fork
+it precedes, so the first child from a new shape may still generate. In a
+bash run of at least 80 forks, 22 Workers loaded the generator. Peeled
+bodies are not yet cached inside the generator.
 
 ### Code lifetime
 
