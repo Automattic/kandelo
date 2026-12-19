@@ -188,7 +188,11 @@ cancellation sweeps -- stores the result for that thread and wakes it, with no
 completion queued for the kernel Worker to publish. A woken sleeper takes the
 result, or withdraws the park itself on a pending signal or cancellation
 (`EINTR`). A park with a deadline rings the doorbell, so the kernel Worker
-re-arms its park timer to cover it.
+re-arms its park timer to cover it. When exec or exit retires the image, the
+kernel drops its parks and wakes their direct sleepers. A woken sleeper finds
+no result and its call no longer eligible, so it returns to the channel path,
+whose retirement marker ends the thread. Without that wake it would sleep
+until the host's retirement limit and then be terminated.
 
 ## Exits and the doorbell
 
