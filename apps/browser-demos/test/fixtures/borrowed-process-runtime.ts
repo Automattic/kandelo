@@ -12,7 +12,7 @@ import {
 } from "../../../../host/src/fork-exception-provider";
 import { computeForkModuleTemplateIdSync } from "../../../../host/src/fork-module-state";
 import { ForkProcessContinuationCoordinator } from "../../../../host/src/fork-process-continuation";
-import { forkResumeTargetsFromInstance } from "../../../../host/src/fork-resume-catalog";
+import { forkResumeSourceFromInstance } from "../../../../host/src/fork-resume-catalog";
 import {
   createForkUnwindTag,
   FORK_UNWIND_TAG_IMPORT_NAME,
@@ -149,7 +149,7 @@ export class BorrowedProcessTestRuntime {
         templateId: computeForkModuleTemplateIdSync(prepared.moduleBytes),
         exceptionProvider: prepared.exceptionProvider,
       }),
-      forkResumeTargetsFromInstance(prepared.module, instance),
+      forkResumeSourceFromInstance(prepared.module, instance),
     );
     prepared.registered = true;
     if (bootstrap) this.registry.bootstrapActivation(activationId);

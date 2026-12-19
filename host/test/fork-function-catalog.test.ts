@@ -27,11 +27,30 @@ describe("ForkFunctionCatalog", () => {
     const value = source.get(0);
     incomplete.set(0, value);
     const catalog = new ForkFunctionCatalog();
-    expect(() => catalog.register(1, incomplete)).toThrow("non-function entry 1");
     expect(() => catalog.encode(value)).toThrow("absent from");
     expect(() => catalog.decode({ moduleActivation: 1, ordinal: 0 })).toThrow("not registered");
+    // Entries are read when used, so the hole fails the first use.
+    catalog.register(1, incomplete);
+    expect(() => catalog.encode(value)).toThrow("non-function entry 1");
+    expect(() => catalog.decode({ moduleActivation: 1, ordinal: 1 })).toThrow("non-function entry 1");
+    catalog.unregister(1);
     catalog.register(1, source);
     expect(catalog.encode(value)).toEqual({ moduleActivation: 1, ordinal: 0 });
+  });
+
+  it("reads no catalog entry at registration", () => {
+    let reads = 0;
+    const table = new WebAssembly.Table({ element: "anyfunc", initial: 2 });
+    const counting = new Proxy(table, {
+      get(target, property) {
+        if (property === "get") return (index: number) => { reads++; return target.get(index); };
+        const value = Reflect.get(target, property, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const catalog = new ForkFunctionCatalog();
+    catalog.register(0, counting as WebAssembly.Table);
+    expect(reads).toBe(0);
   });
 
   it("reconstructs the same logical function from a fresh module instance", () => {

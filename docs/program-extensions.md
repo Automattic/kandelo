@@ -989,7 +989,8 @@ The peek's argument is a diagnostic type index, as for the ABI-56
 32-bit funcref table named `__kandelo_fork_resume_table_v1` with no
 maximum. The returned slot indexes that table. The host grows it and keeps
 every slot identical to the process-wide resume table, so a slot names the
-same thunk in every main and side module of the Worker. A thunk may belong
+same thunk in every main and side module of the Worker. The host may leave
+a slot empty until the peek first returns it. A thunk may belong
 to another module because replay can resume a side module's frame from the
 main program's transport, and the reverse. A module imports only the
 functions it calls: one without Wasm-GC state has no transit imports.

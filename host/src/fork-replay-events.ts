@@ -52,8 +52,19 @@ export interface ForkReplayEvent {
 
 export interface ForkResumeTarget {
   readonly functionOrdinal: number;
-  /** No-parameter Wasm thunk that restores params from the unconsumed frame. */
-  readonly thunk: CallableFunction;
+  /** Slot in the source table holding this function's resume thunk. */
+  readonly localCatalogSlot: number;
+}
+
+/**
+ * One activation's resume thunks, still in the module's own catalog table.
+ *
+ * Each thunk is a no-parameter Wasm function that restores its function's
+ * parameters from the unconsumed frame.
+ */
+export interface ForkResumeSource {
+  readonly table: WebAssembly.Table;
+  readonly targets: readonly ForkResumeTarget[];
 }
 
 type JournalPhase = "idle" | "capture" | "sealed-parent" | "replay";
@@ -627,17 +638,26 @@ export class ForkReplayEventJournal {
 /**
  * Host reconstruction owner for the private heterogeneous resume table.
  *
- * The table is not guest state. Every fresh worker populates it from exact
- * artifact catalogs after all main/side activations instantiate. Slots may
- * differ across workers because continuation bytes name activation/function
- * coordinates, never raw table indexes.
+ * The table is not guest state. Every fresh worker reserves its slots from
+ * exact artifact catalogs after all main/side activations instantiate. Slots
+ * may differ across workers because continuation bytes name
+ * activation/function coordinates, never raw table indexes.
  *
  * Slot numbers are process-wide: a replay frame in one module may resume a
  * thunk that another module exported. ABI-56 artifacts import `table`.
  * Artifacts declaring `kandelo.fork-tables.v1` export their own resume table
  * so that no imported table moves their function table from index 0; this
- * owner mirrors every slot into each of those tables, so one slot number
- * names the same thunk in every table.
+ * owner mirrors every installed slot into each of those tables, so one slot
+ * number names the same thunk in every table.
+ *
+ * WHY slots are installed on first selection: reading a funcref out of a
+ * table makes the engine create a JavaScript function object for it, and V8
+ * gives each one an entry in a dispatch table that every isolate in the
+ * embedding process shares. A large program has tens of thousands of resume
+ * thunks per instance and one instance per thread, so copying them all at
+ * registration exhausted that table with about twenty concurrent guest
+ * processes. Only a fork child's replay calls a thunk, and only for the
+ * frames it restores, so a slot holds null until replay first selects it.
  */
 export class ForkResumeTable {
   readonly table = new WebAssembly.Table({
@@ -645,8 +665,7 @@ export class ForkResumeTable {
     initial: 1,
   });
 
-  // The native table owns the thunks. Each activation indexes only its slots.
-  private readonly slotsByActivation = new Map<number, Map<number, number>>();
+  private readonly activations = new Map<number, ResumeActivation>();
   // Module-owned mirrors of `table`, by the activation that exported each.
   private readonly ownedTables = new Map<number, WebAssembly.Table>();
   // Descending so the lowest free slot can be consumed from the end.
@@ -654,12 +673,15 @@ export class ForkResumeTable {
 
   registerActivation(
     activationId: number,
-    targets: readonly ForkResumeTarget[],
+    source: ForkResumeSource,
     ownedTable?: WebAssembly.Table,
   ): void {
     assertU32(activationId, "resume-table activation id");
-    if (this.slotsByActivation.has(activationId)) {
+    if (this.activations.has(activationId)) {
       throw new Error(`resume-table activation ${activationId} is already registered`);
+    }
+    if (!(source.table instanceof WebAssembly.Table)) {
+      throw new TypeError("resume source table is not a WebAssembly.Table");
     }
     if (ownedTable !== undefined) {
       if (!(ownedTable instanceof WebAssembly.Table)) {
@@ -674,94 +696,107 @@ export class ForkResumeTable {
         );
       }
     }
-    const ordered = [...targets].sort(
+    const ordered = [...source.targets].sort(
       (left, right) => left.functionOrdinal - right.functionOrdinal,
     );
-    let previous: number | undefined;
-    for (const target of ordered) {
-      assertU32(target.functionOrdinal, "resume function ordinal");
-      if (typeof target.thunk !== "function") {
-        throw new TypeError("resume target thunk is not a Wasm function");
-      }
-      if (previous === target.functionOrdinal) {
+    const count = ordered.length;
+    const ordinals = new Uint32Array(count);
+    const sourceSlots = new Uint32Array(count);
+    for (let index = 0; index < count; index++) {
+      const { functionOrdinal, localCatalogSlot } = ordered[index]!;
+      assertU32(functionOrdinal, "resume function ordinal");
+      assertU32(localCatalogSlot, "resume source slot");
+      if (index > 0 && ordinals[index - 1] === functionOrdinal) {
         throw new Error(
-          `resume-table activation ${activationId} repeats function ordinal ${previous}`,
+          `resume-table activation ${activationId} repeats function ordinal ${functionOrdinal}`,
         );
       }
-      previous = target.functionOrdinal;
+      if (localCatalogSlot >= source.table.length) {
+        throw new Error(
+          `resume-table activation ${activationId} source slot ${localCatalogSlot} is out of bounds`,
+        );
+      }
+      ordinals[index] = functionOrdinal;
+      sourceSlots[index] = localCatalogSlot;
     }
 
-    const slots = new Map<number, number>();
-    const reusable = Math.min(ordered.length, this.freeSlots.length);
-    const additional = ordered.length - reusable;
+    const reusable = Math.min(count, this.freeSlots.length);
     const firstNew = this.table.length;
-    if (additional) this.table.grow(additional);
-    const views = [this.table, ...this.ownedTables.values()];
+    if (count > reusable) this.table.grow(count - reusable);
     try {
       for (const view of this.ownedTables.values()) {
         growTo(view, this.table.length);
       }
       if (ownedTable !== undefined) {
-        // WHY: copy before adding this activation's thunks. Every slot the
-        // other activations hold must resolve identically in the new table.
         growTo(ownedTable, this.table.length);
-        for (let slot = 1; slot < firstNew; slot++) {
-          ownedTable.set(slot, this.table.get(slot));
+        // Every slot the other activations installed must resolve
+        // identically in the new table.
+        for (const activation of this.activations.values()) {
+          for (let index = 0; index < activation.slots.length; index++) {
+            if (!activation.installed[index]) continue;
+            const slot = activation.slots[index]!;
+            ownedTable.set(slot, this.table.get(slot));
+          }
         }
-        views.push(ownedTable);
       }
-      for (let index = 0; index < ordered.length; index++) {
-        const { functionOrdinal, thunk } = ordered[index]!;
-        const slot = index < reusable
-          ? this.freeSlots[this.freeSlots.length - 1 - index]!
-          : firstNew + index - reusable;
-        slots.set(functionOrdinal, slot);
-        for (const view of views) view.set(slot, thunk);
-      }
-      this.slotsByActivation.set(activationId, slots);
-      if (ownedTable !== undefined) this.ownedTables.set(activationId, ownedTable);
     } catch (error) {
-      // Native insertion can reject a JavaScript function, and a module table
-      // can refuse growth. Keep borrowed slots free and make the new native
-      // capacity available for a retry.
-      for (const slot of slots.values()) {
-        for (const view of views) {
-          if (slot < view.length) view.set(slot, null);
-        }
-      }
+      // A module table can refuse growth. Make the new native capacity
+      // available for a retry; the borrowed free slots were never taken.
       for (let slot = firstNew; slot < this.table.length; slot++) this.freeSlots.push(slot);
       this.freeSlots.sort((left, right) => right - left);
       throw error;
     }
+    const slots = new Uint32Array(count);
+    for (let index = 0; index < count; index++) {
+      slots[index] = index < reusable
+        ? this.freeSlots[this.freeSlots.length - 1 - index]!
+        : firstNew + index - reusable;
+    }
     this.freeSlots.length -= reusable;
+    this.activations.set(activationId, {
+      source: source.table,
+      ordinals,
+      sourceSlots,
+      slots,
+      installed: new Uint8Array(count),
+    });
+    if (ownedTable !== undefined) this.ownedTables.set(activationId, ownedTable);
   }
 
   unregisterActivation(activationId: number): void {
     assertU32(activationId, "resume-table activation id");
-    const slots = this.slotsByActivation.get(activationId);
-    if (!slots) {
+    const activation = this.activations.get(activationId);
+    if (!activation) {
       throw new Error(`resume-table activation ${activationId} is not registered`);
     }
     // The departing module's own table is released with its instance.
     this.ownedTables.delete(activationId);
     const views = [this.table, ...this.ownedTables.values()];
-    for (const slot of slots.values()) {
-      for (const view of views) view.set(slot, null);
+    for (let index = 0; index < activation.slots.length; index++) {
+      const slot = activation.slots[index]!;
+      if (activation.installed[index]) {
+        for (const view of views) view.set(slot, null);
+      }
       this.freeSlots.push(slot);
     }
     this.freeSlots.sort((left, right) => right - left);
-    this.slotsByActivation.delete(activationId);
+    this.activations.delete(activationId);
   }
 
   slotFor(event: ForkReplayEvent | null): number {
     if (!event) return 0;
-    const slot = this.slotsByActivation.get(event.activationId)?.get(event.functionOrdinal);
-    if (slot === undefined) {
+    const activation = this.activations.get(event.activationId);
+    const index = activation === undefined
+      ? -1
+      : ordinalIndex(activation.ordinals, event.functionOrdinal);
+    if (index < 0) {
       throw new Error(
         `fork replay target ${event.activationId}:${event.functionOrdinal} `
         + `is not registered`,
       );
     }
+    const slot = activation!.slots[index]!;
+    if (!activation!.installed[index]) this.install(activation!, index, event);
     // WHY: recursive/reference type equality belongs to the Wasm engine. The
     // caller invokes this heterogeneous slot through a statically typed
     // call_indirect, which validates the exact result type before the thunk
@@ -776,13 +811,60 @@ export class ForkResumeTable {
   }
 
   clear(): void {
-    for (const activationId of [...this.slotsByActivation.keys()].sort(
+    for (const activationId of [...this.activations.keys()].sort(
       (left, right) => right - left,
     )) {
       this.unregisterActivation(activationId);
     }
     this.freeSlots = [];
   }
+
+  private install(
+    activation: ResumeActivation,
+    index: number,
+    event: ForkReplayEvent,
+  ): void {
+    const thunk = activation.source.get(activation.sourceSlots[index]!);
+    if (typeof thunk !== "function") {
+      throw new TypeError(
+        `fork replay target ${event.activationId}:${event.functionOrdinal} `
+        + "has no Wasm resume thunk",
+      );
+    }
+    const slot = activation.slots[index]!;
+    const views = [this.table, ...this.ownedTables.values()];
+    try {
+      for (const view of views) view.set(slot, thunk);
+    } catch (error) {
+      // Native insertion rejects a JavaScript function. Leave no view
+      // naming a thunk the others lack.
+      for (const view of views) view.set(slot, null);
+      throw error;
+    }
+    activation.installed[index] = 1;
+  }
+}
+
+interface ResumeActivation {
+  readonly source: WebAssembly.Table;
+  /** Function ordinals, ascending; the other arrays share its indexes. */
+  readonly ordinals: Uint32Array;
+  readonly sourceSlots: Uint32Array;
+  readonly slots: Uint32Array;
+  readonly installed: Uint8Array;
+}
+
+function ordinalIndex(ordinals: Uint32Array, functionOrdinal: number): number {
+  let low = 0;
+  let high = ordinals.length - 1;
+  while (low <= high) {
+    const middle = (low + high) >>> 1;
+    const value = ordinals[middle]!;
+    if (value === functionOrdinal) return middle;
+    if (value < functionOrdinal) low = middle + 1;
+    else high = middle - 1;
+  }
+  return -1;
 }
 
 function growTo(table: WebAssembly.Table, length: number): void {

@@ -25,7 +25,7 @@ import {
 import {
   type ForkReplayEvent,
   ForkReplayEventJournal,
-  type ForkResumeTarget,
+  type ForkResumeSource,
   ForkResumeTable,
 } from "./fork-replay-events";
 import {
@@ -200,7 +200,7 @@ export class ForkProcessContinuationCoordinator {
 
   registerActivation(
     registration: ForkActivationRegistration,
-    resumeTargets: readonly ForkResumeTarget[],
+    resumeSource: ForkResumeSource,
   ): void {
     this.requireIdle("register a module activation");
     const binding = this.prepared.get(registration.activationId);
@@ -213,7 +213,7 @@ export class ForkProcessContinuationCoordinator {
     try {
       this.resumeTable.registerActivation(
         registration.activationId,
-        resumeTargets,
+        resumeSource,
         moduleResumeTable(registration.instance),
       );
     } catch (error) {
