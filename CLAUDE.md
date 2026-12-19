@@ -391,6 +391,8 @@ Keep prose plain and descriptions short. Do not hard-wrap PR prose. Wrap
 commit bodies at 72 columns except tables, code, generated text and URLs.
 Preserve human contributor authorship when rewriting history and verify it
 before force-pushing. Never credit AI tools in commits or PR descriptions.
+Title issues `Area: Problem` and say what is wrong, what it compromises and
+how it is known, ideally with a reproduction (the guide's Issues section).
 
 Update authoritative reference docs for changed behavior. Do not promise
 support without implementation and evidence, or duplicate long policies

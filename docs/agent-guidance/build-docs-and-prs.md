@@ -333,6 +333,44 @@ and architecture reflections; keep dated investigation reports as evidence.
 Historical results must not be presented as current readiness. See
 [architecture reflections](../architecture-reflections.md).
 
+### Issues
+
+An issue explains a problem in Kandelo to someone who has not followed the
+work, so they can judge it and pick it up. Bring the same purpose-first
+clarity as a PR description; it does not need the same headings. Write it
+in whatever shape reads best, in plain prose.
+
+**Title.** Use `Area: Problem`, with the area prefixes above. Name what is
+wrong or missing in terms of what it breaks, for example
+`WebKit: A killed compute-bound process keeps its Worker running`, not a
+task such as "Investigate Worker teardown".
+
+Make sure the body covers:
+
+- **The problem.** What happens, under which conditions, and for whom: the
+  host, engine or browser version, the program or workload, and how often.
+- **What it compromises.** The capability, guarantee, or user outcome it
+  breaks or puts at risk: a crash, a hang, a wrong result, lost data, a
+  resource leak, a performance or POSIX gap. Say which platform contract it
+  touches.
+- **How it is known.** The evidence: what was observed or measured, and
+  what is established versus suspected or inferred. A reproducible test
+  case is the most useful thing an issue can carry: a failing test, a
+  command, or a standalone page or script, with its expected and actual
+  result. Say when no reproduction exists yet.
+- **Ideas for an approach**, optionally. Name directions and their
+  tradeoffs, and say that none is implemented when that is so.
+
+The plain-language rules above apply. As in PR descriptions, do not
+hard-wrap prose, never credit AI tools, and write role names and code such
+as `@types/node` in backticks so they do not notify anyone. Link the
+evidence: registry entries, docs, and related PRs or issues. Put file paths
+in plain text, or as GitHub URLs pinned to a commit in `develop` or `main`.
+For a runtime defect outside Kandelo, the
+[runtime workaround registry](../../tests/runtime-workarounds/README.md)
+decides who may report it upstream; a Kandelo issue may describe the
+defect and link the registry entry.
+
 ### Commit Messages
 
 Commit messages follow the same rules: simple, clear, and plain. The subject
