@@ -2714,7 +2714,11 @@ pub mod abi {
     ///     (`kernel_syscall_submit_module32_ptr` and `_len`), which the host
     ///     instantiates on each program's memory to supply its
     ///     `kandelo.syscall-submit.v1` import.
-    pub const HOST_ADAPTER_VERSION: u32 = 61;
+    /// 62: the in-thread kernel's lock waits are bounded and import the
+    ///     host's heap safepoint (`host_heap_safepoint`), and the kernel
+    ///     Worker takes the kernel lock blocking: `kernel_direct_bkl_try_enter`
+    ///     is gone.
+    pub const HOST_ADAPTER_VERSION: u32 = 62;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;

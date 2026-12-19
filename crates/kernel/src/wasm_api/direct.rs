@@ -25,9 +25,71 @@
 use super::*;
 use core::cell::Cell;
 use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-use crate::kernel_sync::{KernelLock, WakeWord, WasmFutex, DEFAULT_SPINS};
+use crate::kernel_sync::{Futex, KernelLock, WakeWord, WasmFutex, DEFAULT_SPINS};
 use runtime_core::sleepq::{self, WaitChannel};
 use wasm_posix_shared::{channel, Syscall};
+
+#[link(wasm_import_module = "env")]
+unsafe extern "C" {
+    /// [RUNTIME-WORKAROUND: JSC-BLOCKED-WAIT-GC-STARVATION] The host's heap
+    /// safepoint, as the syscall submit module imports it: allocate from
+    /// JavaScript so a garbage collection this thread's VM began can finish,
+    /// and return the next wait bound in nanoseconds, or a value <= 0 when
+    /// the engine needs none. See docs/browser-support.md, "JavaScriptCore
+    /// garbage collection and blocked workers".
+    fn host_heap_safepoint() -> i64;
+}
+
+/// The futex every kernel-lock and wake-word wait uses: `WasmFutex`, with
+/// each wait bounded the way the syscall submit module bounds a channel wait.
+///
+/// A thread sleeping in a direct syscall (a pipe read, a futex wait, a
+/// contended kernel lock) waits here, inside Wasm, without returning to
+/// JavaScript. On JavaScriptCore that can keep a garbage collection its VM
+/// began from finishing, and pin the engine's shared GC helper threads
+/// ([RUNTIME-WORKAROUND: JSC-BLOCKED-WAIT-GC-STARVATION]). So the first wait
+/// is bounded; when it expires the thread calls the heap safepoint, which
+/// returns the next bound, or a non-positive value on engines that need no
+/// safepoints, after which it waits without a bound. No wait here holds the
+/// kernel lock: a sleeper releases it first, and a contender does not hold
+/// it yet.
+pub struct KernelFutex;
+
+const WAIT_TIMED_OUT: i32 = 2;
+
+impl Futex for KernelFutex {
+    fn wait(word: &AtomicU32, expected: u32) {
+        let mut bound = wasm_posix_shared::syscall_submit::FIRST_BOUND_NS;
+        while word.load(Ordering::SeqCst) == expected {
+            // SAFETY: `word` is a live, aligned u32 in shared linear memory.
+            let answer = unsafe {
+                core::arch::wasm32::memory_atomic_wait32(
+                    word as *const AtomicU32 as *mut i32,
+                    expected as i32,
+                    bound,
+                )
+            };
+            if answer != WAIT_TIMED_OUT {
+                return;
+            }
+            // SAFETY: a host import with no preconditions.
+            let next = unsafe { host_heap_safepoint() };
+            bound = if next > 0 { next } else { -1 };
+        }
+    }
+
+    fn wake(word: &AtomicU32, count: u32) {
+        WasmFutex::wake(word, count);
+    }
+
+    fn relax() {
+        WasmFutex::relax();
+    }
+
+    fn abort() -> ! {
+        WasmFutex::abort()
+    }
+}
 
 /// The big kernel lock. Lives in kernel memory, so every instance shares it.
 pub(super) static BKL: KernelLock = KernelLock::new();
@@ -227,7 +289,7 @@ impl Bkl {
     fn acquire() -> Self {
         let id = me();
         lock_order::acquire(lock_order::BKL_CLASS);
-        BKL.acquire::<WasmFutex>(id, DEFAULT_SPINS);
+        BKL.acquire::<KernelFutex>(id, DEFAULT_SPINS);
         if BKL.depth() == 1 {
             if let Some(t) = current_thread() {
                 BKL_HOLDER.store(t.owner, Ordering::Release);
@@ -242,7 +304,7 @@ impl Drop for Bkl {
         if BKL.depth() == 1 {
             BKL_HOLDER.store(0, Ordering::Release);
         }
-        BKL.release::<WasmFutex>(self.0);
+        BKL.release::<KernelFutex>(self.0);
         lock_order::release(lock_order::BKL_CLASS);
     }
 }
@@ -310,7 +372,7 @@ pub extern "C" fn kernel_direct_self_attach(
 ) -> usize {
     use alloc::alloc::{alloc_zeroed, Layout};
     lock_order::acquire(lock_order::BKL_CLASS);
-    BKL.acquire::<WasmFutex>(BOOT_OWNER, DEFAULT_SPINS);
+    BKL.acquire::<KernelFutex>(BOOT_OWNER, DEFAULT_SPINS);
     BKL_HOLDER.store(owner, Ordering::Release);
     let desc = (|| {
         let table = unsafe { &*PROCESS_TABLE.0.get() };
@@ -359,7 +421,7 @@ pub extern "C" fn kernel_direct_self_attach(
     })()
     .unwrap_or(0);
     BKL_HOLDER.store(0, Ordering::Release);
-    BKL.release::<WasmFutex>(BOOT_OWNER);
+    BKL.release::<KernelFutex>(BOOT_OWNER);
     lock_order::release(lock_order::BKL_CLASS);
     desc
 }
@@ -464,7 +526,7 @@ pub extern "C" fn kernel_direct_release_owner(owner: u32) -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_direct_bkl_enter() {
     lock_order::acquire(lock_order::BKL_CLASS);
-    BKL.acquire::<WasmFutex>(me(), DEFAULT_SPINS);
+    BKL.acquire::<KernelFutex>(me(), DEFAULT_SPINS);
     if BKL.depth() == 1 {
         if let Some(t) = current_thread() {
             BKL_HOLDER.store(t.owner, Ordering::Release);
@@ -478,7 +540,7 @@ pub extern "C" fn kernel_direct_bkl_exit() {
     if BKL.depth() == 1 {
         BKL_HOLDER.store(0, Ordering::Release);
     }
-    BKL.release::<WasmFutex>(me());
+    BKL.release::<KernelFutex>(me());
     lock_order::release(lock_order::BKL_CLASS);
 }
 
@@ -502,7 +564,7 @@ pub extern "C" fn kernel_direct_poison_if_held(booting: u32) -> u32 {
         None => booting != 0 && BKL.held_by(BOOT_OWNER),
     };
     if held {
-        BKL.poison::<WasmFutex>();
+        BKL.poison::<KernelFutex>();
     }
     held as u32
 }
@@ -522,7 +584,7 @@ pub extern "C" fn kernel_direct_lock_holder() -> u32 {
 pub extern "C" fn kernel_direct_poison_if_holder(owner: u32) -> u32 {
     let held = owner != 0 && BKL_HOLDER.load(Ordering::Acquire) == owner && BKL.owner() != 0;
     if held {
-        BKL.poison::<WasmFutex>();
+        BKL.poison::<KernelFutex>();
     }
     held as u32
 }
@@ -572,7 +634,7 @@ pub extern "C" fn kernel_direct_cancel_task(pid: u32, tid: u32) {
         let thread = unsafe { &*(desc as *const DirectThread) };
         if thread.pid.get() == pid && thread.tid.get() == tid {
             thread.cancel_requested.store(1, Ordering::Relaxed);
-            thread.wake.wake::<WasmFutex>();
+            thread.wake.wake::<KernelFutex>();
         }
     }
 }
@@ -929,7 +991,7 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
             Outcome::Done => break,
             Outcome::Sleep => {
                 BKL_HOLDER.store(0, Ordering::Release);
-                BKL.sleep_on::<WasmFutex>(bkl.0, &t.wake, DEFAULT_SPINS);
+                BKL.sleep_on::<KernelFutex>(bkl.0, &t.wake, DEFAULT_SPINS);
                 BKL_HOLDER.store(t.owner, Ordering::Release);
                 sleepq::unregister(&t.wake);
                 step.woke = true;

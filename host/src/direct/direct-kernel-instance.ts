@@ -18,6 +18,7 @@
 import type { DirectKernelAttachment, DirectKernelPreparation } from "../kernel-worker";
 import { DIRECT_DONE, DIRECT_FALLBACK } from "../generated/abi";
 import { noteKernelMemoryInstance } from "../wasm-instance-retention";
+import { createHeapSafepointImport } from "../heap-safepoint";
 
 /**
  * bridge32.wat in this directory, assembled. It imports the kernel memory
@@ -291,6 +292,10 @@ function instantiateKernel(source: DirectKernelPreparation): KernelInstance {
       return count;
     },
     host_kernel_wake: () => unsupported("host_kernel_wake"),
+    // [RUNTIME-WORKAROUND: JSC-BLOCKED-WAIT-GC-STARVATION] A thread asleep in
+    // a direct syscall waits inside this instance; its bounded wait calls the
+    // Worker's heap safepoint, as the submit module's channel wait does.
+    host_heap_safepoint: createHeapSafepointImport(),
   };
   const envImports: Record<string, WebAssembly.ImportValue> = {};
   for (const imp of imports) {

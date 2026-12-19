@@ -171,7 +171,13 @@ descriptor, sleeps in the kernel rather than falling back:
    the blocking-retry token (the authority the host takes for a parked channel
    request), registers the thread on the pipe's wait channel in `sleepq`, arms
    its wake word, and releases the lock.
-2. It sleeps on the wake word with `memory.atomic.wait32`.
+2. It sleeps on the wake word with `memory.atomic.wait32`. Every wait on the
+   wake word or the lock word goes through `KernelFutex`, which bounds it as
+   the submit module bounds a channel wait: on JavaScriptCore a thread
+   blocked in Wasm calls the host's heap safepoint (`host_heap_safepoint`)
+   every 100 ms, so a garbage collection its VM began can finish
+   ([`JSC-BLOCKED-WAIT-GC-STARVATION`](../tests/runtime-workarounds/JSC-BLOCKED-WAIT-GC-STARVATION/entry.md),
+   suspected). Other engines answer the first timeout with an unbounded wait.
 3. Every pipe readiness change already pushes a wake record through
    `wakeup::push`; that now also wakes matching sleepers. Generating any
    signal wakes every sleeper in the machine, and each re-checks its own
