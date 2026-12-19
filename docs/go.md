@@ -219,7 +219,10 @@ thread startup and retirement, file I/O, loopback TCP, subprocess execution,
 delivery. The matrix checks `GOMAXPROCS` values of `1`, `2`, and
 `4`, a budgeted host default, `runtime.NumCPU` against the host's processor
 count, and scheduler and GC progress during a
-call-free loop at `1`.
+call-free loop at `1`. The Node test also runs the probe on a `direct-entry`
+kernel and checks that its eligible syscalls ran in its own Workers: the Go
+runtime submits system calls through `kandelo.syscall-submit.v1`, as libc
+does (see [program extensions](program-extensions.md#syscall-submit-version-1)).
 From the repository root in the SDK shell, prepare the browser products
 and run the same executable on all four hosts:
 
