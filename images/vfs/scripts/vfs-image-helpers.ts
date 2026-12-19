@@ -27,15 +27,12 @@ import {
 export {
   writeVfsFile,
   writeVfsBinary,
-  ensureDir,
   ensureDirRecursive,
-  symlink,
 } from "../../../host/src/vfs/image-helpers";
 
 import {
   writeVfsBinary,
   ensureDirRecursive,
-  symlink,
 } from "../../../host/src/vfs/image-helpers";
 
 export interface WalkOptions {
@@ -534,30 +531,4 @@ export async function saveImage(
   console.log(`VFS image: ${rawMB} MB raw → ${compMB} MB zstd (${ratio}%)`);
   console.log(`Written to: ${outFile}`);
   return serialized.bytes;
-}
-
-/**
- * The paths every Kandelo image binds to bash. `/bin/sh` is what system(),
- * popen(), a `#!/bin/sh` script and a POSIX-conforming program exec, so it
- * must resolve to the same shell in every reference image; bash honors POSIX
- * mode when invoked as `sh`. A per-builder copy of this list is how three
- * images drifted to dash while the rootfs and the shell image used bash.
- */
-export const BASH_SHELL_PATHS = ["/bin/sh"] as const;
-
-/**
- * Install the essential shell at /bin/bash and bind /bin/sh to it.
- *
- * An image may still ship other shells (dash, for one) as ordinary commands at
- * their own names; none of them may claim /bin/sh.
- */
-export function installBashAsPosixShell(
-  fs: VfsImageFilesystem,
-  bash: Uint8Array,
-): void {
-  if (bash.byteLength === 0) {
-    throw new Error("installBashAsPosixShell: bash.wasm is empty");
-  }
-  writeVfsBinary(fs, "/bin/bash", bash);
-  for (const path of BASH_SHELL_PATHS) symlink(fs, "/bin/bash", path);
 }

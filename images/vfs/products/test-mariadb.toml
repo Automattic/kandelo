@@ -43,7 +43,7 @@ source_roles = ["system-tables", "test-suite"]
 role = "runtime"
 materialization = "embedded"
 
-# bash is /bin/sh in every Kandelo image (see installBashAsPosixShell).
+# bash is /bin/sh: the image manifest links /bin/sh to /bin/bash.
 [[software.package]]
 name = "bash"
 outputs = ["bash"]

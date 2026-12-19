@@ -14,16 +14,54 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import {
-  copyWordPressCoreSource,
-  materializeWordPressSqlitePlugin,
   resolveWordPressCoreSource,
   resolveWordPressSqlitePluginSource,
-  WORDPRESS_CORE_GUEST_PATH,
-  WORDPRESS_SQLITE_PLUGIN_GUEST_PATH,
 } from "../../images/vfs/scripts/wordpress-source-layout";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
+import { prepareProgramIndexChecker } from "../src/binary-resolver";
 
 const O_RDONLY = 0;
+const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
+const WORDPRESS_SOURCE_MANIFEST = join(
+  repoRoot,
+  "images/vfs/manifests/products/wordpress-source.kandelo-manifest",
+);
+const WORDPRESS_CORE_GUEST_PATH = "/srv/www/html";
+const WORDPRESS_SQLITE_PLUGIN_GUEST_PATH =
+  `${WORDPRESS_CORE_GUEST_PATH}/wp-content/plugins/sqlite-database-integration`;
+
+/**
+ * Bind a staged source tree to one section of the WordPress source fragment
+ * and build it with the Rust image builder, as the WordPress and LAMP
+ * recipes do. Returns the image, or the builder's error.
+ */
+function buildSourceSection(
+  section: "core" | "sqlite",
+  artifact: string,
+  root: string,
+): KandeloImageFs | string {
+  const scratch = mkdtempSync(join(tmpdir(), "wordpress-source-image-"));
+  try {
+    const empty = join(scratch, "empty");
+    mkdirSync(empty);
+    const output = join(scratch, "source.kandelo-disk");
+    const result = spawnSync(prepareProgramIndexChecker(repoRoot), [
+      "vfs-image", "build", `${WORDPRESS_SOURCE_MANIFEST}#${section}`, empty,
+      "--standalone-product", "--artifact", `${artifact}=${root}`, "-o", output,
+    ], { encoding: "utf8" });
+    if (result.status !== 0) return result.stderr;
+    const fs = KandeloImageFs.create();
+    fs.loadImage(new Uint8Array(readFileSync(output)));
+    return fs;
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+function built(image: KandeloImageFs | string): KandeloImageFs {
+  if (typeof image === "string") throw new Error(image);
+  return image;
+}
 
 function readFile(fs: KandeloImageFs, path: string): string {
   const size = fs.stat(path).size;
@@ -139,9 +177,8 @@ describe("WordPress product source layout", () => {
         pluginRoot,
         join(plugins, "sqlite-database-integration"),
       );
-      const fs = KandeloImageFs.create();
+      const fs = built(buildSourceSection("core", "wordpress-source", root));
 
-      expect(copyWordPressCoreSource(fs, root)).toBe(2);
       expect(readFile(fs, `${WORDPRESS_CORE_GUEST_PATH}/index.php`)).toBe(
         "core",
       );
@@ -176,12 +213,8 @@ describe("WordPress product source layout", () => {
         "index.php",
         join(plugins, "sqlite-database-integration-copy"),
       );
-      const fs = KandeloImageFs.create();
-
-      expect(() => copyWordPressCoreSource(fs, root)).toThrow(
-        new RegExp(
-          "VFS image source symlink requires preserveSymlinks or an explicit exclude",
-        ),
+      expect(buildSourceSection("core", "wordpress-source", root)).toMatch(
+        /unsupported staged tree entry .*sqlite-database-integration-copy/,
       );
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -195,9 +228,8 @@ describe("WordPress product source layout", () => {
       writeFileSync(join(source, "load.php"), "plugin loader");
       writeFileSync(join(source, "includes", "driver.php"), "driver");
       writeFileSync(join(source, "build-state.db"), "excluded state");
-      const fs = KandeloImageFs.create();
+      const fs = built(buildSourceSection("sqlite", "sqlite-source", source));
 
-      expect(materializeWordPressSqlitePlugin(fs, source)).toBe(2);
       expect(readFile(
         fs,
         `${WORDPRESS_SQLITE_PLUGIN_GUEST_PATH}/load.php`,
@@ -219,12 +251,8 @@ describe("WordPress product source layout", () => {
     try {
       writeFileSync(join(source, "load.php"), "plugin loader");
       symlinkSync("load.php", join(source, "unexpected-alias.php"));
-      const fs = KandeloImageFs.create();
-
-      expect(() => materializeWordPressSqlitePlugin(fs, source)).toThrow(
-        new RegExp(
-          "VFS image source symlink requires preserveSymlinks or an explicit exclude",
-        ),
+      expect(buildSourceSection("sqlite", "sqlite-source", source)).toMatch(
+        /unsupported staged tree entry .*unexpected-alias\.php/,
       );
     } finally {
       rmSync(source, { recursive: true, force: true });
