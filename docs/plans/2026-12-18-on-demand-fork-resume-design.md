@@ -259,6 +259,22 @@ call, so those boundaries need nothing special. `dlclose` drops the cached
 continuations of the closed module. A library that cannot fork is refused
 under the `traced-entries` contract, as today.
 
+### Grouped variants
+
+A package's grouped (shared-memory) variant is translated from its
+instrumented executable after instrumentation: every body is rewritten so
+memory accesses go through the group's address translation, and defined
+function indices shift past the translator's growth import. Generated
+resume code is not part of the program, so translation cannot rewrite it.
+It therefore addresses memory only through three accessors the
+instrumenter adds to the program (load i32, load i64, copy), which the
+resume map names; in a grouped variant they are translated like any other
+function. The translator carries the resume map through, moving its body
+ranges, offsets and function indices, refills the functions table with
+every output function and exports the globals it adds. The generator and
+host need no knowledge of groups. Found by the phase 3 gate, when the
+first on-demand bash's grouped variant could not fork (2026-12-19).
+
 ### Host surface
 
 On the JavaScript hosts each process worker loads the generator as a Wasm

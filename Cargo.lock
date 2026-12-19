@@ -1601,6 +1601,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "fork-instrument",
+ "fork-resume",
  "serde_json",
  "sha2",
  "tempfile",

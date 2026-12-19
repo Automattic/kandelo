@@ -29,4 +29,14 @@ test("bash forks subshells and substitutions from its login terminal", async ({ 
     'if [ "$got" = "$expected" ]; then echo bash-fork-ok; else printf "%s\\n" "$got"; exit 1; fi',
   ].join("\n");
   await runTerminalCommand(page, check, "bash-fork-ok", 240_000);
+  // The same cases in a memory group of their own, as a user starts one:
+  // the group runs the image's shared-memory variant of bash. The recursive
+  // substitution holds about ten shells at once, more than the utility's
+  // default 64 MiB budget fits (it then fails with ENOMEM, as it should).
+  await runTerminalCommand(page, [
+    "cat > /tmp/bash-fork-check.sh <<'KANDELO_CHECK'",
+    check,
+    "KANDELO_CHECK",
+    "kandelo-memgroup --new --memory 512M -- /bin/bash /tmp/bash-fork-check.sh",
+  ].join("\n"), "bash-fork-ok", 240_000);
 });

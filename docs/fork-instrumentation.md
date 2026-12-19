@@ -2147,9 +2147,24 @@ capability bit
 `WPK_FORK_CAP_ON_DEMAND_RESUME` and a `kandelo.wpk_fork.resume_map` section
 that tells `crates/fork-resume` how to generate the code that resumes saved
 frames, and it exports every global, table, memory and tag by index plus
-`__wpk_fork_resume_functions`, a table of every function. The resume map
+`__wpk_fork_resume_functions`, a table of every function. It also adds three
+memory accessors (load i32, load i64 and copy), which the resume map names.
+Generated code reaches program memory only through them and the bodies it
+copies, never with loads or stores of its own. The resume map
 names exact offsets in the instrumented code, so the mode runs no
-post-optimizer and refuses any `--post-optimize` level other than `none`. It
+post-optimizer and refuses any `--post-optimize` level other than `none`.
+
+Shared-memory translation (`wasm32posix-shared-memory`, which derives a
+package's grouped variant from the instrumented executable) rewrites every
+body, shifts defined function indices past its growth import and appends
+functions. It records where each source instruction lands and writes the
+resume map again for its output. It also refills `__wpk_fork_resume_functions`
+with every output function and exports the globals it adds under the resume
+export names. It rewrites the accessors' memory accesses like any other
+source code, so generated code in a grouped process addresses memory through
+the group's translation without either the generator or the host knowing
+about groups (`crates/shared-memory-instrument/src/resume.rs`). On-demand
+side modules are not translated yet. It
 does not yet support the SDK's guest-local continuations, fork sinks or
 legacy exception handling on the fork path, and a frame-storage failure
 traps.

@@ -1152,7 +1152,9 @@ this interface must also:
 - carry the on-demand bit `WPK_FORK_CAP_ON_DEMAND_RESUME` in its
   `kandelo.wpk_fork.capabilities` section, which no other program may claim;
 - carry exactly one `kandelo.wpk_fork.resume_map` section, in the format
-  `WPK_FORK_RESUME_MAP_VERSION` describes in `crates/program-abi`;
+  `WPK_FORK_RESUME_MAP_VERSION` describes in `crates/program-abi`. It names
+  the program's three memory accessors, through which the generated code
+  reaches program memory;
 - export one 32-bit funcref table, `__wpk_fork_resume_functions`, holding
   every function the generated code may call;
 - have one 32-bit process memory. Version 1 is not defined for memory64.

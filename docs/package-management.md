@@ -1032,7 +1032,10 @@ fork_instrumentation = "disabled"
 The recipe produces `probe.wasm`. Before publication, the normal resolver invokes
 `wasm32posix-shared-memory` and creates a deterministic ZIP containing executable
 `program.wasm`. The derived output must disable ordinary fork instrumentation
-because translation consumes the already instrumented source. Chained outputs,
+because translation consumes the already instrumented source. A source that
+resumes forks on demand (`resume = "on-demand"`) is translated with its fork
+resume map, so its grouped variant resumes on demand too
+([fork instrumentation](fork-instrumentation.md#on-demand-resume-in-development)). Chained outputs,
 side modules, stale ABI contracts and unsupported architectures are rejected;
 this setting currently supports SDK memory32 executables only. The source remains
 ordinary and is never rewritten. Adding an output follows the existing
