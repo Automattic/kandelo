@@ -217,6 +217,12 @@ export interface CentralizedThreadInitMessage {
    * width. Grouped address spaces submit in JavaScript and leave them unused.
    */
   syscallSubmit: SyscallSubmitModules;
+  /**
+   * The kernel's compiled fork resume generator. A pthread of an on-demand
+   * fork program that forks resumes through it, as the process's main
+   * Worker does; other threads leave it unused.
+   */
+  forkResume: WebAssembly.Module;
   /** Per-thread startup arbitration when its process exits during loading. */
   startupPermit?: Int32Array;
   programBytes: ProgramBytes;

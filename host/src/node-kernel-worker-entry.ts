@@ -3992,6 +3992,7 @@ async function handleClone(
   const threadInitData: CentralizedThreadInitMessage = {
     type: "centralized_thread_init",
     syscallSubmit: kernelWorker.syscallSubmitModules(),
+    forkResume: kernelWorker.forkResumeModule(),
     realtimeClock: kernelWorker.getWorkerRealtimeClock(),
     pid,
     tid,

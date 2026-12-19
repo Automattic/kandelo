@@ -3,10 +3,10 @@
  * fork, built with `wasm-fork-instrument --resume on-demand`, run through
  * the kernel's resume generator instead of in-body replay.
  *
- * The fixtures are fork-instrument-coverage's P-* cases that fork from the
- * main thread (a child and its parent resuming, a fork from inside generated
- * code, a deep continuation) and a fork the kernel refuses after the frames
- * were saved. P-11's frame-storage failure is not here: in on-demand mode it
+ * The fixtures are fork-instrument-coverage's P-* cases (a child and its
+ * parent resuming, a fork from inside generated code, a deep continuation,
+ * a fork from a pthread and from its cleanup handler), a pthread-forked child returning from its start
+ * routine, and a fork the kernel refuses after the frames were saved. P-11's frame-storage failure is not here: in on-demand mode it
  * traps until phase 4 adds its landing.
  * See docs/plans/2026-12-18-on-demand-fork-resume-design.md, phase 3.
  */
@@ -53,6 +53,21 @@ const cases: readonly Case[] = [
     name: "P-10 a deep linked continuation",
     source: "p_10_deep_linked_continuation.c",
     contains: ["PRE_DEEP_FORK", "DEEP_CHILD: ok", "DEEP_PARENT: child=", "PASS: P-10"],
+  },
+  {
+    name: "P-06 fork from a pthread",
+    source: "p_06_fork_from_thread.c",
+    contains: ["THREAD_STARTED", "PRE_FORK_THREAD", "CHILD_THREAD: ok", "PARENT_THREAD: child=", "PASS: P-06"],
+  },
+  {
+    name: "K-03 fork from a pthread cleanup handler",
+    source: "k_03_fork_in_pthread_cleanup.c",
+    contains: ["THREAD_STARTED", "IN_CLEANUP arg=42", "PRE_FORK", "CHILD: ok", "PASS: K-03"],
+  },
+  {
+    name: "a child forked from a pthread returns from its start routine",
+    source: new URL("./fixtures/fork-thread-return.c", import.meta.url),
+    contains: ["CHILD_THREAD: saved=42", "PARENT_THREAD: saved=42", "PASS"],
   },
   {
     name: "a fork the kernel refuses resumes the parent with errno",

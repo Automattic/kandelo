@@ -176,7 +176,7 @@ import {
   type ForkBorrowedReplayWorkspaceRequirements,
 } from "./fork-process-continuation";
 import { forkResumeSourceFromInstance } from "./fork-resume-catalog";
-import { ForkResumeCode, ForkResumeGenerator, resumeOnDemand } from "./fork-on-demand-resume";
+import { ForkResumeCode, ForkResumeGenerator, resumeOnDemand, type ForkResumeFrame } from "./fork-on-demand-resume";
 import {
   ForkExternrefTokenCache,
   ForkExternrefTokenRecipeProvider,
@@ -402,6 +402,54 @@ function clearDeferredSignalDelivery(
   channelOffset: number,
 ): void {
   view.setUint32(channelOffset + CH_REQUEST_FLAGS, 0, true);
+}
+
+/**
+ * Resume an on-demand fork program's saved stack in this Worker, from the
+ * process's main entry or a pthread's start function alike: take the frames,
+ * map the frame array the continuations read through `channelOffset`, and run
+ * the generated code. `fork` is the leaf, the fork import replay would have
+ * reached; the frame array is released before it runs, since every
+ * continuation has read its payload by then. Returns what the outermost
+ * frame's function returns.
+ */
+function resumeOnDemandInWorker(options: {
+  readonly label: string;
+  readonly code: ForkResumeCode;
+  readonly continuation: { takeOnDemandFrames(): ForkResumeFrame[] };
+  readonly program: WebAssembly.Instance;
+  readonly memory: ProcessMemorySource;
+  readonly channelOffset: number;
+  readonly groupedWait32?: GroupedWorkerWait32;
+  readonly fork: () => unknown;
+}): unknown {
+  const { label, memory, channelOffset, groupedWait32 } = options;
+  const frames = options.continuation.takeOnDemandFrames();
+  const size = Math.ceil((frames.length * 4) / WASM_PAGE_SIZE) * WASM_PAGE_SIZE;
+  const frameArray = continuationMmap(memory, channelOffset, size, `${label} frames`, groupedWait32);
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    continuationMunmap(memory, channelOffset, frameArray, size, `${label} frames`, groupedWait32);
+  };
+  try {
+    return resumeOnDemand({
+      label,
+      code: options.code,
+      program: options.program,
+      memory,
+      frames,
+      frameArray,
+      leaf: () => {
+        release();
+        return options.fork();
+      },
+    });
+  } finally {
+    // A failure before the leaf, such as a generator error.
+    release();
+  }
 }
 
 function continuationMmap(
@@ -5007,17 +5055,11 @@ export async function centralizedWorkerMain(
         const sinkSignature = replayRoot && replayRoot.activationId === 0
           ? forkBoundaries.get(replayRoot.functionOrdinal)
           : undefined;
-        if (
-          resumesOnDemand
-          && (sinkSignature !== undefined
-            || (initData.isForkChild && initData.forkChildThreadFnPtr != null))
-        ) {
-          // Resuming from a sink or a thread's entry needs generated code
-          // rooted there; on-demand resume supports main-thread stacks only.
+        if (resumesOnDemand && sinkSignature !== undefined) {
+          // Resuming from a sink needs the sink's landing (phase 4 of the
+          // on-demand design); until then a sink-rooted child fails loudly.
           throw new Error(
-            `pid=${pid}: on-demand fork resume of a ` +
-              `${sinkSignature !== undefined ? "sink-rooted" : "fork-from-thread"} ` +
-              "child is not supported",
+            `pid=${pid}: on-demand fork resume of a sink-rooted child is not supported`,
           );
         }
         if (sinkSignature !== undefined) {
@@ -5047,7 +5089,7 @@ export async function centralizedWorkerMain(
                 "above it were never captured",
             );
           };
-        } else if (initData.isForkChild && initData.forkChildThreadFnPtr != null) {
+        } else if (initData.isForkChild && initData.forkChildThreadFnPtr != null && !resumesOnDemand) {
           const fnIdx = initData.forkChildThreadFnPtr;
           const childArgPtr = initData.forkChildThreadArgPtr ?? 0;
           const threadArg = ptrWidth === 8 ? BigInt(childArgPtr) : childArgPtr;
@@ -5074,7 +5116,14 @@ export async function centralizedWorkerMain(
           if (ptrWidth !== 4) {
             throw new Error(`pid=${pid}: on-demand fork resume requires memory32`);
           }
-          lexicalEntry = start;
+          // A child forked from a pthread resumes the same way: its outermost
+          // saved frame is the thread's start function instead of the main
+          // entry, and its return ends the process as replay's does.
+          lexicalEntry = initData.isForkChild && initData.forkChildThreadFnPtr != null
+            ? () => {
+                throw new Error("Fork-from-thread child entered lexical thread path");
+              }
+            : start;
           // The parent resumes here after each of its forks, so the
           // compiled modules, and the generator loaded at the first miss,
           // are kept for this program's life in the Worker. It starts with
@@ -5100,40 +5149,16 @@ export async function centralizedWorkerMain(
             },
           );
           replayEntry = () => {
-            const frames = processContinuation.takeOnDemandFrames();
-            const label = `pid=${pid}: fork resume`;
-            const size = Math.ceil((frames.length * 4) / WASM_PAGE_SIZE) * WASM_PAGE_SIZE;
-            const frameArray = continuationMmap(
+            resumeOnDemandInWorker({
+              label: `pid=${pid}: fork resume`,
+              code,
+              continuation: processContinuation,
+              program: instance,
               memory,
               channelOffset,
-              size,
-              `${label} frames`,
-              grouped?.wait32,
-            );
-            let released = false;
-            const release = () => {
-              if (released) return;
-              released = true;
-              continuationMunmap(memory, channelOffset, frameArray, size, `${label} frames`, grouped?.wait32);
-            };
-            try {
-              resumeOnDemand({
-                label,
-                code,
-                program: instance,
-                memory,
-                frames,
-                frameArray,
-                leaf: () => {
-                  // Every continuation has read its payload by now.
-                  release();
-                  return kernelImports.kernel_fork(Number(forkMode));
-                },
-              });
-            } finally {
-              // A failure before the leaf, such as a generator error.
-              release();
-            }
+              groupedWait32: grouped?.wait32,
+              fork: () => kernelImports.kernel_fork(Number(forkMode)),
+            });
           };
         } else {
           lexicalEntry = start;
@@ -6361,6 +6386,7 @@ export async function centralizedThreadWorkerMain(
     grouped?.validate(module, programBytes ?? privateProgramBytes(initData.programBytes), pid, tid);
     if (grouped && ptrWidth !== 4) throw new Error("Grouped threads require memory32");
     const hasForkInstrumentation = hasCompleteForkInstrumentation(module, pid);
+    const threadResumesOnDemand = hasForkInstrumentation && forkResumesOnDemand(module);
     if (hasForkInstrumentation) {
       if (
         initData.forkHostImports === undefined ||
@@ -6504,6 +6530,7 @@ export async function centralizedThreadWorkerMain(
       threadProcessContinuation.prepareActivation({
         activationId: 0,
         continuation: threadForkContinuation,
+        resumesOnDemand: threadResumesOnDemand,
         publishProcessLaunchRoot: (address) => {
           writeForkContinuationAnchor(
             memory,
@@ -7039,6 +7066,38 @@ export async function centralizedThreadWorkerMain(
           "wpk_fork_resume_thread",
       );
     }
+    // An on-demand program's forking thread resumes through generated code
+    // rooted at its start function, as the process's main entry does. The
+    // generator reads the program's original bytes: the thread patch above
+    // blanks the constructor body, which moves every code offset after it,
+    // while function indices, which the generated code links by, are
+    // unchanged. Modules stay in this Worker: the kernel worker's cache is
+    // keyed by the main program module, which this thread-variant Worker
+    // does not run.
+    if (threadResumesOnDemand && ptrWidth !== 4) {
+      throw new Error(`pid=${pid} tid=${tid}: on-demand fork resume requires memory32`);
+    }
+    const threadResumeCode = threadResumesOnDemand
+      ? new ForkResumeCode(() => ForkResumeGenerator.load(
+          initData.forkResume,
+          module,
+          new Uint8Array(privateProgramBytes(initData.programBytes)),
+          `pid=${pid} tid=${tid}`,
+        ))
+      : undefined;
+    const resumeThreadEntry = (): number | bigint => {
+      if (threadResumeCode === undefined) return resumeThread!(fnPtr, threadArg);
+      return resumeOnDemandInWorker({
+        label: `pid=${pid} tid=${tid}: fork resume`,
+        code: threadResumeCode,
+        continuation: threadProcessContinuation!,
+        program: instance,
+        memory,
+        channelOffset,
+        groupedWait32: grouped?.wait32,
+        fork: () => kernelImports.kernel_fork(Number(forkMode)),
+      }) as number | bigint;
+    };
     if (!beginProcessWorkerExecution(startupPermit)) {
       threadExternrefTokens?.clear();
       threadHostImportRuntime?.clear();
@@ -7056,7 +7115,7 @@ export async function centralizedThreadWorkerMain(
           const raw =
             threadProcessContinuation.phaseName() === "idle"
               ? threadFn(...threadArgs)
-              : resumeThread!(fnPtr, threadArg);
+              : resumeThreadEntry();
           result = Number(raw);
         } catch (e) {
           if (isForkUnwindException(e, threadForkUnwindTag)) {

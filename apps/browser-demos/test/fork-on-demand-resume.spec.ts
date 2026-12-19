@@ -58,6 +58,21 @@ const cases: readonly Case[] = [
         : undefined,
   },
   {
+    name: "P-06 fork from a pthread",
+    source: program("p_06_fork_from_thread.c"),
+    contains: ["THREAD_STARTED", "PRE_FORK_THREAD", "CHILD_THREAD: ok", "PARENT_THREAD: child=", "PASS: P-06"],
+  },
+  {
+    name: "K-03 fork from a pthread cleanup handler",
+    source: program("k_03_fork_in_pthread_cleanup.c"),
+    contains: ["THREAD_STARTED", "IN_CLEANUP arg=42", "PRE_FORK", "CHILD: ok", "PASS: K-03"],
+  },
+  {
+    name: "a child forked from a pthread returns from its start routine",
+    source: new URL("../../../host/test/fixtures/fork-thread-return.c", import.meta.url),
+    contains: ["CHILD_THREAD: saved=42", "PARENT_THREAD: saved=42", "PASS"],
+  },
+  {
     name: "a fork the kernel refuses resumes the parent with errno",
     source: new URL("../../../host/test/fixtures/fork-refused-resume.c", import.meta.url),
     contains: ["REFUSED: ", "saved=42", "RECOVERED", "PASS"],

@@ -2182,9 +2182,14 @@ continuation. Each continuation restores the locals its function still
 reads and calls the next frame's continuation directly, so the resumed
 stack is a real chain of engine frames. The innermost calls a leaf that
 returns the fork result, in the child, in the parent and after a failed
-fork alike (`host/src/fork-on-demand-resume.ts`). The host supports main-program
-stacks on the main thread; a sink-rooted, fork-from-thread, vfork-borrowed
-or side-module stack fails loudly.
+fork alike (`host/src/fork-on-demand-resume.ts`). A pthread that forks
+resumes the same way in its own Worker, with its start function as the
+outermost frame, and so does the child, whose only thread it is: when the
+start function returns, the child exits with status 0. A thread Worker's
+generator reads the program's original bytes, because the thread variant
+blanks the constructor body and so moves every code offset after it. The
+host supports main-program stacks; a sink-rooted, vfork-borrowed or
+side-module stack fails loudly.
 
 The generator runs on a private memory whose declared maximum is 64 MiB
 plus 4 bytes per resume-map byte (about 65 MiB for bash, 67 MiB for
