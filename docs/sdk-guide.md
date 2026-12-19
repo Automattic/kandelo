@@ -1180,7 +1180,7 @@ This sets:
 - `RANLIB=wasm32posix-ranlib`
 - `NM=wasm32posix-nm`
 - `STRIP=wasm32posix-strip`
-- `--host=wasm32-unknown-kandelo`
+- `--host=wasm32-unknown-kandelo-musl`
 - `--build` (auto-detected from host system)
 
 It leaves `CFLAGS`, `CXXFLAGS` and `LDFLAGS` as you set them. As in any
@@ -1191,11 +1191,21 @@ project that doesn't use autoconf, set the level yourself, for example
 `-DCMAKE_BUILD_TYPE=Release` for CMake, `--buildtype=release` for Meson,
 or `-O2` in `CFLAGS` for a plain Makefile.
 
-The wasm64 wrapper selects `wasm64-unknown-kandelo`. For a project that
-invokes `configure` directly, `wasm32posix-configure --print-host` reports
-the same host name without running configure. Bash's normal `host_os`
-configuration supplies `$OSTYPE`. Both architectures use the Kandelo musl
-sysroot and their corresponding LLVM Wasm code-generation target.
+The wasm64 wrapper selects `wasm64-unknown-kandelo-musl`. For a project
+that invokes `configure` directly, `wasm32posix-configure --print-host`
+reports the same host name without running configure. Bash's normal
+`host_os` configuration supplies `$OSTYPE`. Both architectures use the
+Kandelo musl sysroot and their corresponding LLVM Wasm code-generation
+target.
+
+The host name gives the kernel and the C library, `kandelo-musl`, as GNU
+config names Linux systems `linux-gnu` and `linux-musl`. Autoconf and
+gnulib tell a musl C library only from a host matching `*-musl*`, so
+gnulib's musl-specific code and test expectations apply on Kandelo. A
+host case written for the kernel alone should match `*-kandelo*`.
+`config.sub` also accepts the older `wasm32-unknown-kandelo` and
+`wasm32-kandelo` spellings and writes them in full as
+`wasm32-unknown-kandelo-musl`.
 
 The package source staging helper adds Kandelo recognition to bundled
 GNU `config.guess` and `config.sub` in the private source copy. For other
@@ -1219,11 +1229,11 @@ OpenSSL selects its `linux-generic32` or `linux-generic64` build profile
 according to the selected address width.
 
 The driver replaces a caller's `--target` when it names this same target:
-the `wasm32-unknown-kandelo` host name, the `wasm32-unknown-linux-musl` and
+the `wasm32-unknown-kandelo-musl` host name and its older
+`wasm32-unknown-kandelo` spelling, the `wasm32-unknown-linux-musl` and
 `wasm32-linux-musl` musl compatibility tuples from configure scripts, and
-`wasm32-unknown-kandelo-musl` or `wasm32-kandelo-musl`, the Kandelo target name
-that the D, Swift and Zig toolchains pass when they compile C and C++ runtime
-sources. The `wasm64` spellings work the same way for `wasm64posix-cc`.
+`wasm32-kandelo-musl`, the short Kandelo target name that the D, Swift and
+Zig toolchains pass when they compile C and C++ runtime sources. The `wasm64` spellings work the same way for `wasm64posix-cc`.
 
 The wrapper also loads `sdk/config.site`. That file is authoritative for
 shared target facts that cross-compilation cannot discover reliably, including
@@ -1936,8 +1946,9 @@ page either (`packages/registry/gettext/README.md`).
 
 **Build identity.** Inside Kandelo, `uname` reports the machine `wasm32`
 or `wasm64` and the system `Kandelo`. Automake and Libtool install the
-refreshed GNU config scripts. Their `config.guess` returns `wasm32-unknown-kandelo`
-or `wasm64-unknown-kandelo`, and their `config.sub` accepts those names.
+refreshed GNU config scripts. Their `config.guess` returns
+`wasm32-unknown-kandelo-musl` or `wasm64-unknown-kandelo-musl`, and their
+`config.sub` accepts those names and the older `-unknown-kandelo` ones.
 `autoreconf -fi` updates the auxiliary scripts in a project. With the
 same build and host identity, configure runs its probes inside Kandelo.
 For a project whose host checks still require the musl compatibility

@@ -11,7 +11,7 @@ this patch when upstream recognizes the Kandelo host.
  	_host_cpu=aarch64
  	_host_alias=arm64-apple-darwin11
  	;;
-+wasm32-*-kandelo)
++wasm32-*-kandelo*)
 +	_host_os=kandelo
 +	_host_cpu=wasm32
 +	_endian=little

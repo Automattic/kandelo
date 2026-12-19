@@ -78,7 +78,7 @@ wasm64posix-TOOL, which targets wasm64.
          do nothing and exit 0: for Wasm, the linker and wasm-opt decide
          what a module keeps.
   wasm32posix-configure
-         run ./configure with --host=wasm32-unknown-kandelo
+         run ./configure with --host=wasm32-unknown-kandelo-musl
          --prefix=/usr and the arguments, with CC, CXX, AR, RANLIB and NM
          set to the SDK's tools and CONFIG_SITE to its cross-compilation
          cache (unless already set). --print-host prints the GNU host
