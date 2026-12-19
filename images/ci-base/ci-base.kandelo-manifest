@@ -69,6 +69,13 @@
 # /usr/local, so a directory the shell adds there must be declared here.
 /usr/local d 0755 1000 1000
 /usr/local/bin d 0755 1000 1000
+/usr/local/etc d 0755 1000 1000
+/usr/local/games d 0755 1000 1000
+/usr/local/include d 0755 1000 1000
 /usr/local/lib d 0755 1000 1000
+/usr/local/man d 0755 1000 1000
 /usr/local/sbin d 0755 1000 1000
 /usr/local/share d 0755 1000 1000
+/usr/local/share/man d 0755 1000 1000
+/usr/local/share/misc d 0755 1000 1000
+/usr/local/src d 0755 1000 1000
