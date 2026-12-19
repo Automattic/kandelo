@@ -49,13 +49,15 @@ capture (unchanged idea)          resume (new)
 --------------------------        -------------------------------------------
 fork import returns, state=1      host reads the committed frame chain
 transport throws unwind tag       generator: (program, resume map, frames)
-each frame's landing saves          -> continuations, cached per (fn, site)
-  locals and rethrows             host fills the resume table, calls T[0]
+each frame's landing saves          -> one module, bodies cached per (fn, site)
+  locals and rethrows             host instantiates it, calls its entry
 host owns frame storage           continuations restore locals, run peeled
                                     copies of the shipped bodies, and call
-                                    T[depth+1] where the in-flight call was
-                                  T[n] is the leaf: the fork result (0 / pid
-                                    / -errno), frame release, child gate
+                                    the next frame's continuation directly
+                                    where the in-flight call was
+                                  the innermost calls the leaf: the fork
+                                    result (0 / pid / -errno), frame
+                                    release, child gate
 ```
 
 ### Capture in the program
@@ -135,16 +137,20 @@ program bytes (or a body provider), its resume map, and the frames to resume
 as `(activation, ordinal, call index)` from outermost to innermost. Output: a
 module of continuations plus an import manifest.
 
-For frame `(F, k)` it emits one function `(param $frames i32 $depth i32)
-(result R_F)`:
+For frame `(F, k)` it emits one function `() -> R_F` that declares only the
+locals it uses:
 
-- load the payload pointer `frames[depth]` and restore every saved local
-  (scalar loads, scratch region `memory.copy`, reference decodes through the
-  program's existing reference imports);
+- restore the saved locals the rest of `F` reads from the payload whose
+  address is the frame array entry at the `cursor` global (scalar loads,
+  scratch region `memory.copy`, reference decodes through the program's
+  existing reference imports), then advance the cursor. The payload pointer
+  is re-read rather than kept in a local, which would enlarge every resumed
+  frame;
 - run a peeled copy of `F`'s shipped body that enters each construct on the
   path to call `k` (block, if arm, loop, try_table, keeping catch clauses
   and results), re-pushes the carryovers from their locals, and in place of
-  the call does `frames, depth+1, call_indirect $T (type (i32 i32) -> R)`;
+  the call calls the next frame's continuation directly. Argument code and
+  `if` conditions whose values are dropped are skipped when they are pure;
 - continue with the rest of `F`'s body unchanged, so loops run at full
   speed and the copied capture code can save the frame again with `F`'s
   original identity.
@@ -166,18 +172,24 @@ vector and decoded through the program's own helpers. Because the call is
 known when the code is generated, the per-call guards replay needed are
 gone.
 
-Continuations depend only on `(F, k)`, never on the stack shape, so the
-generator caches them per program and site. A resume needing new sites
-generates one module for the missing ones. Recursion shares one function.
+A continuation's body depends only on `(F, k)`; only its call to the next
+frame depends on the stack. The generator can therefore cache peeled bodies
+per program and site and assemble a module per stack, and the host can
+cache compiled modules by the stack's site sequence, which repeats when a
+program forks from the same place. Recursion shares one function, which
+calls itself; a site whose next frame differs by depth picks it with a
+comparison on the cursor, or a `br_table` when there are many.
 
-### The resume table and the leaf
+### Linking and the leaf
 
-The resume table `T` is a funcref table the host creates per program
-instance (each pthread has its own instance) and the program imports. For a
-stack of `n` frames the host sets `T[d]` to the continuation for frame `d`
-and `T[n]` to a leaf thunk of the innermost call's type, then calls `T[0]`.
-Continuations call through `T` only at the moment of resume; afterwards the
-code runs as ordinary calls.
+The host writes the payload pointers to a frame array in program memory,
+outermost first, and instantiates the generated module with the array's
+address (`resume.frames`), a mutable cursor global set to the same address
+(`resume.cursor`) and the leaf (`resume.leaf`), then calls the entry export
+`resume`. Because each continuation calls the next directly, the resumed
+stack is a real chain of engine frames: exceptions, a later fork's unwind
+and stack traces pass through it as through the original frames, and each
+frame is no larger than its function needs.
 
 The leaf calls one typed host import. For fork it releases the frame chain,
 and returns the result: the pid in the parent, `-errno` on failure, and 0 in
@@ -189,7 +201,7 @@ the child after it has posted its readiness and passed the commit gate
 
 | Case | Today | On demand |
 |---|---|---|
-| Child start | replay from `wpk_fork_resume_start` into `kernel_fork` | instantiate, restore module state and globals, generate, call `T[0]`; leaf returns 0 |
+| Child start | replay from `wpk_fork_resume_start` into `kernel_fork` | instantiate, restore module state and globals, generate, call the entry; leaf returns 0 |
 | Parent after fork | unwinds fully and replays | same path; leaf returns the pid |
 | `fork()` fails | abort replay (state 3) | same path; leaf returns `-errno` |
 | Frame storage fails mid-unwind | the live frame restarts its loop and replays committed frames | the landing resumes the frames below it in place and continues at `$after`; leaf returns `-ENOMEM` |
@@ -198,7 +210,7 @@ the child after it has posted its readiness and passed the commit gate
 | Fork from a pthread | child entered through `wpk_fork_resume_thread` | the thread start function is frame 0; the host treats its return as today |
 | Borrowed vfork | child replays the parent's nodes without consuming them | continuations only read payloads, so the child resumes from the parent's frames and the parent resumes later from the same frames |
 | dlopened side module | each module is an activation; the journal orders frames; resume tables are mirrored in every module | each module ships its own resume map; one generated module spans modules, importing each instance's functions and the exact globals, GOT entries, memory and table that instance was given. The child still recreates side modules at their original bases first. Cached continuations are keyed by module and dropped at `dlclose` |
-| Local continuations (Ruby and D fibers) | in-body replay inside the instance, no host | the enter transport calls a host import that prepares `T` from the record's frames (cache hit after the first switch), then `call_indirect T[0]` from Wasm, so no JavaScript frame sits on the fiber's stack |
+| Local continuations (Ruby and D fibers) | in-body replay inside the instance, no host | the enter transport calls a host import that instantiates the module for the record's frames (cache hit after the first switch) and returns its entry, then `call_ref`s it from Wasm, so no JavaScript frame sits on the fiber's stack |
 
 ### Side modules
 
@@ -212,13 +224,11 @@ A saved stack can mix frames from several instances: the main program calls
 into a library that calls back into the program before `fork` is reached.
 The frame storage imports each instance is given are distinct, so the host
 records which instance committed each frame, as the journal does today. The
-host then generates continuations per instance, one module per instance and
-cache miss, each importing that instance's functions, globals (its GOT
-entries and `__memory_base` / `__table_base` included), memory and tables.
-All of them go into the one resume table `T`: a continuation reaches the
-next frame through `call_indirect T[depth+1]`, and canonical type equality
-makes that call work across modules, so a frame in a library can resume a
-frame in the main program and the reverse.
+host then generates one module for the stack that imports each instance's
+functions, globals (its GOT entries and `__memory_base` / `__table_base`
+included), memory and tables under per-instance names. All continuations
+live in that module, so a frame in a library calls the next frame in the
+main program directly, and the reverse.
 
 The child still recreates each side module at its original memory and table
 bases before resuming, as today, because the frames hold absolute addresses
@@ -347,7 +357,7 @@ mode switch.
   measured against today's single function-wide handler (expected zero-cost
   on all engines, not yet measured).
 - Fiber switch cost for Ruby and D moves from in-instance replay to a host
-  import plus a table fill; measure on a fiber benchmark before phase 5.
+  import plus an instantiation; measure on a fiber benchmark before phase 5.
 - Dropping the post-instrumentation `wasm-opt` pass changes package sizes;
   report the net change per package (expected a large net reduction).
 - Generator memory: workers keep program bytes for generation. A later
@@ -358,21 +368,40 @@ mode switch.
   `host/src/runtime-memory-profile.ts` before packages use the mode.
 - Engine stack depth. A resumed stack runs as generated continuations, not
   the program's own frames, so the depth an engine can resume changes.
-  Measured 2026-12-18 with a one-local recursive function forking at depth
-  N (child and parent must both finish):
+  Measured 2026-12-18 in the browser host with a recursive function that
+  forks at depth N: the deepest N at which parent and child both finish,
+  found by bisection in one page, and in parentheses the same recursion
+  without fork:
 
   | Engine | Replay | On demand |
   |---|---|---|
-  | Chromium | passes 4,096 (not bounded above) | passes 3,584, fails 3,712 |
-  | Firefox | passes 4,096 | passes 4,096 |
-  | WebKit | passes 384, fails 512 | passes 896; at 1,024 the child fails |
+  | Chromium | 8,289 (11,731) | 5,739 (6,313) |
+  | Chromium, Liftoff only | 5,739 (6,313) | 5,739 (6,249) |
+  | Chromium, TurboFan only | 4,783 (5,229) | 5,739 (6,313) |
+  | Firefox | 7,014 (8,034) | 7,906 (8,034) |
+  | WebKit | 443 (1,577) | 1,073 (1,766) |
 
-  WebKit gains because the capture-only body is smaller than the replay
-  body. Chromium loses at least 12%: V8 gives the generated continuation,
-  which takes the frame array and depth as parameters and calls through
-  the resume table, a larger frame than the program's own function. Shrink
-  the continuation's frame (for example, keep the depth in a global) and
-  re-measure before the flip. Both are the documented
+  The continuations are kept as small as the program's own frames: they
+  take no parameters, declare only the locals they use, re-read the payload
+  pointer instead of holding it in a local, call the next frame directly,
+  and reach program functions through local thunks, because V8's Liftoff
+  reserves spill slots in a function that calls an import. With these, V8
+  spends no more stack per resumed frame than per replayed frame (less
+  under TurboFan), and Firefox the same.
+
+  On Chromium the on-demand limit is the parent's original descent: the
+  fork import's JavaScript overflows on top of the program's own frames.
+  With a fresh browser for every attempt both modes stop at 5,739, so a
+  first run is at par. Replay's 8,289 is warm: V8 shares compiled code
+  between the workers of a page, and the replayed function, which returns
+  normally, was tiered up and inlined into itself in earlier attempts. An
+  on-demand activation that forks never returns in the program's code (the
+  parent unwinds it and the rest runs in generated code), and V8 counts
+  tier-up at returns and loop back-edges, so the forking function stays in
+  Liftoff; each fork's generated module is also new code. Caching
+  generated modules per stack shape would let continuations tier up across
+  forks. On WebKit the resume is still the limit, at about twice the stack
+  per frame of the program's own recursion; it is not yet explained. Every
+  limit is the documented
   [engine stack depth](../browser-support.md#engine-stack-depth) boundary,
-  which P-10 (4,096 frames) crosses on WebKit in both modes and on
-  Chromium on demand.
+  which P-10 (4,096 frames) crosses on WebKit in both modes.

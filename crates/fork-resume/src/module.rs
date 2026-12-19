@@ -5,12 +5,14 @@ use alloc::{
     collections::{BTreeMap, BTreeSet},
     format,
     string::String,
+    vec,
     vec::Vec,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use wasm_encoder::{
     CodeSection, ElementSection, Elements, EntityType, ExportKind, ExportSection, Function,
-    FunctionSection, ImportSection, Instruction, Module, RefType, TableType, TypeSection,
+    FunctionSection, GlobalType, ImportSection, Instruction, Module, NameMap, NameSection,
+    TypeSection,
     reencode::{Reencode, RoundtripReencoder},
 };
 use wasm_posix_program_abi::abi;
@@ -25,19 +27,36 @@ pub struct Site {
 }
 
 impl Site {
-    /// Export name of this site's continuation.
-    pub fn export_name(self) -> String {
-        format!("c{}_{}", self.ordinal, self.call)
+    /// Debug name of this site's continuation.
+    fn name(self) -> String {
+        format!("resume_{}_{}", self.ordinal, self.call)
     }
 }
 
 /// A generated module. Instantiate it with the imports its
-/// `WPK_FORK_RESUME_GENERATED_*` contract names, then put each site's
-/// continuation in the resume table at its frame depth.
+/// `WPK_FORK_RESUME_GENERATED_*` contract names and call its entry export.
 pub struct Generated {
     pub bytes: Vec<u8>,
-    /// Export name of each requested site's continuation, in request order.
-    pub exports: Vec<String>,
+}
+
+/// Global imported as `resume.frames`: the frame array's address.
+pub(crate) const FRAMES: u32 = 0;
+/// Global imported as `resume.cursor`: the address of the next frame's entry
+/// in the frame array. The host sets it to the frame array's address; each
+/// continuation takes its payload from there and advances it.
+pub(crate) const CURSOR: u32 = 1;
+/// Program globals follow the two resume globals.
+const GLOBAL_BASE: u32 = 2;
+/// A site whose call goes to more than one next frame tests the depth with
+/// up to this many comparisons, then switches to a `br_table`.
+const MAX_COMPARISONS: usize = 16;
+
+/// Where a frame's in-flight call goes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Next {
+    /// The continuation of unique site `index`.
+    Site(usize),
+    Leaf,
 }
 
 /// Program entities the generated code uses, imported on first use, and the
@@ -45,8 +64,8 @@ pub struct Generated {
 pub(crate) struct Imports<'p, 'a> {
     program: &'p Program<'a>,
     functions: BTreeMap<u32, u32>,
+    /// Program globals, after the resume globals.
     globals: BTreeMap<u32, u32>,
-    /// Program tables; index 0 of the generated module is the resume table.
     tables: BTreeMap<u32, u32>,
     memories: BTreeMap<u32, u32>,
     tags: BTreeMap<u32, u32>,
@@ -131,17 +150,6 @@ impl<'p, 'a> Imports<'p, 'a> {
                 EntityType::Function(program.functions[index as usize]),
             );
         }
-        section.import(
-            abi::WPK_FORK_RESUME_GENERATED_RESUME_MODULE,
-            abi::WPK_FORK_RESUME_GENERATED_TABLE_IMPORT,
-            EntityType::Table(TableType {
-                element_type: RefType::FUNCREF,
-                table64: false,
-                minimum: 0,
-                maximum: None,
-                shared: false,
-            }),
-        );
         let error = |error| anyhow!("{error:?}");
         for (_, index) in sorted(&self.tables) {
             let ty = reencode
@@ -162,6 +170,21 @@ impl<'p, 'a> Imports<'p, 'a> {
                 module,
                 &format!("{}{index}", abi::WPK_FORK_RESUME_MEMORY_EXPORT_PREFIX),
                 EntityType::Memory(reencode.memory_type(*ty).map_err(error)?),
+            );
+        }
+        // The resume globals come first in the global index space.
+        for (name, mutable) in [
+            (abi::WPK_FORK_RESUME_GENERATED_FRAMES_IMPORT, false),
+            (abi::WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT, true),
+        ] {
+            section.import(
+                abi::WPK_FORK_RESUME_GENERATED_RESUME_MODULE,
+                name,
+                EntityType::Global(GlobalType {
+                    val_type: wasm_encoder::ValType::I32,
+                    mutable,
+                    shared: false,
+                }),
             );
         }
         for (_, index) in sorted(&self.globals) {
@@ -194,10 +217,10 @@ impl Reencode for Imports<'_, '_> {
         Ok(allocate(&mut self.functions, f, 0))
     }
     fn global_index(&mut self, g: u32) -> Result<u32, wasm_encoder::reencode::Error> {
-        Ok(allocate(&mut self.globals, g, 0))
+        Ok(allocate(&mut self.globals, g, GLOBAL_BASE))
     }
     fn table_index(&mut self, t: u32) -> Result<u32, wasm_encoder::reencode::Error> {
-        Ok(allocate(&mut self.tables, t, 1))
+        Ok(allocate(&mut self.tables, t, 0))
     }
     fn memory_index(&mut self, m: u32) -> Result<u32, wasm_encoder::reencode::Error> {
         Ok(allocate(&mut self.memories, m, 0))
@@ -217,41 +240,122 @@ impl Reencode for Imports<'_, '_> {
     }
 }
 
-/// Generate continuations for `sites`, a saved stack from outermost to
-/// innermost frame. With `leaf`, also define the leaf thunk
-/// `(param i32 i32) (result R)`, where `R` is the result of the innermost
-/// frame's in-flight call; the thunk calls the imported leaf function.
-pub fn generate(program: &Program<'_>, sites: &[Site], leaf: bool) -> Result<Generated> {
+/// Generate the resume module for `sites`, a saved stack from outermost to
+/// innermost frame. Each continuation calls the next frame's directly; the
+/// innermost calls the imported leaf, which returns the result of its
+/// in-flight call. A site that recurs is one function, which picks its next
+/// frame by depth only when that differs between its frames.
+pub fn generate(program: &Program<'_>, sites: &[Site]) -> Result<Generated> {
     let mut imports = Imports::new(program);
-    let mut bodies: Vec<(u32, Function)> = Vec::with_capacity(sites.len() + 1);
-    let mut exports = Vec::with_capacity(sites.len());
-    let mut seen: BTreeMap<Site, (usize, Vec<ValType>)> = BTreeMap::new();
-    let mut innermost_results = None;
+    let mut bodies: Vec<(Site, peel::Continuation<'_>)> = Vec::new();
+    let mut unique: BTreeMap<Site, usize> = BTreeMap::new();
+    let mut chain = Vec::with_capacity(sites.len());
     for &site in sites {
-        let name = site.export_name();
-        exports.push(name.clone());
-        if let Some(&(_, ref results)) = seen.get(&site) {
-            innermost_results = Some(results.clone());
-            continue;
-        }
-        let activation = program.activation(site.ordinal)?;
-        let continuation = peel::continuation(program, &mut imports, activation, site.call)
-            .with_context(|| format!("resume site {}:{}", site.ordinal, site.call))?;
-        innermost_results = Some(continuation.call_results.clone());
-        seen.insert(site, (bodies.len(), continuation.call_results));
-        bodies.push((continuation.ty, continuation.body));
+        let index = match unique.get(&site) {
+            Some(&index) => index,
+            None => {
+                let activation = program.activation(site.ordinal)?;
+                let continuation = peel::continuation(program, &mut imports, activation, site.call)
+                    .with_context(|| format!("resume site {}:{}", site.ordinal, site.call))?;
+                unique.insert(site, bodies.len());
+                bodies.push((site, continuation));
+                bodies.len() - 1
+            }
+        };
+        chain.push(index);
     }
     if let Some(why) = imports.unsupported {
         bail!("unsupported: {why}");
     }
-    let leaf_thunk = if leaf {
-        let results = innermost_results.context("a leaf needs at least one frame")?;
-        let import_ty = imports.function_type(&[], &results);
-        let ty = imports.function_type(&[ValType::I32, ValType::I32], &results);
-        Some((import_ty, ty))
-    } else {
-        None
+    let &innermost = chain.last().context("a resume needs at least one frame")?;
+    let leaf_results = bodies[innermost].1.call_results.clone();
+    let leaf_type = imports.function_type(&[], &leaf_results);
+
+    // Every program function the code uses is imported by now; the leaf
+    // follows them. Then come the call thunks and the continuations.
+    //
+    // A continuation calls program functions through thunks defined here
+    // rather than calling the imports: an engine may reserve more of a
+    // function's frame for an import call than for a direct call (V8's
+    // Liftoff spills for the import's target and instance), and every
+    // frame of the resumed stack would pay for that. The thunk's own frame
+    // exists only during the call. `ref.func` and tail calls keep the
+    // import, so function identity and tail position are unchanged.
+    let leaf = imports.functions.len() as u32;
+    let mut program_functions = vec![0u32; leaf as usize];
+    for (&function, &import) in &imports.functions {
+        program_functions[import as usize] = function;
+    }
+    let mut called = BTreeSet::new();
+    for (_, body) in &bodies {
+        for instruction in body.before.iter().chain(&body.after) {
+            if let Instruction::Call(import) = instruction {
+                called.insert(*import);
+            }
+        }
+    }
+    let thunks: BTreeMap<u32, u32> = called
+        .iter()
+        .enumerate()
+        .map(|(position, &import)| (import, leaf + 1 + position as u32))
+        .collect();
+    for (_, body) in &mut bodies {
+        for instruction in body.before.iter_mut().chain(body.after.iter_mut()) {
+            if let Instruction::Call(import) = instruction {
+                *import = thunks[import];
+            }
+        }
+    }
+    let first = leaf + 1 + thunks.len() as u32;
+    let mut next: Vec<Vec<(usize, Next)>> = vec![Vec::new(); bodies.len()];
+    for (depth, &index) in chain.iter().enumerate() {
+        let target = match chain.get(depth + 1) {
+            Some(&callee) => {
+                if bodies[callee].1.results != bodies[index].1.call_results {
+                    bail!(
+                        "saved frame {} does not return what frame {depth} called",
+                        depth + 1
+                    );
+                }
+                Next::Site(callee)
+            }
+            None => Next::Leaf,
+        };
+        next[index].push((depth, target));
+    }
+    let function = |target: Next| match target {
+        Next::Site(index) => first + index as u32,
+        Next::Leaf => leaf,
     };
+    let mut code = CodeSection::new();
+    let mut functions = FunctionSection::new();
+    let mut names = NameMap::new();
+    for (&import, &thunk) in &thunks {
+        let function = program_functions[import as usize];
+        let ty = program.functions[function as usize];
+        functions.function(ty);
+        let mut out = Function::new([]);
+        for param in 0..program.func_type(ty)?.params().len() as u32 {
+            out.instruction(&Instruction::LocalGet(param));
+        }
+        out.instruction(&Instruction::Call(import));
+        out.instruction(&Instruction::End);
+        code.function(&out);
+        names.append(thunk, &format!("call_{function}"));
+    }
+    for ((_, body), next) in bodies.iter().zip(&next) {
+        functions.function(body.ty);
+        let mut out = Function::new(body.locals.iter().copied());
+        for instruction in &body.before {
+            out.instruction(instruction);
+        }
+        let results = imports.block_type(&body.call_results)?;
+        dispatch(&mut out, next, results, function);
+        for instruction in &body.after {
+            out.instruction(instruction);
+        }
+        code.function(&out);
+    }
 
     let mut types = TypeSection::new();
     if let Some(range) = program.type_section.clone() {
@@ -276,43 +380,25 @@ pub fn generate(program: &Program<'_>, sites: &[Site], leaf: bool) -> Result<Gen
         types.ty().function(params, results);
     }
 
-    let (mut import_section, mut function_imports) = imports.imports()?;
-    let leaf_import = leaf_thunk.map(|(import_ty, _)| {
-        import_section.import(
-            abi::WPK_FORK_RESUME_GENERATED_RESUME_MODULE,
-            abi::WPK_FORK_RESUME_GENERATED_LEAF_IMPORT,
-            EntityType::Function(import_ty),
-        );
-        function_imports += 1;
-        function_imports - 1
-    });
-
-    let mut functions = FunctionSection::new();
-    let mut code = CodeSection::new();
+    let (mut import_section, function_imports) = imports.imports()?;
+    debug_assert_eq!(function_imports, leaf);
+    import_section.import(
+        abi::WPK_FORK_RESUME_GENERATED_RESUME_MODULE,
+        abi::WPK_FORK_RESUME_GENERATED_LEAF_IMPORT,
+        EntityType::Function(leaf_type),
+    );
     let mut export_section = ExportSection::new();
-    for (ty, body) in &bodies {
-        functions.function(*ty);
-        code.function(body);
+    export_section.export(
+        abi::WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT,
+        ExportKind::Func,
+        first + chain[0] as u32,
+    );
+    // Name the continuations so engine stack traces show the frames.
+    for (index, (site, _)) in bodies.iter().enumerate() {
+        names.append(first + index as u32, &site.name());
     }
-    for (&site, &(index, _)) in &seen {
-        export_section.export(
-            &site.export_name(),
-            ExportKind::Func,
-            function_imports + index as u32,
-        );
-    }
-    if let (Some((_, ty)), Some(import)) = (leaf_thunk, leaf_import) {
-        functions.function(ty);
-        let mut thunk = Function::new([]);
-        thunk.instruction(&Instruction::Call(import));
-        thunk.instruction(&Instruction::End);
-        code.function(&thunk);
-        export_section.export(
-            abi::WPK_FORK_RESUME_GENERATED_LEAF_EXPORT,
-            ExportKind::Func,
-            function_imports + bodies.len() as u32,
-        );
-    }
+    let mut name_section = NameSection::new();
+    name_section.functions(&names);
 
     let mut module = Module::new();
     module.section(&types);
@@ -326,8 +412,87 @@ pub fn generate(program: &Program<'_>, sites: &[Site], leaf: bool) -> Result<Gen
         module.section(&elements);
     }
     module.section(&code);
+    module.section(&name_section);
     Ok(Generated {
         bytes: module.finish(),
-        exports,
     })
+}
+
+/// Call the next frame for a site whose frames are at the depths in `next`.
+/// The prologue has advanced the cursor to the entry after this frame's, so
+/// `cursor - frames` is four times the next frame's depth.
+fn dispatch(
+    out: &mut Function,
+    next: &[(usize, Next)],
+    results: wasm_encoder::BlockType,
+    function: impl Fn(Next) -> u32,
+) {
+    // The most common target is the default.
+    let mut targets: Vec<(Next, usize)> = Vec::new();
+    for &(_, target) in next {
+        match targets.iter_mut().find(|(known, _)| *known == target) {
+            Some((_, count)) => *count += 1,
+            None => targets.push((target, 1)),
+        }
+    }
+    let default = targets
+        .iter()
+        .max_by_key(|&&(_, count)| count)
+        .map(|&(target, _)| target)
+        .expect("a site has at least one frame");
+    let exceptions: Vec<(usize, Next)> = next
+        .iter()
+        .copied()
+        .filter(|&(_, target)| target != default)
+        .collect();
+    let offset = |out: &mut Function| {
+        out.instruction(&Instruction::GlobalGet(CURSOR));
+        out.instruction(&Instruction::GlobalGet(FRAMES));
+        out.instruction(&Instruction::I32Sub);
+    };
+    if exceptions.len() <= MAX_COMPARISONS {
+        for &(depth, target) in &exceptions {
+            offset(out);
+            out.instruction(&Instruction::I32Const(4 * (depth as i32 + 1)));
+            out.instruction(&Instruction::I32Eq);
+            out.instruction(&Instruction::If(results));
+            out.instruction(&Instruction::Call(function(target)));
+            out.instruction(&Instruction::Else);
+        }
+        out.instruction(&Instruction::Call(function(default)));
+        for _ in &exceptions {
+            out.instruction(&Instruction::End);
+        }
+        return;
+    }
+    // block $done (result R) { block $t[n-1] { ... block $t[0] {
+    //   br_table on depth } call t[0]; br $done } ... call t[n-1] }
+    let lowest = next.iter().map(|&(depth, _)| depth).min().unwrap_or(0);
+    let highest = next.iter().map(|&(depth, _)| depth).max().unwrap_or(0);
+    let label = |target: Next| {
+        targets
+            .iter()
+            .position(|&(known, _)| known == target)
+            .expect("every target is listed") as u32
+    };
+    let mut table = vec![label(default); highest - lowest + 1];
+    for &(depth, target) in next {
+        table[depth - lowest] = label(target);
+    }
+    out.instruction(&Instruction::Block(results));
+    for _ in &targets {
+        out.instruction(&Instruction::Block(wasm_encoder::BlockType::Empty));
+    }
+    offset(out);
+    out.instruction(&Instruction::I32Const(2));
+    out.instruction(&Instruction::I32ShrU);
+    out.instruction(&Instruction::I32Const(lowest as i32 + 1));
+    out.instruction(&Instruction::I32Sub);
+    out.instruction(&Instruction::BrTable(Cow::Owned(table), label(default)));
+    for (position, &(target, _)) in targets.iter().enumerate() {
+        out.instruction(&Instruction::End);
+        out.instruction(&Instruction::Call(function(target)));
+        out.instruction(&Instruction::Br((targets.len() - 1 - position) as u32));
+    }
+    out.instruction(&Instruction::End);
 }

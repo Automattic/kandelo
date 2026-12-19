@@ -2152,10 +2152,13 @@ traps.
 The kernel carries the generator as a Wasm module (host adapter 62). After
 a fork, the process Worker hands it the program bytes, which it keeps for
 the process's lifetime, and the saved frames, outermost first. It compiles
-the module the generator returns, links its continuations into a resume
-table and calls the outermost. The innermost calls a leaf that returns the
-fork result, in the child, in the parent and after a failed fork alike
-(`host/src/fork-on-demand-resume.ts`). The host supports main-program
+the module the generator returns, instantiates it against the program with
+the frame array's address, and calls its entry, the outermost frame's
+continuation. Each continuation restores the locals its function still
+reads and calls the next frame's continuation directly, so the resumed
+stack is a real chain of engine frames. The innermost calls a leaf that
+returns the fork result, in the child, in the parent and after a failed
+fork alike (`host/src/fork-on-demand-resume.ts`). The host supports main-program
 stacks on the main thread; a sink-rooted, fork-from-thread, vfork-borrowed
 or side-module stack fails loudly.
 

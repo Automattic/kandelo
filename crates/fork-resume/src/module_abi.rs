@@ -18,13 +18,9 @@
 //! - `fr_sites(count) -> pointer`: room for `count` sites, each the
 //!   activation ordinal u32 and the call ordinal u32, outermost frame first;
 //!   0 on failure.
-//! - `fr_generate(count, leaf) -> i32`: generate for the sites written
-//!   there, with the leaf thunk when `leaf` is nonzero. On success the
-//!   output length; negative on failure.
-//! - `fr_output() -> pointer`: the output: the module length u32, the module
-//!   bytes, then for each resume-table slot (one per site, then the leaf
-//!   thunk when requested) the export name's length u32 and its UTF-8
-//!   bytes.
+//! - `fr_generate(count) -> i32`: generate the resume module for the sites
+//!   written there. On success the module's length; negative on failure.
+//! - `fr_output() -> pointer`: the module bytes.
 //! - `fr_error() -> pointer` and `fr_error_length() -> u32`: the last
 //!   failure's message.
 #![cfg_attr(target_arch = "wasm32", no_std)]
@@ -150,7 +146,7 @@ mod module {
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn fr_generate(count: usize, leaf: u32) -> i32 {
+    pub extern "C" fn fr_generate(count: usize) -> i32 {
         let Some(program) = PROGRAM.get().as_ref() else {
             return fail(String::from("fr_load did not succeed"));
         };
@@ -165,23 +161,12 @@ mod module {
                 call: word(index * 8 + 4),
             })
             .collect();
-        let generated = match generate(program, &sites, leaf != 0) {
+        let generated = match generate(program, &sites) {
             Ok(generated) => generated,
             Err(error) => return fail(format!("{error:#}")),
         };
         let output = OUTPUT.get();
-        output.clear();
-        let mut put = |bytes: &[u8]| {
-            output.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
-            output.extend_from_slice(bytes);
-        };
-        put(&generated.bytes);
-        for name in &generated.exports {
-            put(name.as_bytes());
-        }
-        if leaf != 0 {
-            put(abi::WPK_FORK_RESUME_GENERATED_LEAF_EXPORT.as_bytes());
-        }
+        *output = generated.bytes;
         i32::try_from(output.len()).unwrap_or_else(|_| fail(String::from("output too large")))
     }
 

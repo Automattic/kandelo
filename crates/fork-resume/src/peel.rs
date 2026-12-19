@@ -18,13 +18,19 @@ use crate::{
     module::Imports,
     program::Program,
 };
-use alloc::{borrow::Cow, collections::BTreeMap, vec, vec::Vec};
+use alloc::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+    vec,
+    vec::Vec,
+};
 use anyhow::{Context, Result, bail, ensure};
-use wasm_encoder::{Function, Instruction, MemArg, reencode::Reencode};
+use wasm_encoder::{Instruction, MemArg, reencode::Reencode};
 use wasmparser::{BlockType, FrameKind, FuncToValidate, Operator, ValType};
 
-/// Locals added before the source locals: the frame array and the depth.
-const PARAMS: u32 = 2;
+/// The generated module's cursor global: the address of the next frame's
+/// entry in the frame array. See `module::FRAMES`.
+use crate::module::CURSOR;
 /// Upper bound on a function's locals, the limit engines share.
 const MAX_LOCALS: u64 = 50_000;
 
@@ -68,26 +74,33 @@ struct Peeler<'p, 'a, 'i> {
     frames: Vec<Frame>,
     exit_used: Vec<bool>,
     restart_used: Vec<bool>,
-    out: Function,
+    out: Vec<Instruction<'a>>,
 }
 
-/// Return the type index and body of the continuation for `activation`
-/// stopped at call ordinal `call`.
-/// One generated continuation.
-pub(crate) struct Continuation {
-    /// Type index of `(param i32 i32) (result R_F)`.
+/// One generated continuation: the code of an activation stopped at a
+/// call, split where the in-flight call's results are needed. The module
+/// puts the call to the next frame's continuation, or the leaf, there.
+pub(crate) struct Continuation<'a> {
+    /// Type index of `() -> R_F`.
     pub ty: u32,
-    pub body: Function,
+    pub locals: Vec<(u32, wasm_encoder::ValType)>,
+    /// Frame restore and the wrappers, up to the in-flight call.
+    pub before: Vec<Instruction<'a>>,
+    /// The rest of the function from the in-flight call.
+    pub after: Vec<Instruction<'a>>,
+    /// `R_F`.
+    pub results: Vec<ValType>,
     /// The results of the in-flight call, which the next frame returns.
     pub call_results: Vec<ValType>,
 }
 
+/// Build the continuation for `activation` stopped at call ordinal `call`.
 pub(crate) fn continuation<'p, 'a>(
     program: &'p Program<'a>,
     imports: &mut Imports<'p, 'a>,
     activation: &Activation,
     call: u32,
-) -> Result<Continuation> {
+) -> Result<Continuation<'a>> {
     let memory = program
         .memories
         .first()
@@ -241,128 +254,9 @@ pub(crate) fn continuation<'p, 'a>(
     let below_args = heights[call_at]
         .checked_sub(callee.params().len() + callee_operand)
         .context("call arguments missing")?;
-
-    // The frame array and depth are the parameters; the source parameters
-    // and locals follow as locals, then the payload pointer.
-    let mut declared: Vec<(u32, wasm_encoder::ValType)> = Vec::new();
-    for &ty in locals.iter().chain(core::iter::once(&ValType::I32)) {
-        let ty = imports.value(ty)?;
-        match declared.last_mut() {
-            Some((count, last)) if *last == ty => *count += 1,
-            _ => declared.push((1, ty)),
-        }
-    }
-    let mut out = Function::new(declared);
-    let payload = PARAMS + locals.len() as u32;
-
-    // Frame restore: payload = frames[depth].
-    out.instruction(&Instruction::LocalGet(0));
-    out.instruction(&Instruction::LocalGet(1));
-    out.instruction(&Instruction::I32Const(2));
-    out.instruction(&Instruction::I32Shl);
-    out.instruction(&Instruction::I32Add);
-    out.instruction(&Instruction::I32Load(memarg(0, 2)));
-    out.instruction(&Instruction::LocalSet(payload));
-    let frame_io = Restore {
-        locals: &locals,
-        payload,
-        scratch: activation.scratch.map(|scratch| scratch.base + PARAMS),
-    };
-    for field in &activation.fields {
-        frame_io.field(&mut out, field)?;
-    }
-    if let Some(scratch) = activation.scratch {
-        ensure!(
-            locals.get(scratch.base as usize) == Some(&ValType::I32),
-            "scratch base is not an i32 local"
-        );
-        out.instruction(&Instruction::LocalGet(scratch.base + PARAMS));
-        out.instruction(&Instruction::LocalGet(payload));
-        out.instruction(&Instruction::I32Const(scratch.offset as i32));
-        out.instruction(&Instruction::I32Add);
-        out.instruction(&Instruction::I32Const(scratch.bytes as i32));
-        out.instruction(&Instruction::MemoryCopy {
-            src_mem: 0,
-            dst_mem: 0,
-        });
-    }
-    if let Some(selector) = activation.selector {
-        let field = Field {
-            slot: selector,
-            ty: ValType::I32,
-            offset: 8,
-        };
-        frame_io.field(&mut out, &field)?;
-        // Restore the payload of the arm that caught last, as the shipped
-        // body's capture saved it. Selector zero means no catch.
-        out.instruction(&Instruction::Block(wasm_encoder::BlockType::Empty));
-        frame_io.get(&mut out, selector, ValType::I32)?;
-        out.instruction(&Instruction::I32Eqz);
-        out.instruction(&Instruction::BrIf(0));
-        for arm in &activation.catch_arms {
-            frame_io.get(&mut out, selector, ValType::I32)?;
-            out.instruction(&Instruction::I32Const(arm.selector as i32));
-            out.instruction(&Instruction::I32Eq);
-            out.instruction(&Instruction::If(wasm_encoder::BlockType::Empty));
-            for field in &arm.fields {
-                frame_io.field(&mut out, field)?;
-            }
-            out.instruction(&Instruction::Br(1));
-            out.instruction(&Instruction::End);
-        }
-        out.instruction(&Instruction::Unreachable);
-        out.instruction(&Instruction::End);
-    }
-    if let Some(references) = &activation.references {
-        let landing = references
-            .calls
-            .get(call as usize)
-            .context("call has no reference landing")?;
-        let vector_get = imports
-            .function_index(references.vector_get)
-            .map_err(|error| anyhow::anyhow!("{error:?}"))?;
-        for (position, &(local, decoder)) in landing.slots.iter().enumerate() {
-            let Some(&ValType::Ref(expected)) = locals.get(local as usize) else {
-                bail!("reference slot is not a reference local");
-            };
-            let broad = match program.function_type(decoder)?.results() {
-                [ValType::Ref(broad)] => *broad,
-                _ => bail!("reference decoder does not return one reference"),
-            };
-            let decoder = imports
-                .function_index(decoder)
-                .map_err(|error| anyhow::anyhow!("{error:?}"))?;
-            out.instruction(&Instruction::LocalGet(payload));
-            out.instruction(&Instruction::I32Load(memarg(12, 2)));
-            out.instruction(&Instruction::I32Const(i32::try_from(position)?));
-            out.instruction(&Instruction::Call(vector_get));
-            out.instruction(&Instruction::Call(decoder));
-            if expected.heap_type() != broad.heap_type() {
-                let heap = imports
-                    .heap_type(expected.heap_type())
-                    .map_err(|error| anyhow::anyhow!("{error:?}"))?;
-                out.instruction(&if expected.is_nullable() {
-                    Instruction::RefCastNullable(heap)
-                } else {
-                    Instruction::RefCastNonNull(heap)
-                });
-            } else if !expected.is_nullable() {
-                out.instruction(&Instruction::RefAsNonNull);
-            }
-            out.instruction(&Instruction::LocalSet(local + PARAMS));
-        }
-        for &local in &landing.nulls {
-            let Some(&ValType::Ref(ty)) = locals.get(local as usize) else {
-                bail!("null slot is not a reference local");
-            };
-            let heap = imports
-                .heap_type(ty.heap_type())
-                .map_err(|error| anyhow::anyhow!("{error:?}"))?;
-            out.instruction(&Instruction::RefNull(heap));
-            out.instruction(&Instruction::LocalSet(local + PARAMS));
-        }
-    }
-
+    // The continuation supplies the call's results instead of making the
+    // call, so it skips the argument code where that has no effect.
+    let args = Dead::find(&ops, &heights, restore, call_at, below_args);
     let mut peeler = Peeler {
         program,
         imports,
@@ -370,7 +264,7 @@ pub(crate) fn continuation<'p, 'a>(
         exit_used: vec![false; control],
         restart_used: vec![false; control],
         frames,
-        out,
+        out: Vec::new(),
     };
 
     // Open one wrapper per enclosing construct and rebuild its carryovers.
@@ -388,11 +282,12 @@ pub(crate) fn continuation<'p, 'a>(
                         controls[restore] == level + 1 && heights[restore] == height,
                         "region landing does not start on an empty operand stack"
                     );
-                    peeler.translate(restore..opener, level, false)?;
-                    // Drop the parameters and condition; the copied
-                    // construct starts inside its arm.
-                    for _ in inner_height..heights[opener] {
-                        peeler.out.instruction(&Instruction::Drop);
+                    // The copied construct starts inside its arm, so its
+                    // parameters and condition are not needed.
+                    let dead = Dead::find(&peeler.ops, &heights, restore, opener, inner_height);
+                    peeler.translate_live(restore, &dead, level)?;
+                    for _ in inner_height..heights[dead.from] {
+                        peeler.out.push(Instruction::Drop);
                     }
                 }
                 None => ensure!(
@@ -405,31 +300,15 @@ pub(crate) fn continuation<'p, 'a>(
                 controls[restore] == control && heights[restore] == height,
                 "call landing does not start on an empty operand stack"
             );
-            peeler.translate(restore..call_at, level, false)?;
-            for _ in below_args..heights[call_at] {
-                peeler.out.instruction(&Instruction::Drop);
+            peeler.translate_live(restore, &args, level)?;
+            for _ in below_args..heights[args.from] {
+                peeler.out.push(Instruction::Drop);
             }
         }
     }
-    // The in-flight call's results come from the next frame's continuation.
-    let resume = peeler
-        .imports
-        .function_type(&[ValType::I32, ValType::I32], callee.results());
-    for instruction in [
-        Instruction::LocalGet(0),
-        Instruction::LocalGet(1),
-        Instruction::I32Const(1),
-        Instruction::I32Add,
-        Instruction::LocalGet(1),
-        Instruction::I32Const(1),
-        Instruction::I32Add,
-        Instruction::CallIndirect {
-            type_index: resume,
-            table_index: 0,
-        },
-    ] {
-        peeler.out.instruction(&instruction);
-    }
+    // The in-flight call's results come from the next frame's continuation,
+    // which the module calls here.
+    let before = core::mem::take(&mut peeler.out);
 
     // Run the rest of each construct, innermost first.
     let mut reachable = true;
@@ -443,93 +322,433 @@ pub(crate) fn continuation<'p, 'a>(
         let falls_through = if reachable {
             peeler.translate(start..end, level, false)?
         } else {
-            peeler.out.instruction(&Instruction::Unreachable);
+            peeler.out.push(Instruction::Unreachable);
             false
         };
         if level == 0 {
-            peeler.out.instruction(&Instruction::End);
+            peeler.out.push(Instruction::End);
             break;
         }
         let mut copied = false;
         if peeler.frames[level].kind == Kind::Loop {
             if falls_through {
-                peeler.out.instruction(&Instruction::Br(1));
+                peeler.out.push(Instruction::Br(1));
             }
-            peeler.out.instruction(&Instruction::End);
+            peeler.out.push(Instruction::End);
             if peeler.restart_used[level] {
                 let frame = &peeler.frames[level];
                 let (opener, construct_end) = (frame.opener, frame.construct_end);
                 let instruction = peeler.imports.op(peeler.ops[opener].clone())?;
-                peeler.out.instruction(&instruction);
+                peeler.out.push(instruction);
                 peeler.translate(opener + 1..construct_end + 1, level, true)?;
                 copied = true;
             } else {
                 // Nothing restarts this loop, so the restart block's end is
                 // unreachable.
-                peeler.out.instruction(&Instruction::Unreachable);
+                peeler.out.push(Instruction::Unreachable);
             }
         }
-        peeler.out.instruction(&Instruction::End);
+        peeler.out.push(Instruction::End);
         reachable = falls_through || peeler.exit_used[level] || copied;
     }
-    let ty = peeler
-        .imports
-        .function_type(&[ValType::I32, ValType::I32], signature.results());
+    let mut after = core::mem::take(&mut peeler.out);
+    let imports = peeler.imports;
+
+    // Restore only what the peeled code reads. Capture saved each value
+    // live at the call in the shipped body, but the continuation starts
+    // after the argument code and never runs the shipped body's earlier
+    // paths, so some of those values are dead here.
+    let mut reads = BTreeSet::new();
+    for instruction in before.iter().chain(after.iter()) {
+        if let Instruction::LocalGet(local) = instruction {
+            reads.insert(*local);
+        }
+    }
+    if let Some(scratch) = activation.scratch {
+        reads.insert(scratch.base);
+    }
+    if let Some(Slot::Local(local)) = activation.selector {
+        reads.insert(local);
+    }
+    let wanted = |field: &Field| match field.slot {
+        Slot::Local(local) => reads.contains(&local),
+        Slot::Scratch(_) => true,
+    };
+
+    // The source parameters and locals become locals; unused ones are
+    // dropped below. The payload pointer is read from the cursor each time
+    // rather than kept in a local: a local would enlarge every frame of the
+    // resumed stack, while the loads run once per frame.
+    let mut prologue: Vec<Instruction<'a>> = Vec::new();
+    let frame_io = Restore {
+        locals: &locals,
+        scratch: activation.scratch.map(|scratch| scratch.base),
+    };
+    for field in activation.fields.iter().filter(|field| wanted(field)) {
+        frame_io.field(&mut prologue, field)?;
+    }
+    if let Some(scratch) = activation.scratch {
+        ensure!(
+            locals.get(scratch.base as usize) == Some(&ValType::I32),
+            "scratch base is not an i32 local"
+        );
+        prologue.push(Instruction::LocalGet(scratch.base));
+        prologue.extend(PAYLOAD);
+        prologue.extend([
+            Instruction::I32Const(scratch.offset as i32),
+            Instruction::I32Add,
+            Instruction::I32Const(scratch.bytes as i32),
+            Instruction::MemoryCopy {
+                src_mem: 0,
+                dst_mem: 0,
+            },
+        ]);
+    }
+    if let Some(selector) = activation.selector {
+        let field = Field {
+            slot: selector,
+            ty: ValType::I32,
+            offset: 8,
+        };
+        frame_io.field(&mut prologue, &field)?;
+        // Restore the payload of the arm that caught last, as the shipped
+        // body's capture saved it. Selector zero means no catch.
+        prologue.push(Instruction::Block(wasm_encoder::BlockType::Empty));
+        frame_io.get(&mut prologue, selector, ValType::I32)?;
+        prologue.push(Instruction::I32Eqz);
+        prologue.push(Instruction::BrIf(0));
+        for arm in &activation.catch_arms {
+            frame_io.get(&mut prologue, selector, ValType::I32)?;
+            prologue.push(Instruction::I32Const(arm.selector as i32));
+            prologue.push(Instruction::I32Eq);
+            prologue.push(Instruction::If(wasm_encoder::BlockType::Empty));
+            for field in arm.fields.iter().filter(|field| wanted(field)) {
+                frame_io.field(&mut prologue, field)?;
+            }
+            prologue.push(Instruction::Br(1));
+            prologue.push(Instruction::End);
+        }
+        prologue.push(Instruction::Unreachable);
+        prologue.push(Instruction::End);
+    }
+    if let Some(references) = &activation.references {
+        let landing = references
+            .calls
+            .get(call as usize)
+            .context("call has no reference landing")?;
+        let vector_get = imports
+            .function_index(references.vector_get)
+            .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+        for (position, &(local, decoder)) in landing.slots.iter().enumerate() {
+            let Some(&ValType::Ref(expected)) = locals.get(local as usize) else {
+                bail!("reference slot is not a reference local");
+            };
+            if !reads.contains(&local) {
+                continue;
+            }
+            let broad = match program.function_type(decoder)?.results() {
+                [ValType::Ref(broad)] => *broad,
+                _ => bail!("reference decoder does not return one reference"),
+            };
+            let decoder = imports
+                .function_index(decoder)
+                .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+            prologue.extend(PAYLOAD);
+            prologue.extend([
+                Instruction::I32Load(memarg(12, 2)),
+                Instruction::I32Const(i32::try_from(position)?),
+                Instruction::Call(vector_get),
+                Instruction::Call(decoder),
+            ]);
+            if expected.heap_type() != broad.heap_type() {
+                let heap = imports
+                    .heap_type(expected.heap_type())
+                    .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+                prologue.push(if expected.is_nullable() {
+                    Instruction::RefCastNullable(heap)
+                } else {
+                    Instruction::RefCastNonNull(heap)
+                });
+            } else if !expected.is_nullable() {
+                prologue.push(Instruction::RefAsNonNull);
+            }
+            prologue.push(Instruction::LocalSet(local));
+        }
+        for &local in &landing.nulls {
+            let Some(&ValType::Ref(ty)) = locals.get(local as usize) else {
+                bail!("null slot is not a reference local");
+            };
+            if !reads.contains(&local) {
+                continue;
+            }
+            let heap = imports
+                .heap_type(ty.heap_type())
+                .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+            prologue.push(Instruction::RefNull(heap));
+            prologue.push(Instruction::LocalSet(local));
+        }
+    }
+    // The next frame's entry follows.
+    prologue.extend([
+        Instruction::GlobalGet(CURSOR),
+        Instruction::I32Const(4),
+        Instruction::I32Add,
+        Instruction::GlobalSet(CURSOR),
+    ]);
+    prologue.extend(before);
+    let mut before = prologue;
+
+    // Declare only the locals the code uses, grouped by type.
+    let mut used = BTreeSet::new();
+    for instruction in before.iter().chain(after.iter()) {
+        if let Instruction::LocalGet(local)
+        | Instruction::LocalSet(local)
+        | Instruction::LocalTee(local) = instruction
+        {
+            used.insert(*local);
+        }
+    }
+    let mut groups: Vec<(wasm_encoder::ValType, Vec<u32>)> = Vec::new();
+    for local in used {
+        let &ty = locals
+            .get(local as usize)
+            .context("continuation uses an undeclared local")?;
+        let ty = imports.value(ty)?;
+        match groups.iter_mut().find(|(group, _)| *group == ty) {
+            Some((_, members)) => members.push(local),
+            None => groups.push((ty, vec![local])),
+        }
+    }
+    let mut renumber = BTreeMap::new();
+    let mut declared = Vec::with_capacity(groups.len());
+    for (ty, members) in &groups {
+        for &local in members {
+            renumber.insert(local, renumber.len() as u32);
+        }
+        declared.push((members.len() as u32, *ty));
+    }
+    for instruction in before.iter_mut().chain(after.iter_mut()) {
+        if let Instruction::LocalGet(local)
+        | Instruction::LocalSet(local)
+        | Instruction::LocalTee(local) = instruction
+        {
+            *local = renumber[local];
+        }
+    }
+
+    let ty = imports.function_type(&[], signature.results());
     Ok(Continuation {
         ty,
-        body: peeler.out,
+        locals: declared,
+        before,
+        after,
+        results: signature.results().to_vec(),
         call_results: callee.results().to_vec(),
     })
 }
 
+/// Code at the end of a landing whose values the continuation drops: the
+/// in-flight call's arguments, or a construct's parameters and condition.
+struct Dead {
+    /// Where the dead code starts; the operand height there is the height
+    /// to keep.
+    from: usize,
+    /// Starts of the two-instruction stores inside it that must still run,
+    /// in order.
+    stores: Vec<usize>,
+}
+
+impl Dead {
+    /// Find dead code ending at `end` above operand height `keep`: back
+    /// from `end`, while each instruction is pure and leaves the values at
+    /// or below `keep` alone, to where the height first returns to `keep`.
+    /// A store of a value pushed just before it (`i32.const k; local.set
+    /// l`, the instrumenter's call-site marker) is self-contained and is
+    /// kept. The code ran once already without trapping, so skipping it
+    /// changes nothing else. Without such a point, nothing is dead.
+    fn find(
+        ops: &[Operator<'_>],
+        heights: &[usize],
+        start: usize,
+        end: usize,
+        keep: usize,
+    ) -> Self {
+        let mut stores = Vec::new();
+        let mut at = end;
+        while heights[at] > keep && at > start {
+            if at >= start + 2
+                && matches!(
+                    ops[at - 1],
+                    Operator::LocalSet { .. } | Operator::GlobalSet { .. }
+                )
+                && matches!(
+                    ops[at - 2],
+                    Operator::LocalGet { .. }
+                        | Operator::GlobalGet { .. }
+                        | Operator::I32Const { .. }
+                        | Operator::I64Const { .. }
+                        | Operator::F32Const { .. }
+                        | Operator::F64Const { .. }
+                )
+            {
+                stores.push(at - 2);
+                at -= 2;
+            } else if pure(&ops[at - 1]) {
+                at -= 1;
+            } else {
+                break;
+            }
+        }
+        if heights[at] != keep {
+            return Self {
+                from: end,
+                stores: Vec::new(),
+            };
+        }
+        stores.reverse();
+        Self { from: at, stores }
+    }
+}
+
+/// Whether removing `op` cannot change what the program does after it: it
+/// only reads state and pushes at most one value.
+fn pure(op: &Operator<'_>) -> bool {
+    use Operator as O;
+    matches!(
+        op,
+        O::Nop
+            | O::LocalGet { .. }
+            | O::GlobalGet { .. }
+            | O::I32Const { .. }
+            | O::I64Const { .. }
+            | O::F32Const { .. }
+            | O::F64Const { .. }
+            | O::RefNull { .. }
+            | O::RefFunc { .. }
+            | O::I32Load { .. }
+            | O::I64Load { .. }
+            | O::F32Load { .. }
+            | O::F64Load { .. }
+            | O::I32Load8S { .. }
+            | O::I32Load8U { .. }
+            | O::I32Load16S { .. }
+            | O::I32Load16U { .. }
+            | O::I64Load8S { .. }
+            | O::I64Load8U { .. }
+            | O::I64Load16S { .. }
+            | O::I64Load16U { .. }
+            | O::I64Load32S { .. }
+            | O::I64Load32U { .. }
+            | O::I32Eqz
+            | O::I32Eq
+            | O::I32Ne
+            | O::I32LtS
+            | O::I32LtU
+            | O::I32GtS
+            | O::I32GtU
+            | O::I32LeS
+            | O::I32LeU
+            | O::I32GeS
+            | O::I32GeU
+            | O::I64Eqz
+            | O::I64Eq
+            | O::I64Ne
+            | O::I64LtS
+            | O::I64LtU
+            | O::I64GtS
+            | O::I64GtU
+            | O::I64LeS
+            | O::I64LeU
+            | O::I64GeS
+            | O::I64GeU
+            | O::I32Add
+            | O::I32Sub
+            | O::I32Mul
+            | O::I32And
+            | O::I32Or
+            | O::I32Xor
+            | O::I32Shl
+            | O::I32ShrS
+            | O::I32ShrU
+            | O::I32Rotl
+            | O::I32Rotr
+            | O::I64Add
+            | O::I64Sub
+            | O::I64Mul
+            | O::I64And
+            | O::I64Or
+            | O::I64Xor
+            | O::I64Shl
+            | O::I64ShrS
+            | O::I64ShrU
+            | O::I64Rotl
+            | O::I64Rotr
+            | O::I32WrapI64
+            | O::I64ExtendI32S
+            | O::I64ExtendI32U
+            | O::Select
+            | O::TypedSelect { .. }
+    )
+}
+
+/// Push this frame's payload pointer: the frame array entry at the cursor,
+/// which the prologue advances only at its end.
+const PAYLOAD: [Instruction<'static>; 2] = [
+    Instruction::GlobalGet(CURSOR),
+    Instruction::I32Load(MemArg {
+        offset: 0,
+        align: 2,
+        memory_index: 0,
+    }),
+];
+
 /// Frame restore code: moves saved scalars from the payload to their slots.
 struct Restore<'l> {
     locals: &'l [ValType],
-    payload: u32,
-    /// The continuation local holding the scratch base, once restored.
+    /// The local holding the scratch base, once restored.
     scratch: Option<u32>,
 }
 
 impl Restore<'_> {
-    fn field(&self, out: &mut Function, field: &Field) -> Result<()> {
+    fn field(&self, out: &mut Vec<Instruction<'_>>, field: &Field) -> Result<()> {
         match field.slot {
             Slot::Local(local) => {
                 ensure!(
                     self.locals.get(local as usize) == Some(&field.ty),
                     "resume map field does not match its local"
                 );
-                out.instruction(&Instruction::LocalGet(self.payload));
-                out.instruction(&load(field.ty, u64::from(field.offset))?);
-                out.instruction(&Instruction::LocalSet(local + PARAMS));
+                out.extend(PAYLOAD);
+                out.push(load(field.ty, u64::from(field.offset))?);
+                out.push(Instruction::LocalSet(local));
             }
             Slot::Scratch(offset) => {
                 let base = self
                     .scratch
                     .context("scratch slot without scratch storage")?;
-                out.instruction(&Instruction::LocalGet(base));
-                out.instruction(&Instruction::LocalGet(self.payload));
-                out.instruction(&load(field.ty, u64::from(field.offset))?);
-                out.instruction(&store(field.ty, u64::from(offset))?);
+                out.push(Instruction::LocalGet(base));
+                out.extend(PAYLOAD);
+                out.push(load(field.ty, u64::from(field.offset))?);
+                out.push(store(field.ty, u64::from(offset))?);
             }
         }
         Ok(())
     }
 
-    fn get(&self, out: &mut Function, slot: Slot, ty: ValType) -> Result<()> {
+    fn get(&self, out: &mut Vec<Instruction<'_>>, slot: Slot, ty: ValType) -> Result<()> {
         match slot {
             Slot::Local(local) => {
                 ensure!(
                     self.locals.get(local as usize) == Some(&ty),
                     "resume map slot does not match its local"
                 );
-                out.instruction(&Instruction::LocalGet(local + PARAMS));
+                out.push(Instruction::LocalGet(local));
             }
             Slot::Scratch(offset) => {
                 let base = self
                     .scratch
                     .context("scratch slot without scratch storage")?;
-                out.instruction(&Instruction::LocalGet(base));
-                out.instruction(&load(ty, u64::from(offset))?);
+                out.push(Instruction::LocalGet(base));
+                out.push(load(ty, u64::from(offset))?);
             }
         }
         Ok(())
@@ -575,9 +794,9 @@ impl<'a> Peeler<'_, 'a, '_> {
         let out = self.imports.block_type(&results)?;
         match frame.kind {
             Kind::Loop => {
-                self.out.instruction(&Instruction::Block(out));
+                self.out.push(Instruction::Block(out));
                 let restart = self.imports.block_type(&params)?;
-                self.out.instruction(&Instruction::Block(restart));
+                self.out.push(Instruction::Block(restart));
             }
             Kind::TryTable => {
                 let Operator::TryTable { try_table } = &self.ops[frame.opener] else {
@@ -588,10 +807,10 @@ impl<'a> Peeler<'_, 'a, '_> {
                     catches.push(self.catch(catch, level - 1, 0, false)?);
                 }
                 self.out
-                    .instruction(&Instruction::TryTable(out, Cow::Owned(catches)));
+                    .push(Instruction::TryTable(out, Cow::Owned(catches)));
             }
             _ => {
-                self.out.instruction(&Instruction::Block(out));
+                self.out.push(Instruction::Block(out));
             }
         }
         Ok(())
@@ -666,6 +885,15 @@ impl<'a> Peeler<'_, 'a, '_> {
         })
     }
 
+    /// Copy `start..dead.from` and the stores inside the dead code.
+    fn translate_live(&mut self, start: usize, dead: &Dead, level: usize) -> Result<()> {
+        self.translate(start..dead.from, level, false)?;
+        for &store in &dead.stores {
+            self.translate(store..store + 2, level, false)?;
+        }
+        Ok(())
+    }
+
     /// Copy `range` of the source into the context of `level`. Returns
     /// whether control can fall off the end of the range.
     fn translate(
@@ -699,9 +927,9 @@ impl<'a> Peeler<'_, 'a, '_> {
                 dead = false;
             }
             let instruction = match op {
-                Operator::LocalGet { local_index } => Instruction::LocalGet(local_index + PARAMS),
-                Operator::LocalSet { local_index } => Instruction::LocalSet(local_index + PARAMS),
-                Operator::LocalTee { local_index } => Instruction::LocalTee(local_index + PARAMS),
+                Operator::LocalGet { local_index } => Instruction::LocalGet(local_index),
+                Operator::LocalSet { local_index } => Instruction::LocalSet(local_index),
+                Operator::LocalTee { local_index } => Instruction::LocalTee(local_index),
                 Operator::Br { relative_depth } => {
                     Instruction::Br(self.remap(level, inner, relative_depth, copy)?)
                 }
@@ -779,7 +1007,7 @@ impl<'a> Peeler<'_, 'a, '_> {
                     self.imports.op(other)?
                 }
             };
-            self.out.instruction(&instruction);
+            self.out.push(instruction);
         }
         Ok(!dead)
     }

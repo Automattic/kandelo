@@ -768,22 +768,24 @@ pub mod abi {
     /// helpers and imports as well as source functions, so the catalog of
     /// source functions is not enough.
     pub const WPK_FORK_RESUME_FUNCTIONS_EXPORT: &str = "__wpk_fork_resume_functions";
-    /// Imports of a generated resume module. Program entities come from
-    /// module `WPK_FORK_RESUME_GENERATED_PROGRAM_MODULE` under the program's
-    /// export names above; functions use
+    /// Imports and exports of a generated resume module. Program entities
+    /// come from module `WPK_FORK_RESUME_GENERATED_PROGRAM_MODULE` under the
+    /// program's export names above; functions use
     /// `WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX` followed by the index into
     /// `WPK_FORK_RESUME_FUNCTIONS_EXPORT`. Module
-    /// `WPK_FORK_RESUME_GENERATED_RESUME_MODULE` provides the resume table
-    /// (funcref, indexed by frame depth) and the leaf function that the
-    /// innermost frame's in-flight call returns through.
+    /// `WPK_FORK_RESUME_GENERATED_RESUME_MODULE` provides the frame array's
+    /// address (an immutable i32 global), the cursor (a mutable i32 global
+    /// the host sets to the same address), and the leaf function that the
+    /// innermost frame's in-flight call returns through. The module exports
+    /// the outermost frame's continuation, which takes no arguments, as
+    /// `WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT`.
     pub const WPK_FORK_RESUME_GENERATED_PROGRAM_MODULE: &str = "program";
     pub const WPK_FORK_RESUME_GENERATED_RESUME_MODULE: &str = "resume";
     pub const WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX: &str = "__wpk_fork_resume_function_";
-    pub const WPK_FORK_RESUME_GENERATED_TABLE_IMPORT: &str = "table";
+    pub const WPK_FORK_RESUME_GENERATED_FRAMES_IMPORT: &str = "frames";
+    pub const WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT: &str = "cursor";
     pub const WPK_FORK_RESUME_GENERATED_LEAF_IMPORT: &str = "leaf";
-    /// Export of a generated module's leaf thunk, the resume-table entry
-    /// after the innermost frame.
-    pub const WPK_FORK_RESUME_GENERATED_LEAF_EXPORT: &str = "leaf";
+    pub const WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT: &str = "resume";
 
     /// The resume generator as a Wasm module (`crates/fork-resume`,
     /// `src/module_abi.rs`). The kernel embeds it and the JavaScript hosts
@@ -810,7 +812,7 @@ pub mod abi {
         (WPK_FORK_RESUME_MODULE_EXPORT_PROGRAM, 1, 1),
         (WPK_FORK_RESUME_MODULE_EXPORT_LOAD, 0, 1),
         (WPK_FORK_RESUME_MODULE_EXPORT_SITES, 1, 1),
-        (WPK_FORK_RESUME_MODULE_EXPORT_GENERATE, 2, 1),
+        (WPK_FORK_RESUME_MODULE_EXPORT_GENERATE, 1, 1),
         (WPK_FORK_RESUME_MODULE_EXPORT_OUTPUT, 0, 1),
         (WPK_FORK_RESUME_MODULE_EXPORT_ERROR, 0, 1),
         (WPK_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH, 0, 1),

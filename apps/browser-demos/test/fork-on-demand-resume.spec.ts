@@ -52,12 +52,10 @@ const cases: readonly Case[] = [
     // WebKit's in either mode, and Chromium's when resumed through generated
     // continuations, whose V8 frames are larger. Measured edges are in
     // docs/plans/2026-12-18-on-demand-fork-resume-design.md (Risks).
-    knownFailure: (browserName, mode) =>
+    knownFailure: (browserName) =>
       browserName === "webkit"
         ? "WebKit's engine stack is shallower than 4,096 frames in both modes"
-        : browserName === "chromium" && mode === "on-demand"
-          ? "Chromium resumes about 3,600 generated frames, fewer than replay"
-          : undefined,
+        : undefined,
   },
   {
     name: "a fork the kernel refuses resumes the parent with errno",

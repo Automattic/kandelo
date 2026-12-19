@@ -22,7 +22,7 @@ fn main() -> Result<()> {
     for site in program.sites() {
         sites += 1;
         let begin = Instant::now();
-        let result = fork_resume::generate(&program, &[site], false).and_then(|generated| {
+        let result = fork_resume::generate(&program, &[site]).and_then(|generated| {
             wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
                 .validate_all(&generated.bytes)
                 .context("generated module does not validate")?;

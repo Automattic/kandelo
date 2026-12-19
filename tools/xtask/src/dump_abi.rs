@@ -2434,12 +2434,20 @@ fn render_ts_module() -> String {
             shared::abi::WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX,
         ),
         (
-            "WPK_FORK_RESUME_GENERATED_TABLE_IMPORT",
-            shared::abi::WPK_FORK_RESUME_GENERATED_TABLE_IMPORT,
+            "WPK_FORK_RESUME_GENERATED_FRAMES_IMPORT",
+            shared::abi::WPK_FORK_RESUME_GENERATED_FRAMES_IMPORT,
+        ),
+        (
+            "WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT",
+            shared::abi::WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT,
         ),
         (
             "WPK_FORK_RESUME_GENERATED_LEAF_IMPORT",
             shared::abi::WPK_FORK_RESUME_GENERATED_LEAF_IMPORT,
+        ),
+        (
+            "WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT",
+            shared::abi::WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT,
         ),
         (
             "WPK_FORK_RESUME_MODULE_MEMORY_MODULE",

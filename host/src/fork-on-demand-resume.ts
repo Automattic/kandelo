@@ -5,24 +5,26 @@
  * Such a program keeps fork capture and has no in-body replay. To continue
  * from a saved stack, in the child after fork or in the parent after its own
  * unwind, the Worker asks the kernel's generator (crates/fork-resume, run as
- * Wasm) for one continuation per saved frame, links them into a resume
- * table, and calls the outermost. Each continuation restores its frame and
- * calls the next; the innermost calls the leaf, which returns the fork
- * result. From then on the program runs in the generated code as ordinary
- * calls. See docs/plans/2026-12-18-on-demand-fork-resume-design.md.
+ * Wasm) for a module that resumes that stack, instantiates it against the
+ * program, and calls its entry. Each continuation restores its frame and
+ * calls the next directly; the innermost calls the leaf, which returns the
+ * fork result. From then on the program runs in the generated code as
+ * ordinary calls. See docs/plans/2026-12-18-on-demand-fork-resume-design.md.
  *
  * WHY the generator is Rust run as Wasm: it reads the resume map the
  * instrumenter writes, so it must be the code that matches it, and it runs
  * synchronously in this Worker at the moment of resume. This file only
- * moves bytes, compiles, instantiates and fills the table.
+ * moves bytes, compiles and instantiates.
  */
 import {
   WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX,
   WPK_FORK_RESUME_FUNCTIONS_EXPORT,
+  WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT,
+  WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT,
+  WPK_FORK_RESUME_GENERATED_FRAMES_IMPORT,
   WPK_FORK_RESUME_GENERATED_LEAF_IMPORT,
   WPK_FORK_RESUME_GENERATED_PROGRAM_MODULE,
   WPK_FORK_RESUME_GENERATED_RESUME_MODULE,
-  WPK_FORK_RESUME_GENERATED_TABLE_IMPORT,
   WPK_FORK_RESUME_MODULE_EXPORT_ERROR,
   WPK_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH,
   WPK_FORK_RESUME_MODULE_EXPORT_GENERATE,
@@ -51,18 +53,12 @@ export interface ForkResumeFrame {
   readonly call: number;
 }
 
-/** A generated module and the export behind each resume-table slot. */
-export interface ForkResumeModuleBytes {
-  readonly bytes: Uint8Array<ArrayBuffer>;
-  readonly slots: readonly string[];
-}
-
 type GeneratorExports = {
   [WPK_FORK_RESUME_MODULE_EXPORT_VERSION]: () => number;
   [WPK_FORK_RESUME_MODULE_EXPORT_PROGRAM]: (length: number) => number;
   [WPK_FORK_RESUME_MODULE_EXPORT_LOAD]: () => number;
   [WPK_FORK_RESUME_MODULE_EXPORT_SITES]: (count: number) => number;
-  [WPK_FORK_RESUME_MODULE_EXPORT_GENERATE]: (count: number, leaf: number) => number;
+  [WPK_FORK_RESUME_MODULE_EXPORT_GENERATE]: (count: number) => number;
   [WPK_FORK_RESUME_MODULE_EXPORT_OUTPUT]: () => number;
   [WPK_FORK_RESUME_MODULE_EXPORT_ERROR]: () => number;
   [WPK_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH]: () => number;
@@ -129,46 +125,25 @@ export class ForkResumeGenerator {
     return generator;
   }
 
-  /**
-   * Generate the continuations for `frames`, outermost first, and the leaf
-   * thunk after the innermost.
-   */
-  generate(frames: readonly ForkResumeFrame[], label: string): ForkResumeModuleBytes {
+  /** Generate the module that resumes `frames`, outermost first. */
+  generate(frames: readonly ForkResumeFrame[], label: string): Uint8Array<ArrayBuffer> {
     const exports = this.#exports;
     const sites = exports[WPK_FORK_RESUME_MODULE_EXPORT_SITES](frames.length);
     if (sites === 0) {
       throw new Error(`${label}: fork resume generator cannot take ${frames.length} frames`);
     }
-    let view = new DataView(this.#memory.buffer);
+    const view = new DataView(this.#memory.buffer);
     frames.forEach((frame, index) => {
       view.setUint32(sites + index * 8, frame.ordinal, true);
       view.setUint32(sites + index * 8 + 4, frame.call, true);
     });
-    const length = exports[WPK_FORK_RESUME_MODULE_EXPORT_GENERATE](frames.length, 1);
+    const length = exports[WPK_FORK_RESUME_MODULE_EXPORT_GENERATE](frames.length);
     if (length < 0) {
       throw new Error(`${label}: generating fork resume code failed: ${this.#error()}`);
     }
-    // Generation may have grown the memory.
-    view = new DataView(this.#memory.buffer);
-    let at = exports[WPK_FORK_RESUME_MODULE_EXPORT_OUTPUT]();
-    const end = at + length;
-    const take = (): Uint8Array<ArrayBuffer> => {
-      const size = view.getUint32(at, true);
-      if (size > end - at - 4) throw new Error(`${label}: malformed fork resume generator output`);
-      const bytes = new Uint8Array(this.#memory.buffer, at + 4, size).slice();
-      at += 4 + size;
-      return bytes;
-    };
-    const bytes = take();
-    const decoder = new TextDecoder();
-    const slots: string[] = [];
-    while (at < end) slots.push(decoder.decode(take()));
-    if (slots.length !== frames.length + 1) {
-      throw new Error(
-        `${label}: fork resume generator returned ${slots.length} slots for ${frames.length} frames`,
-      );
-    }
-    return { bytes, slots };
+    // Generation may have grown the memory, so view it afresh.
+    const at = exports[WPK_FORK_RESUME_MODULE_EXPORT_OUTPUT]();
+    return new Uint8Array(this.#memory.buffer, at, length).slice();
   }
 
   #error(): string {
@@ -206,12 +181,8 @@ export interface OnDemandResumeOptions {
  */
 export function resumeOnDemand(options: OnDemandResumeOptions): unknown {
   const { label, program, frames } = options;
-  const generated = options.generator.generate(frames, label);
-  const module = new WebAssembly.Module(generated.bytes);
-  const table = new WebAssembly.Table({
-    element: "anyfunc",
-    initial: generated.slots.length,
-  });
+  const bytes = options.generator.generate(frames, label);
+  const module = new WebAssembly.Module(bytes);
   const exports = program.exports;
   const functions = exports[WPK_FORK_RESUME_FUNCTIONS_EXPORT];
   if (!(functions instanceof WebAssembly.Table)) {
@@ -236,25 +207,24 @@ export function resumeOnDemand(options: OnDemandResumeOptions): unknown {
       programImports[entry.name] = value as WebAssembly.ImportValue;
     }
   }
+  // Each continuation takes its payload from the cursor and advances it.
+  const cursor = new WebAssembly.Global({ value: "i32", mutable: true }, options.frameArray);
   const instance = new WebAssembly.Instance(module, {
     [WPK_FORK_RESUME_GENERATED_PROGRAM_MODULE]: programImports,
     [WPK_FORK_RESUME_GENERATED_RESUME_MODULE]: {
-      [WPK_FORK_RESUME_GENERATED_TABLE_IMPORT]: table,
+      [WPK_FORK_RESUME_GENERATED_FRAMES_IMPORT]: options.frameArray,
+      [WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT]: cursor,
       [WPK_FORK_RESUME_GENERATED_LEAF_IMPORT]: options.leaf,
     },
   });
-  generated.slots.forEach((name, depth) => {
-    const continuation = instance.exports[name];
-    if (typeof continuation !== "function") {
-      throw new Error(`${label}: generated resume code does not export ${name}`);
-    }
-    table.set(depth, continuation);
-  });
+  const entry = instance.exports[WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT];
+  if (typeof entry !== "function") {
+    throw new Error(`${label}: generated resume code exports no ${WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT}`);
+  }
 
   const view = processDataView(options.memory);
   frames.forEach((frame, depth) => {
     view.setUint32(options.frameArray + depth * 4, frame.payload, true);
   });
-  const outermost = table.get(0) as (frames: number, depth: number) => unknown;
-  return outermost(options.frameArray, 0);
+  return (entry as () => unknown)();
 }

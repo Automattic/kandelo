@@ -3,20 +3,29 @@
 //! An on-demand program (`wasm-fork-instrument --resume on-demand`) keeps the
 //! capture half of fork instrumentation and none of the replay half. When a
 //! fork child, or the parent after its own unwind, must continue from the
-//! saved frames, the host asks this crate for one continuation per
-//! (activation, call) pair on the saved stack. A continuation for function
-//! `F` stopped at call `k` has type `(param frames i32, depth i32)
-//! (result R_F)`:
+//! saved frames, the host asks this crate for a module that resumes the
+//! saved stack. It holds one continuation per distinct (activation, call)
+//! pair on the stack. A continuation for function `F` stopped at call `k`
+//! has type `() -> R_F`:
 //!
-//! 1. It loads frame `frames[depth]` and restores `F`'s locals and scratch.
+//! 1. It restores the locals and scratch the rest of `F` reads from its
+//!    frame's payload, whose address is the frame array entry at the cursor
+//!    global, then advances the cursor.
 //! 2. It enters a peeled copy of `F`'s shipped body: one wrapper per
 //!    construct enclosing call `k`, the operand stack of each rebuilt by
 //!    copying the instrumented body's own landing restore code.
-//! 3. In place of call `k` it calls `T[depth + 1](frames, depth + 1)` through
-//!    the imported resume table `T`, whose last entry is a leaf thunk that
-//!    returns the fork result.
+//! 3. In place of call `k`, skipping argument code that has no effect, it
+//!    calls the next frame's continuation directly, or for the innermost
+//!    frame the imported leaf, which returns the fork result. A recursive
+//!    site is one function that calls itself, testing the depth only where
+//!    its next frame differs.
 //! 4. It runs the rest of `F` from call `k`, exactly as shipped. The copied
 //!    capture code means a second fork records the original frame identity.
+//!
+//! The resumed stack is a real chain of calls, one engine frame per saved
+//! frame, so exceptions, a later fork's unwind and stack traces pass
+//! through it as they would through the original frames. Each continuation
+//! declares only the locals it uses, which keeps those frames small.
 //!
 //! The layout of the generated module is the contract in
 //! `wasm_posix_program_abi::abi::WPK_FORK_RESUME_GENERATED_*`. See

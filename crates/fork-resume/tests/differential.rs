@@ -14,9 +14,9 @@ use fork_instrument::{Options, ResumeMode, pipeline};
 use fork_resume::{Program, Site};
 use wasm_posix_program_abi::abi;
 use wasmtime::{
-    Caller, Config, Engine, Error, Extern, ExternType, Func, FuncType, Global, Instance, Memory,
-    Module, Ref, RefType, Result, Store, Table, TableType, Tag, Val, ValType, bail, ensure,
-    error::Context, format_err,
+    Caller, Config, Engine, Error, Extern, ExternType, Func, FuncType, Global, GlobalType,
+    Instance, Memory, Module, Mutability, Ref, Result, Store, Table, Tag, Val, ValType, bail,
+    ensure, error::Context, format_err,
 };
 
 const ROOT: i32 = 0x1_0000;
@@ -137,6 +137,38 @@ const REFERENCE_FIXTURE: &str = r#"
     (local.set $acc (i32.add (local.get $acc) (call $inner (local.get $acc))))
     (local.set $acc
       (i32.add (local.get $acc) (call_ref $unary (local.get $acc) (local.get $f))))
+    (i32.store (i32.const 512) (local.get $acc))
+    local.get $acc))
+"#;
+
+/// Recurses 60 deep and forks at the bottom, then again on the way out at
+/// depth 31. Each level calls the next through one of two sites, chosen by
+/// its depth, so a site's next frame is sometimes itself and sometimes the
+/// other site: more often than the generated code tests with comparisons.
+const RECURSION_FIXTURE: &str = r#"
+(module
+  (import "kernel" "kernel_fork" (func $fork (result i32)))
+  (memory (export "memory") 4)
+  (global $sp (export "__stack_pointer") (mut i32) (i32.const 0x8000))
+  (func $maybe (param $n i32) (result i32)
+    (if (result i32) (i32.eq (local.get $n) (i32.const 31))
+      (then (i32.add (call $fork) (local.get $n)))
+      (else (local.get $n))))
+  (func $down (param $n i32) (result i32)
+    (if (result i32) (i32.eqz (local.get $n))
+      (then (call $fork))
+      (else
+        (if (result i32) (i32.rem_u (local.get $n) (i32.const 3))
+          (then
+            (i32.add
+              (call $down (i32.sub (local.get $n) (i32.const 1)))
+              (call $maybe (local.get $n))))
+          (else
+            (i32.xor
+              (i32.mul (call $down (i32.sub (local.get $n) (i32.const 1))) (i32.const 3))
+              (local.get $n)))))))
+  (func (export "run") (result i32) (local $acc i32)
+    (local.set $acc (call $down (i32.const 60)))
     (i32.store (i32.const 512) (local.get $acc))
     local.get $acc))
 "#;
@@ -578,7 +610,7 @@ fn resume(
 
     let program = Program::parse(bytes).map_err(Error::from_anyhow)?;
     let sites = capture.sites();
-    let generated = fork_resume::generate(&program, &sites, true).map_err(Error::from_anyhow)?;
+    let generated = fork_resume::generate(&program, &sites).map_err(Error::from_anyhow)?;
     wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
         .validate_all(&generated.bytes)
         .context("generated module does not validate")?;
@@ -587,10 +619,15 @@ fn resume(
     let functions = child
         .get_table(&mut store, abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT)
         .context("program exports no function table")?;
-    let table = Table::new(
+    let frames = Global::new(
         &mut store,
-        TableType::new(RefType::FUNCREF, sites.len() as u32 + 1, None),
-        Ref::Func(None),
+        GlobalType::new(ValType::I32, Mutability::Const),
+        Val::I32(FRAME_ARRAY as i32),
+    )?;
+    let cursor = Global::new(
+        &mut store,
+        GlobalType::new(ValType::I32, Mutability::Var),
+        Val::I32(FRAME_ARRAY as i32),
     )?;
     let leaf_type = FuncType::new(engine, [], [ValType::I32]);
     let leaf_func = Func::new(&mut store, leaf_type, |caller, _, results| {
@@ -602,8 +639,12 @@ fn resume(
         imports.push(match (import.module(), import.name()) {
             (
                 abi::WPK_FORK_RESUME_GENERATED_RESUME_MODULE,
-                abi::WPK_FORK_RESUME_GENERATED_TABLE_IMPORT,
-            ) => table.into(),
+                abi::WPK_FORK_RESUME_GENERATED_FRAMES_IMPORT,
+            ) => frames.into(),
+            (
+                abi::WPK_FORK_RESUME_GENERATED_RESUME_MODULE,
+                abi::WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT,
+            ) => cursor.into(),
             (
                 abi::WPK_FORK_RESUME_GENERATED_RESUME_MODULE,
                 abi::WPK_FORK_RESUME_GENERATED_LEAF_IMPORT,
@@ -624,18 +665,6 @@ fn resume(
         });
     }
     let generated_instance = Instance::new(&mut store, &resume_module, &imports)?;
-    for (depth, name) in generated
-        .exports
-        .iter()
-        .map(String::as_str)
-        .chain([abi::WPK_FORK_RESUME_GENERATED_LEAF_EXPORT])
-        .enumerate()
-    {
-        let func = generated_instance
-            .get_func(&mut store, name)
-            .with_context(|| format!("generated module does not export {name}"))?;
-        table.set(&mut store, depth as u64, Ref::Func(Some(func)))?;
-    }
     // The frame array: payload pointers, outermost first.
     let mut array = Vec::new();
     for &(payload, _) in &capture.frames {
@@ -644,9 +673,9 @@ fn resume(
     let at = FRAME_ARRAY as usize;
     memory.data_mut(&mut store)[at..at + array.len()].copy_from_slice(&array);
 
-    let outer =
-        generated_instance.get_typed_func::<(i32, i32), i32>(&mut store, &generated.exports[0])?;
-    match outer.call(&mut store, (FRAME_ARRAY as i32, 0)) {
+    let outer = generated_instance
+        .get_typed_func::<(), i32>(&mut store, abi::WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT)?;
+    match outer.call(&mut store, ()) {
         Ok(result) => {
             ensure!(
                 fork_state(&mut store, child)? == 0,
@@ -659,7 +688,8 @@ fn resume(
 }
 
 /// Every fork position in turn: capture there, resume, and compare.
-fn every_fork_position(fixture: &str, forks: usize, frames: usize) -> Result<()> {
+/// `frames` is the saved stack's depth at each fork.
+fn every_fork_position(fixture: &str, forks: usize, frames: &[usize]) -> Result<()> {
     let engine = engine();
     let input = wat::parse_str(fixture)?;
     let bytes = instrument(&input)?;
@@ -671,8 +701,9 @@ fn every_fork_position(fixture: &str, forks: usize, frames: usize) -> Result<()>
         schedule.push(Fork::Unwind);
         let saved = capture(&engine, &module, &schedule)?;
         ensure!(
-            saved.frames.len() == frames,
-            "expected {frames} frames, saved {}",
+            saved.frames.len() == frames[fork],
+            "expected {} frames, saved {}",
+            frames[fork],
             saved.frames.len()
         );
         let later: Vec<Fork> = results[fork + 1..]
@@ -747,7 +778,7 @@ fn fork_inside_generated_code(fixture: &str, forks: usize, first: usize) -> Resu
 
 #[test]
 fn loop_captures_resume_like_the_uninstrumented_program() -> Result<()> {
-    every_fork_position(LOOP_FIXTURE, 4, 2)
+    every_fork_position(LOOP_FIXTURE, 4, &[2; 4])
 }
 
 #[test]
@@ -760,7 +791,7 @@ fn loop_forks_inside_generated_code_save_the_original_frames() -> Result<()> {
 
 #[test]
 fn catch_captures_resume_like_the_uninstrumented_program() -> Result<()> {
-    every_fork_position(CATCH_FIXTURE, 6, 2)
+    every_fork_position(CATCH_FIXTURE, 6, &[2; 6])
 }
 
 #[test]
@@ -773,10 +804,21 @@ fn catch_forks_inside_generated_code_save_the_original_frames() -> Result<()> {
 
 #[test]
 fn reference_captures_resume_like_the_uninstrumented_program() -> Result<()> {
-    every_fork_position(REFERENCE_FIXTURE, 2, 2)
+    every_fork_position(REFERENCE_FIXTURE, 2, &[2; 2])
 }
 
 #[test]
 fn reference_forks_inside_generated_code_save_the_original_frames() -> Result<()> {
     fork_inside_generated_code(REFERENCE_FIXTURE, 2, 0)
+}
+
+#[test]
+fn recursion_captures_resume_like_the_uninstrumented_program() -> Result<()> {
+    // run, $down from 60 to 0; then run, $down from 60 to 31, $maybe.
+    every_fork_position(RECURSION_FIXTURE, 2, &[62, 32])
+}
+
+#[test]
+fn recursion_forks_inside_generated_code_save_the_original_frames() -> Result<()> {
+    fork_inside_generated_code(RECURSION_FIXTURE, 2, 0)
 }
