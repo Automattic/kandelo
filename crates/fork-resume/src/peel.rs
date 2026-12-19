@@ -101,14 +101,7 @@ pub(crate) fn continuation<'p, 'a>(
     activation: &Activation,
     call: u32,
 ) -> Result<Continuation<'a>> {
-    let memory = program
-        .memories
-        .first()
-        .context("on-demand program has no memory")?;
-    ensure!(
-        !memory.memory64,
-        "on-demand resume does not yet support 64-bit memory"
-    );
+    let wide = program.memory64()?;
     let signature = program.function_type(activation.function)?.clone();
     let mut validator = program.validator(activation.function)?;
 
@@ -380,6 +373,8 @@ pub(crate) fn continuation<'p, 'a>(
     }
     let frame_io = Restore {
         cursor: imports.cursor(),
+        wide,
+        node_payload: program.node_payload_offset()?,
         locals: &locals,
         scratch: activation.scratch.map(|scratch| scratch.base),
         access,
@@ -388,9 +383,10 @@ pub(crate) fn continuation<'p, 'a>(
         frame_io.field(&mut prologue, field)?;
     }
     if let Some(scratch) = activation.scratch {
+        let pointer = if wide { ValType::I64 } else { ValType::I32 };
         ensure!(
-            locals.get(scratch.base as usize) == Some(&ValType::I32),
-            "scratch base is not an i32 local"
+            locals.get(scratch.base as usize) == Some(&pointer),
+            "scratch base is not a pointer local"
         );
         frame_io.copy(&mut prologue, scratch.base, 0, scratch.offset, scratch.bytes);
     }
@@ -480,11 +476,14 @@ pub(crate) fn continuation<'p, 'a>(
     // The next frame of this program is the node this one links to. The
     // cursor and depth globals are described in `module`.
     let (cursor, depth) = (imports.cursor(), imports.depth());
+    frame_io.address(
+        &mut prologue,
+        &[Instruction::GlobalGet(cursor)],
+        abi::WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET,
+    );
+    // The link is a pointer: load it with the accessor of its width.
     prologue.extend([
-        Instruction::GlobalGet(cursor),
-        Instruction::I32Const(abi::WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET as i32),
-        Instruction::I32Add,
-        Instruction::Call(access[0]),
+        Instruction::Call(access[usize::from(wide)]),
         Instruction::GlobalSet(cursor),
         Instruction::GlobalGet(depth),
         Instruction::I32Const(1),
@@ -694,12 +693,17 @@ fn pure(op: &Operator<'_>) -> bool {
 /// copies. A program whose memory accesses are rewritten after
 /// instrumentation (shared-memory translation) has its accessors rewritten
 /// too, so this code addresses memory as the program's own code does.
-/// Addresses are summed with `i32.add` where a memarg offset would trap on
-/// overflow; the payload and scratch addresses come from frame storage and
-/// the program's own stack, so the sum does not wrap.
+/// Addresses are summed with an add of the memory's pointer type where a
+/// memarg offset would trap on overflow; the payload and scratch addresses
+/// come from frame storage and the program's own stack, so the sum does not
+/// wrap.
 struct Restore<'l> {
     /// The program's cursor global, at this frame's node.
     cursor: u32,
+    /// Whether the program's memory is 64-bit, so addresses are i64.
+    wide: bool,
+    /// Where the payload starts in a node.
+    node_payload: u32,
     locals: &'l [ValType],
     /// The local holding the scratch base, once restored.
     scratch: Option<u32>,
@@ -714,17 +718,31 @@ impl Restore<'_> {
     fn payload(&self) -> [Instruction<'static>; 3] {
         [
             Instruction::GlobalGet(self.cursor),
-            Instruction::I32Const(abi::WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET as i32),
-            Instruction::I32Add,
+            self.pointer(self.node_payload),
+            self.add(),
         ]
     }
 
+    /// `value` as a constant of the memory's pointer type.
+    fn pointer(&self, value: u32) -> Instruction<'static> {
+        if self.wide {
+            Instruction::I64Const(i64::from(value))
+        } else {
+            Instruction::I32Const(value as i32)
+        }
+    }
+
+    /// The add of the memory's pointer type.
+    fn add(&self) -> Instruction<'static> {
+        if self.wide { Instruction::I64Add } else { Instruction::I32Add }
+    }
+
     /// Push `address + offset`.
-    fn address(out: &mut Vec<Instruction<'_>>, address: &[Instruction<'static>], offset: u32) {
+    fn address(&self, out: &mut Vec<Instruction<'_>>, address: &[Instruction<'static>], offset: u32) {
         out.extend_from_slice(address);
         if offset != 0 {
-            out.push(Instruction::I32Const(offset as i32));
-            out.push(Instruction::I32Add);
+            out.push(self.pointer(offset));
+            out.push(self.add());
         }
     }
 
@@ -737,7 +755,7 @@ impl Restore<'_> {
         ty: ValType,
     ) -> Result<()> {
         let word = |out: &mut Vec<Instruction<'_>>, offset: u32, wide: bool| {
-            Self::address(out, address, offset);
+            self.address(out, address, offset);
             out.push(Instruction::Call(self.access[usize::from(wide)]));
         };
         match ty {
@@ -765,9 +783,9 @@ impl Restore<'_> {
     /// Copy `bytes` from payload offset `from` to `offset` past the address
     /// in local `base`.
     fn copy(&self, out: &mut Vec<Instruction<'_>>, base: u32, offset: u32, from: u32, bytes: u32) {
-        Self::address(out, &[Instruction::LocalGet(base)], offset);
-        Self::address(out, &self.payload(), from);
-        out.push(Instruction::I32Const(bytes as i32));
+        self.address(out, &[Instruction::LocalGet(base)], offset);
+        self.address(out, &self.payload(), from);
+        out.push(self.pointer(bytes));
         out.push(Instruction::Call(self.access[2]));
     }
 

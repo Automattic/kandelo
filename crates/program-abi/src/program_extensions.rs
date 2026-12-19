@@ -855,14 +855,16 @@ pub mod fork_tables_v1 {
 /// `kandelo.fork-tables.v1.__kandelo_fork_resume_peek_v1`).
 pub mod fork_resume_v1 {
     pub const MODULE: &str = "kandelo.fork-resume.v1";
-    /// `(size: i32) -> i32`. Reserve a frame payload of `size` bytes in the
-    /// current fork capture and return its address, a multiple of 8. With
+    /// `(size: P) -> P`, P being the process memory's pointer type (i32 for
+    /// 32-bit memory, i64 for 64-bit memory). Reserve a frame payload of
+    /// `size` bytes in the current fork capture and return its address, a
+    /// multiple of 8. With
     /// bit 0 set, frame storage is exhausted and this is the last frame the
     /// capture can hold (the host keeps room for one frame of the resume
     /// map's largest payload): the frame saves and commits itself as usual,
     /// then calls `RESUME_IN_PLACE` instead of continuing the unwind.
     pub const FRAME_RESERVE: &str = "__kandelo_fork_frame_reserve_v1";
-    /// `(payload: i32) -> ()`. Commit the frame reserved at `payload`.
+    /// `(payload: P) -> ()`. Commit the frame reserved at `payload`.
     pub const FRAME_COMMIT: &str = "__kandelo_fork_frame_commit_v1";
     /// `() -> ()`. End the capture at the frame just committed. Either its
     /// storage ran out there, and the host turns the capture into a failed
@@ -877,14 +879,28 @@ pub mod fork_resume_v1 {
     /// A funcref table of at least one slot.
     pub const IN_PLACE_TABLE: &str = "__kandelo_fork_resume_in_place";
 
-    /// The value types of each function, in the binary shorthand encoding.
-    /// Version 1 is defined for 32-bit process memory only.
+    /// The value types of each function, in the binary shorthand encoding,
+    /// with [`POINTER`] standing for the process memory's pointer type: see
+    /// [`pointer_type`]. The process has one memory, 32- or 64-bit.
     pub const I32: u8 = 0x7f;
+    pub const I64: u8 = 0x7e;
+    /// Not a value type: the pointer type of the process memory.
+    pub const POINTER: u8 = 0x00;
     pub const FUNCTIONS: &[(&str, &[u8], &[u8])] = &[
-        (FRAME_RESERVE, &[I32], &[I32]),
-        (FRAME_COMMIT, &[I32], &[]),
+        (FRAME_RESERVE, &[POINTER], &[POINTER]),
+        (FRAME_COMMIT, &[POINTER], &[]),
         (RESUME_IN_PLACE, &[], &[]),
     ];
+
+    /// The value type [`POINTER`] stands for in a process whose memory has
+    /// `pointer_width`-byte pointers (4 or 8), or `None` for another width.
+    pub fn pointer_type(pointer_width: u32) -> Option<u8> {
+        match pointer_width {
+            4 => Some(I32),
+            8 => Some(I64),
+            _ => None,
+        }
+    }
 
     /// The declared signature of one function of this interface.
     pub fn function(name: &str) -> Option<(&'static [u8], &'static [u8])> {

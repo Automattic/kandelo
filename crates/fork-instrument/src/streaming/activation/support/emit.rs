@@ -79,7 +79,7 @@ impl FrozenActivationSupport {
             memory_index: memory,
         };
         let mut output = Function::new(if runtime.in_place_global.is_some() {
-            vec![(1, ValType::I32)]
+            vec![(1, pointer_type)]
         } else {
             vec![]
         });
@@ -92,15 +92,15 @@ impl FrozenActivationSupport {
             // Bit 0 of an on-demand payload says storage has run out and
             // this frame is the capture's last: it resumes in place after
             // saving (`fork_resume_v1::FRAME_RESERVE`).
-            ensure!(
-                pointer_type == ValType::I32,
-                "on-demand frame storage is 32-bit"
-            );
+            let wide = pointer_type == ValType::I64;
             output.instruction(&Instruction::LocalTee(2));
-            output.instruction(&Instruction::I32Const(-2));
-            output.instruction(&Instruction::I32And);
+            output.instruction(&ptr_const(pointer_type, -2));
+            output.instruction(&if wide { Instruction::I64And } else { Instruction::I32And });
             output.instruction(&store(pointer_type, pointer_field));
             output.instruction(&Instruction::LocalGet(2));
+            if wide {
+                output.instruction(&Instruction::I32WrapI64);
+            }
             output.instruction(&Instruction::I32Const(1));
             output.instruction(&Instruction::I32And);
             output.instruction(&Instruction::GlobalSet(in_place));

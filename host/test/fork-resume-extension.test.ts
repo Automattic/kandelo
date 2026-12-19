@@ -84,15 +84,19 @@ describe("kandelo.fork-resume.v1", () => {
     );
   });
 
-  it("refuses replay imports, unknown names, wrong signatures and 64-bit memory", () => {
+  it("takes the process memory's pointer type", () => {
+    expect(failures(frameStorage(I64), true)).toEqual([]);
+    expect(failures(frameStorage(I32), true).join("\n")).toContain("incompatible function signature");
+    expect(failures(frameStorage(I64)).join("\n")).toContain("incompatible function signature");
+  });
+
+  it("refuses replay imports, unknown names and wrong signatures", () => {
     const replayNext = { module: "env", name: "__wpk_fork_frame_next", params: [I32], results: [I32] };
     const replayPeek = { module: FORK_TABLES_MODULE, name: FORK_TABLES_RESUME_PEEK, params: [I32], results: [I32] };
     expect(failures([...frameStorage(), replayNext]).join("\n")).toContain("mixes the replay import env.__wpk_fork_frame_next");
     expect(failures([...frameStorage(), replayPeek]).join("\n")).toContain(`mixes the replay import ${FORK_TABLES_MODULE}`);
     expect(failures([{ module: FORK_RESUME_MODULE, name: "__kandelo_fork_unknown_v1", params: [], results: [] }]))
       .toEqual([expect.stringContaining("unsupported import in program extension")]);
-    expect(failures(frameStorage(I64), true).join("\n")).toContain("incompatible function signature");
-    expect(failures(frameStorage(I64), true).join("\n")).toContain("requires one 32-bit process memory");
   });
 
   it("accepts the on-demand capability bit only beside the declaration", () => {

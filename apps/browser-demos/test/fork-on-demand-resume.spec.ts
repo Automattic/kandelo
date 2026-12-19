@@ -197,17 +197,29 @@ function describeRun(result: BrowserRun): string {
     + `diagnostics:\n${JSON.stringify(result.diagnostics, null, 2)}`;
 }
 
+// A wasm64 program carries 64-bit pointers through the frame accessors, the
+// node links and the generated cursors; these cases cover each of those.
+const wasm64Cases = cases.filter(({ name }) =>
+  /^(P-01|P-07|P-06|P-08) /.test(name) || name.startsWith("fork sinks"));
+const archCases = [
+  { arch: "wasm32", cases },
+  { arch: "wasm64", cases: wasm64Cases },
+] as const;
+
 for (const { mode, args } of modes) {
   test.describe(`${mode} fork resume`, () => {
     test.use({ serviceWorkers: "block" });
-    for (const { name, source, contains, maxProcessMemoryBytes, maxMemoryPages, knownFailure } of cases) {
-      test(name, async ({ page, baseURL, browserName }) => {
+    for (const { arch, cases } of archCases) for (const {
+      name, source, contains, maxProcessMemoryBytes, maxMemoryPages, knownFailure,
+    } of cases) {
+      test(arch === "wasm32" ? name : `${name} (wasm64)`, async ({ page, baseURL, browserName }) => {
         const reason = knownFailure?.(browserName, mode);
         test.fail(reason !== undefined, reason);
         test.setTimeout(BUILD_TIMEOUT_MS + 60_000);
         const fixture = compileSdkFixture(source, [], {
           forkInstrument: true,
           forkInstrumentArgs: [...args],
+          arch,
           timeout: BUILD_TIMEOUT_MS,
         });
         try {

@@ -127,7 +127,17 @@ const modes = [
   { mode: "on-demand", args: ON_DEMAND },
 ] as const;
 
-describe.each(modes)("$mode fork resume", ({ mode, args }) => {
+// A wasm64 program carries 64-bit pointers through the frame accessors, the
+// node links and the generated cursors; these cases cover each of those.
+const wasm64Cases = cases.filter(({ name }) =>
+  /^(P-01|P-07|P-10|P-06|P-08) /.test(name) || name.startsWith("fork sinks"));
+
+const runs = [
+  ...modes.map((mode) => ({ ...mode, arch: "wasm32" as const, cases })),
+  ...modes.map((mode) => ({ ...mode, arch: "wasm64" as const, cases: wasm64Cases })),
+];
+
+describe.each(runs)("$mode fork resume ($arch)", ({ mode, args, arch, cases }) => {
   it.each(cases)("$name", async ({ source, contains, maxProcessMemoryBytes, maxPages, sinks }) => {
     const url = typeof source === "string"
       ? new URL(`../../programs/${source}`, import.meta.url)
@@ -135,7 +145,7 @@ describe.each(modes)("$mode fork resume", ({ mode, args }) => {
     const fixture = compileSdkFixture(
       url,
       [],
-      { forkInstrument: true, forkInstrumentArgs: args, timeout: BUILD_TIMEOUT_MS },
+      { forkInstrument: true, forkInstrumentArgs: args, arch, timeout: BUILD_TIMEOUT_MS },
     );
     try {
       const bytes = readFileSync(fixture.programPath);

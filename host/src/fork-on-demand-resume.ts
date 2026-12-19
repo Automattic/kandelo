@@ -49,6 +49,7 @@ import {
   WPK_FORK_RESUME_MODULE_MEMORY_NAME,
   WPK_FORK_RESUME_MODULE_VERSION,
   WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET,
+  WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET_64,
   WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET,
 } from "./generated/abi";
 import { processDataView, type ProcessMemorySource } from "./process-memory-views";
@@ -533,6 +534,8 @@ export interface OnDemandResumeOptions {
   readonly label: string;
   readonly code: ForkResumeCode;
   readonly memory: ProcessMemorySource;
+  /** The process memory's pointer width, which sets the node layout. */
+  readonly ptrWidth: 4 | 8;
   /**
    * The saved stack, outermost frame first, each frame with the program
    * instance that saved it. A program's payloads are in linked frame nodes
@@ -605,6 +608,16 @@ export function prepareOnDemandResume(options: OnDemandResumeOptions): () => unk
     }
   }
   const view = processDataView(options.memory);
+  const wide = options.ptrWidth === 8;
+  const payloadOffset = wide ? WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET_64 : WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET;
+  const readPointer = (address: number): number => {
+    if (!wide) return view.getUint32(address, true);
+    const value = view.getBigUint64(address, true);
+    if (value > BigInt(Number.MAX_SAFE_INTEGER)) {
+      throw new Error(`${label}: frame node link 0x${value.toString(16)} is out of range`);
+    }
+    return Number(value);
+  };
   const resume: Record<string, WebAssembly.ImportValue> = {};
   const imports: WebAssembly.Imports = { [WPK_FORK_RESUME_GENERATED_RESUME_MODULE]: resume };
   programs.forEach((program, index) => {
@@ -614,10 +627,10 @@ export function prepareOnDemandResume(options: OnDemandResumeOptions): () => unk
     // the program's frames here must be exactly the chain they will walk.
     const own = frames.filter((frame) => frame.program.key === program.key);
     own.forEach((frame, position) => {
-      const node = frame.payload - WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET;
-      const previous = view.getUint32(node + WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET, true);
+      const node = frame.payload - payloadOffset;
+      const previous = readPointer(node + WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET);
       const next = own[position + 1];
-      const expected = next ? next.payload - WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET : 0;
+      const expected = next ? next.payload - payloadOffset : 0;
       if (previous !== expected) {
         throw new Error(
           `${label}: program ${program.key} frame ${position} links to node 0x${previous.toString(16)}, `
@@ -626,11 +639,12 @@ export function prepareOnDemandResume(options: OnDemandResumeOptions): () => unk
       }
     });
     // Each continuation takes its payload from its program's cursor node
-    // and moves that cursor to the next node inward.
-    resume[`${WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT}.${index}`] = new WebAssembly.Global(
-      { value: "i32", mutable: true },
-      own[0]!.payload - WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET,
-    );
+    // and moves that cursor to the next node inward. It is a pointer of
+    // the memory's width.
+    const outermost = own[0]!.payload - payloadOffset;
+    resume[`${WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT}.${index}`] = wide
+      ? new WebAssembly.Global({ value: "i64", mutable: true }, BigInt(outermost))
+      : new WebAssembly.Global({ value: "i32", mutable: true }, outermost);
   });
   resume[WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT] = new WebAssembly.Global({ value: "i32", mutable: true }, 0);
   resume[WPK_FORK_RESUME_GENERATED_LEAF_IMPORT] = options.leaf as WebAssembly.ImportValue;

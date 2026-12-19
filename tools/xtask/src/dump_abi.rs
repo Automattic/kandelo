@@ -2526,6 +2526,10 @@ fn render_ts_module() -> String {
             u64::from(shared::abi::WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET),
         ),
         (
+            "WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET_64",
+            u64::from(shared::abi::WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET_64),
+        ),
+        (
             "WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET",
             u64::from(shared::abi::WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET),
         ),

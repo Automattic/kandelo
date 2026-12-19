@@ -795,14 +795,15 @@ pub mod abi {
     /// `WPK_FORK_RESUME_FUNCTIONS_EXPORT`. Module
     /// `WPK_FORK_RESUME_GENERATED_RESUME_MODULE` provides one cursor per
     /// instance, `WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT` + "." + k (a
-    /// mutable i32 global the host sets to the outermost node of that
-    /// instance's frame chain), the depth (a mutable i32 global the host sets
-    /// to 0), and the leaf function that the innermost frame's in-flight call
-    /// returns through. Each continuation reads its payload at `cursor +
-    /// WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET`, then moves the cursor to the
-    /// node at `cursor + WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET` (the linked
-    /// frame chain's next node inward, 0 after the innermost) and adds one to
-    /// the depth. The module exports the outermost frame's continuation,
+    /// mutable global of the process memory's pointer type, i32 or i64,
+    /// which the host sets to the outermost node of that instance's frame
+    /// chain), the depth (a mutable i32 global the host sets to 0), and the
+    /// leaf function that the innermost frame's in-flight call returns
+    /// through. Each continuation reads its payload at `cursor +
+    /// WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET` (`..._OFFSET_64` in 64-bit
+    /// memory), then moves the cursor to the pointer at `cursor +
+    /// WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET` (the linked frame chain's next
+    /// node inward, 0 after the innermost) and adds one to the depth. The module exports the outermost frame's continuation,
     /// which takes no arguments, as `WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT`.
     ///
     /// WHY walk the chain: the committed frames are already a linked list in
@@ -820,6 +821,9 @@ pub mod abi {
     /// size as one pointer each, padded to
     /// `WPK_FORK_LINKED_FRAME_RECORD_ALIGNMENT`.
     pub const WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET: u32 = 24;
+    /// The same in a wasm64 node, whose three header pointers are 8 bytes.
+    pub const WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET_64: u32 = 32;
+    /// The previous node's address, a pointer, in either width.
     pub const WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET: u32 = 8;
     pub const WPK_FORK_RESUME_GENERATED_LEAF_IMPORT: &str = "leaf";
     pub const WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT: &str = "resume";

@@ -39,6 +39,7 @@ import {
   FORK_TABLES_MODULE,
   FORK_TABLES_RESUME_PEEK,
   FORK_RESUME_FUNCTIONS,
+  FORK_RESUME_POINTER,
   FORK_RESUME_MODULE,
 } from "./generated/program-extensions";
 
@@ -106,16 +107,24 @@ function isAnyref(type: ValueType | undefined, code: number | undefined): boolea
   return !type.shared && (type.code === 0x6e || (type.code === 0x63 && type.heapType === -0x12));
 }
 
+/**
+ * Whether `actual` is `expected`'s signature. `FORK_RESUME_POINTER` stands
+ * for the process memory's pointer type, which `pointer` gives (undefined
+ * when the process has no single 32- or 64-bit memory).
+ */
 function matchesTypedSignature(
   actual: FunctionImport["signature"],
   expected: TypedExtensionFunction,
+  pointer: number | undefined,
 ): boolean {
   const same = (
     codes: readonly number[],
     types: readonly ValueType[] | undefined,
     wanted: readonly number[],
   ) => codes.length === wanted.length && wanted.every((code, index) =>
-    code === 0x6e ? isAnyref(types?.[index], codes[index]) : codes[index] === code);
+    code === 0x6e
+      ? isAnyref(types?.[index], codes[index])
+      : codes[index] === (code === FORK_RESUME_POINTER ? pointer : code));
   return same(actual.params, actual.paramTypes, expected.params)
     && same(actual.results, actual.resultTypes, expected.results);
 }
@@ -193,10 +202,13 @@ export function describeProgramExtensionFailures(
     if (replay) {
       failures.push(`artifact mixes the replay import ${replay[0]}.${replay[1]} with ${FORK_RESUME_MODULE}`);
     }
-    if (memoryPointerWidths.length !== 1 || memoryPointerWidths[0] !== 4) {
-      failures.push(`${FORK_RESUME_MODULE} requires one 32-bit process memory`);
+    if (memoryPointerWidths.length !== 1 || (memoryPointerWidths[0] !== 4 && memoryPointerWidths[0] !== 8)) {
+      failures.push(`${FORK_RESUME_MODULE} requires one 32- or 64-bit process memory`);
     }
   }
+  const pointer = memoryPointerWidths.length === 1
+    ? ({ 4: 0x7f, 8: 0x7e } as Record<number, number>)[memoryPointerWidths[0]!]
+    : undefined;
 
   for (const entry of imports) {
     const typed = TYPED_EXTENSIONS.get(entry.module);
@@ -208,7 +220,7 @@ export function describeProgramExtensionFailures(
         continue;
       }
       const matches = functions.filter(candidate => candidate.module === entry.module && candidate.name === entry.name);
-      if (matches.length !== 1 || !matchesTypedSignature(matches[0]!.signature, expected)) {
+      if (matches.length !== 1 || !matchesTypedSignature(matches[0]!.signature, expected, pointer)) {
         failures.push(`${identity} has an incompatible function signature`);
       }
       continue;

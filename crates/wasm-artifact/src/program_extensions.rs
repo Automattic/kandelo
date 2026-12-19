@@ -218,9 +218,9 @@ fn describe_fork_resume_failures(facts: &ArtifactFacts, failures: &mut Vec<Strin
             fork_resume::IN_PLACE_TABLE
         ));
     }
-    if facts.memory_pointer_widths.as_slice() != [4] {
+    if !matches!(facts.memory_pointer_widths.as_slice(), [4] | [8]) {
         failures.push(format!(
-            "{} requires one 32-bit process memory",
+            "{} requires one 32- or 64-bit process memory",
             fork_resume::MODULE
         ));
     }
@@ -328,10 +328,21 @@ pub fn describe_failures(facts: &ArtifactFacts, supported: &[&str]) -> Vec<Strin
             let matches: Vec<_> = facts.function_import_entries.iter()
                 .filter(|entry| entry.module == import.module && entry.name == import.name)
                 .collect();
+            // `kandelo.fork-resume.v1` pointers take the process memory's
+            // pointer type; a module with no single memory has none.
+            let pointer = match facts.memory_pointer_widths.as_slice() {
+                [width] => fork_resume::pointer_type(u32::from(*width)),
+                _ => None,
+            };
             let exact = |actual: &[crate::facts::BinaryValueType], expected: &[u8]| {
                 actual.len() == expected.len()
                     && actual.iter().zip(expected).all(|(actual, expected)| {
-                        actual.code == *expected && actual.heap_type.is_none() && !actual.shared
+                        let expected = if *expected == fork_resume::POINTER {
+                            pointer
+                        } else {
+                            Some(*expected)
+                        };
+                        Some(actual.code) == expected && actual.heap_type.is_none() && !actual.shared
                     })
             };
             if matches.len() != 1
@@ -639,8 +650,25 @@ mod tests {
         ] {
             assert!(!fork_tables_module(&refused).is_empty(), "{refused}");
         }
-        // Version 1 is defined for 32-bit process memory only.
-        let wide = wat::parse_str(format!("(module {accepted} (memory i64 1))")).unwrap();
-        assert!(!describe_failures(&read_artifact_facts(&wide).unwrap(), IMPLEMENTED).is_empty());
+        // Pointers take the process memory's type: i64 with 64-bit memory,
+        // where the 32-bit signatures are refused.
+        let wide_imports = format!(
+            r#"(import "{module}" "{}" (func (param i64) (result i64)))
+               (import "{module}" "{}" (func (param i64)))
+               (import "{module}" "{}" (func))"#,
+            fork_resume::FRAME_RESERVE,
+            fork_resume::FRAME_COMMIT,
+            fork_resume::RESUME_IN_PLACE,
+        );
+        let wide = |imports: &str| {
+            let bytes = wat::parse_str(format!(
+                "(module {imports} {functions} {} {map} (memory i64 1))",
+                capability(on_demand)
+            ))
+            .unwrap();
+            describe_failures(&read_artifact_facts(&bytes).unwrap(), IMPLEMENTED)
+        };
+        assert!(wide(&wide_imports).is_empty(), "{:?}", wide(&wide_imports));
+        assert!(!wide(&imports).is_empty());
     }
 }

@@ -2213,7 +2213,9 @@ address space is full. Each continuation restores the locals its function
 still reads and calls the next frame's continuation directly, so the resumed
 stack is a real chain of engine frames. The innermost calls a leaf that
 returns the fork result, in the child, in the parent and after a failed
-fork alike (`host/src/fork-on-demand-resume.ts`). A pthread that forks
+fork alike (`host/src/fork-on-demand-resume.ts`). Memory64 programs resume the
+same way: the accessors, node links and cursors are 64-bit, and generated
+code addresses memory with the program's pointer type. A pthread that forks
 resumes the same way in its own Worker, with its start function as the
 outermost frame, and so does the child, whose only thread it is: when the
 start function returns, the child exits with status 0. A thread Worker's
@@ -2231,7 +2233,8 @@ The Worker keeps each on-demand instance's module, bytes and exports while
 it is loaded (`ForkResumePrograms`). One generated module resumes the whole
 stack: it numbers the stack's programs by first appearance, imports each
 one's functions and resume entities from `program.<k>`, and walks each
-program's chain with its own cursor, `resume.cursor.<k>`, so a frame in a
+program's chain with its own cursor, `resume.cursor.<k>` (a global of the
+program's pointer type), so a frame in a
 library calls the next frame in the main program directly, and the
 reverse. The generator holds every program it has generated for and is
 replaced by a larger one when the next program does not fit. A side

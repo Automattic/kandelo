@@ -755,7 +755,7 @@
       "module": "kandelo.fork-resume.v1",
       "name": "__kandelo_fork_frame_reserve_v1",
       "params": [
-        "i32"
+        "pointer"
       ],
       "required_exports": [
         {
@@ -776,7 +776,7 @@
         }
       ],
       "results": [
-        "i32"
+        "pointer"
       ]
     },
     {
@@ -785,7 +785,7 @@
       "module": "kandelo.fork-resume.v1",
       "name": "__kandelo_fork_frame_commit_v1",
       "params": [
-        "i32"
+        "pointer"
       ],
       "required_exports": [
         {

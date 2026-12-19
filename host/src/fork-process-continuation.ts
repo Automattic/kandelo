@@ -880,7 +880,8 @@ export class ForkProcessContinuationCoordinator {
         );
       }
       const payload = continuation.takeFrameForResume();
-      const ordinal = this.readFunctionOrdinal(payload, continuation, "resumed");
+      // The payload is already a validated memory offset, not a guest pointer.
+      const ordinal = this.readOrdinalAt(payload, "resumed");
       if (ordinal !== event.functionOrdinal) {
         throw new Error(
           `${this.label}: resume selected ${event.activationId}:${event.functionOrdinal}, `
@@ -1298,6 +1299,10 @@ export class ForkProcessContinuationCoordinator {
       continuation.format.ptrWidth,
       `${this.label}: ${operation} frame`,
     );
+    return this.readOrdinalAt(offset, operation);
+  }
+
+  private readOrdinalAt(offset: number, operation: string): number {
     if (offset > processMemoryByteLength(this.memory) - 4) {
       throw new RangeError(
         `${this.label}: ${operation} frame header escapes process memory`,

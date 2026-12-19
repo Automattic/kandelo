@@ -104,6 +104,9 @@ fn outputs() -> Vec<(&'static str, String)> {
         ts.push_str(&format!("export const STACK2_{name} = {value} as const;\n"));
         rust.push_str(&format!("pub const {name}: i32 = {value};\n"));
     }
+    // The code that stands for the process memory's pointer type in
+    // FORK_RESUME_FUNCTIONS.
+    ts.push_str(&format!("export const FORK_RESUME_POINTER = {} as const;\n", fork_resume::POINTER));
     ts.push_str(&format!("export const CLOCK_TIMESPEC_BYTES = {} as const;\n", clock::TIMESPEC_BYTES));
     for (name, value) in clock::ERRORS {
         ts.push_str(&format!("export const CLOCK_{name} = {value} as const;\n"));
@@ -320,6 +323,8 @@ fn outputs() -> Vec<(&'static str, String)> {
             use wasm_posix_shared::abi;
             let value = |code: &u8| match *code {
                 fork_resume::I32 => "i32",
+                fork_resume::I64 => "i64",
+                fork_resume::POINTER => "pointer",
                 _ => unreachable!("undeclared fork-resume value type"),
             };
             let mut required_exports = vec![serde_json::json!({

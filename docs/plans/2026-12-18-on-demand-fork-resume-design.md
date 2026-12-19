@@ -300,6 +300,16 @@ every output function and exports the globals it adds. The generator and
 host need no knowledge of groups. Found by the phase 3 gate, when the
 first on-demand bash's grouped variant could not fork (2026-12-19).
 
+### Memory64
+
+A memory64 program takes the same interface with 64-bit pointers: the
+extension's reserve and commit take and return the process memory's
+pointer type, the accessors take i64 addresses, frame nodes hold 64-bit
+links (payload at node offset 32, `WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET_64`),
+and the generated cursors are i64 globals. Version 1 of the extension was
+changed in place rather than given a v2, because it has not shipped. Added
+for mariadb's wasm64 outputs, which are fork-instrumented (2026-12-19).
+
 ### Host surface
 
 On the JavaScript hosts each process worker loads the generator as a Wasm

@@ -282,10 +282,6 @@ impl NativeRuntime {
             !on_demand || (local.is_none() && inputs.combined.is_none()),
             "on-demand resume has no guest-local continuation transport"
         );
-        ensure!(
-            !on_demand || pointer == ValType::I32,
-            "on-demand resume supports 32-bit process memory only"
-        );
         // WHY: an on-demand program declares `kandelo.fork-resume.v1` through
         // the frame storage it calls. Its frames are resumed by generated
         // code, never read back through the replay imports.
@@ -514,17 +510,17 @@ impl NativeRuntime {
         );
         let mut runtime_functions = vec![pv, vv, pv, vv, pv, vv, vi];
         // The memory accessors generated resume code calls, in the order of
-        // `WPK_FORK_RESUME_MAP_SECTION`'s header (load i32, load i64, copy).
-        // Memory32 only, as checked above.
+        // `WPK_FORK_RESUME_MAP_SECTION`'s header (load i32, load i64, copy),
+        // taking addresses and lengths of the memory's pointer type.
         let accessors = if on_demand {
-            let i = ValType::I32;
+            let p = pointer;
             let mut add = |params: &[ValType], results: &[ValType]| {
                 add_type(&mut inputs.types, base, params, results, budget)
             };
             runtime_functions.extend([
-                add(&[i], &[i])?,
-                add(&[i], &[ValType::I64])?,
-                add(&[i, i, i], &[])?,
+                add(&[p], &[ValType::I32])?,
+                add(&[p], &[ValType::I64])?,
+                add(&[p, p, p], &[])?,
             ]);
             Some(core::array::from_fn(|k| helper + CONTROLS + k as u32))
         } else {

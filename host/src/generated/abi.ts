@@ -333,6 +333,7 @@ export const WPK_FORK_RESUME_MODULE_MAX_PAGES = 8192 as const;
 export const WPK_FORK_RESUME_MAP_VERSION = 4 as const;
 export const WPK_FORK_RESUME_MAP_MAX_PAYLOAD_OFFSET = 8 as const;
 export const WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET = 24 as const;
+export const WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET_64 = 32 as const;
 export const WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET = 8 as const;
 export const WPK_FORK_IMPORTED_GLOBALS_MAGIC = [75, 70, 73, 71] as const;
 export const WPK_FORK_IMPORTED_GLOBALS_VERSION = 2 as const;

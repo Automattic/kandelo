@@ -427,12 +427,14 @@ function resumeOnDemandInWorker(options: {
   readonly continuation: { takeOnDemandFrames(): ForkResumeSavedFrame[] };
   readonly programs: ForkResumePrograms;
   readonly memory: ProcessMemorySource;
+  readonly ptrWidth: 4 | 8;
   readonly fork: () => unknown;
 }): unknown {
   return resumeOnDemand({
     label: options.label,
     code: options.code,
     memory: options.memory,
+    ptrWidth: options.ptrWidth,
     frames: options.programs.frames(options.continuation.takeOnDemandFrames(), options.label),
     leaf: options.fork,
   });
@@ -455,6 +457,7 @@ function resumeInPlace(options: {
   readonly programs: ForkResumePrograms;
   readonly program: WebAssembly.Instance | null | undefined;
   readonly memory: ProcessMemorySource;
+  readonly ptrWidth: 4 | 8;
   readonly completeCapturedFork: () => void;
   readonly fork: () => unknown;
 }): void {
@@ -478,6 +481,7 @@ function resumeInPlace(options: {
     label,
     code,
     memory: options.memory,
+    ptrWidth: options.ptrWidth,
     frames: options.programs.frames(coordinator.takeOnDemandFrames(), label),
     leaf: options.fork,
   }));
@@ -4183,6 +4187,7 @@ export async function centralizedWorkerMain(
           programs: resumePrograms,
           program: program(),
           memory,
+          ptrWidth,
           completeCapturedFork,
           fork: () => kernelImports.kernel_fork(Number(forkMode)),
         });
@@ -5229,9 +5234,6 @@ export async function centralizedWorkerMain(
             resumeThread(fnIdx, threadArg);
           };
         } else if (resumesOnDemand) {
-          if (ptrWidth !== 4) {
-            throw new Error(`pid=${pid}: on-demand fork resume requires memory32`);
-          }
           // A child forked from a pthread resumes the same way: its outermost
           // saved frame is the thread's start function instead of the main
           // entry, and its return ends the process as replay's does.
@@ -5278,6 +5280,7 @@ export async function centralizedWorkerMain(
               continuation: processContinuation,
               programs: resumePrograms,
               memory,
+              ptrWidth,
               fork: () => kernelImports.kernel_fork(Number(forkMode)),
             });
             if (sinkSignature !== undefined) {
@@ -6899,6 +6902,7 @@ export async function centralizedThreadWorkerMain(
         programs: threadResumePrograms,
         program: program(),
         memory,
+        ptrWidth,
         completeCapturedFork: completeThreadCapturedFork,
         fork: () => kernelImports.kernel_fork(Number(forkMode)),
       });
@@ -7233,9 +7237,6 @@ export async function centralizedThreadWorkerMain(
     // unchanged. Modules stay in this Worker: the kernel worker's cache is
     // keyed by the main program module, which this thread-variant Worker
     // does not run.
-    if (threadResumesOnDemand && ptrWidth !== 4) {
-      throw new Error(`pid=${pid} tid=${tid}: on-demand fork resume requires memory32`);
-    }
     if (threadResumesOnDemand) {
       threadResumePrograms.add(0, {
         key: "main",
@@ -7260,6 +7261,7 @@ export async function centralizedThreadWorkerMain(
         continuation: threadProcessContinuation!,
         programs: threadResumePrograms,
         memory,
+        ptrWidth,
         fork: () => kernelImports.kernel_fork(Number(forkMode)),
       }) as number | bigint;
     };

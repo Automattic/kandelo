@@ -1138,12 +1138,14 @@ the program (`wasm-fork-instrument --resume on-demand`; see
 [on-demand resume](fork-instrumentation.md#on-demand-resume-in-development)).
 The program saves its frames as a replay program does, but never reads them
 back, so it imports its frame storage from this module and none of the
-replay imports.
+replay imports. The pointer is i32 for memory32 and i64 for memory64; a
+wide program's frame nodes hold 64-bit links, so its payload starts 32 bytes
+into the node instead of 24.
 
 | Import | Signature | Meaning |
 |---|---|---|
-| `__kandelo_fork_frame_reserve_v1` | `(i32) -> i32` | Reserve a frame payload of the given size in the current fork capture; 0 means frame storage is exhausted. Bit 0 set means the payload took the room the host keeps for the last frame, and the frame must resume in place |
-| `__kandelo_fork_frame_commit_v1` | `(i32) -> ()` | Commit the frame reserved at the payload address |
+| `__kandelo_fork_frame_reserve_v1` | `(size: pointer) -> pointer` | Reserve a frame payload of the given size in the current fork capture; 0 means frame storage is exhausted. Bit 0 set means the payload took the room the host keeps for the last frame, and the frame must resume in place |
+| `__kandelo_fork_frame_commit_v1` | `(payload: pointer) -> ()` | Commit the frame reserved at the payload address |
 | `__kandelo_fork_resume_in_place_v1` | `() -> ()` | After committing a frame whose reservation had bit 0 set, or a fork sink's frame: end the capture (as a failed fork when storage ran out, by forking at a sink) and store the entry of the continuation that resumes the committed frames, this one outermost, in slot 0 of `__kandelo_fork_resume_in_place` |
 
 The reserve and commit functions mean what `env.__wpk_fork_frame_reserve`
@@ -1172,7 +1174,7 @@ A module importing this interface must also:
   reaches program memory;
 - export one 32-bit funcref table, `__wpk_fork_resume_functions`, holding
   every function the generated code may call;
-- have one 32-bit process memory. Version 1 is not defined for memory64.
+- have one process memory, memory32 or memory64.
 
 It must not import `env.__wpk_fork_frame_reserve`, `commit`, `next` or
 `peek`, or `kandelo.fork-tables.v1.__kandelo_fork_resume_peek_v1`.

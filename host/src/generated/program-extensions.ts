@@ -99,6 +99,7 @@ export const STACK2_FRAME_FILE_LENGTH_OFFSET = 28 as const;
 export const STACK2_INVALID_ARGUMENT = -22 as const;
 export const STACK2_INVALID_ADDRESS = -14 as const;
 export const STACK2_BUFFER_TOO_SMALL = -105 as const;
+export const FORK_RESUME_POINTER = 0 as const;
 export const CLOCK_TIMESPEC_BYTES = 16 as const;
 export const CLOCK_INVALID_ADDRESS = -14 as const;
 export const CLOCK_INVALID_ARGUMENT = -22 as const;
@@ -109,8 +110,8 @@ export const FORK_TABLES_FUNCTIONS = [
   { name: "__kandelo_fork_gc_transit_set_v1", params: [127, 110], results: [] },
 ] as const;
 export const FORK_RESUME_FUNCTIONS = [
-  { name: "__kandelo_fork_frame_reserve_v1", params: [127], results: [127] },
-  { name: "__kandelo_fork_frame_commit_v1", params: [127], results: [] },
+  { name: "__kandelo_fork_frame_reserve_v1", params: [0], results: [0] },
+  { name: "__kandelo_fork_frame_commit_v1", params: [0], results: [] },
   { name: "__kandelo_fork_resume_in_place_v1", params: [], results: [] },
 ] as const;
 export const ABI56_LOADER_IMPORTS = ["__wasm_dlclose", "__wasm_dlerror", "__wasm_dlopen", "__wasm_dlopen_commit", "__wasm_dlopen_main", "__wasm_dlopen_next", "__wasm_dlopen_prepare", "__wasm_dlsym"] as const;

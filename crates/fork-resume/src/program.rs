@@ -268,12 +268,13 @@ impl Program {
             Ok(())
         })?;
         // Each accessor must have the signature its position names, because
-        // generated code calls it without seeing its body.
-        let i = ValType::I32;
+        // generated code calls it without seeing its body. Addresses and
+        // lengths take the memory's pointer type.
+        let p = if program.memory64()? { ValType::I64 } else { ValType::I32 };
         let expected: [(&[ValType], &[ValType]); abi::WPK_FORK_RESUME_MAP_ACCESSORS] = [
-            (&[i], &[i]),
-            (&[i], &[ValType::I64]),
-            (&[i, i, i], &[]),
+            (&[p], &[ValType::I32]),
+            (&[p], &[ValType::I64]),
+            (&[p, p, p], &[]),
         ];
         for (&accessor, (params, results)) in accessors.iter().zip(expected) {
             let ty = program.function_type(accessor)?;
@@ -369,6 +370,35 @@ impl Program {
             .get(index as usize)
             .and_then(Option::as_ref)
             .context("type index is not a function type")
+    }
+
+    /// Whether the program's memory, the one its frames are saved in, is
+    /// 64-bit.
+    pub(crate) fn memory64(&self) -> Result<bool> {
+        Ok(self
+            .memories
+            .first()
+            .context("on-demand program has no memory")?
+            .memory64)
+    }
+
+    /// The type of a pointer into the program's memory, as generated code
+    /// declares it.
+    pub(crate) fn pointer_type(&self) -> Result<wasm_encoder::ValType> {
+        Ok(if self.memory64()? {
+            wasm_encoder::ValType::I64
+        } else {
+            wasm_encoder::ValType::I32
+        })
+    }
+
+    /// Where a frame's payload starts in its linked frame node.
+    pub(crate) fn node_payload_offset(&self) -> Result<u32> {
+        Ok(if self.memory64()? {
+            abi::WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET_64
+        } else {
+            abi::WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET
+        })
     }
 
     /// The type of function `index`.

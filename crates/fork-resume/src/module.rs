@@ -229,22 +229,27 @@ impl<'p> Imports<'p> {
                 EntityType::Memory(RoundtripReencoder.memory_type(*ty).map_err(error)?),
             );
         }
-        // The resume globals come first in the global index space.
-        let resume_global = |section: &mut ImportSection, name: &str| {
+        // The resume globals come first in the global index space. A cursor
+        // is a pointer into its program's memory.
+        let resume_global = |section: &mut ImportSection, name: &str, val_type| {
             section.import(
                 abi::WPK_FORK_RESUME_GENERATED_RESUME_MODULE,
                 name,
                 EntityType::Global(GlobalType {
-                    val_type: wasm_encoder::ValType::I32,
+                    val_type,
                     mutable: true,
                     shared: false,
                 }),
             );
         };
-        for program in 0..self.programs.len() as u32 {
-            resume_global(&mut section, &cursor_import(program));
+        for (index, program) in self.programs.iter().enumerate() {
+            resume_global(&mut section, &cursor_import(index as u32), program.pointer_type()?);
         }
-        resume_global(&mut section, abi::WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT);
+        resume_global(
+            &mut section,
+            abi::WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT,
+            wasm_encoder::ValType::I32,
+        );
         for (_, (program, index)) in sorted(&self.globals) {
             let ty = OffsetTypes(self.type_offsets[program as usize])
                 .global_type(self.programs[program as usize].globals[index as usize])
