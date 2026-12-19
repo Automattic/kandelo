@@ -40,7 +40,7 @@ import type {
   DecodedSegmentedForkReferenceTransaction,
 } from "./fork-reference-segments";
 import { processDataView, processMemoryByteLength, type ProcessMemorySource } from "./process-memory-views";
-import type { ForkResumeFrame } from "./fork-on-demand-resume";
+import type { ForkResumeSavedFrame } from "./fork-on-demand-resume";
 
 const WPK_FORK_NORMAL = 0;
 const WPK_FORK_UNWINDING = 1;
@@ -679,7 +679,9 @@ export class ForkProcessContinuationCoordinator {
     this.phase = "abort-replay";
     try {
       this.registry.restoreModuleState();
-      for (const activation of this.activeActivations()) {
+      const active = this.activeActivations();
+      this.requireOneResumeMode(active, "abort replay");
+      for (const activation of active) {
         activation.continuation.beginAbortReplay(errno);
         if (activation.resumesOnDemand) {
           // The leaf returns the errno; resume itself is the same as after
@@ -758,7 +760,16 @@ export class ForkProcessContinuationCoordinator {
    */
   captureStorageExhausted(): boolean {
     this.requirePhase("capture", "check capture storage");
-    return this.orderedActivations()[0]?.continuation.storageExhaustion() != null;
+    return this.storageExhaustion() !== null;
+  }
+
+  /** The errno of the activation whose frame storage ran out, if one did. */
+  private storageExhaustion(): number | null {
+    for (const activation of this.orderedActivations()) {
+      const errno = activation.continuation.storageExhaustion();
+      if (errno !== null) return errno;
+    }
+    return null;
   }
 
   /**
@@ -773,7 +784,7 @@ export class ForkProcessContinuationCoordinator {
   beginInPlaceAbort(): number {
     this.requirePhase("capture", "resume an exhausted capture in place");
     const activations = this.orderedActivations();
-    const errno = activations[0]?.continuation.storageExhaustion() ?? null;
+    const errno = this.storageExhaustion();
     if (
       errno === null
       || activations.some((activation) => !activation.resumesOnDemand)
@@ -827,14 +838,15 @@ export class ForkProcessContinuationCoordinator {
   /**
    * Take the saved stack of an on-demand continuation, outermost frame
    * first, for the host to resume through generated code. Consumes every
-   * frame and its replay event, as replay's frame imports would.
+   * frame and its replay event, as replay's frame imports would. The replay
+   * events order the frames across activations, so a stack that crosses
+   * side modules comes out in its real order, each frame naming the
+   * activation that saved it; every activation on it must resume on demand.
    *
-   * Only the main program's frames are supported: a stack that crosses a
-   * side module needs one generator per module (phase 4 of the design). A
-   * borrowed (vfork) child reads the parent's frames without consuming
+   * A borrowed (vfork) child reads the parent's frames without consuming
    * them, so the parent resumes from the same frames after exec or _exit.
    */
-  takeOnDemandFrames(): ForkResumeFrame[] {
+  takeOnDemandFrames(): ForkResumeSavedFrame[] {
     if (
       this.phase !== "parent-replay"
       && this.phase !== "child-replay"
@@ -845,34 +857,50 @@ export class ForkProcessContinuationCoordinator {
       );
     }
     const active = this.activeActivations();
-    const main = active[0];
-    if (active.length !== 1 || main?.activationId !== 0 || !main.resumesOnDemand) {
+    const replayed = active.filter((activation) => !activation.resumesOnDemand);
+    if (replayed.length !== 0) {
       throw new Error(
-        `${this.label}: on-demand resume supports only main-program frames, `
-        + `not activations ${active.map(({ activationId }) => activationId).join(", ")}`,
+        `${this.label}: an on-demand stack crosses replay activations `
+        + replayed.map(({ activationId }) => activationId).join(", "),
       );
     }
-    const continuation = main.continuation;
-    const frames: ForkResumeFrame[] = [];
-    while (continuation.hasFramesToResume()) {
-      const event = this.requireSelectedEvent(0, "resume");
+    const frames: ForkResumeSavedFrame[] = [];
+    for (let event = this.events.peek(); event !== null; event = this.events.peek()) {
+      const activation = active.find(({ activationId }) => activationId === event!.activationId);
+      if (activation === undefined) {
+        throw new Error(
+          `${this.label}: resume selected inactive activation ${event.activationId}`,
+        );
+      }
+      const continuation = activation.continuation;
+      if (!continuation.hasFramesToResume()) {
+        throw new Error(
+          `${this.label}: resume selected ${event.activationId}:${event.functionOrdinal}, `
+          + "but that activation has no frames left",
+        );
+      }
       const payload = continuation.takeFrameForResume();
       const ordinal = this.readFunctionOrdinal(payload, continuation, "resumed");
       if (ordinal !== event.functionOrdinal) {
         throw new Error(
-          `${this.label}: resume selected 0:${event.functionOrdinal}, `
-          + `but the frame belongs to 0:${ordinal}`,
+          `${this.label}: resume selected ${event.activationId}:${event.functionOrdinal}, `
+          + `but the frame belongs to ${event.activationId}:${ordinal}`,
         );
       }
-      this.events.consume(0, ordinal);
+      this.events.consume(event.activationId, ordinal);
       frames.push({
+        activation: event.activationId,
         payload,
         ordinal,
         call: processDataView(this.memory).getUint32(payload + 4, true),
       });
     }
-    if (this.events.peek() !== null) {
-      throw new Error(`${this.label}: replay events remain after the last on-demand frame`);
+    const left = active.filter(({ continuation }) => continuation.hasFramesToResume());
+    if (left.length !== 0) {
+      throw new Error(
+        `${this.label}: activations ${left.map(({ activationId }) => activationId).join(", ")} `
+        + "have frames left after the last replay event",
+      );
     }
     if (frames.length === 0) {
       throw new Error(`${this.label}: on-demand continuation has no frames`);
@@ -982,7 +1010,9 @@ export class ForkProcessContinuationCoordinator {
     expectedState: typeof WPK_FORK_REWINDING,
     beginContinuation = true,
   ): void {
-    for (const activation of this.activeActivations()) {
+    const active = this.activeActivations();
+    this.requireOneResumeMode(active, "replay");
+    for (const activation of active) {
       if (beginContinuation) activation.continuation.beginReplay();
       if (activation.resumesOnDemand) {
         this.restoreOnDemandActivation(activation);
@@ -996,6 +1026,26 @@ export class ForkProcessContinuationCoordinator {
       );
       this.requireActivationState(activation, expectedState, "begin replay");
     }
+  }
+
+  /**
+   * Refuse a saved stack whose activations resume in different ways. Replay
+   * re-enters each function through its own body and generated code calls
+   * each one fresh, so neither can carry the other's frames; a replayed
+   * caller would run an on-demand callee from its start.
+   */
+  private requireOneResumeMode(
+    active: readonly CompleteForkProcessActivation[],
+    operation: string,
+  ): void {
+    const onDemand = active.filter((activation) => activation.resumesOnDemand);
+    if (onDemand.length === 0 || onDemand.length === active.length) return;
+    const replayed = active.filter((activation) => !activation.resumesOnDemand);
+    throw new Error(
+      `${this.label}: cannot begin ${operation}: the saved stack crosses on-demand `
+      + `activations ${onDemand.map(({ activationId }) => activationId).join(", ")} `
+      + `and replay activations ${replayed.map(({ activationId }) => activationId).join(", ")}`,
+    );
   }
 
   /**

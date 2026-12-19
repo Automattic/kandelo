@@ -42,6 +42,6 @@ mod module;
 mod peel;
 mod program;
 
-pub use module::{Generated, Site, generate};
+pub use module::{Generated, Site, cursor_import, generate, program_module};
 pub use program::{Program, Source};
 pub use wasmparser::ValType;

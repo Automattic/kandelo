@@ -2163,9 +2163,9 @@ with every output function and exports the globals it adds under the resume
 export names. It rewrites the accessors' memory accesses like any other
 source code, so generated code in a grouped process addresses memory through
 the group's translation without either the generator or the host knowing
-about groups (`crates/shared-memory-instrument/src/resume.rs`). On-demand
-side modules are not translated yet. It
-does not yet support the SDK's guest-local continuations or legacy
+about groups (`crates/shared-memory-instrument/src/resume.rs`). An
+on-demand side module's translation (`--side-module`) carries its map the
+same way. On-demand mode does not yet support the SDK's guest-local continuations or legacy
 exception handling on the fork path.
 
 When frame storage runs out mid-capture, the fork fails with `ENOMEM` and
@@ -2221,11 +2221,30 @@ generator reads the program's original bytes, because the thread variant
 blanks the constructor body and so moves every code offset after it. A
 vfork child resumes from the parked parent's frames without consuming
 them, and the parent resumes from the same frames after the child's exec
-or _exit. A side-module stack fails loudly.
+or _exit.
+
+A stack may cross dlopened side modules built with `--resume on-demand`:
+the program calls into a library, which forks or calls back into the
+program, which forks. Each module instance is an activation with its own
+frame storage, so the journal records which instance committed each frame.
+The Worker keeps each on-demand instance's module, bytes and exports while
+it is loaded (`ForkResumePrograms`). One generated module resumes the whole
+stack: it numbers the stack's programs by first appearance, imports each
+one's functions and resume entities from `program.<k>`, and walks each
+program's chain with its own cursor, `resume.cursor.<k>`, so a frame in a
+library calls the next frame in the main program directly, and the
+reverse. The generator holds every program it has generated for and is
+replaced by a larger one when the next program does not fit. A side
+module's frames are named in stack shapes by its activation, which only its
+own Worker numbers that way, so modules for stacks that cross a library are
+not reported to the kernel worker; `dlclose` drops them and the
+generator's copy of the library. A stack that crosses both replay and
+on-demand activations fails its resume loudly, because neither kind can
+resume the other's frames.
 
 The generator runs on a private memory whose declared maximum is 64 MiB
-plus 4 bytes per resume-map byte (about 65 MiB for bash, 67 MiB for
-CPython). A process Worker keeps compiled resume modules by stack shape
+plus 4 bytes per resume-map byte of the programs it holds (about 65 MiB
+for bash, 67 MiB for CPython). A process Worker keeps compiled resume modules by stack shape
 (the 16 most recently used) and loads the generator only at a resume
 whose shape it lacks. Workers report the modules they compile to the
 kernel worker, which seeds each later launch of the same program with

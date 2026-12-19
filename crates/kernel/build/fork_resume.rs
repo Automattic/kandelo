@@ -136,7 +136,7 @@ fn check(bytes: &[u8]) -> Result<(), String> {
                         if import.module != abi::WPK_FORK_RESUME_MODULE_MEMORY_MODULE
                             || import.name != abi::WPK_FORK_RESUME_MODULE_IMPORT_READ
                             || read_ok
-                            || signature.params() != [ValType::I32; 3]
+                            || signature.params() != [ValType::I32; 4]
                             || signature.results() != [ValType::I32]
                         {
                             return Err(format!(

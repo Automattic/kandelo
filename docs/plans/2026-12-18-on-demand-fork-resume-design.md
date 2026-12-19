@@ -270,6 +270,20 @@ call, so those boundaries need nothing special. `dlclose` drops the cached
 continuations of the closed module. A library that cannot fork is refused
 under the `traced-entries` contract, as today.
 
+As built: the generated module numbers a stack's programs by first
+appearance and imports program `k` from module `program.<k>`, with one
+cursor per program (`resume.cursor.<k>`) and one shared depth. The
+generator interface is version 2: `fr_load` adds a program, `fr_read`
+names the program it reads, and each site carries its program. A Worker
+names its main program `main` in stack shapes, the same in every Worker,
+and a side module by its activation id, which other Workers may number
+differently; so modules for stacks that cross a side module stay in their
+Worker and are not reported to the kernel worker. Content-hash keys would
+let them be shared; that is a follow-up. The generator's memory maximum
+is sized from the resume maps of all the programs it holds, and the host
+replaces it with a larger one when a new program does not fit. A stack
+mixing replay and on-demand activations fails at resume.
+
 ### Grouped variants
 
 A package's grouped (shared-memory) variant is translated from its

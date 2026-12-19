@@ -1377,10 +1377,6 @@ fn translate_kind(
     let maximum = shape.maximum;
     let (wrappers, wrapper_indices) = collect_wrappers(source)?;
     let resume_map = resume::source_map(source, &shape.exports)?;
-    ensure!(
-        resume_map.is_none() || !side_module,
-        "on-demand fork resume side modules cannot be translated yet"
-    );
     let mut stripped = enc::Module::new();
     for payload in Parser::new(0).parse_all(source) {
         let payload = payload?;

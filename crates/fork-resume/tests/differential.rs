@@ -532,6 +532,7 @@ impl Capture {
                     u32::from_le_bytes(self.memory[start..start + 4].try_into().unwrap())
                 };
                 Site {
+                    program: 0,
                     ordinal: at(0),
                     call: at(4),
                 }
@@ -638,7 +639,7 @@ fn resume(
     // A small window makes indexing read the program in many pieces.
     let program = Program::parse(bytes, 61).map_err(Error::from_anyhow)?;
     let sites = capture.sites();
-    let generated = fork_resume::generate(&program, bytes, &sites).map_err(Error::from_anyhow)?;
+    let generated = fork_resume::generate(&[(&program, bytes)], &sites).map_err(Error::from_anyhow)?;
     wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
         .validate_all(&generated.bytes)
         .context("generated module does not validate")?;
@@ -664,12 +665,13 @@ fn resume(
         Ok(())
     });
     let mut imports: Vec<Extern> = Vec::new();
+    let program_module = fork_resume::program_module(0);
+    let cursor_import = fork_resume::cursor_import(0);
     for import in resume_module.imports() {
         imports.push(match (import.module(), import.name()) {
-            (
-                abi::WPK_FORK_RESUME_GENERATED_RESUME_MODULE,
-                abi::WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT,
-            ) => cursor.into(),
+            (abi::WPK_FORK_RESUME_GENERATED_RESUME_MODULE, name) if name == cursor_import => {
+                cursor.into()
+            }
             (
                 abi::WPK_FORK_RESUME_GENERATED_RESUME_MODULE,
                 abi::WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT,
@@ -678,7 +680,7 @@ fn resume(
                 abi::WPK_FORK_RESUME_GENERATED_RESUME_MODULE,
                 abi::WPK_FORK_RESUME_GENERATED_LEAF_IMPORT,
             ) => leaf_func.into(),
-            (abi::WPK_FORK_RESUME_GENERATED_PROGRAM_MODULE, name) => {
+            (module, name) if module == program_module => {
                 if let Some(index) = name.strip_prefix(abi::WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX)
                 {
                     let index: u64 = index.parse()?;
@@ -917,7 +919,7 @@ fn the_generator_reads_only_what_it_uses() -> Result<()> {
             );
             let mut generated = Vec::new();
             for site in program.sites().collect::<Vec<_>>() {
-                let module = fork_resume::generate(&program, &source, &[site])
+                let module = fork_resume::generate(&[(&program, &source)], &[site])
                     .map_err(Error::from_anyhow)?;
                 let reads = source.reads.take();
                 ensure!(
@@ -955,7 +957,7 @@ fn a_resume_map_that_does_not_match_the_code_is_refused() -> Result<()> {
     let sites: Vec<Site> = program.sites().collect();
     let mut refused = 0;
     for &site in &sites {
-        let error = match fork_resume::generate(&program, &shifted[..], &[site]) {
+        let error = match fork_resume::generate(&[(&program, &shifted[..])], &[site]) {
             Ok(_) => bail!("site {site:?} generated from moved code"),
             Err(error) => format!("{error:#}"),
         };

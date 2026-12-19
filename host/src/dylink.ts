@@ -856,6 +856,11 @@ export interface PreparedDylinkForkActivation {
   readonly activationId: number;
   readonly env: Readonly<Record<string, WebAssembly.ImportValue>>;
   /**
+   * This activation's imports of the owner's `activationExtensions`, merged
+   * over the loader's program extension imports.
+   */
+  readonly extensionImports?: WebAssembly.Imports;
+  /**
    * Exact KFMS value for a mutable scalar whose fresh Global wrapper remains
    * owned by the loader's BaseImport provider.
    */
@@ -900,6 +905,12 @@ export interface DylinkForkActivationOwner {
    * as `kandelo.fork-tables.v1`. Merged into the loader's extension imports.
    */
   readonly programExtensionImports?: WebAssembly.Imports;
+  /**
+   * Program extensions the owner serves each activation its own imports of,
+   * through `PreparedDylinkForkActivation.extensionImports`, such as
+   * `kandelo.fork-resume.v1`, whose frame storage is per activation.
+   */
+  readonly activationExtensions?: readonly string[];
   prepare(request: DylinkForkActivationRequest): PreparedDylinkForkActivation;
 }
 
@@ -1563,7 +1574,10 @@ function* instantiateSharedLibrarySteps(
     ) as ArrayBuffer,
   );
   const functionImportsByName = new Map<string, WasmFunctionImportType[]>();
-  const supportedExtensions = new Set(Object.keys(options.programExtensionImports ?? {}));
+  const supportedExtensions = new Set([
+    ...Object.keys(options.programExtensionImports ?? {}),
+    ...options.forkActivationOwner?.activationExtensions ?? [],
+  ]);
   // The translated library imports the caller's physical memory. Those modules
   // are not process-extension host functions, so they are absent from
   // programExtensionImports and would otherwise be refused as unknown.
@@ -2235,6 +2249,7 @@ function* instantiateSharedLibrarySteps(
     // Construct imports
     const imports: WebAssembly.Imports = {
       ...options.programExtensionImports,
+      ...preparedActivation?.extensionImports,
       env: new Proxy({} as Record<string, WebAssembly.ImportValue>, {
         get(_target, prop: string) {
           let value: WebAssembly.ImportValue | WebAssembly.Tag | undefined;

@@ -57,13 +57,85 @@ import { wasmModuleImports } from "./wasm-module-reflection";
 
 const WASM_PAGE = 65536;
 
-/** One saved frame: where its payload is, and the site it stopped at. */
-export interface ForkResumeFrame {
+/**
+ * One program instance whose frames a resume may cross: the main program
+ * or a side module the process loaded.
+ */
+export interface ForkResumeProgram {
+  /**
+   * Names the program's bytes in stack shapes. Two programs with the same
+   * key must have the same bytes.
+   */
+  readonly key: string;
+  /**
+   * Whether the key names the same bytes in every Worker of the program, so
+   * modules for stacks of only such programs may seed other Workers. The
+   * main program's does; a side module's key is unique to its Worker.
+   */
+  readonly shared: boolean;
+  /** The compiled program, for its custom sections. */
+  readonly module: WebAssembly.Module;
+  /** The exact bytes compiled into `module`, which the generator reads. */
+  readonly bytes: Uint8Array;
+  readonly instance: WebAssembly.Instance;
+}
+
+/** One saved frame as the process continuation hands it over. */
+export interface ForkResumeSavedFrame {
+  /** The activation (program instance) that saved the frame. */
+  readonly activation: number;
   readonly payload: number;
   /** Activation ordinal, from the payload header. */
   readonly ordinal: number;
   /** Call ordinal within the activation, from the payload header. */
   readonly call: number;
+}
+
+/** One saved frame: its program, where its payload is, and its site. */
+export interface ForkResumeFrame {
+  readonly program: ForkResumeProgram;
+  readonly payload: number;
+  /** Activation ordinal, from the payload header. */
+  readonly ordinal: number;
+  /** Call ordinal within the activation, from the payload header. */
+  readonly call: number;
+}
+
+/**
+ * The on-demand programs of one Worker by activation: the main program at
+ * activation 0 and each side module while it is loaded.
+ */
+export class ForkResumePrograms {
+  readonly #programs = new Map<number, ForkResumeProgram>();
+
+  add(activation: number, program: ForkResumeProgram, label: string): void {
+    if (this.#programs.has(activation)) {
+      throw new Error(`${label}: activation ${activation} already has an on-demand program`);
+    }
+    this.#programs.set(activation, program);
+  }
+
+  get(activation: number): ForkResumeProgram | undefined {
+    return this.#programs.get(activation);
+  }
+
+  /** Remove activation `activation`'s program, returning it. */
+  remove(activation: number): ForkResumeProgram | undefined {
+    const program = this.#programs.get(activation);
+    this.#programs.delete(activation);
+    return program;
+  }
+
+  /** `saved`, each frame with the program that saved it. */
+  frames(saved: readonly ForkResumeSavedFrame[], label: string): ForkResumeFrame[] {
+    return saved.map(({ activation, payload, ordinal, call }) => {
+      const program = this.#programs.get(activation);
+      if (program === undefined) {
+        throw new Error(`${label}: activation ${activation} saved a frame but has no on-demand program`);
+      }
+      return { program, payload, ordinal, call };
+    });
+  }
 }
 
 type GeneratorExports = {
@@ -105,151 +177,239 @@ export function forkResumeLargestPayload(programModule: WebAssembly.Module, labe
   return view.getUint32(WPK_FORK_RESUME_MAP_MAX_PAYLOAD_OFFSET, true);
 }
 
-/**
- * The generator loaded with one program. A Worker creates it on its first
- * resume that misses its {@link ForkResumeCode} cache and keeps it, so a
- * later miss in the same Worker reuses its index of the program.
- */
-export class ForkResumeGenerator {
-  readonly #exports: GeneratorExports;
-  readonly #memory: WebAssembly.Memory;
-  readonly #maximum: number;
+/** The generator module instance and the programs it has indexed. */
+class GeneratorInstance {
+  readonly exports: GeneratorExports;
+  readonly memory: WebAssembly.Memory;
+  readonly maximum: number;
+  /** Loaded programs by key; the value is the generator's program number. */
+  readonly loaded = new Map<string, number>();
+  /** The bytes of each loaded program, by program number. */
+  readonly bytes: Uint8Array[] = [];
 
-  private constructor(exports: GeneratorExports, memory: WebAssembly.Memory, maximum: number) {
-    this.#exports = exports;
-    this.#memory = memory;
-    this.#maximum = maximum;
+  constructor(module: WebAssembly.Module, maximum: number, label: string) {
+    this.maximum = maximum;
+    this.memory = new WebAssembly.Memory({
+      initial: WPK_FORK_RESUME_MODULE_INITIAL_PAGES,
+      maximum,
+    });
+    const read = (program: number, offset: number, length: number, destination: number): number => {
+      const bytes = this.bytes[program >>> 0];
+      offset >>>= 0;
+      length >>>= 0;
+      destination >>>= 0;
+      if (bytes === undefined || offset + length > bytes.byteLength) return 1;
+      if (destination + length > this.memory.buffer.byteLength) return 2;
+      new Uint8Array(this.memory.buffer, destination, length)
+        .set(bytes.subarray(offset, offset + length));
+      return 0;
+    };
+    const instance = new WebAssembly.Instance(module, {
+      [WPK_FORK_RESUME_MODULE_MEMORY_MODULE]: {
+        [WPK_FORK_RESUME_MODULE_MEMORY_NAME]: this.memory,
+        [WPK_FORK_RESUME_MODULE_IMPORT_READ]: read,
+      },
+    });
+    this.exports = instance.exports as unknown as GeneratorExports;
+    const version = this.exports[WPK_FORK_RESUME_MODULE_EXPORT_VERSION]();
+    if (version !== WPK_FORK_RESUME_MODULE_VERSION) {
+      throw new Error(
+        `${label}: fork resume generator interface ${version} is not ${WPK_FORK_RESUME_MODULE_VERSION}`,
+      );
+    }
+  }
+}
+
+/**
+ * The kernel's resume generator in this Worker, with the programs it has
+ * indexed. A Worker creates it on its first resume that misses its
+ * {@link ForkResumeCode} cache and keeps it, so a later miss reuses its
+ * index of each program. It indexes a program the first time a stack
+ * reaches one of its frames.
+ *
+ * The generator's memory maximum covers the resume maps of the programs it
+ * holds (`forkResumeGeneratorMaxPages`). A maximum is fixed when the memory
+ * is created, so when a stack reaches a program whose map would not fit,
+ * the generator is replaced by one sized for every program so far, which
+ * indexes them again.
+ */
+export class ForkResumeGenerator implements ForkResumeSource {
+  readonly #module: WebAssembly.Module;
+  #instance: GeneratorInstance | undefined;
+
+  private constructor(module: WebAssembly.Module) {
+    this.#module = module;
+  }
+
+  /**
+   * The generator built from `module` (the kernel's `forkResumeModule()`),
+   * indexing `program` at once. Every program it reads, this one and any
+   * side module a later stack reaches, must keep its bytes unchanged for
+   * the generator's lifetime.
+   */
+  static load(module: WebAssembly.Module, program: ForkResumeProgram, label: string): ForkResumeGenerator {
+    const generator = new ForkResumeGenerator(module);
+    generator.#ensure([program], label);
+    return generator;
   }
 
   /**
    * Run `call`, naming a generator trap. The generator traps when it runs
    * out of memory, so the message says how much of its maximum it used.
    */
-  #run<T>(label: string, what: string, call: () => T): T {
+  static #run<T>(instance: GeneratorInstance, label: string, what: string, call: () => T): T {
     try {
       return call();
     } catch (error) {
       if (!(error instanceof WebAssembly.RuntimeError)) throw error;
-      const pages = this.#memory.buffer.byteLength / WASM_PAGE;
+      const pages = instance.memory.buffer.byteLength / WASM_PAGE;
       throw new Error(
         `${label}: fork resume generator trapped ${what} (${error.message}) ` +
-          `with ${pages} of its ${this.#maximum} memory pages in use`,
+          `with ${pages} of its ${instance.maximum} memory pages in use`,
       );
     }
   }
 
-  /**
-   * Instantiate `module` (the kernel's `forkResumeModule()`) and index
-   * `program`, the exact bytes the Worker compiled into `programModule`.
-   * The generator reads `program` whenever it generates, so it must stay
-   * unchanged for the generator's lifetime.
-   */
-  static load(
-    module: WebAssembly.Module,
-    programModule: WebAssembly.Module,
-    program: Uint8Array,
-    label: string,
-  ): ForkResumeGenerator {
-    const capabilities = customSection(programModule, WPK_FORK_CAPABILITIES_SECTION, label);
-    const map = customSection(programModule, WPK_FORK_RESUME_MAP_SECTION, label);
-    // The generator's memory is private and released with the Worker; its
-    // maximum is what an engine may reserve up front, so size it from what
-    // the generator keeps instead of taking the module's declared ceiling.
-    // The host's memory budget accounts for it (runtime-memory-profile.ts).
-    const maximum = forkResumeGeneratorMaxPages(map.byteLength);
-    const memory = new WebAssembly.Memory({
-      initial: WPK_FORK_RESUME_MODULE_INITIAL_PAGES,
-      maximum,
-    });
-    const read = (offset: number, length: number, destination: number): number => {
-      offset >>>= 0;
-      length >>>= 0;
-      destination >>>= 0;
-      if (offset + length > program.byteLength) return 1;
-      if (destination + length > memory.buffer.byteLength) return 2;
-      new Uint8Array(memory.buffer, destination, length)
-        .set(program.subarray(offset, offset + length));
-      return 0;
-    };
-    const instance = new WebAssembly.Instance(module, {
-      [WPK_FORK_RESUME_MODULE_MEMORY_MODULE]: {
-        [WPK_FORK_RESUME_MODULE_MEMORY_NAME]: memory,
-        [WPK_FORK_RESUME_MODULE_IMPORT_READ]: read,
-      },
-    });
-    const exports = instance.exports as unknown as GeneratorExports;
-    const version = exports[WPK_FORK_RESUME_MODULE_EXPORT_VERSION]();
-    if (version !== WPK_FORK_RESUME_MODULE_VERSION) {
-      throw new Error(
-        `${label}: fork resume generator interface ${version} is not ${WPK_FORK_RESUME_MODULE_VERSION}`,
-      );
-    }
-    const generator = new ForkResumeGenerator(exports, memory, maximum);
+  static #error(instance: GeneratorInstance): string {
+    const exports = instance.exports;
+    return new TextDecoder().decode(new Uint8Array(
+      instance.memory.buffer,
+      exports[WPK_FORK_RESUME_MODULE_EXPORT_ERROR](),
+      exports[WPK_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH](),
+    ));
+  }
+
+  /** Index `program` in `instance`. */
+  static #index(instance: GeneratorInstance, program: ForkResumeProgram, label: string): void {
+    const capabilities = customSection(program.module, WPK_FORK_CAPABILITIES_SECTION, label);
+    const map = customSection(program.module, WPK_FORK_RESUME_MAP_SECTION, label);
+    const exports = instance.exports;
     const at = exports[WPK_FORK_RESUME_MODULE_EXPORT_SECTIONS](capabilities.byteLength, map.byteLength);
     if (at === 0) {
       throw new Error(`${label}: fork resume generator cannot hold a ${map.byteLength}-byte resume map`);
     }
-    new Uint8Array(memory.buffer, at, capabilities.byteLength).set(capabilities);
-    new Uint8Array(memory.buffer, at + capabilities.byteLength, map.byteLength).set(map);
-    const loaded = generator.#run(
+    new Uint8Array(instance.memory.buffer, at, capabilities.byteLength).set(capabilities);
+    new Uint8Array(instance.memory.buffer, at + capabilities.byteLength, map.byteLength).set(map);
+    const number = instance.bytes.length;
+    instance.bytes.push(program.bytes);
+    const loaded = ForkResumeGenerator.#run(
+      instance,
       label,
-      "indexing the program",
-      () => exports[WPK_FORK_RESUME_MODULE_EXPORT_LOAD](program.byteLength),
+      `indexing program ${program.key}`,
+      () => exports[WPK_FORK_RESUME_MODULE_EXPORT_LOAD](program.bytes.byteLength),
     );
     if (loaded < 0) {
-      throw new Error(`${label}: fork resume generator rejected the program: ${generator.#error()}`);
+      instance.bytes.pop();
+      throw new Error(
+        `${label}: fork resume generator rejected program ${program.key}: ${ForkResumeGenerator.#error(instance)}`,
+      );
     }
-    return generator;
+    instance.loaded.set(program.key, number);
+  }
+
+  /** Every program indexed and not forgotten, in load order. */
+  readonly #held: ForkResumeProgram[] = [];
+
+  /**
+   * Make sure every program in `programs` is indexed, replacing the
+   * generator with a larger one if their maps would not fit.
+   */
+  #ensure(programs: readonly ForkResumeProgram[], label: string): GeneratorInstance {
+    const missing = programs.filter((program, index) =>
+      !this.#held.some(({ key }) => key === program.key)
+      && programs.findIndex(({ key }) => key === program.key) === index);
+    if (this.#instance !== undefined && missing.length === 0) return this.#instance;
+    const mapBytes = [...this.#held, ...missing].reduce(
+      (total, program) => total + customSection(program.module, WPK_FORK_RESUME_MAP_SECTION, label).byteLength,
+      0,
+    );
+    const maximum = forkResumeGeneratorMaxPages(mapBytes);
+    if (this.#instance === undefined || maximum > this.#instance.maximum) {
+      // Drop the old instance, its memory and its reservation first.
+      this.#instance = undefined;
+      const replacement = new GeneratorInstance(this.#module, maximum, label);
+      for (const program of this.#held) ForkResumeGenerator.#index(replacement, program, label);
+      this.#instance = replacement;
+    }
+    for (const program of missing) {
+      ForkResumeGenerator.#index(this.#instance, program, label);
+      this.#held.push(program);
+    }
+    return this.#instance;
+  }
+
+  /**
+   * Stop holding the program with `key`, a side module the process closed:
+   * its bytes and instance are released, and a stack that reaches a program
+   * with that key again indexes it afresh.
+   */
+  forget(key: string): void {
+    const held = this.#held.findIndex((program) => program.key === key);
+    if (held >= 0) this.#held.splice(held, 1);
+    const instance = this.#instance;
+    const number = instance?.loaded.get(key);
+    if (instance !== undefined && number !== undefined) {
+      instance.loaded.delete(key);
+      instance.bytes[number] = new Uint8Array(0);
+    }
   }
 
   /** Generate the module that resumes `frames`, outermost first. */
   generate(frames: readonly ForkResumeFrame[], label: string): Uint8Array<ArrayBuffer> {
-    const exports = this.#exports;
+    const instance = this.#ensure(forkResumeStackPrograms(frames), label);
+    const exports = instance.exports;
     const sites = exports[WPK_FORK_RESUME_MODULE_EXPORT_SITES](frames.length);
     if (sites === 0) {
       throw new Error(`${label}: fork resume generator cannot take ${frames.length} frames`);
     }
-    const view = new DataView(this.#memory.buffer);
+    const view = new DataView(instance.memory.buffer);
     frames.forEach((frame, index) => {
-      view.setUint32(sites + index * 8, frame.ordinal, true);
-      view.setUint32(sites + index * 8 + 4, frame.call, true);
+      view.setUint32(sites + index * 12, instance.loaded.get(frame.program.key)!, true);
+      view.setUint32(sites + index * 12 + 4, frame.ordinal, true);
+      view.setUint32(sites + index * 12 + 8, frame.call, true);
     });
-    const length = this.#run(
+    const length = ForkResumeGenerator.#run(
+      instance,
       label,
       `generating code for ${frames.length} frames`,
       () => exports[WPK_FORK_RESUME_MODULE_EXPORT_GENERATE](frames.length),
     );
     if (length < 0) {
-      throw new Error(`${label}: generating fork resume code failed: ${this.#error()}`);
+      throw new Error(`${label}: generating fork resume code failed: ${ForkResumeGenerator.#error(instance)}`);
     }
     // Generation may have grown the memory, so view it afresh.
     const at = exports[WPK_FORK_RESUME_MODULE_EXPORT_OUTPUT]();
-    return new Uint8Array(this.#memory.buffer, at, length).slice();
-  }
-
-  #error(): string {
-    const exports = this.#exports;
-    return new TextDecoder().decode(new Uint8Array(
-      this.#memory.buffer,
-      exports[WPK_FORK_RESUME_MODULE_EXPORT_ERROR](),
-      exports[WPK_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH](),
-    ));
+    return new Uint8Array(instance.memory.buffer, at, length).slice();
   }
 }
 
 /**
- * A stack's shape: its sites, outermost first. Generated code depends only
- * on these and the program (crates/fork-resume reads nothing else from a
- * frame when generating), so one module resumes every stack of a shape;
- * payload addresses reach it at instantiation.
+ * The programs of a stack in the order its generated module numbers them:
+ * by first appearance, outermost frame first.
+ */
+export function forkResumeStackPrograms(frames: readonly ForkResumeFrame[]): ForkResumeProgram[] {
+  const programs: ForkResumeProgram[] = [];
+  for (const { program } of frames) {
+    if (!programs.some(({ key }) => key === program.key)) programs.push(program);
+  }
+  return programs;
+}
+
+/**
+ * A stack's shape: its sites with their programs, outermost first.
+ * Generated code depends only on these and the programs' bytes
+ * (crates/fork-resume reads nothing else from a frame when generating), so
+ * one module resumes every stack of a shape; payload addresses reach it at
+ * instantiation.
  */
 export function forkResumeStackShape(frames: readonly ForkResumeFrame[]): string {
-  return frames.map((frame) => `${frame.ordinal}.${frame.call}`).join(" ");
+  return frames.map((frame) => `${frame.program.key}:${frame.ordinal}.${frame.call}`).join(" ");
 }
 
 /** The generator, as far as {@link ForkResumeCode} uses it. */
 export interface ForkResumeSource {
   generate(frames: readonly ForkResumeFrame[], label: string): Uint8Array<ArrayBuffer>;
+  forget?(key: string): void;
 }
 
 /** A compiled resume module and the stack shape it resumes. */
@@ -294,13 +454,22 @@ export class ForkResumeModuleCache {
     return [...this.#modules];
   }
 
+  /** Drop every module whose shape includes a frame of program `key`. */
+  forget(key: string): void {
+    for (const shape of [...this.#modules.keys()]) {
+      if (shape.split(" ").some((site) => site.slice(0, site.lastIndexOf(":")) === key)) {
+        this.#modules.delete(shape);
+      }
+    }
+  }
+
   get size(): number {
     return this.#modules.size;
   }
 }
 
 /**
- * One program's resume code in one Worker.
+ * One process's resume code in one Worker.
  *
  * A program that forks from the same place again, as a shell's loop of
  * subshells does, resumes the same shape each time, so the module is
@@ -336,8 +505,18 @@ export class ForkResumeCode {
     this.#generator ??= this.#load();
     const module = new WebAssembly.Module(this.#generator.generate(frames, label));
     this.#modules.set(shape, module);
-    this.#compiled?.(shape, module);
+    // Only a shape every Worker of the program reads the same way is shared.
+    if (frames.every(({ program }) => program.shared)) this.#compiled?.(shape, module);
     return module;
+  }
+
+  /**
+   * Forget program `key`, a side module the process closed: drop the
+   * modules for stacks that cross it and the generator's hold on it.
+   */
+  forget(key: string): void {
+    this.#modules.forget(key);
+    this.#generator?.forget?.(key);
   }
 
   /** Whether the generator has been loaded. */
@@ -353,12 +532,11 @@ export class ForkResumeCode {
 export interface OnDemandResumeOptions {
   readonly label: string;
   readonly code: ForkResumeCode;
-  /** The program instance whose frames these are. */
-  readonly program: WebAssembly.Instance;
   readonly memory: ProcessMemorySource;
   /**
-   * The saved stack, outermost frame first. Each payload is in a linked
-   * frame node whose previous node holds the next frame's, as the committed
+   * The saved stack, outermost frame first, each frame with the program
+   * instance that saved it. A program's payloads are in linked frame nodes
+   * whose previous node holds that program's next frame, as its committed
    * chain links them; the continuations walk those links. The nodes may be
    * released when `leaf` is called: by then every continuation has read its
    * payload.
@@ -377,73 +555,95 @@ export function resumeOnDemand(options: OnDemandResumeOptions): unknown {
   return prepareOnDemandResume(options)();
 }
 
-/**
- * The generated function that resumes the program from `frames`, ready to
- * call: from JavaScript, or from the program through its in-place table
- * when a capture runs out of frame storage.
- */
-export function prepareOnDemandResume(options: OnDemandResumeOptions): () => unknown {
-  const { label, program, frames } = options;
-  if (frames.length === 0) throw new Error(`${label}: no frames to resume`);
-  const module = options.code.module(frames, label);
-  const exports = program.exports;
+/** What generated code imports from `program`: its exports and its functions. */
+function programImports(
+  program: ForkResumeProgram,
+  module: WebAssembly.Module,
+  moduleName: string,
+  label: string,
+): Record<string, WebAssembly.ImportValue> {
+  const exports = program.instance.exports;
   const functions = exports[WPK_FORK_RESUME_FUNCTIONS_EXPORT];
   if (!(functions instanceof WebAssembly.Table)) {
-    throw new Error(`${label}: on-demand program exports no ${WPK_FORK_RESUME_FUNCTIONS_EXPORT} table`);
+    throw new Error(`${label}: on-demand program ${program.key} exports no ${WPK_FORK_RESUME_FUNCTIONS_EXPORT} table`);
   }
-  const programImports: Record<string, WebAssembly.ImportValue> = {};
+  const imports: Record<string, WebAssembly.ImportValue> = {};
   for (const entry of wasmModuleImports(module)) {
-    if (entry.module === WPK_FORK_RESUME_GENERATED_RESUME_MODULE) continue;
-    if (entry.module !== WPK_FORK_RESUME_GENERATED_PROGRAM_MODULE) {
-      throw new Error(`${label}: generated resume code imports ${entry.module}.${entry.name}`);
-    }
+    if (entry.module !== moduleName) continue;
     if (entry.name.startsWith(WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX)) {
       const index = Number(entry.name.slice(WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX.length));
       const value = Number.isSafeInteger(index) ? functions.get(index) : null;
       if (typeof value !== "function") {
-        throw new Error(`${label}: on-demand program has no function ${entry.name}`);
+        throw new Error(`${label}: on-demand program ${program.key} has no function ${entry.name}`);
       }
-      programImports[entry.name] = value;
+      imports[entry.name] = value;
     } else {
       const value = exports[entry.name];
-      if (value === undefined) throw new Error(`${label}: on-demand program does not export ${entry.name}`);
-      programImports[entry.name] = value as WebAssembly.ImportValue;
+      if (value === undefined) {
+        throw new Error(`${label}: on-demand program ${program.key} does not export ${entry.name}`);
+      }
+      imports[entry.name] = value as WebAssembly.ImportValue;
     }
   }
-  // The continuations follow the nodes' links, not this list, so the list
-  // must be exactly the chain they will walk.
-  const view = processDataView(options.memory);
-  frames.forEach((frame, depth) => {
-    const node = frame.payload - WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET;
-    const previous = view.getUint32(node + WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET, true);
-    const next = frames[depth + 1];
-    const expected = next ? next.payload - WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET : 0;
-    if (previous !== expected) {
-      throw new Error(
-        `${label}: frame ${depth} links to node 0x${previous.toString(16)}, `
-        + `not 0x${expected.toString(16)}`,
-      );
+  return imports;
+}
+
+/**
+ * The generated function that resumes the program from `frames`, ready to
+ * call: from JavaScript, or from the program through its in-place table
+ * when a capture ends at a frame (frame storage ran out, or a fork sink).
+ */
+export function prepareOnDemandResume(options: OnDemandResumeOptions): () => unknown {
+  const { label, frames } = options;
+  if (frames.length === 0) throw new Error(`${label}: no frames to resume`);
+  const module = options.code.module(frames, label);
+  const programs = forkResumeStackPrograms(frames);
+  const known = new Set(programs.map((_, index) => programModuleName(index)));
+  for (const entry of wasmModuleImports(module)) {
+    if (entry.module !== WPK_FORK_RESUME_GENERATED_RESUME_MODULE && !known.has(entry.module)) {
+      throw new Error(`${label}: generated resume code imports ${entry.module}.${entry.name}`);
     }
+  }
+  const view = processDataView(options.memory);
+  const resume: Record<string, WebAssembly.ImportValue> = {};
+  const imports: WebAssembly.Imports = { [WPK_FORK_RESUME_GENERATED_RESUME_MODULE]: resume };
+  programs.forEach((program, index) => {
+    const name = programModuleName(index);
+    imports[name] = programImports(program, module, name, label);
+    // The continuations follow each program's node links, not this list, so
+    // the program's frames here must be exactly the chain they will walk.
+    const own = frames.filter((frame) => frame.program.key === program.key);
+    own.forEach((frame, position) => {
+      const node = frame.payload - WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET;
+      const previous = view.getUint32(node + WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET, true);
+      const next = own[position + 1];
+      const expected = next ? next.payload - WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET : 0;
+      if (previous !== expected) {
+        throw new Error(
+          `${label}: program ${program.key} frame ${position} links to node 0x${previous.toString(16)}, `
+          + `not 0x${expected.toString(16)}`,
+        );
+      }
+    });
+    // Each continuation takes its payload from its program's cursor node
+    // and moves that cursor to the next node inward.
+    resume[`${WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT}.${index}`] = new WebAssembly.Global(
+      { value: "i32", mutable: true },
+      own[0]!.payload - WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET,
+    );
   });
-  // Each continuation takes its payload from the cursor's node and moves the
-  // cursor to the next node inward.
-  const cursor = new WebAssembly.Global(
-    { value: "i32", mutable: true },
-    frames[0]!.payload - WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET,
-  );
-  const depth = new WebAssembly.Global({ value: "i32", mutable: true }, 0);
-  const instance = new WebAssembly.Instance(module, {
-    [WPK_FORK_RESUME_GENERATED_PROGRAM_MODULE]: programImports,
-    [WPK_FORK_RESUME_GENERATED_RESUME_MODULE]: {
-      [WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT]: cursor,
-      [WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT]: depth,
-      [WPK_FORK_RESUME_GENERATED_LEAF_IMPORT]: options.leaf,
-    },
-  });
+  resume[WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT] = new WebAssembly.Global({ value: "i32", mutable: true }, 0);
+  resume[WPK_FORK_RESUME_GENERATED_LEAF_IMPORT] = options.leaf as WebAssembly.ImportValue;
+  const instance = new WebAssembly.Instance(module, imports);
   const entry = instance.exports[WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT];
   if (typeof entry !== "function") {
     throw new Error(`${label}: generated resume code exports no ${WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT}`);
   }
 
   return entry as () => unknown;
+}
+
+/** The module generated code imports program `index`'s entities from. */
+function programModuleName(index: number): string {
+  return `${WPK_FORK_RESUME_GENERATED_PROGRAM_MODULE}.${index}`;
 }

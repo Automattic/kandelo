@@ -179,10 +179,11 @@ import { forkResumeSourceFromInstance } from "./fork-resume-catalog";
 import {
   ForkResumeCode,
   ForkResumeGenerator,
+  ForkResumePrograms,
+  type ForkResumeSavedFrame,
   forkResumeLargestPayload,
   prepareOnDemandResume,
   resumeOnDemand,
-  type ForkResumeFrame,
 } from "./fork-on-demand-resume";
 import {
   ForkExternrefTokenCache,
@@ -250,6 +251,7 @@ import {
   FORK_TABLES_GC_TRANSIT_GET,
   FORK_TABLES_GC_TRANSIT_SET,
   FORK_TABLES_MODULE,
+  FORK_RESUME_MODULE,
 } from "./generated/program-extensions";
 import { GroupedWorkerRuntime, assertDeferredGroupedStart } from "./grouped-worker-runtime";
 import { sharedMemoryProgramPath } from "./shared-memory-program";
@@ -422,17 +424,16 @@ function clearDeferredSignalDelivery(
 function resumeOnDemandInWorker(options: {
   readonly label: string;
   readonly code: ForkResumeCode;
-  readonly continuation: { takeOnDemandFrames(): ForkResumeFrame[] };
-  readonly program: WebAssembly.Instance;
+  readonly continuation: { takeOnDemandFrames(): ForkResumeSavedFrame[] };
+  readonly programs: ForkResumePrograms;
   readonly memory: ProcessMemorySource;
   readonly fork: () => unknown;
 }): unknown {
   return resumeOnDemand({
     label: options.label,
     code: options.code,
-    program: options.program,
     memory: options.memory,
-    frames: options.continuation.takeOnDemandFrames(),
+    frames: options.programs.frames(options.continuation.takeOnDemandFrames(), options.label),
     leaf: options.fork,
   });
 }
@@ -444,21 +445,25 @@ function resumeOnDemandInWorker(options: {
  * callers never unwind, and `completeCapturedFork` forks now, as replay's
  * `env.__wpk_fork_boundary` does. Then put the function that resumes the
  * frame and the frames below it, the fork returning its result through
- * `fork` (the leaf), in slot 0 of the program's in-place table, which the
- * frame calls next.
+ * `fork` (the leaf), in slot 0 of the in-place table of `program`, the
+ * program that committed the frame, which calls it next.
  */
 function resumeInPlace(options: {
   readonly label: string;
   readonly code: ForkResumeCode | undefined;
   readonly coordinator: ForkProcessContinuationCoordinator;
-  readonly program: WebAssembly.Instance | null;
+  readonly programs: ForkResumePrograms;
+  readonly program: WebAssembly.Instance | null | undefined;
   readonly memory: ProcessMemorySource;
   readonly completeCapturedFork: () => void;
   readonly fork: () => unknown;
 }): void {
   const { label, code, coordinator, program } = options;
   if (!code || !program) {
-    throw new Error(`${label}: in-place fork resume before the program runs`);
+    throw new Error(
+      `${label}: in-place fork resume without on-demand resume code; `
+      + "the main program has not started or resumes by replay",
+    );
   }
   const table = program.exports[FORK_RESUME_IN_PLACE_TABLE];
   if (!(table instanceof WebAssembly.Table)) {
@@ -472,9 +477,8 @@ function resumeInPlace(options: {
   table.set(0, prepareOnDemandResume({
     label,
     code,
-    program,
     memory: options.memory,
-    frames: coordinator.takeOnDemandFrames(),
+    frames: options.programs.frames(coordinator.takeOnDemandFrames(), label),
     leaf: options.fork,
   }));
 }
@@ -958,7 +962,25 @@ interface ProcessDylinkActivationOwnerOptions {
   /** See `DylinkForkActivationOwner.processForks`. */
   readonly processForks: boolean;
   readonly invokeProcessFork: () => number;
+  /** How side modules built with `--resume on-demand` resume. */
+  readonly onDemand: ProcessDylinkOnDemandResume;
   readonly label: string;
+}
+
+/**
+ * The Worker's on-demand resume state that side-module activations join: an
+ * on-demand side module adds its program while it is loaded, so a resume
+ * crossing its frames can generate code for them.
+ */
+interface ProcessDylinkOnDemandResume {
+  readonly programs: ForkResumePrograms;
+  /**
+   * The `kandelo.fork-resume.v1` in-place resume import of one activation,
+   * whose instance `program` returns once registered.
+   */
+  resumeInPlace(program: () => WebAssembly.Instance | undefined): () => void;
+  /** Drop the resume code that crosses program `key`, which was closed. */
+  forget(key: string): void;
 }
 
 interface ProcessReferenceReplayImports
@@ -1012,6 +1034,7 @@ function createProcessDylinkActivationOwner(
   return {
     processForks: options.processForks,
     programExtensionImports: options.coordinator.forkTablesImports(),
+    activationExtensions: [FORK_RESUME_MODULE],
     prepare(request) {
       const replaying = request.replayActivationId !== undefined;
       const childPlanner = options.isForkChild ? options.importedStatePlanner?.() ?? null : null;
@@ -1077,11 +1100,19 @@ function createProcessDylinkActivationOwner(
         );
       }
       const templateId = computeForkModuleTemplateIdSync(request.moduleBytes);
+      const resumesOnDemand = forkResumesOnDemand(request.module);
+      let resumeInstance: WebAssembly.Instance | undefined;
+      if (resumesOnDemand) {
+        continuation.keepRoomForInPlaceResume(
+          once(() => forkResumeLargestPayload(request.module, `${options.label}: ${request.name}`)),
+        );
+      }
 
       try {
         options.coordinator.prepareActivation({
           activationId,
           continuation,
+          resumesOnDemand,
         });
         prepared = true;
       } catch (error) {
@@ -1127,6 +1158,13 @@ function createProcessDylinkActivationOwner(
       return {
         activationId,
         env,
+        extensionImports: resumesOnDemand
+          ? options.coordinator.forkResumeImports(
+              activationId,
+              (errno) => options.coordinator.beginCaptureAbort(errno),
+              options.onDemand.resumeInPlace(() => resumeInstance),
+            )
+          : undefined,
         // Only a fork child has a capture-time snapshot. Every other Worker
         // shares the live process and rebuilds GOT cells deterministically.
         replayImportState: restoreSnapshot ? "saved" : "resolved",
@@ -1210,6 +1248,19 @@ function createProcessDylinkActivationOwner(
             forkResumeSourceFromInstance(request.module, instance),
           );
           registered = true;
+          if (resumesOnDemand) {
+            // Activation IDs are never reused in a process, so the key names
+            // these bytes alone in this Worker. Other Workers number their
+            // loads alike but may hold other bytes there, so it is not shared.
+            options.onDemand.programs.add(activationId, {
+              key: `activation.${activationId}`,
+              shared: false,
+              module: request.module,
+              bytes: request.moduleBytes,
+              instance,
+            }, `${options.label}: ${request.name}`);
+            resumeInstance = instance;
+          }
           prepared = false;
           if (childPlanner) {
             childPlanner.registerInstance(activationId, instance);
@@ -1254,19 +1305,28 @@ function createProcessDylinkActivationOwner(
           }
           released = true;
           let failure: unknown;
+          const program = options.onDemand.programs.remove(activationId);
+          resumeInstance = undefined;
           try {
+            if (program !== undefined) {
+              try {
+                options.onDemand.forget(program.key);
+              } catch (error) {
+                failure = error;
+              }
+            }
             if (registered) {
               try {
                 options.coordinator.unregisterActivation(activationId);
               } catch (error) {
-                failure = error;
+                failure ??= error;
               }
             } else if (prepared) {
               try {
                 options.coordinator.discardPreparedActivation(activationId);
                 exceptionProvider?.abort();
               } catch (error) {
-                failure = error;
+                failure ??= error;
               }
             }
             if (importedStateRegistered) {
@@ -4110,8 +4170,22 @@ export async function centralizedWorkerMain(
         `pid=${pid}`,
       );
       let processInstance: WebAssembly.Instance | null = null;
-      // Set when the program runs; the in-place resume import uses it.
+      // Set when the program runs; the in-place resume imports use it.
       let onDemandResumeCode: ForkResumeCode | undefined;
+      // The on-demand programs whose frames a resume may cross: the main
+      // program once it runs, and side modules while they are loaded.
+      const resumePrograms = new ForkResumePrograms();
+      const mainResumeInPlace = (program: () => WebAssembly.Instance | null | undefined) =>
+        () => resumeInPlace({
+          label: `pid=${pid}: in-place fork resume`,
+          code: onDemandResumeCode,
+          coordinator: processContinuation,
+          programs: resumePrograms,
+          program: program(),
+          memory,
+          completeCapturedFork,
+          fork: () => kernelImports.kernel_fork(Number(forkMode)),
+        });
       if (resumesOnDemand) {
         forkContinuation.keepRoomForInPlaceResume(
           once(() => forkResumeLargestPayload(module, `pid=${pid}`)),
@@ -4618,6 +4692,11 @@ export async function centralizedWorkerMain(
               }
               return Number((fork as () => number)());
             },
+            onDemand: {
+              programs: resumePrograms,
+              resumeInPlace: mainResumeInPlace,
+              forget: (key) => onDemandResumeCode?.forget(key),
+            },
             label: `pid=${pid}: dylink activations`,
           })
         : undefined;
@@ -4859,15 +4938,7 @@ export async function centralizedWorkerMain(
             (errno) => {
               processContinuation.beginCaptureAbort(errno);
             },
-            () => resumeInPlace({
-              label: `pid=${pid}: in-place fork resume`,
-              code: onDemandResumeCode,
-              coordinator: processContinuation,
-              program: processInstance,
-              memory,
-              completeCapturedFork,
-              fork: () => kernelImports.kernel_fork(Number(forkMode)),
-            }),
+            mainResumeInPlace(() => processInstance),
           ),
           ...submitImports,
         },
@@ -5176,11 +5247,17 @@ export async function centralizedWorkerMain(
           // reports each it compiles so later launches, its fork children
           // first, can skip generating. The generator reads the retained
           // program bytes.
+          resumePrograms.add(0, {
+            key: "main",
+            shared: true,
+            module,
+            bytes: new Uint8Array(programBytes),
+            instance,
+          }, `pid=${pid}`);
           const code = new ForkResumeCode(
             () => ForkResumeGenerator.load(
               initData.forkResume,
-              module,
-              new Uint8Array(programBytes),
+              resumePrograms.get(0)!,
               `pid=${pid}`,
             ),
             initData.forkResumeModules,
@@ -5199,7 +5276,7 @@ export async function centralizedWorkerMain(
               label: `pid=${pid}: fork resume`,
               code,
               continuation: processContinuation,
-              program: instance,
+              programs: resumePrograms,
               memory,
               fork: () => kernelImports.kernel_fork(Number(forkMode)),
             });
@@ -6812,6 +6889,19 @@ export async function centralizedThreadWorkerMain(
     const threadLongjmpTag = createLongjmpTag(ptrWidth);
     const threadCppExceptionTag = createCppExceptionTag(ptrWidth);
     const threadForkUnwindTag = createForkUnwindTag();
+    // See the process worker's resumePrograms.
+    const threadResumePrograms = new ForkResumePrograms();
+    const threadResumeInPlace = (program: () => WebAssembly.Instance | undefined) =>
+      () => resumeInPlace({
+        label: `pid=${pid} tid=${tid}: in-place fork resume`,
+        code: threadResumeCode,
+        coordinator: threadProcessContinuation!,
+        programs: threadResumePrograms,
+        program: program(),
+        memory,
+        completeCapturedFork: completeThreadCapturedFork,
+        fork: () => kernelImports.kernel_fork(Number(forkMode)),
+      });
     const replicaActivationOwner =
       dylinkOwnerRole &&
       threadProcessContinuation &&
@@ -6840,6 +6930,11 @@ export async function centralizedThreadWorkerMain(
                 ));
               }
               return Number((fork as () => number)());
+            },
+            onDemand: {
+              programs: threadResumePrograms,
+              resumeInPlace: threadResumeInPlace,
+              forget: (key) => threadResumeCode?.forget(key),
             },
             label: `pid=${pid} tid=${tid}: dylink table activations`,
           })
@@ -6963,15 +7058,7 @@ export async function centralizedThreadWorkerMain(
           (errno) => {
             threadCoordinator.beginCaptureAbort(errno);
           },
-          () => resumeInPlace({
-            label: `pid=${pid} tid=${tid}: in-place fork resume`,
-            code: threadResumeCode,
-            coordinator: threadCoordinator,
-            program: instance,
-            memory,
-            completeCapturedFork: completeThreadCapturedFork,
-            fork: () => kernelImports.kernel_fork(Number(forkMode)),
-          }),
+          threadResumeInPlace(() => threadInstance),
         ),
         ...threadSubmitImports,
       },
@@ -7149,11 +7236,19 @@ export async function centralizedThreadWorkerMain(
     if (threadResumesOnDemand && ptrWidth !== 4) {
       throw new Error(`pid=${pid} tid=${tid}: on-demand fork resume requires memory32`);
     }
+    if (threadResumesOnDemand) {
+      threadResumePrograms.add(0, {
+        key: "main",
+        shared: true,
+        module,
+        bytes: new Uint8Array(privateProgramBytes(initData.programBytes)),
+        instance,
+      }, `pid=${pid} tid=${tid}`);
+    }
     const threadResumeCode = threadResumesOnDemand
       ? new ForkResumeCode(() => ForkResumeGenerator.load(
           initData.forkResume,
-          module,
-          new Uint8Array(privateProgramBytes(initData.programBytes)),
+          threadResumePrograms.get(0)!,
           `pid=${pid} tid=${tid}`,
         ))
       : undefined;
@@ -7163,7 +7258,7 @@ export async function centralizedThreadWorkerMain(
         label: `pid=${pid} tid=${tid}: fork resume`,
         code: threadResumeCode,
         continuation: threadProcessContinuation!,
-        program: instance,
+        programs: threadResumePrograms,
         memory,
         fork: () => kernelImports.kernel_fork(Number(forkMode)),
       }) as number | bigint;

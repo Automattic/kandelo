@@ -21,10 +21,12 @@ use wasm_encoder::{
 use wasm_posix_program_abi::abi;
 use wasmparser::{BinaryReader, FunctionBody, ValType};
 
-/// One saved frame to resume: activation `ordinal` stopped at call `call`
-/// (the call ordinal saved in the frame header).
+/// One saved frame to resume: activation `ordinal` of program `program`
+/// (an index into the programs passed to [`generate`]) stopped at call
+/// `call` (the call ordinal saved in the frame header).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Site {
+    pub program: u32,
     pub ordinal: u32,
     pub call: u32,
 }
@@ -32,7 +34,7 @@ pub struct Site {
 impl Site {
     /// Debug name of this site's continuation.
     fn name(self) -> String {
-        format!("resume_{}_{}", self.ordinal, self.call)
+        format!("resume_{}_{}_{}", self.program, self.ordinal, self.call)
     }
 }
 
@@ -42,16 +44,14 @@ pub struct Generated {
     pub bytes: Vec<u8>,
 }
 
-/// Global imported as `resume.cursor`: the next frame's node in the linked
-/// frame chain. The host sets it to the outermost frame's node; each
-/// continuation takes its payload from there and moves it to the node's
-/// previous (next inward) node.
-pub(crate) const CURSOR: u32 = 0;
-/// Global imported as `resume.depth`: how many continuations have taken
-/// their frame. The host sets it to 0; each continuation adds one.
-pub(crate) const DEPTH: u32 = 1;
-/// Program globals follow the two resume globals.
-const GLOBAL_BASE: u32 = 2;
+// The resume globals come first in the global index space: program k's
+// cursor is global k, imported as `resume.cursor.<k>`, the next frame's node
+// in that program instance's linked frame chain. The host sets it to the
+// outermost node of the instance's chain; each continuation of the program
+// takes its payload from there and moves it to the node's previous (next
+// inward) node. The depth follows the cursors, imported as `resume.depth`:
+// how many continuations have taken their frame, across every program. The
+// host sets it to 0; each continuation adds one. Program globals follow.
 /// A site whose call goes to more than one next frame tests the depth with
 /// up to this many comparisons, then switches to a `br_table`.
 const MAX_COMPARISONS: usize = 16;
@@ -64,38 +64,54 @@ enum Next {
     Leaf,
 }
 
-/// Program entities the generated code uses, imported on first use, and the
-/// types it adds after the program's own.
+/// Entities of each program the generated code uses, imported on first use
+/// and keyed by (program, index), and the types it adds after the programs'
+/// own. Reencoding maps the indices of the program being peeled, `current`.
 pub(crate) struct Imports<'p> {
-    program: &'p Program,
-    functions: BTreeMap<u32, u32>,
+    programs: Vec<&'p Program>,
+    current: usize,
+    /// Where each program's types start in the generated type section.
+    type_offsets: Vec<u32>,
+    /// Every program's types, which the added types follow.
+    program_types: u32,
+    functions: BTreeMap<(u32, u32), u32>,
     /// Program globals, after the resume globals.
-    globals: BTreeMap<u32, u32>,
-    tables: BTreeMap<u32, u32>,
-    memories: BTreeMap<u32, u32>,
-    tags: BTreeMap<u32, u32>,
-    extra_types: Vec<(Vec<ValType>, Vec<ValType>)>,
+    globals: BTreeMap<(u32, u32), u32>,
+    tables: BTreeMap<(u32, u32), u32>,
+    memories: BTreeMap<(u32, u32), u32>,
+    tags: BTreeMap<(u32, u32), u32>,
+    /// Added function types, already encoded: a concrete reference type
+    /// names a type of the program it came from.
+    extra_types: Vec<(Vec<wasm_encoder::ValType>, Vec<wasm_encoder::ValType>)>,
     pub(crate) declared: BTreeSet<u32>,
     pub(crate) unsupported: Option<&'static str>,
 }
 
-fn allocate(map: &mut BTreeMap<u32, u32>, key: u32, base: u32) -> u32 {
+fn allocate(map: &mut BTreeMap<(u32, u32), u32>, key: (u32, u32), base: u32) -> u32 {
     let next = base + map.len() as u32;
     *map.entry(key).or_insert(next)
 }
 
 impl<'p> Imports<'p> {
-    fn new(program: &'p Program) -> Self {
+    fn new(programs: Vec<&'p Program>) -> Self {
+        let mut type_offsets = Vec::with_capacity(programs.len());
+        let mut program_types = 0u32;
+        for program in &programs {
+            type_offsets.push(program_types);
+            program_types += program.types.len() as u32;
+        }
         // Frame restore code reaches memory through the program's
         // accessors, so a memory is imported only for copied code that
         // addresses one.
-        let memories = BTreeMap::new();
         Self {
-            program,
+            programs,
+            current: 0,
+            type_offsets,
+            program_types,
             functions: BTreeMap::new(),
             globals: BTreeMap::new(),
             tables: BTreeMap::new(),
-            memories,
+            memories: BTreeMap::new(),
             tags: BTreeMap::new(),
             extra_types: Vec::new(),
             declared: BTreeSet::new(),
@@ -103,18 +119,52 @@ impl<'p> Imports<'p> {
         }
     }
 
-    /// Index of function type `params -> results`, appended after the
-    /// program's types.
+    /// Peel `program` next: reencoding maps its indices.
+    fn enter(&mut self, program: usize) {
+        self.current = program;
+    }
+
+    fn key(&self, index: u32) -> (u32, u32) {
+        (self.current as u32, index)
+    }
+
+    /// The current program's cursor global.
+    pub(crate) fn cursor(&self) -> u32 {
+        self.current as u32
+    }
+
+    /// The depth global, after every program's cursor.
+    pub(crate) fn depth(&self) -> u32 {
+        self.programs.len() as u32
+    }
+
+    fn global_base(&self) -> u32 {
+        self.programs.len() as u32 + 1
+    }
+
+    /// Index of function type `params -> results`, of the current program's
+    /// value types, appended after the programs' types.
     pub(crate) fn function_type(&mut self, params: &[ValType], results: &[ValType]) -> u32 {
-        let base = self.program.types.len() as u32;
+        let encode = |imports: &mut Self, types: &[ValType]| {
+            types
+                .iter()
+                .map(|&ty| imports.value(ty))
+                .collect::<Result<Vec<_>>>()
+        };
+        // A value type the reencoder refuses is reported where it is used.
+        let (Ok(params), Ok(results)) = (encode(self, params), encode(self, results)) else {
+            self.unsupported.get_or_insert("a value type the generator cannot encode");
+            return self.program_types;
+        };
+        let base = self.program_types;
         if let Some(index) = self
             .extra_types
             .iter()
-            .position(|(p, r)| p.as_slice() == params && r.as_slice() == results)
+            .position(|(p, r)| *p == params && *r == results)
         {
             return base + index as u32;
         }
-        self.extra_types.push((params.to_vec(), results.to_vec()));
+        self.extra_types.push((params, results));
         base + self.extra_types.len() as u32 - 1
     }
 
@@ -139,77 +189,80 @@ impl<'p> Imports<'p> {
     }
 
     fn imports(&self) -> Result<(ImportSection, u32)> {
-        let program = self.program;
         let mut section = ImportSection::new();
-        let module = abi::WPK_FORK_RESUME_GENERATED_PROGRAM_MODULE;
-        let mut reencode = RoundtripReencoder;
-        let sorted = |map: &BTreeMap<u32, u32>| {
-            let mut entries: Vec<(u32, u32)> = map.iter().map(|(&k, &v)| (v, k)).collect();
+        let module = |program: u32| program_module(program);
+        let error = |error| anyhow!("{error:?}");
+        let sorted = |map: &BTreeMap<(u32, u32), u32>| {
+            let mut entries: Vec<(u32, (u32, u32))> = map.iter().map(|(&k, &v)| (v, k)).collect();
             entries.sort_unstable();
             entries
         };
         let functions = sorted(&self.functions);
-        for &(_, index) in &functions {
+        for &(_, (program, index)) in &functions {
             section.import(
-                module,
+                &module(program),
                 &format!("{}{index}", abi::WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX),
-                EntityType::Function(program.functions[index as usize]),
+                EntityType::Function(
+                    self.type_offsets[program as usize]
+                        + self.programs[program as usize].functions[index as usize],
+                ),
             );
         }
-        let error = |error| anyhow!("{error:?}");
-        for (_, index) in sorted(&self.tables) {
-            let ty = reencode
-                .table_type(program.tables[index as usize])
+        for (_, (program, index)) in sorted(&self.tables) {
+            let ty = OffsetTypes(self.type_offsets[program as usize])
+                .table_type(self.programs[program as usize].tables[index as usize])
                 .map_err(error)?;
             section.import(
-                module,
+                &module(program),
                 &format!("{}{index}", abi::WPK_FORK_RESUME_TABLE_EXPORT_PREFIX),
                 EntityType::Table(ty),
             );
         }
-        for (_, index) in sorted(&self.memories) {
-            let ty = program
+        for (_, (program, index)) in sorted(&self.memories) {
+            let ty = self.programs[program as usize]
                 .memories
                 .get(index as usize)
                 .context("program has no memory")?;
             section.import(
-                module,
+                &module(program),
                 &format!("{}{index}", abi::WPK_FORK_RESUME_MEMORY_EXPORT_PREFIX),
-                EntityType::Memory(reencode.memory_type(*ty).map_err(error)?),
+                EntityType::Memory(RoundtripReencoder.memory_type(*ty).map_err(error)?),
             );
         }
         // The resume globals come first in the global index space.
-        for (name, mutable) in [
-            (abi::WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT, true),
-            (abi::WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT, true),
-        ] {
+        let resume_global = |section: &mut ImportSection, name: &str| {
             section.import(
                 abi::WPK_FORK_RESUME_GENERATED_RESUME_MODULE,
                 name,
                 EntityType::Global(GlobalType {
                     val_type: wasm_encoder::ValType::I32,
-                    mutable,
+                    mutable: true,
                     shared: false,
                 }),
             );
+        };
+        for program in 0..self.programs.len() as u32 {
+            resume_global(&mut section, &cursor_import(program));
         }
-        for (_, index) in sorted(&self.globals) {
-            let ty = reencode
-                .global_type(program.globals[index as usize])
+        resume_global(&mut section, abi::WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT);
+        for (_, (program, index)) in sorted(&self.globals) {
+            let ty = OffsetTypes(self.type_offsets[program as usize])
+                .global_type(self.programs[program as usize].globals[index as usize])
                 .map_err(error)?;
             section.import(
-                module,
+                &module(program),
                 &format!("{}{index}", abi::WPK_FORK_RESUME_GLOBAL_EXPORT_PREFIX),
                 EntityType::Global(ty),
             );
         }
-        for (_, index) in sorted(&self.tags) {
+        for (_, (program, index)) in sorted(&self.tags) {
             section.import(
-                module,
+                &module(program),
                 &format!("{}{index}", abi::WPK_FORK_RESUME_TAG_EXPORT_PREFIX),
                 EntityType::Tag(wasm_encoder::TagType {
                     kind: wasm_encoder::TagKind::Exception,
-                    func_type_idx: program.tags[index as usize],
+                    func_type_idx: self.type_offsets[program as usize]
+                        + self.programs[program as usize].tags[index as usize],
                 }),
             );
         }
@@ -217,22 +270,52 @@ impl<'p> Imports<'p> {
     }
 }
 
+/// The module program `program`'s entities are imported from.
+pub fn program_module(program: u32) -> String {
+    format!("{}.{program}", abi::WPK_FORK_RESUME_GENERATED_PROGRAM_MODULE)
+}
+
+/// The import name of program `program`'s cursor in
+/// `WPK_FORK_RESUME_GENERATED_RESUME_MODULE`.
+pub fn cursor_import(program: u32) -> String {
+    format!("{}.{program}", abi::WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT)
+}
+
+/// Reencodes a program's types where its type section starts in the
+/// generated module.
+struct OffsetTypes(u32);
+
+impl Reencode for OffsetTypes {
+    type Error = core::convert::Infallible;
+    fn type_index(&mut self, ty: u32) -> Result<u32, wasm_encoder::reencode::Error> {
+        Ok(self.0 + ty)
+    }
+}
+
 impl Reencode for Imports<'_> {
     type Error = core::convert::Infallible;
+    fn type_index(&mut self, ty: u32) -> Result<u32, wasm_encoder::reencode::Error> {
+        Ok(self.type_offsets[self.current] + ty)
+    }
     fn function_index(&mut self, f: u32) -> Result<u32, wasm_encoder::reencode::Error> {
-        Ok(allocate(&mut self.functions, f, 0))
+        let key = self.key(f);
+        Ok(allocate(&mut self.functions, key, 0))
     }
     fn global_index(&mut self, g: u32) -> Result<u32, wasm_encoder::reencode::Error> {
-        Ok(allocate(&mut self.globals, g, GLOBAL_BASE))
+        let (key, base) = (self.key(g), self.global_base());
+        Ok(allocate(&mut self.globals, key, base))
     }
     fn table_index(&mut self, t: u32) -> Result<u32, wasm_encoder::reencode::Error> {
-        Ok(allocate(&mut self.tables, t, 0))
+        let key = self.key(t);
+        Ok(allocate(&mut self.tables, key, 0))
     }
     fn memory_index(&mut self, m: u32) -> Result<u32, wasm_encoder::reencode::Error> {
-        Ok(allocate(&mut self.memories, m, 0))
+        let key = self.key(m);
+        Ok(allocate(&mut self.memories, key, 0))
     }
     fn tag_index(&mut self, t: u32) -> Result<u32, wasm_encoder::reencode::Error> {
-        Ok(allocate(&mut self.tags, t, 0))
+        let key = self.key(t);
+        Ok(allocate(&mut self.tags, key, 0))
     }
     fn data_index(&mut self, d: u32) -> Result<u32, wasm_encoder::reencode::Error> {
         self.unsupported
@@ -252,30 +335,38 @@ impl Reencode for Imports<'_> {
 /// in-flight call. A site that recurs is one function, which picks its next
 /// frame by depth only when that differs between its frames.
 ///
-/// `source` is the program `program` was loaded from; this reads the bodies
-/// of the functions on the stack from it.
+/// `programs` are the program instances the frames belong to, each with the
+/// source it was loaded from, which this reads the bodies of the functions
+/// on the stack from. A frame in one program calls the next frame in
+/// another directly: the module imports each program's entities from its
+/// own module, `program_module(k)`, and walks each program's frame chain
+/// with its own cursor, `cursor_import(k)`.
 pub fn generate<S: Source + ?Sized>(
-    program: &Program,
-    source: &S,
+    programs: &[(&Program, &S)],
     sites: &[Site],
 ) -> Result<Generated> {
-    let mut read: BTreeMap<u32, (usize, Vec<u8>)> = BTreeMap::new();
+    let program_of = |site: &Site| {
+        programs
+            .get(site.program as usize)
+            .map(|&(program, _)| program)
+            .with_context(|| format!("resume site names program {}", site.program))
+    };
+    let mut read: BTreeMap<(u32, u32), (usize, Vec<u8>)> = BTreeMap::new();
     for site in sites {
+        let program = program_of(site)?;
         let function = program.function_of(site.ordinal)?;
-        if !read.contains_key(&function) {
-            read.insert(function, program.read_body(source, site.ordinal)?);
+        if let alloc::collections::btree_map::Entry::Vacant(entry) =
+            read.entry((site.program, function))
+        {
+            let source = programs[site.program as usize].1;
+            entry.insert(program.read_body(source, site.ordinal)?);
         }
     }
-    let code_of: BTreeMap<u32, FunctionBody<'_>> = read
+    let code_of: BTreeMap<(u32, u32), FunctionBody<'_>> = read
         .iter()
-        .map(|(&function, (offset, bytes))| {
-            (
-                function,
-                FunctionBody::new(BinaryReader::new(bytes, *offset)),
-            )
-        })
+        .map(|(&key, (offset, bytes))| (key, FunctionBody::new(BinaryReader::new(bytes, *offset))))
         .collect();
-    let mut imports = Imports::new(program);
+    let mut imports = Imports::new(programs.iter().map(|&(program, _)| program).collect());
     let mut bodies: Vec<(Site, peel::Continuation<'_>)> = Vec::new();
     let mut unique: BTreeMap<Site, usize> = BTreeMap::new();
     let mut chain = Vec::with_capacity(sites.len());
@@ -283,15 +374,19 @@ pub fn generate<S: Source + ?Sized>(
         let index = match unique.get(&site) {
             Some(&index) => index,
             None => {
+                let program = program_of(&site)?;
                 let activation = program.activation(site.ordinal)?;
+                imports.enter(site.program as usize);
                 let continuation = peel::continuation(
                     program,
                     &mut imports,
-                    &code_of[&activation.function],
+                    &code_of[&(site.program, activation.function)],
                     &activation,
                     site.call,
                 )
-                .with_context(|| format!("resume site {}:{}", site.ordinal, site.call))?;
+                .with_context(|| {
+                    format!("resume site {}:{}:{}", site.program, site.ordinal, site.call)
+                })?;
                 unique.insert(site, bodies.len());
                 bodies.push((site, continuation));
                 bodies.len() - 1
@@ -304,6 +399,7 @@ pub fn generate<S: Source + ?Sized>(
     }
     let &innermost = chain.last().context("a resume needs at least one frame")?;
     let leaf_results = bodies[innermost].1.call_results.clone();
+    imports.enter(bodies[innermost].0.program as usize);
     let leaf_type = imports.function_type(&[], &leaf_results);
 
     // Every program function the code uses is imported by now; the leaf
@@ -317,9 +413,9 @@ pub fn generate<S: Source + ?Sized>(
     // exists only during the call. `ref.func` and tail calls keep the
     // import, so function identity and tail position are unchanged.
     let leaf = imports.functions.len() as u32;
-    let mut program_functions = vec![0u32; leaf as usize];
-    for (&function, &import) in &imports.functions {
-        program_functions[import as usize] = function;
+    let mut program_functions = vec![(0u32, 0u32); leaf as usize];
+    for (&key, &import) in &imports.functions {
+        program_functions[import as usize] = key;
     }
     let mut called = BTreeSet::new();
     for (_, body) in &bodies {
@@ -366,52 +462,51 @@ pub fn generate<S: Source + ?Sized>(
     let mut functions = FunctionSection::new();
     let mut names = NameMap::new();
     for (&import, &thunk) in &thunks {
-        let function = program_functions[import as usize];
-        let ty = program.functions[function as usize];
-        functions.function(ty);
+        let (program, function) = program_functions[import as usize];
+        let source = programs[program as usize].0;
+        let ty = source.functions[function as usize];
+        functions.function(imports.type_offsets[program as usize] + ty);
         let mut out = Function::new([]);
-        for param in 0..program.func_type(ty)?.params().len() as u32 {
+        for param in 0..source.func_type(ty)?.params().len() as u32 {
             out.instruction(&Instruction::LocalGet(param));
         }
         out.instruction(&Instruction::Call(import));
         out.instruction(&Instruction::End);
         code.function(&out);
-        names.append(thunk, &format!("call_{function}"));
+        names.append(thunk, &format!("call_{program}_{function}"));
     }
-    for ((_, body), next) in bodies.iter().zip(&next) {
+    for ((site, body), next) in bodies.iter().zip(&next) {
         functions.function(body.ty);
         let mut out = Function::new(body.locals.iter().copied());
         for instruction in &body.before {
             out.instruction(instruction);
         }
+        imports.enter(site.program as usize);
         let results = imports.block_type(&body.call_results)?;
-        dispatch(&mut out, next, results, function);
+        dispatch(&mut out, next, results, imports.depth(), function);
         for instruction in &body.after {
             out.instruction(instruction);
         }
         code.function(&out);
     }
 
+    // Each program's types, where its offset says, then the added types.
     let mut types = TypeSection::new();
-    if let Some((offset, bytes)) = &program.type_section {
-        let reader = wasmparser::TypeSectionReader::new(BinaryReader::new(bytes, *offset))?;
-        RoundtripReencoder
-            .parse_type_section(&mut types, reader)
-            .map_err(|error| anyhow!("{error:?}"))?;
+    for (index, &(program, _)) in programs.iter().enumerate() {
+        if let Some((offset, bytes)) = &program.type_section {
+            let reader = wasmparser::TypeSectionReader::new(BinaryReader::new(bytes, *offset))?;
+            OffsetTypes(imports.type_offsets[index])
+                .parse_type_section(&mut types, reader)
+                .map_err(|error| anyhow!("{error:?}"))?;
+        }
     }
-    let extra = core::mem::take(&mut imports.extra_types);
-    for (params, results) in &extra {
-        let params = params
-            .iter()
-            .map(|&ty| imports.value(ty))
-            .collect::<Result<Vec<_>>>()?;
-        let results = results
-            .iter()
-            .map(|&ty| imports.value(ty))
-            .collect::<Result<Vec<_>>>()?;
+    for (params, results) in core::mem::take(&mut imports.extra_types) {
         types.ty().function(params, results);
     }
 
+    if let Some(why) = imports.unsupported {
+        bail!("unsupported: {why}");
+    }
     let (mut import_section, function_imports) = imports.imports()?;
     debug_assert_eq!(function_imports, leaf);
     import_section.import(
@@ -457,6 +552,7 @@ fn dispatch(
     out: &mut Function,
     next: &[(usize, Next)],
     results: wasm_encoder::BlockType,
+    depth_global: u32,
     function: impl Fn(Next) -> u32,
 ) {
     // The most common target is the default.
@@ -479,7 +575,7 @@ fn dispatch(
         .collect();
     if exceptions.len() <= MAX_COMPARISONS {
         for &(depth, target) in &exceptions {
-            out.instruction(&Instruction::GlobalGet(DEPTH));
+            out.instruction(&Instruction::GlobalGet(depth_global));
             out.instruction(&Instruction::I32Const(depth as i32 + 1));
             out.instruction(&Instruction::I32Eq);
             out.instruction(&Instruction::If(results));
@@ -510,7 +606,7 @@ fn dispatch(
     for _ in &targets {
         out.instruction(&Instruction::Block(wasm_encoder::BlockType::Empty));
     }
-    out.instruction(&Instruction::GlobalGet(DEPTH));
+    out.instruction(&Instruction::GlobalGet(depth_global));
     out.instruction(&Instruction::I32Const(lowest as i32 + 1));
     out.instruction(&Instruction::I32Sub);
     out.instruction(&Instruction::BrTable(Cow::Owned(table), label(default)));

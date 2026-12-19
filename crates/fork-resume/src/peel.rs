@@ -29,10 +29,6 @@ use wasm_encoder::{Instruction, reencode::Reencode};
 use wasm_posix_program_abi::abi;
 use wasmparser::{BlockType, FrameKind, FunctionBody, Operator, ValType};
 
-/// The generated module's cursor and depth globals: the next frame's node
-/// in the linked frame chain, and how many frames have been taken. See
-/// `module::CURSOR`.
-use crate::module::{CURSOR, DEPTH};
 /// Upper bound on a function's locals, the limit engines share.
 const MAX_LOCALS: u64 = 50_000;
 
@@ -383,6 +379,7 @@ pub(crate) fn continuation<'p, 'a>(
             .map_err(|error| anyhow::anyhow!("{error:?}"))?;
     }
     let frame_io = Restore {
+        cursor: imports.cursor(),
         locals: &locals,
         scratch: activation.scratch.map(|scratch| scratch.base),
         access,
@@ -480,17 +477,19 @@ pub(crate) fn continuation<'p, 'a>(
             prologue.push(Instruction::LocalSet(local));
         }
     }
-    // The next frame is the node this one links to.
+    // The next frame of this program is the node this one links to. The
+    // cursor and depth globals are described in `module`.
+    let (cursor, depth) = (imports.cursor(), imports.depth());
     prologue.extend([
-        Instruction::GlobalGet(CURSOR),
+        Instruction::GlobalGet(cursor),
         Instruction::I32Const(abi::WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET as i32),
         Instruction::I32Add,
         Instruction::Call(access[0]),
-        Instruction::GlobalSet(CURSOR),
-        Instruction::GlobalGet(DEPTH),
+        Instruction::GlobalSet(cursor),
+        Instruction::GlobalGet(depth),
         Instruction::I32Const(1),
         Instruction::I32Add,
-        Instruction::GlobalSet(DEPTH),
+        Instruction::GlobalSet(depth),
     ]);
     prologue.extend(before);
     let mut before = prologue;
@@ -699,6 +698,8 @@ fn pure(op: &Operator<'_>) -> bool {
 /// overflow; the payload and scratch addresses come from frame storage and
 /// the program's own stack, so the sum does not wrap.
 struct Restore<'l> {
+    /// The program's cursor global, at this frame's node.
+    cursor: u32,
     locals: &'l [ValType],
     /// The local holding the scratch base, once restored.
     scratch: Option<u32>,
@@ -712,7 +713,7 @@ impl Restore<'_> {
     /// which the prologue advances only at its end.
     fn payload(&self) -> [Instruction<'static>; 3] {
         [
-            Instruction::GlobalGet(CURSOR),
+            Instruction::GlobalGet(self.cursor),
             Instruction::I32Const(abi::WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET as i32),
             Instruction::I32Add,
         ]

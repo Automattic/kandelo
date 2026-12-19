@@ -1586,22 +1586,22 @@ const auditAllowances: AuditAllowance[] = [
     why: "The syscall submit module (crates/syscall-submit) imports only the program's own memory and two host functions: the heap safepoint and this Worker's in-thread kernel entry (or a fallback that sends every call to the channel). It is never given kernel memory, and its build check forbids data, tables, globals and a start function, so it owns no state in program memory.",
   },
   {
-    key: "host/src/fork-on-demand-resume.ts::ForkResumeGenerator.load::wasm-memory-authority::new WebAssembly.Memory({ initial: WPK_FORK_RESUME_MODULE_INITIAL_PAGES, maximum, })",
+    key: "host/src/fork-on-demand-resume.ts::GeneratorInstance.constructor::wasm-memory-authority::new WebAssembly.Memory({ initial: WPK_FORK_RESUME_MODULE_INITIAL_PAGES, maximum, })",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
-    why: "The fork resume generator's own memory: unshared, private to one process Worker and bounded by WPK_FORK_RESUME_MODULE_MAX_PAGES and the resume map's size. Only the generator instance below imports it; the Worker copies the resume map and requested ranges of the program's bytes in and the generated module bytes out. No kernel or program memory is involved.",
+    why: "The fork resume generator's own memory: unshared, private to one process Worker and bounded by WPK_FORK_RESUME_MODULE_MAX_PAGES and the resume maps of the programs it holds. Only the generator instance below imports it; the Worker copies the resume map and requested ranges of the program's bytes in and the generated module bytes out. No kernel or program memory is involved.",
   },
   {
-    key: "host/src/fork-on-demand-resume.ts::ForkResumeGenerator.load::wasm-instance-authority::new WebAssembly.Instance(module, { [WPK_FORK_RESUME_MODULE_MEMORY_MODULE]: { [WPK_FORK_RESUME_MODULE_MEMORY_NAME]: memory, [WPK_FORK_RESUME_MODULE_IMPORT_READ]: read, }, })",
+    key: "host/src/fork-on-demand-resume.ts::GeneratorInstance.constructor::wasm-instance-authority::new WebAssembly.Instance(module, { [WPK_FORK_RESUME_MODULE_MEMORY_MODULE]: { [WPK_FORK_RESUME_MODULE_MEMORY_NAME]: this.memory, [WPK_FORK_RESUME_MODULE_IMPORT_READ]: read, }, })",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
-    why: "The fork resume generator (crates/fork-resume, embedded in the kernel) imports only its private memory above and the program reader; the kernel build check forbids any other import. The reader copies ranges of the program's immutable bytes, the Worker's retained copy rather than program memory, into the generator's memory. The generator writes generated code there and never sees kernel or program memory.",
+    why: "The fork resume generator (crates/fork-resume, embedded in the kernel) imports only its private memory above and the program reader; the kernel build check forbids any other import. The reader copies ranges of an indexed program's immutable bytes (the main program's or a loaded side module's), the Worker's retained copy rather than program memory, into the generator's memory. The generator writes generated code there and never sees kernel or program memory.",
   },
   {
-    key: "host/src/fork-on-demand-resume.ts::prepareOnDemandResume::wasm-instance-authority::new WebAssembly.Instance(module, { [WPK_FORK_RESUME_GENERATED_PROGRAM_MODULE]: programImports, [WPK_FORK_RESUME_GENERATED_RESUME_MODULE]: { [WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT]: cursor, [WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT]: depth, [WPK_FORK_RESUME_GENERATED_LEAF_IMPORT]: options.leaf, }, })",
+    key: "host/src/fork-on-demand-resume.ts::prepareOnDemandResume::wasm-instance-authority::new WebAssembly.Instance(module, imports)",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
-    why: "Generated resume code is a continuation of the program's own functions: it imports only entities the on-demand program exports (its memory, globals, tables, tags and function catalog) plus this Worker's cursor, depth and leaf. Every other module is refused, so it receives exactly the program's own memory, never kernel memory.",
+    why: "Generated resume code is a continuation of the programs' own functions: from each program on the stack (the main program and any loaded on-demand side module) under program.<k>, it imports only entities that program exports (its memory, globals, tables, tags and function catalog), plus this Worker's cursors, depth and leaf under resume. Imports from any other module are refused before instantiation, so it receives exactly the programs' own memory, never kernel memory.",
   },
   {
     key: "host/src/direct/direct-kernel-instance.ts::instantiateAndAttach::kernel-memory-escape::new WebAssembly.Instance(bridge32(), { k: { memory }, p: { memory: processMemory }, b: { pid: new WebAssembly.Global({ value: \"i32\", mutable: false }, pid) }, })",

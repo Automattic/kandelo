@@ -2,22 +2,23 @@
 //!
 //! WHY a Wasm module: the JavaScript hosts run the same Rust generator in
 //! each process worker, synchronously, at the moment a fork child or parent
-//! resumes. The module keeps one program per instance.
+//! resumes. The module keeps every program instance of the process it has
+//! been asked about: the main program and the side modules it loaded.
 //!
-//! The generator does not hold the program: it reads it from the host
-//! through `env.fr_read`, the sections before the code to index it and
+//! The generator does not hold the programs: it reads them from the host
+//! through `env.fr_read`, the sections before the code to index each and
 //! then the bodies on each saved stack, so its memory does not grow with
-//! the program.
+//! the programs.
 //!
 //! The kernel builds and embeds this module (`crates/kernel/build/
 //! fork_resume.rs`); the names and limits are
 //! `wasm_posix_program_abi::abi::WPK_FORK_RESUME_MODULE_*`. Interface
-//! version 1, all integers little-endian. It imports:
+//! version 2, all integers little-endian. It imports:
 //!
 //! - `env.memory`: its private memory.
-//! - `env.fr_read(offset, length, destination) -> i32`: copy `length`
-//!   program bytes from `offset` to `destination` in that memory; 0 on
-//!   success.
+//! - `env.fr_read(program, offset, length, destination) -> i32`: copy
+//!   `length` bytes of loaded program `program` from `offset` to
+//!   `destination` in that memory; 0 on success.
 //!
 //! It exports:
 //!
@@ -25,14 +26,18 @@
 //! - `fr_sections(capabilities_length, map_length) -> pointer`: room for the
 //!   contents of the program's `WPK_FORK_CAPABILITIES_SECTION`, followed by
 //!   those of its `WPK_FORK_RESUME_MAP_SECTION`; 0 on failure.
-//! - `fr_load(length) -> i32`: index the `length`-byte program through
-//!   `fr_read`, with the sections written there, once per instance; the
-//!   activation count, or negative on failure.
-//! - `fr_sites(count) -> pointer`: room for `count` sites, each the
-//!   activation ordinal u32 and the call ordinal u32, outermost frame first;
-//!   0 on failure.
+//! - `fr_load(length) -> i32`: index the next program, `length` bytes,
+//!   through `fr_read`, with the sections written there. Programs are
+//!   numbered 0, 1, ... in load order. The activation count, or negative on
+//!   failure.
+//! - `fr_sites(count) -> pointer`: room for `count` sites, each the loaded
+//!   program u32, the activation ordinal u32 and the call ordinal u32,
+//!   outermost frame first; 0 on failure.
 //! - `fr_generate(count) -> i32`: generate the resume module for the sites
-//!   written there. On success the module's length; negative on failure.
+//!   written there. The module numbers the programs by first appearance on
+//!   the stack, not by load order, so it serves any process whose stack
+//!   has the same programs in the same places. On success the module's
+//!   length; negative on failure.
 //! - `fr_output() -> pointer`: the module bytes.
 //! - `fr_error() -> pointer` and `fr_error_length() -> u32`: the last
 //!   failure's message.
@@ -62,17 +67,20 @@ mod module {
     const MAX_SECTIONS: usize = 256 * 1024 * 1024;
     /// A saved stack deeper than this is not a real fork.
     const MAX_SITES: usize = 1 << 20;
+    /// Bytes per site: program, activation ordinal, call ordinal.
+    const SITE: usize = 12;
 
     // The name must equal `abi::WPK_FORK_RESUME_MODULE_IMPORT_READ`; the
     // kernel build checks it.
     #[link(wasm_import_module = "env")]
     unsafe extern "C" {
         #[link_name = "fr_read"]
-        fn host_read(offset: u32, length: u32, destination: *mut u8) -> i32;
+        fn host_read(program: u32, offset: u32, length: u32, destination: *mut u8) -> i32;
     }
 
-    /// The program, read through the host.
+    /// A loaded program, read through the host.
     struct Host {
+        program: u32,
         length: usize,
     }
 
@@ -88,7 +96,9 @@ mod module {
                 "read past the end of the program"
             );
             // SAFETY: the host writes exactly `out.len()` bytes into `out`.
-            let status = unsafe { host_read(offset as u32, out.len() as u32, out.as_mut_ptr()) };
+            let status = unsafe {
+                host_read(self.program, offset as u32, out.len() as u32, out.as_mut_ptr())
+            };
             anyhow::ensure!(status == 0, "the host could not read the program");
             Ok(())
         }
@@ -106,7 +116,7 @@ mod module {
     }
 
     static SECTIONS: State<(Vec<u8>, usize)> = State(UnsafeCell::new((Vec::new(), 0)));
-    static PROGRAM: State<Option<(Host, Program)>> = State(UnsafeCell::new(None));
+    static PROGRAMS: State<Vec<(Host, Program)>> = State(UnsafeCell::new(Vec::new()));
     static SITES: State<Vec<u8>> = State(UnsafeCell::new(Vec::new()));
     static OUTPUT: State<Vec<u8>> = State(UnsafeCell::new(Vec::new()));
     static ERROR: State<String> = State(UnsafeCell::new(String::new()));
@@ -159,10 +169,11 @@ mod module {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn fr_load(length: usize) -> i32 {
-        if PROGRAM.get().is_some() {
-            return fail(String::from("the program is already loaded"));
-        }
-        let host = Host { length };
+        let programs = PROGRAMS.get();
+        let host = Host {
+            program: programs.len() as u32,
+            length,
+        };
         let (sections, split) = SECTIONS.get();
         let (capabilities, map) = sections.split_at(*split);
         let loaded = Program::load(&host, capabilities, map, WINDOW);
@@ -170,7 +181,7 @@ mod module {
         match loaded {
             Ok(program) => {
                 let count = program.activation_count();
-                *PROGRAM.get() = Some((host, program));
+                programs.push((host, program));
                 i32::try_from(count).unwrap_or(i32::MAX)
             }
             Err(error) => fail(format!("{error:#}")),
@@ -184,30 +195,50 @@ mod module {
         }
         let sites = SITES.get();
         sites.clear();
-        if sites.try_reserve_exact(count * 8).is_err() {
+        if sites.try_reserve_exact(count * SITE).is_err() {
             return 0;
         }
-        sites.resize(count * 8, 0);
+        sites.resize(count * SITE, 0);
         sites.as_mut_ptr() as usize
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn fr_generate(count: usize) -> i32 {
-        let Some((host, program)) = PROGRAM.get().as_ref() else {
-            return fail(String::from("fr_load did not succeed"));
-        };
+        let loaded = PROGRAMS.get();
         let raw = SITES.get();
-        if count == 0 || raw.len() != count * 8 {
+        if count == 0 || raw.len() != count * SITE {
             return fail(format!("fr_generate({count}) does not match fr_sites"));
         }
         let word = |at: usize| u32::from_le_bytes(raw[at..at + 4].try_into().unwrap());
-        let sites: Vec<Site> = (0..count)
-            .map(|index| Site {
-                ordinal: word(index * 8),
-                call: word(index * 8 + 4),
+        // Number the programs by first appearance on the stack.
+        let mut order: Vec<u32> = Vec::new();
+        let mut sites: Vec<Site> = Vec::with_capacity(count);
+        for index in 0..count {
+            let program = word(index * SITE);
+            if program as usize >= loaded.len() {
+                return fail(format!("site {index} names unloaded program {program}"));
+            }
+            let local = match order.iter().position(|&known| known == program) {
+                Some(local) => local,
+                None => {
+                    order.push(program);
+                    order.len() - 1
+                }
+            };
+            sites.push(Site {
+                program: local as u32,
+                ordinal: word(index * SITE + 4),
+                call: word(index * SITE + 8),
+            });
+        }
+        let programs: Vec<(&Program, &Host)> = order
+            .iter()
+            .map(|&program| {
+                let (host, program) = &loaded[program as usize];
+                (program, host)
             })
             .collect();
-        let generated = match generate(program, host, &sites) {
+        let generated = match generate(&programs, &sites) {
             Ok(generated) => generated,
             Err(error) => return fail(format!("{error:#}")),
         };

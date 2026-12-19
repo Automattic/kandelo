@@ -400,10 +400,12 @@ impl Program {
         Ok(activation)
     }
 
-    /// Every (activation, call) pair this program can save, in order.
+    /// Every (activation, call) pair this program can save, in order, as
+    /// sites of program 0.
     pub fn sites(&self) -> impl Iterator<Item = crate::Site> + '_ {
         self.entries.iter().flat_map(|entry| {
             (0..entry.calls).map(move |call| crate::Site {
+                program: 0,
                 ordinal: entry.ordinal,
                 call,
             })

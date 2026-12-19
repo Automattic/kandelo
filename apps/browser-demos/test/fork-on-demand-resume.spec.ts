@@ -2,16 +2,24 @@
  * On-demand fork resume in the browser host: the fixtures and cases of
  * host/test/fork-on-demand-resume.test.ts, run in both instrumentation
  * modes. Replay is the baseline, so a case that fails there is a fixture
- * problem, not an on-demand one.
+ * problem, not an on-demand one. Also the side-module cases of
+ * host/test/fork-on-demand-side-module.test.ts.
  */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import type { Page } from "@playwright/test";
 import { expect, test } from "../playwright-test";
 import { resolveBinary } from "../../../host/src/binary-resolver";
 import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
+import {
+  FORK_ON_DEMAND_ARGS,
+  FORK_SIDE_CASES,
+  FORK_SIDE_LIBRARY_PATH,
+  buildForkSideFixture,
+} from "../../../host/test/support/fork-side-module-fixtures";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
-const ON_DEMAND = ["--resume", "on-demand", "--post-optimize", "none"];
+const ON_DEMAND = FORK_ON_DEMAND_ARGS;
 const BUILD_TIMEOUT_MS = 120_000;
 
 interface Case {
@@ -121,9 +129,73 @@ const cases: readonly Case[] = [
 ];
 
 const modes = [
-  { mode: "replay", args: [] as string[] },
+  { mode: "replay", args: [] as readonly string[] },
   { mode: "on-demand", args: ON_DEMAND },
 ] as const;
+
+interface BrowserRun {
+  readonly status: number;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly diagnostics: unknown[];
+}
+
+/**
+ * Boot a browser kernel on an image holding `files` and run /bin/probe
+ * with `argv`.
+ */
+async function runInBrowser(
+  page: Page,
+  baseURL: string | undefined,
+  files: readonly { readonly path: string; readonly host: string }[],
+  argv: readonly string[],
+  limits: { readonly maxProcessMemoryBytes?: number; readonly maxMemoryPages?: number } = {},
+): Promise<BrowserRun> {
+  const kernelBytes = readFileSync(resolveBinary("kernel.wasm"));
+  const image = KandeloImageFs.create();
+  const directories = new Set<string>();
+  for (const { path, host } of files) {
+    // Each file sits one level below the root, as /bin/probe does.
+    const directory = path.slice(0, path.lastIndexOf("/"));
+    if (!directories.has(directory)) image.mkdir(directory, 0o755);
+    directories.add(directory);
+    image.writeFile(path, readFileSync(host), 0o755);
+  }
+  const imageBytes = await image.saveImage();
+  await page.route("**/__fork_kernel", (route) => route.fulfill({ body: kernelBytes }));
+  await page.route("**/__fork_image", (route) => route.fulfill({ body: Buffer.from(imageBytes) }));
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto(new URL("/trap-signal-test.html", baseURL).href);
+  const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+  const result = await page.evaluate(async ({ url, argv, maxProcessMemoryBytes, maxMemoryPages }) => {
+    const { BrowserKernel } = await import(/* @vite-ignore */ url);
+    const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
+    const kernel = new BrowserKernel({
+      kernelOwnedFs: true,
+      ...(maxProcessMemoryBytes === undefined ? {} : { maxProcessMemoryBytes }),
+      ...(maxMemoryPages === undefined ? {} : { maxMemoryPages }),
+      onStdout: (data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
+      onStderr: (data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
+      onHostDiagnostic: (value: unknown) => state.diagnostics.push(value),
+    });
+    await kernel.initFromImage({
+      kernelWasm: await (await fetch("/__fork_kernel")).arrayBuffer(),
+      vfsImage: new Uint8Array(await (await fetch("/__fork_image")).arrayBuffer()),
+    });
+    const child = await kernel.spawnFromVfs("/bin/probe", argv, { uid: 1000, gid: 1000 });
+    const status = await child.exit;
+    await kernel.terminateProcess(child.pid, 0);
+    return { ...state, status };
+  }, { url: new URL(`/@fs${module}`, baseURL).href, argv: [...argv], ...limits });
+  expect(errors).toEqual([]);
+  return result;
+}
+
+function describeRun(result: BrowserRun): string {
+  return `stdout:\n${result.stdout}\nstderr:\n${result.stderr}\n`
+    + `diagnostics:\n${JSON.stringify(result.diagnostics, null, 2)}`;
+}
 
 for (const { mode, args } of modes) {
   test.describe(`${mode} fork resume`, () => {
@@ -135,47 +207,39 @@ for (const { mode, args } of modes) {
         test.setTimeout(BUILD_TIMEOUT_MS + 60_000);
         const fixture = compileSdkFixture(source, [], {
           forkInstrument: true,
-          forkInstrumentArgs: args,
+          forkInstrumentArgs: [...args],
           timeout: BUILD_TIMEOUT_MS,
         });
         try {
-          const kernelBytes = readFileSync(resolveBinary("kernel.wasm"));
-          const image = KandeloImageFs.create();
-          image.mkdir("/bin", 0o755);
-          image.writeFile("/bin/probe", readFileSync(fixture.programPath), 0o755);
-          const imageBytes = await image.saveImage();
-          await page.route("**/__fork_kernel", (route) => route.fulfill({ body: kernelBytes }));
-          await page.route("**/__fork_image", (route) => route.fulfill({ body: Buffer.from(imageBytes) }));
-          const errors: string[] = [];
-          page.on("pageerror", (error) => errors.push(error.message));
-          await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-          const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
-          const result = await page.evaluate(async ({ url, maxProcessMemoryBytes, maxMemoryPages }) => {
-            const { BrowserKernel } = await import(/* @vite-ignore */ url);
-            const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
-            const kernel = new BrowserKernel({
-              kernelOwnedFs: true,
-              ...(maxProcessMemoryBytes === undefined ? {} : { maxProcessMemoryBytes }),
-              ...(maxMemoryPages === undefined ? {} : { maxMemoryPages }),
-              onStdout: (data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
-              onStderr: (data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
-              onHostDiagnostic: (value: unknown) => state.diagnostics.push(value),
-            });
-            await kernel.initFromImage({
-              kernelWasm: await (await fetch("/__fork_kernel")).arrayBuffer(),
-              vfsImage: new Uint8Array(await (await fetch("/__fork_image")).arrayBuffer()),
-            });
-            const child = await kernel.spawnFromVfs("/bin/probe", ["probe"], { uid: 1000, gid: 1000 });
-            const status = await child.exit;
-            await kernel.terminateProcess(child.pid, 0);
-            return { ...state, status };
-          }, { url: new URL(`/@fs${module}`, baseURL).href, maxProcessMemoryBytes, maxMemoryPages });
-          expect(errors).toEqual([]);
-          expect(
-            result.status,
-            `stdout:\n${result.stdout}\nstderr:\n${result.stderr}\n`
-              + `diagnostics:\n${JSON.stringify(result.diagnostics, null, 2)}`,
-          ).toBe(0);
+          const result = await runInBrowser(
+            page,
+            baseURL,
+            [{ path: "/bin/probe", host: fixture.programPath }],
+            ["probe"],
+            { maxProcessMemoryBytes, maxMemoryPages },
+          );
+          expect(result.status, describeRun(result)).toBe(0);
+          for (const fragment of contains) expect(result.stdout).toContain(fragment);
+        } finally {
+          fixture.cleanup();
+        }
+      });
+    }
+    for (const { name, library, main, contains } of FORK_SIDE_CASES) {
+      test(`side module: ${name}`, async ({ page, baseURL }) => {
+        test.setTimeout(BUILD_TIMEOUT_MS + 60_000);
+        const fixture = buildForkSideFixture(library, main, args);
+        try {
+          const result = await runInBrowser(
+            page,
+            baseURL,
+            [
+              { path: "/bin/probe", host: fixture.programPath },
+              { path: FORK_SIDE_LIBRARY_PATH, host: fixture.libraryPath },
+            ],
+            ["probe", FORK_SIDE_LIBRARY_PATH],
+          );
+          expect(result.status, describeRun(result)).toBe(0);
           for (const fragment of contains) expect(result.stdout).toContain(fragment);
         } finally {
           fixture.cleanup();

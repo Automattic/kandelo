@@ -785,16 +785,20 @@ pub mod abi {
     /// helpers and imports as well as source functions, so the catalog of
     /// source functions is not enough.
     pub const WPK_FORK_RESUME_FUNCTIONS_EXPORT: &str = "__wpk_fork_resume_functions";
-    /// Imports and exports of a generated resume module. Program entities
-    /// come from module `WPK_FORK_RESUME_GENERATED_PROGRAM_MODULE` under the
+    /// Imports and exports of a generated resume module. A saved stack can
+    /// cross program instances (the main program and side modules); the
+    /// module numbers them 0, 1, ... by first appearance on the stack,
+    /// outermost first. Instance k's entities come from module
+    /// `WPK_FORK_RESUME_GENERATED_PROGRAM_MODULE` + "." + k under the
     /// program's export names above; functions use
     /// `WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX` followed by the index into
     /// `WPK_FORK_RESUME_FUNCTIONS_EXPORT`. Module
-    /// `WPK_FORK_RESUME_GENERATED_RESUME_MODULE` provides the cursor (a
-    /// mutable i32 global the host sets to the outermost frame's node), the
-    /// depth (a mutable i32 global the host sets to 0), and the leaf function
-    /// that the innermost frame's in-flight call returns through. Each
-    /// continuation reads its payload at `cursor +
+    /// `WPK_FORK_RESUME_GENERATED_RESUME_MODULE` provides one cursor per
+    /// instance, `WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT` + "." + k (a
+    /// mutable i32 global the host sets to the outermost node of that
+    /// instance's frame chain), the depth (a mutable i32 global the host sets
+    /// to 0), and the leaf function that the innermost frame's in-flight call
+    /// returns through. Each continuation reads its payload at `cursor +
     /// WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET`, then moves the cursor to the
     /// node at `cursor + WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET` (the linked
     /// frame chain's next node inward, 0 after the innermost) and adds one to
@@ -826,9 +830,11 @@ pub mod abi {
     /// `WPK_FORK_RESUME_MODULE_MEMORY_MODULE`.`WPK_FORK_RESUME_MODULE_MEMORY_NAME`,
     /// whose maximum the host may set up to
     /// `WPK_FORK_RESUME_MODULE_MAX_PAGES`. From the same module it imports
-    /// `WPK_FORK_RESUME_MODULE_IMPORT_READ`, `(offset, length, destination)
-    /// -> status`, through which it reads the program.
-    pub const WPK_FORK_RESUME_MODULE_VERSION: u32 = 1;
+    /// `WPK_FORK_RESUME_MODULE_IMPORT_READ`, `(program, offset, length,
+    /// destination) -> status`, through which it reads each program it has
+    /// loaded. Version 2 loads several programs and takes three-word sites
+    /// (program, activation, call).
+    pub const WPK_FORK_RESUME_MODULE_VERSION: u32 = 2;
     pub const WPK_FORK_RESUME_MODULE_MEMORY_MODULE: &str = "env";
     pub const WPK_FORK_RESUME_MODULE_MEMORY_NAME: &str = "memory";
     pub const WPK_FORK_RESUME_MODULE_IMPORT_READ: &str = "fr_read";
