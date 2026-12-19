@@ -2149,9 +2149,13 @@ does not yet support the SDK's guest-local continuations, fork sinks or
 legacy exception handling on the fork path, and a frame-storage failure
 traps.
 
-The kernel carries the generator as a Wasm module (host adapter 62). After
-a fork, the process Worker hands it the program bytes, which it keeps for
-the process's lifetime, and the saved frames, outermost first. It compiles
+The kernel carries the generator as a Wasm module (host adapter 62). The
+process Worker keeps the program bytes for the process's lifetime, and the
+generator reads them through an imported function: the sections before
+the code to index the program, and then only the bodies of the functions on
+each saved stack, which the resume map locates. Its memory and indexing
+time do not grow with the program's code. After a
+fork the Worker hands it the saved frames, outermost first. It compiles
 the module the generator returns, instantiates it against the program with
 the frame array's address, and calls its entry, the outermost frame's
 continuation. Each continuation restores the locals its function still

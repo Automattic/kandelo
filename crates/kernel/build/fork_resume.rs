@@ -12,7 +12,8 @@
 //! own, so it may keep statics and data there, and the linker's start
 //! function may initialize them. The check holds it to the
 //! contract the hosts rely on: one imported non-shared wasm32 memory with
-//! the declared limits, no other imports, and exactly the declared exports.
+//! the declared limits, the program reader import, no other imports, and
+//! exactly the declared exports.
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use wasm_posix_shared::abi;
@@ -108,6 +109,7 @@ fn check(bytes: &[u8]) -> Result<(), String> {
     let mut functions: Vec<u32> = Vec::new();
     let mut exports: Vec<(String, u32)> = Vec::new();
     let mut memory_ok = false;
+    let mut read_ok = false;
     for payload in Parser::new(0).parse_all(bytes) {
         match payload.map_err(|error| error.to_string())? {
             Payload::Version { encoding, .. } if encoding != wasmparser::Encoding::Module => {
@@ -127,9 +129,29 @@ fn check(bytes: &[u8]) -> Result<(), String> {
             Payload::ImportSection(section) => {
                 for import in section.into_imports() {
                     let import = import.map_err(|error| error.to_string())?;
+                    if let TypeRef::Func(ty) = import.ty {
+                        let signature = types
+                            .get(ty as usize)
+                            .ok_or_else(|| format!("import {}: bad type", import.name))?;
+                        if import.module != abi::WPK_FORK_RESUME_MODULE_MEMORY_MODULE
+                            || import.name != abi::WPK_FORK_RESUME_MODULE_IMPORT_READ
+                            || read_ok
+                            || signature.params() != [ValType::I32; 3]
+                            || signature.results() != [ValType::I32]
+                        {
+                            return Err(format!(
+                                "unexpected function import {}.{}",
+                                import.module, import.name
+                            ));
+                        }
+                        // Imported functions come first in the index space.
+                        functions.push(ty);
+                        read_ok = true;
+                        continue;
+                    }
                     let TypeRef::Memory(memory) = import.ty else {
                         return Err(format!(
-                            "import {}.{}: the module may import only its memory",
+                            "import {}.{}: the module may import only its memory and reader",
                             import.module, import.name
                         ));
                     };
@@ -183,6 +205,9 @@ fn check(bytes: &[u8]) -> Result<(), String> {
     }
     if !memory_ok {
         return Err("no memory import".into());
+    }
+    if !read_ok {
+        return Err("no program reader import".into());
     }
     let mut expected: Vec<(&str, usize, usize)> = abi::WPK_FORK_RESUME_MODULE_EXPORTS.to_vec();
     for (name, function_index) in &exports {

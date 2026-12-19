@@ -1,5 +1,8 @@
 //! Assemble a generated resume module.
-use crate::{peel, program::Program};
+use crate::{
+    peel,
+    program::{Program, Source},
+};
 use alloc::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
@@ -16,7 +19,7 @@ use wasm_encoder::{
     reencode::{Reencode, RoundtripReencoder},
 };
 use wasm_posix_program_abi::abi;
-use wasmparser::ValType;
+use wasmparser::{BinaryReader, FunctionBody, ValType};
 
 /// One saved frame to resume: activation `ordinal` stopped at call `call`
 /// (the call ordinal saved in the frame header).
@@ -61,8 +64,8 @@ enum Next {
 
 /// Program entities the generated code uses, imported on first use, and the
 /// types it adds after the program's own.
-pub(crate) struct Imports<'p, 'a> {
-    program: &'p Program<'a>,
+pub(crate) struct Imports<'p> {
+    program: &'p Program,
     functions: BTreeMap<u32, u32>,
     /// Program globals, after the resume globals.
     globals: BTreeMap<u32, u32>,
@@ -79,8 +82,8 @@ fn allocate(map: &mut BTreeMap<u32, u32>, key: u32, base: u32) -> u32 {
     *map.entry(key).or_insert(next)
 }
 
-impl<'p, 'a> Imports<'p, 'a> {
-    fn new(program: &'p Program<'a>) -> Self {
+impl<'p> Imports<'p> {
+    fn new(program: &'p Program) -> Self {
         let mut memories = BTreeMap::new();
         // Frame restore code addresses program memory 0 as memory 0.
         memories.insert(0, 0);
@@ -124,7 +127,7 @@ impl<'p, 'a> Imports<'p, 'a> {
         self.val_type(ty).map_err(|error| anyhow!("{error:?}"))
     }
 
-    pub(crate) fn op(&mut self, op: wasmparser::Operator<'a>) -> Result<Instruction<'a>> {
+    pub(crate) fn op<'a>(&mut self, op: wasmparser::Operator<'a>) -> Result<Instruction<'a>> {
         let instruction = self.instruction(op).map_err(|error| anyhow!("{error:?}"))?;
         if let Instruction::RefFunc(index) = instruction {
             self.declared.insert(index);
@@ -211,7 +214,7 @@ impl<'p, 'a> Imports<'p, 'a> {
     }
 }
 
-impl Reencode for Imports<'_, '_> {
+impl Reencode for Imports<'_> {
     type Error = core::convert::Infallible;
     fn function_index(&mut self, f: u32) -> Result<u32, wasm_encoder::reencode::Error> {
         Ok(allocate(&mut self.functions, f, 0))
@@ -245,7 +248,30 @@ impl Reencode for Imports<'_, '_> {
 /// innermost calls the imported leaf, which returns the result of its
 /// in-flight call. A site that recurs is one function, which picks its next
 /// frame by depth only when that differs between its frames.
-pub fn generate(program: &Program<'_>, sites: &[Site]) -> Result<Generated> {
+///
+/// `source` is the program `program` was loaded from; this reads the bodies
+/// of the functions on the stack from it.
+pub fn generate<S: Source + ?Sized>(
+    program: &Program,
+    source: &S,
+    sites: &[Site],
+) -> Result<Generated> {
+    let mut read: BTreeMap<u32, (usize, Vec<u8>)> = BTreeMap::new();
+    for site in sites {
+        let function = program.function_of(site.ordinal)?;
+        if !read.contains_key(&function) {
+            read.insert(function, program.read_body(source, site.ordinal)?);
+        }
+    }
+    let code_of: BTreeMap<u32, FunctionBody<'_>> = read
+        .iter()
+        .map(|(&function, (offset, bytes))| {
+            (
+                function,
+                FunctionBody::new(BinaryReader::new(bytes, *offset)),
+            )
+        })
+        .collect();
     let mut imports = Imports::new(program);
     let mut bodies: Vec<(Site, peel::Continuation<'_>)> = Vec::new();
     let mut unique: BTreeMap<Site, usize> = BTreeMap::new();
@@ -255,8 +281,14 @@ pub fn generate(program: &Program<'_>, sites: &[Site]) -> Result<Generated> {
             Some(&index) => index,
             None => {
                 let activation = program.activation(site.ordinal)?;
-                let continuation = peel::continuation(program, &mut imports, activation, site.call)
-                    .with_context(|| format!("resume site {}:{}", site.ordinal, site.call))?;
+                let continuation = peel::continuation(
+                    program,
+                    &mut imports,
+                    &code_of[&activation.function],
+                    &activation,
+                    site.call,
+                )
+                .with_context(|| format!("resume site {}:{}", site.ordinal, site.call))?;
                 unique.insert(site, bodies.len());
                 bodies.push((site, continuation));
                 bodies.len() - 1
@@ -358,11 +390,8 @@ pub fn generate(program: &Program<'_>, sites: &[Site]) -> Result<Generated> {
     }
 
     let mut types = TypeSection::new();
-    if let Some(range) = program.type_section.clone() {
-        let reader = wasmparser::TypeSectionReader::new(wasmparser::BinaryReader::new(
-            &program.bytes[range.clone()],
-            range.start,
-        ))?;
+    if let Some((offset, bytes)) = &program.type_section {
+        let reader = wasmparser::TypeSectionReader::new(BinaryReader::new(bytes, *offset))?;
         RoundtripReencoder
             .parse_type_section(&mut types, reader)
             .map_err(|error| anyhow!("{error:?}"))?;

@@ -43,6 +43,9 @@ pub struct Scratch {
 pub struct Activation {
     pub ordinal: u32,
     pub function: u32,
+    /// The function body's offset from the start of the Code section's
+    /// contents and its length, both without its size prefix.
+    pub body: [u32; 2],
     pub payload_size: u32,
     pub flags: u32,
     pub scratch: Option<Scratch>,
@@ -82,7 +85,7 @@ struct Reader<'a> {
 
 // The smallest encoding of each repeated record, which bounds how many of
 // them a section can hold.
-const MIN_ENTRY: usize = 8;
+const MIN_ENTRY: usize = 10;
 const MIN_FIELD: usize = 4;
 const MIN_CALL: usize = 3;
 const MIN_REGION: usize = 2;
@@ -178,9 +181,26 @@ fn value_type(byte: u8) -> Result<ValType> {
     })
 }
 
-/// Decode a resume map section's contents. Entries come back in increasing
-/// ordinal order, which the format's ordinal gaps encode.
+/// Decode a resume map section's contents, in increasing ordinal order,
+/// which the format's ordinal gaps encode.
+#[cfg(test)]
 pub fn decode(data: &[u8]) -> Result<Vec<Activation>> {
+    let mut activations = Vec::new();
+    decode_each(data, |activation, _, _| {
+        activations.push(activation);
+        Ok(())
+    })?;
+    Ok(activations)
+}
+
+/// Decode and check every entry of a resume map section's contents, in
+/// increasing ordinal order. `visit` gets each entry with its offset in
+/// `data` and the ordinal its gap counts from, which [`decode_at`] takes to
+/// decode it again.
+pub fn decode_each(
+    data: &[u8],
+    mut visit: impl FnMut(Activation, usize, u32) -> Result<()>,
+) -> Result<()> {
     let mut reader = Reader { data, at: 0 };
     ensure!(
         reader.bytes(4)? == abi::WPK_FORK_RESUME_MAP_MAGIC,
@@ -194,128 +214,143 @@ pub fn decode(data: &[u8]) -> Result<Vec<Activation>> {
     );
     ensure!(reader.u16()? == 0, "resume map has unknown flags");
     let count = reader.count(MIN_ENTRY)?;
-    let mut activations = Vec::with_capacity(count);
     let mut next_ordinal = 0u32;
     for _ in 0..count {
-        let ordinal = next_ordinal
-            .checked_add(reader.u32()?)
-            .context("resume map ordinal overflow")?;
-        next_ordinal = ordinal
+        let offset = reader.at;
+        let activation = entry(&mut reader, next_ordinal)?;
+        let base = next_ordinal;
+        next_ordinal = activation
+            .ordinal
             .checked_add(1)
             .context("resume map ordinal overflow")?;
-        let function = reader.u32()?;
-        let payload_size = reader.u32()?;
-        let flags = reader.u32()?;
-        ensure!(
-            flags & !abi::WPK_FORK_RESUME_FLAG_KNOWN_MASK == 0,
-            "resume map entry has unknown flags"
-        );
-        let scratch = if flags & abi::WPK_FORK_RESUME_FLAG_SCRATCH != 0 {
-            Some(Scratch {
-                base: reader.u32()?,
-                offset: reader.u32()?,
-                bytes: reader.u32()?,
-            })
-        } else {
-            None
-        };
-        let fields = reader.count(MIN_FIELD)?;
-        let calls = reader.count(MIN_CALL)?;
-        let regions = reader.count(MIN_REGION)?;
-        let arms = reader.count(MIN_ARM)?;
-        ensure!(
-            arms == 0 || flags & abi::WPK_FORK_RESUME_FLAG_CATCH_SELECTOR != 0,
-            "resume map catch arms without a catch selector"
-        );
-        let mut activation = Activation {
-            ordinal,
-            function,
-            payload_size,
-            flags,
-            scratch,
-            fields: Vec::with_capacity(fields),
-            calls: Vec::with_capacity(calls),
-            regions: Vec::with_capacity(regions),
-            selector: None,
-            catch_arms: Vec::with_capacity(arms),
-            references: None,
-        };
-        if flags & abi::WPK_FORK_RESUME_FLAG_CATCH_SELECTOR != 0 {
-            let field = reader.field(payload_size, scratch)?;
-            ensure!(
-                field.ty == ValType::I32 && field.offset == 8,
-                "resume map catch selector is not the i32 at payload offset 8"
-            );
-            activation.selector = Some(field.slot);
-        }
-        let vector_get = if flags & abi::WPK_FORK_RESUME_FLAG_REFERENCES != 0 {
-            Some(reader.u32()?)
-        } else {
-            None
-        };
-        for _ in 0..fields {
-            let field = reader.field(payload_size, scratch)?;
-            ensure!(
-                matches!(field.slot, Slot::Local(_)),
-                "resume map scalar field is not a local"
-            );
-            activation.fields.push(field);
-        }
-        let after = |base: u32, delta: u32| {
-            base.checked_add(delta)
-                .context("resume map code offset overflow")
-        };
-        for _ in 0..calls {
-            let restore = reader.u32()?;
-            let start = after(restore, reader.u32()?)?;
-            let length = reader.u32()?;
-            ensure!(length > 0, "resume map call is empty");
-            activation
-                .calls
-                .push([restore, start, after(start, length)?]);
-        }
-        for _ in 0..regions {
-            let restore = reader.u32()?;
-            activation
-                .regions
-                .push([restore, after(restore, reader.u32()?)?]);
-        }
-        if let Some(vector_get) = vector_get {
-            let mut landings = Vec::with_capacity(calls);
-            for _ in 0..calls {
-                let slots = reader.count(MIN_REFERENCE_SLOT)?;
-                let nulls = reader.count(MIN_NULL)?;
-                let mut landing = ReferenceLanding {
-                    slots: Vec::with_capacity(slots),
-                    nulls: Vec::with_capacity(nulls),
-                };
-                for _ in 0..slots {
-                    landing.slots.push((reader.u32()?, reader.u32()?));
-                }
-                for _ in 0..nulls {
-                    landing.nulls.push(reader.u32()?);
-                }
-                landings.push(landing);
-            }
-            activation.references = Some(References {
-                vector_get,
-                calls: landings,
-            });
-        }
-        for _ in 0..arms {
-            let selector = reader.u32()?;
-            ensure!(selector != 0, "resume map catch arm has selector zero");
-            let count = reader.count(MIN_FIELD)?;
-            let mut fields = Vec::with_capacity(count);
-            for _ in 0..count {
-                fields.push(reader.field(payload_size, scratch)?);
-            }
-            activation.catch_arms.push(CatchArm { selector, fields });
-        }
-        activations.push(activation);
+        visit(activation, offset, base)?;
     }
     ensure!(reader.at == data.len(), "resume map has trailing bytes");
-    Ok(activations)
+    Ok(())
+}
+
+/// Decode the entry at `offset` in a resume map section's contents, whose
+/// ordinal gap counts from `base`.
+pub fn decode_at(data: &[u8], offset: usize, base: u32) -> Result<Activation> {
+    entry(&mut Reader { data, at: offset }, base)
+}
+
+fn entry(reader: &mut Reader<'_>, next_ordinal: u32) -> Result<Activation> {
+    let ordinal = next_ordinal
+        .checked_add(reader.u32()?)
+        .context("resume map ordinal overflow")?;
+    let function = reader.u32()?;
+    let body = [reader.u32()?, reader.u32()?];
+    let payload_size = reader.u32()?;
+    let flags = reader.u32()?;
+    ensure!(
+        flags & !abi::WPK_FORK_RESUME_FLAG_KNOWN_MASK == 0,
+        "resume map entry has unknown flags"
+    );
+    let scratch = if flags & abi::WPK_FORK_RESUME_FLAG_SCRATCH != 0 {
+        Some(Scratch {
+            base: reader.u32()?,
+            offset: reader.u32()?,
+            bytes: reader.u32()?,
+        })
+    } else {
+        None
+    };
+    let fields = reader.count(MIN_FIELD)?;
+    let calls = reader.count(MIN_CALL)?;
+    let regions = reader.count(MIN_REGION)?;
+    let arms = reader.count(MIN_ARM)?;
+    ensure!(
+        arms == 0 || flags & abi::WPK_FORK_RESUME_FLAG_CATCH_SELECTOR != 0,
+        "resume map catch arms without a catch selector"
+    );
+    let mut activation = Activation {
+        ordinal,
+        function,
+        body,
+        payload_size,
+        flags,
+        scratch,
+        fields: Vec::with_capacity(fields),
+        calls: Vec::with_capacity(calls),
+        regions: Vec::with_capacity(regions),
+        selector: None,
+        catch_arms: Vec::with_capacity(arms),
+        references: None,
+    };
+    if flags & abi::WPK_FORK_RESUME_FLAG_CATCH_SELECTOR != 0 {
+        let field = reader.field(payload_size, scratch)?;
+        ensure!(
+            field.ty == ValType::I32 && field.offset == 8,
+            "resume map catch selector is not the i32 at payload offset 8"
+        );
+        activation.selector = Some(field.slot);
+    }
+    let vector_get = if flags & abi::WPK_FORK_RESUME_FLAG_REFERENCES != 0 {
+        Some(reader.u32()?)
+    } else {
+        None
+    };
+    for _ in 0..fields {
+        let field = reader.field(payload_size, scratch)?;
+        ensure!(
+            matches!(field.slot, Slot::Local(_)),
+            "resume map scalar field is not a local"
+        );
+        activation.fields.push(field);
+    }
+    let after = |base: u32, delta: u32| {
+        base.checked_add(delta)
+            .context("resume map code offset overflow")
+    };
+    for _ in 0..calls {
+        let restore = reader.u32()?;
+        let start = after(restore, reader.u32()?)?;
+        let length = reader.u32()?;
+        ensure!(length > 0, "resume map call is empty");
+        activation
+            .calls
+            .push([restore, start, after(start, length)?]);
+    }
+    for _ in 0..regions {
+        let restore = reader.u32()?;
+        activation
+            .regions
+            .push([restore, after(restore, reader.u32()?)?]);
+    }
+    if let Some(vector_get) = vector_get {
+        let mut landings = Vec::with_capacity(calls);
+        for _ in 0..calls {
+            let slots = reader.count(MIN_REFERENCE_SLOT)?;
+            let nulls = reader.count(MIN_NULL)?;
+            let mut landing = ReferenceLanding {
+                slots: Vec::with_capacity(slots),
+                nulls: Vec::with_capacity(nulls),
+            };
+            for _ in 0..slots {
+                landing.slots.push((reader.u32()?, reader.u32()?));
+            }
+            for _ in 0..nulls {
+                landing.nulls.push(reader.u32()?);
+            }
+            landings.push(landing);
+        }
+        activation.references = Some(References {
+            vector_get,
+            calls: landings,
+        });
+    }
+    for _ in 0..arms {
+        let selector = reader.u32()?;
+        ensure!(selector != 0, "resume map catch arm has selector zero");
+        let count = reader.count(MIN_FIELD)?;
+        let mut fields = Vec::with_capacity(count);
+        for _ in 0..count {
+            fields.push(reader.field(payload_size, scratch)?);
+        }
+        activation.catch_arms.push(CatchArm { selector, fields });
+    }
+    Ok(activation)
 }
 
 #[cfg(test)]
@@ -340,7 +375,7 @@ mod tests {
         // Two entries: ordinal 0 and ordinal 3 (gap 2), each with one call.
         let entry = |gap: u8| {
             vec![
-                gap, 5, 16, 0, // gap, function, payload size, flags
+                gap, 5, 40, 9, 16, 0, // gap, function, body at 40 for 9, payload size, flags
                 0, 1, 1, 0, // fields, calls, regions, arms
                 0x80, 0x01, 3, 2, // call: restore 128, start +3, end +2
                 10, 4, // region: restore 10, enter +4
@@ -354,6 +389,7 @@ mod tests {
             activations.iter().map(|a| a.ordinal).collect::<Vec<_>>(),
             [0, 3]
         );
+        assert_eq!(activations[1].body, [40, 9]);
         assert_eq!(activations[1].calls, [[128, 131, 133]]);
         assert_eq!(activations[1].regions, [[10, 14]]);
     }
@@ -365,7 +401,7 @@ mod tests {
         assert!(error(&header(&[0x80])).contains("truncated"));
         assert!(error(&header(&[100])).contains("exceeds its section"));
         // A call whose end equals its start.
-        let rest = [1, 0, 5, 16, 0, 0, 1, 0, 0, 0, 3, 0];
+        let rest = [1, 0, 5, 40, 9, 16, 0, 0, 1, 0, 0, 0, 3, 0];
         assert!(error(&header(&rest)).contains("call is empty"));
     }
 }

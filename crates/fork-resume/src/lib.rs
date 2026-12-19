@@ -43,5 +43,5 @@ mod peel;
 mod program;
 
 pub use module::{Generated, Site, generate};
-pub use program::Program;
+pub use program::{Program, Source};
 pub use wasmparser::ValType;

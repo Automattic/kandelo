@@ -1589,13 +1589,13 @@ const auditAllowances: AuditAllowance[] = [
     key: "host/src/fork-on-demand-resume.ts::ForkResumeGenerator.load::wasm-memory-authority::new WebAssembly.Memory({ initial: WPK_FORK_RESUME_MODULE_INITIAL_PAGES, maximum, })",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
-    why: "The fork resume generator's own memory: unshared, private to one process Worker and bounded by WPK_FORK_RESUME_MODULE_MAX_PAGES and the program's size. Only the generator instance below imports it; the Worker copies the program bytes in and the generated module bytes out. No kernel or program memory is involved.",
+    why: "The fork resume generator's own memory: unshared, private to one process Worker and bounded by WPK_FORK_RESUME_MODULE_MAX_PAGES and the resume map's size. Only the generator instance below imports it; the Worker copies the resume map and requested ranges of the program's bytes in and the generated module bytes out. No kernel or program memory is involved.",
   },
   {
-    key: "host/src/fork-on-demand-resume.ts::ForkResumeGenerator.load::wasm-instance-authority::new WebAssembly.Instance(module, { [WPK_FORK_RESUME_MODULE_MEMORY_MODULE]: { [WPK_FORK_RESUME_MODULE_MEMORY_NAME]: memory, }, })",
+    key: "host/src/fork-on-demand-resume.ts::ForkResumeGenerator.load::wasm-instance-authority::new WebAssembly.Instance(module, { [WPK_FORK_RESUME_MODULE_MEMORY_MODULE]: { [WPK_FORK_RESUME_MODULE_MEMORY_NAME]: memory, [WPK_FORK_RESUME_MODULE_IMPORT_READ]: read, }, })",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
-    why: "The fork resume generator (crates/fork-resume, embedded in the kernel) imports only its private memory above; the kernel build check forbids any other import. It reads the program bytes and writes generated code into that memory and never sees kernel or program memory.",
+    why: "The fork resume generator (crates/fork-resume, embedded in the kernel) imports only its private memory above and the program reader; the kernel build check forbids any other import. The reader copies ranges of the program's immutable bytes, the Worker's retained copy rather than program memory, into the generator's memory. The generator writes generated code there and never sees kernel or program memory.",
   },
   {
     key: "host/src/fork-on-demand-resume.ts::resumeOnDemand::wasm-instance-authority::new WebAssembly.Instance(module, { [WPK_FORK_RESUME_GENERATED_PROGRAM_MODULE]: programImports, [WPK_FORK_RESUME_GENERATED_RESUME_MODULE]: { [WPK_FORK_RESUME_GENERATED_FRAMES_IMPORT]: options.frameArray, [WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT]: cursor, [WPK_FORK_RESUME_GENERATED_LEAF_IMPORT]: options.leaf, }, })",

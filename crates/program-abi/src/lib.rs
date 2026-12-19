@@ -725,10 +725,14 @@ pub mod abi {
     /// integer after it is an unsigned LEB128 u32. Then the entry count and
     /// the entries in increasing ordinal order. Each entry holds the
     /// ordinal's gap from the previous ordinal plus one (from zero for the
-    /// first), the function index, the payload size and the entry flags;
-    /// the scratch base local, scratch payload offset and scratch bytes when
-    /// `WPK_FORK_RESUME_FLAG_SCRATCH` is set; the field, call, region and
-    /// catch arm counts; the catch selector field when
+    /// first), the function index, where the function's body starts as an
+    /// offset from the start of the Code section's contents (which begin
+    /// with the function count), the body's length, the payload size and
+    /// the entry flags. The body offset and length exclude the body's size
+    /// prefix; they let a reader fetch just the bodies it resumes. Then
+    /// come the scratch base local, scratch payload offset and scratch
+    /// bytes when `WPK_FORK_RESUME_FLAG_SCRATCH` is set; the field, call,
+    /// region and catch arm counts; the catch selector field when
     /// `WPK_FORK_RESUME_FLAG_CATCH_SELECTOR` is set; the reference-vector
     /// getter's function index when `WPK_FORK_RESUME_FLAG_REFERENCES` is
     /// set. Then the fields; the calls indexed by call ordinal (restore
@@ -746,7 +750,7 @@ pub mod abi {
     /// `docs/plans/2026-12-18-on-demand-fork-resume-design.md`.
     pub const WPK_FORK_RESUME_MAP_SECTION: &str = "kandelo.wpk_fork.resume_map";
     pub const WPK_FORK_RESUME_MAP_MAGIC: [u8; 4] = *b"KFRM";
-    pub const WPK_FORK_RESUME_MAP_VERSION: u16 = 1;
+    pub const WPK_FORK_RESUME_MAP_VERSION: u16 = 2;
     pub const WPK_FORK_RESUME_MAP_HEADER_SIZE: usize = 8;
     pub const WPK_FORK_RESUME_SLOT_LOCAL: u8 = 0;
     pub const WPK_FORK_RESUME_SLOT_SCRATCH: u8 = 1;
@@ -792,14 +796,17 @@ pub mod abi {
     /// instantiate it on a private memory imported as
     /// `WPK_FORK_RESUME_MODULE_MEMORY_MODULE`.`WPK_FORK_RESUME_MODULE_MEMORY_NAME`,
     /// whose maximum the host may set up to
-    /// `WPK_FORK_RESUME_MODULE_MAX_PAGES`.
+    /// `WPK_FORK_RESUME_MODULE_MAX_PAGES`. From the same module it imports
+    /// `WPK_FORK_RESUME_MODULE_IMPORT_READ`, `(offset, length, destination)
+    /// -> status`, through which it reads the program.
     pub const WPK_FORK_RESUME_MODULE_VERSION: u32 = 1;
     pub const WPK_FORK_RESUME_MODULE_MEMORY_MODULE: &str = "env";
     pub const WPK_FORK_RESUME_MODULE_MEMORY_NAME: &str = "memory";
+    pub const WPK_FORK_RESUME_MODULE_IMPORT_READ: &str = "fr_read";
     pub const WPK_FORK_RESUME_MODULE_INITIAL_PAGES: u64 = 32;
     pub const WPK_FORK_RESUME_MODULE_MAX_PAGES: u64 = 8192;
     pub const WPK_FORK_RESUME_MODULE_EXPORT_VERSION: &str = "fr_version";
-    pub const WPK_FORK_RESUME_MODULE_EXPORT_PROGRAM: &str = "fr_program";
+    pub const WPK_FORK_RESUME_MODULE_EXPORT_SECTIONS: &str = "fr_sections";
     pub const WPK_FORK_RESUME_MODULE_EXPORT_LOAD: &str = "fr_load";
     pub const WPK_FORK_RESUME_MODULE_EXPORT_SITES: &str = "fr_sites";
     pub const WPK_FORK_RESUME_MODULE_EXPORT_GENERATE: &str = "fr_generate";
@@ -809,8 +816,8 @@ pub mod abi {
     /// Every export with its parameter and result counts; all are i32.
     pub const WPK_FORK_RESUME_MODULE_EXPORTS: [(&str, usize, usize); 8] = [
         (WPK_FORK_RESUME_MODULE_EXPORT_VERSION, 0, 1),
-        (WPK_FORK_RESUME_MODULE_EXPORT_PROGRAM, 1, 1),
-        (WPK_FORK_RESUME_MODULE_EXPORT_LOAD, 0, 1),
+        (WPK_FORK_RESUME_MODULE_EXPORT_SECTIONS, 2, 1),
+        (WPK_FORK_RESUME_MODULE_EXPORT_LOAD, 1, 1),
         (WPK_FORK_RESUME_MODULE_EXPORT_SITES, 1, 1),
         (WPK_FORK_RESUME_MODULE_EXPORT_GENERATE, 1, 1),
         (WPK_FORK_RESUME_MODULE_EXPORT_OUTPUT, 0, 1),

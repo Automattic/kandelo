@@ -608,9 +608,10 @@ fn resume(
         .get_typed_func::<(), ()>(&mut store, abi::WPK_FORK_EXPORT_REWIND_END)?
         .call(&mut store, ())?;
 
-    let program = Program::parse(bytes).map_err(Error::from_anyhow)?;
+    // A small window makes indexing read the program in many pieces.
+    let program = Program::parse(bytes, 61).map_err(Error::from_anyhow)?;
     let sites = capture.sites();
-    let generated = fork_resume::generate(&program, &sites).map_err(Error::from_anyhow)?;
+    let generated = fork_resume::generate(&program, bytes, &sites).map_err(Error::from_anyhow)?;
     wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
         .validate_all(&generated.bytes)
         .context("generated module does not validate")?;
@@ -821,4 +822,129 @@ fn recursion_captures_resume_like_the_uninstrumented_program() -> Result<()> {
 #[test]
 fn recursion_forks_inside_generated_code_save_the_original_frames() -> Result<()> {
     fork_inside_generated_code(RECURSION_FIXTURE, 2, 0)
+}
+
+/// A program source that records the ranges read from it.
+struct Recording<'a> {
+    bytes: &'a [u8],
+    reads: std::cell::RefCell<Vec<std::ops::Range<usize>>>,
+}
+
+impl fork_resume::Source for Recording<'_> {
+    fn len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    fn read(&self, offset: usize, out: &mut [u8]) -> anyhow::Result<()> {
+        self.reads.borrow_mut().push(offset..offset + out.len());
+        fork_resume::Source::read(self.bytes, offset, out)
+    }
+}
+
+/// The contents of custom section `name`, and where the Code section's
+/// contents start.
+fn layout<'a>(bytes: &'a [u8], name: &str) -> Result<(&'a [u8], usize)> {
+    let mut data = None;
+    let mut code_start = None;
+    for payload in wasmparser::Parser::new(0).parse_all(bytes) {
+        match payload? {
+            wasmparser::Payload::CustomSection(section) if section.name() == name => {
+                data = Some(section.data());
+            }
+            wasmparser::Payload::CodeSectionStart { range, .. } => code_start = Some(range.start),
+            _ => {}
+        }
+    }
+    Ok((
+        data.context("no such section")?,
+        code_start.context("no code")?,
+    ))
+}
+
+/// Indexing reads the program once, in order, and stops within one window
+/// of the start of its Code section; generating reads only the body on the
+/// stack; and the window size does not change what is generated.
+#[test]
+fn the_generator_reads_only_what_it_uses() -> Result<()> {
+    for fixture in [
+        LOOP_FIXTURE,
+        CATCH_FIXTURE,
+        REFERENCE_FIXTURE,
+        RECURSION_FIXTURE,
+    ] {
+        let bytes = instrument(&wat::parse_str(fixture)?)?;
+        let (capabilities, code_start) = layout(&bytes, abi::WPK_FORK_CAPABILITIES_SECTION)?;
+        let (map, _) = layout(&bytes, abi::WPK_FORK_RESUME_MAP_SECTION)?;
+        let mut expected: Option<Vec<Vec<u8>>> = None;
+        for window in [1, 61, 1 << 20] {
+            let source = Recording {
+                bytes: &bytes,
+                reads: Default::default(),
+            };
+            let program =
+                Program::load(&source, capabilities, map, window).map_err(Error::from_anyhow)?;
+            let reads = source.reads.take();
+            let mut next = 0;
+            for read in &reads {
+                ensure!(read.start == next, "indexing read {read:?} out of order");
+                next = read.end;
+            }
+            // Reads come in whole windows, and the parser reads the
+            // function count (at most five bytes) to reach the Code section.
+            ensure!(
+                next < code_start + 5 + window,
+                "window {window}: indexing read to {next}, past the Code section's start at {code_start}"
+            );
+            let mut generated = Vec::new();
+            for site in program.sites().collect::<Vec<_>>() {
+                let module = fork_resume::generate(&program, &source, &[site])
+                    .map_err(Error::from_anyhow)?;
+                let reads = source.reads.take();
+                ensure!(
+                    reads.len() == 1,
+                    "site {site:?}: {} reads, expected one body",
+                    reads.len()
+                );
+                generated.push(module.bytes);
+            }
+            match &expected {
+                Some(expected) => {
+                    ensure!(*expected == generated, "window {window} changed the output")
+                }
+                None => expected = Some(generated),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A resume map that does not match the program's code is refused when a
+/// body is read, rather than generating from the wrong bytes.
+#[test]
+fn a_resume_map_that_does_not_match_the_code_is_refused() -> Result<()> {
+    let bytes = instrument(&wat::parse_str(LOOP_FIXTURE)?)?;
+    let (capabilities, code_start) = layout(&bytes, abi::WPK_FORK_CAPABILITIES_SECTION)?;
+    let (map, _) = layout(&bytes, abi::WPK_FORK_RESUME_MAP_SECTION)?;
+    // Move every body three bytes later, as if code had been rewritten
+    // after the map was written. Indexing stops before the code, so it
+    // still loads.
+    let at = code_start + 1;
+    let shifted: Vec<u8> = [&bytes[..at], &[0x0b; 3], &bytes[at..]].concat();
+    let program =
+        Program::load(&shifted[..], capabilities, map, 1 << 20).map_err(Error::from_anyhow)?;
+    let sites: Vec<Site> = program.sites().collect();
+    let mut refused = 0;
+    for &site in &sites {
+        let error = match fork_resume::generate(&program, &shifted[..], &[site]) {
+            Ok(_) => bail!("site {site:?} generated from moved code"),
+            Err(error) => format!("{error:#}"),
+        };
+        refused += usize::from(error.contains("does not match the program's code"));
+    }
+    ensure!(
+        refused == sites.len(),
+        "{refused} of {} sites were refused for a mismatched body",
+        sites.len()
+    );
+    Ok(())
 }

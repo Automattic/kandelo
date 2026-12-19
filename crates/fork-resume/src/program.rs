@@ -1,67 +1,165 @@
 //! The parts of an on-demand fork program the generator reads, indexed once
 //! per program and reused for every resume.
+//!
+//! The generator never holds the whole program. Loading reads only the
+//! sections before the code, a bounded window at a time, and keeps the
+//! index spaces and the type section. Each resume map entry records where
+//! its function's body lies in the Code section, so loading checks every
+//! entry but keeps the map encoded, with where each entry starts.
+//! Generating reads just the bodies of the functions on the saved stack and
+//! decodes just their entries. Programs can be hundreds of megabytes, and
+//! every process that resumes on demand has its own generator, so its
+//! memory must not grow with the program.
+//!
+//! The fork capabilities and the resume map are custom sections after the
+//! code, behind the name section, so the caller passes their contents
+//! instead of the generator reading the rest of the program to find them.
 use crate::map::{self, Activation};
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::{vec, vec::Vec};
 use anyhow::{Context, Result, bail, ensure};
 use wasm_posix_program_abi::abi;
 use wasmparser::{
-    CompositeInnerType, FuncToValidate, FuncType, FunctionBody, GlobalType, MemoryType, Parser,
-    Payload, TableType, TypeRef, ValidPayload, Validator, ValidatorResources, WasmFeatures,
+    BinaryReader, Chunk, CompositeInnerType, FuncToValidate, FuncType, FuncValidator, FunctionBody,
+    GlobalType, MemoryType, Parser, Payload, TableType, TypeRef, Validator, ValidatorResources,
+    WasmFeatures,
 };
 
-pub(crate) struct Body<'a> {
-    pub body: FunctionBody<'a>,
-    pub validator: FuncToValidate<ValidatorResources>,
+/// Where the generator reads the program from.
+pub trait Source {
+    /// The program's length in bytes.
+    fn len(&self) -> usize;
+    /// Fill `out` with the program bytes starting at `offset`.
+    fn read(&self, offset: usize, out: &mut [u8]) -> Result<()>;
 }
 
-/// A parsed on-demand program: its index spaces, function bodies and resume
-/// map. Borrowing the bytes keeps parsing to one pass with no copies.
-pub struct Program<'a> {
-    pub(crate) bytes: &'a [u8],
+impl Source for [u8] {
+    fn len(&self) -> usize {
+        <[u8]>::len(self)
+    }
+
+    fn read(&self, offset: usize, out: &mut [u8]) -> Result<()> {
+        let bytes = offset
+            .checked_add(out.len())
+            .and_then(|end| self.get(offset..end))
+            .context("read past the end of the program")?;
+        out.copy_from_slice(bytes);
+        Ok(())
+    }
+}
+
+/// An indexed on-demand program: its index spaces, where its Code section
+/// is, and its resume map.
+pub struct Program {
+    length: usize,
     /// Function type of each type index; `None` for struct and array types.
     pub(crate) types: Vec<Option<FuncType>>,
-    pub(crate) type_section: Option<core::ops::Range<usize>>,
+    /// The type section's contents and their offset in the program, which
+    /// the generated module copies.
+    pub(crate) type_section: Option<(usize, Vec<u8>)>,
     /// Type index of each function, imports included.
     pub(crate) functions: Vec<u32>,
     pub(crate) imported_functions: u32,
-    pub(crate) bodies: Vec<Body<'a>>,
+    /// Where the Code section's contents start and end.
+    code: core::ops::Range<usize>,
+    /// What every function's validator shares.
+    resources: Option<FuncToValidate<ValidatorResources>>,
     pub(crate) globals: Vec<GlobalType>,
     pub(crate) tables: Vec<TableType>,
     pub(crate) memories: Vec<MemoryType>,
     /// Type index of each tag.
     pub(crate) tags: Vec<u32>,
-    pub(crate) activations: BTreeMap<u32, Activation>,
+    /// The resume map's contents.
+    map: Vec<u8>,
+    /// Each activation, in ordinal order.
+    entries: Vec<Entry>,
 }
 
-impl<'a> Program<'a> {
-    /// Parse and validate `bytes`, which must be an on-demand fork artifact.
-    pub fn parse(bytes: &'a [u8]) -> Result<Self> {
-        let features = WasmFeatures::all();
-        let mut validator = Validator::new_with_features(features);
+/// Where an activation's resume map entry is, and what indexing needs of it
+/// without decoding it again.
+struct Entry {
+    ordinal: u32,
+    /// The ordinal the entry's gap counts from.
+    base: u32,
+    offset: u32,
+    function: u32,
+    /// The body's offset in the Code section's contents, and its length.
+    body: [u32; 2],
+    calls: u32,
+}
+
+impl Program {
+    /// Index the on-demand program `source`, given the contents of its
+    /// `WPK_FORK_CAPABILITIES_SECTION` and `WPK_FORK_RESUME_MAP_SECTION`.
+    ///
+    /// It reads `window` bytes at a time, up to the start of the Code
+    /// section. A section before the code longer than that is read whole.
+    pub fn load<S: Source + ?Sized>(
+        source: &S,
+        capabilities: &[u8],
+        resume_map: &[u8],
+        window: usize,
+    ) -> Result<Self> {
+        match capabilities {
+            [abi::WPK_FORK_CAPABILITIES_VERSION, flags]
+                if flags & abi::WPK_FORK_CAP_ON_DEMAND_RESUME != 0 => {}
+            _ => bail!("program was not instrumented for on-demand resume"),
+        }
+        let length = source.len();
+        ensure!(
+            u32::try_from(length).is_ok(),
+            "program is larger than 4 GiB"
+        );
+        let window = window.max(1);
         let mut program = Program {
-            bytes,
+            length,
             types: Vec::new(),
             type_section: None,
             functions: Vec::new(),
             imported_functions: 0,
-            bodies: Vec::new(),
+            code: 0..0,
+            resources: None,
             globals: Vec::new(),
             tables: Vec::new(),
             memories: Vec::new(),
             tags: Vec::new(),
-            activations: BTreeMap::new(),
+            map: Vec::new(),
+            entries: Vec::new(),
         };
-        let mut capabilities = None;
-        let mut resume_map = None;
-        for payload in Parser::new(0).parse_all(bytes) {
-            let payload = payload?;
-            if let ValidPayload::Func(validator, body) = validator.payload(&payload)? {
-                program.bodies.push(Body { body, validator });
-                continue;
-            }
+        // The engine validated the program when it compiled it. The
+        // validator is here for its per-function state, which the peeler
+        // uses to track operand stack heights.
+        let mut validator = Validator::new_with_features(WasmFeatures::all());
+        let mut parser = Parser::new(0);
+        let mut buffer: Vec<u8> = Vec::new();
+        // Unparsed bytes start at `buffer[start]`; `read` bytes of the
+        // program have been copied in.
+        let mut start = 0;
+        let mut read = 0;
+        loop {
+            // Program offset of `buffer[start]`.
+            let base = read - (buffer.len() - start);
+            let eof = read == length;
+            let (consumed, payload) = match parser.parse(&buffer[start..], eof)? {
+                Chunk::NeedMoreData(hint) => {
+                    buffer.drain(..start);
+                    start = 0;
+                    let wanted = usize::try_from(hint).unwrap_or(usize::MAX).max(window);
+                    let count = wanted.min(length - read);
+                    let at = buffer.len();
+                    buffer.resize(at + count, 0);
+                    source.read(read, &mut buffer[at..])?;
+                    read += count;
+                    continue;
+                }
+                Chunk::Parsed { consumed, payload } => (consumed, payload),
+            };
+            validator.payload(&payload)?;
             match payload {
                 Payload::TypeSection(reader) => {
-                    program.type_section = Some(reader.range());
+                    let range = reader.range();
+                    let at = start + (range.start - base);
+                    program.type_section =
+                        Some((range.start, buffer[at..at + range.len()].to_vec()));
                     for group in reader {
                         for sub in group?.into_types() {
                             program.types.push(match sub.composite_type.inner {
@@ -110,34 +208,41 @@ impl<'a> Program<'a> {
                         program.tags.push(tag?.func_type_idx);
                     }
                 }
-                Payload::CustomSection(section) => match section.name() {
-                    abi::WPK_FORK_CAPABILITIES_SECTION => capabilities = Some(section.data()),
-                    abi::WPK_FORK_RESUME_MAP_SECTION => {
-                        ensure!(resume_map.is_none(), "duplicate resume map");
-                        resume_map = Some(section.data());
-                    }
-                    _ => {}
-                },
+                Payload::CodeSectionStart { count, range, .. } => {
+                    let defined = program.functions.len() - program.imported_functions as usize;
+                    ensure!(
+                        count as usize == defined && count > 0,
+                        "program declares {defined} functions but has {count} bodies"
+                    );
+                    // The validator needs no body to give the state every
+                    // function's validator shares; the peeler sets the index
+                    // and type of each.
+                    let empty = FunctionBody::new(BinaryReader::new(&[], range.start));
+                    program.resources = Some(validator.code_section_entry(&empty)?);
+                    program.code = range;
+                    break;
+                }
+                Payload::End(_) => bail!("program has no code section"),
                 _ => {}
             }
+            start += consumed;
         }
-        match capabilities {
-            Some([abi::WPK_FORK_CAPABILITIES_VERSION, flags])
-                if flags & abi::WPK_FORK_CAP_ON_DEMAND_RESUME != 0 => {}
-            Some(_) => bail!("program was not instrumented for on-demand resume"),
-            None => bail!("program has no fork capabilities section"),
-        }
-        let map = resume_map.context("on-demand program has no resume map")?;
-        for activation in map::decode(map)? {
-            let index = activation
-                .function
-                .checked_sub(program.imported_functions)
-                .context("resume map names an imported function")?;
-            let body = program
-                .bodies
-                .get(index as usize)
-                .context("resume map names a function without a body")?;
-            let length = body.body.range().len();
+
+        let mut entries = Vec::new();
+        let code_length = program.code.len();
+        map::decode_each(resume_map, |activation, offset, base| {
+            ensure!(
+                (program.imported_functions as usize..program.functions.len())
+                    .contains(&(activation.function as usize)),
+                "resume map names function {}, which has no body",
+                activation.function
+            );
+            let [at, length] = activation.body.map(|value| value as usize);
+            ensure!(
+                at.checked_add(length)
+                    .is_some_and(|end| length > 0 && end <= code_length),
+                "resume map places a body outside the Code section"
+            );
             ensure!(
                 activation
                     .calls
@@ -149,9 +254,94 @@ impl<'a> Program<'a> {
                         .all(|region| (region[1] as usize) < length),
                 "resume map offsets lie outside their function body"
             );
-            program.activations.insert(activation.ordinal, activation);
-        }
+            entries.push(Entry {
+                ordinal: activation.ordinal,
+                base,
+                offset: u32::try_from(offset)?,
+                function: activation.function,
+                body: activation.body,
+                calls: u32::try_from(activation.calls.len())?,
+            });
+            Ok(())
+        })?;
+        program.entries = entries;
+        program.map = resume_map.to_vec();
         Ok(program)
+    }
+
+    /// Index an on-demand program held whole in memory, reading `window`
+    /// bytes at a time as [`Program::load`] does.
+    pub fn parse(bytes: &[u8], window: usize) -> Result<Self> {
+        let mut capabilities = None;
+        let mut resume_map = None;
+        for payload in Parser::new(0).parse_all(bytes) {
+            if let Payload::CustomSection(section) = payload? {
+                let slot = match section.name() {
+                    abi::WPK_FORK_CAPABILITIES_SECTION => &mut capabilities,
+                    abi::WPK_FORK_RESUME_MAP_SECTION => &mut resume_map,
+                    _ => continue,
+                };
+                ensure!(slot.is_none(), "duplicate {} section", section.name());
+                *slot = Some(section.data());
+            }
+        }
+        Self::load(
+            bytes,
+            capabilities.context("program has no fork capabilities section")?,
+            resume_map.context("on-demand program has no resume map")?,
+            window,
+        )
+    }
+
+    /// Read the function body of activation `ordinal` from `source`, the
+    /// program this was loaded from. Returns its offset in the program and
+    /// its bytes.
+    ///
+    /// The resume map says where the body is. A body is preceded by its
+    /// size, so the read starts a little early to check that the map and
+    /// the program agree.
+    pub(crate) fn read_body<S: Source + ?Sized>(
+        &self,
+        source: &S,
+        ordinal: u32,
+    ) -> Result<(usize, Vec<u8>)> {
+        ensure!(
+            source.len() == self.length,
+            "the program source changed after loading"
+        );
+        let [offset, length] = self.entry(ordinal)?.body.map(|value| value as usize);
+        let body = self.code.start + offset;
+        // A size takes at most five bytes, and the function count comes
+        // before the first body.
+        let from = body.saturating_sub(5).max(self.code.start);
+        let mut bytes = vec![0; body - from + length];
+        source.read(from, &mut bytes)?;
+        ensure!(
+            size_prefix(&bytes[..body - from]) == Some(length),
+            "the resume map does not match the program's code at offset {body}"
+        );
+        bytes.drain(..body - from);
+        Ok((body, bytes))
+    }
+
+    /// A validator for the body of `function`.
+    pub(crate) fn validator(&self, function: u32) -> Result<FuncValidator<ValidatorResources>> {
+        let shared = self.resources.as_ref().context("program has no bodies")?;
+        let ty = *self
+            .functions
+            .get(function as usize)
+            .context("function index out of range")?;
+        ensure!(
+            function >= self.imported_functions,
+            "imported function has no body"
+        );
+        Ok(FuncToValidate {
+            resources: shared.resources.clone(),
+            index: function,
+            ty,
+            features: shared.features,
+        }
+        .into_validator(Default::default()))
     }
 
     /// The function type at `index`.
@@ -171,27 +361,31 @@ impl<'a> Program<'a> {
         self.func_type(ty)
     }
 
-    pub(crate) fn activation(&self, ordinal: u32) -> Result<&Activation> {
-        self.activations
-            .get(&ordinal)
-            .with_context(|| alloc::format!("no on-demand activation has ordinal {ordinal}"))
+    fn entry(&self, ordinal: u32) -> Result<&Entry> {
+        self.entries
+            .binary_search_by_key(&ordinal, |entry| entry.ordinal)
+            .map(|index| &self.entries[index])
+            .map_err(|_| anyhow::anyhow!("no on-demand activation has ordinal {ordinal}"))
     }
 
-    pub(crate) fn body(&self, function: u32) -> Result<&Body<'a>> {
-        self.bodies
-            .get(
-                function
-                    .checked_sub(self.imported_functions)
-                    .context("imported function has no body")? as usize,
-            )
-            .context("function index out of range")
+    /// The function of activation `ordinal`.
+    pub(crate) fn function_of(&self, ordinal: u32) -> Result<u32> {
+        Ok(self.entry(ordinal)?.function)
+    }
+
+    /// Activation `ordinal`, decoded from the resume map.
+    pub(crate) fn activation(&self, ordinal: u32) -> Result<Activation> {
+        let entry = self.entry(ordinal)?;
+        let activation = map::decode_at(&self.map, entry.offset as usize, entry.base)?;
+        ensure!(activation.ordinal == ordinal, "resume map index is wrong");
+        Ok(activation)
     }
 
     /// Every (activation, call) pair this program can save, in order.
     pub fn sites(&self) -> impl Iterator<Item = crate::Site> + '_ {
-        self.activations.values().flat_map(|activation| {
-            (0..activation.calls.len() as u32).map(move |call| crate::Site {
-                ordinal: activation.ordinal,
+        self.entries.iter().flat_map(|entry| {
+            (0..entry.calls).map(move |call| crate::Site {
+                ordinal: entry.ordinal,
                 call,
             })
         })
@@ -199,6 +393,25 @@ impl<'a> Program<'a> {
 
     /// Number of on-demand activations.
     pub fn activation_count(&self) -> usize {
-        self.activations.len()
+        self.entries.len()
     }
+}
+
+/// The size whose LEB128 encoding ends `bytes`. Each body ends with `end`
+/// (0x0b) and the function count's last byte is below 0x80, so the bytes
+/// before a size never look like part of it.
+fn size_prefix(bytes: &[u8]) -> Option<usize> {
+    let (&last, before) = bytes.split_last()?;
+    if last >= 0x80 {
+        return None;
+    }
+    let continued = before
+        .iter()
+        .rev()
+        .take(4)
+        .take_while(|&&byte| byte >= 0x80)
+        .count();
+    let encoded = &bytes[bytes.len() - 1 - continued..];
+    let size = BinaryReader::new(encoded, 0).read_var_u32().ok()?;
+    Some(size as usize)
 }

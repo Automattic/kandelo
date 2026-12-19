@@ -2249,6 +2249,10 @@ fn render_ts_module() -> String {
         shared::abi::WPK_FORK_CAPABILITIES_VERSION
     ));
     out.push_str(&format!(
+        "export const WPK_FORK_RESUME_MAP_SECTION = {:?} as const;\n",
+        shared::abi::WPK_FORK_RESUME_MAP_SECTION
+    ));
+    out.push_str(&format!(
         "export const WPK_FORK_CAP_SIDE_ENTRY = {} as const;\n",
         shared::abi::WPK_FORK_CAP_SIDE_ENTRY
     ));
@@ -2458,12 +2462,16 @@ fn render_ts_module() -> String {
             shared::abi::WPK_FORK_RESUME_MODULE_MEMORY_NAME,
         ),
         (
+            "WPK_FORK_RESUME_MODULE_IMPORT_READ",
+            shared::abi::WPK_FORK_RESUME_MODULE_IMPORT_READ,
+        ),
+        (
             "WPK_FORK_RESUME_MODULE_EXPORT_VERSION",
             shared::abi::WPK_FORK_RESUME_MODULE_EXPORT_VERSION,
         ),
         (
-            "WPK_FORK_RESUME_MODULE_EXPORT_PROGRAM",
-            shared::abi::WPK_FORK_RESUME_MODULE_EXPORT_PROGRAM,
+            "WPK_FORK_RESUME_MODULE_EXPORT_SECTIONS",
+            shared::abi::WPK_FORK_RESUME_MODULE_EXPORT_SECTIONS,
         ),
         (
             "WPK_FORK_RESUME_MODULE_EXPORT_LOAD",

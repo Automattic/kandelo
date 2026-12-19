@@ -12,7 +12,7 @@ fn main() -> Result<()> {
         .context("usage: generate-all <program.wasm>")?;
     let bytes = std::fs::read(&path)?;
     let start = Instant::now();
-    let program = Program::parse(&bytes)?;
+    let program = Program::parse(&bytes, 1 << 20)?;
     let parse = start.elapsed();
     let mut sites = 0usize;
     let mut failures: std::collections::BTreeMap<String, (usize, Site)> = Default::default();
@@ -22,7 +22,7 @@ fn main() -> Result<()> {
     for site in program.sites() {
         sites += 1;
         let begin = Instant::now();
-        let result = fork_resume::generate(&program, &[site]).and_then(|generated| {
+        let result = fork_resume::generate(&program, &bytes[..], &[site]).and_then(|generated| {
             wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
                 .validate_all(&generated.bytes)
                 .context("generated module does not validate")?;

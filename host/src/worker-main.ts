@@ -3748,7 +3748,9 @@ export async function centralizedWorkerMain(
     // Two kinds of program keep them for the process's lifetime: one that
     // imports a stack-capture extension (v1 or v2), whose import reads them
     // for debug metadata on the first capture, and an on-demand fork
-    // program, whose resume code is generated from them after each fork.
+    // program, whose resume generator reads them after each fork. A shared
+    // image is the kernel's one copy, so keeping it costs this Worker
+    // nothing more than the reference.
     let retainProgramBytes = false;
     const releaseProgramBytes = () => {
       // A shared image is the kernel's one copy; this Worker only drops its
@@ -5070,12 +5072,14 @@ export async function centralizedWorkerMain(
             throw new Error(`pid=${pid}: on-demand fork resume requires memory32`);
           }
           lexicalEntry = start;
-          // The generator is loaded on the first resume and kept: later
-          // forks of this process reuse its parse of the program.
+          // The generator is loaded on the first resume and kept: the
+          // parent resumes here after each of its forks and reuses its
+          // index of the program. It reads the retained program bytes.
           let generator: ForkResumeGenerator | undefined;
           replayEntry = () => {
             generator ??= ForkResumeGenerator.load(
               initData.forkResume,
+              module,
               new Uint8Array(programBytes),
               `pid=${pid}`,
             );

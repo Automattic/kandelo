@@ -98,8 +98,9 @@ reference-vector recording. Three changes make it resumable from outside:
    that no longer exists.
 3. **A resume map.** A custom section `kandelo.wpk_fork.resume_map`
    (format next to `WPK_FORK_RESUME_MAP_SECTION` in `crates/program-abi`)
-   records, per activation ordinal: the output function index, payload
-   size, where each saved scalar goes (a local, or an offset from the
+   records, per activation ordinal: the output function index, where that
+   function's body lies in the Code section, the payload size, where each
+   saved scalar goes (a local, or an offset from the
    scratch base), the scratch spill region, the catch selector and each
    catch arm's payload, each call's reference slots (vector position, local,
    decoder helper) and null locals, and the byte offsets of every landing's
@@ -132,10 +133,29 @@ resume thunks, the resume catalog, the resume table and its peek imports,
 
 ### The generator
 
-`crates/fork-resume` is a `no_std` + `alloc` Rust library. Input: the
-program bytes (or a body provider), its resume map, and the frames to resume
-as `(activation, ordinal, call index)` from outermost to innermost. Output: a
-module of continuations plus an import manifest.
+`crates/fork-resume` is a `no_std` + `alloc` Rust library. Input: a source
+it can read program bytes from, the program's resume map and fork
+capabilities, and the frames to resume as `(activation, ordinal, call
+index)` from outermost to innermost. Output: a module of continuations plus
+an import manifest.
+
+The generator does not hold the program. It indexes it once with
+`wasmparser`, reading a 1 MiB window at a time up to the start of the Code
+section, and keeps the index spaces and the type section. It never walks
+the code: each resume map entry records where its function's body lies in
+the Code section. It checks every resume map entry but keeps the map
+encoded, with where each entry starts. To generate, it reads only the
+bodies of the functions on the stack, checking each body's size prefix
+against the map so a map that does not match the code fails, and decodes
+only their entries. The resume map and capabilities are custom sections
+after the name section, so the caller passes their contents rather than
+the generator reading to the end of the program. Indexing parses only the
+sections before the code: 0.04 MB for bash, 0.15 MB for an 11 MB CPython
+build and 1.4 MB for a 173 MB rustc. Reading whole windows, it reads
+1 MiB from the first two and about 2 MiB from rustc, instead of the whole
+Code section (126 MB in rustc). Measured as Wasm in Node, indexing bash or
+that CPython build takes 5 to 6 ms, most of it checking the resume map,
+and keeps 0.4 and 1.8 MB.
 
 For frame `(F, k)` it emits one function `() -> R_F` that declares only the
 locals it uses:
@@ -243,7 +263,11 @@ under the `traced-entries` contract, as today.
 
 On the JavaScript hosts each process worker loads the generator as a Wasm
 module (built from the same crate) on its first resume. The worker keeps its
-program bytes, calls the generator, compiles the result, instantiates it
+program bytes, which the generator reads through its `fr_read` import, and
+passes the resume map and capabilities from the compiled module's custom
+sections. With one shared copy of each program image per kernel (#2109),
+the bytes a worker keeps are that copy, not its own. The worker calls the
+generator, compiles the result, instantiates it
 with imports taken from the program instance (function catalog, exported
 globals, tags, memory, tables, the frame and reference imports it was given)
 and fills `T`. Wasmtime links the crate natively. This replaces the
@@ -360,11 +384,16 @@ mode switch.
   import plus an instantiation; measure on a fiber benchmark before phase 5.
 - Dropping the post-instrumentation `wasm-opt` pass changes package sizes;
   report the net change per package (expected a large net reduction).
-- Generator memory: workers keep program bytes for generation. A later
-  step can read function bodies on demand from the executable instead.
-  The generator's own memory declares a maximum sized from the program
-  (about 100 MB for CPython); WebKit charges a declared maximum at
-  construction, so this must be measured and budgeted in
+- Generator memory: the generator reads the program through the host and
+  keeps only an index of it, so its memory no longer grows with the
+  program. What does grow is generation's working set, with the largest
+  function body on the stack: measured as Wasm at 100 to 190 bytes per
+  body byte, so peaks of 8.8 MB for bash and 31.5 MB for an 11 MB CPython
+  build over every site. The host declares a maximum of 64 MiB plus four
+  bytes per resume map byte, which covers bodies up to about 300 KB (the
+  largest in rustc); a larger body makes the generator trap, and the host
+  reports the trap with its memory use. WebKit charges a declared
+  maximum at construction, so this must be budgeted in
   `host/src/runtime-memory-profile.ts` before packages use the mode.
 - Engine stack depth. A resumed stack runs as generated continuations, not
   the program's own frames, so the depth an engine can resume changes.

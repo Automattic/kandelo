@@ -26,7 +26,7 @@ use alloc::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use wasm_encoder::{Instruction, MemArg, reencode::Reencode};
-use wasmparser::{BlockType, FrameKind, FuncToValidate, Operator, ValType};
+use wasmparser::{BlockType, FrameKind, FunctionBody, Operator, ValType};
 
 /// The generated module's cursor global: the address of the next frame's
 /// entry in the frame array. See `module::FRAMES`.
@@ -68,8 +68,8 @@ struct Frame {
 }
 
 struct Peeler<'p, 'a, 'i> {
-    program: &'p Program<'a>,
-    imports: &'i mut Imports<'p, 'a>,
+    program: &'p Program,
+    imports: &'i mut Imports<'p>,
     ops: Vec<Operator<'a>>,
     frames: Vec<Frame>,
     exit_used: Vec<bool>,
@@ -94,10 +94,12 @@ pub(crate) struct Continuation<'a> {
     pub call_results: Vec<ValType>,
 }
 
-/// Build the continuation for `activation` stopped at call ordinal `call`.
+/// Build the continuation for `activation` stopped at call ordinal `call`,
+/// from `body`, the body of its function read from the program.
 pub(crate) fn continuation<'p, 'a>(
-    program: &'p Program<'a>,
-    imports: &mut Imports<'p, 'a>,
+    program: &'p Program,
+    imports: &mut Imports<'p>,
+    body: &FunctionBody<'a>,
     activation: &Activation,
     call: u32,
 ) -> Result<Continuation<'a>> {
@@ -109,19 +111,11 @@ pub(crate) fn continuation<'p, 'a>(
         !memory.memory64,
         "on-demand resume does not yet support 64-bit memory"
     );
-    let body = program.body(activation.function)?;
     let signature = program.function_type(activation.function)?.clone();
-    let source = &body.validator;
-    let mut validator = FuncToValidate {
-        resources: source.resources.clone(),
-        index: source.index,
-        ty: source.ty,
-        features: source.features,
-    }
-    .into_validator(Default::default());
+    let mut validator = program.validator(activation.function)?;
 
     let mut locals: Vec<ValType> = signature.params().to_vec();
-    let mut reader = body.body.get_locals_reader()?;
+    let mut reader = body.get_locals_reader()?;
     for _ in 0..reader.get_count() {
         let offset = reader.original_position();
         let (count, ty) = reader.read()?;
@@ -133,10 +127,10 @@ pub(crate) fn continuation<'p, 'a>(
         locals.extend(core::iter::repeat_n(ty, count as usize));
     }
 
-    let base = body.body.range().start;
+    let base = body.range().start;
     let mut offsets = Vec::new();
     let mut ops = Vec::new();
-    let mut reader = body.body.get_operators_reader()?;
+    let mut reader = body.get_operators_reader()?;
     while !reader.eof() {
         offsets.push(reader.original_position() - base);
         ops.push(reader.read()?);
@@ -862,7 +856,7 @@ impl<'a> Peeler<'_, 'a, '_> {
     ) -> Result<wasm_encoder::Catch> {
         use wasm_encoder::Catch as C;
         use wasmparser::Catch as P;
-        let tag = |imports: &mut Imports<'_, '_>, tag| {
+        let tag = |imports: &mut Imports<'_>, tag| {
             imports
                 .tag_index(tag)
                 .map_err(|error| anyhow::anyhow!("{error:?}"))

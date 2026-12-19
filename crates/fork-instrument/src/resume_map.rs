@@ -7,7 +7,8 @@
 //! them Code-section relative as the bodies are placed, [`ResumeMap`] turns
 //! them into module offsets so later rewrites that move code (the
 //! shadow-stack guard) can translate them, and [`ResumeMap::encode`] writes
-//! them relative to the bodies of the final module.
+//! them relative to the bodies of the final module, with where each body
+//! lies in its Code section.
 use crate::streaming::{ActivationResumeRecord, ResumeField, ResumeSlot};
 use anyhow::{Context, Result, ensure};
 use wasm_encoder::{Encode, ValType};
@@ -119,7 +120,7 @@ impl ResumeMap {
     /// Encode the section for `module`, the final bytes, writing every
     /// offset relative to its function body.
     pub fn encode(&self, module: &[u8]) -> Result<Vec<u8>> {
-        let bodies = body_ranges(module)?;
+        let (code_start, bodies) = body_ranges(module)?;
         let mut entries: Vec<&Entry> = self.entries.iter().collect();
         entries.sort_by_key(|entry| entry.record.ordinal);
         ensure!(
@@ -161,6 +162,8 @@ impl ResumeMap {
             (record.ordinal - next_ordinal).encode(&mut out);
             next_ordinal = record.ordinal + 1;
             entry.function.encode(&mut out);
+            u32::try_from(range.start - code_start)?.encode(&mut out);
+            u32::try_from(range.end - range.start)?.encode(&mut out);
             record.payload_size.encode(&mut out);
             flags.encode(&mut out);
             if let Some((base, offset, bytes)) = record.scratch {
@@ -257,9 +260,11 @@ fn value_type_byte(ty: ValType) -> Result<u8> {
     })
 }
 
-/// Module offsets of each function body (after its size prefix), indexed by
-/// function index; imported functions have none.
-fn body_ranges(module: &[u8]) -> Result<Vec<Option<std::ops::Range<u64>>>> {
+/// Where the Code section's contents start, and the module offsets of each
+/// function body (after its size prefix), indexed by function index;
+/// imported functions have none.
+fn body_ranges(module: &[u8]) -> Result<(u64, Vec<Option<std::ops::Range<u64>>>)> {
+    let mut code_start = None;
     let mut ranges = Vec::new();
     for payload in Parser::new(0).parse_all(module) {
         match payload? {
@@ -273,6 +278,7 @@ fn body_ranges(module: &[u8]) -> Result<Vec<Option<std::ops::Range<u64>>>> {
                     }
                 }
             }
+            Payload::CodeSectionStart { range, .. } => code_start = Some(range.start as u64),
             Payload::CodeSectionEntry(body) => {
                 let range = body.range();
                 ranges.push(Some(range.start as u64..range.end as u64));
@@ -280,7 +286,7 @@ fn body_ranges(module: &[u8]) -> Result<Vec<Option<std::ops::Range<u64>>>> {
             _ => {}
         }
     }
-    Ok(ranges)
+    Ok((code_start.context("module has no Code section")?, ranges))
 }
 
 /// Append the encoded map as a custom section of `artifact`.

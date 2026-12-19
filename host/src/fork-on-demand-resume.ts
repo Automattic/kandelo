@@ -11,12 +11,19 @@
  * fork result. From then on the program runs in the generated code as
  * ordinary calls. See docs/plans/2026-12-18-on-demand-fork-resume-design.md.
  *
+ * The generator does not copy the program. It reads it through `fr_read`:
+ * the sections before the code, once, to index it, and then only the
+ * bodies of the functions on each saved stack, which the resume map
+ * locates. Its memory and its indexing time therefore do not grow with the
+ * program's code, which can be hundreds of megabytes.
+ *
  * WHY the generator is Rust run as Wasm: it reads the resume map the
  * instrumenter writes, so it must be the code that matches it, and it runs
  * synchronously in this Worker at the moment of resume. This file only
  * moves bytes, compiles and instantiates.
  */
 import {
+  WPK_FORK_CAPABILITIES_SECTION,
   WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX,
   WPK_FORK_RESUME_FUNCTIONS_EXPORT,
   WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT,
@@ -29,10 +36,12 @@ import {
   WPK_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH,
   WPK_FORK_RESUME_MODULE_EXPORT_GENERATE,
   WPK_FORK_RESUME_MODULE_EXPORT_LOAD,
+  WPK_FORK_RESUME_MAP_SECTION,
   WPK_FORK_RESUME_MODULE_EXPORT_OUTPUT,
-  WPK_FORK_RESUME_MODULE_EXPORT_PROGRAM,
+  WPK_FORK_RESUME_MODULE_EXPORT_SECTIONS,
   WPK_FORK_RESUME_MODULE_EXPORT_SITES,
   WPK_FORK_RESUME_MODULE_EXPORT_VERSION,
+  WPK_FORK_RESUME_MODULE_IMPORT_READ,
   WPK_FORK_RESUME_MODULE_INITIAL_PAGES,
   WPK_FORK_RESUME_MODULE_MAX_PAGES,
   WPK_FORK_RESUME_MODULE_MEMORY_MODULE,
@@ -43,6 +52,21 @@ import { processDataView, type ProcessMemorySource } from "./process-memory-view
 import { wasmModuleImports } from "./wasm-module-reflection";
 
 const WASM_PAGE = 65536;
+
+/**
+ * The most memory the generator may use for a program whose resume map is
+ * `mapBytes` long. It keeps the encoded map, a small index of it and each
+ * function's type, and indexing briefly holds a second copy of the
+ * map; that part is 4 bytes per map byte. The rest covers generating: its
+ * working set grows with the largest function body on the stack, measured
+ * at 100 to 190 bytes per body byte (bash, and an 11 MB CPython build), so
+ * 64 MiB covers bodies up to about 300 KB, the largest in rustc. The
+ * program's own size does not count, because the generator reads it
+ * through `fr_read` instead of holding it.
+ */
+function generatorBytes(mapBytes: number): number {
+  return 64 * 1024 * 1024 + 4 * mapBytes;
+}
 
 /** One saved frame: where its payload is, and the site it stopped at. */
 export interface ForkResumeFrame {
@@ -55,8 +79,8 @@ export interface ForkResumeFrame {
 
 type GeneratorExports = {
   [WPK_FORK_RESUME_MODULE_EXPORT_VERSION]: () => number;
-  [WPK_FORK_RESUME_MODULE_EXPORT_PROGRAM]: (length: number) => number;
-  [WPK_FORK_RESUME_MODULE_EXPORT_LOAD]: () => number;
+  [WPK_FORK_RESUME_MODULE_EXPORT_SECTIONS]: (capabilities: number, map: number) => number;
+  [WPK_FORK_RESUME_MODULE_EXPORT_LOAD]: (length: number) => number;
   [WPK_FORK_RESUME_MODULE_EXPORT_SITES]: (count: number) => number;
   [WPK_FORK_RESUME_MODULE_EXPORT_GENERATE]: (count: number) => number;
   [WPK_FORK_RESUME_MODULE_EXPORT_OUTPUT]: () => number;
@@ -64,33 +88,66 @@ type GeneratorExports = {
   [WPK_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH]: () => number;
 };
 
+/** The one custom section `name` of `module`. */
+function customSection(module: WebAssembly.Module, name: string, label: string): Uint8Array {
+  const sections = WebAssembly.Module.customSections(module, name);
+  if (sections.length !== 1) {
+    throw new Error(`${label}: on-demand program has ${sections.length} ${name} sections, expected one`);
+  }
+  return new Uint8Array(sections[0]!);
+}
+
 /**
  * The generator loaded with one program. A Worker creates it on its first
- * resume and keeps it: later forks of the same program reuse the parse.
+ * resume and keeps it, so a later resume in the same Worker reuses its
+ * index of the program.
  */
 export class ForkResumeGenerator {
   readonly #exports: GeneratorExports;
   readonly #memory: WebAssembly.Memory;
+  readonly #maximum: number;
 
-  private constructor(exports: GeneratorExports, memory: WebAssembly.Memory) {
+  private constructor(exports: GeneratorExports, memory: WebAssembly.Memory, maximum: number) {
     this.#exports = exports;
     this.#memory = memory;
+    this.#maximum = maximum;
   }
 
   /**
-   * Instantiate `module` (the kernel's `forkResumeModule()`) and load
-   * `program`, the exact bytes the Worker instantiated.
+   * Run `call`, naming a generator trap. The generator traps when it runs
+   * out of memory, so the message says how much of its maximum it used.
+   */
+  #run<T>(label: string, what: string, call: () => T): T {
+    try {
+      return call();
+    } catch (error) {
+      if (!(error instanceof WebAssembly.RuntimeError)) throw error;
+      const pages = this.#memory.buffer.byteLength / WASM_PAGE;
+      throw new Error(
+        `${label}: fork resume generator trapped ${what} (${error.message}) ` +
+          `with ${pages} of its ${this.#maximum} memory pages in use`,
+      );
+    }
+  }
+
+  /**
+   * Instantiate `module` (the kernel's `forkResumeModule()`) and index
+   * `program`, the exact bytes the Worker compiled into `programModule`.
+   * The generator reads `program` whenever it generates, so it must stay
+   * unchanged for the generator's lifetime.
    */
   static load(
     module: WebAssembly.Module,
+    programModule: WebAssembly.Module,
     program: Uint8Array,
     label: string,
   ): ForkResumeGenerator {
-    // The program, its parse and the largest generated module must fit. The
-    // generator's memory is private and released with the Worker; its
-    // maximum is what an engine may reserve up front, so size it from the
-    // program instead of taking the module's declared ceiling.
-    const needed = Math.ceil((program.byteLength * 3 + 64 * 1024 * 1024) / WASM_PAGE);
+    const capabilities = customSection(programModule, WPK_FORK_CAPABILITIES_SECTION, label);
+    const map = customSection(programModule, WPK_FORK_RESUME_MAP_SECTION, label);
+    // The generator's memory is private and released with the Worker; its
+    // maximum is what an engine may reserve up front, so size it from what
+    // the generator keeps instead of taking the module's declared ceiling.
+    const needed = Math.ceil(generatorBytes(map.byteLength) / WASM_PAGE);
     const maximum = Math.min(
       WPK_FORK_RESUME_MODULE_MAX_PAGES,
       Math.max(WPK_FORK_RESUME_MODULE_INITIAL_PAGES, needed),
@@ -99,9 +156,20 @@ export class ForkResumeGenerator {
       initial: WPK_FORK_RESUME_MODULE_INITIAL_PAGES,
       maximum,
     });
+    const read = (offset: number, length: number, destination: number): number => {
+      offset >>>= 0;
+      length >>>= 0;
+      destination >>>= 0;
+      if (offset + length > program.byteLength) return 1;
+      if (destination + length > memory.buffer.byteLength) return 2;
+      new Uint8Array(memory.buffer, destination, length)
+        .set(program.subarray(offset, offset + length));
+      return 0;
+    };
     const instance = new WebAssembly.Instance(module, {
       [WPK_FORK_RESUME_MODULE_MEMORY_MODULE]: {
         [WPK_FORK_RESUME_MODULE_MEMORY_NAME]: memory,
+        [WPK_FORK_RESUME_MODULE_IMPORT_READ]: read,
       },
     });
     const exports = instance.exports as unknown as GeneratorExports;
@@ -111,15 +179,19 @@ export class ForkResumeGenerator {
         `${label}: fork resume generator interface ${version} is not ${WPK_FORK_RESUME_MODULE_VERSION}`,
       );
     }
-    const generator = new ForkResumeGenerator(exports, memory);
-    const at = exports[WPK_FORK_RESUME_MODULE_EXPORT_PROGRAM](program.byteLength);
+    const generator = new ForkResumeGenerator(exports, memory, maximum);
+    const at = exports[WPK_FORK_RESUME_MODULE_EXPORT_SECTIONS](capabilities.byteLength, map.byteLength);
     if (at === 0) {
-      throw new Error(
-        `${label}: fork resume generator cannot hold a ${program.byteLength}-byte program`,
-      );
+      throw new Error(`${label}: fork resume generator cannot hold a ${map.byteLength}-byte resume map`);
     }
-    new Uint8Array(memory.buffer, at, program.byteLength).set(program);
-    if (exports[WPK_FORK_RESUME_MODULE_EXPORT_LOAD]() < 0) {
+    new Uint8Array(memory.buffer, at, capabilities.byteLength).set(capabilities);
+    new Uint8Array(memory.buffer, at + capabilities.byteLength, map.byteLength).set(map);
+    const loaded = generator.#run(
+      label,
+      "indexing the program",
+      () => exports[WPK_FORK_RESUME_MODULE_EXPORT_LOAD](program.byteLength),
+    );
+    if (loaded < 0) {
       throw new Error(`${label}: fork resume generator rejected the program: ${generator.#error()}`);
     }
     return generator;
@@ -137,7 +209,11 @@ export class ForkResumeGenerator {
       view.setUint32(sites + index * 8, frame.ordinal, true);
       view.setUint32(sites + index * 8 + 4, frame.call, true);
     });
-    const length = exports[WPK_FORK_RESUME_MODULE_EXPORT_GENERATE](frames.length);
+    const length = this.#run(
+      label,
+      `generating code for ${frames.length} frames`,
+      () => exports[WPK_FORK_RESUME_MODULE_EXPORT_GENERATE](frames.length),
+    );
     if (length < 0) {
       throw new Error(`${label}: generating fork resume code failed: ${this.#error()}`);
     }
