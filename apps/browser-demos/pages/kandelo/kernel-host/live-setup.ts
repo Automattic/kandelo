@@ -148,6 +148,7 @@ import {
   deploymentScopeFromServiceWorkerUrl,
 } from "../../../../../web-libs/kandelo-session/src/deployment-scope";
 import { createCoiReloadSessionState } from "./coi-reload-session-state";
+import { ServiceWorkerSetupError } from "../../../../../web-libs/kandelo-session/src/browser-setup-diagnosis";
 import { DinitBootStatusTracker } from "./dinit-boot-status";
 import {
   countUsage,
@@ -902,7 +903,9 @@ async function createLiveHostWithLease(
         })
         .catch((err) => {
           serviceWorkerReady = null;
-          throw err;
+          // Mark the stage so the setup screen diagnoses service-worker and
+          // storage causes; the browser's own error stays as the cause.
+          throw err instanceof ServiceWorkerSetupError ? err : new ServiceWorkerSetupError(err);
         });
     }
     const ready = serviceWorkerReady;
