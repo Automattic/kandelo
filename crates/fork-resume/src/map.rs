@@ -189,6 +189,12 @@ pub fn encode(accessors: &Accessors, activations: &[Activation]) -> Result<Vec<u
     let mut out = abi::WPK_FORK_RESUME_MAP_MAGIC.to_vec();
     out.extend_from_slice(&abi::WPK_FORK_RESUME_MAP_VERSION.to_le_bytes());
     out.extend_from_slice(&0u16.to_le_bytes());
+    let max_payload = activations
+        .iter()
+        .map(|activation| activation.payload_size)
+        .max()
+        .unwrap_or(0);
+    out.extend_from_slice(&max_payload.to_le_bytes());
     let mut write = Writer(&mut out);
     for &accessor in accessors {
         write.u32(accessor);
@@ -355,6 +361,9 @@ pub fn decode_each(
         abi::WPK_FORK_RESUME_MAP_VERSION
     );
     ensure!(reader.u16()? == 0, "resume map has unknown flags");
+    debug_assert_eq!(reader.at, abi::WPK_FORK_RESUME_MAP_MAX_PAYLOAD_OFFSET);
+    let declared_max = u32::from_le_bytes(reader.bytes(4)?.try_into().unwrap());
+    let mut max_payload = 0;
     let mut accessors = [0; abi::WPK_FORK_RESUME_MAP_ACCESSORS];
     for accessor in &mut accessors {
         *accessor = reader.u32()?;
@@ -369,9 +378,15 @@ pub fn decode_each(
             .ordinal
             .checked_add(1)
             .context("resume map ordinal overflow")?;
+        max_payload = max_payload.max(activation.payload_size);
         visit(activation, offset, base)?;
     }
     ensure!(reader.at == data.len(), "resume map has trailing bytes");
+    // The host reserves room for a frame this large in every capture.
+    ensure!(
+        declared_max == max_payload,
+        "resume map declares a largest payload of {declared_max} bytes, but its largest is {max_payload}"
+    );
     Ok(accessors)
 }
 
@@ -504,10 +519,12 @@ mod tests {
     use super::*;
     use alloc::vec;
 
-    fn header(rest: &[u8]) -> Vec<u8> {
+    /// A map whose entries in `rest` have at most `max_payload` bytes.
+    fn header(max_payload: u32, rest: &[u8]) -> Vec<u8> {
         let mut data = abi::WPK_FORK_RESUME_MAP_MAGIC.to_vec();
         data.extend_from_slice(&abi::WPK_FORK_RESUME_MAP_VERSION.to_le_bytes());
         data.extend_from_slice(&[0, 0]);
+        data.extend_from_slice(&max_payload.to_le_bytes());
         data.extend_from_slice(&[1, 2, 3]); // accessors
         data.extend_from_slice(rest);
         data
@@ -531,7 +548,7 @@ mod tests {
         let mut rest = vec![2];
         rest.extend(entry(0));
         rest.extend(entry(2));
-        let activations = decode(&header(&rest)).unwrap();
+        let activations = decode(&header(16, &rest)).unwrap();
         assert_eq!(
             activations.iter().map(|a| a.ordinal).collect::<Vec<_>>(),
             [0, 3]
@@ -540,7 +557,9 @@ mod tests {
         assert_eq!(activations[1].calls, [[128, 131, 133]]);
         assert_eq!(activations[1].regions, [[10, 14]]);
         // Encoding is the inverse.
-        assert_eq!(encode(&[1, 2, 3], &activations).unwrap(), header(&rest));
+        assert_eq!(encode(&[1, 2, 3], &activations).unwrap(), header(16, &rest));
+        // The header must declare the largest payload exactly.
+        assert!(error(&header(32, &rest)).contains("largest payload of 32 bytes"));
     }
 
     #[test]
@@ -595,12 +614,12 @@ mod tests {
 
     #[test]
     fn rejects_malformed_integers_and_counts() {
-        assert!(error(&header(&[0xff, 0xff, 0xff, 0xff, 0x7f])).contains("overflows u32"));
-        assert!(error(&header(&[0x80, 0x80, 0x80, 0x80, 0x80, 0])).contains("longer than five"));
-        assert!(error(&header(&[0x80])).contains("truncated"));
-        assert!(error(&header(&[100])).contains("exceeds its section"));
+        assert!(error(&header(0, &[0xff, 0xff, 0xff, 0xff, 0x7f])).contains("overflows u32"));
+        assert!(error(&header(0, &[0x80, 0x80, 0x80, 0x80, 0x80, 0])).contains("longer than five"));
+        assert!(error(&header(0, &[0x80])).contains("truncated"));
+        assert!(error(&header(0, &[100])).contains("exceeds its section"));
         // A call whose end equals its start.
         let rest = [1, 0, 5, 40, 9, 16, 0, 0, 1, 0, 0, 0, 3, 0];
-        assert!(error(&header(&rest)).contains("call is empty"));
+        assert!(error(&header(16, &rest)).contains("call is empty"));
     }
 }

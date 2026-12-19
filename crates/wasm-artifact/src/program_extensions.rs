@@ -173,23 +173,49 @@ fn describe_fork_resume_failures(facts: &ArtifactFacts, failures: &mut Vec<Strin
             abi::WPK_FORK_RESUME_MAP_SECTION
         ));
     }
-    let exported = facts
-        .exports
-        .get(abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    let valid = match exported {
-        [entry] if entry.kind == wasmparser::ExternalKind::Table => facts
-            .tables
-            .get(entry.index as usize)
-            .is_some_and(|table| table.element == ValueType::FuncRef && !table.table64),
-        _ => false,
+    let funcref_table = |name: &str, minimum: u64| {
+        let exported = facts
+            .exports
+            .get(name)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        match exported {
+            [entry] if entry.kind == wasmparser::ExternalKind::Table => {
+                facts.tables.get(entry.index as usize).is_some_and(|table| {
+                    table.element == ValueType::FuncRef
+                        && !table.table64
+                        && table.minimum >= minimum
+                })
+            }
+            _ => false,
+        }
     };
-    if !valid {
+    if !funcref_table(abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT, 0) {
         failures.push(format!(
             "{} requires one exported 32-bit funcref table {}",
             fork_resume::MODULE,
             abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT
+        ));
+    }
+    // The host keeps room for an in-place resume in every on-demand capture,
+    // so every on-demand program must handle one: import the function and
+    // export the table whose slot 0 receives the entry.
+    if !facts
+        .import_descriptors
+        .iter()
+        .any(|import| import.module == fork_resume::MODULE && import.name == fork_resume::RESUME_IN_PLACE)
+    {
+        failures.push(format!(
+            "{} requires the import {}",
+            fork_resume::MODULE,
+            fork_resume::RESUME_IN_PLACE
+        ));
+    }
+    if !funcref_table(fork_resume::IN_PLACE_TABLE, 1) {
+        failures.push(format!(
+            "{} requires one exported 32-bit funcref table {} of at least one slot",
+            fork_resume::MODULE,
+            fork_resume::IN_PLACE_TABLE
         ));
     }
     if facts.memory_pointer_widths.as_slice() != [4] {
@@ -520,9 +546,11 @@ mod tests {
         let module = fork_resume::MODULE;
         let imports = format!(
             r#"(import "{module}" "{}" (func (param i32) (result i32)))
-               (import "{module}" "{}" (func (param i32)))"#,
+               (import "{module}" "{}" (func (param i32)))
+               (import "{module}" "{}" (func))"#,
             fork_resume::FRAME_RESERVE,
             fork_resume::FRAME_COMMIT,
+            fork_resume::RESUME_IN_PLACE,
         );
         let capability = |flags: u8| {
             format!(
@@ -537,8 +565,19 @@ mod tests {
             abi::WPK_FORK_RESUME_MAP_SECTION
         );
         let functions = format!(
+            r#"(table (export "{}") 1 funcref) (table (export "{}") 1 funcref)"#,
+            abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT,
+            fork_resume::IN_PLACE_TABLE
+        );
+        let resume_functions_only = format!(
             r#"(table (export "{}") 1 funcref)"#,
             abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT
+        );
+        let without_in_place = format!(
+            r#"(import "{module}" "{}" (func (param i32) (result i32)))
+               (import "{module}" "{}" (func (param i32)))"#,
+            fork_resume::FRAME_RESERVE,
+            fork_resume::FRAME_COMMIT,
         );
         let accepted = format!("{imports} {functions} {} {map}", capability(on_demand));
         assert!(
@@ -575,6 +614,9 @@ mod tests {
                 capability(on_demand)
             ),
             format!("{imports} {} {map}", capability(on_demand)),
+            // No in-place resume import, or no table for its entry.
+            format!("{without_in_place} {functions} {} {map}", capability(on_demand)),
+            format!("{imports} {resume_functions_only} {} {map}", capability(on_demand)),
             // Mixed with replay.
             format!(
                 "{imports} {replay} {functions} {} {map}",

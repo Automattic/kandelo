@@ -210,6 +210,11 @@ impl<'a> NativeActivations<'a> {
             frame_select: self.support.frame_select(),
             function_ordinal: entry.ordinal,
             result_block: self.support.lookup_block_type(&[], &plan.results)?,
+            in_place_type: self
+                .options
+                .on_demand
+                .then(|| self.support.lookup_nullary_type(&plan.results))
+                .transpose()?,
             scalar_codecs,
             boundary: self.options.boundaries.get(&body.function).copied(),
             on_demand: self.options.on_demand,

@@ -171,6 +171,7 @@ fn artifact(wide: bool, shared: bool) -> (Vec<u8>, Vec<u32>) {
                 scalar_codecs: shared.then_some(pair),
                 boundary: None,
                 on_demand: false,
+                in_place_type: None,
             },
         );
         sizes.push(plan.continuation.frame.size);
@@ -474,6 +475,7 @@ fn reference_artifact(wide: bool, shared: bool) -> Vec<u8> {
         scalar_codecs: shared.then_some(pair),
         boundary: None,
         on_demand: false,
+        in_place_type: None,
     };
     let mut transform = ActivationModule {
         runtime,

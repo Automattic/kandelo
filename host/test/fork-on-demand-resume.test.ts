@@ -7,9 +7,10 @@
  * and its parent resuming, a fork from inside generated code, a deep
  * continuation, a fork from a pthread and from its cleanup handler, vfork),
  * a vfork child several frames deep, a pthread-forked child returning from
- * its start routine, and a fork the kernel refuses after the frames were
- * saved. P-11's frame-storage failure is not here: in on-demand mode it
- * traps until phase 4 adds its landing.
+ * its start routine, a fork the kernel refuses after the frames were
+ * saved, and P-11, whose frame storage runs out mid-capture: on demand the
+ * frame it runs out at saves itself into the room kept for it and resumes
+ * in place, and the fork returns ENOMEM.
  * See docs/plans/2026-12-18-on-demand-fork-resume-design.md.
  */
 import { readFileSync } from "node:fs";
@@ -26,6 +27,7 @@ interface Case {
   readonly source: string | URL;
   readonly contains: readonly string[];
   readonly maxProcessMemoryBytes?: number;
+  readonly maxPages?: number;
 }
 
 const cases: readonly Case[] = [
@@ -88,6 +90,23 @@ const cases: readonly Case[] = [
     // A few of the fixture's 64 MiB copies fill it.
     maxProcessMemoryBytes: 400 * 1024 * 1024,
   },
+  {
+    name: "P-11 frame storage that runs out returns ENOMEM and keeps the parent",
+    source: "p_11_fork_continuation_enomem.c",
+    contains: [
+      "ROOT_CONTINUATION_ENOMEM: ok",
+      "ROOT_NO_PHANTOM_CHILD: ok",
+      "ROOT_PARENT_USABLE: ok",
+      "CONTINUATION_ENOMEM: ok",
+      "NO_PHANTOM_CHILD: ok",
+      "CONTINUATION_PAGE_REUSED: ok",
+      "RECOVERY_CHILD: ok",
+      "RECOVERY_PARENT: child=",
+      "PASS: P-11",
+    ],
+    // The fixture fills its address space; keep that small.
+    maxPages: 384,
+  },
 ];
 
 // Replay runs the same fixtures as the baseline: a case that fails there is
@@ -98,7 +117,7 @@ const modes = [
 ] as const;
 
 describe.each(modes)("$mode fork resume", ({ mode, args }) => {
-  it.each(cases)("$name", async ({ source, contains, maxProcessMemoryBytes }) => {
+  it.each(cases)("$name", async ({ source, contains, maxProcessMemoryBytes, maxPages }) => {
     const url = typeof source === "string"
       ? new URL(`../../programs/${source}`, import.meta.url)
       : source;
@@ -116,6 +135,7 @@ describe.each(modes)("$mode fork resume", ({ mode, args }) => {
         timeout: 20_000,
         useDefaultRootfs: false,
         maxProcessMemoryBytes,
+        maxPages,
       });
       expect(result.exitCode, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`).toBe(0);
       for (const fragment of contains) expect(result.stdout).toContain(fragment);

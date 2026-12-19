@@ -768,7 +768,7 @@
       "required_sections": [
         {
           "name": "kandelo.wpk_fork.resume_map",
-          "version": 3
+          "version": 4
         },
         {
           "flags": 8,
@@ -798,7 +798,40 @@
       "required_sections": [
         {
           "name": "kandelo.wpk_fork.resume_map",
-          "version": 3
+          "version": 4
+        },
+        {
+          "flags": 8,
+          "name": "kandelo.wpk_fork.capabilities"
+        }
+      ],
+      "results": []
+    },
+    {
+      "kind": "function",
+      "memory64": false,
+      "module": "kandelo.fork-resume.v1",
+      "name": "__kandelo_fork_resume_in_place_v1",
+      "params": [],
+      "required_exports": [
+        {
+          "element": "funcref",
+          "kind": "table",
+          "name": "__wpk_fork_resume_functions",
+          "table64": false
+        },
+        {
+          "element": "funcref",
+          "kind": "table",
+          "minimum": 1,
+          "name": "__kandelo_fork_resume_in_place",
+          "table64": false
+        }
+      ],
+      "required_sections": [
+        {
+          "name": "kandelo.wpk_fork.resume_map",
+          "version": 4
         },
         {
           "flags": 8,

@@ -2514,6 +2514,14 @@ fn render_ts_module() -> String {
             shared::abi::WPK_FORK_RESUME_MODULE_MAX_PAGES,
         ),
         (
+            "WPK_FORK_RESUME_MAP_VERSION",
+            u64::from(shared::abi::WPK_FORK_RESUME_MAP_VERSION),
+        ),
+        (
+            "WPK_FORK_RESUME_MAP_MAX_PAYLOAD_OFFSET",
+            shared::abi::WPK_FORK_RESUME_MAP_MAX_PAYLOAD_OFFSET as u64,
+        ),
+        (
             "WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET",
             u64::from(shared::abi::WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET),
         ),

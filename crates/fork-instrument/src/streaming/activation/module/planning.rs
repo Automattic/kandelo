@@ -109,6 +109,9 @@ pub(super) fn plan<'a>(
         plan.catches.bind_types(&mut support)?;
         plan.legacy.bind_types(&mut support)?;
         support.result_block(&plan.results)?;
+        if options.on_demand {
+            support.nullary_type(&plan.results)?;
+        }
         for call in &plan.continuation.calls {
             let (target, source_type) = target(scan, runtime, call.kind)?;
             let (params, results) =

@@ -19,6 +19,7 @@ interface Case {
   readonly source: URL;
   readonly contains: readonly string[];
   readonly maxProcessMemoryBytes?: number;
+  readonly maxMemoryPages?: number;
   /**
    * Why the case is expected to fail on this engine and mode: a documented
    * platform boundary, not a defect of the case.
@@ -89,6 +90,29 @@ const cases: readonly Case[] = [
     // A few of the fixture's 64 MiB copies fill it.
     maxProcessMemoryBytes: 400 * 1024 * 1024,
   },
+  {
+    name: "P-11 frame storage that runs out returns ENOMEM and keeps the parent",
+    source: program("p_11_fork_continuation_enomem.c"),
+    contains: [
+      "ROOT_CONTINUATION_ENOMEM: ok",
+      "ROOT_NO_PHANTOM_CHILD: ok",
+      "ROOT_PARENT_USABLE: ok",
+      "CONTINUATION_ENOMEM: ok",
+      "NO_PHANTOM_CHILD: ok",
+      "CONTINUATION_PAGE_REUSED: ok",
+      "RECOVERY_CHILD: ok",
+      "RECOVERY_PARENT: child=",
+      "PASS: P-11",
+    ],
+    // The fixture fills its address space; keep that small.
+    maxMemoryPages: 384,
+    // It forks 4,096 frames deep, like P-10, which WebKit's engine stack
+    // does not reach in either mode (docs/browser-support.md#engine-stack-depth).
+    knownFailure: (browserName) =>
+      browserName === "webkit"
+        ? "WebKit's engine stack is shallower than 4,096 frames in both modes"
+        : undefined,
+  },
 ];
 
 const modes = [
@@ -99,7 +123,7 @@ const modes = [
 for (const { mode, args } of modes) {
   test.describe(`${mode} fork resume`, () => {
     test.use({ serviceWorkers: "block" });
-    for (const { name, source, contains, maxProcessMemoryBytes, knownFailure } of cases) {
+    for (const { name, source, contains, maxProcessMemoryBytes, maxMemoryPages, knownFailure } of cases) {
       test(name, async ({ page, baseURL, browserName }) => {
         const reason = knownFailure?.(browserName, mode);
         test.fail(reason !== undefined, reason);
@@ -121,12 +145,13 @@ for (const { mode, args } of modes) {
           page.on("pageerror", (error) => errors.push(error.message));
           await page.goto(new URL("/trap-signal-test.html", baseURL).href);
           const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
-          const result = await page.evaluate(async ({ url, maxProcessMemoryBytes }) => {
+          const result = await page.evaluate(async ({ url, maxProcessMemoryBytes, maxMemoryPages }) => {
             const { BrowserKernel } = await import(/* @vite-ignore */ url);
             const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
             const kernel = new BrowserKernel({
               kernelOwnedFs: true,
               ...(maxProcessMemoryBytes === undefined ? {} : { maxProcessMemoryBytes }),
+              ...(maxMemoryPages === undefined ? {} : { maxMemoryPages }),
               onStdout: (data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
               onStderr: (data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
               onHostDiagnostic: (value: unknown) => state.diagnostics.push(value),
@@ -139,7 +164,7 @@ for (const { mode, args } of modes) {
             const status = await child.exit;
             await kernel.terminateProcess(child.pid, 0);
             return { ...state, status };
-          }, { url: new URL(`/@fs${module}`, baseURL).href, maxProcessMemoryBytes });
+          }, { url: new URL(`/@fs${module}`, baseURL).href, maxProcessMemoryBytes, maxMemoryPages });
           expect(errors).toEqual([]);
           expect(
             result.status,

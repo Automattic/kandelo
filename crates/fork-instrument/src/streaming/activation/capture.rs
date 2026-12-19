@@ -283,6 +283,9 @@ pub struct ActivationEmission {
     /// Emit no replay code: the activation is resumed by generated code that
     /// reads the returned [`ActivationResumeRecord`].
     pub on_demand: bool,
+    /// On demand: the type `() -> results` the frame calls its in-place
+    /// resume entry through when frame storage runs out at it.
+    pub in_place_type: Option<u32>,
 }
 
 /// Where a restored value goes: a Wasm local, or a byte offset from the
@@ -407,6 +410,12 @@ where
             "on-demand activations have no sink boundary"
         );
         ensure!(
+            emission.in_place_type.is_some()
+                && runtime.resume_in_place.is_some()
+                && runtime.in_place_global.is_some(),
+            "on-demand activations need the in-place resume entities"
+        );
+        ensure!(
             plan.legacy.delegates.is_empty() && plan.legacy.regions.is_empty(),
             "on-demand resume does not yet support legacy exception handling on the fork path"
         );
@@ -504,15 +513,33 @@ where
     output.instruction(&Instruction::Call(emission.frame_select));
     output.instruction(&Instruction::BrIf(0));
     if emission.on_demand {
-        // TODO(on-demand phase 4): resume the frames already saved below this
-        // one in place and continue with -ENOMEM from fork. Until then a fork
-        // that runs out of frame storage traps instead of restarting.
+        // On-demand frame storage keeps room for one more frame of any size
+        // and never refuses one; running out is signalled after the save
+        // below instead.
         output.instruction(&Instruction::Unreachable);
     } else {
         output.instruction(&Instruction::Br(1));
     }
     output.instruction(&Instruction::End);
     save_frame(plan, emission, &mut output, limits.output_bytes)?;
+    if let (true, Some(ty)) = (emission.on_demand, emission.in_place_type) {
+        // Storage ran out at this frame, the capture's last: resume it and
+        // the frames below it in place, where the fork returns -ENOMEM, and
+        // return what this function returns. The host ends the capture and
+        // puts the entry in the in-place table; calling it from here keeps
+        // a JavaScript frame off the stack. Labels: restart 0, outer try 1,
+        // escaping exception 2, normal exit 3, plus this `if`.
+        output.instruction(&Instruction::GlobalGet(runtime.in_place_global.unwrap()));
+        output.instruction(&Instruction::If(BlockType::Empty));
+        output.instruction(&Instruction::Call(runtime.resume_in_place.unwrap()));
+        output.instruction(&Instruction::I32Const(0));
+        output.instruction(&Instruction::CallIndirect {
+            type_index: ty,
+            table_index: runtime.resume_table,
+        });
+        output.instruction(&Instruction::Br(4));
+        output.instruction(&Instruction::End);
+    }
     if let Some(boundary) = emission.boundary {
         if let Some(combined) = runtime.combined {
             // A sink boundary ends only a fork capture; a local capture

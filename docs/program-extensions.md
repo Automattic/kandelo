@@ -1142,13 +1142,22 @@ replay imports.
 
 | Import | Signature | Meaning |
 |---|---|---|
-| `__kandelo_fork_frame_reserve_v1` | `(i32) -> i32` | Reserve a frame payload of the given size in the current fork capture; 0 means frame storage is exhausted |
+| `__kandelo_fork_frame_reserve_v1` | `(i32) -> i32` | Reserve a frame payload of the given size in the current fork capture; 0 means frame storage is exhausted. Bit 0 set means the payload took the room the host keeps for the last frame, and the frame must resume in place |
 | `__kandelo_fork_frame_commit_v1` | `(i32) -> ()` | Commit the frame reserved at the payload address |
+| `__kandelo_fork_resume_in_place_v1` | `() -> ()` | After committing a frame whose reservation had bit 0 set: end the capture as a failed fork and store the entry of the continuation that resumes the committed frames, this one outermost, in slot 0 of `__kandelo_fork_resume_in_place` |
 
-The functions mean what `env.__wpk_fork_frame_reserve` and
-`env.__wpk_fork_frame_commit` mean for a replay program. A module importing
-this interface must also:
+The reserve and commit functions mean what `env.__wpk_fork_frame_reserve`
+and `env.__wpk_fork_frame_commit` mean for a replay program, except for
+bit 0. The host keeps room for that last frame in every capture, so every
+module importing this interface must import the resume-in-place function.
+The frame calls the stored entry, whose type is `() -> R` for its
+function's results `R`, and returns its results; the fork returns
+`-ENOMEM`
+([on-demand resume](fork-instrumentation.md#on-demand-resume-in-development)).
+A module importing this interface must also:
 
+- export a 32-bit funcref table named `__kandelo_fork_resume_in_place`
+  with at least one slot;
 - carry the on-demand bit `WPK_FORK_CAP_ON_DEMAND_RESUME` in its
   `kandelo.wpk_fork.capabilities` section, which no other program may claim;
 - carry exactly one `kandelo.wpk_fork.resume_map` section, in the format

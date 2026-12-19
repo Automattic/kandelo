@@ -78,6 +78,8 @@ fn outputs() -> Vec<(&'static str, String)> {
         ("FORK_RESUME_MODULE", fork_resume::MODULE),
         ("FORK_RESUME_FRAME_RESERVE", fork_resume::FRAME_RESERVE),
         ("FORK_RESUME_FRAME_COMMIT", fork_resume::FRAME_COMMIT),
+        ("FORK_RESUME_IN_PLACE", fork_resume::RESUME_IN_PLACE),
+        ("FORK_RESUME_IN_PLACE_TABLE", fork_resume::IN_PLACE_TABLE),
     ] {
         ts.push_str(&format!("export const {name} = {value:?} as const;\n"));
     }
@@ -320,14 +322,21 @@ fn outputs() -> Vec<(&'static str, String)> {
                 fork_resume::I32 => "i32",
                 _ => unreachable!("undeclared fork-resume value type"),
             };
+            let mut required_exports = vec![serde_json::json!({
+                "name":abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT,"kind":"table",
+                "element":"funcref","table64":false,
+            })];
+            if *name == fork_resume::RESUME_IN_PLACE {
+                required_exports.push(serde_json::json!({
+                    "name":fork_resume::IN_PLACE_TABLE,"kind":"table",
+                    "element":"funcref","table64":false,"minimum":1,
+                }));
+            }
             serde_json::json!({
                 "module":fork_resume::MODULE,"name":name,"kind":"function",
                 "params":params.iter().map(value).collect::<Vec<_>>(),
                 "results":results.iter().map(value).collect::<Vec<_>>(),
-                "required_exports":[{
-                    "name":abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT,"kind":"table",
-                    "element":"funcref","table64":false,
-                }],
+                "required_exports":required_exports,
                 "required_sections":[{
                     "name":abi::WPK_FORK_RESUME_MAP_SECTION,
                     "version":abi::WPK_FORK_RESUME_MAP_VERSION,

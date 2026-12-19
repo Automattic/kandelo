@@ -176,7 +176,14 @@ import {
   type ForkBorrowedReplayWorkspaceRequirements,
 } from "./fork-process-continuation";
 import { forkResumeSourceFromInstance } from "./fork-resume-catalog";
-import { ForkResumeCode, ForkResumeGenerator, resumeOnDemand, type ForkResumeFrame } from "./fork-on-demand-resume";
+import {
+  ForkResumeCode,
+  ForkResumeGenerator,
+  forkResumeLargestPayload,
+  prepareOnDemandResume,
+  resumeOnDemand,
+  type ForkResumeFrame,
+} from "./fork-on-demand-resume";
 import {
   ForkExternrefTokenCache,
   ForkExternrefTokenRecipeProvider,
@@ -190,6 +197,7 @@ import { readRealtimeClock, type RealtimeClockBinding } from "./vfs/time";
 import {
   CLOCK_IMPORT, CLOCK_MODULE, CLOCK_TIMESPEC_BYTES,
   CLOCK_INVALID_ADDRESS, CLOCK_INVALID_ARGUMENT, CLOCK_UNAVAILABLE,
+  FORK_RESUME_IN_PLACE_TABLE,
 } from "./generated/program-extensions";
 import {
   KGPU2_IMPORT,
@@ -427,6 +435,46 @@ function resumeOnDemandInWorker(options: {
     frames: options.continuation.takeOnDemandFrames(),
     leaf: options.fork,
   });
+}
+
+/**
+ * The `kandelo.fork-resume.v1` in-place resume import: the frame just
+ * committed is the last its capture could hold. End the capture as a failed
+ * fork and put the function that resumes it and the frames below it, the
+ * fork returning the errno through `fork` (the leaf), in slot 0 of the
+ * program's in-place table, which the frame calls next.
+ */
+function resumeInPlace(options: {
+  readonly label: string;
+  readonly code: ForkResumeCode | undefined;
+  readonly coordinator: ForkProcessContinuationCoordinator;
+  readonly program: WebAssembly.Instance | null;
+  readonly memory: ProcessMemorySource;
+  readonly fork: () => unknown;
+}): void {
+  const { label, code, coordinator, program } = options;
+  if (!code || !program) {
+    throw new Error(`${label}: in-place fork resume before the program runs`);
+  }
+  const table = program.exports[FORK_RESUME_IN_PLACE_TABLE];
+  if (!(table instanceof WebAssembly.Table)) {
+    throw new Error(`${label}: on-demand program exports no ${FORK_RESUME_IN_PLACE_TABLE} table`);
+  }
+  coordinator.beginInPlaceAbort();
+  table.set(0, prepareOnDemandResume({
+    label,
+    code,
+    program,
+    memory: options.memory,
+    frames: coordinator.takeOnDemandFrames(),
+    leaf: options.fork,
+  }));
+}
+
+/** `read` once, when first asked. */
+function once(read: () => number): () => number {
+  let value: number | undefined;
+  return () => (value ??= read());
 }
 
 function continuationMmap(
@@ -4054,6 +4102,13 @@ export async function centralizedWorkerMain(
         `pid=${pid}`,
       );
       let processInstance: WebAssembly.Instance | null = null;
+      // Set when the program runs; the in-place resume import uses it.
+      let onDemandResumeCode: ForkResumeCode | undefined;
+      if (resumesOnDemand) {
+        forkContinuation.keepRoomForInPlaceResume(
+          once(() => forkResumeLargestPayload(module, `pid=${pid}`)),
+        );
+      }
 
       // WHY: a vfork child replays from its parked parent's module-state
       // arena and must never free it. Once running, it may fork (an ordinary
@@ -4791,9 +4846,20 @@ export async function centralizedWorkerMain(
         {
           ...dlopenSupport.extensionImports,
           ...processContinuation.forkTablesImports(),
-          ...processContinuation.forkResumeImports(0, (errno) => {
-            processContinuation.beginCaptureAbort(errno);
-          }),
+          ...processContinuation.forkResumeImports(
+            0,
+            (errno) => {
+              processContinuation.beginCaptureAbort(errno);
+            },
+            () => resumeInPlace({
+              label: `pid=${pid}: in-place fork resume`,
+              code: onDemandResumeCode,
+              coordinator: processContinuation,
+              program: processInstance,
+              memory,
+              fork: () => kernelImports.kernel_fork(Number(forkMode)),
+            }),
+          ),
           ...submitImports,
         },
       );
@@ -5125,6 +5191,7 @@ export async function centralizedWorkerMain(
               } satisfies WorkerToHostMessage);
             },
           );
+          onDemandResumeCode = code;
           replayEntry = () => {
             resumeOnDemandInWorker({
               label: `pid=${pid}: fork resume`,
@@ -6421,6 +6488,11 @@ export async function centralizedThreadWorkerMain(
           `pid=${pid} tid=${tid}`,
         )
       : null;
+    if (threadResumesOnDemand) {
+      threadForkContinuation!.keepRoomForInPlaceResume(
+        once(() => forkResumeLargestPayload(module, `pid=${pid} tid=${tid}`)),
+      );
+    }
     const threadTemplateId = hasForkInstrumentation
       ? initData.programTemplateId ?? await computeForkModuleTemplateId(privateProgramBytes(initData.programBytes))
       : null;
@@ -6873,9 +6945,20 @@ export async function centralizedThreadWorkerMain(
       {
         ...threadDlopenSupport.extensionImports,
         ...threadCoordinator?.forkTablesImports(),
-        ...threadCoordinator?.forkResumeImports(0, (errno) => {
-          threadCoordinator.beginCaptureAbort(errno);
-        }),
+        ...threadCoordinator?.forkResumeImports(
+          0,
+          (errno) => {
+            threadCoordinator.beginCaptureAbort(errno);
+          },
+          () => resumeInPlace({
+            label: `pid=${pid} tid=${tid}: in-place fork resume`,
+            code: threadResumeCode,
+            coordinator: threadCoordinator,
+            program: instance,
+            memory,
+            fork: () => kernelImports.kernel_fork(Number(forkMode)),
+          }),
+        ),
         ...threadSubmitImports,
       },
     );

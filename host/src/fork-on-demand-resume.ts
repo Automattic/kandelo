@@ -36,7 +36,9 @@ import {
   WPK_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH,
   WPK_FORK_RESUME_MODULE_EXPORT_GENERATE,
   WPK_FORK_RESUME_MODULE_EXPORT_LOAD,
+  WPK_FORK_RESUME_MAP_MAX_PAYLOAD_OFFSET,
   WPK_FORK_RESUME_MAP_SECTION,
+  WPK_FORK_RESUME_MAP_VERSION,
   WPK_FORK_RESUME_MODULE_EXPORT_OUTPUT,
   WPK_FORK_RESUME_MODULE_EXPORT_SECTIONS,
   WPK_FORK_RESUME_MODULE_EXPORT_SITES,
@@ -82,6 +84,25 @@ function customSection(module: WebAssembly.Module, name: string, label: string):
     throw new Error(`${label}: on-demand program has ${sections.length} ${name} sections, expected one`);
   }
   return new Uint8Array(sections[0]!);
+}
+
+/**
+ * The largest frame payload an on-demand program saves, from its resume
+ * map's header. Frame storage keeps room for one such frame in every
+ * capture, so a capture that runs out can still save the frame it ran out
+ * at and resume in place.
+ */
+export function forkResumeLargestPayload(programModule: WebAssembly.Module, label: string): number {
+  const map = customSection(programModule, WPK_FORK_RESUME_MAP_SECTION, label);
+  const view = new DataView(map.buffer, map.byteOffset, map.byteLength);
+  if (map.byteLength < WPK_FORK_RESUME_MAP_MAX_PAYLOAD_OFFSET + 4) {
+    throw new Error(`${label}: resume map is too short for its header`);
+  }
+  const version = view.getUint16(4, true);
+  if (version !== WPK_FORK_RESUME_MAP_VERSION) {
+    throw new Error(`${label}: resume map version ${version} is not ${WPK_FORK_RESUME_MAP_VERSION}`);
+  }
+  return view.getUint32(WPK_FORK_RESUME_MAP_MAX_PAYLOAD_OFFSET, true);
 }
 
 /**
@@ -353,6 +374,15 @@ export interface OnDemandResumeOptions {
  * escapes it, such as the unwind of a later fork.
  */
 export function resumeOnDemand(options: OnDemandResumeOptions): unknown {
+  return prepareOnDemandResume(options)();
+}
+
+/**
+ * The generated function that resumes the program from `frames`, ready to
+ * call: from JavaScript, or from the program through its in-place table
+ * when a capture runs out of frame storage.
+ */
+export function prepareOnDemandResume(options: OnDemandResumeOptions): () => unknown {
   const { label, program, frames } = options;
   if (frames.length === 0) throw new Error(`${label}: no frames to resume`);
   const module = options.code.module(frames, label);
@@ -415,5 +445,5 @@ export function resumeOnDemand(options: OnDemandResumeOptions): unknown {
     throw new Error(`${label}: generated resume code exports no ${WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT}`);
   }
 
-  return (entry as () => unknown)();
+  return entry as () => unknown;
 }

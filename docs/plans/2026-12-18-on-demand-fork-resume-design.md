@@ -66,9 +66,15 @@ Capture keeps today's frame format, frame storage imports
 (`__wpk_fork_frame_reserve`/`commit`), unwind tag, module-state and
 reference-vector recording. Three changes make it resumable from outside:
 
-1. **One landing per call site** (phase 4; phases 1–3 keep today's single
-   function-wide handler and its call selector, and a frame-storage failure
-   traps). Each fork-path call is wrapped in its own
+1. **One landing per call site** (proposed for phase 4, not built; the
+   single function-wide handler and its call selector remain). Frame
+   storage that runs out is handled without it: the host keeps room for
+   one more frame at the end of the active chunk, and the frame that takes
+   that room saves, commits and resumes itself and the frames below it in
+   place through `__kandelo_fork_resume_in_place_v1` and a one-slot table,
+   then returns its function's results
+   ([on-demand resume](../fork-instrumentation.md#on-demand-resume-in-development)).
+   The proposal wrapped each fork-path call in its own
    `try_table` whose catch lands right after the call:
 
    ```wasm
@@ -98,7 +104,8 @@ reference-vector recording. Three changes make it resumable from outside:
    that no longer exists.
 3. **A resume map.** A custom section `kandelo.wpk_fork.resume_map`
    (format next to `WPK_FORK_RESUME_MAP_SECTION` in `crates/program-abi`)
-   records, per activation ordinal: the output function index, where that
+   records the largest payload in its header, for the room the host keeps,
+   and, per activation ordinal: the output function index, where that
    function's body lies in the Code section, the payload size, where each
    saved scalar goes (a local, or an offset from the
    scratch base), the scratch spill region, the catch selector and each
@@ -228,7 +235,7 @@ the child after it has posted its readiness and passed the commit gate
 | Child start | replay from `wpk_fork_resume_start` into `kernel_fork` | instantiate, restore module state and globals, generate, call the entry; leaf returns 0 |
 | Parent after fork | unwinds fully and replays | same path; leaf returns the pid |
 | `fork()` fails | abort replay (state 3) | same path; leaf returns `-errno` |
-| Frame storage fails mid-unwind | the live frame restarts its loop and replays committed frames | the landing resumes the frames below it in place and continues at `$after`; leaf returns `-ENOMEM` |
+| Frame storage fails mid-unwind | the live frame restarts its loop and replays committed frames | the frame that takes the room kept for it saves itself, resumes itself and the frames below it in place and returns; leaf returns `-ENOMEM` |
 | Fork sink | the sink commits its frame, calls the boundary, replays itself | the sink's landing calls the boundary, which forks and resumes the frames below in place |
 | Fork inside a catch | frame records the catch arm; replay rethrows into the handler | the call site is ordinary code inside the handler; the `exnref` local is restored like any reference. Legacy `try`/`catch` on the fork path is translated to `try_table` first |
 | Fork from a pthread | child entered through `wpk_fork_resume_thread` | the thread start function is frame 0; the host treats its return as today |

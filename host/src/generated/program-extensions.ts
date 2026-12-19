@@ -38,6 +38,8 @@ export const FORK_TABLES_RESUME_TABLE_EXPORT = "__kandelo_fork_resume_table_v1" 
 export const FORK_RESUME_MODULE = "kandelo.fork-resume.v1" as const;
 export const FORK_RESUME_FRAME_RESERVE = "__kandelo_fork_frame_reserve_v1" as const;
 export const FORK_RESUME_FRAME_COMMIT = "__kandelo_fork_frame_commit_v1" as const;
+export const FORK_RESUME_IN_PLACE = "__kandelo_fork_resume_in_place_v1" as const;
+export const FORK_RESUME_IN_PLACE_TABLE = "__kandelo_fork_resume_in_place" as const;
 export const STACK_MAX_PACKET_BYTES = 65536 as const;
 export const STACK_MAX_FRAMES = 128 as const;
 export const STACK_MAX_NAME_BYTES = 4096 as const;
@@ -109,6 +111,7 @@ export const FORK_TABLES_FUNCTIONS = [
 export const FORK_RESUME_FUNCTIONS = [
   { name: "__kandelo_fork_frame_reserve_v1", params: [127], results: [127] },
   { name: "__kandelo_fork_frame_commit_v1", params: [127], results: [] },
+  { name: "__kandelo_fork_resume_in_place_v1", params: [], results: [] },
 ] as const;
 export const ABI56_LOADER_IMPORTS = ["__wasm_dlclose", "__wasm_dlerror", "__wasm_dlopen", "__wasm_dlopen_commit", "__wasm_dlopen_main", "__wasm_dlopen_next", "__wasm_dlopen_prepare", "__wasm_dlsym"] as const;
 export const LOADER_ACTIVATION_FUNCTIONS = ["fork"] as const;

@@ -1598,7 +1598,7 @@ const auditAllowances: AuditAllowance[] = [
     why: "The fork resume generator (crates/fork-resume, embedded in the kernel) imports only its private memory above and the program reader; the kernel build check forbids any other import. The reader copies ranges of the program's immutable bytes, the Worker's retained copy rather than program memory, into the generator's memory. The generator writes generated code there and never sees kernel or program memory.",
   },
   {
-    key: "host/src/fork-on-demand-resume.ts::resumeOnDemand::wasm-instance-authority::new WebAssembly.Instance(module, { [WPK_FORK_RESUME_GENERATED_PROGRAM_MODULE]: programImports, [WPK_FORK_RESUME_GENERATED_RESUME_MODULE]: { [WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT]: cursor, [WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT]: depth, [WPK_FORK_RESUME_GENERATED_LEAF_IMPORT]: options.leaf, }, })",
+    key: "host/src/fork-on-demand-resume.ts::prepareOnDemandResume::wasm-instance-authority::new WebAssembly.Instance(module, { [WPK_FORK_RESUME_GENERATED_PROGRAM_MODULE]: programImports, [WPK_FORK_RESUME_GENERATED_RESUME_MODULE]: { [WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT]: cursor, [WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT]: depth, [WPK_FORK_RESUME_GENERATED_LEAF_IMPORT]: options.leaf, }, })",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
     why: "Generated resume code is a continuation of the program's own functions: it imports only entities the on-demand program exports (its memory, globals, tables, tags and function catalog) plus this Worker's cursor, depth and leaf. Every other module is refused, so it receives exactly the program's own memory, never kernel memory.",

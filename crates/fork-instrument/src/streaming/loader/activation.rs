@@ -198,6 +198,7 @@ impl NativeLoaderActivation {
                 scalar_codecs,
                 boundary: None,
                 on_demand: false,
+                in_place_type: None,
             },
             &mut calls::Calls {
                 mapping,

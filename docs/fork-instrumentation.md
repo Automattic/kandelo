@@ -2166,8 +2166,23 @@ the group's translation without either the generator or the host knowing
 about groups (`crates/shared-memory-instrument/src/resume.rs`). On-demand
 side modules are not translated yet. It
 does not yet support the SDK's guest-local continuations, fork sinks or
-legacy exception handling on the fork path, and a frame-storage failure
-traps.
+legacy exception handling on the fork path.
+
+When frame storage runs out mid-capture, the fork fails with `ENOMEM` and
+the process keeps running, as in replay mode, but without replaying. The
+host keeps room for one more frame at the end of the active chunk: the
+node header plus the largest payload, which the resume map's header
+records. If the next chunk cannot be mapped, the frame being saved takes
+that room and `reserve` returns its payload address with bit 0 set. The
+frame saves and commits as usual, then calls
+`__kandelo_fork_resume_in_place_v1`. The host seals the capture as an
+aborted fork, restores the program's globals, generates continuations for
+the committed chain with this frame outermost, and stores the entry in the
+one-slot table `__kandelo_fork_resume_in_place`. The frame calls the entry
+through that table and returns what it returns. The table call keeps a
+JavaScript frame off the resumed stack and works for any result type. The
+leaf returns `-ENOMEM`, and the frames above the failing one never unwound,
+so they return normally. Each activation pays a few bytes for the check.
 
 The kernel carries the generator as a Wasm module (host adapter 62). The
 process Worker keeps the program bytes for the process's lifetime, and the

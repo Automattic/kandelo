@@ -9,6 +9,7 @@ import {
 } from "./fork-activation-registry";
 import {
   FORK_RESUME_FRAME_COMMIT,
+  FORK_RESUME_IN_PLACE,
   FORK_RESUME_FRAME_RESERVE,
   FORK_RESUME_MODULE,
   FORK_TABLES_MODULE,
@@ -321,12 +322,14 @@ export class ForkProcessContinuationCoordinator {
   forkResumeImports(
     activationId: number,
     onReservationAbort?: (errno: number) => void,
+    resumeInPlace?: () => void,
   ): WebAssembly.Imports {
     const { reserve, commit } = this.frameStorage(activationId, onReservationAbort);
     return {
       [FORK_RESUME_MODULE]: {
         [FORK_RESUME_FRAME_RESERVE]: reserve,
         [FORK_RESUME_FRAME_COMMIT]: commit,
+        ...(resumeInPlace ? { [FORK_RESUME_IN_PLACE]: resumeInPlace } : {}),
       },
     };
   }
@@ -746,6 +749,45 @@ export class ForkProcessContinuationCoordinator {
       this.abort();
       throw error;
     }
+  }
+
+  /**
+   * End an on-demand capture whose frame storage ran out at the frame just
+   * committed, the one calling the in-place resume import, as a failed fork.
+   * Unlike replay's capture abort nothing unwinds further: the host resumes
+   * the committed frames, that frame outermost, from inside it, and the
+   * leaf returns the errno through `finishAbortReplay`. Globals return to
+   * their fork-time values first, as after any on-demand capture. Returns
+   * the errno.
+   */
+  beginInPlaceAbort(): number {
+    this.requirePhase("capture", "resume an exhausted capture in place");
+    const activations = this.orderedActivations();
+    const errno = activations[0]?.continuation.storageExhaustion() ?? null;
+    if (
+      errno === null
+      || activations.some((activation) => !activation.resumesOnDemand)
+    ) {
+      throw new Error(
+        `${this.label}: in-place resume without an exhausted on-demand capture`,
+      );
+    }
+    try {
+      this.events.sealCapture();
+      this.registry.currentArena().appendReplayEvents(this.events);
+      this.registry.sealCapture();
+      this.registry.beginParentReplay();
+      this.events.beginParentReplay();
+      this.phase = "abort-replay";
+      for (const activation of this.orderedActivations()) {
+        activation.continuation.beginAbortReplay(errno);
+        this.restoreOnDemandActivation(activation);
+      }
+    } catch (error) {
+      this.abort();
+      throw error;
+    }
+    return errno;
   }
 
   finishReplay(): void {

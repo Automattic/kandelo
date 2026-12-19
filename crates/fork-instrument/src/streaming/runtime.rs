@@ -134,6 +134,12 @@ pub struct NativeRuntimeIndices {
     pub frame_next: Option<u32>,
     pub frame_peek: Option<u32>,
     pub resume_peek: Option<u32>,
+    /// On-demand output: `kandelo.fork-resume.v1`'s in-place resume import,
+    /// and the global `frame_select` sets when frame storage has run out
+    /// (bit 0 of the reserved payload), so the frame resumes in place
+    /// after saving. The resume table is then the exported in-place table.
+    pub resume_in_place: Option<u32>,
+    pub in_place_global: Option<u32>,
     pub resume_table: u32,
     pub unwind_tag: u32,
     pub reference_vector_begin: u32,
@@ -305,6 +311,12 @@ impl NativeRuntime {
             |source, module, name, ty| provider(source, module, name, EntityType::Function(ty));
         let reserve = function_in(local.map(|p| p.reserve), storage, reserve_name, pp)?;
         let commit = function_in(local.map(|p| p.commit), storage, commit_name, pv)?;
+        let in_place = on_demand
+            .then(|| {
+                use wasm_posix_program_abi::program_extensions::fork_resume_v1 as v1;
+                function_in(None, v1::MODULE, v1::RESUME_IN_PLACE, vv)
+            })
+            .transpose()?;
         let mut replay = |source, module, name, ty| -> Result<Option<Provider>> {
             (!on_demand)
                 .then(|| function_in(source, module, name, ty))
@@ -553,6 +565,9 @@ impl NativeRuntime {
         let buf_global = global(pointer, zero())?;
         let call_index_global = global(ValType::I32, ConstExpr::i32_const(0))?;
         let frame_global = global(pointer, zero())?;
+        let in_place_global = on_demand
+            .then(|| global(ValType::I32, ConstExpr::i32_const(0)))
+            .transpose()?;
         let combined_entities = inputs
             .combined
             .as_ref()
@@ -582,10 +597,18 @@ impl NativeRuntime {
                     // resume slots into it, so it has no maximum.
                     let table = declarations.table(table_type(1, None), None)?;
                     // On-demand output has no resume peek, so no host slot
-                    // ever indexes this table and it is not exported.
-                    if !on_demand {
-                        declarations.export(names::EXPORT_RESUME_TABLE, ExportKind::Table, table)?;
-                    }
+                    // indexes this table for replay. It holds the in-place
+                    // resume entry instead, which a frame whose storage ran
+                    // out calls through it.
+                    declarations.export(
+                        if on_demand {
+                            wasm_posix_program_abi::program_extensions::fork_resume_v1::IN_PLACE_TABLE
+                        } else {
+                            names::EXPORT_RESUME_TABLE
+                        },
+                        ExportKind::Table,
+                        table,
+                    )?;
                     table
                 }
             };
@@ -618,6 +641,10 @@ impl NativeRuntime {
             resume_peek: resume_peek
                 .map(|p| p.resolve(&mut imports, Reencode::function_index))
                 .transpose()?,
+            resume_in_place: in_place
+                .map(|p| p.resolve(&mut imports, Reencode::function_index))
+                .transpose()?,
+            in_place_global,
             resume_table,
             unwind_tag,
             reference_vector_begin: vector_begin.resolve(&mut imports, Reencode::function_index)?,

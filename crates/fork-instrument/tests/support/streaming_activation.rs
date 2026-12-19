@@ -278,6 +278,7 @@ pub fn emit_catch_fixture(
         scalar_codecs: shared.then_some(pair),
         boundary: None,
         on_demand: false,
+        in_place_type: None,
     };
     let mut transform = ActivationModule {
         runtime,

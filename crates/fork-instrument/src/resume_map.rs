@@ -141,6 +141,12 @@ impl ResumeMap {
         out.extend_from_slice(&abi::WPK_FORK_RESUME_MAP_MAGIC);
         out.extend_from_slice(&abi::WPK_FORK_RESUME_MAP_VERSION.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
+        let max_payload = entries
+            .iter()
+            .map(|entry| entry.record.payload_size)
+            .max()
+            .unwrap_or(0);
+        out.extend_from_slice(&max_payload.to_le_bytes());
         for accessor in self.accessors {
             accessor.encode(&mut out);
         }
