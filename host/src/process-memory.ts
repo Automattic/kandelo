@@ -1,4 +1,5 @@
 import { recordComparisonMemoryShape } from "./process-snapshot-comparator";
+import type { ProgramBytes } from "./program-bytes";
 import {
   CH_TOTAL_SIZE,
   DEFAULT_MAX_PAGES,
@@ -70,7 +71,7 @@ export interface ProcessMemoryLayout {
 export interface ProcessMemoryLayoutOptions {
   maxPages?: number;
   ptrWidth: 4 | 8;
-  programBytes?: ArrayBuffer;
+  programBytes?: ProgramBytes;
   heapBase?: bigint | number | null;
   minPages?: number;
   /** Host default used when the process-wasm declaration is -1 or absent. */
@@ -121,7 +122,7 @@ function skipLimits(buf: Uint8Array, off: number): number {
  * Return the imported memory's minimum page count, or null when the binary has
  * no memory import. Supports both memory32 and memory64 limit encodings.
  */
-export function importedMemoryMinimumPages(wasmBytes: ArrayBuffer): number | null {
+export function importedMemoryMinimumPages(wasmBytes: ProgramBytes): number | null {
   const buf = new Uint8Array(wasmBytes);
   if (
     buf.length < 8 ||
@@ -204,7 +205,7 @@ function validateThreadSlotCount(threadSlotCount: number, label: string): number
 }
 
 export function resolveProcessThreadSlotCount(
-  programBytes: ArrayBuffer | undefined,
+  programBytes: ProgramBytes | undefined,
   hostDefaultThreadSlots: number = DEFAULT_PROCESS_THREAD_SLOTS,
 ): number {
   validateThreadSlotCount(hostDefaultThreadSlots, "host default thread slot count");
