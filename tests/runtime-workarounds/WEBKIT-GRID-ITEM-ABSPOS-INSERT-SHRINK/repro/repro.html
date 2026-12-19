@@ -1,0 +1,50 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Grid item shrinks after an absolutely positioned child is added</title>
+<style>
+  body { margin: 0; }
+  /* A definite-height grid with an explicit column template. Its one row
+     is auto, so it stretches to the grid's height (CSS Grid 1 §12.8,
+     "Stretch auto tracks"), and the item stretches to the row
+     (align-self: normal behaves as stretch). */
+  .grid { height: 600px; display: grid; grid-template-columns: minmax(0, 1fr); }
+  /* A flex container as the grid item, and the containing block for the
+     absolutely positioned child added below. */
+  .item { display: flex; position: relative; }
+  .content { flex: 1; height: 200px; }
+  .added { position: absolute; inset: 0; }
+</style>
+<div class="grid"><div class="item"><div class="content"></div></div></div>
+<pre id="out"></pre>
+<script>
+const frame = () => new Promise(resolve => requestAnimationFrame(() => resolve()));
+const grid = document.querySelector(".grid");
+const item = document.querySelector(".item");
+const sizes = () => ({ grid: grid.getBoundingClientRect().height, item: item.getBoundingClientRect().height });
+(async () => {
+  await frame();
+  await frame();
+  const before = sizes();
+  let verdict;
+  if (Math.abs(before.grid - 600) > 0.5 || Math.abs(before.item - before.grid) > 0.5) {
+    // Sanity check: the item must fill the row before anything is added,
+    // or this page measures something other than the defect.
+    verdict = "inconclusive";
+  } else {
+    const added = document.createElement("div");
+    added.className = "added";
+    item.prepend(added);
+    await frame();
+    await frame();
+    const after = sizes();
+    // The added child is out of flow and changes neither the row nor the
+    // item's stretched height: the item must still fill the grid.
+    verdict = Math.abs(after.item - after.grid) > 0.5 ? "reproduced" : "not-reproduced";
+    window.__reproVerdict = { verdict, details: { before, after } };
+    document.getElementById("out").textContent = JSON.stringify(window.__reproVerdict);
+    return;
+  }
+  window.__reproVerdict = { verdict, details: { before } };
+  document.getElementById("out").textContent = JSON.stringify(window.__reproVerdict);
+})();
+</script>

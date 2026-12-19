@@ -5269,6 +5269,27 @@ reused. The cost is one idle worker per thread a process has created, held
 until that process ends. Chromium, Firefox and Node.js terminate thread
 workers as soon as the thread exits.
 
+### WebKit grid item shrinking after an absolutely positioned child
+
+This is a confirmed WebKit defect, recorded in the runtime workaround
+registry as
+[`WEBKIT-GRID-ITEM-ABSPOS-INSERT-SHRINK`](../tests/runtime-workarounds/WEBKIT-GRID-ITEM-ABSPOS-INSERT-SHRINK/entry.md).
+In a grid with a definite height and an explicit column template, a grid
+item that is a flex container fills its stretched row until an absolutely
+positioned child is added to it. Playwright's WebKit 27.2 then lays the
+item out at its content height, still inside the full-height row, and
+keeps that size until something else changes its layout. A standalone page
+with no Kandelo code reproduces it; Chromium and Firefox keep the item at
+the row's height.
+
+The computer view met it when a KMS display booted. The KMS pane is
+measured while hidden, in an absolutely positioned slot inside the primary
+surface, so it can report its size to the kernel before the machine's
+command picks a video mode. On WebKit the surface shrank as that slot was
+added, and the kernel was first told a display about three quarters of the
+real height. The computer view's workspace is now a flex column rather
+than a one-cell grid, so no browser lays it out through the defect.
+
 ### Firefox crash when a Worker ends a starting classic Worker
 
 Playwright's Firefox 155 crashes its content process when a dedicated
