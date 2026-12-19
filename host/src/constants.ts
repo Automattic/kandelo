@@ -2215,6 +2215,11 @@ function describeForkArtifactContractFailures(
  * Validate the complete ABI-epoch fork contract without compiling or running
  * the artifact. This is shared by program admission and the dynamic linker so
  * a side module cannot defer a malformed reconstruction recipe until replay.
+ *
+ * `crates/wasm-artifact/src/fork_contract.rs` ports this contract and
+ * `inspectWasmArtifactPolicy` to Rust. Change both together:
+ * `host/test/artifact-policy-parity.test.ts` fails when they disagree. This
+ * copy goes when the hosts call the Rust policy.
  */
 export function describeWasmForkArtifactContractFailures(
   programBytes: ProgramBytes,

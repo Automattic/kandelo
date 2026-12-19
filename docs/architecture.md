@@ -5589,7 +5589,9 @@ an image must keep the runtime headroom its product profile declares, record
 the growth ceiling the profile declares, and every Wasm program it carries
 must declare the kernel ABI. (The fork-artifact contract for fork-instrumented
 programs is still checked by the TypeScript artifact reader in
-`host/src/constants.ts`.)
+`host/src/constants.ts`. Its Rust port, `crates/wasm-artifact/src/fork_contract.rs`,
+is not yet used by the hosts or the image policy;
+`host/test/artifact-policy-parity.test.ts` keeps the two in agreement.)
 
 Image builds are reproducible. Files a builder stages without a time are
 stamped with Kandelo's reference instant, and builds that run software inside
