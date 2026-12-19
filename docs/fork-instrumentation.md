@@ -2186,6 +2186,17 @@ fork alike (`host/src/fork-on-demand-resume.ts`). The host supports main-program
 stacks on the main thread; a sink-rooted, fork-from-thread, vfork-borrowed
 or side-module stack fails loudly.
 
+The generator runs on a private memory whose declared maximum is 64 MiB
+plus 4 bytes per resume-map byte (about 65 MiB for bash, 67 MiB for
+CPython). Each process Worker that has resumed keeps its generator, the
+forking parent included, so a live process holds that ceiling beside its
+own. JavaScriptCore charges declared maxima at construction, so the host's
+reservation budget counts it (`forkResumeGeneratorMaxPages` in
+`host/src/runtime-memory-profile.ts`). The 64 MiB base is provisional and
+covers generating for function bodies up to about 300 KB; a larger body
+makes the generator trap, and the host reports the trap with its memory
+use.
+
 The capability bit stays outside `WPK_FORK_CAP_KNOWN_MASK`, whose value is
 part of the program digest. Package installation and the hosts accept it
 only beside the `kandelo.fork-resume.v1` declaration, so replay and

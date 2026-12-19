@@ -38,7 +38,12 @@ import {
   DEFAULT_MAX_PAGES,
   WASM_PAGE_SIZE,
 } from "./constants";
-import { MAX_KERNEL_IO_BUDGET_BYTES, MAX_REPORTABLE_TRANSFER_BYTES } from "./generated/abi";
+import {
+  MAX_KERNEL_IO_BUDGET_BYTES,
+  MAX_REPORTABLE_TRANSFER_BYTES,
+  WPK_FORK_RESUME_MODULE_INITIAL_PAGES,
+  WPK_FORK_RESUME_MODULE_MAX_PAGES,
+} from "./generated/abi";
 import { GPU_EXECUTOR_MAX_PAGES } from "./kgpu/protocol";
 import { isJavaScriptCoreUserAgent } from "./user-agent";
 
@@ -51,6 +56,43 @@ import { isJavaScriptCoreUserAgent } from "./user-agent";
  * runs at most one GPU worker, started only when a guest first renders.
  */
 export const GPU_EXECUTOR_RESERVATION_BYTES = GPU_EXECUTOR_MAX_PAGES * 65536;
+
+/** The fork-resume generator's ceiling before its share for the resume map. */
+export const FORK_RESUME_GENERATOR_BASE_BYTES = 64 * 1024 * 1024;
+
+/**
+ * The fork-resume generator memory's declared ceiling, in 64 KiB pages, for
+ * a program whose resume map is `mapBytes` long. One per process worker that
+ * has resumed an on-demand program (`kandelo.fork-resume.v1`): a forking
+ * parent resumes after each of its forks and its children resume at birth,
+ * and each keeps its generator for reuse. The memory is private, but its
+ * maximum is still a declared ceiling, so it is budgeted here.
+ *
+ * The generator keeps the encoded map, a small index of it and each
+ * function's type, and indexing briefly holds a second copy of the map: 4
+ * bytes per map byte. The rest covers generating, whose working set grows
+ * with the largest function body on the stack, measured at 100 to 190 bytes
+ * per body byte (peaks of 8.8 MB for bash and 31.5 MB for an 11 MB CPython
+ * build over every site), so 64 MiB covers bodies up to about 300 KB, the
+ * largest in rustc. A larger body makes the generator trap, and the host
+ * reports the trap with its memory use. The program's own size does not
+ * count: the generator reads it through `fr_read` instead of holding it.
+ *
+ * Provisional: 64 MiB is a starting value for both profiles, not a
+ * measurement of what a constrained host can afford
+ * (docs/plans/2026-12-18-on-demand-fork-resume-design.md, "Risks and open
+ * questions").
+ */
+export function forkResumeGeneratorMaxPages(mapBytes: number): number {
+  if (!Number.isSafeInteger(mapBytes) || mapBytes < 0) {
+    throw new Error(`invalid resume map size: ${mapBytes}`);
+  }
+  const needed = Math.ceil((FORK_RESUME_GENERATOR_BASE_BYTES + 4 * mapBytes) / WASM_PAGE_SIZE);
+  return Math.min(
+    WPK_FORK_RESUME_MODULE_MAX_PAGES,
+    Math.max(WPK_FORK_RESUME_MODULE_INITIAL_PAGES, needed),
+  );
+}
 
 export interface RuntimeMemoryProfile {
   /** Stable identifier, surfaced in diagnostics so the choice is visible. */
@@ -194,14 +236,18 @@ export function runtimeMemoryProfileById(
 }
 
 /** Total address space one machine declares under `profile`, in bytes,
- * with `gpuWorkers` (0 or 1) kgpu GPU workers running and `memoryGroupBytes`
- * of memory-group budget in groups that have launched a program. The
- * machine's ceiling for that last term is `profile.memoryGroupTotalBytes`. */
+ * with `gpuWorkers` (0 or 1) kgpu GPU workers running, `memoryGroupBytes`
+ * of memory-group budget in groups that have launched a program, and
+ * `forkResumeGeneratorPages` of fork-resume generator ceilings held by live
+ * processes (each `forkResumeGeneratorMaxPages` of its program's map). The
+ * machine's ceiling for the memory-group term is
+ * `profile.memoryGroupTotalBytes`. */
 export function declaredMachineReservationBytes(
   profile: RuntimeMemoryProfile,
   liveProcesses: number,
   gpuWorkers = 0,
   memoryGroupBytes = 0,
+  forkResumeGeneratorPages = 0,
 ): number {
   if (!Number.isSafeInteger(liveProcesses) || liveProcesses < 0) {
     throw new Error(`invalid live process count: ${liveProcesses}`);
@@ -213,11 +259,16 @@ export function declaredMachineReservationBytes(
       || memoryGroupBytes > profile.memoryGroupTotalBytes) {
     throw new Error(`invalid memory-group reservation: ${memoryGroupBytes}`);
   }
+  if (!Number.isSafeInteger(forkResumeGeneratorPages) || forkResumeGeneratorPages < 0
+      || forkResumeGeneratorPages > liveProcesses * WPK_FORK_RESUME_MODULE_MAX_PAGES) {
+    throw new Error(`invalid fork-resume generator reservation: ${forkResumeGeneratorPages}`);
+  }
   return (
     profile.kernelMaxPages * WASM_PAGE_SIZE +
     liveProcesses * profile.processMaxPages * WASM_PAGE_SIZE +
     gpuWorkers * GPU_EXECUTOR_RESERVATION_BYTES +
-    memoryGroupBytes
+    memoryGroupBytes +
+    forkResumeGeneratorPages * WASM_PAGE_SIZE
   );
 }
 

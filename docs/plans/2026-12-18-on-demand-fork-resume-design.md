@@ -408,8 +408,12 @@ mode switch.
   bytes per resume map byte, which covers bodies up to about 300 KB (the
   largest in rustc); a larger body makes the generator trap, and the host
   reports the trap with its memory use. WebKit charges a declared
-  maximum at construction, so this must be budgeted in
-  `host/src/runtime-memory-profile.ts` before packages use the mode.
+  maximum at construction, so `host/src/runtime-memory-profile.ts`
+  budgets it (`forkResumeGeneratorMaxPages`, one per live process that
+  has resumed). Open: the 64 MiB base is provisional, for both profiles,
+  and every resumed process keeps its generator; whether a constrained
+  host should drop it after each resume and index again at the next fork
+  is a measurement away.
 - Engine stack depth. A resumed stack runs as generated continuations, not
   the program's own frames, so the depth an engine can resume changes.
   Measured 2026-12-18 in the browser host with a recursive function that

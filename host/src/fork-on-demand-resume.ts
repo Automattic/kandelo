@@ -43,30 +43,15 @@ import {
   WPK_FORK_RESUME_MODULE_EXPORT_VERSION,
   WPK_FORK_RESUME_MODULE_IMPORT_READ,
   WPK_FORK_RESUME_MODULE_INITIAL_PAGES,
-  WPK_FORK_RESUME_MODULE_MAX_PAGES,
   WPK_FORK_RESUME_MODULE_MEMORY_MODULE,
   WPK_FORK_RESUME_MODULE_MEMORY_NAME,
   WPK_FORK_RESUME_MODULE_VERSION,
 } from "./generated/abi";
 import { processDataView, type ProcessMemorySource } from "./process-memory-views";
+import { forkResumeGeneratorMaxPages } from "./runtime-memory-profile";
 import { wasmModuleImports } from "./wasm-module-reflection";
 
 const WASM_PAGE = 65536;
-
-/**
- * The most memory the generator may use for a program whose resume map is
- * `mapBytes` long. It keeps the encoded map, a small index of it and each
- * function's type, and indexing briefly holds a second copy of the
- * map; that part is 4 bytes per map byte. The rest covers generating: its
- * working set grows with the largest function body on the stack, measured
- * at 100 to 190 bytes per body byte (bash, and an 11 MB CPython build), so
- * 64 MiB covers bodies up to about 300 KB, the largest in rustc. The
- * program's own size does not count, because the generator reads it
- * through `fr_read` instead of holding it.
- */
-function generatorBytes(mapBytes: number): number {
-  return 64 * 1024 * 1024 + 4 * mapBytes;
-}
 
 /** One saved frame: where its payload is, and the site it stopped at. */
 export interface ForkResumeFrame {
@@ -147,11 +132,8 @@ export class ForkResumeGenerator {
     // The generator's memory is private and released with the Worker; its
     // maximum is what an engine may reserve up front, so size it from what
     // the generator keeps instead of taking the module's declared ceiling.
-    const needed = Math.ceil(generatorBytes(map.byteLength) / WASM_PAGE);
-    const maximum = Math.min(
-      WPK_FORK_RESUME_MODULE_MAX_PAGES,
-      Math.max(WPK_FORK_RESUME_MODULE_INITIAL_PAGES, needed),
-    );
+    // The host's memory budget accounts for it (runtime-memory-profile.ts).
+    const maximum = forkResumeGeneratorMaxPages(map.byteLength);
     const memory = new WebAssembly.Memory({
       initial: WPK_FORK_RESUME_MODULE_INITIAL_PAGES,
       maximum,
