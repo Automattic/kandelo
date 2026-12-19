@@ -511,7 +511,7 @@ Installed guest paths follow [Kandelo's FHS layout](filesystem-layout.md),
 including lazy archive members and package runtime files. Shipped tools use
 one canonical command path and leave `/usr/local` to the administrator.
 
-A VFS image package (`nginx-php-vfs`, `wordpress`, `lamp`, …) is cached by
+A VFS image package (`web-stack-vfs`, `wordpress`, `lamp`, …) is cached by
 its cache key like any other package, so two builds under the same key must
 produce the same bytes. When they do not, the resolver keeps whichever build
 published first ("concurrent cache winner differs from staged build; winner
@@ -543,14 +543,14 @@ What each producer step does to keep its bytes a function of its inputs:
   the serialized copy and zeroes the file-cache persistence arena (matching
   upstream's shared-memory path), so allocator padding cannot leak into
   cache files. It also clears the unused user-function argument-default field
-  in the serialized copy. Actual defaults remain in their bytecode. The Nginx
-  with PHP-FPM, standalone WordPress and LAMP images also seed the build
+  in the serialized copy. Actual defaults remain in their bytecode. The Web
+  Stack, standalone WordPress and LAMP images also seed the build
   guest's entropy at the image epoch. Repeated compiles with real entropy
   changed bytes and checksums in their `.bin` files.
   `host/test/opcache-prewarm.test.ts`
   runs the prewarm twice, more than a second apart, and requires identical
   `.bin` files. OPcache also records each source file's mtime, and a runtime
-  with `opcache.validate_timestamps=1` (`nginx-php-vfs`) unlinks any entry
+  with `opcache.validate_timestamps=1` (`web-stack-vfs`) unlinks any entry
   whose recorded mtime differs from the shipped file's; "writes entries a
   timestamp-validating runtime accepts" in the same file covers that.
 - **Build-time installers** (`images/vfs/scripts/wordpress-preinstall.ts`).
@@ -715,9 +715,9 @@ a `.vfs` or `.kandelo-disk` differs it decodes both images and names the
 differing files inside them. `check-determinism diff <dir-a> <dir-b>` does
 this for two already-built trees, and `run` accepts `--product` more than
 once (for example `--product browser-main-shell --product
-browser-nginx-php`) to build and compare several products together.
+browser-web-stack`) to build and compare several products together.
 `scripts/check-determinism.sh` does so by default for the main shell and the
-three images that run software at build time (`browser-nginx-php`,
+three images that run software at build time (`browser-web-stack`,
 `browser-wordpress`, `browser-lamp`); `browser-lamp` is expected to fail
 until the known gap above is closed. From a
 cold source cache `run` does not currently complete when `faketime` is on
@@ -2654,9 +2654,8 @@ rootfs base plus only the packages you name:
 ./run.sh browser --partial                # serve what is built, no full local-build
 ```
 
-Every image that embeds the shell has a partial build: `shell`, `nginx`,
-`nginx-php`, `nginx-python`, `wordpress`, `lamp`, `web-stack` and
-`wordpress-family`. For an image derived from the shell, the partial image
+Every image that embeds the shell has a partial build: `shell`,
+`wordpress`, `lamp`, `web-stack` and `wordpress-family`. For an image derived from the shell, the partial image
 is that image's normal build with the partial shell in place of the
 canonical one: its own packages (nginx, PHP, MariaDB, ...) are all present.
 Images that do not embed the shell already build without it and have no

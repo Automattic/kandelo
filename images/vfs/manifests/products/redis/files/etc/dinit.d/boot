@@ -1,4 +1,0 @@
-type = internal
-depends-on = redis
-depends-on = redis-board
-restart = false

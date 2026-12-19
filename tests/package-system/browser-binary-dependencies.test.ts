@@ -160,16 +160,26 @@ describe("browser binary dependencies", () => {
   });
 
   it("gives every locally mirrored composite VFS image a declared package owner", () => {
-    const imageScriptsRoot = join(repoRoot, "images", "vfs", "scripts");
-    const installers = readdirSync(imageScriptsRoot)
-      // These wrappers create complete VFS package outputs. Archive helpers
-      // such as build-nethack-zip.sh mirror a declared member of an existing
-      // package instead, so their variable-based calls belong to that package's
-      // ordinary multi-file generation contract rather than this ownership
-      // audit.
-      .filter((name) => name.endsWith("-vfs-image.sh"))
-      .flatMap((name) => {
-        const scriptPath = join(imageScriptsRoot, name);
+    // The build scripts of the packages whose outputs are complete VFS images
+    // mirrored without fork instrumentation. Archive helpers such as
+    // build-nethack-zip.sh mirror a declared member of an existing package
+    // instead, so their variable-based calls belong to that package's ordinary
+    // multi-file generation contract rather than this ownership audit.
+    const imageBuildScripts = registryPackageDirs()
+      .filter((packageDir) =>
+        /^\s*wasm\s*=\s*"[^"]+\.kandelo-disk"\s*$/m.test(
+          readFileSync(join(packageDir, "package.toml"), "utf8"),
+        ) && existsSync(join(packageDir, "build.toml")))
+      .map((packageDir) =>
+        firstTomlString(readFileSync(join(packageDir, "build.toml"), "utf8"), "script_path"))
+      .filter((scriptPath): scriptPath is string => scriptPath !== undefined && scriptPath !== null)
+      .filter((scriptPath) =>
+        /^\s*export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled\s*$/m.test(
+          readFileSync(join(repoRoot, scriptPath), "utf8"),
+        ));
+    const installers = [...new Set(imageBuildScripts)]
+      .flatMap((relativeScript) => {
+        const scriptPath = join(repoRoot, relativeScript);
         const lines = readFileSync(scriptPath, "utf8").split("\n");
         return lines
           .filter((line) => /^\s*install_local_binary\s+/.test(line))
@@ -177,17 +187,21 @@ describe("browser binary dependencies", () => {
             const match = line.match(
               /^\s*install_local_binary\s+([a-z0-9][a-z0-9+._-]*)\s+"([^"']+)"\s*$/,
             );
-            let sourcePath = match?.[2];
-            const variable = sourcePath?.match(/^\$([a-zA-Z_][a-zA-Z0-9_]*)$/)?.[1];
+            const artifactName = (path: string | undefined) =>
+              path?.match(/\/([a-z0-9][a-z0-9+._-]*\.kandelo-disk)$/)?.[1];
+            let sourceArtifact = artifactName(match?.[2]);
+            const variable = match?.[2].match(/^\$([a-zA-Z_][a-zA-Z0-9_]*)$/)?.[1];
             if (variable) {
-              // Rust-backed recipes share the staged path across image assembly,
-              // validation, and publication. Audit its single literal assignment.
-              const assignments = lines.filter((candidate) => candidate.startsWith(`${variable}=`));
-              sourcePath = assignments.length === 1
-                ? assignments[0]!.slice(variable.length + 1).match(/^"([^"']+)"$/)?.[1]
-                : undefined;
+              // Recipes share the staged path across image assembly,
+              // validation, and publication. Every literal assignment of it
+              // (one per build mode) must name the same artifact.
+              const assigned = new Set(lines
+                .map((candidate) => candidate.trim())
+                .filter((candidate) => candidate.startsWith(`${variable}=`))
+                .map((candidate) =>
+                  artifactName(candidate.slice(variable.length + 1).match(/^"([^"']+)"$/)?.[1])));
+              sourceArtifact = assigned.size === 1 ? [...assigned][0] : undefined;
             }
-            const sourceArtifact = sourcePath?.match(/\/([a-z0-9][a-z0-9+._-]*\.kandelo-disk)$/)?.[1];
             if (!match || !sourceArtifact) {
               throw new Error(
                 `composite VFS installer must name its package and have a literal source artifact basename: ${scriptPath}: ${line.trim()}`,
@@ -1613,8 +1627,8 @@ guest_path = "/usr/share/data"
     expect(roots).not.toContain("node-vfs");
     expect(roots).not.toContain("wordpress");
     expect(roots).not.toContain("lamp");
-    expect(roots).not.toContain("nginx-vfs");
-    expect(roots).not.toContain("nginx-php-vfs");
+    expect(roots).not.toContain("web-stack-vfs");
+    expect(roots).not.toContain("wordpress-family-vfs");
   });
 
   it.skip("requires each exact-shell virtual artifact to have one binding", () => {

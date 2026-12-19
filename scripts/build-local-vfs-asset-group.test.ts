@@ -905,7 +905,7 @@ async function createFixture(
           integrity: { sha256: sha256(body), bytes: body.byteLength },
         });
       }
-    } else if (id === "browser-nginx" && options.collidingImageMember) {
+    } else if (id === "browser-web-stack" && options.collidingImageMember) {
       const body = images.get("browser-lamp")!;
       fs.registerLazyFile(
         `/opt/${id}`,

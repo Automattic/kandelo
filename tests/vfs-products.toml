@@ -27,29 +27,13 @@ kernel = "required"
 host = "required"
 
 [[registrations]]
-product = "browser-nginx"
-node = ["nginx-vfs-node-startup"]
-browser = ["nginx-vfs-browser-startup"]
-
-[registrations.applicability]
-abi = "required"
-kernel = "required"
-host = "required"
-
-[[registrations]]
-product = "browser-nginx-php"
-node = ["nginx-php-vfs-node-startup"]
-browser = ["nginx-php-vfs-browser-startup"]
-
-[registrations.applicability]
-abi = "required"
-kernel = "required"
-host = "required"
-
-[[registrations]]
-product = "browser-nginx-python"
-node = ["nginx-python-vfs-node-startup"]
-browser = ["nginx-python-vfs-browser-startup"]
+product = "browser-web-stack"
+node = ["web-stack-service-switch"]
+browser = [
+  "web-stack-nginx-browser-startup",
+  "web-stack-nginx-php-browser-startup",
+  "web-stack-nginx-python-browser-startup",
+]
 
 [registrations.applicability]
 abi = "required"
@@ -90,16 +74,6 @@ host = "informational"
 product = "browser-mariadb-wasm64"
 node = ["mariadb-wasm64-node-startup"]
 browser = ["mariadb-wasm64-browser-startup"]
-
-[registrations.applicability]
-abi = "informational"
-kernel = "informational"
-host = "informational"
-
-[[registrations]]
-product = "browser-redis"
-node = ["redis-vfs-node-startup"]
-browser = ["redis-vfs-browser-startup"]
 
 [registrations.applicability]
 abi = "informational"

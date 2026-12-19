@@ -24,29 +24,9 @@ id = "browser-main-shell"
 load = "eager"
 
 [[products]]
-id = "browser-nginx"
-load = "lazy"
-
-[[products]]
-id = "browser-nginx-php"
-load = "lazy"
-
-[[products]]
-id = "browser-nginx-python"
-load = "lazy"
-
-[[products]]
-id = "browser-ruby-todo"
-load = "lazy"
-
-[[products]]
 id = "browser-wordpress"
 load = "lazy"
 
 [[products]]
 id = "browser-lamp"
-load = "lazy"
-
-[[products]]
-id = "browser-redis"
 load = "lazy"

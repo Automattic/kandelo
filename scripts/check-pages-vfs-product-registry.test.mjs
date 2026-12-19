@@ -129,8 +129,8 @@ test("rejects source-only and generated-only Pages registry mutations", () => {
     writeFileSync(
       sourceOnly,
       readFileSync(registryPath, "utf8").replace(
-        'id = "browser-nginx"',
-        'id = "browser-nginx-source-only"',
+        'id = "browser-web-stack"',
+        'id = "browser-web-stack-source-only"',
       ),
     );
     assert.throws(
@@ -192,10 +192,10 @@ test("rejects gallery product, roster, and VFS-image mapping drift", () => {
       () => checkPagesVfsProductRegistry({
         ...paths,
         galleryPath: mutateGallery("wrong-image.json", (gallery) => {
-          gallery.products.find(({ id }) => id === "browser-nginx").vfs_image = "shell";
+          gallery.products.find(({ id }) => id === "browser-web-stack").vfs_image = "shell";
         }),
       }),
-      /gallery product browser-nginx declares VFS image shell, not nginx/i,
+      /gallery product browser-web-stack declares VFS image shell, not web-stack/i,
     );
   });
 });
@@ -213,7 +213,7 @@ test("rejects product-owned Pages intent and a missing product output", () => {
 
     const outputCatalog = writeCatalog(directory, (catalog) => {
       const product = catalog.products.find(
-        ({ manifest }) => manifest.id === "browser-nginx",
+        ({ manifest }) => manifest.id === "browser-web-stack",
       );
       delete product.manifest.output;
       product.sha256 = digest(product.manifest);
@@ -244,11 +244,11 @@ test("enforces eager static imports and lazy glob-only imports", () => {
 
     const lazyStatic = copyBrowserSources(directory, (source, contents) => {
       if (!source.endsWith("live-setup.ts")) return contents;
-      return `import nginxVfs from "@binaries/programs/wasm32/nginx-vfs.kandelo-disk?url";\n${contents}`;
+      return `import webStackVfs from "@binaries/programs/wasm32/web-stack-vfs.kandelo-disk?url";\n${contents}`;
     });
     assert.throws(
       () => checkPagesVfsProductRegistry({ ...paths, browserSources: lazyStatic }),
-      /browser-nginx.*lazy.*static import/is,
+      /browser-web-stack.*lazy.*static import/is,
     );
   });
 });
@@ -403,11 +403,11 @@ test("keeps canonical resolution ahead of legacy fallback for every Pages produc
 
     const missingProduct = copyBrowserSources(directory, (source, contents) => {
       if (!source.endsWith("live-setup.ts")) return contents;
-      return contents.replace('productId: "browser-nginx"', 'productId: "browser-rogue"');
+      return contents.replace('productId: "browser-web-stack"', 'productId: "browser-rogue"');
     });
     assert.throws(
       () => checkPagesVfsProductRegistry({ ...paths, browserSources: missingProduct }),
-      /canonical product mapping.*browser-nginx/i,
+      /canonical product mapping.*browser-web-stack/i,
     );
 
     const fallback = copyBrowserSources(directory, (source, contents) => {

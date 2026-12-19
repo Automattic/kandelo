@@ -210,8 +210,6 @@ const OPTIONAL_BINARY_URLS = {
   ...import.meta.glob("../../../../../binaries/programs/wasm32/web-stack-vfs.kandelo-disk", { query: "?url", import: "default" }),
   ...import.meta.glob("../../../../../local-binaries/programs/wasm32/wordpress-family-vfs.kandelo-disk", { query: "?url", import: "default" }),
   ...import.meta.glob("../../../../../binaries/programs/wasm32/wordpress-family-vfs.kandelo-disk", { query: "?url", import: "default" }),
-  ...import.meta.glob("../../../../../local-binaries/programs/wasm32/redis-vfs.kandelo-disk", { query: "?url", import: "default" }),
-  ...import.meta.glob("../../../../../binaries/programs/wasm32/redis-vfs.kandelo-disk", { query: "?url", import: "default" }),
 
   ...import.meta.glob(
     "../../../../../local-binaries/programs/wasm32/fbtest.wasm",
@@ -223,54 +221,6 @@ const OPTIONAL_BINARY_URLS = {
   ...import.meta.glob("../../../../../binaries/programs/wasm32/fbtest.wasm", {
     query: "?url",
     import: "default",
-  }),
-  ...import.meta.glob(
-    "../../../../../local-binaries/programs/wasm32/nginx-vfs.kandelo-disk",
-    {
-      query: "?url",
-      import: "default",
-    },
-  ),
-  ...import.meta.glob(
-    "../../../../../binaries/programs/wasm32/nginx-vfs.kandelo-disk",
-    {
-      query: "?url",
-      import: "default",
-    },
-  ),
-  ...import.meta.glob(
-    "../../../../../local-binaries/programs/wasm32/nginx-php-vfs.kandelo-disk",
-    {
-      query: "?url",
-      import: "default",
-    },
-  ),
-  ...import.meta.glob(
-    "../../../../../binaries/programs/wasm32/nginx-php-vfs.kandelo-disk",
-    {
-      query: "?url",
-      import: "default",
-    },
-  ),
-  ...import.meta.glob(
-    "../../../../../local-binaries/programs/wasm32/nginx-python-vfs.kandelo-disk",
-    {
-      query: "?url",
-      import: "default",
-    },
-  ),
-  ...import.meta.glob(
-    "../../../../../binaries/programs/wasm32/nginx-python-vfs.kandelo-disk",
-    {
-      query: "?url",
-      import: "default",
-    },
-  ),
-  ...import.meta.glob("../../../../../local-binaries/programs/wasm32/ruby-todo-vfs.kandelo-disk", {
-    query: "?url", import: "default",
-  }),
-  ...import.meta.glob("../../../../../binaries/programs/wasm32/ruby-todo-vfs.kandelo-disk", {
-    query: "?url", import: "default",
   }),
 } as Record<string, () => Promise<string>>;
 
@@ -323,9 +273,9 @@ const KNOWN_PID1_ACCOUNTS = new Map<number, { user: string; home: string }>([
 // environment from the image's own dinit env-file
 // (`/etc/dinit.d/env`, see images/vfs/scripts/dinit-image-helpers.ts), so
 // dinit itself needs nothing from the host. A machine booted through
-// `init.program` has no service manager at all (see
-// images/vfs/products/browser-ruby-todo.toml, which deliberately ships no
-// dinit tree), so nothing inside the image would otherwise establish the
+// `init.program` runs that program as pid 1 before any service manager
+// (the image families start the `/sbin/kandelo-init` shell script, which
+// then runs dinit), so nothing inside the image would otherwise establish the
 // POSIX baseline every program expects. The host supplies that baseline
 // uniformly, for every direct-program machine, never per machine id — and it
 // is deliberately identical to the image-owned dinit baseline so the two
@@ -390,13 +340,8 @@ type PagesVfsProductId =
   | "browser-main-shell"
   | "browser-web-stack"
   | "browser-wordpress-family"
-  | "browser-nginx"
-  | "browser-nginx-php"
-  | "browser-nginx-python"
   | "browser-wordpress"
-  | "browser-lamp"
-  | "browser-ruby-todo"
-  | "browser-redis";
+  | "browser-lamp";
 
 /** Every product the gallery can list, i.e. every one except the kernel's
  *  own platform rootfs. */
@@ -445,37 +390,6 @@ const VFS_PRODUCTS: Record<GalleryProductId, VfsProductSource> = {
       productId: "browser-main-shell",
       url: shellVfsUrl,
     },
-  "browser-redis": {
-    kind: "optional-binary", label: "redis-vfs.kandelo-disk", productId: "browser-redis",
-    relPaths: ["../../../../../local-binaries/programs/wasm32/redis-vfs.kandelo-disk", "../../../../../binaries/programs/wasm32/redis-vfs.kandelo-disk"],
-  },
-  "browser-nginx": {
-    kind: "optional-binary",
-    label: "nginx-vfs.kandelo-disk",
-    productId: "browser-nginx",
-    relPaths: [
-      "../../../../../local-binaries/programs/wasm32/nginx-vfs.kandelo-disk",
-      "../../../../../binaries/programs/wasm32/nginx-vfs.kandelo-disk",
-    ],
-  },
-  "browser-nginx-php": {
-    kind: "optional-binary",
-    label: "nginx-php-vfs.kandelo-disk",
-    productId: "browser-nginx-php",
-    relPaths: [
-      "../../../../../local-binaries/programs/wasm32/nginx-php-vfs.kandelo-disk",
-      "../../../../../binaries/programs/wasm32/nginx-php-vfs.kandelo-disk",
-    ],
-  },
-  "browser-nginx-python": {
-    kind: "optional-binary",
-    label: "nginx-python-vfs.kandelo-disk",
-    productId: "browser-nginx-python",
-    relPaths: [
-      "../../../../../local-binaries/programs/wasm32/nginx-python-vfs.kandelo-disk",
-      "../../../../../binaries/programs/wasm32/nginx-python-vfs.kandelo-disk",
-    ],
-  },
   "browser-wordpress": {
     kind: "optional-demo",
     image: "wordpress",
@@ -485,15 +399,6 @@ const VFS_PRODUCTS: Record<GalleryProductId, VfsProductSource> = {
     kind: "optional-demo",
     image: "lamp",
     productId: "browser-lamp",
-  },
-  "browser-ruby-todo": {
-    kind: "optional-binary",
-    label: "ruby-todo-vfs.kandelo-disk",
-    productId: "browser-ruby-todo",
-    relPaths: [
-      "../../../../../local-binaries/programs/wasm32/ruby-todo-vfs.kandelo-disk",
-      "../../../../../binaries/programs/wasm32/ruby-todo-vfs.kandelo-disk",
-    ],
   },
 };
 

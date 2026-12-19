@@ -1086,18 +1086,15 @@ readonly = false
                 set(&["shell|shell||Runtime|embedded"]),
             ),
             (
-                "browser-nginx",
+                "browser-web-stack",
                 set(&[
+                    "cpython|cpython,python-runtime||Runtime|embedded",
                     "dinit|dinit,dinitctl||Runtime|embedded",
                     "nginx|nginx||Runtime|embedded",
-                ]),
-            ),
-            (
-                "browser-nginx-php",
-                set(&[
-                    "dinit|dinit,dinitctl||Runtime|embedded",
-                    "nginx|nginx||Runtime|embedded",
-                    "php|opcache,php,php-fpm||Runtime|embedded",
+                    "php|phar,php-fpm||Runtime|embedded",
+                    "redis|redis-cli,redis-server||Runtime|embedded",
+                    "ruby|ruby,ruby-runtime||Runtime|embedded",
+                    "web-stack-vfs|web-stack-vfs||Runtime|embedded",
                 ]),
             ),
             (
@@ -1124,7 +1121,7 @@ readonly = false
             let manifest = products[id];
             assert_eq!(package_root_signatures(manifest), expected_packages, "{id}");
         }
-        for id in ["browser-nginx-php", "browser-lamp", "browser-wordpress"] {
+        for id in ["browser-web-stack", "browser-lamp", "browser-wordpress"] {
             assert_eq!(
                 toolchain_signatures(products[id]),
                 set(&["kernel-wasm|PreparedRuntime|kernel-wasm|Build|none"]),

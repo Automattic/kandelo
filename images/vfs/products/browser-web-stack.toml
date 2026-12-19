@@ -5,29 +5,77 @@ output = "web-stack-vfs.kandelo-disk"
 builder = "packages/registry/web-stack-vfs/build.sh"
 
 [[composition.product]]
-id = "browser-nginx-php"
+id = "browser-main-shell"
 materialization = "embedded"
 
-[[composition.product]]
-id = "browser-nginx"
-materialization = "embedded"
-
-[[composition.product]]
-id = "browser-nginx-python"
-materialization = "embedded"
-
-[[composition.product]]
-id = "browser-ruby-todo"
-materialization = "embedded"
-
-[[composition.product]]
-id = "browser-redis"
+[[composition.repository]]
+id = "web-stack-sites"
+paths = ["images/vfs/manifests/products/web-stack/files", "images/vfs/ruby-todo-app"]
+role = "runtime"
 materialization = "embedded"
 
 [[software.package]]
 name = "web-stack-vfs"
 outputs = ["web-stack-vfs"]
 source_roles = []
+role = "runtime"
+materialization = "embedded"
+
+[[software.package]]
+name = "nginx"
+outputs = ["nginx"]
+source_roles = []
+role = "runtime"
+materialization = "embedded"
+
+[[software.package]]
+name = "php"
+outputs = ["php-fpm", "phar"]
+source_roles = []
+role = "runtime"
+materialization = "embedded"
+
+[[software.package]]
+name = "cpython"
+outputs = ["cpython", "python-runtime"]
+source_roles = []
+role = "runtime"
+materialization = "embedded"
+
+[[software.package]]
+name = "ruby"
+outputs = ["ruby", "ruby-runtime"]
+source_roles = []
+role = "runtime"
+materialization = "embedded"
+
+[[software.package]]
+name = "redis"
+outputs = ["redis-server", "redis-cli"]
+source_roles = []
+role = "runtime"
+materialization = "embedded"
+
+[[software.package]]
+name = "dinit"
+outputs = ["dinit", "dinitctl"]
+source_roles = []
+role = "runtime"
+materialization = "embedded"
+
+# Build-only: the PHP opcache and CPython bytecode prewarms boot the kernel
+# on the Node host before the image is saved (see
+# images/vfs/scripts/build-image-family.sh). Sets WASM_POSIX_DEP_KERNEL_DIR.
+[[software.toolchain]]
+id = "kernel-wasm"
+provider = "prepared-runtime"
+component = "kernel-wasm"
+role = "build"
+
+[[software.archive]]
+id = "adminer"
+url = "https://github.com/vrana/adminer/releases/download/v4.8.1/adminer-4.8.1-en.php"
+sha256 = "4ec36be619bb571e2b5a5d4051bfe06f3fcadb3004969b993f2535f6ce28116b"
 role = "runtime"
 materialization = "embedded"
 
@@ -61,4 +109,4 @@ TMPDIR = "/tmp"
 test = "web-stack-service-switch"
 
 [evidence.browser]
-test = "web-stack-live-activities"
+test = "web-stack-nginx-php-browser-startup"

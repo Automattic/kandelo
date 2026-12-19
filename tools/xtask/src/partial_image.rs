@@ -49,9 +49,6 @@ pub(crate) struct PartialImage {
 /// this table equal to `packages/sets/local-supported.toml`.
 pub(crate) const PARTIAL_IMAGES: &[PartialImage] = &[
     PartialImage { name: "shell", product_id: "browser-main-shell", package: "shell", output: "shell.kandelo-disk" },
-    PartialImage { name: "nginx", product_id: "browser-nginx", package: "nginx-vfs", output: "nginx-vfs.kandelo-disk" },
-    PartialImage { name: "nginx-php", product_id: "browser-nginx-php", package: "nginx-php-vfs", output: "nginx-php-vfs.kandelo-disk" },
-    PartialImage { name: "nginx-python", product_id: "browser-nginx-python", package: "nginx-python-vfs", output: "nginx-python-vfs.kandelo-disk" },
     PartialImage { name: "wordpress", product_id: "browser-wordpress", package: "wordpress", output: "wordpress.kandelo-disk" },
     PartialImage { name: "lamp", product_id: "browser-lamp", package: "lamp", output: "lamp.kandelo-disk" },
     PartialImage { name: "web-stack", product_id: "browser-web-stack", package: "web-stack-vfs", output: "web-stack-vfs.kandelo-disk" },
@@ -72,7 +69,7 @@ pub(crate) struct Request {
 }
 
 const USAGE: &str = "usage: xtask partial-image <image> [<package>|<optional-group>...] [--with-tests] [--jobs <n>]\n\
-     images: shell, nginx, nginx-php, nginx-python, wordpress, lamp, web-stack, wordpress-family\n\
+     images: shell, wordpress, lamp, web-stack, wordpress-family\n\
      optional packages and groups: packages/registry/shell/optional-packages.json";
 
 pub(crate) fn parse_args(args: &[String]) -> Result<Request, String> {

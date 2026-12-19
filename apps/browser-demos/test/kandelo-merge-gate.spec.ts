@@ -385,7 +385,7 @@ test("Kandelo Node.js demo evaluates JavaScript in the terminal", async ({ page 
   ).toHaveLength(1);
 });
 
-test("Kandelo nginx demo serves its web preview", async ({ page }) => {
+test("web-stack-nginx-browser-startup: Kandelo nginx demo serves its web preview", async ({ page }) => {
   test.setTimeout(240_000);
 
   await gotoMachineOrSkip(page, "nginx");
@@ -417,7 +417,7 @@ test("Kandelo nginx demo serves its web preview", async ({ page }) => {
   });
 });
 
-test("Kandelo nginx + PHP demo serves dynamic PHP through the web preview", async ({ page }) => {
+test("web-stack-nginx-php-browser-startup: Kandelo nginx + PHP demo serves dynamic PHP through the web preview", async ({ page }) => {
   test.setTimeout(300_000);
 
   await gotoMachineOrSkip(page, "nginx-php");
@@ -447,14 +447,13 @@ test("Kandelo nginx + PHP demo serves dynamic PHP through the web preview", asyn
   );
 });
 
-// Evidence for the nginx-python-vfs product: nginx reverse-proxies the
-// static Notes API page and its live /api/* JSON endpoints to a Python
-// (wsgiref) app over SQLite, all inside the same Kandelo machine. This is
-// the browser counterpart to the Node-host
-// "nginx-python-vfs-node-startup" test in node-host-counterparts.spec.ts,
-// and is the evidence test named by images/vfs/products/browser-nginx-python
-// .toml's [evidence.browser].
-test("nginx-python-vfs-browser-startup: Kandelo nginx + Python demo serves the Notes API through the web preview", async ({ page }) => {
+// Evidence for the browser-web-stack product's nginx + Python activity: nginx
+// reverse-proxies the static Notes API page and its live /api/* JSON
+// endpoints to a Python (wsgiref) app over SQLite, all inside the same
+// Kandelo machine. The Node counterpart is "web-stack-service-switch" in
+// host/test/image-families-live.test.ts; both are registered for
+// browser-web-stack in tests/vfs-products.toml.
+test("web-stack-nginx-python-browser-startup: Kandelo nginx + Python demo serves the Notes API through the web preview", async ({ page }) => {
   // PARTIALLY-CLOSED BROWSER PLATFORM GAP. notes-app's startup
   // (`python3 /srv/www/notes/app.py`) imports a large slice of the stdlib
   // (wsgiref -> http.server -> ... -> email.quoprimime). On first import
@@ -472,8 +471,9 @@ test("nginx-python-vfs-browser-startup: Kandelo nginx + Python demo serves the N
   // host/src/worker-adapter.ts); the browser has no equivalent knob (confirmed:
   // even chromium --js-flags=--stack-size does not enlarge a Worker's stack).
   //
-  // FIXED (build-time bytecode prewarm): the nginx-python image builder now
-  // precompiles the stdlib and the app to .pyc at build time
+  // FIXED (build-time bytecode prewarm): the web-stack image builder
+  // (images/vfs/scripts/build-image-family.sh) precompiles the stdlib and the
+  // app to .pyc at build time
   // (images/vfs/scripts/python-bytecode-prewarm.ts) using the Kandelo CPython
   // under the kernel, with unchecked-hash invalidation so import uses the baked
   // bytecode verbatim. At runtime the browser loads bytecode via marshal
@@ -481,12 +481,11 @@ test("nginx-python-vfs-browser-startup: Kandelo nginx + Python demo serves the N
   // is verified by syscall trace (import opens the baked .pyc, no compile).
   //
   // ALSO FIXED alongside it: the Python service was not actually getting
-  // PYTHONDONTWRITEBYTECODE / PYTHONHOME despite
-  // images/vfs/products/browser-nginx-python.toml's [boot.env] declaring
-  // them. They now live in the IMAGE, as notes-app's own dinit env-file
-  // (images/vfs/scripts/build-nginx-python-vfs-image.ts), which is where a
-  // dinit-target machine's per-service environment belongs: the browser host
-  // hands pid 1 only what no baked artifact can know.
+  // PYTHONDONTWRITEBYTECODE / PYTHONHOME from the product's [boot.env]. They
+  // now live in the IMAGE, as notes-app's own dinit env-file
+  // (/etc/dinit.d/env-python), which is where a dinit-target machine's
+  // per-service environment belongs: the browser host hands pid 1 only what
+  // no baked artifact can know.
   //
   // BROWSER OVERFLOW GAP CLOSED by fork PR #1402 (spill switch-dispatch locals
   // to a shadow-stack scratch frame). Measured on Node with

@@ -122,9 +122,7 @@ describe("shell-derived products", () => {
     expect(builders).toEqual([]);
     const nativeBuilders = {
       lamp: "build-lamp-vfs-image.sh",
-      "nginx-vfs": "build-nginx-vfs-image.sh",
-      "nginx-php-vfs": "build-nginx-php-vfs-image.sh",
-      "nginx-python-vfs": "build-nginx-python-vfs-image.sh",
+      "web-stack-vfs": "build-image-family.sh",
       wordpress: "build-wp-vfs-image.sh",
     };
     for (const wrapper of Object.values(nativeBuilders)) {
@@ -134,9 +132,7 @@ describe("shell-derived products", () => {
     const packageRegistry = join(import.meta.dirname, "../../packages/registry");
     const packageNames = [
       "lamp",
-      "nginx-php-vfs",
-      "nginx-python-vfs",
-      "nginx-vfs",
+      "web-stack-vfs",
       "wordpress",
     ] as const;
     const shellDerivedRevisions = Object.fromEntries(packageNames.map((name) => {
@@ -156,9 +152,7 @@ describe("shell-derived products", () => {
     }));
     const minimumRevisions = {
       lamp: 19,
-      "nginx-php-vfs": 10,
-      "nginx-python-vfs": 5,
-      "nginx-vfs": 9,
+      "web-stack-vfs": 12,
       wordpress: 20,
     };
     for (const [name, minimum] of Object.entries(minimumRevisions)) {

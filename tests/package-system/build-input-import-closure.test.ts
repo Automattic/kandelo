@@ -35,8 +35,7 @@ describe("package build input import closure", () => {
       // Images that run a build-time guest track the host runtime.
       expect(packagesAffectedBy(changedPath)).toEqual([
         "lamp",
-        "nginx-php-vfs",
-        "nginx-python-vfs",
+        "web-stack-vfs",
         "wordpress",
       ]);
     }

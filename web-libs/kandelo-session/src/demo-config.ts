@@ -186,7 +186,7 @@ export interface DemoMemoryGroupConfig {
 
 /**
  * The `runtime` block AS IT APPEARS ON DISK. Every field is optional there —
- * `nginx-demo.json` declares `requests` with no `features` — and
+ * `web-stack-vfs/demo.json` declares `requests` with no `features` — and
  * `parseKandeloDemoConfig` is a cast, so a required-field declaration would
  * let a consumer write `profile.runtime.features.includes(...)` and get a
  * TypeError with no type error to warn them.
@@ -260,15 +260,14 @@ export const MAX_REQUESTED_WORKERS = 64;
  * - `{ target }` — a NAME, not a command vector: dinit is already running
  *   the image's real init configuration (service files under
  *   /etc/dinit.d), and this only selects which dinit target to bring up.
- *   This is the shape every dinit-based service demo (nginx, nginx-php, the
- *   wordpress-* family) uses — they all happen to share one launcher
- *   (`dinit --container <target>`).
+ *   This is the shape the dinit-based WordPress and LAMP images use — they
+ *   share one launcher (`dinit --container <target>`).
  * - `{ program, args, cwd?, uid, gid }` — exec a program from the image
  *   directly as pid 1, no service manager involved. Booting a program
  *   directly as init is a legitimate POSIX shape; not every machine needs or
- *   wants a service manager (see images/vfs/products/browser-ruby-todo.toml,
- *   which deliberately excludes dinit to stay lean for one long-running
- *   process). `program` must be an absolute, normalized path — validated the
+ *   wants a service manager, and the image families boot the
+ *   `/sbin/kandelo-init` shell script, which starts dinit itself.
+ *   `program` must be an absolute, normalized path — validated the
  *   same way as `init.cwd` — but this does NOT weaken the "boot
  *   identity is never URL-carried" trust rule: the path names a program that
  *   must already exist inside the image, which is exactly as image-owned as
