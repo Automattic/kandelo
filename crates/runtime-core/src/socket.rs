@@ -1263,7 +1263,9 @@ impl SocketEndpoint {
             }
             if let Some(index) = socket.recv_buf_idx {
                 if let Some(pipe) = pipes.get_mut(index) {
-                    if tcp && !abortive && !socket.shut_rd {
+                    // A read shutdown didn't end the connection for the
+                    // peer, so closing afterwards is still orderly.
+                    if tcp && !abortive {
                         pipe.close_read_end_orderly();
                     } else {
                         pipe.close_read_end();
