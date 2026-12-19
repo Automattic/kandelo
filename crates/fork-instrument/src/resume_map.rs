@@ -80,13 +80,19 @@ impl Recorder {
     }
     /// Make the offsets absolute in `module`, the bytes the bodies were
     /// placed in (possibly with sections added around the Code section).
-    pub fn finish(self, module: &[u8]) -> Result<Option<ResumeMap>> {
+    /// `accessors` are the final indices of the program's memory accessors.
+    pub fn finish(
+        self,
+        module: &[u8],
+        accessors: Option<[u32; abi::WPK_FORK_RESUME_MAP_ACCESSORS]>,
+    ) -> Result<Option<ResumeMap>> {
         ensure!(self.pending.is_none(), "unplaced resume record");
         if self.entries.is_empty() {
             return Ok(None);
         }
         let base = crate::debug_info::code_offset(module)?;
         let mut map = ResumeMap {
+            accessors: accessors.context("on-demand output has no memory accessors")?,
             entries: self.entries,
         };
         map.translate(|offset| base + offset);
@@ -97,6 +103,8 @@ impl Recorder {
 /// Every on-demand activation of one module, with module offsets.
 #[derive(Clone, Debug)]
 pub struct ResumeMap {
+    /// Final function indices of the memory accessors, in header order.
+    pub accessors: [u32; abi::WPK_FORK_RESUME_MAP_ACCESSORS],
     pub entries: Vec<Entry>,
 }
 
@@ -133,6 +141,9 @@ impl ResumeMap {
         out.extend_from_slice(&abi::WPK_FORK_RESUME_MAP_MAGIC);
         out.extend_from_slice(&abi::WPK_FORK_RESUME_MAP_VERSION.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
+        for accessor in self.accessors {
+            accessor.encode(&mut out);
+        }
         let count = |n: usize| u32::try_from(n).context("resume map count overflow");
         count(entries.len())?.encode(&mut out);
         let mut next_ordinal = 0;

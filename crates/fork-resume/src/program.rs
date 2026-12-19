@@ -20,8 +20,8 @@ use anyhow::{Context, Result, bail, ensure};
 use wasm_posix_program_abi::abi;
 use wasmparser::{
     BinaryReader, Chunk, CompositeInnerType, FuncToValidate, FuncType, FuncValidator, FunctionBody,
-    GlobalType, MemoryType, Parser, Payload, TableType, TypeRef, Validator, ValidatorResources,
-    WasmFeatures,
+    GlobalType, MemoryType, Parser, Payload, TableType, TypeRef, ValType, Validator,
+    ValidatorResources, WasmFeatures,
 };
 
 /// Where the generator reads the program from.
@@ -70,6 +70,8 @@ pub struct Program {
     pub(crate) tags: Vec<u32>,
     /// The resume map's contents.
     map: Vec<u8>,
+    /// The program's memory accessors, which generated code calls.
+    pub(crate) accessors: crate::map::Accessors,
     /// Each activation, in ordinal order.
     entries: Vec<Entry>,
 }
@@ -123,6 +125,7 @@ impl Program {
             memories: Vec::new(),
             tags: Vec::new(),
             map: Vec::new(),
+            accessors: Default::default(),
             entries: Vec::new(),
         };
         // The engine validated the program when it compiled it. The
@@ -230,7 +233,7 @@ impl Program {
 
         let mut entries = Vec::new();
         let code_length = program.code.len();
-        map::decode_each(resume_map, |activation, offset, base| {
+        let accessors = map::decode_each(resume_map, |activation, offset, base| {
             ensure!(
                 (program.imported_functions as usize..program.functions.len())
                     .contains(&(activation.function as usize)),
@@ -264,6 +267,22 @@ impl Program {
             });
             Ok(())
         })?;
+        // Each accessor must have the signature its position names, because
+        // generated code calls it without seeing its body.
+        let i = ValType::I32;
+        let expected: [(&[ValType], &[ValType]); abi::WPK_FORK_RESUME_MAP_ACCESSORS] = [
+            (&[i], &[i]),
+            (&[i], &[ValType::I64]),
+            (&[i, i, i], &[]),
+        ];
+        for (&accessor, (params, results)) in accessors.iter().zip(expected) {
+            let ty = program.function_type(accessor)?;
+            ensure!(
+                ty.params() == params && ty.results() == results,
+                "resume map accessor {accessor} has the wrong signature"
+            );
+        }
+        program.accessors = accessors;
         program.entries = entries;
         program.map = resume_map.to_vec();
         Ok(program)

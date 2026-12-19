@@ -171,7 +171,17 @@ pub struct NativeRuntime {
     fixed_prefix: u32,
     cleanup: Option<u32>,
     combined: Option<super::combined::CombinedRuntime>,
+    /// On-demand output: the final indices of the memory accessors.
+    accessors: Option<[u32; RESUME_ACCESSORS as usize]>,
 }
+
+/// The public runtime controls, the first helper ordinals.
+pub const CONTROLS: u32 = 7;
+/// Memory accessors after the controls in on-demand output. Generated
+/// resume code calls them instead of addressing program memory itself, so
+/// a later rewrite of the program's accesses (shared-memory translation)
+/// rewrites them too.
+pub const RESUME_ACCESSORS: u32 = wasm_posix_program_abi::abi::WPK_FORK_RESUME_MAP_ACCESSORS as u32;
 
 fn add_type(
     types: &mut Vec<FuncType>,
@@ -491,6 +501,23 @@ impl NativeRuntime {
             "runtime helper function index overflow"
         );
         let mut runtime_functions = vec![pv, vv, pv, vv, pv, vv, vi];
+        // The memory accessors generated resume code calls, in the order of
+        // `WPK_FORK_RESUME_MAP_SECTION`'s header (load i32, load i64, copy).
+        // Memory32 only, as checked above.
+        let accessors = if on_demand {
+            let i = ValType::I32;
+            let mut add = |params: &[ValType], results: &[ValType]| {
+                add_type(&mut inputs.types, base, params, results, budget)
+            };
+            runtime_functions.extend([
+                add(&[i], &[i])?,
+                add(&[i], &[ValType::I64])?,
+                add(&[i, i, i], &[])?,
+            ]);
+            Some(core::array::from_fn(|k| helper + CONTROLS + k as u32))
+        } else {
+            None
+        };
         if inputs.combined.is_some() {
             ensure!(
                 local.is_none(),
@@ -796,7 +823,12 @@ impl NativeRuntime {
             fixed_prefix,
             cleanup,
             combined,
+            accessors,
         })
+    }
+    /// The memory accessors' final indices, in on-demand output.
+    pub fn resume_accessors(&self) -> Option<[u32; RESUME_ACCESSORS as usize]> {
+        self.accessors
     }
     /// Indices with the fork transport and codecs, for fork-only helpers
     /// (GC and exception codecs) that must not route through the mux.
@@ -875,7 +907,10 @@ impl NativeRuntime {
         self.fixed_prefix
     }
     pub fn emit_control(&self, helper: u32, limit: usize) -> Result<Function> {
-        if helper >= 7 {
+        if self.accessors.is_some() && (CONTROLS..CONTROLS + RESUME_ACCESSORS).contains(&helper) {
+            return self.emit_accessor(helper - CONTROLS);
+        }
+        if helper >= CONTROLS {
             let combined = self
                 .combined
                 .as_ref()
@@ -962,6 +997,36 @@ impl NativeRuntime {
             f.byte_len() <= limit,
             "runtime helper exceeds output budget"
         );
+        Ok(f)
+    }
+}
+
+impl NativeRuntime {
+    /// Accessor `k` in the resume map's order. Each is the plain access, so
+    /// it means what the same access in a source body means.
+    fn emit_accessor(&self, k: u32) -> Result<Function> {
+        let memory_index = self
+            .memory
+            .context("on-demand resume needs the program's memory")?;
+        let arg = |align| MemArg {
+            offset: 0,
+            align,
+            memory_index,
+        };
+        let mut f = Function::new([]);
+        let params = [1, 1, 3][k as usize];
+        for local in 0..params {
+            f.instruction(&Instruction::LocalGet(local));
+        }
+        f.instruction(&match k {
+            0 => Instruction::I32Load(arg(2)),
+            1 => Instruction::I64Load(arg(3)),
+            _ => Instruction::MemoryCopy {
+                src_mem: memory_index,
+                dst_mem: memory_index,
+            },
+        });
+        f.instruction(&Instruction::End);
         Ok(f)
     }
 }

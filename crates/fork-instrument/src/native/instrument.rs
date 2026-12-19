@@ -156,6 +156,7 @@ fn instrument_inner(
     )?;
     let debug_records = pipeline.take_debug();
     let resume_records = pipeline.take_resume();
+    let resume_accessors = pipeline.runtime().resume_accessors();
     drop(pipeline);
     let raw = raw.freeze()?;
     progress.note(format_args!("declare features"));
@@ -176,7 +177,7 @@ fn instrument_inner(
         .map(|records| records.finish(bytes.bytes(), debug.unwrap().0.section_bytes as u64))
         .transpose()?;
     let resume_map = resume_records
-        .map(|records| records.finish(bytes.bytes()))
+        .map(|records| records.finish(bytes.bytes(), resume_accessors))
         .transpose()?
         .flatten();
     progress.note(format_args!("complete"));

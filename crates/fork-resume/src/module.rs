@@ -84,9 +84,10 @@ fn allocate(map: &mut BTreeMap<u32, u32>, key: u32, base: u32) -> u32 {
 
 impl<'p> Imports<'p> {
     fn new(program: &'p Program) -> Self {
-        let mut memories = BTreeMap::new();
-        // Frame restore code addresses program memory 0 as memory 0.
-        memories.insert(0, 0);
+        // Frame restore code reaches memory through the program's
+        // accessors, so a memory is imported only for copied code that
+        // addresses one.
+        let memories = BTreeMap::new();
         Self {
             program,
             functions: BTreeMap::new(),

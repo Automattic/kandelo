@@ -181,6 +181,144 @@ fn value_type(byte: u8) -> Result<ValType> {
     })
 }
 
+/// Encode a resume map section's contents: the inverse of
+/// [`decode_each`]. `activations` must be in increasing ordinal order. A
+/// rewrite that moves a program's code (shared-memory translation) decodes
+/// the map, moves its offsets and indices, and encodes it again.
+pub fn encode(accessors: &Accessors, activations: &[Activation]) -> Result<Vec<u8>> {
+    let mut out = abi::WPK_FORK_RESUME_MAP_MAGIC.to_vec();
+    out.extend_from_slice(&abi::WPK_FORK_RESUME_MAP_VERSION.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    let mut write = Writer(&mut out);
+    for &accessor in accessors {
+        write.u32(accessor);
+    }
+    write.count(activations.len())?;
+    let mut next_ordinal = 0u32;
+    for activation in activations {
+        let gap = activation
+            .ordinal
+            .checked_sub(next_ordinal)
+            .context("resume map activations are not in ordinal order")?;
+        next_ordinal = activation.ordinal + 1;
+        let flags = activation.flags;
+        ensure!(
+            (flags & abi::WPK_FORK_RESUME_FLAG_SCRATCH != 0) == activation.scratch.is_some()
+                && (flags & abi::WPK_FORK_RESUME_FLAG_CATCH_SELECTOR != 0)
+                    == activation.selector.is_some()
+                && (flags & abi::WPK_FORK_RESUME_FLAG_REFERENCES != 0)
+                    == activation.references.is_some(),
+            "resume map entry flags do not match its contents"
+        );
+        write.u32(gap);
+        write.u32(activation.function);
+        write.u32(activation.body[0]);
+        write.u32(activation.body[1]);
+        write.u32(activation.payload_size);
+        write.u32(flags);
+        if let Some(scratch) = activation.scratch {
+            write.u32(scratch.base);
+            write.u32(scratch.offset);
+            write.u32(scratch.bytes);
+        }
+        write.count(activation.fields.len())?;
+        write.count(activation.calls.len())?;
+        write.count(activation.regions.len())?;
+        write.count(activation.catch_arms.len())?;
+        if let Some(slot) = activation.selector {
+            write.field(&Field {
+                slot,
+                ty: ValType::I32,
+                offset: 8,
+            })?;
+        }
+        if let Some(references) = &activation.references {
+            write.u32(references.vector_get);
+        }
+        for field in &activation.fields {
+            write.field(field)?;
+        }
+        for &[restore, start, end] in &activation.calls {
+            ensure!(
+                restore <= start && start < end,
+                "resume map call offsets are out of order"
+            );
+            write.u32(restore);
+            write.u32(start - restore);
+            write.u32(end - start);
+        }
+        for &[restore, enter] in &activation.regions {
+            ensure!(restore <= enter, "resume map region offsets are out of order");
+            write.u32(restore);
+            write.u32(enter - restore);
+        }
+        if let Some(references) = &activation.references {
+            ensure!(
+                references.calls.len() == activation.calls.len(),
+                "reference landings do not match the calls"
+            );
+            for landing in &references.calls {
+                write.count(landing.slots.len())?;
+                write.count(landing.nulls.len())?;
+                for &(local, decoder) in &landing.slots {
+                    write.u32(local);
+                    write.u32(decoder);
+                }
+                for &local in &landing.nulls {
+                    write.u32(local);
+                }
+            }
+        }
+        for arm in &activation.catch_arms {
+            write.u32(arm.selector);
+            write.count(arm.fields.len())?;
+            for field in &arm.fields {
+                write.field(field)?;
+            }
+        }
+    }
+    Ok(out)
+}
+
+struct Writer<'a>(&'a mut Vec<u8>);
+
+impl Writer<'_> {
+    /// An unsigned LEB128 u32.
+    fn u32(&mut self, mut value: u32) {
+        loop {
+            let byte = (value & 0x7f) as u8;
+            value >>= 7;
+            if value == 0 {
+                self.0.push(byte);
+                return;
+            }
+            self.0.push(byte | 0x80);
+        }
+    }
+    fn count(&mut self, n: usize) -> Result<()> {
+        self.u32(u32::try_from(n).context("resume map count overflow")?);
+        Ok(())
+    }
+    fn field(&mut self, field: &Field) -> Result<()> {
+        let (slot, kind) = match field.slot {
+            Slot::Local(local) => (local, abi::WPK_FORK_RESUME_SLOT_LOCAL),
+            Slot::Scratch(offset) => (offset, abi::WPK_FORK_RESUME_SLOT_SCRATCH),
+        };
+        self.u32(slot);
+        self.0.push(match field.ty {
+            ValType::I32 => 0x7f,
+            ValType::I64 => 0x7e,
+            ValType::F32 => 0x7d,
+            ValType::F64 => 0x7c,
+            ValType::V128 => 0x7b,
+            ValType::Ref(_) => bail!("reference field in scalar frame"),
+        });
+        self.0.push(kind);
+        self.u32(field.offset);
+        Ok(())
+    }
+}
+
 /// Decode a resume map section's contents, in increasing ordinal order,
 /// which the format's ordinal gaps encode.
 #[cfg(test)]
@@ -193,14 +331,18 @@ pub fn decode(data: &[u8]) -> Result<Vec<Activation>> {
     Ok(activations)
 }
 
+/// The function indices of the program's memory accessors, in the order
+/// of the map's header: load i32, load i64, copy.
+pub type Accessors = [u32; abi::WPK_FORK_RESUME_MAP_ACCESSORS];
+
 /// Decode and check every entry of a resume map section's contents, in
-/// increasing ordinal order. `visit` gets each entry with its offset in
-/// `data` and the ordinal its gap counts from, which [`decode_at`] takes to
-/// decode it again.
+/// increasing ordinal order, and return the accessors. `visit` gets each
+/// entry with its offset in `data` and the ordinal its gap counts from,
+/// which [`decode_at`] takes to decode it again.
 pub fn decode_each(
     data: &[u8],
     mut visit: impl FnMut(Activation, usize, u32) -> Result<()>,
-) -> Result<()> {
+) -> Result<Accessors> {
     let mut reader = Reader { data, at: 0 };
     ensure!(
         reader.bytes(4)? == abi::WPK_FORK_RESUME_MAP_MAGIC,
@@ -213,6 +355,10 @@ pub fn decode_each(
         abi::WPK_FORK_RESUME_MAP_VERSION
     );
     ensure!(reader.u16()? == 0, "resume map has unknown flags");
+    let mut accessors = [0; abi::WPK_FORK_RESUME_MAP_ACCESSORS];
+    for accessor in &mut accessors {
+        *accessor = reader.u32()?;
+    }
     let count = reader.count(MIN_ENTRY)?;
     let mut next_ordinal = 0u32;
     for _ in 0..count {
@@ -226,7 +372,7 @@ pub fn decode_each(
         visit(activation, offset, base)?;
     }
     ensure!(reader.at == data.len(), "resume map has trailing bytes");
-    Ok(())
+    Ok(accessors)
 }
 
 /// Decode the entry at `offset` in a resume map section's contents, whose
@@ -362,6 +508,7 @@ mod tests {
         let mut data = abi::WPK_FORK_RESUME_MAP_MAGIC.to_vec();
         data.extend_from_slice(&abi::WPK_FORK_RESUME_MAP_VERSION.to_le_bytes());
         data.extend_from_slice(&[0, 0]);
+        data.extend_from_slice(&[1, 2, 3]); // accessors
         data.extend_from_slice(rest);
         data
     }
@@ -392,6 +539,58 @@ mod tests {
         assert_eq!(activations[1].body, [40, 9]);
         assert_eq!(activations[1].calls, [[128, 131, 133]]);
         assert_eq!(activations[1].regions, [[10, 14]]);
+        // Encoding is the inverse.
+        assert_eq!(encode(&[1, 2, 3], &activations).unwrap(), header(&rest));
+    }
+
+    #[test]
+    fn encodes_every_record_kind() {
+        let field = |slot, ty, offset| Field { slot, ty, offset };
+        let activation = Activation {
+            ordinal: 4,
+            function: 9,
+            body: [300, 70],
+            payload_size: 64,
+            flags: abi::WPK_FORK_RESUME_FLAG_KNOWN_MASK,
+            scratch: Some(Scratch {
+                base: 2,
+                offset: 40,
+                bytes: 16,
+            }),
+            selector: Some(Slot::Scratch(4)),
+            fields: vec![
+                field(Slot::Local(0), ValType::I64, 16),
+                field(Slot::Local(1), ValType::V128, 24),
+            ],
+            calls: vec![[5, 9, 12], [20, 20, 25]],
+            regions: vec![[1, 3]],
+            catch_arms: vec![CatchArm {
+                selector: 1,
+                fields: vec![field(Slot::Scratch(8), ValType::F32, 12)],
+            }],
+            references: Some(References {
+                vector_get: 7,
+                calls: vec![
+                    ReferenceLanding {
+                        slots: vec![(3, 11)],
+                        nulls: vec![],
+                    },
+                    ReferenceLanding {
+                        slots: vec![],
+                        nulls: vec![3],
+                    },
+                ],
+            }),
+        };
+        let data = encode(&[200, 201, 202], core::slice::from_ref(&activation)).unwrap();
+        let mut decoded = Vec::new();
+        let accessors = decode_each(&data, |activation, _, _| {
+            decoded.push(activation);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(accessors, [200, 201, 202]);
+        assert_eq!(decoded, [activation]);
     }
 
     #[test]

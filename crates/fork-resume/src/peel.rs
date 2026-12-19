@@ -25,7 +25,7 @@ use alloc::{
     vec::Vec,
 };
 use anyhow::{Context, Result, bail, ensure};
-use wasm_encoder::{Instruction, MemArg, reencode::Reencode};
+use wasm_encoder::{Instruction, reencode::Reencode};
 use wasmparser::{BlockType, FrameKind, FunctionBody, Operator, ValType};
 
 /// The generated module's cursor global: the address of the next frame's
@@ -374,9 +374,16 @@ pub(crate) fn continuation<'p, 'a>(
     // rather than kept in a local: a local would enlarge every frame of the
     // resumed stack, while the loads run once per frame.
     let mut prologue: Vec<Instruction<'a>> = Vec::new();
+    let mut access = [0; 3];
+    for (slot, &accessor) in access.iter_mut().zip(&program.accessors) {
+        *slot = imports
+            .function_index(accessor)
+            .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+    }
     let frame_io = Restore {
         locals: &locals,
         scratch: activation.scratch.map(|scratch| scratch.base),
+        access,
     };
     for field in activation.fields.iter().filter(|field| wanted(field)) {
         frame_io.field(&mut prologue, field)?;
@@ -386,17 +393,7 @@ pub(crate) fn continuation<'p, 'a>(
             locals.get(scratch.base as usize) == Some(&ValType::I32),
             "scratch base is not an i32 local"
         );
-        prologue.push(Instruction::LocalGet(scratch.base));
-        prologue.extend(PAYLOAD);
-        prologue.extend([
-            Instruction::I32Const(scratch.offset as i32),
-            Instruction::I32Add,
-            Instruction::I32Const(scratch.bytes as i32),
-            Instruction::MemoryCopy {
-                src_mem: 0,
-                dst_mem: 0,
-            },
-        ]);
+        frame_io.copy(&mut prologue, scratch.base, 0, scratch.offset, scratch.bytes);
     }
     if let Some(selector) = activation.selector {
         let field = Field {
@@ -447,9 +444,8 @@ pub(crate) fn continuation<'p, 'a>(
             let decoder = imports
                 .function_index(decoder)
                 .map_err(|error| anyhow::anyhow!("{error:?}"))?;
-            prologue.extend(PAYLOAD);
+            frame_io.load(&mut prologue, &frame_io.payload(), 12, ValType::I32)?;
             prologue.extend([
-                Instruction::I32Load(memarg(12, 2)),
                 Instruction::I32Const(i32::try_from(position)?),
                 Instruction::Call(vector_get),
                 Instruction::Call(decoder),
@@ -685,25 +681,84 @@ fn pure(op: &Operator<'_>) -> bool {
     )
 }
 
-/// Push this frame's payload pointer: the frame array entry at the cursor,
-/// which the prologue advances only at its end.
-const PAYLOAD: [Instruction<'static>; 2] = [
-    Instruction::GlobalGet(CURSOR),
-    Instruction::I32Load(MemArg {
-        offset: 0,
-        align: 2,
-        memory_index: 0,
-    }),
-];
-
 /// Frame restore code: moves saved scalars from the payload to their slots.
+///
+/// It reaches program memory only through the program's memory accessors
+/// (`WPK_FORK_RESUME_MAP_SECTION`), never with its own loads, stores or
+/// copies. A program whose memory accesses are rewritten after
+/// instrumentation (shared-memory translation) has its accessors rewritten
+/// too, so this code addresses memory as the program's own code does.
+/// Addresses are summed with `i32.add` where a memarg offset would trap on
+/// overflow; the payload and scratch addresses come from frame storage and
+/// the program's own stack, so the sum does not wrap.
 struct Restore<'l> {
     locals: &'l [ValType],
     /// The local holding the scratch base, once restored.
     scratch: Option<u32>,
+    /// Generated-module indices of the load i32, load i64 and copy
+    /// accessors.
+    access: [u32; 3],
 }
 
 impl Restore<'_> {
+    /// This frame's payload pointer: the frame array entry at the cursor,
+    /// which the prologue advances only at its end.
+    fn payload(&self) -> [Instruction<'static>; 2] {
+        [Instruction::GlobalGet(CURSOR), Instruction::Call(self.access[0])]
+    }
+
+    /// Push `address + offset`.
+    fn address(out: &mut Vec<Instruction<'_>>, address: &[Instruction<'static>], offset: u32) {
+        out.extend_from_slice(address);
+        if offset != 0 {
+            out.push(Instruction::I32Const(offset as i32));
+            out.push(Instruction::I32Add);
+        }
+    }
+
+    /// Push the `ty` value at `address + offset`.
+    fn load(
+        &self,
+        out: &mut Vec<Instruction<'_>>,
+        address: &[Instruction<'static>],
+        offset: u32,
+        ty: ValType,
+    ) -> Result<()> {
+        let word = |out: &mut Vec<Instruction<'_>>, offset: u32, wide: bool| {
+            Self::address(out, address, offset);
+            out.push(Instruction::Call(self.access[usize::from(wide)]));
+        };
+        match ty {
+            ValType::I32 => word(out, offset, false),
+            ValType::I64 => word(out, offset, true),
+            ValType::F32 => {
+                word(out, offset, false);
+                out.push(Instruction::F32ReinterpretI32);
+            }
+            ValType::F64 => {
+                word(out, offset, true);
+                out.push(Instruction::F64ReinterpretI64);
+            }
+            ValType::V128 => {
+                word(out, offset, true);
+                out.push(Instruction::I64x2Splat);
+                word(out, offset.checked_add(8).context("payload offset overflow")?, true);
+                out.push(Instruction::I64x2ReplaceLane(1));
+            }
+            ValType::Ref(_) => bail!("reference field in scalar frame"),
+        }
+        Ok(())
+    }
+
+    /// Copy `bytes` from payload offset `from` to `offset` past the address
+    /// in local `base`.
+    fn copy(&self, out: &mut Vec<Instruction<'_>>, base: u32, offset: u32, from: u32, bytes: u32) {
+        Self::address(out, &[Instruction::LocalGet(base)], offset);
+        Self::address(out, &self.payload(), from);
+        out.push(Instruction::I32Const(bytes as i32));
+        out.push(Instruction::Call(self.access[2]));
+    }
+
     fn field(&self, out: &mut Vec<Instruction<'_>>, field: &Field) -> Result<()> {
         match field.slot {
             Slot::Local(local) => {
@@ -711,18 +766,15 @@ impl Restore<'_> {
                     self.locals.get(local as usize) == Some(&field.ty),
                     "resume map field does not match its local"
                 );
-                out.extend(PAYLOAD);
-                out.push(load(field.ty, u64::from(field.offset))?);
+                self.load(out, &self.payload(), field.offset, field.ty)?;
                 out.push(Instruction::LocalSet(local));
             }
             Slot::Scratch(offset) => {
                 let base = self
                     .scratch
                     .context("scratch slot without scratch storage")?;
-                out.push(Instruction::LocalGet(base));
-                out.extend(PAYLOAD);
-                out.push(load(field.ty, u64::from(field.offset))?);
-                out.push(store(field.ty, u64::from(offset))?);
+                // The value's bytes go back unchanged, whatever its type.
+                self.copy(out, base, offset, field.offset, width(field.ty));
             }
         }
         Ok(())
@@ -741,43 +793,10 @@ impl Restore<'_> {
                 let base = self
                     .scratch
                     .context("scratch slot without scratch storage")?;
-                out.push(Instruction::LocalGet(base));
-                out.push(load(ty, u64::from(offset))?);
+                self.load(out, &[Instruction::LocalGet(base)], offset, ty)?;
             }
         }
         Ok(())
-    }
-}
-
-fn load(ty: ValType, offset: u64) -> Result<Instruction<'static>> {
-    let arg = |ty| memarg(offset, width(ty).trailing_zeros());
-    Ok(match ty {
-        ValType::I32 => Instruction::I32Load(arg(ty)),
-        ValType::I64 => Instruction::I64Load(arg(ty)),
-        ValType::F32 => Instruction::F32Load(arg(ty)),
-        ValType::F64 => Instruction::F64Load(arg(ty)),
-        ValType::V128 => Instruction::V128Load(arg(ty)),
-        ValType::Ref(_) => bail!("reference field in scalar frame"),
-    })
-}
-
-fn store(ty: ValType, offset: u64) -> Result<Instruction<'static>> {
-    let arg = |ty| memarg(offset, width(ty).trailing_zeros());
-    Ok(match ty {
-        ValType::I32 => Instruction::I32Store(arg(ty)),
-        ValType::I64 => Instruction::I64Store(arg(ty)),
-        ValType::F32 => Instruction::F32Store(arg(ty)),
-        ValType::F64 => Instruction::F64Store(arg(ty)),
-        ValType::V128 => Instruction::V128Store(arg(ty)),
-        ValType::Ref(_) => bail!("reference field in scalar frame"),
-    })
-}
-
-fn memarg(offset: u64, align: u32) -> MemArg {
-    MemArg {
-        offset,
-        align,
-        memory_index: 0,
     }
 }
 

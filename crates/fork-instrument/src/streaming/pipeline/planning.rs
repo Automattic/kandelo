@@ -6,8 +6,9 @@ use anyhow::Context;
 use wasm_encoder::{EntityType, reencode::RoundtripReencoder};
 
 // NativeRuntime's seven public controls occupy the first helper ordinals.
-// Guest-local continuations append their own runtime helpers after them.
-const CONTROLS: u32 = 7;
+// Guest-local continuations append their own runtime helpers after them, and
+// on-demand output its memory accessors.
+use super::super::runtime::{CONTROLS, RESUME_ACCESSORS};
 
 pub(super) fn plan<'a>(
     scan: &Scan<'a>,
@@ -36,6 +37,8 @@ pub(super) fn plan<'a>(
     }
     let controls = if combined_source.is_some() {
         super::super::combined::HELPERS
+    } else if options.on_demand {
+        CONTROLS + RESUME_ACCESSORS
     } else {
         CONTROLS
     };

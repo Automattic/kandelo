@@ -722,8 +722,14 @@ pub mod abi {
     /// Where generated resume code re-enters each on-demand activation.
     ///
     /// Header: magic `KFRM`, version u16 LE, flags u16 LE (zero). Every
-    /// integer after it is an unsigned LEB128 u32. Then the entry count and
-    /// the entries in increasing ordinal order. Each entry holds the
+    /// integer after it is an unsigned LEB128 u32. Then the function indices
+    /// of the program's three memory accessors, in this order: load i32
+    /// `(address i32) -> i32`, load i64 `(address i32) -> i64` and copy
+    /// `(destination i32, source i32, length i32)`. Generated code
+    /// reaches program memory only through them and the bodies it copies, so
+    /// a later rewrite of the program's memory accesses (shared-memory
+    /// translation) applies to resume as well. Then the entry count and the
+    /// entries in increasing ordinal order. Each entry holds the
     /// ordinal's gap from the previous ordinal plus one (from zero for the
     /// first), the function index, where the function's body starts as an
     /// offset from the start of the Code section's contents (which begin
@@ -750,8 +756,10 @@ pub mod abi {
     /// `docs/plans/2026-12-18-on-demand-fork-resume-design.md`.
     pub const WPK_FORK_RESUME_MAP_SECTION: &str = "kandelo.wpk_fork.resume_map";
     pub const WPK_FORK_RESUME_MAP_MAGIC: [u8; 4] = *b"KFRM";
-    pub const WPK_FORK_RESUME_MAP_VERSION: u16 = 2;
+    pub const WPK_FORK_RESUME_MAP_VERSION: u16 = 3;
     pub const WPK_FORK_RESUME_MAP_HEADER_SIZE: usize = 8;
+    /// How many memory accessors follow the resume map's header.
+    pub const WPK_FORK_RESUME_MAP_ACCESSORS: usize = 3;
     pub const WPK_FORK_RESUME_SLOT_LOCAL: u8 = 0;
     pub const WPK_FORK_RESUME_SLOT_SCRATCH: u8 = 1;
     pub const WPK_FORK_RESUME_FLAG_CATCH_SELECTOR: u32 = 1 << 0;
