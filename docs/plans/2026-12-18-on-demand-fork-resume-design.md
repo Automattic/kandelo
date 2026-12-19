@@ -355,6 +355,157 @@ instance alive while its code is on a stack. A forking server's main loop
 lives in generated code after its first fork; its next fork unwinds those
 frames too, so nothing generated is pinned beyond the current stack.
 
+## Size and memory
+
+Measured 2026-12-19 from the same linked input, replay with its
+post-instrumentation `wasm-opt -Os` against on-demand (`zstd -19` for
+compressed sizes):
+
+| | Replay | On demand |
+|---|---|---|
+| bash code section | 1,753,745 | 1,399,546 (-20%) |
+| bash file, compressed | 628,231 | 675,973 (+7.6%) |
+| CPython code section | 9,230,802 | 7,084,460 (-23%) |
+| CPython file, compressed | 3,095,070 | 3,158,948 (+2.1%) |
+
+On-demand halves the code instrumentation adds (bash 697 KB to 343 KB,
+CPython 4.48 MB to 2.33 MB). The resume map (78 KB and 386 KB compressed)
+compresses about half as well as code and cancels the saving; on-demand
+output also cannot run the post-optimizer, keeps the name section, and
+carries a table of every function. Compiling is cheaper: an eager
+optimizing compile takes 28% (bash) and 13% (CPython) less time on V8 and
+up to about 70 MiB less memory. Compiled code and program bytes are shared
+per program, not per process, so those savings do not multiply with forks.
+What does: each instance's tables, and the generator each resumed process
+loads.
+
+Run time, measured 2026-12-19 with `xtask perf-program` on the partial
+`shell` image (a resident copy for the browsers, whose benchmark page
+sets no lazy-file base), 10 rounds on Node and 6 per browser, medians,
+on-demand time over shipped replay time:
+
+| Workload | Node | Chromium | Firefox | WebKit |
+|---|---|---|---|---|
+| CPython loop | 0.61 | 0.30 | 0.27 | 0.34 |
+| CPython recursive fib | 0.85 | 0.54 | 0.57 | 0.65 |
+| CPython objects | 0.74 | 0.47 | 0.64 | 0.59 |
+| CPython loop after one fork | 0.45 | 0.34 | 0.42 | 0.43 |
+| CPython startup | 0.90 | 0.88 | 0.90 | 0.95 |
+| bash arithmetic loop | 0.82 | 0.75 | 0.84 | 0.87 |
+| bash function calls | 0.91 | 0.87 | 1.16 | — |
+| CPython one fork | 1.05 | 1.21 | 1.21 | 1.23 |
+| CPython eight forks | 1.17 | 1.21 | 0.82 | 1.17 |
+| bash one subshell | 1.02 | 1.21 | 1.15 | 1.25 |
+| bash 16 subshells | 1.10 | 1.06 | 1.01 | 1.07 |
+
+Code runs much faster on demand, after a fork as before one. Forks cost
+more: the first, which misses the cache and loads the generator, by 20 to
+80 ms in the browsers, and each later one by about 2 to 5 ms (14 ms for
+CPython on Node). That per-fork cost is not yet explained. Firefox's bash
+function-call run takes 8 to 9 s in every variant, and WebKit's shipped
+replay bash crashed on it, so neither ratio says much.
+
+The aim is that a running program holds no bytes it does not use. The
+work, in order:
+
+1. Read the largest frame payload from a small header instead of copying
+   the whole map out of the module. Today each process copies it once to
+   read four bytes, and the generator's sizing copies it again for its
+   length. Drop the replay catalog tables and sections from on-demand output
+   if nothing on the on-demand path reads them; every instance holds them
+   (bash 1,933 and 2,519 slots, CPython 7,903 and 9,282).
+2. A new map version: call and region offsets relative to the previous
+   one, and no function-body offsets, which the Code section gives (35%
+   and 39% smaller compressed). Limit `__wpk_fork_resume_functions` to the
+   functions generated code can call (6,295 and 21,364 slots per instance
+   today).
+3. The map leaves installed programs. Every build embeds it, so a program
+   runs from a build directory, as a copy or as another user, with no
+   option to choose. The package installer splits it out as its last step,
+   after instrumentation and grouped translation, as packaging tools move
+   debug information to `/usr/lib/debug`. The program keeps a small
+   reference section with the map's absolute path, full SHA-256, length and
+   largest payload, and carries either the map or the reference, never
+   both. The map goes to
+   `/usr/lib/kandelo/fork-resume/<package>/<program>.<sha256-16>.map`:
+   the owning package and the output name for people, and the first 16 hex
+   digits of the map's own hash, so `sha256sum` matches the name. It ships
+   in the same lazy archive as its program, so running the program never
+   needs another request. The kernel opens exactly the recorded path,
+   verifies it, and refuses the program at exec when the map is missing or
+   does not match. A user's own installed program keeps its map embedded.
+   The name section moves the same way, to the detached-debug location, so
+   stack traces keep names.
+4. One generator per kernel in its own Worker, not one per resumed
+   process. A Worker that misses its cache waits on a shared channel, as
+   for a syscall; the generator reads the program and its map through the
+   kernel and returns module bytes, which also fill the kernel's module
+   cache directly. Processes then no longer keep program bytes, and the
+   per-Worker caches can shrink. Generator memory becomes evicting program
+   indexes inside the one generator. Proposed in detail below, for review.
+
+### Shared generator (proposed, not built)
+
+Today every process Worker that misses its module cache loads its own
+generator: a private memory declared at 64 MiB plus four bytes per map
+byte, which the Worker keeps for its life, and an index of each program it
+has generated for. A kernel running a shell and its children can hold one
+per process. The proposal is one generator per kernel.
+
+- **Where.** A dedicated generator Worker that the kernel worker entry
+  starts on the first on-demand cache miss, so a kernel whose programs
+  never fork pays nothing. Not the kernel worker itself: generation is
+  synchronous, so every process's syscalls would wait behind it (its time
+  per stack is to be measured). The
+  native host calls the crate directly and needs no Worker.
+- **Programs by content.** The generator holds programs keyed by the
+  SHA-256 of their exact bytes, which also becomes the program identity in
+  stack shapes. A side module's shape is then the same in every process,
+  so modules for stacks that cross a library can be shared, which today's
+  per-activation keys prevent. Main programs arrive as the kernel's shared
+  program images (#2109). Side-module bytes are private to the process
+  today; the process posts them to the generator when it loads the library
+  (an ordinary message, sent before any fork needs them), or the kernel
+  shares library images the way it shares programs. A thread Worker names
+  the original program, so the thread variant's moved offsets (D15) stop
+  mattering.
+- **The request.** Each process and thread Worker gets a small request
+  buffer at launch, shared with the generator. On a miss it writes the
+  stack's sites (program content key, activation ordinal, call ordinal)
+  and the doorbell, then waits with `Atomics.wait`, as for a syscall. The
+  generator waits on the doorbell with `Atomics.waitAsync`, so it still
+  receives messages, serves requests in order, and returns the module
+  bytes through a fixed window, in chunks for a large module, so no buffer
+  needs a large declared maximum (JavaScriptCore charges declared maxima).
+  The process compiles the bytes, as now, and caches the module by shape.
+- **Caches.** The generator keeps recently generated bytes by shape, so a
+  fork child that misses gets its parent's module without generating
+  again, and it compiles each new module once and posts it to the kernel
+  worker, which seeds later launches as today. The `fork_resume_module`
+  report from process Workers and its race with the fork go away. The
+  per-Worker caches can shrink.
+- **Memory.** One generator memory per kernel, sized from the programs it
+  holds and capped. When the next program does not fit under the cap, it
+  drops the least recently used program indexes and starts a new instance
+  for the rest, as the per-process generator already does when it grows.
+  `runtime-memory-profile.ts` budgets one generator per kernel instead of
+  one per resumed process. Processes stop keeping program bytes for the
+  generator.
+- **Failure.** A generator trap or a refused program comes back as an
+  error naming the program and what failed, and the waiting process fails
+  its resume loudly, as today. If the generator Worker dies, every waiting
+  request fails and the kernel starts a new one at the next miss.
+- **Contract.** Policy stays in the Rust generator; the TypeScript in
+  both hosts only carries requests and bytes. The request and response
+  layout is a kernel-host contract in `crates/shared`, behind a host
+  adapter version.
+
+The generator runs in its own Worker, not in the kernel worker: generating
+a resume must never block another process's syscalls (decided
+2026-12-19). Still open for review: how side-module bytes reach the
+generator, the memory cap, and generation time and fork latency on a
+miss.
+
 ## ABI
 
 On-demand resume ships first as a program extension, beside replay
@@ -427,11 +578,8 @@ mode switch.
 
 ## Risks and open questions
 
-- The resume map is still about a fifth of the compressed code. For
-  CPython, fields are 38% of it, calls 33% and regions 20%.
-  Delta-encoding field payload offsets, merging the type and slot-kind
-  bytes, and storing call offsets relative to the previous call would
-  shrink it further if download size shows it.
+- The resume map is the largest on-demand overhead after code; see
+  [Size and memory](#size-and-memory) for its composition and the plan.
 - Each generated module repeats the program's whole type section; trim it
   to the types the continuations use if compile time shows it.
 - Per-call `try_table` landings are new; their steady-state cost must be
@@ -439,8 +587,9 @@ mode switch.
   on all engines, not yet measured).
 - Fiber switch cost for Ruby and D moves from in-instance replay to a host
   import plus an instantiation; measure on a fiber benchmark before phase 5.
-- Dropping the post-instrumentation `wasm-opt` pass changes package sizes;
-  report the net change per package (expected a large net reduction).
+- Dropping the post-instrumentation `wasm-opt` pass changes package sizes.
+  Measured 2026-12-19, the compressed net is larger, not smaller
+  ([Size and memory](#size-and-memory)).
 - Generator memory: the generator reads the program through the host and
   keeps only an index of it, so its memory no longer grows with the
   program. What does grow is generation's working set, with the largest
@@ -452,10 +601,9 @@ mode switch.
   reports the trap with its memory use. WebKit charges a declared
   maximum at construction, so `host/src/runtime-memory-profile.ts`
   budgets it (`forkResumeGeneratorMaxPages`, one per live process that
-  has resumed). Open: the 64 MiB base is provisional, for both profiles,
-  and every resumed process keeps its generator; whether a constrained
-  host should drop it after each resume and index again at the next fork
-  is a measurement away.
+  has resumed). The 64 MiB base is provisional, for both profiles. One
+  generator per kernel replaces the per-process generators
+  ([Size and memory](#size-and-memory), step 4).
 - Engine stack depth. A resumed stack runs as generated continuations, not
   the program's own frames, so the depth an engine can resume changes.
   Measured 2026-12-18 in the browser host with a recursive function that
