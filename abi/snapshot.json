@@ -2597,7 +2597,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 64,
+      "required_host_adapter_version": 65,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2865,7 +2865,7 @@
       "kernel_wait_next_timeout_ns"
     ],
     "required_worker_features": 7,
-    "version": 64,
+    "version": 65,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4143,6 +4143,12 @@
       "kind": "global",
       "mutable": false,
       "name": "KANDELO_DIRECT_BOOT",
+      "type": "i32"
+    },
+    {
+      "kind": "global",
+      "mutable": false,
+      "name": "KANDELO_DIRECT_OBSERVER_STACK",
       "type": "i32"
     },
     {
@@ -6370,6 +6376,12 @@
       "module": "env",
       "name": "host_group_memory_write",
       "signature": "(i64,i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "module": "env",
+      "name": "host_heap_safepoint",
+      "signature": "() -> (i64)"
     },
     {
       "kind": "func",

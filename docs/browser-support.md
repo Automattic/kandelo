@@ -4962,6 +4962,11 @@ safepoints, so on Chromium, Firefox, and Node the host answers the first
 timeout with an unbounded wait and the process waits exactly as before. The
 host import lives in `host/src/heap-safepoint.ts`; the bounded waits are in
 `crates/syscall-submit` and, for wasm64, `libc/glue/channel_syscall.c`.
+A syscall the in-thread kernel runs in the process's own Worker (see
+[the in-thread kernel](in-thread-kernel.md)) can also sleep: a pipe
+read with no data, a futex wait, or a wait for the kernel lock. Those waits
+are inside the kernel instance, and they are bounded the same way, through
+the kernel import `host_heap_safepoint`.
 
 The cost on JavaScriptCore is one wakeup per blocked thread per 100 ms. A
 standalone reproduction (24 workers that start a collection and then block)

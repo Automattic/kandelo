@@ -2807,7 +2807,11 @@ pub mod abi {
     ///     decides SA_RESTART in the kernel. The host reports restart
     ///     suppression for a delivered signal to the kernel
     ///     (`kernel_signal_suppress_restart`).
-    pub const HOST_ADAPTER_VERSION: u32 = 64;
+    /// 65: the in-thread kernel's lock waits are bounded and import the
+    ///     host's heap safepoint (`host_heap_safepoint`), and the kernel
+    ///     Worker takes the kernel lock blocking: `kernel_direct_bkl_try_enter`
+    ///     is gone.
+    pub const HOST_ADAPTER_VERSION: u32 = 65;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;

@@ -73,6 +73,7 @@ import {
 import { DriCleanupFault } from "./dri/cleanup-fault.js";
 import { isKernelExportFailure } from "./kernel-entry-gate.js";
 import { DEFAULT_KERNEL_MAX_PAGES, detectPtrWidth, WASM_PAGE_SIZE } from "./constants";
+import { createHeapSafepointImport } from "./heap-safepoint";
 import {
   allocateKernelScratchRegion,
   checkedKernelExportPointer,
@@ -2036,6 +2037,10 @@ export class WasmPosixKernel {
             return this.#persistentWriteErrno("resolved-resource write", error);
           }
         },
+        // [RUNTIME-WORKAROUND: JSC-BLOCKED-WAIT-GC-STARVATION] The kernel
+        // lock's bounded waits (in-thread kernel) call this when a bound
+        // expires; it returns the next bound, or -1 on engines that need none.
+        host_heap_safepoint: createHeapSafepointImport(),
         host_kernel_wake: (events: number): void => {
           try { this.#kernelWake?.(events >>> 0); }
           catch (error) { console.error("Kernel wake handler failed", error); }
