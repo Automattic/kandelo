@@ -7,6 +7,7 @@ import { resolveBinary, tryResolveBinary } from "../../../host/src/binary-resolv
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { machineUrl } from "./support/kandelo-machine";
 import { runTerminalCommand } from "./support/terminal-command";
+import { startPersistentImageSource, type PersistentImageSource } from "./support/persistent-image-source";
 import { installPcmRetirementTrace } from "./support/pcm-retirement-trace";
 
 const shellImageReady = [
@@ -88,8 +89,10 @@ test("Kandelo shell-created files survive repeated OPFS reloads", async ({ playw
     launchOptions?: Record<string, unknown>;
     proxy?: Record<string, unknown>;
     extraHTTPHeaders?: Record<string, string>;
+    baseURL?: string;
   };
   const userDataDir = mkdtempSync(join(tmpdir(), "kandelo-persistent-shell-"));
+  let source: PersistentImageSource | undefined;
   try {
     const context = await playwright[browserName].launchPersistentContext(userDataDir, {
       channel: projectUse.channel,
@@ -104,13 +107,27 @@ test("Kandelo shell-created files survive repeated OPFS reloads", async ({ playw
       if (process.env.KANDELO_TRACE_PCM_RETIREMENT === "1") page.on("console", message => {
         if (message.text().startsWith("pcm-retirement-trace ")) console.log(browserName, message.text());
       });
-      const target = await machineUrl(page, "shell", {
+      const targetUrl = new URL(await machineUrl(page, "shell", {
         search: {
           experimentalPersistence: `shell-${crypto.randomUUID()}`,
           experimentalPersistenceMode: "resizable",
         },
-      });
-      await page.goto(target, { waitUntil: "domcontentloaded" });
+      }), projectUse.baseURL);
+      const originalImage = targetUrl.searchParams.get("vfs");
+      if (originalImage === null) throw new Error("shell machine URL has no image");
+      // Serve the app and its image from a test-owned origin, so the reloads
+      // below can refuse the image where every engine's request reaches it.
+      // Playwright routing cannot do that: the service worker's image fetch
+      // bypasses page routes (and every route outside Chromium), and in
+      // Chromium enabling a route mid-test waits for each attached Worker to
+      // answer a DevTools command, which a guest process Worker blocked in
+      // Atomics.wait for a syscall never does.
+      const imageUrl = new URL(originalImage, targetUrl);
+      expect(imageUrl.origin).toBe(targetUrl.origin);
+      const imageSource = source = await startPersistentImageSource(imageUrl.href, projectUse.extraHTTPHeaders);
+      const target = new URL(`${targetUrl.pathname}${targetUrl.search}${targetUrl.hash}`, new URL(imageSource.url).origin);
+      target.searchParams.set("vfs", imageSource.url);
+      await page.goto(target.href, { waitUntil: "domcontentloaded" });
       await waitForShell(page);
       await runTerminalCommand(page, readFileSync(join(import.meta.dirname,
         "../../../host/test/fixtures/df-filesystems.sh"), "utf8"), "DF_FILESYSTEMS_OK");
@@ -128,9 +145,8 @@ test "$free_after" -lt "$free_before"
 printf 'PERSIST_CREATED\\n'`,
         "PERSIST_CREATED");
 
-      const imageUrl = new URL(target, page.url()).searchParams.get("vfs");
-      if (imageUrl === null) throw new Error("shell machine URL has no image");
-      await page.route(imageUrl, (route) => route.abort("failed"));
+      expect(imageSource.observations()).toEqual({ imageRequests: 1, refusedImageRequests: 0 });
+      imageSource.disableImage();
       await page.reload({ waitUntil: "domcontentloaded" });
       await waitForShell(page);
       await runTerminalCommand(page, readFileSync(join(import.meta.dirname,
@@ -147,10 +163,12 @@ printf 'PERSIST_CREATED\\n'`,
       await runTerminalCommand(page,
         "set -eu; mapfile -t lines < /home/projects/persist-check/note; test \"${lines[0]}:${lines[1]}\" = one:two; printf 'PERSIST_RELOADED_AGAIN\\n'",
         "PERSIST_RELOADED_AGAIN");
+      expect(imageSource.observations()).toEqual({ imageRequests: 1, refusedImageRequests: 0 });
     } finally {
       await context.close();
     }
   } finally {
+    await source?.close();
     rmSync(userDataDir, { recursive: true, force: true });
   }
 });

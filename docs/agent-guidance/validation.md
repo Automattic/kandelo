@@ -126,6 +126,18 @@ header values, credentials, and referrer policy; copies do not replay a
 test subclass's `append` calls. Preserve checks for dropped fields and
 the order of repeated values.
 
+Do not start or remove a Playwright route (`page.route`, `context.route`,
+`unroute`) while a guest is running. In Chromium, turning request
+interception on or off waits for every attached Worker to answer a
+DevTools command. A guest process Worker blocked in `Atomics.wait` for a
+syscall never answers, so the call never returns. Routes also miss the
+service worker's own fetches: Chromium page routes do, and so does every
+route in Firefox and WebKit. To make a computer's source image unavailable,
+serve the page through `startPersistentImageSource`
+(`apps/browser-demos/test/support/persistent-image-source.ts`) and call
+`disableImage()`. To check that something is not downloaded again, count
+it with a `request` listener on the browser context.
+
 ## Recorded failures and anomalies
 
 `tests/baselines/` keeps failure evidence, not test allowances. See its

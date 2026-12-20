@@ -9,6 +9,7 @@ import { gotoInPreview, machineAppPrefix, machineUrl, previewFrame } from "./sup
 import { runTerminalCommand } from "./support/terminal-command";
 import { persistentFailureInventory, planPersistentFailureCapture } from "./support/persistent-failure-inventory";
 import { capturePersistentServiceLogs } from "./support/persistent-service-diagnostics";
+import { startPersistentImageSource, type PersistentImageSource } from "./support/persistent-image-source";
 import { loginToWordPress } from "./support/wordpress-login";
 import { parseFilesystemMemory, validateFilesystemMemoryBounds } from "../../../host/test/fixtures/filesystem-memory";
 
@@ -154,8 +155,10 @@ test("MariaDB updates, media deletion and 32 MiB guest files survive source-free
     launchOptions?: Record<string, unknown>;
     proxy?: Record<string, unknown>;
     extraHTTPHeaders?: Record<string, string>;
+    baseURL?: string;
   };
   const userDataDir = mkdtempSync(join(tmpdir(), "kandelo-persistent-wordpress-workload-"));
+  let source: PersistentImageSource | undefined;
   try {
     const context = await playwright[browserName].launchPersistentContext(userDataDir, {
       acceptDownloads: true,
@@ -186,10 +189,25 @@ test("MariaDB updates, media deletion and 32 MiB guest files survive source-free
       page.on("pageerror", error => {
         if (diagnostics.length < 200) diagnostics.push(`pageerror: ${error.stack ?? error.message}`);
       });
-      const target = await machineUrl(page, "wordpress-mariadb", { search: {
+      const targetUrl = new URL(await machineUrl(page, "wordpress-mariadb", { search: {
         experimentalPersistence: `wordpress-workload-${crypto.randomUUID()}`,
         experimentalPersistenceMode: "resizable",
-      } });
+      } }), projectUse.baseURL);
+      const originalImage = targetUrl.searchParams.get("vfs");
+      if (!originalImage) throw new Error("WordPress machine URL has no image");
+      // Serve the app and its image from a test-owned origin, so the
+      // recovery passes can refuse the image where every engine's request
+      // reaches it. Playwright routing cannot do that: the service worker's
+      // image fetch bypasses page routes (and every route outside Chromium),
+      // and in Chromium enabling a route mid-test waits for each attached
+      // Worker to answer a DevTools command, which a guest process Worker
+      // blocked in Atomics.wait for a syscall never does.
+      const imageUrl = new URL(originalImage, targetUrl);
+      expect(imageUrl.origin).toBe(targetUrl.origin);
+      const imageSource = source = await startPersistentImageSource(imageUrl.href, projectUse.extraHTTPHeaders);
+      const targetOnSource = new URL(`${targetUrl.pathname}${targetUrl.search}${targetUrl.hash}`, new URL(imageSource.url).origin);
+      targetOnSource.searchParams.set("vfs", imageSource.url);
+      const target = targetOnSource.href;
       await testInfo.attach("persistent-computer-url", { body: target, contentType: "text/plain" });
       await page.goto(target, { waitUntil: "domcontentloaded" });
       const frame = previewFrame(page, machineTitle);
@@ -265,10 +283,8 @@ printf 'WORDPRESS_WORKLOAD_CREATED\n'`, "WORDPRESS_WORKLOAD_CREATED");
       };
       enterPhase("initial WordPress verification");
       await verifyApplication();
-      const imageUrl = new URL(target, page.url()).searchParams.get("vfs");
-      if (!imageUrl) throw new Error("WordPress machine URL has no image");
-      let sourceRequests = 0;
-      await page.route(imageUrl, route => { sourceRequests++; return route.abort("failed"); });
+      expect(imageSource.observations()).toEqual({ imageRequests: 1, refusedImageRequests: 0 });
+      imageSource.disableImage();
       const recoveries: Array<{ pass: number; applicationReadyMs: number; verifiedMs: number }> = [];
       for (let pass = 1; pass <= recoveryPasses; pass++) {
         const started = Date.now();
@@ -286,7 +302,7 @@ printf 'WORDPRESS_WORKLOAD_CREATED\n'`, "WORDPRESS_WORKLOAD_CREATED");
           body: JSON.stringify(recoveries.at(-1)), contentType: "application/json",
         });
       }
-      expect(sourceRequests).toBe(0);
+      expect(imageSource.observations()).toEqual({ imageRequests: 1, refusedImageRequests: 0 });
       enterPhase("complete");
     } catch (error) {
       await testInfo.attach("workload-phase", { body: phase, contentType: "text/plain" });
@@ -344,6 +360,7 @@ printf 'WORDPRESS_WORKLOAD_CREATED\n'`, "WORDPRESS_WORKLOAD_CREATED");
       }
     }
   } finally {
+    await source?.close();
     rmSync(userDataDir, { recursive: true, force: true });
   }
 });

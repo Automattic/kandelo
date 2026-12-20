@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "../playwright-test";
 import { gotoInPreview, machineAppPrefix, machineUrl, previewFrame } from "./support/kandelo-machine";
+import { startPersistentImageSource, type PersistentImageSource } from "./support/persistent-image-source";
 import { loginToWordPress } from "./support/wordpress-login";
 
 test("WordPress MariaDB media-library uploads survive refresh and oversized requests return 413", async ({ playwright, browserName }, testInfo) => {
@@ -13,8 +14,10 @@ test("WordPress MariaDB media-library uploads survive refresh and oversized requ
     launchOptions?: Record<string, unknown>;
     proxy?: Record<string, unknown>;
     extraHTTPHeaders?: Record<string, string>;
+    baseURL?: string;
   };
   const userDataDir = mkdtempSync(join(tmpdir(), "kandelo-media-upload-"));
+  let source: PersistentImageSource | undefined;
   try {
     const context = await playwright[browserName].launchPersistentContext(userDataDir, {
       channel: projectUse.channel,
@@ -41,13 +44,27 @@ test("WordPress MariaDB media-library uploads survive refresh and oversized requ
       page.on("pageerror", error => {
         if (diagnostics.length < 200) diagnostics.push(error.message.slice(0, 1000));
       });
-      const target = await machineUrl(page, "wordpress-mariadb", {
+      const targetUrl = new URL(await machineUrl(page, "wordpress-mariadb", {
         search: {
           experimentalPersistence: `media-upload-${crypto.randomUUID()}`,
           experimentalPersistenceMode: "resizable",
         },
-      });
-      await page.goto(target, { waitUntil: "domcontentloaded" });
+      }), projectUse.baseURL);
+      const originalImage = targetUrl.searchParams.get("vfs");
+      if (!originalImage) throw new Error("machine URL has no source image");
+      // Serve the app and its image from a test-owned origin, so the refresh
+      // below can refuse the image where every engine's request reaches it.
+      // Playwright routing cannot do that: the service worker's image fetch
+      // bypasses page routes (and every route outside Chromium), and in
+      // Chromium enabling a route mid-test waits for each attached Worker to
+      // answer a DevTools command, which a guest process Worker blocked in
+      // Atomics.wait for a syscall never does.
+      const imageUrl = new URL(originalImage, targetUrl);
+      expect(imageUrl.origin).toBe(targetUrl.origin);
+      const imageSource = source = await startPersistentImageSource(imageUrl.href, projectUse.extraHTTPHeaders);
+      const target = new URL(`${targetUrl.pathname}${targetUrl.search}${targetUrl.hash}`, new URL(imageSource.url).origin);
+      target.searchParams.set("vfs", imageSource.url);
+      await page.goto(target.href, { waitUntil: "domcontentloaded" });
       const frame = previewFrame(page, "WordPress MariaDB");
       await expect(frame.locator("body")).toContainText(/WordPress on Kandelo|Hello world/i, { timeout: 240_000 });
       const prefix = await machineAppPrefix(page, "WordPress MariaDB");
@@ -142,9 +159,8 @@ test("WordPress MariaDB media-library uploads survive refresh and oversized requ
         expect(pathname.startsWith(prefix)).toBe(true);
         uploaded.push({ path: pathname.slice(prefix.length), bytes });
       }
-      const imageUrl = new URL(target, page.url()).searchParams.get("vfs");
-      if (!imageUrl) throw new Error("machine URL has no source image");
-      await page.route(imageUrl, route => route.abort("failed"));
+      expect(imageSource.observations()).toEqual({ imageRequests: 1, refusedImageRequests: 0 });
+      imageSource.disableImage();
       await page.reload({ waitUntil: "domcontentloaded" });
       await expect(previewFrame(page, "WordPress MariaDB").locator("body")).toContainText(/WordPress on Kandelo|Hello world/i, { timeout: 240_000 });
       const restoredPrefix = await machineAppPrefix(page, "WordPress MariaDB");
@@ -157,10 +173,12 @@ test("WordPress MariaDB media-library uploads survive refresh and oversized requ
         expect(Buffer.from(actual.bytes).equals(Buffer.from(file.bytes))).toBe(true);
       }
       await page.screenshot({ path: testInfo.outputPath("persisted-media.png") });
+      expect(imageSource.observations()).toEqual({ imageRequests: 1, refusedImageRequests: 0 });
     } finally {
       await context.close();
     }
   } finally {
+    await source?.close();
     rmSync(userDataDir, { recursive: true, force: true });
   }
 });
