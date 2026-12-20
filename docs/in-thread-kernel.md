@@ -19,9 +19,10 @@ travels (see [The submit module](#the-submit-module)).
 The kernel side is `crates/kernel/src/wasm_api/direct.rs`,
 `crates/runtime-core/src/kernel_sync/` and `crates/runtime-core/src/sleepq.rs`;
 the submit module is `crates/syscall-submit`; the host side is
-`host/src/direct/`, `host/src/syscall-submit.ts` and the in-thread kernel
-parts of `host/src/kernel-worker.ts`, `host/src/kernel-entry-gate.ts` and
-`host/src/kernel.ts`.
+`host/src/direct/`, `host/src/syscall-submit.ts`, the Worker supervisor
+(`host/src/worker-supervisor.ts` and its adapter and entries) and the
+in-thread kernel parts of `host/src/kernel-worker.ts`,
+`host/src/kernel-entry-gate.ts` and `host/src/kernel.ts`.
 
 ## Request path
 
@@ -111,26 +112,30 @@ because the image reader (`host_image_read`) lives in the kernel Worker.
 One lock serializes every kernel entry from every instance: the kernel
 Worker's and each process Worker's (`KernelLock`, `kernel_sync/mod.rs`).
 
-- It is a three-state futex mutex (Drepper, "Futexes Are Tricky") with an
-  owner and a depth, so a thread may take it recursively.
-- A waiter spins (`DEFAULT_SPINS`, 2000 iterations) before sleeping on the
-  lock word with `memory.atomic.wait32`. Kernel critical sections are a few
-  microseconds, and no holder sleeps while holding the lock.
-- Releasing a contended lock wakes every sleeper, not one. The host also
-  waits on the lock word without taking the lock (the kernel Worker watches
-  it before terminating a Worker), and a single
-  wake that reached such an observer would leave the real sleepers asleep on
-  a free lock. Each woken sleeper marks the word contended again; one takes
-  the lock and the rest sleep.
-- Before such an observer waits, `kernel_direct_bkl_prepare_wait` marks a held
-  lock contended, so its release wakes the observer at once. A release of an
-  uncontended lock wakes no one, so an observer that only watched the word
-  would see the release at its own timeout (2 ms on the JavaScript hosts, now
-  only a backstop).
+- The lock word names its holder, as a priority-inheritance futex word does
+  (Linux `FUTEX_LOCK_PI`, the BSDs' `umtx` mutexes): 0 while free, otherwise
+  the holder's id with bit 31 (`WAITERS`) set once a thread may be asleep on
+  it. A Worker's id is its owner id (below), and the kernel Worker's is 1.
+  Taking the lock is one compare-exchange from 0 to the taker's id, so the
+  word names the holder from the instant it takes the lock until the swap
+  that releases it, and a host can always tell whether a Worker that went
+  away held it. A depth, read and written only by the holder, makes the lock
+  recursive.
+- A waiter spins (`DEFAULT_SPINS`, 2000 iterations) before it sets
+  `WAITERS` and sleeps on exactly the value it saw, with
+  `memory.atomic.wait32`. Kernel critical sections are a few microseconds,
+  and no holder sleeps while holding the lock.
+- A release changes the word from the holder's value to 0 and, when
+  `WAITERS` was set, wakes every sleeper, not one. The host also waits on the lock word without taking the
+  lock (the Worker supervisor watches it before terminating a Worker), and a
+  single wake that reached such an observer would leave the real sleepers
+  asleep on a free lock. Each woken sleeper that does not win marks the word
+  again and sleeps.
+- Before such an observer waits, `kernel_direct_bkl_prepare_wait` sets
+  `WAITERS` on a held word and returns the value to wait on, so the release
+  wakes the observer at once; it needs no timeout.
 - A thread that must block releases every level, sleeps on its wake word
   (below) and takes the lock back at the same depth.
-- `BKL_HOLDER` records which Worker (its owner id, below) holds the lock, so
-  the host can tell whether a Worker that went away held it.
 
 With the `lock-order` feature, every lock class records the order in which
 classes are taken, in the style of FreeBSD's `WITNESS` and Linux's `lockdep`,
@@ -159,8 +164,10 @@ stay non-resident, and it is as large as the kernel Worker's own stack.
 
 Each descriptor belongs to one Worker, named by the host with an owner id:
 the process Worker and each pthread Worker of a process generation (a pid and
-its process memory) has its own. `kernel_direct_release_owner` frees an
-owner's descriptors once the host has retired that Worker.
+its process memory) has its own, and each Worker has one descriptor. The
+owner id is also the thread's kernel lock identity, so ids run from 2 to
+2^31 - 1. `kernel_direct_release_owner` frees an owner's descriptor once the
+host has retired that Worker.
 
 ## Sleeping and wakeups
 
@@ -230,19 +237,29 @@ result to its channel.
 A thread that dies inside kernel code leaves kernel state half-updated, and
 the kernel cannot repair it. The rule is truthful failure, not recovery:
 
-- The lock has a poisoned flag. Once set, every acquisition, every waiter and
-  every reacquisition after a sleep traps instead of waiting forever.
+- Poisoning changes the lock word, for good, to a value no held word has
+  (`POISONED`, the waiters bit alone), then wakes every waiter. Every
+  acquisition, every waiter and every reacquisition after a sleep then traps
+  instead of waiting forever, and a release never clears it (releases are
+  compare-exchanges). Changing the word matters: a waiter that marked the
+  word and was about to sleep on the value it saw finds a different value
+  and returns, where a poison that only set a flag could slip its wake in
+  before that sleep (the loom model found this in the earlier lock). The
+  lock keeps naming the holder that died (`kernel_direct_lock_holder`).
 - A trap in a direct call unwinds into the process Worker with the lock held.
   `kernel_direct_poison_if_held` poisons the lock if this thread holds it; an
   instance that has not attached never mistakes the kernel Worker's lock
-  ownership for its own. A trap while attaching poisons as the boot owner.
-- `kernel_direct_poison_if_holder` poisons the lock if a given Worker
-  generation holds it. It touches only the lock's atomics, so the host can call
-  it without taking the lock after a Worker is gone.
-- A Worker that dies between taking the lock and recording itself in
-  `BKL_HOLDER` (a few instructions) is not detected.
+  ownership for its own. A trap while attaching poisons too: the attaching
+  instance holds the lock under its own owner id, which the boot area
+  records while it attaches.
+- `kernel_direct_poison_if_holder` poisons the lock if a given Worker holds
+  it. It touches only the lock's atomics, so the host can call it without
+  taking the lock after a Worker is gone. Because the word names its holder
+  from the instant of acquisition, no Worker that dies holding the lock goes
+  unseen.
 
-The kernel's next entry then traps, and the host fails that kernel instance.
+The kernel's next entry then traps, and the host fails that kernel instance
+with a message naming the dead holder's process (and thread).
 
 ## Memory cost
 
@@ -295,9 +312,10 @@ attaches:
 4. Store the kernel's `kernel_direct_syscall` export in the trampoline's slot.
 
 A spare Worker (`SpareWorkerPool`, [architecture](architecture.md)) prepares
-its instance before a launch takes it: the adapter sends it the kernel
-module, memory and import list (`DirectKernelPreparation`) as soon as it
-starts, and it instantiates while it waits. A Node realm that serves another
+its instance before a launch takes it: the Worker supervisor's adapter sends
+it the kernel module, memory and import list (`DirectKernelPreparation`,
+which the kernel Worker gives the supervisor before its first launch) as
+soon as it starts, and it instantiates while it waits. A Node realm that serves another
 process prepares again while it is idle. An instance prepared on another
 kernel memory is never used: each kernel memory has its own `kernelId`.
 Attaching from a prepared instance takes about 0.01 ms on Node, against
@@ -322,23 +340,67 @@ while its instance runs one syscall's kernel code, which never waits on the
 kernel Worker (a direct sleep releases the lock first), so the release always
 comes. A holder that fails inside kernel code poisons the lock: a process
 Worker whose direct syscall traps does so itself (`poisonIfHeld` in
-`host/src/worker-main.ts`), and the kernel Worker does it for a Worker that
-went away holding the lock (below). The kernel Worker's wait then traps, and
-the kernel instance fails with that cause instead of hanging. The entry gate
-(`host/src/kernel-entry-gate.ts`) therefore never defers or refuses an entry
-because a process Worker is in the kernel; it still queues or refuses one
-while the kernel Worker itself is inside another entry, as without the
-in-thread kernel.
+`host/src/worker-main.ts`), and the Worker supervisor does it for a Worker
+that went away holding the lock (below). The kernel Worker's wait then
+traps, and the entry gate (`host/src/kernel-entry-gate.ts`) fails the kernel
+instance with a message naming the dead holder's process, read from the
+poisoned lock word, instead of hanging. The gate therefore never defers or
+refuses an entry because a process Worker is in the kernel; it still queues
+or refuses one while the kernel Worker itself is inside another entry, as
+without the in-thread kernel.
 
-A Worker that an engine ends without running any of its code (a crash, not a
-trap) fires its `error` or `exit` event in the kernel Worker. Both hosts
-check that Worker's generation with `kernel_direct_poison_if_holder` before
-making any kernel entry for it (`failIfDirectWorkerHeldLock`), because an
-entry made first would wait on a holder that is gone. Not detected: the
-kernel Worker is already waiting for the lock when the holder dies, so it
-never gets to handle the event and waits for a release that never comes.
-Such a Worker was in the middle of changing kernel state, so the machine
-could not continue either way.
+The kernel Worker also checks a Worker that went away with
+`kernel_direct_poison_if_holder` before making any kernel entry for it
+(`failIfDirectWorkerHeldLock`), which names the process when the kernel
+Worker was not already waiting for the lock.
+
+### The Worker supervisor
+
+A Worker's `error` and `exit` events are delivered on its parent's event
+loop. Were the kernel Worker the parent of the process and pthread Workers,
+a holder that died while the kernel Worker slept waiting for the lock could
+never be seen: the one event loop that would see it is the one blocked. So
+the host starts a second Worker beside the kernel Worker, the Worker
+supervisor (`host/src/worker-supervisor.ts`), and joins the two with a
+MessageChannel. The browser host starts it from the process Worker entry
+(`worker-entry-browser.ts`), so it needs no bundle of its own, and the Node
+host from `node-worker-supervisor-entry.ts`. Process Workers stay at nesting
+depth 2 (page or host, supervisor, process Worker). If either Worker fails,
+the host fails the machine and ends both; ending the supervisor ends every
+Worker it owns.
+
+- The supervisor owns every process and pthread Worker and the spare pool
+  (`SpareWorkerPool`), through the hosts' ordinary `WorkerAdapter`. Other
+  Worker kinds (the GPU worker, program-policy workers, the browser's
+  process-memory factory) stay with the kernel Worker; none of them imports
+  the kernel memory.
+- The kernel Worker's adapter (`host/src/supervised-worker-adapter.ts`)
+  stays synchronous: `createWorker` posts the init to the supervisor
+  (structured clone, and any clone failure, happen there and then) and
+  returns a handle. Messages in both directions, and each Worker's `error`
+  and `exit`, travel over the one channel in the order the supervisor saw
+  them, so a Worker's last messages always arrive before its exit, as with
+  a Worker of its own. A transfer list travels inside the envelope, so the
+  supervisor transfers the same objects on; Worker-to-kernel messages carry
+  none.
+- The supervisor never takes the kernel lock. It holds a kernel instance
+  that never attaches (`host/src/direct/direct-lock-observer.ts`), running on
+  a stack of its own (`KANDELO_DIRECT_OBSERVER_STACK`), to call
+  `kernel_direct_lock_holder`, `kernel_direct_poison_if_holder` and
+  `kernel_direct_bkl_prepare_wait`.
+- When a Worker it owns fires `error` or `exit`, and after it terminates
+  one, it runs `kernel_direct_poison_if_holder` for that Worker's owner id
+  first and forwards the event after. The poison ends the kernel Worker's
+  wait, as above.
+- Life locks cover a Worker that ends with no event at all. Before a process
+  or pthread Worker runs its program it takes the Web Lock
+  `kandelo-worker-life:<kernel>:<owner>` (`host/src/worker-life-lock.ts`)
+  and holds it until its activation returns; it then tells the supervisor,
+  which queues a request for the same lock. The grant means the Worker can
+  no longer hold the kernel lock, and the supervisor runs the same poison
+  check. `<kernel>` is a random id per kernel: Web Locks are shared by every
+  kernel of an origin, or of a Node process. Node shares Web Locks across
+  worker_threads; a host without Web Locks (Bun) relies on the events alone.
 
 When a direct call ends its process or leaves work for parked channel
 requests, it rings the doorbell, a word the kernel Worker waits on. The
@@ -360,13 +422,25 @@ the thread's descriptor and wakes it; a sleeping cancellation point returns
 
 ### Stopping a Worker
 
-A Worker is never terminated while it holds the kernel lock.
-`terminateTrackedWorker` (both hosts) waits, at most 2 seconds, until a
-pthread Worker's thread, or any of a process Worker's process, holds no
-kernel lock before calling `terminate()`; if the bound
-passes, the dead-holder rule above fails the machine. A thread that traps
-inside kernel code poisons the lock first (`kernel_direct_poison_if_held`),
-then reports a kernel fault.
+A Worker is not terminated while it holds the kernel lock. The kernel
+Worker's `terminateTrackedWorker` (both hosts) asks the supervisor, which
+waits, with no time limit, until the lock word does not name that Worker
+(`kernel_direct_bkl_prepare_wait`, then `Atomics.waitAsync` on the value it
+returned), then calls `terminate()` and runs the poison check. A Worker
+holds the lock only for one syscall's kernel code, so the wait ends; one
+that dies instead is poisoned by the death handling above, which ends the
+wait too. On WebKit the wait keeps the delivery timer of
+`WEBKIT-WORKER-WAITASYNC-LOST-WAKE` running. An engine that must let a
+Worker release its instances itself before it is ended has a hook between
+the wait and `terminate()` (`WorkerSupervisorOptions.beforeTerminate`).
+
+Not closed by the wait alone: a Worker that keeps running (a thread woken
+from a direct sleep, a process whose other threads still make syscalls) can
+take the lock again between the supervisor's check and the engine stopping
+it. It is then stopped inside kernel code, the poison check after
+`terminate()` poisons the lock, and the machine fails naming it; it never
+deadlocks. A thread that traps inside kernel code poisons the lock first
+(`kernel_direct_poison_if_held`), then reports a kernel fault.
 
 `directSyscallCounts()` reports, per syscall, calls served directly and calls
 sent back to the channel; the Node kernel Worker prints them at shutdown with
@@ -401,12 +475,22 @@ twice.
   the lock, the lock-order checker and the sleep queue.
 - `tests/kernel-sync`: the same lock module compiled standalone, with loom
   models of mutual exclusion, contended wakeups, the sleep handoff, a passive
-  observer on the lock word, and an observer that marks the lock contended
-  before it waits and must be woken by the release. Its model futex wakes exactly as many
-  waiters as asked, so a lost single wake is visible to it.
+  observer on the lock word, an observer that marks the lock before it waits
+  and must be woken by the release, a holder that dies at any point after
+  taking the lock (the word names it, and poison ends a contender's wait),
+  and the supervisor's wait for one holder, ended by its release or by
+  poison. Its model futex wakes exactly as many waiters as asked, so a lost
+  single wake is visible to it.
 - `tests/kernel-sync/direct-kernel-check.mjs`: several instances of a built
-  `direct-entry` kernel on one memory in Node, checking the failure rules and
-  the observer case on the real lock.
+  `direct-entry` kernel on one memory in Node, checking the failure rules,
+  that the lock word names its holder from the acquisition, the observer
+  case on the real lock, and a holder Worker killed while another thread
+  sleeps waiting for the lock: an observer instance poisons the lock and
+  the sleeper traps.
+- `host/test/worker-supervisor-dead-holder.test.ts`: a process Worker ends
+  outright inside a direct syscall, holding the lock, while the kernel
+  Worker sleeps waiting for it; the machine fails naming the process
+  instead of hanging.
 
 - `host/test/direct-syscall-glue.test.ts`: an SDK program run through the
   Node host with direct syscalls on and off. It

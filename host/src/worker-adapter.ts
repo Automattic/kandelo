@@ -225,7 +225,6 @@ export class NodeWorkerAdapter implements WorkerAdapter {
   private _compiledEntry: URL | false | undefined;
   private _bundledSourceEntry: URL | false | undefined;
   private readonly initializeByMessage: boolean;
-  private injectedVforkStartFailure = false;
   private sparePreparation: (() => DirectKernelPreparation | undefined) | undefined;
   // WHY: a spare waits for Kandelo's init message, so only the built-in
   // entry, which reads that message, takes spares. An unused spare is
@@ -433,20 +432,8 @@ export class NodeWorkerAdapter implements WorkerAdapter {
   }
 
   createWorker(workerData: unknown): WorkerHandle {
-    // Test-only fault boundary for the production DeferredWorker factory.
-    // The mode check leaves kernel/top-level/ordinary Workers untouched, and
-    // the one-shot throw occurs exactly where a native Worker constructor can
-    // fail synchronously after vfork has crossed child_may_access_memory.
-    if (
-      process.env.KANDELO_TEST_VFORK_WORKER_START_FAILURE === "once"
-      && !this.injectedVforkStartFailure
-      && typeof workerData === "object"
-      && workerData !== null
-      && (workerData as { forkMode?: unknown }).forkMode === 1
-    ) {
-      this.injectedVforkStartFailure = true;
-      throw new Error("injected vfork Worker constructor failure");
-    }
+    // The kernel Worker's adapter (SupervisedWorkerAdapter) carries the
+    // test-only vfork start failure; this adapter runs in the supervisor.
     const initialization = nodeWorkerInitialization(
       workerData,
       this.initializeByMessage,

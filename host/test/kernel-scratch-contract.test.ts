@@ -609,14 +609,12 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   // takes and releases the lock, reads its holder, poisons it, and reads
   // the lock word's address for a test observer to wait on. Every call is
   // scalar in and out; the harness lends no kernel range or scratch.
-  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::k.kernel_direct_bkl_enter()"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::k.kernel_direct_bkl_enter()", 2),
   reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::k.kernel_direct_bkl_exit()"),
   reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel.kernel_direct_bkl_enter()", 2),
   reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel.kernel_direct_bkl_exit()"),
-  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel2.kernel_direct_bkl_enter()"),
-  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel2.kernel_direct_lock_holder()", 2),
-  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel2.kernel_direct_poison_if_holder(pid2 + 1)"),
-  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel2.kernel_direct_poison_if_holder(pid2)"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel2.kernel_direct_bkl_enter()", 2),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel2.kernel_direct_lock_holder()", 4),
   reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel3.kernel_direct_bkl_addr()"),
   reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::proc.kernel_direct_bkl_enter()", 2),
   reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::proc.kernel_direct_poison_if_held(0)"),
@@ -625,9 +623,20 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::proc3.kernel_direct_bkl_exit()"),
   reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::unattached.kernel_direct_poison_if_held(0)"),
   reviewedScalarKernelExportCall("tests/kernel-sync/wasm-types.mjs::selfAttach::kernel-export-direct-use::k.kernel_direct_attach(desc)"),
-  reviewedScalarKernelExportCall("tests/kernel-sync/wasm-types.mjs::selfAttach::kernel-export-direct-use::k.kernel_direct_self_attach(4096, k.__tls_size.value, k.__tls_align.value, pid, pid, pid)"),
   reviewedScalarKernelExportCall("tests/kernel-sync/wasm-types.mjs::selfAttach::kernel-export-direct-use::k.kernel_direct_thread_stack_top(desc)"),
   reviewedScalarKernelExportCall("tests/kernel-sync/wasm-types.mjs::selfAttach::kernel-export-direct-use::k.kernel_direct_thread_tls_block(desc)"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel2.kernel_direct_bkl_addr()"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel2.kernel_direct_bkl_exit()"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel2.kernel_direct_bkl_prepare_wait()"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel2.kernel_direct_poison_if_holder(1)"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel2.kernel_direct_poison_if_holder(owner2 - 1)"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel2.kernel_direct_poison_if_holder(owner2)"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/wasm-types.mjs::selfAttach::kernel-export-direct-use::k.kernel_direct_self_attach(4096, k.__tls_size.value, k.__tls_align.value, pid, pid, owner)"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel5.kernel_create_process()"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel5.kernel_direct_bkl_addr()"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel5.kernel_direct_lock_holder()"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::supervisor.kernel_direct_lock_holder()"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::supervisor.kernel_direct_poison_if_holder(owner5)"),
   // In-thread kernel (direct-entry kernels, the shipped default): calls of
   // the kernel_direct_* exports, from the kernel Worker and from a process
   // Worker's own kernel instance.
@@ -723,11 +732,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     why: "kernel_direct_cancel_task is (i32,i32)->(): a pid and tid in, within the existing kernel entry; Rust marks and wakes that task's descriptor if it sleeps in a direct syscall. No pointer or scratch authority crosses the call.",
   },
   {
-    key: "host/src/kernel.ts::WasmPosixKernel.constructor::kernel-export-direct-use::this.#directLockHolder?.()",
-    disposition: "kernel-control",
-    why: "kernel_direct_lock_holder is ()->i32: the Worker generation id whose direct thread holds the kernel lock, or 0, read from one atomic without the lock. No pointer or scratch authority crosses the call.",
-  },
-  {
     key: "host/src/kernel.ts::WasmPosixKernel.constructor::kernel-export-direct-use::this.#directPoisonIfHolder?.(owner)",
     disposition: "kernel-control",
     why: "kernel_direct_poison_if_holder is (i32)->i32: a Worker generation id in; after that Worker is gone it poisons the kernel lock if the generation held it, touching only the lock's atomics, and returns 0 or 1. No pointer or scratch authority crosses the call.",
@@ -741,16 +745,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     key: "host/src/kernel.ts::WasmPosixKernel.init::kernel-export-direct-use::exit()",
     disposition: "kernel-control",
     why: "kernel_direct_bkl_exit is ()->(): the kernel Worker releases one level of the kernel lock at the end of its kernel entry. No pointer or scratch authority crosses the call.",
-  },
-  {
-    key: "host/src/kernel.ts::WasmPosixKernel.init::kernel-export-direct-use::prepareWait()",
-    disposition: "kernel-control",
-    why: "kernel_direct_bkl_prepare_wait is ()->i32, called without the lock before waitForRelease waits: Rust marks a held lock contended, so its release wakes the wait, and returns the state word value to wait on, or 0 when the lock is free. No pointer or scratch authority crosses the call.",
-  },
-  {
-    key: "host/src/kernel.ts::WasmPosixKernel.init::kernel-export-direct-use::lockAddress()",
-    disposition: "kernel-control",
-    why: "kernel_direct_bkl_addr is ()->i32: the address of the kernel lock's state word. The host only range- and alignment-checks it and waits on that one word (the reviewed waitForRelease view); it never writes it.",
   },
   {
     key: "host/src/kernel.ts::WasmPosixKernel.init::kernel-export-direct-use::setInterest(this.#directHostInterest() ? 1 : 0)",
@@ -1570,16 +1564,6 @@ const auditAllowances: AuditAllowance[] = [
   ...nodeNativeSourceMemoryAllowances,
   // In-thread kernel: direct syscalls in process Workers (direct-entry kernels).
   {
-    key: "host/src/kernel.ts::WasmPosixKernel.init::kernel-view::new Int32Array(memory.buffer, address, 1)",
-    disposition: "kernel-read",
-    why: "With a direct-entry kernel, the kernel Worker waits for the in-thread kernel's lock to be released instead of blocking its event loop on it. The view covers the one lock state word reported by kernel_direct_bkl_addr, alignment- and range-checked against the current buffer; it is only waited on (Atomics.waitAsync for the value kernel_direct_bkl_prepare_wait returned, 2 ms backstop timeout), never written from JavaScript or retained past the call.",
-  },
-  {
-    key: "host/src/kernel.ts::WasmPosixKernel.init::kernel-view-escape::Atomics.waitAsync(word, 0, expected, 2)",
-    disposition: "kernel-read",
-    why: "With a direct-entry kernel, the kernel Worker waits for the in-thread kernel's lock to be released instead of blocking its event loop on it. The view covers the one lock state word reported by kernel_direct_bkl_addr, alignment- and range-checked against the current buffer; it is only waited on (Atomics.waitAsync for the value kernel_direct_bkl_prepare_wait returned, 2 ms backstop timeout), never written from JavaScript or retained past the call.",
-  },
-  {
     key: "host/src/browser-kernel-worker-entry.ts::handleExec.startAfterCommit::kernel-memory-escape::Object.defineProperty( initialPostFailureData, \"__kandeloTestInitialPostFailure\", { enumerable: true, get: () => { throw new Error(\"injected exec Worker construction failure\"); }, }, )",
     disposition: "kernel-control",
     why: "A test-only copy of the exec start data that throws on structured clone, to inject a Worker construction failure. It carries the same DirectKernelAttachment as the real start data and never reaches a Worker, because its clone fails.",
@@ -1719,16 +1703,6 @@ const auditAllowances: AuditAllowance[] = [
     why: "The browser adapter's spare-preparation provider: with direct syscalls enabled, it returns the shared kernel Memory and kernel Module, for a spare Worker to instantiate its own kernel instance before a launch takes it. The adapter only transports it by structured clone; in the Worker only prepareDirectKernel reads it, and the guest program receives the syscall trampoline, never the Memory (worker-entry.ts, worker-entry-browser.ts).",
   },
   {
-    key: "host/src/worker-adapter.ts::NodeWorkerAdapter.setSparePreparation::kernel-memory-store::this.sparePreparation = preparation",
-    disposition: "kernel-control",
-    why: "Keeps the kernel Worker's spare-preparation provider, which returns the shared kernel Memory and kernel Module, for a spare Worker to instantiate its own kernel instance before a launch takes it. The adapter only transports it by structured clone; in the Worker only prepareDirectKernel reads it, and the guest program receives the syscall trampoline, never the Memory (worker-entry.ts, worker-entry-browser.ts).",
-  },
-  {
-    key: "host/src/worker-adapter-browser.ts::BrowserWorkerAdapter.setSparePreparation::kernel-memory-store::this.sparePreparation = preparation",
-    disposition: "kernel-control",
-    why: "Keeps the kernel Worker's spare-preparation provider, which returns the shared kernel Memory and kernel Module, for a spare Worker to instantiate its own kernel instance before a launch takes it. The adapter only transports it by structured clone; in the Worker only prepareDirectKernel reads it, and the guest program receives the syscall trampoline, never the Memory (worker-entry.ts, worker-entry-browser.ts).",
-  },
-  {
     key: "host/src/spare-worker-pool.ts::postSparePreparation::kernel-memory-escape::worker.postMessage(message)",
     disposition: "kernel-control",
     why: "Posts a new spare Worker its DirectPrepareMessage: the shared kernel Memory and kernel Module, for a spare Worker to instantiate its own kernel instance before a launch takes it. The adapter only transports it by structured clone; in the Worker only prepareDirectKernel reads it, and the guest program receives the syscall trampoline, never the Memory (worker-entry.ts, worker-entry-browser.ts).",
@@ -1748,37 +1722,6 @@ const auditAllowances: AuditAllowance[] = [
     disposition: "kernel-control",
     authorityOwner: "kernel",
     why: "procslots.wat defines no memory and imports nothing. Its exports are the kernel instance's host_proc_read_bytes/write_bytes/validate_range imports, forwarding through a three-slot table that attach fills with this process's bridge32 exports; they go only to the kernel instance.",
-  },
-  {
-    key: "host/src/worker-adapter-browser.ts::initializeBrowserWorker::kernel-memory-escape::worker.postMessage(workerData)",
-    disposition: "kernel-control",
-    why: "With direct syscalls enabled, a process Worker's start data carries its DirectKernelAttachment: the shared kernel Memory and kernel Module for that Worker's own kernel instance. The adapter only transports it by structured clone; in the Worker only attachDirectKernel reads it, and the guest program receives the syscall trampoline, never the Memory (worker-main.ts).",
-  },
-  {
-    key: "host/src/worker-adapter.ts::NodeWorkerAdapter.constructWorker::kernel-memory-escape::new Worker( bootstrap, nodeWorkerOptions(workerDataValue, { eval: true }), )",
-    disposition: "kernel-control",
-    why: "With direct syscalls enabled, a process Worker's start data carries its DirectKernelAttachment: the shared kernel Memory and kernel Module for that Worker's own kernel instance. The adapter only transports it by structured clone; in the Worker only attachDirectKernel reads it, and the guest program receives the syscall trampoline, never the Memory (worker-main.ts).",
-  },
-  {
-    key: "host/src/worker-adapter.ts::NodeWorkerAdapter.constructWorker::kernel-memory-escape::new Worker( compiledEntry, nodeWorkerOptions(workerDataValue, { execArgv: nodeCompiledWorkerExecArgv(), }), )",
-    disposition: "kernel-control",
-    why: "With direct syscalls enabled, a process Worker's start data carries its DirectKernelAttachment: the shared kernel Memory and kernel Module for that Worker's own kernel instance. The adapter only transports it by structured clone; in the Worker only attachDirectKernel reads it, and the guest program receives the syscall trampoline, never the Memory (worker-main.ts).",
-  },
-  {
-    key: "host/src/worker-adapter.ts::NodeWorkerAdapter.initializeWorker::kernel-memory-escape::worker.postMessage(initialization.initialMessage)",
-    disposition: "kernel-control",
-    why: "With direct syscalls enabled, a process Worker's start data carries its DirectKernelAttachment: the shared kernel Memory and kernel Module for that Worker's own kernel instance. The adapter only transports it by structured clone; in the Worker only attachDirectKernel reads it, and the guest program receives the syscall trampoline, never the Memory (worker-main.ts).",
-  },
-  {
-    key: "host/src/worker-adapter.ts::nodeWorkerInitialization::kernel-memory-return::init",
-    disposition: "kernel-control",
-    count: 2,
-    why: "With direct syscalls enabled, a process Worker's start data carries its DirectKernelAttachment: the shared kernel Memory and kernel Module for that Worker's own kernel instance. The adapter only transports it by structured clone; in the Worker only attachDirectKernel reads it, and the guest program receives the syscall trampoline, never the Memory (worker-main.ts).",
-  },
-  {
-    key: "host/src/worker-adapter.ts::nodeWorkerOptions::kernel-memory-return::workerData",
-    disposition: "kernel-control",
-    why: "With direct syscalls enabled, a process Worker's start data carries its DirectKernelAttachment: the shared kernel Memory and kernel Module for that Worker's own kernel instance. The adapter only transports it by structured clone; in the Worker only attachDirectKernel reads it, and the guest program receives the syscall trampoline, never the Memory (worker-main.ts).",
   },
   {
     key: "crates/shared-memory-instrument/tests/fixtures/offsets-node.mjs::<module>::wasm-memory-authority::new WebAssembly.Memory({initial:64,maximum:128,shared:true})",
@@ -1939,17 +1882,185 @@ const auditAllowances: AuditAllowance[] = [
     why: "The active-data translated oracle reuses its Worker-owned group backing to test data-drop/start ordering. The instance and exports stay local and only copied result metadata is returned; no Rust kernel participates.",
   },
   {
+    key: "host/src/direct/direct-kernel-instance.ts::exitWhileHoldingLock::kernel-export-direct-use::(kernel.kernel_direct_bkl_addr as () => number)()",
+    disposition: "kernel-control",
+    why: "Test-only fault boundary (KANDELO_TEST_DIRECT_EXIT_HOLDING_LOCK=1 on Node, host/test/worker-supervisor-dead-holder.test.ts): inside a direct clock_gettime, with the kernel lock held, it reads the lock word's address (kernel_direct_bkl_addr, ()->i32) and only reads and waits on that one word until the kernel Worker sleeps on it, then ends the Worker. It writes no kernel memory and lends no range or scratch.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::exitWhileHoldingLock::kernel-view::new Int32Array(memory.buffer, (kernel.kernel_direct_bkl_addr as () => number)(), 1)",
+    disposition: "kernel-read",
+    why: "Test-only fault boundary (KANDELO_TEST_DIRECT_EXIT_HOLDING_LOCK=1 on Node, host/test/worker-supervisor-dead-holder.test.ts): inside a direct clock_gettime, with the kernel lock held, it reads the lock word's address (kernel_direct_bkl_addr, ()->i32) and only reads and waits on that one word until the kernel Worker sleeps on it, then ends the Worker. It writes no kernel memory and lends no range or scratch.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateKernel::kernel-pointer-export-bypass::exitWhileHoldingLock(testInstance.exports as Record<string, unknown>, memory)",
+    disposition: "kernel-control",
+    why: "Test-only fault boundary (KANDELO_TEST_DIRECT_EXIT_HOLDING_LOCK=1 on Node, host/test/worker-supervisor-dead-holder.test.ts): inside a direct clock_gettime, with the kernel lock held, it reads the lock word's address (kernel_direct_bkl_addr, ()->i32) and only reads and waits on that one word until the kernel Worker sleeps on it, then ends the Worker. It writes no kernel memory and lends no range or scratch.",
+  },
+  {
+    key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.constructor::kernel-memory-escape::new WebAssembly.Instance(module, { env })",
+    disposition: "kernel-control",
+    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory only to wait (Atomics.waitAsync) on the one lock word whose aligned, range-checked index kernel_direct_bkl_addr reported; it never writes kernel memory from JavaScript, and no guest receives the instance or the Memory.",
+  },
+  {
+    key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.constructor::kernel-memory-store::env[imp.name] = memory",
+    disposition: "kernel-control",
+    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory only to wait (Atomics.waitAsync) on the one lock word whose aligned, range-checked index kernel_direct_bkl_addr reported; it never writes kernel memory from JavaScript, and no guest receives the instance or the Memory.",
+  },
+  {
+    key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.constructor::kernel-memory-store::this.#memory = memory",
+    disposition: "kernel-control",
+    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory only to wait (Atomics.waitAsync) on the one lock word whose aligned, range-checked index kernel_direct_bkl_addr reported; it never writes kernel memory from JavaScript, and no guest receives the instance or the Memory.",
+  },
+  {
+    key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.constructor::wasm-instance-authority::new WebAssembly.Instance(module, { env })",
+    disposition: "kernel-control",
+    authorityOwner: "kernel",
+    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory only to wait (Atomics.waitAsync) on the one lock word whose aligned, range-checked index kernel_direct_bkl_addr reported; it never writes kernel memory from JavaScript, and no guest receives the instance or the Memory.",
+  },
+  {
+    key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.waitUntilNotHeldBy::kernel-view-escape::Atomics.waitAsync(word, this.#lockIndex, expected)",
+    disposition: "kernel-read",
+    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory only to wait (Atomics.waitAsync) on the one lock word whose aligned, range-checked index kernel_direct_bkl_addr reported; it never writes kernel memory from JavaScript, and no guest receives the instance or the Memory.",
+  },
+  {
+    key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.waitUntilNotHeldBy::kernel-view::new Int32Array(this.#memory.buffer)",
+    disposition: "kernel-read",
+    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory only to wait (Atomics.waitAsync) on the one lock word whose aligned, range-checked index kernel_direct_bkl_addr reported; it never writes kernel memory from JavaScript, and no guest receives the instance or the Memory.",
+  },
+  {
+    key: "host/src/kernel.ts::WasmPosixKernel.#directLockEntryFailure::kernel-export-direct-use::this.#directLockHolder?.()",
+    disposition: "kernel-control",
+    why: "kernel_direct_lock_holder is ()->i32, called after taking the kernel lock trapped: it reads the poisoned lock word and returns the dead holder's owner id, which only names the process in the failure message. No pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel.ts::WasmPosixKernel.constructor::kernel-memory-escape::intrinsicApply( intrinsicWeakMapSet, wasmPosixKernelRuntimeAccess, [ this, { gate: this.#kernelEntryGate, instance: () => this.#instance, memory: () => this.#memory, groupMemory: (resource: bigint) => this.#groupMemoryResources.memory(resource), onGroupMemoryDropped: (listener: (resource: bigint) => void) => { this.#groupMemoryDropped = listener; }, module: () => this.#module, directTls: () => this.#directTls, directImports: () => this.#directImports, setDirectHostInterest: (probe: () => boolean) => { this.#directHostInterest = probe; }, directPoisonIfHolder: (owner: number) => this.#directPoisonIfHolder?.(owner) === 1, setDirectLockHolderName: (name: (owner: number) => string | undefined) => { this.#directLockHolderName = name; }, }, ], )",
+    disposition: "kernel-control",
+    why: "The package-private WeakMap grants only the dedicated worker access to this wrapper's exact gate, gated instance, and memory, plus group backings by the resource Rust issued (never kernel memory) for the worker's own device adapters, and a listener that hears which resource Rust dropped; none is exported from the public package surface. For direct syscalls it also grants the kernel Module, TLS layout and import list a process Worker's own kernel instance needs, plus raw lock-poison and lock-holder reads and a lock-change wait that touch only the kernel lock's atomics.",
+  },
+  {
+    key: "host/src/supervised-worker-adapter.ts::SupervisedWorkerAdapter.#sendPreparation::kernel-memory-escape::this.#port.postMessage({ type: \"prepare\", preparation })",
+    disposition: "kernel-control",
+    why: "The kernel Worker's adapter for Workers the Worker supervisor owns (host/src/supervised-worker-adapter.ts). It transports a process or thread init, or the spare preparation (the shared kernel Memory and Module, for a spare to instantiate its own kernel instance), to the supervisor by structured clone, where the supervisor's ordinary Worker adapter hands it on to the Worker exactly as the kernel Worker's adapter did before (worker-entry.ts, worker-entry-browser.ts). The guest program receives the syscall trampoline, never the Memory.",
+  },
+  {
+    key: "host/src/supervised-worker-adapter.ts::SupervisedWorkerAdapter.createWorker::kernel-memory-escape::this.#port.postMessage({ type: \"create\", id, workerData, direct })",
+    disposition: "kernel-control",
+    why: "The kernel Worker's adapter for Workers the Worker supervisor owns (host/src/supervised-worker-adapter.ts). It transports a process or thread init, or the spare preparation (the shared kernel Memory and Module, for a spare to instantiate its own kernel instance), to the supervisor by structured clone, where the supervisor's ordinary Worker adapter hands it on to the Worker exactly as the kernel Worker's adapter did before (worker-entry.ts, worker-entry-browser.ts). The guest program receives the syscall trampoline, never the Memory.",
+  },
+  {
+    key: "host/src/supervised-worker-adapter.ts::SupervisedWorkerAdapter.setSparePreparation::kernel-memory-store::this.#preparation = preparation",
+    disposition: "kernel-control",
+    why: "The kernel Worker's adapter for Workers the Worker supervisor owns (host/src/supervised-worker-adapter.ts). It transports a process or thread init, or the spare preparation (the shared kernel Memory and Module, for a spare to instantiate its own kernel instance), to the supervisor by structured clone, where the supervisor's ordinary Worker adapter hands it on to the Worker exactly as the kernel Worker's adapter did before (worker-entry.ts, worker-entry-browser.ts). The guest program receives the syscall trampoline, never the Memory.",
+  },
+  {
+    key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-memory-escape::new WebAssembly.Instance(kmod, stubImports(sigs, kmem5))",
+    disposition: "kernel-control",
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-memory-store::kmem5 = kernelMemory(sigs)",
+    disposition: "kernel-control",
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-pointer-export-bypass::selfAttach(k, kmem, workerData.pid, workerData.owner)",
+    disposition: "kernel-control",
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-pointer-export-bypass::selfAttach(proc2, kmem2, pid2, owner2)",
+    disposition: "kernel-control",
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-pointer-export-bypass::selfAttach(proc2b, kmem2, pid2, 1)",
+    disposition: "kernel-control",
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-view-store::word2 = new Int32Array(kmem2.buffer, Number(kernel2.kernel_direct_bkl_addr()), 1)",
+    disposition: "kernel-control",
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-view-store::word5 = new Int32Array(kmem5.buffer, Number(kernel5.kernel_direct_bkl_addr()), 1)",
+    disposition: "kernel-control",
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-view::new Int32Array(kmem2.buffer, Number(kernel2.kernel_direct_bkl_addr()), 1)",
+    disposition: "kernel-read",
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-view::new Int32Array(kmem5.buffer, Number(kernel5.kernel_direct_bkl_addr()), 1)",
+    disposition: "kernel-read",
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::wasm-instance-authority::new WebAssembly.Instance(kmod, stubImports(sigs, kmem5))",
+    disposition: "kernel-control",
+    authorityOwner: "kernel",
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/wasm-types.mjs::lockObserver::kernel-memory-escape::new WebAssembly.Instance(kmod, stubImports(sigs, kmem))",
+    disposition: "kernel-control",
+    why: "Test lock observer under tests/kernel-sync/ (wasm-types.mjs lockObserver), standing in for the Worker supervisor's: a kernel instance on the check's own kernel memory that never attaches, runs on the kernel's observer stack and calls only the lock-observer exports. In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/wasm-types.mjs::lockObserver::wasm-instance-authority::new WebAssembly.Instance(kmod, stubImports(sigs, kmem))",
+    disposition: "kernel-control",
+    authorityOwner: "kernel",
+    why: "Test lock observer under tests/kernel-sync/ (wasm-types.mjs lockObserver), standing in for the Worker supervisor's: a kernel instance on the check's own kernel memory that never attaches, runs on the kernel's observer stack and calls only the lock-observer exports. In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.constructor::kernel-export-direct-use::(kernel.kernel_direct_bkl_addr as () => number)()",
+    disposition: "kernel-control",
+    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory only to wait (Atomics.waitAsync) on the one lock word whose aligned, range-checked index kernel_direct_bkl_addr reported; it never writes kernel memory from JavaScript, and no guest receives the instance or the Memory.",
+  },
+  {
+    key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.constructor::kernel-export-direct-use::this.#holder = kernel.kernel_direct_lock_holder as () => number",
+    disposition: "kernel-control",
+    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory only to wait (Atomics.waitAsync) on the one lock word whose aligned, range-checked index kernel_direct_bkl_addr reported; it never writes kernel memory from JavaScript, and no guest receives the instance or the Memory.",
+  },
+  {
+    key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.constructor::kernel-export-direct-use::this.#poisonIfHolder = kernel.kernel_direct_poison_if_holder as (owner: number) => number",
+    disposition: "kernel-control",
+    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory only to wait (Atomics.waitAsync) on the one lock word whose aligned, range-checked index kernel_direct_bkl_addr reported; it never writes kernel memory from JavaScript, and no guest receives the instance or the Memory.",
+  },
+  {
+    key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.constructor::kernel-export-direct-use::this.#prepareWait = kernel.kernel_direct_bkl_prepare_wait as () => number",
+    disposition: "kernel-control",
+    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory only to wait (Atomics.waitAsync) on the one lock word whose aligned, range-checked index kernel_direct_bkl_addr reported; it never writes kernel memory from JavaScript, and no guest receives the instance or the Memory.",
+  },
+  {
+    key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.holder::kernel-export-direct-use::this.#holder()",
+    disposition: "kernel-control",
+    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory only to wait (Atomics.waitAsync) on the one lock word whose aligned, range-checked index kernel_direct_bkl_addr reported; it never writes kernel memory from JavaScript, and no guest receives the instance or the Memory.",
+  },
+  {
+    key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.poisonIfHolder::kernel-export-direct-use::this.#poisonIfHolder(owner)",
+    disposition: "kernel-control",
+    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory only to wait (Atomics.waitAsync) on the one lock word whose aligned, range-checked index kernel_direct_bkl_addr reported; it never writes kernel memory from JavaScript, and no guest receives the instance or the Memory.",
+  },
+  {
+    key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.waitUntilNotHeldBy::kernel-export-direct-use::this.#prepareWait()",
+    disposition: "kernel-control",
+    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory only to wait (Atomics.waitAsync) on the one lock word whose aligned, range-checked index kernel_direct_bkl_addr reported; it never writes kernel memory from JavaScript, and no guest receives the instance or the Memory.",
+  },
+  {
     key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::wasm-instance-authority::new WebAssembly.Instance(kmod, stubImports(sigs, kmem))",
     disposition: "kernel-control",
     authorityOwner: "kernel",
-    count: 4,
+    count: 5,
     why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
   },
   {
     key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::wasm-instance-authority::new WebAssembly.Instance(kmod, stubImports(sigs, kmem2))",
     disposition: "kernel-control",
     authorityOwner: "kernel",
-    count: 2,
+    count: 3,
     why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
   },
   {
@@ -1983,13 +2094,13 @@ const auditAllowances: AuditAllowance[] = [
   {
     key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-memory-escape::new WebAssembly.Instance(kmod, stubImports(sigs, kmem))",
     disposition: "kernel-control",
-    count: 4,
+    count: 5,
     why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
   },
   {
     key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-memory-escape::new WebAssembly.Instance(kmod, stubImports(sigs, kmem2))",
     disposition: "kernel-control",
-    count: 2,
+    count: 3,
     why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
   },
   {
@@ -2015,11 +2126,6 @@ const auditAllowances: AuditAllowance[] = [
   },
   {
     key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-pointer-export-bypass::selfAttach(proc, kmem, pid)",
-    disposition: "kernel-control",
-    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
-  },
-  {
-    key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-pointer-export-bypass::selfAttach(proc2, kmem2, pid2)",
     disposition: "kernel-control",
     why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
   },
@@ -2862,11 +2968,6 @@ const auditAllowances: AuditAllowance[] = [
     key: "host/src/kernel.ts::WasmPosixKernel.#writeKernelBytes::kernel-write::intrinsicApply( intrinsicUint8ArraySet, this.#getMemoryBuffer(), [exactBytes, range.pointer], )",
     disposition: "rust-lent",
     why: "The raw sink runs only after lossless pointer conversion, explicit Rust-lent capacity/current-memory proof, and an intrinsic producer-length check; it publishes once synchronously.",
-  },
-  {
-    key: "host/src/kernel.ts::WasmPosixKernel.constructor::kernel-memory-escape::intrinsicApply( intrinsicWeakMapSet, wasmPosixKernelRuntimeAccess, [ this, { gate: this.#kernelEntryGate, instance: () => this.#instance, memory: () => this.#memory, groupMemory: (resource: bigint) => this.#groupMemoryResources.memory(resource), onGroupMemoryDropped: (listener: (resource: bigint) => void) => { this.#groupMemoryDropped = listener; }, module: () => this.#module, directTls: () => this.#directTls, directImports: () => this.#directImports, setDirectHostInterest: (probe: () => boolean) => { this.#directHostInterest = probe; }, directPoisonIfHolder: (owner: number) => this.#directPoisonIfHolder?.(owner) === 1, directLockHolder: () => this.#directLockHolder?.() ?? 0, waitForDirectLock: () => this.#waitForDirectLock?.() ?? Promise.resolve(), }, ], )",
-    disposition: "kernel-control",
-    why: "The package-private WeakMap grants only the dedicated worker access to this wrapper's exact gate, gated instance, and memory, plus group backings by the resource Rust issued (never kernel memory) for the worker's own device adapters, and a listener that hears which resource Rust dropped; none is exported from the public package surface. For direct syscalls it also grants the kernel Module, TLS layout and import list a process Worker's own kernel instance needs, plus raw lock-poison and lock-holder reads and a lock-change wait that touch only the kernel lock's atomics.",
   },
   {
     key: "host/src/kernel.ts::WasmPosixKernel.constructor::kernel-memory-return::() => this.#memory",

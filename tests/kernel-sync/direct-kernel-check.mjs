@@ -9,16 +9,21 @@
 //      poisons it. A waiter sleeping in another thread must then trap instead
 //      of waiting forever, and so must every later entry.
 //   3. A Worker that held the lock and went away without a trap handler is
-//      detected by the kernel Worker through the holder word.
-//   4. A passive observer waiting on the lock word (as the kernel Worker does
-//      before terminating a Worker) cannot take the release's wakeup
+//      detected through the lock word, which names the holder from the
+//      instant it takes the lock.
+//   4. A passive observer waiting on the lock word (as the Worker supervisor
+//      does before terminating a Worker) cannot take the release's wakeup
 //      from a contender sleeping on the lock.
+//   5. A Worker killed while it holds the lock and the kernel Worker sleeps
+//      waiting for it: the supervisor's observer instance poisons the lock
+//      for the dead Worker, and the kernel Worker's wait traps instead of
+//      lasting forever. The lock keeps naming the dead holder.
 // Exits 0 when every expectation holds.
 // Usage (in scripts/dev-shell.sh): node direct-kernel-check.mjs <kernel.wasm>
 // with a kernel built with the direct-entry feature.
 import { readFileSync } from "node:fs";
 import { Worker, isMainThread, workerData, parentPort } from "node:worker_threads";
-import { importSignatures, stubImports, kernelMemory, selfAttach } from "./wasm-types.mjs";
+import { importSignatures, stubImports, kernelMemory, selfAttach, lockObserver } from "./wasm-types.mjs";
 
 const trapped = (fn) => {
   try { fn(); return false; } catch (error) { return error instanceof WebAssembly.RuntimeError; }
@@ -26,7 +31,14 @@ const trapped = (fn) => {
 
 if (!isMainThread) {
   const { kmod, sigs, kmem, role } = workerData;
-  if (role === "observer") {
+  if (role === "holder") {
+    // A process Worker that takes the lock and is killed while it holds it.
+    const k = new WebAssembly.Instance(kmod, stubImports(sigs, kmem)).exports;
+    selfAttach(k, kmem, workerData.pid, workerData.owner);
+    k.kernel_direct_bkl_enter();
+    parentPort.postMessage("holding");
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+  } else if (role === "observer") {
     // Watch the lock word without taking the lock, bounded like the host.
     const word = new Int32Array(kmem.buffer, workerData.lockAddress, 1);
     const seen = Atomics.load(word, 0);
@@ -92,13 +104,28 @@ if (!isMainThread) {
   const kernel2 = new WebAssembly.Instance(kmod, stubImports(sigs, kmem2)).exports;
   const pid2 = kernel2.kernel_create_process();
   const proc2 = new WebAssembly.Instance(kmod, stubImports(sigs, kmem2)).exports;
-  selfAttach(proc2, kmem2, pid2); // owner id = pid2
+  const owner2 = 0x7fff_fff0; // the largest ids are valid too
+  selfAttach(proc2, kmem2, pid2, owner2);
+  const word2 = new Int32Array(kmem2.buffer, Number(kernel2.kernel_direct_bkl_addr()), 1);
   expect(kernel2.kernel_direct_lock_holder() === 0, "no holder while the lock is free");
+  kernel2.kernel_direct_bkl_enter();
+  expect(kernel2.kernel_direct_lock_holder() === 1, "the kernel Worker holds as id 1");
+  expect(kernel2.kernel_direct_poison_if_holder(1) === 0, "id 1 never names a Worker");
+  kernel2.kernel_direct_bkl_exit();
   proc2.kernel_direct_bkl_enter();
-  expect(kernel2.kernel_direct_lock_holder() === pid2, "the holder word names the holding generation");
-  expect(kernel2.kernel_direct_poison_if_holder(pid2 + 1) === 0, "another generation's exit does not poison");
-  expect(kernel2.kernel_direct_poison_if_holder(pid2) === 1, "the holding generation's exit poisons");
+  expect((Atomics.load(word2, 0) & 0x7fff_ffff) === owner2,
+    "the lock word itself names the holder from the acquiring compare-exchange");
+  expect(kernel2.kernel_direct_lock_holder() === owner2, "the holder export names the holding Worker");
+  expect(kernel2.kernel_direct_poison_if_holder(owner2 - 1) === 0, "another Worker's exit does not poison");
+  expect(kernel2.kernel_direct_poison_if_holder(owner2) === 1, "the holding Worker's exit poisons");
+  expect(kernel2.kernel_direct_lock_holder() === owner2, "a poisoned lock keeps naming its dead holder");
+  expect((kernel2.kernel_direct_bkl_prepare_wait() & 0x7fff_ffff) === 0,
+    "an observer is told not to wait on a poisoned lock");
   expect(trapped(() => kernel2.kernel_direct_bkl_enter()), "the kernel Worker's next entry traps");
+  const proc2b = new WebAssembly.Instance(kmod, stubImports(sigs, kmem2)).exports;
+  let refused = false;
+  try { selfAttach(proc2b, kmem2, pid2, 1); } catch { refused = true; }
+  expect(refused, "attach refuses owner id 1, the kernel Worker's lock identity");
 
   // 4. A thread holds the lock. An observer starts waiting on the lock word
   //    first, then a contender sleeps on the lock; V8 wakes waiters oldest
@@ -123,5 +150,27 @@ if (!isMainThread) {
   await within(observer.next(), 6000, "observer still waiting");
   await observer.worker.terminate();
   await contender.worker.terminate();
+
+  // 5. The kernel Worker sleeps waiting for a lock whose holder is killed.
+  //    Fresh memory again.
+  const kmem5 = kernelMemory(sigs);
+  const kernel5 = new WebAssembly.Instance(kmod, stubImports(sigs, kmem5)).exports;
+  const pid5 = kernel5.kernel_create_process();
+  const owner5 = 4242;
+  const holder = start({ kmod, sigs, kmem: kmem5, role: "holder", pid: pid5, owner: owner5 });
+  expect(await holder.next() === "holding", "a process Worker holds the lock");
+  const word5 = new Int32Array(kmem5.buffer, Number(kernel5.kernel_direct_bkl_addr()), 1);
+  const blocked = start({ kmod, sigs, kmem: kmem5, role: "waiter" });
+  await blocked.next(); // "waiting"
+  // Asleep on the lock: it marked the word's waiters bit.
+  while ((Atomics.load(word5, 0) & 0x8000_0000) === 0) await new Promise((resolve) => setTimeout(resolve, 5));
+  await holder.worker.terminate(); // killed holding the lock: no trap handler runs
+  const supervisor = lockObserver(kmod, sigs, kmem5);
+  expect(supervisor.kernel_direct_lock_holder() === owner5, "the observer sees the dead Worker hold the lock");
+  expect(supervisor.kernel_direct_poison_if_holder(owner5) === 1, "the observer poisons the lock for the dead Worker");
+  const outcome5 = await within(blocked.next(), 5000, "still waiting");
+  expect(outcome5 === "trapped", `the blocked kernel Worker traps instead of waiting forever (got ${outcome5})`);
+  expect(kernel5.kernel_direct_lock_holder() === owner5, "the kernel Worker can name the dead holder");
+  await blocked.worker.terminate();
   process.exit(failures.length ? 1 : 0);
 }

@@ -43,7 +43,8 @@ import type {
   ResolvedSpawnProgram,
   ThreadChannelAttachment,
 } from "./kernel-worker";
-import { BrowserWorkerAdapter } from "./worker-adapter-browser";
+import type { WorkerHandle } from "./worker-adapter";
+import { SupervisedWorkerAdapter } from "./supervised-worker-adapter";
 import { browserKgpuConfig } from "./kgpu-browser";
 import {
   createWorkerAbsence,
@@ -223,7 +224,7 @@ let overlayGenerationMetadata: OverlayGenerationMetadata | null = null;
 let opfsImageReader: OpfsImageReader | null = null;
 const storageCloseLedger = new StorageCloseLedger();
 let resolvedStore: ResolvedStore | undefined;
-let workerAdapter: BrowserWorkerAdapter;
+let workerAdapter: SupervisedWorkerAdapter;
 let io: VirtualPlatformIO;
 const vfsChangeSubscriptions = new Map<string, () => void>();
 let maxPages: number = DEFAULT_MAX_PAGES;
@@ -274,7 +275,7 @@ interface ProcessInfo extends ProcessGenerationOwnership {
    * compiles.
    */
   programModule: WebAssembly.Module;
-  worker: ReturnType<BrowserWorkerAdapter["createWorker"]>;
+  worker: WorkerHandle;
   argv: ProcessMetadataEntry[];
   channelOffset: number;
   ptrWidth: 4 | 8;
@@ -400,9 +401,6 @@ const {
  * `intentionallyTerminated` set on the Node host (PR #410).
  */
 const intentionallyTerminated = new WeakSet<object>();
-/** Thread Workers by handle, so termination can wait until that thread holds
- * no in-thread kernel lock (see `terminateTrackedWorker`). */
-const directThreadWorkers = new WeakMap<object, { pid: number; tid: number }>();
 
 const framebufferMirrors = new BrowserFramebufferMirrors((pid, generation) => {
   const current = processes.get(pid);
@@ -417,7 +415,7 @@ let pcmConnection: MessagePort | null = null;
 // all threads of the same process. Keyed by PID of the process that spawned threads.
 const threadModuleCache = new Map<number, WebAssembly.Module>();
 interface ThreadWorkerInfo {
-  worker: ReturnType<BrowserWorkerAdapter["createWorker"]>;
+  worker: WorkerHandle;
   channelOffset: number;
   tid: number;
   basePage: number;
@@ -519,25 +517,13 @@ async function awaitFinalizedProcessTeardown(
 }
 
 async function terminateTrackedWorker(
-  worker: ReturnType<BrowserWorkerAdapter["createWorker"]>,
+  worker: WorkerHandle,
   settleMs = 0,
 ): Promise<void> {
   intentionallyTerminated.add(worker as object);
   forkHostImportsByWorker.get(worker as object)?.close();
-  // In-thread kernel: never stop a Worker inside kernel code.
-  // Wait (bounded) until it holds no kernel lock: a thread Worker for its own
-  // thread, a process Worker for any of the process's.
-  const thread = directThreadWorkers.get(worker as object);
-  if (thread) {
-    await kernelWorker?.waitForDirectLockRelease(thread.pid, thread.tid);
-  } else {
-    for (const [pid, info] of processes) {
-      if (info.worker === worker) {
-        await kernelWorker?.waitForDirectLockRelease(pid);
-        break;
-      }
-    }
-  }
+  // The Worker supervisor owns the Worker and terminates it only once it
+  // holds no in-thread kernel lock (host/src/worker-supervisor.ts).
   const teardown = (async () => {
     await worker.terminate().catch((error) => {
       console.warn(`[kernel-worker] Worker termination failed: ${String(error)}`);
@@ -1125,7 +1111,13 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   const caCertPem = tlsBackend.getCACertPEM();
 
   // Create worker adapter for spawning sub-workers
-  workerAdapter = new BrowserWorkerAdapter(msg.workerEntryUrl);
+  // Process and pthread Workers belong to the Worker supervisor, the
+  // kernel Worker's sibling (host/src/worker-supervisor.ts).
+  const supervisorPort = msg.supervisorPort;
+  workerAdapter = new SupervisedWorkerAdapter({
+    postMessage: (message, transfer) => supervisorPort.postMessage(message, transfer ?? []),
+    onMessage: (handler) => { supervisorPort.onmessage = (event: MessageEvent) => handler(event.data); },
+  });
   // Read at each spare's start, once the kernel below exists.
   workerAdapter.setSparePreparation(() => kernelWorker?.directPreparation());
 
@@ -1746,7 +1738,7 @@ async function handleSpawn(msg: Extract<MainToKernelMessage, { type: "spawn" }>)
 
       const externrefGeneration = externrefProcessOwner.startGeneration(pid);
       createdExternrefGeneration = externrefGeneration;
-      let worker: ReturnType<BrowserWorkerAdapter["createWorker"]>;
+      let worker: WorkerHandle;
       const forkHostImports = forkHostImportOwnerRuntime.createWorker({
         pid,
         generationId: externrefGeneration.id,
@@ -1911,7 +1903,7 @@ async function handleSpawn(msg: Extract<MainToKernelMessage, { type: "spawn" }>)
  * `host/src/node-kernel-worker-entry.ts`, PR #410).
  */
 function installProcessWorkerListeners(
-  worker: ReturnType<BrowserWorkerAdapter["createWorker"]>,
+  worker: WorkerHandle,
   pid: number,
 ): void {
   let exited = false;
@@ -2993,7 +2985,7 @@ async function handleExec(
     prepared.memoryLease.release();
     return addressSpaceResult;
   }
-  let replacementWorker: ReturnType<BrowserWorkerAdapter["createWorker"]> | undefined;
+  let replacementWorker: WorkerHandle | undefined;
   let replacementExternrefGeneration: ForkExternrefGeneration | undefined;
   let replacementForkHostImports: ForkHostImportOwnerWorker | undefined;
   let launchPlanState: "ready" | "discarded" | "started" = "ready";
@@ -4191,7 +4183,6 @@ async function handleClone(
   threadWorker = new DeferredWorkerHandle(
     () => workerAdapter.createWorker(threadInitData),
   );
-  directThreadWorkers.set(threadWorker as object, { pid, tid });
   bindForkHostImports(threadWorker, forkHostImports);
   if (!threadWorkers.has(pid)) threadWorkers.set(pid, []);
   const readiness = createThreadWorkerReadiness();

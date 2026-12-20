@@ -230,7 +230,11 @@ export interface InitMessage {
   lazyAssetDirectory?: string;
   /** Exhaustive exact-byte lazy transport for this image; no network fallback. */
   closedLazyAssets?: ClosedLazyAsset[];
-  workerEntryUrl: string;
+  /**
+   * The kernel Worker's end of its channel to the Worker supervisor, which
+   * owns every process and pthread Worker (host/src/worker-supervisor.ts).
+   */
+  supervisorPort: MessagePort;
   bridgePort?: MessagePort;
   config: {
     /** The machine's memory-group budget. The kernel creates every group. */

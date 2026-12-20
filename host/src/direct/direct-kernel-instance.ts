@@ -123,6 +123,21 @@ const BOOT_STACK_TOP_OFFSET = 16 + 256 + 32 * 1024;
 const env = (name: string): string | undefined => (isNode ? process.env[name] : undefined);
 
 /**
+ * Test-only fault boundary (Node, KANDELO_TEST_DIRECT_EXIT_HOLDING_LOCK=1):
+ * a direct clock_gettime ends its Worker outright, with no trap handler,
+ * while it holds the kernel lock and the kernel Worker sleeps waiting for
+ * it. host/test/worker-supervisor-dead-holder.test.ts checks that the
+ * machine then fails naming the process instead of hanging.
+ */
+const exitHoldingLock = env("KANDELO_TEST_DIRECT_EXIT_HOLDING_LOCK") === "1";
+function exitWhileHoldingLock(kernel: Record<string, unknown>, memory: WebAssembly.Memory): void {
+  const word = new Int32Array(memory.buffer, (kernel.kernel_direct_bkl_addr as () => number)(), 1);
+  // The waiters bit: the kernel Worker spun out and sleeps on the lock.
+  while ((Atomics.load(word, 0) & 0x8000_0000) === 0) Atomics.wait(word, 0, Atomics.load(word, 0), 1);
+  process.exit(70);
+}
+
+/**
  * The submit module's in-thread kernel entry for a Worker that may
  * run direct syscalls. Returns null (the program keeps the channel path) for
  * configurations the in-thread kernel does not serve: wasm64 processes and grouped
@@ -246,6 +261,7 @@ function instantiateKernel(source: DirectKernelPreparation): KernelInstance {
       );
     }
   };
+  let testInstance: WebAssembly.Instance | null = null;
   const monotonicNs = isNode
     ? (): bigint => process.hrtime.bigint()
     : (): bigint => BigInt(Math.round((performance.timeOrigin + performance.now() - timeOrigin) * 1e6));
@@ -258,6 +274,9 @@ function instantiateKernel(source: DirectKernelPreparation): KernelInstance {
     // itself, so shared-mapping proofs fall back to the conservative path.
     host_proc_quiescent_epoch: () => -1n,
     host_clock_gettime: (clockId: number, secPtr: number, nsecPtr: number): number => {
+      if (exitHoldingLock && testInstance !== null) {
+        exitWhileHoldingLock(testInstance.exports as Record<string, unknown>, memory);
+      }
       let ns: bigint;
       if (clockId === 1 || clockId === 7) ns = monotonicNs();
       else if (clockId === 0) ns = monotonicNs() + realMinusMono;
@@ -316,6 +335,7 @@ function instantiateKernel(source: DirectKernelPreparation): KernelInstance {
     };
   }
   const instance = new WebAssembly.Instance(module, { env: envImports });
+  if (exitHoldingLock) testInstance = instance;
   // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN]
   // It imports the kernel memory; on JavaScriptCore it lives until its Worker ends.
   noteKernelMemoryInstance(instance);

@@ -240,6 +240,8 @@ export class KernelReentrantEntryError extends IntrinsicError {
 export interface KernelEntryLock {
   enter(): void;
   exit(): void;
+  /** Why `enter` threw (a poisoned lock names the holder that died). */
+  describeEntryFailure?(): string;
 }
 
 // WHY: façade wrappers call this per export. A direct call with the argument
@@ -629,9 +631,9 @@ export class KernelEntryGate {
       );
     }
     this.#statLeaseFence?.();
-    this.#activeExportName = name;
     const kernelLock = this.#kernelLock;
-    kernelLock?.enter();
+    this.#enterKernelLock(kernelLock);
+    this.#activeExportName = name;
     try {
       return args === undefined
         ? (operation as () => T)()
@@ -982,8 +984,8 @@ export class KernelEntryGate {
         registerVoidIngressEffect(scope, "observer", effectOperation),
     });
     // Taken before any gate state changes, so an enter that traps on a
-    // poisoned lock leaves the gate as it was.
-    kernelLock?.enter();
+    // poisoned lock changes nothing but the failure it latches.
+    this.#enterKernelLock(kernelLock);
     try {
       this.#statLeaseFence?.();
     } catch (cause) {
@@ -1034,6 +1036,31 @@ export class KernelEntryGate {
    */
   fail(error: Error): boolean {
     return this.#fail(error);
+  }
+
+  /**
+   * Take the kernel lock. It traps only when poisoned: a Worker trapped or
+   * died inside kernel code (possibly while this Worker slept waiting for
+   * it, which the poison ended). No entry can run again, so latch the
+   * failure, which names the holder, and report it.
+   */
+  #enterKernelLock(kernelLock: KernelEntryLock | null): void {
+    try {
+      kernelLock?.enter();
+    } catch (cause) {
+      let message = "taking the kernel lock failed";
+      try {
+        message = kernelLock?.describeEntryFailure?.() ?? message;
+      } catch {
+        // Keep the generic message; the failure itself is what matters.
+      }
+      const error = normalizeCaughtFailure(message, cause);
+      if (this.#fail(error)) {
+        this.#pendingFatalReport = error;
+        this.#reportPendingFatalIfRevoked();
+      }
+      throw error;
+    }
   }
 
   #fail(error: Error): boolean {
