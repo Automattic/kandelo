@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { NodePlatformIO } from "../src/platform/node";
+import { WPK_FORK_EXPORT_MODULE_TABLE_BASELINE } from "../src/generated/abi";
 
 const root = join(__dirname, "../..");
 const wasm64 = process.env.KANDELO_LOADER_FIXTURE_ARCH === "wasm64posix";
@@ -53,10 +54,15 @@ it.skipIf(process.env.KANDELO_PROCESS_DYNSYM_PROTOTYPE !== "1").each([
     const imports = WebAssembly.Module.imports(module);
     expect(imports.filter(({ name }) => /^__wasm_dl/.test(name))).toEqual([]);
     expect(imports).toContainEqual({
-      module: "kandelo.loader.v1",
-      name: "__kandelo_map_module_v1",
+      module: "kandelo.loader.v2",
+      name: "__kandelo_map_module_v2",
       kind: "function",
     });
+    // The side module reaches these through the program's index rows (a
+    // table slot and an address); the program does not export them.
+    const programExports = WebAssembly.Module.exports(module).map(({ name }) => name);
+    for (const name of ["process_value", "process_data", "plugin_preempted_binding"])
+      expect(programExports).not.toContain(name);
 
     const path = "/lib/dynsym-fixture.so";
     const sidePath = join(fixtureDir, side);
@@ -112,6 +118,39 @@ it.skipIf(!process.env.KANDELO_ABI56_LOADER_FIXTURE)(
   },
 );
 
+// An executable linked before --kandelo-table-bound-dynsym exports its
+// dynamic symbols and has no table-baseline helper, so its slots are empty
+// while a fork child re-maps side modules.
+it.skipIf(
+  process.env.KANDELO_PROCESS_DYNSYM_PROTOTYPE !== "1"
+  || !process.env.KANDELO_PRE_TABLE_BOUND_FIXTURE,
+)(
+  "forks from a current plugin loaded by a previously built executable",
+  { timeout: 120_000 },
+  async () => {
+    const programPath = join(
+      process.env.KANDELO_PRE_TABLE_BOUND_FIXTURE!,
+      "process-dynsym-mapped.wasm",
+    );
+    const exports = WebAssembly.Module.exports(new WebAssembly.Module(readFileSync(programPath)))
+      .map(({ name }) => name);
+    expect(exports).toContain("plugin_preempted_binding");
+    expect(exports).not.toContain(WPK_FORK_EXPORT_MODULE_TABLE_BASELINE);
+    const path = "/lib/dynsym-fixture.so";
+    const result = await runCentralizedProgram({
+      programPath,
+      argv: ["process-dynsym", path],
+      execPrograms: new Map([[path, join(fixtureDir, "process-dynsym-side.so")]]),
+      useDefaultRootfs: false,
+      timeout: 30_000,
+    });
+    expect(result.exitCode, JSON.stringify(result)).toBe(0);
+    expect(result.stdout).toBe("before fork\nbefore plugin fork\nguest dynsym fork ok\n");
+    expect(result.stderr).toBe("");
+    expect(result.hostDiagnostics).toEqual([]);
+  },
+);
+
 it.skipIf(process.env.KANDELO_PROCESS_DYNSYM_PROTOTYPE !== "1")(
   "replicates a loaded plugin's slots to a pthread when no caller names fork",
   { timeout: 120_000 },
@@ -160,7 +199,7 @@ for (const [kind, side] of [
       expect(result).toMatchObject({
         exitCode: 14,
         stdout: "",
-        stderr: `rebuild as a ${wasm64 ? "wasm64" : "wasm32"} Kandelo loader v1 side module: ${path}\n`,
+        stderr: `rebuild as a ${wasm64 ? "wasm64" : "wasm32"} Kandelo side module: ${path}\n`,
         hostDiagnostics: [],
       });
     },

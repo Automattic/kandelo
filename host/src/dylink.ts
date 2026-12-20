@@ -1044,8 +1044,10 @@ export interface GuestLocalFunctionBinding {
 }
 
 export interface GuestModuleBindings {
-  readonly functions: ReadonlyMap<string, Function>;
-  readonly localFunctions: ReadonlyMap<string, GuestLocalFunctionBinding>;
+  /** Function bindings by import module, then name: `env`, and under
+   * `kandelo.loader.v2` each provided module such as N-API's `napi`. */
+  readonly functions: ReadonlyMap<string, ReadonlyMap<string, Function>>;
+  readonly localFunctions: ReadonlyMap<string, ReadonlyMap<string, GuestLocalFunctionBinding>>;
   readonly globals: ReadonlyMap<string, { address: number; relative: boolean }>;
   readonly providers: ReadonlySet<string>;
 }
@@ -2185,14 +2187,21 @@ function* instantiateSharedLibrarySteps(
       }
       return fn(...args);
     };
-    const guestLocalFunctions = new Map<string, Function>();
-    for (const [importName, binding] of guestBindings?.localFunctions ?? []) {
-      if (!definedFunctionExports.has(binding.exportName) ||
-          binding.address >= metadata.tableSize) {
-        throw new Error(`${name}: invalid local definition for env.${importName}`);
+    const guestLocalFunctions = new Map<string, Map<string, Function>>();
+    for (const [importModule, bindings] of guestBindings?.localFunctions ?? []) {
+      const local = new Map<string, Function>();
+      guestLocalFunctions.set(importModule, local);
+      for (const [importName, binding] of bindings) {
+        if (!definedFunctionExports.has(binding.exportName) ||
+            binding.address >= metadata.tableSize) {
+          throw new Error(`${name}: invalid local definition for ${importModule}.${importName}`);
+        }
+        local.set(importName, selfFunction(binding.exportName));
       }
-      guestLocalFunctions.set(importName, selfFunction(binding.exportName));
     }
+    const guestFunction = (importModule: string, importName: string): Function | undefined =>
+      guestBindings?.functions.get(importModule)?.get(importName)
+        ?? guestLocalFunctions.get(importModule)?.get(importName);
     const routeFunctionImport = (
       moduleName: string,
       importName: string,
@@ -2271,7 +2280,7 @@ function* instantiateSharedLibrarySteps(
                 // another module's definition.
                 value = options.globalSymbols.get(prop);
               } else if (guestBindings) {
-                value = guestBindings.functions.get(prop) ?? guestLocalFunctions.get(prop);
+                value = guestFunction("env", prop);
               } else {
                 const resolved = scopedSymbol(
                   options,
@@ -2304,7 +2313,7 @@ function* instantiateSharedLibrarySteps(
             && (prop === "fork" || prop.startsWith("__wpk_fork_"))
           ) return false;
           if ((LOADER_PROGRAM_EXPORTS as readonly string[]).includes(prop)) return options.globalSymbols.has(prop);
-          if (guestBindings) return guestBindings.functions.has(prop) || guestLocalFunctions.has(prop);
+          if (guestBindings) return guestFunction("env", prop) !== undefined;
           return scopedSymbol(options, dependencyScope, prop) !== undefined
             || selfFunctionImports.has(prop);
         },
@@ -2320,6 +2329,25 @@ function* instantiateSharedLibrarySteps(
         },
       }),
     };
+    // `kandelo.loader.v2` binds function imports from provided modules
+    // (N-API's `napi`, ...) through the same binding vector as `env`. The
+    // guest chose each provider from libraries that declare the module.
+    // Those modules are never `env`, `GOT.*` or a `kandelo.` extension
+    // (loader_v2::is_provided_module), so none replaces an entry above.
+    for (const importModule of new Set([
+      ...guestBindings?.functions.keys() ?? [],
+      ...guestLocalFunctions.keys(),
+    ])) {
+      if (importModule === "env") continue;
+      imports[importModule] = new Proxy({} as Record<string, WebAssembly.ImportValue>, {
+        get(_target, prop: string) {
+          return routeFunctionImport(importModule, prop, guestFunction(importModule, prop));
+        },
+        has(_target, prop: string) {
+          return guestFunction(importModule, prop) !== undefined;
+        },
+      });
+    }
 
     // Imported global/table identity is observable only while WebAssembly
     // lazily resolves this exact proxy graph. Give the process owner one
@@ -2407,9 +2435,13 @@ function* instantiateSharedLibrarySteps(
     // Fork instrumentation makes the element segment passive and bootstrap
     // initializes it. Replay obtains its table entries from the fork overlay.
     if (!replay) {
-      for (const [importName, { address, exportName }] of guestBindings?.localFunctions ?? []) {
-        if (getTableEntry(options.table, tableBase + address) !== instance.exports[exportName]) {
-          throw new Error(`${name}: wrong table slot for local definition of env.${importName}`);
+      for (const [importModule, bindings] of guestBindings?.localFunctions ?? []) {
+        for (const [importName, { address, exportName }] of bindings) {
+          if (getTableEntry(options.table, tableBase + address) !== instance.exports[exportName]) {
+            throw new Error(
+              `${name}: wrong table slot for local definition of ${importModule}.${importName}`,
+            );
+          }
         }
       }
     }

@@ -2,13 +2,18 @@
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <string.h>
+#include "kandelo-loader-wire.h"
 #include "loader-internal.h"
 
+/* The index wasm-ld writes (sdk/lld; layout in loader_v2,
+ * crates/program-abi). A KDS1 index has a zero fourth word. In a KDS2
+ * index it is the byte offset of the import modules the library provides:
+ * a u32 count, then that many NUL-terminated names. */
 struct dynsym_header {
-    unsigned char magic[4];
+    uint32_t magic;
     uint32_t size;
     uint32_t count;
-    uint32_t reserved;
+    uint32_t provided_modules;
 };
 
 struct dynsym_entry {
@@ -17,8 +22,6 @@ struct dynsym_entry {
     uint64_t value;
 };
 
-_Static_assert(sizeof(struct dynsym_header) == 16, "dynsym header size");
-_Static_assert(sizeof(struct dynsym_entry) == 16, "dynsym entry size");
 
 extern const unsigned char __start_kandelo_dynsym[];
 extern const unsigned char __stop_kandelo_dynsym[];
@@ -43,18 +46,65 @@ void __kandelo_loader_set_error(const char *message, const char *name)
     error_pending = 1;
 }
 
+_Static_assert(sizeof(struct dynsym_header) == KANDELO_LOADER_INDEX_HEADER_BYTES, "dynsym header");
+_Static_assert(sizeof(struct dynsym_entry) == KANDELO_LOADER_INDEX_ROW_BYTES, "dynsym row");
+_Static_assert(offsetof(struct dynsym_header, provided_modules) ==
+               KANDELO_LOADER_INDEX_PROVIDED_MODULES_OFFSET, "dynsym provided modules");
+
+/* Read and check an index header. Returns the offset where the names
+ * start, or 0 when the index is malformed. The provided-module list of a
+ * KDS2 index lies after the rows and is checked whole here, so a lookup
+ * never reads past the index. */
+static size_t read_header(const unsigned char *base, size_t size, struct dynsym_header *header)
+{
+    if (size < sizeof(*header)) return 0;
+    memcpy(header, base, sizeof(*header));
+    if (header->size != size ||
+        header->count > (size - sizeof(*header)) / sizeof(struct dynsym_entry))
+        return 0;
+    size_t string_start = sizeof(*header) + header->count * sizeof(struct dynsym_entry);
+    if (header->magic == KANDELO_LOADER_INDEX_MAGIC_V1)
+        return header->provided_modules == 0 ? string_start : 0;
+    if (header->magic != KANDELO_LOADER_INDEX_MAGIC_V2 ||
+        header->provided_modules < string_start ||
+        header->provided_modules > size - sizeof(uint32_t))
+        return 0;
+    uint32_t count;
+    size_t offset = header->provided_modules;
+    memcpy(&count, base + offset, sizeof(count));
+    offset += sizeof(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        const unsigned char *end = offset < size ? memchr(base + offset, 0, size - offset) : 0;
+        if (!end || end == base + offset) return 0;
+        offset = end - base + 1;
+    }
+    return string_start;
+}
+
+int __kandelo_loader_index_provides(const unsigned char *base, size_t size, const char *module)
+{
+    struct dynsym_header header;
+    if (!read_header(base, size, &header)) return -1;
+    if (header.magic == KANDELO_LOADER_INDEX_MAGIC_V1) return 0;
+    uint32_t count;
+    size_t offset = header.provided_modules;
+    memcpy(&count, base + offset, sizeof(count));
+    offset += sizeof(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        const char *candidate = (const char *)base + offset;
+        if (!strcmp(candidate, module)) return 1;
+        offset += strlen(candidate) + 1;
+    }
+    return 0;
+}
+
 int __kandelo_loader_find_symbol(const unsigned char *base, size_t size, const char *name,
                        uintptr_t *address, uint32_t *kind, const char **definition)
 {
     struct dynsym_header header;
-    if (size < sizeof(header)) return -1;
-    memcpy(&header, base, sizeof(header));
-    if (memcmp(header.magic, "KDS1", 4) ||
-        header.size != size || header.reserved != 0 ||
-        header.count > (size - sizeof(header)) / sizeof(struct dynsym_entry))
-        return -1;
+    size_t string_start = read_header(base, size, &header);
+    if (!string_start) return -1;
 
-    size_t string_start = sizeof(header) + header.count * sizeof(struct dynsym_entry);
     size_t first = 0;
     size_t end = header.count;
     while (first < end) {
@@ -93,6 +143,12 @@ int __kandelo_loader_find_executable_symbol(const char *name, uintptr_t *address
 {
     size_t size = (uintptr_t)__stop_kandelo_dynsym - (uintptr_t)__start_kandelo_dynsym;
     return __kandelo_loader_find_symbol(__start_kandelo_dynsym, size, name, address, kind, definition);
+}
+
+int __kandelo_loader_executable_provides(const char *module)
+{
+    size_t size = (uintptr_t)__stop_kandelo_dynsym - (uintptr_t)__start_kandelo_dynsym;
+    return __kandelo_loader_index_provides(__start_kandelo_dynsym, size, module);
 }
 
 static const struct loader_scope *side_scope;

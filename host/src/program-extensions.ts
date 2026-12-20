@@ -12,6 +12,10 @@ import {
   MEMGROUP_MODULE,
   LOADER_IMPORT,
   LOADER_MODULE,
+  LOADER2_IMPORT,
+  LOADER2_MODULE,
+  LOADER2_PROGRAM_MODULE,
+  LOADER2_RELOCATION_MODULE_PREFIX,
   PSYNC_IMPORT,
   PSYNC_MODULE,
   RESERVED_MODULE_PREFIX,
@@ -49,6 +53,7 @@ const EXTENSION_IMPORTS: ReadonlyMap<string, string> = new Map([
   [KLOG_MODULE, KLOG_IMPORT],
   [KGPU2_MODULE, KGPU2_IMPORT],
   [LOADER_MODULE, LOADER_IMPORT],
+  [LOADER2_MODULE, LOADER2_IMPORT],
   [STAT_CACHE_MODULE, STAT_CACHE_IMPORT],
   [PSYNC_MODULE, PSYNC_IMPORT],
   [STACK_FAULT_MODULE, STACK_FAULT_IMPORT],
@@ -97,6 +102,32 @@ export function isProgramExtensionImportName(name: string): boolean {
   return EXTENSION_IMPORT_NAMES.has(name);
 }
 
+/**
+ * Whether a side module's function imports from `module` bind through
+ * loader v2 rows: not `env`, not a `GOT.` relocation module and not a
+ * `kandelo.` extension the host supplies. Mirrors
+ * `loader_v2::is_provided_module` in crates/program-abi.
+ */
+export function isProvidedImportModule(module: string): boolean {
+  return module !== LOADER2_PROGRAM_MODULE
+    && !module.startsWith(LOADER2_RELOCATION_MODULE_PREFIX)
+    && !module.startsWith(RESERVED_MODULE_PREFIX);
+}
+
+/**
+ * The process-owned loader version a program imports: 2 for
+ * `kandelo.loader.v2`, 1 for `kandelo.loader.v1`, or undefined when it
+ * imports neither. Admission refuses a program that imports both.
+ */
+export function programLoaderVersion(module: WebAssembly.Module): 1 | 2 | undefined {
+  for (const entry of wasmModuleImports(module)) {
+    if (entry.kind !== "function") continue;
+    if (entry.module === LOADER2_MODULE && entry.name === LOADER2_IMPORT) return 2;
+    if (entry.module === LOADER_MODULE && entry.name === LOADER_IMPORT) return 1;
+  }
+  return undefined;
+}
+
 /** Inspect the exact compiled module after the normal signature policy. */
 export function moduleDeclaresPsync(module: WebAssembly.Module): boolean {
   return wasmModuleImports(module).some((entry) =>
@@ -110,10 +141,16 @@ export function describeProgramExtensionFailures(
   supported: ReadonlySet<string> = implemented,
 ): string[] {
   const failures: string[] = [];
-  if (functions.some(entry => entry.module === LOADER_MODULE) &&
+  const importsModule = (module: string) => functions.some(entry => entry.module === module);
+  if ((importsModule(LOADER_MODULE) || importsModule(LOADER2_MODULE)) &&
       functions.some(({ module, name }) =>
         module === "env" && (ABI56_LOADER_IMPORTS as readonly string[]).includes(name))) {
     failures.push("artifact mixes the ABI-56 loader with the process-owned loader");
+  }
+  // Mirrors crates/wasm-artifact: one loader version decides how every
+  // mapped side module binds (by export name in v1, by table slot in v2).
+  if (importsModule(LOADER_MODULE) && importsModule(LOADER2_MODULE)) {
+    failures.push(`artifact mixes ${LOADER_MODULE} with ${LOADER2_MODULE}`);
   }
 
   if (supported.has(FORK_TABLES_MODULE)

@@ -234,6 +234,18 @@ impl<'a> ModuleBootstrapPlan<'a> {
         ] {
             module.export(name, ExportKind::Func, index)?;
         }
+        // A fork child needs an executable's table slots before it maps
+        // side modules, which bind executable symbols through them. A side
+        // module's own slots are restored after it is mapped, and every
+        // export of a side module the host does not classify as fork
+        // runtime becomes a process table entry, so only executables get it.
+        if !scan.custom_sections.iter().any(|(name, _)| *name == "dylink.0") {
+            module.export(
+                wasm_posix_program_abi::abi::WPK_FORK_EXPORT_MODULE_TABLE_BASELINE,
+                ExportKind::Func,
+                first_function + 2,
+            )?;
+        }
         Ok(FrozenModuleBootstrap {
             source: self.source,
             elements,

@@ -308,7 +308,7 @@ normal static archive resolution.
 ### With dynamic loading (dlopen)
 
 ```bash
-# Build the main program; -rdynamic exports its symbols to the modules it loads
+# Build the main program; -rdynamic makes its symbols visible to the modules it loads
 wasm32posix-cc -rdynamic main.c -o main.wasm
 
 # Build a shared library (a side module)
@@ -322,8 +322,10 @@ table imports, pointer globals, and GOT entries are width-specific.
 `dlopen`, `dlsym`, `dlclose` and `dlerror` come from libc, with or without
 `-ldl`. The SDK requires its matching wasm-ld to link programs that use
 the loader and to build side modules. Rebuild both sides when moving to
-this SDK. Already-built ABI-56 executables that use the old loader imports
-can still run with their existing side modules. Go's internal linker
+this SDK. New executables import loader version 2
+([side module mapping](program-extensions.md#side-module-mapping-version-2)).
+Already-built executables that import loader version 1, or the ABI-56 loader
+imports, can still run with their existing side modules. Go's internal linker
 requires external link mode when a build requests dynamic loading.
 
 A program running in a memory group (a grouped program, such as ScummVM on
@@ -353,9 +355,23 @@ ordinary processes can load it.
 A side module carries no libc. The process resolves the module's imports
 against the executable, its global scope and the module's dependencies.
 `dlerror()` reports an unresolved required symbol. A program that loads
-plugins uses `-rdynamic` (or `-Wl,--export-dynamic`, `-Wl,-E`) to export
-the symbols the plugins need. CMake's `ENABLE_EXPORTS`, Meson's
-`export_dynamic: true` and Libtool's `-export-dynamic` request this.
+plugins uses `-rdynamic` (or `-Wl,--export-dynamic`, `-Wl,-E`) to make
+the symbols the plugins need visible to them. CMake's `ENABLE_EXPORTS`,
+Meson's `export_dynamic: true` and Libtool's `-export-dynamic` request this.
+
+A symbol that only `-rdynamic` or `-Wl,--export-all` selects gets a row in
+the program's dynamic symbol index (a table slot or an address) and is not
+also a Wasm export. To check that a program provides what its plugins
+need, compare against its rows and exports with
+`cargo xtask side-module-imports --missing <program> <plugin>...`, not
+against its Wasm exports alone.
+The loader binds plugins through those rows. Every guest thread
+instantiates its program, and engines create an object per export per
+instance, so exports the loader does not use would cost memory in every
+thread. A symbol that something outside the guest loader must find as a
+Wasm export (a host, an embedder or a test reading the module's exports)
+needs `-Wl,--export=<symbol>`. An explicit export keeps its index row,
+except for the platform's reserved names (`__kandelo_*`, `wpk_fork_*`).
 
 - **The program has a symbol index and canonical function pointers.**
   The linker emits the index and table entries in a single link. Looking
@@ -384,19 +400,19 @@ the symbols the plugins need. CMake's `ENABLE_EXPORTS`, Meson's
   `dylink.0` carries dependencies for side modules. Cyclic dependencies
   and side TLS exports remain unsupported by this loader.
 
-- **`-rdynamic` exports.** Unix build systems add `-rdynamic` for the same
-  reason, so a program's modules can call it; bash's configure and
-  NetHack's Linux hints do. It now exports every default-visibility symbol
-  the program links, and each export is kept and instrumented (bash had
-  3,700). A package that loads no modules drops it.
+- **`-rdynamic` selects symbols.** Unix build systems add `-rdynamic` for
+  the same reason, so a program's modules can call it; bash's configure
+  and NetHack's Linux hints do. It selects every default-visibility symbol
+  the program links, and each one is kept, given an index row and
+  instrumented (bash had 3,700). A package that loads no modules drops it.
 - **Executable code has Unix visibility.** Clang gives WebAssembly symbols
   hidden visibility unless told otherwise, which left `--export-dynamic`,
-  which exports default-visibility symbols, nothing to export. The SDK
+  which selects default-visibility symbols, nothing to select. The SDK
   compiles code that is not position-independent with
   `-fvisibility=default` (a caller's own `-fvisibility` still wins), and
   musl's `libc.a` is built the same way, with musl's internals hidden by
   musl's own annotations. An executable's code is the same either way; only
-  the export set under `--export-dynamic` changes.
+  the symbol set under `--export-dynamic` changes.
 - **Module code keeps hidden visibility.** A compile with `-fPIC`, `-fpic`
   or `-shared` may become a side module, and wasm-ld imports a side
   module's own weak default-visibility definitions (inline functions,
@@ -404,18 +420,19 @@ the symbols the plugins need. CMake's `ENABLE_EXPORTS`, Meson's
   module's definition can preempt them. Hidden visibility keeps private
   functions and C++ implementation details local. The cost: PIC code
   linked into an executable (a Libtool convenience library, a Meson static
-  library under its default `b_staticpic`) is not exported by `-rdynamic`
+  library under its default `b_staticpic`) is not selected by `-rdynamic`
   unless it declares default visibility.
 - **Exporting does not make the program fork-capable.** The SDK's glue
   (the syscall channel, the `fork` entry, compiler builtins) is compiled
-  hidden, so `--export-dynamic` neither exports it nor keeps `fork`, and
+  hidden, so `--export-dynamic` neither selects it nor keeps `fork`, and
   with it the kernel's fork import, in a program that never calls `fork`.
   The loader's four public functions are default, so a plugin can call
-  `dlopen` too. `-Wl,--export-all` is different: it exports and keeps
-  every symbol of every linked object, the glue's `fork` included, so the
-  program must then be fork-instrumented.
+  `dlopen` too. `-Wl,--export-all` is different: it keeps every symbol of
+  every linked object, the glue's `fork` included, so the program must
+  then be fork-instrumented. In a program, the symbols it selects are
+  index rows like `-rdynamic`'s, not Wasm exports.
 
-What `-rdynamic` exports is what the program links. A plugin that calls a
+What `-rdynamic` selects is what the program links. A plugin that calls a
 libc function the program never uses fails to load, because a static
 program contains only the libc members it references; link and export it
 with `-Wl,-u,<symbol> -Wl,--export=<symbol>`. Calling `fork` from a plugin
@@ -423,6 +440,20 @@ likewise needs a program that links `fork` and is fork-instrumented. For
 executables that open named modules, pass `-ldl` to retain that support
 explicitly. A lookup-only executable can still use `-ldl` without
 retaining it.
+
+A plugin's imports normally come from `env`. Some headers name another
+Wasm import module: Node's declare every N-API function in `napi`, so an
+addon built with them imports `napi.*`. The loader binds such an import
+only from a module whose dynamic symbol index declares that it provides
+that import module; with none, `dlopen()` fails with
+`unresolved side module binding: napi.<name>: <addon path>`. Declare it on the link of
+the program or library that defines the functions, with
+`-Wl,--kandelo-provide-import-module=<name>` (repeatable). The
+`spidermonkey-node` executable declares `napi`, so node-gyp addons built
+with stock Node headers load unchanged. `env`, `GOT.*` and `kandelo.*`
+cannot be declared, and wasm-ld refuses the flag on a link that writes no
+dynamic symbol index (a program that cannot `dlopen`, or a side module
+built without the SDK's `-shared`).
 
 A library that programs open by name at run time, rather than a program's
 own plugins, comes with its list. libudev-zero ships `libudev.so`, which SDL
@@ -822,7 +853,7 @@ cannot push a signal frame. Each pthread has its own window. A side module
 (`-shared`) gets the same check: it imports `__stack_limit`, `__stack_base`,
 `__stack_check_suspend` and `__kandelo_stack_overflow` from `env`, and the
 loader takes them from the program's exports on the calling thread
-(`loader_v1::PROGRAM_EXPORTS` in `crates/program-abi`), not through the
+(`loader_v2::PROGRAM_EXPORTS` in `crates/program-abi`), not through the
 program's dynamic symbol index, which leaves `__kandelo_` names out. The engine's
 own call stack is a separate limit: running it out is an uncatchable host
 trap, not this `SIGSEGV`.

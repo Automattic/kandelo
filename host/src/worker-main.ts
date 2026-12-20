@@ -4,7 +4,11 @@ import { ProcessImportFailures } from "./process-import-failure";
 import { beginProcessWorkerExecution, isProcessWorkerStartupCanceled } from "./worker-quiescence";
 import { attachDirectKernel, type DirectKernel } from "./direct/direct-kernel-instance";
 import { syscallSubmitImports } from "./syscall-submit";
-import { GROUPED_WORKER_EXTENSIONS } from './program-extensions';
+import {
+  GROUPED_WORKER_EXTENSIONS,
+  isProvidedImportModule,
+  programLoaderVersion,
+} from './program-extensions';
 /**
  * Kernel worker entry points.
  *
@@ -90,6 +94,7 @@ import {
   PROCESS_METADATA_ENTRY_MAX_BYTES,
   PROCESS_STARTUP_MAX_ARGV_COUNT,
   PROCESS_STARTUP_MAX_ENVP_COUNT,
+  WPK_FORK_EXPORT_MODULE_TABLE_BASELINE,
   WPK_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP,
   WPK_FORK_MODULE_STATE_IMPORT_RECORD_COMMIT,
   WPK_FORK_MODULE_STATE_IMPORT_RECORD_FIND,
@@ -210,6 +215,8 @@ import {
   LOADER_MODULE,
   LOADER_REASON,
   LOADER_TLS_BASE,
+  LOADER2_IMPORT,
+  LOADER2_MODULE,
   PSYNC_BUFFER_TOO_SMALL,
   PSYNC_IMPORT,
   PSYNC_INVALID_ADDRESS,
@@ -1319,6 +1326,10 @@ export function buildDlopenImports(
   /** `dylinkRefusesMapping` for the main program: refuse every mapping. */
   refusesMapping = false,
   realtimeClock?: RealtimeClockBinding,
+  /** The process-owned loader the program imports
+   * (`programLoaderVersion`). Without it, the first mapping request fixes
+   * the version. */
+  programLoaderVersion?: 1 | 2,
 ): DlopenSupport {
   if (
     !Number.isInteger(workerIdentity) ||
@@ -1401,7 +1412,17 @@ export function buildDlopenImports(
     // Without a coordinator the namespace is absent and a module requiring
     // it is refused as unsupported.
     ...forkActivationOwner?.programExtensionImports,
-    [LOADER_MODULE]: { [LOADER_IMPORT]: mapGuestModule },
+    // Both loader versions are served; a program imports one (admission
+    // refuses one that imports both), and that version fixes how every
+    // side module it maps binds (`loaderVersion` below).
+    [LOADER_MODULE]: {
+      [LOADER_IMPORT]: (packet: WasmGuestPointer, length: number, action: number) =>
+        mapGuestModule(1, packet, length, action),
+    },
+    [LOADER2_MODULE]: {
+      [LOADER2_IMPORT]: (packet: WasmGuestPointer, length: number, action: number) =>
+        mapGuestModule(2, packet, length, action),
+    },
     [KLOG_MODULE]: { [KLOG_IMPORT]: klogImport },
     [KGPU2_MODULE]: { [KGPU2_IMPORT]: kgpu2Import },
     [MEMGROUP_MODULE]: { [MEMGROUP_IMPORT]: memgroupImport },
@@ -2089,7 +2110,9 @@ export function buildDlopenImports(
   };
   // The archive identity includes a guest generation. A later load may
   // reuse the address without matching a pthread's old engine instance.
-  const guestMappingPrefix = `\0${LOADER_MODULE}/`;
+  // The prefix names no loader version: both versions map through it.
+  const guestMappingPrefix = "\0kandelo.loader/";
+  const guestMappingKeyPattern = /\0kandelo\.loader\/\d+\/\d+/g;
   const guestGenerationOffset = 2 * ptrWidth + 8;
   const guestRecordSize = guestGenerationOffset + 4;
   const guestPathOffset = guestRecordSize + 4;
@@ -2106,23 +2129,35 @@ export function buildDlopenImports(
     if (guestMappingName(address) !== name) throw new Error("invalid guest mapping key");
     return processDataView(memory, address, guestRecordSize);
   };
+  // The loader version the program imports. Loader v1 binds an
+  // executable symbol by export name; v2 binds it through its index row's
+  // table slot (the executable has no Wasm export for it), and its Inspect
+  // rows name their import module.
+  let loaderVersion = programLoaderVersion;
   // The imports a side module takes from its program: the loader binding
-  // rule `loader_v1::program_binding` (crates/program-abi), whose name
-  // lists are generated here. The build's export check calls the same rule,
-  // so a program that passes it binds every row this answers.
+  // rule `loader_v1::program_binding`, or under v2 `loader_v2::
+  // program_binding` (crates/program-abi), whose name lists are generated
+  // here. v2 adds every function import from a module other than `env`,
+  // `GOT.*` and the `kandelo.` extensions the host supplies itself
+  // (`loader_v2::is_provided_module`), such as N-API's `napi`. The build's
+  // export check calls the same rule, so a program that passes it binds
+  // every row this answers. INSPECT and the binding vector use this one
+  // list, so their positions match.
   const guestBindingImports = (imports: readonly WebAssembly.ModuleImportDescriptor[]) => {
-    const bindings: { name: string; kind: number }[] = [];
+    const bindings: { module: string; name: string; kind: number }[] = [];
     for (const { module, name, kind } of imports) {
       if (module === "env" && kind === "function" &&
           !(LOADER_ACTIVATION_FUNCTIONS as readonly string[]).includes(name) &&
           !name.startsWith(LOADER_ACTIVATION_FUNCTION_PREFIX) &&
           !(LOADER_PROGRAM_EXPORTS as readonly string[]).includes(name)) {
-        bindings.push({ name, kind: LOADER_BIND_DIRECT });
+        bindings.push({ module, name, kind: LOADER_BIND_DIRECT });
       } else if (module === "GOT.func" && kind === "global") {
-        bindings.push({ name, kind: LOADER_BIND_FUNCTION_POINTER });
+        bindings.push({ module, name, kind: LOADER_BIND_FUNCTION_POINTER });
       } else if (module === "GOT.mem" && kind === "global" &&
                  !(LOADER_DATA as readonly string[]).includes(name)) {
-        bindings.push({ name, kind: LOADER_BIND_DATA });
+        bindings.push({ module, name, kind: LOADER_BIND_DATA });
+      } else if (loaderVersion === 2 && kind === "function" && isProvidedImportModule(module)) {
+        bindings.push({ module, name, kind: LOADER_BIND_DIRECT });
       }
     }
     return bindings;
@@ -2146,14 +2181,23 @@ export function buildDlopenImports(
   let guestRefusal: string | undefined;
   const recordGuestRefusal = (message: string | null | undefined): void => {
     if (!message) return;
-    guestRefusal = message.replace(/\0kandelo\.loader\.v1\/\d+\/\d+/g, (key) => {
+    guestRefusal = message.replace(guestMappingKeyPattern, (key) => {
       try { return guestModulePath(key) ?? key; } catch { return key; }
     });
   };
   let inspected: { source: number; bytes: Uint8Array; module: WebAssembly.Module } | undefined;
   let preparedGuestModule: { name: string; module: WebAssembly.Module } | undefined;
 
-  function mapGuestModule(packetPtr: WasmGuestPointer, packetLength: number, action: number): number {
+  function mapGuestModule(
+    version: 1 | 2,
+    packetPtr: WasmGuestPointer,
+    packetLength: number,
+    action: number,
+  ): number {
+    // A program imports one loader version; a request through the other is
+    // not a program admission let through, so refuse it.
+    loaderVersion ??= version;
+    if (loaderVersion !== version) return -22;
     // libc's dlopen() reports this code as a threaded program that needs
     // table barriers (libc/glue/dlopen.c).
     if (refusesMapping) return -ERRNO.EOPNOTSUPP;
@@ -2195,13 +2239,18 @@ export function buildDlopenImports(
         // Decode the same ordered descriptors used during attachment, even
         // on engines that cannot reflect all supported Wasm reference types.
         const imports = readWasmImportDescriptors(bytes.buffer);
-        const rows = guestBindingImports(imports).map(({ name, kind }) => ({
+        // A v2 row is the kind, the import module, then the name; a v1 row
+        // has no module (libc/glue/dlopen.c, bind_imports).
+        const rows = guestBindingImports(imports).map(({ module, name, kind }) => ({
+          module: loaderVersion === 2 ? encoder.encode(module) : undefined,
           name: encoder.encode(name),
           kind: metadata.weakImports.has(name) ? kind | LOADER_BIND_WEAK : kind,
         }));
         if (rows.length > LOADER_MAX_IMPORTS) return -22;
         const dependencies = metadata.neededDynlibs.map(name => encoder.encode(name));
-        const size = 12 + rows.reduce((size, { name }) => size + 8 + name.length + 1, 0)
+        const size = 12
+          + rows.reduce((size, { module, name }) =>
+            size + 8 + name.length + 1 + (module ? 4 + module.length + 1 : 0), 0)
           + dependencies.reduce((size, name) => size + 4 + name.length + 1, 0) + symtab.byteLength;
         if (size > output.length) return -105;
         const dest = new Uint8Array(size);
@@ -2217,9 +2266,10 @@ export function buildDlopenImports(
           dest[offset - 1] = 0;
         };
         for (const dependency of dependencies) writeName(dependency);
-        for (const { name, kind } of rows) {
+        for (const { module, name, kind } of rows) {
           view.setUint32(offset, kind, true);
           offset += 4;
+          if (module) writeName(module);
           writeName(name);
         }
         dest.set(new Uint8Array(symtab), offset);
@@ -2424,11 +2474,20 @@ export function buildDlopenImports(
           throw new Error("guest mapping import count differs from its binding vector");
         const range = guestRange(readGuestWord(record, 0), names.length * 3 * ptrWidth, "guest binding vector");
         const view = processDataView(memory, range.offset, range.length);
-        const functions = new Map<string, Function>();
-        const localFunctions = new Map<string, GuestLocalFunctionBinding>();
+        // Function bindings by import module, then name: `env`, and under
+        // loader v2 each provided module (`napi`, ...). A module's import
+        // object is built from these, so a provided module's functions
+        // bind exactly as its rows resolved in the guest.
+        const functions = new Map<string, Map<string, Function>>();
+        const localFunctions = new Map<string, Map<string, GuestLocalFunctionBinding>>();
+        const inModule = <T>(byModule: Map<string, Map<string, T>>, module: string) => {
+          let entries = byModule.get(module);
+          if (!entries) byModule.set(module, entries = new Map());
+          return entries;
+        };
         const globals = new Map<string, { address: number; relative: boolean }>();
         const providers = new Set<string>();
-        names.forEach(({ name, kind }, index) => {
+        names.forEach(({ module, name, kind }, index) => {
           const address = readGuestWord(view, index * 3);
           const provider = readGuestWord(view, index * 3 + 2);
           const providerName = provider ? guestMappingName(provider) : undefined;
@@ -2448,10 +2507,12 @@ export function buildDlopenImports(
             globals.set(key, { address, relative });
             return;
           }
+          const moduleFunctions = inModule(functions, module);
+          const moduleLocalFunctions = inModule(localFunctions, module);
           const nameAddress = readGuestWord(view, index * 3 + 1);
           if (!address && !nameAddress && !provider && weakImports.has(name)) {
-            functions.set(name, () => {
-              const error = new WebAssembly.RuntimeError(`unresolved weak side import ${name}`);
+            moduleFunctions.set(name, () => {
+              const error = new WebAssembly.RuntimeError(`unresolved weak side import ${module}.${name}`);
               if (importFailures) return importFailures.trap(error);
               throw error;
             });
@@ -2459,26 +2520,37 @@ export function buildDlopenImports(
           }
           const memoryLength = processMemoryByteLength(memory);
           if ((!relative && !address) || !nameAddress || nameAddress >= memoryLength)
-            throw new Error(`guest mapping import ${name} has an invalid binding`);
+            throw new Error(`guest mapping import ${module}.${name} has an invalid binding`);
           const exportName = readGuestExportName(nameAddress, name);
           if (relative) {
-            const prior = localFunctions.get(name);
-            if (functions.has(name) || (prior &&
+            const prior = moduleLocalFunctions.get(name);
+            if (moduleFunctions.has(name) || (prior &&
                 (prior.address !== address || prior.exportName !== exportName)))
-              throw new Error(`guest mapping import ${name} has inconsistent bindings`);
-            localFunctions.set(name, { address, exportName });
+              throw new Error(`guest mapping import ${module}.${name} has inconsistent bindings`);
+            moduleLocalFunctions.set(name, { address, exportName });
             return;
           }
-          const target = exports?.[exportName];
-          // Fork reconstructs dependencies first and applies the table overlay
-          // later. Use the already-attached provider's fresh engine reference.
-          if (typeof target !== "function" || (!replaying &&
-              (address >= tableLength(table) || getTableEntry(table, address) !== target)))
-            throw new Error(`guest mapping import ${name} has no callable provider`);
-          const prior = functions.get(name);
-          if (localFunctions.has(name) || (prior && prior !== target))
-            throw new Error(`guest mapping import ${name} has inconsistent bindings`);
-          functions.set(name, target);
+          // Under loader v2 the executable's row names its canonical table
+          // slot, and its dynamic symbols are not Wasm exports (sdk/lld,
+          // --kandelo-table-bound-dynsym). Its slots come from its own
+          // element segment: bootstrap installs them before any module is
+          // mapped, and in a fork child the table-baseline export does
+          // (WPK_FORK_EXPORT_MODULE_TABLE_BASELINE), so the slot's
+          // function is the provider in a fork replay too. A side
+          // provider's slot is applied after its dependents reattach in a
+          // fork replay, so use its fresh export there. A loader v1
+          // executable exports every dynamic symbol, and in a fork child
+          // its slots are still empty here, so v1 binds by export name.
+          const slotTarget = address < tableLength(table) ? getTableEntry(table, address) : null;
+          const target = !providerName && loaderVersion === 2
+            ? slotTarget
+            : exports?.[exportName];
+          if (typeof target !== "function" || (!replaying && slotTarget !== target))
+            throw new Error(`guest mapping import ${module}.${name} has no callable provider`);
+          const prior = moduleFunctions.get(name);
+          if (moduleLocalFunctions.has(name) || (prior && prior !== target))
+            throw new Error(`guest mapping import ${module}.${name} has inconsistent bindings`);
+          moduleFunctions.set(name, target);
         });
         return { functions, localFunctions, globals, providers };
       },
@@ -4465,6 +4537,7 @@ export async function centralizedWorkerMain(
         importFailures,
         false,
         initData.realtimeClock,
+        programLoaderVersion(module),
       );
       processDlopenSupport = dlopenSupport;
       processTableReplication = createProcessTableReplicationOwner({
@@ -4783,6 +4856,12 @@ export async function centralizedWorkerMain(
           if (!childDylinkState) {
             throw new Error("inherited dynamic-linker state was not prepared");
           }
+          // Side modules bind executable symbols through the executable's
+          // table slots (sdk/lld --kandelo-table-bound-dynsym). The fork
+          // restore applies that baseline only after they are mapped, so
+          // apply it now; the restore's own call is then a no-op.
+          const tableBaseline = instance.exports[WPK_FORK_EXPORT_MODULE_TABLE_BASELINE];
+          if (typeof tableBaseline === "function") (tableBaseline as () => void)();
           dlopenSupport.replayDlopens(childDylinkState, {
             memoryOwnership: forkMemoryOwnership,
             threadLocalStorage: "inherit",
@@ -5056,6 +5135,7 @@ export async function centralizedWorkerMain(
         importFailures,
         dylinkRefusesMapping(module, false),
         initData.realtimeClock,
+        programLoaderVersion(module),
       );
       const importObject = buildImportObject(
         importFailures,
@@ -6595,6 +6675,7 @@ export async function centralizedThreadWorkerMain(
       importFailures,
       dylinkRefusesMapping(module, hasForkInstrumentation),
       initData.realtimeClock,
+      programLoaderVersion(module),
     );
     threadDlopenForExit = threadDlopenSupport;
     if (threadActivationRegistry) {

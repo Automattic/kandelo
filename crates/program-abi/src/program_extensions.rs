@@ -352,6 +352,169 @@ pub mod loader_v1 {
     ];
 }
 
+/// Worker-local mapping transport, version 2: v1's signature, actions,
+/// request words and binding kinds, with three differences.
+///
+/// 1. An executable's dynamic symbols are reached only through its
+///    dynamic symbol index. A v2 executable is linked with
+///    `--kandelo-table-bound-dynsym` (sdk/lld), so a symbol with an index
+///    row is not also a Wasm export, and the host binds an import the
+///    executable provides to the function in the row's table slot. It
+///    never looks an executable symbol up by export name.
+/// 2. INSPECT rows name their import module: the kind word, then the
+///    module (`u32` length plus one, bytes, NUL), then the name in the
+///    same form. Rows cover v1's `env` and `GOT.*` imports plus function
+///    imports from any other module that is not a `kandelo.` extension
+///    ([`program_binding`]).
+/// 3. A library's dynamic symbol index may declare the import modules it
+///    provides (`INDEX_MAGIC_V2`, `--kandelo-provide-import-module` in
+///    sdk/lld). Libc resolves a row from a module other than `env` only
+///    against libraries that declare it.
+///
+/// WHY a new version: v1's meanings are immutable, and a host that binds
+/// v1 executable symbols by export name cannot load a table-bound
+/// executable's side modules. v1 stays served unchanged beside v2 for
+/// existing artifacts. Removal condition for v1: no supported package
+/// artifact imports `kandelo.loader.v1`.
+pub mod loader_v2 {
+    pub use super::loader_v1::{
+        ACTIVATION_FUNCTIONS, ACTIVATION_FUNCTION_PREFIX, ADVANCE, BIND_DATA, BIND_DIRECT,
+        BIND_FUNCTION_POINTER, BIND_WEAK, INSPECT, LOADER_DATA, MAP, MAX_IMPORTS,
+        PROGRAM_EXPORTS, REASON, RETIRE, TLS_BASE,
+    };
+    pub const MODULE: &str = "kandelo.loader.v2";
+    pub const IMPORT: &str = "__kandelo_map_module_v2";
+
+    /// The dynamic symbol index wasm-ld writes (sdk/lld) and libc reads
+    /// (libc/glue/dynsym.c): a 16-byte header of four little-endian words
+    /// (magic, total size, row count, a fourth word), then 16-byte rows
+    /// sorted by name (name offset, kind, 64-bit value), then the names.
+    /// `INDEX_MAGIC_V1` indexes have a zero fourth word.
+    pub const INDEX_MAGIC_V1: u32 = u32::from_le_bytes(*b"KDS1");
+    /// An index whose fourth word is the byte offset of the provided import
+    /// module list: a `u32` count, then that many NUL-terminated module
+    /// names. wasm-ld writes it only for a link given
+    /// `--kandelo-provide-import-module`, so a v1 libc keeps reading every
+    /// other library.
+    pub const INDEX_MAGIC_V2: u32 = u32::from_le_bytes(*b"KDS2");
+    pub const INDEX_HEADER_BYTES: u32 = 16;
+    pub const INDEX_ROW_BYTES: u32 = 16;
+    pub const INDEX_PROVIDED_MODULES_OFFSET: u32 = 12;
+
+    /// The import module of a side module's ordinary program symbols.
+    pub const PROGRAM_MODULE: &str = "env";
+    /// The prefix of wasm-ld's relocation modules (`GOT.func`, `GOT.mem`).
+    pub const RELOCATION_MODULE_PREFIX: &str = "GOT.";
+
+    /// Whether `module` is one a library can declare it provides: not
+    /// `env`, not a `GOT.` relocation module and not a `kandelo.`
+    /// extension, which the host supplies itself. The host's copy of this
+    /// test reads these constants (host/src/program-extensions.ts).
+    pub fn is_provided_module(module: &str) -> bool {
+        module != PROGRAM_MODULE
+            && !module.starts_with(RELOCATION_MODULE_PREFIX)
+            && !module.starts_with(super::RESERVED_MODULE_PREFIX)
+    }
+
+    /// v1's rule ([`super::loader_v1::program_binding`]), plus a direct
+    /// binding for every function import from a provided module
+    /// ([`is_provided_module`]), such as N-API's `napi`. The one
+    /// definition of which imports a v2 program or library must provide:
+    /// the host's INSPECT reads the same constants and the build's export
+    /// check (`xtask side-module-imports`) calls this.
+    pub fn program_binding(module: &str, name: &str, function: bool, global: bool) -> Option<u32> {
+        if function && is_provided_module(module) {
+            return Some(BIND_DIRECT);
+        }
+        super::loader_v1::program_binding(module, name, function, global)
+    }
+
+    pub const WIRE: &[(&str, u32)] = &[
+        ("INSPECT", INSPECT),
+        ("MAP", MAP),
+        ("ADVANCE", ADVANCE),
+        ("RETIRE", RETIRE),
+        ("REASON", REASON),
+        ("TLS_BASE", TLS_BASE),
+        ("MAX_IMPORTS", MAX_IMPORTS),
+        ("BIND_DIRECT", BIND_DIRECT),
+        ("BIND_FUNCTION_POINTER", BIND_FUNCTION_POINTER),
+        ("BIND_DATA", BIND_DATA),
+        ("BIND_WEAK", BIND_WEAK),
+        ("INDEX_MAGIC_V1", INDEX_MAGIC_V1),
+        ("INDEX_MAGIC_V2", INDEX_MAGIC_V2),
+        ("INDEX_HEADER_BYTES", INDEX_HEADER_BYTES),
+        ("INDEX_ROW_BYTES", INDEX_ROW_BYTES),
+        ("INDEX_PROVIDED_MODULES_OFFSET", INDEX_PROVIDED_MODULES_OFFSET),
+    ];
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// v2 keeps v1's transport words and adds only the index constants.
+        #[test]
+        fn v2_wire_is_v1_with_the_index_format() {
+            let v1 = super::super::loader_v1::WIRE;
+            assert!(v1.iter().all(|entry| WIRE.contains(entry)));
+            for (name, _) in WIRE.iter().filter(|entry| !v1.contains(entry)) {
+                assert!(name.starts_with("INDEX_"), "{name}");
+            }
+        }
+
+        /// v2 binds what v1 binds, and function imports from any module
+        /// other than `env`, `GOT.*` and the `kandelo.` extensions.
+        #[test]
+        fn v2_binds_v1_rows_and_provided_module_functions() {
+            use super::super::loader_v1;
+            for (module, name, function, global) in [
+                ("env", "calloc", true, false),
+                ("env", "fork", true, false),
+                ("env", "__wpk_fork_frame_commit", true, false),
+                ("env", "__kandelo_stack_overflow", true, false),
+                ("env", "__memory_base", false, true),
+                ("GOT.func", "free", false, true),
+                ("GOT.mem", "stderr", false, true),
+                ("GOT.mem", "__dso_handle", false, true),
+            ] {
+                assert_eq!(
+                    program_binding(module, name, function, global),
+                    loader_v1::program_binding(module, name, function, global),
+                    "{module}.{name}"
+                );
+            }
+            assert_eq!(program_binding("napi", "napi_create_function", true, false), Some(BIND_DIRECT));
+            assert_eq!(loader_v1::program_binding("napi", "napi_create_function", true, false), None);
+            // Only functions: a provider module's global or memory has no row.
+            assert_eq!(program_binding("napi", "value", false, true), None);
+            // The host supplies the extensions and the relocation modules.
+            assert_eq!(program_binding(super::MODULE, super::IMPORT, true, false), None);
+            assert_eq!(program_binding("kandelo.stack.v2", "__kandelo_stack_capture_v2", true, false), None);
+            assert_eq!(program_binding("GOT.other", "f", true, false), None);
+            assert!(!is_provided_module("env") && !is_provided_module("GOT.func"));
+            assert!(is_provided_module("napi") && is_provided_module("wasi_snapshot_preview1"));
+        }
+    }
+}
+
+/// The process-owned loaders' mapping imports, newest first. A program
+/// imports exactly one (`wasm_artifact::program_extensions` refuses one
+/// that mixes them). Code that detects a program able to map modules by
+/// its import names reads this list, so a new loader version is never
+/// missed by one of them.
+pub const PROCESS_LOADER_IMPORTS: &[(&str, &str)] = &[
+    (loader_v2::MODULE, loader_v2::IMPORT),
+    (loader_v1::MODULE, loader_v1::IMPORT),
+];
+
+/// Whether an import is a process-owned loader's mapping import, of any
+/// version ([`PROCESS_LOADER_IMPORTS`]).
+pub fn is_process_loader_import(module: &str, name: &str) -> bool {
+    PROCESS_LOADER_IMPORTS
+        .iter()
+        .any(|(candidate_module, candidate_name)| *candidate_module == module && *candidate_name == name)
+}
+
 /// Try a cached result for an ordinary memory32 stat-family request.
 ///
 /// `(path: pointer, output: i32, request: i32) -> i32`. The low bits of
@@ -654,6 +817,7 @@ pub const EXTENSIONS: &[(&str, &str)] = &[
     (klog_v1::MODULE, klog_v1::IMPORT),
     (kgpu_v2::MODULE, kgpu_v2::IMPORT),
     (loader_v1::MODULE, loader_v1::IMPORT),
+    (loader_v2::MODULE, loader_v2::IMPORT),
     (stat_cache_v1::MODULE, stat_cache_v1::IMPORT),
     (psync_v1::MODULE, psync_v1::IMPORT),
     (stack_fault_v1::MODULE, stack_fault_v1::IMPORT),

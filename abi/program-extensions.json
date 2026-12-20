@@ -236,8 +236,43 @@
     },
     {
       "kind": "function",
+      "linkAllowance": false,
       "module": "kandelo.loader.v1",
       "name": "__kandelo_map_module_v1",
+      "params": [
+        "pointer",
+        "i32",
+        "i32"
+      ],
+      "results": [
+        "i32"
+      ],
+      "status": "served for existing artifacts; removed once no supported package artifact imports it",
+      "wire": {
+        "ADVANCE": 3,
+        "BIND_DATA": 3,
+        "BIND_DIRECT": 1,
+        "BIND_FUNCTION_POINTER": 2,
+        "BIND_WEAK": 128,
+        "INSPECT": 1,
+        "MAP": 2,
+        "MAX_IMPORTS": 8192,
+        "REASON": 5,
+        "RETIRE": 4,
+        "TLS_BASE": 6
+      }
+    },
+    {
+      "binding": "v1's env and GOT rows, plus direct rows for function imports from any module but env, GOT.* and kandelo.*; executable providers bind through their table slots",
+      "inspect_row": [
+        "kind:u32",
+        "module:u32 length+1, bytes, NUL",
+        "name:u32 length+1, bytes, NUL"
+      ],
+      "kind": "function",
+      "linkAllowance": true,
+      "module": "kandelo.loader.v2",
+      "name": "__kandelo_map_module_v2",
       "params": [
         "pointer",
         "i32",
@@ -252,6 +287,11 @@
         "BIND_DIRECT": 1,
         "BIND_FUNCTION_POINTER": 2,
         "BIND_WEAK": 128,
+        "INDEX_HEADER_BYTES": 16,
+        "INDEX_MAGIC_V1": 827540555,
+        "INDEX_MAGIC_V2": 844317771,
+        "INDEX_PROVIDED_MODULES_OFFSET": 12,
+        "INDEX_ROW_BYTES": 16,
         "INSPECT": 1,
         "MAP": 2,
         "MAX_IMPORTS": 8192,

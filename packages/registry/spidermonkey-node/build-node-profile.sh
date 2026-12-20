@@ -69,7 +69,18 @@ export CXXFLAGS="${CXXFLAGS:-} -DUV_PLATFORM_KANDELO=1 -DV8_PLATFORM_KANDELO=1 -
 # engine instead, so name Node's ICU here, where the link places LDFLAGS,
 # ahead of the engine libraries.
 ICU_LINK_FLAGS=" -L$WASM_POSIX_DEP_NODE_ICU_DIR/lib -licui18n -licuuc -licudata"
-export LDFLAGS="${LDFLAGS:-} -Wl,--error-limit=0$ICU_LINK_FLAGS$AMARO_LINK_FLAGS$UNDICI_LINK_FLAGS"
+# Node's js_native_api.h, on __wasm__, declares every N-API function with
+# __import_module__("napi"), so an addon built against the stock headers
+# imports napi.* rather than env.*. kandelo.loader.v2 binds a side module's
+# imports from a non-env module only from a module whose dynamic symbol
+# index declares that it provides it. Declare napi here, on the node
+# executable's link, which defines the N-API functions; without it, an
+# addon fails to load with "unresolved side module binding: napi.<name>: <addon>".
+# The make invocation below selects the node target; GYP links its host
+# tools with LDFLAGS_host. A target program linked without a dynamic symbol
+# index would make wasm-ld refuse the flag rather than ignore it.
+NAPI_PROVIDER_LINK_FLAGS=" -Wl,--kandelo-provide-import-module=napi"
+export LDFLAGS="${LDFLAGS:-} -Wl,--error-limit=0$ICU_LINK_FLAGS$AMARO_LINK_FLAGS$UNDICI_LINK_FLAGS$NAPI_PROVIDER_LINK_FLAGS"
 # Search declared target inputs, never ambient host libraries. OpenSSL, ICU,
 # c-ares, Brotli, nghttp2 and simdjson are Node's bundled copies, built by
 # their own packages from the same GYP targets so they stay cached when the

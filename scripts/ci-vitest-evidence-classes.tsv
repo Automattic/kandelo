@@ -91,6 +91,7 @@ host/test/direct-syscall-glue.test.ts	prepared-product
 host/test/directory-mutation.test.ts	prepared-product
 host/test/dlopen-e2e.test.ts	prepared-product
 host/test/dlopen-host-imports.test.ts	source-only
+host/test/dlopen-loader-v2.test.ts	source-only
 host/test/dlopen-no-fork-main-e2e.test.ts	prepared-product
 host/test/dri-cleanup-status.test.ts	source-only
 host/test/dri-dumb-roundtrip.test.ts	prepared-product

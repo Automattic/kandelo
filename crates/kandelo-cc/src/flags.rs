@@ -646,6 +646,12 @@ pub fn link_flags(
             "-Wl,--export=__stack_check_suspend",
             "-Wl,--export=__kandelo_stack_overflow",
             "-Wl,--export=__wasm_thread_init",
+            // A program that can load modules reaches the symbols -rdynamic
+            // selects through its dynamic symbol index (table slots and
+            // addresses), so wasm-ld does not also export them. Every guest
+            // thread instantiates the program, and engines create an object
+            // per export per instance. The explicit exports above stay.
+            "-Wl,--kandelo-table-bound-dynsym",
             // `__abi_version` is exported by libc/glue/channel_syscall.c itself
             // (`export_name`, `used`, `retain`), so no linker flag is needed.
         ]

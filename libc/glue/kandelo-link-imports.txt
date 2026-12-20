@@ -4,7 +4,7 @@ __cpp_exception
 __kandelo_clock_gettime_v1
 __kandelo_kgpu_v2
 __kandelo_klogctl_v1
-__kandelo_map_module_v1
+__kandelo_map_module_v2
 __kandelo_memgroup_v1
 __kandelo_psync_v1
 __kandelo_stack_capture_v1

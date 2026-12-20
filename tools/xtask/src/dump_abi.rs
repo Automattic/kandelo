@@ -2509,6 +2509,10 @@ fn render_ts_module() -> String {
             shared::abi::WPK_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP,
         ),
         (
+            "WPK_FORK_EXPORT_MODULE_TABLE_BASELINE",
+            shared::abi::WPK_FORK_EXPORT_MODULE_TABLE_BASELINE,
+        ),
+        (
             "WPK_FORK_EXPORT_RESUME_START",
             shared::abi::WPK_FORK_EXPORT_RESUME_START,
         ),
