@@ -11342,70 +11342,96 @@ fn ensure_built_uncached(
         .map(|s| s.contains(&target.name))
         .unwrap_or(false);
 
-    // Cache hit: validate before using it. The cache key includes the
-    // numeric kernel ABI, but fork-continuation mechanism changes have
-    // previously produced stale artifacts with a matching ABI number
-    // (legacy Asyncify exports instead of wpk_fork_*). Reject those so
-    // the resolver can fetch a current remote artifact or source-build.
-    let canonical_is_cache_hit = match opts.policy {
-        // Preserve the exact public Default predicate. `Path::is_dir` follows
-        // symlinks and treats regular/dangling entries as misses; changing it
-        // would alter long-standing repair/error behavior outside SourceOnly.
-        ResolvePolicy::Default => canonical.is_dir(),
-        ResolvePolicy::SourceOnlyV1 => path_entry_exists(&canonical)?,
-    };
-    if !force_rebuild && canonical_is_cache_hit {
-        if let Some(parent) = &source_only_cache_parent {
-            if verify_cache {
-                capture_source_only_cache_entry_snapshot(
+    // Two builds of one key never compile at once, in this process or any
+    // other checkout sharing the cache. A miss takes the key's build lock
+    // and looks again, so a build that waited reuses what the holder
+    // published. The lock is held through publication and released when
+    // this function returns. Resolver entry points take the cache's shared
+    // GC lock before any key lock; see `cache_key_lock`.
+    #[cfg(unix)]
+    let mut key_lock: Option<crate::cache_key_lock::KeyBuildLock> = None;
+    loop {
+        // Cache hit: validate before using it. The cache key includes the
+        // numeric kernel ABI, but fork-continuation mechanism changes have
+        // previously produced stale artifacts with a matching ABI number
+        // (legacy Asyncify exports instead of wpk_fork_*). Reject those so
+        // the resolver can fetch a current remote artifact or source-build.
+        let canonical_is_cache_hit = match opts.policy {
+            // Preserve the exact public Default predicate. `Path::is_dir` follows
+            // symlinks and treats regular/dangling entries as misses; changing it
+            // would alter long-standing repair/error behavior outside SourceOnly.
+            ResolvePolicy::Default => canonical.is_dir(),
+            ResolvePolicy::SourceOnlyV1 => path_entry_exists(&canonical)?,
+        };
+        if !force_rebuild && canonical_is_cache_hit {
+            if let Some(parent) = &source_only_cache_parent {
+                if verify_cache {
+                    capture_source_only_cache_entry_snapshot(
+                        target,
+                        parent,
+                        &canonical,
+                        arch,
+                        abi_version,
+                        &cache_key_sha_hex,
+                    )
+                    .map_err(|error| {
+                        format!(
+                            "{}: invalid source-only canonical cache entry was preserved at {}: {error}",
+                            target.spec(),
+                            canonical.display()
+                        )
+                    })?;
+                } else if !source_only_cache_entry_is_trusted(
                     target,
-                    parent,
                     &canonical,
                     arch,
                     abi_version,
                     &cache_key_sha_hex,
-                )
-                .map_err(|error| {
-                    format!(
-                        "{}: invalid source-only canonical cache entry was preserved at {}: {error}",
+                )? {
+                    return Err(format!(
+                        "{}: source-only cache entry at {} vanished after admission",
                         target.spec(),
                         canonical.display()
-                    )
-                })?;
-            } else if !source_only_cache_entry_is_trusted(
-                target,
-                &canonical,
-                arch,
-                abi_version,
-                &cache_key_sha_hex,
-            )? {
-                return Err(format!(
-                    "{}: source-only cache entry at {} vanished after admission",
-                    target.spec(),
-                    canonical.display()
-                ));
-            }
-            return Ok(ResolvedNode::compiled(canonical, transitive));
-        }
-        match validate_cache_entry(target, &canonical, arch, abi_version, &cache_key_sha_hex) {
-            Ok(()) => {
+                    ));
+                }
                 return Ok(ResolvedNode::compiled(canonical, transitive));
             }
-            Err(e) => {
-                eprintln!(
-                    "warning: ignoring stale cached artifact for {} at {} ({})",
-                    target.spec(),
-                    canonical.display(),
-                    e,
-                );
-                remove_cache_entry(&canonical, &cache_key_sha_hex).map_err(|remove_err| {
-                    format!(
-                        "clear stale cache entry {} after validation failure: {remove_err}",
-                        canonical.display()
-                    )
-                })?;
+            match validate_cache_entry(target, &canonical, arch, abi_version, &cache_key_sha_hex) {
+                Ok(()) => {
+                    return Ok(ResolvedNode::compiled(canonical, transitive));
+                }
+                Err(e) => {
+                    eprintln!(
+                        "warning: ignoring stale cached artifact for {} at {} ({})",
+                        target.spec(),
+                        canonical.display(),
+                        e,
+                    );
+                    remove_cache_entry(&canonical, &cache_key_sha_hex).map_err(|remove_err| {
+                        format!(
+                            "clear stale cache entry {} after validation failure: {remove_err}",
+                            canonical.display()
+                        )
+                    })?;
+                }
             }
         }
+        if opts.policy == ResolvePolicy::SourceOnlyV1
+            && !build_permission.permits_compiled_recipe(target, arch)
+        {
+            return Err(format!(
+                "local-build scheduler invariant: prerequisite {} ({}) is not a completed source-only cache hit at {}",
+                target.name,
+                arch.as_str(),
+                canonical.display()
+            ));
+        }
+        #[cfg(unix)]
+        if key_lock.is_none() {
+            key_lock = Some(acquire_cache_key_lock(target, &canonical)?);
+            continue;
+        }
+        break;
     }
     if force_rebuild
         && opts.policy == ResolvePolicy::Default
@@ -11413,16 +11439,6 @@ fn ensure_built_uncached(
     {
         remove_cache_entry(&canonical, &cache_key_sha_hex)
             .map_err(|e| format!("force-rebuild: clear {}: {e}", canonical.display()))?;
-    }
-    if opts.policy == ResolvePolicy::SourceOnlyV1
-        && !build_permission.permits_compiled_recipe(target, arch)
-    {
-        return Err(format!(
-            "local-build scheduler invariant: prerequisite {} ({}) is not a completed source-only cache hit at {}",
-            target.name,
-            arch.as_str(),
-            canonical.display()
-        ));
     }
 
     // Run host-tool probes before any work that might invoke a build
@@ -11585,6 +11601,33 @@ fn ensure_built_uncached(
             ))
         }
     }
+}
+
+/// Hold the build lock of the cache key at `canonical`, waiting (with one
+/// line of notice) while another build of the same key runs.
+#[cfg(unix)]
+fn acquire_cache_key_lock(
+    target: &DepsManifest,
+    canonical: &Path,
+) -> Result<crate::cache_key_lock::KeyBuildLock, String> {
+    let parent = canonical
+        .parent()
+        .ok_or_else(|| format!("canonical path has no parent: {}", canonical.display()))?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("create cache parent {}: {e}", parent.display()))?;
+    let key = canonical
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let (lock, _waited) = crate::cache_key_lock::KeyBuildLock::acquire(canonical, |lock| {
+        eprintln!(
+            "{}: waiting for another build of cache key {key} to finish (lock {})",
+            target.spec(),
+            lock.display()
+        );
+    })
+    .map_err(|error| format!("{}: {error}", target.spec()))?;
+    Ok(lock)
 }
 
 /// Build the `WASM_POSIX_DEP_PKG_CONFIG_PATH` value for a build script.
@@ -28356,6 +28399,115 @@ libs = ["lib/libInTree.a"]
         assert_eq!(published(), Vec::<std::ffi::OsString>::new(), "in-tree build published");
     }
 
+    /// Two concurrent resolves of one cache key: whichever takes the key's
+    /// build lock first runs the script, which blocks until the other is
+    /// known to be waiting on the lock. The waiter then reuses the published
+    /// entry instead of compiling it again.
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_builds_of_one_key_compile_once() {
+        enum Event {
+            Waiting,
+            Finished(Result<PathBuf, String>),
+        }
+        let root = tempdir("built-key-lock-reg");
+        let cache = tempdir("built-key-lock-cache");
+        let sync = tempdir("built-key-lock-sync");
+        let go = sync.join("go");
+        // rustix offers no mkfifo on Apple platforms.
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&go)
+            .status()
+            .unwrap()
+            .success());
+        write_lib(
+            &root,
+            "libKeyLock",
+            "1.0.0",
+            &[],
+            // A second concurrent run fails at once on the marker rather
+            // than blocking on the FIFO, so a broken lock fails the test.
+            &format!(
+                r#"
+mkdir "{sync}/running" || {{ echo "two builds of one key ran at once" >&2; exit 1; }}
+echo ran >> "{sync}/counter"
+read -r _ < "{go}"
+mkdir -p "$WASM_POSIX_DEP_OUT_DIR/lib"
+touch "$WASM_POSIX_DEP_OUT_DIR/lib/libKeyLock.a"
+"#,
+                sync = sync.display(),
+                go = go.display(),
+            ),
+            r#"[outputs]
+libs = ["lib/libKeyLock.a"]
+"#,
+        );
+        let registry = Registry {
+            roots: vec![root.clone()],
+        };
+        let manifest = registry.load("libKeyLock").unwrap();
+        let sha = compute_sha(
+            &manifest,
+            &registry,
+            TEST_ARCH,
+            TEST_ABI,
+            &mut BTreeMap::new(),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        let canonical = canonical_path(&cache, &manifest, TEST_ARCH, TEST_ABI, &sha);
+        let lock = crate::cache_key_lock::build_lock_path(&canonical).unwrap();
+        let (events, received) = std::sync::mpsc::channel();
+        crate::cache_key_lock::test_hooks::on_wait(&lock, {
+            let events = events.clone();
+            move || {
+                let _ = events.send(Event::Waiting);
+            }
+        });
+
+        let builds: Vec<_> = (0..2)
+            .map(|_| {
+                let events = events.clone();
+                let registry = Registry {
+                    roots: vec![root.clone()],
+                };
+                let manifest = manifest.clone();
+                let cache = cache.clone();
+                std::thread::spawn(move || {
+                    let result = ensure_built(
+                        &manifest,
+                        &registry,
+                        TEST_ARCH,
+                        TEST_ABI,
+                        &resolve_opts(&cache, None),
+                    );
+                    let _ = events.send(Event::Finished(result.clone()));
+                    result
+                })
+            })
+            .collect();
+
+        match received.recv().unwrap() {
+            Event::Waiting => {}
+            Event::Finished(result) => {
+                panic!("a build finished before either waited on the key: {result:?}")
+            }
+        }
+        // Release the holder's script; the waiter wakes after it publishes.
+        std::fs::write(&go, b"go\n").unwrap();
+        let paths: Vec<PathBuf> = builds
+            .into_iter()
+            .map(|build| build.join().unwrap().unwrap())
+            .collect();
+
+        assert_eq!(paths[0], canonical);
+        assert_eq!(paths[1], canonical);
+        assert!(canonical.join("lib/libKeyLock.a").is_file());
+        let runs = std::fs::read_to_string(sync.join("counter")).unwrap();
+        assert_eq!(runs.lines().count(), 1, "the waiting build must reuse the entry");
+        assert!(lock.is_file(), "the lock file stays beside the entry");
+    }
+
     #[test]
     fn ensure_built_is_idempotent_on_cache_hit() {
         let root = tempdir("built-hit-reg");
@@ -38439,7 +38591,10 @@ printf '%s\n' "{consumer}" > "$WASM_POSIX_DEP_OUT_DIR/lib/out.a"
                 .into_iter()
                 .flatten()
                 .flatten()
-                .any(|entry| entry.file_name().to_string_lossy().contains("reverifyConsumerTwo")),
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                // The key's empty build lock stays; it is not a publication.
+                .filter(|name| !name.ends_with(crate::cache_key_lock::BUILD_LOCK_SUFFIX))
+                .any(|name| name.contains("reverifyConsumerTwo")),
             "digest rejection published the second consumer",
         );
     }

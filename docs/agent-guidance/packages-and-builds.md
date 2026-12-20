@@ -91,11 +91,23 @@ build-stamp or artifact format — so that a worktree on the new format does not
 contend with worktrees on the old one at the same content-addressed key.
 Concurrency itself is safe: each build compiles in its own resolver work
 root (see the build-script rule above), and the store stages into a per-pid
-temp directory and publishes with an atomic, non-replacing `rename(2)`. The
-shared default therefore never risks corruption; the override is about
-avoiding churn, not preventing races. Do not reach for it as a routine
-default — a per-worktree cache discards the cross-worktree reuse the shared
-cache exists to provide.
+temp directory and publishes with an atomic, non-replacing `rename(2)`. A
+build also holds an exclusive `flock(2)` on its key's lock file from before
+it compiles until it publishes, so a second build of the same key, in any
+worktree, prints one line naming the key, waits, and then reuses what the
+first published instead of compiling it again (see
+[Concurrent builds of one cache key](../package-management.md#concurrent-builds-of-one-cache-key)).
+The shared default therefore never risks corruption or duplicate compiles;
+the override is about avoiding churn, not preventing races. Do not reach for
+it as a routine default — a per-worktree cache discards the cross-worktree
+reuse the shared cache exists to provide.
+
+The lock removes duplicate compiles, not the wait: a worktree that needs a
+key another worktree is building blocks until that build finishes. Build only
+the packages the task needs (`./run.sh partial <image> <pkg>...` or
+`./run.sh build <target>`). After a change that re-keys most of the world,
+such as an ABI or SDK change, let one worktree fill the cache before others
+run `prepare-browser`, `setup` or `local-build`.
 
 Because the cache is shared, per-checkout maintenance must stay scoped to the
 checkout's own keys. `xtask clean <target>` (behind `./run.sh clean` and

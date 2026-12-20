@@ -517,8 +517,11 @@ produce the same bytes. When they do not, the resolver keeps whichever build
 published first ("concurrent cache winner differs from staged build; winner
 preserved and receipts recorded") and writes a
 `.<key>.kandelo-rebuild-mismatch.<a>.<b>.json` receipt beside the cache
-entry. Two worktrees building the same key then disagree about the artifact,
-and the second build's bytes are thrown away.
+entry. Two builds of the same key then disagree about the artifact, and the
+later build's bytes are thrown away. Builds of one key no longer overlap (see
+[Concurrent builds of one cache key](#concurrent-builds-of-one-cache-key)),
+so the mismatch shows up when an existing key is rebuilt, such as with
+`--rebuild`.
 
 What each producer step does to keep its bytes a function of its inputs:
 
@@ -2823,12 +2826,13 @@ non-replacing `rename(2)`. Readers in other worktrees either see the full
 previous version of the cache entry or the full new one — never a partial
 write.
 
-If two builds of the same cache key race, the first `rename` wins.
+If two builds of the same cache key still race, the first `rename` wins.
 The second discards its own staging directory and keeps the winner,
 whether it sees the canonical path before renaming or its own `rename`
 is refused because the winner landed in between (`ENOTEMPTY` or
 `EEXIST`). Identical inputs yield identical outputs, so keeping either
-copy is correct.
+copy is correct. Current builds do not race this way (next section); the
+rule covers builds by code older than the per-key lock.
 
 This race rule covers creation of a previously absent cache key. Maintenance
 that deliberately removes an existing key—force-source rebuild or stale-cache
@@ -2844,6 +2848,46 @@ A crashed build (process killed mid-script) leaves its `.work-<pid>-<n>` and
 `.build-stage-<pid>-<n>` directories behind. The next resolve of the same key
 stages under a new pid, so the leftovers never conflict; `cache-gc` removes
 them once their pid is gone and they are a day old.
+
+### Concurrent builds of one cache key
+
+Every checkout on the machine shares the cache, so several worktrees running
+`./run.sh prepare-browser`, `setup` or `local-build` at once can all miss the
+same key. Without coordination each would compile it in its own staging
+directory, and all but the first to publish would throw their work away. For
+a package like clang that is hours of compile time and several GiB of disk
+per extra build.
+
+A build therefore holds an exclusive `flock(2)` on the key's lock file,
+`.<generation>.kandelo-build-lock` beside the cache entry, from just before
+it compiles until after it publishes. This applies to every path that
+compiles into the cache: `local-build` and `bootstrap` nodes, and
+`build-deps resolve` and the packages it builds on the way. On a miss the
+resolver takes the lock and then checks the cache again. A build that finds
+the key locked prints one line, such as
+
+```text
+clang@23.1.3: waiting for another build of cache key clang-23.1.3-rev7-wasm32-abi56-<key> to finish (lock …)
+```
+
+and blocks until the holder finishes. If the holder published, the waiter
+reuses the entry and reports it as cached; if the holder failed, the waiter
+builds it.
+
+The wait has no timeout. The kernel releases a `flock` when its holder's
+descriptor closes, including when the holder crashes or is killed, so a
+dead builder never blocks the others. The descriptor is close-on-exec, so a
+build script's children cannot keep a crashed builder's key locked. Cache
+hits take no key lock. A build takes the cache's shared garbage-collection
+lock before any key lock, and collection never waits for its own lock, so
+the two locks cannot deadlock.
+
+Lock files are empty and stay beside their generation. Once the generation
+is gone and the lock file is at least a day old, `cache-gc` may move it to
+its trash, but only after taking the lock itself without waiting. A builder
+checks after locking that the path still names the file it locked, and
+locks the path again if collection moved it, so two builds never hold
+different lock files for one key.
 
 ## Cache garbage collection
 
@@ -2885,6 +2929,7 @@ age/size collection and automatic collection retain their existing scope.
 | `.work-<pid>-*`, `.build-stage-<pid>-*`, `.git-inputs-<pid>-*`, `.source-only-dispose-<pid>-*`, `.kandelo-receipt-tmp-<pid>` | The owning pid is not running and the entry is at least a day old. |
 | `.tmp-<label>-archive-<pid>-<counter>` incomplete archive download | The owning pid is not running and the entry is at least a day old. Collected in either scanned cache. |
 | Receipt/provenance/last-used sidecar whose generation directory is gone | At least a day old. |
+| `.<generation>.kandelo-build-lock` per-key build lock | Its generation is gone (or collected in the same pass), the file is at least a day old, and no build holds the lock. |
 | `.<key>.kandelo-rebuild-mismatch.*.json` diagnostic | No generation with that key remains and the file is older than the age limit. |
 | Root record whose checkout or projection is gone | Always (it protects nothing). |
 
@@ -2964,7 +3009,9 @@ starts while a collection holds the lock waits for it. Ordinary Rust resolver
 builds also hold their cache's shared lock. Ordinary cache consumers without
 locking or last-use tracking, and builds run by code older than this mechanism
 take no lock; the one-day floor on debris and orphaned sidecars exists for
-them. An ordinary generation's recent-use floor uses its directory and
+them. A build that compiles a key also holds that key's lock (see
+[Concurrent builds of one cache key](#concurrent-builds-of-one-cache-key)),
+always after the shared cache lock. An ordinary generation's recent-use floor uses its directory and
 sidecar mtimes; it cannot account for unrecorded reads by older checkouts.
 Choose the ABI floor for checkouts you have moved past.
 

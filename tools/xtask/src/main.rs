@@ -96,6 +96,8 @@ mod build_stamp;
 mod bundle_program;
 #[cfg(unix)]
 mod cache_gc;
+#[cfg(unix)]
+mod cache_key_lock;
 mod cargo_closure;
 mod deqp_glsl_corpus;
 mod determinism_check;
