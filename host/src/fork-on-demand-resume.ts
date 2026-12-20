@@ -598,8 +598,10 @@ function programImports(
   for (const entry of wasmModuleImports(module)) {
     if (entry.module !== moduleName) continue;
     if (entry.name.startsWith(WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX)) {
-      const index = Number(entry.name.slice(WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX.length));
-      const value = Number.isSafeInteger(index) ? functions.get(index) : null;
+      // The name holds the function's slot in the table, which lists only
+      // the functions generated code can call.
+      const slot = Number(entry.name.slice(WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX.length));
+      const value = Number.isSafeInteger(slot) && slot < functions.length ? functions.get(slot) : null;
       if (typeof value !== "function") {
         throw new Error(`${label}: on-demand program ${program.key} has no function ${entry.name}`);
       }

@@ -1,13 +1,14 @@
 //! The parts of an on-demand fork program the generator reads, indexed once
 //! per program and reused for every resume.
 //!
-//! The generator never holds the whole program. Loading reads only the
-//! sections before the code, a bounded window at a time, and keeps the
-//! index spaces and the type section. Each resume map entry records where
-//! its function's body lies in the Code section, so loading checks every
-//! entry but keeps the map encoded, with where each entry starts.
-//! Generating reads just the bodies of the functions on the saved stack and
-//! decodes just their entries. Programs can be hundreds of megabytes, and
+//! The generator never holds the whole program. Loading reads the sections
+//! before the code, a bounded window at a time, and keeps the index spaces
+//! and the type section. It then walks the Code section's body sizes,
+//! reading windows only where the sizes are, to learn where each
+//! activation's body lies, and checks every resume map entry but keeps the
+//! map encoded, with where each entry starts. Generating reads just the
+//! bodies of the functions on the saved stack and decodes just their
+//! entries. Programs can be hundreds of megabytes, and
 //! every process that resumes on demand has its own generator, so its
 //! memory must not grow with the program.
 //!
@@ -70,8 +71,9 @@ pub struct Program {
     pub(crate) tags: Vec<u32>,
     /// The resume map's contents.
     map: Vec<u8>,
-    /// The program's memory accessors, which generated code calls.
-    pub(crate) accessors: crate::map::Accessors,
+    /// The program's memory accessors, which generated code calls, and
+    /// the functions its functions table holds.
+    pub(crate) named: crate::map::Functions,
     /// Each activation, in ordinal order.
     entries: Vec<Entry>,
 }
@@ -127,7 +129,7 @@ impl Program {
             memories: Vec::new(),
             tags: Vec::new(),
             map: Vec::new(),
-            accessors: Default::default(),
+            named: Default::default(),
             entries: Vec::new(),
         };
         // The engine validated the program when it compiled it. The
@@ -140,7 +142,7 @@ impl Program {
         // program have been copied in.
         let mut start = 0;
         let mut read = 0;
-        loop {
+        let (first_body, held) = loop {
             // Program offset of `buffer[start]`.
             let base = read - (buffer.len() - start);
             let eof = read == length;
@@ -225,32 +227,43 @@ impl Program {
                     let empty = FunctionBody::new(BinaryReader::new(&[], range.start));
                     program.resources = Some(validator.code_section_entry(&empty)?);
                     program.code = range;
-                    break;
+                    // The section header and function count end here.
+                    break (base + consumed, start + consumed);
                 }
                 Payload::End(_) => bail!("program has no code section"),
                 _ => {}
             }
             start += consumed;
-        }
+        };
+        // The bytes already read past the function count are the first
+        // body sizes'.
+        let held = buffer.split_off(held);
+        drop(buffer);
+        let bodies = body_ranges(source, first_body, held, program.code.clone(), window)?;
+        ensure!(
+            bodies.len() == program.functions.len() - program.imported_functions as usize,
+            "the Code section holds {} bodies, not the {} it declares",
+            bodies.len(),
+            program.functions.len() - program.imported_functions as usize
+        );
 
         let declared_payload = map::header_largest_payload(resume_header)?;
         let mut largest_payload = 0;
         let mut entries = Vec::new();
-        let code_length = program.code.len();
-        let accessors = map::decode_each(resume_map, |activation, offset, base| {
+        let named = map::decode_each(resume_map, |activation, offset, base| {
             largest_payload = largest_payload.max(activation.payload_size);
-            ensure!(
-                (program.imported_functions as usize..program.functions.len())
-                    .contains(&(activation.function as usize)),
-                "resume map names function {}, which has no body",
-                activation.function
-            );
-            let [at, length] = activation.body.map(|value| value as usize);
-            ensure!(
-                at.checked_add(length)
-                    .is_some_and(|end| length > 0 && end <= code_length),
-                "resume map places a body outside the Code section"
-            );
+            let body = activation
+                .function
+                .checked_sub(program.imported_functions)
+                .and_then(|defined| bodies.get(defined as usize))
+                .copied()
+                .with_context(|| {
+                    alloc::format!(
+                        "resume map names function {}, which has no body",
+                        activation.function
+                    )
+                })?;
+            let length = body[1] as usize;
             ensure!(
                 activation
                     .calls
@@ -267,7 +280,7 @@ impl Program {
                 base,
                 offset: u32::try_from(offset)?,
                 function: activation.function,
-                body: activation.body,
+                body,
                 calls: u32::try_from(activation.calls.len())?,
             });
             Ok(())
@@ -287,14 +300,21 @@ impl Program {
             (&[p], &[ValType::I64]),
             (&[p, p, p], &[]),
         ];
-        for (&accessor, (params, results)) in accessors.iter().zip(expected) {
+        for (&accessor, (params, results)) in named.accessors.iter().zip(expected) {
             let ty = program.function_type(accessor)?;
             ensure!(
                 ty.params() == params && ty.results() == results,
                 "resume map accessor {accessor} has the wrong signature"
             );
         }
-        program.accessors = accessors;
+        ensure!(
+            named
+                .callable
+                .last()
+                .is_none_or(|&last| (last as usize) < program.functions.len()),
+            "resume map lists a callable function the program does not have"
+        );
+        program.named = named;
         program.entries = entries;
         program.map = resume_map.to_vec();
         Ok(program)
@@ -331,9 +351,9 @@ impl Program {
     /// program this was loaded from. Returns its offset in the program and
     /// its bytes.
     ///
-    /// The resume map says where the body is. A body is preceded by its
-    /// size, so the read starts a little early to check that the map and
-    /// the program agree.
+    /// Loading found where the body is. A body is preceded by its size, so
+    /// the read starts a little early to check that the program has not
+    /// changed since.
     pub(crate) fn read_body<S: Source + ?Sized>(
         &self,
         source: &S,
@@ -352,7 +372,7 @@ impl Program {
         source.read(from, &mut bytes)?;
         ensure!(
             size_prefix(&bytes[..body - from]) == Some(length),
-            "the resume map does not match the program's code at offset {body}"
+            "the program's code changed at offset {body} after loading"
         );
         bytes.drain(..body - from);
         Ok((body, bytes))
@@ -460,6 +480,56 @@ impl Program {
     pub fn activation_count(&self) -> usize {
         self.entries.len()
     }
+}
+
+/// Where each defined function's body lies, as its offset from the start
+/// of the Code section's contents and its length, both without its size
+/// prefix. Bodies start at program offset `first` and fill `code`; `held`
+/// is what has been read from `first` on.
+///
+/// Only the size prefixes are needed, so a window is read where the next
+/// prefix is not already held, and a body longer than the window is
+/// skipped without reading it.
+fn body_ranges<S: Source + ?Sized>(
+    source: &S,
+    first: usize,
+    mut held: Vec<u8>,
+    code: core::ops::Range<usize>,
+    window: usize,
+) -> Result<Vec<[u32; 2]>> {
+    let mut bodies = Vec::new();
+    // Program offset of `held[0]`.
+    let mut held_at = first;
+    let mut at = first;
+    while at < code.end {
+        let held_end = held_at + held.len();
+        if at + 5 > held_end && held_end < code.end {
+            // Keep a size split across the end of what is held, and read
+            // on from there, so no byte is read twice.
+            let from = if at < held_end {
+                held.drain(..at - held_at);
+                held_end
+            } else {
+                held.clear();
+                at
+            };
+            held_at = at;
+            let count = window.max(5).min(code.end - from);
+            let kept = held.len();
+            held.resize(kept + count, 0);
+            source.read(from, &mut held[kept..])?;
+        }
+        let mut reader = BinaryReader::new(&held[at - held_at..], at);
+        let length = reader.read_var_u32()? as usize;
+        let body = reader.original_position();
+        let end = body
+            .checked_add(length)
+            .filter(|&end| end <= code.end)
+            .context("a function body runs past the Code section")?;
+        bodies.push([u32::try_from(body - code.start)?, u32::try_from(length)?]);
+        at = end;
+    }
+    Ok(bodies)
 }
 
 /// The size whose LEB128 encoding ends `bytes`. Each body ends with `end`

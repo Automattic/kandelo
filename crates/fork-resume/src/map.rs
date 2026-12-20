@@ -43,9 +43,6 @@ pub struct Scratch {
 pub struct Activation {
     pub ordinal: u32,
     pub function: u32,
-    /// The function body's offset from the start of the Code section's
-    /// contents and its length, both without its size prefix.
-    pub body: [u32; 2],
     pub payload_size: u32,
     pub flags: u32,
     pub scratch: Option<Scratch>,
@@ -85,7 +82,7 @@ struct Reader<'a> {
 
 // The smallest encoding of each repeated record, which bounds how many of
 // them a section can hold.
-const MIN_ENTRY: usize = 10;
+const MIN_ENTRY: usize = 8;
 const MIN_FIELD: usize = 4;
 const MIN_CALL: usize = 3;
 const MIN_REGION: usize = 2;
@@ -182,16 +179,26 @@ fn value_type(byte: u8) -> Result<ValType> {
 }
 
 /// Encode a resume map section's contents: the inverse of
-/// [`decode_each`]. `activations` must be in increasing ordinal order. A
-/// rewrite that moves a program's code (shared-memory translation) decodes
-/// the map, moves its offsets and indices, and encodes it again.
-pub fn encode(accessors: &Accessors, activations: &[Activation]) -> Result<Vec<u8>> {
+/// [`decode_each`]. `activations` must be in increasing ordinal order. The
+/// instrumenter writes the map this way, and a rewrite that moves a
+/// program's code (shared-memory translation) decodes the map, moves its
+/// offsets and indices, and encodes it again.
+pub fn encode(functions: &Functions, activations: &[Activation]) -> Result<Vec<u8>> {
     let mut out = abi::WPK_FORK_RESUME_MAP_MAGIC.to_vec();
     out.extend_from_slice(&abi::WPK_FORK_RESUME_MAP_VERSION.to_le_bytes());
     out.extend_from_slice(&0u16.to_le_bytes());
     let mut write = Writer(&mut out);
-    for &accessor in accessors {
+    for &accessor in &functions.accessors {
         write.u32(accessor);
+    }
+    write.count(functions.callable.len())?;
+    let mut next = 0u32;
+    for &function in &functions.callable {
+        let gap = function
+            .checked_sub(next)
+            .context("resume map callable functions are not in increasing order")?;
+        write.u32(gap);
+        next = function.checked_add(1).context("resume map function overflow")?;
     }
     write.count(activations.len())?;
     let mut next_ordinal = 0u32;
@@ -212,8 +219,6 @@ pub fn encode(accessors: &Accessors, activations: &[Activation]) -> Result<Vec<u
         );
         write.u32(gap);
         write.u32(activation.function);
-        write.u32(activation.body[0]);
-        write.u32(activation.body[1]);
         write.u32(activation.payload_size);
         write.u32(flags);
         if let Some(scratch) = activation.scratch {
@@ -238,19 +243,28 @@ pub fn encode(accessors: &Accessors, activations: &[Activation]) -> Result<Vec<u
         for field in &activation.fields {
             write.field(field)?;
         }
+        // Each call starts after the previous one ends, and each region
+        // after the previous one's entry, so each counts from there.
+        let mut previous = 0;
         for &[restore, start, end] in &activation.calls {
             ensure!(
-                restore <= start && start < end,
+                previous <= restore && restore <= start && start < end,
                 "resume map call offsets are out of order"
             );
-            write.u32(restore);
+            write.u32(restore - previous);
             write.u32(start - restore);
             write.u32(end - start);
+            previous = end;
         }
+        let mut previous = 0;
         for &[restore, enter] in &activation.regions {
-            ensure!(restore <= enter, "resume map region offsets are out of order");
-            write.u32(restore);
+            ensure!(
+                previous <= restore && restore <= enter,
+                "resume map region offsets are out of order"
+            );
+            write.u32(restore - previous);
             write.u32(enter - restore);
+            previous = enter;
         }
         if let Some(references) = &activation.references {
             ensure!(
@@ -335,14 +349,34 @@ pub fn decode(data: &[u8]) -> Result<Vec<Activation>> {
 /// of the map's header: load i32, load i64, copy.
 pub type Accessors = [u32; abi::WPK_FORK_RESUME_MAP_ACCESSORS];
 
+/// The program functions a map names before its entries.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Functions {
+    pub accessors: Accessors,
+    /// Every function generated code may call, in increasing index order:
+    /// the program's `__wpk_fork_resume_functions` table holds them in
+    /// this order, so slot `k` holds `callable[k]`.
+    pub callable: Vec<u32>,
+}
+
+impl Functions {
+    /// The functions table slot holding function `function`.
+    pub fn slot(&self, function: u32) -> Option<u32> {
+        self.callable
+            .binary_search(&function)
+            .ok()
+            .map(|slot| slot as u32)
+    }
+}
+
 /// Decode and check every entry of a resume map section's contents, in
-/// increasing ordinal order, and return the accessors. `visit` gets each
-/// entry with its offset in `data` and the ordinal its gap counts from,
-/// which [`decode_at`] takes to decode it again.
+/// increasing ordinal order, and return the functions it names first.
+/// `visit` gets each entry with its offset in `data` and the ordinal its
+/// gap counts from, which [`decode_at`] takes to decode it again.
 pub fn decode_each(
     data: &[u8],
     mut visit: impl FnMut(Activation, usize, u32) -> Result<()>,
-) -> Result<Accessors> {
+) -> Result<Functions> {
     let mut reader = Reader { data, at: 0 };
     ensure!(
         reader.bytes(4)? == abi::WPK_FORK_RESUME_MAP_MAGIC,
@@ -360,6 +394,16 @@ pub fn decode_each(
     for accessor in &mut accessors {
         *accessor = reader.u32()?;
     }
+    let callable_count = reader.count(1)?;
+    let mut callable = Vec::with_capacity(callable_count);
+    let mut next = 0u32;
+    for _ in 0..callable_count {
+        let function = next
+            .checked_add(reader.u32()?)
+            .context("resume map function overflow")?;
+        callable.push(function);
+        next = function.checked_add(1).context("resume map function overflow")?;
+    }
     let count = reader.count(MIN_ENTRY)?;
     let mut next_ordinal = 0u32;
     for _ in 0..count {
@@ -373,7 +417,10 @@ pub fn decode_each(
         visit(activation, offset, base)?;
     }
     ensure!(reader.at == data.len(), "resume map has trailing bytes");
-    Ok(accessors)
+    Ok(Functions {
+        accessors,
+        callable,
+    })
 }
 
 /// The largest payload a `WPK_FORK_RESUME_HEADER_SECTION` declares.
@@ -410,7 +457,6 @@ fn entry(reader: &mut Reader<'_>, next_ordinal: u32) -> Result<Activation> {
         .checked_add(reader.u32()?)
         .context("resume map ordinal overflow")?;
     let function = reader.u32()?;
-    let body = [reader.u32()?, reader.u32()?];
     let payload_size = reader.u32()?;
     let flags = reader.u32()?;
     ensure!(
@@ -437,7 +483,6 @@ fn entry(reader: &mut Reader<'_>, next_ordinal: u32) -> Result<Activation> {
     let mut activation = Activation {
         ordinal,
         function,
-        body,
         payload_size,
         flags,
         scratch,
@@ -473,20 +518,20 @@ fn entry(reader: &mut Reader<'_>, next_ordinal: u32) -> Result<Activation> {
         base.checked_add(delta)
             .context("resume map code offset overflow")
     };
+    let mut previous = 0;
     for _ in 0..calls {
-        let restore = reader.u32()?;
+        let restore = after(previous, reader.u32()?)?;
         let start = after(restore, reader.u32()?)?;
         let length = reader.u32()?;
         ensure!(length > 0, "resume map call is empty");
-        activation
-            .calls
-            .push([restore, start, after(start, length)?]);
+        previous = after(start, length)?;
+        activation.calls.push([restore, start, previous]);
     }
+    let mut previous = 0;
     for _ in 0..regions {
-        let restore = reader.u32()?;
-        activation
-            .regions
-            .push([restore, after(restore, reader.u32()?)?]);
+        let restore = after(previous, reader.u32()?)?;
+        previous = after(restore, reader.u32()?)?;
+        activation.regions.push([restore, previous]);
     }
     if let Some(vector_get) = vector_get {
         let mut landings = Vec::with_capacity(calls);
@@ -528,14 +573,23 @@ mod tests {
     use super::*;
     use alloc::vec;
 
-    /// A map with the entries in `rest`.
+    /// A map with accessors 1, 2 and 3, callable functions 1, 2, 3 and 7,
+    /// and the entries in `rest`.
     fn header(rest: &[u8]) -> Vec<u8> {
         let mut data = abi::WPK_FORK_RESUME_MAP_MAGIC.to_vec();
         data.extend_from_slice(&abi::WPK_FORK_RESUME_MAP_VERSION.to_le_bytes());
         data.extend_from_slice(&[0, 0]);
         data.extend_from_slice(&[1, 2, 3]); // accessors
+        data.extend_from_slice(&[4, 1, 0, 0, 3]); // callable: 1, 2, 3, 7
         data.extend_from_slice(rest);
         data
+    }
+
+    fn functions() -> Functions {
+        Functions {
+            accessors: [1, 2, 3],
+            callable: vec![1, 2, 3, 7],
+        }
     }
 
     fn error(data: &[u8]) -> alloc::string::String {
@@ -547,25 +601,47 @@ mod tests {
         // Two entries: ordinal 0 and ordinal 3 (gap 2), each with one call.
         let entry = |gap: u8| {
             vec![
-                gap, 5, 40, 9, 16, 0, // gap, function, body at 40 for 9, payload size, flags
-                0, 1, 1, 0, // fields, calls, regions, arms
+                gap, 5, 16, 0, // gap, function, payload size, flags
+                0, 2, 2, 0, // fields, calls, regions, arms
                 0x80, 0x01, 3, 2, // call: restore 128, start +3, end +2
+                4, 1, 1, // call: restore 133 + 4, start +1, end +1
                 10, 4, // region: restore 10, enter +4
+                0, 2, // region: restore 14 + 0, enter +2
             ]
         };
         let mut rest = vec![2];
         rest.extend(entry(0));
         rest.extend(entry(2));
-        let activations = decode(&header(&rest)).unwrap();
+        let data = header(&rest);
+        let mut activations = Vec::new();
+        let named = decode_each(&data, |activation, _, _| {
+            activations.push(activation);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(named, functions());
+        assert_eq!(named.slot(7), Some(3));
+        assert_eq!(named.slot(4), None);
         assert_eq!(
             activations.iter().map(|a| a.ordinal).collect::<Vec<_>>(),
             [0, 3]
         );
-        assert_eq!(activations[1].body, [40, 9]);
-        assert_eq!(activations[1].calls, [[128, 131, 133]]);
-        assert_eq!(activations[1].regions, [[10, 14]]);
+        assert_eq!(activations[1].calls, [[128, 131, 133], [137, 138, 139]]);
+        assert_eq!(activations[1].regions, [[10, 14], [14, 16]]);
         // Encoding is the inverse.
-        assert_eq!(encode(&[1, 2, 3], &activations).unwrap(), header(&rest));
+        assert_eq!(encode(&named, &activations).unwrap(), data);
+        // Calls and regions must come in code order, and callable
+        // functions in increasing order.
+        let mut backwards = activations[1].clone();
+        backwards.calls.reverse();
+        assert!(alloc::format!("{:#}", encode(&named, &[backwards]).unwrap_err())
+            .contains("call offsets are out of order"));
+        let unsorted = Functions {
+            callable: vec![3, 1],
+            ..functions()
+        };
+        assert!(alloc::format!("{:#}", encode(&unsorted, &[]).unwrap_err())
+            .contains("not in increasing order"));
     }
 
     #[test]
@@ -574,7 +650,6 @@ mod tests {
         let activation = Activation {
             ordinal: 4,
             function: 9,
-            body: [300, 70],
             payload_size: 64,
             flags: abi::WPK_FORK_RESUME_FLAG_KNOWN_MASK,
             scratch: Some(Scratch {
@@ -607,14 +682,18 @@ mod tests {
                 ],
             }),
         };
-        let data = encode(&[200, 201, 202], core::slice::from_ref(&activation)).unwrap();
+        let named = Functions {
+            accessors: [200, 201, 202],
+            callable: vec![0, 7, 11, 200, 201, 202],
+        };
+        let data = encode(&named, core::slice::from_ref(&activation)).unwrap();
         let mut decoded = Vec::new();
-        let accessors = decode_each(&data, |activation, _, _| {
+        let decoded_named = decode_each(&data, |activation, _, _| {
             decoded.push(activation);
             Ok(())
         })
         .unwrap();
-        assert_eq!(accessors, [200, 201, 202]);
+        assert_eq!(decoded_named, named);
         assert_eq!(decoded, [activation]);
     }
 
@@ -625,7 +704,7 @@ mod tests {
         assert!(error(&header(&[0x80])).contains("truncated"));
         assert!(error(&header(&[100])).contains("exceeds its section"));
         // A call whose end equals its start.
-        let rest = [1, 0, 5, 40, 9, 16, 0, 0, 1, 0, 0, 0, 3, 0];
+        let rest = [1, 0, 5, 16, 0, 0, 1, 0, 0, 0, 3, 0];
         assert!(error(&header(&rest)).contains("call is empty"));
     }
 

@@ -204,14 +204,16 @@ fn translated_on_demand_side_modules_still_resume() {
 fn still_resumes(output: &[u8]) {
     // The accessors are translated: they call the access wrappers rather
     // than addressing the group's physical memory directly.
-    let mut accessors = Vec::new();
-    fork_resume::map::decode_each(custom(output, abi::WPK_FORK_RESUME_MAP_SECTION), |_, _, _| {
-        Ok(())
-    })
-    .map(|found| accessors.extend(found))
+    let named = fork_resume::map::decode_each(
+        custom(output, abi::WPK_FORK_RESUME_MAP_SECTION),
+        |_, _, _| Ok(()),
+    )
     .unwrap();
+    // The functions table holds exactly what the map lists as callable,
+    // which includes the translator's access wrappers the accessors call.
+    assert_eq!(functions_table_length(output), named.callable.len() as u64);
     let (imported, code) = bodies(output);
-    for accessor in accessors {
+    for accessor in named.accessors {
         let body = &code[(accessor - imported) as usize];
         assert!(
             !body.iter().any(is_memory_access),
@@ -244,4 +246,34 @@ fn still_resumes(output: &[u8]) {
             }
         }
     }
+}
+
+/// The length of the exported `__wpk_fork_resume_functions` table.
+fn functions_table_length(module: &[u8]) -> u64 {
+    let mut tables = Vec::new();
+    let mut table = None;
+    for payload in Parser::new(0).parse_all(module) {
+        match payload.unwrap() {
+            Payload::ImportSection(reader) => {
+                for import in reader.into_imports() {
+                    if let wasmparser::TypeRef::Table(ty) = import.unwrap().ty {
+                        tables.push(ty);
+                    }
+                }
+            }
+            Payload::TableSection(reader) => {
+                tables.extend(reader.into_iter().map(|table| table.unwrap().ty));
+            }
+            Payload::ExportSection(reader) => {
+                for export in reader {
+                    let export = export.unwrap();
+                    if export.name == abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT {
+                        table = Some(export.index);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    tables[table.unwrap() as usize].initial
 }

@@ -104,8 +104,10 @@ reference-vector recording. Three changes make it resumable from outside:
    that no longer exists.
 3. **A resume map.** A custom section `kandelo.wpk_fork.resume_map`
    (format next to `WPK_FORK_RESUME_MAP_SECTION` in `crates/program-abi`)
-   records, per activation ordinal: the output function index, where that
-   function's body lies in the Code section, the payload size, where each
+   lists the functions generated code can call, which the program's
+   `__wpk_fork_resume_functions` table holds in that order, and records,
+   per activation ordinal: the output function index, the payload size,
+   where each
    saved scalar goes (a local, or an offset from the
    scratch base), the scratch spill region, the catch selector and each
    catch arm's payload, each call's reference slots (vector position, local,
@@ -121,8 +123,11 @@ reference-vector recording. Three changes make it resumable from outside:
 
 The program also exports every global, table, memory and tag by index
 (`__wpk_fork_resume_global_<n>` and so on; imported ones are re-exported),
-and a funcref table `__wpk_fork_resume_functions` holding every function at
-its function index, imports included. The function catalog is not enough:
+and a funcref table `__wpk_fork_resume_functions` holding, in order, the
+functions the resume map lists as callable from generated code: the calls,
+tail calls and `ref.func` targets of activation bodies, plus the map's
+accessors, vector getters and decoders. A generated import names a slot in
+that table, not a function index. The function catalog is not enough:
 copied code calls instrumenter helpers (frame selection, codecs, reference
 vectors) and imports as well as source functions. To restore the
 scalar-global snapshot with the state left at normal, the host calls the
@@ -147,21 +152,23 @@ an import manifest.
 
 The generator does not hold the program. It indexes it once with
 `wasmparser`, reading a 1 MiB window at a time up to the start of the Code
-section, and keeps the index spaces and the type section. It never walks
-the code: each resume map entry records where its function's body lies in
-the Code section. It checks every resume map entry but keeps the map
-encoded, with where each entry starts. To generate, it reads only the
-bodies of the functions on the stack, checking each body's size prefix
-against the map so a map that does not match the code fails, and decodes
-only their entries. The resume map and capabilities are custom sections
+section, and keeps the index spaces and the type section. It then walks
+the Code section's body sizes to find each activation's body, reading a
+window only where the next size is not already held. It checks every
+resume map entry but keeps the map encoded, with where each entry starts.
+To generate, it reads only the bodies of the functions on the stack,
+checking each body's size prefix again so a program that changed after
+indexing fails, and decodes only their entries. A map written for other
+code fails when its offsets do not land on the copied body's
+instructions. The resume map and capabilities are custom sections
 after the name section, so the caller passes their contents rather than
-the generator reading to the end of the program. Indexing parses only the
-sections before the code: 0.04 MB for bash, 0.15 MB for an 11 MB CPython
-build and 1.4 MB for a 173 MB rustc. Reading whole windows, it reads
-1 MiB from the first two and about 2 MiB from rustc, instead of the whole
-Code section (126 MB in rustc). Measured as Wasm in Node, indexing bash or
-that CPython build takes 5 to 6 ms, most of it checking the resume map,
-and keeps 0.4 and 1.8 MB.
+the generator reading to the end of the program. Indexing parses the
+sections before the code and walks the Code section's size prefixes, so it
+reads the windows that hold them: 1.4 MB for bash (2 reads) and 7.0 MB for
+an 11 MB CPython build (7 reads). Measured as Wasm in Node, indexing takes
+1.3 ms for bash and 4.8 ms for that CPython build, down from 5 to 6 ms
+when the map carried body offsets and indexing checked every entry's
+absolute offsets.
 
 For frame `(F, k)` it emits one function `() -> R_F` that declares only the
 locals it uses:
@@ -373,7 +380,8 @@ On-demand halves the code instrumentation adds (bash 697 KB to 343 KB,
 CPython 4.48 MB to 2.33 MB). The resume map (78 KB and 386 KB compressed)
 compresses about half as well as code and cancels the saving; on-demand
 output also cannot run the post-optimizer, keeps the name section, and
-carries a table of every function. Compiling is cheaper: an eager
+carries a table of every function (steps 1 and 2 below changed the
+resume map and that table). Compiling is cheaper: an eager
 optimizing compile takes 28% (bash) and 13% (CPython) less time on V8 and
 up to about 70 MiB less memory. Compiled code and program bytes are shared
 per program, not per process, so those savings do not multiply with forks.
@@ -420,11 +428,18 @@ work, in order:
    to 643,000 compressed, -2.1%) and CPython from 11,373,629 to 11,154,322
    (3,158,948 to 3,108,820, -1.6%); code shrank by 18 KB and 100 KB, and
    each instance drops a 1,933- and a 7,903-slot table.
-2. A new map version: call and region offsets relative to the previous
-   one, and no function-body offsets, which the Code section gives (35%
-   and 39% smaller compressed). Limit `__wpk_fork_resume_functions` to the
-   functions generated code can call (6,295 and 21,364 slots per instance
-   today).
+2. Done. Map version 6 stores call and region offsets relative to the
+   previous one and no function-body offsets, which the generator reads
+   from the Code section's size prefixes. It lists the functions generated
+   code can call, and `__wpk_fork_resume_functions` holds exactly those:
+   2,199 of bash's 4,362 functions and 4,783 of CPython's 13,461, down
+   from 6,295 and 21,364 slots per instance. The compressed map went from
+   77,918 to 51,734 bytes for bash (-34%) and from 385,803 to 237,170 for
+   CPython (-39%). Without the name and build-key sections, bash went from
+   1,899,703 to 1,871,824 bytes (643,000 to 613,972 compressed, -4.5%)
+   and CPython from 11,154,322 to 10,993,797 (3,108,820 to 2,958,089,
+   -4.8%). Both are now smaller compressed than the replay builds in the
+   table above (628,231 and 3,095,070), by 2.3% and 4.4%.
 3. The map leaves installed programs. Every build embeds it, so a program
    runs from a build directory, as a copy or as another user, with no
    option to choose. The package installer splits it out as its last step,

@@ -567,6 +567,7 @@ dependencies = [
  "anyhow",
  "clap",
  "flate2",
+ "fork-resume",
  "gimli 0.32.3",
  "libc",
  "memmap2",

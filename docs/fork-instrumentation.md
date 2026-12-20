@@ -2149,8 +2149,13 @@ that tells `crates/fork-resume` how to generate the code that resumes saved
 frames, and a 12-byte `kandelo.wpk_fork.resume_header` with the largest
 frame payload, which a forking process reads without copying the map. It
 has no replay resume thunks and no `__wpk_fork_resume_catalog`, so the
-host takes no replay resume-table slots for it. It exports every global, table, memory and tag by index plus
-`__wpk_fork_resume_functions`, a table of every function. It also adds three
+host takes no replay resume-table slots for it. It exports every global,
+table, memory and tag by index plus `__wpk_fork_resume_functions`, a table
+of the functions generated code can call: what the activation bodies call
+or reference and what the map names, listed in the map in index order. The
+instrumenter narrows the table to that list from the bodies it finally
+writes, so each instance holds about half of bash's functions and a third
+of CPython's. It also adds three
 memory accessors (load i32, load i64 and copy), which the resume map names.
 Generated code reaches program memory only through them and the bodies it
 copies, never with loads or stores of its own. The resume map
@@ -2161,9 +2166,10 @@ Shared-memory translation (`wasm32posix-shared-memory`, which derives a
 package's grouped variant from the instrumented executable) rewrites every
 body, shifts defined function indices past its growth import and appends
 functions. It records where each source instruction lands and writes the
-resume map again for its output. It also refills `__wpk_fork_resume_functions`
-with every output function and exports the globals it adds under the resume
-export names. It rewrites the accessors' memory accesses like any other
+resume map again for its output. Translated bodies also call the
+translator's access wrappers, so it lists the callable functions again
+from the output's bodies, narrows `__wpk_fork_resume_functions` to them,
+and exports the globals it adds under the resume export names. It rewrites the accessors' memory accesses like any other
 source code, so generated code in a grouped process addresses memory through
 the group's translation without either the generator or the host knowing
 about groups (`crates/shared-memory-instrument/src/resume.rs`). An
@@ -2202,9 +2208,10 @@ for that check and exports no `wpk_fork_resume_sink`.
 The kernel carries the generator as a Wasm module (host adapter 62). The
 process Worker keeps the program bytes for the process's lifetime, and the
 generator reads them through an imported function: the sections before
-the code to index the program, and then only the bodies of the functions on
-each saved stack, which the resume map locates. Its memory and indexing
-time do not grow with the program's code. After a
+the code and the body sizes to index the program, and then only the bodies
+of the functions on each saved stack. The map holds no body offsets,
+because the sizes give them. Its memory does not grow with the program's
+code, and indexing reads only the windows that hold body sizes. After a
 fork the Worker hands it the saved frames, outermost first. It compiles
 the module the generator returns, instantiates it against the program with
 a cursor at the outermost frame's node, and calls its entry, the outermost

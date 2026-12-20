@@ -395,13 +395,8 @@ struct Rewrite<'a> {
     side_module: bool,
     /// On-demand fork resume: what the resume map needs to follow the code.
     resume: Option<resume::Carry>,
-    tables_seen: u32,
 }
 impl Rewrite<'_> {
-    /// Every output function: the outlined access paths come last.
-    fn function_count(&self) -> u32 {
-        self.poll() + 1 + self.wrappers.len() as u32
-    }
     fn stop_poll(&mut self, function: &mut enc::Function) {
         // Only source-function entries and source loop headers call this.
         // Appended address/queue helpers finish before a source safe point;
@@ -1064,40 +1059,6 @@ impl Reencode for Rewrite<'_> {
         self.add_exports(es);
         Ok(())
     }
-    fn parse_table(&mut self, tables: &mut enc::TableSection, table: p::Table<'_>) -> R<()> {
-        let index = self.source.imported_tables + self.tables_seen;
-        self.tables_seen += 1;
-        match &self.resume {
-            // The resume functions table holds every function at its index,
-            // so it grows by the functions translation adds.
-            Some(carry) if carry.table == index => {
-                let count = u64::from(self.function_count());
-                tables.table(enc::TableType {
-                    element_type: enc::RefType::FUNCREF,
-                    table64: false,
-                    minimum: count,
-                    maximum: Some(count),
-                    shared: false,
-                });
-                Ok(())
-            }
-            _ => reencode::utils::parse_table(self, tables, table),
-        }
-    }
-    fn parse_element(&mut self, elements: &mut enc::ElementSection, element: p::Element<'_>) -> R<()> {
-        if let (Some(carry), p::ElementKind::Active { table_index, .. }) = (&self.resume, &element.kind) {
-            if table_index.unwrap_or(0) == carry.table {
-                let functions: Vec<u32> = (0..self.function_count()).collect();
-                elements.active(
-                    Some(carry.table),
-                    &enc::ConstExpr::i32_const(0),
-                    enc::Elements::Functions(Cow::Owned(functions)),
-                );
-                return Ok(());
-            }
-        }
-        reencode::utils::parse_element(self, elements, element)
-    }
     fn parse_data(&mut self, ds: &mut enc::DataSection, d: p::Data<'_>) -> R<()> {
         ds.passive(d.data.iter().copied());
         Ok(())
@@ -1421,11 +1382,7 @@ fn translate_kind(
         wrapper_indices,
         stop_polls: 0,
         side_module,
-        resume: resume_map.map(|(_, table)| resume::Carry {
-            table,
-            boundaries: Vec::new(),
-        }),
-        tables_seen: 0,
+        resume: resume_map.map(|_| resume::Carry::default()),
     };
     let mut module = enc::Module::new();
     rewrite
@@ -1440,7 +1397,7 @@ fn translate_kind(
         data: Cow::Owned(serde_json::to_vec(&report)?),
     });
     let mut output = require_extension(&module.finish())?;
-    if let (Some((map, _)), Some(carry)) = (resume_map, &rewrite.resume) {
+    if let (Some(map), Some(carry)) = (resume_map, &rewrite.resume) {
         let imported = rewrite.source.imported_functions;
         output = resume::attach(&output, map, imported, carry, |index| {
             rewrite.source_function_index(index)

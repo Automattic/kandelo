@@ -366,7 +366,7 @@ pub(crate) fn continuation<'p, 'a>(
     // resumed stack, while the loads run once per frame.
     let mut prologue: Vec<Instruction<'a>> = Vec::new();
     let mut access = [0; 3];
-    for (slot, &accessor) in access.iter_mut().zip(&program.accessors) {
+    for (slot, &accessor) in access.iter_mut().zip(&program.named.accessors) {
         *slot = imports
             .function_index(accessor)
             .map_err(|error| anyhow::anyhow!("{error:?}"))?;

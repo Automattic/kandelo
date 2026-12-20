@@ -37,6 +37,7 @@
 
 extern crate alloc;
 
+pub mod callable;
 pub mod map;
 mod module;
 mod peel;

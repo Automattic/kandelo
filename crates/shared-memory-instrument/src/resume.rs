@@ -1,11 +1,13 @@
 //! Carry an on-demand program's fork resume map through translation.
 //!
 //! The map (`WPK_FORK_RESUME_MAP_SECTION`) says where generated resume code
-//! re-enters each activation: function indices, where each body lies in the
-//! Code section and offsets inside each body. Translation shifts defined
-//! function indices past the growth import and rewrites every body, so the
-//! translator records where each source instruction lands and writes the
-//! map again for the output. The generated code's memory traffic needs no
+//! re-enters each activation: function indices and offsets inside each
+//! body, and which functions generated code may call. Translation shifts
+//! defined function indices past the growth import and rewrites every body,
+//! so the translator records where each source instruction lands and writes
+//! the map again for the output. Translated bodies also call the
+//! translator's own helpers, so the callable functions, and the functions
+//! table that holds them, are computed again from the output's bodies. The generated code's memory traffic needs no
 //! translation of its own: it goes through the program's memory accessors,
 //! which this translator rewrites like any other source function.
 use anyhow::{Context, Result, ensure};
@@ -18,20 +20,16 @@ use wasmparser::{Parser, Payload};
 /// What translation records for the map.
 #[derive(Default)]
 pub(crate) struct Carry {
-    /// Index of the exported funcref table of every function, which the
-    /// output fills with every output function.
-    pub(crate) table: u32,
     /// Per defined source function, `(source offset, output offset)` of each
     /// instruction boundary, both relative to the body after its size.
     pub(crate) boundaries: Vec<Vec<(u32, u32)>>,
 }
 
-/// The resume map and the index of the functions table, if `source` is an
-/// on-demand program.
+/// The resume map, if `source` is an on-demand program.
 pub(crate) fn source_map<'a>(
     source: &'a [u8],
     exports: &std::collections::BTreeMap<String, (wasmparser::ExternalKind, u32)>,
-) -> Result<Option<(&'a [u8], u32)>> {
+) -> Result<Option<&'a [u8]>> {
     let mut found = None;
     for payload in Parser::new(0).parse_all(source) {
         if let Payload::CustomSection(section) = payload? {
@@ -44,7 +42,7 @@ pub(crate) fn source_map<'a>(
     let Some(data) = found else {
         return Ok(None);
     };
-    let Some(&(wasmparser::ExternalKind::Table, table)) =
+    let Some(&(wasmparser::ExternalKind::Table, _)) =
         exports.get(abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT)
     else {
         anyhow::bail!(
@@ -52,7 +50,7 @@ pub(crate) fn source_map<'a>(
             abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT
         );
     };
-    Ok(Some((data, table)))
+    Ok(Some(data))
 }
 
 /// `output` with the source map rewritten for it. `function` maps a source
@@ -66,7 +64,7 @@ pub(crate) fn attach(
     function: impl Fn(u32) -> u32,
 ) -> Result<Vec<u8>> {
     let mut activations = Vec::new();
-    let accessors = map::decode_each(source_map, |activation, _, _| {
+    let named = map::decode_each(source_map, |activation, _, _| {
         activations.push(activation);
         Ok(())
     })
@@ -98,12 +96,11 @@ pub(crate) fn attach(
                 *offset = moved(*offset)?;
             }
         }
-        let body = *bodies.get(k).context("output lost a source body")?;
+        let length = *bodies.get(k).context("output lost a source body")?;
         ensure!(
-            boundaries.last().map(|&(_, to)| to) == Some(body[1]),
+            boundaries.last().map(|&(_, to)| to) == Some(length),
             "output body {k} does not match its translation"
         );
-        activation.body = body;
         activation.function = function(activation.function);
         if let Some(references) = &mut activation.references {
             references.vector_get = function(references.vector_get);
@@ -114,7 +111,16 @@ pub(crate) fn attach(
             }
         }
     }
-    let data = map::encode(&accessors.map(&function), &activations)?;
+    let accessors = named.accessors.map(&function);
+    let functions = map::Functions {
+        accessors,
+        callable: fork_resume::callable::callable(output, &accessors, &activations)?,
+    };
+    // The output has no module-offset metadata, so how the code moved does
+    // not matter here.
+    let filled = fork_resume::callable::fill_table(output, &functions.callable)?;
+    let output = filled.bytes.as_slice();
+    let data = map::encode(&functions, &activations)?;
     let mut module = enc::Module::new();
     for payload in Parser::new(0).parse_all(output) {
         let payload = payload?;
@@ -138,19 +144,12 @@ pub(crate) fn attach(
     Ok(module.finish())
 }
 
-/// Where each body lies in the Code section's contents, after its size.
-fn code_bodies(module: &[u8]) -> Result<Vec<[u32; 2]>> {
-    let mut start = None;
+/// The length of each body, after its size.
+fn code_bodies(module: &[u8]) -> Result<Vec<u32>> {
     let mut bodies = Vec::new();
     for payload in Parser::new(0).parse_all(module) {
-        match payload? {
-            Payload::CodeSectionStart { range, .. } => start = Some(range.start),
-            Payload::CodeSectionEntry(body) => {
-                let range = body.range();
-                let at = range.start - start.context("body before the Code section")?;
-                bodies.push([u32::try_from(at)?, u32::try_from(range.len())?]);
-            }
-            _ => {}
+        if let Payload::CodeSectionEntry(body) = payload? {
+            bodies.push(u32::try_from(body.range().len())?);
         }
     }
     Ok(bodies)

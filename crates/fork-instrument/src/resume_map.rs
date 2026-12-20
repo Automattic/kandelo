@@ -6,10 +6,12 @@
 //! Emission records offsets relative to each emitted body. [`Recorder`] makes
 //! them Code-section relative as the bodies are placed, [`ResumeMap`] turns
 //! them into module offsets so later rewrites that move code (the
-//! shadow-stack guard) can translate them, and [`ResumeMap::encode`] writes
-//! them relative to the bodies of the final module, with where each body
-//! lies in its Code section.
+//! shadow-stack guard) can translate them, and [`attach`] writes them
+//! relative to the bodies of the final module through
+//! `fork_resume::map::encode`, after narrowing the functions table to what
+//! generated code can call.
 use crate::streaming::{ActivationResumeRecord, ResumeField, ResumeSlot};
+use fork_resume::map;
 use anyhow::{Context, Result, ensure};
 use wasm_encoder::{Encode, ValType};
 use wasm_posix_program_abi::abi;
@@ -134,10 +136,10 @@ impl ResumeMap {
         }
     }
 
-    /// Encode the section for `module`, the final bytes, writing every
-    /// offset relative to its function body.
-    pub fn encode(&self, module: &[u8]) -> Result<Vec<u8>> {
-        let (code_start, bodies) = body_ranges(module)?;
+    /// The entries as the resume map format holds them, for `module`, the
+    /// final bytes: every offset relative to its function body.
+    pub fn activations(&self, module: &[u8]) -> Result<Vec<map::Activation>> {
+        let bodies = body_ranges(module)?;
         let mut entries: Vec<&Entry> = self.entries.iter().collect();
         entries.sort_by_key(|entry| entry.record.ordinal);
         ensure!(
@@ -146,145 +148,112 @@ impl ResumeMap {
                 .all(|pair| pair[0].record.ordinal < pair[1].record.ordinal),
             "duplicate on-demand activation ordinal"
         );
-        let mut out = Vec::new();
-        out.extend_from_slice(&abi::WPK_FORK_RESUME_MAP_MAGIC);
-        out.extend_from_slice(&abi::WPK_FORK_RESUME_MAP_VERSION.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        for accessor in self.accessors {
-            accessor.encode(&mut out);
-        }
-        let count = |n: usize| u32::try_from(n).context("resume map count overflow");
-        count(entries.len())?.encode(&mut out);
-        let mut next_ordinal = 0;
-        for entry in entries {
-            let range = bodies
-                .get(entry.function as usize)
-                .and_then(Option::as_ref)
-                .context("resume map names a function without a body")?;
-            let relative = |offset: u64| -> Result<u32> {
-                ensure!(
-                    range.start <= offset && offset <= range.end,
-                    "resume map offset lies outside its function body"
-                );
-                Ok(u32::try_from(offset - range.start)?)
-            };
-            let record = &entry.record;
-            let mut flags = 0;
-            if record.selector.is_some() {
-                flags |= abi::WPK_FORK_RESUME_FLAG_CATCH_SELECTOR;
-            }
-            if record.references.is_some() {
-                flags |= abi::WPK_FORK_RESUME_FLAG_REFERENCES;
-            }
-            if record.scratch.is_some() {
-                flags |= abi::WPK_FORK_RESUME_FLAG_SCRATCH;
-            }
-            (record.ordinal - next_ordinal).encode(&mut out);
-            next_ordinal = record.ordinal + 1;
-            entry.function.encode(&mut out);
-            u32::try_from(range.start - code_start)?.encode(&mut out);
-            u32::try_from(range.end - range.start)?.encode(&mut out);
-            record.payload_size.encode(&mut out);
-            flags.encode(&mut out);
-            if let Some((base, offset, bytes)) = record.scratch {
-                base.encode(&mut out);
-                offset.encode(&mut out);
-                bytes.encode(&mut out);
-            }
-            count(record.fields.len())?.encode(&mut out);
-            count(entry.calls.len())?.encode(&mut out);
-            count(entry.regions.len())?.encode(&mut out);
-            count(record.catch_arms.len())?.encode(&mut out);
-            if let Some(slot) = record.selector {
-                encode_field(
-                    &mut out,
-                    ResumeField {
-                        slot,
-                        ty: ValType::I32,
-                        offset: 8,
-                    },
-                )?;
-            }
-            if let Some(references) = &record.references {
-                ensure!(
-                    references.calls.len() == entry.calls.len(),
-                    "reference landings do not match the calls"
-                );
-                references.vector_get.encode(&mut out);
-            }
-            for &field in &record.fields {
-                encode_field(&mut out, field)?;
-            }
-            for &[restore, start, end] in &entry.calls {
-                let [restore, start, end] = [relative(restore)?, relative(start)?, relative(end)?];
-                ensure!(
-                    restore <= start && start < end,
-                    "resume map call offsets are out of order"
-                );
-                restore.encode(&mut out);
-                (start - restore).encode(&mut out);
-                (end - start).encode(&mut out);
-            }
-            for &[restore, enter] in &entry.regions {
-                let [restore, enter] = [relative(restore)?, relative(enter)?];
-                ensure!(
-                    restore <= enter,
-                    "resume map region offsets are out of order"
-                );
-                restore.encode(&mut out);
-                (enter - restore).encode(&mut out);
-            }
-            for (slots, nulls) in record.references.iter().flat_map(|r| &r.calls) {
-                count(slots.len())?.encode(&mut out);
-                count(nulls.len())?.encode(&mut out);
-                for &(local, decoder) in slots {
-                    local.encode(&mut out);
-                    decoder.encode(&mut out);
+        entries
+            .into_iter()
+            .map(|entry| {
+                let range = bodies
+                    .get(entry.function as usize)
+                    .and_then(Option::as_ref)
+                    .context("resume map names a function without a body")?;
+                let relative = |offset: u64| -> Result<u32> {
+                    ensure!(
+                        range.start <= offset && offset <= range.end,
+                        "resume map offset lies outside its function body"
+                    );
+                    Ok(u32::try_from(offset - range.start)?)
+                };
+                let record = &entry.record;
+                let mut flags = 0;
+                if record.selector.is_some() {
+                    flags |= abi::WPK_FORK_RESUME_FLAG_CATCH_SELECTOR;
                 }
-                for &local in nulls {
-                    local.encode(&mut out);
+                if record.references.is_some() {
+                    flags |= abi::WPK_FORK_RESUME_FLAG_REFERENCES;
                 }
-            }
-            for (selector, fields) in &record.catch_arms {
-                selector.encode(&mut out);
-                count(fields.len())?.encode(&mut out);
-                for &field in fields {
-                    encode_field(&mut out, field)?;
+                if record.scratch.is_some() {
+                    flags |= abi::WPK_FORK_RESUME_FLAG_SCRATCH;
                 }
-            }
-        }
-        Ok(out)
+                let fields = |fields: &[ResumeField]| -> Result<Vec<map::Field>> {
+                    fields.iter().map(|&field| self::field(field)).collect()
+                };
+                Ok(map::Activation {
+                    ordinal: record.ordinal,
+                    function: entry.function,
+                    payload_size: record.payload_size,
+                    flags,
+                    scratch: record.scratch.map(|(base, offset, bytes)| map::Scratch {
+                        base,
+                        offset,
+                        bytes,
+                    }),
+                    selector: record.selector.map(slot),
+                    fields: fields(&record.fields)?,
+                    calls: entry
+                        .calls
+                        .iter()
+                        .map(|&[restore, start, end]| {
+                            Ok([relative(restore)?, relative(start)?, relative(end)?])
+                        })
+                        .collect::<Result<_>>()?,
+                    regions: entry
+                        .regions
+                        .iter()
+                        .map(|&[restore, enter]| Ok([relative(restore)?, relative(enter)?]))
+                        .collect::<Result<_>>()?,
+                    catch_arms: record
+                        .catch_arms
+                        .iter()
+                        .map(|(selector, arm)| {
+                            Ok(map::CatchArm {
+                                selector: *selector,
+                                fields: fields(arm)?,
+                            })
+                        })
+                        .collect::<Result<_>>()?,
+                    references: record.references.as_ref().map(|references| {
+                        map::References {
+                            vector_get: references.vector_get,
+                            calls: references
+                                .calls
+                                .iter()
+                                .map(|(slots, nulls)| map::ReferenceLanding {
+                                    slots: slots.clone(),
+                                    nulls: nulls.clone(),
+                                })
+                                .collect(),
+                        }
+                    }),
+                })
+            })
+            .collect()
     }
 }
 
-fn encode_field(out: &mut Vec<u8>, field: ResumeField) -> Result<()> {
-    let (slot, kind) = match field.slot {
-        ResumeSlot::Local(local) => (local, abi::WPK_FORK_RESUME_SLOT_LOCAL),
-        ResumeSlot::Scratch(offset) => (offset, abi::WPK_FORK_RESUME_SLOT_SCRATCH),
-    };
-    slot.encode(out);
-    out.push(value_type_byte(field.ty)?);
-    out.push(kind);
-    field.offset.encode(out);
-    Ok(())
+fn slot(slot: ResumeSlot) -> map::Slot {
+    match slot {
+        ResumeSlot::Local(local) => map::Slot::Local(local),
+        ResumeSlot::Scratch(offset) => map::Slot::Scratch(offset),
+    }
 }
 
-fn value_type_byte(ty: ValType) -> Result<u8> {
-    Ok(match ty {
-        ValType::I32 => 0x7f,
-        ValType::I64 => 0x7e,
-        ValType::F32 => 0x7d,
-        ValType::F64 => 0x7c,
-        ValType::V128 => 0x7b,
-        ValType::Ref(_) => anyhow::bail!("resume map fields are scalars"),
+fn field(field: ResumeField) -> Result<map::Field> {
+    Ok(map::Field {
+        slot: slot(field.slot),
+        ty: match field.ty {
+            ValType::I32 => fork_resume::ValType::I32,
+            ValType::I64 => fork_resume::ValType::I64,
+            ValType::F32 => fork_resume::ValType::F32,
+            ValType::F64 => fork_resume::ValType::F64,
+            ValType::V128 => fork_resume::ValType::V128,
+            ValType::Ref(_) => anyhow::bail!("resume map fields are scalars"),
+        },
+        offset: field.offset,
     })
 }
 
-/// Where the Code section's contents start, and the module offsets of each
-/// function body (after its size prefix), indexed by function index;
-/// imported functions have none.
-fn body_ranges(module: &[u8]) -> Result<(u64, Vec<Option<std::ops::Range<u64>>>)> {
-    let mut code_start = None;
+/// The module offsets of each function body (after its size prefix),
+/// indexed by function index; imported functions have none.
+fn body_ranges(module: &[u8]) -> Result<Vec<Option<std::ops::Range<u64>>>> {
     let mut ranges = Vec::new();
     for payload in Parser::new(0).parse_all(module) {
         match payload? {
@@ -298,7 +267,6 @@ fn body_ranges(module: &[u8]) -> Result<(u64, Vec<Option<std::ops::Range<u64>>>)
                     }
                 }
             }
-            Payload::CodeSectionStart { range, .. } => code_start = Some(range.start as u64),
             Payload::CodeSectionEntry(body) => {
                 let range = body.range();
                 ranges.push(Some(range.start as u64..range.end as u64));
@@ -306,24 +274,36 @@ fn body_ranges(module: &[u8]) -> Result<(u64, Vec<Option<std::ops::Range<u64>>>)
             _ => {}
         }
     }
-    Ok((code_start.context("module has no Code section")?, ranges))
+    Ok(ranges)
 }
 
-/// Append the encoded map as a custom section of `artifact`.
+/// Narrow `artifact`'s functions table to what generated code can call and
+/// append the resume header and map. Returns the result and how its code
+/// moved, which module-offset metadata (the source map) must follow.
 pub fn attach(
     artifact: &crate::artifact_io::MappedArtifact,
-    map: &ResumeMap,
+    resume: &ResumeMap,
     output_limit: u64,
-) -> Result<crate::artifact_io::MappedArtifact> {
+) -> Result<(crate::artifact_io::MappedArtifact, fork_resume::callable::Moved)> {
     use std::io::Write;
-    let data = map.encode(artifact.bytes())?;
+    let activations = resume.activations(artifact.bytes())?;
+    let functions = map::Functions {
+        accessors: resume.accessors,
+        callable: fork_resume::callable::callable(
+            artifact.bytes(),
+            &resume.accessors,
+            &activations,
+        )?,
+    };
+    let filled = fork_resume::callable::fill_table(artifact.bytes(), &functions.callable)?;
+    let data = map::encode(&functions, &activations)?;
     let mut header = abi::WPK_FORK_RESUME_HEADER_MAGIC.to_vec();
     header.extend_from_slice(&abi::WPK_FORK_RESUME_HEADER_VERSION.to_le_bytes());
     header.extend_from_slice(&0u16.to_le_bytes());
-    header.extend_from_slice(&map.largest_payload().to_le_bytes());
+    header.extend_from_slice(&resume.largest_payload().to_le_bytes());
     debug_assert_eq!(header.len(), abi::WPK_FORK_RESUME_HEADER_SIZE);
     let mut spool = crate::artifact_io::ArtifactSpool::new(output_limit)?;
-    spool.write_all(artifact.bytes())?;
+    spool.write_all(&filled.bytes)?;
     for (name, data) in [
         (abi::WPK_FORK_RESUME_HEADER_SECTION, header),
         (abi::WPK_FORK_RESUME_MAP_SECTION, data),
@@ -337,5 +317,5 @@ pub fn attach(
         spool.write_all(&[0])?;
         spool.write_all(&section)?;
     }
-    spool.freeze()
+    Ok((spool.freeze()?, filled.moved))
 }

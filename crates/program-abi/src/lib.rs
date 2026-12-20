@@ -745,23 +745,25 @@ pub mod abi {
     /// `(destination i32, source i32, length i32)`. Generated code
     /// reaches program memory only through them and the bodies it copies, so
     /// a later rewrite of the program's memory accesses (shared-memory
-    /// translation) applies to resume as well. Then the entry count and the
-    /// entries in increasing ordinal order. Each entry holds the
-    /// ordinal's gap from the previous ordinal plus one (from zero for the
-    /// first), the function index, where the function's body starts as an
-    /// offset from the start of the Code section's contents (which begin
-    /// with the function count), the body's length, the payload size and
-    /// the entry flags. The body offset and length exclude the body's size
-    /// prefix; they let a reader fetch just the bodies it resumes. Then
-    /// come the scratch base local, scratch payload offset and scratch
+    /// translation) applies to resume as well. Then the count of functions
+    /// generated code may call and their indices in increasing order, each
+    /// as its gap from the previous index plus one (from zero for the
+    /// first); `WPK_FORK_RESUME_FUNCTIONS_EXPORT` holds them in that order.
+    /// Then the entry count and the entries in increasing ordinal order.
+    /// Each entry holds the ordinal's gap from the previous ordinal plus one
+    /// (from zero for the first), the function index, the payload size and
+    /// the entry flags. A reader finds the function's body in the Code
+    /// section. Then come the scratch base local, scratch payload offset and scratch
     /// bytes when `WPK_FORK_RESUME_FLAG_SCRATCH` is set; the field, call,
     /// region and catch arm counts; the catch selector field when
     /// `WPK_FORK_RESUME_FLAG_CATCH_SELECTOR` is set; the reference-vector
     /// getter's function index when `WPK_FORK_RESUME_FLAG_REFERENCES` is
-    /// set. Then the fields; the calls indexed by call ordinal (restore
-    /// start, then call start minus restore start, then call end minus call
-    /// start); the region landings (restore start, then enter start minus
-    /// restore start); when `WPK_FORK_RESUME_FLAG_REFERENCES` is set, one
+    /// set. Then the fields; the calls indexed by call ordinal, in code
+    /// order (restore start minus the previous call's end, or zero for the
+    /// first; then call start minus restore start; then call end minus call
+    /// start); the region landings in code order (restore start minus the
+    /// previous region's enter start, or zero for the first; then enter
+    /// start minus restore start); when `WPK_FORK_RESUME_FLAG_REFERENCES` is set, one
     /// reference landing per call (slot count, null count, per vector
     /// position a local and its decoder's function index, then the null
     /// locals); and the catch arms (selector value, field count, fields). A
@@ -773,7 +775,7 @@ pub mod abi {
     /// `docs/plans/2026-12-18-on-demand-fork-resume-design.md`.
     pub const WPK_FORK_RESUME_MAP_SECTION: &str = "kandelo.wpk_fork.resume_map";
     pub const WPK_FORK_RESUME_MAP_MAGIC: [u8; 4] = *b"KFRM";
-    pub const WPK_FORK_RESUME_MAP_VERSION: u16 = 5;
+    pub const WPK_FORK_RESUME_MAP_VERSION: u16 = 6;
     pub const WPK_FORK_RESUME_MAP_HEADER_SIZE: usize = 8;
     /// How many memory accessors follow the resume map's header.
     pub const WPK_FORK_RESUME_MAP_ACCESSORS: usize = 3;
@@ -792,10 +794,11 @@ pub mod abi {
     pub const WPK_FORK_RESUME_TABLE_EXPORT_PREFIX: &str = "__wpk_fork_resume_table_";
     pub const WPK_FORK_RESUME_MEMORY_EXPORT_PREFIX: &str = "__wpk_fork_resume_memory_";
     pub const WPK_FORK_RESUME_TAG_EXPORT_PREFIX: &str = "__wpk_fork_resume_tag_";
-    /// A funcref table holding every function of an on-demand program at its
-    /// function index, imports included. Generated code calls instrumenter
-    /// helpers and imports as well as source functions, so the catalog of
-    /// source functions is not enough.
+    /// A funcref table holding the functions of an on-demand program that
+    /// generated resume code may call, in the order the resume map lists
+    /// them: what the activation bodies call or reference, which includes
+    /// instrumenter helpers and imports as well as source functions, and the
+    /// functions the map names.
     pub const WPK_FORK_RESUME_FUNCTIONS_EXPORT: &str = "__wpk_fork_resume_functions";
     /// Imports and exports of a generated resume module. A saved stack can
     /// cross program instances (the main program and side modules); the
@@ -803,7 +806,7 @@ pub mod abi {
     /// outermost first. Instance k's entities come from module
     /// `WPK_FORK_RESUME_GENERATED_PROGRAM_MODULE` + "." + k under the
     /// program's export names above; functions use
-    /// `WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX` followed by the index into
+    /// `WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX` followed by the slot in
     /// `WPK_FORK_RESUME_FUNCTIONS_EXPORT`. Module
     /// `WPK_FORK_RESUME_GENERATED_RESUME_MODULE` provides one cursor per
     /// instance, `WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT` + "." + k (a

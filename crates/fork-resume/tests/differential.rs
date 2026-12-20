@@ -865,27 +865,25 @@ impl fork_resume::Source for Recording<'_> {
 
 /// The contents of custom section `name`, and where the Code section's
 /// contents start.
-fn layout<'a>(bytes: &'a [u8], name: &str) -> Result<(&'a [u8], usize)> {
+fn layout<'a>(bytes: &'a [u8], name: &str) -> Result<(&'a [u8], std::ops::Range<usize>)> {
     let mut data = None;
-    let mut code_start = None;
+    let mut code = None;
     for payload in wasmparser::Parser::new(0).parse_all(bytes) {
         match payload? {
             wasmparser::Payload::CustomSection(section) if section.name() == name => {
                 data = Some(section.data());
             }
-            wasmparser::Payload::CodeSectionStart { range, .. } => code_start = Some(range.start),
+            wasmparser::Payload::CodeSectionStart { range, .. } => code = Some(range),
             _ => {}
         }
     }
-    Ok((
-        data.context("no such section")?,
-        code_start.context("no code")?,
-    ))
+    Ok((data.context("no such section")?, code.context("no code")?))
 }
 
-/// Indexing reads the program once, in order, and stops within one window
-/// of the start of its Code section; generating reads only the body on the
-/// stack; and the window size does not change what is generated.
+/// Indexing reads the program once, in order: the sections before the code
+/// in whole windows, then only windows that hold body sizes, up to the
+/// end of the Code section; generating reads only the body on the stack; and the
+/// window size does not change what is generated.
 #[test]
 fn the_generator_reads_only_what_it_uses() -> Result<()> {
     for fixture in [
@@ -895,7 +893,7 @@ fn the_generator_reads_only_what_it_uses() -> Result<()> {
         RECURSION_FIXTURE,
     ] {
         let bytes = instrument(&wat::parse_str(fixture)?)?;
-        let (capabilities, code_start) = layout(&bytes, abi::WPK_FORK_CAPABILITIES_SECTION)?;
+        let (capabilities, code) = layout(&bytes, abi::WPK_FORK_CAPABILITIES_SECTION)?;
         let (header, _) = layout(&bytes, abi::WPK_FORK_RESUME_HEADER_SECTION)?;
         let (map, _) = layout(&bytes, abi::WPK_FORK_RESUME_MAP_SECTION)?;
         let mut expected: Option<Vec<Vec<u8>>> = None;
@@ -909,14 +907,24 @@ fn the_generator_reads_only_what_it_uses() -> Result<()> {
             let reads = source.reads.take();
             let mut next = 0;
             for read in &reads {
-                ensure!(read.start == next, "indexing read {read:?} out of order");
+                // Before the code, reads are contiguous; in it, each read
+                // starts at a body size and may skip the bodies between.
+                ensure!(
+                    read.start == next || (read.start > next && read.start >= code.start),
+                    "indexing read {read:?} out of order"
+                );
+                ensure!(
+                    read.start < code.start || read.len() <= window.max(5),
+                    "window {window}: indexing read {read:?} is longer than a window"
+                );
                 next = read.end;
             }
-            // Reads come in whole windows, and the parser reads the
-            // function count (at most five bytes) to reach the Code section.
+            // The section parser reads whole windows, up to one past the
+            // function count; the size walk stops at the Code section's end.
+            let limit = code.end.max(code.start + 5 + window);
             ensure!(
-                next < code_start + 5 + window,
-                "window {window}: indexing read to {next}, past the Code section's start at {code_start}"
+                next <= limit,
+                "window {window}: indexing read to {next}, past {limit}"
             );
             let mut generated = Vec::new();
             for site in program.sites().collect::<Vec<_>>() {
@@ -941,34 +949,32 @@ fn the_generator_reads_only_what_it_uses() -> Result<()> {
     Ok(())
 }
 
-/// A resume map that does not match the program's code is refused when a
-/// body is read, rather than generating from the wrong bytes.
+/// A resume map written for other code is refused rather than generating
+/// from the wrong bytes: here every body starts one `nop` later than the
+/// map says.
 #[test]
 fn a_resume_map_that_does_not_match_the_code_is_refused() -> Result<()> {
     let bytes = instrument(&wat::parse_str(LOOP_FIXTURE)?)?;
-    let (capabilities, code_start) = layout(&bytes, abi::WPK_FORK_CAPABILITIES_SECTION)?;
+    let (capabilities, _) = layout(&bytes, abi::WPK_FORK_CAPABILITIES_SECTION)?;
     let (header, _) = layout(&bytes, abi::WPK_FORK_RESUME_HEADER_SECTION)?;
     let (map, _) = layout(&bytes, abi::WPK_FORK_RESUME_MAP_SECTION)?;
-    // Move every body three bytes later, as if code had been rewritten
-    // after the map was written. Indexing stops before the code, so it
-    // still loads.
-    let at = code_start + 1;
-    let shifted: Vec<u8> = [&bytes[..at], &[0x0b; 3], &bytes[at..]].concat();
-    let program =
-        Program::load(&shifted[..], capabilities, header, map, 1 << 20).map_err(Error::from_anyhow)?;
+    let moved = LOOP_FIXTURE
+        .replace("(local $fp i32)\n", "(local $fp i32)\n    nop\n")
+        .replace("(local $acc i32)\n", "(local $acc i32)\n    nop\n");
+    ensure!(moved != LOOP_FIXTURE, "the fixture changed shape");
+    let other = instrument(&wat::parse_str(&moved)?)?;
+    let program = match Program::load(&other[..], capabilities, header, map, 1 << 20) {
+        Ok(program) => program,
+        // Refused while indexing.
+        Err(_) => return Ok(()),
+    };
     let sites: Vec<Site> = program.sites().collect();
-    let mut refused = 0;
+    ensure!(!sites.is_empty(), "no sites");
     for &site in &sites {
-        let error = match fork_resume::generate(&[(&program, &shifted[..])], &[site]) {
-            Ok(_) => bail!("site {site:?} generated from moved code"),
-            Err(error) => format!("{error:#}"),
-        };
-        refused += usize::from(error.contains("does not match the program's code"));
+        ensure!(
+            fork_resume::generate(&[(&program, &other[..])], &[site]).is_err(),
+            "site {site:?} generated from moved code"
+        );
     }
-    ensure!(
-        refused == sites.len(),
-        "{refused} of {} sites were refused for a mismatched body",
-        sites.len()
-    );
     Ok(())
 }

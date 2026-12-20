@@ -199,9 +199,20 @@ impl<'p> Imports<'p> {
         };
         let functions = sorted(&self.functions);
         for &(_, (program, index)) in &functions {
+            // The name is the function's slot in the program's functions
+            // table, which holds only what the resume map lists.
+            let slot = self.programs[program as usize]
+                .named
+                .slot(index)
+                .with_context(|| {
+                    format!(
+                        "generated code calls function {index} of program {program}, \
+                         which its resume map does not list as callable"
+                    )
+                })?;
             section.import(
                 &module(program),
-                &format!("{}{index}", abi::WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX),
+                &format!("{}{slot}", abi::WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX),
                 EntityType::Function(
                     self.type_offsets[program as usize]
                         + self.programs[program as usize].functions[index as usize],
