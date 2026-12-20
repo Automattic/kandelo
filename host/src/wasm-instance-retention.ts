@@ -51,16 +51,22 @@ function yieldTask(): Promise<void> {
   });
 }
 
-/** Bytes allocated per drain round to drive the collector. */
-const DRAIN_ROUND_BYTES = 4 * 1024 * 1024;
+/** Clones of each kept memory's buffer in a drain's first turn, and at most. */
+const DRAIN_CLONES_FIRST = 4;
+const DRAIN_CLONES_MAX = 64;
 
 /**
- * What a running drain must keep alive: its registry, whose callbacks stop
- * once the registry itself is collected, and the memories its instances
- * import. Locals are not enough: on JavaScriptCore, locals named after
- * the last `await` only in `void name;` statements did not keep the
- * registry alive, so its callbacks never ran and the drain waited forever.
+ * Turns without a collected instance after which a drain slows to one turn
+ * per `STALLED_DRAIN_TURN_MS`. A drain normally ends within five turns; an
+ * instance still reachable after this many is a leak, and the drain must
+ * not keep a CPU busy for the rest of the Worker's life.
  */
+const DRAIN_TURNS_WITHOUT_PROGRESS = 1024;
+const STALLED_DRAIN_TURN_MS = 1000;
+
+/** How long a drain waits between reports that it has not finished. */
+const SLOW_DRAIN_REPORT_MS = 30_000;
+
 let drainRoots: { registry: FinalizationRegistry<number>; keepAlive: readonly WebAssembly.Memory[] } | undefined;
 
 /**
@@ -78,14 +84,26 @@ let drainRoots: { registry: FinalizationRegistry<number>; keepAlive: readonly We
  * runs only after that destructor. The returned promise resolves once every
  * instance has been reported; the caller then lets the Worker be terminated.
  *
+ * Old instances die only in a full collection. To get one promptly, each
+ * turn clones the buffer of every kept memory. JavaScriptCore charges each
+ * new wrapper of a shared buffer with the buffer's whole length, so a few
+ * clones take the Worker past its collection budget; the eden collection
+ * that follows does not subtract dead buffers, so the next one is full. No
+ * memory is allocated: a clone wraps the same bytes. (Allocating real
+ * garbage instead costs in proportion to the Worker's memory, up to 3 GiB
+ * per thread of a large program, and many threads ending together took the
+ * page past WebKit's memory limit; waiting for the collector's own timers
+ * took up to 46 s.) Should the engine's accounting change, the drain gets
+ * slower, not unsafe: the guarantee is the registry's report.
+ *
  * The wait has no time limit: an instance that stays reachable keeps the
- * Worker from draining, which is a leak to fix, not a reason to terminate it
- * while it can still crash the page. `onSlowRound` reports progress so such
- * a leak is visible.
+ * Worker from ending, which is a leak to fix, not a reason to terminate it
+ * while it can still crash the page. `onSlowDrain` reports such a wait
+ * every `SLOW_DRAIN_REPORT_MS`.
  */
 export async function drainRetainedInstances(
   keepAlive: readonly WebAssembly.Memory[],
-  onSlowRound?: (round: number, remaining: number) => void,
+  onSlowDrain?: (waitedMs: number, remaining: number) => void,
 ): Promise<void> {
   let remaining = retainedInstances.size;
   if (remaining === 0) return;
@@ -94,17 +112,27 @@ export async function drainRetainedInstances(
   for (const instance of retainedInstances) registry.register(instance, 0);
   retainedInstances.clear();
   retaining = false;
-  // Allocation drives JavaScriptCore toward a full collection; old instances
-  // are found dead only by a full one. Yield between rounds so the
-  // registry's cleanup task can run.
-  let garbage: ArrayBuffer[] = [];
-  for (let round = 1; remaining > 0; round++) {
-    for (let bytes = 0; bytes < DRAIN_ROUND_BYTES; bytes += 64 * 1024) garbage.push(new ArrayBuffer(64 * 1024));
-    if (garbage.length > 1024) garbage = [];
-    await yieldTask();
-    // A drain normally ends within a few hundred rounds; 2048 rounds is
-    // 8 GiB allocated, so an instance is still reachable.
-    if (round % 2048 === 0) onSlowRound?.(round, remaining);
+  const started = Date.now();
+  let nextReport = SLOW_DRAIN_REPORT_MS;
+  let clones = DRAIN_CLONES_FIRST;
+  let seen = remaining;
+  let turnsWithoutProgress = 0;
+  while (remaining > 0) {
+    for (let i = 0; i < clones; i++) for (const memory of keepAlive) structuredClone(memory.buffer);
+    if (turnsWithoutProgress < DRAIN_TURNS_WITHOUT_PROGRESS) await yieldTask();
+    else await new Promise<void>((resolve) => setTimeout(resolve, STALLED_DRAIN_TURN_MS));
+    if (remaining < seen) {
+      seen = remaining;
+      turnsWithoutProgress = 0;
+    } else {
+      turnsWithoutProgress++;
+      clones = Math.min(clones * 2, DRAIN_CLONES_MAX);
+    }
+    const waited = Date.now() - started;
+    if (waited >= nextReport) {
+      onSlowDrain?.(waited, remaining);
+      nextReport += SLOW_DRAIN_REPORT_MS;
+    }
   }
   // The memories stay referenced until here, after every instance is gone.
   drainRoots = undefined;

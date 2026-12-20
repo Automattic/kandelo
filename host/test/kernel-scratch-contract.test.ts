@@ -1695,23 +1695,33 @@ const auditAllowances: AuditAllowance[] = [
   {
     key: "host/src/direct/direct-kernel-instance.ts::preparedKernelMemory::kernel-memory-return::return preparation?.memory;",
     disposition: "kernel-control",
-    why: "Returns the kernel Memory this Worker's own direct-kernel preparation already holds, for the Worker entry's drain only. On JavaScriptCore only (the JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN workaround), a process Worker's drain before its terminal fence keeps its own kernel Memory referenced until every instance it retained is collected, so the instances unregister from a live memory. drainRetainedInstances only holds the reference; nothing reads, writes or posts the memory there.",
+    why: "Returns the kernel Memory this Worker's own direct-kernel preparation already holds, for the Worker entry's drain only. On JavaScriptCore only (the JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN workaround), a process Worker's drain, once its activation ends, keeps its own kernel Memory referenced until every instance it retained is collected, so the instances unregister from a live memory. drainRetainedInstances holds the reference and clones its buffer to drive a collection (see the structuredClone allowance); nothing reads, writes or posts the memory there.",
   },
   {
     key: "host/src/worker-entry-browser.ts::<module>::kernel-memory-return::init.direct?.memory",
     disposition: "kernel-control",
     count: 2,
-    why: "The process and thread init paths name the attachment's kernel Memory for the drain they pass to the terminal fence. On JavaScriptCore only (the JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN workaround), a process Worker's drain before its terminal fence keeps its own kernel Memory referenced until every instance it retained is collected, so the instances unregister from a live memory. drainRetainedInstances only holds the reference; nothing reads, writes or posts the memory there.",
+    why: "The process and thread init paths name the attachment's kernel Memory for the drain they pass to the terminal fence. On JavaScriptCore only (the JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN workaround), a process Worker's drain, once its activation ends, keeps its own kernel Memory referenced until every instance it retained is collected, so the instances unregister from a live memory. drainRetainedInstances holds the reference and clones its buffer to drive a collection (see the structuredClone allowance); nothing reads, writes or posts the memory there.",
   },
   {
     key: "host/src/worker-entry-browser.ts::<module>::kernel-memory-return::preparedKernelMemory()",
     disposition: "kernel-control",
-    why: "A stopped spare names its prepared kernel Memory for the drain before its terminal fence. On JavaScriptCore only (the JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN workaround), a process Worker's drain before its terminal fence keeps its own kernel Memory referenced until every instance it retained is collected, so the instances unregister from a live memory. drainRetainedInstances only holds the reference; nothing reads, writes or posts the memory there.",
+    why: "A stopped spare names its prepared kernel Memory for the drain its terminal fence runs. On JavaScriptCore only (the JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN workaround), a process Worker's drain, once its activation ends, keeps its own kernel Memory referenced until every instance it retained is collected, so the instances unregister from a live memory. drainRetainedInstances holds the reference and clones its buffer to drive a collection (see the structuredClone allowance); nothing reads, writes or posts the memory there.",
   },
   {
     key: "host/src/worker-entry-browser.ts::drainFor::kernel-memory-escape::memories().filter((m): m is WebAssembly.Memory => m !== undefined)",
     disposition: "kernel-control",
-    why: "On JavaScriptCore only (the JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN workaround), a process Worker's drain before its terminal fence keeps its own kernel Memory referenced until every instance it retained is collected, so the instances unregister from a live memory. drainRetainedInstances only holds the reference; nothing reads, writes or posts the memory there.",
+    why: "On JavaScriptCore only (the JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN workaround), a process Worker's drain, once its activation ends, keeps its own kernel Memory referenced until every instance it retained is collected, so the instances unregister from a live memory. drainRetainedInstances holds the reference and clones its buffer to drive a collection (see the structuredClone allowance); nothing reads, writes or posts the memory there.",
+  },
+  {
+    key: "host/src/wasm-instance-retention.ts::drainRetainedInstances::kernel-buffer-escape::structuredClone(memory.buffer)",
+    disposition: "kernel-control",
+    why: "On JavaScriptCore only (the JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN workaround), the drain clones the buffer of each Memory the Worker already holds, the kernel Memory among them, and drops the clone at once: the engine charges each new wrapper of a shared buffer with its whole length, which prompts the full collection that collects the retained instances. The clone wraps the same bytes and stays in the Worker; nothing reads, writes, keeps or posts it.",
+  },
+  {
+    key: "host/src/wasm-instance-retention.ts::drainRetainedInstances::kernel-memory-escape::structuredClone(memory.buffer)",
+    disposition: "kernel-control",
+    why: "On JavaScriptCore only (the JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN workaround), the drain clones the buffer of each Memory the Worker already holds, the kernel Memory among them, and drops the clone at once: the engine charges each new wrapper of a shared buffer with its whole length, which prompts the full collection that collects the retained instances. The clone wraps the same bytes and stays in the Worker; nothing reads, writes, keeps or posts it.",
   },
   {
     key: "host/src/wasm-instance-retention.ts::drainRetainedInstances::kernel-memory-store::drainRoots = { registry, keepAlive }",

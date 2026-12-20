@@ -53,6 +53,21 @@ export function isLifeLockHeldMessage(value: unknown): value is LifeLockHeldMess
     && (value as { type?: unknown }).type === "kandelo_life_lock_held";
 }
 
+/**
+ * [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN] A process
+ * Worker's own message to the supervisor, never relayed: every instance it
+ * held on a shared memory has been collected, so ending it now cannot crash
+ * the page (wasm-instance-retention.ts). It follows the terminal fence.
+ */
+export interface InstancesDrainedMessage {
+  type: "kandelo_instances_drained";
+}
+
+export function isInstancesDrainedMessage(value: unknown): value is InstancesDrainedMessage {
+  return typeof value === "object" && value !== null
+    && (value as { type?: unknown }).type === "kandelo_instances_drained";
+}
+
 /** The browser supervisor's first message (it runs in the process Worker entry). */
 export interface BrowserSupervisorInit {
   type: "kandelo_worker_supervisor";

@@ -410,3 +410,45 @@ describe("thread Worker startup acknowledgement", () => {
     await expect(startup.promise).resolves.toBe(false);
   });
 });
+
+describe("runWithProcessWorkerQuiescence drain", () => {
+  // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN] The
+  // fence goes before the drain, so the kernel reaps the process without
+  // waiting for the collector; the drain message and close follow it.
+  const terminalPort = () => {
+    const events: unknown[] = [];
+    return { events, port: { postMessage: (message: unknown) => { events.push(message); }, close: () => { events.push("close"); } } };
+  };
+
+  it("posts the fence, then drains, then says so and closes", async () => {
+    const { events, port } = terminalPort();
+    let endDrain!: () => void;
+    const done = runWithProcessWorkerQuiescence(port, { pid: 4 }, async () => {}, () => {}, undefined,
+      () => new Promise<void>((resolve) => { events.push("drain"); endDrain = resolve; }));
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(events).toEqual([{ type: "memory_quiescent", pid: 4 }, "drain"]);
+    endDrain();
+    await expect(done).resolves.toBe(false);
+    expect(events).toEqual([
+      { type: "memory_quiescent", pid: 4 }, "drain", { type: "kandelo_instances_drained" }, "close",
+    ]);
+  });
+
+  it("still says it drained when the drain fails", async () => {
+    const { events, port } = terminalPort();
+    const errors: unknown[] = [];
+    await runWithProcessWorkerQuiescence(port, { pid: 4 }, async () => {}, (error) => { errors.push(error); }, undefined,
+      () => Promise.reject(new Error("drain failed")));
+    expect(errors).toHaveLength(1);
+    expect(events.slice(1)).toEqual([{ type: "kandelo_instances_drained" }, "close"]);
+  });
+
+  it("does not drain a realm kept for another process", async () => {
+    const { events, port } = terminalPort();
+    let drained = false;
+    await expect(runWithProcessWorkerQuiescence(port, { pid: 4 }, async () => {}, () => {}, () => true,
+      async () => { drained = true; })).resolves.toBe(true);
+    expect(drained).toBe(false);
+    expect(events).toEqual([{ type: "memory_quiescent", pid: 4, reusable: true }]);
+  });
+});

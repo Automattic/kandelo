@@ -21,7 +21,7 @@ import type { DirectKernelPreparation } from "./kernel-worker";
 import { DirectLockObserver } from "./direct/direct-lock-observer";
 import { createWorkerQuiescence, type WorkerQuiescence } from "./worker-quiescence";
 import {
-  isLifeLockHeldMessage,
+  isInstancesDrainedMessage, isLifeLockHeldMessage,
   type KernelToSupervisorMessage,
   type SupervisedWorkerDirect,
   type SupervisorToKernelMessage,
@@ -36,17 +36,17 @@ export interface SupervisorPort {
 export interface WorkerSupervisorOptions {
   /**
    * [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN]
-   * End a Worker only after its terminal fence (`memory_quiescent`), which
-   * on JavaScriptCore it posts once every instance it held on a shared
-   * memory is collected (worker-quiescence.ts). Ending it sooner can destroy
-   * an instance on the kernel memory while another Worker grows that
-   * memory. A Worker whose activation returned (its life lock was
-   * released) posts the fence after its drain, so the kernel is answered
-   * `terminated` after it. A Worker still in its activation may be running
-   * guest code that never returns (a killed compute loop): the kernel is
-   * answered at once and retires it as forced, and the Worker is ended when
-   * its fence arrives or it is gone. WebKit's `terminate()` would not stop
-   * a Wasm loop anyway.
+   * End a Worker only once every instance it held on a shared memory is
+   * collected: it says so with `kandelo_instances_drained`, after its
+   * terminal fence (worker-quiescence.ts). Ending it sooner can destroy an
+   * instance on the kernel memory while another Worker grows that memory.
+   * A Worker whose activation returned (its life lock was released) posts
+   * its fence at once, so the kernel is answered `terminated` after the
+   * fence. A Worker still in its activation may be running guest code that
+   * never returns (a killed compute loop): the kernel is answered at once
+   * and retires it as forced. Either way the Worker is ended only after its
+   * drain, or once it is gone; WebKit's `terminate()` would not stop a Wasm
+   * loop anyway.
    */
   terminateAfterFence?: boolean;
   /** Web Locks, where the engine has them (`navigator.locks`). */
@@ -73,6 +73,8 @@ interface Supervised {
    * that init ends (worker-entry-browser.ts).
    */
   readonly fence: WorkerQuiescence;
+  /** Settled by `kandelo_instances_drained`, or once it is gone. */
+  readonly drained: WorkerQuiescence;
 }
 
 /**
@@ -116,6 +118,7 @@ export function runWorkerSupervisor(
   const gone = (record: Supervised): void => {
     record.gone = true;
     record.fence.settle();
+    record.drained.settle();
     poisonIfHolder(record);
   };
 
@@ -126,7 +129,7 @@ export function runWorkerSupervisor(
     // the Worker can no longer run kernel code: it ended (however it ended,
     // with or without an event) or its process activation finished. Only
     // the lock is settled here: a Worker whose activation finished is still
-    // alive and posts its terminal fence after its drain, so the grant is
+    // alive, posting its terminal fence and then draining, so the grant is
     // not proof that it is gone.
     void options.locks.request(direct.lifeLock, () => {
       record.outOfKernel = true;
@@ -150,12 +153,16 @@ export function runWorkerSupervisor(
     }
     const record: Supervised = {
       id, handle, direct, gone: false, outOfKernel: false, terminating: false, exited: false,
-      fence: createWorkerQuiescence(),
+      fence: createWorkerQuiescence(), drained: createWorkerQuiescence(),
     };
     workers.set(id, record);
     handle.on("message", (message: unknown) => {
       if (isLifeLockHeldMessage(message)) {
         watchLifeLock(record);
+        return;
+      }
+      if (isInstancesDrainedMessage(message)) {
+        record.drained.settle();
         return;
       }
       if (isTerminalFence(message)) record.fence.settle();
@@ -184,15 +191,15 @@ export function runWorkerSupervisor(
       if (record.direct !== undefined && observer !== null && !record.gone && !record.outOfKernel) {
         await observer.waitUntilNotHeldBy(record.direct.owner);
       }
-      if (options.terminateAfterFence && !record.gone && !record.fence.settled) {
-        if (record.outOfKernel) {
-          // Its activation returned: the fence follows its drain.
-          await record.fence.promise;
-        } else {
-          // Still running guest code, which may never return (a killed
-          // compute loop): answer the kernel now, end the Worker after its
-          // fence.
-          void record.fence.promise.then(() => end(record));
+      if (options.terminateAfterFence && !record.gone && !record.drained.settled) {
+        // Its activation returned: its fence follows at once. One still
+        // running guest code may never return (a killed compute loop), so
+        // the kernel is answered without it.
+        if (record.outOfKernel) await record.fence.promise;
+        // The drain waits for the collector: answer the kernel now and end
+        // the Worker after it.
+        if (!record.drained.settled) {
+          void record.drained.promise.then(() => end(record));
           return 0;
         }
       }

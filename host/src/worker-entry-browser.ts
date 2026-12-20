@@ -93,8 +93,8 @@ sw.onmessage = (e: MessageEvent) => {
     ? () => {
       releasePreparedDirectKernel();
       return drainRetainedInstances(memories().filter((m): m is WebAssembly.Memory => m !== undefined),
-        (round, remaining) => console.warn(
-          `[worker-entry-browser] ${remaining} Wasm instance(s) still reachable after ${round} collection rounds; this Worker cannot end until they are released`));
+        (waitedMs, remaining) => console.warn(
+          `[worker-entry-browser] ${remaining} Wasm instance(s) still reachable after ${Math.round(waitedMs / 1000)} s; this Worker cannot end until they are released`));
     }
     : undefined;
   if (stopped) {

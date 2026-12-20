@@ -434,11 +434,14 @@ const threadExits = new ThreadExitCoordinator();
 
 // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN]
 // JavaScriptCore crashes when a sibling grows process memory while an
-// instance importing it is destroyed. There, an exited pthread's Worker keeps
-// its instances (wasm-instance-retention.ts) and is terminated only with its
-// process: at exit, exec, forced termination or destroy, once no thread of
-// that process can grow the memory. The thread's slot and channel are still
-// reclaimed at memory_quiescent; only the idle Worker outlives the thread.
+// instance importing it is destroyed. There, an exited pthread's Worker
+// collects the instances it retained (wasm-instance-retention.ts), then stays
+// idle and is terminated only with its process: at exit, exec, forced
+// termination or destroy, once no thread of that process can grow the
+// memory. A few instances on process memory (the syscall submit module's, the
+// memory-fill helper's) are not tracked for collection and die with it then.
+// The thread's slot and channel are still reclaimed at memory_quiescent; only
+// the idle Worker outlives the thread.
 // Thread workers make the same decision from the same user agent.
 const exitedThreadWorkersOutliveThreads =
   isJavaScriptCoreUserAgent(navigator.userAgent);

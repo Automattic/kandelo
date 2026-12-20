@@ -127,14 +127,20 @@ guest-memory bridge that import the kernel memory, and the kernel grows that
 memory for as long as the machine runs. Retention covers these instances too
 (`noteKernelMemoryInstance`, recorded in
 `host/src/direct/direct-kernel-instance.ts`), so the collector never destroys
-an unused prepared instance or one whose attach was refused. It cannot cover
-worker teardown: a process worker ends at exit while the kernel may still
-grow. A probe in which one thread grew the kernel memory by about 125 MiB in
-64 KiB tmpfs writes while its process forked and reaped about 226 children,
-each attaching a kernel instance and ending its worker, did not crash in
-three WebKit runs (2026-12-18). Kandelo grows the kernel memory far less
-often than the reproduction grows its memory, so this is a narrow window,
-not an absence of the defect.
+an unused prepared instance or one whose attach was refused.
+
+Retention alone cannot cover worker teardown: a process worker ends at exit
+while the kernel may still grow. So before a worker ends it drains
+(`drainRetainedInstances` in `host/src/wasm-instance-retention.ts`): it
+drops its instances and, keeping every memory they import alive, has them
+collected until a `FinalizationRegistry` reports each one, driving the full
+collection by cloning those memories' buffers ("How the drain gets its
+collection" below). The worker posts its terminal fence first, so the
+kernel reaps the process at once; it then drains, tells the Worker
+supervisor (`kandelo_instances_drained`), and closes. The supervisor calls
+`terminate()` only after that message (`docs/in-thread-kernel.md`, "Ending
+Workers on JavaScriptCore"). A retiring spare drains its prepared instance
+the same way. A drain takes 1-5 turns, typically under 40 ms.
 
 ## Evidence
 
@@ -193,6 +199,63 @@ the suite), all on webkit-2388 or webkit-2359:
 | Victims hold a Web Lock for life; the grower waits for each terminated victim's lock before growing | crashed 20 / 20: the lock is granted before the victim's instances are destroyed, so it is no teardown-complete signal |
 | Victims drop their instances, keep the `WebAssembly.Memory`, allocate until a `FinalizationRegistry` reports every instance, then are terminated (or `close()`) while the grower grows | 0 / 13 crashed (about 4,100 teardowns per run, at most 12 rounds); control 3 / 3 crashed |
 | A Worker spinning in a Wasm loop is terminated | its Web Lock is not released within 10 s (5 / 5, every build): `terminate()` does not stop a Wasm loop, so its VM is not destroyed while it spins |
+
+### How the drain gets its collection
+
+Source reading at WebKit `8ee68a3a15d3` (the parent of the fix): a grow
+that adds pages walks the memory's `InstanceAnchor`s
+(`SharedArrayBufferContents::tryGrow`) and, for each instance, reads its
+`JSWebAssemblyMemory` cells (`updateMatchingCachedMemoriesConcurrently`).
+`~JSWebAssemblyInstance` unregisters under the same lock, so the instance
+itself is safe; the memory wrapper is not. VM teardown destroys block cells
+before precise allocations (`MarkedSpace::lastChanceToFinalize`), so a
+wrapper in a marked block always dies before every instance, and the grow
+then reads a destroyed wrapper. A collection sweeps in the other order. So
+the drain must have the instance collected while the wrapper is kept alive,
+before the VM is torn down.
+
+Old instances die only in a full collection. Each `structuredClone` of a
+`SharedArrayBuffer` makes a new wrapper over the same bytes, and the heap
+charges it the buffer's whole length (`Heap::addReference`,
+`ArrayBuffer::gcSizeEstimateInBytes`). A few clones per turn take the
+Worker past its collection budget; the eden collection that follows does
+not subtract dead buffers (`GCIncomingRefCountedSet::sweep`), so the next
+one is full. The drain clones the buffer of every memory it keeps alive,
+allocating nothing.
+
+Standalone probes (no Kandelo code; kept with the investigation, not in the
+suite):
+
+| Probe | webkit-2388 | webkit-2405 |
+|---|---|---|
+| Drain by cloning every held memory's buffer, 16 MiB-1 GiB memories | 1-5 turns, at most 3 ms (41 drains; webkit-2359: 6 drains, 2-4 turns) | same (41 drains) |
+| Same, 22 Workers at once, each with a 1 GiB memory | 66 / 66 drains in at most 2 ms; page RSS at most 193 MiB | same |
+| Drain with real 4 MiB buffers, 1 GiB memory | about 5.5 GiB allocated, 1.7-2.0 s | same |
+| No nudge, 1 GiB memory | not finished after 20 s (0 / 2) | 0 / 2 |
+| Victims cloned-drained then terminated while another Worker grows their memory | 0 / 6 crashed (1 × 20 s, 5 × 60 s): 45,404 Workers ended, 46.5 million grows; webkit-2359 0 / 2 × 45 s | 0 / 2 × 30 s |
+| Control: no drain | crashed 3 / 3 within 0.5 s; webkit-2359 2 / 2 | 0 / 1 |
+| Control: instances dropped, memory kept, terminated at once | crashed 3 / 3 within 0.5 s | — |
+| Victims let the collector destroy instance and memory together | crashed 3 / 3 | — |
+
+Under Kandelo (2026-12-20, `benchmarks/run.ts --host=browser
+--browser-runtime=webkit`, the whole suite of three rounds unless noted;
+page RSS is the WebContent process, sampled every one or two seconds).
+Kandelo runs the drain on every JavaScriptCore build, so runs on
+Playwright's default webkit-2405 measure its cost, not the crash. The
+MariaDB suite cannot show the crash: with instances dropped and not
+collected, it passed 3 / 3 on webkit-2388, because Kandelo grows the kernel
+memory too rarely. The probes above are the safety evidence.
+
+| Drain | Result |
+|---|---|
+| Forced with real 4 MiB buffers (before this design) | at `mariadbd` exit 22 threads and the main Worker drain at once, up to 3.2 GiB each; the page reaches about 17 GiB and WebKit kills it ("Out of memory" constructing the next process memory) |
+| Same, one Worker of the page at a time (a Web Lock) | still about 17 GiB within 5 s |
+| Waiting for the collector, fence after the drain (`mariadb-aria`) | 0.3-46 s per Worker; MariaDB's start times out (120 s) waiting for its bootstrap's exit |
+| Waiting for the collector, fence before the drain | passes; mean page RSS 3.97-3.99 GiB, peak 7.9-8.0 GiB (two runs); spares that hold a prepared instance make destroy wait about 15 s |
+| Clone drain, fence after the drain, spares prepared | passes; drains mean 37-41 ms, slowest 276 ms; mean RSS 4.42-4.47 GiB, peak 8.9-9.1 GiB (two runs) |
+| Clone drain, fence before the drain, spares prepared (the workaround) | passes; about 640 drains per run, mean 38-40 ms, slowest 276 ms; mean RSS 3.54-3.75 GiB, peak 8.2-8.6 GiB (three runs); destroy 6-9 ms |
+| The workaround on webkit-2388 (`mariadb-aria`) | passes; 130 drains, mean 3.8 ms, slowest 48 ms |
+| develop, no in-thread kernel | mean RSS 3.18 GiB, peak 6.3-6.5 GiB (two runs) |
 
 No JavaScript-observable signal is ordered after a terminated Worker's VM
 destructor (WebCore source at 8ee68a3a15d3: Web Locks, OPFS handles and

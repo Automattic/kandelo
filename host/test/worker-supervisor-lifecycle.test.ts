@@ -6,9 +6,10 @@ import type { KernelToSupervisorMessage, SupervisorToKernelMessage } from "../sr
 
 // The Worker supervisor's lifecycle, driven with fake Workers:
 // - [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN] on
-//   JavaScriptCore it ends a Worker only after the Worker's terminal fence
-//   (memory_quiescent), which the Worker posts once its instances on shared
-//   memories are collected;
+//   JavaScriptCore it answers the kernel at the Worker's terminal fence
+//   (memory_quiescent) but ends the Worker only after its
+//   kandelo_instances_drained, which follows once the Worker's instances on
+//   shared memories are collected;
 // - machine destroy waits until the supervisor's spare Workers have ended.
 
 class FakeWorker implements WorkerHandle {
@@ -41,16 +42,16 @@ function supervise(terminateAfterFence: boolean, locks?: LockManager) {
   runWorkerSupervisor(port, adapter, { terminateAfterFence, locks });
   toSupervisor({ type: "create", id: 7, workerData: {}, direct: { owner: 7, lifeLock: "life-7" } });
   const terminated = () => fromSupervisor.some((m) => m.type === "terminated" && m.id === 7);
-  return { worker, toSupervisor, terminated };
+  return { worker, toSupervisor, terminated, fromSupervisor };
 }
 
 // Lets the supervisor's pending promise reactions run.
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 describe("Worker supervisor terminateAfterFence", () => {
-  it("answers after the fence once the Worker's activation returned", async () => {
+  it("answers after the fence once the Worker's activation returned, and ends it after its drain", async () => {
     // The Worker's life lock is granted to the supervisor when the
-    // activation returns; the fence follows the Worker's drain.
+    // activation returns; the fence follows, then the drain.
     let grant!: () => void;
     const locks = {
       request: (_name: string, callback: () => void) =>
@@ -69,11 +70,24 @@ describe("Worker supervisor terminateAfterFence", () => {
     expect(worker.terminated).toBe(0);
     worker.emit("message", { type: "memory_quiescent", pid: 3 });
     await settle();
-    expect(worker.terminated).toBe(1);
     expect(terminated()).toBe(true);
+    expect(worker.terminated).toBe(0);
+    worker.emit("message", { type: "kandelo_instances_drained" });
+    await settle();
+    expect(worker.terminated).toBe(1);
   });
 
-  it("answers at once for a Worker still in its activation, and ends it after its fence", async () => {
+  it("never relays the drain message to the kernel", async () => {
+    const { worker, fromSupervisor } = supervise(true);
+    worker.emit("message", { type: "kandelo_instances_drained" });
+    worker.emit("message", { type: "memory_quiescent", pid: 3 });
+    await settle();
+    expect(fromSupervisor).toEqual([
+      { type: "message", id: 7, message: { type: "memory_quiescent", pid: 3 } },
+    ]);
+  });
+
+  it("answers at once for a Worker still in its activation, and ends it after its drain", async () => {
     const { worker, toSupervisor, terminated } = supervise(true);
     toSupervisor({ type: "terminate", id: 7 });
     await settle();
@@ -81,6 +95,9 @@ describe("Worker supervisor terminateAfterFence", () => {
     expect(terminated()).toBe(true);
     expect(worker.terminated).toBe(0);
     worker.emit("message", { type: "memory_quiescent", pid: 3 });
+    await settle();
+    expect(worker.terminated).toBe(0);
+    worker.emit("message", { type: "kandelo_instances_drained" });
     await settle();
     expect(worker.terminated).toBe(1);
   });
