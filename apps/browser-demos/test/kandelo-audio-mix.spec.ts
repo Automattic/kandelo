@@ -77,12 +77,20 @@ const resetPeak = (page: Page) => page.evaluate(() => {
 });
 const peak = (page: Page) => page.evaluate(() => (window as typeof window & { mixPeak: number }).mixPeak);
 
+// Every process, by ID and command line, with no header (POSIX
+// `ps -A -o pid=,args=`). `-A` selects every process: a bare `ps` selects
+// only those on the caller's terminal, and these programs run on the page
+// terminal.
+const PROCESSES = "ps -A -o pid=,args=";
+
 async function processNames(page: Page): Promise<string> {
-  return guestCommand(page, "ps | tr '\\n' ' '");
+  return guestCommand(page, `${PROCESSES} | tr '\\n' ' '`);
 }
 
 async function signal(page: Page, name: string, sig: "STOP" | "CONT") {
-  const output = await guestCommand(page, `p=$(ps | awk -v name='${name}' 'NR > 1 { count = split($2, path, "/"); if (path[count] == name) print $1 }'); [ -n "$p" ] && kill -${sig} "$p" && echo signalled "$p"`);
+  // argv[0] is whole in procps and without its directory in toybox: match
+  // its last path component.
+  const output = await guestCommand(page, `p=$(${PROCESSES} | awk -v name='${name}' '{ count = split($2, path, "/"); if (path[count] == name) print $1 }'); [ -n "$p" ] && kill -${sig} "$p" && echo signalled "$p"`);
   expect(output, `${name} must be running`).toContain("signalled");
 }
 
