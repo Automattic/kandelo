@@ -42,7 +42,9 @@ interface CapturedMessage {
 }
 
 class MockWorker {
+  /** Kernel Workers. The Worker supervisor beside each is in `supervisors`. */
   static instances: MockWorker[] = [];
+  static supervisors: MockWorker[] = [];
   static detachTransfers = false;
   url: string | URL;
   options: any;
@@ -57,6 +59,13 @@ class MockWorker {
     MockWorker.instances.push(this);
   }
   postMessage(data: unknown, transfer: Transferable[] = []) {
+    // BrowserKernel starts the Worker supervisor as the kernel Worker's
+    // sibling (host/src/worker-supervisor.ts); its first message names it.
+    if ((data as { type?: unknown } | null)?.type === "kandelo_worker_supervisor") {
+      const index = MockWorker.instances.indexOf(this);
+      if (index >= 0) MockWorker.instances.splice(index, 1);
+      MockWorker.supervisors.push(this);
+    }
     if (MockWorker.detachTransfers) {
       const cloned = structuredClone(data, { transfer });
       this.sent.push({ data: cloned, transfer: [...transfer] });
@@ -191,6 +200,7 @@ describe("BrowserKernel", () => {
     // spies are never called.
     vi.resetModules();
     MockWorker.instances = [];
+    MockWorker.supervisors = [];
     MockWorker.detachTransfers = false;
     vi.stubGlobal("Worker", MockWorker as any);
     // Provide a fetch stub for kernel.init() / boot() default kernelWasm
