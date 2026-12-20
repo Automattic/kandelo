@@ -322,15 +322,15 @@ for mariadb's wasm64 outputs, which are fork-instrumented (2026-12-19).
 
 ### Host surface
 
-On the JavaScript hosts each process worker loads the generator as a Wasm
-module (built from the same crate) on its first resume. The worker keeps its
-program bytes, which the generator reads through its `fr_read` import, and
-passes the capabilities, resume header and resume map from the compiled
-module's custom sections. The header (`kandelo.wpk_fork.resume_header`,
+On the JavaScript hosts the generator is a Wasm module built from the same
+crate, run once per kernel in its own Worker (step 4 under
+[Size and memory](#size-and-memory)). It reads each program's bytes
+through its `fr_read` import and takes the capabilities, resume header
+and resume map from the compiled module's custom sections. The header (`kandelo.wpk_fork.resume_header`,
 12 bytes) holds the largest payload, which every forking process needs
 for the room it keeps; reading it copies no map. With one shared copy of each program image per kernel (#2109),
-the bytes a worker keeps are that copy, not its own. The worker calls the
-generator, compiles the result, instantiates it
+the bytes the generator reads are that copy. The process worker asks the
+generator for a module, compiles the result, instantiates it
 with imports taken from the program instance (function catalog, exported
 globals, tags, memory, tables, the frame and reference imports it was given)
 and fills `T`. Wasmtime links the crate natively. This replaces the
@@ -343,20 +343,19 @@ A forked child starts with the parent's cache: `WebAssembly.Module` objects
 can be sent to the child worker with the fork launch.
 
 Phase 3 status: the kernel embeds the generator module
-(`crates/kernel/build/fork_resume.rs`, host adapter 62), the host compiles
-it at kernel init and sends it with each process launch, and the Worker
-instantiates it on a private memory at its first resume. Until the flip the
+(`crates/kernel/build/fork_resume.rs`, host adapter 62), and the host
+compiles it at kernel init for the kernel's generator Worker. Until the flip the
 frames still come from the TypeScript coordinator's linked chain and
 journal (`takeOnDemandFrames`), and the leaf is the existing replay branch
 of `kernel_fork`, so the child's commit gate is unchanged. Each Worker
 keeps compiled modules by stack shape, the 16 most recently used
-(`ForkResumeCode`), and loads the generator only on a miss. It reports
+(`ForkResumeCode`), and asks the generator only on a miss. It reports
 each module it compiles to the kernel worker, which keeps them per
 program (keyed by the compiled program module fork children inherit) and
 seeds every launch of that program with them. The report races the fork
-it precedes, so the first child from a new shape may still generate. In a
-bash run of at least 80 forks, 22 Workers loaded the generator. Peeled
-bodies are not yet cached inside the generator.
+it precedes, so the first child from a new shape still misses; it then
+finds the module's bytes in the generator, which the parent asked for at
+capture. Peeled bodies are not yet cached inside the generator.
 
 ### Code lifetime
 
@@ -411,12 +410,38 @@ on-demand time over shipped replay time:
 | bash one subshell | 1.02 | 1.21 | 1.15 | 1.25 |
 | bash 16 subshells | 1.10 | 1.06 | 1.01 | 1.07 |
 
-Code runs much faster on demand, after a fork as before one. Forks cost
-more: the first, which misses the cache and loads the generator, by 20 to
-80 ms in the browsers, and each later one by about 2 to 5 ms (14 ms for
-CPython on Node). That per-fork cost is not yet explained. Firefox's bash
-function-call run takes 8 to 9 s in every variant, and WebKit's shipped
-replay bash crashed on it, so neither ratio says much.
+Code runs much faster on demand, after a fork as before one. Firefox's
+bash function-call run takes 8 to 9 s in every variant, and WebKit's
+shipped replay bash crashed on it, so neither ratio says much.
+
+Forks cost more only when a stack shape is new. Profiled 2026-12-20 from
+the step-2 builds with timestamps at each fork stage (bash 16 subshells,
+CPython 8 forks, Node, Chromium and Firefox, medians of 3 rounds): from a
+shape's second fork on, a fork takes as long as replay's or less (bash
+14.1 ms against 15.3 on Chromium, CPython 14.8 against 16.5). The table
+above was measured before step 1, when each launch also copied the resume
+map, and CPython's loop has two shapes (its eval loop forks from a
+different call site after the first pass), so its second fork misses too. On a miss
+the shape is generated twice, each time by a generator the Worker loads
+first:
+
+| First fork, Chromium | Replay | On demand | Child generator load, generate | Parent generator load, generate |
+|---|---|---|---|---|
+| bash | 20 ms | 40 ms | 5, 7.5 ms | 2, 2 ms |
+| CPython | 23 ms | 88 ms | 11, 23 ms | 6, 12 ms |
+
+The child resumes first, while the parent waits in the fork, and misses;
+then the parent resumes and generates the same shape again. Compiling the
+generated module takes about 1 ms, instantiating it 0.05 ms. Generation
+is slower in a cold Worker; natively the crate generates bash's stack in
+0.9 ms and CPython's in 8.1 ms. CPython's cost is one frame: the
+continuation of its eval loop function is a 520 KB copy of most of that
+function and takes 7 of the 8 ms; every other frame takes 0.2 ms. Node
+shows the same pattern (CPython +57 ms on its first fork, +32 ms on its
+second), and on WebKit the 16 subshells take 21 ms longer, as the first
+fork alone would explain. The shared generator (step 4) removes the
+second generation and the per-Worker loads, and can start generating
+before the child needs the module.
 
 The aim is that a running program holds no bytes it does not use. The
 work, in order:
@@ -461,75 +486,119 @@ work, in order:
    does not match. A user's own installed program keeps its map embedded.
    The name section moves the same way, to the detached-debug location, so
    stack traces keep names.
-4. One generator per kernel in its own Worker, not one per resumed
-   process. A Worker that misses its cache waits on a shared channel, as
-   for a syscall; the generator reads the program and its map through the
-   kernel and returns module bytes, which also fill the kernel's module
-   cache directly. Processes then no longer keep program bytes, and the
-   per-Worker caches can shrink. Generator memory becomes evicting program
-   indexes inside the one generator. Proposed in detail below, for review.
+4. Done. One generator per kernel in its own Worker, not one per resumed
+   process; a forking parent asks it for its module when it seals its
+   capture. Built as described below.
 
-### Shared generator (proposed, not built)
+### Shared generator
 
-Today every process Worker that misses its module cache loads its own
-generator: a private memory declared at 64 MiB plus four bytes per map
-byte, which the Worker keeps for its life, and an index of each program it
-has generated for. A kernel running a shell and its children can hold one
-per process. The proposal is one generator per kernel.
+Before step 4 every process Worker that missed its module cache loaded its
+own generator: a private memory declared at 64 MiB plus four bytes per map
+byte, which the Worker kept for its life, and an index of each program it
+had generated for. A kernel running a shell and its children could hold
+one per process. Now there is one per kernel (`host/src/fork-resume-service.ts`,
+`fork-resume-service-worker.ts`, `fork-resume-generator.ts`).
 
-- **Where.** A dedicated generator Worker that the kernel worker entry
-  starts on the first on-demand cache miss, so a kernel whose programs
-  never fork pays nothing. Not the kernel worker itself: generation is
-  synchronous, so every process's syscalls would wait behind it (its time
-  per stack is to be measured). The
-  native host calls the crate directly and needs no Worker.
-- **Programs by content.** The generator holds programs keyed by the
-  SHA-256 of their exact bytes, which also becomes the program identity in
-  stack shapes. A side module's shape is then the same in every process,
-  so modules for stacks that cross a library can be shared, which today's
-  per-activation keys prevent. Main programs arrive as the kernel's shared
-  program images (#2109). Side-module bytes are private to the process
-  today; the process posts them to the generator when it loads the library
-  (an ordinary message, sent before any fork needs them), or the kernel
-  shares library images the way it shares programs. A thread Worker names
-  the original program, so the thread variant's moved offsets (D15) stop
-  mattering.
-- **The request.** Each process and thread Worker gets a small request
-  buffer at launch, shared with the generator. On a miss it writes the
-  stack's sites (program content key, activation ordinal, call ordinal)
-  and the doorbell, then waits with `Atomics.wait`, as for a syscall. The
-  generator waits on the doorbell with `Atomics.waitAsync`, so it still
-  receives messages, serves requests in order, and returns the module
-  bytes through a fixed window, in chunks for a large module, so no buffer
-  needs a large declared maximum (JavaScriptCore charges declared maxima).
-  The process compiles the bytes, as now, and caches the module by shape.
-- **Caches.** The generator keeps recently generated bytes by shape, so a
-  fork child that misses gets its parent's module without generating
-  again, and it compiles each new module once and posts it to the kernel
-  worker, which seeds later launches as today. The `fork_resume_module`
-  report from process Workers and its race with the fork go away. The
-  per-Worker caches can shrink.
-- **Memory.** One generator memory per kernel, sized from the programs it
-  holds and capped. When the next program does not fit under the cap, it
-  drops the least recently used program indexes and starts a new instance
-  for the rest, as the per-process generator already does when it grows.
-  `runtime-memory-profile.ts` budgets one generator per kernel instead of
-  one per resumed process. Processes stop keeping program bytes for the
-  generator.
+- **Where.** A dedicated generator Worker, which the kernel worker starts
+  when a Worker first connects, so a kernel whose programs never fork pays
+  nothing. Not the kernel worker itself: generation is synchronous, so
+  every process's syscalls would wait behind it (up to 24 ms for CPython's
+  stack, measured above). The native host calls the crate directly and
+  needs no Worker.
+- **Programs by content.** The generator holds programs keyed by content,
+  and the same keys name programs in stack shapes: a main program by its
+  fork template ID (the kernel's content identity for the image, which the
+  launch already carries), a side module by the SHA-256 of its bytes,
+  which its activation already computes. A side module's shape is then the
+  same in every process, so modules for stacks that cross a library are
+  shared like any other. A thread Worker names the original program, so
+  the thread variant's moved offsets (D15) stop mattering. Two instances
+  of the same bytes on one stack stay two programs of it: generator
+  interface 4 takes the stack's programs as a list (`fr_stack`), which may
+  name one loaded program twice.
+- **Connecting.** At its first need a process or thread Worker makes a
+  `MessageChannel` and a 128 KiB shared response buffer, and posts one end
+  and the buffer to the kernel worker (`fork_resume_connect`), which starts
+  the generator Worker if none runs and passes both on. That is the only
+  message through the kernel worker; everything else goes over the
+  channel.
+- **The request.** A Worker that misses its cache posts its stack (the
+  programs' keys and the sites) on the channel and waits on the response
+  buffer with `Atomics.wait`, as for a syscall. The generator serves its
+  messages in order and answers in the buffer: the module bytes when they
+  fit the window, the length of a longer module, which the Worker fetches
+  into a buffer of exactly that size, an error, or the key of a program it
+  does not hold. The Worker then posts that program (its compiled module,
+  for the custom sections, and its bytes; a main program's bytes are the
+  kernel's shared image, so this copies nothing) and asks again. So
+  side-module bytes reach the generator only when a stack first crosses
+  the library, and no buffer declares a growable maximum (JavaScriptCore
+  charges declared maxima).
+- **Generate at capture.** The parent posts its stack, with any program it
+  has not yet sent on its channel, when it seals the capture, before the
+  fork syscall, and does not wait. The child's Worker takes 8 to 17 ms to
+  start and reach its resume in Chromium (more on Node), time generation
+  can use; the parent's own resume and the child's then find the bytes.
+- **Caches.** The generator keeps the 32 most recently generated modules,
+  up to 32 MiB, by shape, and a failure generating one, so a fork child
+  that misses gets its parent's module without generating again. Process
+  Workers still compile what they receive and report it
+  (`fork_resume_module`) for the kernel worker to seed later launches;
+  compiling in the generator Worker instead would delay the requests
+  queued behind it, and a module cannot reach a Worker that is waiting.
+- **Memory.** One generator memory per kernel, its maximum sized from the
+  maps of the programs it has indexed (`forkResumeGeneratorMaxPages`),
+  capped at the module's 512 MiB, and at most 16 programs held. Past
+  either limit it drops the least recently used programs the current
+  stack does not cross; when the next program needs a larger maximum it
+  starts a new instance and indexes the rest again. A dropped program is
+  asked for again when a stack reaches it. `runtime-memory-profile.ts`
+  budgets one generator per kernel.
 - **Failure.** A generator trap or a refused program comes back as an
-  error naming the program and what failed, and the waiting process fails
-  its resume loudly, as today. If the generator Worker dies, every waiting
-  request fails and the kernel starts a new one at the next miss.
+  error naming the program and what failed, and the waiting Worker fails
+  its resume loudly. If the generator Worker errors or exits, the kernel
+  worker counts a failure in a status buffer every launch gets
+  (`forkResumeStatus`); a waiting Worker checks it every second, fails its
+  resume, and its next request connects to a new generator Worker. A host
+  with no generator Worker refuses each connection in its buffer.
 - **Contract.** Policy stays in the Rust generator; the TypeScript in
   both hosts only carries requests and bytes. The request and response
-  layout is a kernel-host contract in `crates/shared`, behind a host
-  adapter version.
+  layout is a contract between two host Workers, both in the same host
+  build, so it lives in `fork-resume-service.ts` rather than
+  `crates/shared`, and the kernel's exports did not change (host adapter
+  62).
 
 The generator runs in its own Worker, not in the kernel worker: generating
 a resume must never block another process's syscalls (decided
-2026-12-19). Still open for review: how side-module bytes reach the
-generator, the memory cap, and generation time and fork latency on a
-miss.
+2026-12-19).
+
+Measured after step 4 (2026-12-20, `xtask perf-program` on the resident
+shell image, bash and CPython from the step-2 builds against the shipped
+replay builds, one fresh kernel per sample; Node 10 rounds, browsers 6;
+medians, no failed sample):
+
+| Extra cost over replay | Node | Chromium | Firefox | WebKit |
+|---|---|---|---|---|
+| bash, first fork | +27 ms | +10 ms | 0 ms | +14 ms |
+| bash, each later fork | +0.4 ms | +0.4 ms | -1.5 ms | +0.3 ms |
+| CPython, first fork | +24 ms | +39 ms | +103 ms | +26 ms |
+| CPython, each later fork | +0.4 ms | -0.6 ms | -7.8 ms | +2.0 ms |
+
+The first fork is the `fork1` workload less `start`, and a later fork is
+`fork16` (bash) or `fork8` (CPython) less `fork1`, over the extra forks.
+Firefox's CPython figures are noisy: its replay first fork came out at
+-29 ms. Before step 4, the stage profile above (Chromium, and its Node
+run) put CPython's first fork 65 ms (Chromium) and 57 ms (Node) over
+replay; it is now 39 and 24 ms over. Bash's first fork was 20 ms and 22 ms over and is now 10 and 27 ms
+over, so for bash step 4 did not shorten the first fork on Node. Those
+earlier figures came from timing each stage, not from the whole run, so
+compare them only roughly. Later forks now cost what replay costs on
+every host. What a first fork still pays is mostly starting the generator
+Worker and indexing the program, because every sample boots a fresh
+kernel. Starting the Worker when an on-demand program launches, instead
+of at its first fork, would take that off the fork, at the cost of
+memory in kernels whose programs never fork. That is a decision for the
+maintainer, not yet made.
 
 ## ABI
 

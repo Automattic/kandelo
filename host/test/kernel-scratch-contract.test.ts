@@ -1586,16 +1586,16 @@ const auditAllowances: AuditAllowance[] = [
     why: "The syscall submit module (crates/syscall-submit) imports only the program's own memory and two host functions: the heap safepoint and this Worker's in-thread kernel entry (or a fallback that sends every call to the channel). It is never given kernel memory, and its build check forbids data, tables, globals and a start function, so it owns no state in program memory.",
   },
   {
-    key: "host/src/fork-on-demand-resume.ts::GeneratorInstance.constructor::wasm-memory-authority::new WebAssembly.Memory({ initial: WPK_FORK_RESUME_MODULE_INITIAL_PAGES, maximum, })",
+    key: "host/src/fork-resume-generator.ts::GeneratorInstance.constructor::wasm-memory-authority::new WebAssembly.Memory({ initial: WPK_FORK_RESUME_MODULE_INITIAL_PAGES, maximum, })",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
-    why: "The fork resume generator's own memory: unshared, private to one process Worker and bounded by WPK_FORK_RESUME_MODULE_MAX_PAGES and the resume maps of the programs it holds. Only the generator instance below imports it; the Worker copies the resume map and requested ranges of the program's bytes in and the generated module bytes out. No kernel or program memory is involved.",
+    why: "The fork resume generator's own memory: unshared, private to the kernel's one generator Worker and bounded by WPK_FORK_RESUME_MODULE_MAX_PAGES and the resume maps of the programs it holds. Only the generator instance below imports it; the generator Worker copies the resume maps and requested ranges of program bytes in and the generated module bytes out. No kernel or program memory is involved.",
   },
   {
-    key: "host/src/fork-on-demand-resume.ts::GeneratorInstance.constructor::wasm-instance-authority::new WebAssembly.Instance(module, { [WPK_FORK_RESUME_MODULE_MEMORY_MODULE]: { [WPK_FORK_RESUME_MODULE_MEMORY_NAME]: this.memory, [WPK_FORK_RESUME_MODULE_IMPORT_READ]: read, }, })",
+    key: "host/src/fork-resume-generator.ts::GeneratorInstance.constructor::wasm-instance-authority::new WebAssembly.Instance(module, { [WPK_FORK_RESUME_MODULE_MEMORY_MODULE]: { [WPK_FORK_RESUME_MODULE_MEMORY_NAME]: this.memory, [WPK_FORK_RESUME_MODULE_IMPORT_READ]: read, }, })",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
-    why: "The fork resume generator (crates/fork-resume, embedded in the kernel) imports only its private memory above and the program reader; the kernel build check forbids any other import. The reader copies ranges of an indexed program's immutable bytes (the main program's or a loaded side module's), the Worker's retained copy rather than program memory, into the generator's memory. The generator writes generated code there and never sees kernel or program memory.",
+    why: "The fork resume generator (crates/fork-resume, embedded in the kernel) imports only its private memory above and the program reader; the kernel build check forbids any other import. The reader copies ranges of an indexed program's immutable bytes (a main program's or a loaded side module's, sent to the generator Worker as a copy and never program memory) into the generator's memory. The generator writes generated code there and never sees kernel or program memory.",
   },
   {
     key: "host/src/fork-on-demand-resume.ts::prepareOnDemandResume::wasm-instance-authority::new WebAssembly.Instance(module, imports)",

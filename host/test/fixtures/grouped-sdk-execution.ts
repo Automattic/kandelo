@@ -873,7 +873,7 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
             }, onDiagnostic: error => diagnostics.push(String(error)) });
           init = { type: "centralized_init", pid, programBytes, channelOffset: layout.channelOffset,
             syscallSubmit: kernel.syscallSubmitModules(),
-            forkResume: kernel.forkResumeModule(),
+            forkResumeStatus: kernel.forkResumeStatus(),
             // A direct-entry kernel gives the ordinary process its own kernel
             // instance here; a grouped one gets its attachment with its launch,
             // once its registration names the group memory (deliverLaunch).

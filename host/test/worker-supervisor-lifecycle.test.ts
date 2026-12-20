@@ -261,3 +261,29 @@ describe("Worker supervisor kernel channel", () => {
     }
   });
 });
+
+describe("Worker supervisor relay", () => {
+  it("transfers a Worker's MessagePorts and own buffers on to the kernel", () => {
+    const worker = new FakeWorker();
+    const adapter: WorkerAdapter = { createWorker: () => worker };
+    const relayed: { message: SupervisorToKernelMessage; transfer: Transferable[] }[] = [];
+    let toSupervisor!: (message: KernelToSupervisorMessage) => void;
+    runWorkerSupervisor({
+      postMessage: (message, transfer) => { relayed.push({ message, transfer: transfer ?? [] }); },
+      onMessage: (handler) => { toSupervisor = handler; },
+    }, adapter);
+    toSupervisor({ type: "create", id: 7, port: new MessageChannel().port2 });
+    // A port can only be transferred: relayed without it in the transfer
+    // list, posting the message would throw DataCloneError.
+    const { port1, port2 } = new MessageChannel();
+    const bytes = new ArrayBuffer(8);
+    const response = new SharedArrayBuffer(8);
+    worker.emit("message", { type: "fork_resume_connect", port: port2, response, bytes });
+    const message = relayed.find((entry) => entry.message.type === "message");
+    expect(message?.transfer).toEqual(expect.arrayContaining([port2, bytes]));
+    expect(message?.transfer).not.toContain(response);
+    expect(message?.transfer).toHaveLength(2);
+    port1.close();
+    port2.close();
+  });
+});

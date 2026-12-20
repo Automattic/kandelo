@@ -13,7 +13,7 @@
 //! The kernel builds and embeds this module (`crates/kernel/build/
 //! fork_resume.rs`); the names and limits are
 //! `wasm_posix_program_abi::abi::WPK_FORK_RESUME_MODULE_*`. Interface
-//! version 3, all integers little-endian. It imports:
+//! version 4, all integers little-endian. It imports:
 //!
 //! - `env.memory`: its private memory.
 //! - `env.fr_read(program, offset, length, destination) -> i32`: copy
@@ -32,14 +32,18 @@
 //!   through `fr_read`, with the sections written there. Programs are
 //!   numbered 0, 1, ... in load order. The activation count, or negative on
 //!   failure.
-//! - `fr_sites(count) -> pointer`: room for `count` sites, each the loaded
-//!   program u32, the activation ordinal u32 and the call ordinal u32,
-//!   outermost frame first; 0 on failure.
+//! - `fr_stack(count) -> pointer`: room for the stack's `count` programs,
+//!   each the loaded program u32 in the order the stack first reaches it;
+//!   0 on failure. Two entries may name the same loaded program: two
+//!   instances of the same bytes are distinct programs of the stack.
+//! - `fr_sites(count) -> pointer`: room for `count` sites, each the stack
+//!   program u32 (an index into `fr_stack`'s list), the activation ordinal
+//!   u32 and the call ordinal u32, outermost frame first; 0 on failure.
 //! - `fr_generate(count) -> i32`: generate the resume module for the sites
-//!   written there. The module numbers the programs by first appearance on
-//!   the stack, not by load order, so it serves any process whose stack
-//!   has the same programs in the same places. On success the module's
-//!   length; negative on failure.
+//!   written there. The module numbers the programs as the stack list
+//!   does, by first appearance on the stack and not by load order, so it
+//!   serves any process whose stack has the same programs in the same
+//!   places. On success the module's length; negative on failure.
 //! - `fr_output() -> pointer`: the module bytes.
 //! - `fr_error() -> pointer` and `fr_error_length() -> u32`: the last
 //!   failure's message.
@@ -69,8 +73,10 @@ mod module {
     const MAX_SECTIONS: usize = 256 * 1024 * 1024;
     /// A saved stack deeper than this is not a real fork.
     const MAX_SITES: usize = 1 << 20;
-    /// Bytes per site: program, activation ordinal, call ordinal.
+    /// Bytes per site: stack program, activation ordinal, call ordinal.
     const SITE: usize = 12;
+    /// Bytes per stack program: the loaded program.
+    const STACK_PROGRAM: usize = 4;
 
     // The name must equal `abi::WPK_FORK_RESUME_MODULE_IMPORT_READ`; the
     // kernel build checks it.
@@ -120,6 +126,7 @@ mod module {
     /// The sections' bytes, and where the header and the map start.
     static SECTIONS: State<(Vec<u8>, [usize; 2])> = State(UnsafeCell::new((Vec::new(), [0; 2])));
     static PROGRAMS: State<Vec<(Host, Program)>> = State(UnsafeCell::new(Vec::new()));
+    static STACK: State<Vec<u8>> = State(UnsafeCell::new(Vec::new()));
     static SITES: State<Vec<u8>> = State(UnsafeCell::new(Vec::new()));
     static OUTPUT: State<Vec<u8>> = State(UnsafeCell::new(Vec::new()));
     static ERROR: State<String> = State(UnsafeCell::new(String::new()));
@@ -193,48 +200,68 @@ mod module {
         }
     }
 
-    #[unsafe(no_mangle)]
-    pub extern "C" fn fr_sites(count: usize) -> usize {
+    /// Room for `count` records of `size` bytes in `buffer`.
+    fn room(buffer: &mut Vec<u8>, count: usize, size: usize) -> usize {
         if count == 0 || count > MAX_SITES {
             return 0;
         }
-        let sites = SITES.get();
-        sites.clear();
-        if sites.try_reserve_exact(count * SITE).is_err() {
+        buffer.clear();
+        if buffer.try_reserve_exact(count * size).is_err() {
             return 0;
         }
-        sites.resize(count * SITE, 0);
-        sites.as_mut_ptr() as usize
+        buffer.resize(count * size, 0);
+        buffer.as_mut_ptr() as usize
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn fr_stack(count: usize) -> usize {
+        room(STACK.get(), count, STACK_PROGRAM)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn fr_sites(count: usize) -> usize {
+        room(SITES.get(), count, SITE)
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn fr_generate(count: usize) -> i32 {
         let loaded = PROGRAMS.get();
+        let stack = STACK.get();
         let raw = SITES.get();
         if count == 0 || raw.len() != count * SITE {
             return fail(format!("fr_generate({count}) does not match fr_sites"));
         }
-        let word = |at: usize| u32::from_le_bytes(raw[at..at + 4].try_into().unwrap());
-        // Number the programs by first appearance on the stack.
-        let mut order: Vec<u32> = Vec::new();
+        let word = |bytes: &[u8], at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        let order: Vec<u32> = (0..stack.len() / STACK_PROGRAM)
+            .map(|index| word(stack, index * STACK_PROGRAM))
+            .collect();
+        if let Some(program) = order.iter().find(|&&program| program as usize >= loaded.len()) {
+            return fail(format!("the stack names unloaded program {program}"));
+        }
+        // The module numbers programs as the stack list does, which must be
+        // the order the sites first reach them.
+        let mut reached = 0usize;
         let mut sites: Vec<Site> = Vec::with_capacity(count);
         for index in 0..count {
-            let program = word(index * SITE);
-            if program as usize >= loaded.len() {
-                return fail(format!("site {index} names unloaded program {program}"));
+            let program = word(raw, index * SITE);
+            if program as usize >= order.len() {
+                return fail(format!("site {index} names stack program {program} of {}", order.len()));
             }
-            let local = match order.iter().position(|&known| known == program) {
-                Some(local) => local,
-                None => {
-                    order.push(program);
-                    order.len() - 1
-                }
-            };
+            if program as usize == reached {
+                reached += 1;
+            } else if program as usize > reached {
+                return fail(format!(
+                    "site {index} reaches stack program {program} before program {reached}"
+                ));
+            }
             sites.push(Site {
-                program: local as u32,
-                ordinal: word(index * SITE + 4),
-                call: word(index * SITE + 8),
+                program,
+                ordinal: word(raw, index * SITE + 4),
+                call: word(raw, index * SITE + 8),
             });
+        }
+        if reached != order.len() {
+            return fail(format!("the stack lists {} programs but its sites reach {reached}", order.len()));
         }
         let programs: Vec<(&Program, &Host)> = order
             .iter()

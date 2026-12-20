@@ -2482,6 +2482,10 @@ fn render_ts_module() -> String {
             shared::abi::WPK_FORK_RESUME_MODULE_EXPORT_LOAD,
         ),
         (
+            "WPK_FORK_RESUME_MODULE_EXPORT_STACK",
+            shared::abi::WPK_FORK_RESUME_MODULE_EXPORT_STACK,
+        ),
+        (
             "WPK_FORK_RESUME_MODULE_EXPORT_SITES",
             shared::abi::WPK_FORK_RESUME_MODULE_EXPORT_SITES,
         ),

@@ -99,6 +99,7 @@ import { NodeLazyAssetResolver } from "./node-lazy-asset-resolver";
 import type { WorkerHandle } from "./worker-adapter";
 import { SupervisedWorkerAdapter } from "./supervised-worker-adapter";
 import { nodeKgpuConfig } from "./kgpu-node";
+import { createNodeForkResumeServiceWorker } from "./fork-resume-service-node";
 import {
   createWorkerAbsence,
   DeferredWorkerHandle,
@@ -510,6 +511,8 @@ function installProcessWorkerListeners(
       handleVmInterruptTimer(message, pid, process);
     } else if (message.type === "fork_host_import") {
       dispatchForkHostImport(worker, message);
+    } else if (message.type === "fork_resume_connect") {
+      kernelWorker.connectForkResume(message);
     } else if (message.type === "fork_resume_module" && message.pid === pid) {
       kernelWorker.rememberForkResumeModule(process.programModule, message);
     }
@@ -1375,6 +1378,7 @@ async function handleInit(msg: InitMessage) {
       // The kgpu GPU worker: renderer "null" unless the embedder supplied a
       // WebGL 2 factory (kgpu-node.ts).
       kgpu: nodeKgpuConfig(msg.config.kgpuWebGL2Factory, msg.config.displayPort),
+      forkResumeServiceWorker: createNodeForkResumeServiceWorker,
     },
     io,
     {
@@ -1835,7 +1839,7 @@ async function handleSpawn(msg: SpawnMessage) {
       const initData: CentralizedWorkerInitMessage = {
         type: "centralized_init",
         syscallSubmit: kernelWorker.syscallSubmitModules(),
-        forkResume: kernelWorker.forkResumeModule(),
+        forkResumeStatus: kernelWorker.forkResumeStatus(),
         forkResumeModules: kernelWorker.forkResumeModules(programModule),
         realtimeClock: kernelWorker.getWorkerRealtimeClock(),
         direct: kernelWorker.directAttachment(pid, pid, memory),
@@ -2227,7 +2231,7 @@ async function handleVfork(
     const childInitData: CentralizedWorkerInitMessage = {
       type: "centralized_init",
       syscallSubmit: kernelWorker.syscallSubmitModules(),
-      forkResume: kernelWorker.forkResumeModule(),
+      forkResumeStatus: kernelWorker.forkResumeStatus(),
       forkResumeModules: kernelWorker.forkResumeModules(parentInfo.programModule),
       realtimeClock: kernelWorker.getWorkerRealtimeClock(),
       direct: kernelWorker.directAttachment(childPid, childPid, parentMemory),
@@ -2627,7 +2631,7 @@ async function handleOrdinaryFork(
     const childInitData: CentralizedWorkerInitMessage = {
       type: "centralized_init",
       syscallSubmit: kernelWorker.syscallSubmitModules(),
-      forkResume: kernelWorker.forkResumeModule(),
+      forkResumeStatus: kernelWorker.forkResumeStatus(),
       forkResumeModules: kernelWorker.forkResumeModules(parentInfo.programModule),
       realtimeClock: kernelWorker.getWorkerRealtimeClock(),
       direct: kernelWorker.directAttachment(childPid, childPid, childMemory),
@@ -3031,7 +3035,7 @@ async function handleExec(
       const initData: CentralizedWorkerInitMessage = {
         type: "centralized_init",
         syscallSubmit: kernelWorker.syscallSubmitModules(),
-        forkResume: kernelWorker.forkResumeModule(),
+        forkResumeStatus: kernelWorker.forkResumeStatus(),
         forkResumeModules: kernelWorker.forkResumeModules(programModule),
         realtimeClock: kernelWorker.getWorkerRealtimeClock(),
         direct: kernelWorker.directAttachment(pid, pid, newMemory),
@@ -3547,7 +3551,7 @@ async function handleLeaveExec(
       const initData: CentralizedWorkerInitMessage = {
         type: "centralized_init",
         syscallSubmit: kernelWorker.syscallSubmitModules(),
-        forkResume: kernelWorker.forkResumeModule(),
+        forkResumeStatus: kernelWorker.forkResumeStatus(),
         forkResumeModules: kernelWorker.forkResumeModules(programModule),
         statLeaseBinding: kernelWorker.createStatLeaseBinding(pid, memory, ptrWidth, programModule),
         pid,
@@ -3764,7 +3768,7 @@ async function handlePosixSpawn(
     const initData: CentralizedWorkerInitMessage = {
       type: "centralized_init",
       syscallSubmit: kernelWorker.syscallSubmitModules(),
-      forkResume: kernelWorker.forkResumeModule(),
+      forkResumeStatus: kernelWorker.forkResumeStatus(),
       forkResumeModules: kernelWorker.forkResumeModules(programModule),
       realtimeClock: kernelWorker.getWorkerRealtimeClock(),
       direct: kernelWorker.directAttachment(childPid, childPid, memory),
@@ -3992,7 +3996,7 @@ async function handleClone(
   const threadInitData: CentralizedThreadInitMessage = {
     type: "centralized_thread_init",
     syscallSubmit: kernelWorker.syscallSubmitModules(),
-    forkResume: kernelWorker.forkResumeModule(),
+    forkResumeStatus: kernelWorker.forkResumeStatus(),
     realtimeClock: kernelWorker.getWorkerRealtimeClock(),
     pid,
     tid,
@@ -4154,6 +4158,8 @@ async function handleClone(
       }
     } else if (m.type === "fork_host_import") {
       dispatchForkHostImport(threadWorker, m);
+    } else if (m.type === "fork_resume_connect") {
+      kernelWorker.connectForkResume(m);
     }
   });
   threadWorker.on("error", (err: Error) =>

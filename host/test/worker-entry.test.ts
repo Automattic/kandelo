@@ -7,7 +7,8 @@ import { ForkExternrefProcessOwner } from "../src/fork-externref-process-owner";
 import { ForkHostImportOwnerRuntime } from "../src/fork-host-import-runtime";
 import { computeProcessMemoryLayout, createProcessMemory } from "../src/process-memory";
 import type { CentralizedWorkerInitMessage } from "../src/worker-protocol";
-import { kernelForkResumeModule, kernelSyscallSubmitModules } from "./support/syscall-submit-module";
+import { kernelSyscallSubmitModules } from "./support/syscall-submit-module";
+import { FORK_RESUME_STATUS_BYTES } from "../src/fork-resume-service";
 
 const helloWasm = tryResolveBinary("programs/wasm64/hello64.wasm");
 const hasBinary = !!helloWasm;
@@ -47,7 +48,7 @@ describe.skipIf(!hasBinary)("centralizedWorkerMain", () => {
       type: "centralized_init",
       pid: 100,
       syscallSubmit: await kernelSyscallSubmitModules(),
-      forkResume: await kernelForkResumeModule(),
+      forkResumeStatus: new SharedArrayBuffer(FORK_RESUME_STATUS_BYTES),
       programBytes: loadProgramBytes(),
       memory,
       channelOffset,
@@ -65,7 +66,7 @@ describe.skipIf(!hasBinary)("centralizedWorkerMain", () => {
       type: "centralized_init",
       pid: 101,
       syscallSubmit: await kernelSyscallSubmitModules(),
-      forkResume: await kernelForkResumeModule(),
+      forkResumeStatus: new SharedArrayBuffer(FORK_RESUME_STATUS_BYTES),
       programBytes: new ArrayBuffer(0),
       memory,
       channelOffset,
@@ -118,7 +119,7 @@ describe("centralizedWorkerMain program bytes", () => {
         type: "centralized_init",
         pid,
         syscallSubmit: await kernelSyscallSubmitModules(),
-        forkResume: await kernelForkResumeModule(),
+        forkResumeStatus: new SharedArrayBuffer(FORK_RESUME_STATUS_BYTES),
         programBytes,
         memory: createProcessMemory(4, layout),
         channelOffset: layout.channelOffset,

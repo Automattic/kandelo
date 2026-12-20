@@ -2251,29 +2251,45 @@ one's functions and resume entities from `program.<k>`, and walks each
 program's chain with its own cursor, `resume.cursor.<k>` (a global of the
 program's pointer type), so a frame in a
 library calls the next frame in the main program directly, and the
-reverse. The generator holds every program it has generated for and is
-replaced by a larger one when the next program does not fit. A side
-module's frames are named in stack shapes by its activation, which only its
-own Worker numbers that way, so modules for stacks that cross a library are
-not reported to the kernel worker; `dlclose` drops them and the
-generator's copy of the library. A stack that crosses both replay and
-on-demand activations fails its resume loudly, because neither kind can
-resume the other's frames.
+reverse. Stack shapes name programs by content: the main program by its
+fork template ID and a side module by the SHA-256 of its bytes, so a shape
+means the same in every Worker of the kernel, and modules for stacks that
+cross a library are shared like any other. Two instances of the same bytes
+on one stack are still two programs of it, each with its own chain and
+cursor. `dlclose` drops the Worker's modules for stacks that cross the
+library. A stack that crosses both replay and on-demand activations fails
+its resume loudly, because neither kind can resume the other's frames.
+
+One generator serves the whole kernel, in its own Worker
+(`host/src/fork-resume-service.ts`), so generating never delays another
+process's syscalls. A process or thread Worker connects at its first need:
+it hands one end of a new `MessageChannel` and a small shared response
+buffer to the kernel worker, which starts the generator Worker if none
+runs and passes them on. A Worker that needs a module posts its stack and
+waits on the buffer, as it waits for a syscall; the generator answers with
+the module, or first asks for a program it does not hold, which the
+Worker then sends (a main program is the kernel's shared image, so this
+copies nothing). A forking parent also posts its stack when it seals its
+capture, before the fork syscall, without waiting, so the generator works
+while the child's Worker starts and keeps the bytes for the parent's own
+resume and the child's. If the generator Worker dies, waiting Workers fail
+their resume loudly, and the next connection starts a new one.
 
 The generator runs on a private memory whose declared maximum is 64 MiB
-plus 4 bytes per resume-map byte of the programs it holds (about 65 MiB
-for bash, 67 MiB for CPython). A process Worker keeps compiled resume modules by stack shape
-(the 16 most recently used) and loads the generator only at a resume
-whose shape it lacks. Workers report the modules they compile to the
-kernel worker, which seeds each later launch of the same program with
-them, so a fork child resuming its parent's stack usually never loads the
-generator. A Worker that has loaded it, the forking parent included,
-keeps it and holds that ceiling beside its own. JavaScriptCore charges declared maxima at construction, so the host's
-reservation budget counts it (`forkResumeGeneratorMaxPages` in
+plus 4 bytes per resume-map byte of the programs it has indexed (about
+65 MiB for bash, 67 MiB for CPython), up to 512 MiB, and holds at most 16
+programs; past either limit it drops the least recently used. A process
+Worker keeps compiled resume modules by stack shape (the 16 most recently
+used) and asks the generator only at a resume whose shape it lacks.
+Workers report the modules they compile to the kernel worker, which seeds
+each later launch of the same program with them, so a later fork child
+resuming a known stack never waits. JavaScriptCore charges declared
+maxima at construction, so the host's reservation budget counts the
+kernel's one generator (`forkResumeGeneratorMaxPages` in
 `host/src/runtime-memory-profile.ts`). The 64 MiB base is provisional and
 covers generating for function bodies up to about 300 KB; a larger body
-makes the generator trap, and the host reports the trap with its memory
-use.
+makes the generator trap, and the requesting Worker reports the trap with
+the generator's memory use.
 
 The capability bit stays outside `WPK_FORK_CAP_KNOWN_MASK`, whose value is
 part of the program digest. Package installation and the hosts accept it

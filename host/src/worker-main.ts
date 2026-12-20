@@ -176,12 +176,13 @@ import {
   type ForkBorrowedReplayWorkspaceRequirements,
 } from "./fork-process-continuation";
 import { forkResumeSourceFromInstance } from "./fork-resume-catalog";
+import { ForkResumeServiceClient } from "./fork-resume-service";
 import {
   ForkResumeCode,
-  ForkResumeGenerator,
   ForkResumePrograms,
   type ForkResumeSavedFrame,
   forkResumeLargestPayload,
+  forkResumeProgramKey,
   prepareOnDemandResume,
   resumeOnDemand,
 } from "./fork-on-demand-resume";
@@ -485,6 +486,45 @@ function resumeInPlace(options: {
     frames: options.programs.frames(coordinator.takeOnDemandFrames(), label),
     leaf: options.fork,
   }));
+}
+
+/**
+ * This Worker's connection to the kernel's fork resume generator, made at
+ * its first use: the generator's end of a new channel goes to the kernel
+ * worker, which hands it on (`fork-resume-service.ts`).
+ */
+function forkResumeServiceClient(
+  port: MessagePort,
+  pid: number,
+  status: SharedArrayBuffer,
+): ForkResumeServiceClient {
+  return new ForkResumeServiceClient((generator, response) => {
+    port.postMessage(
+      { type: "fork_resume_connect", pid, port: generator, response } satisfies WorkerToHostMessage,
+      [generator],
+    );
+  }, status);
+}
+
+/**
+ * Send a sealed capture's sites to the generator before the fork syscall,
+ * so the module is ready, or nearly, when the parent and its child resume.
+ * Only a head start: whatever fails here fails again, and is reported, at
+ * the resume.
+ */
+function prepareOnDemandModule(
+  code: ForkResumeCode | undefined,
+  programs: ForkResumePrograms,
+  continuation: ForkProcessContinuationCoordinator,
+  label: string,
+): void {
+  if (code === undefined) return;
+  try {
+    const captured = continuation.capturedOnDemandSites();
+    if (captured !== undefined) code.prepare(programs.sites(captured, label), label);
+  } catch {
+    // The resume generates and reports.
+  }
 }
 
 /** `read` once, when first asked. */
@@ -1253,12 +1293,10 @@ function createProcessDylinkActivationOwner(
           );
           registered = true;
           if (resumesOnDemand) {
-            // Activation IDs are never reused in a process, so the key names
-            // these bytes alone in this Worker. Other Workers number their
-            // loads alike but may hold other bytes there, so it is not shared.
+            // The key is the SHA-256 of the side module's bytes, so it names
+            // them in every Worker of the kernel.
             options.onDemand.programs.add(activationId, {
-              key: `activation.${activationId}`,
-              shared: false,
+              key: forkResumeProgramKey(templateId),
               module: request.module,
               bytes: request.moduleBytes,
               instance,
@@ -4176,6 +4214,8 @@ export async function centralizedWorkerMain(
       let processInstance: WebAssembly.Instance | null = null;
       // Set when the program runs; the in-place resume imports use it.
       let onDemandResumeCode: ForkResumeCode | undefined;
+      // Connects to the kernel's generator only when a resume first needs it.
+      const forkResumeClient = forkResumeServiceClient(port, pid, initData.forkResumeStatus);
       // The on-demand programs whose frames a resume may cross: the main
       // program once it runs, and side modules while they are loaded.
       const resumePrograms = new ForkResumePrograms();
@@ -4558,6 +4598,7 @@ export async function centralizedWorkerMain(
       // The parent is parked inside sendForkSyscall either way.
       completeCapturedFork = (): void => {
         processContinuation.sealCapture();
+        prepareOnDemandModule(onDemandResumeCode, resumePrograms, processContinuation, `pid=${pid}: fork resume`);
         const borrowedReplay = Number(forkMode) === PROCESS_FORK_MODE_VFORK
           ? processContinuation.borrowedReplayWorkspaceRequirements()
           : undefined;
@@ -5243,25 +5284,20 @@ export async function centralizedWorkerMain(
               }
             : start;
           // The parent resumes here after each of its forks, so the
-          // compiled modules, and the generator loaded at the first miss,
-          // are kept for this program's life in the Worker. It starts with
-          // the modules the kernel worker collected for this program, and
-          // reports each it compiles so later launches, its fork children
-          // first, can skip generating. The generator reads the retained
-          // program bytes.
+          // compiled modules are kept for this program's life in the
+          // Worker. It starts with the modules the kernel worker collected
+          // for this program, and reports each it compiles so later
+          // launches, its fork children first, can skip generating. On a
+          // miss it asks the kernel's generator, which reads the retained
+          // program bytes: the kernel's shared image, not a copy.
           resumePrograms.add(0, {
-            key: "main",
-            shared: true,
+            key: forkResumeProgramKey(mainTemplateId),
             module,
             bytes: new Uint8Array(programBytes),
             instance,
           }, `pid=${pid}`);
           const code = new ForkResumeCode(
-            () => ForkResumeGenerator.load(
-              initData.forkResume,
-              resumePrograms.get(0)!,
-              `pid=${pid}`,
-            ),
+            forkResumeClient,
             initData.forkResumeModules,
             (shape, compiled) => {
               port.postMessage({
@@ -6754,6 +6790,12 @@ export async function centralizedThreadWorkerMain(
         throw new Error(`pid=${pid} tid=${tid}: fork capture without a continuation`);
       }
       threadProcessContinuation.sealCapture();
+      prepareOnDemandModule(
+        threadResumeCode,
+        threadResumePrograms,
+        threadProcessContinuation,
+        `pid=${pid} tid=${tid}: fork resume`,
+      );
       const borrowedReplay = Number(forkMode) === PROCESS_FORK_MODE_VFORK
         ? threadProcessContinuation.borrowedReplayWorkspaceRequirements()
         : undefined;
@@ -7238,20 +7280,17 @@ export async function centralizedThreadWorkerMain(
     // keyed by the main program module, which this thread-variant Worker
     // does not run.
     if (threadResumesOnDemand) {
+      // The original program's key and bytes: the generator reads the
+      // original, since the thread variant moves code offsets (D15).
       threadResumePrograms.add(0, {
-        key: "main",
-        shared: true,
+        key: forkResumeProgramKey(threadTemplateId!),
         module,
-        bytes: new Uint8Array(privateProgramBytes(initData.programBytes)),
+        bytes: new Uint8Array(initData.programBytes),
         instance,
       }, `pid=${pid} tid=${tid}`);
     }
     const threadResumeCode = threadResumesOnDemand
-      ? new ForkResumeCode(() => ForkResumeGenerator.load(
-          initData.forkResume,
-          threadResumePrograms.get(0)!,
-          `pid=${pid} tid=${tid}`,
-        ))
+      ? new ForkResumeCode(forkResumeServiceClient(port, pid, initData.forkResumeStatus))
       : undefined;
     const resumeThreadEntry = (): number | bigint => {
       if (threadResumeCode === undefined) return resumeThread!(fnPtr, threadArg);

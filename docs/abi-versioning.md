@@ -4261,15 +4261,19 @@ together.
 The kernel carries the wasm32 fork resume generator (`crates/fork-resume`,
 built by `crates/kernel/build/fork_resume.rs`) and exports its location
 through the required exports `kernel_fork_resume_module32_ptr` and
-`kernel_fork_resume_module32_len`. The host compiles it once and sends it to
-every process Worker. A Worker running a program built with
-`wasm-fork-instrument --resume on-demand` instantiates it on a private
-memory after its first fork, and uses it to resume each saved stack
-([on-demand resume](fork-instrumentation.md#on-demand-resume-in-development)). The module
-interface is `WPK_FORK_RESUME_MODULE_*` in `crates/program-abi/src/lib.rs`.
-The capability bit stays outside `WPK_FORK_CAP_KNOWN_MASK` and the
-program digest, so programs keep ABI 56. Rebuild the kernel and host
-together.
+`kernel_fork_resume_module32_len`. The host compiles it once and gives it to
+one generator Worker per kernel, which every process Worker reaches through
+a channel (`host/src/fork-resume-service.ts`). After a fork, a Worker running
+a program built with `wasm-fork-instrument --resume on-demand` asks it for
+the code that resumes each saved stack
+([on-demand resume](fork-instrumentation.md#on-demand-resume-in-development)).
+The module interface is `WPK_FORK_RESUME_MODULE_*` in
+`crates/program-abi/src/lib.rs`; generator interface 4 takes the stack's
+programs as a list, so two instances of one program on a stack stay
+distinct. The kernel embeds the generator, so a host built for another
+interface fails its first on-demand resume at the generator's version check.
+The capability bit stays outside `WPK_FORK_CAP_KNOWN_MASK` and the program
+digest, so programs keep ABI 56. Rebuild the kernel and host together.
 
 ### The `kandelo.fork-resume.v1` extension
 

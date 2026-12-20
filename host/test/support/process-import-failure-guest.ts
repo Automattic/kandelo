@@ -98,7 +98,7 @@ export async function runWorkerImportGuest(mode: WorkerGuest, exitMarker = false
         }
       },
     } as unknown as Parameters<typeof centralizedWorkerMain>[0], {
-      type: "centralized_init", pid, memory, channelOffset, programBytes, secureExec: false, syscallSubmit: UNUSED_SYSCALL_SUBMIT, forkResume: UNUSED_MODULE,
+      type: "centralized_init", pid, memory, channelOffset, programBytes, secureExec: false, syscallSubmit: UNUSED_SYSCALL_SUBMIT, forkResumeStatus: new SharedArrayBuffer(4),
     });
   } finally {
     Atomics.wait = wait;

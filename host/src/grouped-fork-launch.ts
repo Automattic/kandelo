@@ -74,6 +74,8 @@ export async function launchGroupedForkWorker(options: GroupedForkWorkerOptions)
         try {
           if (message.type === 'fork_host_import') {
             if (!endpoint!.dispatch(message.wake)) throw Error('Stale grouped fork host-import wake');
+          } else if (message.type === 'fork_resume_connect') {
+            kernel.connectForkResume(message);
           } else if (message.type === 'fork_replay_ready') {
             if (message.pid !== request.childPid || !options.isCurrent(ownership)) throw new MemoryGroupProtocolFault('Wrong grouped fork replay sender');
             replayReady();
@@ -110,7 +112,7 @@ export async function launchGroupedForkWorker(options: GroupedForkWorkerOptions)
         forkChildThreadArgPtr: request.continuation.kind === 'thread' ? request.continuation.argPtr : undefined,
         kernelAbiVersion: kernel.getKernelAbiVersion(), kernelAbiContractDigest: kernel.getKernelAbiContractDigest() ?? undefined,
         syscallSubmit: kernel.syscallSubmitModules(),
-        forkResume: kernel.forkResumeModule(), forkResumeModules: kernel.forkResumeModules(options.programModule) };
+        forkResumeStatus: kernel.forkResumeStatus(), forkResumeModules: kernel.forkResumeModules(options.programModule) };
     },
     startWorker: () => { if (!ownership.worker.start()) throw Error('Native fork constructor was cancelled'); },
     constructorUncertain: () => ownership.constructorUncertain,

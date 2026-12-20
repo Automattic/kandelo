@@ -162,6 +162,12 @@ export class ForkProcessContinuationCoordinator {
   private readonly prepared = new Map<number, ForkProcessActivationBinding>();
   private readonly activations = new Map<number, CompleteForkProcessActivation>();
   private readonly events = new ForkReplayEventJournal();
+  /**
+   * The sites of the frames this capture committed, innermost first, while
+   * every frame so far belongs to an on-demand activation; null once a
+   * replay activation commits one.
+   */
+  private capturedSites: { activation: number; ordinal: number; call: number }[] | null = [];
   private phase: ProcessContinuationPhase = "idle";
   private arena: ForkModuleStateArena | null = null;
   private replayOwnership: ProcessReplayOwnership | null = null;
@@ -378,6 +384,22 @@ export class ForkProcessContinuationCoordinator {
           "committed",
         );
         this.events.recordCommit(activationId, functionOrdinal);
+        if (!binding.resumesOnDemand) {
+          this.capturedSites = null;
+        } else if (this.capturedSites !== null) {
+          // An on-demand frame header holds the call ordinal after the
+          // activation ordinal, as `takeOnDemandFrames` reads it.
+          const offset = checkedWasmGuestPointerOffset(
+            payload,
+            continuation.format.ptrWidth,
+            `${this.label}: committed frame`,
+          );
+          this.capturedSites.push({
+            activation: activationId,
+            ordinal: functionOrdinal,
+            call: this.readOrdinalAt(offset + 4, "committed"),
+          });
+        }
       },
     };
   }
@@ -414,6 +436,7 @@ export class ForkProcessContinuationCoordinator {
       );
     }
     this.events.beginCapture();
+    this.capturedSites = [];
     this.arena = arena;
     this.replayOwnership = "owned";
     try {
@@ -843,6 +866,20 @@ export class ForkProcessContinuationCoordinator {
   resumesOnDemand(): boolean {
     const active = this.activeActivations();
     return active.length > 0 && active.every((activation) => activation.resumesOnDemand);
+  }
+
+  /**
+   * The sites of the sealed capture, outermost frame first, before the fork
+   * syscall and without taking any frame; undefined unless every frame
+   * belongs to an on-demand activation. A parent sends them to the
+   * generator so that its module is generated while the child starts; the
+   * frames themselves are still taken by `takeOnDemandFrames`.
+   */
+  capturedOnDemandSites(): { activation: number; ordinal: number; call: number }[] | undefined {
+    this.requirePhase("sealed-parent", "read the captured on-demand sites");
+    const sites = this.capturedSites;
+    if (sites === null || sites.length === 0) return undefined;
+    return [...sites].reverse();
   }
 
   /**

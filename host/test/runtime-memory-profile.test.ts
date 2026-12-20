@@ -316,24 +316,26 @@ describe("declaredMachineReservationBytes", () => {
     expect(() => declaredMachineReservationBytes(DESKTOP_MEMORY_PROFILE, 1, 2)).toThrow(/invalid GPU worker count/);
   });
 
-  it("charges each live process's fork-resume generator ceiling", () => {
+  it("charges the kernel's one fork-resume generator ceiling", () => {
     // Resume map sizes of the on-demand bash and CPython builds measured
-    // 2026-12-19: each generator declares its base plus 4 bytes per map byte.
+    // 2026-12-19: the generator declares its base plus 4 bytes per map byte.
     const bash = forkResumeGeneratorMaxPages(166_033);
     const python = forkResumeGeneratorMaxPages(894_036);
     expect(FORK_RESUME_GENERATOR_BASE_BYTES).toBe(64 * MiB);
     expect(bash).toBe(Math.ceil((64 * MiB + 4 * 166_033) / 65536));
     expect(python * 65536).toBeLessThan(68 * MiB);
-    // The nginx-php machine above, with every live process holding a
-    // CPython-sized generator, still leaves room in WebKit's ~6 GiB pool.
+    // The nginx-php machine above with the kernel's one generator holding
+    // both programs still leaves room in WebKit's ~6 GiB pool.
     const live = 5 + CONSTRAINED_MEMORY_PROFILE.preforkServiceProcesses;
     const base = declaredMachineReservationBytes(CONSTRAINED_MEMORY_PROFILE, live);
-    const withGenerators = declaredMachineReservationBytes(
-      CONSTRAINED_MEMORY_PROFILE, live, 0, 0, live * python,
+    const both = forkResumeGeneratorMaxPages(166_033 + 894_036);
+    const withGenerator = declaredMachineReservationBytes(
+      CONSTRAINED_MEMORY_PROFILE, live, 0, 0, both,
     );
-    expect(withGenerators - base).toBe(live * python * 65536);
-    expect(withGenerators).toBeLessThan(4 * 1024 * MiB);
-    expect(() => declaredMachineReservationBytes(CONSTRAINED_MEMORY_PROFILE, 1, 0, 0, 2 * 8192))
+    expect(withGenerator - base).toBe(both * 65536);
+    expect(withGenerator).toBeLessThan(4 * 1024 * MiB);
+    // One generator per kernel: no more than its module's maximum.
+    expect(() => declaredMachineReservationBytes(CONSTRAINED_MEMORY_PROFILE, 4, 0, 0, 8193))
       .toThrow(/invalid fork-resume generator reservation/);
   });
 

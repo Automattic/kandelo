@@ -2,6 +2,11 @@ import { copyProcessMetadataEntry, processMetadataBytes, type ProcessMetadataEnt
 import type { ProgramBytes } from "./program-bytes";
 import { compileSyscallSubmitModules, type SyscallSubmitModules } from "./syscall-submit";
 import { ForkResumeModuleCache, type ForkResumeModuleEntry } from "./fork-on-demand-resume";
+import {
+  FORK_RESUME_RESPONSE_BYTES,
+  ForkResumeServiceHost,
+  type ForkResumeConnectMessage,
+} from "./fork-resume-service";
 import { CERT_BYTES, importsStatCache, StatLeasePublisher, type StatLeaseBinding } from "./stat-lease";
 import type { ImportSignature } from "./direct/wasm-import-signatures";
 import { RECORD_COMPLETION_EXIT } from "./generated/abi";
@@ -3237,6 +3242,8 @@ export class CentralizedKernelWorker {
   /** The kernel's syscall submit modules, compiled at initialization. */
   #syscallSubmitModules: SyscallSubmitModules | null = null;
   #forkResumeModule: WebAssembly.Module | null = null;
+  /** The kernel's fork resume generator Worker, started at the first connection. */
+  readonly #forkResumeService: ForkResumeServiceHost;
   /**
    * Compiled fork-resume modules by program (its compiled program module,
    * which fork children inherit) and stack shape. Process Workers report
@@ -3922,6 +3929,10 @@ export class CentralizedKernelWorker {
       );
     }
     this.#rootfsTransportMetadata = new StorageMemoryBudget(selectRootfsHostMetadataBytes(config.kernelMaxPages));
+    this.#forkResumeService = new ForkResumeServiceHost(
+      config.forkResumeServiceWorker,
+      () => this.forkResumeModule(),
+    );
     this.#kgpuHost = config.kgpu === undefined ? null : new KgpuHost({
       ...config.kgpu,
       groupMemory: () => this.#gpuGroupMemory(),
@@ -5523,6 +5534,7 @@ export class CentralizedKernelWorker {
     // The GPU worker may still hold views of group memory; stop it. No
     // device reset follows: the kernel generation is gone.
     void this.#kgpuHost?.terminate().catch(() => {});
+    this.#forkResumeService.terminate();
     // A poisoned generation can never execute or explicitly settle a parked
     // request again. Drop every detached snapshot synchronously so neither
     // guest memory nor a future kernel generation remains retained.
@@ -7527,7 +7539,7 @@ export class CentralizedKernelWorker {
           readKernelEmbeddedModuleBytes(instance, this.#kernelMemory!, "syscallSubmit64"),
         );
         // It also carries the generator that resumes on-demand fork programs
-        // (crates/fork-resume); Workers instantiate it on their first resume.
+        // (crates/fork-resume), which the generator Worker instantiates.
         this.#forkResumeModule = new WebAssembly.Module(
           readKernelEmbeddedModuleBytes(instance, this.#kernelMemory!, "forkResume"),
         );
@@ -10492,8 +10504,9 @@ export class CentralizedKernelWorker {
     return this.#kgpuHost?.status() ?? null;
   }
 
-  /** Kernel teardown: stop the GPU worker. */
+  /** Kernel teardown: stop the GPU worker and the fork resume generator. */
   shutdownKgpu(): Promise<void> {
+    this.#forkResumeService.terminate();
     return this.#kgpuHost?.terminate() ?? Promise.resolve();
   }
 
@@ -32645,15 +32658,33 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * The kernel's compiled fork resume generator (crates/fork-resume), which a
-   * process Worker instantiates to resume an on-demand fork program
-   * (host/src/fork-on-demand-resume.ts).
+   * The kernel's compiled fork resume generator (crates/fork-resume), which
+   * the generator Worker instantiates (host/src/fork-resume-service.ts).
    */
   forkResumeModule(): WebAssembly.Module {
     if (this.#forkResumeModule === null) {
       throw new Error("fork resume module requested before kernel initialization");
     }
     return this.#forkResumeModule;
+  }
+
+  /** The generator status buffer every launch gets (`forkResumeStatus`). */
+  forkResumeStatus(): SharedArrayBuffer {
+    return this.#forkResumeService.status;
+  }
+
+  /**
+   * Hand a Worker's channel to the kernel's fork resume generator, starting
+   * its Worker if none runs. The caller has checked the message came from
+   * the process's current Worker; anything else is refused.
+   */
+  connectForkResume(message: ForkResumeConnectMessage): void {
+    if (!(message.response instanceof SharedArrayBuffer)
+        || message.response.byteLength !== FORK_RESUME_RESPONSE_BYTES
+        || typeof message.port?.postMessage !== "function") {
+      throw new Error(`pid=${message.pid}: malformed fork resume connection`);
+    }
+    this.#forkResumeService.connect(message);
   }
 
   /**

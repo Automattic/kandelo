@@ -4,6 +4,7 @@ import type { ProgramBytes } from "./program-bytes";
 import type { StatLeaseBinding } from "./stat-lease";
 import type { SyscallSubmitModules } from "./syscall-submit";
 import type { ForkResumeModuleEntry } from "./fork-on-demand-resume";
+import type { ForkResumeConnectMessage } from "./fork-resume-service";
 import type { RealtimeClockBinding } from "./vfs/time";
 import type { DirectKernelAttachment, DirectKernelPreparation } from "./kernel-worker";
 import type { MemoryGroupTaskReceipt } from "./memory-group-protocol";
@@ -76,17 +77,18 @@ export interface CentralizedWorkerInitMessage {
    */
   syscallSubmit: SyscallSubmitModules;
   /**
-   * The kernel's compiled fork resume generator (crates/fork-resume). A
-   * Worker running an on-demand fork program instantiates it on its first
-   * resume (host/src/fork-on-demand-resume.ts); other Workers leave it
-   * unused.
+   * The kernel worker's status buffer for its fork resume generator Worker
+   * (`ForkResumeServiceHost.status`). A Worker running an on-demand fork
+   * program connects to the generator at its first need
+   * (`fork_resume_connect`) and reads here whether the generator failed
+   * while it waits; other Workers leave it unused.
    */
-  forkResume: WebAssembly.Module;
+  forkResumeStatus: SharedArrayBuffer;
   /**
    * Resume modules other Workers running this program compiled, by stack
    * shape, from the kernel worker's cache (`CentralizedKernelWorker
    * #forkResumeModules`). A fork child resuming its parent's stack finds the
-   * module here and need not load the generator.
+   * module here and need not ask the generator.
    */
   forkResumeModules?: readonly ForkResumeModuleEntry[];
   type: "centralized_init";
@@ -218,11 +220,12 @@ export interface CentralizedThreadInitMessage {
    */
   syscallSubmit: SyscallSubmitModules;
   /**
-   * The kernel's compiled fork resume generator. A pthread of an on-demand
-   * fork program that forks resumes through it, as the process's main
-   * Worker does; other threads leave it unused.
+   * The kernel worker's fork resume generator status buffer. A pthread of an
+   * on-demand fork program that forks resumes through the kernel's
+   * generator, as the process's main Worker does; other threads leave it
+   * unused.
    */
-  forkResume: WebAssembly.Module;
+  forkResumeStatus: SharedArrayBuffer;
   /** Per-thread startup arbitration when its process exits during loading. */
   startupPermit?: Int32Array;
   programBytes: ProgramBytes;
@@ -306,7 +309,8 @@ export type WorkerToHostMessage =
   | ExecCompleteMessage
   | VmInterruptTimerMessage
   | ForkHostImportWakeMessage
-  | ForkResumeModuleMessage;
+  | ForkResumeModuleMessage
+  | ForkResumeConnectMessage;
 
 export interface WorkerReadyMessage {
   type: "ready";

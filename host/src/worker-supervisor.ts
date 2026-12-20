@@ -190,8 +190,10 @@ export function runWorkerSupervisor(
       if (isTerminalFence(message)) record.fence.settle();
       // Worker-to-kernel messages carry no transfer list (the relay cannot
       // see one), but an ArrayBuffer in them is this realm's own copy, so it
-      // moves on instead of being copied again.
-      post({ type: "message", id, message }, ownedBuffers(message));
+      // moves on instead of being copied again, and a MessagePort, which can
+      // only be transferred, moves on to the kernel (a process Worker's
+      // fork_resume_connect hands its generator channel this way).
+      post({ type: "message", id, message }, relayedTransferables(message));
     });
     handle.on("error", (error: Error) => {
       gone(record);
@@ -278,14 +280,19 @@ export function runWorkerSupervisor(
   return () => adapter.dispose?.();
 }
 
-/** Top-level non-shared ArrayBuffers of a relayed message (the realm's own copies). */
-function ownedBuffers(message: unknown): Transferable[] {
+/**
+ * What a relayed message must transfer: its top-level non-shared
+ * ArrayBuffers (the realm's own copies) and MessagePorts (which cannot be
+ * cloned; posting one without transferring it throws DataCloneError).
+ */
+function relayedTransferables(message: unknown): Transferable[] {
   if (typeof message !== "object" || message === null) return [];
-  const buffers = new Set<ArrayBuffer>();
+  const transfer = new Set<Transferable>();
   for (const value of Object.values(message as Record<string, unknown>)) {
-    if (value instanceof ArrayBuffer) buffers.add(value);
+    if (value instanceof ArrayBuffer) transfer.add(value);
+    else if (typeof MessagePort !== "undefined" && value instanceof MessagePort) transfer.add(value);
   }
-  return [...buffers];
+  return [...transfer];
 }
 
 /** A Worker's terminal fence for a realm that will not run another process. */

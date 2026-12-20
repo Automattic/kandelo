@@ -853,8 +853,11 @@ pub mod abi {
     /// destination) -> status`, through which it reads each program it has
     /// loaded. Version 2 loads several programs and takes three-word sites
     /// (program, activation, call). Version 3 takes each program's resume
-    /// header beside its capabilities and map.
-    pub const WPK_FORK_RESUME_MODULE_VERSION: u32 = 3;
+    /// header beside its capabilities and map. Version 4 takes the stack's
+    /// programs as a list (`WPK_FORK_RESUME_MODULE_EXPORT_STACK`), which
+    /// may name one loaded program twice, and sites name their program by
+    /// its place in that list.
+    pub const WPK_FORK_RESUME_MODULE_VERSION: u32 = 4;
     pub const WPK_FORK_RESUME_MODULE_MEMORY_MODULE: &str = "env";
     pub const WPK_FORK_RESUME_MODULE_MEMORY_NAME: &str = "memory";
     pub const WPK_FORK_RESUME_MODULE_IMPORT_READ: &str = "fr_read";
@@ -863,16 +866,18 @@ pub mod abi {
     pub const WPK_FORK_RESUME_MODULE_EXPORT_VERSION: &str = "fr_version";
     pub const WPK_FORK_RESUME_MODULE_EXPORT_SECTIONS: &str = "fr_sections";
     pub const WPK_FORK_RESUME_MODULE_EXPORT_LOAD: &str = "fr_load";
+    pub const WPK_FORK_RESUME_MODULE_EXPORT_STACK: &str = "fr_stack";
     pub const WPK_FORK_RESUME_MODULE_EXPORT_SITES: &str = "fr_sites";
     pub const WPK_FORK_RESUME_MODULE_EXPORT_GENERATE: &str = "fr_generate";
     pub const WPK_FORK_RESUME_MODULE_EXPORT_OUTPUT: &str = "fr_output";
     pub const WPK_FORK_RESUME_MODULE_EXPORT_ERROR: &str = "fr_error";
     pub const WPK_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH: &str = "fr_error_length";
     /// Every export with its parameter and result counts; all are i32.
-    pub const WPK_FORK_RESUME_MODULE_EXPORTS: [(&str, usize, usize); 8] = [
+    pub const WPK_FORK_RESUME_MODULE_EXPORTS: [(&str, usize, usize); 9] = [
         (WPK_FORK_RESUME_MODULE_EXPORT_VERSION, 0, 1),
         (WPK_FORK_RESUME_MODULE_EXPORT_SECTIONS, 3, 1),
         (WPK_FORK_RESUME_MODULE_EXPORT_LOAD, 1, 1),
+        (WPK_FORK_RESUME_MODULE_EXPORT_STACK, 1, 1),
         (WPK_FORK_RESUME_MODULE_EXPORT_SITES, 1, 1),
         (WPK_FORK_RESUME_MODULE_EXPORT_GENERATE, 1, 1),
         (WPK_FORK_RESUME_MODULE_EXPORT_OUTPUT, 0, 1),

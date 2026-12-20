@@ -188,6 +188,7 @@ export class GroupedSessionRuntime {
         const message = (value: any) => {
           try {
             if (value.type === 'fork_host_import') { if (!endpoint.dispatch(value.wake)) throw Error('Stale grouped root wake'); }
+            else if (value.type === 'fork_resume_connect') this.kernel.connectForkResume(value);
             else {
               if (value.type === 'memory_quiescent') owner.acceptQuiescence(value);
               this.message(process, value);
@@ -203,7 +204,7 @@ export class GroupedSessionRuntime {
           externrefGenerationId: generation.id, forkHostImports: endpoint.init,
           kernelAbiVersion: this.kernel.getKernelAbiVersion(), kernelAbiContractDigest: this.kernel.getKernelAbiContractDigest() ?? undefined,
         syscallSubmit: this.kernel.syscallSubmitModules(),
-        forkResume: this.kernel.forkResumeModule(), forkResumeModules: this.kernel.forkResumeModules(module) };
+        forkResumeStatus: this.kernel.forkResumeStatus(), forkResumeModules: this.kernel.forkResumeModules(module) };
       },
       startWorker: () => {
         if (this.closed || !worker.start()) throw Error('Grouped root start cancelled');

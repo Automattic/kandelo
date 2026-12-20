@@ -2825,8 +2825,8 @@ pub mod abi {
     ///     instantiates on each wasm64 program's memory in place of its
     ///     JavaScript implementation.
     /// 67: the kernel carries the wasm32 fork resume generator
-    ///     (`kernel_fork_resume_module32_ptr` and `_len`), which a process
-    ///     Worker instantiates to resume an on-demand fork program.
+    ///     (`kernel_fork_resume_module32_ptr` and `_len`), which the host's
+    ///     generator Worker instantiates to resume on-demand fork programs.
     pub const HOST_ADAPTER_VERSION: u32 = 67;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
