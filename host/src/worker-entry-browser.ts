@@ -6,6 +6,10 @@ import { isJavaScriptCoreUserAgent } from "./runtime-memory-profile";
 import { retainWasmInstancesUntilWorkerEnds } from "./wasm-instance-retention";
 import { isDirectPrepareMessage } from "./worker-protocol";
 import { prepareDirectKernel } from "./direct/direct-kernel-instance";
+import { holdWorkerLifeLock } from "./worker-life-lock";
+import { isBrowserSupervisorInit, type KernelToSupervisorMessage, type LifeLockHeldMessage } from "./worker-supervisor-protocol";
+import { runWorkerSupervisor } from "./worker-supervisor";
+import { BrowserWorkerAdapter } from "./worker-adapter-browser";
 
 // Web Worker global scope
 const sw = globalThis as unknown as {
@@ -35,6 +39,22 @@ sw.onmessage = (e: MessageEvent) => {
     return;
   }
   sw.onmessage = null;
+  // The page starts the Worker supervisor from this entry too, so it needs
+  // no bundle of its own (host/src/worker-supervisor.ts).
+  if (isBrowserSupervisorInit(e.data)) {
+    const kernelPort = e.data.port;
+    runWorkerSupervisor({
+      postMessage: (message, transfer) => kernelPort.postMessage(message, transfer ?? []),
+      onMessage: (handler) => {
+        kernelPort.onmessage = (event: MessageEvent) => handler(event.data as KernelToSupervisorMessage);
+      },
+    }, new BrowserWorkerAdapter(e.data.workerEntryUrl), { locks: navigator.locks });
+    return;
+  }
+  // Held before the activation can attach an in-thread kernel instance and
+  // until it returns; the Worker supervisor watches it (worker-life-lock.ts).
+  const holdLifeLock = (lifeLock: string | undefined) => holdWorkerLifeLock(lifeLock,
+    () => sw.postMessage({ type: "kandelo_life_lock_held" } satisfies LifeLockHeldMessage));
   void receiveGroupedWorkerInitialization(e.data,
     () => new Promise(resolve => { sw.onmessage = event => { sw.onmessage = null; resolve(event.data); }; }),
     message => sw.postMessage(message)).then(async ({ init: initData, grouped, stopped }) => {
@@ -60,7 +80,10 @@ sw.onmessage = (e: MessageEvent) => {
     await runWithProcessWorkerQuiescence(
       port,
       { pid: init.pid, ...(grouped ? { memoryGroup: grouped.descriptor.receipt } : {}) },
-      async () => { try { await centralizedWorkerMain(port, init, grouped); } finally { grouped?.detach(); } },
+      async () => {
+        const releaseLifeLock = await holdLifeLock(init.direct?.lifeLock);
+        try { await centralizedWorkerMain(port, init, grouped); } finally { releaseLifeLock(); grouped?.detach(); }
+      },
       (error) =>
         console.error(
           `[worker-entry-browser] worker main error pid=${init.pid}`,
@@ -72,7 +95,10 @@ sw.onmessage = (e: MessageEvent) => {
     await runWithProcessWorkerQuiescence(
       instancesOutliveThreads ? { ...port, close: () => {} } : port,
       { pid: init.pid, tid: init.tid, ...(grouped ? { memoryGroup: grouped.descriptor.receipt } : {}) },
-      async () => { try { await centralizedThreadWorkerMain(port, init, grouped); } finally { grouped?.detach(); } },
+      async () => {
+        const releaseLifeLock = await holdLifeLock(init.direct?.lifeLock);
+        try { await centralizedThreadWorkerMain(port, init, grouped); } finally { releaseLifeLock(); grouped?.detach(); }
+      },
       (error) =>
         console.error(
           `[worker-entry-browser] thread worker main error`

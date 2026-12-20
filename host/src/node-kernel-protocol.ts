@@ -149,6 +149,11 @@ export interface InitMessage {
   /** Native port ownership passes to this kernel worker during init. */
   remoteNetwork?: RemoteSegmentInit;
   kernelWasmBytes: ArrayBuffer;
+  /**
+   * The kernel Worker's end of its channel to the Worker supervisor, which
+   * owns every process and pthread Worker (host/src/worker-supervisor.ts).
+   */
+  supervisorPort: import("node:worker_threads").MessagePort;
   config: {
     /** The machine's memory-group budget. The kernel creates every group. */
     memoryGroups?: MemoryGroupMachineOptions;

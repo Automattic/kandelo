@@ -1295,6 +1295,33 @@ describe("KernelEntryGate", () => {
     expect(runs).toBe(0);
   });
 
+  it("latches and reports a poisoned kernel lock with the holder the lock names", () => {
+    // The kernel Worker may have been asleep waiting for the lock when a
+    // process Worker died holding it; the Worker supervisor's poison ends
+    // that wait in a trap. No entry can run again, and the failure names
+    // the dead holder (host/src/kernel.ts reads it from the lock word).
+    const reported: Error[] = [];
+    const gate = new KernelEntryGate((error) => { reported.push(error); });
+    gate.setKernelLock({
+      enter: () => { throw new WebAssembly.RuntimeError("unreachable"); },
+      exit: () => { throw new Error("exit without enter"); },
+      describeEntryFailure: () => "the kernel lock is poisoned: process 7's Worker trapped or ended while holding it",
+    });
+    let runs = 0;
+    expect(() => gate.runImmediateVoidIngress("poisoned", () => { runs++; return undefined; }))
+      .toThrow(/process 7's Worker/);
+    expect(runs).toBe(0);
+    expect(reported.map((error) => error.message)).toEqual([
+      "the kernel lock is poisoned: process 7's Worker trapped or ended while holding it",
+    ]);
+    expect(reported[0].cause).toBeInstanceOf(WebAssembly.RuntimeError);
+    // Latched: a later entry fails with the same error without taking the lock.
+    expect(() => gate.runImmediateVoidIngress("later", () => { runs++; return undefined; }))
+      .toThrow(/process 7's Worker/);
+    expect(runs).toBe(0);
+    expect(reported).toHaveLength(1);
+  });
+
   it("rejects a run-or-reject ingress while the gate is owned without retaining it", async () => {
     const gate = new KernelEntryGate();
     let inner: boolean | undefined;

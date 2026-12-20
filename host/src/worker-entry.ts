@@ -6,6 +6,8 @@ import { receiveGroupedWorkerInitialization } from "./grouped-worker-initializat
 import { isNodeWorkerInitByMessage } from "./node-worker-initialization";
 import { isDirectPrepareMessage, type DirectPrepareMessage } from "./worker-protocol";
 import { prepareDirectKernel } from "./direct/direct-kernel-instance";
+import { holdWorkerLifeLock } from "./worker-life-lock";
+import type { LifeLockHeldMessage } from "./worker-supervisor-protocol";
 
 /** @internal Exported so one-shot process-init ownership can be tested. */
 export function receiveNodeWorkerInit(
@@ -59,6 +61,10 @@ if (parentPort) {
   // import remains nullable because this module can be evaluated outside a
   // worker during tooling, but this activation cannot change realms.
   const port = parentPort;
+  // Held before the activation can attach an in-thread kernel instance and
+  // until it returns; the Worker supervisor watches it (worker-life-lock.ts).
+  const holdLifeLock = (lifeLock: string | undefined) => holdWorkerLifeLock(lifeLock,
+    () => port.postMessage({ type: "kandelo_life_lock_held" } satisfies LifeLockHeldMessage));
   const activate = async (): Promise<boolean> => {
     // WHY: default process init carries Shared WebAssembly.Memory through one
     // ordinary message, so its listener is gone before guest execution. The
@@ -82,7 +88,10 @@ if (parentPort) {
       return runWithProcessWorkerQuiescence(
         port,
         { pid: init.pid, ...(grouped ? { memoryGroup: grouped.descriptor.receipt } : {}) },
-        async () => { try { await centralizedWorkerMain(port, init, grouped); } finally { grouped?.detach(); } },
+        async () => {
+          const releaseLifeLock = await holdLifeLock(init.direct?.lifeLock);
+          try { await centralizedWorkerMain(port, init, grouped); } finally { releaseLifeLock(); grouped?.detach(); }
+        },
         (error) =>
           console.error(`[worker-entry] worker main error: ${error}`),
         reusable,
@@ -92,7 +101,10 @@ if (parentPort) {
       return runWithProcessWorkerQuiescence(
         port,
         { pid: init.pid, tid: init.tid, ...(grouped ? { memoryGroup: grouped.descriptor.receipt } : {}) },
-        async () => { try { await centralizedThreadWorkerMain(port, init, grouped); } finally { grouped?.detach(); } },
+        async () => {
+          const releaseLifeLock = await holdLifeLock(init.direct?.lifeLock);
+          try { await centralizedThreadWorkerMain(port, init, grouped); } finally { releaseLifeLock(); grouped?.detach(); }
+        },
         (error) =>
           console.error(`[worker-entry] thread worker main error: ${error}`),
         reusable,

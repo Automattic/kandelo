@@ -4169,6 +4169,7 @@ export class CentralizedKernelWorker {
     this.#kernelEntryGate.setFatalHandler((error) => {
       this.#failKernelInstance(error);
     });
+    runtimeAccess.setDirectLockHolderName((owner) => this.#directOwnerName(owner));
     runtimeAccess.onGroupMemoryDropped(resource => this.#forgetDroppedMemoryGroupStore(resource));
 
     if (arguments[3] === centralizedKernelWorkerTestCapability) {
@@ -32379,15 +32380,22 @@ export class CentralizedKernelWorker {
   #directDoorbellArmed = false;
 
   /**
-   * Owners of in-thread kernel descriptors: one per process Worker
-   * generation, named in its attachment. Process Workers create their own
+   * Owners of in-thread kernel descriptors: one per process or pthread
+   * Worker, named in its attachment. Process Workers create their own
    * descriptors (stack, TLS, scratch in kernel memory) when they attach, so
-   * the kernel keeps the registry; this Worker only says when a generation
-   * is gone. Keyed by owner id; the generation is its pid and process Memory
-   * (a vfork child shares its parent's Memory under its own pid).
+   * the kernel keeps the registry; this Worker only says when a Worker is
+   * gone. Keyed by owner id, each Worker's kernel lock identity; the
+   * generation is its pid and process Memory (a vfork child shares its
+   * parent's Memory under its own pid).
    */
   #directOwners = new Map<number, { pid: number; tid: number; memory: WebAssembly.Memory }>();
-  #nextDirectOwner = 0;
+  #nextDirectOwner = 1;
+  /**
+   * Names this kernel's life locks (`DirectKernelAttachment.lifeLock`). Web
+   * Locks are shared by every kernel of an origin (browser) or process
+   * (Node), so a per-realm counter could name another kernel's Worker.
+   */
+  readonly #directLifeLockScope = globalThis.crypto.randomUUID();
 
   /**
    * Free the in-thread kernel descriptors of the retired generation (`pid`,
@@ -32395,27 +32403,6 @@ export class CentralizedKernelWorker {
    * generation's Worker is retired, including an exec's superseded image,
    * which never reaches a kernel detach.
    */
-  /**
-   * Resolve once no Worker of process `pid` (only thread `tid`'s, when
-   * given) holds the kernel lock, so terminating it cannot stop it inside
-   * kernel code. A running direct syscall releases the lock within
-   * microseconds and a sleeping one has already released it. After
-   * `limitMs` the caller terminates anyway; releasing the Worker's owner
-   * then poisons a lock it still holds.
-   */
-  async waitForDirectLockRelease(pid: number, tid?: number, limitMs = 2000): Promise<void> {
-    const owners = new Set<number>();
-    for (const [owner, generation] of this.#directOwners) {
-      if (generation.pid === pid && (tid === undefined || generation.tid === tid)) owners.add(owner);
-    }
-    if (owners.size === 0) return;
-    const access = getWasmPosixKernelRuntimeAccess(this.#kernel);
-    const deadline = performance.now() + limitMs;
-    while (owners.has(access.directLockHolder()) && performance.now() < deadline) {
-      await access.waitForDirectLock();
-    }
-  }
-
   releaseDirectGeneration(pid: number, memory: WebAssembly.Memory): void {
     this.#releaseDirectOwners(pid, memory);
   }
@@ -32428,16 +32415,27 @@ export class CentralizedKernelWorker {
     this.#releaseDirectOwners(pid, memory, tid);
   }
 
+  /** The process (and thread) of Worker `owner`, for failure messages. */
+  #directOwnerName(owner: number): string | undefined {
+    const generation = this.#directOwners.get(owner);
+    if (generation === undefined) return undefined;
+    return generation.tid === generation.pid
+      ? `process ${generation.pid}'s Worker`
+      : `the Worker of thread ${generation.tid} of process ${generation.pid}`;
+  }
+
   /**
    * A Worker of generation (`pid`, `memory`) (only thread `tid`'s, when
    * given) has ended or failed. If it still holds the kernel lock it died
    * inside kernel code, and the kernel state it was changing is unknown:
    * poison the lock, fail the kernel instance, and return true.
    *
-   * Call it before any kernel entry made on that Worker's behalf. The
-   * kernel Worker takes the lock blocking, so an entry made first would
-   * wait forever on a holder that is gone. Lock-free: it reads the holder
-   * word and touches only the lock's atomics.
+   * The Worker supervisor has already poisoned the lock for such a Worker
+   * before it forwarded the event (host/src/worker-supervisor.ts), which
+   * also ended any wait for the lock here; this names the process when the
+   * kernel Worker was not waiting. Call it before any kernel entry made on
+   * that Worker's behalf, which would trap on the poisoned lock. Lock-free:
+   * it reads the lock word and touches only the lock's atomics.
    */
   failIfDirectWorkerHeldLock(pid: number, memory: WebAssembly.Memory, tid?: number): boolean {
     const access = getWasmPosixKernelRuntimeAccess(this.#kernel);
@@ -32543,10 +32541,12 @@ export class CentralizedKernelWorker {
   ): DirectKernelAttachment | undefined {
     const preparation = this.directPreparation();
     if (preparation === undefined) return undefined;
-    // Owner 0 is never issued; ids wrap long before u32 matters in practice,
-    // and a live id is never reissued.
+    // An owner id is the Worker's kernel lock identity: 0 means free, 1 is
+    // this Worker, and bit 31 marks waiters (crates/runtime-core/src/
+    // kernel_sync), so ids run from 2 to 2^31 - 1. They wrap long before
+    // that matters in practice, and a live id is never reissued.
     let owner = this.#nextDirectOwner;
-    do owner = (owner % 0xffff_fffe) + 1; while (this.#directOwners.has(owner));
+    do owner = owner >= 0x7fff_ffff ? 2 : owner + 1; while (this.#directOwners.has(owner));
     this.#nextDirectOwner = owner;
     this.#directOwners.set(owner, { pid, tid, memory: processMemory });
     // The process Worker computes CLOCK_MONOTONIC and CLOCK_REALTIME itself,
@@ -32557,6 +32557,7 @@ export class CentralizedKernelWorker {
     const real = toNs(this.io.clockGettime(0));
     return {
       ...preparation, pid, tid, owner,
+      lifeLock: `kandelo-worker-life:${this.#directLifeLockScope}:${owner}`,
       clock: { timeOrigin: performance.timeOrigin, realtimeMinusMonotonicNs: real - mono },
     };
   }
@@ -36372,8 +36373,16 @@ export interface DirectKernelPreparation {
 export interface DirectKernelAttachment extends DirectKernelPreparation {
   pid: number;
   tid: number;
-  /** The Worker generation that owns the descriptors this attach creates. */
+  /**
+   * The Worker's owner id: the descriptor this attach creates belongs to it,
+   * and it is the thread's kernel lock identity (2 to 2^31 - 1).
+   */
   owner: number;
+  /**
+   * The Web Lock the Worker holds while it can run kernel code; the Worker
+   * supervisor watches it (host/src/worker-life-lock.ts).
+   */
+  lifeLock: string;
   clock: { timeOrigin: number; realtimeMinusMonotonicNs: bigint };
 }
 

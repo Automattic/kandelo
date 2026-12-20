@@ -63,10 +63,11 @@ export function stubImports(sigs, memory, impls = {}, calls = new Map()) {
   return { env };
 }
 
-// Give kernel instance `k` (exports) its own thread descriptor for `pid`, the
-// way host/src/direct/direct-kernel-instance.ts does: borrow the kernel's
-// boot area under its lock word, create the descriptor, move to it.
-export function selfAttach(k, kmem, pid) {
+// Give kernel instance `k` (exports) its own thread descriptor for `pid`,
+// owned by Worker `owner` (its kernel lock identity, 2 to 2^31 - 1), the way
+// host/src/direct/direct-kernel-instance.ts does: borrow the kernel's boot
+// area under its lock word, create the descriptor, move to it.
+export function selfAttach(k, kmem, pid, owner = pid + 100) {
   const BOOT_TLS = 16, BOOT_STACK_TOP = 16 + 256 + 32 * 1024;
   const boot = Number(k.KANDELO_DIRECT_BOOT.value);
   const words = new Int32Array(kmem.buffer);
@@ -75,7 +76,7 @@ export function selfAttach(k, kmem, pid) {
   try {
     k.__stack_pointer.value = boot + BOOT_STACK_TOP;
     if (k.__tls_size.value) k.__wasm_init_tls(boot + BOOT_TLS);
-    desc = k.kernel_direct_self_attach(4096, k.__tls_size.value, k.__tls_align.value, pid, pid, pid);
+    desc = k.kernel_direct_self_attach(4096, k.__tls_size.value, k.__tls_align.value, pid, pid, owner);
     if (!desc) throw new Error(`self_attach refused pid ${pid}`);
     k.__stack_pointer.value = k.kernel_direct_thread_stack_top(desc);
     const tls = k.kernel_direct_thread_tls_block(desc);
@@ -91,4 +92,13 @@ export function selfAttach(k, kmem, pid) {
 export function kernelMemory(sigs) {
   const m = sigs.find((i) => i.kind === "memory");
   return new WebAssembly.Memory({ initial: m.initial, maximum: m.maximum ?? 16384, shared: true });
+}
+
+// An instance that never attaches and never takes the lock, as the Worker
+// supervisor holds (host/src/direct/direct-lock-observer.ts): it runs the
+// lock-observer exports on the kernel's observer stack.
+export function lockObserver(kmod, sigs, kmem) {
+  const k = new WebAssembly.Instance(kmod, stubImports(sigs, kmem)).exports;
+  k.__stack_pointer.value = Number(k.KANDELO_DIRECT_OBSERVER_STACK.value) + 1024;
+  return k;
 }

@@ -4103,6 +4103,12 @@
       "type": "i32"
     },
     {
+      "kind": "global",
+      "mutable": false,
+      "name": "KANDELO_DIRECT_OBSERVER_STACK",
+      "type": "i32"
+    },
+    {
       "kind": "func",
       "name": "__abi_version",
       "signature": "() -> (i32)"

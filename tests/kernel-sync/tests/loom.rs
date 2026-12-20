@@ -4,7 +4,7 @@
 #![cfg(loom)]
 
 use kernel_sync_check::kernel_sync::loom_futex::LoomFutex;
-use kernel_sync_check::kernel_sync::{Futex, KernelLock, WakeWord};
+use kernel_sync_check::kernel_sync::{Futex, KernelLock, WakeWord, OWNER_MASK};
 use loom::cell::UnsafeCell;
 use loom::sync::Arc;
 use loom::thread;
@@ -220,4 +220,82 @@ fn marked_observer_is_woken_by_the_release() {
         contender.join().unwrap();
         observer.join().unwrap();
     });
+}
+
+/// The lock word names its holder from the compare-exchange that takes the
+/// lock, with no later store: a thread that dies at any point after taking
+/// the lock is identified by the word, which is what lets the Worker
+/// supervisor poison the lock for a Worker that ended inside kernel code.
+/// Thread 5 takes the lock and dies holding it (its thread ends without a
+/// release); thread 6 takes and releases it, before or after. Once thread
+/// 5 is known to be gone (the join, standing in for its Worker's exit event
+/// or life lock), the word names it in every interleaving, and poisoning
+/// ends a contender's wait instead of leaving it asleep forever.
+#[test]
+fn a_dead_holder_is_named_by_the_word() {
+    bounded(3).check(|| {
+        let lock = Arc::new(KernelLock::new());
+        let dies = {
+            let lock = lock.clone();
+            thread::spawn(move || lock.acquire::<LoomFutex>(5, 0))
+        };
+        let contender = {
+            let lock = lock.clone();
+            thread::spawn(move || {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    lock.acquire::<LoomFutex>(6, 0);
+                    lock.release::<LoomFutex>(6);
+                }))
+                .is_ok()
+            })
+        };
+        dies.join().unwrap();
+        assert_eq!(lock.owner(), 5, "the dead holder is named");
+        assert!(lock.held_by(5));
+        lock.poison::<LoomFutex>();
+        // Either it ran before thread 5 took the lock, or the poison ended
+        // its wait: it never sleeps on the dead holder forever.
+        let _completed = contender.join().unwrap();
+    });
+}
+
+/// The supervisor waits for a Worker to leave the kernel before it
+/// terminates it: it marks the held word and waits on the value it saw,
+/// with no time limit. The holder's release must end that wait, and when
+/// the holder dies instead, the poison must.
+#[test]
+fn an_observer_waiting_for_one_holder_is_woken_by_release_or_poison() {
+    for dies in [false, true] {
+        bounded(3).check(move || {
+            let lock = Arc::new(KernelLock::new());
+            lock.acquire::<LoomFutex>(5, 0);
+            let observer = {
+                let lock = lock.clone();
+                thread::spawn(move || {
+                    loop {
+                        if lock.owner() != 5 || lock.is_poisoned() {
+                            return;
+                        }
+                        // As the supervisor does: a free word means look
+                        // again; a poisoned one (no owner bits) will never
+                        // be released, so stop waiting.
+                        let expected = lock.prepare_to_observe();
+                        if expected == 0 {
+                            continue;
+                        }
+                        if expected & OWNER_MASK == 0 {
+                            return;
+                        }
+                        LoomFutex::wait(lock.state_word(), expected);
+                    }
+                })
+            };
+            if dies {
+                lock.poison::<LoomFutex>();
+            } else {
+                lock.release::<LoomFutex>(5);
+            }
+            observer.join().unwrap();
+        });
+    }
 }

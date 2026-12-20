@@ -92,7 +92,8 @@ Service Worker ──MessagePort──> Kernel Worker       │
 | `BrowserKernel` | `host/src/browser-kernel-host.ts` | Main-thread proxy that sends messages to the browser kernel worker |
 | Browser kernel worker entry | `host/src/browser-kernel-worker-entry.ts` | Hosts CentralizedKernelWorker and owns process lifecycle |
 | `CentralizedKernelWorker` | Kernel worker | Kernel instance, handles all syscalls |
-| Process Workers | Sub-workers of kernel worker | One per process, communicates via SharedArrayBuffer + Atomics |
+| Worker supervisor | `host/src/worker-supervisor.ts`, started from the process worker entry | Sibling of the kernel worker that owns every process and thread Worker ([in-thread kernel](in-thread-kernel.md#the-worker-supervisor)) |
+| Process Workers | Sub-workers of the Worker supervisor | One per process, communicates via SharedArrayBuffer + Atomics |
 | Service Worker | `apps/browser-demos/public/service-worker.js` | Intercepts HTTP for nginx/WordPress demos |
 | Connection pump | `host/src/browser-kernel-worker-entry.ts` | Bridges HTTP requests to kernel TCP pipes |
 
@@ -4811,8 +4812,9 @@ Browser `Worker.terminate()` is not treated as proof that a Worker stopped
 touching shared memory. Cooperative exit and exec publish an exact terminal
 message after worker-main returns. Forced paths drop host aliases without ever
 recycling the backing. Whole-kernel destroy terminates nested process/thread
-Workers before terminating the containing kernel Worker realm, which is the
-final fallback for incomplete graceful detach.
+Workers before terminating the kernel Worker realm and the Worker supervisor
+realm that contains them, which is the final fallback for incomplete
+graceful detach.
 
 Teardown first wakes blocked Workers into a cooperative exit instead of
 terminating them while they wait. `Worker.terminate()` on a Worker blocked

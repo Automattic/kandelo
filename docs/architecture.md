@@ -364,6 +364,17 @@ Key host components:
 | NodeWorkerAdapter | `worker-adapter.ts` | Creates Node.js worker_threads |
 | BrowserWorkerAdapter | `worker-adapter-browser.ts` | Creates Web Workers |
 | SpareWorkerPool | `spare-worker-pool.ts` | Keeps process and thread Workers started before a launch takes them |
+| Worker supervisor | `worker-supervisor.ts`, `supervised-worker-adapter.ts` | The kernel Worker's sibling that owns every process and thread Worker |
+
+Process and thread Workers are not children of the kernel Worker. The host
+starts a Worker supervisor beside the kernel Worker; the supervisor creates
+every process and thread Worker through the adapter above (with its spare
+pool), relays messages between them and the kernel Worker, and never takes
+the kernel lock, so it sees a Worker die even while the kernel Worker is
+blocked on that lock ([in-thread kernel](in-thread-kernel.md#the-worker-supervisor)).
+The kernel Worker uses `SupervisedWorkerAdapter`, whose `createWorker` stays
+synchronous. Other Workers (GPU, program policy, the browser's process-memory
+factory) belong to the kernel Worker.
 
 `NodeWorkerAdapter` prefers the compiled worker entry distributed with the
 host package. In a source checkout without `host/dist`, it bundles the
@@ -380,8 +391,8 @@ launch path. The pool starts its first spares after the first launch, and
 refills on a later task, after the taking launch has posted its init. A spare
 holds no process Memory, program, channel, or pid, and it is never parked in
 `Atomics.wait`, so `terminate()` reclaims an unused spare on every engine.
-With the in-thread kernel, the adapter first sends a new spare the kernel
-module and memory, and the spare instantiates its kernel instance while it
+With the in-thread kernel, the adapter (in the supervisor) first sends a new
+spare the kernel module and memory, and the spare instantiates its kernel instance while it
 waits ([in-thread kernel](in-thread-kernel.md#attaching-a-worker)).
 Machine destroy terminates the spares first. Node uses spares only for the
 built-in entry, which reads its init as a message; an unused spare is
@@ -3234,8 +3245,9 @@ containment and forced lease retirement. Main-Worker message fences remain actua
 termination drops the kernel realm's aliases but never makes the backing
 eligible for reuse. Whole-host destroy synchronously closes process/pthread
 Worker creation admission, waits for every already-admitted async creator to
-finish or roll back, then terminates every nested process and pthread Worker.
-It finally terminates the containing kernel Worker even if that bounded
+finish or roll back, then terminates every process and pthread Worker.
+It finally terminates the kernel Worker and the Worker supervisor that owns
+those Workers even if that bounded
 graceful detach attempt fails or times out. That realm boundary is the final
 release fallback; a false graceful result never asks the main thread to keep a
 partially detached kernel Worker alive.
