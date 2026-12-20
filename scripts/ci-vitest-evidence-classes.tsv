@@ -623,6 +623,7 @@ host/test/terminal-attributes-api.test.ts	prepared-product
 host/test/terminfo-shared-db.test.ts	prepared-product
 host/test/thread-allocator.test.ts	source-only
 host/test/thread-exit-coordinator.test.ts	source-only
+host/test/thread-name-guest.test.ts	prepared-product
 host/test/thread-vararg-alignment.test.ts	prepared-product
 host/test/thread-wasm-patch.test.ts	source-only
 host/test/thread-worker-disposition.test.ts	source-only

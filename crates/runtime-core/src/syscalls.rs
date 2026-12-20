@@ -18906,7 +18906,9 @@ pub(crate) fn sys_ioctl_local(
 }
 
 /// prctl — process control operations.
-/// PR_SET_NAME stores thread name, PR_GET_NAME returns it.
+/// PR_SET_NAME names the calling task and PR_GET_NAME returns its name, as
+/// on Linux, where the interface comes from: one thread naming itself does
+/// not rename the process (`/proc/<pid>/comm` is the leader's name).
 /// All other operations are no-ops returning success.
 /// Linux child-subreaper `prctl` options. Not implemented: both fail with
 /// `EINVAL`, as on Linux before 3.4.
@@ -18925,16 +18927,18 @@ pub fn sys_prctl(proc: &mut Process, option: u32, _arg2: u32, buf: &mut [u8]) ->
                 .position(|&b| b == 0)
                 .unwrap_or(buf.len())
                 .min(kernel_scratch_wire::PRCTL_NAME_BYTES as usize - 1);
-            proc.thread_name = [0u8; kernel_scratch_wire::PRCTL_NAME_BYTES as usize];
-            proc.thread_name[..name_len].copy_from_slice(&buf[..name_len]);
+            let tid = current_tid_for_process(proc);
+            let name = proc.task_name_mut(tid).ok_or(Errno::ESRCH)?;
+            *name = [0u8; kernel_scratch_wire::PRCTL_NAME_BYTES as usize];
+            name[..name_len].copy_from_slice(&buf[..name_len]);
             Ok(())
         }
         prctl::PR_GET_NAME => {
             if buf.len() < kernel_scratch_wire::PRCTL_NAME_BYTES as usize {
                 return Err(Errno::EINVAL);
             }
-            buf[..kernel_scratch_wire::PRCTL_NAME_BYTES as usize]
-                .copy_from_slice(&proc.thread_name);
+            let name = proc.task_name(current_tid_for_process(proc)).ok_or(Errno::ESRCH)?;
+            buf[..kernel_scratch_wire::PRCTL_NAME_BYTES as usize].copy_from_slice(name);
             Ok(())
         }
         // Orphans are always adopted by synthetic init. Reporting success
@@ -40338,6 +40342,41 @@ pub(crate) mod tests {
         sys_prctl(&mut proc, prctl::PR_GET_NAME, 0, &mut out).unwrap();
         assert_eq!(&out[..5], b"hello");
         assert_eq!(out[5], 0);
+    }
+
+    // Linux, where prctl comes from, names each task: a thread that names
+    // itself keeps the process's name (/proc/PID/comm is the leader's), and
+    // each task reads back its own name.
+    #[test]
+    fn test_prctl_name_is_per_thread() {
+        use wasm_posix_shared::{kernel_scratch_wire, prctl};
+        const N: usize = kernel_scratch_wire::PRCTL_NAME_BYTES as usize;
+        let named = |name: &[u8]| {
+            let mut buf = [0u8; N];
+            buf[..name.len()].copy_from_slice(name);
+            buf
+        };
+
+        let mut proc = Process::new(7);
+        proc.argv.try_push(&b"/usr/bin/node".to_vec()).unwrap();
+        proc.thread_name = crate::procfs::comm_for_exec_path(b"/usr/bin/node");
+        proc.add_thread(crate::process::ThreadInfo::new(8, 0, 0, 0));
+        // A new thread starts with its creator's name.
+        *proc.task_name_mut(8).unwrap() = proc.thread_name;
+
+        proc.blocked_retries.bind_task(8);
+        sys_prctl(&mut proc, prctl::PR_SET_NAME, 0, &mut named(b"JS Helper")).unwrap();
+        let mut out = [0u8; N];
+        sys_prctl(&mut proc, prctl::PR_GET_NAME, 0, &mut out).unwrap();
+        assert_eq!(out, named(b"JS Helper"));
+        assert_eq!(&crate::procfs::generate_comm(&proc).unwrap()[..], b"node\n");
+
+        proc.blocked_retries.bind_task(7);
+        sys_prctl(&mut proc, prctl::PR_GET_NAME, 0, &mut out).unwrap();
+        assert_eq!(out, named(b"node"));
+        sys_prctl(&mut proc, prctl::PR_SET_NAME, 0, &mut named(b"main")).unwrap();
+        assert_eq!(&crate::procfs::generate_comm(&proc).unwrap()[..], b"main\n");
+        assert_eq!(proc.task_name(8).unwrap(), &named(b"JS Helper"));
     }
 
     #[test]

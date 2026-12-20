@@ -744,6 +744,11 @@ pub struct ThreadState {
     pub stack_ptr: usize,
     pub tls_ptr: usize,
     pub tidptr: usize, // set_tid_address pointer
+    /// This task's name (`PR_SET_NAME`/`PR_GET_NAME`), NUL-padded to Linux's
+    /// `TASK_COMM_LEN`. A new thread starts with its creator's name, as
+    /// Linux's clone copies the task's comm. The leader's name is
+    /// [`Process::thread_name`].
+    pub name: [u8; wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize],
     /// Per-thread signal state: directed-pending set + blocked mask + RT queue.
     /// Handlers remain process-wide and live on [`Process::signals`].
     pub signals: PerThreadSignalState,
@@ -785,6 +790,7 @@ impl ThreadInfo {
                     stack_ptr,
                     tls_ptr,
                     tidptr: 0,
+                    name: [0; wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize],
                     signals: PerThreadSignalState::new(),
                 },
             },
@@ -1160,6 +1166,10 @@ pub struct Process {
     pub rlimits: [[u64; 2]; 16], // [soft, hard] pairs for each resource
     pub alarm_deadline_ns: u64,
     pub alarm_interval_ns: u64,
+    /// The leader task's name, which `/proc/<pid>/comm` and
+    /// `/proc/<pid>/stat` report: what the leader set with `PR_SET_NAME`, or
+    /// the exec'd file's basename. Every other thread's name is its own
+    /// ([`ThreadState::name`]); see [`Process::task_name`].
     pub thread_name: [u8; wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize],
     /// True if this process is a fork child that should exec on startup.
     pub fork_child: bool,
@@ -2636,6 +2646,30 @@ impl Process {
         } else {
             self.get_thread(tid)
                 .map_or(0, |thread| thread.signals.caught_handler_depth)
+        }
+    }
+
+    /// Task `tid`'s name: the leader's is [`Process::thread_name`], each
+    /// other thread's its own, as Linux keeps a comm per task.
+    pub fn task_name(
+        &self,
+        tid: u32,
+    ) -> Option<&[u8; wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize]> {
+        if self.is_main_thread(tid) {
+            Some(&self.thread_name)
+        } else {
+            self.get_thread(tid).map(|thread| &thread.name)
+        }
+    }
+
+    pub fn task_name_mut(
+        &mut self,
+        tid: u32,
+    ) -> Option<&mut [u8; wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize]> {
+        if self.is_main_thread(tid) {
+            Some(&mut self.thread_name)
+        } else {
+            self.get_thread_mut(tid).map(|thread| &mut thread.name)
         }
     }
 

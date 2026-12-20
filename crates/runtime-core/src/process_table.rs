@@ -2366,7 +2366,7 @@ impl ProcessTable {
         tls_ptr: usize,
         ctid_ptr: usize,
     ) -> Result<u32, Errno> {
-        let (inherited_blocked, group_parent, psync_head) = {
+        let (inherited_blocked, group_parent, psync_head, inherited_name) = {
             let process = self.processes.get(&pid).ok_or(Errno::ESRCH)?;
             if matches!(process.state, ProcessState::Exited | ProcessState::Limbo) {
                 return Err(Errno::ESRCH);
@@ -2390,7 +2390,9 @@ impl ProcessTable {
                 None
             };
             let psync_head = process.psync_admitted.then(crate::psync::HeldHead::try_new).transpose()?;
-            (process.blocked_for(caller_tid), group_parent, psync_head)
+            // Linux's clone copies the creating task's comm.
+            let name = *process.task_name(caller_tid).ok_or(Errno::ESRCH)?;
+            (process.blocked_for(caller_tid), group_parent, psync_head, name)
         };
         self.processes.get_mut(&pid).ok_or(Errno::ESRCH)?.prepare_thread()?;
         let task_id = self.allocate_task_id()?;
@@ -2403,6 +2405,7 @@ impl ProcessTable {
         let thread_info = process.add_allocated_thread(task_id, ctid_ptr, stack_ptr, tls_ptr, psync_head);
         thread_info.creator_tid = caller_tid;
         thread_info.signals.blocked = inherited_blocked;
+        thread_info.name = inherited_name;
         Ok(tid)
     }
 
@@ -3755,6 +3758,27 @@ mod wait_tests {
         assert!(table.reap_process(1).is_none());
         assert!(table.get(1).is_some());
         assert_eq!(table.create_process(), Ok(first_pid + 1));
+    }
+
+    // Linux's clone copies the creating task's comm: a thread starts with
+    // the name of the thread that created it, not always the leader's.
+    #[test]
+    fn a_new_thread_starts_with_its_creators_name() {
+        let mut table = ProcessTable::new();
+        let pid = table.create_process().unwrap();
+        let named = |name: &[u8]| {
+            let mut buf = [0u8; wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize];
+            buf[..name.len()].copy_from_slice(name);
+            buf
+        };
+        table.get_mut(pid).unwrap().thread_name = named(b"node");
+        let worker = table.create_thread(pid, pid, 0, 0, 0).unwrap();
+        assert_eq!(table.get(pid).unwrap().task_name(worker), Some(&named(b"node")));
+        *table.get_mut(pid).unwrap().task_name_mut(worker).unwrap() = named(b"pool");
+        let grandchild = table.create_thread(pid, worker, 0, 0, 0).unwrap();
+        let process = table.get(pid).unwrap();
+        assert_eq!(process.task_name(grandchild), Some(&named(b"pool")));
+        assert_eq!(process.task_name(pid), Some(&named(b"node")));
     }
 
     #[test]
