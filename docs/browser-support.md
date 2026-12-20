@@ -5271,13 +5271,9 @@ exiting thread used to crash the tab. On WebKit only (detected from the
 user agent), process and thread workers keep every instance bound to
 process or kernel memory until their program ends, then have those
 instances collected, keeping the memories alive, before the worker may be
-ended. An exited thread's worker then stays idle and is terminated with its
-process at exit, exec, forced termination or destroy, because a few
-untracked instances on process memory die only with the worker.
-Its slot is still reclaimed when the thread exits, and workers are never
-reused. The cost is one idle worker per thread a process has created, held
-until that process ends. Chromium, Firefox and Node.js terminate thread
-workers as soon as the thread exits.
+ended. The collection usually takes a few milliseconds, and the process's
+exit does not wait for it. Workers are never reused. Chromium, Firefox and
+Node.js terminate thread workers as soon as the thread exits.
 
 ### WebKit grid item shrinking after an absolutely positioned child
 

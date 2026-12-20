@@ -9,8 +9,10 @@
  * reproduction is in tests/runtime-workarounds/<ID>/. On JavaScriptCore the
  * browser worker entry enables retention, so an instance bound to process
  * memory (the thread's main instance, or a side module after dlclose) is
- * destroyed only with its Worker, which the kernel terminates when no thread
- * of that process can grow the memory any more.
+ * destroyed only after its Worker's drain has seen it collected (see
+ * `drainRetainedInstances`), and the Worker ends only after that.
+ * Every instance a process Worker creates on a shared memory is recorded
+ * here, so that a Worker can end as soon as its drain finishes.
  *
  * Other engines leave retention disabled: their instances are collected as
  * soon as they are unreachable.
@@ -18,6 +20,8 @@
  * @internal
  */
 const retainedInstances = new Set<WebAssembly.Instance>();
+/** Drops a cache's hold on a retained instance; see `noteProcessMemoryInstance`. */
+const cacheReleases = new Set<() => void>();
 let retaining = false;
 
 /** Retain every later process-memory instance until this Worker ends. */
@@ -25,9 +29,18 @@ export function retainWasmInstancesUntilWorkerEnds(): void {
   retaining = true;
 }
 
-/** Record one instance that imports process memory. */
-export function noteProcessMemoryInstance(instance: WebAssembly.Instance): void {
-  if (retaining) retainedInstances.add(instance);
+/**
+ * Record one instance that imports process memory.
+ *
+ * A cache that keeps the instance keyed by its memory (a `WeakMap`) passes
+ * `forget`, which removes the entry: the drain keeps that memory alive, so
+ * the cache would otherwise keep the instance reachable and the drain would
+ * never finish.
+ */
+export function noteProcessMemoryInstance(instance: WebAssembly.Instance, forget?: () => void): void {
+  if (!retaining) return;
+  retainedInstances.add(instance);
+  if (forget) cacheReleases.add(forget);
 }
 
 /**
@@ -105,6 +118,8 @@ export async function drainRetainedInstances(
   keepAlive: readonly WebAssembly.Memory[],
   onSlowDrain?: (waitedMs: number, remaining: number) => void,
 ): Promise<void> {
+  for (const forget of cacheReleases) forget();
+  cacheReleases.clear();
   let remaining = retainedInstances.size;
   if (remaining === 0) return;
   const registry = new FinalizationRegistry<number>(() => { remaining--; });

@@ -2,13 +2,13 @@ import { expect, test } from "../playwright-test";
 import { resolve } from "node:path";
 
 // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN]
-// Browser workers choose the thread-worker lifetime from their own user
-// agent: on JavaScriptCore exited thread workers keep their instances until
-// their process ends; elsewhere they are terminated at once. Check that each
+// Browser workers choose how they end from their own user agent: on
+// JavaScriptCore a Worker has its instances collected before it may end;
+// elsewhere it is terminated at once. Check that each
 // engine's real user agent, in the page and in a Worker, selects its policy,
 // so a detection change cannot silently move WebKit back onto the path that
 // crashes it, or other engines onto the workaround.
-test("each engine selects its thread-worker lifetime from its own user agent", async ({
+test("each engine selects how its Workers end from its own user agent", async ({
   browserName,
   page,
   baseURL,

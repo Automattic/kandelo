@@ -25,12 +25,12 @@ const sw = globalThis as unknown as {
 
 // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN]
 // JavaScriptCore crashes when a sibling grows process memory while an
-// instance importing it is destroyed. There, instances live until their
-// Worker ends, and an exited thread's Worker stays open (idle) until the
-// kernel terminates it with its process. The kernel worker makes the same
-// decision from the same user agent.
-const instancesOutliveThreads = isJavaScriptCoreUserAgent(navigator.userAgent);
-if (instancesOutliveThreads) retainWasmInstancesUntilWorkerEnds();
+// instance importing it is destroyed. There, instances live until the
+// Worker's drain has seen each one collected, after its fence; only then
+// may the Worker end (wasm-instance-retention.ts). The Worker supervisor
+// makes the same decision from the same user agent.
+const drainBeforeEnding = isJavaScriptCoreUserAgent(navigator.userAgent);
+if (drainBeforeEnding) retainWasmInstancesUntilWorkerEnds();
 
 // Process exit is cooperative through the existing syscall channel: the kernel
 // completes the exit syscall, worker-main returns, and this entry publishes an
@@ -51,7 +51,7 @@ sw.onmessage = (e: MessageEvent) => {
     // spare's prepared kernel instance is registered on the kernel memory,
     // which another Worker may grow: collect it before this Worker ends.
     void (async () => {
-      if (instancesOutliveThreads) {
+      if (drainBeforeEnding) {
         const memory = preparedKernelMemory();
         releasePreparedDirectKernel();
         await drainRetainedInstances(memory === undefined ? [] : [memory]);
@@ -73,7 +73,7 @@ sw.onmessage = (e: MessageEvent) => {
     }, new BrowserWorkerAdapter(e.data.workerEntryUrl), {
       locks: navigator.locks,
       // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN]
-      terminateAfterFence: instancesOutliveThreads,
+      terminateAfterFence: drainBeforeEnding,
     });
     return;
   }
@@ -89,7 +89,7 @@ sw.onmessage = (e: MessageEvent) => {
   // on a shared memory while their Memory objects are still alive.
   // The memories are read when the drain runs: an attach records the kernel
   // memory after the activation starts.
-  const drainFor = (memories: () => (WebAssembly.Memory | undefined)[]) => instancesOutliveThreads
+  const drainFor = (memories: () => (WebAssembly.Memory | undefined)[]) => drainBeforeEnding
     ? () => {
       releasePreparedDirectKernel();
       return drainRetainedInstances(memories().filter((m): m is WebAssembly.Memory => m !== undefined),
@@ -136,7 +136,7 @@ sw.onmessage = (e: MessageEvent) => {
   } else if (data.type === "centralized_thread_init") {
     const init = initData as CentralizedThreadInitMessage;
     await runWithProcessWorkerQuiescence(
-      instancesOutliveThreads ? { ...port, close: () => {} } : port,
+      port,
       { pid: init.pid, tid: init.tid, ...(grouped ? { memoryGroup: grouped.descriptor.receipt } : {}) },
       async () => {
         const releaseLifeLock = await holdLifeLock(init.direct?.lifeLock);

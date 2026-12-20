@@ -3323,14 +3323,12 @@ child retains its independent lifetime when that caller has already woken.
 Both host adapters publish job-family custody only after creator admission.
 These ownership checks run on fork launch/completion, not unrelated syscalls.
 
-A pthread Worker is terminated when its `memory_quiescent` arrives, except on
-JavaScriptCore browsers: there the exited thread's Worker collects the
-instances it retained ([in-thread kernel](in-thread-kernel.md), "Ending
-Workers on JavaScriptCore"), then stays idle and is terminated with its
-process (exit, exec, forced termination or destroy), because a few instances
-on process memory, such as the syscall submit module's, are not tracked for
-collection and die only with the Worker. JavaScriptCore crashes when process memory grows
-while another thread destroys an instance of it
+A pthread Worker is terminated when its `memory_quiescent` arrives. On
+JavaScriptCore browsers the Worker first collects every instance it holds on
+a shared memory, and the Worker supervisor ends it only after that
+([in-thread kernel](in-thread-kernel.md), "Ending Workers on
+JavaScriptCore"): JavaScriptCore crashes when process memory grows while
+another thread destroys an instance of it
 ([`JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN`](../tests/runtime-workarounds/JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN/entry.md)).
 The thread's slot and channel are reclaimed at `memory_quiescent` on every
 host, or after sealing a never-attempted deferred launch. Node may also reclaim

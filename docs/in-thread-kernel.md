@@ -447,7 +447,10 @@ it drops the instances and waits, keeping their memories alive, until a
 (`host/src/wasm-instance-retention.ts`). It then posts
 `kandelo_instances_drained` to the supervisor and closes. The supervisor
 calls `terminate()` only after that message, or once the Worker is gone
-(`WorkerSupervisorOptions.terminateAfterFence`).
+(`WorkerSupervisorOptions.terminateAfterFence`). Every instance a process or
+pthread Worker creates on a shared memory is retained this way, helpers and
+cached ones included, so an exited pthread's Worker ends within
+milliseconds while its process runs on.
 
 Old instances die only in a full collection. To get one promptly without
 allocating, each turn of the drain clones the buffer of every memory it

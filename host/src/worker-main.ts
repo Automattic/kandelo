@@ -3822,6 +3822,8 @@ export async function centralizedWorkerMain(
 
       if (!beginProcessWorkerExecution(startupPermit)) return;
       const instance = await WebAssembly.instantiate(module, importObject);
+      // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN]
+      noteProcessMemoryInstance(instance);
 
       // Initialize preopened directories
       wasiShim.init();

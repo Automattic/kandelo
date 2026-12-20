@@ -74,16 +74,19 @@ On JavaScriptCore (detected from the user agent with
 `isJavaScriptCoreUserAgent` in `host/src/runtime-memory-profile.ts`, the
 same check that selects JSC's process-memory budget):
 
-- Browser process and thread workers keep every instance bound to process
-  memory reachable until the worker ends (`host/src/wasm-instance-retention.ts`,
-  recorded in `host/src/worker-main.ts` and `host/src/dylink.ts`), so the
-  garbage collector never destroys one while the process can still grow.
-- An exited thread's worker no longer closes itself
-  (`host/src/worker-entry-browser.ts`). The kernel worker reclaims the
-  thread's slot and channel at `memory_quiescent` as before, but keeps the
-  idle worker and terminates it with its process: at exit, exec, forced
-  termination, destroy, or a fatal kernel failure
-  (`host/src/browser-kernel-worker-entry.ts`).
+- Browser process and thread workers keep every instance bound to a shared
+  memory reachable until their program ends (`host/src/wasm-instance-retention.ts`),
+  so the garbage collector never destroys one while another thread can
+  still grow it. Every such instance is recorded: the program's own and its
+  side modules' (`host/src/worker-main.ts`, `host/src/dylink.ts`), the
+  syscall submit module's (`host/src/syscall-submit.ts`), the memory-fill
+  and memory-group access helpers' (`host/src/memory-fill.ts`,
+  `host/src/memory-group-notification.ts`, whose caches the drain empties
+  first), and the in-thread kernel's (`host/src/direct/`).
+- The worker then drains them, as described below, before it closes, and the
+  Worker supervisor calls `terminate()` only after the drain
+  (`host/src/worker-supervisor.ts`). An exited thread's worker therefore ends
+  within milliseconds, as on other engines, while its process runs on.
 
 A memory group has a wider lifetime: another process in the same group can
 allocate after one participant exits. The browser kernel worker entry
@@ -330,7 +333,7 @@ stack above). Reproduces on Playwright webkit-2359 (26.6), macOS.
 
 A released Safari (and the WebKit builds Kandelo supports) that runs
 `repro.html` and `repro-faithful.html` without crashing. Then remove
-`host/src/wasm-instance-retention.ts` and its two call sites, the
-`instancesOutliveThreads` branch in `host/src/worker-entry-browser.ts`, and
-`exitedThreadWorkers` in `host/src/browser-kernel-worker-entry.ts`, and
-retire this entry.
+`host/src/wasm-instance-retention.ts` and its call sites, the
+`drainBeforeEnding` branches in `host/src/worker-entry-browser.ts` and
+`terminateAfterFence` in `host/src/worker-supervisor.ts`, and retire this
+entry.
