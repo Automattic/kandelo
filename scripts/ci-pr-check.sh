@@ -62,6 +62,8 @@ case "$check" in
                     # glslangValidator from flake.nix. Type-check the
                     # selected package here; the cargo-workspace suite runs
                     # its tests in the dev shell daily and before merge.
+                    # kandelo-syscall-submit is a Wasm-only binary with no
+                    # host tests (`test = false`) and no library target.
                     runtime-core)
                         cargo check --locked --package "$crate" --target "$target"
                         # The in-thread kernel's runtime-core half exists only
@@ -69,7 +71,7 @@ case "$check" in
                         # cargo-workspace suite builds it.
                         cargo check --locked --package "$crate" --target "$target" \
                             --features direct-entry,lock-order ;;
-                    kandelo|host-native|kandelo-glsl|kandelo-program-policy|xtask)
+                    kandelo|host-native|kandelo-glsl|kandelo-program-policy|kandelo-syscall-submit|xtask)
                         cargo check --locked --package "$crate" --target "$target" ;;
                     # The syscall submit module is a binary with no library
                     # or tests; the kernel build compiles it for wasm32.
