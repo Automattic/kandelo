@@ -328,7 +328,11 @@ extern int __kandelo_psync_restartable(long, long long)
  * unlike pselect, ppoll has no implementation-defined EINTR exception.
  * pselect, signal waits, sleeps, and SysV IPC are deliberately absent:
  * Kandelo selects pselect's POSIX-permitted EINTR behavior, while the other
- * operations have their own interruption rules.
+ * operations have their own interruption rules. connect is absent because
+ * POSIX specifies its own: an interrupted connect "shall fail and set errno
+ * to [EINTR], but the connection request shall not be aborted", and the
+ * connection completes asynchronously (a repeat reports EALREADY). FreeBSD
+ * returns EINTR the same way; Linux restarts it.
  */
 static int kandelo_should_restart_after_handler(
     long n,
@@ -362,7 +366,6 @@ static int kandelo_should_restart_after_handler(
     case __NR_pwritev2:
     case __NR_accept:
     case __NR_accept4:
-    case __NR_connect:
     case __NR_send:
     case __NR_recv:
     case __NR_sendto:

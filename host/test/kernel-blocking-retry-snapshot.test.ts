@@ -773,7 +773,6 @@ describe("blocking retry snapshot contract", () => {
     expect(restartCases).toEqual([
       "accept",
       "accept4",
-      "connect",
       "fcntl",
       "flock",
       "futex",
@@ -805,9 +804,11 @@ describe("blocking retry snapshot contract", () => {
 
     // WHY: these operations expose EINTR after a caught handler even when the
     // action has SA_RESTART. An accidental broad case would reset a deadline,
-    // hide an interrupted readiness wait, or repeat an operation whose partial
+    // hide an interrupted readiness wait, hide the EINTR POSIX requires from a
+    // connect whose handshake continues, or repeat an operation whose partial
     // progress cannot be reconstructed by the host.
     for (const syscall of [
+      "connect",
       "poll",
       "select",
       "pselect6",
