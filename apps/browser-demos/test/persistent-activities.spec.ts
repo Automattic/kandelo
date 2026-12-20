@@ -134,10 +134,15 @@ test("Doom activity retains its WAD and starts with music after a persistent she
   const before = await runTerminalCommand(page, "sha256sum /usr/share/doom/doom1.wad; wc -c /usr/share/doom/doom1.wad");
   expect(before.exitCode).toBe(0);
   expect(before.output).toContain(sharewareHash);
+  // Count WAD requests from every page, worker and (in Chromium) service
+  // worker in the context. A listener needs no DevTools command, unlike
+  // starting a Playwright route mid-test: in Chromium that waits for each
+  // attached Worker to answer, which a guest process Worker blocked in
+  // Atomics.wait for a syscall never does. Routes also miss the service
+  // worker's own fetches outside Chromium.
   let recoveryDownloads = 0;
-  await page.route(url => url.href.includes("doom1.wad"), async route => {
-    recoveryDownloads++;
-    await route.abort();
+  page.context().on("request", request => {
+    if (request.url().includes("doom1.wad")) recoveryDownloads++;
   });
   await page.reload();
   await expect(page.locator(".kdock-status-text")).toHaveAttribute("data-status", "running", { timeout: 180000 });

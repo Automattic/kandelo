@@ -31,6 +31,7 @@ async function* responseChunks(body: ReadableStream<Uint8Array>): AsyncIterable<
 export interface PersistentImageSource {
   readonly url: string;
   disableImage(): void;
+  enableImage(): void;
   observations(): { imageRequests: number; refusedImageRequests: number };
   close(): Promise<void>;
 }
@@ -121,6 +122,7 @@ export async function startPersistentImageSource(
   return {
     url: exposed.href,
     disableImage: () => { enabled = false; },
+    enableImage: () => { enabled = true; },
     observations: () => ({ imageRequests, refusedImageRequests }),
     close: () => {
       if (closing !== undefined) return closing;
