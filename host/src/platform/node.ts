@@ -32,7 +32,13 @@ import { nativeStatfs, translateOpenFlags } from "../vfs/host-fs";
 import { zeroCapacityStatfs } from "../statfs";
 import { ST_NOSUID } from "../vfs/types";
 import { AT_FLAGS, OPEN_FLAGS } from "../generated/abi";
-import { NativeMetadataOverlay, nativeEntryInode } from "./native-metadata";
+import {
+  descriptorAccess,
+  NativeMetadataOverlay,
+  nativeEntryInode,
+  pathAccess,
+  stampNativeStatusChange,
+} from "./native-metadata";
 
 
 function makeFsError(code: string, message: string): Error & { code: string } {
@@ -105,7 +111,10 @@ export class NodePlatformIO implements PlatformIO {
     );
     try {
       if (created) {
-        this.metadata.chmod(fs.fstatSync(fd, { bigint: true }), mode);
+        // A new file's native ctime is its creation time, the change time of
+        // the mode it was created with.
+        const s = fs.fstatSync(fd, { bigint: true });
+        this.metadata.chmod(s, mode, s);
       }
       this.fdPositions.set(fd, 0);
       this.positionedWrites.register(fd, flags, nativePath);
@@ -338,7 +347,8 @@ export class NodePlatformIO implements PlatformIO {
   mkdir(path: string, mode: number): void {
     const nativePath = this.rewritePath(path);
     fs.mkdirSync(nativePath, { mode });
-    this.metadata.chmod(fs.statSync(nativePath, { bigint: true }), mode);
+    const s = fs.statSync(nativePath, { bigint: true });
+    this.metadata.chmod(s, mode, s);
   }
 
   rmdir(path: string): void {
@@ -380,26 +390,23 @@ export class NodePlatformIO implements PlatformIO {
   }
 
   chmod(path: string, mode: number): void {
-    this.metadata.chmod(
-      fs.statSync(this.rewritePath(path), { bigint: true }),
-      mode,
-    );
+    const nativePath = this.rewritePath(path);
+    const s = fs.statSync(nativePath, { bigint: true });
+    this.metadata.chmod(s, mode, stampNativeStatusChange(s, pathAccess(nativePath)));
   }
 
   chown(path: string, uid: number, gid: number): void {
-    this.metadata.chown(
-      fs.statSync(this.rewritePath(path), { bigint: true }),
-      uid,
-      gid,
-    );
+    const nativePath = this.rewritePath(path);
+    const s = fs.statSync(nativePath, { bigint: true });
+    this.metadata.chown(s, uid, gid, stampNativeStatusChange(s, pathAccess(nativePath)));
   }
 
   lchown(path: string, uid: number, gid: number): void {
-    this.metadata.chown(
-      fs.lstatSync(this.rewritePath(path), { bigint: true }),
-      uid,
-      gid,
-    );
+    const nativePath = this.rewritePath(path);
+    // A symlink gets no native stamp (see stampNativeStatusChange), so
+    // pathAccess following it never runs for one.
+    const s = fs.lstatSync(nativePath, { bigint: true });
+    this.metadata.chown(s, uid, gid, stampNativeStatusChange(s, pathAccess(nativePath)));
   }
 
   utimensat(path: string, atimeSec: number, atimeNsec: number, mtimeSec: number, mtimeNsec: number, noFollow = false): void {
@@ -587,7 +594,8 @@ export class NodePlatformIO implements PlatformIO {
       this.chmod(anchor, mode);
       return;
     }
-    this.metadata.chmod(fs.fstatSync(handle, { bigint: true }), mode);
+    const s = fs.fstatSync(handle, { bigint: true });
+    this.metadata.chmod(s, mode, stampNativeStatusChange(s, descriptorAccess(handle)));
   }
 
   fchown(handle: number, uid: number, gid: number): void {
@@ -596,7 +604,8 @@ export class NodePlatformIO implements PlatformIO {
       this.chown(anchor, uid, gid);
       return;
     }
-    this.metadata.chown(fs.fstatSync(handle, { bigint: true }), uid, gid);
+    const s = fs.fstatSync(handle, { bigint: true });
+    this.metadata.chown(s, uid, gid, stampNativeStatusChange(s, descriptorAccess(handle)));
   }
 
   clockGettime(clockId: number): { sec: number; nsec: number } {

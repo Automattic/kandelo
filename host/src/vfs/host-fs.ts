@@ -30,7 +30,14 @@ import {
   NativePositionedWriteHandles,
   openNativeBackingFile,
 } from "../native-positioned-write";
-import { NativeMetadataOverlay, nativeEntryInode } from "../platform/native-metadata";
+import {
+  descriptorAccess,
+  NativeMetadataOverlay,
+  nativeEntryInode,
+  pathAccess,
+  stampNativeStatusChange,
+  type NativeStatusAccess,
+} from "../platform/native-metadata";
 import { backendPathconf } from "../pathconf";
 import {
   DIRENT_TYPES,
@@ -201,14 +208,19 @@ export class HostFileSystem implements FileSystemBackend {
   private chmodEntry(
     s: fs.BigIntStats,
     mode: number,
-    chmodNative: (nativeMode: number) => void,
+    native: NativeStatusAccess,
+    created = false,
   ): void {
     if (this.nativePermissions) {
       const directory =
         (Number(s.mode) & fs.constants.S_IFMT) === fs.constants.S_IFDIR;
-      chmodNative((mode & 0o777) | (directory ? 0o700 : 0o600));
+      native.chmod((mode & 0o777) | (directory ? 0o700 : 0o600));
+      this.metadata.chmod(s, mode, native.stat());
+      return;
     }
-    this.metadata.chmod(s, mode);
+    // A new entry's native ctime is its creation time, the change time of the
+    // mode it was created with.
+    this.metadata.chmod(s, mode, created ? s : stampNativeStatusChange(s, native));
   }
 
   /** Flush the host directory that stores persistence files on Linux or macOS. */
@@ -451,7 +463,8 @@ export class HostFileSystem implements FileSystemBackend {
         this.chmodEntry(
           fs.fstatSync(fd, { bigint: true }),
           mode,
-          nativeMode => fs.fchmodSync(fd, nativeMode),
+          descriptorAccess(fd),
+          true,
         );
       }
       this.fdPositions.set(fd, 0);
@@ -704,12 +717,13 @@ export class HostFileSystem implements FileSystemBackend {
     this.chmodEntry(
       fs.fstatSync(handle, { bigint: true }),
       mode,
-      nativeMode => fs.fchmodSync(handle, nativeMode),
+      descriptorAccess(handle),
     );
   }
 
   fchown(handle: number, uid: number, gid: number): void {
-    this.metadata.chown(fs.fstatSync(handle, { bigint: true }), uid, gid);
+    const s = fs.fstatSync(handle, { bigint: true });
+    this.metadata.chown(s, uid, gid, stampNativeStatusChange(s, descriptorAccess(handle)));
   }
 
   // ── Path-based operations ───────────────────────────────────
@@ -771,7 +785,8 @@ export class HostFileSystem implements FileSystemBackend {
     this.chmodEntry(
       fs.statSync(nativePath, { bigint: true }),
       mode,
-      nativeMode => fs.chmodSync(nativePath, nativeMode),
+      pathAccess(nativePath),
+      true,
     );
   }
 
@@ -826,24 +841,22 @@ export class HostFileSystem implements FileSystemBackend {
     this.chmodEntry(
       fs.statSync(nativePath, { bigint: true }),
       mode,
-      nativeMode => fs.chmodSync(nativePath, nativeMode),
+      pathAccess(nativePath),
     );
   }
 
   chown(path: string, uid: number, gid: number): void {
-    this.metadata.chown(
-      fs.statSync(this.safePath(path), { bigint: true }),
-      uid,
-      gid,
-    );
+    const nativePath = this.safePath(path);
+    const s = fs.statSync(nativePath, { bigint: true });
+    this.metadata.chown(s, uid, gid, stampNativeStatusChange(s, pathAccess(nativePath)));
   }
 
   lchown(path: string, uid: number, gid: number): void {
-    this.metadata.chown(
-      fs.lstatSync(this.safePath(path, false), { bigint: true }),
-      uid,
-      gid,
-    );
+    const nativePath = this.safePath(path, false);
+    // A symlink gets no native stamp (see stampNativeStatusChange), so
+    // pathAccess following it never runs for one.
+    const s = fs.lstatSync(nativePath, { bigint: true });
+    this.metadata.chown(s, uid, gid, stampNativeStatusChange(s, pathAccess(nativePath)));
   }
 
   utimensat(

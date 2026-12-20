@@ -1,10 +1,20 @@
 import { afterEach, describe, it, expect } from "vitest";
-import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  lstatSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   modeAfterRegularFileMutation,
   NativeMetadataOverlay,
+  pathAccess,
+  stampNativeStatusChange,
   synthesizePosixMode,
 } from "../../src/platform/native-metadata";
 
@@ -57,6 +67,128 @@ describe("NativeMetadataOverlay content transactions", () => {
 
     commit();
     expect(metadata.toStatResult(stat).mode & 0o7777).toBe(0o755);
+  });
+});
+
+function tempRoot(): string {
+  const root = mkdtempSync(join(tmpdir(), "kandelo-native-metadata-"));
+  roots.push(root);
+  return root;
+}
+
+const posixHost = process.platform !== "win32";
+
+/** A nanosecond timestamp in milliseconds, as the overlay reports it. */
+function milliseconds(ns: bigint): number {
+  return Number(ns / 1_000_000n) + Number(ns % 1_000_000n) / 1_000_000;
+}
+
+// A guest chmod or chown changes a file's ctime. macOS, Linux and the BSDs
+// stamp every timestamp from one clock, so a ctime is never earlier than the
+// mtime of a file created before the change; gnulib's test-stat-time checks
+// exactly that. The overlay takes the change time from the host file
+// system's own clock rather than `Date.now()`.
+describe.runIf(posixHost)("NativeMetadataOverlay status changes", () => {
+  it("stamps a chmod with the host file system's ctime, leaving native bits", () => {
+    const root = tempRoot();
+    const earlier = join(root, "earlier");
+    const path = join(root, "file");
+    writeFileSync(path, "");
+    chmodSync(path, 0o640);
+    writeFileSync(earlier, "");
+    const before = statSync(path, { bigint: true });
+    const metadata = new NativeMetadataOverlay();
+
+    metadata.chmod(before, 0o400, stampNativeStatusChange(before, pathAccess(path)));
+
+    const after = statSync(path, { bigint: true });
+    expect(Number(after.mode) & 0o7777).toBe(0o640);
+    const reported = metadata.toStatResult(after);
+    expect(reported.mode & 0o7777).toBe(0o400);
+    // A millisecond number this large resolves to about a quarter of a
+    // microsecond, so compare to within one.
+    expect(reported.ctimeMs).toBeCloseTo(milliseconds(after.ctimeNs), 3);
+    expect(after.ctimeNs).toBeGreaterThanOrEqual(
+      statSync(earlier, { bigint: true }).mtimeNs,
+    );
+  });
+
+  it("stamps a chown the same way", () => {
+    const root = tempRoot();
+    const path = join(root, "file");
+    writeFileSync(path, "");
+    const before = statSync(path, { bigint: true });
+    const metadata = new NativeMetadataOverlay();
+
+    metadata.chown(before, 1000, 1000, stampNativeStatusChange(before, pathAccess(path)));
+
+    const after = statSync(path, { bigint: true });
+    const reported = metadata.toStatResult(after);
+    expect(reported.uid).toBe(1000);
+    expect(reported.ctimeMs).toBeCloseTo(milliseconds(after.ctimeNs), 3);
+  });
+
+  it("keeps a new file's creation time as the change time of its mode", () => {
+    const root = tempRoot();
+    const path = join(root, "file");
+    writeFileSync(path, "");
+    const created = statSync(path, { bigint: true });
+    const metadata = new NativeMetadataOverlay();
+
+    metadata.chmod(created, 0o500, created);
+
+    const reported = metadata.toStatResult(statSync(path, { bigint: true }));
+    expect(reported.mode & 0o7777).toBe(0o500);
+    expect(reported.ctimeMs).toBeCloseTo(milliseconds(created.ctimeNs), 3);
+  });
+
+  it("keeps utimensat's times through a stamped chmod", () => {
+    const root = tempRoot();
+    const path = join(root, "file");
+    writeFileSync(path, "");
+    const metadata = new NativeMetadataOverlay();
+    metadata.utimensat(path, 1_000_000, 250_000_000, 2_000_000, 750_000_000);
+    const before = statSync(path, { bigint: true });
+
+    metadata.chmod(before, 0o600, stampNativeStatusChange(before, pathAccess(path)));
+
+    const reported = metadata.toStatResult(statSync(path, { bigint: true }));
+    expect(reported.atimeMs).toBe(1_000_000_250);
+    expect(reported.mtimeMs).toBe(2_000_000_750);
+  });
+
+  it("leaves a symlink and a set-ID file to the caller", () => {
+    const root = tempRoot();
+    const target = join(root, "target");
+    const link = join(root, "link");
+    writeFileSync(target, "");
+    symlinkSync(target, link);
+    let chmods = 0;
+    const counting = {
+      chmod: () => { chmods += 1; },
+      stat: () => statSync(target, { bigint: true }),
+    };
+
+    expect(stampNativeStatusChange(lstatSync(link, { bigint: true }), counting)).toBeUndefined();
+    chmodSync(target, 0o2644);
+    const setId = statSync(target, { bigint: true });
+    if ((Number(setId.mode) & 0o2000) !== 0) {
+      expect(stampNativeStatusChange(setId, counting)).toBeUndefined();
+    }
+    expect(chmods).toBe(0);
+  });
+
+  it("leaves a chmod the host refuses to the caller", () => {
+    const root = tempRoot();
+    const path = join(root, "file");
+    writeFileSync(path, "");
+    const s = statSync(path, { bigint: true });
+    const refusing = {
+      chmod: () => { throw Object.assign(new Error("EPERM"), { code: "EPERM" }); },
+      stat: () => s,
+    };
+
+    expect(stampNativeStatusChange(s, refusing)).toBeUndefined();
   });
 });
 
