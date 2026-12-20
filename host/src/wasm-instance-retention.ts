@@ -46,6 +46,15 @@ export function noteKernelMemoryInstance(instance: WebAssembly.Instance): void {
 const DRAIN_ROUND_BYTES = 4 * 1024 * 1024;
 
 /**
+ * What a running drain must keep alive: its registry, whose callbacks stop
+ * once the registry itself is collected, and the memories its instances
+ * import. Locals are not enough: on JavaScriptCore, locals named after
+ * the last `await` only in `void name;` statements did not keep the
+ * registry alive, so its callbacks never ran and the drain waited forever.
+ */
+let drainRoots: { registry: FinalizationRegistry<number>; keepAlive: readonly WebAssembly.Memory[] } | undefined;
+
+/**
  * End this Worker's retention so it can be terminated without the crash.
  *
  * [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN] The crash
@@ -72,6 +81,7 @@ export async function drainRetainedInstances(
   let remaining = retainedInstances.size;
   if (remaining === 0) return;
   const registry = new FinalizationRegistry<number>(() => { remaining--; });
+  drainRoots = { registry, keepAlive };
   for (const instance of retainedInstances) registry.register(instance, 0);
   retainedInstances.clear();
   retaining = false;
@@ -86,6 +96,5 @@ export async function drainRetainedInstances(
     if (round % 256 === 0) onSlowRound?.(round, remaining);
   }
   // The memories stay referenced until here, after every instance is gone.
-  void keepAlive;
-  void registry;
+  drainRoots = undefined;
 }

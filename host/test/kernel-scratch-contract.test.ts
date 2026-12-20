@@ -1714,6 +1714,11 @@ const auditAllowances: AuditAllowance[] = [
     why: "On JavaScriptCore only (the JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN workaround), a process Worker's drain before its terminal fence keeps its own kernel Memory referenced until every instance it retained is collected, so the instances unregister from a live memory. drainRetainedInstances only holds the reference; nothing reads, writes or posts the memory there.",
   },
   {
+    key: "host/src/wasm-instance-retention.ts::drainRetainedInstances::kernel-memory-store::drainRoots = { registry, keepAlive }",
+    disposition: "kernel-control",
+    why: "On JavaScriptCore only (the JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN workaround), the running drain roots its FinalizationRegistry and the Worker's own Memory objects, the kernel Memory among them, in one module-level slot until every retained instance is collected, then clears it. Nothing reads, writes or posts the memory there.",
+  },
+  {
     key: "host/src/node-kernel-worker-entry.ts::handleInit::kernel-memory-return::kernelWorker?.directPreparation()",
     disposition: "kernel-control",
     why: "The Node adapter's spare-preparation provider: with direct syscalls enabled, it returns the shared kernel Memory and kernel Module, for a spare Worker to instantiate its own kernel instance before a launch takes it. The adapter only transports it by structured clone; in the Worker only prepareDirectKernel reads it, and the guest program receives the syscall trampoline, never the Memory (worker-entry.ts, worker-entry-browser.ts).",
