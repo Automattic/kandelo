@@ -272,7 +272,11 @@ bases before resuming, as today, because the frames hold absolute addresses
 and table indices. A library instrumented for complete side-module boundary
 coverage (`env.fork`) treats every function import and unresolved indirect
 call as a possible fork boundary; a continuation's in-flight call can be any
-call, so those boundaries need nothing special. `dlclose` drops the cached
+call, so those boundaries need nothing special. A program that
+imports the historical `__wasm_dlopen` runs library initializers from a
+staged loader driver the instrumenter generates; a fork in an initializer
+has that driver on its stack, and the driver has a resume map entry like the
+program's own functions. `dlclose` drops the cached
 continuations of the closed module. A library that cannot fork is refused
 under the `traced-entries` contract, as today.
 

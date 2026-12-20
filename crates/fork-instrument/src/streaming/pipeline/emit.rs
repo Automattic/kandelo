@@ -117,7 +117,18 @@ impl FunctionTransform for Emitter<'_, '_> {
             if ordinal == 0
                 && let Some(activation) = &components.loader_activation
             {
-                return activation.emit_driver(&components.loader, limit);
+                let (function, record) = activation.emit_driver(&components.loader, limit)?;
+                if let Some(record) = record {
+                    let driver = components
+                        .loader
+                        .driver
+                        .context("an on-demand loader activation has no driver")?;
+                    self.resume
+                        .as_mut()
+                        .context("on-demand loader driver emitted without a resume recorder")?
+                        .record(driver, record)?;
+                }
+                return Ok(function);
             }
             return components.loader.emit_helper(ordinal, limit);
         }

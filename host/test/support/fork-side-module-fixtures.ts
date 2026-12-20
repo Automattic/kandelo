@@ -164,4 +164,38 @@ export const FORK_SIDE_CASES: readonly ForkSideCase[] = [
     `,
     contains: ["CALLBACK_FORK: 29", "PASS"],
   },
+  {
+    // dlopen runs the constructor before it returns, so the child resumes
+    // the constructor and every frame up to dlopen's caller.
+    name: "a fork in a library constructor resumes through dlopen",
+    library: `
+      extern int fork(void);
+      static int init_pid = -1;
+      __attribute__((constructor)) static void forking_init(void) {
+        volatile int keep = 11;
+        int pid = fork();
+        if (keep != 11) pid = -100;
+        init_pid = pid;
+      }
+      int side_init_pid(void) { return init_pid; }
+    `,
+    main: `${MAIN_HEADER}
+      typedef int (*side_init_pid_fn)(void);
+      int main(int argc, char **argv) {
+        volatile int above = 6;
+        void *lib = open_library(argv[1]);
+        side_init_pid_fn side_init_pid = (side_init_pid_fn)dlsym(lib, "side_init_pid");
+        if (!side_init_pid) return 3;
+        int pid = side_init_pid();
+        if (pid < 0) { printf("FAIL: pid=%d\\n", pid); return 4; }
+        if (pid == 0) _exit(above + 30);
+        int status = reap(pid);
+        printf("INIT_FORK: %d\\n", status);
+        if (status != 36) return 5;
+        puts("PASS");
+        return 0;
+      }
+    `,
+    contains: ["INIT_FORK: 36", "PASS"],
+  },
 ];

@@ -978,3 +978,52 @@ fn a_resume_map_that_does_not_match_the_code_is_refused() -> Result<()> {
     }
     Ok(())
 }
+
+/// A program that loads side modules through `__wasm_dlopen` and forks in
+/// a module initializer. The staged loader's generated driver runs the
+/// initializer, so it is on that fork's stack.
+const LOADER_FIXTURE: &str = r#"
+(module
+  (import "kernel" "kernel_fork" (func $fork (result i32)))
+  (import "env" "__wasm_dlopen" (func $open (param i32 i32) (result i32)))
+  (memory (export "memory") 4)
+  (global $sp (export "__stack_pointer") (mut i32) (i32.const 0x8000))
+  (global $forked (mut i32) (i32.const 0))
+  (table (export "__indirect_function_table") 2 funcref)
+  (elem (i32.const 1) func $initializer)
+  (func $initializer (export "initializer")
+    call $fork
+    global.set $forked)
+  (func (export "__wasm_posix_signal_checkpoint"))
+  (func (export "run") (result i32)
+    (call $open (i32.const 64) (i32.const 32))
+    global.get $forked
+    i32.add))
+"#;
+
+/// The staged loader's driver resumes on demand like a source activation:
+/// the resume map lists it, and its sites generate.
+#[test]
+fn the_staged_loader_driver_has_resume_sites() -> Result<()> {
+    let bytes = instrument(&wat::parse_str(LOADER_FIXTURE)?)?;
+    let (capabilities, _) = layout(&bytes, abi::WPK_FORK_CAPABILITIES_SECTION)?;
+    let (header, _) = layout(&bytes, abi::WPK_FORK_RESUME_HEADER_SECTION)?;
+    let (map, _) = layout(&bytes, abi::WPK_FORK_RESUME_MAP_SECTION)?;
+    let program =
+        Program::load(&bytes[..], capabilities, header, map, 1 << 20).map_err(Error::from_anyhow)?;
+    let sites: Vec<Site> = program.sites().collect();
+    let mut ordinals: Vec<u32> = sites.iter().map(|site| site.ordinal).collect();
+    ordinals.sort_unstable();
+    ordinals.dedup();
+    // `run` and the initializer are ordinals 0 and 1; the driver's follows
+    // every source activation's.
+    ensure!(ordinals == [0, 1, 2], "resume sites at ordinals {ordinals:?}");
+    for site in sites {
+        let module = fork_resume::generate(&[(&program, &bytes[..])], &[site])
+            .map_err(Error::from_anyhow)?;
+        wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
+            .validate_all(&module.bytes)
+            .with_context(|| format!("site {site:?} generated an invalid module"))?;
+    }
+    Ok(())
+}

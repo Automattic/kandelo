@@ -484,8 +484,13 @@ and emitted separately with the normal continuation machinery. Its only user
 locals are the i32 transaction token and entry; its frame is 24 bytes on both
 pointer widths. All three checkpoint sites and the indirect initializer call
 use frozen transports. The initializer transport reconciles the process table
-before normal or private resume routing. The generated driver gets a resume
-catalog entry after the original activation entries. Callers must seed the
+before normal or private resume routing. In replay output the generated driver
+gets a resume catalog entry after the original activation entries. In
+on-demand output it gets a resume map entry instead, at that same ordinal, so
+a fork inside an initializer of a program that imports the historical
+`__wasm_dlopen` resumes the driver through generated code like any other
+frame; the driver is emitted as a helper body, and helper bodies are placed
+for the resume map as source bodies are. Callers must seed the
 original loader imports and enable conservative external dispatch in the
 original closure, then include this generated activation in resume planning.
 Raw protocol emission alone does not claim fork capability.

@@ -231,6 +231,7 @@ pub(super) fn plan<'a>(
             first_function: cursor.function,
             table_guard: Some(state.tables.reconcile),
             shared_codecs: options.shared_codecs,
+            on_demand: options.on_demand,
         },
         limits.activations.continuation,
     )?;

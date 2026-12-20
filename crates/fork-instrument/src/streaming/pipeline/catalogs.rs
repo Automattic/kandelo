@@ -37,10 +37,8 @@ impl Catalogs {
             limits.metadata_bytes,
         )?;
         // WHY no catalog on demand: the host resumes an on-demand program's
-        // frames through generated code and never reads replay thunks. The
-        // staged loader's driver is still emitted for replay only, so an
-        // on-demand stack holding it fails at generation, where its ordinal
-        // has no resume map entry.
+        // frames through generated code and never reads replay thunks, the
+        // staged loader's driver's included.
         let resume = if on_demand {
             None
         } else {
