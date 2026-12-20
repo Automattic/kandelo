@@ -487,7 +487,6 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
           queueMicrotask(() => { void advanceLifecycle().catch(reject); });
         } : undefined,
         onExit: (pid, code) => {
-          trace.push(...kernel.drainSyscallTrace().map(event => event.decoded ?? `syscall ${event.nr}`));
           if (pid === rootPid) {
             kernelExit = code;
             publishRootExit();
@@ -960,6 +959,10 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
     // An exit callback can precede a deferred exact-image deactivation. Join
     // every owner before releasing images or beginning another cohort.
     await Promise.all(processDeactivations);
+    // A trace drain is a kernel entry. Inside onExit, which the kernel calls
+    // from its own entry, it returns nothing and leaves the records queued,
+    // so read the run's trace once every process has settled.
+    trace.push(...kernelForDiagnostics!.drainSyscallTrace().map(event => event.decoded ?? `syscall ${event.nr}`));
     lifecycleActive = false;
     if (busyProbe && busyStopValue !== undefined) {
       const value = kernelForDiagnostics!.inspectMemoryGroupWord(imageHandles.get(busyProbe.pid)!, busyProbe.address);
