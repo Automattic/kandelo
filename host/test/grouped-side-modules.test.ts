@@ -36,6 +36,7 @@ import { sharedMemoryProgramPath } from '../src/shared-memory-program';
 import { makeHostScratchTempRoot } from './centralized-test-helper';
 import { packagePrefixForBinary } from './package-prefix';
 import { stampFixtureAbiContract } from './support/compile-sdk-fixture';
+import { programProvidedSymbols } from './support/program-provided-symbols';
 import { TEST_MEMORY_GROUPS, memoryGroupOfPages } from './support/memory-group';
 
 const root = resolve(import.meta.dirname, '../..');
@@ -50,8 +51,9 @@ const kernelPath = tryResolveBinary('kernel.wasm');
 
 const envImports = (path: string) => WebAssembly.Module.imports(new WebAssembly.Module(readFileSync(path)))
   .filter(entry => entry.module === 'env' && entry.kind === 'function').map(entry => entry.name);
-const exportsOf = (path: string) => new Set(WebAssembly.Module.exports(new WebAssembly.Module(readFileSync(path)))
-  .map(entry => entry.name));
+// A linked executable provides side-module symbols as exports or, for those
+// only --export-all selects, as rows of its dynamic symbol index.
+const providedBy = (path: string) => programProvidedSymbols(readFileSync(path));
 
 let build: string, image: Uint8Array;
 
@@ -135,7 +137,7 @@ beforeAll(() => {
   for (const path of [symlinked, symlinkedDir]) {
     execFileSync(translate, ['--side-module', path, '-o', `${path}.grouped`], { cwd: root, stdio: 'pipe' });
   }
-  // The program exports every symbol the side module imports, as ScummVM's
+  // The program provides every symbol the side module imports, as ScummVM's
   // recipe does: --export-all, plus -u for members only the module uses.
   const main = join(build, 'main.wasm');
   const link = (undefinedSymbols: string[]) => execFileSync(cxx, ['-O2', ...include,
@@ -145,10 +147,10 @@ beforeAll(() => {
   link([]);
   // The linked (not yet fork-instrumented) module's imports: the fork
   // runtime imports instrumentation adds are the instrumented program's.
-  const missing = envImports(`${library}.linked`).filter(name => !exportsOf(`${main}.linked`).has(name));
+  const missing = envImports(`${library}.linked`).filter(name => !providedBy(`${main}.linked`).has(name));
   if (missing.length) link(missing);
-  const stillMissing = envImports(`${library}.linked`).filter(name => !exportsOf(`${main}.linked`).has(name));
-  expect(stillMissing, 'side-module imports the program cannot export').toEqual([]);
+  const stillMissing = envImports(`${library}.linked`).filter(name => !providedBy(`${main}.linked`).has(name));
+  expect(stillMissing, 'side-module imports the program does not provide').toEqual([]);
   execFileSync('bash', [instrument, `${main}.linked`, '-o', main], { cwd: root, stdio: 'pipe' });
   stampFixtureAbiContract(main);
   execFileSync(translate, [main, '-o', `${main}.grouped`], { cwd: root, stdio: 'pipe' });

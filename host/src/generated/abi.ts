@@ -348,6 +348,7 @@ export const WPK_FORK_EXPORT_MODULE_STATE_FINISH_RESTORE = "wpk_fork_module_stat
 export const WPK_FORK_EXPORT_MODULE_STATE_RESTORE = "wpk_fork_module_state_restore" as const;
 export const WPK_FORK_EXPORT_MODULE_STATE_SAVE = "wpk_fork_module_state_save" as const;
 export const WPK_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP = "wpk_fork_module_thread_bootstrap" as const;
+export const WPK_FORK_EXPORT_MODULE_TABLE_BASELINE = "wpk_fork_module_table_baseline" as const;
 export const WPK_FORK_EXPORT_RESUME_START = "wpk_fork_resume_start" as const;
 export const WPK_FORK_EXPORT_RESUME_THREAD = "wpk_fork_resume_thread" as const;
 export const WPK_FORK_REFERENCE_IMPORT_DECODE_ANYREF = "__wpk_fork_ref_decode_anyref" as const;

@@ -1753,7 +1753,7 @@ fn prepare_dynamic_link(
 
     if matches!(target, LinkTarget::Guest { .. }) {
         use fork_instrument::{Options, SideModules, native};
-        use wasm_posix_program_abi::program_extensions::loader_v1;
+        use wasm_posix_program_abi::program_extensions::is_process_loader_import;
         // Private spool files for the instrumenter: memfd in the guest, an
         // unlinked temporary file on the build machine. The bytes are the
         // same either way.
@@ -1775,9 +1775,11 @@ fn prepare_dynamic_link(
             .map_err(|error| format!("cannot prepare shared module: {error:#}"))?;
             return Ok(Some(prepared.bytes.bytes().to_vec()));
         }
-        if facts.function_import_entries.iter().any(|entry| {
-            entry.module == loader_v1::MODULE && entry.name == loader_v1::IMPORT
-        }) {
+        if facts
+            .function_import_entries
+            .iter()
+            .any(|entry| is_process_loader_import(&entry.module, &entry.name))
+        {
             // Instrument even a non-forking plugin host so it can own a
             // prepared plugin's activation. A forking host has to account
             // for plugin entries it cannot know about while linking.

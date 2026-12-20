@@ -14,27 +14,39 @@
 //!   that ships a side module in `[[side_modules]]` installs it at
 //!   `pkg_manifest::side_module_imports_path` (`lib/libfoo.so` ->
 //!   `lib/libfoo-imports.txt`), one symbol per line in byte order.
+//! - `xtask side-module-imports --missing <program> <side-module>...`
+//!   prints, one per line in byte order, what the modules need that the
+//!   program provides neither as an export nor as an index row. A package
+//!   that builds a program with its own plugins (ScummVM) checks them with
+//!   it. WHY here and not by comparing Wasm exports in the build script:
+//!   under `--kandelo-table-bound-dynsym` the symbols `-rdynamic` and
+//!   `--export-all` select are index rows, not exports, so an export
+//!   comparison fails every correct program.
 //! - The resolver refuses an installed list that differs from the module
 //!   (`build_deps::runtime_side_modules::validate_library`), hands a
 //!   package whose dependency closure loads the library the union of the
 //!   lists (`WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS`), and fails a program
-//!   that can `dlopen` but does not export them (`missing_exports`).
+//!   that can `dlopen` but provides them neither as exports nor as rows of
+//!   its dynamic symbol index (`missing_exports`).
 //!
 //! Which imports a program provides is the loader's binding rule,
-//! `loader_v1::program_binding` (crates/program-abi), which the host's
+//! `loader_v2::program_binding` (crates/program-abi), which the host's
 //! INSPECT reads too: `env` functions except the activation's (`env.fork`
-//! and `__wpk_fork_*` of an instrumented module), every `GOT.func`, and
-//! every `GOT.mem` except the module's own `__dso_handle`. `env` globals,
+//! and `__wpk_fork_*` of an instrumented module), every `GOT.func`, every
+//! `GOT.mem` except the module's own `__dso_handle`, and every function
+//! from a provided import module such as N-API's `napi`. The list names
+//! symbols only; libc checks at `dlopen` that the provider of a `napi`
+//! row declares `napi` in its index. `env` globals,
 //! tables, tags and memory are the loader's own (`__memory_base`,
 //! `__stack_pointer`, ...), and a symbol the module exports itself resolves
 //! to the module. The SDK's shadow-stack guard imports
-//! (`loader_v1::PROGRAM_EXPORTS`) are no binding rows (the loader takes
+//! (`loader_v2::PROGRAM_EXPORTS`) are no binding rows (the loader takes
 //! them from the program's exports), but the program must still export
 //! them, so they are on the list too. WHY one rule: this list once kept `GOT.mem __dso_handle`,
 //! which every C++ side module imports and the loader never binds, so the
 //! check would have failed every correct program that loads one.
 use std::collections::BTreeSet;
-use wasm_posix_shared::program_extensions::loader_v1;
+use wasm_posix_shared::program_extensions::loader_v2;
 use std::path::Path;
 use wasmparser::{Parser, Payload, TypeRef};
 
@@ -54,8 +66,8 @@ pub(crate) fn program_symbols(bytes: &[u8]) -> Result<Vec<String>, String> {
                     let import = import.map_err(|error| error.to_string())?;
                     let function = matches!(import.ty, TypeRef::Func(_) | TypeRef::FuncExact(_));
                     let global = matches!(import.ty, TypeRef::Global(_));
-                    if loader_v1::program_binding(import.module, import.name, function, global).is_some()
-                        || (import.module == "env" && loader_v1::PROGRAM_EXPORTS.contains(&import.name))
+                    if loader_v2::program_binding(import.module, import.name, function, global).is_some()
+                        || (import.module == "env" && loader_v2::PROGRAM_EXPORTS.contains(&import.name))
                     {
                         needed.insert(import.name.to_string());
                     }
@@ -95,34 +107,103 @@ pub(crate) fn parse(text: &str) -> Result<Vec<String>, String> {
 }
 
 /// The symbols of `needed` that a program (`program`, a linked executable)
-/// does not export, in byte order.
+/// provides neither as an export nor as a row of its dynamic symbol index,
+/// in byte order. The loader binds a side module's imports from the
+/// index's rows (libc/glue/dlopen.c), and a program linked with
+/// `--kandelo-table-bound-dynsym` (sdk/lld) has no Wasm export for them.
 pub(crate) fn missing_exports(program: &[u8], needed: &BTreeSet<String>) -> Result<Vec<String>, String> {
-    let mut exported = BTreeSet::new();
+    let mut provided = BTreeSet::new();
     for payload in Parser::new(0).parse_all(program) {
-        if let Payload::ExportSection(section) = payload.map_err(|error| error.to_string())? {
-            for export in section {
-                exported.insert(export.map_err(|error| error.to_string())?.name.to_string());
+        match payload.map_err(|error| error.to_string())? {
+            Payload::ExportSection(section) => {
+                for export in section {
+                    provided.insert(export.map_err(|error| error.to_string())?.name.to_string());
+                }
             }
+            Payload::DataSection(section) => {
+                for data in section {
+                    let data = data.map_err(|error| error.to_string())?;
+                    if let Some(names) = dynamic_symbol_index_names(data.data)? {
+                        provided.extend(names);
+                    }
+                }
+            }
+            _ => {}
         }
     }
-    Ok(needed.difference(&exported).cloned().collect())
+    Ok(needed.difference(&provided).cloned().collect())
+}
+
+/// The names in the executable dynamic symbol index that wasm-ld writes
+/// as its own `kandelo_dynsym` data segment (sdk/lld; read by
+/// libc/glue/dynsym.c), or `None` for any other segment. The segment
+/// begins with an index magic (`loader_v2::INDEX_MAGIC_V1` or `_V2`) and a
+/// size equal to its length. A `KDS2` index's provided import module list
+/// is checked as libc checks it, though the list file names symbols only.
+fn dynamic_symbol_index_names(segment: &[u8]) -> Result<Option<Vec<String>>, String> {
+    use loader_v2::{
+        INDEX_HEADER_BYTES, INDEX_MAGIC_V1, INDEX_MAGIC_V2, INDEX_PROVIDED_MODULES_OFFSET,
+        INDEX_ROW_BYTES,
+    };
+    let word = |at: usize| -> Option<usize> {
+        segment.get(at..at + 4).map(|bytes| u32::from_le_bytes(bytes.try_into().unwrap()) as usize)
+    };
+    let magic = word(0).map(|magic| magic as u32);
+    if !matches!(magic, Some(INDEX_MAGIC_V1 | INDEX_MAGIC_V2)) || word(4) != Some(segment.len()) {
+        return Ok(None);
+    }
+    let invalid = || "malformed dynamic symbol index".to_string();
+    let (header, row) = (INDEX_HEADER_BYTES as usize, INDEX_ROW_BYTES as usize);
+    let count = word(8).ok_or_else(invalid)?;
+    if segment.len() < header || count > (segment.len() - header) / row {
+        return Err(invalid());
+    }
+    let string_at = |start: usize| -> Result<(String, usize), String> {
+        let name = segment.get(start..).ok_or_else(invalid)?;
+        let end = name.iter().position(|&byte| byte == 0).ok_or_else(invalid)?;
+        let text = String::from_utf8(name[..end].to_vec()).map_err(|_| invalid())?;
+        Ok((text, start + end + 1))
+    };
+    let modules = word(INDEX_PROVIDED_MODULES_OFFSET as usize).ok_or_else(invalid)?;
+    if magic == Some(INDEX_MAGIC_V1) {
+        if modules != 0 {
+            return Err(invalid());
+        }
+    } else {
+        let names_start = header + count * row;
+        let module_count = word(modules).filter(|_| modules >= names_start).ok_or_else(invalid)?;
+        let mut next = modules + 4;
+        for _ in 0..module_count {
+            let (module, after) = string_at(next)?;
+            if !loader_v2::is_provided_module(&module) {
+                return Err(invalid());
+            }
+            next = after;
+        }
+    }
+    (0..count)
+        .map(|index| string_at(word(header + index * row).ok_or_else(invalid)?).map(|(name, _)| name))
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
 }
 
 /// Whether `program` can load side modules: it imports the dynamic loader
 /// the SDK links into a program that calls `dlopen` (libc/glue/dlopen.c).
 /// Current SDK links import the process-owned loader's mapping transport
-/// (`kandelo.loader.v1`); an ABI 56 program built before it imports the
+/// (`kandelo.loader.v2`, or `kandelo.loader.v1` before table-bound
+/// executable symbols; `PROCESS_LOADER_IMPORTS`); an ABI 56 program built
+/// before it imports the
 /// host loader's `env.__wasm_dlopen*` functions. WHY both: the check must
 /// not go quiet when the loader's import changes. It did once: written
 /// against `env.__wasm_dlopen` alone, it passed every program after the
 /// process-owned loader replaced that import (slice 7 round 8).
 pub(crate) fn loads_side_modules(program: &[u8]) -> Result<bool, String> {
-    use wasm_posix_shared::program_extensions::{loader_v1, ABI56_LOADER_IMPORTS};
+    use wasm_posix_shared::program_extensions::{is_process_loader_import, ABI56_LOADER_IMPORTS};
     for payload in Parser::new(0).parse_all(program) {
         if let Payload::ImportSection(section) = payload.map_err(|error| error.to_string())? {
             for import in section.into_imports() {
                 let import = import.map_err(|error| error.to_string())?;
-                if (import.module == loader_v1::MODULE && import.name == loader_v1::IMPORT)
+                if is_process_loader_import(import.module, import.name)
                     || (import.module == "env" && ABI56_LOADER_IMPORTS.contains(&import.name))
                 {
                     return Ok(true);
@@ -133,13 +214,42 @@ pub(crate) fn loads_side_modules(program: &[u8]) -> Result<bool, String> {
     Ok(false)
 }
 
-/// `xtask side-module-imports <module> -o <list>`
+const USAGE: &str = "usage: xtask side-module-imports <side-module> -o <list>\n       \
+    xtask side-module-imports --missing <program> <side-module>...";
+
+/// What `modules` (side modules) need that `program` does not provide, in
+/// byte order: the union of their `program_symbols`, less what
+/// `missing_exports` finds among the program's exports and index rows.
+pub(crate) fn missing_for_modules(program: &[u8], modules: &[Vec<u8>]) -> Result<Vec<String>, String> {
+    let mut needed = BTreeSet::new();
+    for module in modules {
+        needed.extend(program_symbols(module)?);
+    }
+    missing_exports(program, &needed)
+}
+
+/// `xtask side-module-imports <module> -o <list>` or
+/// `xtask side-module-imports --missing <program> <side-module>...`
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
+    if let [flag, program, modules @ ..] = args {
+        if flag == "--missing" {
+            if modules.is_empty() {
+                return Err(USAGE.into());
+            }
+            let read = |path: &String| std::fs::read(path).map_err(|error| format!("read {path}: {error}"));
+            let program_bytes = read(program)?;
+            let module_bytes = modules.iter().map(read).collect::<Result<Vec<_>, _>>()?;
+            let missing = missing_for_modules(&program_bytes, &module_bytes)
+                .map_err(|error| format!("{program}: {error}"))?;
+            print!("{}", render(&missing));
+            return Ok(());
+        }
+    }
     let [module, flag, output] = args else {
-        return Err("usage: xtask side-module-imports <side-module> -o <list>".into());
+        return Err(USAGE.into());
     };
     if flag != "-o" {
-        return Err("usage: xtask side-module-imports <side-module> -o <list>".into());
+        return Err(USAGE.into());
     }
     let bytes = std::fs::read(module).map_err(|error| format!("read {module}: {error}"))?;
     let symbols = program_symbols(&bytes).map_err(|error| format!("{module}: {error}"))?;
@@ -205,7 +315,7 @@ mod tests {
     /// included) from the program.
     #[test]
     fn the_binding_rule_is_the_loaders() {
-        use loader_v1::{program_binding, BIND_DATA, BIND_DIRECT, BIND_FUNCTION_POINTER};
+        use loader_v2::{program_binding, BIND_DATA, BIND_DIRECT, BIND_FUNCTION_POINTER};
         assert_eq!(program_binding("env", "fork", true, false), None);
         assert_eq!(program_binding("env", "__wpk_fork_frame_commit", true, false), None);
         assert_eq!(program_binding("env", "__wpk_other", true, false), Some(BIND_DIRECT));
@@ -213,7 +323,10 @@ mod tests {
         assert_eq!(program_binding("GOT.func", "free", false, true), Some(BIND_FUNCTION_POINTER));
         assert_eq!(program_binding("GOT.mem", "stderr", false, true), Some(BIND_DATA));
         assert_eq!(program_binding("GOT.mem", "__dso_handle", false, true), None);
-        assert_eq!(program_binding("other", "f", true, false), None);
+        // A function from a provided import module (N-API's `napi`) binds
+        // too; the host's own `kandelo.` extensions never do.
+        assert_eq!(program_binding("napi", "napi_create_function", true, false), Some(BIND_DIRECT));
+        assert_eq!(program_binding("kandelo.loader.v2", "__kandelo_map_module_v2", true, false), None);
         assert_eq!(program_binding("env", "__kandelo_stack_overflow", true, false), None);
     }
 
@@ -254,9 +367,9 @@ mod tests {
             }
         }
         added.sort();
-        assert_eq!(added, loader_v1::PROGRAM_EXPORTS);
+        assert_eq!(added, loader_v2::PROGRAM_EXPORTS);
         let mut expected: Vec<String> =
-            loader_v1::PROGRAM_EXPORTS.iter().map(|name| name.to_string()).collect();
+            loader_v2::PROGRAM_EXPORTS.iter().map(|name| name.to_string()).collect();
         expected.push("puts".into());
         expected.sort();
         assert_eq!(program_symbols(&guarded).unwrap(), expected);
@@ -284,14 +397,115 @@ mod tests {
         assert!(!loads_side_modules(&wat::parse_str("(module)").unwrap()).unwrap());
     }
 
+    /// A program linked with `--kandelo-table-bound-dynsym` provides its
+    /// dynamic symbols through its index rows, not Wasm exports.
     #[test]
-    fn a_program_with_the_process_owned_loader_can_load() {
+    fn a_program_provides_symbols_through_its_index_rows() {
+        // KDS1, size 62, two rows: "calloc" (function slot 1) and
+        // "stderr" (data address 64).
         let program = wat::parse_str(
-            r#"(module (import "kandelo.loader.v1" "__kandelo_map_module_v1" (func)))"#,
+            r#"(module (import "kandelo.loader.v1" "__kandelo_map_module_v1" (func))
+                (memory 1)
+                (data (i32.const 0) "KDS1" "\3e\00\00\00" "\02\00\00\00" "\00\00\00\00"
+                    "\30\00\00\00" "\01\00\00\00" "\01\00\00\00\00\00\00\00"
+                    "\37\00\00\00" "\02\00\00\00" "\40\00\00\00\00\00\00\00"
+                    "calloc\00" "stderr\00"))"#,
         )
         .unwrap();
+        let needed: BTreeSet<String> = ["calloc", "free", "stderr"].map(str::to_owned).into();
+        assert_eq!(missing_exports(&program, &needed).unwrap(), ["free"]);
+    }
+
+    /// `--missing` checks several side modules against one program at
+    /// once, counting the program's index rows as provided: what
+    /// ScummVM's build checks its engine plugins with.
+    #[test]
+    fn missing_lists_what_no_export_or_row_provides_for_any_module() {
+        // KDS1, size 62, rows "calloc" (function) and "stderr" (data).
+        let program = wat::parse_str(
+            r#"(module (import "kandelo.loader.v2" "__kandelo_map_module_v2" (func))
+                (memory 1)
+                (func (export "udev_new"))
+                (data (i32.const 0) "KDS1" "\3e\00\00\00" "\02\00\00\00" "\00\00\00\00"
+                    "\30\00\00\00" "\01\00\00\00" "\01\00\00\00\00\00\00\00"
+                    "\37\00\00\00" "\02\00\00\00" "\40\00\00\00\00\00\00\00"
+                    "calloc\00" "stderr\00"))"#,
+        )
+        .unwrap();
+        let other = wat::parse_str(
+            r#"(module (@custom "dylink.0" "")
+                (import "env" "strncat" (func))
+                (import "env" "calloc" (func)))"#,
+        )
+        .unwrap();
+        let modules = [wat::parse_str(SIDE_MODULE).unwrap(), other];
+        // SIDE_MODULE needs calloc, free and stderr (udev_new it defines);
+        // the other needs strncat and calloc. Rows give calloc and stderr.
+        assert_eq!(missing_for_modules(&program, &modules).unwrap(), ["free", "strncat"]);
+        assert!(missing_for_modules(&program, &[program.clone()]).is_err());
+    }
+
+    /// A program linked with `--kandelo-provide-import-module=napi` writes
+    /// a `KDS2` index: the fourth header word locates the provided module
+    /// list. Its rows count as provided like a `KDS1` index's.
+    #[test]
+    fn a_kds2_index_lists_its_provided_import_modules() {
+        // A 16-byte header, one row (name at 32, function slot 3), the
+        // name padded to 48, then the module list: count 1 and "napi".
+        // The index is 57 bytes; `list` is the header's fourth word.
+        let index = |magic: &str, list: &str, module: &str| {
+            format!(
+                r#"(module (import "kandelo.loader.v2" "__kandelo_map_module_v2" (func))
+                    (memory 1)
+                    (data (i32.const 0) "{magic}" "\39\00\00\00" "\01\00\00\00" "{list}"
+                        "\20\00\00\00" "\01\00\00\00" "\03\00\00\00\00\00\00\00"
+                        "napi_create_fn\00\00" "\01\00\00\00" "{module}\00"))"#
+            )
+        };
+        let program = wat::parse_str(index("KDS2", r"\30\00\00\00", "napi")).unwrap();
         assert!(loads_side_modules(&program).unwrap());
-        let other = wat::parse_str(r#"(module (import "kandelo.loader.v1" "other" (func)))"#).unwrap();
-        assert!(!loads_side_modules(&other).unwrap());
+        let needed: BTreeSet<String> = ["napi_create_fn", "napi_throw_error"].map(str::to_owned).into();
+        assert_eq!(missing_exports(&program, &needed).unwrap(), ["napi_throw_error"]);
+        for malformed in [
+            // KDS1 keeps refusing a nonzero fourth word.
+            index("KDS1", r"\30\00\00\00", "napi"),
+            // The list must lie after the rows and inside the index.
+            index("KDS2", r"\08\00\00\00", "napi"),
+            index("KDS2", r"\3c\00\00\00", "napi"),
+            // A library cannot declare the modules the loader binds itself.
+            index("KDS2", r"\30\00\00\00", r"env\00"),
+        ] {
+            let program = wat::parse_str(&malformed).unwrap();
+            assert!(missing_exports(&program, &needed).is_err(), "{malformed}");
+        }
+    }
+
+    /// A side module built with Node's stock headers imports N-API from
+    /// `napi`; the program (node) must provide those symbols too.
+    #[test]
+    fn a_side_module_needs_its_provided_module_functions() {
+        let side_module = wat::parse_str(
+            r#"(module
+                (@custom "dylink.0" "")
+                (import "env" "memory" (memory 1))
+                (import "env" "strlen" (func (param i32) (result i32)))
+                (import "napi" "napi_create_function" (func (param i32 i32 i32 i32 i32 i32) (result i32)))
+                (import "kandelo.stack.v2" "__kandelo_stack_capture_v2" (func (param i32 i32 i32) (result i32))))"#,
+        )
+        .unwrap();
+        assert_eq!(program_symbols(&side_module).unwrap(), ["napi_create_function", "strlen"]);
+    }
+
+    #[test]
+    fn a_program_with_the_process_owned_loader_can_load() {
+        for (module, name) in [
+            ("kandelo.loader.v1", "__kandelo_map_module_v1"),
+            ("kandelo.loader.v2", "__kandelo_map_module_v2"),
+        ] {
+            let program = wat::parse_str(format!(r#"(module (import "{module}" "{name}" (func)))"#)).unwrap();
+            assert!(loads_side_modules(&program).unwrap(), "{module}");
+            let other = wat::parse_str(format!(r#"(module (import "{module}" "other" (func)))"#)).unwrap();
+            assert!(!loads_side_modules(&other).unwrap(), "{module}");
+        }
     }
 }

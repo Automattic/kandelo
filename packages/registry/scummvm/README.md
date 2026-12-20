@@ -24,8 +24,9 @@ which the package resolver derives from the plugin
 (`lib/scummvm/lib<engine>-shared.zip`, installed at the plugin's content
 address; `docs/shared-memory-groups.md`, "Side modules"). The plugins
 resolve their libc, libc++ and GL calls against the program, which links
-with `--export-all` and exports every plugin import (the recipe checks the
-match).
+with `--export-all` and provides every plugin import through its dynamic
+symbol index (the recipe checks the match with
+`cargo xtask side-module-imports --missing`).
 
 The static-engine build, `scummvm-static`, existed while grouped side
 modules were unsupported. It was retired in slice 7 Task 9.

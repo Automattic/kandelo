@@ -832,6 +832,11 @@ pub mod abi {
     pub const WPK_FORK_EXPORT_ABORT_END: &str = "wpk_fork_abort_end";
     pub const WPK_FORK_EXPORT_MODULE_BOOTSTRAP: &str = "wpk_fork_module_bootstrap";
     pub const WPK_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP: &str = "wpk_fork_module_thread_bootstrap";
+    /// Applies only the module's table baseline (its converted element
+    /// segments), once, as fork restore does. A fork child calls it before
+    /// re-mapping side modules, which bind executable symbols through the
+    /// executable's table slots. Optional: older artifacts lack it.
+    pub const WPK_FORK_EXPORT_MODULE_TABLE_BASELINE: &str = "wpk_fork_module_table_baseline";
     pub const WPK_FORK_EXPORT_MODULE_STATE_FINISH_RESTORE: &str =
         "wpk_fork_module_state_finish_restore";
     pub const WPK_FORK_EXPORT_MODULE_STATE_RESTORE: &str = "wpk_fork_module_state_restore";

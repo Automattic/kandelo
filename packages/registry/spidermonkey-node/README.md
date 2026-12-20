@@ -99,6 +99,8 @@ calls an overridable JavaScript method. Check that interface on engine upgrades.
 
 On Kandelo WebAssembly, the public `NODE_MODULE` macro registers a callback with the loader's declared signature and forwards arguments according to the addon initializer's type. This supports the documented one-argument legacy initializer while preserving direct registration for an exact-signature callback. Build the addon with the matching Kandelo SDK and this package's Node header.
 
+Node's headers declare every N-API function in the `napi` Wasm import module, so an addon built with them imports `napi.*`, not `env.*`. The `node` executable is linked with `-Wl,--kandelo-provide-import-module=napi`, which records `napi` in its dynamic symbol index; the loader binds an addon's `napi.*` imports only from a loaded module that declares it. See [side module mapping version 2](../../../docs/program-extensions.md#side-module-mapping-version-2).
+
 Private field reads keep SpiderMonkey's receiver checks. The Node realm error
 reporter uses the declared field name to format invalid receiver errors.
 

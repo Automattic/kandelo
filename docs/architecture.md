@@ -1190,7 +1190,7 @@ Compiled into every user program. Three main files:
 |------|---------|
 | `channel_syscall.c` | Channel-based syscall dispatcher. Writes syscall number + args to SharedArrayBuffer, notifies kernel via `Atomics.store` + `Atomics.notify`, waits for response via `Atomics.wait`. Also handles fork (`wasm-fork-instrument` save/restore), clone (thread setup), exec, and signal delivery. |
 | `compiler_rt.c` | Compiler runtime: soft-float (`__floatditf`, `__fixunstfdi`, etc.) and 64-bit builtins needed by musl on wasm32. |
-| `dlopen.c` | Dynamic loading glue for `dlopen`/`dlsym` via host. |
+| `dlopen.c` | Process-owned `dlopen`/`dlsym`: handles, scopes and symbol binding in libc; the host maps the selected module through `kandelo.loader.v2`. |
 
 ## Syscall Channel Protocol
 
@@ -1920,6 +1920,22 @@ export-info flag that marks a thread-local export is LLVM's
 (below). C++ exceptions and longjmp use one
 canonical pointer-width tag identity across the main image and all side
 modules; a main-exported tag wins over the host-created fallback.
+
+Current libc owns dynamic loading in the process
+([side module mapping version 2](program-extensions.md#side-module-mapping-version-2)).
+It reads each module's import rows and dynamic symbol index through the
+loader's Inspect action, chooses a provider for every row (the executable,
+then `RTLD_GLOBAL` modules, then the module's own dependency scope) and hands
+the host a binding vector to Map. The host binds a row the executable
+provides to the function in the table slot its index row names; it never
+looks an executable symbol up by Wasm export name, and the symbols
+`-rdynamic` or `--export-all` selects are not Wasm exports. A row from an import module other than `env` and
+`GOT.*`, such as N-API's `napi`, binds only from a module whose index
+declares that it provides that import module. Advance runs each initializer
+as an ordinary Wasm call from libc, so the property below holds for this
+path too. The host still serves loader version 1 (export binding) for
+programs built with it, and the ABI-56 host loader described next for
+artifacts that import it.
 
 ABI 43 libc drives dynamic initialization as a non-reentrant transaction.
 `__wasm_dlopen_prepare` validates and owns a private transaction without

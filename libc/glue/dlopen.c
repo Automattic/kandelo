@@ -13,8 +13,11 @@
 #include "kandelo-loader-wire.h"
 #include "loader-internal.h"
 
-__attribute__((import_module("kandelo.loader.v1"), import_name("__kandelo_map_module_v1")))
-extern int __kandelo_map_module_v1(uintptr_t *, uint32_t, int);
+/* Loader v2 (docs/program-extensions.md): the host binds an import the
+ * executable provides through the row's table slot, and Inspect rows name
+ * their import module. */
+__attribute__((import_module("kandelo.loader.v2"), import_name("__kandelo_map_module_v2")))
+extern int __kandelo_map_module_v2(uintptr_t *, uint32_t, int);
 extern void __wasm_posix_signal_checkpoint(void);
 extern void __cxa_finalize(void *);
 
@@ -160,7 +163,7 @@ static int collect_modules(void)
         dead->state = FINALIZING;
         if (dead->memory_base) __cxa_finalize((void *)(uintptr_t)dead->memory_base);
         uintptr_t packet[] = {(uintptr_t)dead, 0, 0, 0};
-        if (__kandelo_map_module_v1(packet, sizeof(packet), KANDELO_LOADER_RETIRE) < 0) {
+        if (__kandelo_map_module_v2(packet, sizeof(packet), KANDELO_LOADER_RETIRE) < 0) {
             __kandelo_loader_set_error("cannot retire side module: ", dead->path);
             return -1;
         }
@@ -169,10 +172,18 @@ static int collect_modules(void)
     }
 }
 
-static int find_module_symbol(const struct guest_module *module, const char *name,
-                              uintptr_t *address, uint32_t *kind,
+/* `import_module` is null for an `env` or GOT row. A row from any other
+ * import module resolves only in a library whose index declares that
+ * module (KDS2, --kandelo-provide-import-module). */
+static int find_module_symbol(const struct guest_module *module, const char *import_module,
+                              const char *name, uintptr_t *address, uint32_t *kind,
                               const char **definition)
 {
+    if (import_module) {
+        int provides = __kandelo_loader_index_provides(module->index, module->index_size,
+                                                       import_module);
+        if (provides != 1) return provides;
+    }
     int found = __kandelo_loader_find_symbol(module->index, module->index_size, name,
                             address, kind, definition);
     /* A thread-local symbol's offset stays relative to the thread's block;
@@ -188,6 +199,7 @@ static int find_module_symbol(const struct guest_module *module, const char *nam
 /* POSIX handle lookup walks the named object and its dependency closure in
  * breadth-first order. Deduplicate a dependency reached by several routes. */
 static int find_in_scope(struct guest_module *const *roots, size_t root_count,
+                         const char *import_module,
                          const char *name, uintptr_t *address, uint32_t *kind,
                          const char **definition,
                          struct guest_module **provider)
@@ -206,7 +218,7 @@ static int find_in_scope(struct guest_module *const *roots, size_t root_count,
         }
         if (read_index == end) break;
         struct guest_module *module = queue[read_index++];
-        found = find_module_symbol(module, name, address, kind, definition);
+        found = find_module_symbol(module, import_module, name, address, kind, definition);
         if (found) {
             *provider = module;
             break;
@@ -218,14 +230,15 @@ static int find_in_scope(struct guest_module *const *roots, size_t root_count,
     return found;
 }
 
-static int find_side_global_symbol(const char *name, uintptr_t *address, uint32_t *kind,
+static int find_side_global_symbol(const char *import_module, const char *name,
+                              uintptr_t *address, uint32_t *kind,
                               const char **definition,
                               struct guest_module **provider)
 {
     int found;
     for (struct guest_module *module = modules; module; module = module->next) {
         if (module->state == ACTIVE && module->global) {
-            found = find_module_symbol(module, name, address, kind, definition);
+            found = find_module_symbol(module, import_module, name, address, kind, definition);
             if (found) {
                 *provider = module;
                 return found;
@@ -293,6 +306,29 @@ static const char *read_name(const unsigned char *data, size_t end, size_t *offs
     return name;
 }
 
+/* "unresolved side module binding: [<module>.]<name>: <path>". A row
+ * from a provided import module is qualified, so dlerror says which module
+ * had no provider, and every message ends with the library that needed the
+ * binding, as dlerror does for any other load failure (set_refusal). */
+static void set_unresolved(const char *path, const char *import_module, const char *name)
+{
+    char qualified[sizeof(__kandelo_loader_error.text)];
+    size_t length = 0;
+    const char *parts[] = {import_module, import_module ? "." : 0, name, path ? ": " : 0, path};
+    for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); ++i) {
+        if (!parts[i]) continue;
+        size_t count = strnlen(parts[i], sizeof(qualified) - 1 - length);
+        memcpy(qualified + length, parts[i], count);
+        length += count;
+    }
+    qualified[length] = 0;
+    __kandelo_loader_set_error("unresolved side module binding: ", qualified);
+}
+
+/* Each Inspect row is the binding kind, the import module and the name.
+ * `env` and GOT rows search the executable, then RTLD_GLOBAL modules, then
+ * the module's own scope. A row from another module searches the same
+ * order among libraries whose index declares that module. */
 static int bind_imports(struct guest_module *module, const unsigned char *metadata,
                         size_t end, size_t imports)
 {
@@ -304,27 +340,35 @@ static int bind_imports(struct guest_module *module, const unsigned char *metada
         if (!read_word(metadata, end, &imports, &binding_kind)) return 0;
         int weak = binding_kind & KANDELO_LOADER_BIND_WEAK;
         binding_kind &= ~KANDELO_LOADER_BIND_WEAK;
-        const char *name = read_name(metadata, end, &imports);
+        const char *import_module = read_name(metadata, end, &imports);
+        const char *name = import_module ? read_name(metadata, end, &imports) : 0;
         if (!name || binding_kind < KANDELO_LOADER_BIND_DIRECT ||
             binding_kind > KANDELO_LOADER_BIND_DATA) return 0;
-        int found = __kandelo_loader_find_executable_symbol(name, &address, &kind, &definition);
+        if (!strcmp(import_module, "env") || !strncmp(import_module, "GOT.", 4)) {
+            import_module = 0;
+        } else if (binding_kind != KANDELO_LOADER_BIND_DIRECT) {
+            return 0;
+        }
+        int found = import_module ? __kandelo_loader_executable_provides(import_module) : 1;
+        if (found == 1)
+            found = __kandelo_loader_find_executable_symbol(name, &address, &kind, &definition);
         if (found == 0)
-            found = find_side_global_symbol(name, &address, &kind, &definition, &provider);
+            found = find_side_global_symbol(import_module, name, &address, &kind, &definition,
+                                            &provider);
         /* The local scope starts at the side module itself. wasm-ld can
          * emit an import alongside a definition of an interposable symbol.
          * Direct and GOT bindings must choose the same provider. */
         if (found == 0) {
-            found = __kandelo_loader_find_symbol(module->index, module->index_size,
-                                                name, &address, &kind, &definition);
+            found = find_module_symbol(module, import_module, name, &address, &kind, &definition);
             if (found == 1) provider = module;
         }
         if (found == 0)
-            found = find_in_scope(module->dependencies, module->dependency_count,
+            found = find_in_scope(module->dependencies, module->dependency_count, import_module,
                                   name, &address, &kind, &definition, &provider);
         if (found == 0 && weak) continue;
         if (found != 1 || kind != (binding_kind == KANDELO_LOADER_BIND_DATA ? 2u : 1u) ||
             (kind == 1 && !address && provider != module)) {
-            __kandelo_loader_set_error("unresolved side module binding: ", name);
+            set_unresolved(module->path, import_module, name);
             return 0;
         }
         module->bindings[i] = (struct guest_binding){address, definition, provider};
@@ -349,7 +393,7 @@ static void set_refusal(const char *generic, const char *path)
 {
     char reason[sizeof(__kandelo_loader_error.text)];
     uintptr_t packet[] = {(uintptr_t)reason, sizeof(reason), 0, 0};
-    int length = __kandelo_map_module_v1(packet, sizeof(packet), KANDELO_LOADER_REASON);
+    int length = __kandelo_map_module_v2(packet, sizeof(packet), KANDELO_LOADER_REASON);
     if (length > 0 && (size_t)length < sizeof(reason)) {
         reason[length] = 0;
         if (strstr(reason, path)) {
@@ -421,11 +465,11 @@ static struct guest_module *load_side(const char *path)
     fd = -1;
 
     uintptr_t packet[] = {(uintptr_t)bytes, byte_count, (uintptr_t)metadata, metadata_limit};
-    int size = __kandelo_map_module_v1(packet, sizeof(packet), KANDELO_LOADER_INSPECT);
+    int size = __kandelo_map_module_v2(packet, sizeof(packet), KANDELO_LOADER_INSPECT);
     if (size == -ENOEXEC) {
         __kandelo_loader_set_error(sizeof(uintptr_t) == 8
-            ? "rebuild as a wasm64 Kandelo loader v1 side module: "
-            : "rebuild as a wasm32 Kandelo loader v1 side module: ", path);
+            ? "rebuild as a wasm64 Kandelo side module: "
+            : "rebuild as a wasm32 Kandelo side module: ", path);
         goto fail;
     }
     if (size == -EOPNOTSUPP) {
@@ -483,7 +527,7 @@ static struct guest_module *load_side(const char *path)
     module->generation = ++generation;
     packet[2] = (uintptr_t)module;
     packet[3] = table_high_water;
-    int transaction = __kandelo_map_module_v1(packet, sizeof(packet), KANDELO_LOADER_MAP);
+    int transaction = __kandelo_map_module_v2(packet, sizeof(packet), KANDELO_LOADER_MAP);
     if (transaction <= 0) {
         set_refusal("side module mapping failed: ", path);
         goto fail;
@@ -494,7 +538,7 @@ static struct guest_module *load_side(const char *path)
     metadata = 0;
     packet[0] = transaction;
     for (;;) {
-        int entry = __kandelo_map_module_v1(packet, sizeof(packet), KANDELO_LOADER_ADVANCE);
+        int entry = __kandelo_map_module_v2(packet, sizeof(packet), KANDELO_LOADER_ADVANCE);
         if (packet[3] > table_high_water) table_high_water = packet[3];
         __wasm_posix_signal_checkpoint();
         if (entry < 0) {
@@ -632,7 +676,7 @@ static void *thread_local_address(struct guest_module *module, uintptr_t offset,
                                   const char *name)
 {
     uintptr_t packet[] = {(uintptr_t)module, 0, 0, 0};
-    if (__kandelo_map_module_v1(packet, sizeof(packet), KANDELO_LOADER_TLS_BASE) < 0 ||
+    if (__kandelo_map_module_v2(packet, sizeof(packet), KANDELO_LOADER_TLS_BASE) < 0 ||
         !packet[1] || offset > UINTPTR_MAX - packet[1]) {
         __kandelo_loader_set_error("no thread-local block for symbol: ", name);
         return 0;
@@ -654,7 +698,7 @@ static void *lookup_side(void *handle, int global_scope, const char *name)
     struct guest_module *provider = 0;
     int found;
     if (global_scope) {
-        found = find_side_global_symbol(name, &address, &kind, 0, &provider);
+        found = find_side_global_symbol(0, name, &address, &kind, 0, &provider);
     } else {
         struct guest_module *module = resolve_handle(handle);
         if (!module) {
@@ -662,10 +706,10 @@ static void *lookup_side(void *handle, int global_scope, const char *name)
             __kandelo_loader_set_error("invalid dynamic loader handle", 0);
             return 0;
         }
-        found = find_module_symbol(module, name, &address, &kind, 0);
+        found = find_module_symbol(module, 0, name, &address, &kind, 0);
         if (found) provider = module;
         if (found == 0)
-            found = find_in_scope(module->dependencies, module->dependency_count,
+            found = find_in_scope(module->dependencies, module->dependency_count, 0,
                                   name, &address, &kind, 0, &provider);
     }
     void *result = 0;

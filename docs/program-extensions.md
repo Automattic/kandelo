@@ -726,7 +726,7 @@ are defined.
 | TLS base (6) | Guest mapping record and three words; the second receives the base | Zero, or `-ENOENT` when the calling thread has no block for the module |
 
 A negative result is a negated errno. `ENOEXEC` means the module is
-not a loader v1 side module for the program's pointer width.
+not a Kandelo side module for the program's pointer width.
 `EOPNOTSUPP` means the program cannot map modules: it can start threads
 but lacks the instrumenter's table barriers
 ([fork instrumentation](fork-instrumentation.md#fork-sinks-and-compiler-facts)).
@@ -764,6 +764,70 @@ The extension preserves the base program ABI. The runtime still
 recognizes artifacts using the ABI-56 host loader imports. SDK links
 refuse those imports in new executables. Artifacts may declare one
 loader interface. The host rejects mixed interfaces before execution.
+
+New links use [version 2](#side-module-mapping-version-2); the SDK
+linker allowance no longer offers version 1. The host keeps serving
+version 1 for programs already built with it. **Removal condition:**
+remove version 1 once no supported package artifact imports
+`kandelo.loader.v1`.
+
+## Side module mapping version 2
+
+An executable that can open a named side module declares
+`kandelo.loader.v2.__kandelo_map_module_v2`. It has version 1's
+signature, actions 1 to 6, request words, results and errors. Three
+things differ.
+
+**Executable symbols come from the dynamic symbol index only.** The SDK
+links every loader-capable executable with
+`--kandelo-table-bound-dynsym`, so the symbols `-rdynamic` selects have
+rows in the program's dynamic symbol index (table slot or address) and
+no Wasm exports. The host binds a side module import that the
+executable provides to the function in that row's table slot. It never
+looks an executable symbol up by export name. Version 1 binds by export
+name, including in a fork child, so its programs keep their exports.
+
+**Inspect rows name their import module.** A version 1 row is the
+binding kind (`u32`), then the name (`u32` length plus one, bytes,
+NUL). A version 2 row is the kind, the import module in the same
+length-prefixed form, then the name. Rows cover `env` functions,
+`GOT.func` and `GOT.mem` as in version 1, plus function imports from any
+module that is neither `env`, `GOT.*` nor a `kandelo.*` extension; the
+host supplies the extension modules itself. Those provided-module rows
+always bind directly (`loader_v2::program_binding`).
+
+**Libraries can declare the import modules they provide.** The dynamic
+symbol index (custom section `kandelo.dynsym.v1`, and the copy the
+executable's lookup object reads) has two formats. Both have a 16-byte
+header (magic, total byte size, row count, fourth word) and 16-byte
+rows. In `KDS1` the fourth word is zero. In `KDS2` it is the byte
+offset, inside the index and after the rows, of a provided-module list:
+a `u32` count, then that many NUL-terminated names. Each name is an
+import module that is neither `env`, `GOT.*` nor `kandelo.*`. wasm-ld
+writes `KDS2` only for a link given
+`--kandelo-provide-import-module=<name>`, and refuses that flag on a
+link that writes no index. Every other link writes `KDS1`, which a
+version 1 libc still reads. `loader_v2::INDEX_*` holds the layout
+constants; libc reads them from the generated
+`libc/glue/kandelo-loader-wire.h`.
+
+Libc resolves an `env` row as before: the executable, then
+`RTLD_GLOBAL` modules, then the module's own dependency scope. A row
+from another module `M` is searched in the same order, but libc only
+considers modules whose index lists `M`. An unresolved strong row fails
+`dlopen()` with `unresolved side module binding: M.name: <library>`,
+where `<library>` is the path of the module that needed it. `dlsym()`
+ignores provided-module lists.
+
+N-API is the first provided module. Node's headers declare N-API
+functions in the `napi` import module, and the `spidermonkey-node`
+executable links with `--kandelo-provide-import-module=napi`, so an
+addon built with stock headers by node-gyp loads unchanged.
+
+A program imports exactly one loader version. Native admission and the
+host refuse an artifact that imports both versions, or either with the
+ABI-56 host loader imports. The host answers `-EINVAL` to a request
+through the version the program did not import.
 
 ## Stat cache version 1
 

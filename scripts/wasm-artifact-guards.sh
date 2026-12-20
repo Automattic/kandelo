@@ -921,13 +921,16 @@ wasm_imports_kernel_fork() {
 }
 
 # Return 0 when a main program imports the module mapper libc's dlopen uses
-# (`kandelo.loader.v1.__kandelo_map_module_v1`), so it can map modules.
+# (`kandelo.loader.v2.__kandelo_map_module_v2`, or v1's
+# `kandelo.loader.v1.__kandelo_map_module_v1` in programs built before
+# table-bound executable symbols), so it can map modules. The names are
+# `PROCESS_LOADER_IMPORTS` in crates/program-abi.
 wasm_imports_module_mapper() {
     local path="${1:-}"
     wasm_is_binary "$path" || return 1
     if command -v wasm-objdump >/dev/null 2>&1; then
         _wasm_stream_awk '
-            /<- kandelo\.loader\.v1\.__kandelo_map_module_v1$/ { found = 1 }
+            /<- kandelo\.loader\.v[12]\.__kandelo_map_module_v[12]$/ { found = 1 }
             END { exit(found ? 0 : 1) }
         ' wasm-objdump -x -j Import "$path"
         return
@@ -935,7 +938,7 @@ wasm_imports_module_mapper() {
     # Without a decoder an unrelated string can match. Treat a match as
     # present: instrumenting a program that cannot map modules only costs
     # its table barriers.
-    grep -a -q '__kandelo_map_module_v1' "$path" 2>/dev/null
+    grep -a -q -E '__kandelo_map_module_v[12]' "$path" 2>/dev/null
 }
 
 # Return 0 only for the `env.fork` import used by a dynamically linked Wasm
