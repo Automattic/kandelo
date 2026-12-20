@@ -799,20 +799,11 @@ mod tests {
             other => panic!("expected Regular for bin/mandoc, got {other:?}"),
         }
 
-        let man_conf = find_entry(&entries, "etc/man.conf");
-        assert_eq!(
-            man_conf.method, METHOD_ZSTD,
-            "etc/man.conf should be a Zstandard member",
+        // The shell image installs /etc/man.conf (docs/filesystem-layout.md);
+        // the man archive carries only the mandoc programs.
+        assert!(
+            entries.iter().all(|e| !e.name.starts_with(b"etc/")),
+            "man.zip must not carry /etc files; the shell image owns /etc/man.conf",
         );
-        let (path_out, node) = derive_entry(&data, man_conf).expect("etc/man.conf should classify");
-        assert_eq!(path_out, b"etc/man.conf".to_vec());
-        match node {
-            ZipNode::Regular { bytes, .. } => assert_eq!(
-                bytes.len(),
-                man_conf.uncompressed_size as usize,
-                "decoded length must match the central directory's uncompressed_size",
-            ),
-            other => panic!("expected Regular for etc/man.conf, got {other:?}"),
-        }
     }
 }
