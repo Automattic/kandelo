@@ -87,3 +87,11 @@ every engine.
 
 Re-recording a replay invalidates its images on every engine; review them
 again.
+
+A browser upgrade can change an engine's frames without any change to the
+replay. Playwright 1.66's Firefox 162 draws WebGL on macOS through ANGLE's
+Metal backend, where Firefox 159 used the system OpenGL driver ("Apple M1"
+as its renderer); modeset's fluid simulation amplifies the difference far
+past the comparison's bounds. When a replay fails after an upgrade, write
+the new engine's frame for review as above and replace the image; do not
+widen the bounds.
