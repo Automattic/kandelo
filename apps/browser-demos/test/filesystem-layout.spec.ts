@@ -61,12 +61,16 @@ test("the main shell uses FHS command paths and preserves the correct state acro
   const saved = await currentComputerMetadata(page);
   expect(saved.retention).toBe("saved");
   await expect(page.locator(".xterm-rows").first()).toContainText(/maker@[^:\s]+:[^\r\n]*\$ ?/, { timeout: 120_000 });
+  // mandoc's `man -w` lists every page that names the command, so it also
+  // lists bash's builtins(1), whose NAME line names `kill`. The page `man
+  // kill` shows must still be the standalone command's kill(1).
   await runTerminalCommand(page,
     "ok=1; for path in /bin/*; do name=${path##*/}; [[ ! -e /usr/bin/$name ]] || ok=0; done; " +
     "[[ $(type -P bash) == /bin/bash && $(type -P grep) == /bin/grep && " +
     "$(type -P make) == /usr/bin/make && $(type -P git) == /usr/bin/git && " +
     "$(type -P dmesg) == /bin/dmesg && $(type -P kill) == /bin/kill && $ok == 1 ]] && " +
-    '/bin/kill -0 "$$" && [[ $(man -w kill) == /usr/share/man/man1/kill.1 ]] && ' +
+    '/bin/kill -0 "$$" && man -w kill | grep -qx /usr/share/man/man1/kill.1 && ' +
+    '[[ $(man kill) == "$(mandoc /usr/share/man/man1/kill.1)" ]] && ' +
     "printf 'FHS_COMMAND_PATHS_OK\\n'", "FHS_COMMAND_PATHS_OK");
 
   const marker = `fhs-${Date.now()}`;
