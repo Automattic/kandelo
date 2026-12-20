@@ -27,9 +27,10 @@ pub fn compile_flags(arch: WasmArch) -> Vec<String> {
             "-mllvm",
             "-wasm-use-legacy-eh=false",
             "-fno-trapping-math",
-            // An upstream -Werror build still gets a diagnostic for this cast.
-            "-Wcast-function-type-strict",
-            "-Wno-error=cast-function-type-strict",
+            // The SDK's compiler plugin warns about function-pointer casts
+            // after which a call traps (docs/sdk-guide.md, "Function-pointer
+            // casts"), in this group; an upstream -Werror build still builds.
+            "-Wno-error=cast-function-type-mismatch",
         ]
         .map(String::from),
     );

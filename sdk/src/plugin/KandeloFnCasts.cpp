@@ -50,16 +50,27 @@
 #include "clang/AST/Expr.h"
 #include "clang/AST/Mangle.h"
 #include "clang/AST/RecursiveASTVisitor.h"
+#include "clang/Basic/DiagnosticCategories.h"
+#include "clang/CodeGen/CGFunctionInfo.h"
+#include "clang/CodeGen/CodeGenABITypes.h"
+#include "clang/CodeGen/ModuleBuilder.h"
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Frontend/FrontendPluginRegistry.h"
 #ifdef KANDELO_CALLTYPES_STATIC
 #include "llvm/Passes/PassBuilder.h"
 #endif
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallString.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/Demangle/Demangle.h"
+#include "llvm/IR/DataLayout.h"
+#include "llvm/IR/DerivedTypes.h"
+#include "llvm/IR/LLVMContext.h"
+#include "llvm/IR/Module.h"
 #include "llvm/Support/raw_ostream.h"
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 
@@ -930,6 +941,235 @@ private:
   }
 };
 
+// Warns about an explicit function-pointer cast after which a call traps.
+// A WebAssembly call through a function pointer (call_indirect) traps when
+// the called function's Wasm signature, the number and value types of its
+// parameters and results, is not the one the call site expects. Clang's
+// -Wcast-function-type-strict compares C types, and C types that differ
+// often lower to the same signature: every pointer is one i32 on wasm32, so
+// `void (*)(X509 *)` and `void (*)(void *)` call the same way. It also
+// warns on `void (*)(void)`, which C programs use as a generic function
+// pointer type that they cast back before calling. In OpenSSL's build those
+// two account for all of about 686,000 warnings, and none could trap.
+//
+// This check compares the signatures clang itself gives the two function
+// types for this target (its CodeGen ABI lowering, so struct, varargs and
+// 64-bit arguments lower as they do in the object file). It warns when the
+// cast names a function, even through other casts (a handler that takes
+// nothing, registered where it is called with arguments), and when it
+// converts between two non-generic function-pointer types whose signatures
+// differ. A cast to or from
+// `void (*)(void)` or an unprototyped type stores a function generically;
+// whether the program later casts it back to the right type is beyond a
+// single cast, except for a generic parameter (checkPassedFunctions).
+//
+// The warning belongs to clang's -Wcast-function-type-mismatch group, so
+// `-Wno-cast-function-type-mismatch` and `-Werror=...` control it as usual.
+struct WasmCastDiags {
+  unsigned NamedFn, Converted, PassedFn, CastHere;
+
+  // Registers the warnings, then applies the command line's warning options
+  // again. WHY: clang applies -W options when it creates the diagnostics
+  // engine, before plugins exist, so -Wno-error=cast-function-type-mismatch
+  // (which the SDK passes) and -Werror=... would not reach a warning
+  // registered later. This runs before parsing, so `#pragma clang
+  // diagnostic` still applies on top.
+  static WasmCastDiags create(CompilerInstance &CI) {
+    DiagnosticsEngine &Diags = CI.getDiagnostics();
+    using Desc = DiagnosticIDs::CustomDiagDesc;
+    auto id = [&](const char *Text) {
+      return Diags.getDiagnosticIDs()->getCustomDiagID(Desc(diag::Severity::Warning, Text, DiagnosticIDs::CLASS_WARNING,
+                                                            false, false, diag::Group::CastFunctionTypeMismatch));
+    };
+    WasmCastDiags D{
+        id("calling %1 through %0 traps on WebAssembly: %1 has signature %2, but the call uses %3"),
+        id("calling a function of type %0 through %1 traps on WebAssembly: it has signature %2, but the call "
+           "uses %3"),
+        id("calling %0 through %2 traps on WebAssembly: %1 calls this parameter as %2, but %0 has signature %3 and "
+           "the call uses %4"),
+        Diags.getCustomDiagID(DiagnosticsEngine::Note, "the parameter is called as %0 here"),
+    };
+    ProcessWarningOptions(Diags, CI.getDiagnosticOpts(), CI.getVirtualFileSystem(), /*ReportDiags=*/false);
+    return D;
+  }
+};
+
+class WasmSignatureCasts : public RecursiveASTVisitor<WasmSignatureCasts> {
+public:
+  WasmSignatureCasts(const CompilerInstance &CI, ASTContext &C, const WasmCastDiags &IDs)
+      : Ctx(C), Diags(C.getDiagnostics()), Gen(CreateLLVMCodeGen(CI, "kandelo-wasm-signatures", LLVM)),
+        NamedFn(IDs.NamedFn), Converted(IDs.Converted), PassedFn(IDs.PassedFn), CastHere(IDs.CastHere) {
+    Gen->Initialize(C);
+  }
+
+  bool VisitExplicitCastExpr(ExplicitCastExpr *E) {
+    const FunctionProtoType *To = callable(E->getType());
+    if (!To || isGeneric(To)) return true;
+    std::optional<std::string> Call = signature(To);
+    if (!Call) return true;
+    const Expr *Sub = E->getSubExpr();
+    if (const FunctionDecl *FD = designated(Sub)) {
+      // The function itself: its declared type is the one it is called by.
+      const auto *Own = FD->getType()->getAs<FunctionProtoType>();
+      std::optional<std::string> Has = Own ? signature(Own) : std::nullopt;
+      if (Has && *Has != *Call) Diags.Report(E->getBeginLoc(), NamedFn) << E->getType() << FD << *Has << *Call;
+      return true;
+    }
+    const FunctionProtoType *From = callable(Sub->getType());
+    if (!From) return true;
+    if (isGeneric(From)) {
+      if (const auto *D = dyn_cast<DeclRefExpr>(Sub->IgnoreParenImpCasts()))
+        if (const auto *P = dyn_cast<ParmVarDecl>(D->getDecl())) ParamCasts[P].push_back(E);
+      return true;
+    }
+    std::optional<std::string> Has = signature(From);
+    if (Has && *Has != *Call) Diags.Report(E->getBeginLoc(), Converted) << Sub->getType() << E->getType() << *Has << *Call;
+    return true;
+  }
+
+  // Records the functions this file passes to each parameter.
+  bool VisitCallExpr(CallExpr *E) {
+    const FunctionDecl *Callee = E->getDirectCallee();
+    if (!Callee) return true;
+    for (unsigned i = 0; i < E->getNumArgs() && i < Callee->getNumParams(); ++i)
+      if (const FunctionDecl *FD = designated(E->getArg(i)))
+        Passed[{Callee->getCanonicalDecl(), i}].push_back({E->getArg(i), FD});
+    return true;
+  }
+
+  // A generic parameter cast to one function type before every call holds
+  // functions of that type: SDL2's test harness takes its timeout handler as
+  // `void (*)(void)` and registers it as an `SDL_TimerCallback`, which is
+  // called with two arguments. A function this file passes there must have
+  // that type's signature. A parameter cast to several types, as libffi's
+  // dispatch casts its `void (*)(void)` by a runtime signature, is not
+  // judged.
+  void checkPassedFunctions() {
+    for (const auto &[P, Casts] : ParamCasts) {
+      QualType To = Casts.front()->getType().getCanonicalType();
+      if (llvm::any_of(Casts, [&](const ExplicitCastExpr *C) { return C->getType().getCanonicalType() != To; }))
+        continue;
+      const auto *Fn = dyn_cast<FunctionDecl>(P->getDeclContext());
+      auto It = Fn ? Passed.find({Fn->getCanonicalDecl(), P->getFunctionScopeIndex()}) : Passed.end();
+      if (It == Passed.end()) continue;
+      std::optional<std::string> Call = signature(callable(To));
+      if (!Call) continue;
+      for (const auto &[Arg, FD] : It->second) {
+        const auto *Own = FD->getType()->getAs<FunctionProtoType>();
+        std::optional<std::string> Has = Own ? signature(Own) : std::nullopt;
+        if (!Has || *Has == *Call) continue;
+        Diags.Report(Arg->getBeginLoc(), PassedFn) << FD << Fn << Casts.front()->getType() << *Has << *Call;
+        Diags.Report(Casts.front()->getBeginLoc(), CastHere) << Casts.front()->getType();
+      }
+    }
+  }
+
+private:
+  ASTContext &Ctx;
+  DiagnosticsEngine &Diags;
+  llvm::LLVMContext LLVM;
+  std::unique_ptr<CodeGenerator> Gen;
+  unsigned NamedFn, Converted, PassedFn, CastHere;
+  std::map<const ParmVarDecl *, std::vector<const ExplicitCastExpr *>> ParamCasts;
+  std::map<std::pair<const FunctionDecl *, unsigned>, std::vector<std::pair<const Expr *, const FunctionDecl *>>>
+      Passed;
+
+  // The prototyped function type a value of type T calls, if any. Member
+  // function pointers are not Wasm table calls.
+  static const FunctionProtoType *callable(QualType T) {
+    T = T.getCanonicalType();
+    if (T->isDependentType()) return nullptr;
+    // A cast to a function reference has the function type itself.
+    if (const auto *P = T->getAs<PointerType>()) T = P->getPointeeType();
+    return T->getAs<FunctionProtoType>();
+  }
+
+  // `void (*)(void)`: the type C code stores any function pointer as.
+  static bool isGeneric(const FunctionProtoType *T) {
+    return T->getNumParams() == 0 && !T->isVariadic() && T->getReturnType()->isVoidType();
+  }
+
+  // The function E names, looking through parentheses, `&` and casts.
+  static const FunctionDecl *designated(const Expr *E) {
+    for (;;) {
+      E = E->IgnoreParenCasts();
+      const auto *U = dyn_cast<UnaryOperator>(E);
+      if (!U || U->getOpcode() != UO_AddrOf) break;
+      E = U->getSubExpr();
+    }
+    if (const auto *D = dyn_cast<DeclRefExpr>(E)) return dyn_cast<FunctionDecl>(D->getDecl());
+    if (const auto *M = dyn_cast<MemberExpr>(E)) {
+      const auto *MD = dyn_cast<CXXMethodDecl>(M->getMemberDecl());
+      return MD && MD->isStatic() ? MD : nullptr;
+    }
+    return nullptr;
+  }
+
+  // "(i32, i64) -> f64": the Wasm signature of a free function of type T,
+  // as clang lowers it for this target, or nothing if it can't be lowered
+  // here (an incomplete or dependent type).
+  std::optional<std::string> signature(const FunctionProtoType *T) {
+    if (T->isDependentType() || !lowerable(T->getReturnType(), true)) return std::nullopt;
+    for (QualType P : T->param_types())
+      if (!lowerable(P, false)) return std::nullopt;
+    CanQual<FunctionProtoType> Can = Ctx.getCanonicalType(QualType(T, 0)).getAs<FunctionProtoType>();
+    const CodeGen::CGFunctionInfo &FI = CodeGen::arrangeFreeFunctionType(Gen->CGM(), Can);
+    const llvm::DataLayout &DL = Gen->GetModule()->getDataLayout();
+    const char *Ptr = DL.getPointerSizeInBits() == 64 ? "i64" : "i32";
+    std::vector<std::string> Params, Results;
+    bool ok = true;
+    const CodeGen::ABIArgInfo &Ret = FI.getReturnInfo();
+    if (Ret.isIndirect() || Ret.isIndirectAliased()) Params.push_back(Ptr);
+    else lower(Ret, Results, DL, ok);
+    for (const CodeGen::CGFunctionInfoArgInfo &A : FI.arguments()) {
+      if (A.info.isIndirect() || A.info.isIndirectAliased()) Params.push_back(Ptr);
+      else lower(A.info, Params, DL, ok);
+    }
+    // Wasm passes the variable arguments in memory, through one pointer.
+    if (FI.isVariadic()) Params.push_back(Ptr);
+    if (!ok) return std::nullopt;
+    return "(" + llvm::join(Params, ", ") + ") -> " + (Results.empty() ? "()" : llvm::join(Results, ", "));
+  }
+
+  bool lowerable(QualType T, bool Result) const {
+    if (T->isDependentType()) return false;
+    if (T->isVoidType()) return Result;
+    return !T->isIncompleteType();
+  }
+
+  static void lower(const CodeGen::ABIArgInfo &I, std::vector<std::string> &Out, const llvm::DataLayout &DL, bool &ok) {
+    if (I.isIgnore()) return;
+    if (I.isDirect() || I.isExtend()) return values(I.getCoerceToType(), Out, DL, ok);
+    if (I.isCoerceAndExpand()) return values(I.getUnpaddedCoerceAndExpandType(), Out, DL, ok);
+    ok = false;
+  }
+
+  static void values(llvm::Type *T, std::vector<std::string> &Out, const llvm::DataLayout &DL, bool &ok) {
+    if (!T || T->isVoidTy()) return;
+    if (auto *S = dyn_cast<llvm::StructType>(T)) {
+      for (llvm::Type *E : S->elements()) values(E, Out, DL, ok);
+    } else if (auto *A = dyn_cast<llvm::ArrayType>(T)) {
+      for (uint64_t i = 0; i < A->getNumElements(); ++i) values(A->getElementType(), Out, DL, ok);
+    } else if (T->isPointerTy()) {
+      Out.push_back(DL.getPointerSizeInBits() == 64 ? "i64" : "i32");
+    } else if (T->isIntegerTy()) {
+      unsigned W = T->getIntegerBitWidth();
+      for (unsigned i = 0; i < (W + 63) / 64 && W > 32; ++i) Out.push_back("i64");
+      if (W <= 32) Out.push_back("i32");
+    } else if (T->isFloatTy()) {
+      Out.push_back("f32");
+    } else if (T->isDoubleTy()) {
+      Out.push_back("f64");
+    } else if (T->isFP128Ty()) {
+      Out.insert(Out.end(), {"i64", "i64"});
+    } else if (T->isVectorTy() && DL.getTypeSizeInBits(T) == 128) {
+      Out.push_back("v128");
+    } else {
+      ok = false;
+    }
+  }
+};
+
 // The main file's name as __FILE__ would spell it: the longest matching
 // -fmacro-prefix-map / -ffile-prefix-map entry applied. WHY: the name is
 // written into the object (M line, call-site ids), and the SDK maps build
@@ -945,7 +1185,8 @@ std::string remappedMainFile(const CompilerInstance &CI, const SourceManager &SM
 
 class Consumer : public ASTConsumer {
 public:
-  Consumer(bool Relaxed, const CompilerInstance &CI) : Relaxed(Relaxed), CI(CI) {}
+  Consumer(bool Relaxed, const CompilerInstance &CI, WasmCastDiags CastDiags)
+      : Relaxed(Relaxed), CI(CI), CastDiags(CastDiags) {}
   void HandleTranslationUnit(ASTContext &C) override {
     // One process may compile several translation units (`clang -c a.c b.c`
     // runs cc1 in-process per file): start from nothing, so a unit whose
@@ -962,11 +1203,18 @@ public:
     V.TraverseDecl(C.getTranslationUnitDecl());
     SlotVisitor SV(C);
     SV.TraverseDecl(C.getTranslationUnitDecl());
+    // Lowering types after an error could meet declarations clang rejected.
+    if (!C.getDiagnostics().hasUncompilableErrorOccurred()) {
+      WasmSignatureCasts W(CI, C, CastDiags);
+      W.TraverseDecl(C.getTranslationUnitDecl());
+      W.checkPassedFunctions();
+    }
   }
 
 private:
   bool Relaxed;
   const CompilerInstance &CI;
+  WasmCastDiags CastDiags;
 };
 
 class Action : public PluginASTAction {
@@ -980,7 +1228,8 @@ protected:
     // passes run exactly where the library's would.
     CI.getCodeGenOpts().PassBuilderCallbacks.push_back(kandeloRegisterCallTypesPasses);
 #endif
-    return std::make_unique<Consumer>(static_cast<bool>(CI.getCodeGenOpts().RelaxedAliasing), CI);
+    return std::make_unique<Consumer>(static_cast<bool>(CI.getCodeGenOpts().RelaxedAliasing), CI,
+                                      WasmCastDiags::create(CI));
   }
   bool ParseArgs(const CompilerInstance &, const std::vector<std::string> &) override { return true; }
   // Before the main action, so the facts exist when code generation runs the
