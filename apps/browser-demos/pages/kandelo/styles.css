@@ -2309,13 +2309,18 @@
   100% { transform: translateX(235%); }
 }
 
+/* The primary surface fills the workspace.
+   [RUNTIME-WORKAROUND: WEBKIT-GRID-ITEM-ABSPOS-INSERT-SHRINK] A flex
+   column, not a one-cell grid: on WebKit a flex grid item that gains an
+   absolutely positioned child (the KMS slot measured while hidden) shrank
+   to its content height inside the grid, and the KMS pane reported that
+   size to the kernel during boot. */
 .kmachine-workspace {
   flex: 1;
   min-height: 0;
   min-width: 0;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .kmachine-primary {
@@ -2690,14 +2695,6 @@
   font-family: var(--k-font-mono);
   font-size: 10.5px;
   overflow-wrap: anywhere;
-}
-
-@media (max-width: 980px) {
-  .kmachine-workspace {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr);
-    gap: 0;
-  }
 }
 
 .ktile {
