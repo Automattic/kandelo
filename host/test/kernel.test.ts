@@ -195,6 +195,7 @@ function createCapacityProbeContractHarness() {
         "kernel_handle_channel",
         "kernel_mq_drain_notification",
         "kernel_set_current_tid",
+        "kernel_trace_syscall",
       ],
       kernelExports: {
         kernel_dequeue_signal: vi.fn(() => 0),
@@ -202,6 +203,7 @@ function createCapacityProbeContractHarness() {
         kernel_handle_channel: kernelHandle,
         kernel_mq_drain_notification: mqueueProbeExport,
         kernel_set_current_tid: vi.fn(() => 0),
+        kernel_trace_syscall: () => undefined,
       },
     },
   );
