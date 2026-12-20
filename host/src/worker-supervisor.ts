@@ -36,13 +36,17 @@ export interface SupervisorPort {
 export interface WorkerSupervisorOptions {
   /**
    * [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN]
-   * End a Worker only after its terminal
-   * fence (`memory_quiescent`), which on JavaScriptCore it posts once every
-   * instance it held on a shared memory is collected
-   * (worker-quiescence.ts). Ending it sooner can destroy an instance on
-   * the kernel memory while another Worker grows that memory. The wait has
-   * no time limit; the kernel drives the Worker to its fence (exit, exec
-   * retirement, destroy) before it asks for termination.
+   * End a Worker only after its terminal fence (`memory_quiescent`), which
+   * on JavaScriptCore it posts once every instance it held on a shared
+   * memory is collected (worker-quiescence.ts). Ending it sooner can destroy
+   * an instance on the kernel memory while another Worker grows that
+   * memory. A Worker whose activation returned (its life lock was
+   * released) posts the fence after its drain, so the kernel is answered
+   * `terminated` after it. A Worker still in its activation may be running
+   * guest code that never returns (a killed compute loop): the kernel is
+   * answered at once and retires it as forced, and the Worker is ended when
+   * its fence arrives or it is gone. WebKit's `terminate()` would not stop
+   * a Wasm loop anyway.
    */
   terminateAfterFence?: boolean;
   /** Web Locks, where the engine has them (`navigator.locks`). */
@@ -53,8 +57,13 @@ interface Supervised {
   readonly id: number;
   readonly handle: WorkerHandle;
   readonly direct: SupervisedWorkerDirect | undefined;
-  /** The Worker is known to be gone: exit, error or its life lock's release. */
+  /** The Worker is known to be gone: its exit or error event. */
   gone: boolean;
+  /**
+   * The Worker can no longer run kernel code: its life lock was released.
+   * It may still be alive, draining and posting its terminal fence.
+   */
+  outOfKernel: boolean;
   /** The kernel asked to terminate it. */
   terminating: boolean;
   exited: boolean;
@@ -90,13 +99,11 @@ export function runWorkerSupervisor(
   };
 
   /**
-   * Worker `record` is gone. If it held the kernel lock, poison it before
-   * anything is forwarded, so a kernel Worker blocked acquiring the lock
-   * wakes and fails instead of waiting forever.
+   * Worker `record` can no longer run kernel code. If it held the kernel
+   * lock, poison it before anything is forwarded, so a kernel Worker
+   * blocked acquiring the lock wakes and fails instead of waiting forever.
    */
-  const gone = (record: Supervised): void => {
-    record.gone = true;
-    record.fence.settle();
+  const poisonIfHolder = (record: Supervised): void => {
     if (record.direct === undefined || observer === null) return;
     if (observer.poisonIfHolder(record.direct.owner)) {
       console.error(
@@ -105,15 +112,25 @@ export function runWorkerSupervisor(
     }
   };
 
+  /** Worker `record` is gone: it will post nothing more, its fence included. */
+  const gone = (record: Supervised): void => {
+    record.gone = true;
+    record.fence.settle();
+    poisonIfHolder(record);
+  };
+
   const watchLifeLock = (record: Supervised): void => {
     const direct = record.direct;
     if (direct === undefined || options.locks === undefined) return;
     // Queued behind the Worker's own hold, so the grant comes exactly when
     // the Worker can no longer run kernel code: it ended (however it ended,
-    // with or without an event) or its process activation finished.
+    // with or without an event) or its process activation finished. Only
+    // the lock is settled here: a Worker whose activation finished is still
+    // alive and posts its terminal fence after its drain, so the grant is
+    // not proof that it is gone.
     void options.locks.request(direct.lifeLock, () => {
-      if (!record.gone) gone(record);
-      else if (observer !== null) observer.poisonIfHolder(direct.owner);
+      record.outOfKernel = true;
+      poisonIfHolder(record);
     }).catch((error: unknown) => {
       console.error(`[worker-supervisor] life lock for Worker ${direct.owner} failed`, error);
     });
@@ -132,7 +149,7 @@ export function runWorkerSupervisor(
       return;
     }
     const record: Supervised = {
-      id, handle, direct, gone: false, terminating: false, exited: false,
+      id, handle, direct, gone: false, outOfKernel: false, terminating: false, exited: false,
       fence: createWorkerQuiescence(),
     };
     workers.set(id, record);
@@ -164,13 +181,26 @@ export function runWorkerSupervisor(
     if (!record.exited) {
       // Never end a Worker inside kernel code: wait, with no time limit,
       // until it does not hold the kernel lock.
-      if (record.direct !== undefined && observer !== null && !record.gone) {
+      if (record.direct !== undefined && observer !== null && !record.gone && !record.outOfKernel) {
         await observer.waitUntilNotHeldBy(record.direct.owner);
       }
-      if (options.terminateAfterFence && !record.gone) {
-        await record.fence.promise;
+      if (options.terminateAfterFence && !record.gone && !record.fence.settled) {
+        if (record.outOfKernel) {
+          // Its activation returned: the fence follows its drain.
+          await record.fence.promise;
+        } else {
+          // Still running guest code, which may never return (a killed
+          // compute loop): answer the kernel now, end the Worker after its
+          // fence.
+          void record.fence.promise.then(() => end(record));
+          return 0;
+        }
       }
     }
+    return end(record);
+  };
+
+  const end = async (record: Supervised): Promise<number> => {
     let code = 0;
     try {
       code = await record.handle.terminate();

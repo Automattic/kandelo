@@ -398,7 +398,9 @@ Worker it owns.
   and holds it until its activation returns; it then tells the supervisor,
   which queues a request for the same lock. The grant means the Worker can
   no longer hold the kernel lock, and the supervisor runs the same poison
-  check. `<kernel>` is a random id per kernel: Web Locks are shared by every
+  check. It is not proof that the Worker has ended: after its activation
+  returns the Worker still posts its terminal fence, so termination still
+  waits for the fence or an event. `<kernel>` is a random id per kernel: Web Locks are shared by every
   kernel of an origin, or of a Node process. Node shares Web Locks across
   worker_threads; a host without Web Locks (Bun) relies on the events alone.
 
@@ -431,15 +433,20 @@ holds the lock only for one syscall's kernel code, so the wait ends; one
 that dies instead is poisoned by the death handling above, which ends the
 wait too. On WebKit the wait keeps the delivery timer of
 `WEBKIT-WORKER-WAITASYNC-LOST-WAKE` running. On JavaScriptCore the
-supervisor then also waits, with no time limit, for the Worker's terminal
-fence (`memory_quiescent`) if its activation has started
+supervisor calls `terminate()` only once the Worker's terminal fence
+(`memory_quiescent`) arrives or the Worker is gone
 (`WorkerSupervisorOptions.terminateAfterFence`). There the Worker posts the
 fence only after every instance it held on a shared memory is collected,
 so ending it cannot destroy an instance on the kernel memory while another
-Worker grows it (`JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN`). The kernel
-drives a Worker to its fence (exit, exec retirement, destroy) before it asks
-for termination; a Worker that never returns from guest code never fences,
-and WebKit's `terminate()` would not stop it either.
+Worker grows it (`JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN`). If the
+Worker's activation has returned (its life lock was released), the fence
+follows its drain and the supervisor answers the kernel after it, so the
+kernel sees an exact retirement. Otherwise the Worker may be running guest
+code that never returns (a killed compute loop): the supervisor answers at
+once, the kernel retires the process as forced, and the Worker keeps
+running until it reaches the kernel again, finds its channel retired and
+fences, or until the machine ends. WebKit's `terminate()` would not stop
+that loop either.
 
 Machine destroy asks the supervisor to end its spares (`dispose`) and waits
 for its `disposed` answer, so no spare outlives the machine. On

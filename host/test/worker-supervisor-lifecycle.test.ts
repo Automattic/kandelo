@@ -29,7 +29,7 @@ class FakeWorker implements WorkerHandle {
   }
 }
 
-function supervise(terminateAfterFence: boolean) {
+function supervise(terminateAfterFence: boolean, locks?: LockManager) {
   const worker = new FakeWorker();
   const adapter: WorkerAdapter = { createWorker: () => worker };
   const fromSupervisor: SupervisorToKernelMessage[] = [];
@@ -38,8 +38,8 @@ function supervise(terminateAfterFence: boolean) {
     postMessage: (message) => { fromSupervisor.push(message); },
     onMessage: (handler) => { toSupervisor = handler; },
   };
-  runWorkerSupervisor(port, adapter, { terminateAfterFence });
-  toSupervisor({ type: "create", id: 7, workerData: {} });
+  runWorkerSupervisor(port, adapter, { terminateAfterFence, locks });
+  toSupervisor({ type: "create", id: 7, workerData: {}, direct: { owner: 7, lifeLock: "life-7" } });
   const terminated = () => fromSupervisor.some((m) => m.type === "terminated" && m.id === 7);
   return { worker, toSupervisor, terminated };
 }
@@ -48,10 +48,20 @@ function supervise(terminateAfterFence: boolean) {
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 describe("Worker supervisor terminateAfterFence", () => {
-  it("terminates only after the Worker's terminal fence", async () => {
-    const { worker, toSupervisor, terminated } = supervise(true);
+  it("answers after the fence once the Worker's activation returned", async () => {
+    // The Worker's life lock is granted to the supervisor when the
+    // activation returns; the fence follows the Worker's drain.
+    let grant!: () => void;
+    const locks = {
+      request: (_name: string, callback: () => void) =>
+        new Promise<void>((resolve) => { grant = () => { callback(); resolve(); }; }),
+    } as unknown as LockManager;
+    const { worker, toSupervisor, terminated } = supervise(true, locks);
+    worker.emit("message", { type: "kandelo_life_lock_held" });
+    grant();
     toSupervisor({ type: "terminate", id: 7 });
     await settle();
+    expect(terminated()).toBe(false);
     expect(worker.terminated).toBe(0);
     // A reusable fence keeps the realm for another process: not terminal.
     worker.emit("message", { type: "memory_quiescent", pid: 3, reusable: true });
@@ -61,6 +71,18 @@ describe("Worker supervisor terminateAfterFence", () => {
     await settle();
     expect(worker.terminated).toBe(1);
     expect(terminated()).toBe(true);
+  });
+
+  it("answers at once for a Worker still in its activation, and ends it after its fence", async () => {
+    const { worker, toSupervisor, terminated } = supervise(true);
+    toSupervisor({ type: "terminate", id: 7 });
+    await settle();
+    // It may be running guest code that never returns.
+    expect(terminated()).toBe(true);
+    expect(worker.terminated).toBe(0);
+    worker.emit("message", { type: "memory_quiescent", pid: 3 });
+    await settle();
+    expect(worker.terminated).toBe(1);
   });
 
   it("does not wait for a fence from a Worker that already ended", async () => {

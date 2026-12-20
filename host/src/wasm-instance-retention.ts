@@ -42,6 +42,15 @@ export function noteKernelMemoryInstance(instance: WebAssembly.Instance): void {
   if (retaining) retainedInstances.add(instance);
 }
 
+/** A task boundary without setTimeout's nesting clamp (4 ms on WebKit). */
+function yieldTask(): Promise<void> {
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => { channel.port1.close(); resolve(); };
+    channel.port2.postMessage(0);
+  });
+}
+
 /** Bytes allocated per drain round to drive the collector. */
 const DRAIN_ROUND_BYTES = 4 * 1024 * 1024;
 
@@ -92,8 +101,10 @@ export async function drainRetainedInstances(
   for (let round = 1; remaining > 0; round++) {
     for (let bytes = 0; bytes < DRAIN_ROUND_BYTES; bytes += 64 * 1024) garbage.push(new ArrayBuffer(64 * 1024));
     if (garbage.length > 1024) garbage = [];
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
-    if (round % 256 === 0) onSlowRound?.(round, remaining);
+    await yieldTask();
+    // A drain normally ends within a few hundred rounds; 2048 rounds is
+    // 8 GiB allocated, so an instance is still reachable.
+    if (round % 2048 === 0) onSlowRound?.(round, remaining);
   }
   // The memories stay referenced until here, after every instance is gone.
   drainRoots = undefined;
