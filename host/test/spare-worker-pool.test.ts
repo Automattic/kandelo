@@ -111,15 +111,15 @@ describe("SpareWorkerPool", () => {
 
   it("refuses a given Worker after dispose", () => {
     const { pool } = fakePool();
-    pool.dispose();
+    void pool.dispose();
     expect(pool.give({ id: 10, fail: () => {}, discarded: false }, () => {})).toBe(false);
   });
 
-  it("terminates its spares on dispose and starts no more", () => {
+  it("ends its spares on dispose and starts no more", () => {
     const { pool, started } = fakePool();
     pool.take();
     vi.runAllTimers();
-    pool.dispose();
+    void pool.dispose();
 
     expect(started.every((worker) => worker.discarded)).toBe(true);
     expect(pool.take()).toBeUndefined();
@@ -127,10 +127,51 @@ describe("SpareWorkerPool", () => {
     expect(started).toHaveLength(2);
   });
 
+  it("resolves dispose only once every spare has ended", async () => {
+    const ends: Array<() => void> = [];
+    const failures: boolean[] = [];
+    let id = 0;
+    const pool = new SpareWorkerPool<{ id: number; fail?: () => void }>(
+      2,
+      (failed) => ({ id: ++id, fail: failed }),
+      (_worker, failed) => {
+        failures.push(failed);
+        return new Promise<void>((resolve) => ends.push(resolve));
+      },
+    );
+    pool.take();
+    vi.runAllTimers();
+    let disposed = false;
+    const disposal = pool.dispose().then(() => { disposed = true; });
+
+    expect(failures).toEqual([false, false]);
+    ends[0]();
+    await Promise.resolve();
+    expect(disposed).toBe(false);
+    ends[1]();
+    await disposal;
+    expect(disposed).toBe(true);
+  });
+
+  it("tells discard which spares already failed", () => {
+    const failures: boolean[] = [];
+    const workers: { fail: () => void }[] = [];
+    const pool = new SpareWorkerPool<{ fail: () => void }>(
+      2,
+      (failed) => { const worker = { fail: failed }; workers.push(worker); return worker; },
+      (_worker, failed) => { failures.push(failed); },
+    );
+    pool.take();
+    vi.runAllTimers();
+    workers[1].fail();
+    void pool.dispose();
+    expect(failures).toEqual([false, true]);
+  });
+
   it("cancels a scheduled refill on dispose", () => {
     const { pool, started } = fakePool();
     pool.take();
-    pool.dispose();
+    void pool.dispose();
     vi.runAllTimers();
     expect(started).toEqual([]);
   });

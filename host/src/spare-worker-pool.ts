@@ -14,6 +14,10 @@ export const SPARE_WORKERS = 2;
  * the adapter posts its init message. Terminating an unused spare therefore
  * reclaims it on every engine, including JavaScriptCore, whose
  * terminate cannot reclaim a Worker parked in Atomics.wait.
+ *
+ * `dispose` resolves once every spare has ended. A browser spare may still
+ * be loading its entry then, so its adapter ends it only after that load
+ * settles (worker-adapter-browser.ts).
  */
 export class SpareWorkerPool<W> {
   private readonly spares: { worker: W; failed: boolean }[] = [];
@@ -22,12 +26,14 @@ export class SpareWorkerPool<W> {
 
   /**
    * `start` constructs one spare and reports, through its callback, a spare
-   * that failed before any launch took it. `discard` terminates a spare.
+   * that failed before any launch took it. `discard` ends a spare; `failed`
+   * says the spare already reported a failure. Its promise settles once the
+   * spare has ended and must not reject.
    */
   constructor(
     private readonly size: number,
     private readonly start: (failed: () => void) => W,
-    private readonly discard: (worker: W) => void,
+    private readonly discard: (worker: W, failed: boolean) => void | Promise<unknown>,
   ) {}
 
   /**
@@ -53,16 +59,18 @@ export class SpareWorkerPool<W> {
     this.scheduleRefill();
     for (let spare = this.spares.shift(); spare; spare = this.spares.shift()) {
       if (!spare.failed) return spare.worker;
-      this.discard(spare.worker);
+      void this.discard(spare.worker, true);
     }
     return undefined;
   }
 
-  /** Terminate every spare and start no more. */
-  dispose(): void {
+  /** End every spare and start no more; resolves once each has ended. */
+  async dispose(): Promise<void> {
     this.disposed = true;
     clearTimeout(this.refill);
-    for (const spare of this.spares.splice(0)) this.discard(spare.worker);
+    await Promise.all(
+      this.spares.splice(0).map((spare) => this.discard(spare.worker, spare.failed)),
+    );
   }
 
   // The refill runs on a later task, after the taking launch has posted its

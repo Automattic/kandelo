@@ -1,6 +1,11 @@
 import { receiveGroupedWorkerInitialization } from "./grouped-worker-initialization";
 import { centralizedWorkerMain, centralizedThreadWorkerMain } from "./worker-main";
-import type { CentralizedWorkerInitMessage, CentralizedThreadInitMessage } from "./worker-protocol";
+import {
+  isSpareWorkerRetireMessage,
+  SPARE_WORKER_RETIRED,
+  type CentralizedWorkerInitMessage,
+  type CentralizedThreadInitMessage,
+} from "./worker-protocol";
 import { runWithProcessWorkerQuiescence } from "./worker-quiescence";
 import { isJavaScriptCoreUserAgent } from "./runtime-memory-profile";
 import { retainWasmInstancesUntilWorkerEnds } from "./wasm-instance-retention";
@@ -27,6 +32,13 @@ if (instancesOutliveThreads) retainWasmInstancesUntilWorkerEnds();
 // handler because a running guest can remain parked inside Wasm Atomics.wait.
 sw.onmessage = (e: MessageEvent) => {
   sw.onmessage = null;
+  // The adapter ends a spare no launch took (worker-adapter-browser.ts).
+  // Answering from here proves this entry finished loading.
+  if (isSpareWorkerRetireMessage(e.data)) {
+    sw.postMessage(SPARE_WORKER_RETIRED);
+    sw.close();
+    return;
+  }
   void receiveGroupedWorkerInitialization(e.data,
     () => new Promise(resolve => { sw.onmessage = event => { sw.onmessage = null; resolve(event.data); }; }),
     message => sw.postMessage(message)).then(async ({ init: initData, grouped, stopped }) => {

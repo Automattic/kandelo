@@ -1,5 +1,6 @@
 import { SPARE_WORKERS, SpareWorkerPool } from "./spare-worker-pool";
 import type { WorkerAdapter, WorkerHandle } from "./worker-adapter";
+import { isSpareWorkerRetiredMessage, SPARE_WORKER_RETIRE } from "./worker-protocol";
 
 export class BrowserWorkerAdapter implements WorkerAdapter {
   private entryUrl: string | URL;
@@ -15,7 +16,7 @@ export class BrowserWorkerAdapter implements WorkerAdapter {
         worker.onerror = failed;
         return worker;
       },
-      (worker) => worker.terminate(),
+      (worker, failed) => failed ? worker.terminate() : retireSpare(worker),
     );
   }
 
@@ -23,9 +24,12 @@ export class BrowserWorkerAdapter implements WorkerAdapter {
     return initializeBrowserWorker(this.spares.take() ?? this.constructWorker(), workerData);
   }
 
-  /** Terminate the spare Workers. Launched Workers keep their own owners. */
-  dispose(): void {
-    this.spares.dispose();
+  /**
+   * End the spare Workers; resolves once each has ended. Launched Workers
+   * keep their own owners.
+   */
+  dispose(): Promise<void> {
+    return this.spares.dispose();
   }
 
   private constructWorker(): Worker {
@@ -34,6 +38,36 @@ export class BrowserWorkerAdapter implements WorkerAdapter {
     // (docs/measurements/2026-10-28-firefox-nested-classic-worker-termination.md).
     return new Worker(this.entryUrl, { type: "module" });
   }
+}
+
+/**
+ * End a spare that no launch took, after its entry has loaded.
+ *
+ * WHY: a browser Worker fetches and evaluates its entry module graph after
+ * construction, and terminate() cancels whatever part of that load is still
+ * in flight. A launch refills the pool, so a machine destroyed soon after
+ * its last fork, exec or spawn found its new spares mid-load, and the
+ * terminate aborted their module requests (dozens per spare under Vite's
+ * unbundled development graph). The entry reads this message only from its
+ * event loop, after the load, and answers before it closes, so the
+ * terminate() that follows cancels nothing. A load failure reports an error
+ * instead. A load that never settles is bounded by the kernel Worker's own
+ * destroy, which ends this realm with its nested Workers.
+ */
+function retireSpare(worker: Worker): Promise<void> {
+  return new Promise((resolve) => {
+    const end = () => {
+      worker.onmessage = null;
+      worker.onerror = null;
+      worker.terminate();
+      resolve();
+    };
+    worker.onmessage = (event: MessageEvent) => {
+      if (isSpareWorkerRetiredMessage(event.data)) end();
+    };
+    worker.onerror = end;
+    worker.postMessage(SPARE_WORKER_RETIRE);
+  });
 }
 
 export function initializeBrowserWorker(worker: Worker, workerData: unknown): WorkerHandle {

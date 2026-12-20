@@ -73,8 +73,13 @@ describe("NodeWorkerAdapter", () => {
       expect((second as unknown as { worker: unknown }).worker).toBe(spare);
       expect(ref).toHaveBeenCalledOnce();
       await expect(waitForError(second)).resolves.toBe("Unknown worker init type: bar");
+      // dispose resolves only after every remaining spare thread has stopped.
+      const remaining = spareWorkers(adapter) as Worker[];
+      expect(remaining.length).toBeGreaterThan(0);
+      await adapter.dispose();
+      expect(remaining.every((worker) => worker.threadId === -1)).toBe(true);
     } finally {
-      adapter.dispose();
+      await adapter.dispose();
       await Promise.all(
         handles.map((handle) => handle.terminate().catch(() => undefined)),
       );
