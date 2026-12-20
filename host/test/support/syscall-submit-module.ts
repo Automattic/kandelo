@@ -1,5 +1,5 @@
 /**
- * The kernel's compiled `kandelo.syscall-submit.v1` module, for tests that
+ * The kernel's compiled `kandelo.syscall-submit` module, for tests that
  * start a process Worker (or `centralizedWorkerMain`) themselves instead of
  * through a kernel worker entry.
  *

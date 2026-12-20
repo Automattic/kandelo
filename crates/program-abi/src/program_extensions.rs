@@ -555,6 +555,50 @@ pub mod syscall_submit_v1 {
     pub const ERRORS: &[(&str, i32)] = &[("INVALID_ARGUMENT", INVALID_ARGUMENT)];
 }
 
+/// Version 1's interface, with the kernel owning SA_RESTART and the
+/// handler's signal mask.
+///
+/// Same signature and flags as version 1. A program that imports version 2
+/// ends each caught handler with `rt_sigreturn(ending, nr, a1, a2,
+/// a4_nonzero)`:
+///
+/// - `SIGRETURN_RETURNED`: the handler returned at the end of a call that
+///   did not complete with `EINTR`. The kernel restores the pre-handler
+///   signal mask.
+/// - `SIGRETURN_INTERRUPTED`: the handler returned, and the call it
+///   interrupted completed with `EINTR`. The remaining arguments describe
+///   that call: its number, first and second arguments, and whether its
+///   fourth argument was nonzero. The kernel restores the mask and returns
+///   `SIGRETURN_RESTART` when `SA_RESTART` applies to the call; the program
+///   then submits the same request again, after its own cancellation
+///   checks. A restarted `ppoll` is submitted with the time it has left.
+/// - `SIGRETURN_ABANDONED`: the handler left by longjmp, siglongjmp or an
+///   exception. The handler's mask stays in place, as when such an exit
+///   skips sigreturn on other Unix systems.
+///
+/// `SIGRETURN_V1` (zero) is version 1's rt_sigreturn, after which the
+/// program decides restart and restores the mask with `sigprocmask`. The
+/// kernel tells the two apart by this argument alone. See
+/// docs/program-extensions.md.
+pub mod syscall_submit_v2 {
+    pub const MODULE: &str = "kandelo.syscall-submit.v2";
+    pub const IMPORT: &str = "__kandelo_syscall_submit_v2";
+    pub const INVALID_ARGUMENT: i32 = super::syscall_submit_v1::INVALID_ARGUMENT;
+    pub const ERRORS: &[(&str, i32)] = &[("INVALID_ARGUMENT", INVALID_ARGUMENT)];
+    pub const SIGRETURN_V1: u32 = 0;
+    pub const SIGRETURN_RETURNED: u32 = 1;
+    pub const SIGRETURN_ABANDONED: u32 = 2;
+    pub const SIGRETURN_INTERRUPTED: u32 = 3;
+    /// `rt_sigreturn`'s result when the interrupted call runs again.
+    pub const SIGRETURN_RESTART: u32 = 1;
+    pub const WIRE: &[(&str, u32)] = &[
+        ("SIGRETURN_RETURNED", SIGRETURN_RETURNED),
+        ("SIGRETURN_ABANDONED", SIGRETURN_ABANDONED),
+        ("SIGRETURN_INTERRUPTED", SIGRETURN_INTERRUPTED),
+        ("SIGRETURN_RESTART", SIGRETURN_RESTART),
+    ];
+}
+
 /// Negotiates ordinary channel requests for process-shared POSIX objects.
 pub mod psync_v1 {
     pub const MODULE: &str = "kandelo.psync.v1";
@@ -824,6 +868,7 @@ pub const EXTENSIONS: &[(&str, &str)] = &[
     (clock_v1::MODULE, clock_v1::IMPORT),
     (memgroup_v1::MODULE, memgroup_v1::IMPORT),
     (syscall_submit_v1::MODULE, syscall_submit_v1::IMPORT),
+    (syscall_submit_v2::MODULE, syscall_submit_v2::IMPORT),
 ];
 
 /// The function import a known extension module supplies.

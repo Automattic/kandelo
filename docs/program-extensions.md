@@ -891,12 +891,66 @@ signal handler sees an ordinary leaf import. Grouped address spaces and
 memory64 programs get the same behavior from a JavaScript implementation,
 and the Wasmtime runner (`crates/host-native`) links the module itself.
 
+Programs built with an SDK from before version 2 import this version;
+current builds import version 2. Existing ABI-56 programs, and Go programs
+built before the Go runtime imported either version, keep their own
+channel wait and their original admission.
+
+## Syscall submit version 2
+
+Module `kandelo.syscall-submit.v2` supplies `__kandelo_syscall_submit_v2`,
+with version 1's signature, flags and transport. The host gives both
+imports the same submit-module export.
+
+What version 2 changes is how a program ends a caught signal handler. A
+version 1 program calls `rt_sigreturn` with no arguments, then decides
+from the delivered action's flags and its own list of calls whether
+`SA_RESTART` applies, and restores the pre-handler mask with
+`sigprocmask`. A version 2 program leaves both to the kernel. Its
+`rt_sigreturn` says how the handler ended:
+
+```text
+rt_sigreturn(ending, nr, a1, a2, a4_nonzero) -> 0 or 1
+```
+
+| `ending` | Value | Meaning |
+|---|---|---|
+| `SIGRETURN_RETURNED` | 1 | The handler returned. The signal arrived after a call that did not complete with `EINTR`. |
+| `SIGRETURN_INTERRUPTED` | 3 | The handler returned, and the call it interrupted completed with `EINTR`. `nr`, `a1`, `a2` and `a4_nonzero` are that call's number, first and second arguments, and whether its fourth argument was nonzero. |
+| `SIGRETURN_ABANDONED` | 2 | The handler left by `longjmp`, `siglongjmp` or an exception. |
+
+For a returning handler the kernel restores the mask it recorded when it
+delivered the signal. If the handler interrupted a mask-swapping wait
+(`ppoll`, `pselect`, `sigsuspend`, `pause`) that is not restarting, the
+wait is over, and the kernel restores the mask the wait replaced. For
+`SIGRETURN_INTERRUPTED` it returns 1 (`SIGRETURN_RESTART`) when the
+delivered action has `SA_RESTART`, the operation did not suppress it (a
+timed wait, or a socket with `SO_RCVTIMEO` or `SO_SNDTIMEO`), and the call
+is one that restarts (`crates/runtime-core/src/syscall_restart.rs`). The
+program then submits the same request again; a restarted `ppoll` carries
+the time it has left. Before reporting an interrupted cancellation point,
+libc checks for a pending cancellation the request would act on; if there
+is one it reports `SIGRETURN_RETURNED`, so the request ends with `EINTR`
+and its cancellation check runs.
+
+An abandoned handler keeps the handler's mask, as on Linux, where such an exit
+skips `rt_sigreturn`; `siglongjmp` then installs the mask its
+jump buffer saved. A mask-swapping wait the abandoned handler interrupted
+is discarded without exposing the mask it replaced.
+
+The kernel tells the two protocols apart by `ending`: version 1's zero
+argument keeps version 1's behavior. A program that follows version 2
+imports it so that a host without version 2 refuses the program at
+instantiation, instead of running it on a kernel that would leave every
+handler's mask in place.
+
 The SDK adds this import to memory32 programs that link the syscall glue,
 and the Go runtime (`sdk/go/patches`) imports it as well; their syscalls
 all travel through it. Those builds require a host that declares this
-extension. Existing ABI-56 programs, and Go programs built before the Go
-runtime imported it, keep their own channel wait and their original
-admission.
+extension. memory64 programs, which have no submit module yet, keep
+version 1's handler protocol. The next program ABI removes version 1
+(see "Required changes for the next program ABI" in
+[ABI versioning](abi-versioning.md)).
 
 ## Process-shared POSIX synchronization version 1
 

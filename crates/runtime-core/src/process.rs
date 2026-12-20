@@ -2794,20 +2794,113 @@ impl Process {
         } else { false }
     }
 
-    /// Record one normal or nonlocal rt_sigreturn boundary.
-    pub fn return_from_caught_handler_for(&mut self, tid: u32) -> bool {
+    /// Record the frame of a caught handler being entered at `frame.depth`.
+    pub(crate) fn push_handler_frame_for(&mut self, tid: u32, frame: crate::signal::HandlerFrame) {
+        if let Some(state) = self.thread_signals_mut(tid) {
+            // A frame at this depth or deeper is stale: its handler left
+            // without a rt_sigreturn the kernel saw.
+            while state.handler_frames.last().is_some_and(|top| top.depth >= frame.depth) {
+                state.handler_frames.pop();
+            }
+            state.handler_frames.push(frame);
+        }
+    }
+
+    /// The interrupted operation suppresses SA_RESTART for the signal just
+    /// delivered to `tid` (a timed wait, or a socket with a receive or send
+    /// timeout). Returns whether a frame was changed.
+    pub fn suppress_restart_for(&mut self, tid: u32) -> bool {
+        let depth = self.caught_handler_depth_for(tid);
+        self.thread_signals_mut(tid)
+            .and_then(|state| state.handler_frames.last_mut())
+            .filter(|frame| frame.depth == depth && frame.restart)
+            .map(|frame| frame.restart = false)
+            .is_some()
+    }
+
+    /// Leave the innermost caught-handler frame: its alternate stack and
+    /// depth. Returns the depth left and the frame recorded at delivery.
+    fn leave_caught_handler_for(
+        &mut self,
+        tid: u32,
+    ) -> Option<(u32, Option<crate::signal::HandlerFrame>)> {
         let depth = self.caught_handler_depth_for(tid);
         if depth == 0 {
-            return false;
+            return None;
         }
-        if let Some(state) = self.thread_signals_mut(tid) {
+        let frame = self.thread_signals_mut(tid).and_then(|state| {
             state.alt_stack.leave_handler(depth);
-        }
+            while state.handler_frames.last().is_some_and(|top| top.depth > depth) {
+                state.handler_frames.pop();
+            }
+            state
+                .handler_frames
+                .last()
+                .is_some_and(|top| top.depth == depth)
+                .then(|| state.handler_frames.pop())
+                .flatten()
+        });
         self.set_caught_handler_depth_for(tid, depth - 1);
+        Some((depth, frame))
+    }
+
+    /// Record one normal or nonlocal rt_sigreturn boundary from an image
+    /// whose libc restores the mask itself (`kandelo.syscall-submit.v1`).
+    pub fn return_from_caught_handler_for(&mut self, tid: u32) -> bool {
+        let Some((depth, _)) = self.leave_caught_handler_for(tid) else {
+            return false;
+        };
         if let Some(returned) = self.returned_handler_depths_for_mut(tid) {
             returned.push(depth);
         }
         true
+    }
+
+    /// End the innermost caught handler of an image that imports
+    /// `kandelo.syscall-submit.v2`. Returns whether the client should submit
+    /// the interrupted call again.
+    ///
+    /// A normal return restores the mask recorded at delivery. If the
+    /// handler interrupted a mask-swapping wait (ppoll, pselect, sigsuspend,
+    /// pause) and that wait is not restarting, the wait is over and its
+    /// pre-wait mask returns, as when the wait completes. An abandoned frame
+    /// keeps the handler's mask, as on systems where longjmp skips
+    /// sigreturn; siglongjmp then installs the mask its jump buffer saved.
+    /// The abandoned frame's interrupted wait is discarded without exposing
+    /// its pre-wait mask.
+    pub fn end_caught_handler_for(
+        &mut self,
+        tid: u32,
+        ending: crate::signal::HandlerEnding,
+    ) -> bool {
+        use crate::signal::{HandlerEnding, SignalMaskWaitState};
+
+        let Some((depth, frame)) = self.leave_caught_handler_for(tid) else {
+            return false;
+        };
+        let interrupted_wait = self
+            .mask_waits_for(tid)
+            .and_then(|waits| waits.last())
+            .is_some_and(|wait| {
+                wait.state == SignalMaskWaitState::Interrupted { handler_depth: depth }
+            });
+        let restart = match ending {
+            HandlerEnding::Abandoned => false,
+            HandlerEnding::Returned(call) => {
+                if let Some(frame) = frame {
+                    self.set_blocked_for(tid, frame.restore_mask);
+                }
+                frame.is_some_and(|frame| frame.restart)
+                    && call.is_some_and(crate::syscall_restart::restartable_after_handler)
+            }
+        };
+        if interrupted_wait && !restart {
+            let wait = self.mask_waits_for_mut(tid).and_then(|waits| waits.pop());
+            if let (Some(wait), HandlerEnding::Returned(_)) = (wait, ending) {
+                self.set_blocked_for(tid, wait.saved_mask);
+            }
+        }
+        restart
     }
 
     /// A following sigprocmask is libc's normal-return restoration, not a

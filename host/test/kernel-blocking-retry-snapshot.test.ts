@@ -74,6 +74,10 @@ const BLOCKED_RETRY_SOURCE = readFileSync(
   new URL("../../crates/runtime-core/src/blocked_retry.rs", import.meta.url),
   "utf8",
 );
+const SYSCALL_RESTART_SOURCE = readFileSync(
+  new URL("../../crates/runtime-core/src/syscall_restart.rs", import.meta.url),
+  "utf8",
+);
 const CHANNEL_SYSCALL_SOURCE = readFileSync(
   new URL("../../libc/glue/channel_syscall.c", import.meta.url),
   "utf8",
@@ -225,6 +229,7 @@ function createRetryHarness(
     kernel_is_fd_nonblock: () => 0,
     kernel_pick_signal_target_tid: vi.fn(() => pid),
     kernel_set_current_tid: () => 0,
+    kernel_signal_suppress_restart: vi.fn(() => 0),
     kernel_trace_syscall: () => undefined,
     kernel_thread_has_deliverable: vi.fn(() => 1),
     // Kernel-owned waits (wait_park): no park decides anything unless a test
@@ -758,18 +763,29 @@ describe("blocking retry snapshot contract", () => {
   });
 
   it("keeps caught-handler restart policy on the reviewed syscall allowlist", () => {
+    // wasm64 libc still decides SA_RESTART itself; the kernel decides it
+    // for wasm32 programs. Both tables must name the same calls.
     const classifier = CHANNEL_SYSCALL_SOURCE.match(
-      /static int kandelo_should_restart_after_handler\([\s\S]*?\n\}\n\n\/\* The kernel ABI/,
+      /static int kandelo_should_restart_after_handler\([\s\S]*?\n\}\n/,
     )?.[0];
     expect(
       classifier,
       "kandelo_should_restart_after_handler classifier",
     ).toBeDefined();
+    const kernelTable = SYSCALL_RESTART_SOURCE.match(
+      /pub fn restartable_after_handler\([\s\S]*?\n\}\n/,
+    )?.[0];
+    expect(kernelTable, "restartable_after_handler table").toBeDefined();
 
     const restartCases = Array.from(
       classifier!.matchAll(/case __NR_([a-z0-9_]+):/g),
       (match) => match[1],
     ).sort();
+    const kernelCases = Array.from(
+      kernelTable!.matchAll(/\b(?:Syscall::([A-Z][A-Za-z0-9]*)|ext::SYS_([A-Z0-9_]+))\b/g),
+      (match) => (match[1] ?? match[2]!).toLowerCase(),
+    ).sort();
+    expect(kernelCases).toEqual(restartCases);
     expect(restartCases).toEqual([
       "accept",
       "accept4",
@@ -3890,6 +3906,10 @@ describe("remaining pointer-bearing blocking retry snapshots", () => {
       );
       expect(channelView.getUint32(CH_SIG_SIGNUM, true)).toBe(SIGUSR1);
       expect(channelView.getUint32(CH_SIG_FLAGS, true)).toBe(0);
+      // The kernel's handler frame refuses the restart too, for programs
+      // whose rt_sigreturn asks the kernel (kandelo.syscall-submit.v2).
+      expect(harness.kernelExports.kernel_signal_suppress_restart)
+        .toHaveBeenCalledExactlyOnceWith(harness.channel.pid, harness.channel.pid);
       expectExactRetryBindingLifecycle(
         harness,
         ABI_SYSCALLS.Read,

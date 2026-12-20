@@ -1,0 +1,150 @@
+runtime: Let the Kandelo kernel restart interrupted syscalls
+
+The runtime ended each caught signal by calling rt_sigreturn and then
+restoring the mask the kernel had recorded with sigprocmask, and it
+installed its handlers without SA_RESTART, so every interrupted call
+returned EINTR to its caller.
+
+Import kandelo.syscall-submit.v2 instead of v1. Under version 2 the
+kernel owns the end of a handler: rt_sigreturn restores the
+pre-handler mask, and for a call that completed with EINTR it decides
+whether SA_RESTART runs the call again. doSyscall6 reports the call
+and submits it again when the kernel says so, and the post-handler
+sigprocmask is gone.
+
+Install handlers with SA_RESTART, as Go does on Linux, the BSDs and
+Darwin. Callers that loop on EINTR keep working; calls the kernel
+restarts no longer reach them.
+
+The rt_sigreturn values and SA_RESTART come from Kandelo's Rust
+definitions through the generated zchannel_kandelo.go, like the channel
+layout.
+
+Programs built with this toolchain need a host that declares
+kandelo.syscall-submit.v2.
+
+diff --git a/src/runtime/channel_kandelo.go b/src/runtime/channel_kandelo.go
+index b11e2d44..a65c58d5 100644
+--- a/src/runtime/channel_kandelo.go
++++ b/src/runtime/channel_kandelo.go
+@@ -15,7 +15,7 @@ import (
+ // This file implements the Kandelo guest side of the syscall channel: how the
+ // runtime learns where the channel region lives in linear memory, and how it
+ // writes a request there and submits it through the host's
+-// kandelo.syscall-submit.v1 import, which returns once the kernel replied.
++// kandelo.syscall-submit.v2 import, which returns once the kernel replied.
+ //
+ // Channel base discovery (sub-problem B)
+ // --------------------------------------
+@@ -95,11 +95,13 @@ func kandeloWait32Step(addr *uint32, expected uint32, timeout int64) (result uin
+ }
+ 
+ // kandeloSyscallSubmit delivers the request written into a syscall channel
+-// to the kernel (kandelo.syscall-submit.v1, docs/program-extensions.md in the
++// to the kernel (kandelo.syscall-submit.v2, docs/program-extensions.md in the
+ // Kandelo repository) and returns 0 once the channel holds the result. libc
+ // calls the same import, so both runtimes submit system calls one way.
++// Version 2 also means the kernel decides SA_RESTART and restores the signal
++// mask when a handler returns (kandeloDeliverSignals).
+ //
+-//go:wasmimport kandelo.syscall-submit.v1 __kandelo_syscall_submit_v1
++//go:wasmimport kandelo.syscall-submit.v2 __kandelo_syscall_submit_v2
+ func kandeloSyscallSubmit(channel uint32, flags, reserved int32) int32
+ 
+ // doSyscall marshals a syscall into this M's channel region, submits it, and
+@@ -350,9 +352,14 @@ func newosprocKandelo(mp *m) {
+ 
+ //go:nosplit
+ func doSyscall6(number int32, a0, a1, a2, a3, a4, a5 int64) (ret int64, errno int32) {
+-	ret, errno = doSyscall6Raw(number, a0, a1, a2, a3, a4, a5)
+-	kandeloDeliverSignals()
+-	return ret, errno
++	for {
++		ret, errno = doSyscall6Raw(number, a0, a1, a2, a3, a4, a5)
++		// The kernel restarts an interrupted call when the handler's action
++		// has SA_RESTART and the call is one that restarts.
++		if !kandeloDeliverSignals(errno == kandeloEINTR, number, a0, a1, a3 != 0) {
++			return ret, errno
++		}
++	}
+ }
+ 
+ // Signal return/mask restoration must not recursively consume a new delivery.
+diff --git a/src/runtime/signal_kandelo.go b/src/runtime/signal_kandelo.go
+index 5f360962..23fa1a61 100644
+--- a/src/runtime/signal_kandelo.go
++++ b/src/runtime/signal_kandelo.go
+@@ -118,7 +118,7 @@ func sigenable(signum uint32) {
+ 			kandeloSignalHandler = uint32(funcHandle(abi.FuncPCABIInternal(kandeloGoSignalHandler)))
+ 		}
+ 	}
+-	kandeloSetSignal(signum, kandeloSigaction{handler: kandeloSignalHandler})
++	kandeloSetSignal(signum, kandeloSigaction{handler: kandeloSignalHandler, flags: _SA_RESTART})
+ }
+ 
+ func sigignore(signum uint32) {
+@@ -154,12 +154,18 @@ func kandeloSetSignal(signum uint32, action kandeloSigaction) {
+ 	KeepAlive(&previous)
+ }
+ 
++// kandeloDeliverSignals runs the signal deliveries the kernel attached to
++// the syscall that just returned. interrupted reports that the call completed
++// with EINTR; number, a0, a1 and a3nonzero describe it for the kernel, which
++// decides whether SA_RESTART runs it again. Returns true when the caller must
++// submit the call again.
++//
+ //go:nosplit
+-func kandeloDeliverSignals() {
++func kandeloDeliverSignals(interrupted bool, number int32, a0, a1 int64, a3nonzero bool) (restart bool) {
+ 	mp := getg().m
+ 	base := mp.channelBase
+ 	if base == 0 || mp.signalDeliveryActive || *(*uint32)(unsafe.Pointer(base + chSigSignum)) == 0 {
+-		return
++		return false
+ 	}
+ 	mp.signalDeliveryActive = true
+ 	for {
+@@ -181,9 +187,6 @@ func kandeloDeliverSignals() {
+ 			continue
+ 		}
+ 		handler := *(*uint32)(unsafe.Pointer(base + chSigHandler))
+-		// The mask is an unaligned 64-bit wire value, shared with wasm32 C.
+-		oldMask := uint64(*(*uint32)(unsafe.Pointer(base + chSigOldMask))) |
+-			uint64(*(*uint32)(unsafe.Pointer(base + chSigOldMask + 4)))<<32
+ 		*(*uint32)(unsafe.Pointer(base + chSigSignum)) = 0
+ 		if handler != kandeloSignalHandler || handler == 0 {
+ 			throw("unknown Kandelo Go signal handler")
+@@ -192,15 +195,27 @@ func kandeloDeliverSignals() {
+ 		// Queue the notification on the system stack rather than growing a
+ 		// goroutine whose state is still Gsyscall.
+ 		systemstack(func() { kandeloGoSignalHandler(signum) })
+-		_, errno := doSyscall6Raw(208, 0, 0, 0, 0, 0, 0)
+-		if errno != 0 {
+-			throw("cannot finish Kandelo signal delivery")
++		// The handler returned. rt_sigreturn restores the pre-handler mask
++		// and, for the call this delivery interrupted, answers SA_RESTART.
++		// A signal the restored mask unblocks arrives on its return, and
++		// the loop delivers it.
++		var result int64
++		var errno int32
++		if interrupted {
++			a3 := int64(0)
++			if a3nonzero {
++				a3 = 1
++			}
++			result, errno = doSyscall6Raw(208, sigreturnInterrupted, int64(number), a0, a1, a3, 0)
++			restart = result == sigreturnRestart
++			interrupted = false
++		} else {
++			_, errno = doSyscall6Raw(208, sigreturnReturned, 0, 0, 0, 0, 0)
+ 		}
+-		_, errno = doSyscall6Raw(37, 2, int64(uintptr(unsafe.Pointer(&oldMask))), 0, 8, 0, 0)
+ 		if errno != 0 {
+-			throw("cannot restore Kandelo signal mask")
++			throw("cannot finish Kandelo signal delivery")
+ 		}
+-		KeepAlive(&oldMask)
+ 	}
+ 	mp.signalDeliveryActive = false
++	return restart
+ }

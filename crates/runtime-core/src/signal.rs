@@ -271,10 +271,12 @@ fn terminate_process_by_signal_impl(
     proc.mask_waits.clear();
     proc.caught_handler_depth = 0;
     proc.returned_handler_depths.clear();
+    proc.main_thread_signals.handler_frames.clear();
     for thread in proc.thread_states_mut() {
         thread.signals.mask_waits.clear();
         thread.signals.caught_handler_depth = 0;
         thread.signals.returned_handler_depths.clear();
+        thread.signals.handler_frames.clear();
     }
     crate::syscalls::sys_exit_by_signal_impl(proc, locks, host, signum, detail);
 }
@@ -405,6 +407,11 @@ fn prepare_caught_signal(
     let defer = action.flags & SA_NODEFER == 0;
     record.old_mask = proc.install_handler_mask_with_defer(tid, action.mask, signum, defer);
     let depth = proc.caught_handler_depth_for(tid);
+    proc.push_handler_frame_for(tid, HandlerFrame {
+        depth,
+        restore_mask: record.old_mask,
+        restart: action.flags & wasm_posix_shared::signal::SA_RESTART != 0,
+    });
     (record.alt_sp, record.alt_size) = proc
         .thread_signals_mut(tid)
         .expect("caught signal has a live task")
@@ -715,6 +722,41 @@ pub struct PerThreadSignalState {
     /// Handler depths retired by rt_sigreturn but not yet classified as a
     /// normal mask restore or a nonlocal unwind.
     pub returned_handler_depths: Vec<u32>,
+    /// One entry per caught handler this task is running, innermost last:
+    /// what its return must restore and whether SA_RESTART applies to the
+    /// call it interrupted. Kept for the main thread too, though its depth
+    /// counter lives on the process.
+    pub handler_frames: Vec<HandlerFrame>,
+}
+
+/// What the kernel recorded when it delivered one caught signal.
+///
+/// For an image that imports `kandelo.syscall-submit.v2`, the handler's
+/// rt_sigreturn consumes this frame: a normal return restores
+/// `restore_mask` ("If and when the user's signal handler returns
+/// normally, the original signal mask is restored", POSIX sigaction), and
+/// `restart` says whether the interrupted call may run again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HandlerFrame {
+    /// The caught-handler depth this delivery entered.
+    pub depth: u32,
+    /// The mask before the handler's mask was installed.
+    pub restore_mask: u64,
+    /// The action had SA_RESTART and the interrupted operation did not
+    /// suppress it (a timed wait, or a socket with SO_RCVTIMEO/SO_SNDTIMEO).
+    pub restart: bool,
+}
+
+/// How a caught handler's frame ended, as an image importing
+/// `kandelo.syscall-submit.v2` reports it with rt_sigreturn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandlerEnding {
+    /// The handler returned normally. `Some` names the call it interrupted
+    /// when that call completed with EINTR; `None` when the signal arrived
+    /// at the end of a call that completed otherwise.
+    Returned(Option<crate::syscall_restart::InterruptedCall>),
+    /// The handler left by longjmp, siglongjmp or an exception.
+    Abandoned,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -752,6 +794,7 @@ impl PerThreadSignalState {
             mask_waits: Vec::new(),
             caught_handler_depth: 0,
             returned_handler_depths: Vec::new(),
+            handler_frames: Vec::new(),
         }
     }
 
@@ -2031,6 +2074,141 @@ mod tests {
         ignored.signals.set_handler(SIGSEGV, SignalHandler::Ignore).unwrap();
         killed(ignored, true);
         killed(crate::process::Process::new(67), true);
+    }
+
+    /// A process whose SIGUSR1 handler has `flags` and blocks SIGUSR2,
+    /// running with SIGINT blocked, with one SIGUSR1 delivered.
+    fn delivered_usr1(pid: u32, flags: u32) -> Process {
+        let mut proc = Process::new(pid);
+        proc.signals.set_action(SIGUSR1, SignalAction {
+            handler: SignalHandler::Handler(9), flags, mask: sig_bit(SIGUSR2),
+        }).unwrap();
+        proc.signals.blocked = sig_bit(SIGINT);
+        assert!(proc.raise_signal(SIGUSR1));
+        deliver_usr1(&mut proc);
+        proc
+    }
+
+    fn deliver_usr1(proc: &mut Process) {
+        let pid = proc.pid;
+        let record = dequeue_caught_signal_for_task(
+            proc, &mut crate::lock::AdvisoryLockManager::new(),
+            &mut crate::process::test_host::NoopHost, pid,
+        ).unwrap().unwrap();
+        assert_eq!(record.signum, SIGUSR1);
+    }
+
+    fn interrupted(nr: u32) -> HandlerEnding {
+        HandlerEnding::Returned(Some(crate::syscall_restart::InterruptedCall {
+            nr, a1: 0, a2: 0, a4_nonzero: false,
+        }))
+    }
+
+    const READ: u32 = wasm_posix_shared::Syscall::Read as u32;
+    const CONNECT: u32 = wasm_posix_shared::Syscall::Connect as u32;
+
+    #[test]
+    fn a_returning_handler_restores_its_mask_and_restarts_only_what_sa_restart_covers() {
+        let handler_mask = sig_bit(SIGINT) | sig_bit(SIGUSR1) | sig_bit(SIGUSR2);
+        let mut proc = delivered_usr1(70, SA_RESTART);
+        assert_eq!(proc.blocked_for(70), handler_mask);
+        assert!(proc.end_caught_handler_for(70, interrupted(READ)));
+        assert_eq!(proc.blocked_for(70), sig_bit(SIGINT));
+        assert_eq!(proc.caught_handler_depth_for(70), 0);
+
+        // POSIX gives connect its own rule: EINTR, connection in progress.
+        let mut proc = delivered_usr1(71, SA_RESTART);
+        assert!(!proc.end_caught_handler_for(71, interrupted(CONNECT)));
+        assert_eq!(proc.blocked_for(71), sig_bit(SIGINT));
+
+        // A signal taken after a call that completed restarts nothing.
+        let mut proc = delivered_usr1(72, SA_RESTART);
+        assert!(!proc.end_caught_handler_for(72, HandlerEnding::Returned(None)));
+        assert_eq!(proc.blocked_for(72), sig_bit(SIGINT));
+
+        // Without SA_RESTART the call reports EINTR.
+        let mut proc = delivered_usr1(73, 0);
+        assert!(!proc.end_caught_handler_for(73, interrupted(READ)));
+        assert_eq!(proc.blocked_for(73), sig_bit(SIGINT));
+    }
+
+    #[test]
+    fn a_suppressed_delivery_does_not_restart() {
+        let mut proc = delivered_usr1(74, SA_RESTART);
+        assert!(proc.suppress_restart_for(74));
+        assert!(!proc.suppress_restart_for(74));
+        assert!(!proc.end_caught_handler_for(74, interrupted(READ)));
+        assert_eq!(proc.blocked_for(74), sig_bit(SIGINT));
+    }
+
+    #[test]
+    fn an_abandoned_handler_keeps_its_mask_and_never_restarts() {
+        let handler_mask = sig_bit(SIGINT) | sig_bit(SIGUSR1) | sig_bit(SIGUSR2);
+        let mut proc = delivered_usr1(75, SA_RESTART);
+        assert!(!proc.end_caught_handler_for(75, HandlerEnding::Abandoned));
+        assert_eq!(proc.blocked_for(75), handler_mask);
+        assert_eq!(proc.caught_handler_depth_for(75), 0);
+        assert!(proc.thread_signals(75).unwrap().handler_frames.is_empty());
+        // With no frame left, a stray return changes nothing.
+        assert!(!proc.end_caught_handler_for(75, interrupted(READ)));
+        assert_eq!(proc.blocked_for(75), handler_mask);
+    }
+
+    #[test]
+    fn nested_handlers_restore_each_frames_mask() {
+        let mut proc = delivered_usr1(76, SA_RESTART | SA_NODEFER);
+        let outer_mask = proc.blocked_for(76);
+        assert_eq!(outer_mask, sig_bit(SIGINT) | sig_bit(SIGUSR2));
+        assert!(proc.raise_signal(SIGUSR1));
+        deliver_usr1(&mut proc);
+        assert_eq!(proc.caught_handler_depth_for(76), 2);
+        assert!(!proc.end_caught_handler_for(76, HandlerEnding::Returned(None)));
+        assert_eq!(proc.blocked_for(76), outer_mask);
+        assert!(proc.end_caught_handler_for(76, interrupted(READ)));
+        assert_eq!(proc.blocked_for(76), sig_bit(SIGINT));
+    }
+
+    #[test]
+    fn an_interrupted_mask_wait_ends_unless_it_restarts() {
+        use wasm_posix_shared::abi::extended_syscalls::{SYS_PPOLL, SYS_PSELECT6};
+        let wait_mask = sig_bit(SIGINT) | sig_bit(SIGTERM);
+        let start = |pid: u32, kind: SignalMaskWaitKind| {
+            let mut proc = Process::new(pid);
+            proc.signals.set_action(SIGUSR1, SignalAction {
+                handler: SignalHandler::Handler(9), flags: SA_RESTART, mask: 0,
+            }).unwrap();
+            proc.signals.blocked = sig_bit(SIGUSR1) | sig_bit(SIGINT);
+            proc.enter_signal_mask_wait_for(pid, kind, wait_mask);
+            assert!(proc.raise_signal(SIGUSR1));
+            deliver_usr1(&mut proc);
+            proc
+        };
+
+        // ppoll restarts under SA_RESTART with the wait's mask still in
+        // place, and its retry continues the same wait.
+        let mut proc = start(77, SignalMaskWaitKind::Ppoll);
+        assert!(proc.end_caught_handler_for(77, interrupted(SYS_PPOLL)));
+        assert_eq!(proc.blocked_for(77), wait_mask);
+        assert_eq!(proc.mask_wait_depth_for(77), 1);
+        proc.enter_signal_mask_wait_for(77, SignalMaskWaitKind::Ppoll, wait_mask);
+        assert_eq!(proc.mask_wait_depth_for(77), 1);
+        assert!(proc.finish_signal_mask_wait_for(77, SignalMaskWaitKind::Ppoll));
+        assert_eq!(proc.blocked_for(77), sig_bit(SIGUSR1) | sig_bit(SIGINT));
+
+        // pselect reports EINTR: the wait is over and its caller's mask
+        // returns.
+        let mut proc = start(78, SignalMaskWaitKind::Pselect);
+        assert!(!proc.end_caught_handler_for(78, interrupted(SYS_PSELECT6)));
+        assert_eq!(proc.blocked_for(78), sig_bit(SIGUSR1) | sig_bit(SIGINT));
+        assert_eq!(proc.mask_wait_depth_for(78), 0);
+
+        // An abandoned handler discards the wait without exposing the
+        // caller's mask; siglongjmp installs the mask it saved.
+        let mut proc = start(79, SignalMaskWaitKind::Ppoll);
+        let handler_mask = proc.blocked_for(79);
+        assert!(!proc.end_caught_handler_for(79, HandlerEnding::Abandoned));
+        assert_eq!(proc.blocked_for(79), handler_mask);
+        assert_eq!(proc.mask_wait_depth_for(79), 0);
     }
 
     #[test]

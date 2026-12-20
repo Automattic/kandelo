@@ -539,8 +539,8 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
         .call(&mut store, MIN_CHANNEL_SIZE as u32)?;
     ensure!(scratch != 0, "failed to allocate kernel channel scratch");
     // The kernel's syscall submit module supplies the guest's
-    // `kandelo.syscall-submit.v1` import (run_guest). Compiled for the guest
-    // engine, which runs it on the guest's memory.
+    // `kandelo.syscall-submit.v1` or `.v2` import (run_guest). Compiled for
+    // the guest engine, which runs it on the guest's memory.
     let submit_ptr = kernel
         .get_typed_func::<(), u32>(&mut store, "kernel_syscall_submit_module32_ptr")?
         .call(&mut store, ())?;
@@ -845,7 +845,9 @@ fn run_guest(
     // (libc/glue/channel_syscall.c). Undefined, it trapped any syscall that
     // waited 100 ms, which a loaded build machine reaches.
     linker.func_wrap("kernel", "kernel_heap_safepoint", || -> i64 { -1 })?;
-    use wasm_posix_shared::program_extensions::{clock_v1, stat_cache_v1, syscall_submit_v1};
+    use wasm_posix_shared::program_extensions::{
+        clock_v1, stat_cache_v1, syscall_submit_v1, syscall_submit_v2,
+    };
     // The kernel's submit module on the guest's memory. This runner has no
     // in-thread kernel, and Wasmtime needs no heap safepoints, so the guest
     // gets the channel export with unbounded waits; the module's host
@@ -875,6 +877,12 @@ fn run_guest(
         &mut store,
         syscall_submit_v1::MODULE,
         syscall_submit_v1::IMPORT,
+        submit,
+    )?;
+    linker.define(
+        &mut store,
+        syscall_submit_v2::MODULE,
+        syscall_submit_v2::IMPORT,
         submit,
     )?;
     linker.func_wrap(

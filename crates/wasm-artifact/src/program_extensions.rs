@@ -8,6 +8,7 @@ use wasm_posix_program_abi::program_extensions::{
     memory_group_growth_v1 as growth, stat_cache_v1 as stat_cache,
     loader_v1 as loader, loader_v2 as loader2, psync_v1 as psync, stack_fault_v1 as stack_fault,
     fork_tables_v1 as fork_tables, memgroup_v1 as memgroup, syscall_submit_v1 as syscall_submit,
+    syscall_submit_v2 as syscall_submit2,
     ABI56_LOADER_IMPORTS,
     RESERVED_MODULE_PREFIX,
 };
@@ -32,6 +33,7 @@ pub const IMPLEMENTED: &[&str] = &[
     fork_tables::MODULE,
     memgroup::MODULE,
     syscall_submit::MODULE,
+    syscall_submit2::MODULE,
 ];
 
 /// The ABI-56 `env` table and resume import that `kandelo.fork-tables.v1`

@@ -91,6 +91,16 @@ hidden long __syscall_cp_check(long r)
 	return cancel ? cancel : r;
 }
 
+/* Whether __syscall_cp_check would act on a cancellation now, for an
+ * interrupted request that a returning signal handler may restart. A
+ * restart would run a fresh wait instead of acting on it, so the channel
+ * glue lets that request end with EINTR. */
+hidden int __syscall_cp_cancel_pending(void)
+{
+	pthread_t self = __pthread_self();
+	return self->cancel && self->canceldisable != PTHREAD_CANCEL_DISABLE;
+}
+
 /* Freeze whether pthread_cancel may interrupt this exact request.
  *
  * MASKED is intentionally wakeable: pthread_cond_timedwait relies on the

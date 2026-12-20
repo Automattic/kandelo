@@ -16,7 +16,7 @@ import { EXIT_RETIRE_SIGNAL_CODE, type WorkerToHostMessage } from "../../src/wor
 const WASI = "wasi_snapshot_preview1";
 
 // WHY an empty module: these hand-built guests import no
-// kandelo.syscall-submit.v1, so the Worker never instantiates the submit
+// kandelo.syscall-submit version, so the Worker never instantiates the submit
 // module, and this fixture also runs in browsers, where the kernel's real
 // module (host/test/support/syscall-submit-module.ts) cannot be booted from
 // Node files. The module has no exports, so any use would fail loudly.

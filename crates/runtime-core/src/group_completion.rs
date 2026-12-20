@@ -544,6 +544,9 @@ impl ProcessTable {
                 if signal.flags & wasm_posix_shared::signal::SA_RESTART != 0 {
                     signal.flags &= !wasm_posix_shared::signal::SA_RESTART;
                     binding.signal_written = false;
+                    if let Some((process, _)) = self.task_and_advisory_locks(receipt.pid, receipt.tid) {
+                        process.suppress_restart_for(receipt.tid);
+                    }
                 }
             }
         }

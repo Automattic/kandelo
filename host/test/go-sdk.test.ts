@@ -67,7 +67,7 @@ it.skipIf(!probe).each(goSdkProbeParallelism)("runs the Go SDK probe with parall
   await runProbe(procs, kernelPath ? new Uint8Array(readFileSync(kernelPath)).buffer : undefined);
 }, 60_000);
 
-// The Go runtime submits its syscalls through kandelo.syscall-submit.v1, as
+// The Go runtime submits its syscalls through kandelo.syscall-submit.v2, as
 // libc does, so on a direct-entry kernel its eligible calls run in the
 // calling M's Worker (docs/in-thread-kernel.md) with no change to the program.
 it.skipIf(!probe).each([1, 4] as const)("runs the Go SDK probe's eligible syscalls in its own Workers with parallelism %s", async (procs) => {

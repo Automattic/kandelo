@@ -11,6 +11,7 @@ __kandelo_stack_capture_v1
 __kandelo_stack_fault_v1
 __kandelo_stat_cache_v1
 __kandelo_syscall_submit_v1
+__kandelo_syscall_submit_v2
 __wasm_dlclose
 __wasm_dlerror
 __wasm_dlopen

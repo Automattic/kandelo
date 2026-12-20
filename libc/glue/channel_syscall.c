@@ -179,21 +179,65 @@ extern void __kandelo_note_stack_rlimit(uintptr_t rlim_ptr);
 
 static _Thread_local uint32_t kandelo_caught_handler_depth;
 
+#if __SIZEOF_POINTER__ == 4
+/* rt_sigreturn's endings under kandelo.syscall-submit.v2. */
+#include "kandelo-syscall-submit.h"
+
+/* The call a caught handler interrupted, which completed with EINTR. */
+struct kandelo_interrupted_call {
+    long n;
+    long long a1;
+    long long a2;
+    long long a4;
+    int cancellation_point;
+};
+
+extern int __syscall_cp_cancel_pending(void);
+#endif
+
 unsigned long __wasm_posix_caught_handler_depth(void)
 {
     return kandelo_caught_handler_depth;
 }
 
+#if __SIZEOF_POINTER__ == 4
+/* End the innermost caught-handler frame in libc and in the kernel
+ * (kandelo.syscall-submit.v2). rt_sigreturn leaves the frame's alternate
+ * stack and, for a returning handler, restores the mask the kernel recorded
+ * at delivery. For `call`, the request the handler interrupted, the kernel
+ * also decides whether SA_RESTART runs it again; returns nonzero if so.
+ *
+ * A pending cancellation that the request would act on reports the frame as
+ * a plain return instead: the request then ends with EINTR, and libc's
+ * cancellation check after it acts on the cancellation, as before. */
+static int kandelo_end_caught_handler(
+    long ending,
+    const struct kandelo_interrupted_call *call)
+{
+    kandelo_caught_handler_depth--;
+    if (call && !(call->cancellation_point && __syscall_cp_cancel_pending())) {
+        return __do_syscall(SYS_RT_SIGRETURN,
+                            KANDELO_SYSCALL_SUBMIT_SIGRETURN_INTERRUPTED,
+                            call->n, call->a1, call->a2, call->a4 != 0, 0)
+            == KANDELO_SYSCALL_SUBMIT_SIGRETURN_RESTART;
+    }
+    (void)__do_syscall(SYS_RT_SIGRETURN, ending, 0, 0, 0, 0, 0);
+    return 0;
+}
+#else
 /* Retire the innermost caught-handler frame in libc and in the kernel. The
  * kernel's rt_sigreturn leaves that frame's alternate stack, if it entered
  * one. What follows tells the kernel how the frame ended: a normal return
  * restores the pre-handler mask with sigprocmask; an abandoned frame issues
- * an exact self cancellation (see kandelo_abandon_caught_handlers). */
+ * an exact self cancellation (see kandelo_abandon_caught_handlers). wasm64
+ * keeps this kandelo.syscall-submit.v1 protocol until it has a memory64
+ * submit module. */
 static void kandelo_retire_caught_handler(void)
 {
     kandelo_caught_handler_depth--;
     (void)__do_syscall(SYS_RT_SIGRETURN, 0, 0, 0, 0, 0, 0);
 }
+#endif
 
 /* Retire every caught-handler frame above target_depth that is being left
  * without returning: by longjmp, siglongjmp or an exception. As on Linux,
@@ -207,6 +251,13 @@ static void kandelo_abandon_caught_handlers(unsigned long target_depth)
     if (kandelo_caught_handler_depth <= target_depth)
         return;
 
+#if __SIZEOF_POINTER__ == 4
+    /* The kernel keeps the handler's mask and discards a mask-swapping wait
+     * (sigsuspend, ppoll, pselect) that the abandoned handler interrupted. */
+    while (kandelo_caught_handler_depth > target_depth)
+        (void)kandelo_end_caught_handler(
+            KANDELO_SYSCALL_SUBMIT_SIGRETURN_ABANDONED, 0);
+#else
     long tid = __do_syscall(SYS_GETTID, 0, 0, 0, 0, 0, 0);
 
     while (kandelo_caught_handler_depth > target_depth) {
@@ -219,6 +270,7 @@ static void kandelo_abandon_caught_handlers(unsigned long target_depth)
         if (tid > 0)
             (void)__do_syscall(SYS_THREAD_CANCEL, tid, 0, 0, 0, 0, 0);
     }
+#endif
 }
 
 void __wasm_posix_longjmp_cleanup(unsigned long target_depth)
@@ -313,6 +365,10 @@ static void kandelo_ppoll_remaining(
     }
 }
 
+#if __SIZEOF_POINTER__ == 8
+/* wasm64 decides SA_RESTART here until it has a memory64 submit module; the
+ * kernel decides it for wasm32 (crates/runtime-core/src/syscall_restart.rs,
+ * which this table must match). */
 extern int __kandelo_psync_restartable(long, long long)
     __attribute__((__weak__, visibility("hidden")));
 
@@ -426,6 +482,7 @@ static void kandelo_finish_interrupted_mask_wait(
         }
     }
 }
+#endif
 
 /* The kernel ABI deliberately keeps sigaction's transport record fixed at
  * 16 bytes: u32 table index, u32 flags, u64 mask.  musl's internal
@@ -632,7 +689,7 @@ _Noreturn void kernel_exit(int32_t status);
 #if defined(__wasm32__)
 /*
  * Deliver the request this file wrote into the channel to the kernel
- * (`kandelo.syscall-submit.v1`, docs/program-extensions.md). On 0 the channel
+ * (`kandelo.syscall-submit.v2`, docs/program-extensions.md). On 0 the channel
  * holds the result. How the request travels is the host's decision: the
  * host's submit module (crates/syscall-submit) runs it in this Worker's
  * in-thread kernel when that kernel offers the call, and otherwise publishes
@@ -641,10 +698,9 @@ _Noreturn void kernel_exit(int32_t status);
  * back into this program, and it does not return when the host retires this
  * thread. Nonzero only for flags this glue never sets.
  */
-#include "kandelo-syscall-submit.h"
 __attribute__((import_module(KANDELO_SYSCALL_SUBMIT_MODULE),
                import_name(KANDELO_SYSCALL_SUBMIT_IMPORT)))
-extern int32_t __kandelo_syscall_submit_v1(void *channel, int32_t flags,
+extern int32_t __kandelo_syscall_submit_v2(void *channel, int32_t flags,
                                            int32_t reserved);
 #else
 /*
@@ -942,8 +998,17 @@ struct kandelo_stack_window {
     uintptr_t base;
 };
 
+#if __SIZEOF_POINTER__ == 4
+/* Run the caught handler the kernel wrote into the channel, if any.
+ * `interrupted` is the request this delivery interrupted when that request
+ * completed with EINTR. Returns nonzero when the kernel restarts it. */
+static int __deliver_pending_signal(uintptr_t base, int *delivered,
+                                    const struct kandelo_stack_window *fault_window,
+                                    const struct kandelo_interrupted_call *interrupted)
+#else
 static uint32_t __deliver_pending_signal(uintptr_t base, int *delivered,
                                          const struct kandelo_stack_window *fault_window)
+#endif
 {
     /* A stack fault's trampoline has already switched to the alternate
      * stack, and terminates the process if the handler returns. */
@@ -999,11 +1064,13 @@ static uint32_t __deliver_pending_signal(uintptr_t base, int *delivered,
     uint32_t handler = *sig_handler_ptr;
     uint32_t flags   = *sig_flags_ptr;
 
+#if __SIZEOF_POINTER__ == 8
     /* Read the saved old blocked mask from its generated channel slot. */
     uint64_t old_mask;
     __builtin_memcpy(&old_mask,
                      (void *)(uintptr_t)(base + CH_SIG_OLD_MASK),
                      sizeof(old_mask));
+#endif
 
     /* Read alt stack info — non-zero alt_sp means we need to switch
      * the wasm shadow stack (__stack_pointer) to the alt stack buffer
@@ -1122,7 +1189,11 @@ static uint32_t __deliver_pending_signal(uintptr_t base, int *delivered,
     /* The fault trampoline terminates if its handler returns. Keep the
      * alternate stack marked active until that terminal request. */
     if (already_switched)
+#if __SIZEOF_POINTER__ == 4
+        return 0;
+#else
         return flags;
+#endif
 
     /* Restore the previous window before the next shadow-stack assignment.
      * Limit and base move first so that assignment is inside the window. */
@@ -1139,6 +1210,12 @@ static uint32_t __deliver_pending_signal(uintptr_t base, int *delivered,
             : "memory");
     }
 
+#if __SIZEOF_POINTER__ == 4
+    /* The kernel leaves the alternate stack, restores the pre-handler mask
+     * and delivers any signal that unblocks, then answers SA_RESTART. */
+    return kandelo_end_caught_handler(
+        KANDELO_SYSCALL_SUBMIT_SIGRETURN_RETURNED, interrupted);
+#else
     /* Notify kernel that signal handler has returned.
      * This clears SS_ONSTACK if we were on the alt stack. */
     kandelo_retire_caught_handler();
@@ -1150,6 +1227,7 @@ static uint32_t __deliver_pending_signal(uintptr_t base, int *delivered,
                  (long)(uintptr_t)&old_mask, 0, 8, 0, 0);
 
     return flags;
+#endif
 }
 
 /* The stackless fault entry has already switched to the kernel-selected
@@ -1160,7 +1238,11 @@ void __kandelo_deliver_stack_fault(uintptr_t limit, uintptr_t base)
 {
     int delivered;
     struct kandelo_stack_window window = { .limit = limit, .base = base };
+#if __SIZEOF_POINTER__ == 4
+    __deliver_pending_signal(get_channel_base(), &delivered, &window, 0);
+#else
     __deliver_pending_signal(get_channel_base(), &delivered, &window);
+#endif
 }
 
 /* ================================================================== */
@@ -1939,7 +2021,9 @@ static long __do_syscall_impl(long n, long long a1, long long a2, long long a3,
     uintptr_t base;
     long result;
     int32_t err;
+#if __SIZEOF_POINTER__ == 8
     uint32_t delivered_flags;
+#endif
     int delivered_signal;
     int used_record;
     /* Span descriptors saved from the record BEFORE the syscall: the kernel
@@ -2036,7 +2120,7 @@ restart_wait_syscall:
     *(uint32_t *)(uintptr_t)(base + CH_REQUEST_FLAGS) = request_flags;
 
 #if defined(__wasm32__)
-    if (__kandelo_syscall_submit_v1((void *)get_channel_base(), 0, 0) != 0)
+    if (__kandelo_syscall_submit_v2((void *)get_channel_base(), 0, 0) != 0)
         __builtin_trap();
     base = get_channel_base();
 #else
@@ -2148,6 +2232,31 @@ restart_wait_syscall:
      * a Handler signal is deliverable. We invoke the handler here,
      * synchronously before returning to the caller, matching POSIX
      * semantics (raise() doesn't return until signal handler completes). */
+#if __SIZEOF_POINTER__ == 4
+    /* A blocking operation or slow PCM drain the host interrupted completes
+     * with EINTR so the caught handler runs at the real interruption
+     * boundary. When the handler returns, the kernel decides whether
+     * SA_RESTART submits the request again (kandelo_end_caught_handler). An
+     * interrupted final /dev/dsp close deliberately does not restart: its fd
+     * stays valid for an explicit caller retry. */
+    {
+        const struct kandelo_interrupted_call call = {
+            .n = n, .a1 = a1, .a2 = a2, .a4 = a4,
+            .cancellation_point = cancellation_point,
+        };
+        if (__deliver_pending_signal(get_channel_base(), &delivered_signal, 0,
+                                     err == EINTR ? &call : 0)) {
+            if (kandelo_ppoll_has_deadline) {
+                kandelo_ppoll_remaining(
+                    &kandelo_ppoll_deadline,
+                    kandelo_ppoll_remaining_timeout
+                );
+                a3 = (long long)(uintptr_t)kandelo_ppoll_remaining_timeout;
+            }
+            goto restart_wait_syscall;
+        }
+    }
+#else
     delivered_flags = __deliver_pending_signal(
         get_channel_base(),
         &delivered_signal,
@@ -2189,6 +2298,7 @@ restart_wait_syscall:
     if (err == EINTR && delivered_signal) {
         kandelo_finish_interrupted_mask_wait(n, a4, a6);
     }
+#endif
 
     /* Return in musl's expected format: negative errno on error.
      * musl's __syscall_ret() converts this to set errno and return -1. */

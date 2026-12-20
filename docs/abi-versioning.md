@@ -3781,6 +3781,38 @@ such an input instead of lowering it; and the `dylink`, `dylink-fork-archive`,
 `dlopen-main-scope` spec pass. The ABI check fails above 56 while
 `host_env_imports` still lists `__wasm_dlopen`.
 
+### Remove syscall submit version 1
+
+The first program ABI after **56** must remove `kandelo.syscall-submit.v1`
+and version 1's signal handler protocol. Version 1 programs call
+`rt_sigreturn` with no arguments, decide `SA_RESTART` from the delivered
+action's flags and libc's own list of calls, and restore the mask with
+`sigprocmask`. The kernel follows them with a second bookkeeping path:
+`returned_handler_depths`, the acknowledgement in `sigprocmask`, the
+abandoned-handler branch of `cancel_signal_mask_wait_for`, and libc's
+self-targeted `SYS_THREAD_CANCEL` after a final `EINTR`. The host also
+clears `SA_RESTART` in delivered records for them. Version 2 moved all of
+this into the kernel; an ABI bump rebuilds every program, so nothing needs
+the old path afterwards.
+
+Remove `syscall_submit_v1` from `crates/program-abi/src/program_extensions.rs`
+and its host and native-runner bindings, the `SIGRETURN_V1` branch of the
+kernel's `rt_sigreturn`, the bookkeeping above, and the record-flag
+clearing in `#dequeueSignalForDelivery`. Move memory64 programs to version
+2's handler protocol in the same change: either give them a memory64
+submit module, or have their glue issue version 2's `rt_sigreturn` (the
+bump itself guarantees a kernel that understands it), and delete libc's
+`kandelo_should_restart_after_handler`, `kandelo_finish_interrupted_mask_wait`
+and `__kandelo_psync_restartable`. The channel's `SIG_OLD_MASK` field then
+has no reader.
+
+Acceptance: libc-test, the POSIX suite and Sortix pass on Node and in
+Chromium, Firefox and WebKit for wasm32 and wasm64 programs, as do the
+host signal, `SA_RESTART`, `ppoll`/`pselect` mask, `siglongjmp` and
+fork-from-handler suites and the Go SDK tests. The ABI check fails above
+56 while `abi/program-extensions.json` still declares
+`kandelo.syscall-submit.v1`.
+
 To schedule another verified change for a specific program ABI, record its
 current epoch, required behavior, and acceptance tests here. Add a check to
 `check_scheduled_program_abi_changes` in `scripts/check-abi-version.sh` that
@@ -4199,3 +4231,17 @@ just published, and a parked Worker counts as quiescent, so a group stop can
 finish before the host dispatches that request. The host leaves the channel to
 the image's retirement. A refusal for any other request is unchanged. Rebuild
 the kernel and host together. Programs keep ABI 56.
+
+### Host adapter 64
+
+The host offers `kandelo.syscall-submit.v2` beside version 1, with the
+same submit-module export. A version 2 program ends each caught handler
+with a `rt_sigreturn` whose first argument says how it ended; the kernel
+then restores the pre-handler mask and decides `SA_RESTART`
+([program extensions](program-extensions.md#syscall-submit-version-2)).
+The kernel records each delivery's mask and restart eligibility, and the
+host reports a delivery whose interrupted operation suppresses the restart
+through the required export `kernel_signal_suppress_restart(pid, tid)`.
+A zero first argument keeps version 1's `rt_sigreturn`. Programs keep ABI
+56; libc and Go programs built with this SDK import version 2 and need this
+host. Rebuild the kernel and host together.

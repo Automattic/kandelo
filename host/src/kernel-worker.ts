@@ -18987,6 +18987,7 @@ export class CentralizedKernelWorker {
       const channelView = processDataView(channel.source, channel.channelOffset);
       const existingSignal = channelView.getUint32(CH_SIG_SIGNUM, true);
       if (existingSignal > 0 && suppressRestart) {
+        this.#suppressSignalRestart(channel, entry);
         channelView.setUint32(
           CH_SIG_FLAGS,
           channelView.getUint32(CH_SIG_FLAGS, true)
@@ -19058,8 +19059,10 @@ export class CentralizedKernelWorker {
       // A positive dequeue copied the record while the lease was active.
       const bytes = signalBytes!;
       if (suppressRestart) {
+        this.#suppressSignalRestart(channel, entry);
         // WHY: CH_SIG carries the effective action flags for this one
-        // interruption. A socket deadline makes Linux/POSIX restart
+        // interruption, and a kandelo.syscall-submit.v1 libc decides restart
+        // from them. A timed wait or socket deadline makes restart
         // inapplicable, so clear only SA_RESTART in the host-owned dequeue
         // snapshot before exposing any bytes to the shared guest mailbox.
         const flagsOffset = CH_SIG_FLAGS - CH_SIG_BASE;
@@ -19084,6 +19087,26 @@ export class CentralizedKernelWorker {
       const sigStart = channel.channelOffset + CH_SIG_BASE;
       fillProcessBytes(channel.source, sigStart, CH_SIG_AREA_SIZE, 0);
       return 0;
+    }
+  }
+
+  /**
+   * Tell the kernel that the operation this channel's task was blocked in
+   * suppresses SA_RESTART for the signal just dequeued for it. The kernel's
+   * handler frame then refuses the restart when an image importing
+   * kandelo.syscall-submit.v2 returns from the handler.
+   */
+  #suppressSignalRestart(channel: ChannelInfo, entry?: KernelWorkerEntryContext): void {
+    const suppress = this.#kernelInstanceForEntry(entry).exports
+      .kernel_signal_suppress_restart as (pid: number, tid: number) => number;
+    const result = suppress(channel.pid, this.guestTidForChannel(channel));
+    if (result < 0) {
+      throw new KernelTaskBindingError(
+        channel.pid,
+        this.guestTidForChannel(channel),
+        -result,
+        `Kernel rejected restart suppression for process ${channel.pid}`,
+      );
     }
   }
 
@@ -32514,7 +32537,7 @@ export class CentralizedKernelWorker {
   /**
    * The compiled syscall submit module a process or thread Worker
    * instantiates on its program's memory to supply the program's
-   * `kandelo.syscall-submit.v1` import (host/src/syscall-submit.ts).
+   * `kandelo.syscall-submit.v1` or `.v2` import (host/src/syscall-submit.ts).
    */
   syscallSubmitModule(): WebAssembly.Module {
     if (this.#syscallSubmitModule === null) {
