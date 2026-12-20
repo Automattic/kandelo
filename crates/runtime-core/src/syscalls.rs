@@ -11224,14 +11224,14 @@ pub(crate) fn sys_exit_by_signal_impl(
     locks: Option<&mut AdvisoryLockManager>,
     host: &mut dyn HostIO,
     signum: u32,
-    trap: Option<wasm_posix_shared::abi::WasmIndirectCallTrap>,
+    detail: Option<crate::host_process_failure::SignalDeathDetail>,
 ) {
     if matches!(proc.state, ProcessState::Exited | ProcessState::Limbo) {
         return;
     }
     cleanup_process_for_exit(proc, locks, host);
     if proc.record_signal_exit(signum) {
-        record_death_by_signal(proc.pid, signum, host, trap);
+        record_death_by_signal(proc.pid, signum, host, detail);
     }
 }
 
@@ -11242,11 +11242,12 @@ fn record_death_by_signal(
     pid: u32,
     signum: u32,
     host: &mut dyn HostIO,
-    trap: Option<wasm_posix_shared::abi::WasmIndirectCallTrap>,
+    detail: Option<crate::host_process_failure::SignalDeathDetail>,
 ) {
+    use crate::host_process_failure::{log_reason, SignalDeathDetail};
     use crate::kmsg::{klog, KlogSite};
     use wasm_posix_shared::abi::WasmIndirectCallTrap;
-    if let Some(trap) = trap {
+    if let Some(SignalDeathDetail::IndirectCallTrap(trap)) = detail {
         let cause = match trap {
             WasmIndirectCallTrap::SignatureMismatch => "signature mismatch",
             WasmIndirectCallTrap::NullOrSignatureMismatch => "null table entry or signature mismatch",
@@ -11271,9 +11272,21 @@ fn record_death_by_signal(
     } else {
         KlogSite::ProcessKilledBySignal
     };
-    match crate::signal::signal_name(signum) {
-        Some(name) => klog(host, site, format_args!("process {pid} killed by signal {signum} ({name})")),
-        None => klog(host, site, format_args!("process {pid} killed by signal {signum}")),
+    // A host-reported death says why the host ended the process, since
+    // nothing in the guest raised the signal.
+    let reason = match detail {
+        Some(SignalDeathDetail::HostFailure(cause)) => log_reason(cause),
+        _ => None,
+    };
+    match (crate::signal::signal_name(signum), reason) {
+        (Some(name), Some(reason)) => klog(host, site, format_args!(
+            "process {pid} killed by signal {signum} ({name}): {reason}"
+        )),
+        (Some(name), None) => klog(host, site, format_args!("process {pid} killed by signal {signum} ({name})")),
+        (None, Some(reason)) => klog(host, site, format_args!(
+            "process {pid} killed by signal {signum}: {reason}"
+        )),
+        (None, None) => klog(host, site, format_args!("process {pid} killed by signal {signum}")),
     };
 }
 
@@ -62093,7 +62106,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn exec_target_normal_and_signal_exit_drain_all_leases() {
         // Failed-vfork children converge on the normal exit half; worker traps
-        // and containment call kernel_mark_process_signaled, which converges
+        // and containment call kernel_mark_process_failed, which converges
         // on the signal half. Host-route tests assert those entry paths.
         for signal in [None, Some(wasm_posix_shared::signal::SIGTERM)] {
             let mut proc = Process::new(88 + signal.is_some() as u32);

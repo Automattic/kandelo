@@ -5354,13 +5354,23 @@ pub extern "C" fn kernel_take_process_timer_cleanup(
     cleanup.posix_timer_ids.len() as i32
 }
 
-/// Mark a process as signal-terminated without removing it from the table.
+/// Record that the host observed `pid` end without the kernel seeing it
+/// exit, for `cause` (a `HostProcessFailure`), and let the kernel decide the
+/// signal it died of (`host_process_failure::signal`).
 ///
-/// Used by the host when the Worker dies before the guest reaches SYS_EXIT.
-/// The process remains as an Exited zombie until a parent wait consumes it.
+/// Used when a Worker cannot start, traps, or vanishes before the guest
+/// reaches SYS_EXIT, and when the host contains or tears down a process.
+/// `trap` is zero or the `WasmIndirectCallTrap` the engine reported. The
+/// process remains as an Exited zombie until a parent wait consumes it; one
+/// that already exited keeps its recorded status.
+///
+/// Returns 0, or `-EINVAL` for an unknown cause or trap.
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_mark_process_signaled(pid: u32, signum: u32, trap: u32) -> i32 {
-    use abi::WasmIndirectCallTrap;
+pub extern "C" fn kernel_mark_process_failed(pid: u32, cause: u32, trap: u32) -> i32 {
+    use abi::{HostProcessFailure, WasmIndirectCallTrap};
+    let Some(cause) = HostProcessFailure::from_u32(cause) else {
+        return -(Errno::EINVAL as i32);
+    };
     let trap = match trap {
         0 => None,
         value if value == WasmIndirectCallTrap::SignatureMismatch as u32 => {
@@ -5371,12 +5381,14 @@ pub extern "C" fn kernel_mark_process_signaled(pid: u32, signum: u32, trap: u32)
         }
         _ => return -(Errno::EINVAL as i32),
     };
+    let signum = crate::host_process_failure::signal(cause, trap);
+    let detail = Some(crate::host_process_failure::SignalDeathDetail::for_report(cause, trap));
     let _gkl = GklGuard::acquire();
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     match lifecycle::run(
         table,
         &mut WasmHostIO,
-        LifecycleRequest::SignalExit { pid, signum, trap },
+        LifecycleRequest::SignalExit { pid, signum, detail },
     ) {
         Ok(LifecycleCompletion::Signaled) => 0,
         Ok(_) => unreachable!("signal exit lifecycle completion"),

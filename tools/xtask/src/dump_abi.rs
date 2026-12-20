@@ -3406,6 +3406,15 @@ fn render_ts_module() -> String {
     out.push_str("export const WASM_INDIRECT_CALL_TRAPS = ");
     out.push_str(&wasm_indirect_call_traps().to_string());
     out.push_str(" as const;\n");
+    out.push_str(
+        "/** Host-observed process failures: the cause the host reports to\n \
+         * kernel_mark_process_failed, and the signal the kernel decides it\n \
+         * means (runtime_core::host_process_failure::signal). The host reads\n \
+         * the signal only to report the same status the kernel records. */\n",
+    );
+    out.push_str("export const HOST_PROCESS_FAILURES = ");
+    out.push_str(&host_process_failures().to_string());
+    out.push_str(" as const;\n");
     out.push_str(&format!("export const PROCESS_MEMORY_ACCESS_READ = {} as const;\nexport const PROCESS_MEMORY_ACCESS_WRITE = {} as const;\n",
         shared::ProcessMemoryAccess::Read as u32, shared::ProcessMemoryAccess::Write as u32));
     out.push_str("export const MEMORY_GROUP_PROTOCOL = ");
@@ -8002,6 +8011,24 @@ fn wasm_indirect_call_traps() -> Value {
     })
 }
 
+fn host_process_failures() -> Value {
+    use shared::abi::HostProcessFailure;
+    Value::Object(
+        HostProcessFailure::ALL
+            .iter()
+            .map(|cause| {
+                (
+                    cause.binding_name().to_string(),
+                    json!({
+                        "cause": *cause as u32,
+                        "signal": runtime_core::host_process_failure::signal(*cause, None),
+                    }),
+                )
+            })
+            .collect(),
+    )
+}
+
 fn host_adapter() -> Value {
     let manifest = shared::abi::HOST_ADAPTER_MANIFEST;
 
@@ -8060,6 +8087,7 @@ fn host_adapter() -> Value {
     let mut m: JsonMap = BTreeMap::new();
     m.insert("version".into(), json!(shared::abi::HOST_ADAPTER_VERSION));
     m.insert("wasm_indirect_call_traps".into(), wasm_indirect_call_traps());
+    m.insert("host_process_failures".into(), host_process_failures());
     m.insert("process_memory_access".into(), json!({ "read": shared::ProcessMemoryAccess::Read as u32, "write": shared::ProcessMemoryAccess::Write as u32 }));
     m.insert(
         "manifest".into(),

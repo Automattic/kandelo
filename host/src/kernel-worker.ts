@@ -22,7 +22,12 @@ import {
   MemoryGroupProtocolFault, type MemoryGroupSnapshot, type MemoryGroupTaskReceipt,
 } from "./memory-group-protocol";
 import { MEMORY_GROUP_PROTOCOL } from "./generated/abi";
-import type { WasmIndirectCallTrap } from "./trap-signals";
+import {
+  hostProcessFailureCode,
+  hostProcessFailureExitStatus,
+  type HostProcessFailureCause,
+  type WasmIndirectCallTrap,
+} from "./trap-signals";
 import { validateMemoryGroupLedgerUsage, type MemoryGroupLedgerUsage } from './memory-group-usage';
 import { GroupMemoryTransport, GroupMemoryStorageRefusal, type GroupImageLayout, type GroupReplicaLaunch,
   type PreparedGroupReplica, type GroupOperationEffect, type GroupExecControlEffect, type GroupCompletionEffect } from "./group-memory-transport";
@@ -1015,7 +1020,6 @@ const SYS_THREAD_CANCEL = ABI_SYSCALLS.ThreadCancel;
 /** SIGCHLD */
 const SIGCHLD = 17;
 const SIGALRM = 14;
-const SIGSEGV = 11;
 /** SIGKILL — used as the host-owned "exit now" marker handed to the guest
  *  glue after Rust has already committed process death (see
  *  killAllBlockedForTeardown and borrowed-process completion below). It is never
@@ -10152,8 +10156,11 @@ export class CentralizedKernelWorker {
 
   /** Record a crash only for this currently registered execution image.
    * A late old-Worker error cannot signal a replacement sharing its PID. */
-  recordMemoryGroupCrash(handle: PreparedGroupReplica, signum = SIGSEGV, trap?: WasmIndirectCallTrap): number {
-    if (!memoryGroupU32(signum) || signum === 0 || signum > SIGNAL_MASK_BYTES * 8) return -EINVAL;
+  recordMemoryGroupCrash(
+    handle: PreparedGroupReplica,
+    cause: HostProcessFailureCause = "workerLost",
+    trap?: WasmIndirectCallTrap,
+  ): number {
     let result = -ESRCH;
     this.#runImmediateKernelEntry('record exact grouped image crash', entry => {
       const store = this.#memoryGroupReplicas.get(handle), image = this.#memoryGroupImageRegistrations.get(handle);
@@ -10166,7 +10173,7 @@ export class CentralizedKernelWorker {
         throw generation;
       }
       if (generation !== receipt.generation) return undefined;
-      this.#notifyHostProcessCrashedWithinKernelEntry(receipt.pid, signum, entry, trap); result = 0;
+      this.#notifyHostProcessCrashedWithinKernelEntry(receipt.pid, cause, entry, trap); result = 0;
       return undefined;
     });
     return result;
@@ -14942,12 +14949,44 @@ export class CentralizedKernelWorker {
         start();
       } catch (error) {
         cancel();
+        console.error(`[kernel-worker] Worker launch failed for pid=${pid}:`, error);
         if (onStartError?.(error) === true) return undefined;
-        throw error;
+        // A Worker the engine refused to start is one process's resource
+        // failure, never the machine's. Without a launch-specific handler,
+        // end the process as the deferred path below does.
+        this.#endProcessWhoseWorkerCouldNotStart(pid);
       }
       return undefined;
     });
     return "started";
+  }
+
+  /**
+   * End `pid` after its Worker could not be constructed or started, when the
+   * launch has no handler of its own: Rust records the refused start (which
+   * it reports as SIGKILL) in a new kernel root, then the host learns of the
+   * exit as for any death.
+   *
+   * WHY TypeScript: only the JavaScript host observes a Worker start
+   * failure. It reports the cause; Rust decides the signal.
+   */
+  #endProcessWhoseWorkerCouldNotStart(pid: number): void {
+    // WHY: the transaction-start callback that observed the failure owns no
+    // kernel authority. Queue a new root that records signal death before its
+    // own detached onExit.
+    this.#runOrDeferKernelEntry(
+      `Worker launch failure pid=${pid}`,
+      (entry) => {
+        this.#notifyHostProcessCrashedWithinKernelEntry(
+          pid,
+          "workerStartRefused",
+          entry,
+        );
+        entry.deferProtocolEffect(() => {
+          this.callbacks.onExit?.(pid, hostProcessFailureExitStatus("workerStartRefused"));
+        });
+      },
+    );
   }
 
   #runScheduledListenerRoot(
@@ -16455,7 +16494,7 @@ export class CentralizedKernelWorker {
     try {
       this.#notifyHostProcessCrashedWithinKernelEntry(
         channel.pid,
-        SIGSEGV,
+        "protocolFailure",
         entry,
       );
     } catch (error) {
@@ -16470,7 +16509,7 @@ export class CentralizedKernelWorker {
     // trigger teardown callbacks. Publish it only after Rust accepted the
     // signal-death transition and this exact scope has been revoked.
     entry.deferProtocolEffect(() => {
-      this.callbacks.onExit?.(channel.pid, 128 + SIGSEGV);
+      this.callbacks.onExit?.(channel.pid, hostProcessFailureExitStatus("protocolFailure"));
     });
   }
 
@@ -19596,21 +19635,7 @@ export class CentralizedKernelWorker {
               /* best-effort */
             }
           }
-          // WHY: this detached callback owns no kernel authority. Queue a new
-          // root that records signal death before its own detached onExit.
-          this.#runOrDeferKernelEntry(
-            `deferred Worker launch failure pid=${pid}`,
-            (entry) => {
-              this.#notifyHostProcessCrashedWithinKernelEntry(
-                pid,
-                SIGSEGV,
-                entry,
-              );
-              entry.deferProtocolEffect(() => {
-                this.callbacks.onExit?.(pid, 128 + SIGSEGV);
-              });
-            },
-          );
+          this.#endProcessWhoseWorkerCouldNotStart(pid);
           return;
         }
       }
@@ -20358,8 +20383,8 @@ export class CentralizedKernelWorker {
     alreadyExited = false,
   ): boolean {
     if (channel.source instanceof GroupProcessAddressSpace && !alreadyExited && !this.hostReaped.has(channel.pid)) {
-      const mark = entry.instance.exports.kernel_mark_process_signaled as (pid: number, signum: number, trap: number) => number;
-      const status = mark(channel.pid, SIGKILL, 0);
+      const mark = entry.instance.exports.kernel_mark_process_failed as (pid: number, cause: number, trap: number) => number;
+      const status = mark(channel.pid, hostProcessFailureCode("hostTeardown"), 0);
       if (status !== 0) throw new MemoryGroupProtocolFault(`Kernel refused grouped teardown: ${status}`);
       this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
       this.wakeExitedChannelForRetirement(channel, entry);
@@ -27569,9 +27594,11 @@ export class CentralizedKernelWorker {
    * deactivated the process locally, but the kernel never marked the
    * pid as a zombie or woke the parent.
    *
-   * Marks the process as signal-terminated in Rust using `signum` (default
-   * `SIGSEGV` = 11), queues `SIGCHLD` on the parent, and wakes any parked
-   * `waitpid` / `waitid`.
+   * Reports `cause` (what the host observed) to Rust, which decides the
+   * signal the process dies of (`runtime_core::host_process_failure`),
+   * marks the process signal-terminated, queues `SIGCHLD` on the parent, and
+   * wakes any parked `waitpid` / `waitid`. An indirect-call `trap` the engine
+   * reported refines the death to SIGILL.
    *
    * Idempotent via `hostReaped`: if the kernel already saw a clean
    * SYS_EXIT for this pid, this is a no-op (the kernel's exit
@@ -27581,7 +27608,7 @@ export class CentralizedKernelWorker {
    */
   notifyHostProcessCrashed(
     pid: number,
-    signum: number = 11 /* SIGSEGV */,
+    cause: HostProcessFailureCause = "workerLost",
     trap?: WasmIndirectCallTrap,
   ): void {
     if (this.hostReaped.has(pid)) return;
@@ -27590,7 +27617,7 @@ export class CentralizedKernelWorker {
       (entry) => {
         this.#notifyHostProcessCrashedWithinKernelEntry(
           pid,
-          signum,
+          cause,
           entry,
           trap,
         );
@@ -27601,7 +27628,7 @@ export class CentralizedKernelWorker {
 
   #notifyHostProcessCrashedWithinKernelEntry(
     pid: number,
-    signum: number,
+    cause: HostProcessFailureCause,
     entry: KernelWorkerEntryContext,
     trap?: WasmIndirectCallTrap,
   ): void {
@@ -27609,13 +27636,13 @@ export class CentralizedKernelWorker {
     // A late old-Worker error cannot overwrite an already recorded exec
     // signal, or re-enter Rust after the cancelled future permits reaping.
     if (this.#holdCommittedGroupExecTermination(pid, entry) !== undefined) return;
-    const markSignaled = entry.instance.exports
-      .kernel_mark_process_signaled as
-      ((pid: number, signum: number, trap: number) => number) | undefined;
-    if (!markSignaled) {
-      throw new Error("Kernel missing required kernel_mark_process_signaled export");
+    const markFailed = entry.instance.exports
+      .kernel_mark_process_failed as
+      ((pid: number, cause: number, trap: number) => number) | undefined;
+    if (!markFailed) {
+      throw new Error("Kernel missing required kernel_mark_process_failed export");
     }
-    const result = markSignaled(pid, signum, trap ?? 0);
+    const result = markFailed(pid, hostProcessFailureCode(cause), trap ?? 0);
     if (result !== 0) {
       const detail = result < 0 ? `errno ${-result}` : `invalid result ${result}`;
       throw new Error(

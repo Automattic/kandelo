@@ -47,6 +47,7 @@ import {
   PROCESS_STATE_EXITED,
   PROCESS_STATE_RUNNING,
   PROCESS_STATE_STOPPED,
+  HOST_PROCESS_FAILURES,
 } from "../src/generated/abi";
 import { patchWasmForThread } from "../src/worker-main";
 import { installKernelWorkerTestScratch } from "./kernel-worker-test-scratch";
@@ -516,6 +517,39 @@ describe("stopped process Worker launch gate", () => {
     expect(onStartError).toHaveBeenCalledWith(failure);
   });
 
+  it.each([
+    ["without a launch handler", undefined],
+    ["when its launch handler declines", () => false],
+  ] as const)("ends only the process when a running constructor fails %s", async (_label, onStartError) => {
+    const memory = createSharedMemory();
+    const start = vi.fn(() => {
+      throw new Error("DataCloneError: Data cannot be cloned, out of memory");
+    });
+    const cancel = vi.fn();
+    const markFailed = vi.fn(() => 0);
+    const onExit = vi.fn();
+    const onKernelFatal = vi.fn();
+    const { worker } = createWorkerHarness(memory, () => 0, {
+      callbacks: { onExit, onKernelFatal },
+      kernelExports: { kernel_mark_process_failed: markFailed },
+    });
+
+    expect(
+      worker.startProcessWorkerWhenRunnable(41, memory, start, cancel, onStartError),
+    ).toBe("started");
+    await drainLifecycleGate();
+
+    expect(cancel).toHaveBeenCalledOnce();
+    // Rust records the refused start; the kernel decides it is SIGKILL.
+    expect(markFailed).toHaveBeenCalledExactlyOnceWith(
+      41, HOST_PROCESS_FAILURES.workerStartRefused.cause, 0,
+    );
+    expect(onExit).toHaveBeenCalledExactlyOnceWith(
+      41, 128 + HOST_PROCESS_FAILURES.workerStartRefused.signal,
+    );
+    expect(onKernelFatal).not.toHaveBeenCalled();
+  });
+
   it("turns deferred constructor failure into process exit and full teardown", async () => {
     let processState = 1;
     const memory = createSharedMemory();
@@ -534,7 +568,7 @@ describe("stopped process Worker launch gate", () => {
       {
         callbacks: { onExit },
         kernelExports: {
-          kernel_mark_process_signaled: markSignaled,
+          kernel_mark_process_failed: markSignaled,
         },
       },
     );
@@ -561,8 +595,8 @@ describe("stopped process Worker launch gate", () => {
     expect(cancel).toHaveBeenCalledOnce();
     expect(laterStart).not.toHaveBeenCalled();
     expect(laterCancel).toHaveBeenCalledOnce();
-    expect(markSignaled).toHaveBeenCalledWith(41, 11, 0);
-    expect(onExit).toHaveBeenCalledWith(41, 139);
+    expect(markSignaled).toHaveBeenCalledWith(41, HOST_PROCESS_FAILURES.workerStartRefused.cause, 0);
+    expect(onExit).toHaveBeenCalledWith(41, 128 + HOST_PROCESS_FAILURES.workerStartRefused.signal);
   });
 
   it.each([false, true])("rolls back only a deferred clone when its thread Worker cannot start (replaced parent word=%s)", async (replaceParentWord) => {
@@ -595,7 +629,7 @@ describe("stopped process Worker launch gate", () => {
       () => processState,
       {
         kernelExports: {
-          kernel_mark_process_signaled: markSignaled,
+          kernel_mark_process_failed: markSignaled,
         },
       },
     );
@@ -665,7 +699,7 @@ function createWorkerHarness(
       getProcessState() === PROCESS_STATE_EXITED ? 11 : -1
     ),
     kernel_get_process_state: getProcessState,
-    kernel_mark_process_signaled: vi.fn(() => 0),
+    kernel_mark_process_failed: vi.fn(() => 0),
     kernel_set_current_tid: vi.fn(() => 0),
     ...(options.kernelExports ?? {}),
   };

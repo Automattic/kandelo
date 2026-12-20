@@ -594,6 +594,7 @@ host/test/spare-worker-pool.test.ts	source-only
 host/test/spawn-credential-order.test.ts	source-only
 host/test/spawn-host-parity.test.ts	source-only
 host/test/spawn-pid-authority.test.ts	prepared-product
+host/test/spawn-worker-start-refusal.test.ts	prepared-product
 host/test/sqlite-test-image.test.ts	prepared-product
 host/test/sqlite-testrunner-patch.test.ts	source-only
 host/test/stack-overflow-guard-guest.test.ts	prepared-product

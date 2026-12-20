@@ -50,6 +50,7 @@ import {
   PROCESS_STATE_EXITED,
   PROCESS_STATE_RUNNING,
   WPK_FORK_LINKED_FRAME_POINTER_WIDTHS,
+  HOST_PROCESS_FAILURES,
 } from "../src/generated/abi";
 import {
   emptyProcessTimerCleanup,
@@ -155,7 +156,7 @@ function createGatedLifecycleHarness(options: {
     kernel_get_process_exec_generation: initialProcessExecGeneration(kernelMemory),
     kernel_get_process_exit_signal: vi.fn(() => -1),
     kernel_get_process_state: vi.fn(() => PROCESS_STATE_RUNNING),
-    kernel_mark_process_signaled: vi.fn(() => 0),
+    kernel_mark_process_failed: vi.fn(() => 0),
     kernel_remove_process: vi.fn(() => 0),
     kernel_set_current_tid: vi.fn(() => 0),
     kernel_set_max_addr: vi.fn(() => 0),
@@ -970,7 +971,7 @@ describe("CentralizedKernelWorker Process Management", () => {
       },
       kernelExports: {
         kernel_fork_process: vi.fn(() => childPid),
-        kernel_mark_process_signaled: markProcessSignaled,
+        kernel_mark_process_failed: markProcessSignaled,
         kernel_remove_process: removeProcess,
       },
     });
@@ -990,7 +991,7 @@ describe("CentralizedKernelWorker Process Management", () => {
       );
 
       expect(removeProcess).toHaveBeenCalledWith(childPid);
-      expect(markProcessSignaled).toHaveBeenCalledWith(parentPid, 11, 0);
+      expect(markProcessSignaled).toHaveBeenCalledWith(parentPid, HOST_PROCESS_FAILURES.protocolFailure.cause, 0);
       expect(onExit).toHaveBeenCalledWith(parentPid, 139);
       // The dead process's Worker is woken with EINTR and a retirement marker
       // so it can unwind; see handleExitedProcessChannel.

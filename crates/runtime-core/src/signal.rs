@@ -1,11 +1,12 @@
 use wasm_posix_shared::{
-    Errno, abi::WasmIndirectCallTrap,
-    signal::{NSIG, SIGILL},
+    Errno,
+    signal::NSIG,
 };
 extern crate alloc;
 
 use alloc::{collections::VecDeque, vec::Vec};
 
+use crate::host_process_failure::SignalDeathDetail;
 use crate::process::{HostIO, Process, ProcessState};
 
 /// First real-time signal number.
@@ -231,10 +232,9 @@ pub fn terminate_process_by_signal_with_locks(
     locks: &mut crate::lock::AdvisoryLockManager,
     host: &mut dyn HostIO,
     signum: u32,
-    trap: Option<WasmIndirectCallTrap>,
+    detail: Option<SignalDeathDetail>,
 ) {
-    let signum = if trap.is_some() { SIGILL } else { signum };
-    try_terminate_process_by_signal_impl(proc, Some(locks), host, signum, trap).require_complete();
+    try_terminate_process_by_signal_impl(proc, Some(locks), host, signum, detail).require_complete();
 }
 
 pub fn try_terminate_process_by_signal_with_locks(
@@ -251,13 +251,13 @@ fn try_terminate_process_by_signal_impl(
     locks: Option<&mut crate::lock::AdvisoryLockManager>,
     host: &mut dyn HostIO,
     signum: u32,
-    trap: Option<WasmIndirectCallTrap>,
+    detail: Option<SignalDeathDetail>,
 ) -> SignalProgress<()> {
     match preflight_signal_termination(proc) {
         SignalProgress::Complete(()) => (),
         pending => return pending,
     }
-    terminate_process_by_signal_impl(proc, locks, host, signum, trap);
+    terminate_process_by_signal_impl(proc, locks, host, signum, detail);
     SignalProgress::Complete(())
 }
 
@@ -266,7 +266,7 @@ fn terminate_process_by_signal_impl(
     locks: Option<&mut crate::lock::AdvisoryLockManager>,
     host: &mut dyn HostIO,
     signum: u32,
-    trap: Option<WasmIndirectCallTrap>,
+    detail: Option<SignalDeathDetail>,
 ) {
     proc.mask_waits.clear();
     proc.caught_handler_depth = 0;
@@ -276,7 +276,7 @@ fn terminate_process_by_signal_impl(
         thread.signals.caught_handler_depth = 0;
         thread.signals.returned_handler_depths.clear();
     }
-    crate::syscalls::sys_exit_by_signal_impl(proc, locks, host, signum, trap);
+    crate::syscalls::sys_exit_by_signal_impl(proc, locks, host, signum, detail);
 }
 
 /// Apply a signal's default action after its pending instance has been
@@ -1474,6 +1474,57 @@ mod tests {
         let mut proc = Process::new(54);
         terminate_process_by_signal(&mut proc, &mut host, 40);
         assert_eq!(kernel_log()[0].2, "process 54 killed by signal 40");
+    }
+
+    #[test]
+    fn a_host_reported_death_records_why_the_host_ended_the_process() {
+        use crate::host_process_failure::{signal, SignalDeathDetail};
+        use crate::kmsg::{reset_test_ring, LOG_INFO, LOG_WARNING};
+        use crate::lock::AdvisoryLockManager;
+        use crate::process::{Process, ProcessState};
+        use crate::test_fixtures::ClockHost;
+        use wasm_posix_shared::abi::HostProcessFailure;
+
+        let mut host = ClockHost::at(7, 250_000_000);
+        let mut locks = AdvisoryLockManager::new();
+
+        // A refused Worker start dies of SIGKILL, and the log says why.
+        reset_test_ring();
+        crate::kmsg::with_ring(|ring| ring.set_clock_baseline(1_000_000_000));
+        let mut proc = Process::new(61);
+        let cause = HostProcessFailure::WorkerStartRefused;
+        terminate_process_by_signal_with_locks(
+            &mut proc, &mut locks, &mut host, signal(cause, None),
+            Some(SignalDeathDetail::for_report(cause, None)),
+        );
+        assert_eq!(proc.state, ProcessState::Exited);
+        assert_eq!(proc.exit_signal, SIGKILL);
+        assert_eq!(kernel_log(), [(
+            LOG_INFO,
+            6_250_000_000,
+            "process 61 killed by signal 9 (SIGKILL): the host could not start its Worker".into(),
+        )]);
+
+        // An engine trap names its own fault; the signal says it all.
+        reset_test_ring();
+        crate::kmsg::with_ring(|ring| ring.set_clock_baseline(1_000_000_000));
+        let mut proc = Process::new(62);
+        let cause = HostProcessFailure::MemoryFault;
+        terminate_process_by_signal_with_locks(
+            &mut proc, &mut locks, &mut host, signal(cause, None),
+            Some(SignalDeathDetail::for_report(cause, None)),
+        );
+        assert_eq!(kernel_log(), [(LOG_WARNING, 6_250_000_000, "process 62 killed by signal 11 (SIGSEGV)".into())]);
+
+        // A process that already exited keeps the status it recorded.
+        let mut proc = Process::new(63);
+        terminate_process_by_signal(&mut proc, &mut host, SIGTERM);
+        let cause = HostProcessFailure::WorkerLost;
+        terminate_process_by_signal_with_locks(
+            &mut proc, &mut locks, &mut host, signal(cause, None),
+            Some(SignalDeathDetail::for_report(cause, None)),
+        );
+        assert_eq!(proc.exit_signal, SIGTERM);
     }
 
     #[test]

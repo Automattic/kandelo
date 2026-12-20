@@ -2499,12 +2499,90 @@ pub mod abi {
     pub use wasm_posix_program_abi::abi::*;
 
     /// Engine observations with enough information to describe a failed indirect call.
-    /// A zero reason on `kernel_mark_process_signaled` carries only a signal.
+    /// A zero trap on `kernel_mark_process_failed` carries only the cause.
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     #[repr(u32)]
     pub enum WasmIndirectCallTrap {
         SignatureMismatch = 1,
         NullOrSignatureMismatch = 2,
+    }
+
+    /// What the host observed when a process ended without the kernel seeing
+    /// it exit: its Worker could not start, its engine trapped, or the host
+    /// itself had to end it. The host reports the observation to
+    /// `kernel_mark_process_failed`; the kernel decides which signal the
+    /// process dies of (`runtime_core::host_process_failure`).
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[repr(u32)]
+    pub enum HostProcessFailure {
+        /// The host could not construct or start the process's Worker: the
+        /// constructor threw, or the engine refused to deliver its start
+        /// message (for example Chromium's `DataCloneError` when it is out
+        /// of memory). No guest instruction of the image ran.
+        WorkerStartRefused = 1,
+        /// The Worker started but its image failed before guest code could
+        /// run, such as a fork child whose replay never became ready.
+        WorkerStartupFailed = 2,
+        /// The Worker ended, or reported an error, that the host cannot
+        /// attribute to a classified engine trap.
+        WorkerLost = 3,
+        /// The engine reported an out-of-bounds memory or table access, or
+        /// exhausted the call stack.
+        MemoryFault = 4,
+        /// The engine reported an integer division by zero or overflow.
+        ArithmeticTrap = 5,
+        /// The engine reported `unreachable` or a failed indirect call.
+        IllegalInstruction = 6,
+        /// The host contained an address space a vfork child and its
+        /// parent shared after their teardown became ambiguous.
+        AddressSpaceContained = 7,
+        /// An exec failed after its commit point, so the old image is gone
+        /// and the new one cannot run.
+        ExecTransitionFailed = 8,
+        /// A host/kernel protocol invariant failed for this process.
+        ProtocolFailure = 9,
+        /// The host ends the process because its machine is being torn down.
+        HostTeardown = 10,
+    }
+
+    impl HostProcessFailure {
+        /// Every cause, in wire order, for generated bindings and tests.
+        pub const ALL: [HostProcessFailure; 10] = [
+            HostProcessFailure::WorkerStartRefused,
+            HostProcessFailure::WorkerStartupFailed,
+            HostProcessFailure::WorkerLost,
+            HostProcessFailure::MemoryFault,
+            HostProcessFailure::ArithmeticTrap,
+            HostProcessFailure::IllegalInstruction,
+            HostProcessFailure::AddressSpaceContained,
+            HostProcessFailure::ExecTransitionFailed,
+            HostProcessFailure::ProtocolFailure,
+            HostProcessFailure::HostTeardown,
+        ];
+
+        /// Decode a wire value; `None` for a value no cause has.
+        pub const fn from_u32(value: u32) -> Option<Self> {
+            if value == 0 || value as usize > Self::ALL.len() {
+                return None;
+            }
+            Some(Self::ALL[value as usize - 1])
+        }
+
+        /// The camelCase name the generated TypeScript bindings use.
+        pub const fn binding_name(self) -> &'static str {
+            match self {
+                Self::WorkerStartRefused => "workerStartRefused",
+                Self::WorkerStartupFailed => "workerStartupFailed",
+                Self::WorkerLost => "workerLost",
+                Self::MemoryFault => "memoryFault",
+                Self::ArithmeticTrap => "arithmeticTrap",
+                Self::IllegalInstruction => "illegalInstruction",
+                Self::AddressSpaceContained => "addressSpaceContained",
+                Self::ExecTransitionFailed => "execTransitionFailed",
+                Self::ProtocolFailure => "protocolFailure",
+                Self::HostTeardown => "hostTeardown",
+            }
+        }
     }
 
     /// Patterns (applied as prefix match) for kernel-wasm exports that
@@ -2714,7 +2792,12 @@ pub mod abi {
     ///     (`kernel_syscall_submit_module32_ptr` and `_len`), which the host
     ///     instantiates on each program's memory to supply its
     ///     `kandelo.syscall-submit.v1` import.
-    pub const HOST_ADAPTER_VERSION: u32 = 61;
+    /// 62: the host reports why a process ended without the kernel seeing
+    ///     it exit (`kernel_mark_process_failed` with a
+    ///     `HostProcessFailure` cause) and the kernel decides the signal;
+    ///     `kernel_mark_process_signaled`, which took a host-chosen signal,
+    ///     is gone.
+    pub const HOST_ADAPTER_VERSION: u32 = 62;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -2936,7 +3019,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_kgpu_set_renderer"),
         HostAdapterKernelExport::required("kernel_kgpu_watchdog"),
         HostAdapterKernelExport::required("kernel_kms_report_display"),
-        HostAdapterKernelExport::required("kernel_mark_process_signaled"),
+        HostAdapterKernelExport::required("kernel_mark_process_failed"),
         HostAdapterKernelExport::optional("kernel_memory_group_capabilities"),
         HostAdapterKernelExport::optional("kernel_memory_group_prepare_process"),
         HostAdapterKernelExport::optional("kernel_memory_group_protocol_version"),

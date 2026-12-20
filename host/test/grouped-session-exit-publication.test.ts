@@ -112,6 +112,6 @@ it('reports an indirect-call trap only for the process that owns the Worker', ()
   state.message(process, {...message, pid: 124});
   expect(recordMemoryGroupCrash).not.toHaveBeenCalled();
   state.message(process, message);
-  expect(recordMemoryGroupCrash).toHaveBeenCalledExactlyOnceWith(handle, 11, trap);
+  expect(recordMemoryGroupCrash).toHaveBeenCalledExactlyOnceWith(handle, 'workerLost', trap);
   expect(report).toHaveBeenCalledExactlyOnceWith(123, expect.any(Error));
 });

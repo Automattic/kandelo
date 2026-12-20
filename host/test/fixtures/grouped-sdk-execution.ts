@@ -304,7 +304,7 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
           const signal = () => {
             const stopped = previousThreads.filter(thread => thread.quiescent).length;
             if (options.execSignal === 'commit' && stopped === previousThreads.length) throw Error('Commit signal missed live predecessor');
-            if (options.execSignal === 'delivered' || options.execSignal === 'constructed') kernel.notifyHostProcessCrashed(request.pid, 9);
+            if (options.execSignal === 'delivered' || options.execSignal === 'constructed') kernel.notifyHostProcessCrashed(request.pid, 'hostTeardown');
             else if (!kernel.signalProcess(request.pid, 9)) throw Error('Kernel refused exec signal');
             lifecycleEvidence.push({ kind: 'exec-signal-sent', stage: options.execSignal, stopped });
           };
@@ -364,7 +364,7 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
             } : undefined,
             onTerminated: signal => {
               if (options.execSignal || options.execFinishExit) {
-                if (kernel.recordMemoryGroupCrash(previousRoot, 11) !== -3) throw Error('Retired exec accepted a late crash');
+                if (kernel.recordMemoryGroupCrash(previousRoot, 'workerLost') !== -3) throw Error('Retired exec accepted a late crash');
                 kernel.finalizeExecHandoffTermination(request.pid);
                 lifecycleEvidence.push({ kind: 'exec-late-exit-finished', code: kernelExit });
               }
@@ -382,7 +382,7 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
               // still owned; it must not publish or replace the cached signal.
               if (options.execSignal === 'commit' || options.execSignal === 'stopped') {
                 const signal = await retryKernelEntryResult(() => kernel.finalizeExecHandoffTermination(request.pid));
-                kernel.notifyHostProcessCrashed(request.pid, 11);
+                kernel.notifyHostProcessCrashed(request.pid, 'workerLost');
                 const repeated = await retryKernelEntryResult(() => kernel.finalizeExecHandoffTermination(request.pid));
                 const backing = (await memoryEvidence()).backing;
                 if (signal !== 9 || repeated !== 9 || kernelExit !== undefined || backing?.images !== 1) {

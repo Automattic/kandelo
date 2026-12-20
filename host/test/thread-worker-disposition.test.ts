@@ -10,7 +10,7 @@ describe("pthread worker failure disposition", () => {
     expect(threadWorkerFailureDisposition("RuntimeError: unreachable")).toEqual({
       kind: "guest-fatal-trap",
       exitStatus: signalExitStatus(SIGILL),
-      signum: SIGILL,
+      cause: "illegalInstruction",
     });
 
     expect(
@@ -18,7 +18,7 @@ describe("pthread worker failure disposition", () => {
     ).toEqual({
       kind: "guest-fatal-trap",
       exitStatus: signalExitStatus(SIGSEGV),
-      signum: SIGSEGV,
+      cause: "memoryFault",
     });
   });
 
@@ -26,7 +26,7 @@ describe("pthread worker failure disposition", () => {
     expect(threadWorkerFailureDisposition("loader lock released without ownership", "unreachable")).toEqual({
       kind: "guest-fatal-trap",
       exitStatus: signalExitStatus(SIGILL),
-      signum: SIGILL,
+      cause: "illegalInstruction",
     });
   });
 

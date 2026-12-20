@@ -11305,6 +11305,37 @@ Normal exit status and signal termination are stored separately. `_exit()` and
 high normal exit code was a signal, while host lifecycle callbacks may still
 present the conventional shell-style `128 + signal` value.
 
+Some processes end without the kernel seeing them exit: the engine refuses to
+construct or start their Worker (a throwing constructor, or Chromium's
+`DataCloneError: ... out of memory` from the start message), the engine traps,
+the Worker vanishes, or the host has to end the process. The host reports what
+it observed to `kernel_mark_process_failed` as a `HostProcessFailure` cause
+(`crates/shared`), and `runtime_core::host_process_failure` decides the signal
+the process dies of, so both hosts give a parent the same `waitpid` status for
+the same observation. A refused Worker start and machine teardown are
+`SIGKILL`: declining resources to a process is what the out-of-memory killers
+of Linux, macOS and the BSDs report, and no guest instruction of that image
+ran. Engine traps take the fault a native program would take (`SIGSEGV` for
+memory, table and stack faults, `SIGFPE` for integer division, `SIGILL` for
+`unreachable` and failed indirect calls). A Worker failure the host cannot
+attribute to a trap, vfork address-space containment, a post-commit exec
+failure and a host/kernel protocol failure keep `SIGSEGV`. The host recognizes
+engine trap text, because only the engine sees it, and reads the signals only
+from bindings generated from the Rust mapping (`HOST_PROCESS_FAILURES`) to
+report the status the kernel records.
+
+Only that process ends. The kernel records its signal death, sends `SIGCHLD`
+to its parent and wakes parked waits; the kernel log records why the host
+ended it (`process N killed by signal 9 (SIGKILL): the host could not start
+its Worker`), and the host reports the engine's error as a `host_diagnostic`
+naming the pid. Where a refused start leaves the parent depends on the launch:
+`posix_spawn()` has already returned the child's pid, so the child dies and the
+parent reaps it; after `exec` commits, the old image is gone, so the process
+dies rather than resume it; `fork()` has not returned, so it fails with
+`EAGAIN` and no child appears (`runtime_core::fork::launch_errno`); a thread
+start fails its `clone` with `ENOMEM`. A launch without its own handler for a
+refused start gets the same `SIGKILL` death instead of failing the kernel.
+
 Child status is a Rust-owned, per-process record covering stop, continue, and
 termination. POSIX replacement semantics apply: a new transition replaces
 older unconsumed status, ordinary waits consume it, and `waitid(WNOWAIT)` only
