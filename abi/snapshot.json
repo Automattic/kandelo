@@ -2597,7 +2597,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 62,
+      "required_host_adapter_version": 63,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2864,7 +2864,7 @@
       "kernel_wait_next_timeout_ns"
     ],
     "required_worker_features": 7,
-    "version": 62,
+    "version": 63,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1

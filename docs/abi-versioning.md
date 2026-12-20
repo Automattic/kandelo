@@ -4185,3 +4185,17 @@ export `kernel_mark_process_signaled(pid, signum, trap)` is removed. The
 generated `HOST_PROCESS_FAILURES` binding carries each cause's wire value and
 signal, which the host reads only to report the status the kernel records.
 Rebuild the kernel and host together. Programs keep ABI 56.
+
+### Host adapter 63
+
+The grouped completion commands `capture`, `captureDispatch` and
+`captureExecute` answer `acknowledged`, with no token and no call, for a
+request that outlived its image: its process exited or exec retired the image,
+no call is open, and the image's storage has stopped. `terminal` already
+answered such a request this way; both now share one rule
+(`ProcessTable::group_request_outlived_image`). Before, capture refused it with
+`ESRCH` and the host stopped the kernel. A Worker parks on a request it has
+just published, and a parked Worker counts as quiescent, so a group stop can
+finish before the host dispatches that request. The host leaves the channel to
+the image's retirement. A refusal for any other request is unchanged. Rebuild
+the kernel and host together. Programs keep ABI 56.
