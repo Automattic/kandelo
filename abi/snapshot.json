@@ -5204,6 +5204,11 @@
     },
     {
       "kind": "func",
+      "name": "kernel_memory_grow_gate_addr",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_mq_drain_notification",
       "signature": "(i32,i32) -> (i32)"
     },

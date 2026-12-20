@@ -56,6 +56,9 @@ export interface ProcessWorkerTerminalPort {
  * failure. Keeping the finally path shared prevents one host from closing its
  * realm without acknowledging that it can no longer access process Memory.
  *
+ * `drain`, when given, runs before the fence of a realm that will not be
+ * reused (see the JavaScriptCore note in the body).
+ *
  * `reusable`, when given, says after a returned activation whether the realm
  * can run another process. The fence then says so, the port stays open for
  * the next init message, and this resolves true; the caller waits for that
@@ -67,6 +70,7 @@ export async function runWithProcessWorkerQuiescence(
   run: () => Promise<void>,
   reportError: (error: unknown) => void,
   reusable?: () => boolean,
+  drain?: () => Promise<void>,
 ): Promise<boolean> {
   let returned = false;
   let reuse = false;
@@ -87,6 +91,17 @@ export async function runWithProcessWorkerQuiescence(
     }
     let posted = false;
     try {
+      // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN] On
+      // JavaScriptCore the fence is published only once this Worker's
+      // instances are collected (wasm-instance-retention.ts), so the host
+      // never ends it while one is still registered on a growing memory.
+      if (!reuse && drain !== undefined) {
+        try {
+          await drain();
+        } catch (error) {
+          try { reportError(error); } catch { /* the fence must still be published */ }
+        }
+      }
       port.postMessage({
         type: "memory_quiescent",
         pid: identity.pid,

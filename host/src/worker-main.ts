@@ -4784,6 +4784,7 @@ export async function centralizedWorkerMain(
         importedStatePlanner?.clear();
         throw error;
       }
+      noteProcessMemoryInstance(instance);
       processInstance = instance;
       grouped?.bind(instance, initData.isForkChild ? 0 : 1);
       mainImportedStatePreparation?.complete(instance);
@@ -5162,6 +5163,7 @@ export async function centralizedWorkerMain(
       );
       if (!beginProcessWorkerExecution(startupPermit)) return;
       const instance = await WebAssembly.instantiate(module, grouped ? grouped.imports(importObject, channelOffset, importFailures) : importObject);
+      noteProcessMemoryInstance(instance);
       processInstance = instance;
       grouped?.bind(instance, initData.isForkChild ? 0 : 1);
       warnMissingProgramAbiMarker(pid, artifactPolicy.abiMarkerMissing);

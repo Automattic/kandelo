@@ -430,9 +430,16 @@ returned), then calls `terminate()` and runs the poison check. A Worker
 holds the lock only for one syscall's kernel code, so the wait ends; one
 that dies instead is poisoned by the death handling above, which ends the
 wait too. On WebKit the wait keeps the delivery timer of
-`WEBKIT-WORKER-WAITASYNC-LOST-WAKE` running. An engine that must let a
-Worker release its instances itself before it is ended has a hook between
-the wait and `terminate()` (`WorkerSupervisorOptions.beforeTerminate`).
+`WEBKIT-WORKER-WAITASYNC-LOST-WAKE` running. On JavaScriptCore the
+supervisor then also waits, with no time limit, for the Worker's terminal
+fence (`memory_quiescent`) if its activation has started
+(`WorkerSupervisorOptions.terminateAfterFence`). There the Worker posts the
+fence only after every instance it held on a shared memory is collected,
+so ending it cannot destroy an instance on the kernel memory while another
+Worker grows it (`JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN`). The kernel
+drives a Worker to its fence (exit, exec retirement, destroy) before it asks
+for termination; a Worker that never returns from guest code never fences,
+and WebKit's `terminate()` would not stop it either.
 
 Not closed by the wait alone: a Worker that keeps running (a thread woken
 from a direct sleep, a process whose other threads still make syscalls) can
@@ -514,3 +521,13 @@ the features. The `vitest` suite runs the glue test on the shipped kernel.
   channel.
 - Rootfs file contents, host-backed mounts and host-backed descriptors
   (sockets, devices, host files) use the channel.
+- On JavaScriptCore builds without WebKit's fix for
+  [`JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN`](../tests/runtime-workarounds/JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN/entry.md)
+  (every released Safari, as far as public sources show), two gaps remain
+  open; the entry's "Known gaps that remain" section describes them:
+  a new pthread or side-module instance can start with a stale process
+  memory size and trap, and a Worker that never returns to JavaScript
+  (spinning in guest code, or in a raw atomic wait outside a syscall) is
+  never drained and so keeps running until its machine is destroyed
+  ([#2126](https://github.com/Automattic/kandelo/issues/2126),
+  [#2127](https://github.com/Automattic/kandelo/issues/2127)).

@@ -22,6 +22,9 @@ mod lifecycle;
 pub mod wasm_api;
 
 #[cfg(any(target_arch = "wasm32", target_arch = "wasm64"))]
+pub mod memory_grow;
+
+#[cfg(any(target_arch = "wasm32", target_arch = "wasm64"))]
 mod wasm {
     use core::alloc::{GlobalAlloc, Layout};
     use core::cell::UnsafeCell;
@@ -44,14 +47,79 @@ mod wasm {
     /// from linker data and host scratch allocations.
     struct KernelAllocator {
         locked: AtomicBool,
-        allocator: UnsafeCell<Dlmalloc>,
+        allocator: UnsafeCell<Dlmalloc<KernelPages>>,
+    }
+
+    /// dlmalloc's page source: its Wasm system backend, except that pages come
+    /// from [`crate::memory_grow::grow`], the kernel's one growth path.
+    struct KernelPages;
+
+    unsafe extern "C" {
+        static __heap_base: u8;
+        static __heap_end: u8;
+    }
+
+    static LINKER_HEAP_DONATED: AtomicBool = AtomicBool::new(false);
+
+    // SAFETY: as dlmalloc's own Wasm backend: regions are fresh pages (or the
+    // linker's unused heap, handed out once) and are never released.
+    unsafe impl dlmalloc::Allocator for KernelPages {
+        fn alloc(&self, size: usize) -> (*mut u8, usize, u32) {
+            // The linker's heap between __heap_base and __heap_end is free
+            // memory the module starts with; hand it out first, once.
+            let base = unsafe { &__heap_base as *const u8 as usize };
+            let end = unsafe { &__heap_end as *const u8 as usize };
+            if size != 0 && base != 0 && end > base && end - base >= size
+                && !LINKER_HEAP_DONATED.swap(true, Ordering::Relaxed)
+            {
+                return (base as *mut u8, end - base, 0);
+            }
+            let page_size = self.page_size();
+            let pages = size.div_ceil(page_size);
+            let previous = crate::memory_grow::grow(pages);
+            if previous == usize::MAX {
+                return (core::ptr::null_mut(), 0, 0);
+            }
+            let start = previous * page_size;
+            let bytes = pages * page_size;
+            // As dlmalloc's backend: never hand out a region that ends at the
+            // top of the address space.
+            if start.wrapping_add(bytes) == 0 {
+                return (start as *mut u8, bytes - 16, 0);
+            }
+            (start as *mut u8, bytes, 0)
+        }
+
+        fn remap(&self, _ptr: *mut u8, _old: usize, _new: usize, _can_move: bool) -> *mut u8 {
+            core::ptr::null_mut()
+        }
+
+        fn free_part(&self, _ptr: *mut u8, _old: usize, _new: usize) -> bool {
+            false
+        }
+
+        fn free(&self, _ptr: *mut u8, _size: usize) -> bool {
+            false
+        }
+
+        fn can_release_part(&self, _flags: u32) -> bool {
+            false
+        }
+
+        fn allocates_zeros(&self) -> bool {
+            true
+        }
+
+        fn page_size(&self) -> usize {
+            64 * 1024
+        }
     }
 
     impl KernelAllocator {
         const fn new() -> Self {
             Self {
                 locked: AtomicBool::new(false),
-                allocator: UnsafeCell::new(Dlmalloc::new()),
+                allocator: UnsafeCell::new(Dlmalloc::new_with_allocator(KernelPages)),
             }
         }
 

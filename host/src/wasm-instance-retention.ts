@@ -41,3 +41,51 @@ export function noteProcessMemoryInstance(instance: WebAssembly.Instance): void 
 export function noteKernelMemoryInstance(instance: WebAssembly.Instance): void {
   if (retaining) retainedInstances.add(instance);
 }
+
+/** Bytes allocated per drain round to drive the collector. */
+const DRAIN_ROUND_BYTES = 4 * 1024 * 1024;
+
+/**
+ * End this Worker's retention so it can be terminated without the crash.
+ *
+ * [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN] The crash
+ * needs a Worker's VM to be destroyed while one of its instances is still
+ * registered on a shared memory another thread grows: VM teardown can
+ * destroy the instance's `WebAssembly.Memory` object before the instance,
+ * and the grow then reads it. So before the Worker ends, every retained
+ * instance is released and collected while the VM still runs and while each
+ * memory object is kept alive (`keepAlive`, every shared memory the
+ * instances import): an instance's destructor unregisters it
+ * from its memories, and a `FinalizationRegistry` callback for an instance
+ * runs only after that destructor. The returned promise resolves once every
+ * instance has been reported; the caller then lets the Worker be terminated.
+ *
+ * The wait has no time limit: an instance that stays reachable keeps the
+ * Worker from draining, which is a leak to fix, not a reason to terminate it
+ * while it can still crash the page. `onSlowRound` reports progress so such
+ * a leak is visible.
+ */
+export async function drainRetainedInstances(
+  keepAlive: readonly WebAssembly.Memory[],
+  onSlowRound?: (round: number, remaining: number) => void,
+): Promise<void> {
+  let remaining = retainedInstances.size;
+  if (remaining === 0) return;
+  const registry = new FinalizationRegistry<number>(() => { remaining--; });
+  for (const instance of retainedInstances) registry.register(instance, 0);
+  retainedInstances.clear();
+  retaining = false;
+  // Allocation drives JavaScriptCore toward a full collection; old instances
+  // are found dead only by a full one. Yield between rounds so the
+  // registry's cleanup task can run.
+  let garbage: ArrayBuffer[] = [];
+  for (let round = 1; remaining > 0; round++) {
+    for (let bytes = 0; bytes < DRAIN_ROUND_BYTES; bytes += 64 * 1024) garbage.push(new ArrayBuffer(64 * 1024));
+    if (garbage.length > 1024) garbage = [];
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    if (round % 256 === 0) onSlowRound?.(round, remaining);
+  }
+  // The memories stay referenced until here, after every instance is gone.
+  void keepAlive;
+  void registry;
+}

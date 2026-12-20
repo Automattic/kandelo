@@ -115,6 +115,11 @@ mod wasm {
     /// Hand the request to the kernel Worker and wait for its answer.
     fn over_channel(chan: u32, bounded: bool) {
         let word = status(chan);
+        // The host retired this channel while the program ran (it ends the
+        // Worker): no request may follow, so leave Wasm, as after a wait.
+        if word.load(Ordering::SeqCst) == TEARDOWN {
+            unreachable()
+        }
         word.store(PENDING, Ordering::SeqCst);
         // SAFETY: `word` is an aligned i32 in this module's memory.
         unsafe { memory_atomic_notify(word.as_ptr(), 1) };

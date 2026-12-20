@@ -32585,10 +32585,11 @@ export class CentralizedKernelWorker {
     const access = getWasmPosixKernelRuntimeAccess(this.#kernel);
     const module = access.module();
     const memory = this.#kernelMemory;
-    if (module === null || access.directTls() === null || memory === null) return undefined;
+    const growGate = access.directGrowGate();
+    if (module === null || access.directTls() === null || memory === null || growGate === null) return undefined;
     let kernelId = directKernelIds.get(memory);
     if (kernelId === undefined) directKernelIds.set(memory, kernelId = ++lastDirectKernelId);
-    return { kernelId, module, memory, imports: access.directImports() ?? [] };
+    return { kernelId, module, memory, imports: access.directImports() ?? [], growGate };
   }
 
   /**
@@ -36430,6 +36431,8 @@ export interface DirectKernelPreparation {
   module: WebAssembly.Module;
   memory: WebAssembly.Memory;
   imports: ImportSignature[];
+  /** Address of the kernel memory's grow gate (`kernel_memory_grow_gate_addr`). */
+  growGate: number;
 }
 
 /** What a process Worker needs to run its own kernel instance. */

@@ -105,6 +105,8 @@ interface WasmPosixKernelRuntimeAccess {
   readonly module: () => WebAssembly.Module | null;
   /** TLS block size and alignment for in-thread instances, or null. */
   readonly directTls: () => { size: number; align: number } | null;
+  /** Address of the kernel memory's grow gate (in-thread kernels only). */
+  readonly directGrowGate: () => number | null;
   /** The kernel module's import signatures (in-thread kernels only). */
   readonly directImports: () => ImportSignature[] | null;
   /** Install the probe for "this Worker holds parked channel requests". */
@@ -878,6 +880,7 @@ export class WasmPosixKernel {
   #instance: WebAssembly.Instance | null = null;
   #module: WebAssembly.Module | null = null;
   #directTls: { size: number; align: number } | null = null;
+  #directGrowGate: number | null = null;
   #directPoisonIfHolder: ((owner: number) => number) | null = null;
   #directLockHolder: (() => number) | null = null;
   #directLockHolderName: ((owner: number) => string | undefined) | null = null;
@@ -1209,6 +1212,7 @@ export class WasmPosixKernel {
           onGroupMemoryDropped: (listener: (resource: bigint) => void) => { this.#groupMemoryDropped = listener; },
           module: () => this.#module,
           directTls: () => this.#directTls,
+          directGrowGate: () => this.#directGrowGate,
           directImports: () => this.#directImports,
           setDirectHostInterest: (probe: () => boolean) => { this.#directHostInterest = probe; },
           directPoisonIfHolder: (owner: number) => this.#directPoisonIfHolder?.(owner) === 1,
@@ -1702,6 +1706,8 @@ export class WasmPosixKernel {
           align: Number(align?.value ?? 1),
         };
         this.#directImports = readImportSignatures(bufferSourceToArrayBuffer(wasmBytes));
+        const growGate = rawExports.kernel_memory_grow_gate_addr;
+        this.#directGrowGate = typeof growGate === "function" ? Number((growGate as () => number | bigint)()) : null;
       }
       this.#initializationState = "initialized";
       this.#publishHostDirectoryRoots();

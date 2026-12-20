@@ -19,6 +19,40 @@ import type { DirectKernelAttachment, DirectKernelPreparation } from "../kernel-
 import { DIRECT_DONE, DIRECT_FALLBACK } from "../generated/abi";
 import { noteKernelMemoryInstance } from "../wasm-instance-retention";
 import { createHeapSafepointImport } from "../heap-safepoint";
+import { isJavaScriptCoreUserAgent } from "../user-agent";
+
+// [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN] On
+// JavaScriptCore builds without WebKit 2bde8cfd8ecd, an instance records its
+// memory's size before it registers on the memory, so a grow in between
+// leaves it with a stale, smaller size. Instantiating on the kernel memory
+// therefore counts itself in the kernel's grow gate, and the kernel's one
+// growth path (crates/kernel/src/memory_grow.rs) waits for the count to
+// drop. Other engines need no gate and do not count themselves.
+const GROW_GATE_GROWING = 1 << 31;
+const gateInstantiations = isJavaScriptCoreUserAgent(
+  (globalThis as { navigator?: { userAgent?: string } }).navigator?.userAgent,
+);
+
+export function instantiateOnKernelMemory(
+  memory: WebAssembly.Memory,
+  growGate: number,
+  create: () => WebAssembly.Instance,
+): WebAssembly.Instance {
+  if (!gateInstantiations) return create();
+  const word = new Int32Array(memory.buffer, growGate, 1);
+  for (;;) {
+    const state = Atomics.load(word, 0);
+    // A grow is in progress: wait for the kernel to open the gate.
+    if ((state & GROW_GATE_GROWING) !== 0) { Atomics.wait(word, 0, state); continue; }
+    if (Atomics.compareExchange(word, 0, state, state + 1) === state) break;
+  }
+  try {
+    return create();
+  } finally {
+    Atomics.sub(word, 0, 1);
+    Atomics.notify(word, 0);
+  }
+}
 
 /**
  * bridge32.wat in this directory, assembled. It imports the kernel memory
@@ -221,6 +255,20 @@ let preparation: DirectKernelPreparation | null = null;
 /** An instance prepared ahead of this realm's next attach. */
 let prepared: KernelInstance | null = null;
 
+/** The kernel memory this realm prepared an instance on, if any. */
+export function preparedKernelMemory(): WebAssembly.Memory | undefined {
+  return preparation?.memory;
+}
+
+/**
+ * [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN] Let go of
+ * an instance prepared for an attach that will not come, so the Worker's
+ * drain can collect it (wasm-instance-retention.ts).
+ */
+export function releasePreparedDirectKernel(): void {
+  prepared = null;
+}
+
 /**
  * Instantiate the kernel module now, so this Worker's next attach does not.
  * A spare Worker receives its preparation from the kernel Worker while it
@@ -243,7 +291,7 @@ export function prepareDirectKernel(next?: DirectKernelPreparation): void {
 }
 
 function instantiateKernel(source: DirectKernelPreparation): KernelInstance {
-  const { kernelId, module, memory, imports } = source;
+  const { kernelId, module, memory, imports, growGate } = source;
   const slotsExports = new WebAssembly.Instance(procSlots()).exports as Record<string, WebAssembly.ExportValue>;
   let unsupportedImports = new Map<string, number>();
   let realMinusMono = 0n;
@@ -334,7 +382,8 @@ function instantiateKernel(source: DirectKernelPreparation): KernelInstance {
       return imp.result === 0 ? undefined : i64 ? BigInt(-ENOSYS) : -ENOSYS;
     };
   }
-  const instance = new WebAssembly.Instance(module, { env: envImports });
+  const instance = instantiateOnKernelMemory(memory, growGate,
+    () => new WebAssembly.Instance(module, { env: envImports }));
   if (exitHoldingLock) testInstance = instance;
   // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN]
   // It imports the kernel memory; on JavaScriptCore it lives until its Worker ends.
@@ -363,15 +412,15 @@ function instantiateAndAttach(
   processMemory: WebAssembly.Memory,
   unsupportedImports: Map<string, number>,
 ): Record<string, unknown> {
-  const { kernelId, module, memory, imports, pid, tid, owner } = attachment;
+  const { kernelId, module, memory, imports, growGate, pid, tid, owner } = attachment;
   // A Node realm that serves another process prepares for it from this.
-  preparation = { kernelId, module, memory, imports };
+  preparation = { kernelId, module, memory, imports, growGate };
   const bound = takePrepared(kernelId) ?? instantiateKernel(preparation);
-  const bridgeInstance = new WebAssembly.Instance(bridge32(), {
+  const bridgeInstance = instantiateOnKernelMemory(memory, growGate, () => new WebAssembly.Instance(bridge32(), {
     k: { memory },
     p: { memory: processMemory },
     b: { pid: new WebAssembly.Global({ value: "i32", mutable: false }, pid) },
-  });
+  }));
   // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN]
   // It imports the kernel and the process memory.
   noteKernelMemoryInstance(bridgeInstance);

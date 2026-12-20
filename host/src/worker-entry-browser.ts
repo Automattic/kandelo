@@ -8,9 +8,9 @@ import {
 } from "./worker-protocol";
 import { runWithProcessWorkerQuiescence } from "./worker-quiescence";
 import { isJavaScriptCoreUserAgent } from "./runtime-memory-profile";
-import { retainWasmInstancesUntilWorkerEnds } from "./wasm-instance-retention";
+import { drainRetainedInstances, retainWasmInstancesUntilWorkerEnds } from "./wasm-instance-retention";
 import { isDirectPrepareMessage } from "./worker-protocol";
-import { prepareDirectKernel } from "./direct/direct-kernel-instance";
+import { prepareDirectKernel, preparedKernelMemory, releasePreparedDirectKernel } from "./direct/direct-kernel-instance";
 import { holdWorkerLifeLock } from "./worker-life-lock";
 import { isBrowserSupervisorInit, type KernelToSupervisorMessage, type LifeLockHeldMessage } from "./worker-supervisor-protocol";
 import { runWorkerSupervisor } from "./worker-supervisor";
@@ -60,7 +60,11 @@ sw.onmessage = (e: MessageEvent) => {
       onMessage: (handler) => {
         kernelPort.onmessage = (event: MessageEvent) => handler(event.data as KernelToSupervisorMessage);
       },
-    }, new BrowserWorkerAdapter(e.data.workerEntryUrl), { locks: navigator.locks });
+    }, new BrowserWorkerAdapter(e.data.workerEntryUrl), {
+      locks: navigator.locks,
+      // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN]
+      terminateAfterFence: instancesOutliveThreads,
+    });
     return;
   }
   // Held before the activation can attach an in-thread kernel instance and
@@ -70,9 +74,24 @@ sw.onmessage = (e: MessageEvent) => {
   void receiveGroupedWorkerInitialization(e.data,
     () => new Promise(resolve => { sw.onmessage = event => { sw.onmessage = null; resolve(event.data); }; }),
     message => sw.postMessage(message)).then(async ({ init: initData, grouped, stopped }) => {
+  // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN] Before
+  // the fence that lets the kernel end this Worker, collect every instance
+  // on a shared memory while their Memory objects are still alive.
+  // The memories are read when the drain runs: an attach records the kernel
+  // memory after the activation starts.
+  const drainFor = (memories: () => (WebAssembly.Memory | undefined)[]) => instancesOutliveThreads
+    ? () => {
+      releasePreparedDirectKernel();
+      return drainRetainedInstances(memories().filter((m): m is WebAssembly.Memory => m !== undefined),
+        (round, remaining) => console.warn(
+          `[worker-entry-browser] ${remaining} Wasm instance(s) still reachable after ${round} collection rounds; this Worker cannot end until they are released`));
+    }
+    : undefined;
   if (stopped) {
+    // A spare's prepared kernel instance is still registered here.
     await runWithProcessWorkerQuiescence(sw, { pid: stopped.pid,
-      ...(stopped.tid === stopped.pid ? {} : { tid: stopped.tid }), memoryGroup: stopped }, async () => {}, () => {});
+      ...(stopped.tid === stopped.pid ? {} : { tid: stopped.tid }), memoryGroup: stopped }, async () => {}, () => {},
+      undefined, drainFor(() => [preparedKernelMemory()]));
     return;
   }
   const data = initData as { type: string };
@@ -101,6 +120,8 @@ sw.onmessage = (e: MessageEvent) => {
           `[worker-entry-browser] worker main error pid=${init.pid}`,
           error instanceof Error ? `${error.message}\n${error.stack}` : String(error),
         ),
+      undefined,
+      drainFor(() => [init.memory, init.direct?.memory, preparedKernelMemory()]),
     );
   } else if (data.type === "centralized_thread_init") {
     const init = initData as CentralizedThreadInitMessage;
@@ -117,6 +138,8 @@ sw.onmessage = (e: MessageEvent) => {
             + ` pid=${init.pid} tid=${init.tid}`,
           error instanceof Error ? `${error.message}\n${error.stack}` : String(error),
         ),
+      undefined,
+      drainFor(() => [init.memory, init.direct?.memory, preparedKernelMemory()]),
     );
   } else {
     throw new Error(`Unknown worker init type: ${data.type}`);

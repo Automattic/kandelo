@@ -9,6 +9,7 @@
 import type { DirectKernelPreparation } from "../kernel-worker";
 import { noteKernelMemoryInstance } from "../wasm-instance-retention";
 import { WaitAsyncDeliveryBound } from "../wait-async-delivery-bound";
+import { instantiateOnKernelMemory } from "./direct-kernel-instance";
 
 /** `kernel_sync::OWNER_MASK`: the holder bits of the lock word. */
 const OWNER_MASK = 0x7fff_ffff;
@@ -35,7 +36,7 @@ export class DirectLockObserver {
   #waiters = 0;
 
   constructor(preparation: DirectKernelPreparation) {
-    const { kernelId, module, memory, imports } = preparation;
+    const { kernelId, module, memory, imports, growGate } = preparation;
     this.kernelId = kernelId;
     this.#memory = memory;
     const env: Record<string, WebAssembly.ImportValue> = {};
@@ -48,9 +49,12 @@ export class DirectLockObserver {
       const name = imp.name;
       env[name] = () => { throw new Error(`the kernel lock observer reached host import ${name}`); };
     }
-    const instance = new WebAssembly.Instance(module, { env });
     // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN]
-    // It imports the kernel memory; on JavaScriptCore it lives until its Worker ends.
+    // It imports the kernel memory, so it counts itself in the kernel's grow
+    // gate while it instantiates; on JavaScriptCore it lives until its Worker
+    // ends.
+    const instance = instantiateOnKernelMemory(memory, growGate,
+      () => new WebAssembly.Instance(module, { env }));
     noteKernelMemoryInstance(instance);
     const kernel = instance.exports as Record<string, unknown>;
     const stack = kernel.KANDELO_DIRECT_OBSERVER_STACK as WebAssembly.Global | undefined;

@@ -19,6 +19,7 @@
 import type { WorkerAdapter, WorkerHandle } from "./worker-adapter";
 import type { DirectKernelPreparation } from "./kernel-worker";
 import { DirectLockObserver } from "./direct/direct-lock-observer";
+import { createWorkerQuiescence, type WorkerQuiescence } from "./worker-quiescence";
 import {
   isLifeLockHeldMessage,
   type KernelToSupervisorMessage,
@@ -34,12 +35,16 @@ export interface SupervisorPort {
 
 export interface WorkerSupervisorOptions {
   /**
-   * Run between the decision to terminate a live Worker and its
-   * `terminate()`, after the Worker has left the kernel lock. For an
-   * engine that must let a Worker release its instances itself before it
-   * is ended (JavaScriptCore); absent elsewhere.
+   * [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN]
+   * End a Worker only after its terminal
+   * fence (`memory_quiescent`), which on JavaScriptCore it posts once every
+   * instance it held on a shared memory is collected
+   * (worker-quiescence.ts). Ending it sooner can destroy an instance on
+   * the kernel memory while another Worker grows that memory. The wait has
+   * no time limit; the kernel drives the Worker to its fence (exit, exec
+   * retirement, destroy) before it asks for termination.
    */
-  beforeTerminate?: (worker: WorkerHandle, direct: SupervisedWorkerDirect | undefined) => Promise<void>;
+  terminateAfterFence?: boolean;
   /** Web Locks, where the engine has them (`navigator.locks`). */
   locks?: LockManager;
 }
@@ -53,6 +58,12 @@ interface Supervised {
   /** The kernel asked to terminate it. */
   terminating: boolean;
   exited: boolean;
+  /**
+   * Settled by its terminal fence, or once it is gone. Every supervised
+   * Worker is created with its init, and the entry posts the fence however
+   * that init ends (worker-entry-browser.ts).
+   */
+  readonly fence: WorkerQuiescence;
 }
 
 /**
@@ -85,6 +96,7 @@ export function runWorkerSupervisor(
    */
   const gone = (record: Supervised): void => {
     record.gone = true;
+    record.fence.settle();
     if (record.direct === undefined || observer === null) return;
     if (observer.poisonIfHolder(record.direct.owner)) {
       console.error(
@@ -119,13 +131,17 @@ export function runWorkerSupervisor(
       post({ type: "exit", id, code: 1 });
       return;
     }
-    const record: Supervised = { id, handle, direct, gone: false, terminating: false, exited: false };
+    const record: Supervised = {
+      id, handle, direct, gone: false, terminating: false, exited: false,
+      fence: createWorkerQuiescence(),
+    };
     workers.set(id, record);
     handle.on("message", (message: unknown) => {
       if (isLifeLockHeldMessage(message)) {
         watchLifeLock(record);
         return;
       }
+      if (isTerminalFence(message)) record.fence.settle();
       // Worker-to-kernel messages carry no transfer list (the relay cannot
       // see one), but an ArrayBuffer in them is this realm's own copy, so it
       // moves on instead of being copied again.
@@ -151,7 +167,9 @@ export function runWorkerSupervisor(
       if (record.direct !== undefined && observer !== null && !record.gone) {
         await observer.waitUntilNotHeldBy(record.direct.owner);
       }
-      if (!record.gone) await options.beforeTerminate?.(record.handle, record.direct);
+      if (options.terminateAfterFence && !record.gone) {
+        await record.fence.promise;
+      }
     }
     let code = 0;
     try {
@@ -208,4 +226,11 @@ function ownedBuffers(message: unknown): Transferable[] {
     if (value instanceof ArrayBuffer) buffers.add(value);
   }
   return [...buffers];
+}
+
+/** A Worker's terminal fence for a realm that will not run another process. */
+function isTerminalFence(message: unknown): boolean {
+  if (typeof message !== "object" || message === null) return false;
+  const fence = message as { type?: unknown; reusable?: unknown };
+  return fence.type === "memory_quiescent" && fence.reusable !== true;
 }
