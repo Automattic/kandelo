@@ -636,6 +636,12 @@ integer. The plugin's warning reports that call. It reports nothing in
 OpenSSL 4.1, whose build emitted about 686,000 strict warnings (99% of a
 525 MB build log), or in Kandelo's libffi port, which emitted 6,289.
 
+Clang's strict warning is still there for a project that asks for it.
+`-Wcast-function-type-strict`, or `-Wcast-function-type`, which includes
+it, reports every cast between incompatible C function types, as it does
+with Clang on macOS, Linux and the BSDs, and `-Werror` makes it fatal. A
+cast that traps then gets both warnings.
+
 ### Compiler facts for fork instrumentation
 
 Every C/C++ compile also loads the SDK's KandeloCallTypes compiler plugin
