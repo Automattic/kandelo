@@ -1,13 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { WorkerAdapter, WorkerHandle } from "../src/worker-adapter";
 import { runWorkerSupervisor, type SupervisorPort } from "../src/worker-supervisor";
+import { SupervisedWorkerAdapter } from "../src/supervised-worker-adapter";
 import type { KernelToSupervisorMessage, SupervisorToKernelMessage } from "../src/worker-supervisor-protocol";
 
-// [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN] On
-// JavaScriptCore the supervisor ends a Worker only after the Worker's
-// terminal fence (memory_quiescent), which the Worker posts once its
-// instances on shared memories are collected. These tests drive the
-// supervisor with a fake Worker and check when it calls terminate().
+// The Worker supervisor's lifecycle, driven with fake Workers:
+// - [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN] on
+//   JavaScriptCore it ends a Worker only after the Worker's terminal fence
+//   (memory_quiescent), which the Worker posts once its instances on shared
+//   memories are collected;
+// - machine destroy waits until the supervisor's spare Workers have ended.
 
 class FakeWorker implements WorkerHandle {
   terminated = 0;
@@ -75,5 +77,34 @@ describe("Worker supervisor terminateAfterFence", () => {
     await settle();
     expect(worker.terminated).toBe(1);
     expect(terminated()).toBe(true);
+  });
+});
+
+describe("Worker supervisor spare disposal", () => {
+  it("resolves the kernel's dispose only once the spares have ended", async () => {
+    let endSpares!: () => void;
+    const adapter = {
+      createWorker: () => new FakeWorker(),
+      dispose: () => new Promise<void>((resolve) => { endSpares = resolve; }),
+    };
+    // Join the kernel's adapter to the supervisor through one in-memory channel.
+    let toKernel!: (message: SupervisorToKernelMessage) => void;
+    let toSupervisor!: (message: KernelToSupervisorMessage) => void;
+    runWorkerSupervisor({
+      postMessage: (message) => queueMicrotask(() => toKernel(message)),
+      onMessage: (handler) => { toSupervisor = handler; },
+    }, adapter);
+    const kernelAdapter = new SupervisedWorkerAdapter({
+      postMessage: (message) => queueMicrotask(() => toSupervisor(message)),
+      onMessage: (handler) => { toKernel = handler; },
+    });
+    let disposed = false;
+    const disposal = kernelAdapter.dispose().then(() => { disposed = true; });
+    expect(kernelAdapter.dispose()).toBe(kernelAdapter.dispose());
+    await settle();
+    expect(disposed).toBe(false);
+    endSpares();
+    await disposal;
+    expect(disposed).toBe(true);
   });
 });

@@ -1,6 +1,7 @@
 import { receiveGroupedWorkerInitialization } from "./grouped-worker-initialization";
 import { centralizedWorkerMain, centralizedThreadWorkerMain } from "./worker-main";
 import {
+  isDirectPrepareMessage,
   isSpareWorkerRetireMessage,
   SPARE_WORKER_RETIRED,
   type CentralizedWorkerInitMessage,
@@ -9,7 +10,6 @@ import {
 import { runWithProcessWorkerQuiescence } from "./worker-quiescence";
 import { isJavaScriptCoreUserAgent } from "./runtime-memory-profile";
 import { drainRetainedInstances, retainWasmInstancesUntilWorkerEnds } from "./wasm-instance-retention";
-import { isDirectPrepareMessage } from "./worker-protocol";
 import { prepareDirectKernel, preparedKernelMemory, releasePreparedDirectKernel } from "./direct/direct-kernel-instance";
 import { holdWorkerLifeLock } from "./worker-life-lock";
 import { isBrowserSupervisorInit, type KernelToSupervisorMessage, type LifeLockHeldMessage } from "./worker-supervisor-protocol";
@@ -47,8 +47,18 @@ sw.onmessage = (e: MessageEvent) => {
   // The adapter ends a spare no launch took (worker-adapter-browser.ts).
   // Answering from here proves this entry finished loading.
   if (isSpareWorkerRetireMessage(e.data)) {
-    sw.postMessage(SPARE_WORKER_RETIRED);
-    sw.close();
+    // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN] A
+    // spare's prepared kernel instance is registered on the kernel memory,
+    // which another Worker may grow: collect it before this Worker ends.
+    void (async () => {
+      if (instancesOutliveThreads) {
+        const memory = preparedKernelMemory();
+        releasePreparedDirectKernel();
+        await drainRetainedInstances(memory === undefined ? [] : [memory]);
+      }
+      sw.postMessage(SPARE_WORKER_RETIRED);
+      sw.close();
+    })();
     return;
   }
   // The page starts the Worker supervisor from this entry too, so it needs

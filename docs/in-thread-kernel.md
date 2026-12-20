@@ -441,6 +441,11 @@ drives a Worker to its fence (exit, exec retirement, destroy) before it asks
 for termination; a Worker that never returns from guest code never fences,
 and WebKit's `terminate()` would not stop it either.
 
+Machine destroy asks the supervisor to end its spares (`dispose`) and waits
+for its `disposed` answer, so no spare outlives the machine. On
+JavaScriptCore a retiring spare first collects its prepared kernel instance
+the same way, then answers `spare_retired`.
+
 Not closed by the wait alone: a Worker that keeps running (a thread woken
 from a direct sleep, a process whose other threads still make syscalls) can
 take the lock again between the supervisor's check and the engine stopping

@@ -37,10 +37,17 @@ export class SupervisedWorkerAdapter implements WorkerAdapter {
   #preparation: (() => DirectKernelPreparation | undefined) | undefined;
   #preparedKernelId: number | undefined;
   #injectedVforkStartFailure = false;
+  #disposal: Promise<void> | undefined;
+  #disposed: (() => void) | undefined;
 
   constructor(port: KernelSupervisorPort) {
     this.#port = port;
     port.onMessage((message) => {
+      if (message.type === "disposed") {
+        this.#disposed?.();
+        this.#disposed = undefined;
+        return;
+      }
       const handle = this.#handles.get(message.id);
       if (handle === undefined) return;
       if (message.type === "terminated" || message.type === "exit") {
@@ -80,9 +87,16 @@ export class SupervisedWorkerAdapter implements WorkerAdapter {
     this.#preparation = preparation;
   }
 
-  /** Terminate the supervisor's spare Workers. Launched Workers keep their own owners. */
-  dispose(): void {
-    this.#port.postMessage({ type: "dispose" });
+  /**
+   * End the supervisor's spare Workers; resolves once each has ended.
+   * Launched Workers keep their own owners.
+   */
+  dispose(): Promise<void> {
+    if (this.#disposal === undefined) {
+      this.#disposal = new Promise((resolve) => { this.#disposed = resolve; });
+      this.#port.postMessage({ type: "dispose" });
+    }
+    return this.#disposal;
   }
 
   /** The supervisor's spares and lock observer need the kernel's preparation. */

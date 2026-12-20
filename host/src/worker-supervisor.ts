@@ -73,7 +73,7 @@ interface Supervised {
  */
 export function runWorkerSupervisor(
   port: SupervisorPort,
-  adapter: WorkerAdapter & { dispose?(): void },
+  adapter: WorkerAdapter & { dispose?(): void | Promise<void> },
   options: WorkerSupervisorOptions = {},
 ): () => void {
   const workers = new Map<number, Supervised>();
@@ -199,7 +199,11 @@ export function runWorkerSupervisor(
         return;
       }
       case "dispose":
-        adapter.dispose?.();
+        // Destroy waits for this answer, so no spare outlives the machine.
+        void Promise.resolve()
+          .then(() => adapter.dispose?.())
+          .catch((error: unknown) => console.error("[worker-supervisor] spare disposal failed", error))
+          .then(() => post({ type: "disposed" }));
         return;
       case "terminate": {
         const record = workers.get(message.id);

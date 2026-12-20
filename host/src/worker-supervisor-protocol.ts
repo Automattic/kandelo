@@ -27,7 +27,7 @@ export type KernelToSupervisorMessage =
   | { type: "post"; id: number; message: unknown; transfer: Transferable[] }
   /** Terminate Worker `id` once it holds no kernel lock. */
   | { type: "terminate"; id: number }
-  /** The machine is shutting down: terminate the spare Workers. */
+  /** The machine is shutting down: end the spare Workers; answered by `disposed`. */
   | { type: "dispose" };
 
 export type SupervisorToKernelMessage =
@@ -36,7 +36,9 @@ export type SupervisorToKernelMessage =
   | { type: "error"; id: number; message: string; name?: string; stack?: string }
   | { type: "exit"; id: number; code: number }
   /** The terminate requested for `id` finished. */
-  | { type: "terminated"; id: number; code: number };
+  | { type: "terminated"; id: number; code: number }
+  /** Every spare Worker has ended (the answer to `dispose`). */
+  | { type: "disposed" };
 
 /**
  * A process Worker's own message to the supervisor, never relayed: it holds
