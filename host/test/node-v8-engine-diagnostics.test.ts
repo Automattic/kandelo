@@ -1,0 +1,81 @@
+/**
+ * Node code and tests match V8's wording for two engine errors: a strict
+ * assignment to a getter-only accessor, which names the object that owns
+ * the accessor, and an ArrayBuffer or SharedArrayBuffer length beyond the
+ * engine's limit. The expected lines were recorded from Node 24 (V8).
+ * Upstream tests: parallel/test-whatwg-url-custom-properties and
+ * sequential/test-buffer-creation-regression.
+ */
+import { existsSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { tryResolveBinary } from "../src/binary-resolver";
+import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
+import { ensureDirRecursive, writeVfsBinary } from "../src/vfs/image-helpers";
+import { runCentralizedProgram } from "./centralized-test-helper";
+
+const MAIN = String.raw`'use strict';
+const show = (label, f) => {
+  try { console.log(label, 'NO THROW', f()); }
+  catch (e) { console.log(label, e.constructor.name + ': ' + e.message); }
+};
+show('url', () => { new URL('http://a/').origin = 'x'; });
+show('plain', () => { const o = { get x() { return 1; } }; o.x = 2; });
+class Foo { get y() { return 1; } }
+show('class', () => { new Foo().y = 2; });
+show('symbol', () => { const o = { get [Symbol('s')]() { return 1; } }; o[Object.getOwnPropertySymbols(o)[0]] = 2; });
+show('static', () => { class A { static get z() { return 1; } } A.z = 2; });
+show('nullproto', () => { const o = Object.create(null, { w: { get() {} } }); o.w = 1; });
+show('error', () => { const e = new RangeError('boom'); Object.defineProperty(e, 'q', { get() {} }); e.q = 1; });
+show('tagged', () => { const o = { [Symbol.toStringTag]: 'Thing', get t() {} }; o.t = 1; });
+show('index', () => { const o = Object.defineProperty({}, 3, { get() {} }); o[3] = 1; });
+show('reflect', () => Reflect.set({ get r() {} }, 'r', 1));
+show('ab', () => new ArrayBuffer(2 ** 53));
+show('abmax', () => new ArrayBuffer(1, { maxByteLength: 2 ** 53 }));
+show('sab', () => new SharedArrayBuffer(2 ** 53));
+show('sabmax', () => new SharedArrayBuffer(1, { maxByteLength: 2 ** 53 }));
+`;
+
+const EXPECTED = [
+  "url TypeError: Cannot set property origin of [object URL] which has only a getter",
+  "plain TypeError: Cannot set property x of #<Object> which has only a getter",
+  "class TypeError: Cannot set property y of #<Foo> which has only a getter",
+  "symbol TypeError: Cannot set property Symbol(s) of #<Object> which has only a getter",
+  "static TypeError: Cannot set property z of class A { static get z() { return 1; } } which has only a getter",
+  "nullproto TypeError: Cannot set property w of [object Object] which has only a getter",
+  "error TypeError: Cannot set property q of RangeError: boom which has only a getter",
+  "tagged TypeError: Cannot set property t of #<Object> which has only a getter",
+  "index TypeError: Cannot set property 3 of #<Object> which has only a getter",
+  "reflect NO THROW false",
+  "ab RangeError: Invalid array buffer length",
+  "abmax RangeError: Invalid array buffer max length",
+  "sab RangeError: Invalid array buffer length",
+  "sabmax RangeError: Invalid array buffer max length",
+];
+
+function stage(): Uint8Array | Promise<Uint8Array> {
+  const fs = KandeloImageFs.create();
+  fs.setImageCapacity(1024 * 1024);
+  ensureDirRecursive(fs, "/app");
+  writeVfsBinary(fs, "/app/main.cjs", new TextEncoder().encode(MAIN), 0o644);
+  return fs.saveImage();
+}
+
+describe("Node engine diagnostics", () => {
+  const nodeWasm = tryResolveBinary("programs/spidermonkey-node/spidermonkey-node.wasm");
+  it.runIf(nodeWasm != null && existsSync(nodeWasm!))(
+    "match V8's getter-only and ArrayBuffer length messages",
+    async () => {
+      const r = await runCentralizedProgram({
+        programPath: nodeWasm!,
+        argv: ["node", "/app/main.cjs"],
+        rootfsImage: await stage(),
+        useDefaultRootfs: false,
+        timeout: 60_000,
+      });
+      expect(r.stderr).not.toContain("FATAL ERROR");
+      expect(r.stdout.trimEnd().split("\n")).toEqual(EXPECTED);
+      expect(r.exitCode).toBe(0);
+    },
+    90_000,
+  );
+});
