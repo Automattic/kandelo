@@ -11950,9 +11950,11 @@ export class CentralizedKernelWorker {
         const copied = Math.min(Math.max(0, length), SYSCALL_HISTORY_BYTES);
         return new TextDecoder().decode(lease.copyOut(0, copied));
       });
-    } catch {
-      // A failure report must not fail for want of its history (the scratch
-      // may already be leased by the call being reported).
+    } catch (error) {
+      // A trapped kernel stays fatal. Otherwise a failure report must not
+      // fail for want of its history (the scratch may already be leased by
+      // the call being reported).
+      this.#rethrowKernelEntryFatal(error);
       return "";
     }
   }

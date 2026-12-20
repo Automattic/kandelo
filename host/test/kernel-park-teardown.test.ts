@@ -25,7 +25,7 @@ function harness(width: 4 | 8, cleanupResult: {
         kernel_commit_process_exit: (status: number) => { exited = true; return status & 0xff; },
         kernel_get_parent_pid: () => 0,
         kernel_take_process_timer_cleanup: emptyProcessTimerCleanup(kernelMemory),
-        kernel_set_current_tid: () => 0, kernel_drain_wakeup_events: (p: number | bigint) => {
+        kernel_set_current_tid: () => 0, kernel_trace_syscall: () => undefined, kernel_drain_wakeup_events: (p: number | bigint) => {
             if (!wakeQueued)
                 return 0;
             wakeQueued = false;

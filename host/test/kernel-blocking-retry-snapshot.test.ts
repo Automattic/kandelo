@@ -225,6 +225,7 @@ function createRetryHarness(
     kernel_is_fd_nonblock: () => 0,
     kernel_pick_signal_target_tid: vi.fn(() => pid),
     kernel_set_current_tid: () => 0,
+    kernel_trace_syscall: () => undefined,
     kernel_thread_has_deliverable: vi.fn(() => 1),
     // Kernel-owned waits (wait_park): no park decides anything unless a test
     // says so.

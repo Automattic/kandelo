@@ -1711,7 +1711,13 @@ describe("exec host-state transition", () => {
       JSON.stringify(readChannelCompletion(channel)),
     ).toHaveBeenCalledOnce();
     expect(onSpawn).toHaveBeenCalledOnce();
-    expect(onSpawn).toHaveBeenCalledWith(7, 100, program, []);
+    // Spawn launches the kernel's one shared copy of the image (#2109).
+    expect(onSpawn).toHaveBeenCalledWith(7, 100, {
+      ...program,
+      programBytes: expect.any(SharedArrayBuffer),
+    }, []);
+    const launched = (onSpawn.mock.calls[0] as unknown[])[2] as { programBytes: SharedArrayBuffer };
+    expect(new Uint8Array(launched.programBytes)).toEqual(new Uint8Array(program.programBytes));
     worker.processes.get(7).channels = [];
     finishSpawn(0);
     await flushMicrotasks();
@@ -2582,6 +2588,7 @@ function createWorker(overrides: Record<string, unknown>): any {
     "kernel_get_parent_pid",
     "kernel_get_process_state",
     "kernel_set_current_tid",
+    "kernel_trace_syscall",
     "kernel_thread_exit",
     "kernel_validate_task",
   ]) {

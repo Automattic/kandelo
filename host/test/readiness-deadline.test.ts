@@ -150,6 +150,7 @@ function createHarness(
     ),
     kernel_handle_channel: handleChannel,
     kernel_set_current_tid: setCurrentTid,
+    kernel_trace_syscall: () => undefined,
     kernel_take_process_timer_cleanup: emptyProcessTimerCleanup(kernelMemory),
   };
   const gate = new KernelEntryGate();
@@ -171,6 +172,7 @@ function createHarness(
         "kernel_get_fd_pipe_idx",
         "kernel_handle_channel",
         "kernel_set_current_tid",
+        "kernel_trace_syscall",
         "kernel_take_process_timer_cleanup",
       ],
     ),
