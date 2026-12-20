@@ -519,8 +519,9 @@ that needs a libc function the program does not link.
                                    # __stack_pointer before writing its frame,
                                    # so the overflow check sees it (clang's
                                    # -mno-red-zone is x86-only)
--Wcast-function-type-strict        # Warn about incompatible function pointer casts
--Wno-error=cast-function-type-strict # Keep the warning nonfatal under -Werror
+-Wno-error=cast-function-type-mismatch # Keep the SDK's function-pointer
+                                   # cast warning (below) nonfatal under
+                                   # -Werror
 -fvisibility=default               # Non-PIC compiles only: Unix symbol
                                    # visibility (see "Plugin modules");
                                    # the caller's -fvisibility wins
@@ -575,31 +576,65 @@ The musl objects in the SDK sysroot are compiled with the same Wasm exception
 handling and SjLj lowering flags, so libc calls to `setjmp`/`longjmp` do not
 leave unresolved host imports in linked programs.
 
-A direct cast between incompatible callback types gets a Clang warning.
-A cast through `void *` can erase the information Clang needs. Give callback
-parameters their actual function-pointer types so Clang can also check callers.
-Some C type differences, such as two different pointer parameter types, have
-the same Wasm representation. A warning alone does not establish that the
-program will trap.
+#### Function-pointer casts that trap
 
-In the completed supported-registry run at `d4b37e705b`, the compiler emitted
-this warning in 55 of 338 package names, across 58 package/architecture
-builds. Of 359 scheduled nodes, 329 succeeded, 29 used cached source packages
-or composed products, and one failed. The failed package, `graphics-cts`,
-emitted warnings during compilation and reached its fork-instrumentation
-budget after linking.
-Repeated header and generated-code diagnostics can dominate the output.
-For example, wasm32 libffi emitted 6,289 warnings in its generated dispatch
-code, where a runtime signature selects the typed call.
+A WebAssembly call through a function pointer traps when the called
+function's Wasm signature, the number and value types of its parameters and
+results, differs from the one the call uses. The guest then gets SIGILL,
+and `dmesg` records the engine's reason. macOS, Linux and the BSDs have no
+such check: there a call that passes an unused extra argument usually
+works, so ports carry mismatches that only Kandelo exposes.
 
-A source review of 61 distinct wasm32 diagnostics across basu, Bison, FBDoom,
-gperf, nano, SDL2 and SDL3 found one call with a mismatched Wasm signature.
-SDL2's test timeout registers a no-argument function with a timer API that
-invokes it with two arguments and expects an integer result. Of the other
-60 diagnostics, 53 retained the same Wasm signature and seven involved
-callback identity checks or storage for those checks. These seven packages
-were selected for source review. Their counts do not estimate a registry-wide
-defect rate.
+The SDK's compiler plugin (see below) warns where a function-pointer cast
+makes such a call possible. The warning is in Clang's
+`-Wcast-function-type-mismatch` group, so `-Wno-cast-function-type-mismatch`,
+`-Werror=cast-function-type-mismatch` and `#pragma clang diagnostic` control
+it as usual. The SDK passes `-Wno-error=cast-function-type-mismatch`, so a
+project's `-Werror` doesn't make it fatal:
+
+```
+harness.c:16:39: warning: calling 'bail_out' through 'timer_cb' (aka
+'unsigned int (*)(unsigned int, void *)') traps on WebAssembly:
+'set_timeout' calls this parameter as 'timer_cb', but 'bail_out' has
+signature () -> () and the call uses (i32, i32) -> i32
+[-Wcast-function-type-mismatch]
+harness.c:14:24: note: the parameter is called as 'timer_cb' here
+```
+
+The plugin compares the signatures Clang itself lowers the two function
+types to for the target, so it warns only about casts that change the call.
+On wasm32 every pointer, `int` and `long` is an `i32`, a struct is passed by
+pointer unless it has a single scalar member, and variable arguments pass
+through one pointer. It warns when:
+
+- a cast names a function, through `&`, parentheses or other casts such as
+  `(sig_fn)(void *)f`, and the function's own signature differs from the
+  destination's;
+- a cast converts between two other function-pointer types whose
+  signatures differ; or
+- a function takes a `void (*)(void)` parameter and casts it to one
+  function type, and a call in the same file passes it a function whose
+  signature differs from that type's.
+
+Otherwise a cast to or from `void (*)(void)` or an unprototyped type such
+as `void (*)()` does not warn. C programs store functions as those types
+and cast them back to the right type before calling, as OpenSSL's provider
+tables and libffi's dispatch do; whether a later cast restores the right
+type can't be told from one cast. A function passed through a plain
+`void *` loses its type entirely, so give callback parameters their actual
+function-pointer types.
+
+Until 2026-12 the SDK enabled Clang's `-Wcast-function-type-strict`
+instead. It compares C types, so it also warned on casts that keep the Wasm
+signature, such as `void (*)(X509 *)` to `void (*)(void *)`, and on every
+cast back from `void (*)(void)`. It fired in 55 of 338 registry packages. A
+source review of 61 distinct wasm32 diagnostics across basu, Bison, FBDoom,
+gperf, nano, SDL2 and SDL3 found one call with a mismatched Wasm signature:
+SDL2's test harness registers its no-argument `SDLTest_BailOut` as a timer
+callback, which is called with two arguments and expected to return an
+integer. The plugin's warning reports that call. It reports nothing in
+OpenSSL 4.1, whose build emitted about 686,000 strict warnings (99% of a
+525 MB build log), or in Kandelo's libffi port, which emitted 6,289.
 
 ### Compiler facts for fork instrumentation
 
