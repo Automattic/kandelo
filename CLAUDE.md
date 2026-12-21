@@ -390,8 +390,11 @@ Use `## Purpose`, `## Approach`, and `## Validation` in PR descriptions.
 Explain what is changing in Kandelo and why it matters to users or
 maintainers. State the outcome this PR delivers, how the patch achieves
 it, and what checks ran or were skipped.
-Keep prose plain and descriptions short. Do not hard-wrap PR prose. Wrap
-commit bodies at 72 columns except tables, code, generated text and URLs.
+Keep prose plain and descriptions short: a reviewer should understand the
+change in under a minute. When the branch changes, rewrite the description
+for the current head instead of appending to it. Do not hard-wrap PR
+prose. Wrap commit bodies at 72 columns except tables, code, generated text
+and URLs.
 Preserve human contributor authorship when rewriting history and verify it
 before force-pushing. Never credit AI tools in commits or PR descriptions.
 Title issues `Area: Problem` and say what is wrong, what it compromises and
