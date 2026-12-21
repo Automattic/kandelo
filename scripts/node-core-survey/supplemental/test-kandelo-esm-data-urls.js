@@ -4,8 +4,11 @@
 // The upstream test matches V8's wording of engine errors. Kandelo's Node
 // runs on SpiderMonkey, which raises the same errors in its own words.
 // The only change is that each such pattern also accepts SpiderMonkey's
-// wording; every other assertion is unchanged. Keep this copy until the
-// bridge reports these errors in V8's words, then retire it. The survey
+// wording; every other assertion is unchanged.
+// [KANDELO-MUST-REPLACE] Tolerated, not accepted: the maintainer chose
+// this copy on 2026-12-21 (Node survey, Loading family) until the Node
+// bridge reports these engine errors in V8's words. That bridge change
+// replaces it; then the original must pass and this copy goes. The survey
 // verifies the upstream hash above when it stages this copy; update the
 // copy when Node's test changes.
 

@@ -139,10 +139,15 @@ Some ES module tests match V8's wording of engine errors, such as
 raises the same errors in its own words (`export declarations may only
 appear at top level of a module`). Their copies change only those patterns,
 each to accept either engine's wording, so they keep checking the same
-behavior and stay valid once the bridge reports these errors in V8's words;
-then they retire. `shards/esm-wording-kandelo-copies-a.json` and `-b.json`
-run the seven copies, split so each launch stays inside the 120-second
-limit.
+behavior and stay valid once the bridge reports these errors in V8's words.
+`shards/esm-wording-kandelo-copies-a.json` and `-b.json` run the seven
+copies, split so each launch stays inside the 120-second limit.
+
+- [ ] `[KANDELO-MUST-REPLACE]` Retire the seven ES module wording copies
+  (`supplemental/test-kandelo-*` that name a `test/es-module` original).
+  The maintainer tolerates them for now (2026-12-21); the replacement is
+  the Node bridge reporting those engine errors in V8's words, after which
+  the originals must pass.
 
 Kandelo copies live in `test/parallel`, `test/sequential` or
 `test/es-module`, matching the original.
