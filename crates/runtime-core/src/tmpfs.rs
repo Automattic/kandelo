@@ -843,6 +843,17 @@ pub fn is_tmpfs_file_handle(handle: i64) -> bool {
     handle <= -TMPFS_FILE_HANDLE_BASE && handle > -TMPFS_DIR_HANDLE_BASE
 }
 
+/// Whether a host handle names an open tmpfs regular file whose bytes all
+/// live in kernel memory: not host-backed (an exchange source) and not in
+/// shared group storage. Reading or writing one never reaches the host.
+pub fn is_kernel_data_file_handle(handle: i64) -> bool {
+    if !is_tmpfs_file_handle(handle) { return false; }
+    let Ok(index) = file_handle_to_inode(handle) else { return false };
+    TMPFS.with(|state| state.get(index).is_some_and(|inode| {
+        inode.group_storage.is_none() && matches!(inode.kind, InodeKind::Regular(_))
+    }))
+}
+
 /// Whether a host handle names an open tmpfs directory stream.
 ///
 /// Bounded on both sides so the band `(-4e9, -3e9]` stays disjoint from the

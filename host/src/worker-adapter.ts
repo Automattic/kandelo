@@ -11,7 +11,17 @@ export interface WorkerHandle {
 }
 
 export interface WorkerAdapter {
-  createWorker(workerData: unknown): WorkerHandle;
+  /**
+   * Start a Worker with `workerData`. `transfer` moves objects in it (the
+   * Worker supervisor's `KernelPortMessage` port) instead of copying them.
+   */
+  createWorker(workerData: unknown, transfer?: Transferable[]): WorkerHandle;
+  /**
+   * In-thread kernel: what the adapter sends each spare Worker it starts, so
+   * the spare instantiates its kernel instance before a launch takes it
+   * (`DirectPrepareMessage`). Undefined: send nothing.
+   */
+  setSparePreparation?(preparation: () => DirectKernelPreparation | undefined): void;
 }
 
 // --- Mock implementation for testing ---
@@ -109,7 +119,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NODE_WORKER_INIT_BY_MESSAGE } from "./node-worker-initialization";
 import { compiledWorkerEntryIsCurrent } from "./compiled-worker-entry";
-import { SPARE_WORKERS, SpareWorkerPool } from "./spare-worker-pool";
+import { postSparePreparation, SPARE_WORKERS, SpareWorkerPool } from "./spare-worker-pool";
+import type { DirectKernelPreparation } from "./kernel-worker";
 
 // Wasm guest stacks consume the embedding worker's native stack when engines
 // recurse through Wasm frames. Keep the default high enough for stack-heavy
@@ -218,7 +229,7 @@ export class NodeWorkerAdapter implements WorkerAdapter {
   private _compiledEntry: URL | false | undefined;
   private _bundledSourceEntry: URL | false | undefined;
   private readonly initializeByMessage: boolean;
-  private injectedVforkStartFailure = false;
+  private sparePreparation: (() => DirectKernelPreparation | undefined) | undefined;
   // WHY: a spare waits for Kandelo's init message, so only the built-in
   // entry, which reads that message, takes spares. An unused spare is
   // unref'd: it must not keep the embedding Node process alive.
@@ -229,6 +240,7 @@ export class NodeWorkerAdapter implements WorkerAdapter {
       worker.unref();
       worker.once("error", failed);
       worker.once("exit", failed);
+      postSparePreparation(worker, this.sparePreparation);
       return worker;
     },
     // A Node Worker can be terminated mid-start: it has no module requests to
@@ -298,10 +310,14 @@ export class NodeWorkerAdapter implements WorkerAdapter {
   private initializeWorker(
     worker: Worker,
     initialization: ReturnType<typeof nodeWorkerInitialization>,
+    transfer: Transferable[],
   ): WorkerHandle {
     if (initialization.transport === "message") {
       try {
-        worker.postMessage(initialization.initialMessage);
+        worker.postMessage(
+          initialization.initialMessage,
+          transfer as unknown as import("node:worker_threads").Transferable[],
+        );
       } catch (error) {
         // The Worker exists by this point. Do not leave a realm waiting
         // forever for an init value that structured clone rejected.
@@ -423,25 +439,18 @@ export class NodeWorkerAdapter implements WorkerAdapter {
     }
   }
 
-  createWorker(workerData: unknown): WorkerHandle {
-    // Test-only fault boundary for the production DeferredWorker factory.
-    // The mode check leaves kernel/top-level/ordinary Workers untouched, and
-    // the one-shot throw occurs exactly where a native Worker constructor can
-    // fail synchronously after vfork has crossed child_may_access_memory.
-    if (
-      process.env.KANDELO_TEST_VFORK_WORKER_START_FAILURE === "once"
-      && !this.injectedVforkStartFailure
-      && typeof workerData === "object"
-      && workerData !== null
-      && (workerData as { forkMode?: unknown }).forkMode === 1
-    ) {
-      this.injectedVforkStartFailure = true;
-      throw new Error("injected vfork Worker constructor failure");
-    }
+  createWorker(workerData: unknown, transfer: Transferable[] = []): WorkerHandle {
+    // The kernel Worker's adapter (SupervisedWorkerAdapter) carries the
+    // test-only vfork start failure; this adapter runs in the supervisor.
     const initialization = nodeWorkerInitialization(
       workerData,
       this.initializeByMessage,
     );
+    // A custom entry reads workerData, which this adapter starts without a
+    // transfer list; only the built-in entry's init message carries one.
+    if (transfer.length > 0 && initialization.transport !== "message") {
+      throw new Error("a custom Worker entry cannot receive transferred objects");
+    }
     const spare = initialization.transport === "message"
       ? this.spares.take()
       : undefined;
@@ -449,7 +458,12 @@ export class NodeWorkerAdapter implements WorkerAdapter {
     return this.initializeWorker(
       spare ?? this.constructWorker(initialization.workerDataValue),
       initialization,
+      transfer,
     );
+  }
+
+  setSparePreparation(preparation: () => DirectKernelPreparation | undefined): void {
+    this.sparePreparation = preparation;
   }
 
   /**

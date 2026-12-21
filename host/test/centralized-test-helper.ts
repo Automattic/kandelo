@@ -276,6 +276,8 @@ export interface RunProgramOptions {
    * (`NodeKernelHost.getDirectSyscallCounts`) after the program exits.
    * Worker-thread mode only. */
   captureDirectSyscallCounts?: boolean;
+  /** NodeKernelHost's `directSyscalls` (default on). Worker-thread mode only. */
+  directSyscalls?: boolean;
   /** Record the kernel's syscall trace (`NodeKernelHost.subscribeSyscalls`)
    * from before the spawn through the program's own exit_group. Worker-thread
    * mode only. */
@@ -374,6 +376,7 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
     maxPages: options.maxPages,
     maxProcessMemoryBytes: options.maxProcessMemoryBytes,
     forkCopy: options.forkCopy,
+    ...(options.directSyscalls === undefined ? {} : { directSyscalls: options.directSyscalls }),
     cpuCount: options.cpuCount,
     machineUsage: options.machineUsage,
     rootfsImage,

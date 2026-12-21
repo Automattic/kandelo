@@ -96,7 +96,8 @@ import {
 import { TcpNetworkBackend } from "./networking/tcp-backend";
 import { OfflineEgressBackend } from "./networking/offline-egress-backend";
 import { NodeLazyAssetResolver } from "./node-lazy-asset-resolver";
-import { NodeWorkerAdapter } from "./worker-adapter";
+import type { WorkerHandle } from "./worker-adapter";
+import { SupervisedWorkerAdapter } from "./supervised-worker-adapter";
 import { nodeKgpuConfig } from "./kgpu-node";
 import {
   createWorkerAbsence,
@@ -251,7 +252,7 @@ let liveOverlayCompactor: LiveFilesystemCompactor | null = null;
 let overlayGenerationMetadata: OverlayGenerationMetadata | null = null;
 let persistentOverlayLock: import("node:sqlite").DatabaseSync | null = null;
 let pcmDriver: NodePcmDriver | null = null;
-let workerAdapter: NodeWorkerAdapter;
+let workerAdapter: SupervisedWorkerAdapter;
 let maxPages: number = DEFAULT_MAX_PAGES;
 let defaultThreadSlots: number = DEFAULT_PROCESS_THREAD_SLOTS;
 let processMemoryAllocator: ProcessMemoryAllocator;
@@ -330,7 +331,7 @@ interface ProcessInfo extends ProcessGenerationOwnership {
    * compiles.
    */
   programModule: WebAssembly.Module;
-  worker: ReturnType<NodeWorkerAdapter["createWorker"]>;
+  worker: WorkerHandle;
   channelOffset: number;
   ptrWidth: 4 | 8;
   /** Kernel-owned sticky secure-execution state for this exact image. */
@@ -428,9 +429,6 @@ const {
 // handleExec / handleTerminate). The crash safety-net listener checks
 // this set so it doesn't fire for our own teardown calls.
 const intentionallyTerminated = new WeakSet<object>();
-/** Thread Workers by handle, so termination can wait until that thread holds
- * no in-thread kernel lock (see `terminateTrackedWorker`). */
-const directThreadWorkers = new WeakMap<object, { pid: number; tid: number }>();
 
 /**
  * Install a safety-net 'exit' listener on a process worker. If the wasm
@@ -444,7 +442,7 @@ const directThreadWorkers = new WeakMap<object, { pid: number; tid: number }>();
  * reason on this path, so it reports `workerLost` (SIGSEGV).
  */
 function installCrashSafetyNet(
-  worker: ReturnType<NodeWorkerAdapter["createWorker"]>,
+  worker: WorkerHandle,
   pid: number,
 ): void {
   worker.on("exit", (code: number) => {
@@ -471,7 +469,7 @@ function installCrashSafetyNet(
 }
 
 function installProcessWorkerListeners(
-  worker: ReturnType<NodeWorkerAdapter["createWorker"]>,
+  worker: WorkerHandle,
   pid: number,
   errorLabel = "worker error",
 ): void {
@@ -522,7 +520,7 @@ const threadModuleCache = new Map<number, WebAssembly.Module>();
 
 // Thread workers per-PID for cleanup
 interface ThreadWorkerInfo {
-  worker: ReturnType<NodeWorkerAdapter["createWorker"]>;
+  worker: WorkerHandle;
   channelOffset: number;
   tid: number;
   basePage: number;
@@ -539,24 +537,12 @@ const threadWorkers = new Map<number, ThreadWorkerInfo[]>();
 const threadExits = new ThreadExitCoordinator();
 
 async function terminateTrackedWorker(
-  worker: ReturnType<NodeWorkerAdapter["createWorker"]>,
+  worker: WorkerHandle,
 ): Promise<void> {
   intentionallyTerminated.add(worker as object);
   forkHostImportsByWorker.get(worker as object)?.close();
-  // Experimental in-thread kernel: never stop a Worker inside kernel code.
-  // Wait (bounded) until it holds no kernel lock: a thread Worker for its own
-  // thread, a process Worker for any of the process's.
-  const thread = directThreadWorkers.get(worker as object);
-  if (thread) {
-    await kernelWorker?.waitForDirectLockRelease(thread.pid, thread.tid);
-  } else {
-    for (const [pid, info] of processes) {
-      if (info.worker === worker) {
-        await kernelWorker?.waitForDirectLockRelease(pid);
-        break;
-      }
-    }
-  }
+  // The Worker supervisor owns the Worker and terminates it only once it
+  // holds no in-thread kernel lock (host/src/worker-supervisor.ts).
   await worker.terminate().catch((error) => {
       console.warn(`[kernel-worker] Worker termination failed: ${String(error)}`);
     });
@@ -647,12 +633,16 @@ async function detachExactProcessGeneration(options: {
     pid,
     generation,
     memory: generation.memory,
+    // The exit continuation runs on a later host turn, where another entry
+    // (an HTTP pump, a deferred ingress, a process Worker holding the
+    // in-thread kernel's lock) may own the kernel; wait for it as launches
+    // do. The memory argument keeps a retry exact to this generation.
     detach: () => {
       if (operation === "none") return true;
       if (operation === "deactivate") {
-        return kernelWorker.deactivateProcess(pid, generation.memory);
+        return retryKernelEntryResult(() => kernelWorker.deactivateProcess(pid, generation.memory));
       }
-      return kernelWorker.unregisterProcess(pid, generation.memory);
+      return retryKernelEntryResult(() => kernelWorker.unregisterProcess(pid, generation.memory));
     },
     settle: () => {
       if (operation === "none") return;
@@ -729,7 +719,7 @@ function reportRetainedProcessGeneration(
  */
 async function finalizeProcessWorker(
   pid: number,
-  worker: ReturnType<NodeWorkerAdapter["createWorker"]>,
+  worker: WorkerHandle,
   exitStatus: number,
   // A Worker that posted an exit the kernel did not record is a lost Worker.
   // Normally the kernel already recorded that exit and the report is a no-op.
@@ -757,6 +747,9 @@ async function finalizeProcessWorker(
   // destroy because the kernel never marked the child as a zombie.
   // Idempotent via `hostReaped`: when the kernel already processed
   // a clean SYS_EXIT_GROUP for this pid, this is a no-op.
+  // Before any kernel entry for this process: a Worker that died holding the
+  // kernel lock would make that entry wait forever.
+  if (kernelWorker.failIfDirectWorkerHeldLock(pid, cur.memory)) return;
   try { kernelWorker.notifyHostProcessCrashed(pid, cause, trap); } catch { /* best-effort */ }
 
   // WHY: ordinary exits and crashes must share one teardown funnel. Keeping a
@@ -799,7 +792,7 @@ function unexpectedWorkerCrashDisposition(reason: unknown): {
  */
 function failProcessWorkerStart(
   pid: number,
-  worker: ReturnType<NodeWorkerAdapter["createWorker"]>,
+  worker: WorkerHandle,
   source: string,
   error: unknown,
 ): true {
@@ -821,7 +814,7 @@ function failProcessWorkerStart(
 
 function finalizeProcessWorkerError(
   pid: number,
-  worker: ReturnType<NodeWorkerAdapter["createWorker"]>,
+  worker: WorkerHandle,
   { message, importFailureTrap, wasmIndirectCallTrap }: WorkerErrorMessage,
 ): void {
   if (intentionallyTerminated.has(worker as object)) return;
@@ -838,7 +831,7 @@ function finalizeProcessWorkerError(
 
 function finalizeUnexpectedWorkerError(
   pid: number,
-  worker: ReturnType<NodeWorkerAdapter["createWorker"]>,
+  worker: WorkerHandle,
   label: string,
   err: unknown,
 ): void {
@@ -1234,7 +1227,16 @@ async function handleInit(msg: InitMessage) {
     retirementPressureHook: processMemoryRetirementPressureHook,
     forkCopy: msg.config.forkCopy,
   });
-  workerAdapter = new NodeWorkerAdapter();
+  // Process and pthread Workers belong to the Worker supervisor, the
+  // kernel Worker's sibling (host/src/worker-supervisor.ts).
+  const supervisorPort = msg.supervisorPort;
+  workerAdapter = new SupervisedWorkerAdapter({
+    postMessage: (message, transfer) =>
+      supervisorPort.postMessage(message, (transfer ?? []) as unknown as import("node:worker_threads").Transferable[]),
+    onMessage: (handler) => supervisorPort.on("message", handler),
+  });
+  // Read at each spare's start, once the kernel below exists.
+  workerAdapter.setSparePreparation(() => kernelWorker?.directPreparation());
   if (!hasRootfsImage && (msg.sessionSeedTrees?.length ?? 0) > 0) {
     throw new Error("sessionSeedTrees requires rootfsImage");
   }
@@ -1361,6 +1363,7 @@ async function handleInit(msg: InitMessage) {
       maxVfsFileReadBytes: msg.config.maxVfsFileReadBytes,
       defaultThreadSlots,
       enableSyscallLog: !!process.env.KERNEL_SYSCALL_LOG,
+      directSyscalls: msg.config.directSyscalls,
       publishTcpListeners: msg.publishTcpListeners,
       // Node has no WebGL renderer (D-6), so the audit has no context to
       // instrument here; the option is still parsed for host parity.
@@ -1811,7 +1814,7 @@ async function handleSpawn(msg: SpawnMessage) {
 
       const externrefGeneration = externrefProcessOwner.startGeneration(pid);
       createdExternrefGeneration = externrefGeneration;
-      let worker: ReturnType<NodeWorkerAdapter["createWorker"]>;
+      let worker: WorkerHandle;
       const forkHostImports = forkHostImportOwnerRuntime.createWorker({
         pid,
         generationId: externrefGeneration.id,
@@ -2874,7 +2877,7 @@ async function handleExec(
     prepared.memoryLease.release();
     return addressSpaceResult;
   }
-  let replacementWorker: ReturnType<NodeWorkerAdapter["createWorker"]> | undefined;
+  let replacementWorker: WorkerHandle | undefined;
   let replacementExternrefGeneration: ForkExternrefGeneration | undefined;
   let replacementForkHostImports: ForkHostImportOwnerWorker | undefined;
   let launchPlanState: "ready" | "discarded" | "started" = "ready";
@@ -4003,7 +4006,6 @@ async function handleClone(
   threadWorker = new DeferredWorkerHandle(
     () => workerAdapter.createWorker(threadInitData),
   );
-  directThreadWorkers.set(threadWorker as object, { pid, tid });
   bindForkHostImports(threadWorker, forkHostImports);
   if (!threadWorkers.has(pid)) threadWorkers.set(pid, []);
   const readiness = createThreadWorkerReadiness();
@@ -4098,6 +4100,12 @@ async function handleClone(
       source: "thread worker failure",
       message: `[kernel-worker] pid=${pid} tid=${tid}: ${reason}`,
     });
+    // Before any kernel entry for this thread: a Worker that died holding
+    // the kernel lock would make that entry wait forever.
+    if (kernelWorker.failIfDirectWorkerHeldLock(pid, memory, tid)) {
+      void terminateThreadEntry();
+      return;
+    }
     kernelWorker.finalizeThreadExit(pid, tid, alloc.channelOffset);
     if (!awaitQuiescence) void terminateThreadEntry();
     if (disposition.kind === "guest-fatal-trap") {

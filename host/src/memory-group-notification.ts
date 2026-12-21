@@ -1,6 +1,7 @@
 import * as G from './generated/program-extensions';
 import { MEMORY_GROUP_ACCESS_BYTES } from './generated/group-memory-access';
 import { MemoryGroupProtocolFault } from './memory-group-protocol';
+import { noteProcessMemoryInstance } from './wasm-instance-retention';
 
 /** Normal SDK primitives execute against the actual imported group backing.
  * No helper owns pages, group identity, budgets or retirement policy. */
@@ -31,6 +32,9 @@ function prepared(memory: WebAssembly.Memory): PreparedAccess {
     try { publication.publish(); return 0; }
     catch (error) { publication.failed = true; publication.error = error; return 1; }
   } } });
+  // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN] The
+  // helper imports the group memory like any other instance on it.
+  noteProcessMemoryInstance(instance, () => accesses.delete(memory));
   const native = instance.exports as unknown as SDKMemoryAccess;
   if (['version', 'length', 'check', 'span', 'store', 'notify', 'wait_fork_replay'].some(name => typeof instance.exports[name] !== 'function')
       || native.version() !== G.MEMORY_GROUP_HOST_ACCESS_VERSION) throw new MemoryGroupProtocolFault('Incompatible SDK memory access helper');

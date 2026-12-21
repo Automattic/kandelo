@@ -30,6 +30,31 @@ Neither the WebAssembly JS API nor the threads proposal allows a script to
 crash the engine: growing a shared memory must succeed or throw
 `RangeError`, whatever other agents do with their instances.
 
+## Cause, from WebKit source
+
+Read at WebKit main 8f6bbf45d168 (around webkit-2359) and 8ee68a3a15d3 (the
+fix's parent). A grow (`SharedArrayBufferContents::tryGrow`) walks the
+memory handle's `InstanceAnchor`s and, under each anchor's lock, calls
+`JSWebAssemblyInstance::updateMatchingCachedMemoriesConcurrently`, which
+reads every `m_memories[i]` (the instance's `JSWebAssemblyMemory`, the same
+cell as the Worker's `WebAssembly.Memory` object) and then its
+`memory().shared()`. An instance unregisters its anchor only as the first
+statement of its destructor. The memory object is a separate cell, often a
+lower-tier precise allocation like the instance itself: VM teardown
+(`MarkedSpace::lastChanceToFinalize`) and ordinary sweeps can destroy it
+first, its `Ref<Wasm::Memory>` becomes null, and the grow reads
+`m_shared` at offset 0x10 of null, the recorded fault address. In the
+installed webkit-2388 the faulting instruction is that load.
+
+Fixed upstream by 2bde8cfd8ecd (327337@main, 2026-11-19,
+https://bugs.webkit.org/show_bug.cgi?id=330591, "Refresh shared-memory
+caches without the JS memory wrapper"): instances keep their own
+references to the underlying memories. Neither public Safari release branch
+(`safari-7624.5.3.10-branch`, `safari-7625.2.8.18-branch`) contains it, and
+no cherry-pick was found, so released Safari is presumed affected. The same
+fix closes a second window: an instance records its memory's size before it
+registers on the memory, so a grow in between leaves it a stale size.
+
 ## Why Kandelo is affected
 
 Each guest pthread runs in its own nested Worker that binds one instance
@@ -49,16 +74,19 @@ On JavaScriptCore (detected from the user agent with
 `isJavaScriptCoreUserAgent` in `host/src/runtime-memory-profile.ts`, the
 same check that selects JSC's process-memory budget):
 
-- Browser process and thread workers keep every instance bound to process
-  memory reachable until the worker ends (`host/src/wasm-instance-retention.ts`,
-  recorded in `host/src/worker-main.ts` and `host/src/dylink.ts`), so the
-  garbage collector never destroys one while the process can still grow.
-- An exited thread's worker no longer closes itself
-  (`host/src/worker-entry-browser.ts`). The kernel worker reclaims the
-  thread's slot and channel at `memory_quiescent` as before, but keeps the
-  idle worker and terminates it with its process: at exit, exec, forced
-  termination, destroy, or a fatal kernel failure
-  (`host/src/browser-kernel-worker-entry.ts`).
+- Browser process and thread workers keep every instance bound to a shared
+  memory reachable until their program ends (`host/src/wasm-instance-retention.ts`),
+  so the garbage collector never destroys one while another thread can
+  still grow it. Every such instance is recorded: the program's own and its
+  side modules' (`host/src/worker-main.ts`, `host/src/dylink.ts`), the
+  syscall submit module's (`host/src/syscall-submit.ts`), the memory-fill
+  and memory-group access helpers' (`host/src/memory-fill.ts`,
+  `host/src/memory-group-notification.ts`, whose caches the drain empties
+  first), and the in-thread kernel's (`host/src/direct/`).
+- The worker then drains them, as described below, before it closes, and the
+  Worker supervisor calls `terminate()` only after the drain
+  (`host/src/worker-supervisor.ts`). An exited thread's worker therefore ends
+  within milliseconds, as on other engines, while its process runs on.
 
 A memory group has a wider lifetime: another process in the same group can
 allocate after one participant exits. The browser kernel worker entry
@@ -94,6 +122,28 @@ A narrow window remains at process exit: a thread still running can grow
 memory while its siblings are being terminated. The faithful reproduction
 below did not crash through 30 process exits per run with the workaround's
 behavior.
+
+The in-thread kernel (`docs/in-thread-kernel.md`) widens the exposure to the
+kernel memory. Every process and thread worker that runs direct syscalls,
+and every spare worker that prepares for one, holds a kernel instance and a
+guest-memory bridge that import the kernel memory, and the kernel grows that
+memory for as long as the machine runs. Retention covers these instances too
+(`noteKernelMemoryInstance`, recorded in
+`host/src/direct/direct-kernel-instance.ts`), so the collector never destroys
+an unused prepared instance or one whose attach was refused.
+
+Retention alone cannot cover worker teardown: a process worker ends at exit
+while the kernel may still grow. So before a worker ends it drains
+(`drainRetainedInstances` in `host/src/wasm-instance-retention.ts`): it
+drops its instances and, keeping every memory they import alive, has them
+collected until a `FinalizationRegistry` reports each one, driving the full
+collection by cloning those memories' buffers ("How the drain gets its
+collection" below). The worker posts its terminal fence first, so the
+kernel reaps the process at once; it then drains, tells the Worker
+supervisor (`kandelo_instances_drained`), and closes. The supervisor calls
+`terminate()` only after that message (`docs/in-thread-kernel.md`, "Ending
+Workers on JavaScriptCore"). A retiring spare drains its prepared instance
+the same way. A drain takes 1-5 turns, typically under 40 ms.
 
 ## Evidence
 
@@ -133,6 +183,127 @@ Kandelo, and crashed Firefox even with no grows. That is a separate Firefox
 defect that only classic nested workers reach; see
 [`docs/measurements/2026-10-28-firefox-nested-classic-worker-termination.md`](../../../docs/measurements/2026-10-28-firefox-nested-classic-worker-termination.md).
 
+2026-12-19 runs (macOS, `tests/runtime-workarounds/driver.mjs` with the
+Playwright release that ships each build). Playwright reports both
+webkit-2388 and webkit-2405 as `27.2`, so the version string does not tell a
+fixed build from an affected one.
+
+| Build | Page | Result |
+|---|---|---|
+| webkit-2359 (Playwright 1.63, `26.6`) | `repro.html` | crashed 3 / 3 |
+| webkit-2388 (Playwright 1.65, `27.2`, before the fix) | `repro.html`, `repro-faithful.html` | crashed 3 / 3 each |
+| webkit-2405 (Playwright 1.66, `27.2`, after the fix) | `repro.html` (terminate, close, wasm grow, gc), `repro-faithful.html` | 0 crashes in 17 runs, about 400,000 teardowns |
+
+Probes for the workaround design (pages kept with the investigation, not in
+the suite), all on webkit-2388 or webkit-2359:
+
+| Probe | Result |
+|---|---|
+| Victims hold a Web Lock for life; the grower waits for each terminated victim's lock before growing | crashed 20 / 20: the lock is granted before the victim's instances are destroyed, so it is no teardown-complete signal |
+| Victims drop their instances, keep the `WebAssembly.Memory`, allocate until a `FinalizationRegistry` reports every instance, then are terminated (or `close()`) while the grower grows | 0 / 13 crashed (about 4,100 teardowns per run, at most 12 rounds); control 3 / 3 crashed |
+| A Worker spinning in a Wasm loop is terminated | its Web Lock is not released within 10 s (5 / 5, every build): `terminate()` does not stop a Wasm loop, so its VM is not destroyed while it spins |
+
+### How the drain gets its collection
+
+Source reading at WebKit `8ee68a3a15d3` (the parent of the fix): a grow
+that adds pages walks the memory's `InstanceAnchor`s
+(`SharedArrayBufferContents::tryGrow`) and, for each instance, reads its
+`JSWebAssemblyMemory` cells (`updateMatchingCachedMemoriesConcurrently`).
+`~JSWebAssemblyInstance` unregisters under the same lock, so the instance
+itself is safe; the memory wrapper is not. VM teardown destroys block cells
+before precise allocations (`MarkedSpace::lastChanceToFinalize`), so a
+wrapper in a marked block always dies before every instance, and the grow
+then reads a destroyed wrapper. A collection sweeps in the other order. So
+the drain must have the instance collected while the wrapper is kept alive,
+before the VM is torn down.
+
+Old instances die only in a full collection. Each `structuredClone` of a
+`SharedArrayBuffer` makes a new wrapper over the same bytes, and the heap
+charges it the buffer's whole length (`Heap::addReference`,
+`ArrayBuffer::gcSizeEstimateInBytes`). A few clones per turn take the
+Worker past its collection budget; the eden collection that follows does
+not subtract dead buffers (`GCIncomingRefCountedSet::sweep`), so the next
+one is full. The drain clones the buffer of every memory it keeps alive,
+allocating nothing.
+
+Standalone probes (no Kandelo code; kept with the investigation, not in the
+suite):
+
+| Probe | webkit-2388 | webkit-2405 |
+|---|---|---|
+| Drain by cloning every held memory's buffer, 16 MiB-1 GiB memories | 1-5 turns, at most 3 ms (41 drains; webkit-2359: 6 drains, 2-4 turns) | same (41 drains) |
+| Same, 22 Workers at once, each with a 1 GiB memory | 66 / 66 drains in at most 2 ms; page RSS at most 193 MiB | same |
+| Drain with real 4 MiB buffers, 1 GiB memory | about 5.5 GiB allocated, 1.7-2.0 s | same |
+| No nudge, 1 GiB memory | not finished after 20 s (0 / 2) | 0 / 2 |
+| Victims cloned-drained then terminated while another Worker grows their memory | 0 / 6 crashed (1 × 20 s, 5 × 60 s): 45,404 Workers ended, 46.5 million grows; webkit-2359 0 / 2 × 45 s | 0 / 2 × 30 s |
+| Control: no drain | crashed 3 / 3 within 0.5 s; webkit-2359 2 / 2 | 0 / 1 |
+| Control: instances dropped, memory kept, terminated at once | crashed 3 / 3 within 0.5 s | — |
+| Victims let the collector destroy instance and memory together | crashed 3 / 3 | — |
+
+Under Kandelo (2026-12-20, `benchmarks/run.ts --host=browser
+--browser-runtime=webkit`, the whole suite of three rounds unless noted;
+page RSS is the WebContent process, sampled every one or two seconds).
+Kandelo runs the drain on every JavaScriptCore build, so runs on
+Playwright's default webkit-2405 measure its cost, not the crash. The
+MariaDB suite cannot show the crash: with instances dropped and not
+collected, it passed 3 / 3 on webkit-2388, because Kandelo grows the kernel
+memory too rarely. The probes above are the safety evidence.
+
+| Drain | Result |
+|---|---|
+| Forced with real 4 MiB buffers (before this design) | at `mariadbd` exit 22 threads and the main Worker drain at once, up to 3.2 GiB each; the page reaches about 17 GiB and WebKit kills it ("Out of memory" constructing the next process memory) |
+| Same, one Worker of the page at a time (a Web Lock) | still about 17 GiB within 5 s |
+| Waiting for the collector, fence after the drain (`mariadb-aria`) | 0.3-46 s per Worker; MariaDB's start times out (120 s) waiting for its bootstrap's exit |
+| Waiting for the collector, fence before the drain | passes; mean page RSS 3.97-3.99 GiB, peak 7.9-8.0 GiB (two runs); spares that hold a prepared instance make destroy wait about 15 s |
+| Clone drain, fence after the drain, spares prepared | passes; drains mean 37-41 ms, slowest 276 ms; mean RSS 4.42-4.47 GiB, peak 8.9-9.1 GiB (two runs) |
+| Clone drain, fence before the drain, spares prepared (the workaround) | passes; about 640 drains per run, mean 38-40 ms, slowest 276 ms; mean RSS 3.54-3.75 GiB, peak 8.2-8.6 GiB (three runs); destroy 6-9 ms |
+| The workaround on webkit-2388 (`mariadb-aria`) | passes; 130 drains, mean 3.8 ms, slowest 48 ms |
+| develop, no in-thread kernel | mean RSS 3.18 GiB, peak 6.3-6.5 GiB (two runs) |
+
+No JavaScript-observable signal is ordered after a terminated Worker's VM
+destructor (WebCore source at 8ee68a3a15d3: Web Locks, OPFS handles and
+BroadcastChannel are released in `prepareForDestruction`, before
+`clearScript()` destroys the VM; the parent's `Worker` object is
+collectable from `terminate()` on; `MessagePort` has no close event).
+
+## Known gaps that remain (open, deferred until after #2084)
+
+These are not covered by the workaround above. Each is a real exposure on
+JavaScriptCore builds without WebKit 2bde8cfd8ecd, which as far as public
+sources show includes every released Safari.
+
+1. **Process memory: a new instance can start with a stale memory size**
+   (https://github.com/Automattic/kandelo/issues/2126).
+   The kernel memory's grow gate (`crates/kernel/src/memory_grow.rs`) keeps
+   kernel-memory grows away from instantiations, but process memory has no
+   such gate: guest code grows it directly with `memory.grow`, which
+   Kandelo cannot hold back. When a process creates a pthread (or loads a
+   side module) while another of its threads grows the memory, the new
+   instance can record the size before the grow and register on the memory
+   after it, keeping the smaller size. Code in that instance can then trap
+   on a valid address, which ends the guest process with a fatal signal.
+   The tab does not crash. This predates the in-thread kernel. Possible
+   directions: route guest growth through a host or kernel call that can be
+   gated, check the instance's view of the size after instantiating and
+   re-instantiate when it is stale, or make `memory.grow` itself go through
+   an import. None is implemented.
+
+2. **A Worker that never returns to JavaScript never drains, so it is never
+   ended** (https://github.com/Automattic/kandelo/issues/2127). The drain runs when the Worker leaves Wasm: at a syscall on a
+   retired channel, a trap, or the end of its program. A Worker spinning in
+   guest code that makes no further syscall, or waiting with a raw
+   `memory.atomic.wait` outside a syscall, never gets there. Kandelo then
+   keeps it running rather than terminate it, because terminating it could
+   destroy its instances while the memory grows. It keeps its CPU time and
+   memory until its machine is destroyed. Calling `terminate()` would not
+   stop it anyway: WebKit does not interrupt a Wasm loop on `terminate()`
+   (see Evidence), so this is the same cost Kandelo already pays on WebKit
+   for a killed compute-bound process, now explicit. The process itself is
+   dead in the kernel (its exit status, `waitpid` and resources are
+   handled); only the Worker remains. A Worker whose instances stay
+   reachable by mistake shows the same symptom, with a console warning from
+   the drain.
+
 ## Why this is not a Kandelo defect
 
 `repro.html` and `repro-faithful.html` contain no Kandelo code: plain
@@ -162,7 +333,7 @@ stack above). Reproduces on Playwright webkit-2359 (26.6), macOS.
 
 A released Safari (and the WebKit builds Kandelo supports) that runs
 `repro.html` and `repro-faithful.html` without crashing. Then remove
-`host/src/wasm-instance-retention.ts` and its two call sites, the
-`instancesOutliveThreads` branch in `host/src/worker-entry-browser.ts`, and
-`exitedThreadWorkers` in `host/src/browser-kernel-worker-entry.ts`, and
-retire this entry.
+`host/src/wasm-instance-retention.ts` and its call sites, the
+`drainBeforeEnding` branches in `host/src/worker-entry-browser.ts` and
+`terminateAfterFence` in `host/src/worker-supervisor.ts`, and retire this
+entry.

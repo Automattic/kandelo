@@ -4,8 +4,9 @@
 //! kernel module against the one shared kernel memory and runs syscalls in
 //! its own thread. These primitives serialize those instances:
 //!
-//! - [`KernelLock`] is the big kernel lock: a futex-style word with an owner
-//!   and a recursion depth. The uncontended path is one compare-exchange.
+//! - [`KernelLock`] is the big kernel lock: a futex word that holds its
+//!   owner's id, and a recursion depth. The uncontended path is one
+//!   compare-exchange, which also records the owner.
 //!   Under contention a caller spins for a bounded time, as a Solaris adaptive
 //!   mutex does while the holder runs, and then sleeps on the word.
 //! - [`WakeWord`] is a per-thread sleep word. A thread that must block inside
@@ -54,9 +55,21 @@ pub trait Futex {
     }
 }
 
+/// The lock word is free.
 const UNLOCKED: u32 = 0;
-const LOCKED: u32 = 1;
-const CONTENDED: u32 = 2;
+/// Set in a held lock word when a thread sleeps on it (or a host observer
+/// waits on it), so the release must wake.
+pub const WAITERS: u32 = 1 << 31;
+/// The holder's [`ThreadId`] bits of a held lock word.
+pub const OWNER_MASK: u32 = !WAITERS;
+/// The word of a poisoned lock: the waiters mark with no owner, a value no
+/// held word has. [`KernelLock::poison`] stores it, and nothing changes the
+/// word after that: the word itself says the lock is poisoned. Changing the
+/// word matters as much as the wake that follows it: a thread that marked
+/// the word and is about to sleep on the value it saw then finds a different
+/// value and returns at once, where a poison that only set a flag could slip
+/// its wake in before that sleep and leave the thread asleep forever.
+pub const POISONED: u32 = WAITERS;
 
 /// Spin iterations before sleeping on a contended lock. Kernel critical
 /// sections are short (a syscall handler, typically one to a few
@@ -66,19 +79,27 @@ pub const DEFAULT_SPINS: u32 = 2000;
 
 /// The big kernel lock.
 ///
-/// `state` is Drepper's three-state futex mutex ("Futexes Are Tricky",
-/// mutex 2). `owner` and `depth` make the lock recursive for one thread and
-/// let diagnostics name the holder. Only the owner reads or writes `depth`.
+/// `state` names its holder: 0 when free, otherwise the holder's
+/// [`ThreadId`], with [`WAITERS`] set once a thread may be asleep on the word
+/// (the encoding of a priority-inheritance futex word, as in Linux's
+/// `FUTEX_LOCK_PI` and the BSDs' `umtx` mutexes). Taking the lock and
+/// recording who holds it are therefore one compare-exchange: there is no
+/// moment at which the lock is held but its holder unknown, so a host that
+/// learns a thread is gone can always tell whether it died holding the lock
+/// ([`KernelLock::owner`]). Thread ids must be nonzero and below [`WAITERS`].
+///
+/// `depth` makes the lock recursive for its holder; only the holder reads or
+/// writes it.
 #[repr(C)]
 pub struct KernelLock {
     state: AtomicU32,
-    owner: AtomicU32,
     depth: AtomicU32,
     /// Number of acquisitions that had to sleep (diagnostics).
     sleeps: AtomicU32,
-    /// Nonzero once a holder died inside kernel code: the state it was
-    /// mutating is unknown, so no thread may take the lock again.
-    poisoned: AtomicU32,
+    /// The holder a poisoned lock had, with [`WAITERS`] set so it is nonzero
+    /// (the state word then reads [`POISONED`]). Written before the word
+    /// changes, so a thread that sees [`POISONED`] can name the dead holder.
+    dead_holder: AtomicU32,
 }
 
 /// Depth saved by [`KernelLock::release_all`] and restored by
@@ -91,10 +112,9 @@ impl KernelLock {
     pub const fn new() -> Self {
         Self {
             state: AtomicU32::new(UNLOCKED),
-            owner: AtomicU32::new(0),
             depth: AtomicU32::new(0),
             sleeps: AtomicU32::new(0),
-            poisoned: AtomicU32::new(0),
+            dead_holder: AtomicU32::new(0),
         }
     }
 
@@ -102,47 +122,81 @@ impl KernelLock {
     pub fn new() -> Self {
         Self {
             state: AtomicU32::new(UNLOCKED),
-            owner: AtomicU32::new(0),
             depth: AtomicU32::new(0),
             sleeps: AtomicU32::new(0),
-            poisoned: AtomicU32::new(0),
+            dead_holder: AtomicU32::new(0),
         }
     }
 
-    /// Address of the state word, for hosts that take the lock with
+    /// Address of the state word, for hosts that wait on the lock with
     /// JavaScript `Atomics` on the same memory.
     pub fn state_word(&self) -> &AtomicU32 {
         &self.state
+    }
+
+    /// Prepare to wait for a release without taking the lock (a host
+    /// observer that waits on [`KernelLock::state_word`] outside this
+    /// protocol, such as a Worker supervisor waiting for a Worker to leave
+    /// the kernel before it terminates it). A held lock is marked
+    /// [`WAITERS`], so its release wakes the observer; a release of a lock
+    /// with no mark does not wake. Returns the word value to wait on, or
+    /// [`UNLOCKED`] when the lock is free and the observer should look again
+    /// now. A poisoned lock returns [`POISONED`], whose owner bits are 0:
+    /// nothing will release it, so the observer must not wait. A spurious
+    /// mark costs the next release one wake call, as in any futex mutex.
+    pub fn prepare_to_observe(&self) -> u32 {
+        let mut state = self.state.load(Ordering::Acquire);
+        loop {
+            if state == UNLOCKED || state & WAITERS != 0 {
+                return state;
+            }
+            match self.state.compare_exchange(state, state | WAITERS, Ordering::Relaxed, Ordering::Acquire) {
+                Ok(_) => return state | WAITERS,
+                Err(now) => state = now,
+            }
+        }
     }
 
     /// Mark the lock unusable and wake every waiter, which then aborts.
     /// Called for a holder that trapped inside kernel code: as with a robust
     /// futex's dead owner, but the kernel cannot repair a half-done update,
     /// so the truthful outcome is that every later acquisition fails.
+    /// [`KernelLock::owner`] keeps naming the dead holder.
     pub fn poison<F: Futex>(&self) {
-        self.poisoned.store(1, Ordering::Release);
+        let mut state = self.state.load(Ordering::Acquire);
+        loop {
+            if state == POISONED {
+                return;
+            }
+            // The holder first, then the word (with release ordering), so a
+            // thread that sees the POISONED word can read whom it names.
+            self.dead_holder.store((state & OWNER_MASK) | WAITERS, Ordering::Relaxed);
+            match self.state.compare_exchange(state, POISONED, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => break,
+                Err(now) => state = now,
+            }
+        }
         F::wake(&self.state, u32::MAX);
     }
 
     /// Whether [`KernelLock::poison`] has run.
     pub fn is_poisoned(&self) -> bool {
-        self.poisoned.load(Ordering::Acquire) != 0
+        self.state.load(Ordering::Acquire) == POISONED
     }
 
-    fn check_poison<F: Futex>(&self) {
-        if self.is_poisoned() {
-            F::abort();
-        }
-    }
-
-    /// Current owner, or 0.
+    /// Current holder, or 0. Exact at every instant: the holder's id is in
+    /// the word from the compare-exchange that takes the lock until the one
+    /// that releases it, and a poisoned lock names the holder it had.
     pub fn owner(&self) -> ThreadId {
-        self.owner.load(Ordering::Relaxed)
+        match self.state.load(Ordering::Acquire) {
+            POISONED => self.dead_holder.load(Ordering::Relaxed) & OWNER_MASK,
+            state => state & OWNER_MASK,
+        }
     }
 
     /// Whether `me` holds the lock.
     pub fn held_by(&self, me: ThreadId) -> bool {
-        self.owner.load(Ordering::Relaxed) == me && me != 0
+        me != 0 && self.owner() == me
     }
 
     /// Recursion depth (only meaningful to the owner).
@@ -154,71 +208,88 @@ impl KernelLock {
         self.sleeps.load(Ordering::Relaxed)
     }
 
-    /// Acquire for `me`. Recursive for the current owner.
+    /// Acquire for `me`. Recursive for the current owner. A poisoned lock
+    /// aborts, the dead holder's own later entries included: its word has
+    /// no owner bits, so it never matches `me`.
     pub fn acquire<F: Futex>(&self, me: ThreadId, spins: u32) {
-        debug_assert!(me != 0, "thread id 0 is reserved");
-        self.check_poison::<F>();
-        if self.owner.load(Ordering::Relaxed) == me {
-            // Only `me` can have stored `me`, so this is not a race.
+        debug_assert!(me != 0 && me & WAITERS == 0, "thread ids are nonzero and below bit 31");
+        // Only `me` can have put `me` in the word, so this is not a race.
+        if self.state.load(Ordering::Relaxed) & OWNER_MASK == me {
             self.depth.store(self.depth.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
             return;
         }
-        self.lock_word::<F>(spins);
-        self.owner.store(me, Ordering::Relaxed);
+        self.lock_word::<F>(me, spins);
         self.depth.store(1, Ordering::Relaxed);
     }
 
-    /// Try once without spinning or sleeping.
+    /// Try once without spinning or sleeping. A poisoned lock is never free.
     pub fn try_acquire(&self, me: ThreadId) -> bool {
-        if self.is_poisoned() {
-            return false;
-        }
-        if self.owner.load(Ordering::Relaxed) == me {
+        if self.state.load(Ordering::Relaxed) & OWNER_MASK == me {
             self.depth.store(self.depth.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
             return true;
         }
         if self
             .state
-            .compare_exchange(UNLOCKED, LOCKED, Ordering::Acquire, Ordering::Relaxed)
+            .compare_exchange(UNLOCKED, me, Ordering::Acquire, Ordering::Relaxed)
             .is_ok()
         {
-            self.owner.store(me, Ordering::Relaxed);
             self.depth.store(1, Ordering::Relaxed);
             return true;
         }
         false
     }
 
-    fn lock_word<F: Futex>(&self, spins: u32) {
-        self.check_poison::<F>();
-        if self
-            .state
-            .compare_exchange(UNLOCKED, LOCKED, Ordering::Acquire, Ordering::Relaxed)
-            .is_ok()
-        {
-            return;
-        }
+    fn lock_word<F: Futex>(&self, me: ThreadId, spins: u32) {
+        let mut state = match self.state.compare_exchange(UNLOCKED, me, Ordering::Acquire, Ordering::Acquire) {
+            Ok(_) => return,
+            Err(now) => now,
+        };
         // Adaptive phase: spin while the holder is (presumably) running.
         for _ in 0..spins {
-            self.check_poison::<F>();
-            if self.state.load(Ordering::Relaxed) == UNLOCKED
-                && self
-                    .state
-                    .compare_exchange(UNLOCKED, LOCKED, Ordering::Acquire, Ordering::Relaxed)
-                    .is_ok()
-            {
-                return;
+            if state == POISONED {
+                F::abort();
+            }
+            if state == UNLOCKED {
+                match self.state.compare_exchange(UNLOCKED, me, Ordering::Acquire, Ordering::Acquire) {
+                    Ok(_) => return,
+                    Err(now) => state = now,
+                }
+                continue;
             }
             F::relax();
+            state = self.state.load(Ordering::Relaxed);
         }
-        // Sleep phase. Once we have marked the word CONTENDED we must keep
-        // taking it as CONTENDED, because we cannot know whether another
-        // sleeper remains.
+        // Sleep phase. Mark the held word WAITERS, then sleep on exactly the
+        // value seen, so any change (a release, a new holder, poison) ends
+        // the wait. A release wakes every sleeper (see `unlock_word`), and
+        // each one that does not win marks the word again before it sleeps,
+        // so a free lock can be taken unmarked.
         let mut slept = false;
-        while self.state.swap(CONTENDED, Ordering::Acquire) != UNLOCKED {
+        loop {
+            if state == POISONED {
+                F::abort();
+            }
+            if state == UNLOCKED {
+                match self.state.compare_exchange(UNLOCKED, me, Ordering::Acquire, Ordering::Acquire) {
+                    Ok(_) => break,
+                    Err(now) => {
+                        state = now;
+                        continue;
+                    }
+                }
+            }
+            if state & WAITERS == 0 {
+                if let Err(now) =
+                    self.state.compare_exchange(state, state | WAITERS, Ordering::Relaxed, Ordering::Acquire)
+                {
+                    state = now;
+                    continue;
+                }
+                state |= WAITERS;
+            }
             slept = true;
-            F::wait(&self.state, CONTENDED);
-            self.check_poison::<F>();
+            F::wait(&self.state, state);
+            state = self.state.load(Ordering::Acquire);
         }
         if slept {
             self.sleeps.fetch_add(1, Ordering::Relaxed);
@@ -234,19 +305,28 @@ impl KernelLock {
             return;
         }
         self.depth.store(0, Ordering::Relaxed);
-        self.owner.store(0, Ordering::Relaxed);
-        self.unlock_word::<F>();
+        self.unlock_word::<F>(me);
     }
 
-    fn unlock_word<F: Futex>(&self) {
-        if self.state.swap(UNLOCKED, Ordering::Release) == CONTENDED {
+    fn unlock_word<F: Futex>(&self, me: ThreadId) {
+        // A compare-exchange, not a swap: the word may have become POISONED
+        // (this holder was declared dead), and nothing may clear that.
+        let mut state = me;
+        loop {
+            match self.state.compare_exchange(state, UNLOCKED, Ordering::Release, Ordering::Relaxed) {
+                Ok(_) => break,
+                Err(POISONED) => return,
+                Err(now) => state = now,
+            }
+        }
+        if state & WAITERS != 0 {
             // Wake every sleeper, not one. The host also waits on this word
-            // without taking part in the protocol (the kernel Worker watches
-            // it before retrying deferred entries or terminating a Worker).
-            // A single wake can land on such an observer, which does not mark
-            // the word contended again, and the real sleepers then sleep on a
-            // free lock forever. Each woken contender re-marks the word, so
-            // one takes the lock and the rest sleep again.
+            // without taking part in the protocol (the Worker supervisor
+            // watches it before terminating a Worker). A single wake can
+            // land on such an observer, which does not mark the word again,
+            // and the real sleepers then sleep on a free lock forever. Each
+            // woken contender re-marks the word, so one takes the lock and
+            // the rest sleep again.
             F::wake(&self.state, u32::MAX);
         }
     }
@@ -256,15 +336,13 @@ impl KernelLock {
         debug_assert!(self.held_by(me));
         let depth = self.depth.load(Ordering::Relaxed);
         self.depth.store(0, Ordering::Relaxed);
-        self.owner.store(0, Ordering::Relaxed);
-        self.unlock_word::<F>();
+        self.unlock_word::<F>(me);
         SavedDepth(depth)
     }
 
     /// Take the lock back after a sleep, restoring the saved depth.
     pub fn reacquire<F: Futex>(&self, me: ThreadId, saved: SavedDepth, spins: u32) {
-        self.lock_word::<F>(spins);
-        self.owner.store(me, Ordering::Relaxed);
+        self.lock_word::<F>(me, spins);
         self.depth.store(saved.0, Ordering::Relaxed);
     }
 
@@ -485,6 +563,59 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(20));
         lock.poison::<YieldFutex>();
         assert!(waiter.join().is_err(), "the waiter aborts instead of waiting forever");
+    }
+
+    /// Counts wake calls, so a test can tell whether a release woke anyone.
+    struct CountingFutex;
+    static WAKES: AtomicU32 = AtomicU32::new(0);
+    impl Futex for CountingFutex {
+        fn wait(word: &AtomicU32, expected: u32) {
+            YieldFutex::wait(word, expected);
+        }
+        fn wake(_word: &AtomicU32, _count: u32) {
+            WAKES.fetch_add(1, Ordering::Relaxed);
+        }
+        fn relax() {
+            YieldFutex::relax();
+        }
+    }
+
+    #[test]
+    fn an_observer_of_a_held_lock_is_woken_by_its_release() {
+        let lock = KernelLock::new();
+        assert_eq!(lock.prepare_to_observe(), UNLOCKED, "a free lock: retry now");
+        lock.acquire::<CountingFutex>(1, 0);
+        let before = WAKES.load(Ordering::Relaxed);
+        assert_eq!(lock.prepare_to_observe(), 1 | WAITERS, "wait on the marked word");
+        assert_eq!(lock.prepare_to_observe(), 1 | WAITERS, "marking again is harmless");
+        assert_eq!(lock.state_word().load(Ordering::Relaxed), 1 | WAITERS);
+        assert_eq!(lock.owner(), 1, "the mark keeps the holder");
+        lock.release::<CountingFutex>(1);
+        assert_eq!(WAKES.load(Ordering::Relaxed), before + 1, "the release wakes the observer");
+        assert_eq!(lock.state_word().load(Ordering::Relaxed), UNLOCKED);
+        // The observer took nothing: the next acquisition is uncontended.
+        assert!(lock.try_acquire(2));
+        lock.release::<CountingFutex>(2);
+        assert_eq!(WAKES.load(Ordering::Relaxed), before + 1, "no mark, no wake");
+    }
+
+    #[test]
+    fn the_word_names_the_holder_from_the_acquiring_exchange() {
+        let lock = KernelLock::new();
+        assert_eq!(lock.owner(), 0);
+        assert!(lock.try_acquire(7));
+        // Nothing but the compare-exchange ran: the word already names 7.
+        assert_eq!(lock.state_word().load(Ordering::Relaxed), 7);
+        assert!(lock.held_by(7) && !lock.held_by(8) && !lock.held_by(0));
+        lock.acquire::<YieldFutex>(7, 0);
+        assert_eq!(lock.state_word().load(Ordering::Relaxed), 7, "recursion leaves the word alone");
+        lock.release::<YieldFutex>(7);
+        lock.release::<YieldFutex>(7);
+        assert_eq!(lock.owner(), 0);
+        // A poisoned lock keeps naming its dead holder.
+        lock.acquire::<YieldFutex>(0x7fff_fffe, 0);
+        lock.poison::<YieldFutex>();
+        assert_eq!(lock.owner(), 0x7fff_fffe);
     }
 
     #[test]

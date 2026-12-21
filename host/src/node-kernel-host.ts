@@ -51,6 +51,7 @@ import { fileURLToPath } from "node:url";
 import { pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
 import {
+  MessageChannel as NodeMessageChannel,
   Worker as NodeThreadWorker,
   type Transferable,
 } from "node:worker_threads";
@@ -181,6 +182,13 @@ export interface NodeKernelHostOptions {
    * give the child identical bytes. See `ForkAddressSpaceCopy`.
    */
   forkCopy?: ForkAddressSpaceCopy;
+  /**
+   * Run eligible syscalls in each process and pthread Worker's own kernel
+   * instance (docs/in-thread-kernel.md). Default true; false sends every
+   * syscall through the kernel Worker. `KANDELO_DIRECT_SYSCALLS=0` also
+   * turns it off.
+   */
+  directSyscalls?: boolean;
   /** Host default pthread slots when a wasm binary declares -1 (default: 16). */
   defaultThreadSlots?: number;
   /** Size of the data buffer for syscall data transfer (default: 65536).
@@ -396,6 +404,13 @@ export interface SpawnOptions {
 
 export class NodeKernelHost {
   private worker!: NodeThreadWorker;
+  /**
+   * The Worker supervisor, the kernel Worker's sibling: it owns every
+   * process and pthread Worker, so it sees one die even while the kernel
+   * Worker is blocked on the kernel lock (host/src/worker-supervisor.ts).
+   * It lives exactly as long as the kernel Worker.
+   */
+  private supervisor: NodeThreadWorker | null = null;
   private workerStarted = false;
   /** Monotonic within this host instance; distinct from per-realm image IDs. */
   private processGenerationRealm = 0;
@@ -532,6 +547,13 @@ export class NodeKernelHost {
     }
     const observationRealm = ++this.processGenerationRealm;
     this.worker = spawnHostWorkerThread();
+    const supervisor = spawnHostWorkerThread("node-worker-supervisor-entry");
+    this.supervisor = supervisor;
+    const supervisorChannel = new NodeMessageChannel();
+    supervisor.postMessage(
+      { type: "kandelo_worker_supervisor", port: supervisorChannel.port2 },
+      [supervisorChannel.port2],
+    );
     this.ownedJobLifetime = createOwnedJobLifetime();
     const jobLifetime = this.ownedJobLifetime;
     const worker = this.worker;
@@ -565,8 +587,25 @@ export class NodeKernelHost {
         console.error("[NodeKernelHost] onHostDiagnostic callback failed:", callbackError);
       }
     });
+    // The supervisor fails with the machine: without it no process Worker
+    // can start or be watched.
+    const supervisorFailed = (reason: string): void => {
+      if (this.supervisor !== supervisor || this.kernelWorkerExitExpected || this.kernelFatalError !== null) return;
+      const error = new Error(`Worker supervisor ${reason}`);
+      this.failKernelHost(error);
+      console.error(`[NodeKernelHost] ${error.message}`);
+      this.kernelWorkerExitExpected = true;
+      void this.terminateWorker().catch(() => {});
+    };
+    supervisor.on("error", (err) => supervisorFailed(`error: ${err instanceof Error ? err.message : String(err)}`));
+    supervisor.on("exit", (code) => supervisorFailed(`exited unexpectedly (code ${code})`));
     this.worker.on("exit", (code) => {
       jobLifetime.close();
+      // The supervisor's Workers belong to this machine: end them with it.
+      if (this.supervisor === supervisor) {
+        this.supervisor = null;
+        void supervisor.terminate();
+      }
       if (this.worker !== worker) return;
       this.workerStarted = false;
       this.initialized = false;
@@ -656,6 +695,7 @@ export class NodeKernelHost {
           observeProcessGenerations: typeof this.options.onProcessGenerationEvent === "function",
           remoteNetwork: this.options.remoteNetwork,
           kernelWasmBytes: wasmBytes,
+          supervisorPort: supervisorChannel.port1,
           config: {
             memoryGroups: {
               totalBytes: this.options.memoryGroups?.totalBytes ?? DESKTOP_MEMORY_PROFILE.memoryGroupTotalBytes,
@@ -672,6 +712,7 @@ export class NodeKernelHost {
             }),
             maxProcessMemoryBytes,
             forkCopy: this.options.forkCopy,
+            ...(this.options.directSyscalls === undefined ? {} : { directSyscalls: this.options.directSyscalls }),
             defaultThreadSlots: this.options.defaultThreadSlots,
             dataBufferSize: this.options.dataBufferSize ?? 65536,
             useSharedMemory: true,
@@ -709,6 +750,7 @@ export class NodeKernelHost {
           offlineEgressLink: this.options.offlineEgressLink,
         };
         const transfer: Transferable[] = [
+          supervisorChannel.port1,
           ...(this.options.remoteNetwork?.role === "joiner"
             ? [this.options.remoteNetwork.peer.port as import("node:worker_threads").MessagePort]
             : []),
@@ -1730,9 +1772,9 @@ export class NodeKernelHost {
         this.persistenceShutdownFailure = outcome.result.persistenceSyncFailure ?? null;
       }
     }
-    // WHY: the kernel worker owns every nested process/pthread worker. Once
-    // those children have been terminated or contained inside this realm,
-    // terminating the realm is the final release fallback even when its
+    // WHY: the Worker supervisor owns every process/pthread worker for the
+    // kernel worker. Once those Workers have been terminated or contained,
+    // terminating both realms is the final release fallback even when the
     // graceful exact-generation report was false, malformed, or timed out.
     let realmTerminationFailure: string | undefined;
     try {
@@ -1820,7 +1862,12 @@ export class NodeKernelHost {
   private terminateWorker(): Promise<number> {
     if (this.workerTermination !== null) return this.workerTermination;
     const worker = this.worker;
-    this.workerTermination = worker.terminate().finally(() => {
+    const supervisor = this.supervisor;
+    this.supervisor = null;
+    this.workerTermination = Promise.all([
+      worker.terminate(),
+      supervisor?.terminate(),
+    ]).then(([code]) => code).finally(() => {
       if (this.worker === worker) {
         this.workerStarted = false;
         this.initialized = false;

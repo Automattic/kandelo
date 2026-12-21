@@ -230,7 +230,11 @@ export interface InitMessage {
   lazyAssetDirectory?: string;
   /** Exhaustive exact-byte lazy transport for this image; no network fallback. */
   closedLazyAssets?: ClosedLazyAsset[];
-  workerEntryUrl: string;
+  /**
+   * The kernel Worker's end of its channel to the Worker supervisor, which
+   * owns every process and pthread Worker (host/src/worker-supervisor.ts).
+   */
+  supervisorPort: MessagePort;
   bridgePort?: MessagePort;
   config: {
     /** The machine's memory-group budget. The kernel creates every group. */
@@ -259,6 +263,8 @@ export interface InitMessage {
     maxProcessMemoryBytes: number;
     /** Fork address-space copy mode; the allocator defaults to `"sparse"`. */
     forkCopy?: ForkAddressSpaceCopy;
+    /** Forwarded to KernelConfig.directSyscalls. */
+    directSyscalls?: boolean;
     /** Host default pthread slots for process-wasm declarations of -1. */
     defaultThreadSlots?: number;
     /** Bytes Kandelo exchange's `work/` and `outbox/` may hold. */

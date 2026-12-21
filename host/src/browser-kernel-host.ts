@@ -206,6 +206,12 @@ export interface BrowserKernelOptions {
    * give the child identical bytes. See `ForkAddressSpaceCopy`.
    */
   forkCopy?: ForkAddressSpaceCopy;
+  /**
+   * Run eligible syscalls in each process and pthread Worker's own kernel
+   * instance (docs/in-thread-kernel.md). Default true; false sends every
+   * syscall through the kernel Worker.
+   */
+  directSyscalls?: boolean;
   /** Host default pthread slots when a wasm binary declares -1 (default: 16). */
   defaultThreadSlots?: number;
   /** Additional VFS mount points */
@@ -430,6 +436,15 @@ function decodeVfsImage(image: Uint8Array): Uint8Array {
 
 export class BrowserKernel {
   private kernelWorkerHandle!: Worker;
+  /**
+   * The Worker supervisor, the kernel Worker's sibling: it owns every
+   * process and pthread Worker, so it sees one die even while the kernel
+   * Worker is blocked on the kernel lock (host/src/worker-supervisor.ts).
+   * It runs from the process Worker entry and lives exactly as long as the
+   * kernel Worker.
+   */
+  private supervisorHandle: Worker | null = null;
+  private supervisorPort: MessagePort | null = null;
   private workerStarted = false;
   /** Monotonic within this host instance; distinct from per-realm image IDs. */
   private processGenerationRealm = 0;
@@ -830,6 +845,14 @@ export class BrowserKernel {
         ? null
         : await acquireBrowserPersistenceJournalLease(journalName);
       this.kernelWorkerHandle = new Worker(kernelWorkerEntryUrl, { type: "module" });
+      const supervisor = new Worker(workerEntryUrl, { type: "module" });
+      const supervisorChannel = new MessageChannel();
+      supervisor.postMessage(
+        { type: "kandelo_worker_supervisor", workerEntryUrl, port: supervisorChannel.port2 },
+        [supervisorChannel.port2],
+      );
+      this.supervisorHandle = supervisor;
+      this.supervisorPort = supervisorChannel.port1;
     } catch (error) {
       this.workerStarting = false;
       try {
@@ -854,11 +877,24 @@ export class BrowserKernel {
       if (!this.workerStarted || this.kernelWorkerHandle !== worker) return;
       this.handleWorkerMessage(e.data as KernelToMainMessage, observationRealm);
     };
+    const supervisor = this.supervisorHandle;
+    if (supervisor !== null) {
+      // The supervisor fails with the machine: without it no process Worker
+      // can start or be watched.
+      supervisor.onerror = (e: ErrorEvent) => {
+        if (!this.workerStarted || this.supervisorHandle !== supervisor) return;
+        const err = new Error(`Worker supervisor error: ${e.message}`);
+        this.failKernelHost(err);
+        this.terminateKernelRealms();
+        jobLifetime.close();
+        console.error(`[BrowserKernel] ${err.message}`);
+      };
+    }
     worker.onerror = (e: ErrorEvent) => {
       if (!this.workerStarted || this.kernelWorkerHandle !== worker) return;
       const err = new Error(`Kernel worker error: ${e.message}`);
       this.failKernelHost(err);
-      worker.terminate();
+      this.terminateKernelRealms();
       jobLifetime.close();
       this.options.onHttpBridgePendingRequests?.(0);
       const diagnostic: HostDiagnostic = {
@@ -955,7 +991,7 @@ export class BrowserKernel {
           kifsUpgradeProfile: opts.kifsUpgradeProfile,
           journalEnabled: opts.journalEnabled,
           requireExistingRootfsPersistence: opts.requireExistingRootfsPersistence,
-          workerEntryUrl,
+          supervisorPort: this.supervisorPort!,
           config: {
             memoryGroups: {
               totalBytes: this.options.memoryGroups?.totalBytes ?? this.memoryProfile.memoryGroupTotalBytes,
@@ -976,6 +1012,7 @@ export class BrowserKernel {
               this.options.maxProcessMemoryBytes
               ?? this.options.maxWorkers * this.maxPages * WASM_PAGE_SIZE,
             forkCopy: this.options.forkCopy,
+            ...(this.options.directSyscalls === undefined ? {} : { directSyscalls: this.options.directSyscalls }),
             defaultThreadSlots: this.options.defaultThreadSlots,
             env: this.options.env,
             enableSyscallLog: this.options.enableSyscallLog,
@@ -984,7 +1021,8 @@ export class BrowserKernel {
             corsProxy: this.options.corsProxy,
           },
         };
-        const transfer: Transferable[] = [transferBuf];
+        const transfer: Transferable[] = [transferBuf, this.supervisorPort!];
+        this.supervisorPort = null;
         if (opts.takeVfsImageOwnership) {
           // WHY: this API is used at durable reboot boundaries where the main
           // thread has already hashed the image and will not reuse it. Transfer
@@ -2267,12 +2305,13 @@ export class BrowserKernel {
     this.pcmPort = null;
     this.audioActivity = false;
     this.audioActivityListeners.clear();
-    // WHY: process/pthread Workers are owned beneath the kernel worker. After
-    // the worker's bounded graceful attempt, terminating this outer realm is
-    // the final release fence for aliases that could not be detached exactly.
+    // WHY: process/pthread Workers are owned beneath the Worker supervisor,
+    // the kernel worker's sibling. After the kernel worker's bounded graceful
+    // attempt, terminating both realms is the final release fence for
+    // aliases that could not be detached exactly.
     let realmTerminationFailure: string | undefined;
     try {
-      this.kernelWorkerHandle.terminate();
+      this.terminateKernelRealms();
       this.ownedJobLifetime.close();
     } catch (error) {
       realmTerminationFailure =
@@ -2402,6 +2441,17 @@ export class BrowserKernel {
     });
   }
 
+  /**
+   * End the kernel Worker and the Worker supervisor together; ending the
+   * supervisor ends every process and pthread Worker it owns.
+   */
+  private terminateKernelRealms(): void {
+    this.kernelWorkerHandle.terminate();
+    const supervisor = this.supervisorHandle;
+    this.supervisorHandle = null;
+    supervisor?.terminate();
+  }
+
   private failKernelHost(error: Error): void {
     if (this.kernelFatalError !== null) return;
     this.kernelFatalError = error;
@@ -2464,7 +2514,7 @@ export class BrowserKernel {
         const error = new Error(`Kernel worker failed: ${msg.error}`);
         this.failKernelHost(error);
         this.options.onHttpBridgePendingRequests?.(0);
-        this.kernelWorkerHandle.terminate();
+        this.terminateKernelRealms();
         this.ownedJobLifetime.close();
         break;
       }

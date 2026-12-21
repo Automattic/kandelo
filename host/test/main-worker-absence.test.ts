@@ -106,8 +106,6 @@ function actualMainLaunchControl(host: Host, ptrWidth: 4 | 8, vfork: boolean, mo
     getWorkerRealtimeClock: () => undefined,
     // Direct syscalls are off in these launches, as on the default backend.
     directAttachment: () => undefined,
-    // No process holds the kernel lock without direct syscalls.
-    waitForDirectLockRelease: async () => {},
     finalizePendingChildTermination: () => 0,
     killBlockedProcessForTeardown: async () => new Set<number>(),
     notifyHostProcessCrashed() {},
@@ -128,7 +126,7 @@ function actualMainLaunchControl(host: Host, ptrWidth: 4 | 8, vfork: boolean, mo
   } satisfies Pick<CentralizedKernelWorker,
     "wasmModules" | "shouldLaunchPendingChild" | "registerProcess" | "inheritProcessSharedMappings" |
     "reserveHostRegionAt" | "processSecureExec" | "getKernelAbiVersion" | "getKernelAbiContractDigest" | "syscallSubmitModule" |
-    "getWorkerRealtimeClock" | "waitForDirectLockRelease" | "finalizePendingChildTermination" | "killBlockedProcessForTeardown" |
+    "getWorkerRealtimeClock" | "finalizePendingChildTermination" | "killBlockedProcessForTeardown" |
     "notifyHostProcessCrashed" | "reapHostOwnedExitedProcess" | "startProcessWorkerWhenRunnable"
   >;
   const deps = {

@@ -1,3 +1,6 @@
+import type { DirectKernelPreparation } from "./kernel-worker";
+import type { DirectPrepareMessage } from "./worker-protocol";
+
 /** Spares each Worker adapter keeps: a fork child and its exec replacement. */
 export const SPARE_WORKERS = 2;
 
@@ -91,5 +94,26 @@ export class SpareWorkerPool<W> {
         this.spares.push(spare);
       }
     }, 0);
+  }
+}
+
+/**
+ * Send a new spare Worker its direct-kernel preparation, if there is one.
+ * A failed post is not rethrown: the preparation only takes time off the
+ * spare's first syscall. Without it the Worker instantiates when it
+ * attaches, and the init message, which carries the same kernel module and
+ * memory, reports any real failure.
+ */
+export function postSparePreparation(
+  worker: { postMessage(message: unknown): void },
+  preparation: (() => DirectKernelPreparation | undefined) | undefined,
+): void {
+  const value = preparation?.();
+  if (value === undefined) return;
+  const message: DirectPrepareMessage = { type: "direct_prepare", preparation: value };
+  try {
+    worker.postMessage(message);
+  } catch {
+    // See above.
   }
 }

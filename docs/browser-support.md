@@ -92,7 +92,8 @@ Service Worker ──MessagePort──> Kernel Worker       │
 | `BrowserKernel` | `host/src/browser-kernel-host.ts` | Main-thread proxy that sends messages to the browser kernel worker |
 | Browser kernel worker entry | `host/src/browser-kernel-worker-entry.ts` | Hosts CentralizedKernelWorker and owns process lifecycle |
 | `CentralizedKernelWorker` | Kernel worker | Kernel instance, handles all syscalls |
-| Process Workers | Sub-workers of kernel worker | One per process, communicates via SharedArrayBuffer + Atomics |
+| Worker supervisor | `host/src/worker-supervisor.ts`, started from the process worker entry | Sibling of the kernel worker that owns every process and thread Worker ([in-thread kernel](in-thread-kernel.md#the-worker-supervisor)) |
+| Process Workers | Sub-workers of the Worker supervisor | One per process, communicates via SharedArrayBuffer + Atomics |
 | Service Worker | `apps/browser-demos/public/service-worker.js` | Intercepts HTTP for nginx/WordPress demos |
 | Connection pump | `host/src/browser-kernel-worker-entry.ts` | Bridges HTTP requests to kernel TCP pipes |
 
@@ -4811,8 +4812,9 @@ Browser `Worker.terminate()` is not treated as proof that a Worker stopped
 touching shared memory. Cooperative exit and exec publish an exact terminal
 message after worker-main returns. Forced paths drop host aliases without ever
 recycling the backing. Whole-kernel destroy terminates nested process/thread
-Workers before terminating the containing kernel Worker realm, which is the
-final fallback for incomplete graceful detach.
+Workers before terminating the kernel Worker realm and the Worker supervisor
+realm that contains them, which is the final fallback for incomplete
+graceful detach.
 
 Teardown first wakes blocked Workers into a cooperative exit instead of
 terminating them while they wait. `Worker.terminate()` on a Worker blocked
@@ -4962,6 +4964,11 @@ safepoints, so on Chromium, Firefox, and Node the host answers the first
 timeout with an unbounded wait and the process waits exactly as before. The
 host import lives in `host/src/heap-safepoint.ts`; the bounded waits are in
 `crates/syscall-submit` and, for wasm64, `libc/glue/channel_syscall.c`.
+A syscall the in-thread kernel runs in the process's own Worker (see
+[the in-thread kernel](in-thread-kernel.md)) can also sleep: a pipe
+read with no data, a futex wait, or a wait for the kernel lock. Those waits
+are inside the kernel instance, and they are bounded the same way, through
+the kernel import `host_heap_safepoint`.
 
 The cost on JavaScriptCore is one wakeup per blocked thread per 100 ms. A
 standalone reproduction (24 workers that start a collection and then block)
@@ -5261,13 +5268,12 @@ Firefox run them clean.
 Every Kandelo pthread binds one instance to its process memory in its own
 worker, and the rest of the process keeps growing that memory, so an
 exiting thread used to crash the tab. On WebKit only (detected from the
-user agent), process and thread workers now keep every instance bound to
-process memory until the worker ends, and an exited thread's idle worker is
-terminated with its process at exit, exec, forced termination or destroy.
-Its slot is still reclaimed when the thread exits, and workers are never
-reused. The cost is one idle worker per thread a process has created, held
-until that process ends. Chromium, Firefox and Node.js terminate thread
-workers as soon as the thread exits.
+user agent), process and thread workers keep every instance bound to
+process or kernel memory until their program ends, then have those
+instances collected, keeping the memories alive, before the worker may be
+ended. The collection usually takes a few milliseconds, and the process's
+exit does not wait for it. Workers are never reused. Chromium, Firefox and
+Node.js terminate thread workers as soon as the thread exits.
 
 ### WebKit grid item shrinking after an absolutely positioned child
 

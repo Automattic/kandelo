@@ -1,4 +1,4 @@
-# In-thread kernel (experimental)
+# In-thread kernel
 
 Normally every Kandelo system call travels from the calling process Worker to
 the kernel Worker and back. The in-thread kernel lets a process Worker run some
@@ -6,20 +6,23 @@ system calls itself, in its own instance of the kernel module on the shared
 kernel memory. A call it cannot run there falls back to the channel path
 unchanged.
 
-It is off everywhere by default. The kernel side exists only in kernels built
-with the `direct-entry` cargo feature (`crates/kernel`, which enables the
-`runtime-core` feature of the same name). Shipped kernels are built without it.
-`lock-order` adds the lock-order checker described below. On such a kernel
-every SDK program uses it with no change to the program: the program hands
+It is on by default for wasm32 programs on both JavaScript hosts. The kernel
+side is the `direct-entry` cargo feature of `crates/kernel` (which enables the
+`runtime-core` feature of the same name), a default feature, so shipped
+kernels have it; an embedder that does not run guests on several threads may
+build without it. `lock-order` adds the lock-order checker described below.
+The host option `directSyscalls: false` turns the path off. Every SDK program
+uses it with no change to the program: the program hands
 each request to the host's syscall submit module, which decides how it
 travels (see [The submit module](#the-submit-module)).
 
 The kernel side is `crates/kernel/src/wasm_api/direct.rs`,
 `crates/runtime-core/src/kernel_sync/` and `crates/runtime-core/src/sleepq.rs`;
 the submit module is `crates/syscall-submit`; the host side is
-`host/src/direct/`, `host/src/syscall-submit.ts` and the in-thread kernel
-parts of `host/src/kernel-worker.ts`, `host/src/kernel-entry-gate.ts` and
-`host/src/kernel.ts`.
+`host/src/direct/`, `host/src/syscall-submit.ts`, the Worker supervisor
+(`host/src/worker-supervisor.ts` and its adapter and entries) and the
+in-thread kernel parts of `host/src/kernel-worker.ts`,
+`host/src/kernel-entry-gate.ts` and `host/src/kernel.ts`.
 
 ## Request path
 
@@ -84,11 +87,11 @@ with and always use the channel.
 |---|---|
 | `getpid`, `getppid` | always |
 | `clock_gettime` | `CLOCK_REALTIME` or `CLOCK_MONOTONIC`; CPU clocks are host-accounted |
-| `open`, `openat`, `stat`, `lstat`, `fstatat` | the whole namespace is kernel-owned: no host serves `/`, no host-backed mount, no persistent overlay |
-| `read`, `write` | the descriptor is a tmpfs file or a kernel pipe |
-| `pread`, `pwrite` | the descriptor is a tmpfs file |
-| `fstat`, `lseek` | the descriptor is a tmpfs or rootfs file |
-| `close` | the descriptor is a tmpfs or rootfs file or a kernel pipe |
+| `open`, `openat`, `stat`, `lstat`, `fstatat` | the whole namespace is kernel-owned: no host serves `/`, no host-backed mount, no persistent overlay, and `/` is not a KIFS volume (its blocks are in host storage). An open that must wait (a FIFO with no peer yet) goes to the kernel Worker, which parks it |
+| `read`, `write` | the descriptor is a tmpfs file whose bytes are in kernel memory (not a host-backed exchange file or group storage) or a kernel pipe |
+| `pread`, `pwrite` | the descriptor is such a tmpfs file |
+| `fstat`, `lseek` | the descriptor is such a tmpfs file, or a rootfs file in a kernel-owned namespace |
+| `close` | the descriptor is such a tmpfs file, a kernel pipe, or a rootfs file in a kernel-owned namespace |
 | `futex` | `FUTEX_WAIT`, `FUTEX_WAKE`, `FUTEX_WAIT_BITSET` or `FUTEX_WAKE_BITSET`; requeue and wake-op use the channel |
 
 A call from a thread of a process image that `exec` replaced always falls
@@ -109,21 +112,30 @@ because the image reader (`host_image_read`) lives in the kernel Worker.
 One lock serializes every kernel entry from every instance: the kernel
 Worker's and each process Worker's (`KernelLock`, `kernel_sync/mod.rs`).
 
-- It is a three-state futex mutex (Drepper, "Futexes Are Tricky") with an
-  owner and a depth, so a thread may take it recursively.
-- A waiter spins (`DEFAULT_SPINS`, 2000 iterations) before sleeping on the
-  lock word with `memory.atomic.wait32`. Kernel critical sections are a few
-  microseconds, and no holder sleeps while holding the lock.
-- Releasing a contended lock wakes every sleeper, not one. The host also
-  waits on the lock word without taking the lock (the kernel Worker watches
-  it before retrying a deferred entry or terminating a Worker), and a single
-  wake that reached such an observer would leave the real sleepers asleep on
-  a free lock. Each woken sleeper marks the word contended again; one takes
-  the lock and the rest sleep.
+- The lock word names its holder, as a priority-inheritance futex word does
+  (Linux `FUTEX_LOCK_PI`, the BSDs' `umtx` mutexes): 0 while free, otherwise
+  the holder's id with bit 31 (`WAITERS`) set once a thread may be asleep on
+  it. A Worker's id is its owner id (below), and the kernel Worker's is 1.
+  Taking the lock is one compare-exchange from 0 to the taker's id, so the
+  word names the holder from the instant it takes the lock until the swap
+  that releases it, and a host can always tell whether a Worker that went
+  away held it. A depth, read and written only by the holder, makes the lock
+  recursive.
+- A waiter spins (`DEFAULT_SPINS`, 2000 iterations) before it sets
+  `WAITERS` and sleeps on exactly the value it saw, with
+  `memory.atomic.wait32`. Kernel critical sections are a few microseconds,
+  and no holder sleeps while holding the lock.
+- A release changes the word from the holder's value to 0 and, when
+  `WAITERS` was set, wakes every sleeper, not one. The host also waits on the lock word without taking the
+  lock (the Worker supervisor watches it before terminating a Worker), and a
+  single wake that reached such an observer would leave the real sleepers
+  asleep on a free lock. Each woken sleeper that does not win marks the word
+  again and sleeps.
+- Before such an observer waits, `kernel_direct_bkl_prepare_wait` sets
+  `WAITERS` on a held word and returns the value to wait on, so the release
+  wakes the observer at once; it needs no timeout.
 - A thread that must block releases every level, sleeps on its wake word
   (below) and takes the lock back at the same depth.
-- `BKL_HOLDER` records which Worker (its owner id, below) holds the lock, so
-  the host can tell whether a Worker that went away held it.
 
 With the `lock-order` feature, every lock class records the order in which
 classes are taken, in the style of FreeBSD's `WITNESS` and Linux's `lockdep`,
@@ -152,8 +164,10 @@ stay non-resident, and it is as large as the kernel Worker's own stack.
 
 Each descriptor belongs to one Worker, named by the host with an owner id:
 the process Worker and each pthread Worker of a process generation (a pid and
-its process memory) has its own. `kernel_direct_release_owner` frees an
-owner's descriptors once the host has retired that Worker.
+its process memory) has its own, and each Worker has one descriptor. The
+owner id is also the thread's kernel lock identity, so ids run from 2 to
+2^31 - 1. `kernel_direct_release_owner` frees an owner's descriptor once the
+host has retired that Worker.
 
 ## Sleeping and wakeups
 
@@ -164,7 +178,13 @@ descriptor, sleeps in the kernel rather than falling back:
    the blocking-retry token (the authority the host takes for a parked channel
    request), registers the thread on the pipe's wait channel in `sleepq`, arms
    its wake word, and releases the lock.
-2. It sleeps on the wake word with `memory.atomic.wait32`.
+2. It sleeps on the wake word with `memory.atomic.wait32`. Every wait on the
+   wake word or the lock word goes through `KernelFutex`, which bounds it as
+   the submit module bounds a channel wait: on JavaScriptCore a thread
+   blocked in Wasm calls the host's heap safepoint (`host_heap_safepoint`)
+   every 100 ms, so a garbage collection its VM began can finish
+   ([`JSC-BLOCKED-WAIT-GC-STARVATION`](../tests/runtime-workarounds/JSC-BLOCKED-WAIT-GC-STARVATION/entry.md),
+   suspected). Other engines answer the first timeout with an unbounded wait.
 3. Every pipe readiness change already pushes a wake record through
    `wakeup::push`; that now also wakes matching sleepers. Generating any
    signal wakes every sleeper in the machine, and each re-checks its own
@@ -193,7 +213,10 @@ re-arms its park timer to cover it. When exec or exit retires the image, the
 kernel drops its parks and wakes their direct sleepers. A woken sleeper finds
 no result and its call no longer eligible, so it returns to the channel path,
 whose retirement marker ends the thread. Without that wake it would sleep
-until the host's retirement limit and then be terminated.
+until the host's retirement limit and then be terminated. When a signal
+killed the process, the woken sleeper instead sees the pending signal, its
+call reports the exit (`DIRECT_EXITED`, below), and the thread waits on its
+idle channel.
 
 ## Exits and the doorbell
 
@@ -202,7 +225,13 @@ A default signal action can end the process during a direct call: `SIGPIPE`,
 then queues the pid for the kernel Worker (`kernel_direct_take_exited`), rings
 the doorbell, and returns `DIRECT_EXITED`. The kernel Worker runs the same
 termination it runs after such a channel call, and the submit module parks
-the thread until its Worker is retired.
+the thread on its idle channel until the host changes the channel's status.
+Process teardown sets every idle channel of the process to `Teardown` and
+notifies it (`CentralizedKernelWorker.#retireIdleChannelForTeardown`), as it
+completes every pending one, so each such thread leaves Wasm with an
+`unreachable` trap and its Worker publishes its quiescence fence instead of
+being terminated. The Worker reports that trap as its retirement, not as a
+failure (`isTornDownChannelTrap` in `host/src/worker-main.ts`).
 
 The doorbell is also rung when a direct call produced wake records that a
 request the kernel Worker parked on the channel path may be waiting for. The
@@ -217,19 +246,29 @@ result to its channel.
 A thread that dies inside kernel code leaves kernel state half-updated, and
 the kernel cannot repair it. The rule is truthful failure, not recovery:
 
-- The lock has a poisoned flag. Once set, every acquisition, every waiter and
-  every reacquisition after a sleep traps instead of waiting forever.
+- Poisoning changes the lock word, for good, to a value no held word has
+  (`POISONED`, the waiters bit alone), then wakes every waiter. Every
+  acquisition, every waiter and every reacquisition after a sleep then traps
+  instead of waiting forever, and a release never clears it (releases are
+  compare-exchanges). Changing the word matters: a waiter that marked the
+  word and was about to sleep on the value it saw finds a different value
+  and returns, where a poison that only set a flag could slip its wake in
+  before that sleep (the loom model found this in the earlier lock). The
+  lock keeps naming the holder that died (`kernel_direct_lock_holder`).
 - A trap in a direct call unwinds into the process Worker with the lock held.
   `kernel_direct_poison_if_held` poisons the lock if this thread holds it; an
   instance that has not attached never mistakes the kernel Worker's lock
-  ownership for its own. A trap while attaching poisons as the boot owner.
-- `kernel_direct_poison_if_holder` poisons the lock if a given Worker
-  generation holds it. It touches only the lock's atomics, so the host can call
-  it without taking the lock after a Worker is gone.
-- A Worker that dies between taking the lock and recording itself in
-  `BKL_HOLDER` (a few instructions) is not detected.
+  ownership for its own. A trap while attaching poisons too: the attaching
+  instance holds the lock under its own owner id, which the boot area
+  records while it attaches.
+- `kernel_direct_poison_if_holder` poisons the lock if a given Worker holds
+  it. It touches only the lock's atomics, so the host can call it without
+  taking the lock after a Worker is gone. Because the word names its holder
+  from the instant of acquisition, no Worker that dies holding the lock goes
+  unseen.
 
-The kernel's next entry then traps, and the host fails that kernel instance.
+The kernel's next entry then traps, and the host fails that kernel instance
+with a message naming the dead holder's process (and thread).
 
 ## Memory cost
 
@@ -240,13 +279,22 @@ memory grew from 10.1 to 12.3 MiB.
 
 ## Host side
 
-The host uses the direct path only when the kernel has the `direct-entry`
-exports and the program imports `kandelo.syscall-submit.v1` or `.v2`; every
-program linked with the current SDK imports version 2. On Node,
-`KANDELO_DIRECT_SYSCALLS=0` turns the path off. While the kernel Worker's
-syscall log (`enableSyscallLog`, `KERNEL_SYSCALL_LOG` on Node, or
-`syscallLogPtrWidth: 4`) covers wasm32 processes, no Worker attaches, so the
-log shows every call. The syscall profiler (`WASM_POSIX_PROFILE`) times
+The host uses the direct path when the kernel has the `direct-entry` exports
+and the program imports `kandelo.syscall-submit.v1` or `.v2`; every program
+linked with the current SDK imports version 2. `directSyscalls: false` on
+`NodeKernelHost` or `BrowserKernel` (`KernelConfig.directSyscalls`) turns it
+off, and so does `KANDELO_DIRECT_SYSCALLS=0` on Node: no Worker then gets an
+attachment, and each links the submit module's channel export.
+
+A Worker attaches its kernel instance on its first eligible syscall
+(`KANDELO_DIRECT_ATTACH_AFTER` on Node names a later one; the calls before it
+use the channel). Attaching binds a kernel instance to the process and
+creates the thread's descriptor (below); each direct call then saves about
+33 µs over the channel.
+
+While the kernel Worker's syscall log (`enableSyscallLog`,
+`KERNEL_SYSCALL_LOG` on Node, or `syscallLogPtrWidth: 4`) covers wasm32
+processes, no Worker attaches, so the log shows every call. The syscall profiler (`WASM_POSIX_PROFILE`) times
 kernel Worker entries only and does not see direct calls.
 `getDirectSyscallCounts()` on
 `NodeKernelHost` and `BrowserKernel` reports, per syscall, how many calls ran
@@ -261,35 +309,119 @@ pid and its process memory). The submit module's `direct` import is a
 one-slot trampoline (`host/src/direct/trampoline.wat`). Its first call
 attaches:
 
-1. Instantiate the kernel module on the shared kernel memory, with a small
-   bridge module (`host/src/direct/bridge32.wat`) that copies between kernel
-   memory and this process's memory only, bounds-checked in Wasm.
-2. Take the kernel's boot area, run `kernel_direct_self_attach` on the boot
+1. Take the kernel instance the Worker prepared, or instantiate the kernel
+   module on the shared kernel memory now. The instance reaches process
+   memory through `host/src/direct/procslots.wat`, three forwarding exports
+   whose table is still empty.
+2. Instantiate the bridge module (`host/src/direct/bridge32.wat`), which
+   copies between kernel memory and this process's memory only,
+   bounds-checked in Wasm, and put its exports in that table.
+3. Take the kernel's boot area, run `kernel_direct_self_attach` on the boot
    stack, then move the instance to the new descriptor's stack and TLS.
-3. Store the kernel's `kernel_direct_syscall` export in the trampoline's slot.
+4. Store the kernel's `kernel_direct_syscall` export in the trampoline's slot.
+
+A spare Worker (`SpareWorkerPool`, [architecture](architecture.md)) prepares
+its instance before a launch takes it: the Worker supervisor's adapter sends
+it the kernel module, memory and import list (`DirectKernelPreparation`,
+which the kernel Worker gives the supervisor before its first launch) as
+soon as it starts, and it instantiates while it waits. A Node realm that serves another
+process prepares again while it is idle. An instance prepared on another
+kernel memory is never used: each kernel memory has its own `kernelId`.
+Attaching from a prepared instance takes about 0.01 ms on Node, against
+0.4-0.6 ms to instantiate.
 
 Every later call goes from the program through the submit module straight
 into the kernel instance with no JavaScript. The few host imports a direct entry can reach (the clock and
 random bytes) check their kernel destinations and answer `EFAULT` instead of
-throwing while the kernel lock is held. Process and pthread Workers of wasm32
+throwing while the kernel lock is held. Every other host import belongs to the
+kernel Worker; the eligibility rules above keep direct calls away from them.
+Should one be reached anyway, the instance answers `ENOSYS` and logs a console
+error naming the import, so the gap is visible rather than a silent failure.
+Process and pthread Workers of wasm32
 processes outside shared-memory groups attach; each thread has its own kernel
 instance, stack and descriptor.
 
 ### The kernel Worker
 
-Every kernel entry from the kernel Worker takes the kernel lock too. To keep
-its event loop free while a process Worker holds the lock, the entry gate
-(`host/src/kernel-entry-gate.ts`) treats entries in three ways:
+Every kernel entry from the kernel Worker takes the kernel lock too, and
+waits for it like any other holder. A process Worker holds the lock only
+while its instance runs one syscall's kernel code, which never waits on the
+kernel Worker (a direct sleep releases the lock first), so the release always
+comes. A holder that fails inside kernel code poisons the lock: a process
+Worker whose direct syscall traps does so itself (`poisonIfHeld` in
+`host/src/worker-main.ts`), and the Worker supervisor does it for a Worker
+that went away holding the lock (below). The kernel Worker's wait then
+traps, and the entry gate (`host/src/kernel-entry-gate.ts`) fails the kernel
+instance with a message naming the dead holder's process, read from the
+poisoned lock word, instead of hanging. The gate therefore never defers or
+refuses an entry because a process Worker is in the kernel; it still queues
+or refuses one while the kernel Worker itself is inside another entry, as
+without the in-thread kernel.
 
-- Entries that accept running later (channel handling, the doorbell, the
-  background step and other queued work) try the lock and, if it is busy,
-  go back to the gate's queue. The kernel Worker retries them when the lock
-  word changes (`Atomics.waitAsync`, 2 ms ticks).
-- Entries whose caller retries on its own (process registration, exec
-  commit, host pipe I/O, signal delivery and about 40 more) run now or are
-  rejected without being kept: a queued copy would also run later, so the
-  operation would run twice.
-- Immediate entries and calls that return a result take the lock blocking.
+The kernel Worker also checks a Worker that went away with
+`kernel_direct_poison_if_holder` before making any kernel entry for it
+(`failIfDirectWorkerHeldLock`), which names the process when the kernel
+Worker was not already waiting for the lock.
+
+### The Worker supervisor
+
+A Worker's `error` and `exit` events are delivered on its parent's event
+loop. Were the kernel Worker the parent of the process and pthread Workers,
+a holder that died while the kernel Worker slept waiting for the lock could
+never be seen: the one event loop that would see it is the one blocked. So
+the host starts a second Worker beside the kernel Worker, the Worker
+supervisor (`host/src/worker-supervisor.ts`), and joins the two with a
+MessageChannel. The browser host starts it from the process Worker entry
+(`worker-entry-browser.ts`), so it needs no bundle of its own, and the Node
+host from `node-worker-supervisor-entry.ts`. Process Workers stay at nesting
+depth 2 (page or host, supervisor, process Worker). If either Worker fails,
+the host fails the machine and ends both; ending the supervisor ends every
+Worker it owns.
+
+- The supervisor owns every process and pthread Worker and the spare pool
+  (`SpareWorkerPool`), through the hosts' ordinary `WorkerAdapter`. Other
+  Worker kinds (the GPU worker, program-policy workers, the browser's
+  process-memory factory) stay with the kernel Worker; none of them imports
+  the kernel memory.
+- The kernel Worker's adapter (`host/src/supervised-worker-adapter.ts`)
+  stays synchronous: `createWorker` makes a `MessageChannel` for the
+  Worker, posts the init on its own end (structured clone, and any clone
+  failure, happen there and then), sends the other end to the supervisor
+  and returns a handle. The supervisor gives that end to the Worker as its
+  first message (`KernelPortMessage`), and the Worker reads its init, and
+  the rest of a grouped launch, from it, then closes it. Everything the
+  kernel posts to the Worker takes that channel, so the supervisor never
+  receives a process memory: on JavaScriptCore every object of a shared
+  memory keeps the memory's whole maximum (1 GiB for a process memory)
+  reserved until it is collected, and the supervisor allocates so little
+  that it rarely collects. When it relayed the inits, the memories of ended
+  processes stayed reserved there until a WordPress machine could not
+  construct another process memory while starting. The Worker's own
+  messages, and its `error` and `exit`, travel over the one channel to the
+  supervisor in the order the supervisor saw them, so a Worker's last
+  messages always arrive before its exit, as with a Worker of its own; they
+  carry no memory and no transfer list.
+- The supervisor never takes the kernel lock. It holds a kernel instance
+  that never attaches (`host/src/direct/direct-lock-observer.ts`), running on
+  a stack of its own (`KANDELO_DIRECT_OBSERVER_STACK`), to call
+  `kernel_direct_lock_holder`, `kernel_direct_poison_if_holder` and
+  `kernel_direct_bkl_prepare_wait`.
+- When a Worker it owns fires `error` or `exit`, and after it terminates
+  one, it runs `kernel_direct_poison_if_holder` for that Worker's owner id
+  first and forwards the event after. The poison ends the kernel Worker's
+  wait, as above.
+- Life locks cover a Worker that ends with no event at all. Before a process
+  or pthread Worker runs its program it takes the Web Lock
+  `kandelo-worker-life:<kernel>:<owner>` (`host/src/worker-life-lock.ts`)
+  and holds it until its activation returns; it then tells the supervisor,
+  which queues a request for the same lock. The grant means the Worker can
+  no longer hold the kernel lock, and the supervisor runs the same poison
+  check. It is not proof that the Worker has ended: after its activation
+  returns the Worker still posts its terminal fence (and, on
+  JavaScriptCore, drains), so termination still waits for those or an
+  event. `<kernel>` is a random id per kernel: Web Locks are shared by every
+  kernel of an origin, or of a Node process. Node shares Web Locks across
+  worker_threads; a host without Web Locks (Bun) relies on the events alone.
 
 When a direct call ends its process or leaves work for parked channel
 requests, it rings the doorbell, a word the kernel Worker waits on. The
@@ -311,13 +443,70 @@ the thread's descriptor and wakes it; a sleeping cancellation point returns
 
 ### Stopping a Worker
 
-A Worker is never terminated while it holds the kernel lock.
-`terminateTrackedWorker` (both hosts) waits, at most 2 seconds, until a
-pthread Worker's thread, or any of a process Worker's process, holds no
-kernel lock before calling `terminate()`; if the bound
-passes, the dead-holder rule above fails the machine. A thread that traps
-inside kernel code poisons the lock first (`kernel_direct_poison_if_held`),
-then reports a kernel fault.
+A Worker is not terminated while it holds the kernel lock. The kernel
+Worker's `terminateTrackedWorker` (both hosts) asks the supervisor, which
+waits, with no time limit, until the lock word does not name that Worker
+(`kernel_direct_bkl_prepare_wait`, then `Atomics.waitAsync` on the value it
+returned), then calls `terminate()` and runs the poison check. A Worker
+holds the lock only for one syscall's kernel code, so the wait ends; one
+that dies instead is poisoned by the death handling above, which ends the
+wait too. On WebKit the wait keeps the delivery timer of
+`WEBKIT-WORKER-WAITASYNC-LOST-WAKE` running.
+
+#### Ending Workers on JavaScriptCore
+
+On JavaScriptCore a Worker must not end while one of its instances is still
+registered on a shared memory another Worker grows
+(`JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN`). The Worker retains every such
+instance until its activation returns. It then posts its terminal fence
+(`memory_quiescent`), so the kernel reaps the process at once, and drains:
+it drops the instances and waits, keeping their memories alive, until a
+`FinalizationRegistry` reports each one collected
+(`host/src/wasm-instance-retention.ts`). It then posts
+`kandelo_instances_drained` to the supervisor and closes. The supervisor
+calls `terminate()` only after that message, or once the Worker is gone
+(`WorkerSupervisorOptions.terminateAfterFence`). Every instance a process or
+pthread Worker creates on a shared memory is retained this way, helpers and
+cached ones included, so an exited pthread's Worker ends within
+milliseconds while its process runs on.
+
+Old instances die only in a full collection. To get one promptly without
+allocating, each turn of the drain clones the buffer of every memory it
+keeps alive and drops the clone: JavaScriptCore charges each new wrapper of
+a shared buffer with the buffer's whole length, so a few clones take the
+Worker past its collection budget, and the collection that follows is a
+full one. A drain takes 1-5 turns, typically under 40 ms (WebKit benchmark
+suite: about 600 drains per run, the slowest 280 ms). Allocating real
+garbage instead costs in proportion to the Worker's memory, process memory
+included: up to 3 GiB per thread of MariaDB, and its threads ending
+together took the page past WebKit's memory limit. Waiting for the
+collector's own timers took up to 46 s. Should the engine's accounting
+change, the drain gets slower, not unsafe. The wait has no time limit; an
+instance that stays reachable is a leak, which the Worker reports every
+30 s, and the drain slows to one turn a second after 1,024 turns without
+progress.
+
+If the Worker's activation has returned (its life lock was released), its
+fence follows at once and the supervisor answers the kernel after it, so
+the kernel sees an exact retirement. Otherwise the Worker may be running
+guest code that never returns (a killed compute loop): the supervisor
+answers at once, the kernel retires the process as forced, and the Worker
+keeps running until it reaches the kernel again, finds its channel retired
+and fences, or until the machine ends. WebKit's `terminate()` would not
+stop that loop either.
+
+Machine destroy asks the supervisor to end its spares (`dispose`) and waits
+for its `disposed` answer, so no spare outlives the machine. On
+JavaScriptCore a retiring spare first drains its prepared kernel instance
+the same way, then answers `spare_retired`.
+
+Not closed by the wait alone: a Worker that keeps running (a thread woken
+from a direct sleep, a process whose other threads still make syscalls) can
+take the lock again between the supervisor's check and the engine stopping
+it. It is then stopped inside kernel code, the poison check after
+`terminate()` poisons the lock, and the machine fails naming it; it never
+deadlocks. A thread that traps inside kernel code poisons the lock first
+(`kernel_direct_poison_if_held`), then reports a kernel fault.
 
 `directSyscallCounts()` reports, per syscall, calls served directly and calls
 sent back to the channel; the Node kernel Worker prints them at shutdown with
@@ -351,15 +540,26 @@ twice.
 - `crates/runtime-core` unit tests with `--features direct-entry,lock-order`:
   the lock, the lock-order checker and the sleep queue.
 - `tests/kernel-sync`: the same lock module compiled standalone, with loom
-  models of mutual exclusion, contended wakeups, the sleep handoff and a
-  passive observer on the lock word. Its model futex wakes exactly as many
-  waiters as asked, so a lost single wake is visible to it.
+  models of mutual exclusion, contended wakeups, the sleep handoff, a passive
+  observer on the lock word, an observer that marks the lock before it waits
+  and must be woken by the release, a holder that dies at any point after
+  taking the lock (the word names it, and poison ends a contender's wait),
+  and the supervisor's wait for one holder, ended by its release or by
+  poison. Its model futex wakes exactly as many waiters as asked, so a lost
+  single wake is visible to it.
 - `tests/kernel-sync/direct-kernel-check.mjs`: several instances of a built
-  `direct-entry` kernel on one memory in Node, checking the failure rules and
-  the observer case on the real lock.
+  `direct-entry` kernel on one memory in Node, checking the failure rules,
+  that the lock word names its holder from the acquisition, the observer
+  case on the real lock, and a holder Worker killed while another thread
+  sleeps waiting for the lock: an observer instance poisons the lock and
+  the sleeper traps.
+- `host/test/worker-supervisor-dead-holder.test.ts`: a process Worker ends
+  outright inside a direct syscall, holding the lock, while the kernel
+  Worker sleeps waiting for it; the machine fails naming the process
+  instead of hanging.
 
-- `host/test/direct-syscall-glue.test.ts`: an SDK program run on a
-  `direct-entry` kernel and on an ordinary one through the Node host. It
+- `host/test/direct-syscall-glue.test.ts`: an SDK program run through the
+  Node host with direct syscalls on and off. It
   checks that the program imports the submit extension and not the kernel
   entry, the program's results and the kernel's per-syscall counters. A threaded probe checks
   pthread Workers: four threads' `getpid` calls, pipe ping-pong between
@@ -372,14 +572,21 @@ twice.
 
 The `cargo-workspace` CI suite runs the first three and builds both
 `direct-entry` kernel variants; the PR check type-checks `runtime-core` with
-the features. The `vitest` suite runs the glue test, which builds the
-`direct-entry` kernel into the same `target/direct-entry` directory.
+the features. The `vitest` suite runs the glue test on the shipped kernel.
 
 ## Limits
 
 - wasm64 processes and processes in shared-memory groups always use the
   channel.
-- Shipped kernels are built without `direct-entry`, so nothing uses the path
-  outside tests and experiments.
 - Rootfs file contents, host-backed mounts and host-backed descriptors
   (sockets, devices, host files) use the channel.
+- On JavaScriptCore builds without WebKit's fix for
+  [`JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN`](../tests/runtime-workarounds/JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN/entry.md)
+  (every released Safari, as far as public sources show), two gaps remain
+  open; the entry's "Known gaps that remain" section describes them:
+  a new pthread or side-module instance can start with a stale process
+  memory size and trap, and a Worker that never returns to JavaScript
+  (spinning in guest code, or in a raw atomic wait outside a syscall) is
+  never drained and so keeps running until its machine is destroyed
+  ([#2126](https://github.com/Automattic/kandelo/issues/2126),
+  [#2127](https://github.com/Automattic/kandelo/issues/2127)).

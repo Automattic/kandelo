@@ -1,10 +1,12 @@
-import { SPARE_WORKERS, SpareWorkerPool } from "./spare-worker-pool";
+import { postSparePreparation, SPARE_WORKERS, SpareWorkerPool } from "./spare-worker-pool";
 import type { WorkerAdapter, WorkerHandle } from "./worker-adapter";
 import { isSpareWorkerRetiredMessage, SPARE_WORKER_RETIRE } from "./worker-protocol";
+import type { DirectKernelPreparation } from "./kernel-worker";
 
 export class BrowserWorkerAdapter implements WorkerAdapter {
   private entryUrl: string | URL;
   private readonly spares: SpareWorkerPool<Worker>;
+  private sparePreparation: (() => DirectKernelPreparation | undefined) | undefined;
 
   constructor(entryUrl: string | URL) {
     this.entryUrl = entryUrl;
@@ -14,14 +16,19 @@ export class BrowserWorkerAdapter implements WorkerAdapter {
         const worker = this.constructWorker();
         // The taking launch's handle replaces this listener.
         worker.onerror = failed;
+        postSparePreparation(worker, this.sparePreparation);
         return worker;
       },
       (worker, failed) => failed ? worker.terminate() : retireSpare(worker),
     );
   }
 
-  createWorker(workerData: unknown): WorkerHandle {
-    return initializeBrowserWorker(this.spares.take() ?? this.constructWorker(), workerData);
+  createWorker(workerData: unknown, transfer: Transferable[] = []): WorkerHandle {
+    return initializeBrowserWorker(this.spares.take() ?? this.constructWorker(), workerData, transfer);
+  }
+
+  setSparePreparation(preparation: () => DirectKernelPreparation | undefined): void {
+    this.sparePreparation = preparation;
   }
 
   /**
@@ -70,10 +77,12 @@ function retireSpare(worker: Worker): Promise<void> {
   });
 }
 
-export function initializeBrowserWorker(worker: Worker, workerData: unknown): WorkerHandle {
+export function initializeBrowserWorker(
+  worker: Worker, workerData: unknown, transfer: Transferable[] = [],
+): WorkerHandle {
   // Web Workers don't have workerData — send init data via postMessage
   try {
-    worker.postMessage(workerData);
+    worker.postMessage(workerData, transfer);
   } catch (error) {
     // No handle owns this Worker yet. Terminate the exact constructed realm
     // synchronously, then preserve the structured-clone failure for the

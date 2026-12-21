@@ -41,6 +41,7 @@ import { waitForGroupedChannelCompletion } from "./channel-completion-wait";
 import { trapProcessWorker } from "./fork-worker-import-exceptions";
 import type { GroupedWorkerWait32 } from "./worker-channel-ipc";
 import { wasmModuleImports } from "./wasm-module-reflection";
+import { noteProcessMemoryInstance } from "./wasm-instance-retention";
 
 type SubmitFunction = (channel: number | bigint, flags: number, reserved: number) => number;
 
@@ -124,6 +125,9 @@ function syscallSubmitFunction(options: SyscallSubmitOptions): WebAssembly.Impor
     env: { memory },
     [SYSCALL_SUBMIT_HOST_MODULE]: hostImports,
   });
+  // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN] It
+  // imports process memory like the program it serves.
+  noteProcessMemoryInstance(instance);
   const name = direct
     ? (heapSafepoints ? SYSCALL_SUBMIT_EXPORT_DIRECT_BOUNDED : SYSCALL_SUBMIT_EXPORT_DIRECT_UNBOUNDED)
     : (heapSafepoints ? SYSCALL_SUBMIT_EXPORT_CHANNEL_BOUNDED : SYSCALL_SUBMIT_EXPORT_CHANNEL_UNBOUNDED);

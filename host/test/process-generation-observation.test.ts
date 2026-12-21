@@ -335,7 +335,6 @@ for (const host of ["node", "browser"] as const) {
     const listener = actualMessageListener(host, "handleClone", {
       pid: 41, tid: 43, processInfo: r.generation, threadEntry,
       generationObservations: r.observations,
-      exitedThreadWorkersOutliveThreads: false,
       terminateThreadEntry: () => { live.delete(threadEntry); return Promise.resolve(); },
     });
     listener({ type: "memory_quiescent", pid: 99, tid: 43 });
@@ -348,7 +347,7 @@ for (const host of ["node", "browser"] as const) {
     r.observations.threadAdmitted(next, nextThread);
     const nextListener = actualMessageListener(host, "handleClone", {
       pid: 42, tid: 43, processInfo: next, threadEntry: nextThread,
-      generationObservations: r.observations, exitedThreadWorkersOutliveThreads: false,
+      generationObservations: r.observations,
       terminateThreadEntry: () => Promise.resolve(),
     });
     // The old listener cannot acknowledge the replacement generation reusing TID.

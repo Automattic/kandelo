@@ -73,6 +73,7 @@ import {
 import { DriCleanupFault } from "./dri/cleanup-fault.js";
 import { isKernelExportFailure } from "./kernel-entry-gate.js";
 import { DEFAULT_KERNEL_MAX_PAGES, detectPtrWidth, WASM_PAGE_SIZE } from "./constants";
+import { createHeapSafepointImport } from "./heap-safepoint";
 import {
   allocateKernelScratchRegion,
   checkedKernelExportPointer,
@@ -100,24 +101,27 @@ interface WasmPosixKernelRuntimeAccess {
    * resource. The kernel ends a group it created by rule, so the owner of
    * the transports learns it here. The listener only detaches host objects. */
   readonly onGroupMemoryDropped: (listener: (resource: bigint) => void) => void;
-  /** Compiled kernel module (experimental in-thread kernel instances). */
+  /** Compiled kernel module (in-thread kernel instances). */
   readonly module: () => WebAssembly.Module | null;
   /** TLS block size and alignment for in-thread instances, or null. */
   readonly directTls: () => { size: number; align: number } | null;
+  /** Address of the kernel memory's grow gate (in-thread kernels only). */
+  readonly directGrowGate: () => number | null;
   /** The kernel module's import signatures (in-thread kernels only). */
   readonly directImports: () => ImportSignature[] | null;
   /** Install the probe for "this Worker holds parked channel requests". */
   readonly setDirectHostInterest: (probe: () => boolean) => void;
   /**
-   * Without taking the kernel lock: if Worker generation `owner` holds it,
+   * Without taking the kernel lock: if the Worker `owner` holds it,
    * poison it (the Worker died inside kernel code). Returns whether it did;
    * always false for kernels without direct entries.
    */
   readonly directPoisonIfHolder: (owner: number) => boolean;
-  /** Without the lock: the Worker generation holding it, or 0. */
-  readonly directLockHolder: () => number;
-  /** Settles when the kernel lock may have changed hands. */
-  readonly waitForDirectLock: () => Promise<void>;
+  /**
+   * Install how a kernel lock holder's owner id is named when taking the
+   * lock traps because a Worker died holding it (the process and thread).
+   */
+  readonly setDirectLockHolderName: (name: (owner: number) => string | undefined) => void;
 }
 
 // Package-private authority used by kernel-worker.ts. It is intentionally not
@@ -876,14 +880,27 @@ export class WasmPosixKernel {
   #instance: WebAssembly.Instance | null = null;
   #module: WebAssembly.Module | null = null;
   #directTls: { size: number; align: number } | null = null;
+  #directGrowGate: number | null = null;
   #directPoisonIfHolder: ((owner: number) => number) | null = null;
   #directLockHolder: (() => number) | null = null;
-  #waitForDirectLock: (() => Promise<void>) | null = null;
+  #directLockHolderName: ((owner: number) => string | undefined) | null = null;
   #directImports: ImportSignature[] | null = null;
   #directHostInterest: (() => boolean) | null = null;
   #memory: WebAssembly.Memory | null = null;
   #memoryGeneration: object = intrinsicObjectFreeze({});
   readonly #kernelEntryGate = new KernelEntryGate();
+
+  /** Why taking the kernel lock trapped, naming the holder that died. */
+  #directLockEntryFailure(): string {
+    const holder = (this.#directLockHolder?.() ?? 0) >>> 0;
+    const who = holder > 1
+      ? this.#directLockHolderName?.(holder) ?? `the Worker with owner id ${holder}`
+      : undefined;
+    return who === undefined
+      ? "taking the kernel lock trapped"
+      : `the kernel lock is poisoned: ${who} trapped or ended while holding it inside a direct syscall; `
+        + "the kernel state it was changing is unknown";
+  }
   #kernelPtrWidth: 4 | 8 = 4;
   #testEngine: WasmPosixKernelTestHarnessOptions["engine"] | undefined;
   /**
@@ -1195,11 +1212,13 @@ export class WasmPosixKernel {
           onGroupMemoryDropped: (listener: (resource: bigint) => void) => { this.#groupMemoryDropped = listener; },
           module: () => this.#module,
           directTls: () => this.#directTls,
+          directGrowGate: () => this.#directGrowGate,
           directImports: () => this.#directImports,
           setDirectHostInterest: (probe: () => boolean) => { this.#directHostInterest = probe; },
           directPoisonIfHolder: (owner: number) => this.#directPoisonIfHolder?.(owner) === 1,
-          directLockHolder: () => this.#directLockHolder?.() ?? 0,
-          waitForDirectLock: () => this.#waitForDirectLock?.() ?? Promise.resolve(),
+          setDirectLockHolderName: (name: (owner: number) => string | undefined) => {
+            this.#directLockHolderName = name;
+          },
         },
       ],
     );
@@ -1642,7 +1661,7 @@ export class WasmPosixKernel {
         this.#kernelEntryGate,
       );
       this.#module = module;
-      // Experimental in-thread kernel (`direct-entry` kernels only): every
+      // In-thread kernel (`direct-entry` kernels, the shipped default): every
       // entry from this Worker takes the big kernel lock that process
       // Workers take in their own kernel instances. Recursive for this
       // Worker, so nested export calls inside one ingress are free of
@@ -1655,38 +1674,14 @@ export class WasmPosixKernel {
         const enter = rawExports.kernel_direct_bkl_enter as () => void;
         const exit = rawExports.kernel_direct_bkl_exit as () => void;
         const setInterest = rawExports.kernel_direct_set_host_interest as ((v: number) => void) | undefined;
-        const tryEnter = rawExports.kernel_direct_bkl_try_enter as (() => number) | undefined;
-        const lockAddress = rawExports.kernel_direct_bkl_addr as (() => number) | undefined;
-        // Resolves when the lock word changes, or after 2 ms: an unlock that
-        // had no sleeping waiter does not notify, so the timeout is the
-        // retry tick while a process Worker holds the lock.
-        const waitForRelease = lockAddress
-          ? (): Promise<void> => {
-            const memory = this.#memory;
-            if (memory === null) return Promise.resolve();
-            const address = lockAddress();
-            if (address % 4 !== 0 || address + 4 > memory.buffer.byteLength) {
-              throw new Error(`kernel lock address ${address} is outside kernel memory`);
-            }
-            const word = new Int32Array(memory.buffer, address, 1);
-            const waited = Atomics.waitAsync(word, 0, Atomics.load(word, 0), 2);
-            return waited.async ? waited.value.then(() => undefined) : Promise.resolve();
-          }
-          : undefined;
-        this.#waitForDirectLock = waitForRelease ?? null;
         const lockHolder = rawExports.kernel_direct_lock_holder;
         if (typeof lockHolder === "function") this.#directLockHolder = lockHolder as () => number;
         let depth = 0;
         this.#kernelEntryGate.setKernelLock({
           enter: () => { enter(); depth++; },
-          tryEnter: tryEnter && lockAddress
-            ? () => {
-              if (tryEnter() !== 1) return false;
-              depth++;
-              return true;
-            }
-            : undefined,
-          waitForRelease,
+          // A poisoned lock traps in enter (also when this Worker was asleep
+          // waiting for it); its word still names the holder that died.
+          describeEntryFailure: () => this.#directLockEntryFailure(),
           exit: () => {
             // Last act of an outermost entry, still under the lock: tell
             // direct entries whether this Worker holds parked requests.
@@ -1711,6 +1706,8 @@ export class WasmPosixKernel {
           align: Number(align?.value ?? 1),
         };
         this.#directImports = readImportSignatures(bufferSourceToArrayBuffer(wasmBytes));
+        const growGate = rawExports.kernel_memory_grow_gate_addr;
+        this.#directGrowGate = typeof growGate === "function" ? Number((growGate as () => number | bigint)()) : null;
       }
       this.#initializationState = "initialized";
       this.#publishHostDirectoryRoots();
@@ -2040,6 +2037,10 @@ export class WasmPosixKernel {
             return this.#persistentWriteErrno("resolved-resource write", error);
           }
         },
+        // [RUNTIME-WORKAROUND: JSC-BLOCKED-WAIT-GC-STARVATION] The kernel
+        // lock's bounded waits (in-thread kernel) call this when a bound
+        // expires; it returns the next bound, or -1 on engines that need none.
+        host_heap_safepoint: createHeapSafepointImport(),
         host_kernel_wake: (events: number): void => {
           try { this.#kernelWake?.(events >>> 0); }
           catch (error) { console.error("Kernel wake handler failed", error); }

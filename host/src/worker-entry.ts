@@ -4,6 +4,11 @@ import type { CentralizedWorkerInitMessage, CentralizedThreadInitMessage } from 
 import { runWithProcessWorkerQuiescence } from "./worker-quiescence";
 import { receiveGroupedWorkerInitialization } from "./grouped-worker-initialization";
 import { isNodeWorkerInitByMessage } from "./node-worker-initialization";
+import { isDirectPrepareMessage, type DirectPrepareMessage } from "./worker-protocol";
+import { prepareDirectKernel } from "./direct/direct-kernel-instance";
+import { holdWorkerLifeLock } from "./worker-life-lock";
+import { isKernelPortMessage, type LifeLockHeldMessage } from "./worker-supervisor-protocol";
+import { readKernelPort } from "./kernel-port-reader";
 
 /** @internal Exported so one-shot process-init ownership can be tested. */
 export function receiveNodeWorkerInit(
@@ -11,13 +16,25 @@ export function receiveNodeWorkerInit(
     once(event: "message", listener: (value: unknown) => void): unknown;
   },
   workerDataValue: unknown,
+  prepare: (message: DirectPrepareMessage) => void = (message) => prepareDirectKernel(message.preparation),
 ): Promise<unknown> {
   // WHY: `wasm-posix-host/worker-entry` is a public entry point. Existing
   // embedders may start it directly with workerData, while Kandelo's built-in
   // adapter deliberately keeps process memory out of Node's workerData startup
   // path and sends one message instead.
   if (isNodeWorkerInitByMessage(workerDataValue)) {
-    return new Promise<unknown>((resolve) => port.once("message", resolve));
+    // A spare may first receive its direct-kernel preparation.
+    return new Promise<unknown>((resolve) => {
+      const receive = (value: unknown): void => {
+        if (!isDirectPrepareMessage(value)) {
+          resolve(value);
+          return;
+        }
+        prepare(value);
+        port.once("message", receive);
+      };
+      port.once("message", receive);
+    });
   }
   if (workerDataValue === undefined) {
     return Promise.reject(new Error("Node worker initialization is missing"));
@@ -45,13 +62,30 @@ if (parentPort) {
   // import remains nullable because this module can be evaluated outside a
   // worker during tooling, but this activation cannot change realms.
   const port = parentPort;
+  // Held before the activation can attach an in-thread kernel instance and
+  // until it returns; the Worker supervisor watches it (worker-life-lock.ts).
+  const holdLifeLock = (lifeLock: string | undefined) => holdWorkerLifeLock(lifeLock,
+    () => port.postMessage({ type: "kandelo_life_lock_held" } satisfies LifeLockHeldMessage));
   const activate = async (): Promise<boolean> => {
     // WHY: default process init carries Shared WebAssembly.Memory through one
     // ordinary message, so its listener is gone before guest execution. The
     // public entry also accepts workerData from existing direct callers.
-    const first = await receiveNodeWorkerInit(port, workerData);
+    const received = await receiveNodeWorkerInit(port, workerData);
+    // Started by the Worker supervisor: the kernel's messages come on this
+    // Worker's own channel from the kernel Worker, not from the parent. The
+    // channel is closed once the init is in, so an idle realm holds only its
+    // parent port again.
+    const fromKernel = isKernelPortMessage(received)
+      ? readKernelPort((deliver) => {
+        const kernelPort = received.port as unknown as import("node:worker_threads").MessagePort;
+        kernelPort.on("message", deliver);
+        return () => { kernelPort.off("message", deliver); kernelPort.close(); };
+      })
+      : undefined;
+    const first = fromKernel ? await fromKernel.next() : received;
     const { init: initData, grouped, stopped } = await receiveGroupedWorkerInitialization(first,
-      () => new Promise(resolve => port.once('message', resolve)), message => port.postMessage(message));
+      fromKernel ? () => fromKernel.next() : () => new Promise(resolve => port.once('message', resolve)),
+      message => port.postMessage(message)).finally(() => fromKernel?.close());
     if (stopped) {
       await runWithProcessWorkerQuiescence(port, { pid: stopped.pid,
         ...(stopped.tid === stopped.pid ? {} : { tid: stopped.tid }), memoryGroup: stopped }, async () => {}, () => {});
@@ -68,7 +102,10 @@ if (parentPort) {
       return runWithProcessWorkerQuiescence(
         port,
         { pid: init.pid, ...(grouped ? { memoryGroup: grouped.descriptor.receipt } : {}) },
-        async () => { try { await centralizedWorkerMain(port, init, grouped); } finally { grouped?.detach(); } },
+        async () => {
+          const releaseLifeLock = await holdLifeLock(init.direct?.lifeLock);
+          try { await centralizedWorkerMain(port, init, grouped); } finally { releaseLifeLock(); grouped?.detach(); }
+        },
         (error) =>
           console.error(`[worker-entry] worker main error: ${error}`),
         reusable,
@@ -78,7 +115,10 @@ if (parentPort) {
       return runWithProcessWorkerQuiescence(
         port,
         { pid: init.pid, tid: init.tid, ...(grouped ? { memoryGroup: grouped.descriptor.receipt } : {}) },
-        async () => { try { await centralizedThreadWorkerMain(port, init, grouped); } finally { grouped?.detach(); } },
+        async () => {
+          const releaseLifeLock = await holdLifeLock(init.direct?.lifeLock);
+          try { await centralizedThreadWorkerMain(port, init, grouped); } finally { releaseLifeLock(); grouped?.detach(); }
+        },
         (error) =>
           console.error(`[worker-entry] thread worker main error: ${error}`),
         reusable,
@@ -89,8 +129,9 @@ if (parentPort) {
   };
   const run = async (): Promise<void> => {
     // An idle realm waits for the adapter's next init message
-    // (NodeWorkerHandle.terminate returns its Worker to the spare pool).
-    while (await activate()) { /* next process */ }
+    // (NodeWorkerHandle.terminate returns its Worker to the spare pool),
+    // with a kernel instance prepared again if it had one.
+    while (await activate()) prepareDirectKernel();
   };
   void run();
 }

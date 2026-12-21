@@ -6,7 +6,6 @@ import { ABI_SYSCALLS } from "../src/generated/abi";
 import type { DirectSyscallCount } from "../src/kernel-protocol-shared";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { createGoSdkImage, goSdkProbeOutput, goSdkProbeParallelism, goSdkProbePath } from "./fixtures/go-sdk-image";
-import { directEntryKernel } from "./support/direct-entry-kernel";
 
 const probe = process.env.KANDELO_GO_SDK_PROBE;
 
@@ -68,12 +67,11 @@ it.skipIf(!probe).each(goSdkProbeParallelism)("runs the Go SDK probe with parall
 }, 60_000);
 
 // The Go runtime submits its syscalls through kandelo.syscall-submit.v2, as
-// libc does, so on a direct-entry kernel its eligible calls run in the
-// calling M's Worker (docs/in-thread-kernel.md) with no change to the program.
+// libc does, so its eligible calls run in the calling M's Worker
+// (docs/in-thread-kernel.md) with no change to the program.
 it.skipIf(!probe).each([1, 4] as const)("runs the Go SDK probe's eligible syscalls in its own Workers with parallelism %s", async (procs) => {
-  const kernel = directEntryKernel();
-  const counts = await runProbe(procs, kernel.buffer.slice(kernel.byteOffset, kernel.byteOffset + kernel.byteLength) as ArrayBuffer);
-  expect(counts, "a direct-entry kernel reports its counters").not.toBeNull();
+  const counts = await runProbe(procs);
+  expect(counts, "the kernel reports its direct-syscall counters").not.toBeNull();
   const direct = (nr: number) => counts!.find(count => count.nr === nr)?.direct ?? 0;
   // The runtime's futex parks and wakes, and its file and pipe I/O, run in
   // the calling M's Worker. The kernel keeps a raw call that carries an

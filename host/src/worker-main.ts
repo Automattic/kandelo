@@ -64,6 +64,7 @@ import {
 import {
   ABI_SYSCALLS,
   CHANNEL_STATUS_IDLE,
+  CHANNEL_STATUS_TEARDOWN,
   CHANNEL_STATUS_PENDING,
   CH_ARG_SIZE,
   CH_ARGS,
@@ -335,6 +336,23 @@ function isExitedWorkerRetirement(
   const view = processDataView(memory);
   return view.getUint32(channelOffset + CH_SIG_SIGNUM, true) === SIGKILL
     && view.getUint32(channelOffset + CH_SIG_SI_CODE, true) === EXIT_RETIRE_SIGNAL_CODE;
+}
+
+/**
+ * Process teardown retired this Worker's idle channel while the program ran
+ * (`Teardown`; host/src/kernel-worker.ts, `#retireIdleChannelForTeardown`):
+ * its process had ended, typically while this thread slept in an in-thread
+ * kernel call. The submit module (crates/syscall-submit) then leaves Wasm
+ * with an `unreachable` trap. That is the Worker's retirement, not a guest
+ * failure: Rust already recorded the exit, and the wrapper's fence follows.
+ */
+function isTornDownChannelTrap(
+  error: unknown,
+  memory: ProcessMemorySource,
+  channelOffset: number,
+): boolean {
+  return isWasmUnreachableTrap(error)
+    && processDataView(memory).getUint32(channelOffset + CH_STATUS, true) === CHANNEL_STATUS_TEARDOWN;
 }
 
 /** @internal Exported so the teardown decision is tested without a live channel. */
@@ -3710,7 +3728,7 @@ export async function centralizedWorkerMain(
 ): Promise<void> {
   let processHostImportRuntime: ForkHostImportWorkerRuntime | null = null;
   let kernelExitStatus: number | null = null;
-  // Experimental in-thread kernel: kept here so the failure path below can
+  // In-thread kernel: kept here so the failure path below can
   // tell a trap inside kernel code from a guest trap.
   let directKernelForFaults: DirectKernel | null = null;
   const importFailures = processImportFailures(
@@ -3822,6 +3840,8 @@ export async function centralizedWorkerMain(
 
       if (!beginProcessWorkerExecution(startupPermit)) return;
       const instance = await WebAssembly.instantiate(module, importObject);
+      // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN]
+      noteProcessMemoryInstance(instance);
 
       // Initialize preopened directories
       wasiShim.init();
@@ -3867,7 +3887,7 @@ export async function centralizedWorkerMain(
       },
       grouped?.wait32,
     );
-    // Experimental in-thread kernel, which the submit module below calls.
+    // In-thread kernel, which the submit module below calls.
     // Its entry is the kernel instance's own export, so the call stays
     // inside Wasm.
     const directKernel = grouped ? null : attachDirectKernel(initData.direct, memory, ptrWidth);
@@ -4784,6 +4804,7 @@ export async function centralizedWorkerMain(
         importedStatePlanner?.clear();
         throw error;
       }
+      noteProcessMemoryInstance(instance);
       processInstance = instance;
       grouped?.bind(instance, initData.isForkChild ? 0 : 1);
       mainImportedStatePreparation?.complete(instance);
@@ -5162,6 +5183,7 @@ export async function centralizedWorkerMain(
       );
       if (!beginProcessWorkerExecution(startupPermit)) return;
       const instance = await WebAssembly.instantiate(module, grouped ? grouped.imports(importObject, channelOffset, importFailures) : importObject);
+      noteProcessMemoryInstance(instance);
       processInstance = instance;
       grouped?.bind(instance, initData.isForkChild ? 0 : 1);
       warnMissingProgramAbiMarker(pid, artifactPolicy.abiMarkerMissing);
@@ -5236,6 +5258,7 @@ export async function centralizedWorkerMain(
           clearWorkerRetirementMarker(grouped?.source ?? initData.memory, initData.channelOffset);
           return;
         }
+        if (isTornDownChannelTrap(err, grouped?.source ?? initData.memory, initData.channelOffset)) return;
         if (isExecRetirementTrap(err, grouped?.source ?? initData.memory, initData.channelOffset)) {
           clearWorkerRetirementMarker(grouped?.source ?? initData.memory, initData.channelOffset);
           port.postMessage({
@@ -6140,7 +6163,7 @@ export async function centralizedThreadWorkerMain(
   let processDlopenOwner: ProcessAtomicI32 | undefined;
   let pthreadForkLockHeld = false;
   let kernelThreadExitStatus: number | null = null;
-  // Experimental in-thread kernel: this thread's own kernel instance, if it
+  // In-thread kernel: this thread's own kernel instance, if it
   // runs direct syscalls (see the process Worker's `directKernelForFaults`).
   let threadDirectKernel: DirectKernel | null = null;
   // The thread's loader, once it exists: its side-module TLS blocks are
@@ -7019,6 +7042,13 @@ export async function centralizedThreadWorkerMain(
         }
         if (isExitedWorkerRetirement(memory, channelOffset)) {
           clearWorkerRetirementMarker(memory, channelOffset);
+          return;
+        }
+        if (isTornDownChannelTrap(err, memory, channelOffset)) {
+          threadTableReplication?.abortActiveMutations();
+          releasePthreadForkLock();
+          threadExternrefTokens?.clear();
+          threadHostImportRuntime?.clear();
           return;
         }
         if (isExecRetirementTrap(err, memory, channelOffset)) {

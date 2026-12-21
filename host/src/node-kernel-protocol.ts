@@ -149,6 +149,11 @@ export interface InitMessage {
   /** Native port ownership passes to this kernel worker during init. */
   remoteNetwork?: RemoteSegmentInit;
   kernelWasmBytes: ArrayBuffer;
+  /**
+   * The kernel Worker's end of its channel to the Worker supervisor, which
+   * owns every process and pthread Worker (host/src/worker-supervisor.ts).
+   */
+  supervisorPort: import("node:worker_threads").MessagePort;
   config: {
     /** The machine's memory-group budget. The kernel creates every group. */
     memoryGroups?: MemoryGroupMachineOptions;
@@ -169,6 +174,8 @@ export interface InitMessage {
     maxProcessMemoryBytes: number;
     /** Fork address-space copy mode; the allocator defaults to `"sparse"`. */
     forkCopy?: ForkAddressSpaceCopy;
+    /** Forwarded to KernelConfig.directSyscalls. */
+    directSyscalls?: boolean;
     /** Host default pthread slots for process-wasm declarations of -1. */
     defaultThreadSlots?: number;
     dataBufferSize?: number;

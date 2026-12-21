@@ -917,8 +917,6 @@ function actualCloneRetirementControl(
     syscallSubmitModule: () => syscallSubmit,
     // Direct syscalls are off in these launches, as on the default backend.
     directAttachment: () => undefined,
-    // No process holds the kernel lock without direct syscalls.
-    waitForDirectLockRelease: async () => {},
     // With direct syscalls off no thread holds an in-thread kernel instance.
     releaseDirectThread() {},
     // This fixture has no platform clock transport.
@@ -943,7 +941,7 @@ function actualCloneRetirementControl(
   } satisfies Pick<CentralizedKernelWorker,
     "wasmModules" | "isExecHandoffActive" | "isProcessExecutionActive" | "attachThreadChannel" |
     "getKernelAbiVersion" | "getKernelAbiContractDigest" | "getWorkerRealtimeClock" | "syscallSubmitModule" |
-    "directAttachment" | "waitForDirectLockRelease" | "releaseDirectThread" |
+    "directAttachment" | "releaseDirectThread" |
     "startProcessWorkerWhenRunnable" | "settleRetiredChannelListeners" | "finalizeThreadExit" |
     "failDeferredCloneLaunch"
   >;
@@ -955,7 +953,6 @@ function actualCloneRetirementControl(
     DeferredWorkerHandle, createWorkerAbsence, createWorkerQuiescence, createThreadWorkerReadiness, removeThreadWorkerRegistryEntry,
     retireWorkerBatch, processWorkerRetirementProven, waitForProcessWorkerRetirement: waitForWorkerRetirement,
     createProcessWorkerStartupPermit, cancelProcessWorkerStartup,
-    terminateExitedThreadWorkers: async () => {},
     PROCESS_WORKER_QUIESCENCE_WAIT_MS: 100, EXEC_WORKER_RETIREMENT_WAIT_MS: 5000,
     threadExits: new ThreadExitCoordinator(),
     forkHostImportOwnerRuntime: { createWorker: () => ({ init: {}, close() {} }) }, bindForkHostImports() {},
@@ -965,7 +962,6 @@ function actualCloneRetirementControl(
     directThreadWorkers: new WeakMap(),
     delay: (ms: number) => new Promise(resolve => setTimeout(resolve, ms)),
     THREADED_WORKER_TERMINATION_SETTLE_MS: 250,
-    exitedThreadWorkersOutliveThreads: false,
   };
   const actual = new Function(...Object.keys(deps), code + "\nreturn {clone:handleClone,batch:terminateThreadWorkers};")(...Object.values(deps));
   const clone = actual.clone;

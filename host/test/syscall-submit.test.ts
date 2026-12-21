@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
-import { directEntryKernel } from "./support/direct-entry-kernel";
 
 // `kandelo.syscall-submit.v2` (docs/program-extensions.md) through the normal
 // SDK and Node host. Every SDK program's syscalls already travel through it;
@@ -10,11 +9,9 @@ import { directEntryKernel } from "./support/direct-entry-kernel";
 const flagsProbe = new URL("./fixtures/syscall-submit-flags.c", import.meta.url);
 
 let flags: ReturnType<typeof compileSdkFixture>;
-let directKernel: Uint8Array;
 
 beforeAll(() => {
   flags = compileSdkFixture(flagsProbe);
-  directKernel = directEntryKernel();
 }, 600_000);
 
 afterAll(() => {
@@ -22,11 +19,11 @@ afterAll(() => {
 });
 
 describe("kandelo.syscall-submit.v2", () => {
-  for (const kind of ["ordinary", "direct-entry"] as const) {
-    it(`refuses undefined flags without touching the channel on a ${kind} kernel`, async () => {
+  for (const directSyscalls of [false, true]) {
+    it(`refuses undefined flags without touching the channel with direct syscalls ${directSyscalls ? "on" : "off"}`, async () => {
       const result = await runCentralizedProgram({
         programPath: flags.programPath,
-        ...(kind === "direct-entry" ? { kernelWasmBytes: directKernel } : {}),
+        directSyscalls,
         timeout: 30_000,
       });
       expect(result.stdout, JSON.stringify({ exitCode: result.exitCode, stderr: result.stderr })).toBe("ok\n");

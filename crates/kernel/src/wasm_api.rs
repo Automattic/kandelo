@@ -1828,7 +1828,7 @@ fn ensure_memory_covers(end_addr: usize) {
     let current_bytes = current_pages * 65536;
     if end_addr > current_bytes {
         let needed_pages = (end_addr - current_bytes + 65535) / 65536;
-        core::arch::wasm32::memory_grow(0, needed_pages);
+        crate::memory_grow::grow(needed_pages);
     }
 }
 
@@ -1838,7 +1838,7 @@ fn ensure_memory_covers(end_addr: usize) {
     let current_bytes = current_pages * 65536;
     if end_addr > current_bytes {
         let needed_pages = (end_addr - current_bytes + 65535) / 65536;
-        core::arch::wasm64::memory_grow(0, needed_pages);
+        crate::memory_grow::grow(needed_pages);
     }
 }
 
@@ -19797,5 +19797,5 @@ pub extern "C" fn kernel_rootfs_stat_lease(
     }
 }
 
-#[cfg(feature = "direct-entry")]
+#[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
 pub mod direct;

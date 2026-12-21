@@ -60,6 +60,16 @@ The ordinary JavaScript channel helper remains unchanged. This closes a
 policy omission in the new grouped IPC path; desktop stress validation is
 still required and no outside-engine cause is established by that change.
 
+The in-thread kernel (`docs/in-thread-kernel.md`) waits inside the kernel
+instance rather than the submit module: a direct syscall that sleeps (a pipe
+read with no data, a futex wait) and a thread waiting for the contended
+kernel lock, the kernel Worker included, all wait in `KernelFutex::wait`
+(`crates/kernel/src/wasm_api/direct.rs`). It uses the same first bound and
+calls the kernel import `host_heap_safepoint`, which the kernel Worker
+(`host/src/kernel.ts`) and every in-thread instance
+(`host/src/direct/direct-kernel-instance.ts`) serve with the same safepoint.
+No such wait holds the kernel lock.
+
 Cost: one wakeup per blocked thread per 100 ms on JSC; a new required
 process import, so an ABI bump (51) and a rebuild of every program; the
 waits are more complex, and the submit module has bounded and unbounded

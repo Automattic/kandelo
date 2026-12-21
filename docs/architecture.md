@@ -364,6 +364,18 @@ Key host components:
 | NodeWorkerAdapter | `worker-adapter.ts` | Creates Node.js worker_threads |
 | BrowserWorkerAdapter | `worker-adapter-browser.ts` | Creates Web Workers |
 | SpareWorkerPool | `spare-worker-pool.ts` | Keeps process and thread Workers started before a launch takes them |
+| Worker supervisor | `worker-supervisor.ts`, `supervised-worker-adapter.ts` | The kernel Worker's sibling that owns every process and thread Worker |
+
+Process and thread Workers are not children of the kernel Worker. The host
+starts a Worker supervisor beside the kernel Worker; the supervisor creates
+every process and thread Worker through the adapter above (with its spare
+pool), hands each its own channel from the kernel Worker for the init and
+the kernel's later messages, relays the Worker's messages, errors and exit
+back to the kernel Worker, and never takes the kernel lock, so it sees a Worker die even while the kernel Worker is
+blocked on that lock ([in-thread kernel](in-thread-kernel.md#the-worker-supervisor)).
+The kernel Worker uses `SupervisedWorkerAdapter`, whose `createWorker` stays
+synchronous. Other Workers (GPU, program policy, the browser's process-memory
+factory) belong to the kernel Worker.
 
 `NodeWorkerAdapter` prefers the compiled worker entry distributed with the
 host package. In a source checkout without `host/dist`, it bundles the
@@ -378,8 +390,11 @@ message. A fork child, an exec replacement, a `posix_spawn` child, or a thread
 takes a spare when one is ready, so starting the Worker realm is not on its
 launch path. The pool starts its first spares after the first launch, and
 refills on a later task, after the taking launch has posted its init. A spare
-holds no Memory, program, channel, or pid, and it is never parked in
+holds no process Memory, program, channel, or pid, and it is never parked in
 `Atomics.wait`, so `terminate()` reclaims an unused spare on every engine.
+With the in-thread kernel, the adapter (in the supervisor) first sends a new
+spare the kernel module and memory, and the spare instantiates its kernel instance while it
+waits ([in-thread kernel](in-thread-kernel.md#attaching-a-worker)).
 Machine destroy ends the spares first and waits until each has ended. A
 browser Worker loads its entry module graph after construction, and
 `terminate()` cancels whatever part of that load is still in flight, so the
@@ -1302,9 +1317,9 @@ Steps 2-4 run in the syscall submit module the kernel carries
 (`crates/syscall-submit`), which the host instantiates on the program's
 memory and passes to the program as its `kandelo.syscall-submit.v2` import
 (`.v1` for programs linked before host adapter 64;
-[program extensions](program-extensions.md)). On a kernel with the
-experimental in-thread kernel, the module runs an eligible call there
-instead and skips steps 2-13 ([in-thread kernel](in-thread-kernel.md)).
+[program extensions](program-extensions.md)). With the in-thread kernel,
+which is on by default, the module runs an eligible call there instead and
+skips steps 2-13 ([in-thread kernel](in-thread-kernel.md)).
 wasm64 programs, and programs linked before the extension, run steps 2-4
 in their own glue.
 
@@ -1636,11 +1651,12 @@ nesting rule), so successive expiries of a periodic timerfd shorter than
 4 ms are delivered about 4 ms apart in a browser; the expiration count read
 from the descriptor stays exact.
 
-### In-thread kernel (experimental)
+### In-thread kernel
 
-Kernels built with the `direct-entry` cargo feature (no shipped kernel is)
-let a process Worker run some system calls itself, in its own instance of
-the kernel module on the shared kernel memory, under one kernel lock. A call
+Kernels built with the `direct-entry` cargo feature, a default feature that
+shipped kernels have, let a process Worker run some system calls itself, in
+its own instance of the kernel module on the shared kernel memory, under one
+kernel lock. A call
 it cannot run there uses the channel above unchanged. See
 [In-thread kernel](in-thread-kernel.md).
 
@@ -3263,8 +3279,9 @@ containment and forced lease retirement. Main-Worker message fences remain actua
 termination drops the kernel realm's aliases but never makes the backing
 eligible for reuse. Whole-host destroy synchronously closes process/pthread
 Worker creation admission, waits for every already-admitted async creator to
-finish or roll back, then terminates every nested process and pthread Worker.
-It finally terminates the containing kernel Worker even if that bounded
+finish or roll back, then terminates every process and pthread Worker.
+It finally terminates the kernel Worker and the Worker supervisor that owns
+those Workers even if that bounded
 graceful detach attempt fails or times out. That realm boundary is the final
 release fallback; a false graceful result never asks the main thread to keep a
 partially detached kernel Worker alive.
@@ -3307,11 +3324,12 @@ child retains its independent lifetime when that caller has already woken.
 Both host adapters publish job-family custody only after creator admission.
 These ownership checks run on fork launch/completion, not unrelated syscalls.
 
-A pthread Worker is terminated when its `memory_quiescent` arrives, except on
-JavaScriptCore browsers: there the exited thread's Worker stays idle, holding
-its instances, and is terminated with its process (exit, exec, forced
-termination or destroy). JavaScriptCore crashes when process memory grows
-while another thread destroys an instance of it
+A pthread Worker is terminated when its `memory_quiescent` arrives. On
+JavaScriptCore browsers the Worker first collects every instance it holds on
+a shared memory, and the Worker supervisor ends it only after that
+([in-thread kernel](in-thread-kernel.md), "Ending Workers on
+JavaScriptCore"): JavaScriptCore crashes when process memory grows while
+another thread destroys an instance of it
 ([`JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN`](../tests/runtime-workarounds/JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN/entry.md)).
 The thread's slot and channel are reclaimed at `memory_quiescent` on every
 host, or after sealing a never-attempted deferred launch. Node may also reclaim

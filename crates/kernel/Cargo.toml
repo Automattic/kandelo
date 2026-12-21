@@ -22,13 +22,14 @@ wasmparser = "0.247"
 dlmalloc = { version = "0.2.14", default-features = false }
 
 [features]
-default = ["vfs-events"]
+default = ["vfs-events", "direct-entry"]
 vfs-events = ["runtime-core/vfs-events"]
 # Diagnostic build: see runtime-core's feature of the same name.
 shared-mapping-proof-verify = ["runtime-core/shared-mapping-proof-verify"]
-# Experimental in-thread kernel: every process Worker instantiates the kernel
-# on the shared kernel memory and calls `kernel_direct_syscall` itself. Off in
-# shipped kernels.
+# In-thread kernel (docs/in-thread-kernel.md): process and pthread Workers
+# instantiate the kernel on the shared kernel memory and call
+# `kernel_direct_syscall` themselves. On in shipped kernels; an embedder that
+# does not run guests on several threads may build without it.
 direct-entry = ["runtime-core/direct-entry"]
 # Debug builds of the in-thread kernel: check kernel lock order (lockdep-style).
 lock-order = ["direct-entry", "runtime-core/lock-order"]

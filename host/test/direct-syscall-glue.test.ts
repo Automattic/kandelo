@@ -9,21 +9,19 @@ import {
 import type { DirectSyscallCount } from "../src/kernel-protocol-shared";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
-import { directEntryKernel } from "./support/direct-entry-kernel";
 
-// Every SDK program hands its requests to `kandelo.syscall-submit.v2`, and on
-// a direct-entry kernel the host's submit module offers each eligible syscall
-// to the Worker's in-thread kernel (docs/in-thread-kernel.md) before the
-// channel. This runs a program through the normal SDK, libc glue, Node host
-// and a direct-entry kernel, and checks the kernel's own counters: the calls
-// the program makes ran in its Worker, and the results are the ones the
-// channel path gives. On an ordinary kernel the same program runs unchanged.
+// Every SDK program hands its requests to `kandelo.syscall-submit.v2`, and the
+// host's submit module offers each eligible syscall to the Worker's in-thread
+// kernel (docs/in-thread-kernel.md) before the channel. This runs a program
+// through the normal SDK, libc glue, Node host and shipped kernel, and checks
+// the kernel's own counters: the calls the program makes ran in its Worker,
+// and the results are the ones the channel path gives. With the host's
+// `directSyscalls: false` the same program runs unchanged on the channel.
 // apps/browser-demos/test/direct-syscall-glue.spec.ts runs it in browsers.
 const probe = new URL("./fixtures/direct-syscall-probe.c", import.meta.url);
 const threadsProbe = new URL("./fixtures/direct-syscall-threads.c", import.meta.url);
 const cputimeProbe = new URL("./fixtures/direct-syscall-cputime.c", import.meta.url);
 
-let directKernel: Uint8Array;
 let direct: ReturnType<typeof compileSdkFixture>;
 let threads: ReturnType<typeof compileSdkFixture>;
 let cputime: ReturnType<typeof compileSdkFixture>;
@@ -35,7 +33,6 @@ function counted(counts: DirectSyscallCount[] | null | undefined, nr: number): D
 }
 
 beforeAll(() => {
-  directKernel = directEntryKernel();
   direct = compileSdkFixture(probe);
   threads = compileSdkFixture(threadsProbe, ["-pthread"]);
   cputime = compileSdkFixture(cputimeProbe, ["-pthread"]);
@@ -66,10 +63,9 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
       && (entry.name === "kernel_direct_syscall" || entry.name === "kernel_heap_safepoint"))).toEqual([]);
   });
 
-  it("runs eligible syscalls in the process Worker on a direct-entry kernel", async () => {
+  it("runs eligible syscalls in the process Worker", async () => {
     const result = await runCentralizedProgram({
       programPath: direct.programPath,
-      kernelWasmBytes: directKernel,
       captureDirectSyscallCounts: true,
     });
     expect(result.stderr).toBe("");
@@ -77,7 +73,7 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
     expect(result.exitCode).toBe(0);
 
     const counts = result.directSyscallCounts;
-    expect(counts, "a direct-entry kernel reports its counters").not.toBeNull();
+    expect(counts, "the kernel reports its counters").not.toBeNull();
     // Every syscall the probe repeats ran directly, and none fell back.
     expect(counted(counts, ABI_SYSCALLS.Getpid)).toMatchObject({ fallback: 0 });
     expect(counted(counts, ABI_SYSCALLS.Getpid).direct).toBeGreaterThanOrEqual(101);
@@ -97,7 +93,6 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
   it("puts direct calls in the kernel's syscall trace beside channel calls", async () => {
     const result = await runCentralizedProgram({
       programPath: direct.programPath,
-      kernelWasmBytes: directKernel,
       captureDirectSyscallCounts: true,
       captureSyscallTrace: true,
     });
@@ -128,7 +123,6 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
     try {
       const result = await runCentralizedProgram({
         programPath: direct.programPath,
-        kernelWasmBytes: directKernel,
         captureDirectSyscallCounts: true,
       });
       expect(result.stdout, JSON.stringify({ exitCode: result.exitCode, stderr: result.stderr.slice(-2000) })).toBe("ok\n");
@@ -140,20 +134,21 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
     }
   });
 
-  it("runs the same program unchanged on an ordinary kernel", async () => {
+  it("runs the same program unchanged with direct syscalls off", async () => {
     const result = await runCentralizedProgram({
       programPath: direct.programPath,
+      directSyscalls: false,
       captureDirectSyscallCounts: true,
     });
     expect(result.stdout, JSON.stringify({ exitCode: result.exitCode, stderr: result.stderr, diagnostics: result.hostDiagnostics })).toBe("ok\n");
     expect(result.exitCode).toBe(0);
-    expect(result.directSyscallCounts).toBeNull();
+    // No Worker attached, so the kernel ran nothing directly.
+    expect((result.directSyscallCounts ?? []).filter(count => count.direct > 0)).toEqual([]);
   });
 
   it("runs pthread Workers' eligible syscalls in their own kernel instances", async () => {
     const result = await runCentralizedProgram({
       programPath: threads.programPath,
-      kernelWasmBytes: directKernel,
       captureDirectSyscallCounts: true,
       timeout: 60_000,
     });
@@ -174,19 +169,25 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
     expect(counted(counts, ABI_SYSCALLS.Futex).direct, JSON.stringify(counts)).toBeGreaterThanOrEqual(400);
   });
 
-  it("runs the threaded program unchanged on an ordinary kernel", async () => {
-    const result = await runCentralizedProgram({ programPath: threads.programPath, timeout: 60_000 });
+  it("runs the threaded program unchanged with direct syscalls off", async () => {
+    const result = await runCentralizedProgram({
+      programPath: threads.programPath,
+      directSyscalls: false,
+      captureDirectSyscallCounts: true,
+      timeout: 60_000,
+    });
     expect(result.stdout, JSON.stringify({ exitCode: result.exitCode, stderr: result.stderr })).toBe("ok\n");
     expect(result.exitCode).toBe(0);
+    expect((result.directSyscallCounts ?? []).filter(count => count.direct > 0)).toEqual([]);
   });
 
   // A thread asleep in a direct read uses no CPU time, as on the channel,
   // where a parked call counts as neither user nor system time.
-  for (const kind of ["direct-entry", "ordinary"] as const) {
-    it(`leaves a blocking read out of the thread's CPU time on a ${kind} kernel`, async () => {
+  for (const directSyscalls of [true, false]) {
+    it(`leaves a blocking read out of the thread's CPU time with direct syscalls ${directSyscalls ? "on" : "off"}`, async () => {
       const result = await runCentralizedProgram({
         programPath: cputime.programPath,
-        ...(kind === "direct-entry" ? { kernelWasmBytes: directKernel } : {}),
+        directSyscalls,
         captureDirectSyscallCounts: true,
         timeout: 60_000,
       });
@@ -194,7 +195,7 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
       const [, blocked, cpu] = /blocked_ms (\d+) cpu_ms (\d+)/.exec(result.stdout) ?? [];
       expect(Number(blocked), result.stdout).toBeGreaterThanOrEqual(300);
       expect(Number(cpu), result.stdout).toBeLessThan(100);
-      if (kind === "direct-entry") {
+      if (directSyscalls) {
         expect(counted(result.directSyscallCounts, ABI_SYSCALLS.Read).direct, "the read ran directly").toBeGreaterThanOrEqual(1);
       }
     });
@@ -210,7 +211,6 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
       execPrograms: new Map([["/bin/exec-child", execChild.programPath]]),
       useDefaultRootfs: false,
       timeout: 60_000,
-      kernelWasmBytes: directKernel,
     });
     expect(result.stderr).toBe("");
     expect(result.exitCode).toBe(0);
