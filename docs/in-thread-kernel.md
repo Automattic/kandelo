@@ -85,14 +85,14 @@ with and always use the channel.
 
 | Syscall | Runs directly when |
 |---|---|
-| `getpid`, `getppid` | always |
+| `getpid`, `getppid`, `sched_yield` | always |
 | `clock_gettime` | `CLOCK_REALTIME` or `CLOCK_MONOTONIC`; CPU clocks are host-accounted |
 | `open`, `openat`, `stat`, `lstat`, `fstatat` | the whole namespace is kernel-owned: no host serves `/`, no host-backed mount, no persistent overlay, and `/` is not a KIFS volume (its blocks are in host storage). An open that must wait (a FIFO with no peer yet) goes to the kernel Worker, which parks it |
 | `read`, `write` | the descriptor is a tmpfs file whose bytes are in kernel memory (not a host-backed exchange file or group storage) or a kernel pipe |
 | `pread`, `pwrite` | the descriptor is such a tmpfs file |
 | `fstat`, `lseek` | the descriptor is such a tmpfs file, or a rootfs file in a kernel-owned namespace |
 | `close` | the descriptor is such a tmpfs file, a kernel pipe, or a rootfs file in a kernel-owned namespace |
-| `futex` | `FUTEX_WAIT`, `FUTEX_WAKE`, `FUTEX_WAIT_BITSET` or `FUTEX_WAKE_BITSET`; requeue and wake-op use the channel |
+| `futex` | `FUTEX_WAIT`, `FUTEX_WAKE`, `FUTEX_REQUEUE`, `FUTEX_CMP_REQUEUE`, `FUTEX_WAIT_BITSET` or `FUTEX_WAKE_BITSET`; wake-op, and a requeue whose second address the channel's host would reject, use the channel |
 
 A call from a thread of a process image that `exec` replaced always falls
 back: the channel path answers it with the exec retirement marker, which ends
@@ -106,6 +106,20 @@ steps that only the kernel Worker performs. Rootfs file contents fall back
 because the image reader (`host_image_read`) lives in the kernel Worker.
 
 `fork`, `vfork`, `exec`, `clone` and `posix_spawn` always use the channel.
+
+`sched_yield` returns 0 at once here, as the kernel Worker's handler does.
+POSIX makes it a scheduling hint, and macOS, Linux and the BSDs return from
+it at once when no other thread is ready to run on that CPU. Each Kandelo
+thread is its own host Worker, which the host's scheduler already shares
+with every other runnable thread, and WebAssembly has no way to give up a
+host thread's CPU short of sleeping, so there is nothing more for the call
+to do. On the channel the round trip to the kernel Worker took 20-35 µs,
+which spin-wait loops (`while (!ready) sched_yield();`, as gnulib's lock
+tests and many lock-free programs write them) paid on every turn. A
+direct `sched_yield` still takes the kernel lock, so a caught signal is
+delivered when it returns, a default action ends the process, and a
+stopped process or a thread of a replaced image falls back to the channel,
+as for every other direct call.
 
 ## The kernel lock
 
@@ -217,6 +231,15 @@ until the host's retirement limit and then be terminated. When a signal
 killed the process, the woken sleeper instead sees the pending signal, its
 call reports the exit (`DIRECT_EXITED`, below), and the thread waits on its
 idle channel.
+
+A requeue runs directly as well. musl's condition variables issue one for
+every waiter a broadcast wakes after the first, moving it from its
+predecessor's barrier onto the mutex. A requeue only changes which word a
+park answers to (`WaitQueue::retarget`), so it moves direct and channel parks
+alike, and whichever path later wakes the new word ends both kinds as a wake
+on the old word would. The channel's host checks a requeue's second address
+before the kernel sees it, so a requeue whose second address that check would
+reject stays on the channel and fails as it always has.
 
 ## Exits and the doorbell
 

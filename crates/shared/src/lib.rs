@@ -314,9 +314,11 @@ pub mod direct_entry {
 
     /// The syscall numbers the direct entry may run, before any per-call
     /// check.
-    pub const SYSCALLS: [u32; 17] = [
+    pub const SYSCALLS: [u32; 18] = [
         Syscall::Getpid as u32,
         Syscall::Getppid as u32,
+        // Returns at once on either path; see docs/in-thread-kernel.md.
+        crate::abi::extended_syscalls::SYS_SCHED_YIELD,
         Syscall::ClockGettime as u32,
         Syscall::Fstat as u32,
         Syscall::Stat as u32,

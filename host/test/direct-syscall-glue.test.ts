@@ -21,10 +21,12 @@ import { compileSdkFixture } from "./support/compile-sdk-fixture";
 const probe = new URL("./fixtures/direct-syscall-probe.c", import.meta.url);
 const threadsProbe = new URL("./fixtures/direct-syscall-threads.c", import.meta.url);
 const cputimeProbe = new URL("./fixtures/direct-syscall-cputime.c", import.meta.url);
+const yieldProbe = new URL("./fixtures/direct-syscall-yield.c", import.meta.url);
 
 let direct: ReturnType<typeof compileSdkFixture>;
 let threads: ReturnType<typeof compileSdkFixture>;
 let cputime: ReturnType<typeof compileSdkFixture>;
+let yields: ReturnType<typeof compileSdkFixture>;
 let execWhileThreadRuns: ReturnType<typeof compileSdkFixture>;
 let execChild: ReturnType<typeof compileSdkFixture>;
 
@@ -36,6 +38,7 @@ beforeAll(() => {
   direct = compileSdkFixture(probe);
   threads = compileSdkFixture(threadsProbe, ["-pthread"]);
   cputime = compileSdkFixture(cputimeProbe, ["-pthread"]);
+  yields = compileSdkFixture(yieldProbe, ["-pthread"]);
   const program = (name: string) => compileSdkFixture(
     new URL(`../../programs/${name}.c`, import.meta.url),
     ["-pthread"],
@@ -49,6 +52,7 @@ afterAll(() => {
   direct?.cleanup();
   threads?.cleanup();
   cputime?.cleanup();
+  yields?.cleanup();
   execWhileThreadRuns?.cleanup();
   execChild?.cleanup();
 });
@@ -198,6 +202,49 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
       if (directSyscalls) {
         expect(counted(result.directSyscallCounts, ABI_SYSCALLS.Read).direct, "the read ran directly").toBeGreaterThanOrEqual(1);
       }
+    });
+  }
+
+  // sched_yield runs directly, a caught signal still reaches a thread that
+  // only yields, and threads spinning on sched_yield leave the kernel lock to
+  // the kernel Worker's channel calls (getuid).
+  for (const directSyscalls of [true, false]) {
+    it(`runs sched_yield ${directSyscalls ? "in the Worker" : "on the channel"} with signals and spinning threads`, async () => {
+      const result = await runCentralizedProgram({
+        programPath: yields.programPath,
+        directSyscalls,
+        captureDirectSyscallCounts: true,
+        timeout: 60_000,
+      });
+      const context = JSON.stringify({ exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr, diagnostics: result.hostDiagnostics });
+      expect(result.exitCode, context).toBe(0);
+      expect(result.stdout, context).toMatch(/^ok\nyield_us [\d.]+\nspun_ms \d+\n$/);
+      expect(result.stderr).toBe("");
+      const yieldCount = counted(result.directSyscallCounts, ABI_SYSCALLS.SchedYield);
+      if (directSyscalls) {
+        expect(yieldCount, JSON.stringify(result.directSyscallCounts)).toMatchObject({ fallback: 0 });
+        expect(yieldCount.direct).toBeGreaterThanOrEqual(1001);
+        // getuid is not offered to the direct entry; the kernel Worker ran it.
+        expect(counted(result.directSyscallCounts, ABI_SYSCALLS.Getuid).direct).toBe(0);
+      } else {
+        expect(yieldCount.direct).toBe(0);
+      }
+    });
+  }
+
+  // A thread that never leaves the direct path must still end with its
+  // process, whether main returns or a signal's default action ends it.
+  for (const how of ["exit", "kill"] as const) {
+    it(`ends a process whose thread spins on sched_yield when ${how === "exit" ? "main returns" : "SIGTERM's default action runs"}`, async () => {
+      const result = await runCentralizedProgram({
+        programPath: yields.programPath,
+        argv: ["direct-syscall-yield", how],
+        captureDirectSyscallCounts: true,
+        timeout: 60_000,
+      });
+      const context = JSON.stringify({ exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr, diagnostics: result.hostDiagnostics });
+      expect(result.exitCode, context).toBe(how === "exit" ? 0 : 128 + 15);
+      expect(counted(result.directSyscallCounts, ABI_SYSCALLS.SchedYield).direct, context).toBeGreaterThanOrEqual(1);
     });
   }
 
