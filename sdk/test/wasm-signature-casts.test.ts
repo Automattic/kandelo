@@ -84,3 +84,13 @@ it('is controlled by -Wcast-function-type-mismatch and stays a warning under -We
   expect(await warnings('quiet', TRAPS, ['-Wno-cast-function-type-mismatch'])).toEqual([]);
   expect(await warnings('werror', TRAPS, ['-Werror'])).toHaveLength(5);
 }, 120_000);
+
+it("leaves Clang's -Wcast-function-type-strict to projects that ask for it", async () => {
+  const strict = (found: string[]) =>
+    found.filter(line => line.endsWith('[-Wcast-function-type-strict]'));
+  expect(strict(await warnings('default', KEEPS))).toEqual([]);
+  // Each cast in KEEPS converts between incompatible C function types.
+  const found = strict(await warnings('strict', KEEPS, ['-Wcast-function-type-strict']));
+  expect(found.map(line => Number(line.match(/strict\.c:(\d+):/)?.[1])))
+    .toEqual([12, 13, 14, 15, 16, 18, 19, 21]);
+}, 120_000);
