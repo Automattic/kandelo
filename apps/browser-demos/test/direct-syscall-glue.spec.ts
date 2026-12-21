@@ -14,28 +14,32 @@ import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures } from "./sup
 const probe = new URL("../../../host/test/fixtures/direct-syscall-probe.c", import.meta.url);
 const threadsProbe = new URL("../../../host/test/fixtures/direct-syscall-threads.c", import.meta.url);
 const cputimeProbe = new URL("../../../host/test/fixtures/direct-syscall-cputime.c", import.meta.url);
+const yieldProbe = new URL("../../../host/test/fixtures/direct-syscall-yield.c", import.meta.url);
 
 let fixture: ReturnType<typeof compileSdkFixture>;
 let threads: ReturnType<typeof compileSdkFixture>;
 let cputime: ReturnType<typeof compileSdkFixture>;
+let yields: ReturnType<typeof compileSdkFixture>;
 test.use({ serviceWorkers: "block" });
 test.beforeAll(() => {
   test.setTimeout(600_000);
   fixture = compileSdkFixture(probe);
   threads = compileSdkFixture(threadsProbe, ["-pthread"]);
   cputime = compileSdkFixture(cputimeProbe, ["-pthread"]);
+  yields = compileSdkFixture(yieldProbe, ["-pthread"]);
 });
 test.afterAll(() => {
   fixture?.cleanup();
   threads?.cleanup();
   cputime?.cleanup();
+  yields?.cleanup();
 });
 
 function counted(counts: DirectSyscallCount[] | null, nr: number): DirectSyscallCount {
   return counts?.find(count => count.nr === nr) ?? { nr, direct: 0, fallback: 0 };
 }
 
-for (const program of ["single-threaded", "threaded", "cputime"] as const)
+for (const program of ["single-threaded", "threaded", "cputime", "yield"] as const)
 for (const kind of ["on", "off"] as const) {
   test(`a ${program} program with direct syscalls ${kind}`, async ({ page, baseURL }) => {
     test.setTimeout(120_000);
@@ -43,7 +47,7 @@ for (const kind of ["on", "off"] as const) {
     const image = KandeloImageFs.create();
     image.mkdir("/bin", 0o755);
     image.mkdir("/tmp", 0o1777);
-    const programPath = { "single-threaded": fixture, threaded: threads, cputime }[program].programPath;
+    const programPath = { "single-threaded": fixture, threaded: threads, cputime, yield: yields }[program].programPath;
     image.writeFile("/bin/probe", readFileSync(programPath), 0o755);
     const imageBytes = await image.saveImage();
     await page.route("**/__direct_kernel", route => route.fulfill({ body: Buffer.from(kernelBytes) }));
@@ -92,6 +96,10 @@ for (const kind of ["on", "off"] as const) {
         const [, blocked, cpu] = /blocked_ms (\d+) cpu_ms (\d+)/.exec(result.stdout) ?? [];
         expect(Number(blocked), result.stdout).toBeGreaterThanOrEqual(300);
         expect(Number(cpu), result.stdout).toBeLessThan(100);
+      } else if (program === "yield") {
+        // sched_yield returns 0, a caught SIGALRM ends a loop of yields, and
+        // threads spinning on sched_yield leave the kernel Worker its calls.
+        expect(result.stdout).toMatch(/^ok\nyield_us [\d.]+\nspun_ms \d+\n$/);
       } else {
         expect(result.stdout).toBe("ok\n");
       }
@@ -107,6 +115,9 @@ for (const kind of ["on", "off"] as const) {
         expect(counted(counts, ABI_SYSCALLS.Getpid)).toMatchObject({ fallback: 0 });
         if (program === "cputime") {
           expect(counted(counts, ABI_SYSCALLS.Read).direct, "the blocking read ran directly").toBeGreaterThanOrEqual(1);
+        } else if (program === "yield") {
+          expect(counted(counts, ABI_SYSCALLS.SchedYield), JSON.stringify(counts)).toMatchObject({ fallback: 0 });
+          expect(counted(counts, ABI_SYSCALLS.SchedYield).direct).toBeGreaterThanOrEqual(1001);
         } else if (program === "threaded") {
           // Four pthread Workers call getpid 1000 times; the ping-pong makes
           // 400 reads and writes across threads.

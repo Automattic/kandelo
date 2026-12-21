@@ -85,7 +85,7 @@ with and always use the channel.
 
 | Syscall | Runs directly when |
 |---|---|
-| `getpid`, `getppid` | always |
+| `getpid`, `getppid`, `sched_yield` | always |
 | `clock_gettime` | `CLOCK_REALTIME` or `CLOCK_MONOTONIC`; CPU clocks are host-accounted |
 | `open`, `openat`, `stat`, `lstat`, `fstatat` | the whole namespace is kernel-owned: no host serves `/`, no host-backed mount, no persistent overlay, and `/` is not a KIFS volume (its blocks are in host storage). An open that must wait (a FIFO with no peer yet) goes to the kernel Worker, which parks it |
 | `read`, `write` | the descriptor is a tmpfs file whose bytes are in kernel memory (not a host-backed exchange file or group storage) or a kernel pipe |
@@ -106,6 +106,20 @@ steps that only the kernel Worker performs. Rootfs file contents fall back
 because the image reader (`host_image_read`) lives in the kernel Worker.
 
 `fork`, `vfork`, `exec`, `clone` and `posix_spawn` always use the channel.
+
+`sched_yield` returns 0 at once here, as the kernel Worker's handler does.
+POSIX makes it a scheduling hint, and macOS, Linux and the BSDs return from
+it at once when no other thread is ready to run on that CPU. Each Kandelo
+thread is its own host Worker, which the host's scheduler already shares
+with every other runnable thread, and WebAssembly has no way to give up a
+host thread's CPU short of sleeping, so there is nothing more for the call
+to do. On the channel the round trip to the kernel Worker took 20-35 µs,
+which spin-wait loops (`while (!ready) sched_yield();`, as gnulib's lock
+tests and many lock-free programs write them) paid on every turn. A
+direct `sched_yield` still takes the kernel lock, so a caught signal is
+delivered when it returns, a default action ends the process, and a
+stopped process or a thread of a replaced image falls back to the channel,
+as for every other direct call.
 
 ## The kernel lock
 

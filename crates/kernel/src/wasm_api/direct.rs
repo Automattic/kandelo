@@ -688,6 +688,7 @@ const SYS_FSTATAT: u32 = Syscall::Fstatat as u32;
 const SYS_LSEEK: u32 = Syscall::Seek as u32;
 const SYS_LLSEEK: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_LLSEEK;
 const SYS_FUTEX: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_FUTEX;
+const SYS_SCHED_YIELD: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_SCHED_YIELD;
 const SYS_PREAD: u32 = Syscall::Pread as u32;
 const SYS_PWRITE: u32 = Syscall::Pwrite as u32;
 
@@ -1012,7 +1013,7 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
     } else if !matches!(
         nr,
         SYS_GETPID | SYS_GETPPID | SYS_CLOSE | SYS_READ | SYS_WRITE | SYS_PREAD | SYS_PWRITE | SYS_LSEEK
-            | SYS_FUTEX
+            | SYS_FUTEX | SYS_SCHED_YIELD
     ) {
         // A pointer-bearing syscall libc did not marshal as a record.
         return fallback();
