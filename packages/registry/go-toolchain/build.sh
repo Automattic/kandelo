@@ -23,7 +23,7 @@ upstream="$WASM_POSIX_BUILD_GIT_UPSTREAM_GO_COMMIT"
 # outputs both need a writable checkout below this build's work root.
 git clone --quiet --shared --no-checkout "$WASM_POSIX_BUILD_GIT_UPSTREAM_GO_DIR" "$toolchain"
 git -C "$toolchain" checkout --quiet --detach "$upstream"
-kandelo_go_patch_sources "$toolchain" "$repo/sdk/go/patches"
+kandelo_go_patch_sources "$toolchain" "$repo/sdk/go"
 kandelo_go_build_host_tools "$toolchain" "$work" "$upstream"
 
 mkdir -p "$stage/bin" "$goroot/bin" "$tool_dir"
