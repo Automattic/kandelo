@@ -216,6 +216,26 @@ impl ProcessTable {
         self.group_completions().bindings.publish_io(prepared);
         Ok(())
     }
+    /// Whether the request on `receipt`'s channel outlived its image: the
+    /// process exited or exec retired the image, no call is open, and the
+    /// image's storage has stopped. Nothing is left to capture or complete.
+    /// The Worker that published the request is retired with its image and
+    /// never reads a reply, and its channel lives in stopped storage.
+    ///
+    /// The host can ask about such a request after the stop. A Worker parks
+    /// on a request it has just published, a parked Worker counts as
+    /// quiescent, and so the stop can finish before the host dispatches the
+    /// request it already saw. Both TERMINAL and capture answer it as
+    /// acknowledged; a refusal would be a protocol fault the host treats as
+    /// fatal.
+    fn group_request_outlived_image(&mut self, receipt: ReceiptRecord) -> Result<bool, Errno> {
+        let binding = self.completion_binding(receipt)?;
+        if binding.call.is_some() || !(binding.natural_exit || binding.process_exit || binding.exec_retired) {
+            return Ok(false);
+        }
+        let (store, admission) = self.memory_groups().storage_owner(receipt)?;
+        Ok(store.status(admission)? & S::STOPPED != 0)
+    }
     pub fn capture_group_channel_request(
         &mut self,
         receipt: ReceiptRecord,
@@ -964,6 +984,9 @@ impl ProcessTable {
                 return Ok(self.completion_reply(record, 0, E::ACKNOWLEDGED));
             }
             C::CAPTURE | C::CAPTURE_DISPATCH | C::CAPTURE_EXECUTE => {
+                if self.group_request_outlived_image(record)? {
+                    return Ok(self.completion_reply(record, 0, E::ACKNOWLEDGED));
+                }
                 let call = match self.capture_group_channel_request(record, host) {
                     Ok(call) => call,
                     Err(_) if self.completion_binding(record)?.fatal => return Ok(self.completion_reply(record, 0, E::FATAL)),
@@ -1006,11 +1029,10 @@ impl ProcessTable {
             C::TERMINAL => {
                 let mut binding = self.completion_binding(record)?;
                 if !binding.natural_exit && !binding.process_exit && !binding.exec_retired { return Err(Errno::ESRCH); }
+                if self.group_request_outlived_image(record)? {
+                    return Ok(self.completion_reply(record, 0, E::ACKNOWLEDGED));
+                }
                 if binding.call.is_none() {
-                    let (store, admission) = self.memory_groups().storage_owner(record)?;
-                    if store.status(admission)? & S::STOPPED != 0 {
-                        return Ok(self.completion_reply(record, 0, E::ACKNOWLEDGED));
-                    }
                     match self.capture_group_channel_request(record, host) {
                         Ok(_) => binding = self.completion_binding(record)?,
                         Err(Errno::EBUSY) => return Ok(self.completion_reply(record, 0, E::ACKNOWLEDGED)),

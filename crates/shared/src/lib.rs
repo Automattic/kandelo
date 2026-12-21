@@ -2797,7 +2797,11 @@ pub mod abi {
     ///     `HostProcessFailure` cause) and the kernel decides the signal;
     ///     `kernel_mark_process_signaled`, which took a host-chosen signal,
     ///     is gone.
-    pub const HOST_ADAPTER_VERSION: u32 = 62;
+    /// 63: a grouped capture command for a request that outlived its
+    ///     image (its process ended and the image's storage stopped) is
+    ///     acknowledged without a call, as TERMINAL already answered it,
+    ///     instead of refused with ESRCH.
+    pub const HOST_ADAPTER_VERSION: u32 = 63;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;

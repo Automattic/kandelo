@@ -465,18 +465,46 @@ it('uses the real Rust kernel for storage preparation, exposure and exact pinned
         [nextPid, nextPid, lease.exportPointer(0, P.receipt_bytes), P.receipt_bytes])).toBe(P.receipt_bytes);
       return decodeMemoryGroupReceipt(lease.copyOut(0, P.receipt_bytes), { group: nextGroup, pid: nextPid, tid: nextPid, generation: 0n });
     }));
-    enter(scope => scratch.withLease(lease => {
+    const nextPrepared = enter(scope => scratch.withLease(lease => {
       lease.copyFrom(encodeMemoryGroupReceipt(nextReceipt));
       expect(lease.invokeKernelExportScoped(scope, 'kernel_memory_group_storage_prepare', [
         lease.exportPointer(0, P.receipt_bytes), P.receipt_bytes, 3, 32, 65536,
         lease.exportPointer(32, P.storage.reply_bytes), P.storage.reply_bytes,
       ])).toBe(P.storage.reply_bytes);
+      return lease.copyOut(32, P.storage.reply_bytes);
     }));
+    const nextView = new DataView(nextPrepared.buffer, nextPrepared.byteOffset, nextPrepared.byteLength);
+    const nextMemory = access.groupMemory(nextView.getBigUint64(f.resource, true));
+    const nextRoot = nextView.getUint32(f.root, true);
     expect(task(nextReceipt, P.task_actions.start)).toBe(0);
     expect(storage(nextReceipt, P.storage.actions.publish).status).toBe(P.storage.reply_bytes);
+    enter(scope => scratch.withLease(lease => {
+      const layout = encodeGroupMemoryLayout(nextReceipt, { initialPages: 3, maximumPages: 32, channel: mailbox, mode: 'fresh',
+        brkBase: 196608, mmapBase: 196608, brkLimit: 32 * 65536, controlBase: 0, controlEnd: 196608 });
+      lease.copyFrom(layout);
+      expect(lease.invokeKernelExportScoped(scope, 'kernel_group_memory_layout_install',
+        [lease.exportPointer(0, layout.length), layout.length])).toBe(0);
+    }));
+    const nextTransport = new GroupMemoryTransport(nextGroup, {
+      memory: token => access.groupMemory(token),
+      settleNative: () => { throw Error('Completion observation must settle through its Rust call owner'); },
+    }, scratch, instance);
+    const nextCompletion = (command: number, request: GroupCompletionRequest = {}) =>
+      enter(scope => nextTransport.completion(nextReceipt, command, { scope, instance }, request));
+    const nextStatusWord = (() => {
+      const address = mailbox + CH_STATUS;
+      const pte = Atomics.load(new Uint32Array(nextMemory.buffer),
+        (nextRoot + MEMORY_GROUP_ROOT_HEADER_BYTES + Math.floor(address / 65536) * 4) / 4);
+      return new Int32Array(nextMemory.buffer, (pte & 0xffff0000) + address % 65536, 1);
+    })();
+    expect(nextCompletion(cp.commands.bind, { channel: mailbox }).effect).toBe(cp.effects.acknowledged);
     expect(retire(commands.beginStop, nextReceipt).status).toBe(-ERRNO.EBUSY);
     const parent = scalar('kernel_get_parent_pid', nextPid);
     expect(scalar('kernel_set_current_tid', nextPid, nextPid)).toBe(0);
+    // A Worker can publish a request and park just as its process is killed.
+    // Parked, it counts as quiescent, so the stop below can finish before the
+    // host's already-scheduled dispatch of that request runs.
+    Atomics.store(nextStatusWord, 0, CHANNEL_STATUS_PENDING);
     expect(scalar('kernel_commit_process_exit', 37)).toBe(37);
     expect(retire(commands.beginStop, nextReceipt, nextPid + 10000).status).toBe(-ERRNO.ESRCH);
     expect(retire(commands.beginStop, nextReceipt).effect).toBe(P.retirement_control.wait_workers);
@@ -494,6 +522,16 @@ it('uses the real Rust kernel for storage preparation, exposure and exact pinned
     expect(retire(commands.beginImage, nextReceipt).status).toBe(-ERRNO.EBUSY);
     expect(retire(commands.ackStop, nextReceipt).status).toBe(P.driver.reply_bytes);
     expect(retire(commands.ackStop, nextReceipt).status).toBe(-ERRNO.ESRCH);
+    // That late dispatch finds the image stopped. Rust answers it as TERMINAL
+    // answers a stopped image: nothing to capture, and the channel is left
+    // alone for the Worker's retirement. Before, it refused with ESRCH and the
+    // host stopped the whole kernel.
+    for (const command of [cp.commands.capture, cp.commands.captureDispatch, cp.commands.captureExecute]) {
+      const late = nextCompletion(command);
+      expect(late.effect).toBe(cp.effects.acknowledged);
+      expect(late.token).toBe(0n);
+    }
+    expect(Atomics.load(nextStatusWord, 0)).toBe(CHANNEL_STATUS_PENDING);
     expect(retire(commands.beginImage, nextReceipt).effect).toBe(P.retirement_control.detach_platform);
     expect(retire(commands.platformDetached, nextReceipt).effect).toBe(P.driver.effects.complete);
     expect(retire(commands.ack, nextReceipt).status).toBe(P.driver.reply_bytes);

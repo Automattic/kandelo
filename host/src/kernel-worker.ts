@@ -15623,6 +15623,8 @@ export class CentralizedKernelWorker {
     }
     if (binding.token === undefined) {
       const captured = binding.store.completion(binding.receipt, protocol.commands.capture, entry);
+      // The request outlived its image; see #captureChannelRequest.
+      if (captured.effect === protocol.effects.acknowledged) return captured;
       binding.token = captured.token;
       if ((captured.flags & protocol.flags.automatic) !== 0) {
         this.#driveGroupChannelEffect(channel, binding,
@@ -15654,6 +15656,15 @@ export class CentralizedKernelWorker {
           groupRequest = binding.store.completion(binding.receipt, command, entry);
         } finally {
           this.currentHandlePid = previousHandlePid;
+        }
+        // WHY: Rust acknowledges a capture without a call only when the
+        // request outlived its image (group_request_outlived_image): the
+        // process ended and its stopped image's retirement owns this Worker
+        // and channel. There is no call to dispatch, complete or relisten,
+        // and no handler is active on the channel.
+        if (groupRequest.effect === protocol.effects.acknowledged) {
+          channel.handling = false;
+          return null;
         }
         binding.token = groupRequest.token;
         if ((groupRequest.flags & protocol.flags.automatic) !== 0 || groupRequest.effect === protocol.effects.fatal) {
