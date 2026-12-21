@@ -218,7 +218,7 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
       });
       const context = JSON.stringify({ exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr, diagnostics: result.hostDiagnostics });
       expect(result.exitCode, context).toBe(0);
-      expect(result.stdout, context).toMatch(/^ok\nspun_ms \d+\n$/);
+      expect(result.stdout, context).toMatch(/^ok\nyield_us [\d.]+\nspun_ms \d+\n$/);
       expect(result.stderr).toBe("");
       const yieldCount = counted(result.directSyscallCounts, ABI_SYSCALLS.SchedYield);
       if (directSyscalls) {

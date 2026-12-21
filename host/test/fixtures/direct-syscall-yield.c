@@ -2,7 +2,7 @@
  * sched_yield on the in-thread kernel (docs/in-thread-kernel.md). With no
  * argument:
  *
- * - 1000 calls return 0;
+ * - 1000 calls return 0, and "yield_us" reports their mean time;
  * - a 20 ms SIGALRM timer ends a loop that does nothing but call
  *   sched_yield, so a caught signal reaches a thread whose calls never block;
  * - while four threads spin on sched_yield, the main thread makes 200 getuid
@@ -79,8 +79,10 @@ int main(int argc, char **argv)
 {
     if (argc > 1) return end_while_spinning(argv[1]);
 
+    double first = now_ms();
     for (int i = 0; i < 1000; i++)
         if (sched_yield() != 0) return 10;
+    double yield_us = now_ms() - first;
 
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
@@ -109,6 +111,6 @@ int main(int argc, char **argv)
     /* A generous ceiling: only a kernel Worker shut out of the lock misses it. */
     if (spun > 10000) return 23;
 
-    printf("ok\nspun_ms %.0f\n", spun);
+    printf("ok\nyield_us %.2f\nspun_ms %.0f\n", yield_us, spun);
     return 0;
 }

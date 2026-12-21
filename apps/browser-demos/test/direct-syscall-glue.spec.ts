@@ -99,7 +99,7 @@ for (const kind of ["on", "off"] as const) {
       } else if (program === "yield") {
         // sched_yield returns 0, a caught SIGALRM ends a loop of yields, and
         // threads spinning on sched_yield leave the kernel Worker its calls.
-        expect(result.stdout).toMatch(/^ok\nspun_ms \d+\n$/);
+        expect(result.stdout).toMatch(/^ok\nyield_us [\d.]+\nspun_ms \d+\n$/);
       } else {
         expect(result.stdout).toBe("ok\n");
       }
