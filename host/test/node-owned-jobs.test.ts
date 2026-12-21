@@ -7,6 +7,8 @@ import { describe, expect, it, vi } from "vitest";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import type { OwnedJobRead } from "../src/owned-jobs";
+import type { ProcessGenerationEvent } from "../src/process-generation-observation";
+import { ABI_SYSCALLS } from "../src/generated/abi";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
@@ -111,6 +113,49 @@ describe.skipIf(!haveKernel || !havePrograms)("NodeKernelHost owned jobs", () =>
       fixture.cleanup();
     }
   }, 30000);
+
+  // A killed process's threads asleep in in-thread kernel calls wait on their
+  // idle channels (crates/syscall-submit, `park_exited`); teardown must retire
+  // those channels so each Worker returns and acknowledges its fence instead
+  // of being terminated, and reports no failure for leaving that way.
+  it("lets every thread asleep in the kernel acknowledge its fence when its job is cancelled", async () => {
+    const fixture = compileSdkFixture(new URL("../../programs/threads-parked-at-kill.c", import.meta.url));
+    const fs = KandeloImageFs.create();
+    fs.mkdir("/bin", 0o755);
+    fs.writeFile("/bin/parked", new Uint8Array(readFileSync(fixture.programPath)), 0o755);
+    const events: ProcessGenerationEvent[] = [];
+    const diagnostics: string[] = [];
+    const host = new NodeKernelHost({
+      rootfsImage: await fs.saveImage(),
+      onProcessGenerationEvent: event => events.push(event),
+      onHostDiagnostic: diagnostic => diagnostics.push(diagnostic.message),
+    });
+    try {
+      await host.init(asArrayBuffer(new Uint8Array(readFileSync(kernelPath!))));
+      await host.spawnFromVfs("/bin/parked", ["parked"], { ownedJob: { id: "parked", timeoutMs: 0 } });
+      let pid = 0;
+      await vi.waitFor(async () => {
+        const read = await host.readOwnedJob("parked", 0, 65536);
+        if (read.expired) throw new Error("parked fixture output expired");
+        expect(decode(read, "stdout")).toContain("PARKED 8");
+        pid = read.pid;
+      }, { timeout: 10_000 });
+      // The pipe reads ran in the threads' own Workers, not on the channel.
+      const directReads = (await host.getDirectSyscallCounts())?.find(count => count.nr === ABI_SYSCALLS.Read)?.direct ?? 0;
+      expect(directReads).toBeGreaterThanOrEqual(8);
+      await host.readOwnedJob("parked", 0, 1, true);
+      const read = await awaitTermination(host, "parked");
+      expect(read.status).toBe("cancelled");
+      await vi.waitFor(() => expect(events.some(event => event.kind === "retired" && event.pid === pid)).toBe(true), { timeout: 10_000 });
+      expect(events.find(event => event.kind === "retired" && event.pid === pid)).toMatchObject({
+        leaseDisposition: "quiescent", mainFence: "acknowledged", threadFences: "acknowledged", threads: 8, acknowledgedThreads: 8,
+      });
+      expect(diagnostics).toEqual([]);
+    } finally {
+      await host.destroy();
+      fixture.cleanup();
+    }
+  }, 60_000);
 
   it("starts concurrent jobs with their requested working directory", async () => {
     const host = await bootedHost();

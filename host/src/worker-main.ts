@@ -64,6 +64,7 @@ import {
 import {
   ABI_SYSCALLS,
   CHANNEL_STATUS_IDLE,
+  CHANNEL_STATUS_TEARDOWN,
   CHANNEL_STATUS_PENDING,
   CH_ARG_SIZE,
   CH_ARGS,
@@ -335,6 +336,23 @@ function isExitedWorkerRetirement(
   const view = processDataView(memory);
   return view.getUint32(channelOffset + CH_SIG_SIGNUM, true) === SIGKILL
     && view.getUint32(channelOffset + CH_SIG_SI_CODE, true) === EXIT_RETIRE_SIGNAL_CODE;
+}
+
+/**
+ * Process teardown retired this Worker's idle channel while the program ran
+ * (`Teardown`; host/src/kernel-worker.ts, `#retireIdleChannelForTeardown`):
+ * its process had ended, typically while this thread slept in an in-thread
+ * kernel call. The submit module (crates/syscall-submit) then leaves Wasm
+ * with an `unreachable` trap. That is the Worker's retirement, not a guest
+ * failure: Rust already recorded the exit, and the wrapper's fence follows.
+ */
+function isTornDownChannelTrap(
+  error: unknown,
+  memory: ProcessMemorySource,
+  channelOffset: number,
+): boolean {
+  return isWasmUnreachableTrap(error)
+    && processDataView(memory).getUint32(channelOffset + CH_STATUS, true) === CHANNEL_STATUS_TEARDOWN;
 }
 
 /** @internal Exported so the teardown decision is tested without a live channel. */
@@ -5240,6 +5258,7 @@ export async function centralizedWorkerMain(
           clearWorkerRetirementMarker(grouped?.source ?? initData.memory, initData.channelOffset);
           return;
         }
+        if (isTornDownChannelTrap(err, grouped?.source ?? initData.memory, initData.channelOffset)) return;
         if (isExecRetirementTrap(err, grouped?.source ?? initData.memory, initData.channelOffset)) {
           clearWorkerRetirementMarker(grouped?.source ?? initData.memory, initData.channelOffset);
           port.postMessage({
@@ -7023,6 +7042,13 @@ export async function centralizedThreadWorkerMain(
         }
         if (isExitedWorkerRetirement(memory, channelOffset)) {
           clearWorkerRetirementMarker(memory, channelOffset);
+          return;
+        }
+        if (isTornDownChannelTrap(err, memory, channelOffset)) {
+          threadTableReplication?.abortActiveMutations();
+          releasePthreadForkLock();
+          threadExternrefTokens?.clear();
+          threadHostImportRuntime?.clear();
           return;
         }
         if (isExecRetirementTrap(err, memory, channelOffset)) {

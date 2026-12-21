@@ -213,7 +213,10 @@ re-arms its park timer to cover it. When exec or exit retires the image, the
 kernel drops its parks and wakes their direct sleepers. A woken sleeper finds
 no result and its call no longer eligible, so it returns to the channel path,
 whose retirement marker ends the thread. Without that wake it would sleep
-until the host's retirement limit and then be terminated.
+until the host's retirement limit and then be terminated. When a signal
+killed the process, the woken sleeper instead sees the pending signal, its
+call reports the exit (`DIRECT_EXITED`, below), and the thread waits on its
+idle channel.
 
 ## Exits and the doorbell
 
@@ -222,7 +225,13 @@ A default signal action can end the process during a direct call: `SIGPIPE`,
 then queues the pid for the kernel Worker (`kernel_direct_take_exited`), rings
 the doorbell, and returns `DIRECT_EXITED`. The kernel Worker runs the same
 termination it runs after such a channel call, and the submit module parks
-the thread until its Worker is retired.
+the thread on its idle channel until the host changes the channel's status.
+Process teardown sets every idle channel of the process to `Teardown` and
+notifies it (`CentralizedKernelWorker.#retireIdleChannelForTeardown`), as it
+completes every pending one, so each such thread leaves Wasm with an
+`unreachable` trap and its Worker publishes its quiescence fence instead of
+being terminated. The Worker reports that trap as its retirement, not as a
+failure (`isTornDownChannelTrap` in `host/src/worker-main.ts`).
 
 The doorbell is also rung when a direct call produced wake records that a
 request the kernel Worker parked on the channel path may be waiting for. The

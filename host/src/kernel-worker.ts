@@ -198,6 +198,8 @@ import {
   AT_FLAGS,
   CHANNEL_STATUS_COMPLETE,
   CHANNEL_STATUS_PENDING,
+  CHANNEL_STATUS_IDLE,
+  CHANNEL_STATUS_TEARDOWN,
   CH_ARG_SIZE,
   CH_ARGS,
   CH_ARGS_COUNT,
@@ -468,6 +470,7 @@ export function isCurrentProcessGeneration<T extends { memory: WebAssembly.Memor
 
 /** Channel status values */
 const CH_PENDING = CHANNEL_STATUS_PENDING;
+const CH_IDLE = CHANNEL_STATUS_IDLE;
 const CH_COMPLETE = CHANNEL_STATUS_COMPLETE;
 
 /** SIGEV_NONE crosses the host timer boundary as signal number zero. */
@@ -20080,6 +20083,10 @@ export class CentralizedKernelWorker {
         try {
           status = this.loadChannelStatus(channel);
         } catch { continue; }
+        if (status === CH_IDLE && (includeRunning || alreadyExited)) {
+          this.#retireIdleChannelForTeardown(channel);
+          continue;
+        }
         if (status !== CH_PENDING) continue;
         if (includeRunning) {
           const syscall = processDataView(channel.source, channel.channelOffset).getUint32(CH_SYSCALL, true);
@@ -20223,6 +20230,10 @@ export class CentralizedKernelWorker {
       try {
         status = this.loadChannelStatus(channel);
       } catch { continue; }
+      if (status === CH_IDLE) {
+        this.#retireIdleChannelForTeardown(channel);
+        continue;
+      }
       if (status !== CH_PENDING) continue;
       try {
         if (this.wakeChannelForTeardownExit(channel, entry, alreadyExited)) {
@@ -20414,6 +20425,29 @@ export class CentralizedKernelWorker {
    *  runs its cooperative exit. See {@link killAllBlockedForTeardown}.
    *  [RUNTIME-WORKAROUND: JSC-TERMINATE-ATOMICS-WAIT-LEAK] — see
    *  docs/jsc-terminate-atomics-wait-workaround.md. */
+  /**
+   * Retire an idle channel of a process being torn down.
+   *
+   * A thread whose in-thread kernel call found its process killed by a
+   * signal waits on its idle channel until the host changes it
+   * (crates/syscall-submit, `park_exited`); a pending-channel wake never
+   * reaches it. `Teardown` tells it to leave Wasm, so its Worker returns and
+   * publishes its quiescence fence, as a woken channel wait does, instead of
+   * being terminated. A thread running guest code finds it at its next call.
+   * A thread that set the channel pending first is answered by the pending
+   * path; one that overwrites `Teardown` with a request is served by this
+   * channel's listener, as any request after exit is. Grouped address spaces
+   * make no in-thread calls.
+   */
+  #retireIdleChannelForTeardown(channel: ChannelInfo): void {
+    if (channel.source instanceof GroupProcessAddressSpace) return;
+    const words = new Int32Array(channel.source.buffer, channel.channelOffset);
+    const index = CH_STATUS / Int32Array.BYTES_PER_ELEMENT;
+    if (Atomics.compareExchange(words, index, CH_IDLE, CHANNEL_STATUS_TEARDOWN) === CH_IDLE) {
+      Atomics.notify(words, index);
+    }
+  }
+
   private wakeChannelForTeardownExit(
     channel: ChannelInfo,
     entry: KernelWorkerEntryContext,
