@@ -13,7 +13,7 @@ import tomllib
 HERE = Path(__file__).resolve().parent
 PIN = HERE.parents[1] / "packages/registry/node-core-source/package.toml"
 RUNNER = {"tools/test.py", "tools/utils.py", "tools/pseudo-tty.py"}
-SUPPLEMENTAL_DIRECTORIES = {PurePosixPath("test/parallel"), PurePosixPath("test/sequential")}
+SUPPLEMENTAL_DIRECTORIES = {PurePosixPath("test/parallel"), PurePosixPath("test/sequential"), PurePosixPath("test/es-module")}
 UPSTREAM_MARKER = "// kandelo-upstream: "
 
 

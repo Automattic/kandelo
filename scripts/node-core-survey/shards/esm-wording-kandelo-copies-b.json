@@ -1,0 +1,38 @@
+{
+  "id": "esm-wording-kandelo-copies-b",
+  "cases": [
+    {
+      "selector": "es-module/test-kandelo-esm-tla-syntax-errors-not-recognized-as-tla-error",
+      "file": "test/es-module/test-kandelo-esm-tla-syntax-errors-not-recognized-as-tla-error.mjs",
+      "origin": "kandelo",
+      "family": "loading",
+      "modules": [
+        "node:module"
+      ],
+      "contract": "Node's es-module/test-esm-tla-syntax-errors-not-recognized-as-tla-error with its V8-worded engine error patterns also accepting SpiderMonkey's wording; the copy pins the upstream source hash.",
+      "owners": [
+        "upstream Node modules",
+        "Kandelo spidermonkey-node bridge"
+      ]
+    },
+    {
+      "selector": "es-module/test-kandelo-require-module-errors",
+      "file": "test/es-module/test-kandelo-require-module-errors.js",
+      "origin": "kandelo",
+      "family": "loading",
+      "modules": [
+        "node:module"
+      ],
+      "contract": "Node's es-module/test-require-module-errors with its V8-worded engine error patterns also accepting SpiderMonkey's wording; the copy pins the upstream source hash.",
+      "owners": [
+        "upstream Node modules",
+        "Kandelo spidermonkey-node bridge"
+      ]
+    }
+  ],
+  "fixtures": [],
+  "fixtureDirectories": [
+    "test/fixtures/es-modules",
+    "test/fixtures/es-module-url"
+  ]
+}
