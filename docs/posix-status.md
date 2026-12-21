@@ -354,7 +354,7 @@ shortcuts.
 | `epoll_create()` | Full | Requires positive size (including raw syscall 378), then creates an instance with flags zero. |
 | `epoll_wait()` | Partial | Uses the pwait engine with no signal mask and shares its documented boundaries. |
 | `epoll_pwait2()` | Not exposed | Neither pinned musl header nor either Kandelo SDK syscall table exposes the timespec-based interface; no glue or kernel dispatch exists. |
-| `sendmmsg()` / `recvmmsg()` | Stub | Returns ENOSYS. |
+| `sendmmsg()` / `recvmmsg()` | Full | libc sends or receives one message at a time through `sendmsg()`/`recvmsg()` (`libc/musl-overlay/src/network/wasm32posix/`), as FreeBSD's libc does; the kernel has no entry for syscalls 253/254 and still answers ENOSYS. Results follow Linux: up to `IOV_MAX` messages, `msg_len` filled in for each, -1 with errno when the first message fails, and the count so far when a later one fails. `MSG_WAITFORONE` makes every receive after the first nonblocking. As on Linux, the `recvmmsg()` timeout is checked after each message, so it does not bound the wait for the first, and the time left is written back on success; an invalid timeout is EINVAL. Unlike Linux, an error after the first message is not kept for the next call; a persistent socket error is reported by the next receive. Each message costs one kernel round trip. macOS has neither call. `tests/sortix/os-test-local/udp/sendmmsg-recvmmsg.c` checks these results, and passes on Alpine and Debian Linux too. |
 
 Socket-address transport uses two generated limits rather than one ambiguous
 maximum. Bind, connect, sendto, and nested `sendmsg.msg_name` accept a complete
