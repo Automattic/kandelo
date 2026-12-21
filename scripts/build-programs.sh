@@ -26,6 +26,10 @@ for archive in libc libdrm libgbm libEGL libGLESv2; do
 done
 
 python3 "$REPO_ROOT/scripts/build-program-baseline.py"
+# Record what this build compiles before it starts: a source edited while it
+# runs then misses the stamp, and the next run.sh check rebuilds.
+source "$REPO_ROOT/scripts/program-build-inputs.sh"
+PROGRAM_BUILD_INPUTS="$(program_build_input_hash "$REPO_ROOT")"
 BROWSER_MEMORY64_FIXTURES_REPO_ROOT="$REPO_ROOT"
 BROWSER_MEMORY64_FIXTURES_MANIFEST="$REPO_ROOT/scripts/browser-memory64-example-fixtures.txt"
 # shellcheck source=/dev/null
@@ -1573,4 +1577,6 @@ fi
 echo "==> Stamping ABI contract digest on locally built programs..."
 stamp_built_program_outputs
 
+mkdir -p "$(dirname "$REPO_ROOT/$PROGRAM_BUILD_INPUT_STAMP")"
+write_build_stamp "$REPO_ROOT/$PROGRAM_BUILD_INPUT_STAMP" "$PROGRAM_BUILD_INPUTS"
 echo "Programs built."
