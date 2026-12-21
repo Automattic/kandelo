@@ -1,0 +1,79 @@
+# Purpose: record where an explicit class constructor member starts.
+# js/src/vm/SharedStencil.h adds SourceExtent::explicitConstructorMemberOffset,
+# and js/src/frontend/Parser.cpp sets it on the constructor's FunctionBox
+# (SharedContext.h) to the offset of the `constructor` member name.
+#
+# Reason: V8's CallSite getEnclosingLineNumber and getEnclosingColumnNumber
+# report where the enclosing function starts, and for an explicit class
+# constructor that is its `constructor` member. SpiderMonkey's extent for a
+# class constructor starts at the class, because toString returns the class
+# source, and nothing else records the member's position. Node's source-map
+# stack traces look up a frame's original name through these methods.
+#
+# Justification: the offset is parser metadata the embedding cannot rebuild
+# without reparsing the class. The compiled body, toString ranges and
+# bytecode are unchanged. The bridge's code-cache identity covers the
+# engine build, so cached stencils from before this field are refused.
+#
+# Exit: drop when the engine exposes the constructor member position, or
+# the bridge can read it from existing parser metadata.
+--- a/js/src/frontend/Parser.cpp
++++ b/js/src/frontend/Parser.cpp
+@@ -8054,6 +8054,12 @@ bool GeneralParser<ParseHandler, Unit>::classMember(
+       methodDefinition(isConstructor ? classStartOffset : propNameOffset,
+                        propType, funName),
+       false);
++  if (isConstructor) {
++    MOZ_ASSERT(classStmt.constructorBox);
++    // Retain the member token for enclosing-function positions. The
++    // class and parameter extents do not record where the member starts.
++    classStmt.constructorBox->setExplicitConstructorMemberOffset(propNameOffset);
++  }
+ 
+   AccessorType atype = ToAccessorType(propType);
+ 
+--- a/js/src/frontend/SharedContext.h
++++ b/js/src/frontend/SharedContext.h
+@@ -659,6 +659,17 @@ class FunctionBox : public SuspendableContext {
+     }
+   }
+ 
++  void setExplicitConstructorMemberOffset(uint32_t offset) {
++    MOZ_ASSERT(isClassConstructor());
++    MOZ_ASSERT(extent_.explicitConstructorMemberOffset ==
++                   SourceExtent::NoExplicitConstructorMember ||
++               extent_.explicitConstructorMemberOffset == offset);
++    extent_.explicitConstructorMemberOffset = offset;
++    if (isScriptExtraFieldCopiedToStencil) {
++      copyUpdatedExtent();
++    }
++  }
++
+   void setCtorFunctionHasThisBinding() {
+     immutableFlags_.setFlag(ImmutableFlags::FunctionHasThisBinding, true);
+     if (isScriptExtraFieldCopiedToStencil) {
+@@ -715,8 +726,8 @@ class FunctionBox : public SuspendableContext {
+   //   previous top-level function, but only in self-hosted mode.
+   void copyUpdatedImmutableFlags();
+ 
+-  // * setCtorToStringEnd bcan be called to a class constructor with a lazy
+-  //   function, while parsing enclosing class
++  // Class parsing can update a lazy constructor's extent after its script
++  // stencil has been written.
+   void copyUpdatedExtent();
+ 
+   // * setMemberInitializers can be called to a class constructor with a lazy
+--- a/js/src/vm/SharedStencil.h
++++ b/js/src/vm/SharedStencil.h
+@@ -231,6 +231,11 @@ struct SourceExtent {
+   // Column number in UTF-16 code units.
+   JS::LimitedColumnNumberOneOrigin column;
+ 
++  // Start of an explicit constructor member's name, in source code units.
++  // The compiled body and Function.prototype.toString retain their own ranges.
++  static constexpr uint32_t NoExplicitConstructorMember = UINT32_MAX;
++  uint32_t explicitConstructorMemberOffset = NoExplicitConstructorMember;
++
+   FunctionKey toFunctionKey() const {
+     // In eval("x=>1"), the arrow function will have a sourceStart of 0 which
+     // conflicts with the NullFunctionKey, so shift all keys by 1 instead.
