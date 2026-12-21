@@ -76,7 +76,8 @@ int StackFrame::GetLineNumber(){
   auto& frame=*Frame::current;JS::RootedObject saved(frame.cx,SavedFrameObject(frame,*this));
   if(saved->as<js::SavedFrame>().isWasm())Crash("Native wasm stack position conversion is not implemented");
   uint32_t line;CHECK(JS::GetSavedFrameLine(frame.cx,nullptr,saved,&line)==JS::SavedFrameResult::Ok);
-  uint32_t column=1;kandelo::node::NativeFunctionBodyLocation(kandelo::node::NativeFrameSourceRecord(saved->as<js::SavedFrame>()),&line,&column);return NativeStackNumber(line);
+  auto* record=kandelo::node::NativeFrameSourceRecord(saved->as<js::SavedFrame>());
+  return kandelo::node::NativeSourceApiCoordinate(kandelo::node::MapNativeSourcePosition(record,line,1).line);
 }
 int StackFrame::GetColumn(){
   auto& frame=*Frame::current;JS::RootedObject saved(frame.cx,SavedFrameObject(frame,*this));
@@ -84,7 +85,9 @@ int StackFrame::GetColumn(){
   JS::TaggedColumnNumberOneOrigin column;
   CHECK(JS::GetSavedFrameColumn(frame.cx,nullptr,saved,&column)==JS::SavedFrameResult::Ok);
   uint32_t line;CHECK(JS::GetSavedFrameLine(frame.cx,nullptr,saved,&line)==JS::SavedFrameResult::Ok);
-  uint32_t mapped=column.oneOriginValue();kandelo::node::NativeFunctionBodyLocation(kandelo::node::NativeFrameSourceRecord(saved->as<js::SavedFrame>()),&line,&mapped);return NativeStackNumber(mapped);
+  auto* record=kandelo::node::NativeFrameSourceRecord(saved->as<js::SavedFrame>());
+  return kandelo::node::NativeSourceApiCoordinate(
+      kandelo::node::MapNativeSourcePosition(record,line,column.oneOriginValue()).column);
 }
 bool StackFrame::IsEval(){
   auto& frame=*Frame::current;JS::RootedObject saved(frame.cx,SavedFrameObject(frame,*this));

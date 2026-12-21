@@ -5,8 +5,19 @@
 #include "vm/JSScript.h"
 
 namespace v8 {
+// A caller's signed compilation origin. Positions stay wide until they leave
+// through the V8 API; see MapNativeSourcePosition.
+struct NativeSourcePosition {
+  int64_t line;
+  int64_t column;
+};
+struct NativeSourceOrigin {
+  int64_t lineOffset;
+  int64_t columnOffset;
+  bool functionBody = false;
+};
 namespace {
-bool IsNativeFunctionBodyScript(JSScript* script);
+NativeSourceOrigin ReadNativeSourceOrigin(JSScript* script);
 }
 struct NativeSourceRecord;
 struct NativeSourceRegistry {
@@ -19,9 +30,10 @@ struct NativeSourceRecord final:js::NativeFrameMetadata {
   uint32_t references=0;
   std::shared_ptr<NativeSourceRegistry> registry;
   RefPtr<js::ScriptSource> source;
-  const bool functionBody;
+  const NativeSourceOrigin origin;
   NativeSourceRecord(std::shared_ptr<NativeSourceRegistry> owner,
-      js::ScriptSource* input,bool body):registry(std::move(owner)),source(input),functionBody(body){}
+      js::ScriptSource* input,NativeSourceOrigin sourceOrigin)
+      :registry(std::move(owner)),source(input),origin(sourceOrigin){}
   void AddRef() override {CHECK_NE(references,UINT32_MAX);++references;}
   void Release() override {CHECK(references);if(!--references)delete this;}
   ~NativeSourceRecord() override {CHECK_EQ(registry->records.erase(source.get()),size_t(1));}
@@ -42,7 +54,7 @@ bool CaptureNativeFrameMetadata(JSContext* cx,JSScript* script,
       auto [position,inserted]=registry.records.emplace(source,nullptr);CHECK(inserted);
       try {
         record=new NativeSourceRecord(state->sourceRegistry,source,
-            IsNativeFunctionBodyScript(script));
+            ReadNativeSourceOrigin(script));
         position->second=record;
       }catch(...){registry.records.erase(position);throw;}
     }

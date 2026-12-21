@@ -56,14 +56,20 @@ js::ScriptSource* StencilSource(JSObject* record){
   auto& info=ScriptInfoFor(record);CHECK(info.stencil);
   return info.stencil->getInitial()->source.get();
 }
-bool IsNativeFunctionBodyScript(JSScript* script){
-  auto value=JS::GetScriptPrivate(script);
-  if(!value.isObject())return false;
-  auto* object=js::UncheckedUnwrapWithoutExpose(&value.toObject());
-  if(JS::GetClass(object)!=&nativeScriptClass)return false;
-  const auto& info=ScriptInfoFor(object);
-  return info.stencil&&info.stencil->getInitial()->source.get()==script->scriptSource()&&
-      info.cache.kind==kandelo::node::cache::Kind::Function;
+// The caller's origin for a script compiled through this bridge. Any other
+// source, such as eval code, maps to its own engine start.
+NativeSourceOrigin ReadNativeSourceOrigin(JSScript* script){
+  const auto* source=script->scriptSource();
+  const auto value=JS::GetScriptPrivate(script);
+  if(value.isObject()){
+    auto* object=js::UncheckedUnwrapWithoutExpose(&value.toObject());
+    if(JS::GetClass(object)==&nativeScriptClass){
+      const auto& info=ScriptInfoFor(object);
+      if(info.stencil&&info.stencil->getInitial()->source.get()==source)
+        return {info.line,info.column,info.cache.kind==kandelo::node::cache::Kind::Function};
+    }
+  }
+  return {int64_t(source->startLine())-1,int64_t(source->startColumn().oneOriginValue())-1};
 }
 
 JSObject* NewScriptRecord(Frame& frame,const ScriptCompiler::Source& source,
@@ -182,6 +188,22 @@ struct NativeCompilationInput {
   JS::AutoStableStringChars chars;
   JS::SourceText<char16_t> input;
   explicit NativeCompilationInput(JSContext* cx):options(NativeCompilationContext(cx)),text(cx),chars(cx){}
+  // V8 accepts any signed 32-bit offset; SpiderMonkey needs a positive line
+  // and column that leave room for every position in the source, including a
+  // function's generated signature. An offset that fits is used as is, so
+  // engine positions already match. Otherwise compile at line 1, column 1.
+  // The script record keeps the caller's offsets, and
+  // MapNativeSourcePosition reports positions through them.
+  void setPhysicalOrigin(const ScriptOrigin& origin,uint64_t wrapperLength=0){
+    const uint64_t extent=JS_GetStringLength(text)+wrapperLength;
+    const auto position=[extent](int offset,uint32_t limit)->uint32_t{
+      if(offset<0||uint64_t(offset)+1+extent>=limit)return 1;
+      return uint32_t(offset)+1;
+    };
+    options.setFileAndLine(filename?filename.get():"",position(origin.LineOffset(),INT32_MAX))
+        .setColumn(JS::ColumnNumberOneOrigin(
+            position(origin.ColumnOffset(),JS::LimitedColumnNumberOneOrigin::Limit)));
+  }
   bool init(Frame& frame,ScriptCompiler::Source& source,
       ScriptCompiler::CompileOptions flags,bool module){
   CHECK(!source.NativeSourceString().IsEmpty());
@@ -189,9 +211,6 @@ struct NativeCompilationInput {
     JS_ReportErrorASCII(frame.cx,"Native compiler hint consumption is not connected");return false;
   }
   const auto& origin=source.NativeOrigin();
-  if(origin.LineOffset()<0||origin.ColumnOffset()<0){
-    JS_ReportErrorASCII(frame.cx,"Native signed compilation-origin mapping is not connected");return false;
-  }
   auto name=origin.ResourceName();
   if(!name.IsEmpty()&&!name->IsUndefined()){
     CHECK(name->IsString());JS::RootedValue nameValue(frame.cx,Input(name));
@@ -203,8 +222,6 @@ struct NativeCompilationInput {
     }
     filename=JS_EncodeStringToUTF8(frame.cx,text);if(!filename)return false;
   }
-  options.setFileAndLine(filename?filename.get():"",uint32_t(origin.LineOffset())+1)
-      .setColumn(JS::ColumnNumberOneOrigin(uint32_t(origin.ColumnOffset())+1));
   options.parserErrorFormat = module ? NodeParserErrorFormat<true> : NodeParserErrorFormat<false>;
   if(module)options.setModule();
   if(uint32_t(flags)&uint32_t(ScriptCompiler::kEagerCompile))options.setForceFullParse();
@@ -226,6 +243,7 @@ struct NativeCompilationInput {
   text = sourceValue.toString();
   if(!chars.initTwoByte(frame.cx,text))return false;
   if(!input.init(frame.cx,chars.twoByteChars(),JS_GetStringLength(text),JS::SourceOwnership::Borrowed))return false;
+  setPhysicalOrigin(origin);
   return true;
   }
 };
@@ -276,7 +294,7 @@ RefPtr<JS::Stencil> CompileNativeStencil(Frame& frame,ScriptCompiler::Source& so
   if(cache.stencil)return std::move(cache.stencil);
   RefPtr<JS::Stencil> stencil=module?JS::CompileModuleScriptToStencil(frame.cx,compilation.options,compilation.input)
                      :JS::CompileGlobalScriptToStencil(frame.cx,compilation.options,compilation.input);
-  if(!stencil)RecordNativeCompilationFailure(frame,source);
+  if(!stencil)RecordNativeCompilationFailure(frame,source,compilation.options);
   return stencil;
 }
 Local<Value> SourceComment(JSObject* record,bool sourceMap){
@@ -292,7 +310,7 @@ Location NativeSourceLocation(JSObject* record,int offset){
   JS::RootedString text(frame.cx,JS::GetReservedSlot(record,ScriptText).toString());
   CHECK_LE(size_t(offset),JS_GetStringLength(text));
   JS::AutoStableStringChars chars(frame.cx);CHECK(chars.initTwoByte(frame.cx,text));
-  int line=ScriptInfoFor(record).line,column=ScriptInfoFor(record).column;
+  int64_t line=ScriptInfoFor(record).line,column=ScriptInfoFor(record).column;
   for(int index=0;index<offset;++index){
     const char16_t unit=chars.twoByteChars()[index];
     if(unit=='\r'||unit=='\n'||unit==0x2028||unit==0x2029){
@@ -300,7 +318,7 @@ Location NativeSourceLocation(JSObject* record,int offset){
       ++line;column=0;
     }else ++column;
   }
-  return {line,column};
+  return {kandelo::node::NativeSourceApiCoordinate(line),kandelo::node::NativeSourceApiCoordinate(column)};
 }
 bool EvaluateNativeSynthetic(JSContext* cx,JS::HandleObject module,JS::HandleValue privateValue){
   auto state=ReadNativeEngineState(cx);if(!state)return false;
@@ -556,10 +574,13 @@ Local<String> ModuleRequest::GetSpecifier()const{
 int ModuleRequest::GetSourceOffset()const{
   auto& frame=*Frame::current;JS::RootedObject request(frame.cx,RequestRecord(*this));
   JS::RootedObject origin(frame.cx,&JS::GetReservedSlot(request,1).toObject());
-  auto& info=ScriptInfoFor(origin);JSAutoRealm home(frame.cx,origin);
-  int wantedLine=int(JS::GetReservedSlot(request,2).toNumber())-info.line-1;
+  JSAutoRealm home(frame.cx,origin);
+  // The request holds the engine's position; measure it from the physical
+  // start, which differs from the caller's origin when that was out of range.
+  const auto* source=StencilSource(origin);
+  int wantedLine=int(JS::GetReservedSlot(request,2).toNumber())-int(source->startLine());
   int wantedColumn=int(JS::GetReservedSlot(request,3).toNumber())-1;
-  if(!wantedLine)wantedColumn-=info.column;
+  if(!wantedLine)wantedColumn-=int(source->startColumn().oneOriginValue())-1;
   CHECK_GE(wantedLine,0);CHECK_GE(wantedColumn,0);
   JS::RootedString text(frame.cx,JS::GetReservedSlot(origin,ScriptText).toString());
   JS::AutoStableStringChars chars(frame.cx);CHECK(chars.initTwoByte(frame.cx,text));
@@ -692,10 +713,13 @@ Local<Message> NativeStalledAwaitMessage(Frame& frame,js::ModuleObject* module){
   JS::SetReservedSlot(record,MessageOriginResource,resource);
   JS::SetReservedSlot(record,MessageSourceLine,JS::StringValue(sourceLine));
   JS::SetReservedSlot(record,MessageSourceMap,JS::GetReservedSlot(origin,ScriptMap));
-  JS::SetReservedSlot(record,MessageLine,JS::Int32Value(NativeStackNumber(line)));
-  const auto start=NativeStackNumber(column.oneOriginValue()-1);
-  JS::SetReservedSlot(record,MessageColumn,JS::Int32Value(start));
-  CHECK_LT(start,INT_MAX);JS::SetReservedSlot(record,MessageEndColumn,JS::Int32Value(start+1));
+  const auto* scriptSource=script->scriptSource();
+  const auto position=kandelo::node::MapNativeSourcePosition(line,column.oneOriginValue(),
+      scriptSource->startLine(),scriptSource->startColumn().oneOriginValue(),{info.line,info.column});
+  using kandelo::node::NativeSourceApiCoordinate;
+  JS::SetReservedSlot(record,MessageLine,JS::Int32Value(NativeSourceApiCoordinate(position.line)));
+  JS::SetReservedSlot(record,MessageColumn,JS::Int32Value(NativeSourceApiCoordinate(position.column-1)));
+  JS::SetReservedSlot(record,MessageEndColumn,JS::Int32Value(NativeSourceApiCoordinate(position.column)));
   JS::SetReservedSlot(record,MessageOriginLine,JS::Int32Value(info.line));
   JS::SetReservedSlot(record,MessageOriginColumn,JS::Int32Value(info.column));
   JS::SetReservedSlot(record,MessageOriginKnown,JS::BooleanValue(true));
@@ -795,6 +819,11 @@ MaybeLocal<Function> ScriptCompiler::CompileFunction(Local<Context> context,Sour
   if(!compilation.init(frame,*source,flags,false))return {};
   JS::RootedValueVector parameters(frame.cx);
   kandelo::node::cache::Fingerprint parameterFingerprint;parameterFingerprint.Word(argumentCount);
+  // The engine's generated signature: "function (", the parameters joined by
+  // ", ", then its fixed medial and final text.
+  uint64_t wrapperLength=std::string_view("function (").size()+
+      js::FunctionConstructorMedialSigils.size()+js::FunctionConstructorFinalBrace.size();
+  if(argumentCount)wrapperLength+=2*uint64_t(argumentCount-1);
   if(!parameters.reserve(argumentCount))return {};
   for(size_t index=0;index<argumentCount;++index){
     CHECK(!arguments[index].IsEmpty());JS::RootedValue value(frame.cx,Input(arguments[index]));
@@ -808,7 +837,7 @@ MaybeLocal<Function> ScriptCompiler::CompileFunction(Local<Context> context,Sour
     if(!length||(units[0]!='\\'&&!js::unicode::IsIdentifierStart(units[0])))return {};
     for(size_t unit=1;unit<length;++unit)
       if(units[unit]!='\\'&&!js::unicode::IsIdentifierPart(units[unit]))return {};
-    parameterFingerprint.Text(units,length);
+    parameterFingerprint.Text(units,length);wrapperLength+=length;
     if(!parameters.append(value))return {};
   }
   JS::EnvironmentChain environments(frame.cx,JS::SupportUnscopables::No);
@@ -824,6 +853,7 @@ MaybeLocal<Function> ScriptCompiler::CompileFunction(Local<Context> context,Sour
   }
   // The engine creates and parses its own function signature. Parameter values
   // retain their full UTF16 length, including syntax errors and embedded NULs.
+  compilation.setPhysicalOrigin(source->NativeOrigin(),wrapperLength);
   auto cached=ReadNativeStencilCache(frame,*source,compilation,flags,
       kandelo::node::cache::Kind::Function,parameterFingerprint.value,extensionCount!=0);
   if(cached.failed)return {};
@@ -831,7 +861,7 @@ MaybeLocal<Function> ScriptCompiler::CompileFunction(Local<Context> context,Sour
   JS::RootedFunction function(frame.cx,JS::CompileFunction(frame.cx,environments,
       compilation.options,nullptr,JS::HandleValueArray(parameters),compilation.input,&raw,cached.stencil));
   RefPtr<JS::Stencil> stencil=already_AddRefed<JS::Stencil>(raw);
-  if(!function){RecordNativeCompilationFailure(frame,*source,true);return {};}
+  if(!function){RecordNativeCompilationFailure(frame,*source,compilation.options,true);return {};}
   // The bridge script record identifies this native body compilation. Frame
   // capture retains that identity in the shared bridge source registry; the
   // engine keeps compiler offsets but no adapter-only classification flag.

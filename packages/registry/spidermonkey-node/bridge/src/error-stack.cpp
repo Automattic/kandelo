@@ -118,17 +118,20 @@ JSObject* Frame(JSContext* cx, JS::HandleValue receiver) {
   }
   return &JS::GetReservedSlot(&receiver.toObject(), SiteFrame).toObject();
 }
-bool Position(JSContext* cx, JS::HandleObject frame, uint32_t* line, uint32_t* column) {
+// The caller-visible position, mapped through the frame's compilation origin.
+bool Position(JSContext* cx, JS::HandleObject frame, v8::NativeSourcePosition* position) {
   JS::TaggedColumnNumberOneOrigin value;
+  uint32_t line;
   auto* principals = JS::GetRealmPrincipals(JS::GetCurrentRealmOrNull(cx));
-  if (JS::GetSavedFrameLine(cx, principals, frame, line, kVisible) != JS::SavedFrameResult::Ok ||
+  if (JS::GetSavedFrameLine(cx, principals, frame, &line, kVisible) != JS::SavedFrameResult::Ok ||
       JS::GetSavedFrameColumn(cx, principals, frame, &value, kVisible) != JS::SavedFrameResult::Ok) {
     JS_ReportErrorASCII(cx, "Captured frame is not visible in this realm"); return false;
   }
   if (!value.isLimitedColumnNumber()) return Missing(cx, "Wasm CallSite metadata is not implemented");
-  *column = value.oneOriginValue();
-  auto* raw=js::CheckedUnwrapDynamic(frame,cx,false);
-  if(raw&&raw->is<js::SavedFrame>())NativeFunctionBodyLocation(NativeFrameSourceRecord(raw->as<js::SavedFrame>()),line,column);
+  auto* raw = js::CheckedUnwrapDynamic(frame, cx, false);
+  const auto* record = raw && raw->is<js::SavedFrame>()
+      ? NativeFrameSourceRecord(raw->as<js::SavedFrame>()) : nullptr;
+  *position = MapNativeSourcePosition(record, line, value.oneOriginValue());
   return true;
 }
 bool IsAwaitedFrame(JSContext* cx, JS::HandleObject frame, bool* result) {
@@ -415,8 +418,10 @@ JSString* FormatSite(JSContext* cx, JS::HandleObject frame, JS::HandleObject sit
   }
   auto* principals = JS::GetRealmPrincipals(JS::GetCurrentRealmOrNull(cx));
   JS::RootedString name(cx), file(cx);
-  uint32_t line, column;
-  if (!Position(cx, frame, &line, &column)) return nullptr;
+  v8::NativeSourcePosition position;
+  if (!Position(cx, frame, &position)) return nullptr;
+  const int32_t line = NativeSourceApiCoordinate(position.line);
+  const int32_t column = NativeSourceApiCoordinate(position.column);
   if (JS::GetSavedFrameSource(cx, principals, frame, &file, kVisible) != JS::SavedFrameResult::Ok ||
       JS::GetSavedFrameFunctionDisplayName(cx, principals, frame, &name, kVisible) != JS::SavedFrameResult::Ok) {
     JS_ReportErrorASCII(cx, "Captured frame is not visible in this realm"); return nullptr;
@@ -429,9 +434,11 @@ JSString* FormatSite(JSContext* cx, JS::HandleObject frame, JS::HandleObject sit
   bool named = (name && name->length()) || names.type || names.constructing;
   if ((awaited && !text.append("async ")) ||
       (named && (!AppendCallName(cx, text, name, names) || !text.append(" ("))) ||
-      !text.append(file) || !text.append(':') ||
-      !js::NumberValueToStringBuilder(JS::NumberValue(line), text) ||
-      !text.append(':') || !js::NumberValueToStringBuilder(JS::NumberValue(column), text) ||
+      !text.append(file) ||
+      // V8 leaves out a zero line, and a zero column after it.
+      (line && (!text.append(':') || !js::NumberValueToStringBuilder(JS::Int32Value(line), text) ||
+                (column && (!text.append(':') ||
+                    !js::NumberValueToStringBuilder(JS::Int32Value(column), text))))) ||
       (named && !text.append(')'))) return nullptr;
   return text.finishString();
 }
@@ -470,9 +477,12 @@ bool SiteFieldCall(JSContext* cx, unsigned argc, JS::Value* vp, SiteField field)
   }
   auto* principals = JS::GetRealmPrincipals(JS::GetCurrentRealmOrNull(cx));
   if (field == Line || field == Column) {
-    uint32_t line, column;
-    if (!Position(cx, frame, &line, &column)) return false;
-    args.rval().setNumber(field == Line ? line : column); return true;
+    v8::NativeSourcePosition position;
+    if (!Position(cx, frame, &position)) return false;
+    // V8 reports a position below 1 as null.
+    const int32_t value = NativeSourceApiCoordinate(field == Line ? position.line : position.column);
+    if (value > 0) args.rval().setInt32(value); else args.rval().setNull();
+    return true;
   }
   JS::RootedString text(cx);
   auto result = field == ScriptName

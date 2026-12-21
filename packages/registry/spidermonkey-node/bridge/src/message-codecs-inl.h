@@ -39,9 +39,11 @@ JSString* NativeSourceLine(JSContext* cx,js::ScriptSource* source,uint32_t line)
 // ephemeron keyed by the actual SyntaxError, without retaining the error or
 // an application realm after the caller releases it.
 enum CompilationOriginSlot {CompilationText,CompilationResource,CompilationMap,
-  CompilationLine,CompilationColumn,CompilationFlags,CompilationFunctionBody,CompilationSlots};
+  CompilationLine,CompilationColumn,CompilationFlags,CompilationFunctionBody,
+  CompilationPhysicalLine,CompilationPhysicalColumn,CompilationSlots};
 const JSClass compilationOriginClass={"NodeCompilationOrigin",JSCLASS_HAS_RESERVED_SLOTS(CompilationSlots)};
-void RecordNativeCompilationFailure(Frame& frame,const ScriptCompiler::Source& source,bool functionBody=false){
+void RecordNativeCompilationFailure(Frame& frame,const ScriptCompiler::Source& source,
+    const JS::ReadOnlyCompileOptions& options,bool functionBody=false){
   auto* cx=frame.cx;
   if(!JS_IsExceptionPending(cx)||cx->isNativeExecutionTerminating()||
       cx->exceptionStatus()==JS::ExceptionStatus::OutOfMemory)return;
@@ -68,6 +70,9 @@ void RecordNativeCompilationFailure(Frame& frame,const ScriptCompiler::Source& s
     JS::SetReservedSlot(record,CompilationColumn,JS::Int32Value(origin.ColumnOffset()));
     JS::SetReservedSlot(record,CompilationFlags,JS::Int32Value(origin.Options().Flags()));
     JS::SetReservedSlot(record,CompilationFunctionBody,JS::BooleanValue(functionBody));
+    // The engine's start, which differs from the caller's when that was out of range.
+    JS::SetReservedSlot(record,CompilationPhysicalLine,JS::Int32Value(int32_t(options.lineno)));
+    JS::SetReservedSlot(record,CompilationPhysicalColumn,JS::Int32Value(int32_t(options.column.oneOriginValue())));
     JS::RootedObject map(cx,frame.state->compilationOrigins->get());
     JS::RootedValue key(cx,JS::ObjectValue(*error)),value(cx,JS::ObjectValue(*record));
     if(!JS_WrapValue(cx,&key)||!JS::SetWeakMapEntry(cx,map,key,value))return;
@@ -152,33 +157,39 @@ Local<Message> NativeMessage(Isolate* isolate,Local<Value> exception,JS::HandleO
   // Preserve actual report/source facts. A native error can have no source
   // line; V8 GetSourceLine returns its empty string for that precise case.
   if(sourceLine)JS::SetReservedSlot(record,MessageSourceLine,JS::StringValue(sourceLine));
-  uint32_t mappedColumn=column+1;
-  kandelo::node::NativeFunctionBodyLocation(sourceRecord,&line,&mappedColumn);
-  if(!source&&compilationOrigin&&JS::GetReservedSlot(compilationOrigin,CompilationFunctionBody).toBoolean()){
-    const uint32_t first=uint32_t(JS::GetReservedSlot(compilationOrigin,CompilationLine).toInt32())+1;
-    if(line>first){if(line==first+1)mappedColumn+=uint32_t(JS::GetReservedSlot(compilationOrigin,CompilationColumn).toInt32());--line;}
+  using kandelo::node::MapNativeSourcePosition;
+  using kandelo::node::NativeSourceApiCoordinate;
+  auto position=MapNativeSourcePosition(sourceRecord,line,column+1);
+  if(!source&&compilationOrigin){
+    const auto slot=[&compilationOrigin](CompilationOriginSlot index){
+      return JS::GetReservedSlot(compilationOrigin,index);
+    };
+    position=MapNativeSourcePosition(line,column+1,
+        uint32_t(slot(CompilationPhysicalLine).toInt32()),
+        uint32_t(slot(CompilationPhysicalColumn).toInt32()),
+        {slot(CompilationLine).toInt32(),slot(CompilationColumn).toInt32(),
+         slot(CompilationFunctionBody).toBoolean()});
   }
-  column=mappedColumn-1;
-  JS::SetReservedSlot(record,MessageLine,JS::Int32Value(NativeStackNumber(line)));
-  JS::SetReservedSlot(record,MessageColumn,JS::Int32Value(NativeStackNumber(column)));
-  const uint64_t bindingEndColumn = uint64_t(column) + report->moduleBindingLength;
-  if (sourceLine && report->moduleBindingLength && bindingEndColumn <= INT_MAX) {
+  const int64_t start=position.column-1;
+  JS::SetReservedSlot(record,MessageLine,JS::Int32Value(NativeSourceApiCoordinate(position.line)));
+  JS::SetReservedSlot(record,MessageColumn,JS::Int32Value(NativeSourceApiCoordinate(start)));
+  if (sourceLine && report->moduleBindingLength) {
     JS::SetReservedSlot(record, MessageEndColumn,
-                        JS::Int32Value(static_cast<int>(bindingEndColumn)));
+                        JS::Int32Value(NativeSourceApiCoordinate(start + report->moduleBindingLength)));
   } else if (atThrow && sourceLine && sourceRecord && !compilationOrigin &&
-             !report->linebuf() && column < INT_MAX) {
+             !report->linebuf()) {
     // V8's Isolate::ComputeLocation spans one UTF-16 code unit for a runtime
     // frame with a known source position. Use the captured throw position;
     // an Error can have been constructed on a different line.
-    JS::SetReservedSlot(record, MessageEndColumn, JS::Int32Value(column + 1));
+    JS::SetReservedSlot(record, MessageEndColumn, JS::Int32Value(NativeSourceApiCoordinate(position.column)));
   }
   JS::SetReservedSlot(record,MessageOriginKnown,JS::BooleanValue(true));
   JS::SetReservedSlot(record,MessageOriginLine,JS::Int32Value(0));
   JS::SetReservedSlot(record,MessageOriginColumn,JS::Int32Value(0));
   if(source){
-    CHECK_GE(source->startLine(),1U);
-    JS::SetReservedSlot(record,MessageOriginLine,JS::Int32Value(NativeStackNumber(source->startLine()-1)));
-    JS::SetReservedSlot(record,MessageOriginColumn,JS::Int32Value(NativeStackNumber(source->startColumn().oneOriginValue()-1)));
+    CHECK(sourceRecord);
+    JS::SetReservedSlot(record,MessageOriginLine,JS::Int32Value(NativeSourceApiCoordinate(sourceRecord->origin.lineOffset)));
+    JS::SetReservedSlot(record,MessageOriginColumn,JS::Int32Value(NativeSourceApiCoordinate(sourceRecord->origin.columnOffset)));
     if(source->filename()){JS::RootedString name(cx,JS_NewStringCopyUTF8Z(cx,JS::ConstUTF8CharsZ(source->filename(),std::strlen(source->filename()))));if(!name)return {};JS::SetReservedSlot(record,MessageOriginResource,JS::StringValue(name));}
     if(source->hasSourceMapURL()){JS::RootedString map(cx,JS_NewUCStringCopyZ(cx,source->sourceMapURL()));if(!map)return {};JS::SetReservedSlot(record,MessageSourceMap,JS::StringValue(map));}
   }
