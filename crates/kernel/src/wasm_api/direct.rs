@@ -691,6 +691,8 @@ const SYS_FUTEX: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_FUTEX;
 const SYS_SCHED_YIELD: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_SCHED_YIELD;
 const SYS_PREAD: u32 = Syscall::Pread as u32;
 const SYS_PWRITE: u32 = Syscall::Pwrite as u32;
+const SYS_FCNTL: u32 = Syscall::Fcntl as u32;
+const SYS_FLOCK: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_FLOCK;
 
 const CLOCK_REALTIME: i64 = wasm_posix_shared::clock::CLOCK_REALTIME as i64;
 const CLOCK_MONOTONIC: i64 = wasm_posix_shared::clock::CLOCK_MONOTONIC as i64;
@@ -745,6 +747,16 @@ fn futex_target_canonical(raw: i64, pointer_width: u8) -> bool {
         4 => bits == u64::from(raw as u32) || raw == i64::from(raw as i32),
         _ => bits <= MAX_SAFE_INTEGER,
     }
+}
+
+/// Whether fcntl `cmd` is a record or OFD lock command (`F_GETLK`,
+/// `F_SETLK`, `F_SETLKW` in either numbering, and their `F_OFD_` forms).
+/// Every other command stays on the channel.
+fn fcntl_lock_command(cmd: u32) -> bool {
+    use wasm_posix_shared::fcntl_cmd::{F_GETLK, F_OFD_GETLK, F_OFD_SETLK, F_OFD_SETLKW, F_SETLK, F_SETLKW};
+    // 5-7 are the LP64 numbers of F_GETLK, F_SETLK and F_SETLKW
+    // (`sys_fcntl_lock` accepts both).
+    matches!(cmd, 5..=7) || matches!(cmd, F_GETLK | F_SETLK | F_SETLKW | F_OFD_GETLK | F_OFD_SETLK | F_OFD_SETLKW)
 }
 
 /// What a descriptor refers to, for eligibility.
@@ -826,6 +838,14 @@ fn eligible(nr: u32, args: &[i64; 6], pid: u32, tid: u32, image: u64) -> Option<
             FdKind::Other => None,
         },
         SYS_PREAD | SYS_PWRITE => (fd_kind(proc, args[0] as i32) == FdKind::KernelFile).then_some(true),
+        // Advisory locks on a tmpfs file in kernel memory; locks on other
+        // files take the channel for now. A blocking request that conflicts
+        // parks in `wait_park`, as on the channel, and this thread sleeps on
+        // the claimed park.
+        SYS_FCNTL => (fcntl_lock_command(args[1] as u32)
+            && fd_kind(proc, args[0] as i32) == FdKind::KernelFile)
+            .then_some(false),
+        SYS_FLOCK => (fd_kind(proc, args[0] as i32) == FdKind::KernelFile).then_some(false),
         // A wake completes kernel-owned parks; a wait parks in `wait_park`
         // like the channel's, and its thread sleeps on its wake word. A
         // requeue moves parks of either kind to its second word.
@@ -1013,7 +1033,7 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
     } else if !matches!(
         nr,
         SYS_GETPID | SYS_GETPPID | SYS_CLOSE | SYS_READ | SYS_WRITE | SYS_PREAD | SYS_PWRITE | SYS_LSEEK
-            | SYS_FUTEX | SYS_SCHED_YIELD
+            | SYS_FUTEX | SYS_SCHED_YIELD | SYS_FCNTL | SYS_FLOCK
     ) {
         // A pointer-bearing syscall libc did not marshal as a record.
         return fallback();
@@ -1239,9 +1259,13 @@ fn locked_step(s: &mut LockedStep) {
             }
         }
     }
-    if nr == SYS_FUTEX && errno == wasm_posix_shared::wait_completion_wire::PARKED_ERRNO {
-        // The futex wait parked in `wait_park`, as on the channel. Claim the
-        // park: whatever ends it stores the result here and wakes this thread.
+    if matches!(nr, SYS_FUTEX | SYS_FCNTL | SYS_FLOCK)
+        && errno == wasm_posix_shared::wait_completion_wire::PARKED_ERRNO
+    {
+        // The futex wait or blocking lock request parked in `wait_park`, as
+        // on the channel. Claim the park: whatever ends it stores the result
+        // here and wakes this thread. A lock request is re-executed by the
+        // kernel Worker's settle when lock state changes.
         let generation = ret as u64;
         if crate::wait_park::with(|parks| parks.claim_direct(generation)) {
             // The kernel Worker's park timer must cover this deadline: its
@@ -1288,20 +1312,32 @@ fn note_direct_sleep(pid: u32, tid: u32, begin: bool) {
 fn park_woke(s: &mut LockedStep) {
     let t = s.t;
     let generation = s.park;
-    if let Some((value, _flags)) = crate::wait_park::with(|parks| parks.take_direct(generation)) {
+    if let Some((value, _flags, token)) = crate::wait_park::with(|parks| parks.take_direct(generation)) {
+        // A finished lock request still pins its descriptor: release it
+        // before the call returns, as the channel path does before it
+        // publishes the completion.
+        if token > 0 {
+            kernel_blocking_retry_release(t.pid.get(), t.tid.get(), token);
+        }
         s.park = 0;
         return if value < 0 { finish(s, -1, (-value) as u32) } else { finish(s, value as i64, 0) };
     }
     let interrupted = signal_pending(t)
         || (s.cancel_wake && t.cancel_requested.swap(0, Ordering::Relaxed) != 0);
     if interrupted || eligible(s.nr, &s.args, t.pid.get(), t.tid.get(), t.image.get()).is_none() {
-        crate::wait_park::with(|parks| parks.withdraw_direct(generation));
+        // A parked lock request pins its descriptor until it ends. Ending it
+        // here (no result was decided) releases the pin, as a completion
+        // does, before the call returns or the channel starts it again.
+        let token = crate::wait_park::with(|parks| parks.withdraw_direct(generation));
+        if token > 0 {
+            kernel_blocking_retry_release(t.pid.get(), t.tid.get(), token);
+        }
         s.park = 0;
         if interrupted {
             return finish(s, -1, Errno::EINTR as u32);
         }
-        // Nothing observable happened: a futex wait compares again when the
-        // channel restarts it.
+        // Nothing observable happened: a futex wait compares again, and a
+        // lock request asks again, when the channel restarts it.
         s.outcome = Outcome::Fallback;
         return;
     }
@@ -1344,9 +1380,10 @@ fn finish(s: &mut LockedStep, ret: i64, errno: u32) {
     }
     // Leave the kernel Worker anything it must settle: wake records for its
     // parked requests, kernel-owned parks, pending exits. With nothing parked
-    // there, pipe readiness records have no consumer (direct sleepers and
-    // kernel parks were woken when the record was pushed), so drop them
-    // instead of waking that Worker for every pipe write.
+    // there, pipe readiness and advisory-lock records have no consumer
+    // (direct sleepers and kernel parks were woken when the record was
+    // pushed), so drop them instead of waking that Worker for every pipe
+    // write or lock release.
     // A FUTEX_WAKE completes kernel-owned parks: the kernel Worker publishes
     // each completion to its waiter's channel.
     let completions = crate::wait_park::with(|parks| parks.pending_completions()) != 0;
@@ -1357,7 +1394,7 @@ fn finish(s: &mut LockedStep, ret: i64, errno: u32) {
         let host_waits = HOST_INTEREST.load(Ordering::Relaxed) != 0
             || !crate::wait_park::with(|parks| parks.is_empty());
         if !host_waits {
-            crate::wakeup::discard_pipe_events();
+            crate::wakeup::discard_unconsumed_wait_events();
         }
         if host_waits || crate::wakeup::pending() != 0 || crate::process_table::has_pending_exits() {
             bump_doorbell(s);

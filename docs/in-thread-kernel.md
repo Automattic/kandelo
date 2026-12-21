@@ -93,6 +93,7 @@ with and always use the channel.
 | `fstat`, `lseek` | the descriptor is such a tmpfs file, or a rootfs file in a kernel-owned namespace |
 | `close` | the descriptor is such a tmpfs file, a kernel pipe, or a rootfs file in a kernel-owned namespace |
 | `futex` | `FUTEX_WAIT`, `FUTEX_WAKE`, `FUTEX_REQUEUE`, `FUTEX_CMP_REQUEUE`, `FUTEX_WAIT_BITSET` or `FUTEX_WAKE_BITSET`; wake-op, and a requeue whose second address the channel's host would reject, use the channel |
+| `fcntl` (`F_GETLK`, `F_SETLK`, `F_SETLKW` and their `F_OFD_` forms), `flock` | the descriptor is such a tmpfs file. Locks on other files, and other `fcntl` commands, use the channel |
 
 A call from a thread of a process image that `exec` replaced always falls
 back: the channel path answers it with the exec retirement marker, which ends
@@ -215,14 +216,19 @@ descriptor, sleeps in the kernel rather than falling back:
 Arming the wake word while still holding the lock, before deciding to sleep,
 is what prevents lost wakeups.
 
-A futex wait parks in the kernel's `wait_park`, exactly as a channel wait
-does, and the thread then claims the park (`Parks::claim_direct`) and sleeps
-on its wake word under the park's wait channel. Whatever ends the park -- a
+A futex wait, or a blocking lock request (`F_SETLKW`, `F_OFD_SETLKW`,
+`flock` without `LOCK_NB`) that conflicts, parks in the kernel's
+`wait_park`, exactly as a channel wait does, and the thread then claims the
+park (`Parks::claim_direct`) and sleeps on its wake word under the park's
+wait channel. A parked lock request is re-executed by the kernel Worker's
+settle whenever advisory-lock state changes, from either path. Whatever ends the park -- a
 `FUTEX_WAKE` from either path, its deadline, or the kernel Worker's signal and
 cancellation sweeps -- stores the result for that thread and wakes it, with no
 completion queued for the kernel Worker to publish. A woken sleeper takes the
 result, or withdraws the park itself on a pending signal or cancellation
-(`EINTR`). A park with a deadline rings the doorbell, so the kernel Worker
+(`EINTR`). A withdrawn lock request releases the descriptor its park pinned
+(`kernel_blocking_retry_release`), which a completion does through the
+kernel Worker. A park with a deadline rings the doorbell, so the kernel Worker
 re-arms its park timer to cover it. When exec or exit retires the image, the
 kernel drops its parks and wakes their direct sleepers. A woken sleeper finds
 no result and its call no longer eligible, so it returns to the channel path,
@@ -260,7 +266,10 @@ The doorbell is also rung when a direct call produced wake records that a
 request the kernel Worker parked on the channel path may be waiting for. The
 kernel Worker publishes whether it holds such requests
 (`kernel_direct_set_host_interest`) as the last step of each of its entries,
-under the lock. A direct `FUTEX_WAKE` that ends waits the kernel parked
+under the lock. When it holds none and the kernel holds no park, pipe
+readiness and advisory-lock records have no consumer, and the direct call
+drops them instead of waking the kernel Worker for every pipe write or lock
+release. A direct `FUTEX_WAKE` that ends waits the kernel parked
 (`wait_park`) also rings it, so the kernel Worker publishes each waiter's
 result to its channel.
 

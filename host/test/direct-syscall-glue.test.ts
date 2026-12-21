@@ -22,11 +22,13 @@ const probe = new URL("./fixtures/direct-syscall-probe.c", import.meta.url);
 const threadsProbe = new URL("./fixtures/direct-syscall-threads.c", import.meta.url);
 const cputimeProbe = new URL("./fixtures/direct-syscall-cputime.c", import.meta.url);
 const yieldProbe = new URL("./fixtures/direct-syscall-yield.c", import.meta.url);
+const locksProbe = new URL("./fixtures/direct-syscall-locks.c", import.meta.url);
 
 let direct: ReturnType<typeof compileSdkFixture>;
 let threads: ReturnType<typeof compileSdkFixture>;
 let cputime: ReturnType<typeof compileSdkFixture>;
 let yields: ReturnType<typeof compileSdkFixture>;
+let locks: ReturnType<typeof compileSdkFixture>;
 let execWhileThreadRuns: ReturnType<typeof compileSdkFixture>;
 let execChild: ReturnType<typeof compileSdkFixture>;
 
@@ -39,6 +41,7 @@ beforeAll(() => {
   threads = compileSdkFixture(threadsProbe, ["-pthread"]);
   cputime = compileSdkFixture(cputimeProbe, ["-pthread"]);
   yields = compileSdkFixture(yieldProbe, ["-pthread"]);
+  locks = compileSdkFixture(locksProbe, ["-pthread"]);
   const program = (name: string) => compileSdkFixture(
     new URL(`../../programs/${name}.c`, import.meta.url),
     ["-pthread"],
@@ -53,6 +56,7 @@ afterAll(() => {
   threads?.cleanup();
   cputime?.cleanup();
   yields?.cleanup();
+  locks?.cleanup();
   execWhileThreadRuns?.cleanup();
   execChild?.cleanup();
 });
@@ -245,6 +249,34 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
       const context = JSON.stringify({ exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr, diagnostics: result.hostDiagnostics });
       expect(result.exitCode, context).toBe(how === "exit" ? 0 : 128 + 15);
       expect(counted(result.directSyscallCounts, ABI_SYSCALLS.SchedYield).direct, context).toBeGreaterThanOrEqual(1);
+    });
+  }
+
+  // Record, OFD and flock(2) locks on a tmpfs file run in the Worker: those
+  // that succeed or conflict at once, a blocking request that sleeps in the
+  // thread until another description's lock is released, and one a signal
+  // interrupts, which must release its descriptor binding (the probe's next
+  // blocking read on the same thread would fail with EBUSY otherwise).
+  for (const directSyscalls of [true, false]) {
+    it(`runs advisory locks on a tmpfs file with direct syscalls ${directSyscalls ? "on" : "off"}`, async () => {
+      const result = await runCentralizedProgram({
+        programPath: locks.programPath,
+        directSyscalls,
+        captureDirectSyscallCounts: true,
+        timeout: 60_000,
+      });
+      expect(result.stderr).toBe("");
+      expect(result.stdout, JSON.stringify({ exitCode: result.exitCode, diagnostics: result.hostDiagnostics })).toBe("ok\n");
+      expect(result.exitCode).toBe(0);
+      const counts = result.directSyscallCounts;
+      if (directSyscalls) {
+        expect(counted(counts, ABI_SYSCALLS.Fcntl), JSON.stringify(counts)).toMatchObject({ fallback: 0 });
+        expect(counted(counts, ABI_SYSCALLS.Fcntl).direct, JSON.stringify(counts)).toBeGreaterThanOrEqual(14);
+        expect(counted(counts, ABI_SYSCALLS.Flock), JSON.stringify(counts)).toMatchObject({ fallback: 0 });
+        expect(counted(counts, ABI_SYSCALLS.Flock).direct, JSON.stringify(counts)).toBeGreaterThanOrEqual(5);
+      } else {
+        expect((counts ?? []).filter(count => count.direct > 0)).toEqual([]);
+      }
     });
   }
 
