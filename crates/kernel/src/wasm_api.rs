@@ -1877,7 +1877,7 @@ pub extern "C" fn kernel_host_adapter_manifest_len() -> u32 {
 /// The wasm32 syscall submit module (`crates/syscall-submit`), built and
 /// checked by this crate's build script. A host compiles it once and
 /// instantiates it on each wasm32 program's memory to supply the program's
-/// `kandelo.syscall-submit.v1` import (docs/in-thread-kernel.md).
+/// `kandelo.syscall-submit.v1` or `.v2` import (docs/in-thread-kernel.md).
 static SYSCALL_SUBMIT_MODULE32: &[u8] = include_bytes!(env!("KANDELO_SYSCALL_SUBMIT32_WASM"));
 
 /// Offset in kernel Wasm memory of the embedded wasm32 syscall submit module.
@@ -5835,6 +5835,22 @@ pub extern "C" fn kernel_dequeue_signal(
     }
 }
 
+/// The operation `tid` was blocked in suppresses SA_RESTART for the caught
+/// signal just dequeued for it: a timed wait, or a socket with a receive or
+/// send timeout. The kernel's record of the handler frame then refuses the
+/// restart when an image importing kandelo.syscall-submit.v2 returns from
+/// the handler. Returns 1 when a frame changed, 0 when none applied, or a
+/// negative errno for an unknown task.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_signal_suppress_restart(pid: u32, tid: u32) -> i32 {
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    match table.get_mut(pid) {
+        Some(proc) if proc.is_live_explicit_tid(tid) => proc.suppress_restart_for(tid) as i32,
+        _ => -(Errno::ESRCH as i32),
+    }
+}
+
 /// Report whether [`kernel_dequeue_signal`] has anything to do for a task.
 ///
 /// Returns 0 only when that call would return 0 and change nothing: the
@@ -8697,11 +8713,39 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
             kernel_kill_with_metadata(a1, a2 as u32, info.value_bits, -1)
         }
 
-        // SYS_RT_SIGRETURN: signal handler return — clean up alt stack state
+        // SYS_RT_SIGRETURN: a caught handler's frame ended. It leaves the
+        // frame's alternate stack. A nonzero first argument is a program
+        // following kandelo.syscall-submit.v2, for which the kernel also
+        // restores the handler's mask and decides SA_RESTART
+        // (program_extensions::syscall_submit_v2). Zero is version 1's
+        // rt_sigreturn, after which libc restores the mask itself.
         208 => {
-            let (_gkl, proc, _) = unsafe { get_process_and_advisory_locks() };
-            proc.return_from_caught_handler_for(syscalls::current_tid_for_process(proc));
-            0
+            let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
+            let tid = syscalls::current_tid_for_process(proc);
+            use wasm_posix_shared::program_extensions::syscall_submit_v2 as submit;
+            if a1 as u32 == submit::SIGRETURN_V1 {
+                proc.return_from_caught_handler_for(tid);
+                return 0;
+            }
+            let ending = match a1 as u32 {
+                submit::SIGRETURN_RETURNED => runtime_core::signal::HandlerEnding::Returned(None),
+                submit::SIGRETURN_ABANDONED => runtime_core::signal::HandlerEnding::Abandoned,
+                submit::SIGRETURN_INTERRUPTED => runtime_core::signal::HandlerEnding::Returned(Some(
+                    runtime_core::syscall_restart::InterruptedCall {
+                        nr: args[1] as u32,
+                        a1: args[2],
+                        a2: args[3],
+                        a4_nonzero: args[4] != 0,
+                    },
+                )),
+                _ => return -(Errno::EINVAL as i32),
+            };
+            let restart = proc.end_caught_handler_for(tid, ending);
+            // The restored mask can unblock a pending signal whose default
+            // action applies now; a caught one is delivered on this return.
+            let mut host = WasmHostIO;
+            deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
+            if restart { submit::SIGRETURN_RESTART as i32 } else { 0 }
         }
 
         // SYS_SIGALTSTACK: store/retrieve alternate stack state

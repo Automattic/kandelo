@@ -1,7 +1,9 @@
 //! Deliver a filled-in syscall channel request to the kernel.
 //!
-//! A program implements `kandelo.syscall-submit.v1` by importing one function,
-//! `submit(channel, flags, reserved) -> i32`. The program writes its request
+//! A program implements `kandelo.syscall-submit.v1` or `.v2` by importing one
+//! function, `submit(channel, flags, reserved) -> i32`; the versions differ
+//! only in how the program ends a signal handler (docs/program-extensions.md).
+//! The program writes its request
 //! into its channel exactly as before (number, arguments, request flags and
 //! any record) and calls `submit`; when `submit` returns 0, the channel holds
 //! the result. How the request reached the kernel is decided here, not in the

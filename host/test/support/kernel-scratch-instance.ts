@@ -653,6 +653,10 @@ function signatures(
       parameters: [i32, i32],
       result: i32,
     },
+    kernel_signal_suppress_restart: {
+      parameters: [i32, i32],
+      result: i32,
+    },
     kernel_socketpair: {
       parameters: [i32, i32, i32, pointer, i32],
       result: i32,

@@ -3872,7 +3872,7 @@ export async function centralizedWorkerMain(
     // inside Wasm.
     const directKernel = grouped ? null : attachDirectKernel(initData.direct, memory, ptrWidth);
     if (directKernel) directKernelForFaults = directKernel;
-    // The program's `kandelo.syscall-submit.v1` import: the kernel's submit
+    // The program's `kandelo.syscall-submit.v1`/`.v2` import: the kernel's submit
     // module on this memory, trying the direct kernel first when there is
     // one (host/src/syscall-submit.ts).
     const submitImports = syscallSubmitImports(module, {

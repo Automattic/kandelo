@@ -6,7 +6,7 @@
 //! kernel Worker's instance, then installed by the host through the exported
 //! `__stack_pointer` and `__wasm_init_tls`), and its own thread descriptor.
 //!
-//! The program's `kandelo.syscall-submit.v1` import, the syscall submit
+//! The program's `kandelo.syscall-submit.v1` or `.v2` import, the submit
 //! module, calls [`kernel_direct_syscall`] through its host with the address
 //! of the calling thread's syscall channel. The kernel copies the request out
 //! of process memory through `host_proc_read_bytes`, which in a process

@@ -1274,7 +1274,7 @@ A blocked syscall is not a status value either: the kernel answers it with
 Process Worker                          Kernel Worker (host)
 ─────────────                          ────────────────────
 1. Write syscall_number + args + request_flags
-   to channel; call kandelo.syscall-submit.v1
+   to channel; call kandelo.syscall-submit.v2
    (steps 2-4 run in the host's submit module)
 2. Atomics.store(status, SYSCALL_READY)
 3. Atomics.notify(status)
@@ -1300,8 +1300,9 @@ Process Worker                          Kernel Worker (host)
 
 Steps 2-4 run in the syscall submit module the kernel carries
 (`crates/syscall-submit`), which the host instantiates on the program's
-memory and passes to the program as its `kandelo.syscall-submit.v1` import
-([program extensions](program-extensions.md)). On a kernel with the
+memory and passes to the program as its `kandelo.syscall-submit.v2` import
+(`.v1` for programs linked before host adapter 64;
+[program extensions](program-extensions.md)). On a kernel with the
 experimental in-thread kernel, the module runs an eligible call there
 instead and skips steps 2-13 ([in-thread kernel](in-thread-kernel.md)).
 wasm64 programs, and programs linked before the extension, run steps 2-4
@@ -1405,13 +1406,21 @@ caught signal into `CH_SIG`, that channel is the signal record's sole owner
 until libc runs the handler and clears it. If the syscall would otherwise
 remain blocked, the host captures and releases its exact retry authority, then
 completes the channel with `EINTR` before it can park again. Public nonblocking
-`EAGAIN` outcomes remain `EAGAIN`. After the handler, libc resubmits only its
-reviewed zero-progress `SA_RESTART` allowlist, including `accept`, `accept4`,
+`EAGAIN` outcomes remain `EAGAIN`. When the handler returns, its
+`rt_sigreturn` reports the interrupted call, and the kernel decides whether
+`SA_RESTART` applies (`crates/runtime-core/src/syscall_restart.rs`, see
+[syscall submit version 2](program-extensions.md#syscall-submit-version-2)).
+Only zero-progress calls on that list restart, including `accept`, `accept4`
 and `ppoll`. POSIX does not give `ppoll` the `pselect`
-restart-versus-`EINTR` exception, so it remains on that list; Kandelo
+restart-versus-`EINTR` exception, so it is on the list; Kandelo
 deliberately selects `EINTR` for `pselect`, whose `SA_RESTART` outcome POSIX
-makes implementation-defined. Other timeout-bearing operations remain out
-when a new submission would reset their deadline. The shared
+makes implementation-defined. `connect` returns `EINTR` with the connection
+in progress, as POSIX requires. Other timeout-bearing operations stay off
+the list where a new submission would reset their deadline, and the host
+tells the kernel when a delivered signal interrupted a timed wait or a
+socket with a send or receive timeout (`kernel_signal_suppress_restart`).
+memory64 programs, which have no submit module yet, keep the same list in
+libc and decide it themselves. The shared
 `CentralizedKernelWorker` state machine provides the same behavior in Node.js
 and browser hosts.
 
@@ -11269,8 +11278,8 @@ host retry callback that keyboard input could otherwise wake.
 The host distinguishes the kernel's internal `EAGAIN` retry sentinel from a
 completed nonblocking `EAGAIN`. When a caught signal is prepared while an
 internal retry is still blocked, the host publishes `EINTR` without discarding
-the prepared `CH_SIG` record. Libc runs the handler before deciding whether
-`SA_RESTART` permits resubmitting that syscall.
+the prepared `CH_SIG` record. Libc runs the handler, and its `rt_sigreturn`
+asks the kernel whether `SA_RESTART` resubmits that syscall.
 
 Features: RT signal queuing with `si_value`, cross-process `kill`/`killpg`, `sigaltstack` with shadow stack swap, `sigsuspend`, `sigtimedwait`, `setitimer`/`alarm` via host timers.
 

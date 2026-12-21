@@ -373,8 +373,9 @@ pub mod syscall_trace_wire {
 
 /// The syscall submit module (`crates/syscall-submit`): how a host
 /// instantiates it and which export it hands a program as the
-/// `kandelo.syscall-submit.v1` import. The program-visible side of the
-/// interface is `kandelo_program_abi::program_extensions::syscall_submit_v1`.
+/// `kandelo.syscall-submit.v1` or `.v2` import. The program-visible side of
+/// the interface is `kandelo_program_abi::program_extensions::syscall_submit_v1`
+/// and `syscall_submit_v2`.
 pub mod syscall_submit {
     /// The module the submit module imports its host functions from.
     pub const HOST_MODULE: &str = "kandelo_syscall_submit_host";
@@ -2801,7 +2802,12 @@ pub mod abi {
     ///     image (its process ended and the image's storage stopped) is
     ///     acknowledged without a call, as TERMINAL already answered it,
     ///     instead of refused with ESRCH.
-    pub const HOST_ADAPTER_VERSION: u32 = 63;
+    /// 64: the host offers `kandelo.syscall-submit.v2`, whose programs end
+    ///     a caught handler with a rt_sigreturn that restores the mask and
+    ///     decides SA_RESTART in the kernel. The host reports restart
+    ///     suppression for a delivered signal to the kernel
+    ///     (`kernel_signal_suppress_restart`).
+    pub const HOST_ADAPTER_VERSION: u32 = 64;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -3095,6 +3101,7 @@ pub mod abi {
         HostAdapterKernelExport::optional("kernel_set_mmap_base"),
         HostAdapterKernelExport::optional("kernel_settle_wakeup_events"),
         HostAdapterKernelExport::optional("kernel_signal_dequeue_has_work"),
+        HostAdapterKernelExport::required("kernel_signal_suppress_restart"),
         HostAdapterKernelExport::required("kernel_spawn_exec_commit"),
         HostAdapterKernelExport::required("kernel_spawn_exec_target_prepare"),
         HostAdapterKernelExport::required("kernel_spawn_exec_target_prepare_handle"),

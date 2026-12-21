@@ -30,3 +30,16 @@ const (
 	chError    uint32 = 3
 	chTeardown uint32 = 4
 )
+
+// rt_sigreturn's first argument and its restart result under
+// kandelo.syscall-submit.v2 (crates/program-abi/src/program_extensions.rs,
+// mod syscall_submit_v2, in the Kandelo repository).
+const (
+	sigreturnReturned    = 1
+	sigreturnAbandoned   = 2
+	sigreturnInterrupted = 3
+	sigreturnRestart     = 1
+)
+
+// sigaction flag (crates/shared/src/lib.rs, mod signal).
+const _SA_RESTART = 0x10000000

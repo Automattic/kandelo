@@ -4,8 +4,9 @@ The experimental Go SDK builds pure-Go programs for `kandelo/wasm32` on a
 development machine. The setup script checks out a pinned revision of upstream
 Go and applies the [Go patches](../sdk/go/patches/) in order. It then adds
 the files in [`sdk/go/generated`](../sdk/go/generated/), such as the runtime's
-syscall channel layout, which `cargo xtask dump-abi` generates from Kandelo's
-Rust ABI definitions; the ABI check fails when they drift. The toolchain
+syscall channel layout and the rt_sigreturn values its signal code passes the
+kernel, which `cargo xtask dump-abi` generates from Kandelo's Rust ABI
+definitions; the ABI check fails when they drift. The toolchain
 version identifies the patched source tree. The compiler writes the program
 ABI version and contract digest when it links, so build with the toolchain
 pinned by the Kandelo checkout that will run your program.
@@ -119,6 +120,11 @@ Package `syscall` issues Kandelo syscalls through `Syscall` and
 `RawSyscall`, so modules can call the kernel directly. Each argument fills
 one 64-bit word of the syscall channel. A syscall that splits a 64-bit
 value into two words needs a wrapper, as `golang.org/x/sys/unix` provides.
+The runtime installs its signal handlers with `SA_RESTART`, as it does on
+Linux, the BSDs and macOS, so the kernel runs an interrupted call such as a
+blocking `read` again instead of returning `EINTR`; calls POSIX answers
+with `EINTR` under `SA_RESTART`, such as `connect` and `nanosleep`, still
+return it.
 `net` resolves host names through the kernel's resolver, as Kandelo's C
 library does. `crypto/x509` reads the system roots from
 `/etc/ssl/certs/ca-certificates.crt` or `/etc/ssl/cert.pem`, which the
@@ -217,15 +223,16 @@ Rebuild programs with the matching SDK after a program ABI change.
 `tests/go/hello` is a minimal module for checking a normal `go build`.
 `tests/go/sdk-probe` is a standalone module that exercises goroutines, GC,
 thread startup and retirement, file I/O, loopback TCP, subprocess execution,
-`syscall.Exec`, raw `syscall.Syscall` calls, errno text, resource limits,
+`syscall.Exec`, raw `syscall.Syscall` calls, a read that continues
+after an `SA_RESTART` handler, errno text, resource limits,
 `SCM_RIGHTS` message encoding, system certificate roots and SIGTERM
 delivery. The matrix checks `GOMAXPROCS` values of `1`, `2`, and
 `4`, a budgeted host default, `runtime.NumCPU` against the host's processor
 count, and scheduler and GC progress during a
 call-free loop at `1`. The Node test also runs the probe on a `direct-entry`
 kernel and checks that its eligible syscalls ran in its own Workers: the Go
-runtime submits system calls through `kandelo.syscall-submit.v1`, as libc
-does (see [program extensions](program-extensions.md#syscall-submit-version-1)).
+runtime submits system calls through `kandelo.syscall-submit.v2`, as libc
+does (see [program extensions](program-extensions.md#syscall-submit-version-2)).
 From the repository root in the SDK shell, prepare the browser products
 and run the same executable on all four hosts:
 

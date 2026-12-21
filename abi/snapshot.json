@@ -2597,7 +2597,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 63,
+      "required_host_adapter_version": 64,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2839,6 +2839,7 @@
       "kernel_set_current_tid",
       "kernel_set_cwd",
       "kernel_set_main_channel_addr",
+      "kernel_signal_suppress_restart",
       "kernel_spawn_exec_commit",
       "kernel_spawn_exec_target_prepare",
       "kernel_spawn_exec_target_prepare_handle",
@@ -2864,7 +2865,7 @@
       "kernel_wait_next_timeout_ns"
     ],
     "required_worker_features": 7,
-    "version": 63,
+    "version": 64,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -5826,6 +5827,11 @@
     {
       "kind": "func",
       "name": "kernel_signal_dequeue_has_work",
+      "signature": "(i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_signal_suppress_restart",
       "signature": "(i32,i32) -> (i32)"
     },
     {

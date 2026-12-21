@@ -758,6 +758,12 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#dequeueSignalForDelivery::kernel-export-direct-use::hasWork(channel.pid, tid)",
   ),
+  // kernel_signal_suppress_restart is (i32,i32)->i32: a pid and tid in, a
+  // status out, within the dequeue's kernel entry. It marks the newest handler
+  // frame and accepts no pointer or borrowed kernel memory.
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#suppressSignalRestart::kernel-export-direct-use::suppress(channel.pid, this.guestTidForChannel(channel))",
+  ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#tcpConnectionIdWithinKernelEntry::kernel-export-direct-use::identify(recvPipeIdx, recvPipeIdx + 1)",
   ),

@@ -24,7 +24,7 @@ parts of `host/src/kernel-worker.ts`, `host/src/kernel-entry-gate.ts` and
 ## Request path
 
 libc marshals the request into the process's own channel exactly as for the
-channel path and calls its `kandelo.syscall-submit.v1` import. For a syscall
+channel path and calls its `kandelo.syscall-submit.v2` import. For a syscall
 the in-thread kernel may run, the host's submit module calls the
 `kernel_direct_syscall` export of the Worker's kernel instance:
 
@@ -48,7 +48,7 @@ a channel call.
 
 Programs do not choose between the in-thread kernel and the channel. libc
 writes the request into the channel and calls one import,
-`kandelo.syscall-submit.v1` ([program extensions](program-extensions.md)).
+`kandelo.syscall-submit.v2` ([program extensions](program-extensions.md)).
 When it returns, the result is in the channel, whichever way it got there.
 
 The host supplies that import from the syscall submit module
@@ -171,8 +171,9 @@ descriptor, sleeps in the kernel rather than falling back:
    state; signals are rare enough that this is cheaper than finding the
    target's sleepers.
 4. The sleeper takes the lock again and replays the request with its retry
-   token. A pending signal returns `EINTR`, and libc runs the handler and
-   applies `SA_RESTART` as after a channel `EINTR`. A cancellation request
+   token. A pending signal returns `EINTR`, and libc runs the handler, whose
+   `rt_sigreturn` lets the kernel apply `SA_RESTART` as after a channel
+   `EINTR`. A cancellation request
    with wake authority does the same. A process that stopped or gained a
    shared mapping while asleep goes back to the channel path; nothing was
    transferred yet.
@@ -240,8 +241,8 @@ memory grew from 10.1 to 12.3 MiB.
 ## Host side
 
 The host uses the direct path only when the kernel has the `direct-entry`
-exports and the program imports `kandelo.syscall-submit.v1`, which every
-program linked with the current SDK does. On Node,
+exports and the program imports `kandelo.syscall-submit.v1` or `.v2`; every
+program linked with the current SDK imports version 2. On Node,
 `KANDELO_DIRECT_SYSCALLS=0` turns the path off. While the kernel Worker's
 syscall log (`enableSyscallLog`, `KERNEL_SYSCALL_LOG` on Node, or
 `syscallLogPtrWidth: 4`) covers wasm32 processes, no Worker attaches, so the

@@ -218,7 +218,61 @@ func checkShutdown() {
 const (
 	sysClose  = 2
 	sysGetpid = 28
+	sysGettid = 202
+	sysTkill  = 204
 )
+
+// checkSignalRestart interrupts a thread blocked in read(2) with a caught
+// signal. The runtime installs its handlers with SA_RESTART, as on other
+// Unix systems, so the read continues and returns the data written after
+// the handler ran instead of EINTR.
+func checkSignalRestart() {
+	caught := make(chan os.Signal, 1)
+	signal.Notify(caught, syscall.SIGUSR1)
+	defer signal.Stop(caught)
+	var pipe [2]int
+	must(syscall.Pipe(pipe[:]))
+	defer syscall.Close(pipe[0])
+	defer syscall.Close(pipe[1])
+
+	reader := make(chan uintptr, 1)
+	result := make(chan error, 1)
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		tid, _, _ := syscall.RawSyscall(sysGettid, 0, 0, 0)
+		reader <- tid
+		buf := make([]byte, len(payload))
+		n, err := syscall.Read(pipe[0], buf)
+		if err == nil && string(buf[:n]) != payload {
+			err = fmt.Errorf("read %q", buf[:n])
+		}
+		result <- err
+	}()
+	tid := <-reader
+	// Give the reader time to block in the kernel before interrupting it.
+	time.Sleep(200 * time.Millisecond)
+	if _, _, errno := syscall.RawSyscall(sysTkill, tid, uintptr(syscall.SIGUSR1), 0); errno != 0 {
+		panic(fmt.Sprintf("tkill(%d, SIGUSR1): %v", tid, errno))
+	}
+	select {
+	case <-caught:
+	case err := <-result:
+		panic(fmt.Sprintf("read ended before the handler ran: %v", err))
+	case <-time.After(5 * time.Second):
+		panic("timed out waiting for SIGUSR1")
+	}
+	_, err := syscall.Write(pipe[1], []byte(payload))
+	must(err)
+	select {
+	case err := <-result:
+		if err != nil {
+			panic(fmt.Sprintf("read interrupted by an SA_RESTART handler: %v", err))
+		}
+	case <-time.After(5 * time.Second):
+		panic("timed out waiting for the restarted read")
+	}
+}
 
 func checkSyscalls() {
 	r1, _, errno := syscall.Syscall(sysGetpid, 0, 0, 0)
@@ -331,6 +385,8 @@ func main() {
 	fmt.Println("Go exec OK")
 	checkSyscalls()
 	fmt.Println("Go syscall package OK")
+	checkSignalRestart()
+	fmt.Println("Go SA_RESTART OK")
 	checkSystemRoots()
 	fmt.Println("Go system certificate roots OK")
 	checkShutdown()

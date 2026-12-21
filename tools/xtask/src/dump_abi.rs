@@ -1236,7 +1236,9 @@ fn render_c_channel_contract() -> String {
 /// Go tree by `kandelo_go_patch_sources` (scripts/kandelo-go-bootstrap.sh).
 const GO_CHANNEL_FILE: &str = "sdk/go/generated/src/runtime/zchannel_kandelo.go";
 
-/// The channel offsets and status values the Go runtime reads and writes.
+/// The channel offsets and status values the Go runtime reads and writes, and
+/// the rt_sigreturn values and sigaction flag its signal code passes the
+/// kernel.
 /// WHY committed rather than generated during the Go build: the Go recipes
 /// hash their declared input files, so a committed copy re-keys go-toolchain
 /// and skopeo only when these values change, where generating it in the
@@ -1244,6 +1246,7 @@ const GO_CHANNEL_FILE: &str = "sdk/go/generated/src/runtime/zchannel_kandelo.go"
 /// copy current.
 fn render_go_channel_constants() -> String {
     use shared::channel;
+    use shared::program_extensions::syscall_submit_v2 as submit2;
     use std::fmt::Write as _;
 
     let args = format!("{} * i64 arguments", channel::ARGS_COUNT);
@@ -1292,7 +1295,27 @@ fn render_go_channel_constants() -> String {
     for (name, status) in statuses {
         writeln!(out, "\t{name:<name_width$} uint32 = {}", status as u32).unwrap();
     }
-    out.push_str(")\n");
+    out.push_str(
+        ")\n\n// rt_sigreturn's first argument and its restart result under\n\
+         // kandelo.syscall-submit.v2 (crates/program-abi/src/program_extensions.rs,\n\
+         // mod syscall_submit_v2, in the Kandelo repository).\nconst (\n",
+    );
+    let sigreturn = [
+        ("sigreturnReturned", submit2::SIGRETURN_RETURNED),
+        ("sigreturnAbandoned", submit2::SIGRETURN_ABANDONED),
+        ("sigreturnInterrupted", submit2::SIGRETURN_INTERRUPTED),
+        ("sigreturnRestart", submit2::SIGRETURN_RESTART),
+    ];
+    let name_width = sigreturn.iter().map(|row| row.0.len()).max().unwrap_or(0);
+    for (name, value) in sigreturn {
+        writeln!(out, "\t{name:<name_width$} = {value}").unwrap();
+    }
+    writeln!(
+        out,
+        ")\n\n// sigaction flag (crates/shared/src/lib.rs, mod signal).\nconst _SA_RESTART = {:#x}",
+        shared::signal::SA_RESTART
+    )
+    .unwrap();
     out
 }
 

@@ -71,6 +71,10 @@ case "$check" in
                             --features direct-entry,lock-order ;;
                     kandelo|host-native|kandelo-glsl|kandelo-program-policy|xtask)
                         cargo check --locked --package "$crate" --target "$target" ;;
+                    # The syscall submit module is a binary with no library
+                    # or tests; the kernel build compiles it for wasm32.
+                    kandelo-syscall-submit)
+                        cargo check --locked --package "$crate" --target "$target" ;;
                     *)
                         cargo test --locked --package "$crate" --target "$target" --lib ;;
                 esac
