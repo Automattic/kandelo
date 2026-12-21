@@ -92,7 +92,7 @@ with and always use the channel.
 | `pread`, `pwrite` | the descriptor is such a tmpfs file |
 | `fstat`, `lseek` | the descriptor is such a tmpfs file, or a rootfs file in a kernel-owned namespace |
 | `close` | the descriptor is such a tmpfs file, a kernel pipe, or a rootfs file in a kernel-owned namespace |
-| `futex` | `FUTEX_WAIT`, `FUTEX_WAKE`, `FUTEX_WAIT_BITSET` or `FUTEX_WAKE_BITSET`; requeue and wake-op use the channel |
+| `futex` | `FUTEX_WAIT`, `FUTEX_WAKE`, `FUTEX_REQUEUE`, `FUTEX_CMP_REQUEUE`, `FUTEX_WAIT_BITSET` or `FUTEX_WAKE_BITSET`; wake-op, and a requeue whose second address the channel's host would reject, use the channel |
 
 A call from a thread of a process image that `exec` replaced always falls
 back: the channel path answers it with the exec retirement marker, which ends
@@ -217,6 +217,15 @@ until the host's retirement limit and then be terminated. When a signal
 killed the process, the woken sleeper instead sees the pending signal, its
 call reports the exit (`DIRECT_EXITED`, below), and the thread waits on its
 idle channel.
+
+A requeue runs directly as well. musl's condition variables issue one for
+every waiter a broadcast wakes after the first, moving it from its
+predecessor's barrier onto the mutex. A requeue only changes which word a
+park answers to (`WaitQueue::retarget`), so it moves direct and channel parks
+alike, and whichever path later wakes the new word ends both kinds as a wake
+on the old word would. The channel's host checks a requeue's second address
+before the kernel sees it, so a requeue whose second address that check would
+reject stays on the channel and fails as it always has.
 
 ## Exits and the doorbell
 
