@@ -137,9 +137,11 @@ Kandelo selects the ordinary POSIX `F_DUPFD_CLOEXEC` implementation for
 `BorrowedFd::try_clone_to_owned`, `OwnedFd::try_clone` and `File::try_clone`.
 The upstream architecture-only wasm32 fallback otherwise returns Unsupported
 even though Kandelo implements descriptor duplication. Non-Kandelo wasm32
-targets retain that fallback. The patch participates in the sysroot input
+targets retain that fallback. `StdioExt::set_fd`, `take_fd` and `replace_fd`
+use `dup2` the same way. The patch participates in the sysroot input
 digest and package cache identity. `std-boundaries` exercises descriptor
-lifetimes, shared offsets and positioned I/O through the ordinary SDK.
+lifetimes, shared offsets, positioned I/O and stdout redirection through
+the ordinary SDK.
 
 `std::process::Command` starts children with Kandelo's `posix_spawn`, which
 creates them without fork. Upstream std only does that on a fixed list of

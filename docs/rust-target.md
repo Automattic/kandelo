@@ -30,6 +30,8 @@ Verified on the kernel (see `programs/rust/*`):
 | time | `std::time::Instant`, `SystemTime` | monotonic + realtime |
 | collections/rand | `HashMap` | getrandom-seeded SipHash |
 | threads | `std::thread`, `Mutex`, `Arc` | pthread→clone, futex, TLS |
+| CPU count | `std::thread::available_parallelism` | `sysconf(_SC_NPROCESSORS_ONLN)`, the host's processor count |
+| fd duplication | `OwnedFd::try_clone`, `StdioExt::set_fd` | `F_DUPFD_CLOEXEC`, `dup2` |
 | networking | `std::net` TCP | loopback + Node external TCP |
 | processes | `std::process::Command` | fork+exec (see below) |
 
