@@ -10,6 +10,10 @@
  *   and act on the cancellation (PTHREAD_CANCELED);
  * - two threads hand a token back and forth 200 times under a mutex and a
  *   condition variable, so every handoff waits on and wakes a futex;
+ * - four threads wait on one condition variable and are woken by a
+ *   broadcast, 50 times; musl requeues every woken waiter but the first from
+ *   its predecessor's barrier onto the mutex (FUTEX_REQUEUE), so the
+ *   requeues run directly too;
  * - a condition-variable wait with a 100 ms deadline times out;
  * - a thread blocked in pthread_cond_wait is cancelled.
  *
@@ -70,6 +74,28 @@ static void *handoff(void *arg)
         if (pthread_cond_broadcast(&turn_changed)) return (void *)8;
         if (pthread_mutex_unlock(&lock)) return (void *)9;
     }
+    return NULL;
+}
+
+#define GATHERED 4
+#define BROADCASTS 50
+static pthread_cond_t gathered = PTHREAD_COND_INITIALIZER, go = PTHREAD_COND_INITIALIZER;
+static int waiting, generation, woken;
+
+/* Wait for each broadcast with the other gathered threads. */
+static void *gather(void *arg)
+{
+    (void)arg;
+    if (pthread_mutex_lock(&lock)) return (void *)31;
+    for (int seen = 0; seen < BROADCASTS; ) {
+        waiting++;
+        if (pthread_cond_signal(&gathered)) return (void *)32;
+        while (generation == seen)
+            if (pthread_cond_wait(&go, &lock)) return (void *)33;
+        seen = generation;
+        woken++;
+    }
+    if (pthread_mutex_unlock(&lock)) return (void *)34;
     return NULL;
 }
 
@@ -147,6 +173,23 @@ int main(void)
         if (pthread_create(&sides[i], NULL, handoff, (void *)(intptr_t)i)) return 22;
     for (int i = 0; i < 2; i++)
         if (pthread_join(sides[i], &result) || result != NULL) return 23;
+
+    /* Wake all the gathered waiters at once, once they all wait. */
+    pthread_t gatherers[GATHERED];
+    for (int i = 0; i < GATHERED; i++)
+        if (pthread_create(&gatherers[i], NULL, gather, NULL)) return 35;
+    if (pthread_mutex_lock(&lock)) return 36;
+    for (int i = 1; i <= BROADCASTS; i++) {
+        while (waiting != GATHERED)
+            if (pthread_cond_wait(&gathered, &lock)) return 37;
+        waiting = 0;
+        generation = i;
+        if (pthread_cond_broadcast(&go)) return 38;
+    }
+    if (pthread_mutex_unlock(&lock)) return 39;
+    for (int i = 0; i < GATHERED; i++)
+        if (pthread_join(gatherers[i], &result) || result != NULL) return 40;
+    if (woken != GATHERED * BROADCASTS) return 41;
 
     /* A timed wait that nobody signals ends with ETIMEDOUT, on time. */
     struct timespec deadline;

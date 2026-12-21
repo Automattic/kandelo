@@ -701,20 +701,49 @@ fn direct_syscall(nr: u32) -> bool {
     wasm_posix_shared::direct_entry::offered(nr)
 }
 
+const FUTEX_REQUEUE: u32 = 3;
+const FUTEX_CMP_REQUEUE: u32 = 4;
+const FUTEX_PRIVATE_FLAG: u32 = 128;
+const FUTEX_CLOCK_REALTIME: u32 = 256;
+
+/// A futex operation's command, without its private or clock flag.
+fn futex_command(op: u32) -> u32 {
+    op & !(FUTEX_PRIVATE_FLAG | FUTEX_CLOCK_REALTIME)
+}
+
 /// Whether futex `op` runs directly: `FUTEX_WAIT`, `FUTEX_WAKE`,
-/// `FUTEX_WAIT_BITSET` or `FUTEX_WAKE_BITSET`, with any private or clock
-/// flag. Requeue and wake-op stay on the channel.
+/// `FUTEX_REQUEUE`, `FUTEX_CMP_REQUEUE`, `FUTEX_WAIT_BITSET` or
+/// `FUTEX_WAKE_BITSET`, with any private or clock flag. Wake-op stays on the
+/// channel; musl never issues it.
+///
+/// A requeue needs nothing a wake does not: both paths park futex waiters in
+/// the same `wait_park` queue, a requeue only changes which word a parked
+/// waiter answers to, and the wake that later ends it stores a direct
+/// sleeper's result and wakes its thread whichever word it was parked on.
 fn futex_direct(op: u32) -> bool {
     const FUTEX_WAIT: u32 = 0;
     const FUTEX_WAKE: u32 = 1;
     const FUTEX_WAIT_BITSET: u32 = 9;
     const FUTEX_WAKE_BITSET: u32 = 10;
-    const FUTEX_PRIVATE_FLAG: u32 = 128;
-    const FUTEX_CLOCK_REALTIME: u32 = 256;
     matches!(
-        op & !(FUTEX_PRIVATE_FLAG | FUTEX_CLOCK_REALTIME),
-        FUTEX_WAIT | FUTEX_WAKE | FUTEX_WAIT_BITSET | FUTEX_WAKE_BITSET
+        futex_command(op),
+        FUTEX_WAIT | FUTEX_WAKE | FUTEX_REQUEUE | FUTEX_CMP_REQUEUE | FUTEX_WAIT_BITSET | FUTEX_WAKE_BITSET
     )
+}
+
+/// Whether a requeue's second word, `raw` (slot 4), is an address a caller of
+/// `pointer_width` can pass. The channel's host checks this slot before the
+/// kernel sees it (`kernel-worker.ts`, `#checkProcessPointerArgument`): a
+/// wasm32 value must be zero- or sign-extended from 32 bits, and any value
+/// must be a safe JavaScript integer. A value that fails is left to the
+/// channel, so it fails exactly as it always has.
+fn futex_target_canonical(raw: i64, pointer_width: u8) -> bool {
+    const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+    let bits = raw as u64;
+    match pointer_width {
+        4 => bits == u64::from(raw as u32) || raw == i64::from(raw as i32),
+        _ => bits <= MAX_SAFE_INTEGER,
+    }
 }
 
 /// What a descriptor refers to, for eligibility.
@@ -797,8 +826,14 @@ fn eligible(nr: u32, args: &[i64; 6], pid: u32, tid: u32, image: u64) -> Option<
         },
         SYS_PREAD | SYS_PWRITE => (fd_kind(proc, args[0] as i32) == FdKind::KernelFile).then_some(true),
         // A wake completes kernel-owned parks; a wait parks in `wait_park`
-        // like the channel's, and its thread sleeps on its wake word.
-        SYS_FUTEX => futex_direct(args[1] as u32).then_some(false),
+        // like the channel's, and its thread sleeps on its wake word. A
+        // requeue moves parks of either kind to its second word.
+        SYS_FUTEX => {
+            let op = args[1] as u32;
+            let requeue = matches!(futex_command(op), FUTEX_REQUEUE | FUTEX_CMP_REQUEUE);
+            (futex_direct(op) && (!requeue || futex_target_canonical(args[4], proc.pointer_width)))
+                .then_some(false)
+        }
         // A rootfs file's size and metadata come from the image only when the
         // namespace is kernel-owned; with a persistent overlay or a KIFS root
         // they are read through the kernel Worker's overlay storage.

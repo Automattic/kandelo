@@ -1514,6 +1514,31 @@ mod tests {
     }
 
     #[test]
+    fn a_requeued_direct_park_answers_to_its_new_word() {
+        // musl's condition variables requeue a woken waiter from its
+        // predecessor's barrier onto the mutex. The in-thread kernel runs
+        // that requeue, so a direct sleeper and a channel waiter can move
+        // together, and whichever path wakes the new word ends both.
+        let mut parks = Parks::new();
+        let direct = futex(&mut parks, 1, 2, 0x10, None);
+        let channel = futex(&mut parks, 1, 3, 0x10, None);
+        let stays = futex(&mut parks, 1, 4, 0x10, None);
+        parks.claim_direct(direct);
+        assert_eq!(parks.futex_requeue(1, 0x10, 0x20, 2), 2, "the two oldest move");
+        assert_eq!(parks.futex_wake(1, 0x10, usize::MAX, ANY), 1, "only the third is left on the old word");
+        assert_eq!(parks.take_direct(direct), None, "a requeue wakes nobody");
+        let done = parks.take_completions();
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].generation, stays);
+        assert_eq!(parks.futex_wake(1, 0x20, usize::MAX, ANY), 2);
+        assert_eq!(parks.take_direct(direct), Some((0, 0)));
+        let done = parks.take_completions();
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].generation, channel);
+        assert!(parks.is_empty());
+    }
+
+    #[test]
     fn a_direct_park_with_a_deadline_asks_for_the_timer() {
         let mut parks = Parks::new();
         let waiter = futex(&mut parks, 1, 2, 0x10, Some(50 * MS));
