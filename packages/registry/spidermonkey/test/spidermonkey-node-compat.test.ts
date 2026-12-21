@@ -868,6 +868,32 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     }
   }, DEFAULT_TEST_TIMEOUT);
 
+  // An import() with no active script or module, such as an indirect eval
+  // run as a promise job, has the realm as its referrer. Node's upstream
+  // tests check both outcomes: the main context has no loader for it,
+  // https://github.com/nodejs/node/blob/v26.13.0/test/es-module/test-esm-dynamic-import.js#L73-L79
+  // and a context created with USE_MAIN_CONTEXT_DEFAULT_LOADER uses the
+  // default loader.
+  // https://github.com/nodejs/node/blob/v26.13.0/test/es-module/test-vm-main-context-default-loader-eval.js
+  it("routes referrer-less dynamic imports through Node's import callback", async () => {
+    const result = await runNode(
+      [
+        "const vm = require('node:vm')",
+        "const report = (label) => [(ns) => console.log(label, typeof ns.readFileSync), (e) => console.log(label, e.code)]",
+        "const main = Promise.resolve('import(\"node:fs\")').then(eval).then(...report('main'))",
+        "const ctx = vm.createContext({}, { importModuleDynamically: vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER })",
+        "const script = new vm.Script('Promise.resolve(\"import(\\'node:fs\\')\").then(eval)')",
+        "main.then(() => script.runInContext(ctx)).then(...report('context'))",
+      ].join("\n"),
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.trim().split("\n")).toEqual([
+      "main ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING",
+      "context function",
+    ]);
+  }, DEFAULT_TEST_TIMEOUT);
+
   it("shares guest memory with a Node worker and waits for termination", async () => {
     const result = await runNode(
       `
