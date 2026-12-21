@@ -19,16 +19,16 @@
   },
   "devDependencies": {
     "@babel/parser": "^7.29.9",
-    "@playwright/test": "^1.63.0",
+    "@playwright/test": "^1.66.0",
     "esbuild": "^0.28.2",
     "playwright": "^1.59.1",
-    "tsx": "^4.23.15",
+    "tsx": "^4.23.16",
     "vitepress": "^1.6.4"
   },
   "dependencies": {
-    "@noble/hashes": "2.4.0",
-    "fflate": "^0.8.3",
+    "@noble/hashes": "2.5.0",
+    "fflate": "^0.8.4",
     "fzstd": "^0.1.1",
-    "vite": "^8.3.1"
+    "vite": "^8.4.3"
   }
 }

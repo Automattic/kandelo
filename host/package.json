@@ -124,20 +124,20 @@
     "prepack": "npm run build && bash ../scripts/prepare-host-package.sh"
   },
   "devDependencies": {
-    "@playwright/test": "^1.62.1",
-    "@types/node": "^26.3.0",
+    "@playwright/test": "^1.66.0",
+    "@types/node": "^26.6.12",
     "@typescript/native": "npm:typescript@^7.0.2",
     "esbuild": "^0.28.2",
     "tsup": "^8.0.0",
-    "tsx": "^4.23.12",
+    "tsx": "^4.23.16",
     "typedoc": "^0.28.20",
     "typescript": "npm:@typescript/typescript6@^6.0.2",
-    "vite": "^8.3.2",
-    "vitest": "^5.0.3"
+    "vite": "^8.4.3",
+    "vitest": "^5.1.2"
   },
   "dependencies": {
-    "@noble/hashes": "2.4.0",
-    "fflate": "^0.8.3",
+    "@noble/hashes": "2.5.0",
+    "fflate": "^0.8.4",
     "fzstd": "^0.1.1"
   }
 }
