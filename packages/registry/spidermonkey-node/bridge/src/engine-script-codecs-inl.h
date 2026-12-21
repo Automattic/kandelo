@@ -311,13 +311,7 @@ Location NativeSourceLocation(JSObject* record,int offset){
   CHECK_LE(size_t(offset),JS_GetStringLength(text));
   JS::AutoStableStringChars chars(frame.cx);CHECK(chars.initTwoByte(frame.cx,text));
   int64_t line=ScriptInfoFor(record).line,column=ScriptInfoFor(record).column;
-  for(int index=0;index<offset;++index){
-    const char16_t unit=chars.twoByteChars()[index];
-    if(unit=='\r'||unit=='\n'||unit==0x2028||unit==0x2029){
-      if(unit=='\r'&&index+1<offset&&chars.twoByteChars()[index+1]=='\n')++index;
-      ++line;column=0;
-    }else ++column;
-  }
+  kandelo::node::AdvanceSourceCoordinates(chars.twoByteChars(),size_t(offset),&line,&column,int64_t{0});
   return {kandelo::node::NativeSourceApiCoordinate(line),kandelo::node::NativeSourceApiCoordinate(column)};
 }
 bool EvaluateNativeSynthetic(JSContext* cx,JS::HandleObject module,JS::HandleValue privateValue){

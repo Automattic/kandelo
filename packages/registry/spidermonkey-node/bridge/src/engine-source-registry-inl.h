@@ -20,23 +20,29 @@ namespace {
 NativeSourceOrigin ReadNativeSourceOrigin(JSScript* script);
 }
 struct NativeSourceRecord;
+// A source and the start offset of one function in it. Functions in one
+// source share its origin but have their own enclosing position.
+using NativeSourceKey=std::pair<uintptr_t,uint32_t>;
 struct NativeSourceRegistry {
-  // Non-owning native identities. Each record erases itself before releasing
+  // Non-owning native identities. Each record erases its key before releasing
   // its source; a record's immutable source reference prevents address reuse.
-  std::map<js::ScriptSource*,NativeSourceRecord*> records;
+  std::map<NativeSourceKey,NativeSourceRecord*> records;
   ~NativeSourceRegistry(){CHECK(records.empty());}
 };
 struct NativeSourceRecord final:js::NativeFrameMetadata {
   uint32_t references=0;
   std::shared_ptr<NativeSourceRegistry> registry;
   RefPtr<js::ScriptSource> source;
+  const NativeSourceKey key;
   const NativeSourceOrigin origin;
+  // Computed on first use and shared by every frame of this function.
+  mozilla::Maybe<NativeSourcePosition> enclosingPosition;
   NativeSourceRecord(std::shared_ptr<NativeSourceRegistry> owner,
-      js::ScriptSource* input,NativeSourceOrigin sourceOrigin)
-      :registry(std::move(owner)),source(input),origin(sourceOrigin){}
+      js::ScriptSource* input,NativeSourceKey sourceKey,NativeSourceOrigin sourceOrigin)
+      :registry(std::move(owner)),source(input),key(sourceKey),origin(sourceOrigin){}
   void AddRef() override {CHECK_NE(references,UINT32_MAX);++references;}
   void Release() override {CHECK(references);if(!--references)delete this;}
-  ~NativeSourceRecord() override {CHECK_EQ(registry->records.erase(source.get()),size_t(1));}
+  ~NativeSourceRecord() override {CHECK_EQ(registry->records.erase(key),size_t(1));}
 };
 namespace {
 bool CaptureNativeFrameMetadata(JSContext* cx,JSScript* script,
@@ -47,13 +53,19 @@ bool CaptureNativeFrameMetadata(JSContext* cx,JSScript* script,
     if(!state->sourceRegistry)state->sourceRegistry=std::make_shared<NativeSourceRegistry>();
     auto& registry=*state->sourceRegistry;
     auto* source=script->scriptSource();
-    auto found=registry.records.find(source);
+    // V8 places an explicit class constructor at its `constructor` member;
+    // every other function starts where its source text does.
+    const auto extent=script->extent();
+    const auto member=extent.explicitConstructorMemberOffset;
+    const NativeSourceKey key{reinterpret_cast<uintptr_t>(source),
+        member==js::SourceExtent::NoExplicitConstructorMember?extent.toStringStart:member};
+    auto found=registry.records.find(key);
     NativeSourceRecord* record;
     if(found!=registry.records.end())record=found->second;
     else {
-      auto [position,inserted]=registry.records.emplace(source,nullptr);CHECK(inserted);
+      auto [position,inserted]=registry.records.emplace(key,nullptr);CHECK(inserted);
       try {
-        record=new NativeSourceRecord(state->sourceRegistry,source,
+        record=new NativeSourceRecord(state->sourceRegistry,source,key,
             ReadNativeSourceOrigin(script));
         position->second=record;
       }catch(...){registry.records.erase(position);throw;}
