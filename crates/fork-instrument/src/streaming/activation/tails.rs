@@ -11,7 +11,7 @@ use wasmparser::Operator;
 #[derive(Clone, Copy, Debug)]
 pub struct TailLimits {
     pub metadata_bytes: usize,
-    pub work: usize,
+    pub work: crate::limits::Work,
 }
 impl Default for TailLimits {
     fn default() -> Self {
@@ -127,7 +127,7 @@ impl TailTransferPlan {
         let mut transports = BTreeMap::new();
         for &point in sites {
             remaining_work = remaining_work
-                .checked_sub(1 + body.instructions.len().ilog2() as usize)
+                .checked_sub(crate::limits::units(1 + body.instructions.len().ilog2() as usize))
                 .context("tail planning exceeds work budget")?;
             let index = body
                 .instructions
@@ -186,7 +186,7 @@ impl TailTransferPlan {
                 "tail signature exceeds metadata budget"
             );
             remaining_work = remaining_work
-                .checked_sub(values)
+                .checked_sub(crate::limits::units(values))
                 .context("tail planning exceeds work budget")?;
             let parameters = signature
                 .params()

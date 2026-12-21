@@ -5,7 +5,7 @@ use wasm_encoder::{BlockType, Instruction};
 struct Body {
     function: Function,
     limit: usize,
-    work: usize,
+    work: crate::limits::Work,
 }
 impl Body {
     fn emit<'a>(&mut self, instructions: impl IntoIterator<Item = Instruction<'a>>) -> Result<()> {

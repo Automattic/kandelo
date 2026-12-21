@@ -16,7 +16,7 @@ pub struct ReferenceLimits {
     pub state_words: usize,
     pub edges: usize,
     /// Node visits plus state words merged during both fixed points.
-    pub work: usize,
+    pub work: crate::limits::Work,
     /// Reference values plus landing records retained in the result.
     pub landing_values: usize,
 }
@@ -403,7 +403,8 @@ fn set(bits: &mut [u64], slot: usize, value: bool) {
         bits[slot / 64] &= !(1 << (slot % 64));
     }
 }
-fn spend(work: &mut usize, cost: usize) -> Result<()> {
+fn spend(work: &mut crate::limits::Work, cost: usize) -> Result<()> {
+    let cost = crate::limits::units(cost);
     ensure!(cost <= *work, "reference analysis exceeds work budget");
     *work -= cost;
     Ok(())
@@ -415,7 +416,7 @@ fn liveness(
     slots: &BTreeMap<u32, usize>,
     words: usize,
     cells: usize,
-    work: &mut usize,
+    work: &mut crate::limits::Work,
 ) -> Result<Vec<u64>> {
     let mut live = vec![0; cells];
     let mut queue: VecDeque<_> = (0..body.instructions.len()).rev().collect();
@@ -480,7 +481,7 @@ fn nullability(
     params: usize,
     words: usize,
     cells: usize,
-    work: &mut usize,
+    work: &mut crate::limits::Work,
 ) -> Result<(Vec<u64>, Vec<bool>)> {
     let mut null = vec![0; cells];
     let mut reached = vec![false; cfg.next.len()];

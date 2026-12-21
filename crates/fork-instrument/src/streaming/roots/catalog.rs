@@ -36,7 +36,10 @@ pub(super) fn globals(
         count <= limits.metadata_bytes / 256,
         "global roots exceed metadata budget"
     );
-    ensure!(count <= limits.work, "global roots exceed work budget");
+    ensure!(
+        crate::limits::units(count) <= limits.work,
+        "global roots exceed work budget"
+    );
     let kinds = FrozenReferenceKinds::new(scan, map, limits.metadata_bytes)?;
     let mut imported = BTreeMap::new();
     let mut imported_index = 0u32;

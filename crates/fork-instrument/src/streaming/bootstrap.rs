@@ -15,7 +15,7 @@ mod tests;
 #[derive(Clone, Copy, Debug)]
 pub struct BootstrapLimits {
     pub metadata_bytes: usize,
-    pub work: usize,
+    pub work: crate::limits::Work,
 }
 impl Default for BootstrapLimits {
     fn default() -> Self {
@@ -307,19 +307,19 @@ fn charge(metadata: &mut usize, bytes: usize) -> Result<()> {
 }
 fn charge_offset(
     metadata: &mut usize,
-    work: &mut usize,
+    work: &mut crate::limits::Work,
     expr: &wasmparser::ConstExpr<'_>,
 ) -> Result<()> {
     let bytes = expr.get_binary_reader().bytes_remaining();
     *work = work
-        .checked_sub(bytes)
+        .checked_sub(crate::limits::units(bytes))
         .context("bootstrap offset exceeds work budget")?;
     let size = bytes
         .checked_add(128)
         .context("bootstrap offset metadata overflow")?;
     charge(metadata, size)
 }
-fn step(work: &mut usize) -> Result<()> {
+fn step(work: &mut crate::limits::Work) -> Result<()> {
     *work = work
         .checked_sub(1)
         .context("bootstrap exceeds work budget")?;

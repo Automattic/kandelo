@@ -33,7 +33,7 @@ pub fn evaluate(
         "sink interpretation requires the original source function"
     );
     ensure!(
-        body.instructions.len() <= limits.work,
+        crate::limits::units(body.instructions.len()) <= limits.work,
         "sink interpretation exceeds work budget for function {} ({} instructions, limit {})",
         body.function,
         body.instructions.len(),
@@ -91,7 +91,7 @@ pub fn evaluate(
     if unsupported_handlers {
         return Ok(Evaluation {
             unsupported: true,
-            work_steps: body.instructions.len(),
+            work_steps: crate::limits::units(body.instructions.len()),
             ..Default::default()
         });
     }
@@ -207,7 +207,7 @@ pub fn evaluate(
         options,
         limits,
         // The instruction-count check above establishes this subtraction.
-        work: limits.work - body.instructions.len(),
+        work: limits.work - crate::limits::units(body.instructions.len()),
         labels: Vec::new(),
         legacy_entries: BTreeMap::new(),
         handlers: Vec::new(),
@@ -258,7 +258,7 @@ struct Walk<'a, 'b, E> {
     environment: &'b mut E,
     options: Options<'b>,
     limits: Limits,
-    work: usize,
+    work: crate::limits::Work,
     // Original region IDs increase along the active nesting path. Keep only
     // that path, without allocating a tree node for every entered label.
     labels: Vec<(RegionId, Option<State>)>,
@@ -336,7 +336,7 @@ fn take_state(state: &mut State) -> State {
 
 impl<E: Environment> Walk<'_, '_, E> {
     fn charge(&mut self, n: usize) -> Result<()> {
-        self.work = self.work.checked_sub(n).with_context(|| {
+        self.work = self.work.checked_sub(crate::limits::units(n)).with_context(|| {
             format!(
                 "sink interpretation exceeds work budget for function {} \
                  (requested {}, remaining {}, limit {})",

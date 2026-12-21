@@ -19,7 +19,7 @@ use roots::imports::RecordHost;
 #[derive(Clone, Copy, Debug)]
 pub struct TableStateLimits {
     pub metadata_bytes: usize,
-    pub work: usize,
+    pub work: crate::limits::Work,
 }
 impl Default for TableStateLimits {
     fn default() -> Self {

@@ -31,7 +31,7 @@ pub struct DispatchEnvironment {
 pub struct DispatchLimits {
     pub output_bytes: usize,
     pub metadata_bytes: usize,
-    pub work: usize,
+    pub work: crate::limits::Work,
 }
 impl Default for DispatchLimits {
     fn default() -> Self {
@@ -178,7 +178,7 @@ struct Emitter<'a, 'b, T> {
     next_label: usize,
     sequence_by_region: Vec<Vec<SequenceId>>,
     source_wrappers: Vec<usize>,
-    work: usize,
+    work: crate::limits::Work,
     queued_bytes: usize,
     split_loop: Option<RegionId>,
     in_ordinary_loop: bool,
@@ -286,7 +286,7 @@ where
     fn step(&mut self, count: usize) -> Result<()> {
         self.work = self
             .work
-            .checked_sub(count)
+            .checked_sub(crate::limits::units(count))
             .context("dispatch emission exceeds work budget")?;
         Ok(())
     }

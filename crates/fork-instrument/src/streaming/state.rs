@@ -210,7 +210,7 @@ impl StateRewrites {
         scan: &Scan<'_>,
         synchronized: BTreeSet<u32>,
         resume_table: Option<u32>,
-        helper_limit: usize,
+        helper_limit: crate::limits::Work,
     ) -> Result<Self> {
         let tables = scan.types.as_ref().table_count();
         ensure!(
@@ -225,7 +225,7 @@ impl StateRewrites {
                     if let Some(key) = Key::from_op(&reader.read()?, &synchronized, resume_table) {
                         if !key.reads() && !keys.contains(&key) {
                             ensure!(
-                                keys.len() < helper_limit,
+                                crate::limits::units(keys.len()) < helper_limit,
                                 "state rewrite exceeds helper budget"
                             );
                             keys.insert(key);

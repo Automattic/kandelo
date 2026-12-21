@@ -78,7 +78,7 @@ fn sparse_helpers_reuse_nine_locals_and_reject_limits() {
                 &input,
                 TableStateLimits {
                     metadata_bytes: 1,
-                    work: usize::MAX
+                    work: crate::limits::Work::MAX
                 }
             )
             .is_err()

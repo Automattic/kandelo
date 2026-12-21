@@ -26,7 +26,7 @@ pub struct SinkLimits {
     pub interpreter: InterpreterLimits,
     pub summaries: SummaryLimits,
     pub metadata_bytes: usize,
-    pub work: usize,
+    pub work: crate::limits::Work,
     pub evaluations_per_function: usize,
 }
 
@@ -154,7 +154,7 @@ struct Planner<'p, 's, 'a> {
     plan: &'p PolicyPlan<'p, 's, 'a>,
     engine: FrozenSinkInterpreter<'p, 's, 'a>,
     limits: SinkLimits,
-    work: usize,
+    work: crate::limits::Work,
     evaluations: usize,
     max_evaluations: usize,
     seed: u32,
@@ -175,7 +175,7 @@ impl<'a> Planner<'_, '_, 'a> {
             function as usize
         }
     }
-    fn remaining(&mut self) -> Result<usize> {
+    fn remaining(&mut self) -> Result<crate::limits::Work> {
         ensure!(
             self.evaluations < self.max_evaluations,
             "native sink plan exceeds evaluation budget"

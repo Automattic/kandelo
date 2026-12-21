@@ -14,7 +14,7 @@ mod emit;
 #[derive(Clone, Copy, Debug)]
 pub struct CatchLimits {
     pub metadata_bytes: usize,
-    pub work: usize,
+    pub work: crate::limits::Work,
 }
 impl Default for CatchLimits {
     fn default() -> Self {
@@ -52,7 +52,7 @@ pub struct NativeCatchPlan {
     pub retained_exception: Option<LocalKey>,
     pub forwarding_exception: Option<LocalKey>,
     metadata_budget: usize,
-    work_budget: usize,
+    work_budget: crate::limits::Work,
     allocated: bool,
 }
 
@@ -71,7 +71,7 @@ impl NativeCatchPlan {
         let mut remaining = limits.metadata_bytes;
         let mut remaining_work = limits
             .work
-            .checked_sub(body.regions.len())
+            .checked_sub(crate::limits::units(body.regions.len()))
             .context("catch discovery exceeds work budget")?;
         let mut regions = BTreeMap::new();
         let mut next_selector = 1u32;
@@ -99,7 +99,7 @@ impl NativeCatchPlan {
                 }
             };
             remaining_work = remaining_work
-                .checked_sub(parameters.len().saturating_add(results.len()))
+                .checked_sub(crate::limits::units(parameters.len().saturating_add(results.len())))
                 .context("catch discovery exceeds work budget")?;
             charge(
                 &mut remaining,
@@ -132,7 +132,7 @@ impl NativeCatchPlan {
                     })
                     .unwrap_or(&[]);
                 remaining_work = remaining_work
-                    .checked_sub(1 + payload.len())
+                    .checked_sub(crate::limits::units(1 + payload.len()))
                     .context("catch discovery exceeds work budget")?;
                 charge(&mut remaining, payload.len(), 512)?;
                 let payload = payload
@@ -275,25 +275,25 @@ impl NativeCatchPlan {
         let mut remaining_work = self.work_budget;
         for region in self.regions.values_mut() {
             remaining_work = remaining_work
-                .checked_sub(
+                .checked_sub(crate::limits::units(
                     region
                         .parameters
                         .len()
                         .saturating_mul(2)
                         .saturating_add(region.results.len()),
-                )
+                ))
                 .context("catch type planning exceeds work budget")?;
             region.outer_type = Some(resolve(&region.parameters, &region.results)?);
             region.private_type = Some(resolve(&region.parameters, &[])?);
             for arm in &mut region.arms {
                 remaining_work = remaining_work
-                    .checked_sub(
+                    .checked_sub(crate::limits::units(
                         region
                             .parameters
                             .len()
                             .saturating_add(arm.payload.len())
                             .saturating_add(1),
-                    )
+                    ))
                     .context("catch type planning exceeds work budget")?;
                 let mut results = arm.payload.clone();
                 if arm.is_ref() || arm.uses_exception_recipe {

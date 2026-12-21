@@ -13,7 +13,7 @@ pub use hooks::NativeSourceHooks;
 #[derive(Clone, Copy, Debug)]
 pub struct ActivationModuleLimits {
     pub metadata_bytes: usize,
-    pub work: usize,
+    pub work: crate::limits::Work,
     pub ir: IrLimits,
     pub continuation: ContinuationLimits,
     pub tails: TailLimits,

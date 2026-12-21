@@ -175,7 +175,7 @@ fn discovery_limits_apply_before_expansion_and_charge_ancestor_walks() {
                     ..Default::default()
                 },
                 LegacyHandlerLimits {
-                    work: body.regions.len() + body.instructions.len(),
+                    work: crate::limits::units(body.regions.len() + body.instructions.len()),
                     ..Default::default()
                 },
             ] {
@@ -237,7 +237,7 @@ fn deeply_nested_handlers_share_parent_links_with_linear_metadata() {
         );
         let limits = LegacyHandlerLimits {
             metadata_bytes: (body.regions.len() + DEPTH + 1) * 128,
-            work: 16 * DEPTH,
+            work: crate::limits::units(16 * DEPTH),
         };
         assert!(LegacyHandlerPlan::discover(body, limits).is_ok());
         assert!(

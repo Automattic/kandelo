@@ -9,7 +9,7 @@ pub(super) fn reserve(
 ) -> Result<LegacyLoaderPlan> {
     let mut work = limits.work;
     let mut metadata = limits.metadata_bytes;
-    spend(&mut work, scan.functions.len())?;
+    spend_work(&mut work, scan.functions.len())?;
     let mut adapters = Vec::new();
     for (source, function) in scan.functions.iter().enumerate() {
         if !function
@@ -75,7 +75,7 @@ pub(super) fn reserve(
         return Ok(output);
     }
     for adapter in &output.adapters {
-        spend(&mut work, inputs.function_adapters.len())?;
+        spend_work(&mut work, inputs.function_adapters.len())?;
         ensure!(
             !inputs
                 .function_adapters
@@ -131,7 +131,7 @@ pub(super) fn reserve(
             helper_ordinal: first_helper + 1 + index as u32,
         });
     }
-    spend(&mut work, inputs.function_adapters.len().saturating_mul(32))?;
+    spend_work(&mut work, inputs.function_adapters.len().saturating_mul(32))?;
     inputs
         .function_adapters
         .sort_by_key(|adapter| adapter.source_function);
@@ -144,7 +144,7 @@ pub(super) fn reserve(
         &mut metadata,
     )?;
     let initializer_type = ty(scan, inputs, &[], &[], &mut work, &mut metadata)?;
-    spend(&mut work, scan.exports.len())?;
+    spend_work(&mut work, scan.exports.len())?;
     let table = scan.exports.iter().find_map(|(name, kind, index)| {
         if name == "__indirect_function_table" && *kind == wasmparser::ExternalKind::Table {
             let table = scan.types.as_ref().table_at(*index);
@@ -185,6 +185,13 @@ pub(super) fn reserve(
 pub(super) fn spend(remaining: &mut usize, cost: usize) -> Result<()> {
     *remaining = remaining
         .checked_sub(cost)
+        .context("loader plan exceeds resource budget")?;
+    Ok(())
+}
+
+pub(super) fn spend_work(remaining: &mut crate::limits::Work, cost: usize) -> Result<()> {
+    *remaining = remaining
+        .checked_sub(crate::limits::units(cost))
         .context("loader plan exceeds resource budget")?;
     Ok(())
 }

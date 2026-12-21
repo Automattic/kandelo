@@ -22,7 +22,7 @@ pub use imports::NativeExceptionImports;
 #[derive(Clone, Copy, Debug)]
 pub struct ExceptionCodecLimits {
     pub metadata_bytes: usize,
-    pub work: usize,
+    pub work: crate::limits::Work,
 }
 impl Default for ExceptionCodecLimits {
     fn default() -> Self {
@@ -140,7 +140,7 @@ impl NativeExceptionCodec {
                 .checked_sub(cost)
                 .context("exception payloads exceed metadata budget")?;
             work = work
-                .checked_sub(signature.params().len().saturating_add(1))
+                .checked_sub(crate::limits::units(signature.params().len().saturating_add(1)))
                 .context("exception layout exceeds work budget")?;
             let mut scalar_len = 0u32;
             let mut reference_count = 0u32;
