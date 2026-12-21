@@ -301,6 +301,12 @@ struct DirectPark {
     pid: u32,
     tid: u32,
     result: Option<(i32, u32)>,
+    /// The blocked-retry token of a decided request that pins its
+    /// descriptor (a blocking lock request), which the sleeper releases
+    /// before its call returns; 0 for none. A channel waiter's pin is
+    /// released through `take_released_retry_bindings` when its completion
+    /// is drained, but a direct sleeper queues no completion.
+    retry_token: i64,
 }
 
 impl Default for Parks {
@@ -346,29 +352,50 @@ impl Parks {
         };
         let deadline = park.deadline.is_some();
         let (pid, tid) = (park.pid, park.tid);
-        self.direct.insert(generation, DirectPark { pid, tid, result: None });
+        self.direct.insert(generation, DirectPark { pid, tid, result: None, retry_token: 0 });
         self.direct_deadlines_changed |= deadline;
         deadline
     }
 
     /// The result of the direct park `generation` once something ended it:
-    /// the syscall's value and completion flags. Releases the claim.
-    pub fn take_direct(&mut self, generation: u64) -> Option<(i32, u32)> {
-        let result = self.direct.get(&generation)?.result?;
+    /// the syscall's value and completion flags, and the blocked-retry token
+    /// the caller must release before the call returns (0 for none; see
+    /// `DirectPark::retry_token`). Releases the claim.
+    pub fn take_direct(&mut self, generation: u64) -> Option<(i32, u32, i64)> {
+        let park = self.direct.get(&generation)?;
+        let (value, flags) = park.result?;
+        let token = park.retry_token;
         self.direct.remove(&generation);
-        Some(result)
+        Some((value, flags, token))
     }
 
     /// The direct sleeper of `generation` ends its wait itself (a signal,
     /// a cancellation, a deadline it observed, or a fallback): drop the park
     /// without a result. A result already decided is dropped too; the caller
     /// checks [`Self::take_direct`] first.
-    pub fn withdraw_direct(&mut self, generation: u64) {
-        if let Some(park) = self.direct.remove(&generation) {
-            if park.result.is_none() {
-                self.retire_task(park.pid, park.tid);
-            }
+    ///
+    /// Returns the blocked-retry token of a dropped request that pins its
+    /// descriptor (a blocking lock request), which the caller must release:
+    /// a completion queues that release (`take_released_retry_bindings`),
+    /// but a withdrawn park is not completed. Otherwise 0.
+    pub fn withdraw_direct(&mut self, generation: u64) -> i64 {
+        let Some(park) = self.direct.remove(&generation) else { return 0 };
+        if park.result.is_some() {
+            // Decided but not taken: the decision already removed the park,
+            // and its pin is the caller's to release.
+            return park.retry_token;
         }
+        let token = self
+            .queue
+            .iter()
+            .find(|sleeper| sleeper.channel.0 == generation)
+            .and_then(|sleeper| match self.resume.get(&sleeper.id) {
+                Some(Resume::Retry(op)) if op.pins_descriptor() => Some(op.token()),
+                _ => None,
+            })
+            .unwrap_or(0);
+        self.retire_task(park.pid, park.tid);
+        token
     }
 
     /// Whether a direct park with a deadline was added since the last call.
@@ -442,7 +469,13 @@ impl Parks {
     }
 
     fn finish_with(&mut self, wakeup: Wakeup, value: i32, flags: u32, remainder: Option<Remainder>) {
+        let direct = self.direct.contains_key(&wakeup.channel.0);
+        let mut retry_token = 0;
         match self.remove_resume(wakeup.id) {
+            // A direct sleeper releases its own pin before its call returns
+            // (`take_direct`); a channel waiter's is released when its
+            // completion is drained.
+            Some(Resume::Retry(op)) if op.pins_descriptor() && direct => retry_token = op.token(),
             Some(Resume::Retry(op)) if op.pins_descriptor() => {
                 self.released_retry_bindings.push((wakeup.pid, wakeup.tid, op.token()));
             }
@@ -457,6 +490,7 @@ impl Parks {
         self.queue.release_channel(wakeup.channel);
         if let Some(park) = self.direct.get_mut(&wakeup.channel.0) {
             park.result = Some((value, flags));
+            park.retry_token = retry_token;
             #[cfg(feature = "direct-entry")]
             crate::sleepq::wake_park(wakeup.channel.0);
             return;
@@ -1506,7 +1540,7 @@ mod tests {
         assert_eq!(parks.futex_wake(1, 0x10, usize::MAX, ANY), 2);
         // The direct sleeper takes its own result; only the channel waiter's
         // completion is queued for a host.
-        assert_eq!(parks.take_direct(waiter), Some((0, 0)));
+        assert_eq!(parks.take_direct(waiter), Some((0, 0, 0)));
         assert_eq!(parks.take_direct(waiter), None, "the claim is released");
         let done = parks.take_completions();
         assert_eq!(done.len(), 1);
@@ -1531,7 +1565,7 @@ mod tests {
         assert_eq!(done.len(), 1);
         assert_eq!(done[0].generation, stays);
         assert_eq!(parks.futex_wake(1, 0x20, usize::MAX, ANY), 2);
-        assert_eq!(parks.take_direct(direct), Some((0, 0)));
+        assert_eq!(parks.take_direct(direct), Some((0, 0, 0)));
         let done = parks.take_completions();
         assert_eq!(done.len(), 1);
         assert_eq!(done[0].generation, channel);
@@ -1547,8 +1581,40 @@ mod tests {
         assert!(!parks.take_direct_deadlines_changed());
         // Its expiry is decided here, as a channel park's is.
         parks.expire(60 * MS);
-        assert_eq!(parks.take_direct(waiter), Some((-(Errno::ETIMEDOUT as i32), 0)));
+        assert_eq!(parks.take_direct(waiter), Some((-(Errno::ETIMEDOUT as i32), 0, 0)));
         assert!(parks.take_completions().is_empty());
+    }
+
+    #[test]
+    fn a_direct_sleeper_owns_the_pin_of_its_finished_lock_request() {
+        let flock_wait = |parks: &mut Parks, tid: u32, token: i64| {
+            let op = crate::wait_retry::RetryOp::Flock { fd: 3, operation: 2, token };
+            let generation = parks
+                .park(1, tid, WaitKind::AdvisoryLock, alloc::vec![op.source()], None, Resume::Retry(op))
+                .unwrap();
+            (generation, op)
+        };
+        let mut parks = Parks::new();
+        let (direct, _) = flock_wait(&mut parks, 2, 7);
+        let (channel, _) = flock_wait(&mut parks, 3, 8);
+        parks.claim_direct(direct);
+        parks.note_advisory_lock_changed_for_test();
+        for (id, _, _, op) in parks.take_dirty_retry_waiters() {
+            assert!(parks.finish_retry_waiter(id, op, 0));
+        }
+        // The direct sleeper gets its token to release before its call
+        // returns; only the channel waiter's pin waits for the drain.
+        assert_eq!(parks.take_direct(direct), Some((0, 0, 7)));
+        assert_eq!(parks.take_released_retry_bindings(), alloc::vec![(1, 3, 8)]);
+        assert_eq!(parks.take_completions()[0].generation, channel);
+
+        // A request withdrawn before anything decided it hands back its
+        // token too: no completion will release it.
+        let (withdrawn, _) = flock_wait(&mut parks, 2, 9);
+        parks.claim_direct(withdrawn);
+        assert_eq!(parks.withdraw_direct(withdrawn), 9);
+        assert!(parks.is_empty());
+        assert!(parks.take_released_retry_bindings().is_empty());
     }
 
     #[test]

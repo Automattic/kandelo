@@ -314,7 +314,7 @@ pub mod direct_entry {
 
     /// The syscall numbers the direct entry may run, before any per-call
     /// check.
-    pub const SYSCALLS: [u32; 18] = [
+    pub const SYSCALLS: [u32; 20] = [
         Syscall::Getpid as u32,
         Syscall::Getppid as u32,
         // Returns at once on either path; see docs/in-thread-kernel.md.
@@ -337,6 +337,10 @@ pub mod direct_entry {
         crate::abi::extended_syscalls::SYS_LLSEEK,
         // The kernel runs only the wake commands directly.
         crate::abi::extended_syscalls::SYS_FUTEX,
+        // Record and OFD lock commands, and flock(2), on tmpfs files in
+        // kernel memory; other fcntl commands take the channel.
+        Syscall::Fcntl as u32,
+        crate::abi::extended_syscalls::SYS_FLOCK,
     ];
 
     /// Whether `nr` is one of [`SYSCALLS`].

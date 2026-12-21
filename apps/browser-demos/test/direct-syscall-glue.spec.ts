@@ -15,11 +15,13 @@ const probe = new URL("../../../host/test/fixtures/direct-syscall-probe.c", impo
 const threadsProbe = new URL("../../../host/test/fixtures/direct-syscall-threads.c", import.meta.url);
 const cputimeProbe = new URL("../../../host/test/fixtures/direct-syscall-cputime.c", import.meta.url);
 const yieldProbe = new URL("../../../host/test/fixtures/direct-syscall-yield.c", import.meta.url);
+const locksProbe = new URL("../../../host/test/fixtures/direct-syscall-locks.c", import.meta.url);
 
 let fixture: ReturnType<typeof compileSdkFixture>;
 let threads: ReturnType<typeof compileSdkFixture>;
 let cputime: ReturnType<typeof compileSdkFixture>;
 let yields: ReturnType<typeof compileSdkFixture>;
+let locks: ReturnType<typeof compileSdkFixture>;
 test.use({ serviceWorkers: "block" });
 test.beforeAll(() => {
   test.setTimeout(600_000);
@@ -27,19 +29,21 @@ test.beforeAll(() => {
   threads = compileSdkFixture(threadsProbe, ["-pthread"]);
   cputime = compileSdkFixture(cputimeProbe, ["-pthread"]);
   yields = compileSdkFixture(yieldProbe, ["-pthread"]);
+  locks = compileSdkFixture(locksProbe, ["-pthread"]);
 });
 test.afterAll(() => {
   fixture?.cleanup();
   threads?.cleanup();
   cputime?.cleanup();
   yields?.cleanup();
+  locks?.cleanup();
 });
 
 function counted(counts: DirectSyscallCount[] | null, nr: number): DirectSyscallCount {
   return counts?.find(count => count.nr === nr) ?? { nr, direct: 0, fallback: 0 };
 }
 
-for (const program of ["single-threaded", "threaded", "cputime", "yield"] as const)
+for (const program of ["single-threaded", "threaded", "cputime", "yield", "locks"] as const)
 for (const kind of ["on", "off"] as const) {
   test(`a ${program} program with direct syscalls ${kind}`, async ({ page, baseURL }) => {
     test.setTimeout(120_000);
@@ -47,7 +51,7 @@ for (const kind of ["on", "off"] as const) {
     const image = KandeloImageFs.create();
     image.mkdir("/bin", 0o755);
     image.mkdir("/tmp", 0o1777);
-    const programPath = { "single-threaded": fixture, threaded: threads, cputime, yield: yields }[program].programPath;
+    const programPath = { "single-threaded": fixture, threaded: threads, cputime, yield: yields, locks }[program].programPath;
     image.writeFile("/bin/probe", readFileSync(programPath), 0o755);
     const imageBytes = await image.saveImage();
     await page.route("**/__direct_kernel", route => route.fulfill({ body: Buffer.from(kernelBytes) }));
@@ -118,6 +122,14 @@ for (const kind of ["on", "off"] as const) {
         } else if (program === "yield") {
           expect(counted(counts, ABI_SYSCALLS.SchedYield), JSON.stringify(counts)).toMatchObject({ fallback: 0 });
           expect(counted(counts, ABI_SYSCALLS.SchedYield).direct).toBeGreaterThanOrEqual(1001);
+        } else if (program === "locks") {
+          // Record, OFD and flock locks on a tmpfs file, the blocking and the
+          // interrupted waits included, run directly (host/test/fixtures/
+          // direct-syscall-locks.c).
+          for (const [nr, least] of [[ABI_SYSCALLS.Fcntl, 14], [ABI_SYSCALLS.Flock, 5]] as const) {
+            expect(counted(counts, nr), `syscall ${nr}: ${JSON.stringify(counts)}`).toMatchObject({ fallback: 0 });
+            expect(counted(counts, nr).direct, `syscall ${nr}: ${JSON.stringify(counts)}`).toBeGreaterThanOrEqual(least);
+          }
         } else if (program === "threaded") {
           // Four pthread Workers call getpid 1000 times; the ping-pong makes
           // 400 reads and writes across threads.

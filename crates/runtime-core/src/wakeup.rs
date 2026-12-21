@@ -318,17 +318,18 @@ pub fn push_advisory_lock() {
     crate::wait_park::note_advisory_lock_changed();
 }
 
-/// Number of queued wake records, without draining them.
-/// In-thread kernel: drop queued pipe readiness records when no host-owned
-/// wait can consume them (the host reported none). Their in-kernel effects
-/// (direct sleepers, kernel parks, epoll candidates) happened at push time;
-/// the records only drive the host's parked-channel retries. Other records
-/// stay queued for the host.
+/// In-thread kernel: drop queued pipe readiness and advisory-lock records
+/// when no wait can consume them (the host reported no parked request and
+/// the kernel holds no park). Their in-kernel effects (direct sleepers,
+/// kernel parks, epoll candidates) happened at push time; the records only
+/// drive retries of parked requests. Other records stay queued for the host.
 #[cfg(all(feature = "direct-entry", not(test)))]
-pub fn discard_pipe_events() {
+pub fn discard_unconsumed_wait_events() {
     let events = unsafe { &mut *WAKEUP_BUFFER.events.get() };
-    events.retain(|e| e.wake_type != WAKE_READABLE && e.wake_type != WAKE_WRITABLE);
+    events.retain(|e| !matches!(e.wake_type, WAKE_READABLE | WAKE_WRITABLE | WAKE_ADVISORY_LOCK));
 }
+
+/// Number of queued wake records, without draining them.
 
 pub fn pending() -> u32 {
     #[cfg(test)]
