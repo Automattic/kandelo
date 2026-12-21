@@ -13750,6 +13750,54 @@ fn udp_multicast_interface(sock: &crate::socket::SocketInfo, host: &mut dyn Host
     }
 }
 
+/// Where an IPv4 datagram's `IP_PKTINFO` sends it from: a source address and,
+/// for multicast, the outgoing interface's address.
+#[derive(Clone, Copy, Default)]
+struct Ipv4SendRoute {
+    source: Option<[u8; 4]>,
+    interface: Option<[u8; 4]>,
+}
+
+/// Check a message's `IP_PKTINFO` against the machine's interfaces, as Linux
+/// does when it routes the datagram.
+///
+/// An unknown `ipi_ifindex` is `ENODEV`. A known one chooses a multicast
+/// datagram's outgoing interface; a unicast datagram follows its route as
+/// usual, as on Linux. `ipi_spec_dst` must be one of the machine's addresses
+/// (`ENETUNREACH` otherwise, as Linux finds no route from it), and a loopback
+/// source can't leave through eth0 (`EINVAL`).
+fn ipv4_send_route(
+    host: &mut dyn HostIO,
+    dst_addr: [u8; 4],
+    control: crate::socket::Ipv4DatagramSendControl,
+) -> Result<Ipv4SendRoute, Errno> {
+    let multicast = is_ipv4_multicast_addr(dst_addr);
+    let iface = match control.interface {
+        0 => None,
+        index => Some(crate::netif::find_by_index(index).ok_or(Errno::ENODEV)?),
+    };
+    let interface = iface
+        .filter(|_| multicast)
+        .map(|iface| crate::netif::interface_address(iface, host).unwrap_or([0; 4]));
+    let source = match control.source {
+        None => None,
+        Some(source) => {
+            let network = crate::netif::find_by_name(b"eth0")
+                .and_then(|iface| crate::netif::interface_address(iface, host));
+            if !is_loopback_addr(source) && network != Some(source) {
+                return Err(Errno::ENETUNREACH);
+            }
+            let leaves_through_network = iface.is_some_and(|iface| !iface.loopback)
+                || (!is_loopback_addr(dst_addr) && !multicast);
+            if is_loopback_addr(source) && leaves_through_network {
+                return Err(Errno::EINVAL);
+            }
+            Some(source)
+        }
+    };
+    Ok(Ipv4SendRoute { source, interface })
+}
+
 fn udp_send_datagram(
     proc: &mut Process,
     host: &mut dyn HostIO,
@@ -13757,10 +13805,12 @@ fn udp_send_datagram(
     buf: &[u8],
     dst_addr: [u8; 4],
     dst_port: u16,
+    control: crate::socket::Ipv4DatagramSendControl,
 ) -> Result<usize, Errno> {
     use crate::socket::{Datagram, SocketState};
 
     let dst_addr = udp_canonical_dst_addr(dst_addr);
+    let route = ipv4_send_route(host, dst_addr, control)?;
     let (state, shut_wr) = {
         let sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
         (sock.state, sock.shut_wr)
@@ -13803,7 +13853,9 @@ fn udp_send_datagram(
         let sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
         (sock.bind_addr, sock.bind_port)
     };
-    let mut src_addr = if src_addr == [0, 0, 0, 0] && is_loopback_addr(dst_addr) {
+    let mut src_addr = if let Some(source) = route.source {
+        source
+    } else if src_addr == [0, 0, 0, 0] && is_loopback_addr(dst_addr) {
         udp_route_local_addr(dst_addr)
     } else {
         src_addr
@@ -13814,7 +13866,7 @@ fn udp_send_datagram(
 
         let sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
         let loop_enabled = sock.get_option(IPPROTO_IP, IP_MULTICAST_LOOP).unwrap_or(1) != 0;
-        let outgoing_interface = udp_multicast_interface(&sock, host);
+        let outgoing_interface = route.interface.unwrap_or_else(|| udp_multicast_interface(&sock, host));
         drop(sock);
         if src_addr == [0; 4] {
             src_addr = outgoing_interface;
@@ -14341,6 +14393,7 @@ pub fn cross_process_loopback_udp_route(
     host: &mut dyn HostIO,
     fd: i32,
     addr: Option<&[u8]>,
+    control: crate::socket::Ipv4DatagramSendControl,
 ) -> Option<CrossProcessLoopbackUdpRoute> {
     use crate::socket::{SocketDomain, SocketState, SocketType};
 
@@ -14365,16 +14418,20 @@ pub fn cross_process_loopback_udp_route(
     if !is_loopback_addr(dst_addr) && !multicast {
         return None;
     }
+    // The send already succeeded, so its IP_PKTINFO routed.
+    let route = ipv4_send_route(host, dst_addr, control).ok()?;
     let multicast_interface = if multicast {
         use wasm_posix_shared::socket::{IPPROTO_IP, IP_MULTICAST_LOOP};
         if sock.get_option(IPPROTO_IP, IP_MULTICAST_LOOP).unwrap_or(1) == 0 {
             return None;
         }
-        Some(udp_multicast_interface(&sock, host))
+        Some(route.interface.unwrap_or_else(|| udp_multicast_interface(&sock, host)))
     } else {
         None
     };
-    let src_addr = if sock.bind_addr == [0; 4] {
+    let src_addr = if let Some(source) = route.source {
+        source
+    } else if sock.bind_addr == [0; 4] {
         multicast_interface.unwrap_or_else(|| udp_route_local_addr(dst_addr))
     } else {
         sock.bind_addr
@@ -14893,7 +14950,7 @@ pub fn sys_send(
                 let dst_addr = sock.peer_addr;
                 let dst_port = sock.peer_port;
                 drop(sock);
-                let result = udp_send_datagram(proc, host, sock_idx, buf, dst_addr, dst_port);
+                let result = udp_send_datagram(proc, host, sock_idx, buf, dst_addr, dst_port, Default::default());
                 return finish_datagram_send(proc, flags, result);
             }
             SocketDomain::Inet6 => {
@@ -16710,7 +16767,7 @@ pub fn sys_sendto(
     let result = match domain {
         SocketDomain::Inet => {
             let (dst_ip, dst_port) = parse_sockaddr_in(addr)?;
-            udp_send_datagram(proc, host, sock_idx, buf, dst_ip, dst_port)
+            udp_send_datagram(proc, host, sock_idx, buf, dst_ip, dst_port, Default::default())
         }
         SocketDomain::Inet6 => {
             let (dst_ip, dst_port) = parse_sockaddr_in6(addr)?;
@@ -16726,21 +16783,31 @@ pub fn sys_sendto(
     finish_datagram_send(proc, flags, result)
 }
 
+/// Receive control messages a datagram socket asked for: IPv4 `IP_PKTINFO`
+/// and IPv6 `IPV6_PKTINFO` and `IPV6_TCLASS`, in caller-native byte order.
 #[derive(Clone, Copy, Default)]
-pub(crate) struct Ipv6ReceiveControl {
+pub(crate) struct IpReceiveControl {
+    /// `struct in_pktinfo`: `ipi_ifindex`, `ipi_spec_dst`, `ipi_addr`.
+    pub ipv4_packet_info: Option<[u8; 12]>,
+    /// `struct in6_pktinfo`: `ipi6_addr`, `ipi6_ifindex`.
     pub packet_info: Option<[u8; 20]>,
     pub traffic_class: Option<[u8; 4]>,
 }
 
-fn ipv6_receive_control(
+fn ip_receive_control(
     sock: &crate::socket::SocketInfo,
     datagram: &crate::socket::Datagram,
-) -> Ipv6ReceiveControl {
+) -> IpReceiveControl {
     use crate::socket::SocketDomain;
-    use wasm_posix_shared::socket::{IPPROTO_IPV6, IPV6_RECVPKTINFO, IPV6_RECVTCLASS};
+    use wasm_posix_shared::socket::{IPPROTO_IP, IPPROTO_IPV6, IPV6_RECVPKTINFO, IPV6_RECVTCLASS, IP_PKTINFO};
 
+    if sock.domain == SocketDomain::Inet {
+        let ipv4_packet_info = (sock.get_option(IPPROTO_IP, IP_PKTINFO).unwrap_or(0) != 0)
+            .then(|| ipv4_packet_info(datagram));
+        return IpReceiveControl { ipv4_packet_info, ..Default::default() };
+    }
     if sock.domain != SocketDomain::Inet6 || !is_loopback_addr6(datagram.dst_addr6) {
-        return Ipv6ReceiveControl::default();
+        return IpReceiveControl::default();
     }
 
     let packet_info = (sock.get_option(IPPROTO_IPV6, IPV6_RECVPKTINFO).unwrap_or(0) != 0).then(|| {
@@ -16752,7 +16819,42 @@ fn ipv6_receive_control(
     });
     let traffic_class = (sock.get_option(IPPROTO_IPV6, IPV6_RECVTCLASS).unwrap_or(0) != 0)
         .then(|| datagram.ipv6_tclass.to_le_bytes());
-    Ipv6ReceiveControl { packet_info, traffic_class }
+    IpReceiveControl { packet_info, traffic_class, ..Default::default() }
+}
+
+/// `struct in_pktinfo` for a received IPv4 datagram, as Linux reports it.
+///
+/// `ipi_addr` is the destination in the datagram's header. `ipi_spec_dst` is
+/// the local address a reply would come from: the destination itself for
+/// unicast, and the receiving interface's address for broadcast and
+/// multicast. A datagram arrives on loopback (index 1) when either end is a
+/// loopback address -- that includes multicast looped back from a sender on
+/// `lo` -- and on eth0 (index 2) otherwise.
+fn ipv4_packet_info(datagram: &crate::socket::Datagram) -> [u8; 12] {
+    let destination = datagram.dst_addr;
+    let loopback = is_loopback_addr(destination) || is_loopback_addr(datagram.src_addr);
+    let interface = if loopback {
+        crate::netif::LOOPBACK_INTERFACE.index
+    } else {
+        2
+    };
+    let unicast = !is_ipv4_multicast_addr(destination) && destination != [255, 255, 255, 255];
+    // WHY: a broadcast or multicast datagram from the network does not carry
+    // the receiving interface's address, and the receive path has no host to
+    // ask for it. Linux reports 0.0.0.0 when it lacks a route for the datagram;
+    // report the same rather than inventing an address.
+    let local = if unicast {
+        destination
+    } else if loopback {
+        [127, 0, 0, 1]
+    } else {
+        [0; 4]
+    };
+    let mut bytes = [0; 12];
+    bytes[..4].copy_from_slice(&interface.to_le_bytes());
+    bytes[4..8].copy_from_slice(&local);
+    bytes[8..].copy_from_slice(&destination);
+    bytes
 }
 
 /// Data and control metadata produced by one message-aware receive.
@@ -16762,7 +16864,7 @@ pub struct MessageReceive {
     pub output_flags: u32,
     pub ancillary_fds: AncillaryFds,
     pub credentials: Option<[u32; 3]>,
-    pub(crate) ipv6: Ipv6ReceiveControl,
+    pub(crate) ip: IpReceiveControl,
 }
 
 /// Receive one atomic datagram, optionally transferring its control message.
@@ -16805,7 +16907,7 @@ fn recv_datagram_message(
             output_flags: 0,
             ancillary_fds: crate::pipe::AncillaryFds::new(),
             credentials: None,
-            ipv6: Ipv6ReceiveControl::default(),
+            ip: IpReceiveControl::default(),
         });
     }
 
@@ -16827,10 +16929,10 @@ fn recv_datagram_message(
     let was_full = sock.dgram_queue.len() >= UDP_DATAGRAM_QUEUE_LIMIT;
     let domain = sock.domain;
 
-    let ipv6 = if receive_ancillary {
-        ipv6_receive_control(&sock, &sock.dgram_queue[datagram_idx])
+    let ip = if receive_ancillary {
+        ip_receive_control(&sock, &sock.dgram_queue[datagram_idx])
     } else {
-        Ipv6ReceiveControl::default()
+        IpReceiveControl::default()
     };
     let passcred = receive_ancillary && unix_datagram_passcred(&sock);
     let (full_len, addr_len, ancillary_fds, credentials) = if peek {
@@ -16884,7 +16986,7 @@ fn recv_datagram_message(
         output_flags,
         ancillary_fds,
         credentials,
-        ipv6,
+        ip,
     })
 }
 
@@ -22873,6 +22975,34 @@ pub fn sys_setgroups(proc: &mut Process, groups: &[u32]) -> Result<(), Errno> {
 }
 
 /// Send an IPv6 datagram with explicit per-message socket controls.
+/// Send one IPv4 datagram with a `sendmsg` `IP_PKTINFO` control.
+pub fn sys_send_ipv4_datagram_message(
+    proc: &mut Process,
+    host: &mut dyn HostIO,
+    fd: i32,
+    buf: &[u8],
+    flags: u32,
+    addr: Option<&[u8]>,
+    control: crate::socket::Ipv4DatagramSendControl,
+) -> Result<usize, Errno> {
+    use crate::socket::{SocketDomain, SocketState, SocketType};
+
+    let index = recvmsg_socket_index(proc, fd)?;
+    let (destination, port) = {
+        let socket = proc.sockets.get(index).ok_or(Errno::EBADF)?;
+        if socket.domain != SocketDomain::Inet || socket.sock_type != SocketType::Dgram {
+            return Err(Errno::EINVAL);
+        }
+        match addr {
+            Some(addr) => parse_sockaddr_in(addr)?,
+            None if socket.state == SocketState::Connected => (socket.peer_addr, socket.peer_port),
+            None => return Err(Errno::EDESTADDRREQ),
+        }
+    };
+    let result = udp_send_datagram(proc, host, index, buf, destination, port, control);
+    finish_datagram_send(proc, flags, result)
+}
+
 pub fn sys_send_ipv6_datagram_message(
     proc: &mut Process,
     fd: i32,
@@ -23038,7 +23168,7 @@ pub(crate) struct RecvmsgOutputShape {
     pub name_len: usize,
     pub rights: usize,
     pub credentials: bool,
-    pub ipv6: Ipv6ReceiveControl,
+    pub ip: IpReceiveControl,
 }
 
 /// Bounded potential output from the exact queued carrier. No payload copy,
@@ -23059,7 +23189,7 @@ pub(crate) fn recvmsg_output_shape(
             shape.name_len = write_datagram_address(&mut [], socket.domain, message);
             shape.rights = message.ancillary_fds.len();
             shape.credentials = unix_datagram_passcred(&socket);
-            shape.ipv6 = ipv6_receive_control(&socket, message);
+            shape.ip = ip_receive_control(&socket, message);
         }
     } else if socket.domain == SocketDomain::Unix && flags & wasm_posix_shared::socket::MSG_OOB == 0 {
         if let Some(index) = socket.recv_buf_idx {
@@ -23112,7 +23242,7 @@ pub fn sys_recvmsg(
             output_flags: reflected_flags,
             ancillary_fds: crate::pipe::AncillaryFds::new(),
             credentials: None,
-            ipv6: Ipv6ReceiveControl::default(),
+            ip: IpReceiveControl::default(),
         });
     }
     if state != SocketState::Connected {
@@ -23125,7 +23255,7 @@ pub fn sys_recvmsg(
             output_flags: reflected_flags,
             ancillary_fds: crate::pipe::AncillaryFds::new(),
             credentials: None,
-            ipv6: Ipv6ReceiveControl::default(),
+            ip: IpReceiveControl::default(),
         });
     }
 
@@ -23154,7 +23284,7 @@ pub fn sys_recvmsg(
                 output_flags: reflected_flags,
                 ancillary_fds: received.ancillary_fds.unwrap_or_default(),
                 credentials: None,
-                ipv6: Ipv6ReceiveControl::default(),
+                ip: IpReceiveControl::default(),
             });
         }
         if !pipe.is_write_end_open() {
@@ -23164,7 +23294,7 @@ pub fn sys_recvmsg(
                 output_flags: reflected_flags,
                 ancillary_fds: crate::pipe::AncillaryFds::new(),
                 credentials: None,
-                ipv6: Ipv6ReceiveControl::default(),
+                ip: IpReceiveControl::default(),
             });
         }
         return Err(Errno::EAGAIN);
@@ -23320,6 +23450,64 @@ pub(crate) mod tests {
     use crate::process::ProcessState;
     use wasm_posix_shared::mode::{S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
     use wasm_posix_shared::poll::{POLLHUP, POLLIN, POLLOUT};
+
+    #[test]
+    fn ipv4_packet_info_names_the_interface_and_local_address() {
+        let datagram = |src: [u8; 4], dst: [u8; 4]| crate::socket::Datagram {
+            data: crate::IoBuffer::new(), src_addr: src, src_addr6: [0; 16], dst_addr: dst,
+            dst_addr6: [0; 16], src_port: 9, src_endpoint_id: 0, src_unix_name: None,
+            ipv6_tclass: 0, src_pid: 0, src_uid: 0, src_gid: 0,
+            ancillary_fds: crate::pipe::AncillaryFds::new(),
+        };
+        let info = |src, dst| ipv4_packet_info(&datagram(src, dst));
+
+        // Unicast from another machine arrives on eth0 for its destination.
+        assert_eq!(info([10, 88, 0, 5], [10, 88, 0, 2]), [2, 0, 0, 0, 10, 88, 0, 2, 10, 88, 0, 2]);
+        // Any 127/8 destination is loopback, and replies come from it.
+        assert_eq!(info([127, 0, 0, 1], [127, 0, 0, 2]), [1, 0, 0, 0, 127, 0, 0, 2, 127, 0, 0, 2]);
+        // Multicast looped back on lo is answered from lo's address.
+        assert_eq!(info([127, 0, 0, 1], [239, 1, 2, 3]), [1, 0, 0, 0, 127, 0, 0, 1, 239, 1, 2, 3]);
+        // Broadcast from the network: the receive path doesn't know eth0's address.
+        assert_eq!(info([10, 88, 0, 5], [255, 255, 255, 255]), [2, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn ipv4_sendmsg_packet_info_sets_the_source_and_checks_the_route() {
+        use crate::socket::Ipv4DatagramSendControl;
+        use wasm_posix_shared::socket::{AF_INET, SOCK_DGRAM};
+
+        let mut proc = Process::new(81_260);
+        let mut host = MockHostIO::new();
+        let receiver = sys_socket(&mut proc, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap();
+        let sender = sys_socket(&mut proc, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap();
+        let mut destination = [0; 16];
+        destination[..2].copy_from_slice(&(AF_INET as u16).to_le_bytes());
+        sys_bind(&mut proc, &mut host, receiver, &destination).unwrap();
+        sys_getsockname(&proc, receiver, &mut destination).unwrap();
+        destination[4..8].copy_from_slice(&[127, 0, 0, 2]);
+
+        let send = |proc: &mut Process, host: &mut MockHostIO, source: Option<[u8; 4]>, interface| {
+            sys_send_ipv4_datagram_message(
+                proc, host, sender, b"src", 0, Some(&destination),
+                Ipv4DatagramSendControl { source, interface },
+            )
+        };
+        assert_eq!(send(&mut proc, &mut host, Some([127, 0, 0, 3]), 1), Ok(3));
+        let mut buf = [0; 3];
+        let mut from = [0; 16];
+        assert_eq!(sys_recvfrom(&mut proc, &mut host, receiver, &mut buf, 0, &mut from), Ok((3, 16)));
+        assert_eq!(&from[4..8], &[127, 0, 0, 3]);
+
+        // Not one of the machine's addresses.
+        assert_eq!(send(&mut proc, &mut host, Some([192, 0, 2, 1]), 0), Err(Errno::ENETUNREACH));
+        // No interface 9. Naming eth0 doesn't reroute a loopback datagram,
+        // but a loopback source can't leave through it.
+        assert_eq!(send(&mut proc, &mut host, None, 9), Err(Errno::ENODEV));
+        assert_eq!(send(&mut proc, &mut host, None, 2), Ok(3));
+        assert_eq!(send(&mut proc, &mut host, Some([127, 0, 0, 1]), 2), Err(Errno::EINVAL));
+        sys_close(&mut proc, &mut host, sender).unwrap();
+        sys_close(&mut proc, &mut host, receiver).unwrap();
+    }
 
     fn terminal_process(pid: u32) -> Process {
         Process::new_with_stdio(pid, crate::process::StdioConfig::terminal())
@@ -46854,7 +47042,7 @@ impl HostIO for NetMock {
                 .unwrap(),
                 20,
             );
-            cross_process_loopback_udp_route(sender, &mut host, send_fd, Some(&destination)).unwrap()
+            cross_process_loopback_udp_route(sender, &mut host, send_fd, Some(&destination), Default::default()).unwrap()
         };
         assert!(deliver_cross_process_loopback_udp(
             &mut table,
@@ -46891,7 +47079,7 @@ impl HostIO for NetMock {
                 sys_send(sender, &mut host, send_fd, b"connected one", 0).unwrap(),
                 13,
             );
-            cross_process_loopback_udp_route(sender, &mut host, send_fd, None).unwrap()
+            cross_process_loopback_udp_route(sender, &mut host, send_fd, None, Default::default()).unwrap()
         };
         assert!(deliver_cross_process_loopback_udp(
             &mut table,
@@ -46912,7 +47100,7 @@ impl HostIO for NetMock {
 
         let route = {
             let sender = table.get(sender_pid).unwrap();
-            cross_process_loopback_udp_route(sender, &mut host, send_fd, None).unwrap()
+            cross_process_loopback_udp_route(sender, &mut host, send_fd, None, Default::default()).unwrap()
         };
         assert!(deliver_cross_process_loopback_udp(
             &mut table,
@@ -48529,7 +48717,7 @@ impl HostIO for NetMock {
         destination[4..8].copy_from_slice(&group);
         sys_sendto(sender, &mut host, fd, b"all", 0, &destination).unwrap();
         let route =
-            cross_process_loopback_udp_route(sender, &mut host, fd, Some(&destination)).unwrap();
+            cross_process_loopback_udp_route(sender, &mut host, fd, Some(&destination), Default::default()).unwrap();
         assert!(deliver_cross_process_loopback_udp(
             &mut table, route, b"all"
         ));
@@ -48556,7 +48744,7 @@ impl HostIO for NetMock {
         let sender = table.get_mut(pids[0]).unwrap();
         sys_sendto(sender, &mut host, fd, b"remaining", 0, &destination).unwrap();
         let route =
-            cross_process_loopback_udp_route(sender, &mut host, fd, Some(&destination)).unwrap();
+            cross_process_loopback_udp_route(sender, &mut host, fd, Some(&destination), Default::default()).unwrap();
         assert!(deliver_cross_process_loopback_udp(
             &mut table,
             route,
@@ -48572,7 +48760,7 @@ impl HostIO for NetMock {
         let sender = table.get_mut(pids[0]).unwrap();
         sys_setsockopt(sender, fd, IPPROTO_IP, IP_MULTICAST_LOOP, 0).unwrap();
         sys_sendto(sender, &mut host, fd, b"no-loop", 0, &destination).unwrap();
-        assert!(cross_process_loopback_udp_route(sender, &mut host, fd, Some(&destination)).is_none());
+        assert!(cross_process_loopback_udp_route(sender, &mut host, fd, Some(&destination), Default::default()).is_none());
         for pid in pids {
             crate::socket::udp_cleanup_process(pid);
         }
