@@ -265,16 +265,12 @@ impl AdvisoryLockManager {
         let (file_start, file_end) = self.file_bounds(file);
 
         // POSIX conflict takes precedence over resource exhaustion.
-        if let Some(requested_type) = lock_type {
-            if self.records[file_start..file_end].iter().any(|record| {
-                record.owner != owner
-                    && record.owner.conflicts_in_namespace(owner)
-                    && record.range.overlaps(requested)
-                    && (record.lock_type == AdvisoryLockType::Write
-                        || requested_type == AdvisoryLockType::Write)
-            }) {
-                return Err(Errno::EAGAIN);
-            }
+        // `get_blocking_lock` is the one conflict test, so a caller that asks
+        // it first (`syscalls::advisory_lock_would_wait`) gets this answer.
+        if lock_type.is_some_and(|requested_type| {
+            self.get_blocking_lock(file, owner, requested_type, requested).is_some()
+        }) {
+            return Err(Errno::EAGAIN);
         }
 
         // A contiguous request can leave at most one left and one right

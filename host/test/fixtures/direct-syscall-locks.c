@@ -1,10 +1,13 @@
 /*
- * Advisory locks on a tmpfs file through the in-thread kernel: record, OFD
- * and flock(2) locks that succeed or conflict at once, a blocking OFD lock
- * that waits until another description's lock is released, and one that a
- * signal interrupts. Two descriptions of one file conflict for OFD and
- * flock locks even within one process, so a second thread can wait on the
- * main thread's lock. Prints "ok" when every check passes.
+ * Advisory locks through the in-thread kernel on a file in the directory
+ * argv[1] names (default /tmp), so one program covers a tmpfs, a rootfs and
+ * a host-backed file: record, OFD and flock(2) locks that succeed or
+ * conflict at once, a SEEK_END range, a blocking OFD lock that waits until
+ * another description's lock is released, and one that a signal
+ * interrupts. Then flock(2) on the directory itself and an OFD lock on a
+ * memfd. Two descriptions of one file conflict for OFD and flock locks even
+ * within one process, so a second thread can wait on the main thread's
+ * lock. Prints "ok" when every check passes.
  *
  * After the interrupted wait the same thread makes a blocking pipe read: a
  * thread holds at most one blocked-retry binding, so a binding the
@@ -19,6 +22,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -83,9 +87,22 @@ static void *interrupted_then_read(void *arg) {
     return NULL;
 }
 
-int main(void) {
-    a = open("/tmp/direct-locks", O_RDWR | O_CREAT | O_TRUNC, 0600);
-    b = open("/tmp/direct-locks", O_RDWR);
+static int ofd_lock_from_end(int fd, short type) {
+    struct flock l;
+    memset(&l, 0, sizeof l);
+    l.l_type = type;
+    l.l_whence = SEEK_END;
+    l.l_start = -1;
+    l.l_len = 1;
+    return fcntl(fd, F_OFD_SETLK, &l);
+}
+
+int main(int argc, char **argv) {
+    const char *dir = argc > 1 ? argv[1] : "/tmp";
+    char path[256];
+    snprintf(path, sizeof path, "%s/direct-locks", dir);
+    a = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
+    b = open(path, O_RDWR);
     CHECK(a >= 0 && b >= 0, "open");
     CHECK(pipe(data_pipe) == 0 && pipe(report_pipe) == 0, "pipe");
 
@@ -111,6 +128,15 @@ int main(void) {
     CHECK(fcntl(b, F_OFD_GETLK, &probe) == 0 && probe.l_type == F_WRLCK && probe.l_pid == -1,
           "F_OFD_GETLK conflict");
     CHECK(ofd_lock(a, F_OFD_SETLK, F_UNLCK, 10) == 0, "F_OFD_SETLK unlock");
+
+    /* A SEEK_END range starts at the file's size: the last of 4 bytes. */
+    CHECK(write(a, "abcd", 4) == 4, "write");
+    CHECK(ofd_lock_from_end(a, F_WRLCK) == 0, "SEEK_END lock");
+    errno = 0;
+    CHECK(ofd_lock(b, F_OFD_SETLK, F_WRLCK, 3) == -1 && errno == EAGAIN, "SEEK_END lock conflict");
+    CHECK(ofd_lock(b, F_OFD_SETLK, F_WRLCK, 2) == 0 && ofd_lock(b, F_OFD_SETLK, F_UNLCK, 2) == 0,
+          "SEEK_END lock covers one byte");
+    CHECK(ofd_lock_from_end(a, F_UNLCK) == 0, "SEEK_END unlock");
 
     /* flock locks conflict between descriptions too. */
     CHECK(flock(a, LOCK_EX | LOCK_NB) == 0, "flock");
@@ -153,7 +179,25 @@ int main(void) {
 
     close(a);
     close(b);
-    unlink("/tmp/direct-locks");
+    unlink(path);
+
+    /* flock(2) on the directory, through two descriptions. */
+    int d1 = open(dir, O_RDONLY | O_DIRECTORY), d2 = open(dir, O_RDONLY | O_DIRECTORY);
+    CHECK(d1 >= 0 && d2 >= 0, "open directory");
+    CHECK(flock(d1, LOCK_EX | LOCK_NB) == 0, "directory flock");
+    errno = 0;
+    CHECK(flock(d2, LOCK_SH | LOCK_NB) == -1 && errno == EWOULDBLOCK, "directory flock conflict");
+    CHECK(flock(d1, LOCK_UN) == 0 && flock(d2, LOCK_SH) == 0 && flock(d2, LOCK_UN) == 0,
+          "directory flock after unlock");
+    close(d1);
+    close(d2);
+
+    /* An OFD lock on a memfd, whose identity is its open description. */
+    int m = memfd_create("direct-locks", 0);
+    CHECK(m >= 0 && ftruncate(m, 8) == 0, "memfd");
+    CHECK(ofd_lock(m, F_OFD_SETLKW, F_WRLCK, 0) == 0 && ofd_lock(m, F_OFD_SETLK, F_UNLCK, 0) == 0,
+          "memfd lock");
+    close(m);
     puts("ok");
     return 0;
 }

@@ -793,6 +793,103 @@ fn fd_kind(proc: &Process, fd: i32) -> FdKind {
     }
 }
 
+/// Whether `close` of `fd` runs here: its last close, if it is one, needs no
+/// host import. True for a tmpfs file in kernel memory, a kernel pipe, and a
+/// rootfs file while no path needs host I/O.
+fn closes_here(proc: &Process, fd: i32) -> bool {
+    match fd_kind(proc, fd) {
+        FdKind::KernelFile | FdKind::Pipe(_) => true,
+        FdKind::RootfsFile => crate::rootfs::namespace_needs_no_host_io(),
+        FdKind::Other => false,
+    }
+}
+
+/// Whether `fd`'s size and metadata are in kernel memory, so `fstat` and
+/// `lseek` run here. A rootfs file's come from the image only while no path
+/// needs host I/O; with a persistent overlay or a KIFS root they are read
+/// through the kernel Worker's overlay storage.
+fn fstats_here(proc: &Process, fd: i32) -> bool {
+    match fd_kind(proc, fd) {
+        FdKind::KernelFile => true,
+        FdKind::RootfsFile => crate::rootfs::namespace_needs_no_host_io(),
+        FdKind::Pipe(_) | FdKind::Other => false,
+    }
+}
+
+/// Whether `fd` takes advisory locks here: a regular file or directory, of
+/// any backing, whose lock identity open recorded, or a memfd (its identity
+/// is its open description). The lock table, owners and conflicts are all
+/// kernel state, so these locks need no host import, except as
+/// `lock_eligible` describes. Device, procfs and synthetic files keep the
+/// channel.
+fn lockable(proc: &Process, fd: i32) -> bool {
+    let Ok(entry) = proc.fd_table.get(fd) else {
+        return false;
+    };
+    let Some(ofd) = proc.ofd_table.get(entry.ofd_ref.0) else {
+        return false;
+    };
+    let handle = ofd.host_handle;
+    match ofd.file_type {
+        FileType::MemFd => true,
+        FileType::Regular => {
+            ofd.file_id.is_some()
+                && (handle >= 0
+                    || crate::tmpfs::is_tmpfs_file_handle(handle)
+                    || crate::rootfs::is_rootfs_file_handle(handle))
+        }
+        FileType::Directory => ofd.file_id.is_some(),
+        _ => false,
+    }
+}
+
+/// Per-call eligibility of an advisory lock on a lockable descriptor. Two
+/// steps need what only the kernel Worker's host side has:
+///
+/// - A `SEEK_END` range starts at the file's size, which a host-backed file
+///   keeps in host storage. It runs here only where `fstat` does.
+/// - A blocking request that conflicts parks, and its pin on the descriptor
+///   is released when it ends (`park_woke`). If another thread closed the
+///   descriptor meanwhile, that release is the last close, which needs the
+///   host for a host-backed file. Such a request parks here only where
+///   `close` runs here; elsewhere it runs here only when nothing conflicts
+///   now (`advisory_lock_would_wait`, under the same kernel lock, so it
+///   cannot park), and otherwise takes the channel, where it would wait
+///   anyway.
+fn lock_eligible(
+    table: &crate::process_table::ProcessTable,
+    proc: &Process,
+    fd: i32,
+    call: crate::syscalls::AdvisoryLockCall,
+) -> Option<bool> {
+    if !lockable(proc, fd) {
+        return None;
+    }
+    if let crate::syscalls::AdvisoryLockCall::Fcntl { flock, .. } = call {
+        if flock.l_whence as u32 == wasm_posix_shared::seek::SEEK_END && !fstats_here(proc, fd) {
+            return None;
+        }
+    }
+    if !closes_here(proc, fd)
+        && crate::syscalls::advisory_lock_would_wait(proc, table.advisory_locks(), fd, call, &mut WasmHostIO)
+    {
+        return None;
+    }
+    Some(false)
+}
+
+/// The `struct flock` a lock command points at. A pointer the program cannot
+/// pass reads nothing; the channel then fails the call as it always has.
+fn read_flock(pid: u32, pointer_width: u8, raw: i64) -> Option<wasm_posix_shared::WasmFlock> {
+    // A wasm32 address may arrive sign-extended (`channel_fcntl_lock`).
+    let addr = if pointer_width == 4 { raw as u32 as u64 } else { raw as u64 };
+    let mut flock = core::mem::MaybeUninit::<wasm_posix_shared::WasmFlock>::uninit();
+    let size = core::mem::size_of::<wasm_posix_shared::WasmFlock>();
+    // SAFETY: WasmFlock is repr(C) plain integers; read_proc fills all
+    // `size` bytes or reports failure.
+    (addr != 0 && read_proc(pid, addr, flock.as_mut_ptr() as usize, size)).then(|| unsafe { flock.assume_init() })
+}
+
 /// Per-call eligibility, checked with the lock held and before dispatch.
 /// Returns the transport the dispatch uses (`GUEST_IO` for read/write).
 fn eligible(nr: u32, args: &[i64; 6], pid: u32, tid: u32, image: u64) -> Option<bool> {
@@ -817,13 +914,14 @@ fn eligible(nr: u32, args: &[i64; 6], pid: u32, tid: u32, image: u64) -> Option<
     {
         return None;
     }
+    use crate::syscalls::AdvisoryLockCall;
     match nr {
         // A path may name a host-backed mount, whose operations need the
         // kernel Worker's host handles. Until those move behind a host-service
-        // path, path syscalls run here only when the whole namespace is
-        // kernel-owned (always the case in browsers).
+        // path, path syscalls run here only when no path needs host I/O
+        // (always the case in browsers).
         SYS_OPEN | SYS_OPENAT | SYS_STAT | SYS_LSTAT | SYS_FSTATAT
-            if !crate::rootfs::namespace_is_kernel_owned() =>
+            if !crate::rootfs::namespace_needs_no_host_io() =>
         {
             None
         }
@@ -832,20 +930,14 @@ fn eligible(nr: u32, args: &[i64; 6], pid: u32, tid: u32, image: u64) -> Option<
             FdKind::KernelFile | FdKind::Pipe(_) => Some(true),
             FdKind::RootfsFile | FdKind::Other => None,
         },
-        SYS_CLOSE => match fd_kind(proc, args[0] as i32) {
-            FdKind::KernelFile | FdKind::Pipe(_) => Some(false),
-            FdKind::RootfsFile => crate::rootfs::namespace_is_kernel_owned().then_some(false),
-            FdKind::Other => None,
-        },
+        SYS_CLOSE => closes_here(proc, args[0] as i32).then_some(false),
         SYS_PREAD | SYS_PWRITE => (fd_kind(proc, args[0] as i32) == FdKind::KernelFile).then_some(true),
-        // Advisory locks on a tmpfs file in kernel memory; locks on other
-        // files take the channel for now. A blocking request that conflicts
-        // parks in `wait_park`, as on the channel, and this thread sleeps on
-        // the claimed park.
-        SYS_FCNTL => (fcntl_lock_command(args[1] as u32)
-            && fd_kind(proc, args[0] as i32) == FdKind::KernelFile)
-            .then_some(false),
-        SYS_FLOCK => (fd_kind(proc, args[0] as i32) == FdKind::KernelFile).then_some(false),
+        SYS_FCNTL if fcntl_lock_command(args[1] as u32) => {
+            let flock = read_flock(pid, proc.pointer_width, args[2])?;
+            lock_eligible(table, proc, args[0] as i32, AdvisoryLockCall::Fcntl { cmd: args[1] as u32, flock })
+        }
+        SYS_FCNTL => None,
+        SYS_FLOCK => lock_eligible(table, proc, args[0] as i32, AdvisoryLockCall::Flock { operation: args[1] as u32 }),
         // A wake completes kernel-owned parks; a wait parks in `wait_park`
         // like the channel's, and its thread sleeps on its wake word. A
         // requeue moves parks of either kind to its second word.
@@ -855,14 +947,7 @@ fn eligible(nr: u32, args: &[i64; 6], pid: u32, tid: u32, image: u64) -> Option<
             (futex_direct(op) && (!requeue || futex_target_canonical(args[4], proc.pointer_width)))
                 .then_some(false)
         }
-        // A rootfs file's size and metadata come from the image only when the
-        // namespace is kernel-owned; with a persistent overlay or a KIFS root
-        // they are read through the kernel Worker's overlay storage.
-        SYS_LSEEK | SYS_LLSEEK | SYS_FSTAT => match fd_kind(proc, args[0] as i32) {
-            FdKind::KernelFile => Some(false),
-            FdKind::RootfsFile => crate::rootfs::namespace_is_kernel_owned().then_some(false),
-            FdKind::Pipe(_) | FdKind::Other => None,
-        },
+        SYS_LSEEK | SYS_LLSEEK | SYS_FSTAT => fstats_here(proc, args[0] as i32).then_some(false),
         _ => Some(false),
     }
 }

@@ -124,9 +124,9 @@ for (const kind of ["on", "off"] as const) {
           expect(counted(counts, ABI_SYSCALLS.SchedYield).direct).toBeGreaterThanOrEqual(1001);
         } else if (program === "locks") {
           // Record, OFD and flock locks on a tmpfs file, the blocking and the
-          // interrupted waits included, run directly (host/test/fixtures/
-          // direct-syscall-locks.c).
-          for (const [nr, least] of [[ABI_SYSCALLS.Fcntl, 14], [ABI_SYSCALLS.Flock, 5]] as const) {
+          // interrupted waits included, and on its directory and a memfd, run
+          // directly (host/test/fixtures/direct-syscall-locks.c).
+          for (const [nr, least] of [[ABI_SYSCALLS.Fcntl, 22], [ABI_SYSCALLS.Flock, 10]] as const) {
             expect(counted(counts, nr), `syscall ${nr}: ${JSON.stringify(counts)}`).toMatchObject({ fallback: 0 });
             expect(counted(counts, nr).direct, `syscall ${nr}: ${JSON.stringify(counts)}`).toBeGreaterThanOrEqual(least);
           }

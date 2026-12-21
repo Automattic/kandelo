@@ -2530,15 +2530,17 @@ fn path_under_foreign(path: &[u8]) -> bool {
     })
 }
 
-/// Whether every path in the namespace resolves inside the kernel (the
-/// in-kernel rootfs and tmpfs): no host serves `/`, no host-backed mount is
-/// registered, no persistent overlay journals rootfs changes to host
-/// storage, and `/` is not a KIFS volume, whose blocks the kernel reads and
+/// Whether no path in the namespace needs host I/O to resolve or to read its
+/// metadata. The kernel owns every path in every configuration; this asks
+/// whether the host also serves some of them: a host directory at `/`, a
+/// host-backed mount, a persistent overlay that journals rootfs changes to
+/// host storage, or a KIFS volume at `/`, whose blocks the kernel reads and
 /// writes through the host's storage handle (`host_overlay_*`). The in-thread
-/// kernel runs path syscalls in a process Worker only then, because those
-/// need the kernel Worker's host handles and storage.
+/// kernel runs path syscalls in a process Worker only when none does,
+/// because that host I/O goes through the kernel Worker's host handles and
+/// storage.
 #[cfg(feature = "direct-entry")]
-pub fn namespace_is_kernel_owned() -> bool {
+pub fn namespace_needs_no_host_io() -> bool {
     is_enabled()
         && host_root_handle().is_none()
         && PERSISTENT_ROOTFS.lock().is_none()
@@ -12732,7 +12734,7 @@ mod tests {
     /// kernel must leave its path syscalls to the kernel Worker.
     #[cfg(feature = "direct-entry")]
     #[test]
-    fn a_kifs_root_is_not_a_kernel_owned_namespace() {
+    fn a_kifs_root_needs_host_io() {
         use crate::kifs_v3::{KifsNamespace, DEFAULT_VOLUME_BLOCKS};
         let _guard = TestGuard::acquire();
         let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
@@ -12740,9 +12742,9 @@ mod tests {
         mount_kifs_v3(Box::new(storage), [7; 32]).unwrap();
         // The kernel enables the rootfs once its root is mounted.
         let previous = set_enabled(true);
-        let kernel_owned = namespace_is_kernel_owned();
+        let no_host_io = namespace_needs_no_host_io();
         set_enabled(previous);
-        assert!(!kernel_owned);
+        assert!(!no_host_io);
     }
 
     #[test]
