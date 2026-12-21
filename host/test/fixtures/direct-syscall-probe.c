@@ -6,11 +6,20 @@
  * apps/browser-demos/test/direct-syscall-glue.spec.ts.
  */
 #include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+
+static volatile sig_atomic_t caught;
+
+static void on_usr1(int sig)
+{
+    (void)sig;
+    caught++;
+}
 
 int main(void)
 {
@@ -39,6 +48,30 @@ int main(void)
     struct stat st;
     if (fstat(fd, &st) != 0 || st.st_size != 5) return 20;
     if (close(fd) != 0) return 21;
+
+    /* Block and restore as bash does around its job table: with no signal
+     * pending, each call runs in the process Worker. */
+    sigset_t chld, before, old, now;
+    sigemptyset(&chld);
+    sigaddset(&chld, SIGCHLD);
+    if (sigprocmask(SIG_SETMASK, NULL, &before) != 0) return 22;
+    for (int i = 0; i < 50; i++) {
+        if (sigprocmask(SIG_BLOCK, &chld, &old) != 0) return 23;
+        if (sigismember(&old, SIGCHLD)) return 24;
+        if (sigprocmask(SIG_SETMASK, &old, NULL) != 0) return 25;
+    }
+    if (sigprocmask(SIG_SETMASK, NULL, &now) != 0 || sigismember(&now, SIGCHLD)) return 26;
+
+    /* A blocked signal that is pending is delivered by the unblocking call,
+     * before it returns. */
+    sigset_t usr1;
+    sigemptyset(&usr1);
+    sigaddset(&usr1, SIGUSR1);
+    if (signal(SIGUSR1, on_usr1) == SIG_ERR) return 27;
+    if (sigprocmask(SIG_BLOCK, &usr1, NULL) != 0) return 28;
+    if (raise(SIGUSR1) != 0 || caught != 0) return 29;
+    if (sigprocmask(SIG_UNBLOCK, &usr1, NULL) != 0) return 30;
+    if (caught != 1) return 31;
 
     printf("ok\n");
     return 0;

@@ -94,6 +94,7 @@ with and always use the channel.
 | `close` | the descriptor is such a tmpfs file, a kernel pipe, or a rootfs file while no path needs host I/O |
 | `futex` | `FUTEX_WAIT`, `FUTEX_WAKE`, `FUTEX_REQUEUE`, `FUTEX_CMP_REQUEUE`, `FUTEX_WAIT_BITSET` or `FUTEX_WAKE_BITSET`; wake-op, and a requeue whose second address the channel's host would reject, use the channel |
 | `fcntl` (`F_GETLK`, `F_SETLK`, `F_SETLKW` and their `F_OFD_` forms), `flock` | the descriptor is a regular file or directory of any backing whose lock identity open recorded, or a memfd. The lock table is kernel state, so only two cases use the channel: a `SEEK_END` range where `fstat` would (the size is in host storage), and a blocking request that conflicts on a descriptor whose `close` would (below). Other `fcntl` commands, and locks on devices, procfs and synthetic files, use the channel |
+| `sigprocmask` | no signal is pending for the thread or its process, blocked or not, so no mask makes one deliverable and the call takes no signal action |
 
 A call from a thread of a process image that `exec` replaced always falls
 back: the channel path answers it with the exec retirement marker, which ends

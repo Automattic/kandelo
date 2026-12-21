@@ -720,6 +720,7 @@ const SYS_PREAD: u32 = Syscall::Pread as u32;
 const SYS_PWRITE: u32 = Syscall::Pwrite as u32;
 const SYS_FCNTL: u32 = Syscall::Fcntl as u32;
 const SYS_FLOCK: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_FLOCK;
+const SYS_SIGPROCMASK: u32 = Syscall::Sigprocmask as u32;
 
 const CLOCK_REALTIME: i64 = wasm_posix_shared::clock::CLOCK_REALTIME as i64;
 const CLOCK_MONOTONIC: i64 = wasm_posix_shared::clock::CLOCK_MONOTONIC as i64;
@@ -1019,6 +1020,11 @@ fn eligible(nr: u32, args: &[i64; 6], pid: u32, tid: u32, image: u64, grouped: b
                 .then_some(false)
         }
         SYS_LSEEK | SYS_LLSEEK | SYS_FSTAT => fstats_here(fd_kind(proc, args[0] as i32)).then_some(false),
+        // With no signal pending for the thread, blocked or not, no mask can
+        // make one deliverable, so the call takes no signal action (a stop
+        // needs the kernel Worker). The lock keeps a signal from arriving
+        // before the dispatch.
+        SYS_SIGPROCMASK => (proc.pending_for(tid) == 0).then_some(false),
         _ => Some(false),
     }
 }

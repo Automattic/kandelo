@@ -98,6 +98,11 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
       expect(counted(counts, nr), `syscall ${nr}`).toMatchObject({ fallback: 0 });
       expect(counted(counts, nr).direct, `syscall ${nr}`).toBeGreaterThanOrEqual(1);
     }
+    // sigprocmask runs directly while no signal is pending, and the calls
+    // with a pending SIGUSR1 go to the channel, which delivers it.
+    const sigprocmask = counted(counts, ABI_SYSCALLS.Sigprocmask);
+    expect(sigprocmask.direct, JSON.stringify(sigprocmask)).toBeGreaterThanOrEqual(102);
+    expect(sigprocmask.fallback, JSON.stringify(sigprocmask)).toBeGreaterThanOrEqual(1);
     // Nothing outside the offered list reached the direct entry.
     expect(counted(counts, ABI_SYSCALLS.Pipe)).toEqual({ nr: ABI_SYSCALLS.Pipe, direct: 0, fallback: 0 });
   });

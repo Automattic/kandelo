@@ -314,7 +314,7 @@ pub mod direct_entry {
 
     /// The syscall numbers the direct entry may run, before any per-call
     /// check.
-    pub const SYSCALLS: [u32; 20] = [
+    pub const SYSCALLS: [u32; 21] = [
         Syscall::Getpid as u32,
         Syscall::Getppid as u32,
         // Returns at once on either path; see docs/in-thread-kernel.md.
@@ -341,6 +341,9 @@ pub mod direct_entry {
         // kernel memory; other fcntl commands take the channel.
         Syscall::Fcntl as u32,
         crate::abi::extended_syscalls::SYS_FLOCK,
+        // Only while no signal is pending, so a mask change makes nothing
+        // deliverable.
+        Syscall::Sigprocmask as u32,
     ];
 
     /// Whether `nr` is one of [`SYSCALLS`].
