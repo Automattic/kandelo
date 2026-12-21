@@ -1,5 +1,4 @@
 import { defineConfig } from "@playwright/test";
-import { spawn } from "node:child_process";
 import { lstatSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -9,11 +8,6 @@ import { browserStorageHome } from "./playwright-storage";
 import type { KandeloWorkerOptions } from "./playwright-test";
 
 const silentAudio = process.env.KANDELO_PLAYWRIGHT_AUDIBLE_AUDIO !== "1";
-
-// macOS only: keep the Mac fully awake while this run lasts, even with the lid
-// closed on AC power. Lid sleep or dark wake silences audio and stalls the
-// tests. caffeinate ends with the runner; workers, which reload this config, skip it.
-if (process.platform === "darwin" && process.env.TEST_WORKER_INDEX === undefined) spawn("/usr/bin/caffeinate", ["-su", "-t", "86400", "-w", String(process.pid)], { stdio: "ignore" }).unref();
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const run = playwrightRun(__dirname);
