@@ -2811,7 +2811,11 @@ pub mod abi {
     ///     host's heap safepoint (`host_heap_safepoint`), and the kernel
     ///     Worker takes the kernel lock blocking: `kernel_direct_bkl_try_enter`
     ///     is gone.
-    pub const HOST_ADAPTER_VERSION: u32 = 65;
+    /// 66: the kernel also carries the memory64 syscall submit module
+    ///     (`kernel_syscall_submit_module64_ptr` and `_len`), which the host
+    ///     instantiates on each wasm64 program's memory in place of its
+    ///     JavaScript implementation.
+    pub const HOST_ADAPTER_VERSION: u32 = 66;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -3114,6 +3118,8 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_syscall_history_forget"),
         HostAdapterKernelExport::required("kernel_syscall_submit_module32_len"),
         HostAdapterKernelExport::required("kernel_syscall_submit_module32_ptr"),
+        HostAdapterKernelExport::required("kernel_syscall_submit_module64_len"),
+        HostAdapterKernelExport::required("kernel_syscall_submit_module64_ptr"),
         HostAdapterKernelExport::required("kernel_syscall_trace_drain"),
         HostAdapterKernelExport::required("kernel_syscall_trace_set"),
         HostAdapterKernelExport::required("kernel_take_process_timer_cleanup"),

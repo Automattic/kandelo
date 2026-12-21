@@ -1580,7 +1580,7 @@ const auditAllowances: AuditAllowance[] = [
     why: "The syscall trampoline (trampoline.wat) defines no memory and imports only the first-call JavaScript entry. Its one-slot table later holds the attached kernel's kernel_direct_syscall export; only the syscall submit module imports its call export, as its direct entry, and the guest program calls that module.",
   },
   {
-    key: "host/src/syscall-submit.ts::syscallSubmitFunction::wasm-instance-authority::new WebAssembly.Instance(options.module, { env: { memory }, [SYSCALL_SUBMIT_HOST_MODULE]: hostImports, })",
+    key: "host/src/syscall-submit.ts::syscallSubmitFunction::wasm-instance-authority::new WebAssembly.Instance(module, { env: { memory }, [SYSCALL_SUBMIT_HOST_MODULE]: hostImports, })",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
     why: "The syscall submit module (crates/syscall-submit) imports only the program's own memory and two host functions: the heap safepoint and this Worker's in-thread kernel entry (or a fallback that sends every call to the channel). It is never given kernel memory, and its build check forbids data, tables, globals and a start function, so it owns no state in program memory.",

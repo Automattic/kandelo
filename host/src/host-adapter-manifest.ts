@@ -170,8 +170,9 @@ export function readKernelHostAdapterManifest(
 }
 
 /**
- * Copy the kernel's embedded wasm32 syscall submit module
- * (crates/syscall-submit) out of kernel memory.
+ * Copy one of the kernel's embedded syscall submit modules
+ * (crates/syscall-submit), for memory32 or memory64 programs, out of kernel
+ * memory.
  *
  * WHY here: this is the same read as the manifest above (two scalar exports
  * naming a range of kernel data), so it shares the ownership check, the
@@ -181,21 +182,22 @@ export function readKernelHostAdapterManifest(
 export function readKernelSyscallSubmitModuleBytes(
   instance: WebAssembly.Instance,
   memory: WebAssembly.Memory,
+  width: 32 | 64,
 ): Uint8Array<ArrayBuffer> {
   validateKernelEntryMemoryOwnership(instance, memory);
+  const pointerExport = width === 64
+    ? "kernel_syscall_submit_module64_ptr"
+    : "kernel_syscall_submit_module32_ptr";
+  const lengthExport = width === 64
+    ? "kernel_syscall_submit_module64_len"
+    : "kernel_syscall_submit_module32_len";
   const pointer = wasmPointerToNumber(
-    requiredManifestExportValue(
-      instance,
-      "kernel_syscall_submit_module32_ptr",
-    ),
-    "kernel_syscall_submit_module32_ptr",
+    requiredManifestExportValue(instance, pointerExport),
+    pointerExport,
   );
   const length = wasmPointerToNumber(
-    requiredManifestExportValue(
-      instance,
-      "kernel_syscall_submit_module32_len",
-    ),
-    "kernel_syscall_submit_module32_len",
+    requiredManifestExportValue(instance, lengthExport),
+    lengthExport,
   );
   const buffer = wasmMemoryBuffer(memory);
   const memoryByteLength = bufferByteLength(buffer);

@@ -1,5 +1,6 @@
 import { copyProcessMetadataEntry, processMetadataBytes, type ProcessMetadataEntry } from "./process-metadata-entry";
 import type { ProgramBytes } from "./program-bytes";
+import { compileSyscallSubmitModules, type SyscallSubmitModules } from "./syscall-submit";
 import { CERT_BYTES, importsStatCache, StatLeasePublisher, type StatLeaseBinding } from "./stat-lease";
 import type { ImportSignature } from "./direct/wasm-import-signatures";
 import { RECORD_COMPLETION_EXIT } from "./generated/abi";
@@ -3232,8 +3233,8 @@ export class CentralizedKernelWorker {
   }
   #kernelMemory: WebAssembly.Memory | null = null;
   #kernelPointerWidth: 4 | 8 = 4;
-  /** The kernel's wasm32 syscall submit module, compiled at initialization. */
-  #syscallSubmitModule: WebAssembly.Module | null = null;
+  /** The kernel's syscall submit modules, compiled at initialization. */
+  #syscallSubmitModules: SyscallSubmitModules | null = null;
   /**
    * Deferred-resource resolution: the host half of what the `/` image does not
    * carry, addressed by the URI the image recorded, and the scratch store the
@@ -7509,10 +7510,11 @@ export class CentralizedKernelWorker {
         }
         const abiVersion = abiVersionFn();
         validateKernelHostAdapterManifest(instance, this.#kernelMemory!);
-        // The kernel carries the submit module programs call to reach it
-        // (docs/program-extensions.md); compile it once for every Worker.
-        this.#syscallSubmitModule = new WebAssembly.Module(
-          readKernelSyscallSubmitModuleBytes(instance, this.#kernelMemory!),
+        // The kernel carries the submit modules programs call to reach it
+        // (docs/program-extensions.md); compile each once for every Worker.
+        this.#syscallSubmitModules = compileSyscallSubmitModules(
+          readKernelSyscallSubmitModuleBytes(instance, this.#kernelMemory!, 32),
+          readKernelSyscallSubmitModuleBytes(instance, this.#kernelMemory!, 64),
         );
 
         // Before anything else touches the kernel: an image builder's kernel
@@ -32592,15 +32594,16 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * The compiled syscall submit module a process or thread Worker
-   * instantiates on its program's memory to supply the program's
-   * `kandelo.syscall-submit.v1` or `.v2` import (host/src/syscall-submit.ts).
+   * The compiled syscall submit modules a process or thread Worker
+   * instantiates on its program's memory, the one of the program's width, to
+   * supply the program's `kandelo.syscall-submit.v1` or `.v2` import
+   * (host/src/syscall-submit.ts).
    */
-  syscallSubmitModule(): WebAssembly.Module {
-    if (this.#syscallSubmitModule === null) {
-      throw new Error("syscall submit module requested before kernel initialization");
+  syscallSubmitModules(): SyscallSubmitModules {
+    if (this.#syscallSubmitModules === null) {
+      throw new Error("syscall submit modules requested before kernel initialization");
     }
-    return this.#syscallSubmitModule;
+    return this.#syscallSubmitModules;
   }
 
   /**

@@ -2597,7 +2597,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 65,
+      "required_host_adapter_version": 66,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2848,6 +2848,8 @@
       "kernel_syscall_history_forget",
       "kernel_syscall_submit_module32_len",
       "kernel_syscall_submit_module32_ptr",
+      "kernel_syscall_submit_module64_len",
+      "kernel_syscall_submit_module64_ptr",
       "kernel_syscall_trace_drain",
       "kernel_syscall_trace_set",
       "kernel_take_process_timer_cleanup",
@@ -2865,7 +2867,7 @@
       "kernel_wait_next_timeout_ns"
     ],
     "required_worker_features": 7,
-    "version": 65,
+    "version": 66,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -6015,6 +6017,16 @@
     {
       "kind": "func",
       "name": "kernel_syscall_submit_module32_ptr",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_syscall_submit_module64_len",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_syscall_submit_module64_ptr",
       "signature": "() -> (i32)"
     },
     {

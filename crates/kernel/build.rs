@@ -22,7 +22,12 @@ fn main() {
         let manifest = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
         let workspace = manifest.join("../..");
         let out_dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
-        let module = syscall_submit::build(&workspace, &out_dir);
-        println!("cargo:rustc-env=KANDELO_SYSCALL_SUBMIT32_WASM={}", module.display());
+        for (width, variable) in [
+            (syscall_submit::Width::Memory32, "KANDELO_SYSCALL_SUBMIT32_WASM"),
+            (syscall_submit::Width::Memory64, "KANDELO_SYSCALL_SUBMIT64_WASM"),
+        ] {
+            let module = syscall_submit::build(&workspace, &out_dir, width);
+            println!("cargo:rustc-env={variable}={}", module.display());
+        }
     }
 }

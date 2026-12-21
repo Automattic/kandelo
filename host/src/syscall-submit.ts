@@ -3,12 +3,14 @@
  * request reaches the kernel (docs/program-extensions.md). Both versions use
  * the same transport; version 2 changes only how a handler returns.
  *
- * The kernel carries the wasm32 submit module (crates/syscall-submit). The
- * kernel worker reads and compiles it once; each process and thread Worker
- * instantiates it on its program's memory and hands the program the export
- * that fits the Worker: in-thread kernel or not, heap safepoints or not.
- * Programs whose memory the module cannot import (grouped address spaces,
- * wasm64) get the same transport in JavaScript.
+ * The kernel carries the submit module (crates/syscall-submit) for memory32
+ * and memory64 programs. The kernel worker reads and compiles both once (the
+ * memory64 one only on an engine with memory64); each
+ * process and thread Worker instantiates the one of its program's width on
+ * the program's memory and hands the program the export that fits the
+ * Worker: in-thread kernel or not, heap safepoints or not. Grouped address
+ * spaces, whose memory the module cannot import, get the same transport in
+ * JavaScript.
  */
 import {
   CH_STATUS,
@@ -33,7 +35,6 @@ import {
 import {
   createHeapSafepointImport,
   engineHoldsHeapAccessWhileWaiting,
-  HEAP_SAFEPOINT_INTERVAL_NS,
 } from "./heap-safepoint";
 import { GroupProcessAddressSpace } from "./process-address-space";
 import type { ProcessMemorySource } from "./process-memory-views";
@@ -44,6 +45,40 @@ import { wasmModuleImports } from "./wasm-module-reflection";
 import { noteProcessMemoryInstance } from "./wasm-instance-retention";
 
 type SubmitFunction = (channel: number | bigint, flags: number, reserved: number) => number;
+
+/** The kernel's compiled submit modules, one per program memory width. */
+export interface SyscallSubmitModules {
+  readonly memory32: WebAssembly.Module;
+  /** Null on an engine that cannot compile memory64 code, which runs no memory64 program. */
+  readonly memory64: WebAssembly.Module | null;
+}
+
+/**
+ * The smallest module with a memory64 memory: `(module (memory i64 0))`.
+ * Limits flag 0x04 selects 64-bit addresses.
+ */
+const MEMORY64_PROBE = new Uint8Array([
+  0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+  0x05, 0x03, 0x01, 0x04, 0x00,
+]);
+
+/**
+ * Compile the kernel's submit modules.
+ *
+ * WHY: an engine without memory64, such as the JavaScriptCore in Bun, cannot
+ * compile the memory64 module and cannot run a memory64 program either, so it
+ * gets none. The probe asks the engine about memory64 itself, so a module the
+ * engine should accept still fails loudly if it is malformed.
+ */
+export function compileSyscallSubmitModules(
+  memory32: Uint8Array<ArrayBuffer>,
+  memory64: Uint8Array<ArrayBuffer>,
+): SyscallSubmitModules {
+  return {
+    memory32: new WebAssembly.Module(memory32),
+    memory64: WebAssembly.validate(MEMORY64_PROBE) ? new WebAssembly.Module(memory64) : null,
+  };
+}
 
 /** The submit module's own exports handed to programs. */
 const submitModuleExports = new WeakSet<object>();
@@ -65,8 +100,8 @@ function needsHeapSafepoints(): boolean {
 }
 
 export interface SyscallSubmitOptions {
-  /** The compiled submit module, from the kernel worker. */
-  module: WebAssembly.Module | undefined;
+  /** The compiled submit modules, from the kernel worker. */
+  modules: SyscallSubmitModules | undefined;
   /** The program's memory, as its Worker instantiates the program on it. */
   memory: ProcessMemorySource;
   ptrWidth: 4 | 8;
@@ -105,11 +140,15 @@ function syscallSubmitFunction(options: SyscallSubmitOptions): WebAssembly.Impor
     }
     return groupedSubmit(memory, options.groupedWait32);
   }
-  if (ptrWidth === 8) return memory64Submit(memory);
-  if (options.module === undefined) {
-    // WHY: every kernel carries the module and every kernel worker sends it.
-    // A Worker without it is a wiring defect, not a reason to run slower.
-    throw new Error("the kernel worker sent no syscall submit module to this Worker");
+  if (options.modules === undefined) {
+    // WHY: every kernel carries both modules and every kernel worker sends
+    // them. A Worker without them is a wiring defect, not a reason to run
+    // slower.
+    throw new Error("the kernel worker sent no syscall submit modules to this Worker");
+  }
+  const module = ptrWidth === 8 ? options.modules.memory64 : options.modules.memory32;
+  if (module === null) {
+    throw new Error("this engine cannot compile memory64 code, so it cannot run a memory64 program");
   }
   const heapSafepoints = needsHeapSafepoints();
   const direct = options.direct;
@@ -121,7 +160,7 @@ function syscallSubmitFunction(options: SyscallSubmitOptions): WebAssembly.Impor
     // call stays Wasm-to-Wasm. Only the direct exports call it.
     [SYSCALL_SUBMIT_HOST_DIRECT]: direct ?? ((): number => DIRECT_FALLBACK),
   };
-  const instance = new WebAssembly.Instance(options.module, {
+  const instance = new WebAssembly.Instance(module, {
     env: { memory },
     [SYSCALL_SUBMIT_HOST_MODULE]: hostImports,
   });
@@ -150,30 +189,6 @@ function groupedSubmit(space: GroupProcessAddressSpace, wait32: GroupedWorkerWai
     space.notifyKernelObserverI32(status, 1);
     waitForGroupedChannelCompletion(wait32, status);
     if (space.atomicLoadI32(status) === CHANNEL_STATUS_TEARDOWN) trapProcessWorker();
-    return 0;
-  };
-}
-
-/** A wasm64 program's own memory, until a memory64 submit module exists. */
-function memory64Submit(memory: WebAssembly.Memory): SubmitFunction {
-  const heapSafepoint = createHeapSafepointImport();
-  return (channel, flags, reserved) => {
-    if (invalid(flags, reserved)) return SYSCALL_SUBMIT_INVALID_ARGUMENT;
-    const words = new Int32Array(memory.buffer);
-    const index = (Number(channel) + CH_STATUS) / 4;
-    Atomics.store(words, index, CHANNEL_STATUS_PENDING);
-    Atomics.notify(words, index, 1);
-    // [RUNTIME-WORKAROUND: JSC-BLOCKED-WAIT-GC-STARVATION] Bounded as the
-    // submit module's waits are. A retired channel (TEARDOWN) traps, as the
-    // module does.
-    let bound = needsHeapSafepoints() ? HEAP_SAFEPOINT_INTERVAL_NS : -1n;
-    while (Atomics.load(words, index) === CHANNEL_STATUS_PENDING) {
-      const timeout = bound > 0n ? Number(bound / 1_000_000n) : Infinity;
-      if (Atomics.wait(words, index, CHANNEL_STATUS_PENDING, timeout) === "timed-out") {
-        bound = heapSafepoint();
-      }
-    }
-    if (Atomics.load(words, index) === CHANNEL_STATUS_TEARDOWN) trapProcessWorker();
     return 0;
   };
 }

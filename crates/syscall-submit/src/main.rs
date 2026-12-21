@@ -11,8 +11,10 @@
 //! knows whether the call ran in the Worker's in-thread kernel or went to the
 //! kernel Worker over the channel.
 //!
-//! The host builds this module once and instantiates it in every process and
-//! pthread Worker, on that program's memory. It chooses one export per Worker
+//! The kernel's build compiles this source twice, for memory32 and memory64
+//! programs; the channel address is a `usize`, so the source is the same. The
+//! host builds each module once and instantiates the one that matches a
+//! program in every process and pthread Worker, on that program's memory. It chooses one export per Worker
 //! and passes it to the program as the extension's import:
 //!
 //! | Export | In-thread kernel | Heap safepoints |
@@ -39,24 +41,29 @@
 //!
 //! A `no_main` binary rather than a `cdylib`: rustc exports `__heap_base` and
 //! `__data_end` from every wasm `cdylib`, and this module has neither.
-#![cfg_attr(target_arch = "wasm32", no_std)]
-#![cfg_attr(target_arch = "wasm32", no_main)]
+#![cfg_attr(any(target_arch = "wasm32", target_arch = "wasm64"), no_std)]
+#![cfg_attr(any(target_arch = "wasm32", target_arch = "wasm64"), no_main)]
 #![cfg_attr(target_arch = "wasm32", feature(stdarch_wasm_atomic_wait))]
+#![cfg_attr(target_arch = "wasm64", feature(simd_wasm64, stdarch_wasm_atomic_wait))]
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_arch = "wasm64")))]
 fn main() {
-    panic!("the syscall submit module must be built for wasm32");
+    panic!("the syscall submit module must be built for wasm32 or wasm64");
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_arch = "wasm64"))]
 mod wasm {
+    #[cfg(target_arch = "wasm32")]
     use core::arch::wasm32::{memory_atomic_notify, memory_atomic_wait32, unreachable};
+    #[cfg(target_arch = "wasm64")]
+    use core::arch::wasm64::{memory_atomic_notify, memory_atomic_wait32, unreachable};
     use core::sync::atomic::{AtomicI32, Ordering};
     use wasm_posix_shared::{channel, direct_entry, syscall_submit, ChannelStatus};
 
     // The import module and function names, and the export names below, are
     // `wasm_posix_shared::syscall_submit`'s; attributes need literals, so
-    // `xtask check-syscall-submit-module` checks the built module against it.
+    // the kernel's build script (crates/kernel/build/syscall_submit.rs)
+    // checks each built module against it.
     #[link(wasm_import_module = "kandelo_syscall_submit_host")]
     unsafe extern "C" {
         /// [RUNTIME-WORKAROUND: JSC-BLOCKED-WAIT-GC-STARVATION] The host's
@@ -86,11 +93,11 @@ mod wasm {
     /// version does not have.
     const EINVAL: i32 = -22;
 
-    fn status(chan: u32) -> &'static AtomicI32 {
+    fn status(chan: usize) -> &'static AtomicI32 {
         // SAFETY: the program passes its own channel, which lies in this
         // module's (the program's) memory and is 4-byte aligned. Out of
         // bounds traps, as any program access would.
-        unsafe { &*((chan as usize + channel::STATUS_OFFSET) as *const AtomicI32) }
+        unsafe { &*((chan + channel::STATUS_OFFSET) as *const AtomicI32) }
     }
 
     fn first_bound(bounded: bool) -> i64 {
@@ -113,7 +120,7 @@ mod wasm {
     }
 
     /// Hand the request to the kernel Worker and wait for its answer.
-    fn over_channel(chan: u32, bounded: bool) {
+    fn over_channel(chan: usize, bounded: bool) {
         let word = status(chan);
         // The host retired this channel while the program ran (it ends the
         // Worker): no request may follow, so leave Wasm, as after a wait.
@@ -135,17 +142,17 @@ mod wasm {
     /// kernel Worker runs termination, and this thread must not run program
     /// code again: wait on the idle channel until the host retires it (any
     /// status change), then leave Wasm, as a retired channel wait does.
-    fn park_exited(chan: u32, bounded: bool) -> ! {
+    fn park_exited(chan: usize, bounded: bool) -> ! {
         wait_while(status(chan), IDLE, bounded);
         unreachable()
     }
 
-    fn syscall_number(chan: u32) -> u32 {
+    fn syscall_number(chan: usize) -> u32 {
         // SAFETY: the number field is an aligned u32 the caller just wrote.
-        unsafe { *((chan as usize + channel::SYSCALL_OFFSET) as *const u32) }
+        unsafe { *((chan + channel::SYSCALL_OFFSET) as *const u32) }
     }
 
-    fn submit(chan: u32, flags: i32, reserved: i32, direct_kernel: bool, bounded: bool) -> i32 {
+    fn submit(chan: usize, flags: i32, reserved: i32, direct_kernel: bool, bounded: bool) -> i32 {
         if flags != 0 || reserved != 0 {
             return EINVAL;
         }
@@ -166,22 +173,22 @@ mod wasm {
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn submit_channel_unbounded(chan: u32, flags: i32, reserved: i32) -> i32 {
+    pub extern "C" fn submit_channel_unbounded(chan: usize, flags: i32, reserved: i32) -> i32 {
         submit(chan, flags, reserved, false, false)
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn submit_channel_bounded(chan: u32, flags: i32, reserved: i32) -> i32 {
+    pub extern "C" fn submit_channel_bounded(chan: usize, flags: i32, reserved: i32) -> i32 {
         submit(chan, flags, reserved, false, true)
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn submit_direct_unbounded(chan: u32, flags: i32, reserved: i32) -> i32 {
+    pub extern "C" fn submit_direct_unbounded(chan: usize, flags: i32, reserved: i32) -> i32 {
         submit(chan, flags, reserved, true, false)
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn submit_direct_bounded(chan: u32, flags: i32, reserved: i32) -> i32 {
+    pub extern "C" fn submit_direct_bounded(chan: usize, flags: i32, reserved: i32) -> i32 {
         submit(chan, flags, reserved, true, true)
     }
 

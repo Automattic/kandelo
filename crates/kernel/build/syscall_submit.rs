@@ -1,6 +1,6 @@
-//! Build the wasm32 syscall submit module (`crates/syscall-submit`), check
-//! it, and hand its path to the kernel, which embeds it
-//! (`kernel_syscall_submit_module32_*`).
+//! Build the syscall submit module (`crates/syscall-submit`) for memory32 and
+//! memory64 programs, check each, and hand their paths to the kernel, which
+//! embeds them (`kernel_syscall_submit_module32_*` and `_module64_*`).
 //!
 //! WHY THE KERNEL CARRIES IT: the module is the kernel's transport. It reads
 //! the channel layout and the in-thread entry's results, so it must match the
@@ -22,7 +22,7 @@
 //! `__stack_pointer`, and rustc exports the linker's immutable `__heap_base`
 //! and `__data_end` from every wasm link; nothing reads them. Imports and the
 //! submit exports must be exactly `wasm_posix_shared::syscall_submit`'s, and
-//! the memory import must accept every wasm32 program memory.
+//! the memory import must accept every program memory of its width.
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use wasm_posix_shared::syscall_submit as contract;
@@ -30,11 +30,52 @@ use wasmparser::{
     CompositeInnerType, ExternalKind, FuncType, Operator, Parser, Payload, TypeRef, ValType,
 };
 
-const WASM32_MAX_PAGES: u64 = 65536;
 const LINKER_CONSTANTS: [&str; 2] = ["__heap_base", "__data_end"];
 
+/// The program memory width a module serves.
+#[derive(Clone, Copy)]
+pub enum Width {
+    Memory32,
+    Memory64,
+}
+
+impl Width {
+    fn target(self) -> &'static str {
+        match self {
+            Width::Memory32 => "wasm32-unknown-unknown",
+            Width::Memory64 => "wasm64-unknown-unknown",
+        }
+    }
+
+    /// The memory import's maximum, in 64 KiB pages: the largest memory a
+    /// program of this width can have, so every program memory satisfies the
+    /// import. memory32 addresses 4 GiB. For memory64, 262144 pages (16 GiB)
+    /// is the JavaScript API's limit for a 64-bit memory, which Chromium,
+    /// Firefox and WebKit apply, so no host memory exceeds it.
+    fn max_pages(self) -> u64 {
+        match self {
+            Width::Memory32 => 65536,
+            Width::Memory64 => 262144,
+        }
+    }
+
+    fn pointer(self) -> ValType {
+        match self {
+            Width::Memory32 => ValType::I32,
+            Width::Memory64 => ValType::I64,
+        }
+    }
+
+    fn file(self) -> &'static str {
+        match self {
+            Width::Memory32 => "kandelo_syscall_submit32.wasm",
+            Width::Memory64 => "kandelo_syscall_submit64.wasm",
+        }
+    }
+}
+
 /// The module's link: programs' memory model (shared, atomics) on an imported
-/// memory of any size, with no stack of its own.
+/// memory of any size, with no stack of its own. `build` adds the maximum.
 const RUSTFLAGS: &[&str] = &[
     "-Ctarget-feature=+atomics,+bulk-memory,+mutable-globals",
     "-Zunstable-options",
@@ -45,15 +86,15 @@ const RUSTFLAGS: &[&str] = &[
     "-Clink-arg=--shared-memory",
     "-Clink-arg=-zstack-size=0",
     "-Clink-arg=--initial-memory=65536",
-    "-Clink-arg=--max-memory=4294967296",
 ];
 
-pub fn build(workspace: &Path, out_dir: &Path) -> PathBuf {
+pub fn build(workspace: &Path, out_dir: &Path, width: Width) -> PathBuf {
     for input in ["crates/syscall-submit", "crates/shared/src", "Cargo.lock"] {
         println!("cargo:rerun-if-changed={}", workspace.join(input).display());
     }
     let target_dir = out_dir.join("syscall-submit-target");
     let mut flags: Vec<String> = RUSTFLAGS.iter().map(|flag| flag.to_string()).collect();
+    flags.push(format!("-Clink-arg=--max-memory={}", width.max_pages() * 65536));
     for name in contract::EXPORTS {
         flags.push(format!("-Clink-arg=--export={name}"));
     }
@@ -70,7 +111,7 @@ pub fn build(workspace: &Path, out_dir: &Path) -> PathBuf {
             "--bin",
             "kandelo-syscall-submit",
             "--target",
-            "wasm32-unknown-unknown",
+            width.target(),
             "-Zbuild-std=core",
             "--target-dir",
         ])
@@ -91,25 +132,29 @@ pub fn build(workspace: &Path, out_dir: &Path) -> PathBuf {
         .unwrap_or_else(|error| panic!("run cargo for the syscall submit module: {error}"));
     assert!(status.success(), "building the syscall submit module failed: {status}");
 
-    let built = target_dir.join("wasm32-unknown-unknown/release/kandelo-syscall-submit.wasm");
+    let built = target_dir
+        .join(width.target())
+        .join("release/kandelo-syscall-submit.wasm");
     let bytes = std::fs::read(&built)
         .unwrap_or_else(|error| panic!("read {}: {error}", built.display()));
-    if let Err(error) = check(&bytes) {
+    if let Err(error) = check(&bytes, width) {
         panic!("{}: not a valid syscall submit module: {error}", built.display());
     }
-    let embedded = out_dir.join("kandelo_syscall_submit32.wasm");
+    let embedded = out_dir.join(width.file());
     std::fs::write(&embedded, &bytes)
         .unwrap_or_else(|error| panic!("write {}: {error}", embedded.display()));
     embedded
 }
 
-fn check(bytes: &[u8]) -> Result<(), String> {
+fn check(bytes: &[u8], width: Width) -> Result<(), String> {
+    let memory64 = matches!(width, Width::Memory64);
+    let max_pages = width.max_pages();
     let mut types: Vec<FuncType> = Vec::new();
     let mut functions: Vec<u32> = Vec::new();
     let mut imports: Vec<(String, String, u32)> = Vec::new();
     let mut exports: Vec<(String, u32)> = Vec::new();
     let mut memory_ok = false;
-    let mut global_values: Vec<Option<i32>> = Vec::new();
+    let mut global_values: Vec<Option<i64>> = Vec::new();
     let mut data_end: Option<u32> = None;
     for payload in Parser::new(0).parse_all(bytes) {
         match payload.map_err(|error| error.to_string())? {
@@ -147,14 +192,19 @@ fn check(bytes: &[u8]) -> Result<(), String> {
                                     contract::MEMORY_NAME
                                 ));
                             }
-                            if !memory.shared || memory.memory64 || memory.page_size_log2.is_some()
+                            if !memory.shared
+                                || memory.memory64 != memory64
+                                || memory.page_size_log2.is_some()
                             {
-                                return Err("memory import must be shared wasm32 memory".into());
+                                return Err(format!(
+                                    "memory import must be shared {} memory",
+                                    width.target()
+                                ));
                             }
-                            if memory.initial > 1 || memory.maximum != Some(WASM32_MAX_PAGES) {
+                            if memory.initial > 1 || memory.maximum != Some(max_pages) {
                                 return Err(format!(
                                     "memory import limits {}..{:?}; expected at most one page \
-                                     minimum and a {WASM32_MAX_PAGES}-page maximum, so any \
+                                     minimum and a {max_pages}-page maximum, so any \
                                      program memory satisfies them",
                                     memory.initial, memory.maximum
                                 ));
@@ -192,7 +242,8 @@ fn check(bytes: &[u8]) -> Result<(), String> {
                     let global = global.map_err(|error| error.to_string())?;
                     let mut init = global.init_expr.get_operators_reader();
                     global_values.push(match init.read().map_err(|error| error.to_string())? {
-                        Operator::I32Const { value } => Some(value),
+                        Operator::I32Const { value } => Some(i64::from(value)),
+                        Operator::I64Const { value } => Some(value),
                         _ => None,
                     });
                 }
@@ -270,7 +321,7 @@ fn check(bytes: &[u8]) -> Result<(), String> {
         return Err(format!("missing import {}.{name}", contract::HOST_MODULE));
     }
 
-    let submit = [ValType::I32, ValType::I32, ValType::I32];
+    let submit = [width.pointer(), ValType::I32, ValType::I32];
     let mut expected_exports: Vec<&str> = contract::EXPORTS.to_vec();
     for (name, function_index) in &exports {
         let Some(position) = expected_exports.iter().position(|n| n == name) else {

@@ -1277,8 +1277,9 @@ reason to stop the kernel worker, because every process shares it.
 `Atomics.notify`, to unwind a guest thread parked in the channel wait without
 letting it resume an image that is being replaced or rolled back (an
 abandoned `execve`, a fork-replay teardown, a `posix_spawn` rollback). The
-waiter (the host's syscall submit module, or a wasm64 program's own glue)
-traps as soon as it observes the value and never returns to the program.
+waiter (the host's syscall submit module, or the glue of a program linked
+before it) traps as soon as it observes the value and never returns to the
+program.
 
 A blocked syscall is not a status value either: the kernel answers it with
 `EAGAIN` and the host parks the channel (see "Blocking Syscalls and Retry").
@@ -1319,9 +1320,12 @@ memory and passes to the program as its `kandelo.syscall-submit.v2` import
 (`.v1` for programs linked before host adapter 64;
 [program extensions](program-extensions.md)). With the in-thread kernel,
 which is on by default, the module runs an eligible call there instead and
-skips steps 2-13 ([in-thread kernel](in-thread-kernel.md)).
-wasm64 programs, and programs linked before the extension, run steps 2-4
-in their own glue.
+skips steps 2-13 ([in-thread kernel](in-thread-kernel.md)); memory64
+programs always use the channel. The kernel carries one module for memory32
+programs and one for memory64 programs. The host compiles the memory64 one
+only on an engine with memory64; an engine without it, such as Bun's
+JavaScriptCore, runs only memory32 programs. Programs linked before the
+extension run steps 2-4 in their own glue.
 
 Step 4 is a bounded wait on JavaScriptCore, a workaround for a suspected
 engine behavior (not a confirmed WebKit defect). When it times out with the
@@ -1434,8 +1438,7 @@ in progress, as POSIX requires. Other timeout-bearing operations stay off
 the list where a new submission would reset their deadline, and the host
 tells the kernel when a delivered signal interrupted a timed wait or a
 socket with a send or receive timeout (`kernel_signal_suppress_restart`).
-memory64 programs, which have no submit module yet, keep the same list in
-libc and decide it themselves. The shared
+This holds for memory32 and memory64 programs alike. The shared
 `CentralizedKernelWorker` state machine provides the same behavior in Node.js
 and browser hosts.
 

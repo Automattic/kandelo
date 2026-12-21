@@ -31,8 +31,6 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <time.h>
-#include <sys/file.h>
-#include <sys/soundcard.h>
 #include <sys/uio.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
@@ -45,7 +43,6 @@
 #include <bits/kandelo_channel_scalars.h>
 #include <bits/kandelo_process_layouts.h>
 #include <bits/kandelo_syscall_marshal.h>
-#include <bits/kandelo_thread_syscalls.h>
 #include "abi_constants.h"
 #include "kandelo-stat-cache.h"
 
@@ -120,7 +117,6 @@ int *__errno_location(void);
 #define CH_SIG_HANDLER WASM_POSIX_CHANNEL_SIG_HANDLER_OFFSET
 #define CH_SIG_FLAGS   WASM_POSIX_CHANNEL_SIG_FLAGS_OFFSET
 #define CH_SIG_SI_VALUE WASM_POSIX_CHANNEL_SIG_SI_VALUE_OFFSET
-#define CH_SIG_OLD_MASK WASM_POSIX_CHANNEL_SIG_OLD_MASK_OFFSET
 #define CH_SIG_SI_CODE WASM_POSIX_CHANNEL_SIG_SI_CODE_OFFSET
 #define CH_SIGINFO_WORD_1 WASM_POSIX_CHANNEL_SIGINFO_WORD_1_OFFSET
 #define CH_SIGINFO_WORD_2 WASM_POSIX_CHANNEL_SIGINFO_WORD_2_OFFSET
@@ -159,15 +155,8 @@ _Static_assert(sizeof(uint64_t) == WASM_POSIX_CHANNEL_SIG_ALT_SIZE_BYTES,
 #define SYS_SIGACTION __NR_sigaction
 #define SYS_WAIT4 __NR_wait4
 #define SYS_WAITID __NR_waitid
-#define SYS_SIGPROCMASK __NR_sigprocmask
 #define SYS_RT_SIGRETURN __NR_rt_sigreturn
-#define SYS_GETTID __NR_gettid
 #define SYS_CLOCK_GETTIME __NR_clock_gettime
-#define SYS_THREAD_CANCEL KANDELO_SYS_THREAD_CANCEL
-
-#define KANDELO_FUTEX_WAIT 0
-#define KANDELO_FUTEX_WAIT_BITSET 9
-#define KANDELO_FUTEX_CMD_MASK 0x7f
 
 static long __do_syscall(long n, long long a1, long long a2, long long a3,
                          long long a4, long long a5, long long a6);
@@ -179,7 +168,6 @@ extern void __kandelo_note_stack_rlimit(uintptr_t rlim_ptr);
 
 static _Thread_local uint32_t kandelo_caught_handler_depth;
 
-#if __SIZEOF_POINTER__ == 4
 /* rt_sigreturn's endings under kandelo.syscall-submit.v2. */
 #include "kandelo-syscall-submit.h"
 
@@ -193,14 +181,12 @@ struct kandelo_interrupted_call {
 };
 
 extern int __syscall_cp_cancel_pending(void);
-#endif
 
 unsigned long __wasm_posix_caught_handler_depth(void)
 {
     return kandelo_caught_handler_depth;
 }
 
-#if __SIZEOF_POINTER__ == 4
 /* End the innermost caught-handler frame in libc and in the kernel
  * (kandelo.syscall-submit.v2). rt_sigreturn leaves the frame's alternate
  * stack and, for a returning handler, restores the mask the kernel recorded
@@ -224,20 +210,6 @@ static int kandelo_end_caught_handler(
     (void)__do_syscall(SYS_RT_SIGRETURN, ending, 0, 0, 0, 0, 0);
     return 0;
 }
-#else
-/* Retire the innermost caught-handler frame in libc and in the kernel. The
- * kernel's rt_sigreturn leaves that frame's alternate stack, if it entered
- * one. What follows tells the kernel how the frame ended: a normal return
- * restores the pre-handler mask with sigprocmask; an abandoned frame issues
- * an exact self cancellation (see kandelo_abandon_caught_handlers). wasm64
- * keeps this kandelo.syscall-submit.v1 protocol until it has a memory64
- * submit module. */
-static void kandelo_retire_caught_handler(void)
-{
-    kandelo_caught_handler_depth--;
-    (void)__do_syscall(SYS_RT_SIGRETURN, 0, 0, 0, 0, 0, 0);
-}
-#endif
 
 /* Retire every caught-handler frame above target_depth that is being left
  * without returning: by longjmp, siglongjmp or an exception. As on Linux,
@@ -251,26 +223,11 @@ static void kandelo_abandon_caught_handlers(unsigned long target_depth)
     if (kandelo_caught_handler_depth <= target_depth)
         return;
 
-#if __SIZEOF_POINTER__ == 4
     /* The kernel keeps the handler's mask and discards a mask-swapping wait
      * (sigsuspend, ppoll, pselect) that the abandoned handler interrupted. */
     while (kandelo_caught_handler_depth > target_depth)
         (void)kandelo_end_caught_handler(
             KANDELO_SYSCALL_SUBMIT_SIGRETURN_ABANDONED, 0);
-#else
-    long tid = __do_syscall(SYS_GETTID, 0, 0, 0, 0, 0, 0);
-
-    while (kandelo_caught_handler_depth > target_depth) {
-        /* Retire the handler frame first. The immediately following exact
-         * self cancellation is then distinguishable from normal return,
-         * whose rt_sigreturn is followed by libc's old-mask restoration.
-         * The cancellation discards a mask-wait context (sigsuspend,
-         * ppoll, pselect) that the abandoned handler interrupted. */
-        kandelo_retire_caught_handler();
-        if (tid > 0)
-            (void)__do_syscall(SYS_THREAD_CANCEL, tid, 0, 0, 0, 0, 0);
-    }
-#endif
 }
 
 void __wasm_posix_longjmp_cleanup(unsigned long target_depth)
@@ -365,124 +322,6 @@ static void kandelo_ppoll_remaining(
     }
 }
 
-#if __SIZEOF_POINTER__ == 8
-/* wasm64 decides SA_RESTART here until it has a memory64 submit module; the
- * kernel decides it for wasm32 (crates/runtime-core/src/syscall_restart.rs,
- * which this table must match). */
-extern int __kandelo_psync_restartable(long, long long)
-    __attribute__((__weak__, visibility("hidden")));
-
-/*
- * Classify only operations whose zero-progress interruption may be submitted
- * again after the caught handler runs.
- *
- * WHY: CH_SIG_FLAGS carries the effective action flags for this interruption.
- * The host clears SA_RESTART in its owned signal record when an exact socket
- * OFD has SO_RCVTIMEO/SO_SNDTIMEO, so the socket cases below cannot reset a
- * live deadline. ppoll is included because POSIX requires an interruptible
- * function to restart with SA_RESTART unless that function says otherwise;
- * unlike pselect, ppoll has no implementation-defined EINTR exception.
- * pselect, signal waits, sleeps, and SysV IPC are deliberately absent:
- * Kandelo selects pselect's POSIX-permitted EINTR behavior, while the other
- * operations have their own interruption rules. connect is absent because
- * POSIX specifies its own: an interrupted connect "shall fail and set errno
- * to [EINTR], but the connection request shall not be aborted", and the
- * connection completes asynchronously (a repeat reports EALREADY). FreeBSD
- * returns EINTR the same way; Linux restarts it.
- */
-static int kandelo_should_restart_after_handler(
-    long n,
-    long long a1,
-    long long a2,
-    long long a3,
-    long long a4,
-    long long a5,
-    long long a6)
-{
-    (void)a1;
-    (void)a3;
-    (void)a5;
-    (void)a6;
-
-    switch (n) {
-    case __NR_open:
-    case __NR_openat:
-    case __NR_wait4:
-    case __NR_waitid:
-    case __NR_ppoll:
-    case __NR_read:
-    case __NR_write:
-    case __NR_pread:
-    case __NR_pwrite:
-    case __NR_readv:
-    case __NR_writev:
-    case __NR_preadv:
-    case __NR_pwritev:
-    case __NR_preadv2:
-    case __NR_pwritev2:
-    case __NR_accept:
-    case __NR_accept4:
-    case __NR_send:
-    case __NR_recv:
-    case __NR_sendto:
-    case __NR_recvfrom:
-    case __NR_sendmsg:
-    case __NR_recvmsg:
-    case __NR_mq_timedsend:
-    case __NR_mq_timedreceive:
-        return 1;
-    case __NR_ioctl:
-        /* OSS output drain is a zero-progress slow-device wait. */
-        return (uint32_t)a2 == SNDCTL_DSP_SYNC;
-    case __NR_fcntl:
-        /*
-         * musl aliases the feature-gated F_SETLKW64 spelling to this same
-         * target command. Classify the canonical value so ordinary builds
-         * do not depend on _LARGEFILE64_SOURCE exposing the alias.
-         */
-        return a2 == F_SETLKW
-            || a2 == F_OFD_SETLKW;
-    case __NR_flock:
-        return (a2 & LOCK_NB) == 0;
-    case __NR_futex: {
-        const long long command = a2 & KANDELO_FUTEX_CMD_MASK;
-        return a4 == 0
-            && (command == KANDELO_FUTEX_WAIT
-                || command == KANDELO_FUTEX_WAIT_BITSET);
-    }
-    default:
-        return __kandelo_psync_restartable && __kandelo_psync_restartable(n, a1);
-    }
-}
-
-/*
- * Cancel the Rust-owned state of an interrupted signal-mask-swapping wait.
- *
- * The kernel deliberately retains the pre-wait mask while libc runs a caught
- * handler and decides whether SA_RESTART applies. A restarted ppoll simply
- * resubmits with the replacement mask still current. A final ppoll/pselect
- * EINTR, rt_sigsuspend, or pause instead uses the existing exact-task
- * host-wait cancellation syscall after the handler has returned. The
- * self-target form is reserved for this cleanup; pthread_cancel(self) never
- * issues SYS_THREAD_CANCEL. No poll/select result buffers are touched and no
- * second mask owner or channel field is introduced.
- */
-static void kandelo_finish_interrupted_mask_wait(
-    long n,
-    long long a4,
-    long long a6)
-{
-    if ((n == __NR_ppoll && a4 != 0) ||
-        (n == __NR_pselect6 && a6 != 0) ||
-        n == __NR_rt_sigsuspend ||
-        n == __NR_pause) {
-        long tid = __do_syscall(SYS_GETTID, 0, 0, 0, 0, 0, 0);
-        if (tid > 0) {
-            (void)__do_syscall(SYS_THREAD_CANCEL, tid, 0, 0, 0, 0, 0);
-        }
-    }
-}
-#endif
 
 /* The kernel ABI deliberately keeps sigaction's transport record fixed at
  * 16 bytes: u32 table index, u32 flags, u64 mask.  musl's internal
@@ -686,7 +525,6 @@ int32_t kernel_fork(int32_t mode);
 __attribute__((import_module("kernel"), import_name("kernel_exit")))
 _Noreturn void kernel_exit(int32_t status);
 
-#if defined(__wasm32__)
 /*
  * Deliver the request this file wrote into the channel to the kernel
  * (`kandelo.syscall-submit.v2`, docs/program-extensions.md). On 0 the channel
@@ -702,44 +540,6 @@ __attribute__((import_module(KANDELO_SYSCALL_SUBMIT_MODULE),
                import_name(KANDELO_SYSCALL_SUBMIT_IMPORT)))
 extern int32_t __kandelo_syscall_submit_v2(void *channel, int32_t flags,
                                            int32_t reserved);
-#else
-/*
- * wasm64 still waits on the channel itself, until a memory64 submit module
- * exists.
- *
- * [RUNTIME-WORKAROUND: JSC-BLOCKED-WAIT-GC-STARVATION] Heap safepoint for
- * engines that may keep a blocked thread's heap access.
- *
- * WHY (suspected cause, not a confirmed WebKit defect): JavaScriptCore
- * (Safari, Bun) appears not to release a worker's heap access while it is
- * blocked in memory.atomic.wait32. A garbage collection that began in this
- * worker's JavaScript VM before it blocked would then be handed back to this
- * thread, and could not finish until this thread runs JavaScript that reaches
- * an allocation slow path. Until then it would pin the engine's shared GC
- * helper threads, which stalls collection in every other worker: the
- * kernel's, and those of exiting processes whose memory can then never be
- * released. A machine with idle processes deadlocks. The deadlock and the
- * effect of the safepoint are measured (docs/browser-support.md); the helper
- * pinning is established only by a manual stack sample, so the cause stays
- * suspected until a standalone repro judges itself.
- *
- * Each wait is therefore bounded. After a timeout, the host's
- * kernel_heap_safepoint import allocates from JavaScript so the VM can finish
- * that collection, and returns the next bound in nanoseconds, or a negative
- * value when its engine needs no safepoints. The first bound applies before
- * the host has answered; after a negative answer every wait in this image is
- * unbounded again. See docs/browser-support.md, "JavaScriptCore garbage
- * collection and blocked workers". The wasm32 submit module applies the
- * same policy.
- */
-__attribute__((import_module("kernel"), import_name("kernel_heap_safepoint")))
-int64_t kernel_heap_safepoint(void);
-
-#define HEAP_SAFEPOINT_FIRST_BOUND_NS 100000000LL
-
-/* Shared by this image's threads; any thread may store the host's answer. */
-static int64_t heap_safepoint_bound_ns = HEAP_SAFEPOINT_FIRST_BOUND_NS;
-#endif
 
 /*
  * Complete one ordinary guest-owned channel request after a host import that
@@ -998,17 +798,12 @@ struct kandelo_stack_window {
     uintptr_t base;
 };
 
-#if __SIZEOF_POINTER__ == 4
 /* Run the caught handler the kernel wrote into the channel, if any.
  * `interrupted` is the request this delivery interrupted when that request
  * completed with EINTR. Returns nonzero when the kernel restarts it. */
 static int __deliver_pending_signal(uintptr_t base, int *delivered,
                                     const struct kandelo_stack_window *fault_window,
                                     const struct kandelo_interrupted_call *interrupted)
-#else
-static uint32_t __deliver_pending_signal(uintptr_t base, int *delivered,
-                                         const struct kandelo_stack_window *fault_window)
-#endif
 {
     /* A stack fault's trampoline has already switched to the alternate
      * stack, and terminates the process if the handler returns. */
@@ -1064,13 +859,6 @@ static uint32_t __deliver_pending_signal(uintptr_t base, int *delivered,
     uint32_t handler = *sig_handler_ptr;
     uint32_t flags   = *sig_flags_ptr;
 
-#if __SIZEOF_POINTER__ == 8
-    /* Read the saved old blocked mask from its generated channel slot. */
-    uint64_t old_mask;
-    __builtin_memcpy(&old_mask,
-                     (void *)(uintptr_t)(base + CH_SIG_OLD_MASK),
-                     sizeof(old_mask));
-#endif
 
     /* Read alt stack info — non-zero alt_sp means we need to switch
      * the wasm shadow stack (__stack_pointer) to the alt stack buffer
@@ -1189,11 +977,7 @@ static uint32_t __deliver_pending_signal(uintptr_t base, int *delivered,
     /* The fault trampoline terminates if its handler returns. Keep the
      * alternate stack marked active until that terminal request. */
     if (already_switched)
-#if __SIZEOF_POINTER__ == 4
         return 0;
-#else
-        return flags;
-#endif
 
     /* Restore the previous window before the next shadow-stack assignment.
      * Limit and base move first so that assignment is inside the window. */
@@ -1210,24 +994,10 @@ static uint32_t __deliver_pending_signal(uintptr_t base, int *delivered,
             : "memory");
     }
 
-#if __SIZEOF_POINTER__ == 4
     /* The kernel leaves the alternate stack, restores the pre-handler mask
      * and delivers any signal that unblocks, then answers SA_RESTART. */
     return kandelo_end_caught_handler(
         KANDELO_SYSCALL_SUBMIT_SIGRETURN_RETURNED, interrupted);
-#else
-    /* Notify kernel that signal handler has returned.
-     * This clears SS_ONSTACK if we were on the alt stack. */
-    kandelo_retire_caught_handler();
-
-    /* Restore the old blocked mask via sigprocmask syscall.
-     * This also triggers delivery of any further pending signals
-     * (the kernel writes signal info on the sigprocmask return). */
-    __do_syscall(SYS_SIGPROCMASK, SIG_SETMASK,
-                 (long)(uintptr_t)&old_mask, 0, 8, 0, 0);
-
-    return flags;
-#endif
 }
 
 /* The stackless fault entry has already switched to the kernel-selected
@@ -1238,11 +1008,7 @@ void __kandelo_deliver_stack_fault(uintptr_t limit, uintptr_t base)
 {
     int delivered;
     struct kandelo_stack_window window = { .limit = limit, .base = base };
-#if __SIZEOF_POINTER__ == 4
     __deliver_pending_signal(get_channel_base(), &delivered, &window, 0);
-#else
-    __deliver_pending_signal(get_channel_base(), &delivered, &window);
-#endif
 }
 
 /* ================================================================== */
@@ -2021,9 +1787,6 @@ static long __do_syscall_impl(long n, long long a1, long long a2, long long a3,
     uintptr_t base;
     long result;
     int32_t err;
-#if __SIZEOF_POINTER__ == 8
-    uint32_t delivered_flags;
-#endif
     int delivered_signal;
     int used_record;
     /* Span descriptors saved from the record BEFORE the syscall: the kernel
@@ -2119,75 +1882,9 @@ restart_wait_syscall:
     }
     *(uint32_t *)(uintptr_t)(base + CH_REQUEST_FLAGS) = request_flags;
 
-#if defined(__wasm32__)
     if (__kandelo_syscall_submit_v2((void *)get_channel_base(), 0, 0) != 0)
         __builtin_trap();
     base = get_channel_base();
-#else
-    /* Set status to PENDING and wake the kernel worker.
-     * Use inline asm to read __channel_base directly from the wasm global,
-     * bypassing any shadow stack spills that might be corrupted. */
-    {
-        uintptr_t addr;
-        __asm__ volatile(
-            "global.get __channel_base\n"
-            "local.set %0"
-            : "=r"(addr)
-        );
-        __c11_atomic_store((_Atomic int32_t *)(uintptr_t)(addr + CH_STATUS),
-                           CH_PENDING, __ATOMIC_SEQ_CST);
-        __builtin_wasm_memory_atomic_notify(
-            (int32_t *)(uintptr_t)(addr + CH_STATUS), 1);
-    }
-
-    /* Block until the kernel sets status to COMPLETE or ERROR.
-     * CRITICAL: Re-read __channel_base from the wasm global on every
-     * iteration. The compiler at -O0 would spill the address to the
-     * shadow stack, where cross-thread memory writes can corrupt it.
-     * Reading from the global (a per-instance register) is immune. */
-    {
-        /* [RUNTIME-WORKAROUND: JSC-BLOCKED-WAIT-GC-STARVATION] The wait is
-         * bounded so a JavaScriptCore VM can finish a collection it is
-         * suspected to have handed to this blocked thread; see the comment
-         * at kernel_heap_safepoint. */
-        int wait_ret;
-        int64_t bound = __atomic_load_n(&heap_safepoint_bound_ns,
-                                        __ATOMIC_RELAXED);
-        do {
-            uintptr_t addr;
-            __asm__ volatile(
-                "global.get __channel_base\n"
-                "local.set %0"
-                : "=r"(addr)
-            );
-            wait_ret = __builtin_wasm_memory_atomic_wait32(
-                (int32_t *)(uintptr_t)(addr + CH_STATUS), CH_PENDING,
-                bound > 0 ? bound : -1);
-            /* 2 = timed out with the request still pending: let the host's
-             * VM finish a collection, then keep waiting. */
-            if (wait_ret == 2) {
-                bound = kernel_heap_safepoint();
-                __atomic_store_n(&heap_safepoint_bound_ns, bound,
-                                 __ATOMIC_RELAXED);
-            }
-        } while (wait_ret != 1);
-    }
-
-    /* Read result — re-read base from global for safety */
-    base = get_channel_base();
-
-    /* TEARDOWN means the host wants this thread unwound without resuming
-     * the image: the native host (crates/host-native) publishes it when a
-     * syscall ended the process. Do not read results or return to the
-     * caller. Trap so the engine unwinds the stack and the host thread
-     * exits, dropping its store and memory. The wasm32 submit module
-     * (crates/syscall-submit) does the same. */
-    if (__c11_atomic_load((_Atomic int32_t *)(uintptr_t)(base + CH_STATUS),
-            __ATOMIC_SEQ_CST) == CH_TEARDOWN) {
-        __builtin_trap();
-    }
-
-#endif
     result = (long)*(int64_t *)(uintptr_t)(base + CH_RETURN);
     err = *(int32_t *)(uintptr_t)(base + CH_ERRNO);
 
@@ -2232,7 +1929,6 @@ restart_wait_syscall:
      * a Handler signal is deliverable. We invoke the handler here,
      * synchronously before returning to the caller, matching POSIX
      * semantics (raise() doesn't return until signal handler completes). */
-#if __SIZEOF_POINTER__ == 4
     /* A blocking operation or slow PCM drain the host interrupted completes
      * with EINTR so the caught handler runs at the real interruption
      * boundary. When the handler returns, the kernel decides whether
@@ -2256,49 +1952,6 @@ restart_wait_syscall:
             goto restart_wait_syscall;
         }
     }
-#else
-    delivered_flags = __deliver_pending_signal(
-        get_channel_base(),
-        &delivered_signal,
-        0
-    );
-
-    /* A host-deferred blocking operation or slow PCM drain completes the
-     * channel with EINTR so the caught handler runs at the real interruption
-     * boundary. SA_RESTART resubmits only explicitly classified zero-progress
-     * operations after handler mask restoration and cancellation preflight.
-     * An interrupted final /dev/dsp close deliberately remains non-restarted:
-     * its fd stays valid for an explicit caller retry. */
-    if (err == EINTR && delivered_signal &&
-        (delivered_flags & SA_RESTART) != 0 &&
-        kandelo_should_restart_after_handler(n, a1, a2, a3, a4, a5, a6)) {
-        /* __syscall_cp's outer cancellation check has not run yet. A signal
-         * handler may have enabled a cancellation that was already pending,
-         * or the host may have used this EINTR completion to wake a canceled
-         * stopped waiter. Honor that cancellation before submitting another
-         * indefinite wait. MASKED cancellation returns -ECANCELED; enabled
-         * cancellation exits through pthread_exit. */
-        if (cancellation_point) {
-            long checked = __syscall_cp_check(-(long)EINTR);
-            if (checked != -(long)EINTR) {
-                kandelo_finish_interrupted_mask_wait(n, a4, a6);
-                return checked;
-            }
-        }
-        if (kandelo_ppoll_has_deadline) {
-            kandelo_ppoll_remaining(
-                &kandelo_ppoll_deadline,
-                kandelo_ppoll_remaining_timeout
-            );
-            a3 = (long long)(uintptr_t)kandelo_ppoll_remaining_timeout;
-        }
-        goto restart_wait_syscall;
-    }
-
-    if (err == EINTR && delivered_signal) {
-        kandelo_finish_interrupted_mask_wait(n, a4, a6);
-    }
-#endif
 
     /* Return in musl's expected format: negative errno on error.
      * musl's __syscall_ret() converts this to set errno and return -1. */

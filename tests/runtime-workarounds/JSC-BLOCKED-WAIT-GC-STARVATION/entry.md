@@ -43,12 +43,11 @@ blocked workers".
 On JSC each syscall wait is bounded at 100 ms. After a timeout the waiter
 calls the host's heap safepoint (`host/src/heap-safepoint.ts`), which
 allocates a small `ArrayBuffer`, giving the VM an allocation slow path, and
-keeps waiting on the same request. For current wasm32 programs the waiter is
-the syscall submit module (`crates/syscall-submit`): the host picks its
-bounded exports on JSC, and they import the safepoint. wasm64 programs and
-programs linked before `kandelo.syscall-submit.v1` wait in their own glue
-(`libc/glue/channel_syscall.c`) and call the process import
-`kernel.kernel_heap_safepoint` (ABI 52). The syscall's result, blocking and errno
+keeps waiting on the same request. For current wasm32 and wasm64 programs
+the waiter is the syscall submit module (`crates/syscall-submit`): the host
+picks its bounded exports on JSC, and they import the safepoint. Programs
+linked before `kandelo.syscall-submit.v1` wait in their own glue and call the
+process import `kernel.kernel_heap_safepoint` (ABI 52). The syscall's result, blocking and errno
 semantics do not change. V8 and SpiderMonkey get a negative bound on the
 first timeout and wait without a timeout from then on.
 

@@ -1874,11 +1874,13 @@ pub extern "C" fn kernel_host_adapter_manifest_len() -> u32 {
     core::mem::size_of::<wasm_posix_shared::abi::HostAdapterManifest>() as u32
 }
 
-/// The wasm32 syscall submit module (`crates/syscall-submit`), built and
-/// checked by this crate's build script. A host compiles it once and
-/// instantiates it on each wasm32 program's memory to supply the program's
-/// `kandelo.syscall-submit.v1` or `.v2` import (docs/in-thread-kernel.md).
+/// The syscall submit module (`crates/syscall-submit`) for memory32 and
+/// memory64 programs, built and checked by this crate's build script. A host
+/// compiles each once and instantiates the one that matches a program on that
+/// program's memory to supply its `kandelo.syscall-submit.v1` or `.v2` import
+/// (docs/program-extensions.md).
 static SYSCALL_SUBMIT_MODULE32: &[u8] = include_bytes!(env!("KANDELO_SYSCALL_SUBMIT32_WASM"));
+static SYSCALL_SUBMIT_MODULE64: &[u8] = include_bytes!(env!("KANDELO_SYSCALL_SUBMIT64_WASM"));
 
 /// Offset in kernel Wasm memory of the embedded wasm32 syscall submit module.
 #[unsafe(no_mangle)]
@@ -1890,6 +1892,18 @@ pub extern "C" fn kernel_syscall_submit_module32_ptr() -> usize {
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_syscall_submit_module32_len() -> u32 {
     SYSCALL_SUBMIT_MODULE32.len() as u32
+}
+
+/// Offset in kernel Wasm memory of the embedded memory64 syscall submit module.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_syscall_submit_module64_ptr() -> usize {
+    SYSCALL_SUBMIT_MODULE64.as_ptr() as usize
+}
+
+/// Size in bytes of the embedded memory64 syscall submit module.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_syscall_submit_module64_len() -> u32 {
+    SYSCALL_SUBMIT_MODULE64.len() as u32
 }
 
 /// Allocate a scratch buffer from the kernel's own heap allocator.
