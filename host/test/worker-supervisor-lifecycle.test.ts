@@ -10,7 +10,9 @@ import type { KernelToSupervisorMessage, SupervisorToKernelMessage } from "../sr
 //   (memory_quiescent) but ends the Worker only after its
 //   kandelo_instances_drained, which follows once the Worker's instances on
 //   shared memories are collected;
-// - machine destroy waits until the supervisor's spare Workers have ended.
+// - machine destroy waits until the supervisor's spare Workers have ended;
+// - the kernel's messages to a Worker, its init first, reach it on a channel
+//   of its own, so no process memory passes through the supervisor.
 
 class FakeWorker implements WorkerHandle {
   terminated = 0;
@@ -40,7 +42,7 @@ function supervise(terminateAfterFence: boolean, locks?: LockManager) {
     onMessage: (handler) => { toSupervisor = handler; },
   };
   runWorkerSupervisor(port, adapter, { terminateAfterFence, locks });
-  toSupervisor({ type: "create", id: 7, workerData: {}, direct: { owner: 7, lifeLock: "life-7" } });
+  toSupervisor({ type: "create", id: 7, port: new MessageChannel().port2, direct: { owner: 7, lifeLock: "life-7" } });
   const terminated = () => fromSupervisor.some((m) => m.type === "terminated" && m.id === 7);
   return { worker, toSupervisor, terminated, fromSupervisor };
 }
@@ -145,5 +147,68 @@ describe("Worker supervisor spare disposal", () => {
     endSpares();
     await disposal;
     expect(disposed).toBe(true);
+  });
+});
+
+function memoriesIn(value: unknown, depth = 0): number {
+  if (value instanceof WebAssembly.Memory) return 1;
+  if (value === null || typeof value !== "object" || depth > 6 || ArrayBuffer.isView(value)) return 0;
+  return Object.values(value).reduce((sum: number, item) => sum + memoriesIn(item, depth + 1), 0);
+}
+
+describe("Worker supervisor kernel channel", () => {
+  it("gives each Worker its own channel from the kernel, so the supervisor never receives a process memory", async () => {
+    const created: { data: unknown; transfer: Transferable[] | undefined }[] = [];
+    const worker = new FakeWorker();
+    const adapter: WorkerAdapter = {
+      createWorker: (data, transfer) => { created.push({ data, transfer }); return worker; },
+    };
+    // Join the kernel's adapter to the supervisor through a real channel, so
+    // every message is structured-cloned as between the two Workers.
+    const link = new MessageChannel();
+    const seenBySupervisor: unknown[] = [];
+    runWorkerSupervisor({
+      postMessage: (message, transfer) => link.port2.postMessage(message, transfer ?? []),
+      onMessage: (handler) => {
+        link.port2.onmessage = (event: MessageEvent) => {
+          seenBySupervisor.push(event.data);
+          handler(event.data as KernelToSupervisorMessage);
+        };
+      },
+    }, adapter);
+    const kernelAdapter = new SupervisedWorkerAdapter({
+      postMessage: (message, transfer) => link.port1.postMessage(message, transfer ?? []),
+      onMessage: (handler) => {
+        link.port1.onmessage = (event: MessageEvent) => handler(event.data as SupervisorToKernelMessage);
+      },
+    });
+    const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
+    const handle = kernelAdapter.createWorker({ type: "centralized_init", pid: 3, memory });
+    const fromKernel: unknown[] = [];
+    try {
+      for (let turn = 0; turn < 100 && created.length === 0; turn++) await settle();
+      expect(created).toHaveLength(1);
+      const bootstrap = created[0].data as { type: string; port: MessagePort };
+      expect(bootstrap.type).toBe("kandelo_kernel_port");
+      expect(created[0].transfer).toEqual([bootstrap.port]);
+      bootstrap.port.onmessage = (event: MessageEvent) => fromKernel.push(event.data);
+      handle.postMessage({ type: "grouped_launch", memory });
+      for (let turn = 0; turn < 100 && fromKernel.length < 2; turn++) await settle();
+      // The init, then the later message, in order, each with its memory.
+      expect(fromKernel.map((m) => (m as { type: string }).type)).toEqual(["centralized_init", "grouped_launch"]);
+      expect(fromKernel.map(memoriesIn)).toEqual([1, 1]);
+      expect(seenBySupervisor.map(memoriesIn)).toEqual(seenBySupervisor.map(() => 0));
+
+      // The Worker's own messages still come back through the supervisor.
+      const toKernel: unknown[] = [];
+      handle.on("message", (message) => toKernel.push(message));
+      worker.emit("message", { type: "ready", pid: 3 });
+      for (let turn = 0; turn < 100 && toKernel.length === 0; turn++) await settle();
+      expect(toKernel).toEqual([{ type: "ready", pid: 3 }]);
+      bootstrap.port.close();
+    } finally {
+      link.port1.close();
+      link.port2.close();
+    }
   });
 });

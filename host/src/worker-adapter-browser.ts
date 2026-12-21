@@ -23,8 +23,8 @@ export class BrowserWorkerAdapter implements WorkerAdapter {
     );
   }
 
-  createWorker(workerData: unknown): WorkerHandle {
-    return initializeBrowserWorker(this.spares.take() ?? this.constructWorker(), workerData);
+  createWorker(workerData: unknown, transfer: Transferable[] = []): WorkerHandle {
+    return initializeBrowserWorker(this.spares.take() ?? this.constructWorker(), workerData, transfer);
   }
 
   setSparePreparation(preparation: () => DirectKernelPreparation | undefined): void {
@@ -77,10 +77,12 @@ function retireSpare(worker: Worker): Promise<void> {
   });
 }
 
-export function initializeBrowserWorker(worker: Worker, workerData: unknown): WorkerHandle {
+export function initializeBrowserWorker(
+  worker: Worker, workerData: unknown, transfer: Transferable[] = [],
+): WorkerHandle {
   // Web Workers don't have workerData — send init data via postMessage
   try {
-    worker.postMessage(workerData);
+    worker.postMessage(workerData, transfer);
   } catch (error) {
     // No handle owns this Worker yet. Terminate the exact constructed realm
     // synchronously, then preserve the structured-clone failure for the

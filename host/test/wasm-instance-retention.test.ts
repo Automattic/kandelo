@@ -4,7 +4,7 @@ import { runInNewContext } from "node:vm";
 import { setFlagsFromString } from "node:v8";
 import { describe, expect, it } from "vitest";
 import { fillMemoryBytes } from "../src/memory-fill";
-import { drainRetainedInstances, RelayedMemoryCollector, retainWasmInstancesUntilWorkerEnds } from "../src/wasm-instance-retention";
+import { drainRetainedInstances, retainWasmInstancesUntilWorkerEnds } from "../src/wasm-instance-retention";
 
 // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN] A Worker on
 // JavaScriptCore may end only after its drain has seen every instance it
@@ -34,40 +34,6 @@ describe("drainRetainedInstances", () => {
     }
     expect(drained, "the memory-fill cache still holds its instance").toBe(true);
     await drain;
-  });
-});
-
-describe("RelayedMemoryCollector", () => {
-  // The Worker supervisor relays each Worker's init; the process memory in it
-  // must not stay alive in the supervisor's realm, which rarely collects.
-  it("lets the memories in a relayed message be collected", async () => {
-    const gc = forceGc();
-    const kernelMemory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
-    const collector = new RelayedMemoryCollector();
-    collector.useMemory(kernelMemory);
-    // Nested as in an init: the process memory and the in-thread kernel's.
-    (() => collector.relayed({ type: "centralized_init", memory: new WebAssembly.Memory({ initial: 1, maximum: 4, shared: true }),
-      direct: { memory: new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true }) } }))();
-    expect(collector.pending).toBe(2);
-    for (let turn = 0; turn < 200 && collector.pending > 0; turn++) {
-      gc();
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
-    expect(collector.pending, "a relayed memory stayed reachable").toBe(0);
-  });
-
-  it("does not hold a relayed memory, and stops without a memory to clone", async () => {
-    const gc = forceGc();
-    const collector = new RelayedMemoryCollector();
-    (() => collector.relayed([new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true })]))();
-    expect(collector.pending).toBe(1);
-    for (let turn = 0; turn < 200 && collector.pending > 0; turn++) {
-      gc();
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
-    expect(collector.pending).toBe(0);
-    collector.relayed({ nothing: new Uint8Array(4) });
-    expect(collector.pending).toBe(0);
   });
 });
 

@@ -12,7 +12,10 @@ import { isJavaScriptCoreUserAgent } from "./runtime-memory-profile";
 import { drainRetainedInstances, retainWasmInstancesUntilWorkerEnds } from "./wasm-instance-retention";
 import { prepareDirectKernel, preparedKernelMemory, releasePreparedDirectKernel } from "./direct/direct-kernel-instance";
 import { holdWorkerLifeLock } from "./worker-life-lock";
-import { isBrowserSupervisorInit, type KernelToSupervisorMessage, type LifeLockHeldMessage } from "./worker-supervisor-protocol";
+import {
+  isBrowserSupervisorInit, isKernelPortMessage, type KernelToSupervisorMessage, type LifeLockHeldMessage,
+} from "./worker-supervisor-protocol";
+import { readKernelPort } from "./kernel-port-reader";
 import { runWorkerSupervisor } from "./worker-supervisor";
 import { BrowserWorkerAdapter } from "./worker-adapter-browser";
 
@@ -74,7 +77,6 @@ sw.onmessage = (e: MessageEvent) => {
       locks: navigator.locks,
       // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN]
       terminateAfterFence: drainBeforeEnding,
-      collectRelayedMemories: drainBeforeEnding,
     });
     return;
   }
@@ -82,9 +84,21 @@ sw.onmessage = (e: MessageEvent) => {
   // until it returns; the Worker supervisor watches it (worker-life-lock.ts).
   const holdLifeLock = (lifeLock: string | undefined) => holdWorkerLifeLock(lifeLock,
     () => sw.postMessage({ type: "kandelo_life_lock_held" } satisfies LifeLockHeldMessage));
-  void receiveGroupedWorkerInitialization(e.data,
-    () => new Promise(resolve => { sw.onmessage = event => { sw.onmessage = null; resolve(event.data); }; }),
-    message => sw.postMessage(message)).then(async ({ init: initData, grouped, stopped }) => {
+  // Started by the Worker supervisor: the kernel's messages come on this
+  // Worker's own channel from the kernel Worker, not from the parent.
+  const fromKernel = isKernelPortMessage(e.data)
+    ? readKernelPort((deliver) => {
+      const port = (e.data as { port: MessagePort }).port;
+      port.onmessage = (event: MessageEvent) => deliver(event.data);
+      return () => { port.onmessage = null; port.close(); };
+    })
+    : undefined;
+  const nextMessage = fromKernel
+    ? () => fromKernel.next()
+    : () => new Promise<unknown>(resolve => { sw.onmessage = event => { sw.onmessage = null; resolve(event.data); }; });
+  void (fromKernel ? fromKernel.next() : Promise.resolve(e.data)).then(first =>
+    receiveGroupedWorkerInitialization(first, nextMessage, message => sw.postMessage(message)),
+  ).finally(() => fromKernel?.close()).then(async ({ init: initData, grouped, stopped }) => {
   // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN] Before
   // the fence that lets the kernel end this Worker, collect every instance
   // on a shared memory while their Memory objects are still alive.

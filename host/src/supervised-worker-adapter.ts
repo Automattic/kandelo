@@ -1,8 +1,12 @@
 // The kernel Worker's WorkerAdapter for Workers the Worker supervisor owns
 // (host/src/worker-supervisor.ts). createWorker stays synchronous: it asks
-// the supervisor for the Worker and returns a handle whose messages, errors
-// and exit travel over the one channel to the supervisor, in the order the
-// supervisor saw them. docs/in-thread-kernel.md "The Worker supervisor".
+// the supervisor for the Worker and returns a handle. What the kernel posts
+// to the Worker, its init first, goes over a channel of the Worker's own
+// whose other end the supervisor hands to the Worker, so the supervisor
+// never receives a process memory (`KernelPortMessage`). The Worker's
+// messages, errors and exit come back over the one channel to the
+// supervisor, in the order the supervisor saw them.
+// docs/in-thread-kernel.md "The Worker supervisor".
 //
 // WHY JavaScript: Worker management on the JavaScript hosts (Implementation
 // Language Contract).
@@ -75,10 +79,19 @@ export class SupervisedWorkerAdapter implements WorkerAdapter {
     this.#sendPreparation();
     const id = ++this.#nextId;
     const direct = supervisedDirect(workerData);
-    // Structured clone runs here, synchronously: an init that cannot be
-    // cloned throws to the caller, as a direct Worker post does.
-    this.#port.postMessage({ type: "create", id, workerData, direct });
-    const handle = new SupervisedWorkerHandle(this.#port, id);
+    const channel = new MessageChannel();
+    try {
+      // Structured clone runs here, synchronously: an init that cannot be
+      // cloned throws to the caller, as a direct Worker post does. The init
+      // waits on the channel until the Worker reads it.
+      channel.port1.postMessage(workerData);
+    } catch (error) {
+      channel.port1.close();
+      channel.port2.close();
+      throw error;
+    }
+    this.#port.postMessage({ type: "create", id, port: channel.port2, direct }, [channel.port2]);
+    const handle = new SupervisedWorkerHandle(this.#port, id, channel.port1);
     this.#handles.set(id, handle);
     return handle;
   }
@@ -111,22 +124,23 @@ export class SupervisedWorkerAdapter implements WorkerAdapter {
 export class SupervisedWorkerHandle implements WorkerHandle {
   readonly #port: KernelSupervisorPort;
   readonly #id: number;
+  /** The kernel's end of the Worker's own channel. */
+  readonly #worker: MessagePort;
   readonly #handlers = new Map<string, Set<Handler>>();
   #exitCode: number | undefined;
   #termination: Promise<number> | null = null;
   #resolveTermination: ((code: number) => void) | null = null;
   terminating = false;
 
-  constructor(port: KernelSupervisorPort, id: number) {
+  constructor(port: KernelSupervisorPort, id: number, worker: MessagePort) {
     this.#port = port;
     this.#id = id;
+    this.#worker = worker;
   }
 
   postMessage(message: unknown, transfer: Transferable[] = []): void {
     if (this.#exitCode !== undefined) return;
-    // The transfer list travels inside the envelope, so the supervisor
-    // transfers the same objects on to the Worker.
-    this.#port.postMessage({ type: "post", id: this.#id, message, transfer }, transfer);
+    this.#worker.postMessage(message, transfer);
   }
 
   on(event: "message", handler: (message: unknown) => void): void;
@@ -168,10 +182,12 @@ export class SupervisedWorkerHandle implements WorkerHandle {
       }
       case "exit":
         this.#exitCode = message.code;
+        this.#worker.close();
         this.#emit("exit", message.code);
         return;
       case "terminated":
         this.#exitCode ??= message.code;
+        this.#worker.close();
         this.#resolveTermination?.(message.code);
         this.#resolveTermination = null;
         return;

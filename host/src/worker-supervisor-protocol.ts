@@ -21,10 +21,13 @@ export interface SupervisedWorkerDirect {
 export type KernelToSupervisorMessage =
   /** What spares and the supervisor's own lock observer instantiate. */
   | { type: "prepare"; preparation: DirectKernelPreparation }
-  /** Start (or take a spare for) Worker `id` with init `workerData`. */
-  | { type: "create"; id: number; workerData: unknown; direct?: SupervisedWorkerDirect }
-  /** Post `message` to Worker `id`; `transfer` travels inside the envelope. */
-  | { type: "post"; id: number; message: unknown; transfer: Transferable[] }
+  /**
+   * Start (or take a spare for) Worker `id` and give it `port`, the Worker's
+   * end of its channel from the kernel Worker. Its init and every later
+   * kernel message arrive on that channel, never through the supervisor
+   * (`KernelPortMessage`).
+   */
+  | { type: "create"; id: number; port: MessagePort; direct?: SupervisedWorkerDirect }
   /** Terminate Worker `id` once it holds no kernel lock. */
   | { type: "terminate"; id: number }
   /** The machine is shutting down: end the spare Workers; answered by `disposed`. */
@@ -66,6 +69,34 @@ export interface InstancesDrainedMessage {
 export function isInstancesDrainedMessage(value: unknown): value is InstancesDrainedMessage {
   return typeof value === "object" && value !== null
     && (value as { type?: unknown }).type === "kandelo_instances_drained";
+}
+
+/**
+ * The supervisor's first message to a Worker it starts or takes from its
+ * spares: the Worker's end of its channel from the kernel Worker. The init
+ * and every later kernel message arrive on `port`; the Worker's own messages
+ * still go to its parent, the supervisor, which relays them in order with
+ * the Worker's error and exit.
+ *
+ * WHY a channel of its own: a realm that receives a process init holds that
+ * process's `WebAssembly.Memory` until it collects the message, and the
+ * supervisor allocates so little that it rarely collects. On
+ * JavaScriptCore every such memory keeps its whole maximum (1 GiB) reserved
+ * until each of its objects in every realm is collected, so the memories of
+ * processes long ended stayed reserved in the supervisor until no new
+ * process memory could be constructed (`fork: Out of memory` while a
+ * WordPress machine started). Elsewhere a memory held this way keeps its
+ * pages allocated until the supervisor collects it. Over this channel the
+ * supervisor never receives a process memory.
+ */
+export interface KernelPortMessage {
+  type: "kandelo_kernel_port";
+  port: MessagePort;
+}
+
+export function isKernelPortMessage(value: unknown): value is KernelPortMessage {
+  return typeof value === "object" && value !== null
+    && (value as { type?: unknown }).type === "kandelo_kernel_port";
 }
 
 /** The browser supervisor's first message (it runs in the process Worker entry). */

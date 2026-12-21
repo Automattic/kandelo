@@ -369,8 +369,9 @@ Key host components:
 Process and thread Workers are not children of the kernel Worker. The host
 starts a Worker supervisor beside the kernel Worker; the supervisor creates
 every process and thread Worker through the adapter above (with its spare
-pool), relays messages between them and the kernel Worker, and never takes
-the kernel lock, so it sees a Worker die even while the kernel Worker is
+pool), hands each its own channel from the kernel Worker for the init and
+the kernel's later messages, relays the Worker's messages, errors and exit
+back to the kernel Worker, and never takes the kernel lock, so it sees a Worker die even while the kernel Worker is
 blocked on that lock ([in-thread kernel](in-thread-kernel.md#the-worker-supervisor)).
 The kernel Worker uses `SupervisedWorkerAdapter`, whose `createWorker` stays
 synchronous. Other Workers (GPU, program policy, the browser's process-memory

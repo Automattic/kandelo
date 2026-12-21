@@ -19,10 +19,10 @@
 import type { WorkerAdapter, WorkerHandle } from "./worker-adapter";
 import type { DirectKernelPreparation } from "./kernel-worker";
 import { DirectLockObserver } from "./direct/direct-lock-observer";
-import { RelayedMemoryCollector } from "./wasm-instance-retention";
 import { createWorkerQuiescence, type WorkerQuiescence } from "./worker-quiescence";
 import {
   isInstancesDrainedMessage, isLifeLockHeldMessage,
+  type KernelPortMessage,
   type KernelToSupervisorMessage,
   type SupervisedWorkerDirect,
   type SupervisorToKernelMessage,
@@ -50,12 +50,6 @@ export interface WorkerSupervisorOptions {
    * loop anyway.
    */
   terminateAfterFence?: boolean;
-  /**
-   * Have the process memories this realm relays in Workers' messages
-   * collected promptly (`RelayedMemoryCollector`): on JavaScriptCore each
-   * keeps its whole maximum reserved until every object of it is collected.
-   */
-  collectRelayedMemories?: boolean;
   /** Web Locks, where the engine has them (`navigator.locks`). */
   locks?: LockManager;
 }
@@ -95,7 +89,6 @@ export function runWorkerSupervisor(
   options: WorkerSupervisorOptions = {},
 ): () => void {
   const workers = new Map<number, Supervised>();
-  const relayedMemories = options.collectRelayedMemories ? new RelayedMemoryCollector() : undefined;
   let observer: DirectLockObserver | null = null;
   const post = (message: SupervisorToKernelMessage, transfer?: Transferable[]): void => {
     port.postMessage(message, transfer);
@@ -106,7 +99,6 @@ export function runWorkerSupervisor(
     // A failure here leaves every holder death undetected, which would be a
     // silent deadlock later; fail now, where the cause is visible.
     observer = new DirectLockObserver(preparation);
-    relayedMemories?.useMemory(preparation.memory);
   };
 
   /**
@@ -148,11 +140,15 @@ export function runWorkerSupervisor(
     });
   };
 
-  const create = (id: number, workerData: unknown, direct: SupervisedWorkerDirect | undefined): void => {
+  const create = (id: number, kernelPort: MessagePort, direct: SupervisedWorkerDirect | undefined): void => {
     let handle: WorkerHandle;
     try {
-      handle = adapter.createWorker(workerData);
+      // The Worker reads its init from the kernel Worker on this port; the
+      // supervisor never sees it (KernelPortMessage).
+      handle = adapter.createWorker(
+        { type: "kandelo_kernel_port", port: kernelPort } satisfies KernelPortMessage, [kernelPort]);
     } catch (error) {
+      kernelPort.close();
       // The kernel's createWorker returned already; report the failure the
       // way a Worker that failed to start reports it.
       const failure = error instanceof Error ? error : new Error(String(error));
@@ -179,7 +175,6 @@ export function runWorkerSupervisor(
       // see one), but an ArrayBuffer in them is this realm's own copy, so it
       // moves on instead of being copied again.
       post({ type: "message", id, message }, ownedBuffers(message));
-      relayedMemories?.relayed(message);
     });
     handle.on("error", (error: Error) => {
       gone(record);
@@ -237,16 +232,8 @@ export function runWorkerSupervisor(
         adapter.setSparePreparation?.(() => message.preparation);
         return;
       case "create":
-        create(message.id, message.workerData, message.direct);
-        relayedMemories?.relayed(message.workerData);
+        create(message.id, message.port, message.direct);
         return;
-      case "post": {
-        const record = workers.get(message.id);
-        if (record === undefined || record.exited) return;
-        record.handle.postMessage(message.message, message.transfer);
-        relayedMemories?.relayed(message.message);
-        return;
-      }
       case "dispose":
         // Destroy waits for this answer, so no spare outlives the machine.
         void Promise.resolve()

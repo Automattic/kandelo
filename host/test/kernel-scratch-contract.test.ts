@@ -1724,16 +1724,6 @@ const auditAllowances: AuditAllowance[] = [
     why: "On JavaScriptCore only (the JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN workaround), the drain clones the buffer of each Memory the Worker already holds, the kernel Memory among them, and drops the clone at once: the engine charges each new wrapper of a shared buffer with its whole length, which prompts the full collection that collects the retained instances. The clone wraps the same bytes and stays in the Worker; nothing reads, writes, keeps or posts it.",
   },
   {
-    key: "host/src/wasm-instance-retention.ts::RelayedMemoryCollector.#collect::kernel-buffer-escape::structuredClone(memory.buffer)",
-    disposition: "kernel-control",
-    why: "On JavaScriptCore only, the Worker supervisor clones the kernel Memory's buffer it already holds for its lock observer and drops the clone at once, until the process memories it relayed in Workers' messages are reported collected: the engine charges each new wrapper of a shared buffer with its whole length, which prompts the collection, and keeps each relayed memory's 1 GiB reservation until that collection. The clone wraps the same bytes and stays in the supervisor; nothing reads, writes, keeps or posts it.",
-  },
-  {
-    key: "host/src/wasm-instance-retention.ts::RelayedMemoryCollector.useMemory::kernel-memory-store::this.#memory = memory",
-    disposition: "kernel-control",
-    why: "The Worker supervisor gives its RelayedMemoryCollector the kernel Memory from the direct-kernel preparation it already keeps for its lock observer, only so the collector can clone that buffer (see RelayedMemoryCollector.#collect). The collector keeps it for the supervisor's life, as the observer does, and never posts, reads or writes it.",
-  },
-  {
     key: "host/src/wasm-instance-retention.ts::drainRetainedInstances::kernel-memory-store::drainRoots = { registry, keepAlive }",
     disposition: "kernel-control",
     why: "On JavaScriptCore only (the JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN workaround), the running drain roots its FinalizationRegistry and the Worker's own Memory objects, the kernel Memory among them, in one module-level slot until every retained instance is collected, then clears it. Nothing reads, writes or posts the memory there.",
@@ -2019,9 +2009,9 @@ const auditAllowances: AuditAllowance[] = [
     why: "The kernel Worker's adapter for Workers the Worker supervisor owns (host/src/supervised-worker-adapter.ts). It transports a process or thread init, or the spare preparation (the shared kernel Memory and Module, for a spare to instantiate its own kernel instance), to the supervisor by structured clone, where the supervisor's ordinary Worker adapter hands it on to the Worker exactly as the kernel Worker's adapter did before (worker-entry.ts, worker-entry-browser.ts). The guest program receives the syscall trampoline, never the Memory.",
   },
   {
-    key: "host/src/supervised-worker-adapter.ts::SupervisedWorkerAdapter.createWorker::kernel-memory-escape::this.#port.postMessage({ type: \"create\", id, workerData, direct })",
+    key: "host/src/supervised-worker-adapter.ts::SupervisedWorkerAdapter.createWorker::kernel-memory-escape::channel.port1.postMessage(workerData)",
     disposition: "kernel-control",
-    why: "The kernel Worker's adapter for Workers the Worker supervisor owns (host/src/supervised-worker-adapter.ts). It transports a process or thread init, or the spare preparation (the shared kernel Memory and Module, for a spare to instantiate its own kernel instance), to the supervisor by structured clone, where the supervisor's ordinary Worker adapter hands it on to the Worker exactly as the kernel Worker's adapter did before (worker-entry.ts, worker-entry-browser.ts). The guest program receives the syscall trampoline, never the Memory.",
+    why: "The kernel Worker's adapter for Workers the Worker supervisor owns (host/src/supervised-worker-adapter.ts). It posts a process or thread init, which may carry the in-thread kernel's shared Memory, by structured clone on the Worker's own channel from the kernel Worker; the supervisor only hands the channel's other end to the Worker (KernelPortMessage), so the init reaches the Worker as it did when the kernel Worker owned it (worker-entry.ts, worker-entry-browser.ts) and the supervisor never receives it. The guest program receives the syscall trampoline, never the Memory.",
   },
   {
     key: "host/src/supervised-worker-adapter.ts::SupervisedWorkerAdapter.setSparePreparation::kernel-memory-store::this.#preparation = preparation",

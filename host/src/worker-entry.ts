@@ -7,7 +7,8 @@ import { isNodeWorkerInitByMessage } from "./node-worker-initialization";
 import { isDirectPrepareMessage, type DirectPrepareMessage } from "./worker-protocol";
 import { prepareDirectKernel } from "./direct/direct-kernel-instance";
 import { holdWorkerLifeLock } from "./worker-life-lock";
-import type { LifeLockHeldMessage } from "./worker-supervisor-protocol";
+import { isKernelPortMessage, type LifeLockHeldMessage } from "./worker-supervisor-protocol";
+import { readKernelPort } from "./kernel-port-reader";
 
 /** @internal Exported so one-shot process-init ownership can be tested. */
 export function receiveNodeWorkerInit(
@@ -69,9 +70,22 @@ if (parentPort) {
     // WHY: default process init carries Shared WebAssembly.Memory through one
     // ordinary message, so its listener is gone before guest execution. The
     // public entry also accepts workerData from existing direct callers.
-    const first = await receiveNodeWorkerInit(port, workerData);
+    const received = await receiveNodeWorkerInit(port, workerData);
+    // Started by the Worker supervisor: the kernel's messages come on this
+    // Worker's own channel from the kernel Worker, not from the parent. The
+    // channel is closed once the init is in, so an idle realm holds only its
+    // parent port again.
+    const fromKernel = isKernelPortMessage(received)
+      ? readKernelPort((deliver) => {
+        const kernelPort = received.port as unknown as import("node:worker_threads").MessagePort;
+        kernelPort.on("message", deliver);
+        return () => { kernelPort.off("message", deliver); kernelPort.close(); };
+      })
+      : undefined;
+    const first = fromKernel ? await fromKernel.next() : received;
     const { init: initData, grouped, stopped } = await receiveGroupedWorkerInitialization(first,
-      () => new Promise(resolve => port.once('message', resolve)), message => port.postMessage(message));
+      fromKernel ? () => fromKernel.next() : () => new Promise(resolve => port.once('message', resolve)),
+      message => port.postMessage(message)).finally(() => fromKernel?.close());
     if (stopped) {
       await runWithProcessWorkerQuiescence(port, { pid: stopped.pid,
         ...(stopped.tid === stopped.pid ? {} : { tid: stopped.tid }), memoryGroup: stopped }, async () => {}, () => {});

@@ -11,7 +11,11 @@ export interface WorkerHandle {
 }
 
 export interface WorkerAdapter {
-  createWorker(workerData: unknown): WorkerHandle;
+  /**
+   * Start a Worker with `workerData`. `transfer` moves objects in it (the
+   * Worker supervisor's `KernelPortMessage` port) instead of copying them.
+   */
+  createWorker(workerData: unknown, transfer?: Transferable[]): WorkerHandle;
   /**
    * In-thread kernel: what the adapter sends each spare Worker it starts, so
    * the spare instantiates its kernel instance before a launch takes it
@@ -306,10 +310,14 @@ export class NodeWorkerAdapter implements WorkerAdapter {
   private initializeWorker(
     worker: Worker,
     initialization: ReturnType<typeof nodeWorkerInitialization>,
+    transfer: Transferable[],
   ): WorkerHandle {
     if (initialization.transport === "message") {
       try {
-        worker.postMessage(initialization.initialMessage);
+        worker.postMessage(
+          initialization.initialMessage,
+          transfer as unknown as import("node:worker_threads").Transferable[],
+        );
       } catch (error) {
         // The Worker exists by this point. Do not leave a realm waiting
         // forever for an init value that structured clone rejected.
@@ -431,13 +439,18 @@ export class NodeWorkerAdapter implements WorkerAdapter {
     }
   }
 
-  createWorker(workerData: unknown): WorkerHandle {
+  createWorker(workerData: unknown, transfer: Transferable[] = []): WorkerHandle {
     // The kernel Worker's adapter (SupervisedWorkerAdapter) carries the
     // test-only vfork start failure; this adapter runs in the supervisor.
     const initialization = nodeWorkerInitialization(
       workerData,
       this.initializeByMessage,
     );
+    // A custom entry reads workerData, which this adapter starts without a
+    // transfer list; only the built-in entry's init message carries one.
+    if (transfer.length > 0 && initialization.transport !== "message") {
+      throw new Error("a custom Worker entry cannot receive transferred objects");
+    }
     const spare = initialization.transport === "message"
       ? this.spares.take()
       : undefined;
@@ -445,6 +458,7 @@ export class NodeWorkerAdapter implements WorkerAdapter {
     return this.initializeWorker(
       spare ?? this.constructWorker(initialization.workerDataValue),
       initialization,
+      transfer,
     );
   }
 

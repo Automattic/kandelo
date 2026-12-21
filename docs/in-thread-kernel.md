@@ -384,14 +384,23 @@ Worker it owns.
   process-memory factory) stay with the kernel Worker; none of them imports
   the kernel memory.
 - The kernel Worker's adapter (`host/src/supervised-worker-adapter.ts`)
-  stays synchronous: `createWorker` posts the init to the supervisor
-  (structured clone, and any clone failure, happen there and then) and
-  returns a handle. Messages in both directions, and each Worker's `error`
-  and `exit`, travel over the one channel in the order the supervisor saw
-  them, so a Worker's last messages always arrive before its exit, as with
-  a Worker of its own. A transfer list travels inside the envelope, so the
-  supervisor transfers the same objects on; Worker-to-kernel messages carry
-  none.
+  stays synchronous: `createWorker` makes a `MessageChannel` for the
+  Worker, posts the init on its own end (structured clone, and any clone
+  failure, happen there and then), sends the other end to the supervisor
+  and returns a handle. The supervisor gives that end to the Worker as its
+  first message (`KernelPortMessage`), and the Worker reads its init, and
+  the rest of a grouped launch, from it, then closes it. Everything the
+  kernel posts to the Worker takes that channel, so the supervisor never
+  receives a process memory: on JavaScriptCore every object of a shared
+  memory keeps the memory's whole maximum (1 GiB for a process memory)
+  reserved until it is collected, and the supervisor allocates so little
+  that it rarely collects. When it relayed the inits, the memories of ended
+  processes stayed reserved there until a WordPress machine could not
+  construct another process memory while starting. The Worker's own
+  messages, and its `error` and `exit`, travel over the one channel to the
+  supervisor in the order the supervisor saw them, so a Worker's last
+  messages always arrive before its exit, as with a Worker of its own; they
+  carry no memory and no transfer list.
 - The supervisor never takes the kernel lock. It holds a kernel instance
   that never attaches (`host/src/direct/direct-lock-observer.ts`), running on
   a stack of its own (`KANDELO_DIRECT_OBSERVER_STACK`), to call
@@ -485,15 +494,6 @@ answers at once, the kernel retires the process as forced, and the Worker
 keeps running until it reaches the kernel again, finds its channel retired
 and fences, or until the machine ends. WebKit's `terminate()` would not
 stop that loop either.
-
-The supervisor relays each Worker's init, process memory included, and on
-JavaScriptCore every object of a shared memory keeps its whole maximum
-reserved until it is collected. After each relay the supervisor clones the
-kernel memory's buffer, which it holds for its lock observer, until a
-`FinalizationRegistry` reports every relayed memory object collected
-(`RelayedMemoryCollector`); without that, the memories of ended processes
-stayed reserved in the supervisor and a WordPress machine ran out of
-process memory while starting.
 
 Machine destroy asks the supervisor to end its spares (`dispose`) and waits
 for its `disposed` answer, so no spare outlives the machine. On
