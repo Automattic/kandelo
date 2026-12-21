@@ -113,6 +113,7 @@ source "$REPO_ROOT/scripts/browser-memory64-example-fixtures.sh"
 source "$REPO_ROOT/sdk/activate.sh"
 # shellcheck source=/dev/null
 source "$REPO_ROOT/scripts/wasm-artifact-guards.sh"
+source "$REPO_ROOT/scripts/program-build-inputs.sh"
 
 # ─── Colors ───────────────────────────────────────────────────────────────────
 
@@ -351,7 +352,16 @@ has_benchmark_programs() {
     done
 }
 
+# True when scripts/build-programs.sh last ran on the current inputs. A
+# program checked only for existence would keep a build from before a source,
+# fixture, SDK or libc change, and the suites would test it silently.
+programs_current() {
+    local stamp="$REPO_ROOT/$PROGRAM_BUILD_INPUT_STAMP"
+    build_step_is_current "$stamp" "$stamp" "$(program_build_input_hash "$REPO_ROOT")"
+}
+
 has_programs() {
+    programs_current &&
     has_resolvable programs/fork-exec.wasm &&
     has_resolvable programs/fbtest.wasm &&
     [ -f "$REPO_ROOT/examples/pthread_channel_reuse_test.wasm" ] &&

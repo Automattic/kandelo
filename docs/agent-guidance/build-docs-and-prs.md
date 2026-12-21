@@ -133,7 +133,10 @@ missing installed core outputs. Package build entry points check core
 freshness before computing cache identities. After editing libc, run `setup --all`
 before Vitest or conformance tests to refresh package programs, then run
 `scripts/build-programs.sh` for example/test fixtures; a fresh libc alone
-does not make previously linked programs current.
+does not make previously linked programs current. `build-programs.sh` stamps
+the digest of its inputs (sources, fixtures, the SDK and both sysroots'
+stamps; `scripts/program-build-inputs.sh`), and the `./run.sh test` suites
+that need the programs rebuild them when the stamp no longer matches.
 (`bash build.sh` still works as a deprecated delegator to
 `./run.sh setup`.)
 
