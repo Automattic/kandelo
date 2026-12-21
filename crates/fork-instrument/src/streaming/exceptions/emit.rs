@@ -167,7 +167,7 @@ impl NativeExceptionCodec {
             })
             .context("exception emission work overflow")?;
         ensure!(
-            total_payloads <= self.limits.work / 64,
+            crate::limits::units(total_payloads) <= self.limits.work / 64,
             "exception emission exceeds work budget"
         );
         let base = match ordinal {

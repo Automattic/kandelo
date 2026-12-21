@@ -379,9 +379,10 @@ A 2,000-level fixture runs with precise frame tracking on a 256 KiB calling
 thread stack.
 Work includes state copies and fixed-point revisits; its default is a generous
 runaway-analysis check. Aggregate passes allow sixteen trillion units, leaving
-room for nested specialization while a caller's allowance is reserved. Both
-allowances scale down on narrower hosts while preserving that headroom.
-Increasing them allocates no memory.
+room for nested specialization while a caller's allowance is reserved. Work
+is counted in 64 bits, so both allowances are the same on every host: the
+wasm32 instrumenter inside `kandelo-cc` in the guest allows as much as a
+64-bit build. Increasing them allocates no memory.
 Set `WPK_FORK_PROGRESS=1` for native phase timings and periodic analysis-function
 counters on stderr. Local work-limit errors include the original function and
 the requested, remaining and allowed work.

@@ -10,7 +10,7 @@ use crate::streaming::{IrLimits, ProgramPoint};
 
 #[derive(Clone, Copy, Debug)]
 pub struct ParameterLimits {
-    pub work: usize,
+    pub work: crate::limits::Work,
 }
 
 impl Default for ParameterLimits {
@@ -25,7 +25,7 @@ impl Default for ParameterLimits {
 pub struct ParameterReport {
     pub functions: usize,
     pub evaluations: usize,
-    pub work_steps: usize,
+    pub work_steps: crate::limits::Work,
     pub skipped_mutable_slots: bool,
 }
 

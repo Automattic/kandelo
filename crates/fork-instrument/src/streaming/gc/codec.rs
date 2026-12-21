@@ -18,7 +18,7 @@ use seeds::Seeds;
 #[derive(Clone, Copy, Debug)]
 pub struct GcCodecLimits {
     pub metadata_bytes: usize,
-    pub work: usize,
+    pub work: crate::limits::Work,
 }
 impl Default for GcCodecLimits {
     fn default() -> Self {

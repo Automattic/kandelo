@@ -21,7 +21,7 @@ use wasmparser::{BlockType, Operator};
 pub struct ContinuationLimits {
     pub metadata_bytes: usize,
     pub values: usize,
-    pub work: usize,
+    pub work: crate::limits::Work,
     pub frame: FrameLimits,
     pub references: ReferenceLimits,
 }
@@ -40,7 +40,7 @@ impl Default for ContinuationLimits {
 struct Budget {
     bytes: usize,
     values: usize,
-    work: usize,
+    work: crate::limits::Work,
 }
 impl Budget {
     fn charge(&mut self, bytes: usize) -> Result<()> {
@@ -64,7 +64,7 @@ impl Budget {
     fn step(&mut self, count: usize) -> Result<()> {
         self.work = self
             .work
-            .checked_sub(count)
+            .checked_sub(crate::limits::units(count))
             .context("continuation planning exceeds work budget")?;
         Ok(())
     }

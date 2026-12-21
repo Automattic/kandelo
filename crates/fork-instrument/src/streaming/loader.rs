@@ -18,7 +18,7 @@ pub use activation::{LoaderActivationOptions, NativeLoaderActivation};
 #[derive(Clone, Copy, Debug)]
 pub struct LoaderLimits {
     pub metadata_bytes: usize,
-    pub work: usize,
+    pub work: crate::limits::Work,
 }
 impl Default for LoaderLimits {
     fn default() -> Self {

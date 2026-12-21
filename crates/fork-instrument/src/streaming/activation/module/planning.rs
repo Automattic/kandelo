@@ -209,9 +209,9 @@ pub(super) fn plan<'a>(
         runtime: indices,
     })
 }
-fn charge(work: &mut usize, instructions: usize) -> Result<()> {
+fn charge(work: &mut crate::limits::Work, instructions: usize) -> Result<()> {
     *work = work
-        .checked_sub(instructions)
+        .checked_sub(crate::limits::units(instructions))
         .context("activation module exceeds work budget")?;
     Ok(())
 }

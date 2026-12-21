@@ -21,7 +21,7 @@ const RECIPES: u64 = (abi::WPK_FORK_MODULE_STATE_TABLE_PAGE_HEADER_SIZE
 pub(super) struct Body<'a> {
     pub(super) plan: &'a NativeTableState,
     pub(super) function: Function,
-    pub(super) work: usize,
+    pub(super) work: crate::limits::Work,
     pub(super) limit: usize,
 }
 impl Body<'_> {

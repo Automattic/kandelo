@@ -46,7 +46,7 @@ fn cached_call_selection_tracks_selectors_but_reads_current_effect_summaries() {
                         ..Default::default()
                     },
                     false,
-                    usize::MAX,
+                    u64::MAX,
                 )
                 .unwrap();
             assert!(!result.unsupported);
@@ -129,7 +129,7 @@ fn native_sink_budgets_reject_before_publishing_partial_results() {
         (
             Limits {
                 // Admit the body, then exhaust work during interpretation.
-                work: body.instructions.len(),
+                work: body.instructions.len() as u64,
                 ..Default::default()
             },
             "requested",

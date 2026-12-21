@@ -10,7 +10,7 @@ struct Body<'a> {
     plan: &'a NativeRootState,
     function: Function,
     limit: usize,
-    work: usize,
+    work: crate::limits::Work,
 }
 impl Body<'_> {
     fn emit<'a>(&mut self, instructions: impl IntoIterator<Item = Instruction<'a>>) -> Result<()> {
