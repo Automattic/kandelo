@@ -148,7 +148,7 @@ describe.skipIf(!existsSync(fbtestBinary))("framebuffer integration", () => {
 
     const initData: CentralizedWorkerInitMessage = {
       type: "centralized_init",
-      syscallSubmit: kernel.syscallSubmitModule(),
+      syscallSubmit: kernel.syscallSubmitModules(),
       pid,
       programBytes,
       memory,

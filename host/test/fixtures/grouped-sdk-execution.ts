@@ -644,7 +644,7 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
           // no production method/prototype or source is replaced.
           const forkKernel = options.rejectForkLaunchCount ? Object.fromEntries([
             'runMemoryGroupForkLaunch', 'observeMemoryGroupReplicaWorker', 'sealMemoryGroupReplicaWorkerAbsence', 'registerMemoryGroupProcess',
-            'processSecureExec', 'getKernelAbiVersion', 'getKernelAbiContractDigest', 'syscallSubmitModule',
+            'processSecureExec', 'getKernelAbiVersion', 'getKernelAbiContractDigest', 'syscallSubmitModules',
             'shouldLaunchPendingChild',
             'waitForMemoryGroupReplicaQuiescence', 'deactivateMemoryGroupProcess', 'releaseMemoryGroupWorkerReferences',
           ].map(name => [name, (...args: any[]) => {
@@ -872,7 +872,7 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
               if (!processWorker || generation !== currentGeneration) throw new Error("stale fixture sender");
             }, onDiagnostic: error => diagnostics.push(String(error)) });
           init = { type: "centralized_init", pid, programBytes, channelOffset: layout.channelOffset,
-            syscallSubmit: kernel.syscallSubmitModule(),
+            syscallSubmit: kernel.syscallSubmitModules(),
             // In-thread kernel experiments: a direct-entry kernel gives the
             // ordinary process its own kernel instance; others get none.
             direct: grouped || ordinaryMemory === undefined

@@ -4951,10 +4951,10 @@ before its mitigation), and the WebKit cases of
 **Workaround.** On JavaScriptCore each syscall wait is bounded at 100 ms.
 After a timeout the waiter calls the host's heap safepoint, which allocates a
 small `ArrayBuffer` and keeps waiting on the same request. The waiter is the
-host's syscall submit module for current wasm32 programs (its bounded exports
-import the safepoint), and the program's own glue for wasm64 programs and
-programs linked before `kandelo.syscall-submit.v1` (the `kernel.kernel_heap_safepoint`
-import, ABI 52). Under this hypothesis the allocation gives the VM an allocation
+host's syscall submit module for current wasm32 and wasm64 programs (its
+bounded exports import the safepoint), and the program's own glue for
+programs linked before `kandelo.syscall-submit.v1` (the
+`kernel.kernel_heap_safepoint` import, ABI 52). Under this hypothesis the allocation gives the VM an allocation
 slow path at which it finishes the handed-off collection and releases its
 helpers, so a blocked process is expected to hold a collection for at most
 one interval instead of indefinitely. The kernel's answer, and the
@@ -4963,7 +4963,7 @@ visible to the program. V8 and SpiderMonkey are not known to need
 safepoints, so on Chromium, Firefox, and Node the host answers the first
 timeout with an unbounded wait and the process waits exactly as before. The
 host import lives in `host/src/heap-safepoint.ts`; the bounded waits are in
-`crates/syscall-submit` and, for wasm64, `libc/glue/channel_syscall.c`.
+`crates/syscall-submit`.
 A syscall the in-thread kernel runs in the process's own Worker (see
 [the in-thread kernel](in-thread-kernel.md)) can also sleep: a pipe
 read with no data, a futex wait, or a wait for the kernel lock. Those waits

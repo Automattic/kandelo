@@ -1,0 +1,1 @@
+64-bit (wasm64) programs now make system calls and return from signal handlers the same way 32-bit programs do: the kernel restores the signal mask when a handler returns and decides whether `SA_RESTART` resumes the interrupted call, so both widths follow one set of rules. This takes effect for each 64-bit program the next time it is built.

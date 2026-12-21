@@ -20,7 +20,10 @@ const WASI = "wasi_snapshot_preview1";
 // module, and this fixture also runs in browsers, where the kernel's real
 // module (host/test/support/syscall-submit-module.ts) cannot be booted from
 // Node files. The module has no exports, so any use would fail loudly.
-const UNUSED_SYSCALL_SUBMIT = new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
+const UNUSED_SYSCALL_SUBMIT = {
+  memory32: new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])),
+  memory64: new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])),
+};
 
 function nameBytes(value: string): number[] {
   const bytes = new TextEncoder().encode(value);

@@ -1362,7 +1362,9 @@ export type KernelHostAdapterManifestScalarExport =
   | "kernel_host_adapter_manifest_ptr"
   | "kernel_host_adapter_manifest_len"
   | "kernel_syscall_submit_module32_ptr"
-  | "kernel_syscall_submit_module32_len";
+  | "kernel_syscall_submit_module32_len"
+  | "kernel_syscall_submit_module64_ptr"
+  | "kernel_syscall_submit_module64_len";
 
 /**
  * Read one exact host-adapter manifest scalar without returning a callable or
@@ -1385,6 +1387,8 @@ export function readValidatedKernelHostAdapterManifestScalar(
     && exportName !== "kernel_host_adapter_manifest_len"
     && exportName !== "kernel_syscall_submit_module32_ptr"
     && exportName !== "kernel_syscall_submit_module32_len"
+    && exportName !== "kernel_syscall_submit_module64_ptr"
+    && exportName !== "kernel_syscall_submit_module64_len"
   ) {
     throw new IntrinsicError(
       "kernel export is not a host-adapter manifest scalar",

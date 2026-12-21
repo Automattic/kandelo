@@ -3798,13 +3798,10 @@ the old path afterwards.
 Remove `syscall_submit_v1` from `crates/program-abi/src/program_extensions.rs`
 and its host and native-runner bindings, the `SIGRETURN_V1` branch of the
 kernel's `rt_sigreturn`, the bookkeeping above, and the record-flag
-clearing in `#dequeueSignalForDelivery`. Move memory64 programs to version
-2's handler protocol in the same change: either give them a memory64
-submit module, or have their glue issue version 2's `rt_sigreturn` (the
-bump itself guarantees a kernel that understands it), and delete libc's
-`kandelo_should_restart_after_handler`, `kandelo_finish_interrupted_mask_wait`
-and `__kandelo_psync_restartable`. The channel's `SIG_OLD_MASK` field then
-has no reader.
+clearing in `#dequeueSignalForDelivery`. Current libc already uses version
+2 for memory32 and memory64 programs alike (host adapter 66), so only
+programs built before it read the channel's `SIG_OLD_MASK` field; the field
+then has no reader.
 
 Acceptance: libc-test, the POSIX suite and Sortix pass on Node and in
 Chromium, Firefox and WebKit for wasm32 and wasm64 programs, as do the
@@ -4245,3 +4242,16 @@ through the required export `kernel_signal_suppress_restart(pid, tid)`.
 A zero first argument keeps version 1's `rt_sigreturn`. Programs keep ABI
 56; libc and Go programs built with this SDK import version 2 and need this
 host. Rebuild the kernel and host together.
+
+### Host adapter 66
+
+The kernel also carries the memory64 syscall submit module, through the
+required exports `kernel_syscall_submit_module64_ptr` and
+`kernel_syscall_submit_module64_len`. The host instantiates it on each
+memory64 program's memory, as it does the memory32 module for memory32
+programs, in place of its JavaScript submit path. libc's memory64 glue now
+imports `kandelo.syscall-submit.v2` like the memory32 glue: the kernel
+restores a handler's mask and decides `SA_RESTART` for both widths, and libc
+no longer carries its own restart list. Programs keep ABI 56; memory64
+programs built with this SDK need this host. Rebuild the kernel and host
+together.

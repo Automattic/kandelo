@@ -648,7 +648,8 @@ function buildKernelImports(
     kernel_get_secure_exec: (): number => secureExec ? 1 : 0,
 
     // [RUNTIME-WORKAROUND: JSC-BLOCKED-WAIT-GC-STARVATION] Called by the
-    // syscall wait after a bounded wait times out; lets a JavaScriptCore VM
+    // channel wait of a program linked before kandelo.syscall-submit, after
+    // a bounded wait times out; lets a JavaScriptCore VM
     // finish a collection begun before the thread blocked (suspected cause;
     // see docs/browser-support.md).
     kernel_heap_safepoint: createHeapSafepointImport(),
@@ -3896,7 +3897,7 @@ export async function centralizedWorkerMain(
     // module on this memory, trying the direct kernel first when there is
     // one (host/src/syscall-submit.ts).
     const submitImports = syscallSubmitImports(module, {
-      module: initData.syscallSubmit,
+      modules: initData.syscallSubmit,
       memory,
       ptrWidth,
       direct: directKernel?.syscall,
@@ -6529,7 +6530,7 @@ export async function centralizedThreadWorkerMain(
     // own owner id, which the submit module below calls.
     threadDirectKernel = grouped ? null : attachDirectKernel(initData.direct, memory, ptrWidth);
     const threadSubmitImports = syscallSubmitImports(module, {
-      module: initData.syscallSubmit,
+      modules: initData.syscallSubmit,
       memory,
       ptrWidth,
       direct: threadDirectKernel?.syscall,

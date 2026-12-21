@@ -51,9 +51,9 @@ import {
 } from "../src/generated/abi";
 import { patchWasmForThread } from "../src/worker-main";
 import { installKernelWorkerTestScratch } from "./kernel-worker-test-scratch";
-import { kernelSyscallSubmitModule } from "./support/syscall-submit-module";
+import { kernelSyscallSubmitModules } from "./support/syscall-submit-module";
 
-const syscallSubmit = await kernelSyscallSubmitModule();
+const syscallSubmit = await kernelSyscallSubmitModules();
 
 describe("DeferredWorkerHandle", () => {
   it("does not construct or dispatch to a Worker before start", () => {
@@ -914,7 +914,7 @@ function actualCloneRetirementControl(
     attachThreadChannel() {},
     getKernelAbiVersion: () => ABI_VERSION,
     getKernelAbiContractDigest: () => null,
-    syscallSubmitModule: () => syscallSubmit,
+    syscallSubmitModules: () => syscallSubmit,
     // Direct syscalls are off in these launches, as on the default backend.
     directAttachment: () => undefined,
     // With direct syscalls off no thread holds an in-thread kernel instance.
@@ -940,7 +940,7 @@ function actualCloneRetirementControl(
     failDeferredCloneLaunch: () => true,
   } satisfies Pick<CentralizedKernelWorker,
     "wasmModules" | "isExecHandoffActive" | "isProcessExecutionActive" | "attachThreadChannel" |
-    "getKernelAbiVersion" | "getKernelAbiContractDigest" | "getWorkerRealtimeClock" | "syscallSubmitModule" |
+    "getKernelAbiVersion" | "getKernelAbiContractDigest" | "getWorkerRealtimeClock" | "syscallSubmitModules" |
     "directAttachment" | "releaseDirectThread" |
     "startProcessWorkerWhenRunnable" | "settleRetiredChannelListeners" | "finalizeThreadExit" |
     "failDeferredCloneLaunch"

@@ -78,6 +78,10 @@ const SYSCALL_RESTART_SOURCE = readFileSync(
   new URL("../../crates/runtime-core/src/syscall_restart.rs", import.meta.url),
   "utf8",
 );
+const SYSCALL_SUBMIT_SOURCE = readFileSync(
+  new URL("../../crates/syscall-submit/src/main.rs", import.meta.url),
+  "utf8",
+);
 const CHANNEL_SYSCALL_SOURCE = readFileSync(
   new URL("../../libc/glue/channel_syscall.c", import.meta.url),
   "utf8",
@@ -548,17 +552,22 @@ function expectHostOnlyRetryLifecycle(
 
 describe("blocking retry snapshot contract", () => {
   it("publishes call-site cancellation identity before PENDING and consumes it once", () => {
+    // libc writes the request header, then hands the channel to the syscall
+    // submit module, whose PENDING store publishes it (crates/syscall-submit).
     const requestPublish = CHANNEL_SYSCALL_SOURCE.match(
-      /restart_wait_syscall:[\s\S]*?__c11_atomic_store\([\s\S]*?CH_PENDING,[\s\S]*?\);/,
+      /restart_wait_syscall:[\s\S]*?__kandelo_syscall_submit_v2\(/,
     )?.[0];
     expect(requestPublish, "libc request publication").toBeDefined();
+    expect(SYSCALL_SUBMIT_SOURCE).toContain(
+      "word.store(PENDING, Ordering::SeqCst);",
+    );
     const flagWrite = requestPublish!.indexOf(
       "*(uint32_t *)(uintptr_t)(base + CH_REQUEST_FLAGS) = request_flags",
     );
     const wakeAuthority = requestPublish!.indexOf(
       "__syscall_cp_cancel_wake_allowed()",
     );
-    const pendingWrite = requestPublish!.indexOf("CH_PENDING");
+    const pendingWrite = requestPublish!.indexOf("__kandelo_syscall_submit_v2(");
     expect(wakeAuthority).toBeGreaterThanOrEqual(0);
     expect(flagWrite).toBeGreaterThanOrEqual(0);
     expect(flagWrite).toBeGreaterThan(wakeAuthority);
@@ -763,30 +772,22 @@ describe("blocking retry snapshot contract", () => {
   });
 
   it("keeps caught-handler restart policy on the reviewed syscall allowlist", () => {
-    // wasm64 libc still decides SA_RESTART itself; the kernel decides it
-    // for wasm32 programs. Both tables must name the same calls.
-    const classifier = CHANNEL_SYSCALL_SOURCE.match(
-      /static int kandelo_should_restart_after_handler\([\s\S]*?\n\}\n/,
-    )?.[0];
-    expect(
-      classifier,
-      "kandelo_should_restart_after_handler classifier",
-    ).toBeDefined();
+    // The kernel decides SA_RESTART for every program; libc carries no
+    // restart table of its own. psync's semaphore waits restart too, by
+    // extension request rather than syscall number.
     const kernelTable = SYSCALL_RESTART_SOURCE.match(
       /pub fn restartable_after_handler\([\s\S]*?\n\}\n/,
     )?.[0];
     expect(kernelTable, "restartable_after_handler table").toBeDefined();
+    expect(CHANNEL_SYSCALL_SOURCE).not.toContain(
+      "kandelo_should_restart_after_handler",
+    );
 
-    const restartCases = Array.from(
-      classifier!.matchAll(/case __NR_([a-z0-9_]+):/g),
-      (match) => match[1],
-    ).sort();
     const kernelCases = Array.from(
       kernelTable!.matchAll(/\b(?:Syscall::([A-Z][A-Za-z0-9]*)|ext::SYS_([A-Z0-9_]+))\b/g),
       (match) => (match[1] ?? match[2]!).toLowerCase(),
     ).sort();
-    expect(kernelCases).toEqual(restartCases);
-    expect(restartCases).toEqual([
+    expect(kernelCases).toEqual([
       "accept",
       "accept4",
       "fcntl",
@@ -817,12 +818,15 @@ describe("blocking retry snapshot contract", () => {
       "write",
       "writev",
     ]);
+    expect(kernelTable).toContain("extension_requests::PSYNC_V1");
 
     // WHY: these operations expose EINTR after a caught handler even when the
     // action has SA_RESTART. An accidental broad case would reset a deadline,
     // hide an interrupted readiness wait, hide the EINTR POSIX requires from a
     // connect whose handshake continues, or repeat an operation whose partial
-    // progress cannot be reconstructed by the host.
+    // progress cannot be reconstructed by the host. The argument-dependent
+    // cases (fcntl, flock, futex, ioctl, psync) are checked by the unit tests
+    // beside the table.
     for (const syscall of [
       "connect",
       "poll",
@@ -842,28 +846,8 @@ describe("blocking retry snapshot contract", () => {
       "copy_file_range",
       "splice",
     ]) {
-      expect(classifier).not.toContain(`case __NR_${syscall}:`);
+      expect(kernelCases).not.toContain(syscall);
     }
-
-    expect(classifier).toContain("a2 == F_SETLKW");
-    expect(classifier).toContain("a2 == F_OFD_SETLKW");
-    expect(classifier).toContain("(a2 & LOCK_NB) == 0");
-    expect(classifier).toContain("a4 == 0");
-    expect(CHANNEL_SYSCALL_SOURCE).toContain(
-      "#define KANDELO_FUTEX_WAIT 0",
-    );
-    expect(CHANNEL_SYSCALL_SOURCE).toContain(
-      "#define KANDELO_FUTEX_WAIT_BITSET 9",
-    );
-    expect(CHANNEL_SYSCALL_SOURCE).toContain(
-      "#define KANDELO_FUTEX_CMD_MASK 0x7f",
-    );
-    expect(classifier).toContain(
-      "command == KANDELO_FUTEX_WAIT",
-    );
-    expect(classifier).toContain(
-      "command == KANDELO_FUTEX_WAIT_BITSET",
-    );
   });
 });
 

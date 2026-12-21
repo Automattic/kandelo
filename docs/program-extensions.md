@@ -879,17 +879,19 @@ retires the calling thread (exec, exit or teardown); the call traps
 instead.
 
 How the request reaches the kernel is the host's decision, not the
-program's. The kernel carries a small Wasm module for wasm32 programs
-(`crates/syscall-submit`); the host instantiates it on each program's
-memory and passes the program one of its exports. That export runs an
+program's. The kernel carries a small Wasm module (`crates/syscall-submit`)
+built twice, for memory32 and memory64 programs; the host instantiates the
+one of the program's width on the program's memory and passes the program
+one of its exports. That export runs an
 eligible call in the Worker's [in-thread kernel](in-thread-kernel.md) when
 the kernel has one, and otherwise publishes the request and waits on the
 channel, bounding each wait with a heap safepoint on engines that need one
 (see "JavaScriptCore garbage collection and blocked workers" in
 `docs/browser-support.md`). It never calls program code, so a fork from a
-signal handler sees an ordinary leaf import. Grouped address spaces and
-memory64 programs get the same behavior from a JavaScript implementation,
-and the Wasmtime runner (`crates/host-native`) links the module itself.
+signal handler sees an ordinary leaf import. Grouped address spaces get the
+same behavior from a JavaScript implementation, and the Wasmtime runner
+(`crates/host-native`), which runs memory32 programs, links the memory32
+module itself.
 
 Programs built with an SDK from before version 2 import this version;
 current builds import version 2. Existing ABI-56 programs, and Go programs
@@ -944,11 +946,10 @@ imports it so that a host without version 2 refuses the program at
 instantiation, instead of running it on a kernel that would leave every
 handler's mask in place.
 
-The SDK adds this import to memory32 programs that link the syscall glue,
-and the Go runtime (`sdk/go/patches`) imports it as well; their syscalls
-all travel through it. Those builds require a host that declares this
-extension. memory64 programs, which have no submit module yet, keep
-version 1's handler protocol. The next program ABI removes version 1
+The SDK adds this import to memory32 and memory64 programs that link the
+syscall glue, and the Go runtime (`sdk/go/patches`) imports it as well;
+their syscalls all travel through it. Those builds require a host that
+declares this extension. The next program ABI removes version 1
 (see "Required changes for the next program ABI" in
 [ABI versioning](abi-versioning.md)).
 

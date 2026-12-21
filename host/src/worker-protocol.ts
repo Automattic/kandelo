@@ -2,6 +2,7 @@ import type { WasmArtifactPolicyInspection } from "./constants";
 import type { ProcessMetadataEntry } from "./process-metadata-entry";
 import type { ProgramBytes } from "./program-bytes";
 import type { StatLeaseBinding } from "./stat-lease";
+import type { SyscallSubmitModules } from "./syscall-submit";
 import type { RealtimeClockBinding } from "./vfs/time";
 import type { DirectKernelAttachment, DirectKernelPreparation } from "./kernel-worker";
 import type { MemoryGroupTaskReceipt } from "./memory-group-protocol";
@@ -68,11 +69,11 @@ export interface CentralizedWorkerInitMessage {
    */
   direct?: DirectKernelAttachment;
   /**
-   * The kernel's compiled syscall submit module (host/src/syscall-submit.ts).
-   * Every Worker receives it. Grouped address spaces and wasm64 programs
-   * submit in JavaScript and leave it unused.
+   * The kernel's compiled syscall submit modules (host/src/syscall-submit.ts).
+   * Every Worker receives both and instantiates the one of its program's
+   * width. Grouped address spaces submit in JavaScript and leave them unused.
    */
-  syscallSubmit: WebAssembly.Module;
+  syscallSubmit: SyscallSubmitModules;
   type: "centralized_init";
   realtimeClock?: RealtimeClockBinding;
   pid: number;
@@ -196,11 +197,11 @@ export interface CentralizedThreadInitMessage {
    */
   direct?: DirectKernelAttachment;
   /**
-   * The kernel's compiled syscall submit module (host/src/syscall-submit.ts).
-   * Every Worker receives it. Grouped address spaces and wasm64 programs
-   * submit in JavaScript and leave it unused.
+   * The kernel's compiled syscall submit modules (host/src/syscall-submit.ts).
+   * Every Worker receives both and instantiates the one of its program's
+   * width. Grouped address spaces submit in JavaScript and leave them unused.
    */
-  syscallSubmit: WebAssembly.Module;
+  syscallSubmit: SyscallSubmitModules;
   /** Per-thread startup arbitration when its process exits during loading. */
   startupPermit?: Int32Array;
   programBytes: ProgramBytes;
