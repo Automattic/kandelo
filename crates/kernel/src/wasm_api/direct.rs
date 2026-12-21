@@ -793,23 +793,23 @@ fn fd_kind(proc: &Process, fd: i32) -> FdKind {
     }
 }
 
-/// Whether `close` of `fd` runs here: its last close, if it is one, needs no
-/// host import. True for a tmpfs file in kernel memory, a kernel pipe, and a
-/// rootfs file while no path needs host I/O.
-fn closes_here(proc: &Process, fd: i32) -> bool {
-    match fd_kind(proc, fd) {
+/// Whether `close` of a descriptor of `kind` runs here: its last close, if it
+/// is one, needs no host import. True for a tmpfs file in kernel memory, a
+/// kernel pipe, and a rootfs file while no path needs host I/O.
+fn closes_here(kind: FdKind) -> bool {
+    match kind {
         FdKind::KernelFile | FdKind::Pipe(_) => true,
         FdKind::RootfsFile => crate::rootfs::namespace_needs_no_host_io(),
         FdKind::Other => false,
     }
 }
 
-/// Whether `fd`'s size and metadata are in kernel memory, so `fstat` and
-/// `lseek` run here. A rootfs file's come from the image only while no path
-/// needs host I/O; with a persistent overlay or a KIFS root they are read
-/// through the kernel Worker's overlay storage.
-fn fstats_here(proc: &Process, fd: i32) -> bool {
-    match fd_kind(proc, fd) {
+/// Whether a descriptor of `kind` has its size and metadata in kernel
+/// memory, so `fstat` and `lseek` run here. A rootfs file's come from the
+/// image only while no path needs host I/O; with a persistent overlay or a
+/// KIFS root they are read through the kernel Worker's overlay storage.
+fn fstats_here(kind: FdKind) -> bool {
+    match kind {
         FdKind::KernelFile => true,
         FdKind::RootfsFile => crate::rootfs::namespace_needs_no_host_io(),
         FdKind::Pipe(_) | FdKind::Other => false,
@@ -856,21 +856,29 @@ fn lockable(proc: &Process, fd: i32) -> bool {
 ///   now (`advisory_lock_would_wait`, under the same kernel lock, so it
 ///   cannot park), and otherwise takes the channel, where it would wait
 ///   anyway.
+///
+/// Where `fstat` and `close` both run here, neither applies, and the request
+/// is not read: `call` reads it from the program only when needed.
 fn lock_eligible(
     table: &crate::process_table::ProcessTable,
     proc: &Process,
     fd: i32,
-    call: crate::syscalls::AdvisoryLockCall,
+    call: impl FnOnce() -> Option<crate::syscalls::AdvisoryLockCall>,
 ) -> Option<bool> {
     if !lockable(proc, fd) {
         return None;
     }
+    let kind = fd_kind(proc, fd);
+    if fstats_here(kind) && closes_here(kind) {
+        return Some(false);
+    }
+    let call = call()?;
     if let crate::syscalls::AdvisoryLockCall::Fcntl { flock, .. } = call {
-        if flock.l_whence as u32 == wasm_posix_shared::seek::SEEK_END && !fstats_here(proc, fd) {
+        if flock.l_whence as u32 == wasm_posix_shared::seek::SEEK_END && !fstats_here(kind) {
             return None;
         }
     }
-    if !closes_here(proc, fd)
+    if !closes_here(kind)
         && crate::syscalls::advisory_lock_would_wait(proc, table.advisory_locks(), fd, call, &mut WasmHostIO)
     {
         return None;
@@ -930,14 +938,16 @@ fn eligible(nr: u32, args: &[i64; 6], pid: u32, tid: u32, image: u64) -> Option<
             FdKind::KernelFile | FdKind::Pipe(_) => Some(true),
             FdKind::RootfsFile | FdKind::Other => None,
         },
-        SYS_CLOSE => closes_here(proc, args[0] as i32).then_some(false),
+        SYS_CLOSE => closes_here(fd_kind(proc, args[0] as i32)).then_some(false),
         SYS_PREAD | SYS_PWRITE => (fd_kind(proc, args[0] as i32) == FdKind::KernelFile).then_some(true),
-        SYS_FCNTL if fcntl_lock_command(args[1] as u32) => {
+        SYS_FCNTL if fcntl_lock_command(args[1] as u32) => lock_eligible(table, proc, args[0] as i32, || {
             let flock = read_flock(pid, proc.pointer_width, args[2])?;
-            lock_eligible(table, proc, args[0] as i32, AdvisoryLockCall::Fcntl { cmd: args[1] as u32, flock })
-        }
+            Some(AdvisoryLockCall::Fcntl { cmd: args[1] as u32, flock })
+        }),
         SYS_FCNTL => None,
-        SYS_FLOCK => lock_eligible(table, proc, args[0] as i32, AdvisoryLockCall::Flock { operation: args[1] as u32 }),
+        SYS_FLOCK => lock_eligible(table, proc, args[0] as i32, || {
+            Some(AdvisoryLockCall::Flock { operation: args[1] as u32 })
+        }),
         // A wake completes kernel-owned parks; a wait parks in `wait_park`
         // like the channel's, and its thread sleeps on its wake word. A
         // requeue moves parks of either kind to its second word.
@@ -947,7 +957,7 @@ fn eligible(nr: u32, args: &[i64; 6], pid: u32, tid: u32, image: u64) -> Option<
             (futex_direct(op) && (!requeue || futex_target_canonical(args[4], proc.pointer_width)))
                 .then_some(false)
         }
-        SYS_LSEEK | SYS_LLSEEK | SYS_FSTAT => fstats_here(proc, args[0] as i32).then_some(false),
+        SYS_LSEEK | SYS_LLSEEK | SYS_FSTAT => fstats_here(fd_kind(proc, args[0] as i32)).then_some(false),
         _ => Some(false),
     }
 }
