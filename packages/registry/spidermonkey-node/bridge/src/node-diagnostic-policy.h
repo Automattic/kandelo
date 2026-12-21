@@ -22,6 +22,9 @@ inline constexpr Format kMissingDestructuringInitializer{
     "Missing initializer in destructuring declaration", 0, ErrorKind::Syntax};
 inline constexpr Format kScriptImport{
     "Cannot use import statement outside a module", 0, ErrorKind::Syntax};
+// V8 reports a strict assignment to an undeclared name as "<name> is not
+// defined", the same text as a read (error-stack.cpp).
+inline constexpr char kUndefinedBindingSuffix[] = " is not defined";
 inline constexpr Format kSymbolToString{
     "Cannot convert a Symbol value to a string", 0, ErrorKind::Type};
 inline constexpr Format kTypedArrayLength{
