@@ -486,6 +486,15 @@ keeps running until it reaches the kernel again, finds its channel retired
 and fences, or until the machine ends. WebKit's `terminate()` would not
 stop that loop either.
 
+The supervisor relays each Worker's init, process memory included, and on
+JavaScriptCore every object of a shared memory keeps its whole maximum
+reserved until it is collected. After each relay the supervisor clones the
+kernel memory's buffer, which it holds for its lock observer, until a
+`FinalizationRegistry` reports every relayed memory object collected
+(`RelayedMemoryCollector`); without that, the memories of ended processes
+stayed reserved in the supervisor and a WordPress machine ran out of
+process memory while starting.
+
 Machine destroy asks the supervisor to end its spares (`dispose`) and waits
 for its `disposed` answer, so no spare outlives the machine. On
 JavaScriptCore a retiring spare first drains its prepared kernel instance

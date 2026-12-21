@@ -139,6 +139,19 @@ Native Safari has not been checked for this reproduction.
   reservations. The [construction controls](measurements/2026-10-23-webkit-memory-construction.md)
   record the WebKit application-pressure boundary and private control; they do
   not establish release acceptance of the new source candidate.
+- **Process memories relayed through the Worker supervisor (WebKit)**:
+  WebKit reserves a shared `WebAssembly.Memory`'s whole maximum (1 GiB for a
+  process memory) when it is constructed, and releases the reservation only
+  once every object of that memory, in every realm, is collected. The Worker
+  supervisor relays each Worker's init, and so receives each process memory,
+  but allocates too little to collect on its own: a WordPress machine's
+  services used up WebKit's reservation within seconds of starting, and every
+  fork then failed with `Out of memory`. On WebKit the supervisor therefore
+  has each relayed memory collected promptly
+  (`RelayedMemoryCollector` in `host/src/wasm-instance-retention.ts`, the same
+  buffer clones as the [in-thread kernel](in-thread-kernel.md)'s drain).
+  With `directSyscalls: false` the supervisor holds no kernel memory to clone
+  and leaves the collection to WebKit.
 - **The kernel owns the filesystem** (`kernel.boot()`): the page hands `BrowserKernel` a pre-built VFS image, the main thread zstd-decodes it and transfers the bytes to the kernel worker, and the kernel parses it and serves `/` itself (`docs/architecture.md`, "Filesystem"); the scratch mounts and `/dev/shm` are an in-kernel tmpfs. The worker then exec()s `argv[0]` as the first user process. The main thread holds no filesystem and is not in the FS hot path. Service-supervised demos run dinit under the first kernel-allocated user PID (100); PID 1 remains the kernel's synthetic init reservation. Single-program demos exec the language interpreter directly.
   Browser harnesses that must stage a transient file between process spawns use
   `BrowserKernel`'s worker RPC methods (`readFileSnapshotFromVfs`,

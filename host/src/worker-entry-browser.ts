@@ -74,6 +74,7 @@ sw.onmessage = (e: MessageEvent) => {
       locks: navigator.locks,
       // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN]
       terminateAfterFence: drainBeforeEnding,
+      collectRelayedMemories: drainBeforeEnding,
     });
     return;
   }

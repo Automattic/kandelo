@@ -152,3 +152,89 @@ export async function drainRetainedInstances(
   // The memories stay referenced until here, after every instance is gone.
   drainRoots = undefined;
 }
+
+/** The `WebAssembly.Memory` objects in a relayed message, a few levels deep. */
+function memoriesIn(value: unknown, found: WebAssembly.Memory[] = [], depth = 0): WebAssembly.Memory[] {
+  if (value === null || typeof value !== "object" || depth > 4) return found;
+  if (value instanceof WebAssembly.Memory) {
+    found.push(value);
+    return found;
+  }
+  if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer
+    || (typeof SharedArrayBuffer !== "undefined" && value instanceof SharedArrayBuffer)
+    || value instanceof WebAssembly.Module) return found;
+  for (const item of Array.isArray(value) ? value : Object.values(value)) memoriesIn(item, found, depth + 1);
+  return found;
+}
+
+/**
+ * Have the shared memories a realm only relays collected there promptly.
+ *
+ * JavaScriptCore reserves a shared `WebAssembly.Memory`'s whole maximum when
+ * it is constructed (1 GiB for a process memory) and releases the
+ * reservation only once every object of that memory, in every realm, is
+ * collected. The Worker supervisor receives each process memory only to pass
+ * it on in a Worker's init, and it allocates so little that it rarely
+ * collects: the memories of processes long ended stayed reserved there until
+ * no new process memory could be constructed (`fork: Out of memory` while a
+ * WordPress machine started). After each relay this clones the buffer of a
+ * memory the realm keeps anyway (`useMemory`, the kernel memory), as the drain
+ * does, until a `FinalizationRegistry` reports every relayed object
+ * collected. The relayed objects are never held: the registry and the clones
+ * of another memory's buffer are the only references this keeps. With no
+ * memory to clone it leaves collection to the engine.
+ */
+export class RelayedMemoryCollector {
+  #pending = 0;
+  #running = false;
+  readonly #registry = new FinalizationRegistry<undefined>(() => { this.#pending--; });
+  #memory: WebAssembly.Memory | undefined;
+
+  /** The memory whose buffer is cloned: one this realm keeps for its own use. */
+  useMemory(memory: WebAssembly.Memory): void {
+    this.#memory = memory;
+  }
+
+  /** Relayed objects not yet reported collected. */
+  get pending(): number {
+    return this.#pending;
+  }
+
+  /** Call after relaying `message`, once this realm no longer uses it. */
+  relayed(message: unknown): void {
+    const memories = memoriesIn(message);
+    if (memories.length === 0) return;
+    for (const memory of memories) {
+      this.#registry.register(memory, undefined);
+      this.#pending++;
+    }
+    if (!this.#running) void this.#collect();
+  }
+
+  async #collect(): Promise<void> {
+    this.#running = true;
+    try {
+      let clones = DRAIN_CLONES_FIRST;
+      let seen = this.#pending;
+      let turnsWithoutProgress = 0;
+      while (this.#pending > 0) {
+        const memory = this.#memory;
+        if (memory === undefined) return;
+        for (let i = 0; i < clones; i++) structuredClone(memory.buffer);
+        if (turnsWithoutProgress < DRAIN_TURNS_WITHOUT_PROGRESS) await yieldTask();
+        else await new Promise<void>((resolve) => setTimeout(resolve, STALLED_DRAIN_TURN_MS));
+        if (this.#pending < seen) {
+          turnsWithoutProgress = 0;
+          clones = DRAIN_CLONES_FIRST;
+        } else {
+          turnsWithoutProgress++;
+          clones = Math.min(clones * 2, DRAIN_CLONES_MAX);
+        }
+        // Later relays add to the count; progress is measured from here.
+        seen = this.#pending;
+      }
+    } finally {
+      this.#running = false;
+    }
+  }
+}

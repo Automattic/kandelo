@@ -19,6 +19,7 @@
 import type { WorkerAdapter, WorkerHandle } from "./worker-adapter";
 import type { DirectKernelPreparation } from "./kernel-worker";
 import { DirectLockObserver } from "./direct/direct-lock-observer";
+import { RelayedMemoryCollector } from "./wasm-instance-retention";
 import { createWorkerQuiescence, type WorkerQuiescence } from "./worker-quiescence";
 import {
   isInstancesDrainedMessage, isLifeLockHeldMessage,
@@ -49,6 +50,12 @@ export interface WorkerSupervisorOptions {
    * loop anyway.
    */
   terminateAfterFence?: boolean;
+  /**
+   * Have the process memories this realm relays in Workers' messages
+   * collected promptly (`RelayedMemoryCollector`): on JavaScriptCore each
+   * keeps its whole maximum reserved until every object of it is collected.
+   */
+  collectRelayedMemories?: boolean;
   /** Web Locks, where the engine has them (`navigator.locks`). */
   locks?: LockManager;
 }
@@ -88,6 +95,7 @@ export function runWorkerSupervisor(
   options: WorkerSupervisorOptions = {},
 ): () => void {
   const workers = new Map<number, Supervised>();
+  const relayedMemories = options.collectRelayedMemories ? new RelayedMemoryCollector() : undefined;
   let observer: DirectLockObserver | null = null;
   const post = (message: SupervisorToKernelMessage, transfer?: Transferable[]): void => {
     port.postMessage(message, transfer);
@@ -98,6 +106,7 @@ export function runWorkerSupervisor(
     // A failure here leaves every holder death undetected, which would be a
     // silent deadlock later; fail now, where the cause is visible.
     observer = new DirectLockObserver(preparation);
+    relayedMemories?.useMemory(preparation.memory);
   };
 
   /**
@@ -170,6 +179,7 @@ export function runWorkerSupervisor(
       // see one), but an ArrayBuffer in them is this realm's own copy, so it
       // moves on instead of being copied again.
       post({ type: "message", id, message }, ownedBuffers(message));
+      relayedMemories?.relayed(message);
     });
     handle.on("error", (error: Error) => {
       gone(record);
@@ -228,11 +238,13 @@ export function runWorkerSupervisor(
         return;
       case "create":
         create(message.id, message.workerData, message.direct);
+        relayedMemories?.relayed(message.workerData);
         return;
       case "post": {
         const record = workers.get(message.id);
         if (record === undefined || record.exited) return;
         record.handle.postMessage(message.message, message.transfer);
+        relayedMemories?.relayed(message.message);
         return;
       }
       case "dispose":
