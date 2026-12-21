@@ -244,7 +244,7 @@ pub(crate) fn prepare_receive_outputs(host: &mut dyn HostIO, pid: i32, addr: u64
         } else {
             0
         };
-        let ipv6_len = ipv6_control_span(width, header.control_len - credential_len, &shape.ipv6)?;
+        let ipv6_len = ip_control_span(width, header.control_len - credential_len, &shape.ip)?;
         let remaining = header.control_len - credential_len - ipv6_len;
         let count = shape.rights.min(control_fd_capacity(width, remaining)?);
         let rights_len = if count != 0 {
@@ -487,6 +487,31 @@ pub fn read_control(
     Ok(records)
 }
 
+/// Decode an optional IPv4 `IP_PKTINFO` control from the caller-native
+/// ancillary records, as Linux reads `struct in_pktinfo` on `sendmsg`.
+///
+/// `ipi_addr` is ignored on send, as on Linux. Other `IPPROTO_IP` records
+/// are left alone, as before.
+pub fn ipv4_datagram_send_control(
+    records: &[NativeCmsg],
+) -> Result<Option<crate::socket::Ipv4DatagramSendControl>, Errno> {
+    use wasm_posix_shared::socket::{IPPROTO_IP, IP_PKTINFO};
+
+    let mut control = None;
+    for record in records
+        .iter()
+        .filter(|record| record.level == IPPROTO_IP && record.cmsg_type == IP_PKTINFO)
+    {
+        let bytes = record.data.get(..12).ok_or(Errno::EINVAL)?;
+        let source: [u8; 4] = bytes[4..8].try_into().unwrap();
+        control = Some(crate::socket::Ipv4DatagramSendControl {
+            source: (source != [0; 4]).then_some(source),
+            interface: u32::from_le_bytes(bytes[..4].try_into().unwrap()),
+        });
+    }
+    Ok(control)
+}
+
 /// Decode optional IPv6 controls from the caller-native ancillary records.
 pub fn ipv6_datagram_send_control(
     records: &[NativeCmsg],
@@ -553,24 +578,25 @@ fn credential_control_span(pointer_width: u8, capacity: u32) -> Result<u32, Errn
     fixed_control_span(pointer_width, capacity, SCM_CREDENTIAL_BYTES)
 }
 
-fn ipv6_control_records(control: &crate::syscalls::Ipv6ReceiveControl) -> impl Iterator<Item = (u32, &[u8])> {
-    use wasm_posix_shared::socket::{IPV6_PKTINFO, IPV6_TCLASS};
+fn ip_control_records(control: &crate::syscalls::IpReceiveControl) -> impl Iterator<Item = (u32, u32, &[u8])> {
+    use wasm_posix_shared::socket::{IPPROTO_IP, IPPROTO_IPV6, IP_PKTINFO, IPV6_PKTINFO, IPV6_TCLASS};
 
     [
-        (IPV6_PKTINFO, control.packet_info.as_ref().map(|bytes| bytes.as_slice())),
-        (IPV6_TCLASS, control.traffic_class.as_ref().map(|bytes| bytes.as_slice())),
+        (IPPROTO_IP, IP_PKTINFO, control.ipv4_packet_info.as_ref().map(|bytes| bytes.as_slice())),
+        (IPPROTO_IPV6, IPV6_PKTINFO, control.packet_info.as_ref().map(|bytes| bytes.as_slice())),
+        (IPPROTO_IPV6, IPV6_TCLASS, control.traffic_class.as_ref().map(|bytes| bytes.as_slice())),
     ]
     .into_iter()
-    .filter_map(|(kind, data)| data.map(|bytes| (kind, bytes)))
+    .filter_map(|(level, kind, data)| data.map(|bytes| (level, kind, bytes)))
 }
 
-fn ipv6_control_span(
+fn ip_control_span(
     pointer_width: u8,
     capacity: u32,
-    control: &crate::syscalls::Ipv6ReceiveControl,
+    control: &crate::syscalls::IpReceiveControl,
 ) -> Result<u32, Errno> {
     let mut span = 0;
-    for (_, data) in ipv6_control_records(control) {
+    for (_, _, data) in ip_control_records(control) {
         span += fixed_control_span(pointer_width, capacity - span, data.len())?;
     }
     Ok(span)
@@ -624,21 +650,20 @@ pub(crate) fn write_scm_credentials(
     )
 }
 
-pub(crate) fn write_ipv6_control(
+pub(crate) fn write_ip_control(
     host: &mut dyn HostIO,
     pid: i32,
     addr: u64,
     capacity: u32,
     pointer_width: u8,
-    control: &crate::syscalls::Ipv6ReceiveControl,
+    control: &crate::syscalls::IpReceiveControl,
 ) -> Result<(u32, bool), Errno> {
-    use wasm_posix_shared::socket::IPPROTO_IPV6;
     let mut span = 0;
     let mut truncated = false;
-    for (kind, data) in ipv6_control_records(control) {
+    for (level, kind, data) in ip_control_records(control) {
         let next = addr.checked_add(u64::from(span)).ok_or(Errno::EFAULT)?;
         let (count, partial) = write_fixed_control(
-            host, pid, next, capacity - span, pointer_width, IPPROTO_IPV6, kind, data,
+            host, pid, next, capacity - span, pointer_width, level, kind, data,
         )?;
         span += count;
         truncated |= partial;
@@ -840,6 +865,89 @@ mod tests {
             assert_eq!((records[1].level, records[1].cmsg_type), (IPPROTO_IPV6, IPV6_TCLASS));
             assert_eq!(&records[1].data[..], &40i32.to_le_bytes());
         }
+    }
+
+    #[test]
+    fn ipv4_recvmsg_returns_packet_info_when_enabled() {
+        use crate::{guest_recvmsg::GuestRecvmsg, lock::AdvisoryLockManager, process::Process, syscalls};
+        use wasm_posix_shared::socket::{AF_INET, IPPROTO_IP, IP_PKTINFO, MSG_CTRUNC, SOCK_DGRAM};
+
+        for width in [4, 8] {
+            let mut proc = Process::new(81_240 + u32::from(width));
+            proc.pointer_width = width;
+            let tid = proc.pid;
+            let mut host = GuestMemoryHost::new(BASE, 4096);
+            let mut locks = AdvisoryLockManager::new();
+            let receiver = syscalls::sys_socket(&mut proc, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap();
+            let sender = syscalls::sys_socket(&mut proc, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap();
+
+            // Bound to INADDR_ANY, so only the control message names 127.0.0.1.
+            let mut destination = [0; 16];
+            destination[..2].copy_from_slice(&(AF_INET as u16).to_le_bytes());
+            syscalls::sys_bind(&mut proc, &mut host, receiver, &destination).unwrap();
+            assert_eq!(syscalls::sys_getsockname(&proc, receiver, &mut destination), Ok(16));
+            destination[4..8].copy_from_slice(&[127, 0, 0, 1]);
+
+            let pktinfo_space = control_space(width, 12).unwrap();
+            let control = BASE + 512;
+            let mut receive = |proc: &mut Process, host: &mut GuestMemoryHost, control_len: u32| {
+                assert_eq!(syscalls::sys_sendto(proc, host, sender, b"udp4", 0, &destination), Ok(4));
+                write_iovecs(host, BASE + 128, width, &[NativeIovec { base: BASE + 256, len: 4 }]);
+                write_msghdr(host, BASE, width, NativeMsghdr {
+                    name_addr: 0, name_len: 0, iov_addr: BASE + 128, iov_count: 1,
+                    control_addr: control, control_len, flags: 0,
+                });
+                let received = GuestRecvmsg::receive(proc, host, &mut locks, tid, receiver, BASE, 0).unwrap();
+                assert_eq!(received.publish(proc, host, &mut locks), Ok(4));
+                let header = read_msghdr(host, tid as i32, BASE, width).unwrap();
+                let records = read_control(host, tid as i32, control, header.control_len, width).unwrap();
+                (header, records)
+            };
+
+            // Off by default, as on Linux.
+            let (header, records) = receive(&mut proc, &mut host, pktinfo_space as u32);
+            assert_eq!((header.control_len, records.len()), (0, 0));
+
+            syscalls::sys_setsockopt(&mut proc, receiver, IPPROTO_IP, IP_PKTINFO, 1).unwrap();
+            let (header, records) = receive(&mut proc, &mut host, pktinfo_space as u32);
+            assert_eq!(header.control_len as usize, pktinfo_space);
+            assert_eq!(header.flags & MSG_CTRUNC, 0);
+            assert_eq!(records.len(), 1);
+            assert_eq!((records[0].level, records[0].cmsg_type), (IPPROTO_IP, IP_PKTINFO));
+            // ipi_ifindex 1 (lo), ipi_spec_dst and ipi_addr 127.0.0.1.
+            assert_eq!(&records[0].data[..], &[1, 0, 0, 0, 127, 0, 0, 1, 127, 0, 0, 1]);
+
+            // A buffer with room for the header only reports a truncated record.
+            let header_only = cmsg_layout(width).unwrap().data as u32;
+            let (header, _) = receive(&mut proc, &mut host, header_only);
+            assert_eq!(header.control_len, header_only);
+            assert_ne!(header.flags & MSG_CTRUNC, 0);
+
+            syscalls::sys_close(&mut proc, &mut host, sender).unwrap();
+            syscalls::sys_close(&mut proc, &mut host, receiver).unwrap();
+        }
+    }
+
+    #[test]
+    fn ipv4_sendmsg_control_reads_in_pktinfo() {
+        use wasm_posix_shared::socket::{IPPROTO_IP, IP_PKTINFO, IP_TOS};
+
+        let record = |kind, data: &[u8]| NativeCmsg {
+            level: IPPROTO_IP, cmsg_type: kind, data: crate::IoBuffer::copy_from(data).unwrap(),
+        };
+        // ipi_ifindex 1, ipi_spec_dst 127.0.0.1; ipi_addr is ignored on send.
+        let packet_info = [1, 0, 0, 0, 127, 0, 0, 1, 10, 0, 0, 1];
+        let control = ipv4_datagram_send_control(&[record(IP_PKTINFO, &packet_info)]).unwrap().unwrap();
+        assert_eq!((control.source, control.interface), (Some([127, 0, 0, 1]), 1));
+
+        let control = ipv4_datagram_send_control(&[record(IP_PKTINFO, &[0; 12])]).unwrap().unwrap();
+        assert_eq!((control.source, control.interface), (None, 0));
+        assert!(matches!(
+            ipv4_datagram_send_control(&[record(IP_PKTINFO, &[0; 8])]),
+            Err(Errno::EINVAL)
+        ));
+        // Other IPPROTO_IP records are left to the existing send path.
+        assert!(ipv4_datagram_send_control(&[record(IP_TOS, &[0; 4])]).unwrap().is_none());
     }
 
     #[test]

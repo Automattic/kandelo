@@ -155,6 +155,15 @@ pub enum SocketState {
 
 pub(crate) type UnixSocketName = IoRc<OnceCell<crate::IoBuffer<u8>>>;
 
+/// Per-message `IP_PKTINFO` overrides for an IPv4 datagram: the source
+/// address (`ipi_spec_dst`) and the interface it leaves through
+/// (`ipi_ifindex`). Zero in either field keeps the socket's own choice.
+#[derive(Clone, Copy, Default)]
+pub struct Ipv4DatagramSendControl {
+    pub source: Option<[u8; 4]>,
+    pub interface: u32,
+}
+
 /// Per-message routing and traffic-class overrides for an IPv6 datagram.
 #[derive(Clone, Copy, Default)]
 pub struct Ipv6DatagramSendControl {

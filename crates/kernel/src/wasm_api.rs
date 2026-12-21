@@ -13124,8 +13124,8 @@ pub fn kernel_sendmsg(
             return -(err as i32);
         }
     };
-    let (ancillary_fds, binding_template, ipv6_control) = if let Some(ancillary) = active_ancillary {
-        (ancillary, None, None)
+    let (ancillary_fds, binding_template, ipv6_control, ipv4_control) = if let Some(ancillary) = active_ancillary {
+        (ancillary, None, None, None)
     } else {
         // WHY the control chain is parsed HERE, and not before the retained
         // check above: a blocked `sendmsg` keeps its in-flight descriptors in
@@ -13159,7 +13159,11 @@ pub fn kernel_sendmsg(
             Ok(control) => control,
             Err(error) => bail!(error),
         };
-        if ipv6_control.is_some() && !ancillary.is_empty() {
+        let ipv4_control = match crate::msghdr::ipv4_datagram_send_control(&control_records) {
+            Ok(control) => control,
+            Err(error) => bail!(error),
+        };
+        if (ipv6_control.is_some() || ipv4_control.is_some()) && !ancillary.is_empty() {
             bail!(Errno::EINVAL);
         }
         let template = match ancillary.try_clone_retained() {
@@ -13171,13 +13175,15 @@ pub fn kernel_sendmsg(
                 return -(error as i32);
             }
         };
-        (ancillary, Some(template), ipv6_control)
+        (ancillary, Some(template), ipv6_control, ipv4_control)
     };
 
     let buf = payload.as_slice();
     let addr = addr_bytes.as_deref();
     let sent = if let Some(control) = ipv6_control {
         syscalls::sys_send_ipv6_datagram_message(proc, fd, buf, flags, addr, control)
+    } else if let Some(control) = ipv4_control {
+        syscalls::sys_send_ipv4_datagram_message(proc, &mut host, fd, buf, flags, addr, control)
     } else {
         syscalls::sys_sendmsg(proc, &mut host, fd, buf, flags, addr, ancillary_fds)
     };
@@ -13186,7 +13192,11 @@ pub fn kernel_sendmsg(
         Err(e) => -(e as i32),
     };
     let cross_process_udp = (result >= 0)
-        .then(|| syscalls::cross_process_loopback_udp_route(proc, &mut host, fd, addr))
+        .then(|| {
+            syscalls::cross_process_loopback_udp_route(
+                proc, &mut host, fd, addr, ipv4_control.unwrap_or_default(),
+            )
+        })
         .flatten();
     if result == -(Errno::EAGAIN as i32) {
         if let Err(error) = syscalls::ensure_blocking_retry_ofd_binding(
@@ -14134,7 +14144,7 @@ pub extern "C" fn kernel_send(fd: i32, buf_ptr: *const u8, buf_len: u32, flags: 
         Err(e) => -(e as i32),
     };
     let cross_process_udp = (result >= 0)
-        .then(|| syscalls::cross_process_loopback_udp_route(proc, &mut host, fd, None))
+        .then(|| syscalls::cross_process_loopback_udp_route(proc, &mut host, fd, None, Default::default()))
         .flatten();
     deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
     complete_cross_process_loopback_udp(cross_process_udp, buf);
@@ -14641,6 +14651,7 @@ pub fn kernel_sendto(
                 &mut host,
                 fd,
                 (!addr.is_empty()).then_some(addr),
+                Default::default(),
             )
         })
         .flatten();
