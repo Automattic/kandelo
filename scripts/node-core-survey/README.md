@@ -132,8 +132,20 @@ upstream file and gives a `// kandelo-upstream: <path> <sha256>` line.
 a changed upstream test cannot leave a stale copy running. The original stays
 in the survey and keeps failing; its family's accepted list points to the
 copy. `shards/fs-watch-kandelo-copy.json` runs the copy of
-`sequential/test-fs-watch`. Kandelo copies live in `test/parallel` or
-`test/sequential`, matching the original.
+`sequential/test-fs-watch`.
+
+Some ES module tests match V8's wording of engine errors, such as
+`Unexpected token 'export'`. Kandelo's Node runs on SpiderMonkey, which
+raises the same errors in its own words (`export declarations may only
+appear at top level of a module`). Their copies change only those patterns,
+each to accept either engine's wording, so they keep checking the same
+behavior and stay valid once the bridge reports these errors in V8's words;
+then they retire. `shards/esm-wording-kandelo-copies-a.json` and `-b.json`
+run the seven copies, split so each launch stays inside the 120-second
+limit.
+
+Kandelo copies live in `test/parallel`, `test/sequential` or
+`test/es-module`, matching the original.
 
 ## Supplemental HTTPS checks
 
