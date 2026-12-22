@@ -1,0 +1,147 @@
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
+import { resolveBinary } from "../src/binary-resolver";
+import { ABI_SYSCALLS } from "../src/generated/abi";
+import type { DirectSyscallCount } from "../src/kernel-protocol-shared";
+import { NodeKernelHost, type NodeKernelHostOptions } from "../src/node-kernel-host";
+import { DEFAULT_MOUNT_SPEC } from "../src/vfs/default-mounts";
+import {
+  DIRECT_FILE_READS_SOURCE, LAZY_FILE, buildDirectFileReadsStorage, fillDirectFileReadsImage,
+} from "./fixtures/direct-file-reads";
+import { compileSdkFixture } from "./support/compile-sdk-fixture";
+
+// Reads of root filesystem files run in the process Worker when the page
+// cache (crates/runtime-core/src/page_cache.rs) holds what they need, and on
+// the channel otherwise (docs/in-thread-kernel.md). The probe checks every
+// byte it reads, and the kernel's counters show which path served it.
+// apps/browser-demos/test/direct-file-reads.spec.ts runs it in browsers.
+
+/** Where `/` comes from, and whether its files may be read in-thread. */
+const roots = {
+  image: { reads: true, paths: true },
+  "image file": { reads: true, paths: true },
+  "KIFS volume": { reads: true, paths: true },
+  "journaled KIFS computer": { reads: true, paths: true },
+  // A path might name the host mount, but an open image file does not.
+  "image beside a host mount": { reads: true, paths: false },
+  // Journals each change to host storage as it happens.
+  "legacy saved computer": { reads: false, paths: false },
+} as const;
+type Root = keyof typeof roots;
+
+let directory: string;
+let probe: ReturnType<typeof compileSdkFixture>;
+let kernel: ArrayBuffer;
+let storage: Awaited<ReturnType<typeof buildDirectFileReadsStorage>>;
+
+beforeAll(async () => {
+  directory = mkdtempSync(join(tmpdir(), "kandelo-direct-reads-"));
+  probe = compileSdkFixture(DIRECT_FILE_READS_SOURCE);
+  kernel = Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer;
+  storage = await buildDirectFileReadsStorage(directory, readFileSync(probe.programPath));
+}, 600_000);
+
+afterAll(() => {
+  probe?.cleanup();
+  if (directory) rmSync(directory, { recursive: true, force: true });
+});
+
+function options(root: Root, state: string): NodeKernelHostOptions {
+  switch (root) {
+    case "image": return { rootfsImage: storage.image };
+    case "image file": return { rootfsImageFile: join(directory, "image") };
+    case "image beside a host mount": return {
+      rootfsImage: storage.image,
+      rootfsMountSpec: [...DEFAULT_MOUNT_SPEC, { path: "/mnt/session", source: "scratch" }],
+    };
+    case "legacy saved computer": return { rootfsImage: storage.image, experimentalResizablePersistencePath: join(state, "journal") };
+    case "KIFS volume":
+      // The program changes the volume, so each run has its own.
+      copyFileSync(join(directory, "volume"), join(state, "volume"));
+      return { rootfsImageFile: join(state, "volume"), experimentalKifsV3Identity: storage.volumeIdentity };
+    case "journaled KIFS computer": return {
+      rootfsImageFile: join(directory, "checked"),
+      rootfsPersistentImageBinding: { identitySha256: storage.checkedIdentity, dataCachePages: 1, indexCachePages: 1 },
+      experimentalResizablePersistencePath: join(state, "computer"),
+      kifsUpgradeProfile: "development", journalEnabled: true,
+    };
+  }
+}
+
+async function run(root: Root, mode: string, extra: NodeKernelHostOptions = {}) {
+  const state = mkdtempSync(join(directory, "state-"));
+  const output = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
+  const host = new NodeKernelHost({
+    ...options(root, state), exchange: { activation: "off" },
+    onStdout: (_pid, bytes) => { output.stdout += new TextDecoder().decode(bytes); },
+    onStderr: (_pid, bytes) => { output.stderr += new TextDecoder().decode(bytes); },
+    onHostDiagnostic: diagnostic => {
+      // Making a new computer's first volume reports its steps.
+      if (diagnostic.source !== "Filesystem upgrade") output.diagnostics.push(diagnostic);
+    },
+    ...extra,
+  });
+  try {
+    await host.init(kernel);
+    const { exit } = await host.spawnFromVfs("/bin/probe", ["probe", mode], { uid: 0, gid: 0 });
+    const status = await exit;
+    const counts = await host.getDirectSyscallCounts();
+    return { ...output, status, counts };
+  } finally {
+    await host.destroy();
+    expect(host.getPersistenceShutdownFailure()).toBeNull();
+  }
+}
+
+function counted(counts: DirectSyscallCount[] | null, nr: number): DirectSyscallCount {
+  return counts?.find(count => count.nr === nr) ?? { nr, direct: 0, fallback: 0 };
+}
+
+const readCalls = ["Read", "Pread", "Fstat", "Llseek"] as const;
+const pathCalls = ["Open", "Stat"] as const;
+
+describe.each(Object.keys(roots) as Root[])("files on %s", root => {
+  it.each([true, false])("read back exactly, with direct syscalls %s", async directSyscalls => {
+    const result = await run(root, "check", { directSyscalls });
+    expect(result, JSON.stringify(result)).toMatchObject({ status: 0, stdout: "ok\n", stderr: "", diagnostics: [] });
+    const direct = (result.counts ?? []).reduce((total, count) => total + count.direct, 0);
+    // Every file call of the probe on a legacy computer takes the channel.
+    expect(direct > 0).toBe(directSyscalls && roots[root].reads);
+  }, 120_000);
+
+  it("are read in the process Worker once cached, where they can be", async () => {
+    const result = await run(root, "warm");
+    expect(result, JSON.stringify(result)).toMatchObject({ status: 0, stdout: "ok\n", stderr: "", diagnostics: [] });
+    const check = (name: keyof typeof ABI_SYSCALLS, here: boolean) => {
+      const count = counted(result.counts, ABI_SYSCALLS[name]);
+      const context = `${name}: ${JSON.stringify(count)}`;
+      if (here) {
+        // The probe makes 200 of each; only first touches may miss the cache.
+        expect(count.direct, context).toBeGreaterThanOrEqual(200);
+        expect(count.fallback, context).toBeLessThanOrEqual(12);
+      } else {
+        expect(count.direct, context).toBe(0);
+        expect(count.fallback, context).toBeGreaterThanOrEqual(200);
+      }
+    };
+    for (const name of readCalls) check(name, roots[root].reads);
+    for (const name of pathCalls) check(name, roots[root].paths);
+  }, 120_000);
+});
+
+it("a lazy file downloads through the channel and reads back exactly", async () => {
+  const bytes = new TextEncoder().encode(LAZY_FILE.contents);
+  const image = KandeloImageFs.create();
+  fillDirectFileReadsImage(image, readFileSync(probe.programPath));
+  image.registerLazyFile(LAZY_FILE.path, LAZY_FILE.url, bytes.length, 0o644, createHash("sha256").update(bytes).digest("hex"));
+  const rootfsImage = await image.saveImage();
+  for (const directSyscalls of [true, false]) {
+    const result = await run("image", "lazy", { rootfsImage, directSyscalls,
+      rootfsLazyAssets: [{ url: LAZY_FILE.url, bytes, size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") }] });
+    expect(result, JSON.stringify(result)).toMatchObject({ status: 0, stdout: "ok\n", stderr: "", diagnostics: [] });
+  }
+}, 120_000);

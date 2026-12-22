@@ -164,10 +164,11 @@ static DIRECT_EXITS: DirectExits = DirectExits(core::cell::UnsafeCell::new(Vec::
 /// Set when the current in-thread call reached a host import only the
 /// kernel Worker serves: group storage (`host_group_memory_*`), which a
 /// Worker's kernel instance cannot reach, as when procfs measures a grouped
-/// process's resident pages. Written and taken with the kernel lock held.
+/// process's resident pages; or the storage behind `/`, for a page the page
+/// cache lacks. Written and taken with the kernel lock held.
 static WORKER_ONLY_IMPORT: AtomicBool = AtomicBool::new(false);
 
-/// Refuse a group-storage host import in an in-thread call, noting it so the
+/// Refuse a kernel Worker's host import in an in-thread call, noting it so the
 /// call can be handed to the kernel Worker (`locked_step`). In the kernel
 /// Worker's own instance it does nothing.
 pub(crate) fn refuse_worker_only_import() -> Result<(), Errno> {
@@ -838,10 +839,11 @@ enum FdKind {
     /// A tmpfs regular file whose bytes live in kernel memory (not
     /// host-backed, not in group storage).
     KernelFile,
-    /// A rootfs regular file. Its bytes may be paged from the image through
-    /// `host_image_read` (or copied up from it on write), and with a
-    /// persistent overlay or a KIFS root its metadata is read through the
-    /// overlay storage; process Workers can serve neither yet.
+    /// A rootfs regular file. Its bytes and metadata are in kernel memory or
+    /// in host storage behind the page cache (`crate::page_cache`). A read
+    /// that misses the cache is refused and runs on the channel, where the
+    /// kernel Worker fills it (`reruns_on_channel`). A write may need storage
+    /// after it has changed the file, so writes take the channel.
     RootfsFile,
     /// A kernel pipe (also FIFOs); carries the pipe index.
     Pipe(u32),
@@ -969,7 +971,9 @@ fn names_pinned(proc: &Process, fd: i32, retry_token: i64) -> bool {
 
 /// Per-call eligibility of a data transfer, returning the transport as
 /// [`eligible`] does. Files take `read`, `write` and their vector forms
-/// here; the socket calls need a connected Unix stream.
+/// here; the socket calls need a connected Unix stream. A rootfs file takes
+/// `read` alone: one buffer of a `readv` could be filled before the page cache
+/// lacks a page of the next, and the channel could not then run it afresh.
 fn transfer_eligible(
     pid: u32,
     proc: &Process,
@@ -980,7 +984,8 @@ fn transfer_eligible(
 ) -> Option<bool> {
     // The vector and message calls read their own tables from the program.
     let guest_io = !matches!(nr, SYS_READV | SYS_WRITEV | SYS_SENDMSG | SYS_RECVMSG);
-    match ofd_kind(proc, transfer_ofd(proc, args[0] as i32, retry_token)?) {
+    let ofd = transfer_ofd(proc, args[0] as i32, retry_token)?;
+    match ofd_kind(proc, ofd) {
         FdKind::KernelFile | FdKind::Pipe(_) | FdKind::EventFd(_) => {
             matches!(nr, SYS_READ | SYS_WRITE | SYS_READV | SYS_WRITEV).then_some(guest_io)
         }
@@ -997,7 +1002,8 @@ fn transfer_eligible(
             };
             (here && !(direction == Transfer::Receive && carries_rights(recv))).then_some(guest_io)
         }
-        FdKind::RootfsFile | FdKind::UnixListener(_) | FdKind::Other => None,
+        FdKind::RootfsFile => (nr == SYS_READ && reads_here(ofd)).then_some(guest_io),
+        FdKind::UnixListener(_) | FdKind::Other => None,
     }
 }
 
@@ -1117,34 +1123,59 @@ fn register_readiness(t: &DirectThread, proc: &Process, nr: u32, args: &[i64; 6]
     }
 }
 
-/// Whether `close` of a descriptor of `kind` runs here: its last close, if it
-/// is one, needs no host import. True for a tmpfs file in kernel memory, a
-/// kernel pipe, an eventfd, a connected Unix stream socket with no descriptors in flight
-/// in either direction, and a rootfs file while no path needs host I/O.
+/// Whether the last close of a descriptor of `kind` needs no host import,
+/// now or later. True for a tmpfs file in kernel memory, a kernel pipe, an
+/// eventfd, a connected Unix stream socket with no descriptors in flight in
+/// either direction, and a rootfs file whose changes are all in kernel memory.
+/// On a KIFS root the last close of a file that has been unlinked by then
+/// reclaims its blocks.
 fn closes_here(kind: FdKind) -> bool {
     match kind {
         FdKind::KernelFile | FdKind::Pipe(_) | FdKind::EventFd(_) => true,
         // Closing one end can also discard what the other direction holds,
         // when the peer is already gone.
         FdKind::UnixStream { recv, send } => !carries_rights(recv) && !carries_rights(send),
-        FdKind::RootfsFile => crate::rootfs::namespace_needs_no_host_io(),
+        FdKind::RootfsFile => crate::rootfs::stats_through_page_cache() && !crate::rootfs::is_kifs_root(),
         FdKind::UnixListener(_) | FdKind::Other => false,
     }
 }
 
-/// Whether a descriptor of `kind` has its size and metadata in kernel
-/// memory, so `fstat` and `lseek` run here. A rootfs file's come from the
-/// image only while no path needs host I/O; with a persistent overlay or a
-/// KIFS root they are read through the kernel Worker's overlay storage.
+/// Whether `fstat` and `lseek` run here: a descriptor of `kind` has its size
+/// and metadata in kernel memory or behind the page cache.
 fn fstats_here(kind: FdKind) -> bool {
     match kind {
         FdKind::KernelFile => true,
-        FdKind::RootfsFile => crate::rootfs::namespace_needs_no_host_io(),
+        FdKind::RootfsFile => crate::rootfs::stats_through_page_cache(),
         FdKind::Pipe(_)
         | FdKind::UnixStream { .. }
         | FdKind::EventFd(_)
         | FdKind::UnixListener(_)
         | FdKind::Other => false,
+    }
+}
+
+/// Whether reads of the rootfs file `ofd` run here.
+fn reads_here(ofd: &crate::ofd::OpenFileDesc) -> bool {
+    crate::rootfs::reads_through_page_cache(ofd.host_handle)
+}
+
+/// The `O_*` flags of an `open` or `openat`.
+fn open_flags(nr: u32, args: &[i64; 6]) -> u32 {
+    args[if nr == SYS_OPEN { 1 } else { 2 }] as u32
+}
+
+/// Whether a call that failed because it reached an import only the kernel
+/// Worker serves (`refuse_worker_only_import`) left nothing behind, so the
+/// channel can run it. An open rolls its descriptor back, but one that may
+/// have created its file does not undo that.
+fn reruns_on_channel(nr: u32, args: &[i64; 6]) -> bool {
+    match nr {
+        SYS_OPEN | SYS_OPENAT => open_flags(nr, args) & wasm_posix_shared::flags::O_CREAT == 0,
+        // A lock reads the file's size (`SEEK_END`) before it changes the
+        // lock table.
+        SYS_READ | SYS_PREAD | SYS_STAT | SYS_LSTAT | SYS_FSTATAT | SYS_FSTAT | SYS_LSEEK | SYS_LLSEEK
+        | SYS_FCNTL => true,
+        _ => false,
     }
 }
 
@@ -1287,16 +1318,34 @@ fn eligible(t: &DirectThread, nr: u32, args: &[i64; 6], retry_token: i64) -> Opt
     match nr {
         // A path may name a host-backed mount, whose operations need the
         // kernel Worker's host handles. Until those move behind a host-service
-        // path, path syscalls run here only when no path needs host I/O
-        // (always the case in browsers).
+        // path, path syscalls run here only when no path uses host handles.
         SYS_OPEN | SYS_OPENAT | SYS_STAT | SYS_LSTAT | SYS_FSTATAT
-            if !crate::rootfs::namespace_needs_no_host_io() =>
+            if !crate::rootfs::no_path_uses_host_handles() =>
+        {
+            None
+        }
+        // Creating or truncating a file on a KIFS volume can need its storage
+        // after the change began.
+        SYS_OPEN | SYS_OPENAT
+            if crate::rootfs::is_kifs_root()
+                && open_flags(nr, args) & (wasm_posix_shared::flags::O_CREAT | wasm_posix_shared::flags::O_TRUNC) != 0 =>
         {
             None
         }
         SYS_CLOCK_GETTIME => matches!(args[0], CLOCK_REALTIME | CLOCK_MONOTONIC).then_some(false),
-        SYS_CLOSE => closes_here(fd_kind(proc, args[0] as i32)).then_some(false),
-        SYS_PREAD | SYS_PWRITE => (fd_kind(proc, args[0] as i32) == FdKind::KernelFile).then_some(true),
+        SYS_CLOSE => {
+            let fd = args[0] as i32;
+            let kind = fd_kind(proc, fd);
+            let here = closes_here(kind)
+                || (kind == FdKind::RootfsFile
+                    && fd_ofd(proc, fd).is_some_and(|ofd| crate::rootfs::closes_without_storage(ofd.host_handle)));
+            here.then_some(false)
+        }
+        SYS_PREAD | SYS_PWRITE => match fd_kind(proc, args[0] as i32) {
+            FdKind::KernelFile => Some(true),
+            FdKind::RootfsFile => (nr == SYS_PREAD && fd_ofd(proc, args[0] as i32).is_some_and(reads_here)).then_some(true),
+            _ => None,
+        },
         SYS_FCNTL if fcntl_lock_command(args[1] as u32) => lock_eligible(table, proc, args[0] as i32, grouped, || {
             let flock = read_flock(pid, proc.pointer_width, args[2])?;
             Some(AdvisoryLockCall::Fcntl { cmd: args[1] as u32, flock })
@@ -1767,14 +1816,18 @@ impl LockedStep<'_> {
 fn locked_step(s: &mut LockedStep) {
     let t = s.t;
     let (pid, tid, nr) = (t.pid.get(), t.tid.get(), s.nr);
+    let first = s.first;
+    // A call is noted in the trace by the path that runs it, so one the
+    // channel may still take over is noted after its first attempt.
+    let may_rerun = reruns_on_channel(nr, &s.args);
     if s.first {
         s.first = false;
         match eligible(t, nr, &s.args, 0) {
             Some(guest_io) => {
                 s.guest_io = guest_io;
-                // Noted once it will run here, as the kernel Worker notes a
-                // channel call; a refused call is noted by the channel.
-                crate::syscall_trace::note(&mut WasmHostIO, pid, tid, nr, s.program_args);
+                if !may_rerun {
+                    crate::syscall_trace::note(&mut WasmHostIO, pid, tid, nr, s.program_args);
+                }
             }
             None => {
                 s.outcome = Outcome::Fallback;
@@ -1839,19 +1892,17 @@ fn locked_step(s: &mut LockedStep) {
     }
     WORKER_ONLY_IMPORT.store(false, Ordering::Relaxed);
     let (ret, errno) = dispatch_locked(t, nr, &s.args, s.guest_io, s.transport, s.retry_token);
-    if WORKER_ONLY_IMPORT.swap(false, Ordering::Relaxed) && errno != 0 && matches!(nr, SYS_OPEN | SYS_OPENAT) {
-        // The open needed group storage, which only the kernel Worker
-        // reaches: procfs generates a grouped process's status from it. A
-        // failed open without O_CREAT leaves nothing behind (the descriptor
-        // is rolled back with its content), so the channel can run it.
-        // Anything else that reached it keeps its failure, which the docs
-        // list as a limit.
-        let flags = s.args[if nr == SYS_OPEN { 1 } else { 2 }] as u32;
-        if flags & wasm_posix_shared::flags::O_CREAT == 0 {
-            s.release_token();
-            s.outcome = Outcome::Fallback;
-            return;
-        }
+    if WORKER_ONLY_IMPORT.swap(false, Ordering::Relaxed) && errno != 0 && may_rerun {
+        // The call needed something only the kernel Worker reaches: group
+        // storage, from which procfs generates a grouped process's status, or
+        // a page of `/` that is not cached. Anything else that reached it
+        // keeps its failure, which the docs list as a limit.
+        s.release_token();
+        s.outcome = Outcome::Fallback;
+        return;
+    }
+    if first && may_rerun {
+        crate::syscall_trace::note(&mut WasmHostIO, pid, tid, nr, s.program_args);
     }
     if errno == Errno::EAGAIN as u32 && matches!(nr, SYS_OPEN | SYS_OPENAT) {
         // An open that must wait (a FIFO with no peer yet) records its

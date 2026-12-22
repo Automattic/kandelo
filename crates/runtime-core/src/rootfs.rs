@@ -2532,23 +2532,68 @@ fn path_under_foreign(path: &[u8]) -> bool {
     })
 }
 
-/// Whether no path in the namespace needs host I/O to resolve or to read its
-/// metadata. The kernel owns every path in every configuration; this asks
-/// whether the host also serves some of them: a host directory at `/`, a
-/// host-backed mount, a persistent overlay that journals rootfs changes to
-/// host storage, or a KIFS volume at `/`, whose blocks the kernel reads and
-/// writes through the host's storage handle (`host_overlay_*`). The in-thread
-/// kernel runs path syscalls in a process Worker only when none does,
-/// because that host I/O goes through the kernel Worker's host handles and
-/// storage.
+/// Whether no path is served through host handles, so path syscalls can run
+/// in a process Worker. The kernel owns every path in every configuration;
+/// this asks whether the host also serves some of them: a host directory at
+/// `/`, a host-backed mount, or a legacy persistent overlay, which journals
+/// rootfs changes to host storage as they happen.
+///
+/// A KIFS volume at `/` is not one of them. Its blocks are in host storage
+/// too, but a lookup reads them through the page cache, and one that misses
+/// it changes nothing before the kernel Worker runs it again.
 #[cfg(feature = "direct-entry")]
-pub fn namespace_needs_no_host_io() -> bool {
+pub fn no_path_uses_host_handles() -> bool {
     is_enabled()
         && host_root_handle().is_none()
         && PERSISTENT_ROOTFS.lock().is_none()
-        && ROOTFS.with(|state| state.kifs.is_none())
         && FOREIGN_MOUNTS.with(|prefixes| prefixes.is_empty())
         && MOUNT_ROOTS.with(|roots| roots.is_empty())
+}
+
+/// Whether a KIFS volume is mounted at `/`.
+#[cfg(feature = "direct-entry")]
+pub fn is_kifs_root() -> bool {
+    ROOTFS.with(|state| state.kifs.is_some())
+}
+
+/// Whether an open rootfs file's metadata is in kernel memory or read
+/// through the page cache.
+#[cfg(feature = "direct-entry")]
+pub fn stats_through_page_cache() -> bool {
+    PERSISTENT_ROOTFS.lock().is_none()
+}
+
+/// Whether an open rootfs file's bytes are in kernel memory or read through
+/// the page cache, with no other effect if the cache lacks some.
+///
+/// Not a deferred file or archive member: reading one can start a download,
+/// and a failed read drops what was cached of it. Once the kernel holds its
+/// whole contents it is an ordinary in-memory file.
+#[cfg(feature = "direct-entry")]
+pub fn reads_through_page_cache(handle: i64) -> bool {
+    let Ok(index) = file_handle_to_inode(handle) else { return false };
+    stats_through_page_cache()
+        && ROOTFS.with(|state| {
+            state.get(index).is_some_and(|inode| match &inode.kind {
+                InodeKind::Regular(_) | InodeKind::PersistentRegular => true,
+                InodeKind::BaseRegular { source: BaseSource::Image, .. } => {
+                    inode.deferred_digest == crate::sdef::DIGEST_NONE
+                }
+                _ => false,
+            })
+        })
+}
+
+/// Whether closing any descriptor of an open rootfs file now needs no host
+/// storage. The last close of an unlinked file on a KIFS volume reclaims its
+/// blocks, and a failure there is kept for `fsync` to report.
+#[cfg(feature = "direct-entry")]
+pub fn closes_without_storage(handle: i64) -> bool {
+    let Ok(index) = file_handle_to_inode(handle) else { return false };
+    stats_through_page_cache()
+        && ROOTFS.with(|state| {
+            state.kifs.is_none() || state.get(index).is_some_and(|inode| inode.nlink != 0)
+        })
 }
 
 /// Whether the host registered a foreign mount at exactly `mount_point`. The
@@ -12806,21 +12851,182 @@ mod tests {
         }).unwrap()
     }
 
-    /// A KIFS root keeps its blocks in host storage, so the in-thread
-    /// kernel must leave its path syscalls to the kernel Worker.
+    /// Which calls on a KIFS root a process Worker may try.
     #[cfg(feature = "direct-entry")]
     #[test]
-    fn a_kifs_root_needs_host_io() {
+    fn a_kifs_root_reads_through_the_page_cache_and_reclaims_through_storage() {
         use crate::kifs_v3::{KifsNamespace, DEFAULT_VOLUME_BLOCKS};
         let _guard = TestGuard::acquire();
         let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
         KifsNamespace::format(storage.clone(), DEFAULT_VOLUME_BLOCKS, [7; 32], kifs_mount::now_timestamp()).unwrap();
         mount_kifs_v3(Box::new(storage), [7; 32]).unwrap();
-        // The kernel enables the rootfs once its root is mounted.
-        let previous = set_enabled(true);
-        let no_host_io = namespace_needs_no_host_io();
-        set_enabled(previous);
-        assert!(!no_host_io);
+        // Whether paths may be tried also depends on host mounts, which other
+        // tests register for the whole process; the guest tests check it.
+        set_foreign_prefixes(b"/mnt/host");
+        assert!(is_kifs_root() && !no_path_uses_host_handles());
+
+        let handle = open(b"/file", O_CREAT | O_RDWR, 0o600, 0, 0).unwrap();
+        // A host mount elsewhere does not matter to an open rootfs file.
+        assert!(reads_through_page_cache(handle) && closes_without_storage(handle));
+        unlink(b"/file").unwrap();
+        assert!(reads_through_page_cache(handle) && !closes_without_storage(handle));
+        release_handle(handle);
+        assert!(!reads_through_page_cache(handle) && !closes_without_storage(handle));
+    }
+
+    /// A process Worker's view of a volume: after `allowed` accesses, storage
+    /// refuses everything, as the kernel's imports do there.
+    #[derive(Clone)]
+    struct RefusingStorage {
+        inner: SharedJournalStorage,
+        allowed: Arc<Mutex<Option<usize>>>,
+    }
+
+    impl RefusingStorage {
+        fn admit(&self) -> Result<(), Errno> {
+            match &mut *self.allowed.lock() {
+                Some(0) => Err(Errno::ENOSYS),
+                Some(left) => { *left -= 1; Ok(()) }
+                None => Ok(()),
+            }
+        }
+    }
+
+    impl OverlayStorage for RefusingStorage {
+        fn len(&mut self) -> Result<u64, Errno> { self.admit()?; self.inner.len() }
+        fn read_exact_at(&mut self, offset: u64, dst: &mut [u8]) -> Result<(), Errno> {
+            self.admit()?;
+            self.inner.read_exact_at(offset, dst)
+        }
+        fn write_all_at(&mut self, offset: u64, src: &[u8]) -> Result<(), Errno> {
+            self.admit()?;
+            self.inner.write_all_at(offset, src)
+        }
+        fn flush(&mut self) -> Result<(), Errno> { self.admit()?; self.inner.flush() }
+        fn truncate(&mut self, len: u64) -> Result<(), Errno> { self.admit()?; self.inner.truncate(len) }
+    }
+
+    /// Refuse the first, second, ... last storage access of every call a
+    /// process Worker may try on a KIFS root. Each refused call must fail and
+    /// leave no trace, so that the kernel Worker can run it from the start.
+    #[test]
+    fn a_refused_kifs_read_leaves_nothing_behind() {
+        use crate::kifs_v3::{KifsNamespace, DEFAULT_VOLUME_BLOCKS};
+        type Call = (&'static str, fn(i64) -> Result<Vec<u8>, Errno>);
+        fn stat_bytes(stat: WasmStat) -> Vec<u8> {
+            alloc::format!("{} {:o} {} {} {}", stat.st_ino, stat.st_mode, stat.st_nlink, stat.st_size, stat.st_mtime_sec).into_bytes()
+        }
+        fn read_at(handle: i64, offset: i64, length: usize) -> Result<Vec<u8>, Errno> {
+            let mut bytes = vec![0xee; length];
+            let count = read(handle, offset, &mut bytes, |_, _| panic!("not a deferred file"))?;
+            bytes.truncate(count);
+            Ok(bytes)
+        }
+        const HOLE: i64 = 3 * 1024 * 1024;
+        let calls: [Call; 11] = [
+            ("lstat", |_| lstat(b"/many/entry-0777").map(stat_bytes)),
+            ("lstat symlink", |_| lstat(b"/link").map(stat_bytes)),
+            ("lstat missing", |_| match lstat(b"/many/entry-9999") {
+                Err(Errno::ENOENT) => Ok(vec![]),
+                other => other.map(stat_bytes),
+            }),
+            ("fstat", |handle| fstat(handle).map(stat_bytes)),
+            ("size", |handle| size(handle).map(|size| size.to_le_bytes().to_vec())),
+            ("open", |_| {
+                let handle = open(b"/many/entry-0500", O_RDWR, 0, 0, 0)?;
+                let result = read_at(handle, 0, 64);
+                release_handle(handle);
+                // Without its page the read may be refused after the open.
+                result
+            }),
+            ("read start", |handle| read_at(handle, 0, 8192)),
+            ("read unaligned", |handle| read_at(handle, 65_000, 140_000)),
+            ("read hole", |handle| read_at(handle, HOLE - 5000, 9000)),
+            ("read across end", |handle| read_at(handle, HOLE + 100_000 - 10, 50)),
+            ("read past end", |handle| read_at(handle, HOLE + 200_000, 50)),
+        ];
+        let _guard = TestGuard::acquire();
+        let volume = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
+        KifsNamespace::format(volume.clone(), DEFAULT_VOLUME_BLOCKS, [9; 32], kifs_mount::now_timestamp()).unwrap();
+        mount_kifs_v3(Box::new(volume.clone()), [9; 32]).unwrap();
+        let mut none = |_: ByteReq, _: &mut [u8]| -> Result<usize, Errno> { panic!("not a deferred file") };
+        mkdir(b"/many", 0o755, 0, 0).unwrap();
+        for index in 0..1000 {
+            let handle = open(alloc::format!("/many/entry-{index:04}").as_bytes(), O_CREAT | O_RDWR, 0o640, 7, 8).unwrap();
+            write(handle, 0, alloc::format!("contents of {index}").as_bytes(), &mut none).unwrap();
+            release_handle(handle);
+        }
+        symlink(b"many/entry-0001", b"/link", 0, 0).unwrap();
+        let big = open(b"/big", O_CREAT | O_RDWR, 0o600, 0, 0).unwrap();
+        let pattern: Vec<u8> = (0..300_000usize).map(|index| (index / 253 + index) as u8).collect();
+        for (index, chunk) in pattern.chunks(100_000).enumerate() {
+            assert_eq!(write(big, index as i64 * 100_000, chunk, &mut none), Ok(chunk.len()));
+        }
+        write(big, HOLE, &pattern[..100_000], &mut none).unwrap();
+        release_handle(big);
+        sync_persistence().unwrap();
+
+        let describe = || ROOTFS.with(|state| {
+            let namespace = &state.kifs.as_ref().unwrap().namespace;
+            (
+                namespace.usage(), namespace.revision(), state.free_inodes.len(),
+                state.inodes.iter().flatten().map(|inode| (inode.ino, inode.open_count, inode.nlink, inode.content_gen))
+                    .collect::<Vec<_>>(),
+            )
+        });
+        for journaled in [false, true] {
+            // A mount with nothing cached, and an open file with changes over
+            // and beside its synced bytes that no sync has stored yet.
+            let mount = || {
+                reset();
+                let allowed = Arc::new(Mutex::new(None));
+                // A copy, so no case sees another's changes.
+                let copy = SharedJournalStorage(Arc::new(Mutex::new(volume.0.lock().clone())));
+                let storage = RefusingStorage { inner: copy, allowed: allowed.clone() };
+                if journaled {
+                    let log = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
+                    mount_kifs_v3_journaled(Box::new(storage), Box::new(log), [9; 32], true).unwrap();
+                } else {
+                    mount_kifs_v3(Box::new(storage), [9; 32]).unwrap();
+                }
+                let handle = open(b"/big", O_RDWR, 0, 0, 0).unwrap();
+                write(handle, 70_000, b"unsynced", |_, _| Err(Errno::EIO)).unwrap();
+                write(handle, 9, b"!", |_, _| Err(Errno::EIO)).unwrap();
+                (allowed, handle)
+            };
+            for (name, call) in &calls {
+                let (_, handle) = mount();
+                let expected = call(handle).unwrap();
+                let (allowed, handle) = mount();
+                let before = describe();
+                let mut refusals = 0;
+                for permitted in 0.. {
+                    crate::page_cache::clear();
+                    *allowed.lock() = Some(permitted);
+                    let result = call(handle);
+                    *allowed.lock() = None;
+                    let after = describe();
+                    assert_eq!((before.0, before.1), (after.0, after.1), "{name} after {permitted} accesses");
+                    let open: Vec<_> = after.3.iter().filter(|(_, count, ..)| *count != 0).collect();
+                    assert_eq!(open, before.3.iter().collect::<Vec<_>>(), "{name} after {permitted} accesses");
+                    match result {
+                        Ok(actual) => { assert!(actual == expected, "{name} after {permitted} accesses"); break; }
+                        Err(error) => assert_eq!(error, Errno::ENOSYS, "{name} after {permitted} accesses"),
+                    }
+                    refusals += 1;
+                }
+                // Opening the file loaded its metadata, and `/link` shares an
+                // index page with it. Everything else came from storage.
+                let resident = matches!(*name, "fstat" | "size" | "read past end" | "lstat symlink");
+                assert!(resident || refusals != 0, "{name} never reached storage");
+                assert!(call(handle).unwrap() == expected, "{name} rerun");
+                // The file still takes writes, and a sync reports no error.
+                write(handle, 9, b"?", &mut none).unwrap();
+                release_handle(handle);
+                sync_persistence().unwrap();
+            }
+        }
+        reset();
     }
 
     #[test]

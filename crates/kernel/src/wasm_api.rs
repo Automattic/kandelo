@@ -595,10 +595,12 @@ impl HostIO for WasmHostIO {
     }
 
     fn fetch_deferred(&mut self, uri: &[u8], buf: &mut [u8], offset: u64, size: u64) -> Result<usize, Errno> {
+        host_storage()?;
         crate::resolved::read(&mut ImportResolutionPorts, uri, size, offset, buf)
     }
 
     fn discard_deferred(&mut self, uri: &[u8]) {
+        if host_storage().is_err() { return; }
         crate::resolved::discard(&mut ImportResolutionPorts, uri);
     }
 
@@ -686,6 +688,7 @@ impl HostIO for WasmHostIO {
         checked_group_memory_status(unsafe { host_group_memory_write(resource, address, input.as_ptr(), length) })
     }
     fn image_read(&mut self, buf: &mut [u8], offset: u64) -> Result<usize, Errno> {
+        host_storage()?;
         let capacity = checked_host_buffer_len(buf.len())?;
         let result = unsafe {
             host_image_read(
@@ -2486,6 +2489,14 @@ pub extern "C" fn kernel_rootfs_load_image(image_len_lo: u32, image_len_hi: u32)
     }
 }
 
+/// Refuse host storage in a process Worker's in-thread call: only the kernel
+/// Worker has its handles. The call then runs on the channel.
+fn host_storage() -> Result<(), Errno> {
+    #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+    direct::refuse_worker_only_import()?;
+    Ok(())
+}
+
 struct HostOverlayStorage;
 
 /// Open an explicitly selected standalone KIFS v3 root using the active
@@ -2709,27 +2720,32 @@ struct HostOverlayCompactionStorage;
 
 impl crate::persistent_overlay::OverlayStorage for HostOverlayStorage {
     fn len(&mut self) -> Result<u64, Errno> {
+        host_storage()?;
         let length = unsafe { host_overlay_len() };
         u64::try_from(length).map_err(|_| Errno::EIO)
     }
 
     fn read_exact_at(&mut self, offset: u64, dst: &mut [u8]) -> Result<(), Errno> {
+        host_storage()?;
         let offset = i64::try_from(offset).map_err(|_| Errno::EOVERFLOW)?;
         let len = u32::try_from(dst.len()).map_err(|_| Errno::EOVERFLOW)?;
         i32_to_result(unsafe { host_overlay_read(offset, dst.as_mut_ptr(), len) })
     }
 
     fn write_all_at(&mut self, offset: u64, src: &[u8]) -> Result<(), Errno> {
+        host_storage()?;
         let offset = i64::try_from(offset).map_err(|_| Errno::EOVERFLOW)?;
         let len = u32::try_from(src.len()).map_err(|_| Errno::EOVERFLOW)?;
         i32_to_result(unsafe { host_overlay_write(offset, src.as_ptr(), len) })
     }
 
     fn flush(&mut self) -> Result<(), Errno> {
+        host_storage()?;
         i32_to_result(unsafe { host_overlay_flush() })
     }
 
     fn truncate(&mut self, len: u64) -> Result<(), Errno> {
+        host_storage()?;
         let len = i64::try_from(len).map_err(|_| Errno::EOVERFLOW)?;
         i32_to_result(unsafe { host_overlay_truncate(len) })
     }
@@ -2737,27 +2753,32 @@ impl crate::persistent_overlay::OverlayStorage for HostOverlayStorage {
 
 impl crate::persistent_overlay::OverlayStorage for HostOverlayTargetStorage {
     fn len(&mut self) -> Result<u64, Errno> {
+        host_storage()?;
         let length = unsafe { host_overlay_target_len() };
         u64::try_from(length).map_err(|_| Errno::EIO)
     }
 
     fn read_exact_at(&mut self, offset: u64, dst: &mut [u8]) -> Result<(), Errno> {
+        host_storage()?;
         let offset = i64::try_from(offset).map_err(|_| Errno::EOVERFLOW)?;
         let len = u32::try_from(dst.len()).map_err(|_| Errno::EOVERFLOW)?;
         i32_to_result(unsafe { host_overlay_target_read(offset, dst.as_mut_ptr(), len) })
     }
 
     fn write_all_at(&mut self, offset: u64, src: &[u8]) -> Result<(), Errno> {
+        host_storage()?;
         let offset = i64::try_from(offset).map_err(|_| Errno::EOVERFLOW)?;
         let len = u32::try_from(src.len()).map_err(|_| Errno::EOVERFLOW)?;
         i32_to_result(unsafe { host_overlay_target_write(offset, src.as_ptr(), len) })
     }
 
     fn flush(&mut self) -> Result<(), Errno> {
+        host_storage()?;
         i32_to_result(unsafe { host_overlay_target_flush() })
     }
 
     fn truncate(&mut self, len: u64) -> Result<(), Errno> {
+        host_storage()?;
         let len = i64::try_from(len).map_err(|_| Errno::EOVERFLOW)?;
         i32_to_result(unsafe { host_overlay_target_truncate(len) })
     }
@@ -2765,27 +2786,32 @@ impl crate::persistent_overlay::OverlayStorage for HostOverlayTargetStorage {
 
 impl crate::persistent_overlay::OverlayStorage for HostOverlayCompactionStorage {
     fn len(&mut self) -> Result<u64, Errno> {
+        host_storage()?;
         let length = unsafe { host_overlay_compaction_len() };
         u64::try_from(length).map_err(|_| Errno::EIO)
     }
 
     fn read_exact_at(&mut self, offset: u64, dst: &mut [u8]) -> Result<(), Errno> {
+        host_storage()?;
         let offset = i64::try_from(offset).map_err(|_| Errno::EOVERFLOW)?;
         let len = u32::try_from(dst.len()).map_err(|_| Errno::EOVERFLOW)?;
         i32_to_result(unsafe { host_overlay_compaction_read(offset, dst.as_mut_ptr(), len) })
     }
 
     fn write_all_at(&mut self, offset: u64, src: &[u8]) -> Result<(), Errno> {
+        host_storage()?;
         let offset = i64::try_from(offset).map_err(|_| Errno::EOVERFLOW)?;
         let len = u32::try_from(src.len()).map_err(|_| Errno::EOVERFLOW)?;
         i32_to_result(unsafe { host_overlay_compaction_write(offset, src.as_ptr(), len) })
     }
 
     fn flush(&mut self) -> Result<(), Errno> {
+        host_storage()?;
         i32_to_result(unsafe { host_overlay_compaction_flush() })
     }
 
     fn truncate(&mut self, len: u64) -> Result<(), Errno> {
+        host_storage()?;
         let len = i64::try_from(len).map_err(|_| Errno::EOVERFLOW)?;
         i32_to_result(unsafe { host_overlay_compaction_truncate(len) })
     }
