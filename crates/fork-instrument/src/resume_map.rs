@@ -83,22 +83,21 @@ impl Recorder {
     /// Make the offsets absolute in `module`, the bytes the bodies were
     /// placed in (possibly with sections added around the Code section).
     /// `accessors` are the final indices of the program's memory accessors.
+    /// A module with no activations, such as a library that never reaches
+    /// fork, still gets a map: every on-demand module carries one.
     pub fn finish(
         self,
         module: &[u8],
         accessors: Option<[u32; abi::WPK_FORK_RESUME_MAP_ACCESSORS]>,
-    ) -> Result<Option<ResumeMap>> {
+    ) -> Result<ResumeMap> {
         ensure!(self.pending.is_none(), "unplaced resume record");
-        if self.entries.is_empty() {
-            return Ok(None);
-        }
         let base = crate::debug_info::code_offset(module)?;
         let mut map = ResumeMap {
             accessors: accessors.context("on-demand output has no memory accessors")?,
             entries: self.entries,
         };
         map.translate(|offset| base + offset);
-        Ok(Some(map))
+        Ok(map)
     }
 }
 

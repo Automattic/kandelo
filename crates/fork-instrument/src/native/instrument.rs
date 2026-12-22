@@ -178,8 +178,7 @@ fn instrument_inner(
         .transpose()?;
     let resume_map = resume_records
         .map(|records| records.finish(bytes.bytes(), resume_accessors))
-        .transpose()?
-        .flatten();
+        .transpose()?;
     progress.note(format_args!("complete"));
     Ok(Artifact {
         bytes,

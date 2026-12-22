@@ -198,4 +198,30 @@ export const FORK_SIDE_CASES: readonly ForkSideCase[] = [
     `,
     contains: ["INIT_FORK: 36", "PASS"],
   },
+  {
+    // Nothing in the library can be on a forking stack, but a fork copies its
+    // state, so it is instrumented and an on-demand program loads it.
+    name: "a library that never reaches fork keeps its state across a fork",
+    library: `
+      static int total;
+      int side_add(int value) { return total += value; }
+    `,
+    main: `${MAIN_HEADER}
+      typedef int (*side_add_fn)(int);
+      int main(int argc, char **argv) {
+        void *lib = open_library(argv[1]);
+        side_add_fn side_add = (side_add_fn)dlsym(lib, "side_add");
+        if (!side_add) return 3;
+        side_add(30);
+        int pid = fork();
+        if (pid < 0) { printf("FAIL: pid=%d\\n", pid); return 4; }
+        if (pid == 0) _exit(side_add(4));
+        int status = reap(pid);
+        printf("LEAF_LIBRARY: child %d parent %d\\n", status, side_add(1));
+        puts("PASS");
+        return 0;
+      }
+    `,
+    contains: ["LEAF_LIBRARY: child 34 parent 31", "PASS"],
+  },
 ];
