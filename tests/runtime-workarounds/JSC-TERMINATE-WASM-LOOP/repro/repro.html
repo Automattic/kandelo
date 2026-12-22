@@ -1,0 +1,84 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Worker.terminate() on a worker running a WebAssembly loop</title>
+<pre id="out"></pre>
+<script>
+// Standalone reproduction; nothing here comes from Kandelo. Serve this
+// directory over http://127.0.0.1 (Web Locks need a secure context) and open
+// repro.html. The verdict is written to window.__reproVerdict and printed on
+// the page.
+//
+// Question: after the parent calls terminate() on a dedicated worker that is
+// running a WebAssembly loop, does the worker stop? HTML's "terminate a
+// worker" aborts the script the worker is running.
+//
+// A browser releases a Web Lock when the worker that holds it is gone. Each
+// worker takes a lock, starts a loop that never ends and makes no calls, and
+// is terminated. The parent then waits for the lock:
+//   released  the worker stopped;
+//   held      it is still running, and keeps a CPU busy.
+//
+// Two loops are tested: one in JavaScript and one in WebAssembly.
+//
+// Sanity check: the lock of an idle worker must be released soon after
+// terminate(). If it is not, the lock says nothing here and the verdict is
+// inconclusive.
+const HELD_AFTER_MS = 10000; // an idle worker's lock takes a few milliseconds
+const out = document.getElementById('out');
+const log = (line) => { out.textContent += line + '\n'; };
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// (module (func (export "spin") (loop (br 0))))
+const wasmBytes = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+  1, 4, 1, 0x60, 0, 0,
+  3, 2, 1, 0,
+  7, 8, 1, 4, 0x73, 0x70, 0x69, 0x6e, 0, 0,
+  0x0a, 9, 1, 7, 0, 0x03, 0x40, 0x0c, 0, 0x0b, 0x0b]);
+
+function workerMain() {
+  onmessage = ({ data: { how, module, lock } }) => {
+    const spin = { idle() {}, js() { for (;;); }, wasm: () => new WebAssembly.Instance(module).exports.spin() }[how];
+    navigator.locks.request(lock, () => {
+      postMessage('started');
+      setTimeout(spin, 0);
+      return new Promise(() => {});
+    });
+  };
+}
+const workerUrl = URL.createObjectURL(new Blob([`(${workerMain})();`], { type: 'text/javascript' }));
+
+async function released(how, module) {
+  const lock = `${how}-${Math.random()}`;
+  const worker = new Worker(workerUrl);
+  await new Promise((resolve, reject) => {
+    worker.onmessage = resolve;
+    worker.onerror = (event) => reject(new Error(event.message));
+    worker.postMessage({ how, module, lock });
+  });
+  await sleep(200); // time for the loop to start
+  const start = performance.now();
+  worker.terminate();
+  const ms = await Promise.race([
+    navigator.locks.request(lock, () => performance.now() - start),
+    sleep(HELD_AFTER_MS).then(() => undefined),
+  ]);
+  log(`${how}: ${ms === undefined ? `still held after ${HELD_AFTER_MS} ms` : `released after ${ms.toFixed(1)} ms`}`);
+  return ms !== undefined;
+}
+
+(async () => {
+  let verdict, details;
+  try {
+    const module = await WebAssembly.compile(wasmBytes);
+    const result = {};
+    for (const how of ['idle', 'js', 'wasm']) result[how] = await released(how, module);
+    verdict = !result.idle ? 'inconclusive' : result.wasm ? 'not-reproduced' : 'reproduced';
+    details = out.textContent.trim().split('\n').join('; ');
+  } catch (error) {
+    verdict = 'inconclusive';
+    details = String(error);
+  }
+  log(verdict);
+  window.__reproVerdict = { verdict, details };
+})();
+</script>

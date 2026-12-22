@@ -8,6 +8,7 @@ import type { TrapImportFailure } from "./process-import-failure";
  */
 
 import { GroupProcessAddressSpace } from "./process-address-space";
+import { compileGuestModule, retirementImports } from "./retirement-checks";
 import {
   fillProcessBytes,
   processMemoryByteLength,
@@ -1618,8 +1619,10 @@ function* instantiateSharedLibrarySteps(
   // Compile the exact archive bytes first. Besides producing clearer engine
   // diagnostics, this makes the narrow section parser below operate only on a
   // structurally valid module.
+  // [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] Compile with checks
+  // here and wherever this file calls `compileGuestModule`.
   const sourceModule = (replay ? undefined : options.takeGuestCompiledModule?.(name)) ??
-    new WebAssembly.Module(wasmBytes as unknown as BufferSource);
+    compileGuestModule(wasmBytes as Uint8Array<ArrayBuffer>, name);
   // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] JavaScriptCore
   // cannot reflect a module with an anyref table; answer from its bytes.
   registerWasmModuleReflection(sourceModule, wasmBytes);
@@ -1639,9 +1642,7 @@ function* instantiateSharedLibrarySteps(
     ? withoutBorrowedReplayStart(wasmBytes, name)
     : undefined;
   const module = borrowedModuleBytes
-    ? new WebAssembly.Module(
-        borrowedModuleBytes as unknown as BufferSource,
-      )
+    ? compileGuestModule(borrowedModuleBytes as Uint8Array<ArrayBuffer>, name)
     : sourceModule;
   if (borrowedModuleBytes) {
     // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] As above.
@@ -2344,6 +2345,8 @@ function* instantiateSharedLibrarySteps(
     const imports: WebAssembly.Imports = {
       ...options.programExtensionImports,
       ...preparedActivation?.extensionImports,
+      // [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP]
+      ...retirementImports(),
       env: new Proxy({} as Record<string, WebAssembly.ImportValue>, {
         get(_target, prop: string) {
           let value: WebAssembly.ImportValue | WebAssembly.Tag | undefined;
@@ -2508,7 +2511,7 @@ function* instantiateSharedLibrarySteps(
       const deferred = instancesCanMissGrows
         ? withDeferredStart(borrowedModuleBytes ?? wasmBytes, name)
         : undefined;
-      const repeatable = deferred ? new WebAssembly.Module(deferred.bytes as unknown as BufferSource) : module;
+      const repeatable = deferred ? compileGuestModule(deferred.bytes as Uint8Array<ArrayBuffer>, name) : module;
       const created = instantiateOnProcessMemory(memory, ptrWidth, () => create(repeatable));
       if (deferred) {
         noteProcessMemoryInstance(created);

@@ -338,6 +338,7 @@ host/test/kgpu-webgl2-occlusion.test.ts	source-only
 host/test/kgpu-webgl2-resolve.test.ts	source-only
 host/test/kgpu-webgl2-window-msaa.test.ts	source-only
 host/test/kifs-v3-guest.test.ts	prepared-product
+host/test/killed-busy-worker.test.ts	prepared-product
 host/test/klogctl.test.ts	prepared-product
 host/test/kmsg-poll.test.ts	prepared-product
 host/test/labwc-smoke.test.ts	prepared-product
@@ -529,6 +530,7 @@ host/test/remote-segment.test.ts	source-only
 host/test/remote-session-network.test.ts	source-only
 host/test/remote-tcp-guest.test.ts	prepared-product
 host/test/remote-tcp.test.ts	source-only
+host/test/retirement-checks.test.ts	prepared-product
 host/test/retro-emulators-cli-smoke.test.ts	prepared-product
 host/test/reusable-kernel-export-stack.test.ts	prepared-product
 host/test/rlimit-as.test.ts	prepared-product

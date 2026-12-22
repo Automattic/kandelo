@@ -179,6 +179,7 @@ import {
   type ExchangeWorkerRequest,
 } from "./exchange-host";
 import { type KernelExecContentIdentity, WasmModuleCache } from "./wasm-module-cache";
+import { RetirementChecksService } from "./retirement-checks-service";
 import {
   BoundedHttpResponseChunks,
   buildRawHttpRequest,
@@ -225,6 +226,10 @@ import {
   CH_STATUS,
   CH_SYSCALL,
   CH_TOTAL_SIZE,
+  RETIREMENT_IMAGE_REPLACED,
+  RETIREMENT_PROCESS_ENDED,
+  RETIREMENT_REASON_OFFSET,
+  RETIREMENT_WORD_OFFSET,
   CHANNEL_REQUEST_FLAG_CANCELLATION_POINT,
   CHANNEL_REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED,
   CHANNEL_REQUEST_FLAGS_KNOWN_MASK,
@@ -3234,6 +3239,12 @@ export class CentralizedKernelWorker {
   /** The kernel's syscall submit modules, compiled at initialization. */
   #syscallSubmitModules: SyscallSubmitModules | null = null;
   #forkResumeModule: WebAssembly.Module | null = null;
+  /** [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] Set on a host whose
+   * engine needs retirement checks (retirement-checks.ts). */
+  #retirementChecks: {
+    readonly module: WebAssembly.Module;
+    readonly service: RetirementChecksService;
+  } | undefined;
   /** The kernel's fork resume generator Worker, started at the first connection. */
   readonly #forkResumeService: ForkResumeServiceHost;
   /**
@@ -3420,7 +3431,9 @@ export class CentralizedKernelWorker {
    * exec use it here; the host entry uses it for top-level launches and
    * thread modules, and fork children inherit their parent's module.
    */
-  readonly wasmModules = new WasmModuleCache();
+  readonly wasmModules = new WasmModuleCache({
+    rewrite: async (image) => await this.#retirementChecks?.service.rewrite(image),
+  });
   /** Capacity travels with the allocator-owned pointer. */
   #scratchRegion: KernelScratchRegion | null = null;
   #pcmTransportDescriptor: PcmTransportDescriptor | null = null;
@@ -3931,6 +3944,7 @@ export class CentralizedKernelWorker {
     this.#forkResumeService = new ForkResumeServiceHost(
       config.forkResumeServiceWorker,
       () => this.forkResumeModule(),
+      () => this.retirementChecksModule(),
     );
     this.#kgpuHost = config.kgpu === undefined ? null : new KgpuHost({
       ...config.kgpu,
@@ -5534,6 +5548,7 @@ export class CentralizedKernelWorker {
     // device reset follows: the kernel generation is gone.
     void this.#kgpuHost?.terminate().catch(() => {});
     this.#forkResumeService.terminate();
+    this.#retirementChecks?.service.terminate();
     // A poisoned generation can never execute or explicitly settle a parked
     // request again. Drop every detached snapshot synchronously so neither
     // guest memory nor a future kernel generation remains retained.
@@ -7480,6 +7495,18 @@ export class CentralizedKernelWorker {
         this.#forkResumeModule = new WebAssembly.Module(
           readKernelEmbeddedModuleBytes(instance, this.#kernelMemory!, "forkResume"),
         );
+        // And the rewriter that adds retirement checks to the programs a
+        // JavaScriptCore host loads (crates/retirement-checks). Its Worker
+        // starts now, so the first launch does not wait for that too.
+        if (this.config.retirementChecksWorker !== undefined) {
+          const module = new WebAssembly.Module(
+            readKernelEmbeddedModuleBytes(instance, this.#kernelMemory!, "retirementChecks"),
+          );
+          this.#retirementChecks = {
+            module,
+            service: new RetirementChecksService(this.config.retirementChecksWorker, module),
+          };
+        }
 
         // Before anything else touches the kernel: an image builder's kernel
         // answers the wall clock and entropy from the build's seed and epoch
@@ -10441,9 +10468,11 @@ export class CentralizedKernelWorker {
     return this.#kgpuHost?.status() ?? null;
   }
 
-  /** Kernel teardown: stop the GPU worker and the fork resume generator. */
+  /** Kernel teardown: stop the GPU worker, the fork resume generator and
+   * the retirement checks rewriter. */
   shutdownKgpu(): Promise<void> {
     this.#forkResumeService.terminate();
+    this.#retirementChecks?.service.terminate();
     return this.#kgpuHost?.terminate() ?? Promise.resolve();
   }
 
@@ -20045,7 +20074,10 @@ export class CentralizedKernelWorker {
           this.#retireIdleChannelForTeardown(channel);
           continue;
         }
-        if (status !== CH_PENDING) continue;
+        if (status !== CH_PENDING) {
+          if (includeRunning || alreadyExited) this.#retireRunningChannel(channel, RETIREMENT_PROCESS_ENDED);
+          continue;
+        }
         if (includeRunning) {
           const syscall = processDataView(channel.source, channel.channelOffset).getUint32(CH_SYSCALL, true);
           if (syscall === SYS_EXIT || syscall === SYS_EXIT_GROUP) {
@@ -20192,7 +20224,10 @@ export class CentralizedKernelWorker {
         this.#retireIdleChannelForTeardown(channel);
         continue;
       }
-      if (status !== CH_PENDING) continue;
+      if (status !== CH_PENDING) {
+        this.#retireRunningChannel(channel, RETIREMENT_PROCESS_ENDED);
+        continue;
+      }
       try {
         if (this.wakeChannelForTeardownExit(channel, entry, alreadyExited)) {
           woken.add(channel.pid);
@@ -20305,6 +20340,8 @@ export class CentralizedKernelWorker {
         // the replaced image and must still reach the kernel; dropping it
         // would leave the thread waiting until its Worker is terminated.
         channel.replacedImageGeneration = registration.execGeneration;
+        // It may also make none, so tell it to leave.
+        this.#retireRunningChannel(channel, RETIREMENT_IMAGE_REPLACED);
         continue;
       }
       if (!this.#answerReplacedImageRequestWithinKernelEntry(channel, registration.execGeneration, entry)) {
@@ -20399,11 +20436,36 @@ export class CentralizedKernelWorker {
    */
   #retireIdleChannelForTeardown(channel: ChannelInfo): void {
     if (channel.source instanceof GroupProcessAddressSpace) return;
+    this.#retireRunningChannel(channel, RETIREMENT_PROCESS_ENDED);
     const words = new Int32Array(channel.source.buffer, channel.channelOffset);
     const index = CH_STATUS / Int32Array.BYTES_PER_ELEMENT;
     if (Atomics.compareExchange(words, index, CH_IDLE, CHANNEL_STATUS_TEARDOWN) === CH_IDLE) {
       Atomics.notify(words, index);
     }
+  }
+
+  /**
+   * [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] Clear the retirement
+   * word of a thread that is not waiting for a system call, after storing
+   * why: it runs guest code, and may never make another call. On
+   * JavaScriptCore the program's retirement checks (retirement-checks.ts)
+   * find the word clear and leave Wasm. Elsewhere nothing reads it and
+   * `terminate()` stops the thread.
+   *
+   * WHY not only `Teardown` in the status: a thread whose call just completed
+   * stores `Idle` over it, and exec does not end the channel, whose next
+   * request the kernel still answers. The first reason stands: a thread that
+   * exec retired reports that even if the process is then killed.
+   */
+  #retireRunningChannel(
+    channel: ChannelInfo,
+    reason: typeof RETIREMENT_PROCESS_ENDED | typeof RETIREMENT_IMAGE_REPLACED,
+  ): void {
+    if (channel.source instanceof GroupProcessAddressSpace) return;
+    const { buffer } = channel.source;
+    const stored = new Int32Array(buffer, channel.channelOffset + RETIREMENT_REASON_OFFSET, 1);
+    if (Atomics.compareExchange(stored, 0, 0, reason) !== 0) return;
+    Atomics.store(new BigInt64Array(buffer, channel.channelOffset + RETIREMENT_WORD_OFFSET, 1), 0, 0n);
   }
 
   private wakeChannelForTeardownExit(
@@ -32462,6 +32524,14 @@ export class CentralizedKernelWorker {
       throw new Error("fork resume module requested before kernel initialization");
     }
     return this.#forkResumeModule;
+  }
+
+  /**
+   * The rewriter each launched Worker adds retirement checks with to the
+   * modules it compiles itself, or undefined where the engine needs none.
+   */
+  retirementChecksModule(): WebAssembly.Module | undefined {
+    return this.#retirementChecks?.module;
   }
 
   /** The generator status buffer every launch gets (`forkResumeStatus`). */

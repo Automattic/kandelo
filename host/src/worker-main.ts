@@ -80,6 +80,10 @@ import {
   CH_STATUS,
   CH_SYSCALL,
   CH_TOTAL_SIZE,
+  RETIREMENT_IMAGE_REPLACED,
+  RETIREMENT_PROCESS_ENDED,
+  RETIREMENT_REASON_OFFSET,
+  RETIREMENT_WORD_OFFSET,
   EXTENSION_REQUEST_KGPU_V2,
   EXTENSION_REQUEST_MEMGROUP_V1,
   EXTENSION_REQUEST_GROUPED_SIDE_MODULE_V1,
@@ -194,7 +198,9 @@ import {
   ForkExternrefTokenRecipeProvider,
 } from "./fork-reference-broker";
 import { ForkHostImportWorkerRuntime } from "./fork-host-import-runtime";
+import { GroupProcessAddressSpace } from "./process-address-space";
 import { trapProcessWorker } from "./fork-worker-import-exceptions";
+import { addsRetirementChecks, compileGuestModule, useRetirementChecks } from "./retirement-checks";
 import { createHeapSafepointImport } from "./heap-safepoint";
 import { createStackCaptureImport } from "./wasm-stack-capture";
 import { makeStatLeaseImport, type StatLeaseBinding } from "./stat-lease";
@@ -320,9 +326,24 @@ function isExecRetirementTrap(
   error: unknown,
   memory: ProcessMemorySource,
   channelOffset: number,
+  exited = false,
 ): boolean {
   return error instanceof WebAssembly.RuntimeError
-    && isExecRetirementMarker(processDataView(memory), channelOffset);
+    && (isExecRetirementMarker(processDataView(memory), channelOffset)
+      || (!exited && isWasmUnreachableTrap(error)
+        && retirementReason(memory, channelOffset) === RETIREMENT_IMAGE_REPLACED));
+}
+
+/** [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] Why the host retired
+ * this thread, or 0 (docs/in-thread-kernel.md, "Ending
+ * Workers on JavaScriptCore"). A memory group stops its threads its own way. */
+function retirementReason(memory: ProcessMemorySource, channelOffset: number): number {
+  if (memory instanceof GroupProcessAddressSpace) return 0;
+  // The host stores the reason, then clears the word. The program's checks
+  // read the word with ordinary loads, so read it again in order.
+  const word = new BigInt64Array(memory.buffer, channelOffset + RETIREMENT_WORD_OFFSET, 1);
+  if (Atomics.load(word, 0) !== 0n) return 0;
+  return Atomics.load(new Int32Array(memory.buffer, channelOffset + RETIREMENT_REASON_OFFSET, 1), 0);
 }
 
 function processImportFailures(
@@ -337,6 +358,7 @@ function processImportFailures(
     try {
       return (didExit() && isWasmUnreachableTrap(error))
         || isExecRetirementTrap(error, memory, channelOffset)
+        || isTornDownChannelTrap(error, memory, channelOffset)
         || isExitedWorkerRetirement(memory, channelOffset);
     } catch (readError) {
       // The group stop can land after the check above. The marker read then
@@ -362,16 +384,39 @@ function isExitedWorkerRetirement(
  * (`Teardown`; host/src/kernel-worker.ts, `#retireIdleChannelForTeardown`):
  * its process had ended, typically while this thread slept in an in-thread
  * kernel call. The submit module (crates/syscall-submit) then leaves Wasm
- * with an `unreachable` trap. That is the Worker's retirement, not a guest
+ * with an `unreachable` trap. A program with retirement checks does the same
+ * at its next check once the host retired it because its process ended
+ * (host/src/retirement-checks.ts). That is the Worker's retirement, not a guest
  * failure: Rust already recorded the exit, and the wrapper's fence follows.
+ *
+ * `exited` says the thread's own exit call returned before it trapped. The
+ * trap is then that exit's, whatever the reason says since, and the Worker
+ * reports the exit.
  */
 function isTornDownChannelTrap(
   error: unknown,
   memory: ProcessMemorySource,
   channelOffset: number,
+  exited = false,
 ): boolean {
   return isWasmUnreachableTrap(error)
-    && processDataView(memory).getUint32(channelOffset + CH_STATUS, true) === CHANNEL_STATUS_TEARDOWN;
+    && ((!exited && retirementReason(memory, channelOffset) === RETIREMENT_PROCESS_ENDED)
+      || processDataView(memory).getUint32(channelOffset + CH_STATUS, true) === CHANNEL_STATUS_TEARDOWN);
+}
+
+/**
+ * [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP]
+ * Whether the kernel's module for this program has no retirement checks
+ * because it does not import its channel's address, as a WASI module does
+ * not. This Worker then compiles it again with the address in its checks.
+ */
+function needsOwnRetirementChecks(module: WebAssembly.Module, bytes: ProgramBytes): boolean {
+  if (!addsRetirementChecks()) return false;
+  // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] Answer from the
+  // program's bytes, which JavaScriptCore may be unable to reflect.
+  registerWasmModuleReflection(module, bytes);
+  return !wasmModuleImports(module).some((entry) =>
+    entry.module === "env" && entry.name === "__channel_base" && entry.kind === "global");
 }
 
 /** @internal Exported so the teardown decision is tested without a live channel. */
@@ -2501,7 +2546,7 @@ export function buildDlopenImports(
         // thread_local that loaded before.
         if (!metadata || metadata.neededDynlibs.length > LOADER_MAX_IMPORTS) return -22;
         if (detectPtrWidth(bytes.buffer) !== ptrWidth) return -ERRNO.ENOEXEC;
-        const compiled = new WebAssembly.Module(bytes);
+        const compiled = compileGuestModule(bytes as Uint8Array<ArrayBuffer>, "a side module");
         const [symtab, duplicate] = WebAssembly.Module.customSections(compiled, "kandelo.dynsym.v1");
         if (!symtab) return -ERRNO.ENOEXEC;
         if (duplicate) return -ERRNO.EINVAL;
@@ -4005,8 +4050,13 @@ export async function centralizedWorkerMain(
           artifactPolicy.failures.join("; "),
       );
     }
+    useRetirementChecks(grouped ? undefined : initData.retirementChecks, channelOffset, ptrWidth, physicalMemory);
     const prepared = grouped ? grouped.takePreparedProgram(programBytes) : initData.programModule;
-    const module = prepared ?? await WebAssembly.compile(privateProgramBytes(programBytes));
+    const module = prepared && !needsOwnRetirementChecks(prepared, programBytes)
+      ? prepared
+      : addsRetirementChecks()
+        ? compileGuestModule(new Uint8Array(privateProgramBytes(programBytes)), `pid=${pid}`)
+        : await WebAssembly.compile(privateProgramBytes(programBytes));
     // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] JavaScriptCore
     // cannot reflect a fork artifact's imports; answer from its bytes.
     registerWasmModuleReflection(module, programBytes);
@@ -5433,6 +5483,7 @@ export async function centralizedWorkerMain(
         // guest cleanup/deallocators that could publish another syscall.
         if (isExitedWorkerRetirement(memory, channelOffset)
           || isExecRetirementTrap(e, memory, channelOffset)
+          || isTornDownChannelTrap(e, memory, channelOffset)
           || (kernelExitStatus !== null && isWasmUnreachableTrap(e))) throw e;
         processTableReplication.abortActiveMutations();
         releaseProcessForkArchiveReader();
@@ -5612,8 +5663,9 @@ export async function centralizedWorkerMain(
           clearWorkerRetirementMarker(grouped?.source ?? initData.memory, initData.channelOffset);
           return;
         }
-        if (isTornDownChannelTrap(err, grouped?.source ?? initData.memory, initData.channelOffset)) return;
-        if (isExecRetirementTrap(err, grouped?.source ?? initData.memory, initData.channelOffset)) {
+        const exited = kernelExitStatus !== null;
+        if (isTornDownChannelTrap(err, grouped?.source ?? initData.memory, initData.channelOffset, exited)) return;
+        if (isExecRetirementTrap(err, grouped?.source ?? initData.memory, initData.channelOffset, exited)) {
           clearWorkerRetirementMarker(grouped?.source ?? initData.memory, initData.channelOffset);
           port.postMessage({
             type: "exec_retired",
@@ -6605,13 +6657,17 @@ export async function centralizedThreadWorkerMain(
 
   try {
     if (grouped) assertDeferredGroupedStart(initData.programBytes);
+    useRetirementChecks(grouped ? undefined : initData.retirementChecks, channelOffset, ptrWidth, initData.memory);
     // Strip the start section AND neuter the constructor function body to prevent
     // constructors from re-running. Thread instances share memory with the main
     // thread; re-running constructors would clobber global state.
     // A prepared module was compiled from bytes the kernel patched the same way.
     const prepared = grouped ? grouped.takePreparedProgram(initData.programBytes) : initData.programModule;
-    const programBytes = prepared ? null : patchWasmForThread(privateProgramBytes(initData.programBytes));
-    const module = prepared ?? new WebAssembly.Module(programBytes!);
+    const usesPrepared = prepared !== undefined && !needsOwnRetirementChecks(prepared, initData.programBytes);
+    const programBytes = usesPrepared ? null : patchWasmForThread(privateProgramBytes(initData.programBytes));
+    const module = usesPrepared
+      ? prepared
+      : compileGuestModule(new Uint8Array(programBytes!), `pid=${pid} tid=${tid}`);
     // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] JavaScriptCore
     // cannot reflect a fork artifact's imports; answer from its bytes.
     registerWasmModuleReflection(
@@ -7498,14 +7554,15 @@ export async function centralizedThreadWorkerMain(
           clearWorkerRetirementMarker(memory, channelOffset);
           return;
         }
-        if (isTornDownChannelTrap(err, memory, channelOffset)) {
+        const exited = kernelThreadExitStatus !== null;
+        if (isTornDownChannelTrap(err, memory, channelOffset, exited)) {
           threadTableReplication?.abortActiveMutations();
           releasePthreadForkLock();
           threadExternrefTokens?.clear();
           threadHostImportRuntime?.clear();
           return;
         }
-        if (isExecRetirementTrap(err, memory, channelOffset)) {
+        if (isExecRetirementTrap(err, memory, channelOffset, exited)) {
           clearWorkerRetirementMarker(memory, channelOffset);
           port.postMessage({
             type: "exec_retired",

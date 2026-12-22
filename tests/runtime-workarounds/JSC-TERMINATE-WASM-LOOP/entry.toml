@@ -1,0 +1,23 @@
+id = "JSC-TERMINATE-WASM-LOOP"
+kind = "bug"
+status = "confirmed"
+runtimes = ["webkit"]
+summary = "Worker.terminate() does not stop a worker that is running a WebAssembly loop: the worker keeps its thread, CPU time and memory"
+reports = "human-only"
+
+[[repro]]
+kind = "browser-page"
+entry = "repro.html"
+targets = ["webkit"]
+self_judging = true
+timeout_seconds = 120
+
+# Playwright webkit-2405 (Playwright 1.66.0).
+[[observed]]
+runtime = "webkit"
+version = "27.2"
+os = "macos"
+reproduced = true
+date = 2026-12-22
+source = "suite"
+released = false

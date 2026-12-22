@@ -1,23 +1,49 @@
 /*
- * Kill a thread that never makes another system call (issue #2127).
+ * Retire a thread that never makes another system call (issue #2127).
  *
  * The parent spawns this program again in one of these modes, waits until
- * the child says it is about to stop making system calls, sends SIGKILL and
- * reports the wait status:
+ * the child says it is about to stop making system calls, sends SIGKILL to
+ * its process group and reports the wait status:
  *
- *   loop         the main thread computes forever
+ *   loop         the main thread computes forever in a loop
+ *   recursion    the main thread computes for ages in calls, without a loop
  *   thread-loop  a pthread computes forever while the main thread sleeps
  *   wait         the main thread sleeps in a raw memory.atomic.wait32
+ *   fork         a fork child computes forever in the function that forked
+ *   side-module  the main thread computes forever in a dlopened library
  *
- * In a fourth mode, `exec`, nothing is killed: a pthread computes forever
- * and the main thread replaces the program, which retires the pthread.
+ * In three more nothing is killed. The process ends or is replaced while
+ * one of its threads computes forever:
+ *
+ *   exec         the main thread replaces the program, a pthread computes
+ *   thread-exec  a pthread replaces the program, the main thread computes
+ *   thread-exit  a pthread exits the process, the main thread computes
+ *
+ * Built with -DFORKS it has only `fork`, with -DLOADS only `side-module`,
+ * and with -DLIBRARY it is that library.
  */
+#ifdef LIBRARY
+#include <stdint.h>
+/* Initialised data gives the library a start function, for which the loader
+ * compiles it a second time on WebKit (host/src/dylink.ts, withDeferredStart). */
+uint32_t library_seed = 1;
+void library_compute_forever(void (*ready)(void)) {
+    ready();
+    uint32_t x = library_seed;
+    for (;;) {
+        x = x * 1664525u + 1013904223u;
+        __asm__ volatile("" : "+r"(x));
+    }
+}
+#else
+#include <dlfcn.h>
 #include <errno.h>
 #include <pthread.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -40,6 +66,15 @@ __attribute__((noinline)) static void compute_forever(void) {
     }
 }
 
+/* About 2^200 calls, never more than 200 deep. */
+__attribute__((noinline)) static uint32_t compute_in_calls(uint32_t depth) {
+    __asm__ volatile("" : "+r"(depth));
+    if (depth == 0) return 1;
+    uint32_t left = compute_in_calls(depth - 1);
+    __asm__ volatile("" : "+r"(left));
+    return left ^ compute_in_calls(depth - 1);
+}
+
 static void *compute_thread(void *unused) {
     (void)unused;
     say_ready();
@@ -47,20 +82,72 @@ static void *compute_thread(void *unused) {
     return NULL;
 }
 
+#if defined(FORKS)
+/* The child resumes in this frame, so its loop is in the code that resumes
+ * the frame. */
+__attribute__((noinline)) static int fork_and_compute(void) {
+    uint32_t x = 1;
+    pid_t pid = fork();
+    if (pid < 0) return 2;
+    if (pid > 0) {
+        for (;;) pause();
+    }
+    say_ready();
+    for (;;) {
+        x = x * 1664525u + 1013904223u;
+        __asm__ volatile("" : "+r"(x));
+    }
+}
+
 static int child(const char *mode) {
+    return strcmp(mode, "fork") == 0 ? fork_and_compute() : 3;
+}
+#elif defined(LOADS)
+static int child(const char *mode) {
+    if (strcmp(mode, "side-module") != 0) return 3;
+    void *library = dlopen("/lib/libcompute.so", RTLD_NOW);
+    if (library == NULL) return 2;
+    void (*compute)(void (*)(void)) =
+        (void (*)(void (*)(void)))dlsym(library, "library_compute_forever");
+    if (compute == NULL) return 2;
+    compute(say_ready);
+    return 3;
+}
+#else
+static void *exec_thread(void *unused) {
+    (void)unused;
+    usleep(300 * 1000);
+    execl("/bin/probe", "probe", "child", "replaced", (char *)NULL);
+    _exit(4);
+}
+
+static void *exit_thread(void *unused) {
+    (void)unused;
+    usleep(300 * 1000);
+    exit(0);
+}
+
+static int child(const char *mode) {
+    pthread_t thread;
     if (strcmp(mode, "loop") == 0) {
         say_ready();
         compute_forever();
+    } else if (strcmp(mode, "recursion") == 0) {
+        say_ready();
+        return (int)compute_in_calls(200);
     } else if (strcmp(mode, "thread-loop") == 0) {
-        pthread_t thread;
         if (pthread_create(&thread, NULL, compute_thread, NULL) != 0) return 2;
         for (;;) pause();
     } else if (strcmp(mode, "exec") == 0) {
-        pthread_t thread;
         if (pthread_create(&thread, NULL, compute_thread, NULL) != 0) return 2;
         usleep(300 * 1000);
         execl("/bin/probe", "probe", "child", "replaced", (char *)NULL);
         return 4;
+    } else if (strcmp(mode, "thread-exec") == 0 || strcmp(mode, "thread-exit") == 0) {
+        void *(*run)(void *) = strcmp(mode, "thread-exec") == 0 ? exec_thread : exit_thread;
+        if (pthread_create(&thread, NULL, run, NULL) != 0) return 2;
+        say_ready();
+        compute_forever();
     } else if (strcmp(mode, "replaced") == 0) {
         return 0;
     } else if (strcmp(mode, "wait") == 0) {
@@ -69,6 +156,7 @@ static int child(const char *mode) {
     }
     return 3;
 }
+#endif
 
 int main(int argc, char **argv) {
     if (argc == 3 && strcmp(argv[1], "child") == 0) return child(argv[2]);
@@ -82,9 +170,13 @@ int main(int argc, char **argv) {
     posix_spawn_file_actions_addclose(&actions, ready[0]);
     posix_spawn_file_actions_addclose(&actions, ready[1]);
     /* The child's stdout is the pipe; the parent alone reports. */
+    posix_spawnattr_t attributes;
+    posix_spawnattr_init(&attributes);
+    posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP);
+    posix_spawnattr_setpgroup(&attributes, 0);
     char *child_argv[] = {argv[0], "child", argv[1], NULL};
     pid_t pid;
-    int error = posix_spawn(&pid, "/bin/probe", &actions, NULL, child_argv, environ);
+    int error = posix_spawn(&pid, "/bin/probe", &actions, &attributes, child_argv, environ);
     if (error != 0) {
         fprintf(stderr, "spawn: %s\n", strerror(error));
         return 5;
@@ -96,14 +188,15 @@ int main(int argc, char **argv) {
      * time to get there; a kill that arrives earlier only makes this test
      * easier to pass. */
     usleep(300 * 1000);
-    int replaces = strcmp(argv[1], "exec") == 0;
-    if (!replaces && kill(pid, SIGKILL) != 0) return 7;
+    int ends = strcmp(argv[1], "exec") == 0 || strncmp(argv[1], "thread-ex", 9) == 0;
+    if (!ends && kill(-pid, SIGKILL) != 0) return 7;
     int status;
     pid_t waited;
     while ((waited = waitpid(pid, &status, 0)) < 0 && errno == EINTR) {}
     if (waited != pid) return 8;
-    if (replaces ? !WIFEXITED(status) || WEXITSTATUS(status) != 0
+    if (ends ? !WIFEXITED(status) || WEXITSTATUS(status) != 0
                  : !WIFSIGNALED(status) || WTERMSIG(status) != SIGKILL) return 9;
     puts("gone");
     return 0;
 }
+#endif

@@ -118,7 +118,8 @@ import {
   extractHeapBase,
   isWasmModuleBytes,
 } from "./constants";
-import { CH_TOTAL_SIZE, DEFAULT_MAX_PAGES, PAGES_PER_THREAD, WASM_PAGE_SIZE } from "./constants";
+import { DEFAULT_MAX_PAGES, PAGES_PER_THREAD, WASM_PAGE_SIZE } from "./constants";
+import { prepareChannel } from "./process-memory-views";
 import {
   DIRENT_TYPES,
   FILE_MODES,
@@ -953,7 +954,7 @@ async function createFreshProcessMemory(
   });
   try {
     const memory = memoryLease.memory;
-    new Uint8Array(memory.buffer, layout.channelOffset, CH_TOTAL_SIZE).fill(0);
+    prepareChannel(memory, layout.channelOffset);
     return {
       memory,
       memoryLease,
@@ -2563,11 +2564,7 @@ async function handleOrdinaryFork(
       return [];
     }
 
-    new Uint8Array(
-      childMemory.buffer,
-      childChannelOffset,
-      CH_TOTAL_SIZE,
-    ).fill(0);
+    prepareChannel(childMemory, childChannelOffset);
     // See the launch-continuation retry note on the root spawn path. This
     // fork-child registration raced dinit/php-fpm boot traffic in practice
     // (KernelReentrantEntryError → spurious fork failure).

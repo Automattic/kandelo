@@ -27,6 +27,7 @@
  * Generation is the Rust generator's (`fork-resume-generator.ts`); what to
  * resume is decided by the program's frames.
  */
+import { resumeCodeChecks } from "./retirement-checks.ts";
 import type {
   ForkResumeGeneratorProgram,
   ForkResumeGeneratorSite,
@@ -72,7 +73,13 @@ export const FORK_RESUME_STATUS_BYTES = 4;
 
 /** What the kernel worker sends the generator Worker. */
 export type ForkResumeServiceControl =
-  | { readonly type: "init"; readonly generator: WebAssembly.Module }
+  | {
+      readonly type: "init";
+      readonly generator: WebAssembly.Module;
+      /** [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] Adds retirement
+       * checks to generated code (`retirement-checks.ts`). */
+      readonly retirementChecks?: WebAssembly.Module;
+    }
   | { readonly type: "connect"; readonly port: MessagePort; readonly response: SharedArrayBuffer };
 
 /** What a process or thread Worker sends the generator over its channel. */
@@ -89,12 +96,16 @@ export type ForkResumeClientMessage =
       readonly stack: readonly string[];
       readonly sites: readonly ForkResumeGeneratorSite[];
       readonly continuationSites: boolean;
+      /** [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] Add retirement
+       * checks (`resumeCodeChecks` in retirement-checks.ts). */
+      readonly checks: { readonly wide: boolean } | undefined;
       readonly label: string;
     }
   | {
       readonly type: "prepare";
       readonly stack: readonly string[];
       readonly sites: readonly ForkResumeGeneratorSite[];
+      readonly checks: { readonly wide: boolean } | undefined;
       readonly label: string;
     }
   | { readonly type: "fetch"; readonly sequence: number; readonly buffer: SharedArrayBuffer };
@@ -216,6 +227,7 @@ export class ForkResumeServiceClient {
       type: "prepare",
       stack: stack.programs.map(({ key }) => key),
       sites: stack.sites,
+      checks: resumeCodeChecks(),
       label,
     } satisfies ForkResumeClientMessage);
   }
@@ -270,6 +282,7 @@ export class ForkResumeServiceClient {
         stack: keys,
         sites: stack.sites,
         continuationSites: stack.continuationSites === true,
+        checks: resumeCodeChecks(),
         label,
       }), label);
       if (status === FORK_RESUME_STATUS_MODULE) {
@@ -324,16 +337,23 @@ export interface ForkResumeServiceWorker {
 export class ForkResumeServiceHost {
   readonly #create: (() => ForkResumeServiceWorker) | undefined;
   readonly #generator: () => WebAssembly.Module;
+  readonly #retirementChecks: () => WebAssembly.Module | undefined;
   readonly #status = new SharedArrayBuffer(FORK_RESUME_STATUS_BYTES);
   #worker: ForkResumeServiceWorker | undefined;
 
   /**
    * `create` starts a generator Worker; undefined on a host that has none,
-   * whose connections fail. `generator` is the kernel's generator module.
+   * whose connections fail. `generator` is the kernel's generator module,
+   * and `retirementChecks` its rewriter where the engine needs one.
    */
-  constructor(create: (() => ForkResumeServiceWorker) | undefined, generator: () => WebAssembly.Module) {
+  constructor(
+    create: (() => ForkResumeServiceWorker) | undefined,
+    generator: () => WebAssembly.Module,
+    retirementChecks: () => WebAssembly.Module | undefined = () => undefined,
+  ) {
     this.#create = create;
     this.#generator = generator;
+    this.#retirementChecks = retirementChecks;
   }
 
   /** The status buffer each launched Worker gets (`forkResumeStatus`). */
@@ -365,7 +385,11 @@ export class ForkResumeServiceHost {
         Atomics.notify(words, STATUS_FAILURES);
         started.terminate();
       });
-      started.postMessage({ type: "init", generator: this.#generator() });
+      started.postMessage({
+        type: "init",
+        generator: this.#generator(),
+        retirementChecks: this.#retirementChecks(),
+      });
       this.#worker = worker;
     }
     worker.postMessage({ type: "connect", port: message.port, response: message.response }, [message.port]);

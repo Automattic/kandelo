@@ -4259,7 +4259,7 @@ together.
 ### Host adapter 67
 
 The kernel carries the wasm32 fork resume generator (`crates/fork-resume`,
-built by `crates/kernel/build/fork_resume.rs`) and exports its location
+built by `crates/kernel/build/private_module.rs`) and exports its location
 through the required exports `kernel_fork_resume_module32_ptr` and
 `kernel_fork_resume_module32_len`. The host compiles it once and gives it to
 one generator Worker per kernel, which every process Worker reaches through
@@ -4349,3 +4349,19 @@ existing `kernel_shared_mapping_*` exports then cover it, and
 `kernel_shared_mapping_sync_process` reconciles it at a syscall's entry as
 well as its completion. The host no longer holds a copy of its bytes. Programs
 keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 72
+
+The kernel carries the retirement checks rewriter (`crates/retirement-checks`,
+built by `crates/kernel/build/private_module.rs`) and exports its location
+through the required exports `kernel_retirement_checks_module32_ptr` and
+`kernel_retirement_checks_module32_len`. The host keeps
+a **retirement word** in the eight bytes after each thread's channel
+(`wasm_posix_shared::retirement`), in the channel's last page, which nothing
+used. It stores the channel's address there when it prepares the channel. When
+it retires a thread that runs guest code, it stores the reason in the four
+bytes after the word and then clears the word. A JavaScriptCore host runs the
+programs it loads through the rewriter, whose checks read the word
+([Ending Workers on JavaScriptCore](in-thread-kernel.md#ending-workers-on-javascriptcore)).
+Programs neither read nor write the word and are not built differently, so
+they keep ABI 56 and need no rebuild. Rebuild the kernel and host together.

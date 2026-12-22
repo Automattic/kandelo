@@ -57,8 +57,9 @@ the defect: 1 of 24 measured launches did, for a reason not traced.
 On WebKit browsers every long-lived Worker that waits in its event loop takes
 a few turns of that loop after each activity (`WorkerEventLoopTurns` in
 `host/src/worker-event-loop-turns.ts`): the process and thread Workers,
-spares included, the Worker supervisor, the kernel Worker, the GPU Worker,
-the Linux engine's Worker and the OPFS proxy Worker. A turn is a no-op timer:
+spares included, the Worker supervisor, the kernel Worker, the Worker that
+adds retirement checks to programs, the GPU Worker, the Linux engine's Worker
+and the OPFS proxy Worker. A turn is a no-op timer:
 it lets the engine's own timers run before one is a second overdue. The first
 comes 250 ms after the activity and each later delay is twice the last, up to
 256 s. After those eleven turns, about eight and a half minutes, the Worker
@@ -73,10 +74,11 @@ an allocation the engine's timer falls due varies (see Evidence).
 Costs and limits:
 
 - Battery life is why the turns end; a repeating 250 ms timer also prevents
-  the stall. An idle machine has four Workers that take turns: the
-  supervisor, the kernel Worker and two spares. Together they wake at most 44
-  times after an activity, against 57,600 times an hour with the repeating
-  timer. Counted in Kandelo on Playwright WebKit 27.2, a machine whose one
+  the stall. An idle machine has five Workers that take turns: the
+  supervisor, the kernel Worker, the retirement checks Worker and two spares.
+  Together they wake at most 55 times after an activity, against 72,000 times
+  an hour with the repeating timer. Counted in Kandelo on Playwright WebKit
+  27.2 before the retirement checks Worker existed, a machine whose one
   process forked and then slept for 150 s took nine turns in each of the four
   Workers, the last 128 s after the fork, and no message restarted them. The
   tenth and eleventh were not reached.

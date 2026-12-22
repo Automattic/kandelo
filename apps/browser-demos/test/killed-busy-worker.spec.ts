@@ -17,22 +17,46 @@ import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 // Worker that is still running guest code.
 const source = new URL("../../../host/test/fixtures/killed-busy-worker.c", import.meta.url);
 
-let fixture: ReturnType<typeof compileSdkFixture>;
+type Fixture = ReturnType<typeof compileSdkFixture>;
+let built: { threads: Fixture; forks: Fixture; loads: Fixture; library: Fixture } | undefined;
+const cleanups: (() => void)[] = [];
 test.use({ serviceWorkers: "block" });
 test.beforeAll(() => {
   test.setTimeout(600_000);
-  fixture = compileSdkFixture(source, ["-pthread"]);
+  const build = (...args: Parameters<typeof compileSdkFixture> extends [URL, ...infer Rest] ? Rest : never) => {
+    const fixture = compileSdkFixture(source, ...args);
+    cleanups.push(fixture.cleanup);
+    return fixture;
+  };
+  built = {
+    threads: build(["-pthread"]),
+    forks: build(["-DFORKS"], { forkInstrument: true }),
+    loads: build(["-DLOADS", "-ldl", "-Wl,--no-kandelo-fork-for-plugins"], {
+      forkInstrument: true,
+    }),
+    library: build(["-DLIBRARY", "-shared", "-fPIC"]),
+  };
 });
-test.afterAll(() => fixture?.cleanup());
+test.afterAll(() => { for (const cleanup of cleanups) cleanup(); });
 
-for (const mode of ["loop", "thread-loop", "exec", "wait"] as const) {
+/** Each mode and how many Workers it has at once, the parent's included. */
+const modes = {
+  loop: 2, recursion: 2, "thread-loop": 3, wait: 2, fork: 3, "side-module": 2,
+  exec: 3, "thread-exec": 3, "thread-exit": 3,
+} as const;
+
+for (const mode of Object.keys(modes) as (keyof typeof modes)[]) {
   test(`a retired busy thread gives its Worker back: ${mode}`, async ({ page, baseURL }) => {
     test.setTimeout(120_000);
     const kernelBytes = readFileSync(resolveBinary("kernel.wasm"));
     const image = KandeloImageFs.create();
     image.mkdir("/bin", 0o755);
     image.mkdir("/tmp", 0o1777);
-    image.writeFile("/bin/probe", readFileSync(fixture.programPath), 0o755);
+    const { threads, forks, loads, library } = built!;
+    const program = mode === "fork" ? forks : mode === "side-module" ? loads : threads;
+    image.writeFile("/bin/probe", readFileSync(program.programPath), 0o755);
+    image.mkdir("/lib", 0o755);
+    image.writeFile("/lib/libcompute.so", readFileSync(library.programPath), 0o755);
     const imageBytes = await image.saveImage();
     await page.route("**/__kill_kernel", route => route.fulfill({ body: Buffer.from(kernelBytes) }));
     await page.route("**/__kill_image", route => route.fulfill({ body: Buffer.from(imageBytes) }));
@@ -77,8 +101,7 @@ for (const mode of ["loop", "thread-loop", "exec", "wait"] as const) {
       }
     }, { url: new URL(`/@fs${module}`, baseURL).href, mode });
     expect(result, warnings.join("\n")).toMatchObject({ status: 0, stdout: "gone\n", stderr: "" });
-    // The parent, the child, and the child's pthread where it has one, were seen.
-    expect(result.most).toBeGreaterThanOrEqual(mode === "thread-loop" || mode === "exec" ? 3 : 2);
+    expect(result.most).toBeGreaterThanOrEqual(modes[mode]);
     expect(result.left, "Workers still running guest code after every process ended").toBe(0);
     expect(warnings.filter(text => text.includes("still reachable"))).toEqual([]);
   });

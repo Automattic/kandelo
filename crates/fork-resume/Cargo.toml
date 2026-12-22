@@ -10,7 +10,7 @@ description = "Generates Wasm modules that resume fork frames saved by on-demand
 path = "src/lib.rs"
 
 # The generator as a Wasm module for the JavaScript hosts. The kernel builds
-# and embeds it (crates/kernel/build/fork_resume.rs); its interface is in
+# and embeds it (crates/kernel/build/private_module.rs); its interface is in
 # `src/module_abi.rs`.
 [[bin]]
 name = "fork-resume-module"

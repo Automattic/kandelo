@@ -2656,6 +2656,12 @@ on both hosts:
 | `fork`/`vfork` | the parent's module; a fork never compiles |
 | `clone`, including memory-group pthreads | `threadModule(programBytes, patchWasmForThread)` |
 
+On JavaScriptCore the cache compiles each ordinary program with retirement
+checks added, so that a killed thread that is computing leaves its Worker
+([Ending Workers on JavaScriptCore](in-thread-kernel.md#ending-workers-on-javascriptcore)).
+A Worker of the kernel rewrites the program before its first compilation. The
+module keeps the original bytes' identity, so launches share it as elsewhere.
+
 In a memory group, the authenticated launch carries the cached thread variant
 for the exact original buffer. The receiving worker still validates the
 artifact and instantiates fresh thread state against the group's memory.

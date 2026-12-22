@@ -53,6 +53,7 @@ import type { WorkerHandle } from "./worker-adapter";
 import { SupervisedWorkerAdapter } from "./supervised-worker-adapter";
 import { browserKgpuConfig } from "./kgpu-browser";
 import { createBrowserForkResumeServiceWorker } from "./fork-resume-service-browser";
+import { createBrowserRetirementChecksWorker } from "./retirement-checks-browser";
 import {
   createWorkerAbsence,
   DeferredWorkerHandle,
@@ -146,7 +147,8 @@ import type {
   WorkerToHostMessage,
 } from "./worker-protocol";
 import { readThreadTlsRequirements, type ThreadPageAllocator } from "./thread-allocator";
-import { CH_TOTAL_SIZE, DEFAULT_MAX_PAGES, PAGES_PER_THREAD } from "./constants";
+import { DEFAULT_MAX_PAGES, PAGES_PER_THREAD } from "./constants";
+import { prepareChannel } from "./process-memory-views";
 import { KernelScratchError } from "./kernel-scratch";
 import {
   DIRENT_TYPES,
@@ -928,7 +930,7 @@ async function createFreshProcessMemory(
   }
   try {
     const memory = memoryLease.memory;
-    new Uint8Array(memory.buffer, layout.channelOffset, CH_TOTAL_SIZE).fill(0);
+    prepareChannel(memory, layout.channelOffset);
     return {
       memory,
       memoryLease,
@@ -1203,6 +1205,10 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
       // (kgpu-browser.ts).
       kgpu: browserKgpuConfig(msg.config.gpuExecutorUrl, msg.config.gpuTestHooks, msg.config.displayPort),
       forkResumeServiceWorker: createBrowserForkResumeServiceWorker,
+      // [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] Only JavaScriptCore
+      // keeps running a terminated Worker's Wasm loop.
+      retirementChecksWorker: isJavaScriptCoreUserAgent(navigator.userAgent)
+        ? createBrowserRetirementChecksWorker : undefined,
     },
     io,
     {
@@ -1737,6 +1743,7 @@ async function handleSpawn(msg: Extract<MainToKernelMessage, { type: "spawn" }>)
         type: "centralized_init",
         syscallSubmit: kernelWorker.syscallSubmitModules(),
         forkResumeStatus: kernelWorker.forkResumeStatus(),
+        retirementChecks: kernelWorker.retirementChecksModule(),
         forkResumeModules: kernelWorker.forkResumeModules(programModule),
         realtimeClock: kernelWorker.getWorkerRealtimeClock(),
         direct: kernelWorker.directAttachment(pid, pid, memory),
@@ -2286,6 +2293,7 @@ async function handleVfork(
       type: "centralized_init",
       syscallSubmit: kernelWorker.syscallSubmitModules(),
       forkResumeStatus: kernelWorker.forkResumeStatus(),
+      retirementChecks: kernelWorker.retirementChecksModule(),
       forkResumeModules: kernelWorker.forkResumeModules(parentInfo.programModule),
       realtimeClock: kernelWorker.getWorkerRealtimeClock(),
       direct: kernelWorker.directAttachment(childPid, childPid, parentMemory),
@@ -2632,11 +2640,7 @@ async function handleOrdinaryFork(
     // Everything after acquire is one transaction. A copy, registration,
     // allocator, DeferredWorker, or listener failure must not strand the
     // backing outside explicit lease ownership.
-    new Uint8Array(
-      childMemory.buffer,
-      childChannelOffset,
-      CH_TOTAL_SIZE,
-    ).fill(0);
+    prepareChannel(childMemory, childChannelOffset);
 
     // See the launch-continuation retry note on the root spawn path. This
     // fork-child registration raced dinit/php-fpm boot traffic in practice
@@ -2701,6 +2705,7 @@ async function handleOrdinaryFork(
       type: "centralized_init",
       syscallSubmit: kernelWorker.syscallSubmitModules(),
       forkResumeStatus: kernelWorker.forkResumeStatus(),
+      retirementChecks: kernelWorker.retirementChecksModule(),
       forkResumeModules: kernelWorker.forkResumeModules(parentInfo.programModule),
       realtimeClock: kernelWorker.getWorkerRealtimeClock(),
       direct: kernelWorker.directAttachment(childPid, childPid, childMemory),
@@ -3138,6 +3143,7 @@ async function handleExec(
         type: "centralized_init",
         syscallSubmit: kernelWorker.syscallSubmitModules(),
         forkResumeStatus: kernelWorker.forkResumeStatus(),
+        retirementChecks: kernelWorker.retirementChecksModule(),
         forkResumeModules: kernelWorker.forkResumeModules(programModule),
         realtimeClock: kernelWorker.getWorkerRealtimeClock(),
         direct: kernelWorker.directAttachment(pid, pid, newMemory),
@@ -3673,6 +3679,7 @@ async function handleLeaveExec(
         type: "centralized_init",
         syscallSubmit: kernelWorker.syscallSubmitModules(),
         forkResumeStatus: kernelWorker.forkResumeStatus(),
+        retirementChecks: kernelWorker.retirementChecksModule(),
         forkResumeModules: kernelWorker.forkResumeModules(programModule),
         statLeaseBinding: kernelWorker.createStatLeaseBinding(pid, memory, ptrWidth, programModule),
         pid,
@@ -3908,6 +3915,7 @@ async function handlePosixSpawn(
       type: "centralized_init",
       syscallSubmit: kernelWorker.syscallSubmitModules(),
       forkResumeStatus: kernelWorker.forkResumeStatus(),
+      retirementChecks: kernelWorker.retirementChecksModule(),
       forkResumeModules: kernelWorker.forkResumeModules(programModule),
       realtimeClock: kernelWorker.getWorkerRealtimeClock(),
       direct: kernelWorker.directAttachment(childPid, childPid, newMemory),
@@ -4151,6 +4159,7 @@ async function handleClone(
     type: "centralized_thread_init",
     syscallSubmit: kernelWorker.syscallSubmitModules(),
     forkResumeStatus: kernelWorker.forkResumeStatus(),
+    retirementChecks: kernelWorker.retirementChecksModule(),
     realtimeClock: kernelWorker.getWorkerRealtimeClock(),
     pid,
     tid,

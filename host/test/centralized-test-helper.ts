@@ -10,6 +10,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CAPTURED_STDIO, CentralizedKernelWorker } from "../src/kernel-worker";
 import { resolveBinary } from "../src/binary-resolver";
+import { prepareChannel } from "../src/process-memory-views";
 import { retryKernelEntryResult } from "../src/kernel-entry-retry";
 import { NodePlatformIO } from "../src/platform/node";
 import { NodeWorkerAdapter } from "../src/worker-adapter";
@@ -81,7 +82,6 @@ export function makeHostScratchTempRoot(prefix: string): string {
 
 const MAX_PAGES = 16384;
 const SIGSEGV = 11;
-const CH_TOTAL_SIZE = 72 + 65536;
 
 function createSharedProcessMemory(
   ptrWidth: 4 | 8,
@@ -137,7 +137,7 @@ function createFreshProcessMemory(
     heapBase,
   });
   const memory = createProcessMemory(ptrWidth, layout);
-  new Uint8Array(memory.buffer, layout.channelOffset, CH_TOTAL_SIZE).fill(0);
+  prepareChannel(memory, layout.channelOffset);
   return {
     memory,
     layout,
@@ -818,7 +818,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
         new Uint8Array(childMemory.buffer).set(parentBuf);
 
         const childChannelOffset = childLayout.channelOffset;
-        new Uint8Array(childMemory.buffer, childChannelOffset, CH_TOTAL_SIZE).fill(0);
+        prepareChannel(childMemory, childChannelOffset);
 
         // Same as the Node host's fork launch: the fork callback can run
         // while another kernel entry is active, so registration and

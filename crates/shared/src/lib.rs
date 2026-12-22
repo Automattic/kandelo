@@ -1797,6 +1797,111 @@ pub mod mode {
 
 /// Shared-memory channel layout offsets and sizes.
 ///
+/// The retirement word: how the host tells a thread that runs guest code to
+/// stop.
+///
+/// [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] Only the checks read it.
+///
+/// The word follows each thread's channel, in the part of the channel's last
+/// page that the channel does not use. It holds the channel's own address,
+/// which the host stores when it clears the channel for a new thread. When
+/// the host retires a thread that is not waiting for a system call, it
+/// stores the reason after the word and then clears the word. Programs
+/// neither read nor write either. On JavaScriptCore, where
+/// `Worker.terminate()` does not stop a Wasm loop, the host adds checks of
+/// the word to the programs it loads (`crates/retirement-checks`).
+///
+/// WHY an address: a check in a loop loads from the address the check before
+/// it loaded, which keeps the engine from moving the load out of the loop
+/// (`crates/retirement-checks/src/write.rs`, `write_loop_check`).
+///
+/// WHY not the channel's status: the program stores `Idle` there after every
+/// call, so a retirement written there can be lost.
+pub mod retirement {
+    use super::channel::MIN_CHANNEL_SIZE;
+
+    /// Offset of the word from the channel's start. It is a 64-bit integer;
+    /// a memory32 program reads its low half.
+    pub const WORD_OFFSET: usize = MIN_CHANNEL_SIZE;
+    /// Offset of the reason (i32), 0 until the thread is retired.
+    pub const REASON_OFFSET: usize = WORD_OFFSET + 8;
+    /// Bytes of a channel's region the host clears before a thread uses it.
+    pub const CHANNEL_REGION_SIZE: usize = REASON_OFFSET + 4;
+    /// The thread's process ended.
+    pub const PROCESS_ENDED: u32 = 1;
+    /// Exec replaced the image the thread runs.
+    pub const IMAGE_REPLACED: u32 = 2;
+    /// How long a program's own `memory.atomic.wait` sleeps before it looks
+    /// at the word again. It matches the bound on waits for system calls on
+    /// JavaScriptCore, and only delays retirement, never decides it.
+    pub const WAIT_SLICE_NS: i64 = 100_000_000;
+    /// The module of the imports the rewriter adds.
+    pub const IMPORT_MODULE: &str = "kandelo.retirement";
+    /// The channel's address, an immutable global: for generated fork resume
+    /// code, which imports no `env.__channel_base`.
+    pub const IMPORT_CHANNEL: &str = "channel";
+    /// The process memory: for a module that imports none.
+    pub const IMPORT_MEMORY: &str = "memory";
+
+    /// The rewriter as a Wasm module (`crates/retirement-checks`,
+    /// `src/module_abi.rs`), which the kernel embeds and the JavaScript hosts
+    /// instantiate on a private memory. All its functions take and return
+    /// i32.
+    pub mod module {
+        pub const VERSION: u32 = 1;
+        pub const IMPORT_MODULE: &str = "env";
+        pub const IMPORT_MEMORY: &str = "memory";
+        pub const IMPORT_READ: &str = "rc_read";
+        pub const IMPORT_WRITE: &str = "rc_write";
+        pub const INITIAL_PAGES: u64 = 32;
+        /// The working memory grows with the program's functions, loops and
+        /// calls, not its size.
+        pub const MAX_PAGES: u64 = 1024;
+        pub const EXPORT_VERSION: &str = "rc_version";
+        pub const EXPORT_PLAN: &str = "rc_plan";
+        pub const EXPORT_OUTPUT_LENGTH: &str = "rc_output_length";
+        pub const EXPORT_SKIPPED: &str = "rc_skipped";
+        pub const EXPORT_EMIT: &str = "rc_emit";
+        pub const EXPORT_ERROR: &str = "rc_error";
+        pub const EXPORT_ERROR_LENGTH: &str = "rc_error_length";
+        /// Every export with its parameter and result counts.
+        pub const EXPORTS: [(&str, usize, usize); 7] = [
+            (EXPORT_VERSION, 0, 1),
+            (EXPORT_PLAN, 4, 1),
+            (EXPORT_OUTPUT_LENGTH, 0, 1),
+            (EXPORT_SKIPPED, 0, 1),
+            (EXPORT_EMIT, 0, 1),
+            (EXPORT_ERROR, 0, 1),
+            (EXPORT_ERROR_LENGTH, 0, 1),
+        ];
+        /// Read the channel's address from the program's
+        /// `env.__channel_base`.
+        pub const BASE_CHANNEL_GLOBAL: u32 = 0;
+        /// Use the address given: the module is compiled for one thread.
+        pub const BASE_ADDRESS: u32 = 1;
+        /// Add an import for it ([`super::IMPORT_CHANNEL`]).
+        pub const BASE_IMPORT: u32 = 2;
+        /// Added to `BASE_ADDRESS` or `BASE_IMPORT` when the process memory
+        /// is memory64.
+        pub const BASE_MEMORY64: u32 = 0x100;
+        /// The module gets checks.
+        pub const PLAN_REWRITE: i32 = 0;
+        /// Unchanged: it does not import its channel's address.
+        pub const PLAN_NO_CHANNEL_BASE: i32 = 1;
+        /// Unchanged: it runs in a memory group and has safe points already.
+        pub const PLAN_GROUPED: i32 = 2;
+        /// Unchanged: it has nothing to check.
+        pub const PLAN_NOTHING: i32 = 3;
+    }
+
+    const PAGE: usize = 65536;
+    // The channel's pages are its size rounded up; the word is in the last.
+    const _: () = assert!(
+        WORD_OFFSET % 8 == 0
+            && CHANNEL_REGION_SIZE.div_ceil(PAGE) == MIN_CHANNEL_SIZE.div_ceil(PAGE)
+    );
+}
+
 /// Channel layout (i64 args for wasm32/wasm64 dual ABI):
 ///   Offset  Size  Field
 ///   0       4B    status (i32 atomic — must stay i32 for Atomics.wait32)
@@ -2857,7 +2962,12 @@ pub mod abi {
     /// 71: the kernel keeps anonymous `MAP_SHARED` regions coherent
     ///     (`kernel_shared_mapping_anonymous_track`); the host only registers
     ///     them and no longer holds their bytes.
-    pub const HOST_ADAPTER_VERSION: u32 = 71;
+    /// 72: the kernel carries the retirement checks rewriter
+    ///     (`kernel_retirement_checks_module32_ptr` and `_len`), and the host
+    ///     stores each channel's address in its retirement word
+    ///     (`crate::retirement`), which the checks read, and clears it when
+    ///     it retires the thread.
+    pub const HOST_ADAPTER_VERSION: u32 = 72;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -3125,6 +3235,8 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_resolve_data"),
         HostAdapterKernelExport::required("kernel_resolve_end"),
         HostAdapterKernelExport::required("kernel_resolve_restart"),
+        HostAdapterKernelExport::required("kernel_retirement_checks_module32_len"),
+        HostAdapterKernelExport::required("kernel_retirement_checks_module32_ptr"),
         HostAdapterKernelExport::optional("kernel_rootfs_activate_kifs_handoff"),
         HostAdapterKernelExport::optional("kernel_rootfs_activate_kifs_journal_handoff"),
         HostAdapterKernelExport::optional("kernel_rootfs_cancel_kifs_handoff"),

@@ -20,6 +20,7 @@ import {
   type ForkResumeClientMessage,
   type ForkResumeServiceControl,
 } from "./fork-resume-service.ts";
+import { RetirementChecksRewriter } from "./retirement-checks.ts";
 import { ForkResumeGenerator, type ForkResumeGeneratorSite } from "./fork-resume-generator.ts";
 
 type Answer = Uint8Array<ArrayBuffer> | Error | { readonly need: string };
@@ -42,6 +43,9 @@ export class ForkResumeService {
   static readonly MODULES = 32;
   static readonly MODULE_BYTES = 32 * 1024 * 1024;
   #generator: ForkResumeGenerator | undefined;
+  /** [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] Set on an engine
+   * that needs retirement checks. */
+  #retirementChecks: RetirementChecksRewriter | undefined;
   /** Generated modules, or the failure generating them, least recently used first. */
   readonly #modules = new Map<string, Uint8Array<ArrayBuffer> | Error>();
   #moduleBytes = 0;
@@ -53,6 +57,8 @@ export class ForkResumeService {
     if (message.type === "init") {
       if (this.#generator !== undefined) throw new Error("fork resume generator Worker initialized twice");
       this.#generator = new ForkResumeGenerator(message.generator);
+      this.#retirementChecks = message.retirementChecks
+        && new RetirementChecksRewriter(message.retirementChecks);
     } else if (message.type === "connect") {
       const client: Client = {
         words: new Int32Array(message.response, 0, FORK_RESUME_HEADER_BYTES / 4),
@@ -112,9 +118,11 @@ export class ForkResumeService {
     stack: readonly string[],
     sites: readonly ForkResumeGeneratorSite[],
     label: string,
+    checks: { readonly wide: boolean } | undefined,
     continuationSites = false,
   ): Answer {
-    const shape = forkResumeShapeKey(stack, sites, continuationSites);
+    const shape = forkResumeShapeKey(stack, sites, continuationSites)
+      + (checks === undefined ? "" : " checked");
     const cached = this.#modules.get(shape);
     if (cached !== undefined) {
       this.#modules.delete(shape);
@@ -130,6 +138,18 @@ export class ForkResumeService {
     let module: Uint8Array<ArrayBuffer> | Error;
     try {
       module = generator.generate(stack, sites, label, continuationSites);
+      // [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP]
+      // Generated code repeats the program's own loops, from the program's
+      // original bytes, so it needs checks of its own. It is made for any
+      // process of the program and imports its channel's address. A failure
+      // is a defect in the rewriter or the generator, and the resume that
+      // asked reports it.
+      if (checks !== undefined) {
+        if (this.#retirementChecks === undefined) {
+          throw new Error(`${label}: the fork resume generator has no retirement checks rewriter`);
+        }
+        module = this.#retirementChecks.rewrite(module, checks).bytes ?? module;
+      }
     } catch (error) {
       module = error instanceof Error ? error : new Error(String(error));
     }
@@ -153,12 +173,14 @@ export class ForkResumeService {
       // resume asks, and generates then.
       const generator = this.#generator;
       if (generator !== undefined && message.stack.every((key) => generator.has(key))) {
-        this.#module(message.stack, message.sites, message.label);
+        this.#module(message.stack, message.sites, message.label, message.checks);
       }
     } else if (message.type === "generate") {
       let module: Answer;
       try {
-        module = this.#module(message.stack, message.sites, message.label, message.continuationSites);
+        module = this.#module(
+          message.stack, message.sites, message.label, message.checks, message.continuationSites,
+        );
       } catch (error) {
         module = error instanceof Error ? error : new Error(String(error));
       }

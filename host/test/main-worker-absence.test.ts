@@ -9,6 +9,7 @@ import { cancelProcessWorkerStartup, createWorkerQuiescence, prepareProcessWorke
   processWorkerRetirementProven, waitForProcessWorkerRetirement } from "../src/worker-quiescence";
 import { MockWorkerHandle, type WorkerHandle } from "../src/worker-adapter";
 import { ProcessMemoryAllocator, acquireForkMemoryClone, FORK_SAVE_BUFFER_SIZE } from "../src/process-memory";
+import { prepareChannel } from "../src/process-memory-views";
 import { ProcessGenerationObservations, type ProcessGenerationEventData } from "../src/process-generation-observation";
 import {
   ForkReplayGateCoordinator, ForkReplayWorkerStartupError, observeForkReplayWorker, retireForkReplayWorker,
@@ -19,7 +20,7 @@ import { VforkLifetimeCoordinator, VforkAddressSpaceBusyError } from "../src/vfo
 import { ExactProcessGenerationDetachLedger } from "../src/process-generation-detach";
 import { hostProcessFailureExitStatus, signalExitStatus } from "../src/trap-signals";
 import { signalFromExitStatus } from "../src/process-lifecycle";
-import { ABI_VERSION, CH_TOTAL_SIZE } from "../src/generated/abi";
+import { ABI_VERSION } from "../src/generated/abi";
 import type { CentralizedKernelWorker } from "../src/kernel-worker";
 import { kernelSyscallSubmitModules } from "./support/syscall-submit-module";
 
@@ -103,6 +104,8 @@ function actualMainLaunchControl(host: Host, ptrWidth: 4 | 8, vfork: boolean, mo
     forkResumeStatus: () => forkResumeStatus,
     // No Worker in the fixture compiles a resume module.
     forkResumeModules: () => undefined,
+    // Only a JavaScriptCore host has a rewriter.
+    retirementChecksModule: () => undefined,
     // The fixture launches no compiled program module, so there is no
     // checked artifact policy to send.
     programArtifactPolicy: () => undefined,
@@ -129,7 +132,7 @@ function actualMainLaunchControl(host: Host, ptrWidth: 4 | 8, vfork: boolean, mo
     },
   } satisfies Pick<CentralizedKernelWorker,
     "wasmModules" | "shouldLaunchPendingChild" | "registerProcess" | "inheritProcessSharedMappings" |
-    "reserveHostRegionAt" | "processSecureExec" | "getKernelAbiVersion" | "getKernelAbiContractDigest" | "syscallSubmitModules" | "forkResumeStatus" | "forkResumeModules" |
+    "reserveHostRegionAt" | "processSecureExec" | "getKernelAbiVersion" | "getKernelAbiContractDigest" | "syscallSubmitModules" | "forkResumeStatus" | "forkResumeModules" | "retirementChecksModule" |
     "getWorkerRealtimeClock" | "finalizePendingChildTermination" | "killBlockedProcessForTeardown" |
     "notifyHostProcessCrashed" | "reapHostOwnedExitedProcess" | "startProcessWorkerWhenRunnable"
   >;
@@ -143,7 +146,7 @@ function actualMainLaunchControl(host: Host, ptrWidth: 4 | 8, vfork: boolean, mo
       replay = gate; (observeForkReplayWorker as any)(gate, ...rest);
     },
     retryKernelEntryResult: async (operation: () => unknown) => operation(), waitForProcessTeardowns: async () => {},
-    CH_TOTAL_SIZE, FORK_SAVE_BUFFER_SIZE, WASM_PAGE_SIZE: PAGE, PAGE_SIZE: PAGE, PAGES_PER_THREAD: 1, PROCESS_FORK_MODE_VFORK: 1, hostProcessFailureExitStatus,
+    prepareChannel, FORK_SAVE_BUFFER_SIZE, WASM_PAGE_SIZE: PAGE, PAGE_SIZE: PAGE, PAGES_PER_THREAD: 1, PROCESS_FORK_MODE_VFORK: 1, hostProcessFailureExitStatus,
     kernelWorker,
     externrefProcessOwner: {generationId: (value: {id: number}) => value.id, forkGenerationFromContinuation: () => ({generation: {id: 2}}), releaseGeneration: vi.fn()},
     forkHostImportOwnerRuntime: {createWorker: () => ({init: {}, close() {}})}, bindForkHostImports() {},

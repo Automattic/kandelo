@@ -23,6 +23,9 @@ export default defineConfig({
     // The kernel's fork resume generator Worker (fork-resume-service.ts).
     "src/fork-resume-service-worker-node.ts",
     "src/fork-resume-service-worker-browser.ts",
+    // [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] The kernel's
+    // retirement checks rewriter Worker (retirement-checks-service.ts).
+    "src/retirement-checks-worker-browser.ts",
     // The CI base image's guest daemon (images/ci-base/), a Node program.
     "src/guest-exec-daemon-main.ts",
     // The kgpu GPU worker: the Node entry `kgpu-node.ts` starts, and the
