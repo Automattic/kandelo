@@ -503,6 +503,10 @@ that needs a libc function the program does not link.
 
 ## What the SDK Does
 
+[SDK workarounds](sdk-workarounds.md) lists everything the SDK does to make
+software written for other systems work, and what it does about compiler
+bugs. This section covers the rest.
+
 ### Compiler flags injected automatically
 
 ```
@@ -583,7 +587,9 @@ function's Wasm signature, the number and value types of its parameters and
 results, differs from the one the call uses. The guest then gets SIGILL,
 and `dmesg` records the engine's reason. macOS, Linux and the BSDs have no
 such check: there a call that passes an unused extra argument usually
-works, so ports carry mismatches that only Kandelo exposes.
+works, so ports carry mismatches that only Kandelo exposes. The SDK makes
+one of these mismatches work: an extra argument at a call through a pointer
+without a prototype ([`unprototyped-call`](sdk-workarounds.md#unprototyped-call)).
 
 The SDK's compiler plugin (see below) warns where a function-pointer cast
 makes such a call possible. The warning is in Clang's
@@ -616,13 +622,14 @@ through one pointer. It warns when:
   function type, and a call in the same file passes it a function whose
   signature differs from that type's.
 
-Otherwise a cast to or from `void (*)(void)` or an unprototyped type such
-as `void (*)()` does not warn. C programs store functions as those types
-and cast them back to the right type before calling, as OpenSSL's provider
-tables and libffi's dispatch do; whether a later cast restores the right
-type can't be told from one cast. A function passed through a plain
-`void *` loses its type entirely, so give callback parameters their actual
-function-pointer types.
+Otherwise a cast to or from `void (*)(void)` or an unprototyped type such as
+`void (*)()` does not warn, except when the function is variadic: called
+without a prototype, it would read a wrong argument list. C programs store
+functions as those types and cast them back to the right type before
+calling, as OpenSSL's provider tables and libffi's dispatch do; whether a
+later cast restores the right type can't be told from one cast. A function
+passed through a plain `void *` loses its type entirely, so give callback
+parameters their actual function-pointer types.
 
 Until 2026-12 the SDK enabled Clang's `-Wcast-function-type-strict`
 instead. It compares C types, so it also warned on casts that keep the Wasm
@@ -678,23 +685,18 @@ frames, trailing bytes, size mismatches, invalid text, chunks expanding
 beyond 512 MiB, and sections expanding beyond 16 GiB. This is storage for
 compile-time facts; it changes no guest instructions or runtime ABI.
 
-The CFI flags only produce type information: the plugin records clang's
-type tests and deletes them before optimization, so the generated code is
-the code of an ordinary build. One known exception: when an indirect call
-comes before the first use of a string equal to the file's unmapped name
-(typically `__FILE__` or `assert()` in a file compiled by a relative path),
-the string shares the CFI check's copy, which changes the order and names
-of that object's string data and drops the string's DWARF variable.
+The CFI flags only produce type information: the plugin records clang's type
+tests and deletes them before optimization, so they add nothing to the
+generated code. One known exception: when an indirect call comes before the
+first use of a string equal to the file's unmapped name (typically
+`__FILE__` or `assert()` in a file compiled by a relative path), the string
+shares the CFI check's copy, which changes the order and names of that
+object's string data and drops the string's DWARF variable.
 
-The plugin makes one deliberate change to the code that ships, because it
-is in every compile. A C program may define `main` with a third parameter,
-the environment, as macOS, Linux and the BSDs accept. On wasm32, clang gives
-`main(void)` and `main(int, char **)` the entry names crt1 calls
-(`__main_void` and `__main_argc_argv`), but a three-parameter `main` keeps
-the name `main`, so crt1 reached libc's adapter for `void main()` and the
-program trapped. For such a `main` the plugin defines a weak
-`__main_argc_argv` that calls it with `environ`, so such programs build
-unchanged. A program that defines its own `__main_argc_argv` keeps it.
+The plugin makes two deliberate changes to the code that ships, because it
+is in every compile: the SDK workarounds
+[`unprototyped-call`](sdk-workarounds.md#unprototyped-call) and
+[`envp-main`](sdk-workarounds.md#envp-main).
 
 The facts carry no build paths when the compile maps them away with
 `-ffile-prefix-map` or `-fmacro-prefix-map`: file names are remapped the
@@ -1235,12 +1237,14 @@ An executable's syscall glue, wasm32 or wasm64, writes each request into the thr
 
 ### Flags silently ignored
 
-These flags are common in build systems but irrelevant for Wasm:
+These flags are common in build systems but irrelevant for Wasm (the
+[`elf-link-flags`](sdk-workarounds.md#elf-link-flags) workaround):
 - `-lpthread` (pthread symbols are provided by musl's `libc.a`)
 - `-fPIE`, `-pie` (no position-independent executables in Wasm)
 - `-lrt`, `-lresolv`, `-lm`, `-lcrypt`, `-lutil` (all in musl libc.a)
-- `-Wl,-Bsymbolic`
-- `-Wl,-rpath,*`, `-Wl,-soname,*`, `-Wl,--version-script*`
+- `-Wl,-Bsymbolic`, `-Wl,-z,noexecstack`, `-Wl,-z,text`, `-Wl,-z,relro`,
+  `-Wl,-z,now`, `-Wl,-z,nocopyreloc`
+- `-Wl,-rpath,*`, `-Wl,-rpath-link,*`, `-Wl,-soname,*`, `-Wl,--version-script*`
 - `-Wl,--start-group`, `-Wl,--end-group` (wasm-ld rejects them; like ELF lld it
   resolves archive members regardless of command-line order)
 - `-lgcc_s` (no shared libgcc; intrinsics come from the compiler runtime)

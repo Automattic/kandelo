@@ -151,8 +151,9 @@ pub enum CallTypesPlugin {
 /// vtable type metadata (-flto-unit, -fwhole-program-vtables). They go
 /// through -Xclang because the driver would demand -flto for them; the
 /// plugin's first pass deletes every test it recorded, so the optimizer and
-/// code generator see the ordinary build and the code does not change. The
-/// same library is a Clang AST plugin (kandelo-fncasts) and an LLVM pass
+/// code generator see none of them. The plugin changes code only for the
+/// `unprototyped-call` and `envp-main` workarounds (docs/sdk-workarounds.md).
+/// The same library is a Clang AST plugin (kandelo-fncasts) and an LLVM pass
 /// plugin.
 pub fn calltypes_plugin_flags(plugin: &CallTypesPlugin) -> Vec<String> {
     let mut flags: Vec<String> = [
@@ -706,6 +707,8 @@ pub fn shared_link_flags() -> Vec<String> {
     .to_vec()
 }
 
+/// [SDK-WORKAROUND: elf-link-flags] Flags build systems pass for ELF, or for
+/// libraries musl keeps in libc (docs/sdk-workarounds.md).
 const IGNORED_EXACT: &[&str] = &[
     "-lpthread",
     "-fPIE",

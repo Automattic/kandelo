@@ -4,10 +4,12 @@
 //
 // It gives wasm-fork-instrument source-level facts about calls without
 // changing the code that ships (docs/plans/2026-10-02-fork-sinks.md), with
-// one exception, made here because the plugin is in every compile:
+// two exceptions, made here because the plugin is in every compile:
 //
 // 0. Pipeline start: a three-parameter main(argc, argv, envp) gets the
-//    __main_argc_argv entry that crt1 calls (MainEnvpPass).
+//    __main_argc_argv entry that crt1 calls (MainEnvpPass). After step 1, a
+//    call through a function pointer without a prototype passes only the
+//    arguments the function takes (UnprototypedCallPass).
 // 1. Pipeline start (before any optimization): clang has emitted CFI type
 //    tests (-Xclang -fsanitize=cfi-icall plus -fwhole-program-vtables). For
 //    every indirect call guarded by a test, attach the test's type id to the
@@ -73,9 +75,12 @@
 #include "llvm/IR/CFG.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/InlineAsm.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/IntrinsicInst.h"
+#include "llvm/IR/IntrinsicsWebAssembly.h"
+#include "llvm/IR/MDBuilder.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Operator.h"
 #include "llvm/IR/PassManager.h"
@@ -90,6 +95,7 @@
 #include <functional>
 #include <map>
 #include <set>
+#include <tuple>
 
 using namespace llvm;
 
@@ -101,6 +107,8 @@ std::string kandeloRemapIRRecordName(StringRef Name);
 void kandeloClearRecordPathOptions();
 // A sanitizer other than the plugin's cfi-icall is enabled (AST half).
 bool &kandeloOtherSanitizers();
+// Type ids of the unprototyped function types this unit calls through.
+std::set<std::string> &kandeloUnprototypedCalls();
 
 static cl::opt<std::string> OutPath("kandelo-calltypes-out", cl::init(""),
                                     cl::desc("Also write the Kandelo call-type facts to this file (debugging)"));
@@ -292,6 +300,7 @@ std::map<const Module *, std::string> &flowFacts() {
   return m;
 }
 
+// [SDK-WORKAROUND: envp-main] (docs/sdk-workarounds.md)
 // A C program may define main with a third parameter, the environment, as
 // macOS, Linux and the BSDs accept. On wasm32, clang gives main(void) and
 // main(int, char **) the entry names crt1 calls (__main_void and
@@ -300,8 +309,8 @@ std::map<const Module *, std::string> &flowFacts() {
 // arguments, and the program trapped on the signature mismatch. Define
 // __main_argc_argv for such a main: call it with environ, the environment
 // those systems pass. The definition is weak, so a program that supplies
-// its own __main_argc_argv keeps it. This is the plugin's one change to the
-// code that ships; it runs before TagPass, so the wrapper's calls get facts.
+// its own __main_argc_argv keeps it. It runs before TagPass, so the
+// wrapper's calls get facts.
 struct MainEnvpPass : PassInfoMixin<MainEnvpPass> {
   PreservedAnalyses run(Module &M, ModuleAnalysisManager &) {
     Function *Main = M.getFunction("main");
@@ -464,6 +473,290 @@ struct TagPass : PassInfoMixin<TagPass> {
     auto *II = dyn_cast<IntrinsicInst>(&B->front());
     return II && (II->getIntrinsicID() == Intrinsic::ubsantrap || II->getIntrinsicID() == Intrinsic::trap) &&
            isa<UnreachableInst>(II->getNextNode());
+  }
+};
+
+// [SDK-WORKAROUND: unprototyped-call] (docs/sdk-workarounds.md)
+// A C call through a function pointer whose type has no prototype,
+// `int (*f)()`, may pass more arguments than the function takes, or expect a
+// result the function does not return and ignore it. C leaves that undefined.
+// On macOS, Linux and the BSDs the usual calling conventions run it: the
+// function never sees the extra arguments. Older C programs rely on it, such
+// as bash's cleanup list. A WebAssembly call_indirect traps instead, because
+// it checks the function's exact type.
+//
+// This pass gives such a call that behaviour. The call first tests whether
+// the function has the type the call uses, and calls it as before. Otherwise
+// it looks for a function that takes a shorter prefix of the arguments and,
+// if the result is ignored, returns any type. If none matches, the original
+// call runs and traps: a missing argument, an argument of another type or a
+// result the function never returns is garbage elsewhere.
+//
+// WHY the call and not the place that converts the function's address: only
+// the call knows its arguments, and a wrapper would give the function a
+// second address, which programs compare. WHY only unprototyped types: C
+// checks the arguments of every other call, so only these can disagree
+// without a cast that names the wrong type (KandeloFnCasts.cpp warns about
+// those). Every other call is unchanged. C23 and C++ have no such types.
+//
+// The test is Wasm GC's ref.test on the table entry, so an object with such
+// a call needs that feature.
+struct UnprototypedCallPass : PassInfoMixin<UnprototypedCallPass> {
+  // One dispatcher for each type, origin and use of the result.
+  using Key = std::tuple<FunctionType *, void *, MDNode *, MDNode *, bool>;
+
+  PreservedAnalyses run(Module &M, ModuleAnalysisManager &) {
+    std::vector<CallBase *> calls;
+    for (Function &F : M)
+      for (Instruction &I : instructions(F))
+        if (auto *CB = dyn_cast<CallBase>(&I); CB && eligible(*CB)) calls.push_back(CB);
+    std::map<Key, Function *> dispatchers;
+    bool changed = false;
+    for (CallBase *CB : calls) {
+      Key K{CB->getFunctionType(), CB->getAttributes().getRawPointer(), CB->getMetadata("kandelo.icall"),
+            calleeOrigin(*CB), CB->use_empty()};
+      auto [It, Inserted] = dispatchers.try_emplace(K, nullptr);
+      if (Inserted) It->second = dispatcher(*CB, std::get<3>(K));
+      if (!It->second) continue;
+      redirect(CB, It->second);
+      changed = true;
+    }
+    if (!changed) return PreservedAnalyses::all();
+    // The backend compiles a module with the union of its functions'
+    // features. Naming the feature everywhere keeps the dispatchers and
+    // their callers inlinable into each other.
+    for (Function &F : M) {
+      if (F.isDeclaration()) continue;
+      StringRef Features = F.getFnAttribute("target-features").getValueAsString();
+      if (("," + Features + ",").str().find(",+gc,") != std::string::npos) continue;
+      F.addFnAttr("target-features", Features.empty() ? "+gc" : (Features + ",+gc").str());
+    }
+    return PreservedAnalyses::none();
+  }
+
+private:
+  static bool eligible(const CallBase &CB) {
+    MDNode *Types = CB.getMetadata("kandelo.icall");
+    if (!Types || Types->getNumOperands() != 1) return false;
+    auto *Id = dyn_cast<MDString>(Types->getOperand(0));
+    if (!Id || !kandeloUnprototypedCalls().count(Id->getString().str())) return false;
+    return (isa<CallInst>(CB) || isa<InvokeInst>(CB)) && !CB.isMustTailCall() && !CB.hasOperandBundles() &&
+           !CB.getFunctionType()->isVarArg() && CB.getCallingConv() == CallingConv::C;
+  }
+
+  // Where the function came from. A parameter number names the caller's
+  // parameter, which means nothing inside the dispatcher.
+  static MDNode *calleeOrigin(const CallBase &CB) {
+    MDNode *Origin = CB.getMetadata("kandelo.origin");
+    if (!Origin || !cast<MDString>(Origin->getOperand(0))->getString().starts_with("arg\t")) return Origin;
+    LLVMContext &Ctx = CB.getContext();
+    return MDNode::get(Ctx, {MDString::get(Ctx, "other\t")});
+  }
+
+  // The Wasm values a parameter or result of type T becomes, as clang's
+  // __builtin_wasm_test_function_pointer_signature describes them.
+  static bool wasmTypes(Type *T, const DataLayout &DL, SmallVectorImpl<Type *> &Out) {
+    LLVMContext &Ctx = T->getContext();
+    if (T->isVoidTy()) return true;
+    if (T->isPointerTy() || T->isFloatTy() || T->isDoubleTy()) Out.push_back(T);
+    else if (T->isFP128Ty()) Out.append(2, Type::getInt64Ty(Ctx));
+    else if (T->isIntegerTy() && T->getIntegerBitWidth() <= 32) Out.push_back(Type::getInt32Ty(Ctx));
+    else if (T->isIntegerTy() && T->getIntegerBitWidth() <= 128)
+      Out.append((T->getIntegerBitWidth() + 63) / 64, Type::getInt64Ty(Ctx));
+    else if (T->isVectorTy() && DL.getTypeSizeInBits(T) == 128) Out.push_back(T);
+    else return false;
+    return true;
+  }
+
+  static std::string valueName(Type *V, const DataLayout &DL) {
+    if (V->isFloatTy()) return "f32";
+    if (V->isDoubleTy()) return "f64";
+    if (V->isVectorTy()) return "v128";
+    return DL.getTypeSizeInBits(V) == 64 ? "i64" : "i32";
+  }
+
+  // Does the function at FP have this type?
+  static Value *hasType(IRBuilder<> &B, Value *FP, FunctionType *T) {
+    const DataLayout &DL = B.GetInsertBlock()->getModule()->getDataLayout();
+    SmallVector<Type *, 8> Types;
+    wasmTypes(T->getReturnType(), DL, Types);
+    // [RUNTIME-WORKAROUND: LLVM-WASM64-REF-TEST-NARROWS-INDEX] The intrinsic
+    // reads the table with an i32 index, which a wasm64 module's table
+    // rejects. Write the same instructions out for wasm64.
+    if (DL.getPointerSizeInBits() == 64) {
+      std::string Text = "local.get $1\n\ttable.get __indirect_function_table\n\tref.test (";
+      size_t Results = Types.size();
+      for (Type *P : T->params()) wasmTypes(P, DL, Types);
+      auto list = [&](size_t From, size_t To) {
+        for (size_t i = From; i < To; ++i) Text += (i == From ? "" : ", ") + valueName(Types[i], DL);
+      };
+      list(Results, Types.size());
+      Text += ") -> (";
+      list(0, Results);
+      Text += ")\n\tlocal.set $0";
+      auto *Asm = InlineAsm::get(FunctionType::get(B.getInt32Ty(), {FP->getType()}, false), Text, "=r,r", false);
+      CallInst *Is = B.CreateCall(Asm, {FP});
+      Is->setDoesNotThrow();
+      return B.CreateICmpNE(Is, B.getInt32(0));
+    }
+    // The intrinsic's convention: results, a token, then parameters.
+    Types.push_back(Type::getTokenTy(B.getContext()));
+    for (Type *P : T->params()) wasmTypes(P, DL, Types);
+    SmallVector<Value *, 8> Args{FP};
+    for (Type *P : Types) Args.push_back(PoisonValue::get(P));
+    Value *Is = B.CreateIntrinsic(Intrinsic::wasm_ref_test_func, {}, Args);
+    return B.CreateICmpNE(Is, B.getInt32(0));
+  }
+
+  // Names the dispatcher by the call's Wasm type: ".ii.l" takes two i32 and
+  // returns i64, ".i.x" ignores its result. WHY: fork analysis joins facts to
+  // functions by name, and the internal functions of two units that share a
+  // name share their facts. Equal names now mean equal bodies.
+  static std::string suffix(const CallBase &CB) {
+    const DataLayout &DL = CB.getModule()->getDataLayout();
+    FunctionType *T = CB.getFunctionType();
+    std::string s = ".";
+    auto add = [&](Type *P) {
+      SmallVector<Type *, 2> Values;
+      wasmTypes(P, DL, Values);
+      for (Type *V : Values) {
+        std::string Name = valueName(V, DL);
+        s += Name == "i64" ? 'l' : Name == "f64" ? 'd' : Name[0];
+      }
+    };
+    for (Type *P : T->params()) add(P);
+    s += ".";
+    if (CB.use_empty()) s += "x";
+    else add(T->getReturnType());
+    return s;
+  }
+
+  static Function *create(const CallBase &CB, const Twine &Name) {
+    FunctionType *T = CB.getFunctionType();
+    SmallVector<Type *, 8> Params(T->params());
+    Params.push_back(CB.getCalledOperand()->getType());
+    // Last, so the call's parameter attributes keep their positions.
+    Function *D = Function::Create(FunctionType::get(T->getReturnType(), Params, false), GlobalValue::InternalLinkage,
+                                   Name, const_cast<Module *>(CB.getModule()));
+    LLVMContext &Ctx = CB.getContext();
+    SmallVector<AttributeSet, 8> ParamAttrs;
+    for (unsigned i = 0; i < T->getNumParams(); ++i) ParamAttrs.push_back(CB.getAttributes().getParamAttrs(i));
+    D->setAttributes(AttributeList::get(Ctx, {}, CB.getAttributes().getRetAttrs(), ParamAttrs));
+    // Compile it as the caller is compiled, without what describes the
+    // caller's own behaviour or its exports.
+    const Function &Caller = *CB.getFunction();
+    for (const char *A : {"target-cpu", "tune-cpu", "target-features", "frame-pointer", "no-trapping-math",
+                          "stack-protector-buffer-size"})
+      if (Caller.hasFnAttribute(A)) D->addFnAttr(Caller.getFnAttribute(A));
+    for (Attribute::AttrKind A : {Attribute::NoRedZone, Attribute::OptimizeForSize, Attribute::MinSize})
+      if (Caller.hasFnAttribute(A)) D->addFnAttr(A);
+    D->setDSOLocal(true);
+    return D;
+  }
+
+  // Call FP as T with the first arguments of D, and return its result if D
+  // returns that type.
+  static void callAs(IRBuilder<> &B, Function *D, const CallBase &CB, MDNode *Origin, FunctionType *T) {
+    SmallVector<Value *, 8> Args;
+    SmallVector<AttributeSet, 8> ParamAttrs;
+    for (unsigned i = 0; i < T->getNumParams(); ++i) {
+      Args.push_back(D->getArg(i));
+      ParamAttrs.push_back(CB.getAttributes().getParamAttrs(i));
+    }
+    bool same = T->getReturnType() == D->getReturnType();
+    CallInst *Call = B.CreateCall(T, D->getArg(D->arg_size() - 1), Args);
+    Call->setAttributes(AttributeList::get(CB.getContext(), CB.getAttributes().getFnAttrs(),
+                                           same ? CB.getAttributes().getRetAttrs() : AttributeSet(), ParamAttrs));
+    Call->setMetadata("kandelo.icall", CB.getMetadata("kandelo.icall"));
+    Call->setMetadata("kandelo.origin", Origin);
+    if (D->getReturnType()->isVoidTy()) B.CreateRetVoid();
+    else B.CreateRet(same ? cast<Value>(Call) : PoisonValue::get(D->getReturnType()));
+  }
+
+  static Function *dispatcher(const CallBase &CB, MDNode *Origin) {
+    FunctionType *T = CB.getFunctionType();
+    LLVMContext &Ctx = CB.getContext();
+    const DataLayout &DL = CB.getModule()->getDataLayout();
+    SmallVector<Type *, 8> Exact;
+    if (!wasmTypes(T->getReturnType(), DL, Exact)) return nullptr;
+    size_t ExactResults = Exact.size();
+    for (Type *P : T->params())
+      if (!wasmTypes(P, DL, Exact)) return nullptr;
+
+    // Shorter prefixes first by length, and for an ignored result every type
+    // a function can return. The hidden parameter for a returned structure
+    // is not an argument of the C call: keep it.
+    bool sret = T->getNumParams() && CB.paramHasAttr(0, Attribute::StructRet);
+    SmallVector<Type *, 6> Results{T->getReturnType()};
+    if (CB.use_empty() && !sret)
+      for (Type *R : std::initializer_list<Type *>{Type::getVoidTy(Ctx), Type::getInt32Ty(Ctx), Type::getInt64Ty(Ctx),
+                                                   Type::getFloatTy(Ctx), Type::getDoubleTy(Ctx)}) {
+        SmallVector<Type *, 2> A, E(Exact.begin(), Exact.begin() + ExactResults);
+        wasmTypes(R, DL, A);
+        for (Type *&X : E)
+          if (X->isPointerTy()) X = DL.getIntPtrType(Ctx);
+        if (A != E) Results.push_back(R);
+      }
+    SmallVector<FunctionType *, 16> Others;
+    for (int n = T->getNumParams(); n >= (sret ? 1 : 0); --n)
+      for (Type *R : Results)
+        if (n != static_cast<int>(T->getNumParams()) || R != T->getReturnType())
+          Others.push_back(FunctionType::get(R, T->params().take_front(n), false));
+    if (Others.empty()) return nullptr;
+
+    // The rare path is a function of its own, so that the common one, a test
+    // and the call, can be inlined.
+    Function *Slow = create(CB, "__kandelo_call_dropping_arguments" + suffix(CB));
+    Slow->addFnAttr(Attribute::Cold);
+    Slow->addFnAttr(Attribute::NoInline);
+    IRBuilder<> B(BasicBlock::Create(Ctx, "entry", Slow));
+    for (FunctionType *O : Others) {
+      BasicBlock *Match = BasicBlock::Create(Ctx, "match", Slow), *Next = BasicBlock::Create(Ctx, "next", Slow);
+      B.CreateCondBr(hasType(B, Slow->getArg(Slow->arg_size() - 1), O), Match, Next);
+      B.SetInsertPoint(Match);
+      callAs(B, Slow, CB, Origin, O);
+      B.SetInsertPoint(Next);
+    }
+    callAs(B, Slow, CB, Origin, T); // no match: trap as any other call does
+
+    Function *Fast = create(CB, "__kandelo_unprototyped_call" + suffix(CB));
+    BasicBlock *Entry = BasicBlock::Create(Ctx, "entry", Fast), *Match = BasicBlock::Create(Ctx, "match", Fast),
+               *Other = BasicBlock::Create(Ctx, "other", Fast);
+    B.SetInsertPoint(Entry);
+    B.CreateCondBr(hasType(B, Fast->getArg(Fast->arg_size() - 1), T), Match, Other,
+                   MDBuilder(Ctx).createLikelyBranchWeights());
+    B.SetInsertPoint(Match);
+    callAs(B, Fast, CB, Origin, T);
+    B.SetInsertPoint(Other);
+    SmallVector<Value *, 8> Args;
+    for (Argument &A : Fast->args()) Args.push_back(&A);
+    CallInst *Rare = B.CreateCall(Slow, Args);
+    Rare->setAttributes(AttributeList::get(Ctx, {}, Slow->getAttributes().getRetAttrs(), paramAttrs(CB)));
+    if (T->getReturnType()->isVoidTy()) B.CreateRetVoid();
+    else B.CreateRet(Rare);
+    return Fast;
+  }
+
+  static SmallVector<AttributeSet, 8> paramAttrs(const CallBase &CB) {
+    SmallVector<AttributeSet, 8> Out;
+    for (unsigned i = 0; i < CB.arg_size(); ++i) Out.push_back(CB.getAttributes().getParamAttrs(i));
+    return Out;
+  }
+
+  static void redirect(CallBase *CB, Function *D) {
+    SmallVector<Value *, 8> Args(CB->args());
+    Args.push_back(CB->getCalledOperand());
+    CallBase *New;
+    if (auto *I = dyn_cast<InvokeInst>(CB))
+      New = InvokeInst::Create(D, I->getNormalDest(), I->getUnwindDest(), Args, "", CB->getIterator());
+    else
+      New = CallInst::Create(D, Args, "", CB->getIterator());
+    New->setAttributes(AttributeList::get(CB->getContext(), CB->getAttributes().getFnAttrs(),
+                                          CB->getAttributes().getRetAttrs(), paramAttrs(*CB)));
+    New->setDebugLoc(CB->getDebugLoc());
+    New->takeName(CB);
+    CB->replaceAllUsesWith(New);
+    CB->eraseFromParent();
   }
 };
 
@@ -977,6 +1270,7 @@ struct EmitPass : PassInfoMixin<EmitPass> {
     kandeloModuleId().clear();
     kandeloClearRecordPathOptions();
     kandeloOtherSanitizers() = true;
+    kandeloUnprototypedCalls().clear();
     // LLVM-sized programs can accumulate more than wasm-ld's 32-bit section
     // limit in these repetitive names/flow records. Preserve every fact in
     // a length-framed zlib chunk; the instrumenter decodes each chunk before
@@ -1020,6 +1314,7 @@ void kandeloRegisterCallTypesPasses(PassBuilder &PB) {
       [](ModulePassManager &MPM, OptimizationLevel) {
         MPM.addPass(MainEnvpPass());
         MPM.addPass(TagPass());
+        MPM.addPass(UnprototypedCallPass()); // reads TagPass's type ids
       });
   PB.registerOptimizerLastEPCallback(
       [](ModulePassManager &MPM, OptimizationLevel, ThinOrFullLTOPhase) { MPM.addPass(EmitPass()); });
@@ -1027,6 +1322,6 @@ void kandeloRegisterCallTypesPasses(PassBuilder &PB) {
 
 #ifndef KANDELO_CALLTYPES_STATIC
 extern "C" LLVM_ATTRIBUTE_WEAK PassPluginLibraryInfo llvmGetPassPluginInfo() {
-  return {LLVM_PLUGIN_API_VERSION, "KandeloCallTypes", "0.3", kandeloRegisterCallTypesPasses};
+  return {LLVM_PLUGIN_API_VERSION, "KandeloCallTypes", "0.4", kandeloRegisterCallTypesPasses};
 }
 #endif

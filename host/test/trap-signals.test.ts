@@ -46,6 +46,8 @@ describe("Wasm trap signal classification", () => {
       "RuntimeError: index out of bounds",
       "RuntimeError: table index is out of bounds",
       "RuntimeError: Out of bounds call_indirect",
+      // WebKit's text for table.get and table.set.
+      "RuntimeError: Out of bounds table access (evaluating 'f(a)')",
     ]) {
       expect(classifyWasmCrashSignal(message), message).toMatchObject({
         category: "bounds",

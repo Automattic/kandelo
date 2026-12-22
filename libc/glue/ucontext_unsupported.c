@@ -1,5 +1,6 @@
 /*
  * Opt-in ucontext stand-ins: sysroot/lib/libkandelo-ucontext-unsupported.a
+ * [SDK-WORKAROUND: ucontext-stand-in] (docs/sdk-workarounds.md)
  *
  * Kandelo does not implement getcontext/setcontext/makecontext/swapcontext
  * (docs/posix-status.md): switching stacks needs a way to save and resume a

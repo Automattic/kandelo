@@ -1361,6 +1361,14 @@ that does not make the call portable. On Wasm, a mismatch in the lowered
 function signature traps with `null function or function signature
 mismatch`. Casting a pointer does not adapt the function it points to.
 
+One mismatch needs no patch. A call through a pointer declared with empty
+parentheses, such as bash's `Function *`, may pass more arguments than the
+function takes: the SDK drops the extra ones. Don't add wrappers for it, and
+don't cast such a call to a prototyped type, which turns the rule off. See
+[`unprototyped-call`](sdk-workarounds.md#unprototyped-call), one of the
+[SDK workarounds](sdk-workarounds.md).
+The casts below name a prototype, so they still need adapting.
+
 GLib and GTK contain callback casts that need explicit adaptation for
 this target. The port carries
 `packages/registry/glib/src/wasm-callback-signatures.patch`, which

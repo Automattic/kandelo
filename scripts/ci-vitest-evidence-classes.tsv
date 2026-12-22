@@ -14,6 +14,7 @@ host/test/audio-integration.test.ts	prepared-product
 host/test/audio-mix.test.ts	prepared-product
 host/test/audio-signal-interruption.test.ts	prepared-product
 host/test/bash-fork-resume.test.ts	prepared-product
+host/test/bash-read-timeout.test.ts	prepared-product
 host/test/benchmark-image-read.test.ts	source-only
 host/test/binary-resolver.test.ts	prepared-product
 host/test/blocked-syscall-signal-death.test.ts	prepared-product
@@ -648,6 +649,7 @@ host/test/transfer-kernel-wait.test.ts	prepared-product
 host/test/trap-signals.test.ts	source-only
 host/test/unix-dgram-cross-process.test.ts	prepared-product
 host/test/unix-listener-exec.test.ts	prepared-product
+host/test/unprototyped-calls.test.ts	prepared-product
 host/test/utf8proc-smoke.test.ts	prepared-product
 host/test/var-log-image-contract.test.ts	prepared-product
 host/test/vfork-lifecycle-guest.test.ts	prepared-product

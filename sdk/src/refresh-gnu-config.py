@@ -1,5 +1,7 @@
 """Add Kandelo recognition to the GNU config scripts in a private source tree.
 
+[SDK-WORKAROUND: gnu-config] (docs/sdk-workarounds.md)
+
 Release archives contain different GNU config versions. Keep each release's
 other canonicalization and detection rules, and apply the same Kandelo cases
 until the bundled copies recognize the platform upstream.
