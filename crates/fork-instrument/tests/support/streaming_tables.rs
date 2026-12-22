@@ -49,6 +49,7 @@ impl Components {
                     mutation_begin: tables.mutation_begin,
                     guard: tables.inline_guard(),
                     tables: tables.markers(),
+                    private: Default::default(),
                     data: roots.data_drop_bits().unwrap(),
                     elements: roots.element_drop_bits().unwrap(),
                 },

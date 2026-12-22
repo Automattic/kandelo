@@ -39,6 +39,11 @@ struct Table {
     baseline_len: u64,
     fingerprint: [u8; 32],
     last_page: u32,
+    /// The instance's own state, such as a suspended continuation's saved
+    /// references: a fork copies it, but it takes no part in the peers'
+    /// shared table state, so changes to it take no writer lock and are not
+    /// published.
+    private: bool,
 }
 pub struct NativeTableState {
     source: [u8; 32],
@@ -57,6 +62,8 @@ pub struct NativeTableState {
     pub restore: u32,
     pub reconcile: u32,
     pub mutation_begin: u32,
+    /// Save and restore the private tables, when there are any.
+    pub private: Option<[u32; 2]>,
     first_marker: u32,
 }
 impl NativeTableState {
@@ -87,9 +94,12 @@ impl NativeTableState {
         );
         let shared = imports.shared;
         let (tables, imported_tables) = catalog::discover(scan, runtime, module, limits)?;
-        let count = u32::try_from(tables.len())?
+        let private = tables.iter().any(|table| table.private);
+        let markers = u32::try_from(tables.len())?
             .checked_mul(2)
-            .and_then(|n| n.checked_add(4))
+            .context("table helper count overflow")?;
+        let count = markers
+            .checked_add(if private { 6 } else { 4 })
             .context("table helper count overflow")?;
         first_function
             .checked_add(count)
@@ -100,6 +110,9 @@ impl NativeTableState {
         let mut functions = vec![first_type; 2];
         functions.extend([first_type + 1; 2]);
         functions.extend(std::iter::repeat_n(marker_type, tables.len() * 2));
+        if private {
+            functions.extend([first_type; 2]);
+        }
         let declarations = FrozenDeclarations::new(
             vec![
                 FuncType::new([ValType::I32], []),
@@ -134,6 +147,7 @@ impl NativeTableState {
             restore: first_function + 1,
             reconcile: first_function + 2,
             mutation_begin: first_function + 3,
+            private: private.then(|| [4, 5].map(|n| first_function + markers + n)),
             first_marker: first_function + 4,
         })
     }
@@ -150,7 +164,19 @@ impl NativeTableState {
         &self.imported_tables
     }
     pub fn synchronized_tables(&self) -> BTreeSet<u32> {
-        self.tables.iter().map(|table| table.source).collect()
+        self.tables
+            .iter()
+            .filter(|table| !table.private)
+            .map(|table| table.source)
+            .collect()
+    }
+    /// Source indices of the tables no peer shares.
+    pub fn private_tables(&self) -> BTreeSet<u32> {
+        self.tables
+            .iter()
+            .filter(|table| table.private)
+            .map(|table| table.source)
+            .collect()
     }
     /// In-place barrier for synchronized-table reads; see `InlineTableGuard`.
     pub fn inline_guard(&self) -> InlineTableGuard {
@@ -183,10 +209,12 @@ impl NativeTableState {
             ordinal < self.declarations.function_count(),
             "unknown table helper"
         );
-        if ordinal < 2 {
-            emit::snapshot(self, ordinal == 1, limit)
-        } else {
-            markers::helper(self, ordinal, limit)
+        match ordinal {
+            0 | 1 => emit::snapshot(self, ordinal == 1, false, limit),
+            _ => match ordinal.checked_sub(4 + 2 * self.tables.len() as u32) {
+                Some(private) => emit::snapshot(self, private == 1, true, limit),
+                None => markers::helper(self, ordinal, limit),
+            },
         }
     }
 }

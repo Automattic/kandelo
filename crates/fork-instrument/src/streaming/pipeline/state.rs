@@ -105,6 +105,7 @@ impl ModuleState {
                 mutation_begin: tables.mutation_begin,
                 guard: tables.inline_guard(),
                 tables: tables.markers(),
+                private: tables.private_tables(),
                 data: roots.data_drop_bits()?,
                 elements: roots.element_drop_bits()?,
             },

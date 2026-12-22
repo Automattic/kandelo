@@ -47,6 +47,10 @@ pub const PREFIX: &str = "__kandelo_local_continuation_";
 /// Added by the pre-pass and consumed (and removed) by the fork pass of the
 /// same invocation. It never appears in an input or an output.
 const ENTER_EXPORT: &str = "enter_v3";
+/// Exports of the tables holding suspended continuations' references. A
+/// suspended continuation belongs to its thread, whose instance allocates the
+/// slots, so these tables are never shared with peers (`tables.rs`).
+pub const REFERENCE_TABLE_EXPORT: &str = "__kandelo_local_continuation_references_";
 /// Reference codecs the pre-pass adds, in `REFERENCE_TYPES` order.
 const CODEC_EXPORTS: [(&str, &str); 4] = [
     ("encode_funcref", "decode_funcref"),
@@ -543,6 +547,11 @@ pub(crate) fn prelower(input: &[u8], limits: Limits) -> Result<Option<MappedArti
                 shared: false,
             },
             None,
+        )?;
+        module.export(
+            &format!("{REFERENCE_TABLE_EXPORT}{class}"),
+            wasm_encoder::ExportKind::Table,
+            table,
         )?;
         let next = module.global(
             GlobalType {

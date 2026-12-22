@@ -26,14 +26,11 @@ const provider = join(repoRoot, "sdk/kandelo/continuation");
 // Absolute path, never a bare `wasm32posix-cc`: a bare name resolves through
 // PATH and can pick up a different worktree's SDK.
 const cc = join(repoRoot, "sdk/bin/wasm32posix-cc");
+const cxx = join(repoRoot, "sdk/bin/wasm32posix-c++");
 const instrument = join(repoRoot, "scripts/run-wasm-fork-instrument.sh");
 const buildArchive = join(provider, "build-archive.sh");
 const temp = mkdtempSync(join(tmpdir(), "kandelo-continuation-"));
 afterAll(() => rmSync(temp, { recursive: true, force: true }));
-
-function compile(args: string[]): void {
-  execFileSync(cc, args, { cwd: repoRoot, stdio: "pipe" });
-}
 
 let providerArchive: string | undefined;
 function buildProgram(name: string, source: string): string {
@@ -49,7 +46,11 @@ function buildProgram(name: string, source: string): string {
   }
   const linked = join(temp, `${name}.linked.wasm`);
   const program = join(temp, `${name}.wasm`);
-  compile(["-O2", "-pthread", `-I${provider}`, source, providerArchive, "-o", linked]);
+  const isCxx = source.endsWith(".cpp");
+  execFileSync(isCxx ? cxx : cc, [
+    ...(isCxx ? ["-nostdlib++", "-fwasm-exceptions"] : []),
+    "-O2", "-pthread", `-I${provider}`, source, providerArchive, "-o", linked,
+  ], { cwd: repoRoot, stdio: "pipe" });
   execFileSync("bash", [instrument, linked, "-o", program], { cwd: repoRoot, stdio: "pipe" });
   return program;
 }
@@ -110,5 +111,22 @@ describe("SDK guest-local continuations", () => {
     });
     expect(result.exitCode, result.stderr).toBe(0);
     expect(result.stdout).toBe("child inner 3 outer 2\nparent inner 3 outer 2\n");
+  }, 300_000);
+
+  it("holds references and an exception across a suspend, also in a forked child", async () => {
+    const program = buildProgram(
+      "references",
+      join(repoRoot, "host/test/fixtures/local-continuation-references.cpp"),
+    );
+    const result = await runCentralizedProgram({
+      programPath: program,
+      argv: ["continuation-references"],
+      useDefaultRootfs: false,
+      timeout: 60_000,
+    });
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(result.stdout).toBe(
+      "child steps 3 cleaned 30 result 3115\nparent steps 3 cleaned 30 result 3115\n",
+    );
   }, 300_000);
 });
