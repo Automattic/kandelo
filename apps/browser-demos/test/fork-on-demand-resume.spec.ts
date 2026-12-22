@@ -3,7 +3,8 @@
  * host/test/fork-on-demand-resume.test.ts, run in both instrumentation
  * modes. Replay is the baseline, so a case that fails there is a fixture
  * problem, not an on-demand one. Also the side-module cases of
- * host/test/fork-on-demand-side-module.test.ts.
+ * host/test/fork-on-demand-side-module.test.ts, and the guest-local
+ * continuation cases of host/test/local-continuation.test.ts.
  */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -17,6 +18,10 @@ import {
   FORK_SIDE_LIBRARY_PATH,
   buildForkSideFixture,
 } from "../../../host/test/support/fork-side-module-fixtures";
+import {
+  CONTINUATION_CASES,
+  buildContinuationProgram,
+} from "../../../host/test/support/local-continuation-fixtures";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
 const ON_DEMAND = FORK_ON_DEMAND_ARGS;
@@ -253,6 +258,24 @@ for (const { mode, args } of modes) {
           );
           expect(result.status, describeRun(result)).toBe(0);
           for (const fragment of contains) expect(result.stdout).toContain(fragment);
+        } finally {
+          fixture.cleanup();
+        }
+      });
+    }
+    for (const { name, source, stdout } of CONTINUATION_CASES) {
+      test(`continuation: ${name}`, async ({ page, baseURL }) => {
+        test.setTimeout(BUILD_TIMEOUT_MS + 60_000);
+        const fixture = buildContinuationProgram(source, args);
+        try {
+          const result = await runInBrowser(
+            page,
+            baseURL,
+            [{ path: "/bin/probe", host: fixture.programPath }],
+            ["probe"],
+          );
+          expect(result.status, describeRun(result)).toBe(0);
+          expect(result.stdout).toBe(stdout);
         } finally {
           fixture.cleanup();
         }

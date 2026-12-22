@@ -1,0 +1,103 @@
+/**
+ * Programs that use the SDK's guest-local continuation provider
+ * (sdk/kandelo/continuation), built as a package builds them: the Rust static
+ * library from its build-archive.sh, linked into a C program through
+ * continuation.h, and lowered by wasm-fork-instrument. Shared by the Node
+ * (host/test/local-continuation.test.ts) and browser
+ * (apps/browser-demos/test/fork-on-demand-resume.spec.ts) suites.
+ *
+ * Every program exercises the dispatcher's stack switch, which the
+ * shadow-stack check bounds by the thread's [__stack_limit, __stack_base]
+ * window.
+ */
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { stampFixtureAbiContract } from "./stamp-abi-contract";
+
+const root = fileURLToPath(new URL("../../../", import.meta.url));
+const provider = join(root, "sdk/kandelo/continuation");
+
+export interface ContinuationCase {
+  readonly name: string;
+  readonly source: string;
+  readonly stdout: string;
+  /** False for vfork, which shared-memory groups do not support. */
+  readonly groupable?: false;
+}
+
+const fixture = (name: string) => join(root, "host/test/fixtures", name);
+
+export const CONTINUATION_CASES: readonly ContinuationCase[] = [
+  {
+    name: "the provider's fixture: pthreads, fork and saved roots",
+    source: join(provider, "test.c"),
+    stdout: "compiled continuations ok\n",
+  },
+  {
+    // The driver keeps it unoptimized only because it carries continuations,
+    // and the instrumenter lowers it without the fork pass, so it resumes by
+    // replay whatever mode is asked for.
+    name: "a program that does not fork, on the continuation's own stack",
+    source: fixture("local-continuation-without-fork.c"),
+    stdout: "enter 1 0 steps 2\n",
+  },
+  {
+    // One instrumentation serves both captures: the fork passes through the
+    // running continuation, and each process can suspend it again.
+    name: "a fork inside a running continuation; both processes resume it",
+    source: fixture("local-continuation-fork-inside.c"),
+    stdout: "child steps 4\nparent steps 4\n",
+  },
+  {
+    name: "a fork inside a nested continuation; both processes suspend and finish both",
+    source: fixture("local-continuation-fork-nested.c"),
+    stdout: "child inner 3 outer 2\nparent inner 3 outer 2\n",
+  },
+  {
+    // The child is a new instance in the parent's memory.
+    name: "a vfork child that resumes a continuation the parent goes on resuming",
+    source: fixture("local-continuation-vfork.c"),
+    stdout: "steps 123123123\nvfork inside ok\n",
+    groupable: false,
+  },
+  {
+    name: "references and an exception held across a suspend, also in a forked child",
+    source: fixture("local-continuation-references.cpp"),
+    stdout: "child steps 3 cleaned 30 result 3115\nparent steps 3 cleaned 30 result 3115\n",
+  },
+];
+
+/** Builds `source` with the given extra wasm-fork-instrument arguments. */
+export function buildContinuationProgram(source: string, instrumentArgs: readonly string[]) {
+  const base = join(root, "target/host-fs-test-scratch");
+  mkdirSync(base, { recursive: true });
+  const scratch = mkdtempSync(join(base, "continuation-"));
+  const cleanup = () => rmSync(scratch, { recursive: true, force: true });
+  const archive = join(scratch, "libkandelo-continuation.a");
+  const linked = join(scratch, "probe.linked.wasm");
+  const programPath = join(scratch, "probe.wasm");
+  const run = (command: string, args: string[], env = process.env) =>
+    execFileSync(command, args, { cwd: root, stdio: "pipe", env });
+  try {
+    // Cargo's target directory persists in the checkout for incremental
+    // rebuilds; it holds only Cargo's build products.
+    run("bash", [join(provider, "build-archive.sh"), "--out", archive], {
+      ...process.env,
+      CARGO_TARGET_DIR: join(root, "target/kandelo-continuation"),
+    });
+    // Absolute path, never a bare `wasm32posix-cc`: a bare name resolves
+    // through PATH and can pick up a different worktree's SDK.
+    const cxx = source.endsWith(".cpp");
+    run(join(root, `sdk/bin/wasm32posix-${cxx ? "c++" : "cc"}`), [
+      ...(cxx ? ["-nostdlib++", "-fwasm-exceptions"] : []),
+      "-O2", "-pthread", `-I${provider}`, source, archive, "-o", linked,
+    ]);
+    run("bash", [
+      join(root, "scripts/run-wasm-fork-instrument.sh"), ...instrumentArgs, linked, "-o", programPath,
+    ]);
+    stampFixtureAbiContract(programPath);
+    return { programPath, cleanup };
+  } catch (error) { cleanup(); throw error; }
+}
