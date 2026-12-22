@@ -1246,17 +1246,20 @@ const GO_CHANNEL_FILE: &str = "sdk/go/generated/src/runtime/zchannel_kandelo.go"
 /// copy current.
 fn render_go_channel_constants() -> String {
     use shared::channel;
+    use shared::channel_record::{self as record, RecordHeader, SpanDescriptor};
     use shared::program_extensions::syscall_submit_v2 as submit2;
     use std::fmt::Write as _;
+    use std::mem::offset_of;
 
     let args = format!("{} * i64 arguments", channel::ARGS_COUNT);
-    let layout: [(&str, usize, &str); 9] = [
+    let layout: [(&str, usize, &str); 10] = [
         ("chStatus", channel::STATUS_OFFSET, "u32, atomic"),
         ("chNumber", channel::SYSCALL_OFFSET, "u32 syscall number"),
         ("chArgs", channel::ARGS_OFFSET, &args),
         ("chReturn", channel::RETURN_OFFSET, "i64 return value"),
         ("chErrno", channel::ERRNO_OFFSET, "i32 errno value"),
         ("chFlags", channel::REQUEST_FLAGS_OFFSET, "u32 request flags"),
+        ("chData", channel::DATA_OFFSET, "start of the data area, where a record goes"),
         ("chSigSignum", channel::SIG_SIGNUM, "u32 pending signal, or the terminal retirement marker"),
         ("chSigHandler", channel::SIG_HANDLER, "u32 handler for the delivered signal"),
         ("chSigOldMask", channel::SIG_OLD_MASK, "u64 signal mask to restore after the handler"),
@@ -1288,6 +1291,44 @@ fn render_go_channel_constants() -> String {
     let name_width = layout.iter().map(|row| row.0.len()).max().unwrap_or(0);
     let value_width = layout.iter().map(|row| row.1.to_string().len()).max().unwrap_or(0);
     for (name, value, comment) in layout {
+        writeln!(out, "\t{name:<name_width$} = {value:<value_width$} // {comment}").unwrap();
+    }
+    writeln!(
+        out,
+        ")\n\n// Request flag (chFlags): the data area holds a record.\nconst chFlagRecord = {:#x}",
+        channel::REQUEST_FLAG_OPAQUE_RECORD
+    )
+    .unwrap();
+    out.push_str(
+        "\n// A record's layout, as offsets from chData\n\
+         // (crates/shared/src/channel_record.rs in the Kandelo repository). Span\n\
+         // descriptors follow the header; their payload offsets also count from\n\
+         // chData.\nconst (\n",
+    );
+    let magic = format!("{:#x}", record::RECORD_MAGIC);
+    let number = |value: usize| value.to_string();
+    let rows = [
+        ("recordMagic", magic, "at recordMagicAt"),
+        ("recordABI", number(record::RECORD_ABI.into()), "at recordABIAt"),
+        ("recordMagicAt", number(offset_of!(RecordHeader, magic)), "u32"),
+        ("recordABIAt", number(offset_of!(RecordHeader, record_abi)), "u16"),
+        ("recordSyscallAt", number(offset_of!(RecordHeader, syscall)), "u16 syscall number, as in chNumber"),
+        ("recordSpansAt", number(offset_of!(RecordHeader, span_count)), "u16 span descriptor count"),
+        ("recordFlagsAt", number(offset_of!(RecordHeader, flags)), "u16, zero"),
+        ("recordLenAt", number(record::RECORD_LEN_OFFSET), "u32 bytes of header, descriptors and payloads"),
+        ("recordArgsAt", number(offset_of!(RecordHeader, scalar_args)), "6 * i64 arguments, as in chArgs"),
+        ("recordHeader", number(record::RECORD_HEADER_BYTES), "header bytes"),
+        ("spanKindAt", number(offset_of!(SpanDescriptor, kind)), "u8"),
+        ("spanArgAt", number(offset_of!(SpanDescriptor, arg_index)), "u8 index of the argument the span replaces"),
+        ("spanPadAt", number(offset_of!(SpanDescriptor, _pad)), "u16, zero"),
+        ("spanOffsetAt", number(offset_of!(SpanDescriptor, offset)), "u32 payload offset"),
+        ("spanLenAt", number(offset_of!(SpanDescriptor, len)), "u32 payload bytes"),
+        ("spanDescriptor", number(record::SPAN_DESCRIPTOR_BYTES), "descriptor bytes"),
+        ("spanKindOut", number(record::SPAN_KIND_OUT_PTR.into()), "the kernel writes the payload"),
+    ];
+    let name_width = rows.iter().map(|row| row.0.len()).max().unwrap_or(0);
+    let value_width = rows.iter().map(|row| row.1.len()).max().unwrap_or(0);
+    for (name, value, comment) in rows {
         writeln!(out, "\t{name:<name_width$} = {value:<value_width$} // {comment}").unwrap();
     }
     out.push_str(")\n\n// Syscall channel status values (ChannelStatus).\nconst (\n");

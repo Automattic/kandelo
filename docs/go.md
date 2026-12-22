@@ -233,6 +233,9 @@ call-free loop at `1`. The Node test also runs the probe on a `direct-entry`
 kernel and checks that its eligible syscalls ran in its own Workers: the Go
 runtime submits system calls through `kandelo.syscall-submit.v2`, as libc
 does (see [program extensions](program-extensions.md#syscall-submit-version-2)).
+Those calls include the runtime's clock readings and `fstat`, which it sends
+in the [record form](in-thread-kernel.md#which-calls-run-in-the-process-worker)
+libc uses, and its short waits (`usleep`), which are `nanosleep` calls.
 From the repository root in the SDK shell, prepare the browser products
 and run the same executable on all four hosts:
 

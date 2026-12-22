@@ -17,9 +17,37 @@ const (
 	chReturn     = 56    // i64 return value
 	chErrno      = 64    // i32 errno value
 	chFlags      = 68    // u32 request flags
+	chData       = 72    // start of the data area, where a record goes
 	chSigSignum  = 65552 // u32 pending signal, or the terminal retirement marker
 	chSigHandler = 65556 // u32 handler for the delivered signal
 	chSigOldMask = 65572 // u64 signal mask to restore after the handler
+)
+
+// Request flag (chFlags): the data area holds a record.
+const chFlagRecord = 0x8
+
+// A record's layout, as offsets from chData
+// (crates/shared/src/channel_record.rs in the Kandelo repository). Span
+// descriptors follow the header; their payload offsets also count from
+// chData.
+const (
+	recordMagic     = 0x3152434b // at recordMagicAt
+	recordABI       = 1          // at recordABIAt
+	recordMagicAt   = 0          // u32
+	recordABIAt     = 4          // u16
+	recordSyscallAt = 6          // u16 syscall number, as in chNumber
+	recordSpansAt   = 8          // u16 span descriptor count
+	recordFlagsAt   = 10         // u16, zero
+	recordLenAt     = 12         // u32 bytes of header, descriptors and payloads
+	recordArgsAt    = 16         // 6 * i64 arguments, as in chArgs
+	recordHeader    = 64         // header bytes
+	spanKindAt      = 0          // u8
+	spanArgAt       = 1          // u8 index of the argument the span replaces
+	spanPadAt       = 2          // u16, zero
+	spanOffsetAt    = 4          // u32 payload offset
+	spanLenAt       = 8          // u32 payload bytes
+	spanDescriptor  = 12         // descriptor bytes
+	spanKindOut     = 2          // the kernel writes the payload
 )
 
 // Syscall channel status values (ChannelStatus).
