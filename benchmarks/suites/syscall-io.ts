@@ -14,6 +14,7 @@
  *   poll_timeout_us_per_op / select_timeout_us_per_op — A timed wait that
  *                      runs to expiry, including the timeout itself
  *   unix_*           — Transfers and round trips on Unix stream sockets
+ *   eventfd_*        — Writes, reads and round trips on eventfd counters
  *   nanosleep_100us_us / nanosleep_1ms_us — How long such a sleep takes
  *   lock_first_use_us — A process's first lock calls, one of each kind,
  *                      which include compiling the kernel's lock path

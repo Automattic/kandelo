@@ -201,12 +201,17 @@ pub fn push_epoll_ready() {
     append_coalesced(wakeup_event_wire::IDX_FENCE_READY, WAKE_READABLE);
 }
 
-/// An eventfd's counter changed in a way a blocked reader or writer can
-/// observe. Like a timer expiry it has no pipe token, so it is the same
-/// untargeted record: hosts apply their broad retry. It is raised inside the
-/// syscall that changed the counter, so that syscall's own completion drains
-/// it.
-pub fn push_eventfd_changed() {
+/// The counter of eventfd backing `idx` changed in a way a blocked reader or
+/// writer can observe. Like a timer expiry it has no pipe token, so it is the
+/// same untargeted record: hosts apply their broad retry. It is raised inside
+/// the syscall that changed the counter, so that syscall's own completion
+/// drains it. Threads asleep on this eventfd in the in-thread kernel wake
+/// here, as a pipe's do in [`push`].
+pub fn push_eventfd_changed(idx: usize) {
+    #[cfg(feature = "direct-entry")]
+    crate::sleepq::wake_eventfd(idx as u32);
+    #[cfg(not(feature = "direct-entry"))]
+    let _ = idx;
     push_device_readable();
 }
 
