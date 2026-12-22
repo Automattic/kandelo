@@ -20,7 +20,7 @@ export function swiftCompileArgv(source: string, object: string, moduleName: str
     "swift-frontend", "-frontend", "-c", "-primary-file", source, "-o", object,
     "-module-name", moduleName, "-parse-as-library",
     "-target", "wasm32-unknown-kandelo-musl",
-    "-sdk", "/usr/lib/kandelo/wasm32posix/sysroot", "-resource-dir", "/usr/lib/swift",
+    "-sdk", "/usr", "-resource-dir", "/usr/lib/swift",
     "-disable-implicit-concurrency-module-import",
     "-disable-implicit-string-processing-module-import",
     ...targetArgs,

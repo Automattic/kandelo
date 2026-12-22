@@ -33,7 +33,7 @@ TREE="$STAGE/usr"
 mv "$TREE/bin/install-info" "$WORK/install-info.wasm"
 rm -rf "$TREE/share/man" "$TREE/share/info" "$TREE/share/locale"
 python3 "$REPO_ROOT/scripts/rewrite-guest-tool-paths.py" "$TREE" \
-    --map "$WASM_POSIX_SYSROOT=/usr/lib/kandelo/wasm32posix/sysroot" \
+    --map "$WASM_POSIX_SYSROOT=/usr" \
     "$WORK" "$REPO_ROOT" "$SRC"
 bash "$REPO_ROOT/images/vfs/scripts/create-deterministic-zip.sh" "$TREE" "$WORK/texinfo.zip"
 

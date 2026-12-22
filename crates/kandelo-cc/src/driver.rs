@@ -45,9 +45,12 @@ fn sdk_source_prefix_map_flags(toolchain: &Toolchain, arch: WasmArch) -> Vec<Str
         &toolchain.glue_dir,
         &format!("{STABLE_SDK_SOURCE_ROOT}/libc/glue"),
     );
+    // WHY only the headers: they are the sysroot's only sources, and in the
+    // guest the wasm32 sysroot is `/usr`, whose `lib` also holds clang's
+    // resource directory, the glue and other programs' files.
     flags.extend(source_prefix_map_flags(
-        &toolchain.sysroot,
-        &format!("{STABLE_SDK_SOURCE_ROOT}/{sysroot_name}"),
+        &format!("{}/include", toolchain.sysroot),
+        &format!("{STABLE_SDK_SOURCE_ROOT}/{sysroot_name}/include"),
     ));
     flags
 }

@@ -314,7 +314,13 @@ function arrayBuffer(bytes: Uint8Array): ArrayBuffer {
 /** Extract the zip's lib/kandelo/wasm32posix/ tree (sysroot, glue, config.site). */
 function extractSdkData(zip: Uint8Array, destination: string): void {
   for (const entry of parseZipCentralDirectory(zip)) {
-    if (!entry.fileName.startsWith("lib/kandelo/wasm32posix/")) continue;
+    // The sysroot (include, and lib apart from other programs' trees) and
+    // the glue: the archive is mounted at /usr, whose include and lib are
+    // the guest's wasm32 sysroot.
+    const name = entry.fileName;
+    const sysroot = name.startsWith("include/")
+      || (name.startsWith("lib/") && !name.startsWith("lib/llvm/") && !name.startsWith("lib/kandelo/"));
+    if (!sysroot && !name.startsWith("lib/kandelo/wasm32posix/")) continue;
     const path = join(destination, entry.fileName);
     if (entry.isDirectory) {
       mkdirSync(path, { recursive: true });
@@ -357,7 +363,7 @@ describe.skipIf(!available)("SDK equivalence: inside Kandelo and on the build ma
       extractSdkData(sdk!, sdkData);
       const env = {
         ...process.env,
-        WASM_POSIX_SYSROOT: join(sdkData, "lib/kandelo/wasm32posix/sysroot"),
+        WASM_POSIX_SYSROOT: sdkData,
         WASM_POSIX_GLUE_DIR: join(sdkData, "lib/kandelo/wasm32posix/glue"),
       };
       const hostOutputs = new Map<string, string>();
