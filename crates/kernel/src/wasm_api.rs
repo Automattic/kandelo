@@ -1631,6 +1631,7 @@ static GKL_DEPTH: KernelCounter = KernelCounter(core::cell::UnsafeCell::new(0));
 /// it so the host can apply its group-`kill()` follow-up.
 static ORPHANED_GROUP_SIGNALS: KernelCounter = KernelCounter(core::cell::UnsafeCell::new(0));
 
+#[inline(always)]
 fn gkl_acquire() {
     let depth = unsafe { &mut *GKL_DEPTH.0.get() };
     *depth += 1;
@@ -1639,13 +1640,14 @@ fn gkl_acquire() {
     }
 }
 
+#[inline(always)]
 fn gkl_release() {
     if unsafe { *GKL_DEPTH.0.get() } == 1 {
         apply_pending_process_exits();
         // Private metadata drops enqueue already admitted close effects. No
         // process/MM borrow survives this outer-scope boundary or host call.
-        if let Err(error) = runtime_core::private_mapping::drain_releases(&mut WasmHostIO) {
-            panic!("private mapping native close failed: {error:?}");
+        if runtime_core::private_mapping::has_releases() {
+            drain_private_mapping_releases();
         }
     }
     let depth = unsafe { &mut *GKL_DEPTH.0.get() };
@@ -1655,10 +1657,16 @@ fn gkl_release() {
 /// Apply queued Exited transitions to the process table. Runs only inside the
 /// outermost guard, so nested guards in the cleanup it performs cannot
 /// re-enter it.
+#[inline(always)]
 fn apply_pending_process_exits() {
-    if !crate::process_table::has_pending_exits() {
-        return;
+    if crate::process_table::has_pending_exits() {
+        apply_queued_process_exits();
     }
+}
+
+#[cold]
+#[inline(never)]
+fn apply_queued_process_exits() {
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     let mut host = WasmHostIO;
     let application = table.apply_pending_exits(&mut host);
@@ -1667,6 +1675,14 @@ fn apply_pending_process_exits() {
     }
     let signaled = unsafe { &mut *ORPHANED_GROUP_SIGNALS.0.get() };
     *signaled = signaled.saturating_add(application.signaled.len() as u32);
+}
+
+#[cold]
+#[inline(never)]
+fn drain_private_mapping_releases() {
+    if let Err(error) = runtime_core::private_mapping::drain_releases(&mut WasmHostIO) {
+        panic!("private mapping native close failed: {error:?}");
+    }
 }
 
 /// RAII guard retained for direct-export compatibility.
