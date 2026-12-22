@@ -11,6 +11,7 @@
 // WHY JavaScript: Worker management on the JavaScript hosts (Implementation
 // Language Contract).
 
+import { MEMORY_GROUP_PROTOCOL } from "./generated/abi";
 import type { WorkerAdapter, WorkerHandle } from "./worker-adapter";
 import type { DirectKernelPreparation } from "./kernel-worker";
 import type {
@@ -18,6 +19,8 @@ import type {
   SupervisedWorkerDirect,
   SupervisorToKernelMessage,
 } from "./worker-supervisor-protocol";
+
+const GROUPED_LAUNCH = MEMORY_GROUP_PROTOCOL.retirement_control.worker_messages.launch;
 
 /** The kernel Worker's end of its channel to the supervisor. */
 export interface KernelSupervisorPort {
@@ -32,6 +35,15 @@ function supervisedDirect(workerData: unknown): SupervisedWorkerDirect | undefin
   const direct = (workerData as { direct?: { owner?: unknown; lifeLock?: unknown } } | null)?.direct;
   if (typeof direct?.owner !== "number" || typeof direct.lifeLock !== "string") return undefined;
   return { owner: direct.owner, lifeLock: direct.lifeLock };
+}
+
+/**
+ * The identity in a grouped launch's init. A grouped Worker is created with
+ * a memory-free preparation, so this is where its `direct` first appears.
+ */
+function launchedDirect(message: unknown): SupervisedWorkerDirect | undefined {
+  const launch = message as { type?: unknown; init?: unknown } | null;
+  return launch?.type === GROUPED_LAUNCH ? supervisedDirect(launch.init) : undefined;
 }
 
 export class SupervisedWorkerAdapter implements WorkerAdapter {
@@ -140,6 +152,10 @@ export class SupervisedWorkerHandle implements WorkerHandle {
 
   postMessage(message: unknown, transfer: Transferable[] = []): void {
     if (this.#exitCode !== undefined) return;
+    // The supervisor must know which kernel lock owner this Worker is before
+    // it can end the Worker safely or notice that it died holding the lock.
+    const direct = launchedDirect(message);
+    if (direct !== undefined) this.#port.postMessage({ type: "attach", id: this.#id, direct });
     this.#worker.postMessage(message, transfer);
   }
 

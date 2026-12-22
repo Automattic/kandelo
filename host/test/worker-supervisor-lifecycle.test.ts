@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { MEMORY_GROUP_PROTOCOL } from "../src/generated/abi";
 import type { WorkerAdapter, WorkerHandle } from "../src/worker-adapter";
 import { runWorkerSupervisor, type SupervisorPort } from "../src/worker-supervisor";
 import { SupervisedWorkerAdapter } from "../src/supervised-worker-adapter";
@@ -118,6 +119,54 @@ describe("Worker supervisor terminateAfterFence", () => {
     await settle();
     expect(worker.terminated).toBe(1);
     expect(terminated()).toBe(true);
+  });
+});
+
+describe("Worker supervisor grouped attach", () => {
+  // A grouped Worker's in-thread identity arrives in `attach`, on a channel
+  // unordered with the Worker's own messages.
+  function superviseGrouped() {
+    const requested: string[] = [];
+    const locks = {
+      request: async (name: string) => { requested.push(name); },
+    } as unknown as LockManager;
+    const worker = new FakeWorker();
+    let toSupervisor!: (message: KernelToSupervisorMessage) => void;
+    runWorkerSupervisor({ postMessage: () => {}, onMessage: (handler) => { toSupervisor = handler; } },
+      { createWorker: () => worker }, { locks });
+    toSupervisor({ type: "create", id: 7, port: new MessageChannel().port2 });
+    return { worker, requested, attach: () =>
+      toSupervisor({ type: "attach", id: 7, direct: { owner: 9, lifeLock: "life-9" } }) };
+  }
+
+  it("watches the life lock whichever of attach and the Worker's hold comes first", () => {
+    const attachFirst = superviseGrouped();
+    attachFirst.attach();
+    expect(attachFirst.requested).toEqual([]);
+    attachFirst.worker.emit("message", { type: "kandelo_life_lock_held" });
+    expect(attachFirst.requested).toEqual(["life-9"]);
+
+    const holdFirst = superviseGrouped();
+    holdFirst.worker.emit("message", { type: "kandelo_life_lock_held" });
+    expect(holdFirst.requested).toEqual([]);
+    holdFirst.attach();
+    expect(holdFirst.requested).toEqual(["life-9"]);
+  });
+
+  it("sends attach before the grouped launch and for no other message", () => {
+    const sent: KernelToSupervisorMessage[] = [];
+    const adapter = new SupervisedWorkerAdapter({ postMessage: (message) => { sent.push(message); }, onMessage: () => {} });
+    const { prepare, launch } = MEMORY_GROUP_PROTOCOL.retirement_control.worker_messages;
+    const handle = adapter.createWorker({ type: prepare });
+    try {
+      handle.postMessage({ type: "other", init: { direct: { owner: 9, lifeLock: "life-9" } } });
+      handle.postMessage({ type: launch, init: { direct: { owner: 9, lifeLock: "life-9", pid: 3 } } });
+      expect(sent.map((message) => message.type)).toEqual(["create", "attach"]);
+      expect(sent[0]).toMatchObject({ direct: undefined });
+      expect(sent[1]).toEqual({ type: "attach", id: 1, direct: { owner: 9, lifeLock: "life-9" } });
+    } finally {
+      (sent[0] as { port: MessagePort }).port.close();
+    }
   });
 });
 
