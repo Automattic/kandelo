@@ -31,8 +31,10 @@ pub fn build(workspace: &Path, out_dir: &Path) -> PathBuf {
         "-Ctarget-feature=+bulk-memory",
         "-Zunstable-options",
         "-Cpanic=immediate-abort",
-        // Generation speed is what a resuming fork waits on.
-        "-Copt-level=3",
+        // A machine's first fork waits for engines to compile this module as
+        // well as for it to run. "s" resumes that fork as fast as 3 on Node,
+        // Chromium, Firefox and WebKit and is 218 KB smaller; "z" is slower.
+        "-Copt-level=s",
         "-Clink-arg=--no-entry",
         "-Clink-arg=--import-memory",
     ]

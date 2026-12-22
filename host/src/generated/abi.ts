@@ -11,7 +11,7 @@ export const DIRECT_FALLBACK = 1 as const;
 export const DIRECT_EXITED = 2 as const;
 
 /** The syscalls the in-thread kernel entry may run (wasm_posix_shared::direct_entry::SYSCALLS). */
-export const DIRECT_OFFERED_SYSCALLS: readonly number[] = [28, 29, 229, 40, 6, 11, 12, 93, 1, 69, 2, 3, 4, 64, 65, 5, 119, 200, 10, 121];
+export const DIRECT_OFFERED_SYSCALLS: readonly number[] = [28, 29, 229, 40, 6, 11, 12, 93, 1, 69, 2, 3, 4, 64, 65, 5, 119, 200, 10, 121, 37];
 
 /** The syscall submit module's host imports and exports (wasm_posix_shared::syscall_submit). */
 export const SYSCALL_SUBMIT_HOST_MODULE = "kandelo_syscall_submit_host" as const;
