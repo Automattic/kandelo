@@ -279,6 +279,8 @@ pub struct CombinedSource {
     pub codecs: [(u32, u32); 4],
     /// unwind_begin, unwind_end, rewind_begin, rewind_end placeholders.
     pub aliases: [u32; 4],
+    /// `__stack_base`, when the program checks its shadow stack.
+    pub stack_base: Option<u32>,
     /// Provider callbacks run outside a local capture: their call edges do
     /// not extend the suspend closure.
     pub boundaries: BTreeSet<u32>,
@@ -337,6 +339,7 @@ impl CombinedSource {
                 f("rewind_begin")?,
                 f("rewind_end")?,
             ],
+            stack_base: global_export(scan, "__stack_base")?,
             boundaries,
         }))
     }
@@ -810,6 +813,8 @@ pub struct CombinedIndices {
     pub enter_source: u32,
     pub local_rewind_begin: u32,
     pub local_unwind_end: u32,
+    /// `__stack_base`, when the program checks its shadow stack.
+    pub stack_base: Option<u32>,
 }
 
 /// Final indices for both transports, selected by `kind_global`.
@@ -1138,6 +1143,15 @@ pub fn emit_enter_transport(
     output.instruction(&I32Const(1));
     output.instruction(&Return);
     output.instruction(&End);
+    // WHY: the fork capture goes on to frames on another stack, and saving one
+    // can assign its own stack pointer (a frame's scratch region), which the
+    // stack check would refuse against the continuation's window. A zero base
+    // is no window. The controls that began the capture saved the window, and
+    // the ones that rewind it restore it with the other globals.
+    if let Some(stack_base) = combined.stack_base {
+        output.instruction(&I32Const(0));
+        output.instruction(&GlobalSet(stack_base));
+    }
     output.instruction(&LocalGet(exception));
     output.instruction(&ThrowRef);
     output.instruction(&End);

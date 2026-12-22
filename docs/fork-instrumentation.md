@@ -34,7 +34,10 @@ whether the program can fork:
   closures. A capture-kind global, set by the controls that start an unwind
   or rewind, sends saved frames to the host's fork transport or to the
   provider. The call from `dispatch_v2` to `enter_v3` is where a local
-  capture stops; a fork capture continues through it. So `fork()` inside a
+  capture stops; a fork capture continues through it. It sets the
+  shadow-stack window's base to zero, which means no window, because the
+  frames that remain are on another stack; the rewind restores the
+  window. So `fork()` inside a
   running continuation saves the dispatcher like any other frame, and the
   forked child can suspend and resume that continuation again. Because the
   reference tables belong to the fork pass's input, the fork pass captures
