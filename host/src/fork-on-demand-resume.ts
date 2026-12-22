@@ -37,6 +37,7 @@ import {
 import { FORK_RESUME_CONTINUATION_SITES_TABLE } from "./generated/program-extensions";
 import { processDataView, type ProcessMemorySource } from "./process-memory-views";
 import { forkResumeShapeKey, type ForkResumeClientStack } from "./fork-resume-service";
+import { noteProcessMemoryInstance } from "./wasm-instance-retention";
 import { wasmModuleImports } from "./wasm-module-reflection";
 
 /**
@@ -480,6 +481,9 @@ export function prepareOnDemandResume(options: OnDemandResumeOptions): () => unk
   resume[WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT] = new WebAssembly.Global({ value: "i32", mutable: true }, 0);
   resume[WPK_FORK_RESUME_GENERATED_LEAF_IMPORT] = options.leaf as WebAssembly.ImportValue;
   const instance = new WebAssembly.Instance(module, imports);
+  // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN] The bodies
+  // it copies from the program use process memory, which it then imports.
+  noteProcessMemoryInstance(instance);
   const entry = instance.exports[WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT];
   if (typeof entry !== "function") {
     throw new Error(`${label}: generated resume code exports no ${WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT}`);
@@ -529,12 +533,14 @@ export function resolveContinuationSites(options: ContinuationSitesOptions): num
   }
   const base = table.grow(sites.length);
   // The module's element segment fills the new slots.
-  new WebAssembly.Instance(module, {
+  const instance = new WebAssembly.Instance(module, {
     [name]: programImports(program, module, name, label),
     [WPK_FORK_RESUME_GENERATED_RESUME_MODULE]: {
       [WPK_FORK_RESUME_GENERATED_BASE_IMPORT]: new WebAssembly.Global({ value: "i32" }, base),
     },
   });
+  // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN] As above.
+  noteProcessMemoryInstance(instance);
   return base;
 }
 
