@@ -4270,7 +4270,8 @@ the code that resumes each saved stack
 The module interface is `WPK_FORK_RESUME_MODULE_*` in
 `crates/program-abi/src/lib.rs`; generator interface 4 takes the stack's
 programs as a list, so two instances of one program on a stack stay
-distinct. The kernel embeds the generator, so a host built for another
+distinct, and version 5 also generates the call sites of guest-local
+continuations (`WPK_FORK_RESUME_MODULE_EXPORT_GENERATE_SITES`). The kernel embeds the generator, so a host built for another
 interface fails its first on-demand resume at the generator's version check.
 The capability bit stays outside `WPK_FORK_CAP_KNOWN_MASK` and the program
 digest, so programs keep ABI 56. Rebuild the kernel and host together.

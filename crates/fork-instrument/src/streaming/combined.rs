@@ -22,10 +22,10 @@
 //!   while re-throwing a fork capture. Transports are re-entered on every
 //!   rewind, so the stop point exists again in a forked child.
 //! * The pre-pass also adds the typed tables that hold references saved by a
-//!   suspended continuation, with their codecs, as ordinary module state. The
-//!   fork pass then captures and restores them like any source table, so a
-//!   forked child can resume a continuation that was suspended holding a
-//!   reference.
+//!   suspended continuation, with their codecs, as module state. The fork
+//!   pass captures and restores them, so a forked child can resume a
+//!   continuation that was suspended holding a reference, but keeps them out
+//!   of the table state the process's threads share.
 //!
 //! See docs/fork-instrumentation.md ("Guest-local continuations").
 use super::*;

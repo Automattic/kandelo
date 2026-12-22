@@ -250,7 +250,7 @@ the child after it has posted its readiness and passed the commit gate
 | Fork from a pthread | child entered through `wpk_fork_resume_thread` | the thread start function is frame 0; the host treats its return as today |
 | Borrowed vfork | child replays the parent's nodes without consuming them | continuations only read payloads, so the child resumes from the parent's frames and the parent resumes later from the same frames |
 | dlopened side module | each module is an activation; the journal orders frames; resume tables are mirrored in every module | each module ships its own resume map; one generated module spans modules, importing each instance's functions and the exact globals, GOT entries, memory and table that instance was given. The child still recreates side modules at their original bases first. Cached continuations are keyed by module and dropped at `dlclose` |
-| Local continuations (Ruby and D fibers) | in-body replay inside the instance, no host | the enter transport calls a host import that instantiates the module for the record's frames (cache hit after the first switch) and returns its entry, then `call_ref`s it from Wasm, so no JavaScript frame sits on the fiber's stack |
+| Local continuations (Ruby and D fibers) | in-body replay inside the instance, no host | one generated function per saved call site, not per stack, in a table the program owns. The provider writes each frame's slot into its node and the functions call each other through the table, so only a new site calls the host and no JavaScript frame sits on the fiber's stack |
 
 ### Side modules
 

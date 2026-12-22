@@ -2179,8 +2179,26 @@ source code, so generated code in a grouped process addresses memory through
 the group's translation without either the generator or the host knowing
 about groups (`crates/shared-memory-instrument/src/resume.rs`). An
 on-demand side module's translation (`--side-module`) carries its map the
-same way. On-demand mode does not yet support the SDK's guest-local continuations or legacy
-exception handling on the fork path.
+same way. On-demand mode does not support legacy exception handling on the
+fork path.
+
+[Guest-local continuations](../sdk/kandelo/continuation) of a program that
+can fork resume on demand too. The unit is one saved call site, not one
+stack: each (activation, call) pair gets one generated function in the
+table `__kandelo_continuation_sites`, which the program owns. The function
+restores its frame from the node at a cursor, moves the cursor inward, and
+calls the next frame's function through the table, or
+`kandelo_continuation_suspend` when no frame remains. Before a resume the
+provider writes each frame's table slot into its node. It maps the sites it
+has seen to their slots, and asks the host only for new ones
+(`__kandelo_continuation_sites_v1`), so once its sites are known a switch
+runs no host code, and engines optimize a site's function across every
+stack it appears in. The map is in memory, but its address is in a wasm
+global: it describes one instance's table. A forked child, a vfork child
+and a new pthread are new instances with an empty table, so each starts its
+own map, and a vfork child leaves the one in its parent's memory alone. A
+program that uses continuations but cannot fork keeps the local-only
+lowering, with its replay code, in either mode.
 
 When frame storage runs out mid-capture, the fork fails with `ENOMEM` and
 the process keeps running, as in replay mode, but without replaying. The

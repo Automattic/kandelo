@@ -1147,6 +1147,7 @@ into the node instead of 24.
 | `__kandelo_fork_frame_reserve_v1` | `(size: pointer) -> pointer` | Reserve a frame payload of the given size in the current fork capture; 0 means frame storage is exhausted. Bit 0 set means the payload took the room the host keeps for the last frame, and the frame must resume in place |
 | `__kandelo_fork_frame_commit_v1` | `(payload: pointer) -> ()` | Commit the frame reserved at the payload address |
 | `__kandelo_fork_resume_in_place_v1` | `() -> ()` | After committing a frame whose reservation had bit 0 set, or a fork sink's frame: end the capture (as a failed fork when storage ran out, by forking at a sink) and store the entry of the continuation that resumes the committed frames, this one outermost, in slot 0 of `__kandelo_fork_resume_in_place` |
+| `__kandelo_continuation_sites_v1` | `(sites: pointer, count: i32) -> i32` | Only in a program that links the SDK's guest-local continuations. `sites` holds `count` pairs of little-endian u32, the activation and call ordinals of saved frames. Append one resume function per pair, in order, to the table `__kandelo_continuation_sites` and return the first slot |
 
 The reserve and commit functions mean what `env.__wpk_fork_frame_reserve`
 and `env.__wpk_fork_frame_commit` mean for a replay program, except for
@@ -1178,6 +1179,8 @@ A module importing this interface must also:
   refuses a program whose header and map disagree;
 - export one 32-bit funcref table, `__wpk_fork_resume_functions`, holding
   every function the generated code may call;
+- export a growable 32-bit funcref table named `__kandelo_continuation_sites`
+  with at least one slot, if it imports `__kandelo_continuation_sites_v1`;
 - have one process memory, memory32 or memory64.
 
 It must not import `env.__wpk_fork_frame_reserve`, `commit`, `next` or

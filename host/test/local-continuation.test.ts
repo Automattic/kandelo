@@ -4,7 +4,9 @@
  * them in apps/browser-demos/test/fork-on-demand-resume.spec.ts.
  *
  * Each is instrumented both ways a fork-capable program can resume: by
- * replaying its own code, and by code generated on demand.
+ * replaying its own code, and by code generated on demand. In a memory group
+ * the program runs as its shared-memory translation, whose resume map and
+ * continuation sites the translator rewrites.
  */
 import { describe, expect, it } from "vitest";
 import { runCentralizedProgram } from "./centralized-test-helper";
@@ -17,13 +19,19 @@ const modes = [
 ] as const;
 
 describe.each(modes)("SDK guest-local continuations, $mode resume", ({ args }) => {
-  it.each(CONTINUATION_CASES)("runs $name", async ({ source, stdout }) => {
+  it.each(
+    CONTINUATION_CASES.flatMap((fixture) => [
+      { ...fixture, grouped: false },
+      { ...fixture, name: `${fixture.name}, in a memory group`, grouped: true },
+    ].filter(({ grouped }) => !grouped || fixture.groupable !== false)),
+  )("runs $name", async ({ source, stdout, grouped }) => {
     const program = buildContinuationProgram(source, args);
     try {
       const result = await runCentralizedProgram({
         programPath: program.programPath,
         argv: ["continuation"],
         useDefaultRootfs: false,
+        grouped,
         timeout: 60_000,
       });
       expect(result.exitCode, result.stderr).toBe(0);

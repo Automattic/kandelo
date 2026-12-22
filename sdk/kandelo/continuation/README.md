@@ -24,10 +24,16 @@ wasm32posix-cc -O2 -pthread -Isdk/kandelo/continuation program.c \
 scripts/run-wasm-fork-instrument.sh program.linked.wasm -o program.wasm
 ```
 
+With `--resume on-demand`, a program that can fork carries no code to rebuild
+a suspended stack; the host generates it the first time each saved call site
+resumes ([on-demand resume](../../../docs/fork-instrumentation.md#on-demand-resume-in-development)).
+The same archive serves both.
+
 `test.c` is the C fixture for the public API: nested continuations,
 resumption from another pthread (refused), `fork` inside and around a
 continuation, and saved-root visits. `host/test/local-continuation.test.ts`
-builds and runs it. It stays C because it checks the interface the way C and
+builds and runs it, with programs that fork inside a continuation, that
+resume one in a `vfork` child, and that suspend holding references. It stays C because it checks the interface the way C and
 D consumers use it.
 
 Rust has no attribute for a wasm export name, so the provider sets its
