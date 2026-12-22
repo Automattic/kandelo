@@ -5883,6 +5883,11 @@ pub extern "C" fn kernel_signal_dequeue_has_work(pid: u32, tid: u32) -> u32 {
 /// caller that already knows `tid` is no memory-group task: the in-thread
 /// kernel, whose descriptors exist only for ordinary tasks
 /// (`direct::kernel_direct_self_attach`). The answer is the same either way.
+// Engines compile each Wasm function on its first call, so a separate
+// function here adds a compile to the first syscall that reaches it.
+// Inlined, it compiles with its two callers; the copy in the export is
+// small.
+#[inline(always)]
 pub(crate) fn signal_dequeue_has_work(pid: u32, tid: u32, may_be_grouped: bool) -> u32 {
     // The dequeue this stands in for is a guarded scope, and entering and
     // leaving one applies queued process exits and drains private-mapping

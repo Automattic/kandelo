@@ -8588,6 +8588,11 @@ fn advisory_lock_request(
 /// The record-lock operation an fcntl lock command names: `F_GETLK`,
 /// `F_SETLK` or `F_SETLKW` for either numbering or the `F_OFD_` form, and
 /// any other command unchanged.
+// Engines compile each Wasm function on its first call, so a separate
+// function here adds a compile to the first lock call that reaches it.
+// Inlined, the match compiles with `advisory_lock_request` and
+// `fcntl_lock_reports`.
+#[inline(always)]
 fn fcntl_lock_base_cmd(cmd: u32) -> u32 {
     match cmd {
         5 => F_GETLK,
@@ -8603,6 +8608,10 @@ fn fcntl_lock_base_cmd(cmd: u32) -> u32 {
 /// Whether a successful fcntl lock command reports through its `struct
 /// flock`. Only a get-lock does; a set or unlock leaves the struct as the
 /// program passed it, so its caller need not copy it back.
+// Engines compile each Wasm function on its first call, so a separate
+// function here adds a compile to the first lock call that reaches it.
+// Inlined, the test compiles with `channel_fcntl_lock`.
+#[inline(always)]
 pub fn fcntl_lock_reports(cmd: u32) -> bool {
     fcntl_lock_base_cmd(cmd) == F_GETLK
 }

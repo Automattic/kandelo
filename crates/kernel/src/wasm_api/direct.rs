@@ -788,10 +788,18 @@ fn fd_kind(proc: &Process, fd: i32) -> FdKind {
     fd_ofd(proc, fd).map_or(FdKind::Other, ofd_kind)
 }
 
+// Engines compile each Wasm function on its first call, so a separate
+// function here adds a compile to the first syscall that reaches it.
+// Inlined, the lookup compiles with `fd_kind` and `lock_kind`.
+#[inline(always)]
 fn fd_ofd(proc: &Process, fd: i32) -> Option<&crate::ofd::OpenFileDesc> {
     proc.ofd_table.get(proc.fd_table.get(fd).ok()?.ofd_ref.0)
 }
 
+// Engines compile each Wasm function on its first call, so a separate
+// function here adds a compile to the first syscall that reaches it.
+// Inlined, it compiles with `fd_kind` and `lock_kind`.
+#[inline(always)]
 fn ofd_kind(ofd: &crate::ofd::OpenFileDesc) -> FdKind {
     match ofd.file_type {
         FileType::Pipe if ofd.host_handle < 0 => FdKind::Pipe((-(ofd.host_handle + 1)) as u32),
@@ -833,6 +841,10 @@ fn fstats_here(kind: FdKind) -> bool {
 /// conflicts are all kernel state, so these locks need no host import,
 /// except as `lock_eligible` describes. Device, procfs and synthetic files
 /// keep the channel.
+// Engines compile each Wasm function on its first call, so a separate
+// function here adds a compile to the first lock call that reaches it.
+// Inlined, it compiles with `lock_eligible`.
+#[inline(always)]
 fn lock_kind(proc: &Process, fd: i32) -> Option<FdKind> {
     let ofd = fd_ofd(proc, fd)?;
     let handle = ofd.host_handle;
@@ -866,6 +878,10 @@ fn lock_kind(proc: &Process, fd: i32) -> Option<FdKind> {
 ///
 /// Where `fstat` and `close` both run here, neither applies, and the request
 /// is not read: `call` reads it from the program only when needed.
+// Engines compile each Wasm function on its first call, so a separate
+// function here adds a compile to the first lock call that reaches it.
+// Inlined, it compiles with `eligible`, which every in-thread syscall runs.
+#[inline(always)]
 fn lock_eligible(
     table: &crate::process_table::ProcessTable,
     proc: &Process,

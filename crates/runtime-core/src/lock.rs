@@ -237,6 +237,11 @@ impl AdvisoryLockManager {
     /// `get_blocking_lock` and `set_lock` use it, so a caller that asks the
     /// former first (`syscalls::advisory_lock_would_wait`) gets the answer
     /// the latter gives.
+    // Engines compile each Wasm function on its first call, so a separate
+    // function here adds a compile to the first lock call that reaches it.
+    // Inlined, the conflict test compiles with `set_lock` and
+    // `get_blocking_lock`.
+    #[inline(always)]
     fn first_conflict(
         &self,
         (start, end): (usize, usize),
