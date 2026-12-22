@@ -100,10 +100,12 @@ back: the channel path answers it with the exec retirement marker, which ends
 the thread. Each descriptor records the image (`exec_generation`) its thread
 belongs to.
 
-Every call also requires that the process is running (not stopped), is not
-part of a shared-memory group, and has no `MAP_SHARED` mapping, and that no
-file has a shared file-backed mapping anywhere in the machine. Those need host
-steps that only the kernel Worker performs. Rootfs file contents fall back
+Every call also requires that the process is running (not stopped) and has
+no `MAP_SHARED` mapping, and that no file has a shared file-backed mapping
+anywhere in the machine. Those need host steps that only the kernel Worker
+performs, as does every call of a thread in a shared-memory group. Such a
+thread gets no descriptor: membership is fixed for a thread's image, so the
+kernel decides it once, when it creates the descriptor. Rootfs file contents fall back
 because the image reader (`host_image_read`) lives in the kernel Worker.
 
 `fork`, `vfork`, `exec`, `clone` and `posix_spawn` always use the channel.

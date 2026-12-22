@@ -5876,15 +5876,26 @@ pub extern "C" fn kernel_signal_suppress_restart(pid: u32, tid: u32) -> i32 {
 /// lease and scoped export call cost far more than the Rust check.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_signal_dequeue_has_work(pid: u32, tid: u32) -> u32 {
+    signal_dequeue_has_work(pid, tid, true)
+}
+
+/// [`kernel_signal_dequeue_has_work`]. `may_be_grouped` is false only for a
+/// caller that already knows `tid` is no memory-group task: the in-thread
+/// kernel, whose descriptors exist only for ordinary tasks
+/// (`direct::kernel_direct_self_attach`). The answer is the same either way.
+pub(crate) fn signal_dequeue_has_work(pid: u32, tid: u32, may_be_grouped: bool) -> u32 {
     // The dequeue this stands in for is a guarded scope, and entering and
     // leaving one applies queued process exits and drains private-mapping
     // releases. Keep that boundary here so skipping the dequeue does not
     // also delay that work to some later export.
     let _gkl = GklGuard::acquire();
     let table = unsafe { &*PROCESS_TABLE.0.get() };
-    if pid == crate::process_table::SYNTHETIC_INIT_PID
-        || !matches!(table.memory_group_task(pid, tid), Ok(None))
-    {
+    let ordinary = if may_be_grouped {
+        matches!(table.memory_group_task(pid, tid), Ok(None))
+    } else {
+        table.validate_task(pid, tid).is_ok()
+    };
+    if pid == crate::process_table::SYNTHETIC_INIT_PID || !ordinary {
         return 1;
     }
     match table.get(pid) {

@@ -397,6 +397,15 @@ pub extern "C" fn kernel_direct_self_attach(
     let desc = (|| {
         let table = unsafe { &*PROCESS_TABLE.0.get() };
         table.validate_task(pid, tid).ok()?;
+        // A memory-group task's calls need the kernel Worker's host steps,
+        // so it gets no descriptor and keeps the channel. Membership is
+        // fixed for a task's image: a task joins a group only when it is
+        // prepared (root, fork, exec replacement, pthread), before it runs,
+        // and an exec replacement is a new image, which `eligible` refuses.
+        // So `eligible` need not ask again on every call.
+        if table.memory_group_task(pid, tid).ok()?.is_some() {
+            return None;
+        }
         let image = table.exec_generation(pid).ok()?;
         if !ensure_shared_stack() {
             return None;
@@ -895,7 +904,7 @@ fn read_flock(pid: u32, pointer_width: u8, raw: i64) -> Option<wasm_posix_shared
 
 /// Per-call eligibility, checked with the lock held and before dispatch.
 /// Returns the transport the dispatch uses (`GUEST_IO` for read/write).
-fn eligible(nr: u32, args: &[i64; 6], pid: u32, tid: u32, image: u64) -> Option<bool> {
+fn eligible(nr: u32, args: &[i64; 6], pid: u32, image: u64) -> Option<bool> {
     let table = unsafe { &*PROCESS_TABLE.0.get() };
     // A thread of an image exec replaced runs nothing here: the channel path
     // answers it with the exec retirement marker, which ends the thread.
@@ -906,9 +915,8 @@ fn eligible(nr: u32, args: &[i64; 6], pid: u32, tid: u32, image: u64) -> Option<
     if proc.state != crate::process::ProcessState::Running {
         return None;
     }
-    if table.memory_group_task(pid, tid).ok().flatten().is_some() {
-        return None;
-    }
+    // Not a memory-group task: its descriptor exists
+    // (`kernel_direct_self_attach`).
     // Shared mappings need the host's coherence step at every syscall
     // boundary, and a file another process maps needs the descriptor fence,
     // which reads other processes' memory.
@@ -1264,7 +1272,7 @@ fn locked_step(s: &mut LockedStep) {
     let (pid, tid, nr) = (t.pid.get(), t.tid.get(), s.nr);
     if s.first {
         s.first = false;
-        match eligible(nr, &s.args, pid, tid, t.image.get()) {
+        match eligible(nr, &s.args, pid, t.image.get()) {
             Some(guest_io) => {
                 s.guest_io = guest_io;
                 // Noted once it will run here, as the kernel Worker notes a
@@ -1293,7 +1301,7 @@ fn locked_step(s: &mut LockedStep) {
             s.release_token();
             return finish(s, -1, Errno::EINTR as u32);
         }
-        if eligible(nr, &s.args, pid, tid, t.image.get()).is_none() {
+        if eligible(nr, &s.args, pid, t.image.get()).is_none() {
             // The process stopped, or acquired a shared mapping, while
             // asleep. Nothing was transferred, so the channel path can take
             // the call over.
@@ -1414,7 +1422,7 @@ fn park_woke(s: &mut LockedStep) {
     }
     let interrupted = signal_pending(t)
         || (s.cancel_wake && t.cancel_requested.swap(0, Ordering::Relaxed) != 0);
-    if interrupted || eligible(s.nr, &s.args, t.pid.get(), t.tid.get(), t.image.get()).is_none() {
+    if interrupted || eligible(s.nr, &s.args, t.pid.get(), t.image.get()).is_none() {
         // A parked lock request pins its descriptor until it ends. Ending it
         // here (no result was decided) releases the pin, as a completion
         // does, before the call returns or the channel starts it again.
@@ -1581,7 +1589,8 @@ fn shared_stack_used() -> usize {
 }
 
 fn signal_pending(t: &DirectThread) -> bool {
-    kernel_signal_dequeue_has_work(t.pid.get(), t.tid.get()) > 0
+    // This thread is no memory-group task (`kernel_direct_self_attach`).
+    super::signal_dequeue_has_work(t.pid.get(), t.tid.get(), false) > 0
 }
 
 fn ring_doorbell() {
