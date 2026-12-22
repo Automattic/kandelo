@@ -20,43 +20,42 @@ The tool also lowers guest-local continuations when a linked input carries
 private `__kandelo_local_continuation_*` exports. Those exports identify
 the dispatcher, suspend function, and guest-owned frame providers. The tool
 consumes the exports, lowers suspension up to the dispatcher, and restores
-the selected linear stack pointer on resume. How it lowers depends on
-whether the program can fork:
+the selected linear stack pointer on resume.
 
-- A main program that imports the fork entry (`kernel.kernel_fork`) and
-  links the SDK provider is instrumented once, for fork and continuations
-  together. A pre-pass rewrites the provider's trapping placeholders into
-  ordinary code: `dispatch_v2` becomes the stack switch described below and
-  calls a private `enter_v3(record, entry, argument, resume)` that runs the
-  entry, and the typed tables that hold references saved by a suspended
-  continuation are added, with their codecs, as module tables and globals.
-  The fork pass then instruments the union of the fork and suspend
-  closures. A capture-kind global, set by the controls that start an unwind
-  or rewind, sends saved frames to the host's fork transport or to the
-  provider. The call from `dispatch_v2` to `enter_v3` is where a local
-  capture stops; a fork capture continues through it. It sets the
-  shadow-stack window's base to zero, which means no window, because the
-  frames that remain are on another stack; the rewind restores the
-  window. So `fork()` inside a
-  running continuation saves the dispatcher like any other frame, and the
-  forked child can suspend and resume that continuation again. Fork copies
-  the reference tables, so a child can resume a continuation that was
-  suspended holding a reference. Those tables are private to their
-  instance: unlike the program's own tables, a change to one is not
-  published to the process's other threads, whose instances allocate their
-  own slots. When a fork sink (see
-  [Fork sinks](#fork-sinks-and-compiler-facts)) lies on a continuation's
-  stack, the fork closure is not pruned to sinks, because a continuation
-  running there can still suspend to a dispatcher above the sink.
-- Any other module keeps the local-only lowering and then passes the result
-  to the ordinary fork analysis. This covers a program that cannot fork
-  (the fork pass copies it unchanged, so each function is still
-  instrumented once and it carries no fork runtime), a side module, and the
-  raw link protocol, whose hand-written `dispatch` catches the capture's
-  exception tag itself and so cannot let a fork capture pass through.
+A program is instrumented once, for fork and continuations together. A
+pre-pass rewrites the provider's trapping placeholders into ordinary code:
+`dispatch_v2` becomes the stack switch described below and calls a private
+`enter_v3(record, entry, argument, resume)` that runs the entry, and the
+typed tables that hold references saved by a suspended continuation are
+added, with their codecs, as module tables and globals. The fork pass then
+instruments the union of the fork and suspend closures. A capture-kind
+global, set by the controls that start an unwind or rewind, sends saved
+frames to the host's fork transport or to the provider. The call from
+`dispatch_v2` to `enter_v3` is where a local capture stops; a fork capture
+continues through it. It sets the shadow-stack window's base to zero, which
+means no window, because the frames that remain are on another stack; the
+rewind restores the window. So `fork()` inside a running continuation saves
+the dispatcher like any other frame, and the forked child can suspend and
+resume that continuation again. Fork copies the reference tables, so a child
+can resume a continuation that was suspended holding a reference. Those
+tables are private to their instance: unlike the program's own tables, a
+change to one is not published to the process's other threads, whose
+instances allocate their own slots. When a fork sink (see
+[Fork sinks](#fork-sinks-and-compiler-facts)) lies on a continuation's
+stack, the fork closure is not pruned to sinks, because a continuation
+running there can still suspend to a dispatcher above the sink.
+
+A program that uses continuations but does not import the fork entry
+(`kernel.kernel_fork`) takes the same path with an empty fork closure: only
+its suspend closure is instrumented, and it gets the same exports and module
+state as a program that can fork. The package installer and links inside
+Kandelo instrument it for its continuations alone. A side module that
+carries the provider is refused: each of its instances would need its own
+provider state, and a suspend could cross modules that do not share it. Link
+the provider into the main program only.
 
 Compiler facts and source offsets describe the original input and are
-discarded for either rewrite.
+discarded by the pre-pass.
 
 The wasm32 SDK continuation provider supplies the active record through
 pthread TLS and owns the saved activation payloads in guest memory. The
@@ -2247,8 +2246,7 @@ instance's own table, and no instance can hand a reference to another. A
 vfork child can resume a continuation that holds one, but in either mode
 the provider ends the child with `SIGABRT` when a continuation suspends
 in it holding a reference, and the parent finds that continuation
-finished. A program that uses continuations but cannot fork keeps the
-local-only lowering, with its replay code, in either mode.
+finished.
 
 When frame storage runs out mid-capture, the fork fails with `ENOMEM` and
 the process keeps running, as in replay mode, but without replaying. The

@@ -17,8 +17,8 @@ pub(super) struct ModuleState {
 /// WHY: each pthread Worker has its own copy of a table, and a barrier
 /// brings it up to date before a read could reach a slot another thread
 /// mapped (docs/fork-instrumentation.md, "Fork sinks and compiler facts").
-/// An executable with no resumable function cannot fork, and one that does
-/// not import `kernel.kernel_clone` cannot start a thread. Such a program
+/// An executable with no function on a fork path cannot fork, and one that
+/// does not import `kernel.kernel_clone` cannot start a thread. Such a program
 /// runs on one Worker for its whole life, and the loader writes that
 /// Worker's table directly when it maps a module, so its reads need no
 /// barrier. Each barrier costs an indirect call two helper calls and an
@@ -28,7 +28,7 @@ pub(super) struct ModuleState {
 fn guarded_tables(
     scan: &Scan<'_>,
     side_module: bool,
-    resumable: bool,
+    forks: bool,
     synchronized: BTreeSet<u32>,
 ) -> BTreeSet<u32> {
     let starts_threads = scan
@@ -36,7 +36,7 @@ fn guarded_tables(
         .iter()
         .filter_map(|f| f.import.as_ref())
         .any(|(module, name)| module == "kernel" && name == "kernel_clone");
-    if side_module || resumable || starts_threads {
+    if side_module || forks || starts_threads {
         synchronized
     } else {
         BTreeSet::new()
@@ -54,7 +54,7 @@ impl ModuleState {
         cursor: &mut Cursor,
         limits: PipelineLimits,
         side_module: bool,
-        resumable: bool,
+        forks: bool,
     ) -> Result<Self> {
         let imports = runtime.imports_plan().clone();
         let bootstrap = ModuleBootstrapPlan::discover(scan, limits.bootstrap)?.freeze(
@@ -89,7 +89,7 @@ impl ModuleState {
             limits.tables,
         )?;
         cursor.advance(tables.declarations())?;
-        let guarded = guarded_tables(scan, side_module, resumable, tables.synchronized_tables());
+        let guarded = guarded_tables(scan, side_module, forks, tables.synchronized_tables());
         let rewrites = StateRewrites::discover(
             scan,
             guarded.clone(),

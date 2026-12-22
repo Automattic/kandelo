@@ -2205,6 +2205,9 @@ create a fiber. The guest D compiler is one example:
 - No fiber is used anywhere in LDC's sources.
 - The rewrite took ldc2's code section from 28.8 MB to 53.6 MB, and the
   optimized binary was 49.3 MB instead of 25.2 MB (ldc2 on LLVM 21).
+  That was with the code that rebuilds each stack in the program. The
+  default [on-demand resume](fork-instrumentation.md#on-demand-resume)
+  leaves that code out; ldc2 has not been measured with it.
 - Its larger frames made the DMD frontend overflow WebKit's first-tier Wasm
   stack in the first in-guest DUB compile (exit 139, 2026-11-25). The same
   compiler without the rewrite passed three cold WebKit runs.

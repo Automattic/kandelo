@@ -104,6 +104,22 @@ describe.skipIf(!hasPrerequisites)("dlopen from a main program without fork", ()
     }, 60_000);
   }
 
+  it.each([NO_FORK_DLOPEN_PLAIN, NO_FORK_DLOPEN_INSTRUMENTED])(
+    "continuations on two threads call a side module around a suspend (%s)",
+    async (library) => {
+      const result = await runCentralizedProgram({
+        programPath: fixture.continuationPath,
+        argv: ["no-fork-dlopen-continuation", library],
+        execPrograms: new Map(fixture.libraries),
+        useDefaultRootfs: false,
+        timeout: 30_000,
+      });
+      expect(result.exitCode, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`).toBe(0);
+      expect(result.stdout).toBe("main 42 106\nthread 42 106\n");
+    },
+    60_000,
+  );
+
   // Without the barriers a Worker would call an empty table slot, so the
   // hosts refuse every mapping in an uninstrumented program that can start
   // threads (dylinkRefusesMapping in host/src/dylink.ts), and dlerror() says why.

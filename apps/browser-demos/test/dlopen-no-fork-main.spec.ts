@@ -85,6 +85,14 @@ for (const [mode, library, expected] of [
   });
 }
 
+for (const library of [NO_FORK_DLOPEN_PLAIN, NO_FORK_DLOPEN_INSTRUMENTED]) {
+  test(`continuations on two threads call a side module around a suspend (${library})`, async ({ page }) => {
+    const result = await run(page, fixture!.continuationPath, ["no-fork-dlopen-continuation", library]);
+    expect(result.exitCode, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`).toBe(0);
+    expect(result.stdout).toBe("main 42 106\nthread 42 106\n");
+  });
+}
+
 test("an uninstrumented threaded program refuses to map modules", async ({ page }) => {
   const result = await run(page, fixture!.threadsRawPath, [
     "no-fork-dlopen-threads",

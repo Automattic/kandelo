@@ -1689,18 +1689,20 @@ fn run_compiler_link(
             stamp_abi_contract(&output, abi_contract)?;
             return Ok(0);
         }
-        if is_fork_capable(module)? || has_local_continuations(module)? {
+        let continuations = has_local_continuations(module)?;
+        if is_fork_capable(module)? || continuations {
             if let Some(hashed) = with_code_hash_section(module)? {
                 write_output(&output, &hashed)?;
             }
             stamp_abi_contract(&output, abi_contract)?;
             // The executables the package installer would instrument
             // (scripts/install-local-binary.sh, "applying
-            // wasm-fork-instrument"): fork-capable, linked, not a side
-            // module. Executables that map modules were prepared above. A
-            // link's output is wasm-ld's, so it is never instrumented
-            // already; the instrumenter refuses one that is.
-            let fork_executable = facts.imports_kernel_fork
+            // wasm-fork-instrument"): fork-capable or using guest-local
+            // continuations, linked, not a side module. Executables that map
+            // modules were prepared above. A link's output is wasm-ld's, so
+            // it is never instrumented already; the instrumenter refuses one
+            // that is.
+            let fork_executable = (facts.imports_kernel_fork || continuations)
                 && !facts.is_relocatable
                 && !facts.is_relocatable_object;
             if fork_executable
@@ -1841,8 +1843,9 @@ fn apply_stack_guard(output: &str) -> Result<()> {
     Ok(())
 }
 
-/// Instrument the fork-capable executable at `output` in place, as
-/// `wasm-fork-instrument <output> -o <output>` does with its default options
+/// Instrument the executable at `output`, which can fork or uses guest-local
+/// continuations, in place, as `wasm-fork-instrument <output> -o <output>`
+/// does with its default options
 /// (`fork_instrument::pipeline::prepare_executable`).
 fn prepare_fork_executable(output: &str) -> Result<()> {
     let module =

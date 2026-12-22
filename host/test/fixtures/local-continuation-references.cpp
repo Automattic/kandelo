@@ -13,8 +13,12 @@ extern "C" {
 #include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <sys/wait.h>
 #include <unistd.h>
+#ifdef WITHOUT_FORK
+#include <pthread.h>
+#else
+#include <sys/wait.h>
+#endif
 
 namespace std {
 [[noreturn]] void terminate() noexcept { abort(); }
@@ -67,6 +71,29 @@ static void finish(struct kandelo_continuation *continuation, const char *who) {
   fflush(stdout);
 }
 
+#ifdef WITHOUT_FORK
+static void *run(void *who) {
+  alignas(16) static char stack[65536];
+  cleaned = result = 0;
+  chosen = getpid() > 0 ? add7 : add9;
+  struct kandelo_continuation *continuation =
+      kandelo_continuation_create(stack, stack + sizeof stack, body, 0);
+  if (kandelo_continuation_enter(continuation) != 1) return who;
+  chosen = add9;
+  finish(continuation, static_cast<const char *>(who));
+  return kandelo_continuation_destroy(continuation) == 0 ? 0 : who;
+}
+
+int main() {
+  char main_name[] = "main", thread_name[] = "thread";
+  if (run(main_name)) return 1;
+  pthread_t thread;
+  void *failed;
+  if (pthread_create(&thread, 0, run, thread_name) != 0) return 2;
+  if (pthread_join(thread, &failed) != 0 || failed) return 3;
+  return 0;
+}
+#else
 int main() {
   alignas(16) static char stack[65536];
   chosen = getpid() > 0 ? add7 : add9;
@@ -88,3 +115,4 @@ int main() {
   finish(continuation, "parent");
   return 0;
 }
+#endif

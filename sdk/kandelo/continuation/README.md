@@ -24,9 +24,10 @@ wasm32posix-cc -O2 -pthread -Isdk/kandelo/continuation program.c \
 scripts/run-wasm-fork-instrument.sh program.linked.wasm -o program.wasm
 ```
 
-With `--resume on-demand`, a program that can fork carries no code to rebuild
-a suspended stack; the host generates it the first time each saved call site
-resumes ([on-demand resume](../../../docs/fork-instrumentation.md#on-demand-resume)).
+With `--resume on-demand`, the default, a program carries no code to rebuild
+a suspended stack, whether or not it can fork; the host generates it the
+first time each saved call site resumes
+([on-demand resume](../../../docs/fork-instrumentation.md#on-demand-resume)).
 The same archive serves both.
 
 `test.c` is the C fixture for the public API: nested continuations,

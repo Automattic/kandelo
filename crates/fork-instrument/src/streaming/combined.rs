@@ -1,5 +1,6 @@
-//! Instrument a fork-capable program once for both process fork and the
-//! SDK's guest-local continuations.
+//! Instrument a program once for both process fork and the SDK's guest-local
+//! continuations. A program that cannot fork has an empty fork closure, and
+//! only its suspend closure is instrumented.
 //!
 //! Lowering continuations into a finished module and then fork-instrumenting
 //! that output wraps every function on both paths twice, and the fork pass
@@ -69,82 +70,56 @@ pub const REFERENCE_TYPES: [RefType; 4] = [
 ];
 
 /// Lower guest-local continuations, if the input carries any, before fork
-/// analysis.
+/// analysis. The fork pass then instruments the program once, for fork (if it
+/// has a fork entry) and continuations together.
 ///
-/// A main program that imports the fork entry and links the SDK provider
-/// (`dispatch_v2`) is pre-lowered here and instrumented once by the fork
-/// pass. Every other continuation module keeps the local-only lowering
-/// (`local_continuation::prepare`):
-///
-/// * A program that cannot fork: the fork pass then copies the lowered module
-///   unchanged, so each function is already instrumented once, and the
-///   program carries no fork runtime it cannot use.
-/// * The raw link protocol (a hand-written `dispatch` with its own resume
-///   table and unwind tag): that dispatcher catches the capture's tag itself
-///   and cannot tell a fork capture from a local one.
-/// * A side module: its fork entry and loader wiring use the side-module
-///   transform, which this pass does not model.
+/// WHY a side module is refused: each instance would need its own provider
+/// state and site table, and a suspend could cross modules that do not share
+/// them. No side module links the provider.
 pub(crate) fn lower(
     input: &[u8],
     options: &Options,
     limits: Limits,
 ) -> Result<Option<MappedArtifact>> {
-    let header = Header::read(input, &options.entry_import)?;
-    if !header.links_continuations {
+    let header = Header::read(input)?;
+    if header.link_exports.is_empty() {
         return Ok(None);
     }
-    // The pre-pass adds these. (The raw link protocol supplies its own
-    // codecs under the same names; the SDK provider does not.)
-    let mut reserved = vec![ENTER_EXPORT];
-    if header.sdk_dispatch {
-        reserved.extend(
-            CODEC_EXPORTS
-                .iter()
-                .flat_map(|(encode, decode)| [*encode, *decode]),
-        );
-    }
-    for name in reserved {
+    ensure!(
+        !header.side_module && options.entry_import != "env.fork",
+        "guest-local continuations are not supported in a side module: link \
+         sdk/kandelo/continuation into the main program only"
+    );
+    // The pre-pass adds these; the SDK provider does not export them.
+    for name in [ENTER_EXPORT].into_iter().chain(
+        CODEC_EXPORTS
+            .iter()
+            .flat_map(|(encode, decode)| [*encode, *decode]),
+    ) {
         ensure!(
             !header.link_exports.contains(name),
             "{PREFIX}{name} is reserved for wasm-fork-instrument; an input must not export it"
         );
     }
-    if header.sdk_dispatch && header.fork_entry && !header.side_module {
-        prelower(input, limits)
-    } else {
-        local_continuation::prepare(input, limits)
-    }
+    prelower(input, limits)
 }
 
 /// What the section headers before the code section say about an input.
 struct Header {
-    links_continuations: bool,
     link_exports: BTreeSet<String>,
-    sdk_dispatch: bool,
-    fork_entry: bool,
     side_module: bool,
 }
 
 impl Header {
-    fn read(input: &[u8], entry_import: &str) -> Result<Self> {
-        let entry = entry_import.split_once('.');
+    fn read(input: &[u8]) -> Result<Self> {
         let mut header = Self {
-            links_continuations: false,
             link_exports: BTreeSet::new(),
-            sdk_dispatch: false,
-            fork_entry: false,
             side_module: false,
         };
         for payload in wasmparser::Parser::new(0).parse_all(input) {
             match payload? {
                 wasmparser::Payload::CustomSection(section) if section.name() == "dylink.0" => {
                     header.side_module = true;
-                }
-                wasmparser::Payload::ImportSection(section) => {
-                    for import in section.into_imports() {
-                        let import = import?;
-                        header.fork_entry |= entry == Some((import.module, import.name));
-                    }
                 }
                 wasmparser::Payload::ExportSection(exports) => {
                     for export in exports {
@@ -159,8 +134,6 @@ impl Header {
                 _ => {}
             }
         }
-        header.links_continuations = !header.link_exports.is_empty();
-        header.sdk_dispatch = header.link_exports.contains("dispatch_v2");
         Ok(header)
     }
 }
@@ -251,8 +224,8 @@ const SDK_PROVIDER: &[(&str, &[wasmparser::ValType], &[wasmparser::ValType])] = 
     ]
 };
 
-/// Check every SDK provider link symbol, for either lowering. Returns the
-/// function index of `suffix`.
+/// The function index of SDK provider link symbol `suffix`, once its
+/// signature is checked.
 pub(crate) fn sdk_function(scan: &Scan<'_>, suffix: &str) -> Result<u32> {
     let (_, params, results) = SDK_PROVIDER
         .iter()

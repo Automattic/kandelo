@@ -1,24 +1,26 @@
 ;; The SDK continuation provider's link protocol (sdk/kandelo/continuation),
 ;; written in WAT so a test can hold every reference class across a suspend.
-;; `enter` drives one continuation whose capture record is at 0x40000 and
-;; whose stack is [0x48000, 0x50000). The caller's stack window is
-;; [0x58000, 0x60000). The test hosts use memory below 0x40000.
+;; There are two continuations, and `select` picks the one that `enter`
+;; drives. Continuation n has its capture record at 0x40000 + 32n and its
+;; stack in [0x48000 + 0x8000n, 0x50000 + 0x8000n). The caller's stack window
+;; is [0x58000, 0x60000). The test hosts use memory below 0x40000.
 ;;
-;; A test prepends a `kernel.kernel_fork` import to select the fork-capable
-;; lowering; without it the module cannot fork.
+;; A test prepends a `kernel.kernel_fork` import to make the program able to
+;; fork; without it the module cannot.
 (module
   (type $entry (func (param i32)))
   (type $seven_type (func (param i32) (result i32)))
   (type $pair (struct (field i32) (field i32)))
   (import "h" "object" (func $object (result externref)))
   (import "h" "same" (func $same (param externref)))
-  (tag $thrown (export "thrown") (param i32))
   (import "env" "memory" (memory 8))
+  (tag $thrown (export "thrown") (param i32))
   (global $__stack_pointer (export "sp") (mut i32) (i32.const 0x60000))
   (global (export "__stack_limit") (mut i32) (i32.const 0x58000))
   (global (export "__stack_base") (mut i32) (i32.const 0x60000))
-  (table $functions (export "__indirect_function_table") 2 funcref)
+  (table $functions (export "__indirect_function_table") 3 funcref)
   (elem (table $functions) (i32.const 1) func $body)
+  (elem (table $functions) (i32.const 2) func $interleaved)
   (elem declare func $seven)
 
   ;; FRESH 0, RUNNING 1, CAPTURING 2, SUSPENDED 3, REPLAYING 4, FINISHED 5
@@ -26,8 +28,10 @@
   (global $cursor (mut i32) (i32.const 0))
   (global $pending (mut i32) (i32.const 0))
   ;; Frames and reference vectors come from a bump heap at [0x41000,
-  ;; 0x48000), reset when a replay finishes. Vector addresses are listed
-  ;; from 0x40400.
+  ;; 0x44800) or, for continuation 1, [0x44800, 0x48000), reset when a
+  ;; replay finishes. Vector addresses are listed from 0x40400; only
+  ;; continuation 0 holds references.
+  (global $selected (mut i32) (i32.const 0))
   (global $heap (mut i32) (i32.const 0x41000))
   (global $vectors (mut i32) (i32.const 0))
   (global $tracked (export "tracked") (mut i32) (i32.const 0))
@@ -38,6 +42,23 @@
     global.get $heap
     global.get $heap local.get $bytes i32.add i32.const 15 i32.add i32.const -16 i32.and
     global.set $heap)
+
+  (func $heap_base (result i32)
+    i32.const 0x41000 global.get $selected i32.const 0x3800 i32.mul i32.add)
+  (func $record (result i32)
+    i32.const 0x40000 global.get $selected i32.const 5 i32.shl i32.add)
+
+  ;; Keep the current continuation's provider state at record + 16 and load
+  ;; the other's. A state that was never entered is all zero.
+  (func (export "select") (param $continuation i32)
+    call $record global.get $phase i32.store offset=16
+    call $record global.get $cursor i32.store offset=20
+    call $record global.get $heap i32.store offset=24
+    local.get $continuation global.set $selected
+    call $record i32.load offset=16 global.set $phase
+    call $record i32.load offset=20 global.set $cursor
+    call $record i32.load offset=24 global.set $heap
+    global.get $heap i32.eqz if call $heap_base global.set $heap end)
 
   ;; Placeholders that the instrumenter replaces.
   (func $unwind_begin (export "__kandelo_local_continuation_unwind_begin") (param i32) unreachable)
@@ -94,12 +115,12 @@
           br $each_vector
         end
       end
-      i32.const 0x41000 global.set $heap
+      call $heap_base global.set $heap
       return
     end
     global.get $phase i32.const 1 i32.eq call $require
     i32.const 2 global.set $phase
-    i32.const 0x40000 call $unwind_begin)
+    call $record call $unwind_begin)
 
   ;; Frame node: site slot +0, size +4, previous +8, payload +24.
   (func (export "__kandelo_local_continuation_reserve") (param $size i32) (result i32)
@@ -225,8 +246,36 @@
     i32.const 11 i32.eq call $require
     local.get $exception throw_ref)
 
-  ;; Enter the continuation; `resume` is nonzero after a suspension.
-  (func (export "enter") (param $resume i32) (result i32)
+  ;; Suspends twice, the first time inside a call, on a stack slot of its
+  ;; own. Its result is the argument plus 25, or 26 when that is zero.
+  (global $counter (export "counter") (mut i32) (i32.const 0))
+  (global $result (export "result") (mut i32) (i32.const 0))
+  (func $suspend_and_add (param i32) (result i32)
+    call $suspend
+    local.get 0 i32.const 10 i32.add)
+  (func $child (param i32) (result i32)
+    local.get 0
+    if (result i32) i32.const 3 call $suspend_and_add
+    else i32.const 4 call $suspend_and_add end
+    local.get 0 i32.add)
+  (func $interleaved (type $entry)
+    (local $prior i32) (local $value i32)
+    global.get $__stack_pointer local.tee $prior i32.const 16 i32.sub
+    global.set $__stack_pointer
+    local.get $prior i32.const 4 i32.sub local.get 0 i32.store
+    global.get $counter i32.const 1 i32.add global.set $counter
+    local.get 0 call $child local.set $value
+    global.get $counter i32.const 1 i32.add global.set $counter
+    i32.const 2 call $suspend_and_add local.get $value i32.add global.set $result
+    local.get $prior i32.const 4 i32.sub i32.load local.get 0 i32.eq call $require
+    global.get $__stack_pointer local.get $prior i32.const 16 i32.sub i32.eq call $require
+    local.get $prior global.set $__stack_pointer)
+
+  ;; Enter the selected continuation, whose function is at table index
+  ;; `entry`; `resume` is nonzero after a suspension.
+  (func (export "enter") (param $entry i32) (param $argument i32) (param $resume i32) (result i32)
+    (local $bottom i32)
+    i32.const 0x48000 global.get $selected i32.const 15 i32.shl i32.add local.set $bottom
     local.get $resume
     if
       global.get $phase i32.const 3 i32.eq call $require
@@ -235,6 +284,7 @@
       global.get $phase i32.eqz call $require
       i32.const 1 global.set $phase
     end
-    i32.const 0x40000 i32.const 0x48000 i32.const 0x50000 i32.const 1 i32.const 0 local.get $resume
+    call $record local.get $bottom local.get $bottom i32.const 0x8000 i32.add
+    local.get $entry local.get $argument local.get $resume
     call $dispatch)
 )

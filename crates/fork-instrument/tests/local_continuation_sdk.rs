@@ -1,9 +1,8 @@
 //! Guest-local continuations on the SDK provider's link protocol
-//! (`fixtures/sdk_continuation.wat`). A fork-capable program is instrumented
-//! once for fork and continuations; a program that cannot fork keeps the
-//! local-only lowering. Both must behave the same, and a fork-capable
-//! program's child must be able to resume a continuation its parent
-//! suspended.
+//! (`fixtures/sdk_continuation.wat`). A program is instrumented once for fork
+//! and continuations, whether or not it can fork. Both must behave the same,
+//! and a fork-capable program's child must be able to resume a continuation
+//! its parent suspended.
 fn fixture(fork: bool) -> String {
     let source = include_str!("fixtures/sdk_continuation.wat");
     if fork {
@@ -22,7 +21,7 @@ fn instrument(source: &str) -> anyhow::Result<Vec<u8>> {
 }
 
 /// Runs `fixtures/sdk_continuation.mjs`; see it for the scenario.
-fn run(bytes: &[u8], fork: bool) {
+fn run(bytes: &[u8], scenario: &str) {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(directory.path().join("program.wasm"), bytes).unwrap();
     std::fs::write(
@@ -49,19 +48,19 @@ fn run(bytes: &[u8], fork: bool) {
     }
     let result = std::process::Command::new("node")
         .arg(directory.path().join("test.mjs"))
-        .arg(if fork { "1" } else { "0" })
+        .arg(scenario)
         .output()
         .unwrap();
     assert!(
         result.status.success(),
-        "fork {fork}: {}",
+        "{scenario}: {}",
         String::from_utf8_lossy(&result.stderr)
     );
 }
 
 #[test]
 fn forked_child_resumes_a_continuation_suspended_holding_references() {
-    run(&instrument(&fixture(true)).unwrap(), true);
+    run(&instrument(&fixture(true)).unwrap(), "fork");
 }
 
 #[test]
@@ -70,7 +69,7 @@ fn local_capture_keeps_its_compiler_stack_reserved_during_frame_transport() {
 }
 
 #[test]
-fn local_only_capture_keeps_its_compiler_stack_reserved_during_frame_transport() {
+fn capture_without_fork_keeps_its_compiler_stack_reserved_during_frame_transport() {
     check_capture_stack_reservation(false);
 }
 
@@ -99,12 +98,63 @@ fn check_capture_stack_reservation(fork: bool) {
             "    global.get $__stack_pointer i32.const 0x40008 i32.load i32.eq call $require\n    \
              local.get $size i32.const 24 i32.add call $allocate local.tee $node",
         );
-    run(&instrument(&source).unwrap(), fork);
+    run(&instrument(&source).unwrap(), if fork { "fork" } else { "local" });
 }
 
 #[test]
 fn program_without_fork_keeps_references_and_exceptions_across_suspends() {
-    run(&instrument(&fixture(false)).unwrap(), false);
+    run(&instrument(&fixture(false)).unwrap(), "local");
+}
+
+/// Each continuation keeps its own frames and stack while they share the
+/// module's globals.
+#[test]
+fn two_suspended_continuations_resume_in_turn() {
+    for fork in [true, false] {
+        run(&instrument(&fixture(fork)).unwrap(), "interleaved");
+    }
+}
+
+/// The program resumes on demand by default, and lists where its
+/// continuations suspend, though it has no fork entry.
+#[test]
+fn program_without_fork_resumes_on_demand() {
+    let bytes =
+        fork_instrument::instrument(&wat::parse_str(fixture(false)).unwrap(), &Default::default())
+            .unwrap();
+    let module = wasmparser::Parser::new(0)
+        .parse_all(&bytes)
+        .map(Result::unwrap)
+        .collect::<Vec<_>>();
+    let imports = |wanted: &str| {
+        module.iter().any(|payload| match payload {
+            wasmparser::Payload::ImportSection(section) => section
+                .clone()
+                .into_imports()
+                .any(|import| import.unwrap().name == wanted),
+            _ => false,
+        })
+    };
+    use wasm_posix_program_abi::program_extensions::fork_resume_v1 as v1;
+    assert!(imports(v1::CONTINUATION_SITES));
+    // Replay reads frames back through this import.
+    assert!(!imports("__wpk_fork_frame_next"));
+    assert!(!imports("kernel_fork"));
+}
+
+#[test]
+fn continuations_in_a_side_module_are_refused() {
+    let source = fixture(false).replacen("(module\n", "(module\n  (@custom \"dylink.0\" (before first) \"\")\n", 1);
+    let error = format!("{:#}", instrument(&source).unwrap_err());
+    assert!(error.contains("not supported in a side module"), "{error}");
+}
+
+/// A dispatcher with another link name belongs to another provider.
+#[test]
+fn unknown_link_protocol_is_refused() {
+    let source = fixture(false).replacen("continuation_dispatch_v2", "continuation_dispatch", 1);
+    let error = format!("{:#}", instrument(&source).unwrap_err());
+    assert!(error.contains("dispatch_v2"), "{error}");
 }
 
 #[test]
@@ -150,4 +200,25 @@ fn provider_signature_mismatch_is_refused() {
             "fork {fork}: {error}"
         );
     }
+}
+
+/// The report entry points see the program as instrumentation does, and no
+/// link symbol reaches the output.
+#[test]
+fn link_symbols_are_consumed_before_fork_instrumentation() {
+    let source = fixture(true)
+        .replacen("(import \"kernel\" \"kernel_fork\" (func ", "(import \"kernel\" \"kernel_fork\" (func $process_fork ", 1)
+        .replacen("    local.get 0 call $child", "    i32.const 0 call $process_fork drop\n    local.get 0 call $child", 1);
+    let raw = wat::parse_str(&source).unwrap();
+    let options = Default::default();
+    assert!(!fork_instrument::analyze(&raw, &options).unwrap().fork_path.is_empty());
+    assert!(!fork_instrument::sink_report(&raw, &options).unwrap().instrumented.is_empty());
+    let instrumented = fork_instrument::instrument(&raw, &options).unwrap();
+    let scan = fork_instrument::streaming::scan(&instrumented).unwrap();
+    assert!(scan.exports.iter().any(|(name, _, _)| name == "wpk_fork_state"));
+    assert!(
+        scan.exports
+            .iter()
+            .all(|(name, _, _)| !name.starts_with("__kandelo_local_continuation_"))
+    );
 }

@@ -7,8 +7,8 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 
-/// Whether [`analyze`] would instrument `input`, decided from its imports
-/// and `dylink.0` alone, before anything rewrites its code.
+/// Whether [`analyze`] would instrument `input`, decided from its imports,
+/// exports and `dylink.0` alone, before anything rewrites its code.
 pub fn participates(input: &[u8], entry_import: &str) -> Result<bool> {
     if entry_import == "env.fork" {
         return Ok(true);
@@ -34,6 +34,15 @@ pub fn participates(input: &[u8], entry_import: &str) -> Result<bool> {
                             import.name,
                         )
                     {
+                        return Ok(true);
+                    }
+                }
+            }
+            // Guest-local continuations suspend through the same code.
+            wasmparser::Payload::ExportSection(exports) => {
+                for export in exports {
+                    let export = export.context("reading module exports")?;
+                    if export.name.starts_with(crate::streaming::combined::PREFIX) {
                         return Ok(true);
                     }
                 }
@@ -77,9 +86,11 @@ pub fn analyze<'a>(
             seeds.push(index);
         }
     }
-    let participates = side_module || dynamic_linker || !entry_imports.is_empty();
+    let combined = crate::streaming::combined::CombinedSource::discover(&scan)?;
+    let has_fork_path = side_module || dynamic_linker || !entry_imports.is_empty();
+    let participates = has_fork_path || combined.is_some();
     let whole_tables = side_module || dynamic_linker;
-    let reaching = if participates {
+    let reaching = if has_fork_path {
         scan.reaching_from_seeds(seeds.clone(), whole_tables)?
     } else {
         ReachingPlan {
@@ -88,11 +99,11 @@ pub fn analyze<'a>(
             tail_sites: BTreeSet::new(),
         }
     };
-    let combined = crate::streaming::combined::CombinedSource::discover(&scan)?;
     let mut analysis = Analysis {
         scan,
         reaching,
         combined,
+        continuations_only: false,
         on_demand: options.resume == crate::ResumeMode::OnDemand,
         boundaries: BTreeSet::new(),
         decision: Decision {
@@ -125,10 +136,10 @@ pub fn analyze<'a>(
         }
     }
     if let Some(combined) = &analysis.combined {
-        // `combined::lower` pre-lowers only fork-capable main programs.
+        // `combined::lower` refuses side modules.
         ensure!(
-            participates && !side_module,
-            "pre-lowered continuations require a fork-capable main program"
+            !side_module,
+            "pre-lowered continuations require a main program"
         );
         // One instrumentation for the union of the fork and suspend closures.
         let local = combined.reaching(&analysis.scan)?;
@@ -151,6 +162,12 @@ pub fn analyze<'a>(
             analysis.decision.source = PlanSource::Closure;
         }
         let local_activations = local.activations.len();
+        let imported = analysis.scan.imported_functions;
+        analysis.continuations_only = !analysis
+            .reaching
+            .activations
+            .iter()
+            .any(|&function| function >= imported);
         let reaching = &mut analysis.reaching;
         reaching.activations.extend(local.activations);
         reaching.control_reachable.extend(local.control_reachable);
@@ -173,7 +190,8 @@ pub fn analyze<'a>(
     Ok(analysis)
 }
 
-/// A main program that can dlopen but never imports the fork entry.
+/// A main program that can dlopen or uses guest-local continuations but never
+/// imports the fork entry.
 ///
 /// WHY: no main-program function can fork. A side module could only fork
 /// through its own `env.fork` import, which the hosts coordinate only for a

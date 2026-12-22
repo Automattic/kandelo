@@ -139,10 +139,11 @@ pub(super) fn plan<'a>(
         &mut cursor,
         limits,
         options.side_module,
-        reaching
-            .activations
-            .iter()
-            .any(|&function| function >= scan.imported_functions),
+        !options.continuations_only
+            && reaching
+                .activations
+                .iter()
+                .any(|&function| function >= scan.imported_functions),
     )?;
     let boundary = boundary
         .map(|ordinal| {

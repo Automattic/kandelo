@@ -36,9 +36,8 @@ export const CONTINUATION_CASES: readonly ContinuationCase[] = [
     stdout: "compiled continuations ok\n",
   },
   {
-    // The driver keeps it unoptimized only because it carries continuations,
-    // and the instrumenter lowers it without the fork pass, so it resumes by
-    // replay whatever mode is asked for.
+    // No fork entry: the driver keeps it unoptimized, and the instrumenter
+    // takes it, only because it carries continuations.
     name: "a program that does not fork, on the continuation's own stack",
     source: fixture("local-continuation-without-fork.c"),
     stdout: "enter 1 0 steps 2\n",
@@ -73,7 +72,26 @@ export const CONTINUATION_CASES: readonly ContinuationCase[] = [
     source: fixture("local-continuation-references.cpp"),
     stdout: "child steps 3 cleaned 30 result 3115\nparent steps 3 cleaned 30 result 3115\n",
   },
+  {
+    name: "references and an exception held across a suspend, on two threads of a program without fork",
+    source: fixture("local-continuation-references-without-fork.cpp"),
+    stdout: "main steps 3 cleaned 30 result 3115\nthread steps 3 cleaned 30 result 3115\n",
+  },
 ];
+
+/** Where `continuation.h` is, for a compiler's `-I`. */
+export const CONTINUATION_INCLUDE = provider;
+
+/** Builds the provider's static library, as a package does, at `archive`. */
+export function buildContinuationArchive(archive: string): void {
+  // Cargo's target directory persists in the checkout for incremental
+  // rebuilds; it holds only Cargo's build products.
+  execFileSync("bash", [join(provider, "build-archive.sh"), "--out", archive], {
+    cwd: root,
+    stdio: "pipe",
+    env: { ...process.env, CARGO_TARGET_DIR: join(root, "target/kandelo-continuation") },
+  });
+}
 
 /** Builds `source` with the given extra wasm-fork-instrument arguments. */
 export function buildContinuationProgram(source: string, instrumentArgs: readonly string[]) {
@@ -84,15 +102,10 @@ export function buildContinuationProgram(source: string, instrumentArgs: readonl
   const archive = join(scratch, "libkandelo-continuation.a");
   const linked = join(scratch, "probe.linked.wasm");
   const programPath = join(scratch, "probe.wasm");
-  const run = (command: string, args: string[], env = process.env) =>
-    execFileSync(command, args, { cwd: root, stdio: "pipe", env });
+  const run = (command: string, args: string[]) =>
+    execFileSync(command, args, { cwd: root, stdio: "pipe" });
   try {
-    // Cargo's target directory persists in the checkout for incremental
-    // rebuilds; it holds only Cargo's build products.
-    run("bash", [join(provider, "build-archive.sh"), "--out", archive], {
-      ...process.env,
-      CARGO_TARGET_DIR: join(root, "target/kandelo-continuation"),
-    });
+    buildContinuationArchive(archive);
     // Absolute path, never a bare `wasm32posix-cc`: a bare name resolves
     // through PATH and can pick up a different worktree's SDK.
     const cxx = source.endsWith(".cpp");

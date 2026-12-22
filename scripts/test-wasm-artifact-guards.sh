@@ -1319,4 +1319,29 @@ if wasm_imports_module_mapper "$work/abi.wasm"; then
     exit 1
 fi
 
+# A program that uses guest-local continuations is found by its provider's
+# link exports, not by mentioning their names.
+cat >"$work/continuations.wat" <<'EOF'
+(module
+  (func (export "__kandelo_local_continuation_dispatch_v2")))
+EOF
+cat >"$work/names-continuations.wat" <<'EOF'
+(module
+  (memory 1)
+  (data (i32.const 0) "__kandelo_local_continuation_dispatch_v2")
+  (func (export "_start")))
+EOF
+wat2wasm "$work/continuations.wat" -o "$work/continuations.wasm"
+wat2wasm "$work/names-continuations.wat" -o "$work/names-continuations.wasm"
+if ! wasm_links_local_continuations "$work/continuations.wasm"; then
+    echo "ERROR: guest-local continuations were not found" >&2
+    exit 1
+fi
+for other in names-continuations abi; do
+    if wasm_links_local_continuations "$work/$other.wasm"; then
+        echo "ERROR: $other.wasm was taken for a program with continuations" >&2
+        exit 1
+    fi
+done
+
 echo "test-wasm-artifact-guards.sh: ok"

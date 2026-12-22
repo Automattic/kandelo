@@ -36,6 +36,9 @@ pub struct PipelineOptions {
     pub staging_memory: Option<wasm_encoder::MemoryType>,
     /// Also lower the SDK's guest-local continuations in this pass.
     pub combined: Option<super::combined::CombinedSource>,
+    /// Every activation is there only for those continuations: the program
+    /// has no fork path.
+    pub continuations_only: bool,
     /// Emit activations without replay code and record a resume map.
     pub on_demand: bool,
 }

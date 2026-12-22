@@ -621,10 +621,6 @@ fn emit_scratch_cleanup_outside_local_capture(
     if let Some(combined) = runtime.combined {
         output.instruction(&Instruction::GlobalGet(combined.kind_global));
         output.instruction(&Instruction::I32Eqz);
-    } else if runtime.sdk_local_only {
-        output.instruction(&Instruction::GlobalGet(runtime.state_global));
-        output.instruction(&Instruction::I32Const(crate::runtime::STATE_UNWINDING));
-        output.instruction(&Instruction::I32Ne);
     } else {
         return emit_cleanup(output);
     }
