@@ -5896,6 +5896,9 @@ pub(crate) fn signal_dequeue_has_work(pid: u32, tid: u32, may_be_grouped: bool) 
     let _gkl = GklGuard::acquire();
     let table = unsafe { &*PROCESS_TABLE.0.get() };
     let ordinary = if may_be_grouped {
+        // The kernel Worker asks on every call. Membership is fixed for a
+        // task's image, so it could instead record it once per channel,
+        // when the channel is registered.
         matches!(table.memory_group_task(pid, tid), Ok(None))
     } else {
         table.validate_task(pid, tid).is_ok()

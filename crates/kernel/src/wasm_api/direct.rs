@@ -403,6 +403,9 @@ pub extern "C" fn kernel_direct_self_attach(
         // prepared (root, fork, exec replacement, pthread), before it runs,
         // and an exec replacement is a new image, which `eligible` refuses.
         // So `eligible` need not ask again on every call.
+        // Not yet supported: running a group task's calls here needs its
+        // guest addresses translated through the group's page tables and
+        // the grouped request and completion protocol run in this thread.
         if table.memory_group_task(pid, tid).ok()?.is_some() {
             return None;
         }
