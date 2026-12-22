@@ -137,7 +137,7 @@ describe.skipIf(manifest === null || kernelPath === null)("partial image", () =>
     }
     const script = [
       "set -eu",
-      'test "$OSTYPE" = kandelo',
+      'test "$OSTYPE" = kandelo-musl',
       'test "$MACHTYPE" = wasm32-unknown-kandelo-musl',
       "echo partial-boot-ok",
       ...probes,
