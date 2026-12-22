@@ -7,6 +7,7 @@ import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 import type { ForkResumeServiceWorker } from "./fork-resume-service";
+import { nodeCompiledWorkerExecArgv } from "./worker-adapter";
 
 export function createNodeForkResumeServiceWorker(): ForkResumeServiceWorker {
   // Source checkouts run the TypeScript entry (Node strips its types); the
@@ -15,7 +16,9 @@ export function createNodeForkResumeServiceWorker(): ForkResumeServiceWorker {
   const entry = existsSync(fileURLToPath(source))
     ? source
     : new URL("./fork-resume-service-worker-node.js", import.meta.url);
-  const worker = new Worker(entry);
+  // Neither entry needs tsx, which an embedder run through it would pass on
+  // to this Worker: loading it took most of a kernel's first fork.
+  const worker = new Worker(entry, { execArgv: nodeCompiledWorkerExecArgv() });
   // An idle generator must not keep the embedding Node process alive.
   worker.unref();
   return {
