@@ -1170,7 +1170,7 @@ pub fn signal_targets_task(proc: &Process, tid: u32) -> bool {
     targeted_signal(proc, tid).is_some()
 }
 
-fn targeted_signal(proc: &Process, tid: u32) -> Option<u32> {
+pub(crate) fn targeted_signal(proc: &Process, tid: u32) -> Option<u32> {
     if proc.state == ProcessState::Stopped {
         return None;
     }
@@ -1370,6 +1370,19 @@ pub fn requeue_exit_notices(mut pids: Vec<u32>) {
 /// Called from `Process::prepare_signal_generation`.
 pub fn note_signal_generated() {
     with(|p| p.note_signal_generated());
+}
+
+/// A pending process-directed signal of `pid` may now target another of its
+/// threads, though nothing was generated: a mask changed, or the thread it
+/// targeted exited. The next sweep re-decides the parks; a thread asleep in a
+/// direct syscall has none the sweep could end, so wake it to check for
+/// itself, as generation does.
+pub fn note_signal_retargeted(pid: u32) {
+    note_signal_generated();
+    #[cfg(feature = "direct-entry")]
+    crate::sleepq::wake_process(pid);
+    #[cfg(not(feature = "direct-entry"))]
+    let _ = pid;
 }
 
 pub fn retire_process(pid: u32) {

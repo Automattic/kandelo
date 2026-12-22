@@ -144,6 +144,8 @@ pub mod wakeup;
 pub mod kernel_sync;
 #[cfg(feature = "direct-entry")]
 pub mod sleepq;
+#[cfg(feature = "direct-entry")]
+pub mod direct_sleep;
 pub mod xattr;
 pub mod writeback_loss;
 pub mod zip;

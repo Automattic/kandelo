@@ -3,8 +3,8 @@
  *
  * Calls the in-thread kernel runs (getpid, pipe read and write, /tmp
  * locks), a caught SIGPIPE that must reach its handler before write
- * returns, and a blocking read that must wait, which a grouped thread
- * leaves to the channel. The test checks which calls ran in-thread. */
+ * returns, and a blocking read that must wait and a nanosleep, which a
+ * grouped thread leaves to the channel. The test checks which calls ran in-thread. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>

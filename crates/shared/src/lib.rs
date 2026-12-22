@@ -314,7 +314,7 @@ pub mod direct_entry {
 
     /// The syscall numbers the direct entry may run, before any per-call
     /// check.
-    pub const SYSCALLS: [u32; 21] = [
+    pub const SYSCALLS: [u32; 23] = [
         Syscall::Getpid as u32,
         Syscall::Getppid as u32,
         // Returns at once on either path; see docs/in-thread-kernel.md.
@@ -335,7 +335,7 @@ pub mod direct_entry {
         // musl's lseek uses _llseek wherever the arch defines it, as both
         // Kandelo arches do.
         crate::abi::extended_syscalls::SYS_LLSEEK,
-        // The kernel runs only the wake commands directly.
+        // Waits, wakes and requeues; the kernel checks the command.
         crate::abi::extended_syscalls::SYS_FUTEX,
         // Record and OFD lock commands, and flock(2), on tmpfs files in
         // kernel memory; other fcntl commands take the channel.
@@ -344,6 +344,8 @@ pub mod direct_entry {
         // Only while no signal is pending, so a mask change makes nothing
         // deliverable.
         Syscall::Sigprocmask as u32,
+        Syscall::Nanosleep as u32,
+        Syscall::ClockNanosleep as u32,
     ];
 
     /// Whether `nr` is one of [`SYSCALLS`].

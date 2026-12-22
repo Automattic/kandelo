@@ -11293,8 +11293,10 @@ PTY input follows the same completion path as other signal ingress on both
 Node and browser hosts. After the line discipline queues an ISIG signal to
 the foreground process group, the host drains kernel wakeup events and
 retires signal-killed workers before notifying terminal observers. This also
-collects interrupted kernel-owned sleeps immediately; a nanosleep has no
-host retry callback that keyboard input could otherwise wake.
+collects interrupted kernel-owned sleeps immediately; a nanosleep parked on
+the channel has no host retry callback that keyboard input could otherwise
+wake. A thread asleep in a direct `nanosleep` is woken when the signal is
+generated ([in-thread kernel](in-thread-kernel.md#sleeping-and-wakeups)).
 
 The host distinguishes the kernel's internal `EAGAIN` retry sentinel from a
 completed nonblocking `EAGAIN`. When a caught signal is prepared while an
