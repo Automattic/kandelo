@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { parentPort, workerData } from "node:worker_threads";
 import { NodePlatformIO } from "../../src/platform/node";
+import { createNodeForkResumeServiceWorker } from "../../src/fork-resume-service-node";
 import { NodeWorkerAdapter } from "../../src/worker-adapter";
 import { runSdkCycles, runSdkExecution } from "./grouped-sdk-execution";
 
@@ -12,7 +13,8 @@ try {
     kernelBytes: buffer(kernelPath), programBytes: buffer(programPath), ordinaryBytes: buffer(ordinaryPath),
     imageModuleBytes: buffer(imageModulePath),
     grouped, trace, physicalPages, maximumVirtualPages, execTargetBytes: execTargetPath ? buffer(execTargetPath) : undefined,
-    rejectThreadLaunchCount, threadPoolRollback, rejectForkLaunchCount, rejectForkStage, uncertainThreadConstructor, forcedLifecycle, nativeWaitLifecycle, execPrecommitFailure, execPoolRollback, execPrecommitStop, execSuccess, execOldThreads, execFinishExit, execSignal, execTerminationPool, anonymousShared, io: new NodePlatformIO(), adapter: new NodeWorkerAdapter(), joinOnExit: true,
+    rejectThreadLaunchCount, threadPoolRollback, rejectForkLaunchCount, rejectForkStage, uncertainThreadConstructor, forcedLifecycle, nativeWaitLifecycle, execPrecommitFailure, execPoolRollback, execPrecommitStop, execSuccess, execOldThreads, execFinishExit, execSignal, execTerminationPool, anonymousShared, io: new NodePlatformIO(), adapter: new NodeWorkerAdapter(),
+    forkResumeServiceWorker: createNodeForkResumeServiceWorker, joinOnExit: true,
   };
   parentPort!.postMessage(await (cycles ? runSdkCycles(options, cycles) : runSdkExecution(options)));
 } finally { parentPort!.close(); }

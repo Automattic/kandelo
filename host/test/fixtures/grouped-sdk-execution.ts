@@ -3,7 +3,7 @@ import { DeferredWorkerHandle } from '../../src/deferred-worker-handle';
 import { GroupedWorkerObjects } from '../../src/grouped-worker-objects';
 import { CAPTURED_STDIO, CentralizedKernelWorker, type CentralizedKernelCallbacks } from "../../src/kernel-worker";
 import type { WorkerAdapter, WorkerHandle } from "../../src/worker-adapter";
-import type { PlatformIO } from "../../src/types";
+import type { KernelConfig, PlatformIO } from "../../src/types";
 import { computeProcessMemoryLayout, createProcessMemory } from "../../src/process-memory";
 import { extractHeapBase } from "../../src/constants";
 import { ERRNO, ABI_SYSCALLS, MEMORY_GROUP_PROTOCOL } from "../../src/generated/abi";
@@ -32,6 +32,8 @@ export interface SdkExecutionOptions {
   grouped: boolean;
   io: PlatformIO;
   adapter: WorkerAdapter;
+  /** Starts the generator Worker an on-demand program's fork needs. */
+  forkResumeServiceWorker: KernelConfig["forkResumeServiceWorker"];
   joinOnExit: boolean;
   relistenBatchSize?: number;
   trace?: boolean;
@@ -644,7 +646,8 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
           // no production method/prototype or source is replaced.
           const forkKernel = options.rejectForkLaunchCount ? Object.fromEntries([
             'runMemoryGroupForkLaunch', 'observeMemoryGroupReplicaWorker', 'sealMemoryGroupReplicaWorkerAbsence', 'registerMemoryGroupProcess',
-            'processSecureExec', 'getKernelAbiVersion', 'getKernelAbiContractDigest', 'syscallSubmitModules', 'forkResumeModule',
+            'processSecureExec', 'getKernelAbiVersion', 'getKernelAbiContractDigest', 'syscallSubmitModules',
+            'forkResumeStatus', 'forkResumeModules', 'connectForkResume',
             'shouldLaunchPendingChild', 'directAttachmentForGroupedTask',
             'waitForMemoryGroupReplicaQuiescence', 'deactivateMemoryGroupProcess', 'releaseMemoryGroupWorkerReferences',
           ].map(name => [name, (...args: any[]) => {
@@ -698,7 +701,8 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
         },
       };
       const kernel = machine?.kernel ?? new CentralizedKernelWorker({ maxWorkers: 4, dataBufferSize: 65536,
-        useSharedMemory: true, kernelMaxPages: 1024 }, options.io, callbacks);
+        useSharedMemory: true, kernelMaxPages: 1024,
+        forkResumeServiceWorker: options.forkResumeServiceWorker }, options.io, callbacks);
       if (machine) {
         if (machine.callbacks) Object.assign(machine.callbacks, callbacks);
         else { machine.kernel = kernel; machine.callbacks = callbacks; }
@@ -892,6 +896,7 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
             if (!importWorker!.dispatch(message.wake)) reject(new Error("stale host-import wake"));
           } else if (message.type === "ready") processReady = message.pid === pid;
           else if (message.type === "exit") processExit = message.status;
+          else if (message.type === "fork_resume_connect") kernel.connectForkResume(message);
           else if (message.type === "error") reject(new Error(message.message));
           else if (message.type === "memory_quiescent") {
             if (message.pid !== pid || message.tid !== undefined) return reject(new Error("wrong terminal Worker"));

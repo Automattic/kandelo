@@ -4,6 +4,7 @@ import { createServer, type Server } from "node:http";
 import { join, resolve } from "node:path";
 import { build } from "esbuild";
 import { expect, test } from "../playwright-test";
+import { forkResumeWorkerRoute } from "./support/worker-url-routes";
 import { createGroupedSdkFixtures, GROUPED_SDK_FIXTURE_TIMEOUT_MS } from "../../../host/test/support/compile-sdk-fixture";
 import { resolveBinary } from "../../../host/src/binary-resolver";
 import { ABI_SYSCALLS } from "../../../host/src/generated/abi";
@@ -73,12 +74,15 @@ test.beforeAll(async () => {
   for (const [route, source] of [
     ["/kernel.mjs", "host/test/fixtures/grouped-sdk-execution-browser.ts"],
     ["/process.mjs", "host/src/worker-entry-browser.ts"],
+    [forkResumeWorkerRoute.route, forkResumeWorkerRoute.source],
   ]) {
     const bundle = await build({ entryPoints: [join(repository, source)], bundle: true, write: false,
-      format: "esm", platform: "browser", target: "es2022", metafile: true });
+      format: "esm", platform: "browser", target: "es2022", metafile: true,
+      plugins: [forkResumeWorkerRoute.plugin()] });
     routes.set(route, bundle.outputFiles[0].contents);
     inputs[route] = hash(bundle.outputFiles[0].contents);
-    for (const path of Object.keys(bundle.metafile!.inputs)) inputs[path] = hash(readFileSync(path));
+    // A route module (support/worker-url-routes.ts) is not a source file.
+    for (const path of Object.keys(bundle.metafile!.inputs).filter(path => !path.startsWith("worker-url-route:"))) inputs[path] = hash(readFileSync(path));
   }
   server = createServer((request, response) => {
     response.setHeader("Cross-Origin-Opener-Policy", "same-origin");

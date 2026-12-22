@@ -5,7 +5,7 @@ import { CentralizedKernelWorker, CAPTURED_STDIO } from '../../src/kernel-worker
 import { GroupedSessionRuntime } from '../../src/grouped-session-runtime';
 import { retryKernelEntryResult as retry } from '../../src/kernel-entry-retry';
 import type { WorkerAdapter } from '../../src/worker-adapter';
-import type { PlatformIO } from '../../src/types';
+import type { KernelConfig, PlatformIO } from '../../src/types';
 import { ERRNO } from '../../src/generated/abi';
 import { fixtureMemoryGroup } from '../support/fixture-memory-group';
 export async function execute(options: {
@@ -13,6 +13,8 @@ export async function execute(options: {
     imageBytes: Uint8Array;
     io: PlatformIO;
     adapter: WorkerAdapter;
+    /** Starts the generator Worker an on-demand program's fork needs. */
+    forkResumeServiceWorker: KernelConfig['forkResumeServiceWorker'];
     joins: boolean;
     stage: string;
 }) {
@@ -22,7 +24,7 @@ export async function execute(options: {
     const fatalReported = new Promise<void>(resolve => { fatalResolve = resolve; });
     const diagnostics: string[] = [], rollbacks: unknown[] = [];
     let fatalLedger: unknown;
-    const kernel = new CentralizedKernelWorker({ maxWorkers: 16, dataBufferSize: 65536, useSharedMemory: true, kernelMaxPages: 1024 }, options.io, {
+    const kernel = new CentralizedKernelWorker({ maxWorkers: 16, dataBufferSize: 65536, useSharedMemory: true, kernelMaxPages: 1024, forkResumeServiceWorker: options.forkResumeServiceWorker }, options.io, {
         onExit: (pid, code) => { session.exit(pid, code); }, onGroupedFork: r => session.fork(r), onGroupedClone: r => session.clone(r), onGroupedExec: r => session.exec(r), onThreadExit: (pid, tid) => session.threadExit(pid, tid), onKernelFatal: e => { fatal = e.message; fatalResolve(); }, onHostDiagnostic: e => diagnostics.push(JSON.stringify(e)),
     });
     const image = options.imageBytes;
