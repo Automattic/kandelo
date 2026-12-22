@@ -8534,15 +8534,7 @@ fn advisory_lock_request(
         // mistaken for ownership metadata on a machine-wide OfdId lock.
         return Err(Errno::EINVAL);
     }
-    let base_cmd = match cmd {
-        5 => F_GETLK,
-        6 => F_SETLK,
-        7 => F_SETLKW,
-        F_OFD_GETLK => F_GETLK,
-        F_OFD_SETLK => F_SETLK,
-        F_OFD_SETLKW => F_SETLKW,
-        other => other,
-    };
+    let base_cmd = fcntl_lock_base_cmd(cmd);
     if !matches!(base_cmd, F_GETLK | F_SETLK | F_SETLKW) {
         return Err(Errno::EINVAL);
     }
@@ -8591,6 +8583,28 @@ fn advisory_lock_request(
     let requested_type = advisory_lock_type(flock.l_type as u32)?;
     let file = advisory_file_id(proc, host, ofd_idx)?;
     Ok(AdvisoryLockRequest { ofd_idx, base_cmd, owner, file, range, requested_type, status_flags, ofd_id })
+}
+
+/// The record-lock operation an fcntl lock command names: `F_GETLK`,
+/// `F_SETLK` or `F_SETLKW` for either numbering or the `F_OFD_` form, and
+/// any other command unchanged.
+fn fcntl_lock_base_cmd(cmd: u32) -> u32 {
+    match cmd {
+        5 => F_GETLK,
+        6 => F_SETLK,
+        7 => F_SETLKW,
+        F_OFD_GETLK => F_GETLK,
+        F_OFD_SETLK => F_SETLK,
+        F_OFD_SETLKW => F_SETLKW,
+        other => other,
+    }
+}
+
+/// Whether a successful fcntl lock command reports through its `struct
+/// flock`. Only a get-lock does; a set or unlock leaves the struct as the
+/// program passed it, so its caller need not copy it back.
+pub fn fcntl_lock_reports(cmd: u32) -> bool {
+    fcntl_lock_base_cmd(cmd) == F_GETLK
 }
 
 /// Whether a blocking lock request would wait: it is `F_SETLKW`,

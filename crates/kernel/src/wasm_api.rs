@@ -17351,11 +17351,13 @@ fn channel_fcntl_lock(fd: i32, cmd: u32, flock_addr: u64) -> i32 {
             unsafe { core::ptr::read_unaligned(raw.as_ptr().cast()) };
         match syscalls::sys_fcntl_lock(proc, advisory_locks, fd, cmd, &mut flock, &mut host) {
             Ok(()) => {
-                // F_GETLK reports through the same struct; set-locks never
-                // change it, so writing it back is harmless and uniform.
-                let out: [u8; FLOCK_BYTES] = unsafe { core::mem::transmute(flock) };
-                if host.proc_write_bytes(task.pid as i32, flock_addr, &out) < 0 {
-                    return Err(Errno::EFAULT);
+                // Only a get-lock reports through the struct; a set or
+                // unlock leaves it as the program passed it.
+                if syscalls::fcntl_lock_reports(cmd) {
+                    let out: [u8; FLOCK_BYTES] = unsafe { core::mem::transmute(flock) };
+                    if host.proc_write_bytes(task.pid as i32, flock_addr, &out) < 0 {
+                        return Err(Errno::EFAULT);
+                    }
                 }
                 Ok(syscalls::ParkOutcome::Done(0))
             }
