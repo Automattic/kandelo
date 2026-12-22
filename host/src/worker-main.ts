@@ -5172,6 +5172,7 @@ export async function centralizedWorkerMain(
             adoptEarlyReferences,
             decodedChildReferences ?? undefined,
           );
+          activationRegistry.currentReferences().releaseIdleScratch();
           borrowedWorkspace.assertAttachComplete();
           borrowedReplayAttached = true;
         } else {

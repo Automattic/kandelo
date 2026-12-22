@@ -31,10 +31,11 @@ The same archive serves both.
 
 `test.c` is the C fixture for the public API: nested continuations,
 resumption from another pthread (refused), `fork` inside and around a
-continuation, and saved-root visits. `host/test/local-continuation.test.ts`
-builds and runs it, with programs that fork inside a continuation, that
-resume one in a `vfork` child, and that suspend holding references. It stays C because it checks the interface the way C and
-D consumers use it.
+continuation, and saved-root visits.
+`host/test/local-continuation.test.ts` builds and runs it, with programs
+that fork inside a continuation, that resume one in a `vfork` child, and
+that suspend holding references, also beside a `vfork`. It stays C
+because it checks the interface the way C and D consumers use it.
 
 Rust has no attribute for a wasm export name, so the provider sets its
 exports with `.export_name` assembler directives. The placeholders that the

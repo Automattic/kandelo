@@ -12,6 +12,11 @@ struct kandelo_continuation *kandelo_continuation_create(
 
 // Return 1 after suspension, 0 after completion, or -1 with errno for
 // invalid state or a resume attempted from a different pthread.
+//
+// A vfork child may enter its parent's continuations. If one then suspends
+// while a frame holds an exception or another wasm reference, the child ends
+// with SIGABRT and the continuation is finished: references belong to one
+// process, and the parent could not resume it.
 int kandelo_continuation_enter(struct kandelo_continuation *);
 void kandelo_continuation_suspend(void);
 

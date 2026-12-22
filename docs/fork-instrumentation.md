@@ -2230,9 +2230,14 @@ runs no host code, and engines optimize a site's function across every
 stack it appears in. The map is in memory, but its address is in a wasm
 global: it describes one instance's table. A forked child, a vfork child
 and a new pthread are new instances with an empty table, so each starts its
-own map, and a vfork child leaves the one in its parent's memory alone. A
-program that uses continuations but cannot fork keeps the local-only
-lowering, with its replay code, in either mode.
+own map, and a vfork child leaves the one in its parent's memory alone.
+References are different: a frame saves one as an index into its
+instance's own table, and no instance can hand a reference to another. A
+vfork child can resume a continuation that holds one, but in either mode
+the provider ends the child with `SIGABRT` when a continuation suspends
+in it holding a reference, and the parent finds that continuation
+finished. A program that uses continuations but cannot fork keeps the
+local-only lowering, with its replay code, in either mode.
 
 When frame storage runs out mid-capture, the fork fails with `ENOMEM` and
 the process keeps running, as in replay mode, but without replaying. The

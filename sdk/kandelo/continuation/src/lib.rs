@@ -22,7 +22,7 @@
 #![feature(asm_experimental_arch)]
 
 use core::cell::Cell;
-use core::ffi::{c_int, c_uint, c_void};
+use core::ffi::{c_int, c_long, c_uint, c_void};
 use core::mem::{offset_of, size_of};
 use core::ptr::{self, null_mut};
 
@@ -42,7 +42,17 @@ unsafe extern "C" {
     fn pthread_once(control: *mut c_int, routine: extern "C" fn()) -> c_int;
     fn pthread_key_create(key: *mut c_uint, destructor: extern "C" fn(*mut c_void)) -> c_int;
     fn pthread_setspecific(key: c_uint, value: *const c_void) -> c_int;
+    fn gettid() -> c_int;
+    fn getpid() -> c_int;
+    fn kill(pid: c_int, signal: c_int) -> c_int;
+    fn write(fd: c_int, bytes: *const c_void, count: usize) -> isize;
+    fn _exit(status: c_int) -> !;
+    fn syscall(number: c_long, ...) -> c_long;
 }
+
+// libc/musl-overlay/arch/wasm32posix/bits/syscall.h.in and musl's signal.h.
+const SYS_GETTID: c_long = 202;
+const SIGABRT: c_int = 6;
 
 // musl's errno values (arch/generic/bits/errno.h), which Kandelo's kernel
 // shares (crates/shared, `Errno`).
@@ -658,11 +668,48 @@ pub extern "C" fn __kandelo_continuation_vector_begin(size: u32) -> *mut Referen
     }
 }
 
+/// Whether this process is a vfork child, which borrows the memory of the
+/// thread that called vfork: libc caches a thread's id there, and a vfork
+/// child, unlike a forked one, leaves the caller's in place.
+fn in_vfork_child() -> bool {
+    unsafe { c_long::from(gettid()) != syscall(SYS_GETTID) }
+}
+
+/// End a vfork child whose continuation is suspending with a live reference.
+///
+/// WHY: a frame saves a reference as an index into this instance's own table.
+/// The parent would find the frame in its memory and look the index up in its
+/// table, where it names nothing or another reference, and no instance can
+/// hand a wasm reference to another. The continuation cannot be resumed, so
+/// the parent finds it finished. Its records stay allocated, because
+/// releasing them clears table entries that are the parent's.
+///
+/// WHY not `abort`: musl's `raise` sends to the cached thread id, the parent's.
+unsafe fn refuse_reference_from_vfork_child() -> ! {
+    const MESSAGE: &[u8] =
+        b"kandelo: a vfork child cannot suspend a continuation that holds a reference\n";
+    let ctx = active();
+    unsafe {
+        ACTIVE.set((*ctx).parent);
+        (*ctx).parent = null_mut();
+        (*ctx).allocations = null_mut();
+        (*ctx).pending = null_mut();
+        (*ctx).cursor = null_mut();
+        (*ctx).phase = Phase::Finished;
+        write(2, MESSAGE.as_ptr().cast(), MESSAGE.len());
+        kill(getpid(), SIGABRT);
+        _exit(127)
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn __kandelo_continuation_track_reference(kind: u32, index: u32) {
     unsafe {
         let vector = (*pending()).references;
         require(!vector.is_null() && (*vector).used < (*vector).size && index != 0);
+        if in_vfork_child() {
+            refuse_reference_from_vfork_child();
+        }
         let slot = ReferenceVector::slot(vector, (*vector).used);
         require((*slot).index == 0);
         (*slot).kind = kind;

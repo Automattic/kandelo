@@ -63,6 +63,12 @@ export const CONTINUATION_CASES: readonly ContinuationCase[] = [
     groupable: false,
   },
   {
+    name: "vfork beside a continuation that holds an exception",
+    source: fixture("local-continuation-vfork-references.cpp"),
+    stdout: "cleaned 70 result 3141\nrefused\n",
+    groupable: false,
+  },
+  {
     name: "references and an exception held across a suspend, also in a forked child",
     source: fixture("local-continuation-references.cpp"),
     stdout: "child steps 3 cleaned 30 result 3115\nparent steps 3 cleaned 30 result 3115\n",
