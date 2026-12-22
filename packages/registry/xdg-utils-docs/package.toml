@@ -1,0 +1,27 @@
+kind = "program"
+name = "xdg-utils-docs"
+version = "1.2.1"
+kernel_abi = 56
+depends_on = []
+
+# Upstream manual pages for the `xdg-utils` package.
+# The source, SHA-256 and version are the `xdg-utils` package's own, so the
+# pages describe the release that built the installed commands;
+# tests/package-system/package-docs-source-parity.test.ts keeps them equal.
+[source]
+url = "https://gitlab.freedesktop.org/xdg/xdg-utils/-/archive/v1.2.1/xdg-utils-v1.2.1.tar.gz"
+sha256 = "f6b648c064464c2636884c05746e80428110a576f8daacf46ef2e554dcfdae75"
+provider = "archive"
+
+[license]
+spdx = "MIT"
+url = "https://gitlab.freedesktop.org/xdg/xdg-utils/-/blob/v1.2.1/LICENSE"
+
+[build]
+toolchain = "none"
+script_path = "packages/registry/xdg-utils-docs/build-xdg-utils-docs.sh"
+
+[[outputs]]
+name = "xdg-utils-docs"
+wasm = "xdg-utils-docs.zip"
+fork_instrumentation = "disabled"

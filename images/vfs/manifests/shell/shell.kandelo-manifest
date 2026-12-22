@@ -477,6 +477,8 @@ lazy-archive url=kandelo-lazy:programs/wasm32/zstd-docs.zip base=/usr package=zs
 lazy-archive url=kandelo-lazy:programs/wasm32/kandelo-sdk.zip base=/usr package=kandelo-sdk-browser-bundle id=kandelo-sdk
 lazy-archive url=kandelo-lazy:programs/wasm32/gcc-aliases.zip base=/usr package=gcc-aliases id=gcc-aliases
 lazy-archive url=kandelo-lazy:programs/wasm32/go.zip base=/usr package=go-toolchain id=go
+lazy-archive url=kandelo-lazy:programs/wasm32/xdg-utils.zip base=/usr package=xdg-utils id=xdg-utils
+lazy-archive url=kandelo-lazy:programs/wasm32/xdg-utils-docs.zip base=/usr package=xdg-utils-docs id=xdg-utils-docs
 
 # @section dev-archives
 # Build-tool bundles shared with the resident build image.

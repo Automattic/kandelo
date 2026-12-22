@@ -209,6 +209,10 @@ name = "automake"
 class = "user-software"
 
 [[packages]]
+name = "xdg-utils"
+class = "user-software"
+
+[[packages]]
 name = "libtool"
 class = "user-software"
 
@@ -1278,6 +1282,10 @@ class = "user-software"
 
 [[packages]]
 name = "wget-docs"
+class = "browser-product"
+
+[[packages]]
+name = "xdg-utils-docs"
 class = "browser-product"
 
 [[packages]]
