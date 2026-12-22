@@ -617,7 +617,9 @@ the features. The `vitest` suite runs the glue test on the shipped kernel.
 ## Limits
 
 - wasm64 processes and processes in shared-memory groups always use the
-  channel.
+  channel. In-thread calls for grouped processes are planned: the in-thread
+  kernel would translate their addresses through the group's page tables
+  and run the grouped request and completion protocol itself.
 - Rootfs file contents, host-backed mounts and host-backed descriptors
   (sockets, devices, host files) use the channel, apart from advisory locks
   on host files and directories (above).

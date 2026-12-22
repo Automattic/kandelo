@@ -403,9 +403,12 @@ pub extern "C" fn kernel_direct_self_attach(
         // prepared (root, fork, exec replacement, pthread), before it runs,
         // and an exec replacement is a new image, which `eligible` refuses.
         // So `eligible` need not ask again on every call.
-        // Not yet supported: running a group task's calls here needs its
-        // guest addresses translated through the group's page tables and
-        // the grouped request and completion protocol run in this thread.
+        // [KANDELO-MUST-REPLACE] Tolerated until group tasks are supported
+        // here (maintainer, 2026-12-13: grouped processes get in-thread
+        // calls too). The replacement translates a group task's guest
+        // addresses through the group's page tables and runs the grouped
+        // request and completion protocol in this thread, under the same
+        // eligibility rules; docs/in-thread-kernel.md "Limits" tracks it.
         if table.memory_group_task(pid, tid).ok()?.is_some() {
             return None;
         }
