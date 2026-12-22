@@ -5,11 +5,13 @@ import { afterAll, expect, it } from "vitest";
 import { resolveBinary } from "../src/binary-resolver";
 import { createGroupedSdkFixtures, GROUPED_SDK_FIXTURE_TIMEOUT_MS } from "./support/compile-sdk-fixture";
 import { runCentralizedProgram } from './centralized-test-helper';
+import { ABI_SYSCALLS } from "../src/generated/abi";
 
 const repository = resolve(import.meta.dirname, "../..");
 const registration = new URL("../node_modules/tsx/dist/esm/api/index.mjs", import.meta.url).href;
 const entry = new URL("./fixtures/grouped-sdk-execution-worker.ts", import.meta.url).href;
 const availableProbes = [
+  { name: "in-thread", source: "grouped-sdk-in-thread.c", markers: ["grouped-sdk-in-thread PASS"], partial: "", groupedOnly: true },
   { name: "epoll", source: "grouped-sdk-epoll.c", markers: ["grouped-sdk-epoll PASS"], partial: "", groupedOnly: true },
   { name: "legacy-mapping", source: "grouped-sdk-legacy-mapping.c", markers: ["grouped-sdk-legacy-mapping PASS"], partial: "" },
   { name: "grow-churn", source: "grouped-sdk-grow-churn.c", markers: ["grouped-sdk-grow-churn PASS 384 512"], partial: "", groupedOnly: true },
@@ -130,6 +132,19 @@ for (const probe of probes) for (const grouped of [false, true]) {
       expect(result.failure, JSON.stringify(result)).toBeUndefined();
       expect(result.diagnostics).toEqual([]);
       expect(result.stderr).toBe("");
+      if (probe.name === 'in-thread' && process.env.KANDELO_DIRECT_SYSCALLS !== '0') {
+        // The grouped process runs these in its own Worker's kernel
+        // instance; the blocking read waited on the channel.
+        const counts = result.directSyscallCounts as { nr: number; direct: number; fallback: number }[] | undefined;
+        const served = (nr: number) => counts?.find(count => count.nr === nr)?.direct ?? 0;
+        const fellBack = (nr: number) => counts?.find(count => count.nr === nr)?.fallback ?? 0;
+        expect(served(ABI_SYSCALLS.Getpid), JSON.stringify(counts)).toBeGreaterThanOrEqual(1000);
+        expect(served(ABI_SYSCALLS.Write)).toBeGreaterThanOrEqual(101);
+        expect(served(ABI_SYSCALLS.Read)).toBeGreaterThanOrEqual(100);
+        expect(served(ABI_SYSCALLS.Fcntl)).toBeGreaterThanOrEqual(100);
+        expect(served(ABI_SYSCALLS.Flock)).toBeGreaterThanOrEqual(100);
+        expect(fellBack(ABI_SYSCALLS.Read)).toBeGreaterThanOrEqual(1);
+      }
       if (['exec-precommit-stop', 'exec-precommit-retire'].includes(probe.name)) {
         expect(result.kernelExit).toBe(137);
         expect(result.processExit).toBeUndefined();
