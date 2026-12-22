@@ -993,17 +993,24 @@ fn eligible(nr: u32, args: &[i64; 6], pid: u32, tid: u32, image: u64, grouped: b
     // A group task's call runs here only while its channel is idle: no call
     // captured there and no caught signal held for its completion, so this
     // call may hand libc a caught signal itself (`finish`).
-    if grouped {
-        let admission = table.memory_group_task(pid, tid).ok()??;
-        if !table.group_channel_idle(admission.record()) {
+    let group = if grouped {
+        let task = table.memory_group_task(pid, tid).ok()??.record();
+        if !table.group_channel_idle(task) {
             return None;
         }
-    }
-    // Shared mappings need the host's coherence step at every syscall
-    // boundary, and a file another process maps needs the descriptor fence,
-    // which reads other processes' memory.
-    if proc.memory.has_shared_mapping()
-        || unsafe { crate::memory::global_shared_mapping_table() }.has_file_backings()
+        Some(task.group)
+    } else {
+        None
+    };
+    // Shared memory that is a copy in each process needs the kernel Worker's
+    // coherence step at every syscall boundary: `MAP_SHARED` mappings, except
+    // those of the caller's own group, and SysV attachments. A file another
+    // process maps needs the descriptor fence, which reads other processes'
+    // memory.
+    let mirrors = unsafe { crate::memory::global_shared_mapping_table() };
+    if proc.memory.needs_shared_mapping_step(group)
+        || mirrors.sysv_mapping_count_for(pid) != 0
+        || mirrors.has_file_backings()
     {
         return None;
     }
@@ -1421,7 +1428,7 @@ fn locked_step(s: &mut LockedStep) {
             return finish(s, -1, Errno::EINTR as u32);
         }
         if eligible(nr, &s.args, pid, tid, t.image.get(), t.grouped).is_none() {
-            // The process stopped, or acquired a shared mapping, while
+            // The process stopped, or acquired shared memory, while
             // asleep. Nothing was transferred, so the channel path can take
             // the call over.
             s.release_token();

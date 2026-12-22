@@ -1024,6 +1024,11 @@ mod tests {
         let before_split = parent.psync_mapping_key(map.result() as usize + 2 * P + 8);
         assert!(!parent.has_unsupported_group_shared_mapping(admission.record().group));
         assert!(parent.has_unsupported_group_shared_mapping(admission.record().group + 1));
+        // Its own group's mapping needs no coherence step at a syscall
+        // boundary; the same mapping seen from outside that group does.
+        assert!(!parent.needs_shared_mapping_step(Some(admission.record().group)));
+        assert!(parent.needs_shared_mapping_step(Some(admission.record().group + 1)));
+        assert!(parent.needs_shared_mapping_step(None));
         let child = table.fork_group_memory_process(admission.record(), 7).unwrap();
         let parent_file = table.get(pid).unwrap().memory.mappings()[0].file.clone().unwrap();
         let child_file = table.get(child).unwrap().memory.mappings()[0].file.clone().unwrap();

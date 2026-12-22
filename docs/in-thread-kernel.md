@@ -118,14 +118,18 @@ back: the channel path answers it with the exec retirement marker, which ends
 the thread. Each descriptor records the image (`exec_generation`) its thread
 belongs to.
 
-Every call also requires that the process is running (not stopped) and has
-no `MAP_SHARED` mapping, and that no file has a shared file-backed mapping
-anywhere in the machine. Those need host steps that only the kernel Worker
-performs. Rootfs file contents fall back because the image reader
-(`host_image_read`) lives in the kernel Worker.
+Every call also requires that the process is running (not stopped), has no
+`MAP_SHARED` mapping and no attached SysV segment, and that no file has a
+shared file-backed mapping anywhere in the machine. Ordinary processes have
+separate linear memories, so memory they share is a copy in each; the kernel
+Worker makes the copies agree at every syscall boundary ([shared mapping
+coherence](architecture.md#shared-mapping-coherence)), a step only it can
+perform. A group's own shared mappings are exempt (below). Rootfs file
+contents fall back because the image reader (`host_image_read`) lives in the
+kernel Worker.
 
 A thread in a shared-memory group runs calls here too, under the same rules
-and three more. Membership is fixed for a thread's image, so the kernel
+except as follows. Membership is fixed for a thread's image, so the kernel
 records it once, when it creates the descriptor.
 
 - Its guest addresses are virtual. Its in-thread kernel's `host_proc_*`
@@ -136,6 +140,16 @@ records it once, when it creates the descriptor.
   thread of the image is paused, and a thread acknowledges a pause only at a
   checkpoint, never during a call. The request is answered before it is
   published, so the kernel Worker never sees it.
+- `MAP_SHARED` mappings of its own group do not send its calls to the
+  channel. Every member's page table names the same physical frames, so a
+  store is visible to the others at once and there is nothing to make agree;
+  the kernel Worker does no coherence step for them either. That covers
+  anonymous mappings, tmpfs files, memfds and graphics buffers, and read-only
+  mappings of rootfs files, which nothing can write while they are mapped
+  (`MemoryManager::needs_shared_mapping_step`). Once a file is mapped this
+  way its bytes are in group storage, so reads, writes, `fstat`, `lseek` and
+  `close` on it use the channel. An ordinary process's shared file mapping
+  elsewhere in the machine still sends every call to the channel.
 - It runs a call here only while its channel is idle: no call captured there
   and no caught signal held for its completion. The call then hands libc a
   caught signal itself, with the dequeue the channel's completion uses.
@@ -710,9 +724,7 @@ the features. The `vitest` suite runs the glue test on the shipped kernel.
 ## Limits
 
 - wasm64 processes always use the channel.
-- A grouped process's calls that would sleep take the channel (above), and
-  so does every call while it has a `MAP_SHARED` mapping, its group's own
-  shared mappings included.
+- A grouped process's calls that would sleep take the channel (above).
 - Group storage (`host_group_memory_*`) is reachable only from the kernel
   Worker. An in-thread `open` that needs it, such as procfs generating a
   grouped process's `status`, fails with nothing left behind and is run

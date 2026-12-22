@@ -333,6 +333,28 @@ impl MemoryManager {
             .any(|m| m.flags & wasm_posix_shared::mmap::MAP_SHARED != 0)
     }
 
+    /// Whether this process's mappings need the kernel Worker's coherence step
+    /// at a syscall boundary. `group` is its memory group, if it is in one.
+    ///
+    /// The step exists because ordinary processes have separate linear
+    /// memories: a `MAP_SHARED` region is a copy in each, and the kernel
+    /// Worker publishes one process's stores and imports its peers' at each
+    /// boundary. A mapping of the process's own group needs none. Every member
+    /// maps the same physical frames, so a store is already visible to its
+    /// peers, and no mirror of it is registered anywhere to synchronize. A
+    /// shared mapping of a leased rootfs file needs none either: no one can
+    /// write the file or the mapping while the lease lasts.
+    ///
+    /// Attached SysV segments are not in this table's flags (`shmat` maps
+    /// private memory and mirrors the segment): ask
+    /// `SharedMappingTable::sysv_mapping_count_for` as well.
+    pub fn needs_shared_mapping_step(&self, group: Option<u32>) -> bool {
+        match group {
+            None => self.has_shared_mapping(),
+            Some(group) => self.has_unsupported_group_shared_mapping(group),
+        }
+    }
+
     pub(crate) fn has_unsupported_group_shared_mapping(&self, group: u32) -> bool {
         self.mappings.iter().any(|mapping| mapping.flags & wasm_posix_shared::mmap::MAP_SHARED != 0
             && !mapping.file.as_ref().and_then(|file| file.private_source.as_ref()).is_some_and(|source| source.is_immutable_shared())

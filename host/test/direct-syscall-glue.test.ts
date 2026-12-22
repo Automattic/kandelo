@@ -26,6 +26,7 @@ const probe = new URL("./fixtures/direct-syscall-probe.c", import.meta.url);
 const threadsProbe = new URL("./fixtures/direct-syscall-threads.c", import.meta.url);
 const cputimeProbe = new URL("./fixtures/direct-syscall-cputime.c", import.meta.url);
 const yieldProbe = new URL("./fixtures/direct-syscall-yield.c", import.meta.url);
+const sysvProbe = new URL("./fixtures/direct-syscall-sysv.c", import.meta.url);
 const locksProbe = new URL("./fixtures/direct-syscall-locks.c", import.meta.url);
 const sleepProbe = new URL("./fixtures/direct-syscall-sleep.c", import.meta.url);
 
@@ -35,6 +36,7 @@ let cputime: ReturnType<typeof compileSdkFixture>;
 let yields: ReturnType<typeof compileSdkFixture>;
 let locks: ReturnType<typeof compileSdkFixture>;
 let sleeps: ReturnType<typeof compileSdkFixture>;
+let sysv: ReturnType<typeof compileSdkFixture>;
 let execWhileThreadRuns: ReturnType<typeof compileSdkFixture>;
 let execChild: ReturnType<typeof compileSdkFixture>;
 
@@ -49,6 +51,7 @@ beforeAll(() => {
   yields = compileSdkFixture(yieldProbe, ["-pthread"]);
   locks = compileSdkFixture(locksProbe, ["-pthread"]);
   sleeps = compileSdkFixture(sleepProbe, ["-pthread"], { forkInstrument: true });
+  sysv = compileSdkFixture(sysvProbe, [], { forkInstrument: true });
   const program = (name: string) => compileSdkFixture(
     new URL(`../../programs/${name}.c`, import.meta.url),
     ["-pthread"],
@@ -65,6 +68,7 @@ afterAll(() => {
   yields?.cleanup();
   locks?.cleanup();
   sleeps?.cleanup();
+  sysv?.cleanup();
   execWhileThreadRuns?.cleanup();
   execChild?.cleanup();
 });
@@ -110,6 +114,19 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
     // Nothing outside the offered list reached the direct entry.
     expect(counted(counts, ABI_SYSCALLS.Pipe)).toEqual({ nr: ABI_SYSCALLS.Pipe, direct: 0, fallback: 0 });
   });
+
+  for (const directSyscalls of [true, false]) {
+    it(`keeps an attached SysV segment coherent with direct syscalls ${directSyscalls ? "on" : "off"}`, async () => {
+      const result = await runCentralizedProgram({
+        programPath: sysv.programPath, captureDirectSyscallCounts: true, directSyscalls,
+      });
+      expect(result, JSON.stringify(result)).toMatchObject({ exitCode: 0, stdout: "ok\n", stderr: "" });
+      // While attached, the pipe turns take the channel, where the kernel
+      // Worker makes the processes' copies of the segment agree.
+      expect(counted(result.directSyscallCounts, ABI_SYSCALLS.Read).direct).toBe(0);
+      if (directSyscalls) expect(counted(result.directSyscallCounts, ABI_SYSCALLS.Getpid).direct).toBeGreaterThanOrEqual(100);
+    });
+  }
 
   it("puts direct calls in the kernel's syscall trace beside channel calls", async () => {
     const result = await runCentralizedProgram({

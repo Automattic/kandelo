@@ -62,6 +62,19 @@ describe("a program in a shared-memory group on NodeKernelHost", () => {
     expect(run.fellBack(ABI_SYSCALLS.Read)).toBeGreaterThanOrEqual(1);
   }, 120_000);
 
+  it("runs them while it uses its group's own shared mappings", async () => {
+    const run = await runGrouped("grouped-sdk-shared-in-thread.c", true);
+    expect(run).toMatchObject({ status: 0, stderr: "" });
+    expect(run.stdout).toContain("grouped-sdk-shared-in-thread PASS");
+    // Every getpid but the first comes after the mappings exist.
+    expect(run.served(ABI_SYSCALLS.Getpid)).toBeGreaterThanOrEqual(1000);
+    expect(run.fellBack(ABI_SYSCALLS.Getpid)).toBe(0);
+    expect(run.served(ABI_SYSCALLS.Write)).toBeGreaterThanOrEqual(200);
+    // The mapped file's bytes are in group storage, which only the channel reaches.
+    expect(run.served(ABI_SYSCALLS.Pread)).toBe(0);
+    expect(run.fellBack(ABI_SYSCALLS.Pread)).toBe(1);
+  }, 120_000);
+
   it("runs the same program on the channel with direct syscalls off", async () => {
     const run = await runGrouped("grouped-sdk-in-thread.c", false);
     expect(run).toMatchObject({ status: 0, stderr: "" });
