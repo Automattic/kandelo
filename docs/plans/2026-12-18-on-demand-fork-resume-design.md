@@ -3,8 +3,11 @@
 Status: design for a campaign that starts 2026-12-18. The authoritative
 reference stays [`fork-instrumentation.md`](../fork-instrumentation.md); this
 note is the record of why and how the replay half is replaced, and is updated
-as phases land. The idea comes from issue #1931 and Mukundan314's proof of
-concept (https://github.com/Mukundan314/poc-wasm-fork).
+as phases land. Mukundan314's issue #1931 prompted this work. Generating code
+at run time had been considered before; their suggestion to apply it to
+`fork`, and their proof of concept
+(https://github.com/Mukundan314/poc-wasm-fork), led to this campaign and
+helped shape its design.
 
 ## Purpose
 
