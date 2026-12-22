@@ -73,11 +73,13 @@ it.skipIf(!probe).each([1, 4] as const)("runs the Go SDK probe's eligible syscal
   const counts = await runProbe(procs);
   expect(counts, "the kernel reports its direct-syscall counters").not.toBeNull();
   const direct = (nr: number) => counts!.find(count => count.nr === nr)?.direct ?? 0;
-  // The runtime's futex parks and wakes, and its file and pipe I/O, run in
-  // the calling M's Worker. The kernel keeps a raw call that carries an
-  // output pointer, such as nanotime's clock_gettime or fstat, on the channel; only
-  // libc marshals those as records.
-  for (const nr of [ABI_SYSCALLS.Futex, ABI_SYSCALLS.Openat, ABI_SYSCALLS.Read, ABI_SYSCALLS.Write]) {
+  // The runtime's futex parks and wakes, its file and pipe I/O, its clock
+  // readings, fstat (both sent as records, as libc sends them) and usleep's
+  // nanosleep run in the calling M's Worker.
+  for (const nr of [
+    ABI_SYSCALLS.Futex, ABI_SYSCALLS.Openat, ABI_SYSCALLS.Read, ABI_SYSCALLS.Write,
+    ABI_SYSCALLS.ClockGettime, ABI_SYSCALLS.Fstat, ABI_SYSCALLS.Nanosleep,
+  ]) {
     expect(direct(nr), `syscall ${nr}: ${JSON.stringify(counts)}`).toBeGreaterThan(0);
   }
 }, 600_000);
