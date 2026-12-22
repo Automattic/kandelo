@@ -39,10 +39,12 @@ whether the program can fork:
   frames that remain are on another stack; the rewind restores the
   window. So `fork()` inside a
   running continuation saves the dispatcher like any other frame, and the
-  forked child can suspend and resume that continuation again. Because the
-  reference tables belong to the fork pass's input, the fork pass captures
-  them like any source table, and a child can resume a continuation that
-  was suspended holding a reference. When a fork sink (see
+  forked child can suspend and resume that continuation again. Fork copies
+  the reference tables, so a child can resume a continuation that was
+  suspended holding a reference. Those tables are private to their
+  instance: unlike the program's own tables, a change to one is not
+  published to the process's other threads, whose instances allocate their
+  own slots. When a fork sink (see
   [Fork sinks](#fork-sinks-and-compiler-facts)) lies on a continuation's
   stack, the fork closure is not pruned to sinks, because a continuation
   running there can still suspend to a dispatcher above the sink.

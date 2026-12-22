@@ -108,6 +108,8 @@ pub struct StateHooks {
     pub mutation_begin: u32,
     pub guard: InlineTableGuard,
     pub tables: BTreeMap<u32, TableMarkers>,
+    /// Tables no peer shares: changing one only records its dirty pages.
+    pub private: BTreeSet<u32>,
     pub data: BTreeMap<u32, DropBit>,
     pub elements: BTreeMap<u32, DropBit>,
 }
@@ -546,7 +548,14 @@ impl FrozenStateRewrites {
         });
         let mut output = Function::new(locals.into_iter());
         // Every remaining helper mutates a table (reads are guarded in place).
-        output.instruction(&Instruction::Call(self.hooks.mutation_begin));
+        // A mutation of an instance's private table has no peers to exclude.
+        let private = helper
+            .key
+            .mutation_table()
+            .is_some_and(|table| self.hooks.private.contains(&table));
+        if !private {
+            output.instruction(&Instruction::Call(self.hooks.mutation_begin));
+        }
         for i in 0..helper.params.len() as u32 {
             output.instruction(&Instruction::LocalGet(i));
         }
