@@ -115,6 +115,8 @@ const comparisonScript = String.raw`set -u
 run() { "$@"; echo "status $?: $*" >> transcript; }
 run cc -O2 -c hello.c -o hello.o
 run cc -g -O0 -c hello.c -o hello-g.o
+run cc -g -O0 -ffile-prefix-map="$PWD"=. -c "$PWD/hello.c" -o hello-map.o
+run cc -O2 -fmacro-prefix-map="$PWD"=src "$PWD/hello.c" -o hello-map.wasm
 run cc -O2 hello.c -o hello.wasm
 run c++ -O2 io.cpp -o io.wasm
 run cc -O2 -c util.c main.c
@@ -133,7 +135,7 @@ run cc fork.c -o fork-O0.wasm
 cc -c bad.c 2> bad.err; echo "status $?: cc -c bad.c" >> transcript
 (ulimit -f 1; cc -O0 -c big.c -o big.o 2> /dev/null; echo "status $?: fsize" >> transcript)
 cc -E wide.c 2> wide.err | head -c 64 > wide.head; echo "status $PIPESTATUS: cc -E | head" >> transcript
-for p in hello.wasm io.wasm archive.wasm abs.wasm rsp.wasm fork.wasm fork-O0.wasm; do ./$p >> runs.txt; echo "status $?: run $p" >> transcript; done
+for p in hello.wasm hello-map.wasm io.wasm archive.wasm abs.wasm rsp.wasm fork.wasm fork-O0.wasm; do ./$p >> runs.txt; echo "status $?: run $p" >> transcript; done
 `;
 
 const decisions: SdkToolDecision[] = [];
@@ -359,7 +361,7 @@ describe.skipIf(!available)("SDK tool delegation (Node host)", () => {
           // Every SDK tool ran natively: no command here needs the guest.
           expect(decisions.filter((d) => !d.delegated)).toEqual([]);
           // One per SDK command in comparisonScript.
-          expect(decisions).toHaveLength(20);
+          expect(decisions).toHaveLength(22);
         }
         // Natively created files look to the guest as guest-created ones do.
         const modes = await machine.run("stat -c '%a %u %g %n' hello.o hello.wasm libsum.a dep.d", { cwd: "/work/c" });
@@ -385,7 +387,7 @@ describe.skipIf(!available)("SDK tool delegation (Node host)", () => {
     expect(transcripts.off).not.toMatch(/status 0: cc -E \| head/);
     expect(transcripts["on-modes"]).toBe(transcripts["off-modes"]);
     expect(readFileSync(join(work.on, "c/runs.txt"), "utf8"))
-      .toBe("hello 3 hello.c\n3\n12\n12\n12\nchild\nparent 3\nchild\nparent 3\n");
+      .toBe("hello 3 hello.c\nhello 3 src/hello.c\n3\n12\n12\n12\nchild\nparent 3\nchild\nparent 3\n");
     // The listings the native tools print name guest files only.
     for (const name of ["dep.d", "dep.M", "hello.i", "bad.err"]) {
       const text = readFileSync(join(work.on, "c", name), "utf8");
@@ -516,6 +518,8 @@ describe.skipIf(!available)("SDK tool delegation (Node host)", () => {
         "cc -c hello.c -o x9.o -dependency-file x9.d",
         "cc -c hello.c -o x10.o --serialize-diagnostics x10.dia",
         "cc -c hello.c -o x11.o -fnot-an-option x11.out",
+        "cc -fdebug-prefix-map=/etc=/x -c hello.c -o x12.o",
+        "cc -ffile-prefix-map=c=/x -c hello.c -o x13.o",
       ];
       for (const command of commands) await delegated!.run(command, { cwd: "/work/c" });
       expect(decisions.map((d) => [d.args.join(" "), d.delegated])).toEqual(
