@@ -179,6 +179,11 @@ pub(crate) fn refuse_worker_only_import() -> Result<(), Errno> {
     Err(Errno::ENOSYS)
 }
 
+/// Whether this instance is a process Worker's, running an in-thread call.
+pub(crate) fn in_process_worker() -> bool {
+    current_thread().is_some()
+}
+
 fn note_direct_exit(pid: u32) {
     let exits = unsafe { &mut *DIRECT_EXITS.0.get() };
     if !exits.contains(&pid) {
@@ -1296,13 +1301,14 @@ fn eligible(t: &DirectThread, nr: u32, args: &[i64; 6], retry_token: i64) -> Opt
     } else {
         None
     };
-    // Shared memory that is a copy in each process needs the kernel Worker's
-    // coherence step at every syscall boundary: `MAP_SHARED` mappings, except
-    // those of the caller's own group, and SysV attachments. A file another
-    // process maps needs the descriptor fence, which reads other processes'
-    // memory.
+    // Shared memory that is a copy in each process is reconciled at every
+    // syscall boundary: `MAP_SHARED` mappings, except those of the caller's own
+    // group, and SysV attachments. When all of an ordinary process's mappings
+    // are anonymous this Worker does that itself (`sync_shared_memory`); the
+    // kernel Worker does the rest. A file another process maps needs the
+    // descriptor fence, which reads other processes' memory.
     let mirrors = unsafe { crate::memory::global_shared_mapping_table() };
-    if proc.memory.needs_shared_mapping_step(group)
+    if (proc.memory.needs_shared_mapping_step(group) && (grouped || !proc.memory.shared_mappings_are_anonymous()))
         || mirrors.sysv_mapping_count_for(pid) != 0
         || mirrors.has_file_backings()
     {
@@ -1862,7 +1868,7 @@ fn locked_step(s: &mut LockedStep) {
             return finish(s, -1, Errno::EINTR as u32);
         }
         if eligible(t, nr, &s.args, s.retry_token).is_none() {
-            // The process stopped or acquired shared memory while asleep,
+            // The process stopped or acquired a shared file while asleep,
             // or the next receive meets passed descriptors. Nothing was
             // transferred, so the channel path can take the call over,
             // unless another thread closed the descriptor meanwhile: a new
@@ -1983,6 +1989,9 @@ fn locked_step(s: &mut LockedStep) {
             ring_doorbell();
         }
         s.park = generation;
+        // The regions stay registered: a failure here shows again when the
+        // park ends (`finish`), and the park must not be abandoned.
+        let _ = sync_shared_memory(s);
         // As one just woken: a signal that arrived while the program was
         // computing is pending now, and interrupts the wait before it
         // sleeps, as the channel path's sweep of a new park does.
@@ -2019,6 +2028,11 @@ fn start_sleep(s: &mut LockedStep) {
     unsafe { &mut *PROCESS_TABLE.0.get() }.clear_current_tid_binding();
     match request {
         Ok(request) => {
+            // A peer may watch the memory while this thread sleeps, and
+            // `finish` publishes only when the sleep ends.
+            if sync_shared_memory(s).is_err() {
+                return finish(s, -1, Errno::EIO as u32);
+            }
             s.sleep = Some(DirectSleep::new(&request));
             sleep_step(s, Some(request.now));
         }
@@ -2075,6 +2089,10 @@ fn sleep_step(s: &mut LockedStep, now: Option<i64>) {
 
 /// Sleep on this thread's wake word until `channel` is woken.
 fn transfer_sleep(s: &mut LockedStep, channel: WaitChannel) {
+    if sync_shared_memory(s).is_err() {
+        s.release_token();
+        return finish(s, -1, Errno::EIO as u32);
+    }
     s.slept = true;
     sleep_on_channel(s, channel);
 }
@@ -2108,6 +2126,10 @@ fn readiness_sleep(s: &mut LockedStep) {
     if signal_pending(t) || (s.cancel_wake && t.cancel_requested.swap(0, Ordering::Relaxed) != 0) {
         end_readiness_wait(t, s.nr);
         return finish(s, -1, Errno::EINTR as u32);
+    }
+    if sync_shared_memory(s).is_err() {
+        end_readiness_wait(t, s.nr);
+        return finish(s, -1, Errno::EIO as u32);
     }
     let timeout_ms = s.args[timeout_arg(s.nr)] as i32;
     if timeout_ms > 0 {
@@ -2144,8 +2166,8 @@ fn readiness_woke(s: &mut LockedStep) -> bool {
         deadline.saturating_sub(now).max(0)
     });
     if eligible(s.t, s.nr, &s.args, 0).is_none() {
-        // The process stopped, was replaced or acquired a shared mapping, or
-        // a watched descriptor now needs the host.
+        // The process stopped, was replaced or acquired a shared file mapping,
+        // or a watched descriptor now needs the host.
         end_readiness_wait(s.t, s.nr);
         s.left_ms = left.map(|ns| (ns + 999_999) / 1_000_000);
         s.outcome = Outcome::Fallback;
@@ -2155,6 +2177,21 @@ fn readiness_woke(s: &mut LockedStep) -> bool {
         s.args[timeout_arg(s.nr)] = 0;
     }
     true
+}
+
+/// Publish this process's stores to its anonymous shared regions and import
+/// its peers', as the kernel Worker does at a channel call's boundaries.
+///
+/// Every in-thread call does this before it releases the kernel lock, whether
+/// it returns or sleeps. Whatever the call did that a peer can learn from (a
+/// pipe write, a futex wake, a released lock) becomes visible with the lock,
+/// so the peer finds the stores made before it. And whatever this call learned
+/// from a peer comes with the peer's earlier stores.
+///
+/// The call has already run, so a failure is reported as the channel reports
+/// one: `EIO` for the call.
+fn sync_shared_memory(s: &LockedStep) -> Result<(), Errno> {
+    if s.t.grouped { Ok(()) } else { super::sync_anonymous_in_thread(s.t.pid.get()) }
 }
 
 /// Sleep on this thread's wake word until its claimed park is decided.
@@ -2240,6 +2277,7 @@ fn park_woke(s: &mut LockedStep) {
 fn finish(s: &mut LockedStep, ret: i64, errno: u32) {
     let t = s.t;
     let pid = t.pid.get();
+    let (ret, errno) = if sync_shared_memory(s).is_err() { (-1, Errno::EIO as u32) } else { (ret, errno) };
     let errno = if errno == wasm_posix_shared::wait_completion_wire::FINAL_EAGAIN_ERRNO {
         Errno::EAGAIN as u32
     } else {

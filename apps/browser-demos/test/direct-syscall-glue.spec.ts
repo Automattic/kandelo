@@ -143,7 +143,7 @@ for (const kind of ["on", "off"] as const) {
       } else {
         const counts = result.counts as DirectSyscallCount[] | null;
         expect(counts, "the kernel reports its counters").not.toBeNull();
-        // The sleep program forks and maps shared memory, so its later calls
+        // The sleep program forks and attaches a segment, so its later calls
         // rightly take the channel, as do all calls of the "mixed" programs'
         // children. libc's fork calls getpid, and the sysv probe forks while
         // attached.

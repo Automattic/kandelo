@@ -4,8 +4,8 @@
  * each exchange makes its calls:
  *
  * - "direct" (default): in its own Worker, like the first;
- * - "mixed": on the channel. The child maps an anonymous MAP_SHARED page,
- *   which keeps every later call of that process on the channel, while its
+ * - "mixed": on the channel. The child attaches a System V segment, which
+ *   keeps every later call of that process on the channel, while its
  *   parent stays on the direct path. Every wakeup between the two then
  *   crosses paths, in both directions.
  *
@@ -26,7 +26,8 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#include <sys/mman.h>
+#include <sys/ipc.h>
+#include <sys/shm.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
@@ -101,8 +102,11 @@ static pid_t start_peer(void)
 {
     pid_t pid = fork();
     CHECK(pid >= 0);
-    if (pid == 0 && mixed)
-        CHECK(mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0) != MAP_FAILED);
+    if (pid == 0 && mixed) {
+        int segment = shmget(IPC_PRIVATE, 4096, IPC_CREAT | 0600);
+        CHECK(segment >= 0 && shmat(segment, NULL, 0) != (void *)-1);
+        CHECK(shmctl(segment, IPC_RMID, NULL) == 0);
+    }
     return pid;
 }
 

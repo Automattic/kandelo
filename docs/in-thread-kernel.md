@@ -121,13 +121,35 @@ back: the channel path answers it with the exec retirement marker, which ends
 the thread. Each descriptor records the image (`exec_generation`) its thread
 belongs to.
 
-Every call also requires that the process is running (not stopped), has no
-`MAP_SHARED` mapping and no attached SysV segment, and that no file has a
-shared file-backed mapping anywhere in the machine. Ordinary processes have
-separate linear memories, so memory they share is a copy in each; the kernel
-Worker makes the copies agree at every syscall boundary ([shared mapping
-coherence](architecture.md#shared-mapping-coherence)), a step only it can
-perform. A group's own shared mappings are exempt (below).
+Every call also requires that the process is running (not stopped), that
+its `MAP_SHARED` mappings, if any, are all anonymous (below), that it has no
+attached SysV segment, and that no file has a shared file-backed mapping
+anywhere in the machine. Ordinary processes have separate linear memories, so
+memory they share is a copy in each, and the copies are made to agree at every
+syscall boundary ([shared mapping
+coherence](architecture.md#shared-mapping-coherence)). For files and SysV
+segments only the kernel Worker can do that. A group's own shared mappings are
+exempt (below).
+
+### Anonymous shared memory
+
+Processes have separate memories, so an anonymous `MAP_SHARED` region, as
+php-fpm and nginx use for their workers' status, is a copy in each. The
+copies are reconciled at syscall boundaries
+([Shared mapping coherence](architecture.md#shared-mapping-coherence)). On
+the channel the kernel Worker does that. In a process Worker the call does it
+itself (`sync_shared_memory`): it publishes the process's stores to the
+kernel's copy and imports its peers'. That touches only this process's memory
+and the kernel's.
+
+It happens before the call releases the kernel lock, whether the call returns
+or goes to sleep. Whatever a peer learns from the call (a pipe byte, a futex
+wake, a released file lock) becomes visible with the lock, so the peer finds
+every store made before it. A call that sleeps imports again when it ends.
+
+Each boundary compares the process's whole region with what it last saw, so a
+call costs a few microseconds more for a 64 KiB region, and proportionally
+more for larger ones, on either path.
 
 ### Files behind the page cache
 
@@ -331,7 +353,7 @@ that would block uses the channel, which times it.
    `rt_sigreturn` lets the kernel apply `SA_RESTART` as after a channel
    `EINTR`. A cancellation request
    with wake authority does the same. A process that stopped or gained a
-   shared mapping while asleep goes back to the channel path, as does a
+   shared file mapping while asleep goes back to the channel path, as does a
    receive that now meets a passed descriptor; nothing was transferred yet.
 5. The retry token pins the description the call named, as it does for a
    parked channel request. Another thread that closes the descriptor, or
@@ -439,8 +461,8 @@ it.
   to its process, rings the doorbell so the kernel Worker tells the parent,
   and waits for the process to continue. The deadline keeps running, so a
   sleep whose deadline passed meanwhile ends when `SIGCONT` arrives.
-- A shared mapping made by another thread does not matter to a sleep already
-  under way, so the sleep stays where it is. Only a thread whose image was
+- A shared file mapping or SysV attachment made by another thread does not
+  matter to a sleep already under way, so the sleep stays where it is. Only a thread whose image was
   replaced, or that no longer exists, goes back to the channel. A sleep sent
   there for any other reason would start again at its full length.
 
@@ -809,7 +831,7 @@ stores its raw number and arguments in the process's history (see
 direct call once it cannot fall back any more, and one that falls back when
 the channel runs it.
 A call that sleeps in the process Worker and is then taken over by the channel
-(the process stopped, or gained a shared mapping, while it slept) is noted
+(the process stopped, or gained a shared file mapping, while it slept) is noted
 twice. That cannot happen to `nanosleep`, which stays in the process Worker.
 
 ## Tests
@@ -880,6 +902,12 @@ twice. That cannot happen to `nanosleep`, which stays in the process Worker.
   the in-thread kernel on and off, in the three browsers. It fails if two of
   three launches meet WebKit's one-second stall.
 
+- `host/test/direct-shared-memory.test.ts` and
+  `apps/browser-demos/test/direct-shared-memory.spec.ts`: two processes learn
+  of each other's stores to anonymous shared memory only through in-thread
+  calls: pipe bytes, `flock` and record locks. One also stores and then
+  blocks in `nanosleep`, `poll`, `epoll_wait` or a read of a socket, an
+  eventfd or a pipe, while the other watches for the store.
 - `host/test/direct-file-reads.test.ts` and
   `apps/browser-demos/test/direct-file-reads.spec.ts`: a program checks every
   byte it reads from an image, an image file, a KIFS volume and a journaled
@@ -899,6 +927,8 @@ the features. The `vitest` suite runs the glue test on the shipped kernel.
 - `select` and `pselect`, and waits with a signal mask (`ppoll`,
   `epoll_pwait`), use the channel.
 - A grouped process's calls that would sleep take the channel (above).
+- While any process has a shared mapping of a file, every process's calls take
+  the channel.
 - Group storage (`host_group_memory_*`) is reachable only from the kernel
   Worker. An in-thread `open` that needs it, such as procfs generating a
   grouped process's `status`, fails with nothing left behind and is run

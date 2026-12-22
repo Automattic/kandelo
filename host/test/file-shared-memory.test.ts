@@ -26,7 +26,6 @@ const EIO = 5;
 const MAP_SHARED = 1;
 const MAP_PRIVATE = 2;
 const MAP_FIXED = 0x10;
-const MAP_ANONYMOUS = 0x20;
 const PROT_READ = 1;
 const PROT_WRITE = 2;
 const REGULAR_MODE = 0o100644;
@@ -175,7 +174,6 @@ function createFileHarness() {
     activeChannels: Array.from(channels.values()),
     channelTids: new Map(),
     sharedMappings: new Map(),
-    anonymousSharedBackings: new Map(),
     sharedMmapBackings: new Map(),
     sharedMmapFdCache: new Map(),
   });
@@ -1706,30 +1704,5 @@ describe("file/POSIX MAP_SHARED page cache", () => {
     expect((h.kw as any).sharedMmapBackings.size).toBe(0);
     expect(h.releaseHostFileHandle).toHaveBeenCalledWith(backing.handle);
     expect(h.close).not.toHaveBeenCalledWith(backing.handle);
-  });
-
-  it("releases mixed anonymous and file mappings through their own backings", () => {
-    const h = createFileHarness();
-    const pid = h.pids[0];
-    const fileAddr = 0x1000;
-    const anonymousAddr = 0x3000;
-    expect(h.map(pid, 4, fileAddr)).toBe(true);
-    const fileBacking = Array.from((h.kw as any).sharedMmapBackings.values())[0];
-    (h.kw as any).trackAnonymousSharedMapping(
-      h.channels.get(pid),
-      anonymousAddr,
-      [0, 4096, PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0],
-    );
-    expect((h.kw as any).sharedMappings.get(pid).size).toBe(2);
-    expect((h.kw as any).anonymousSharedBackings.size).toBe(1);
-
-    (h.kw as any).releaseAllSharedMemoryForProcess(pid, false);
-
-    expect((h.kw as any).sharedMappings.has(pid)).toBe(false);
-    expect((h.kw as any).sharedMmapBackings.size).toBe(0);
-    expect((h.kw as any).anonymousSharedBackings.size).toBe(0);
-    expect(fileBacking.refCount).toBe(0);
-    expect(h.releaseHostFileHandle).toHaveBeenCalledWith(fileBacking.handle);
-    expect(h.close).not.toHaveBeenCalledWith(fileBacking.handle);
   });
 });

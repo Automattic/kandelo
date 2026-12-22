@@ -2597,7 +2597,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 70,
+      "required_host_adapter_version": 71,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2869,7 +2869,7 @@
       "kernel_wait_next_timeout_ns"
     ],
     "required_worker_features": 7,
-    "version": 70,
+    "version": 71,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -5885,6 +5885,11 @@
       "kind": "func",
       "name": "kernel_setuid",
       "signature": "(i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_shared_mapping_anonymous_track",
+      "signature": "(i32,i64,i64,i32,i64) -> (i32)"
     },
     {
       "kind": "func",

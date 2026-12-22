@@ -64,177 +64,28 @@ function writeChannelSyscall(
   }
 }
 
-function anonymousHarness() {
-  const parentPid = 41;
-  const peerPid = 42;
-  const childPid = 43;
-  const mapAddr = 0x2000;
-  const len = 256;
-  const key = "anon:test";
-  const parentMemory = sharedMemory();
-  const peerMemory = sharedMemory();
-  const childMemory = sharedMemory();
-  const backing = {
-    key,
-    bytes: new Uint8Array(len),
-    refCount: 2,
-    version: 0,
-  };
-  const mapping = () => ({
-    fd: -1,
-    fileOffset: 0,
-    len,
-    writable: true,
-    backingKey: key,
-    snapshot: new Uint8Array(len),
-    seenVersion: 0,
-  });
-  const channel = (pid: number, memory: WebAssembly.Memory) => ({
-    source: memory,
-    pid,
-    memory,
-    channelOffset: 0,
-    i32View: new Int32Array(memory.buffer, 0, 1),
-    consecutiveSyscalls: 0,
-  });
-  const parentChannel = channel(parentPid, parentMemory);
-  const peerChannel = channel(peerPid, peerMemory);
-  const childChannel = channel(childPid, childMemory);
-  const kw = Object.assign(createCentralizedKernelWorkerTestDouble(), {
-    anonymousSharedBackings: new Map([[key, backing]]),
-    sharedMappings: new Map([
-      [parentPid, new Map([[mapAddr, mapping()]])],
-      [peerPid, new Map([[mapAddr, mapping()]])],
-    ]),
-    processes: new Map([
-      [parentPid, { pid: parentPid, memory: parentMemory, source: parentMemory, channels: [parentChannel] }],
-      [peerPid, { pid: peerPid, memory: peerMemory, source: peerMemory, channels: [peerChannel] }],
-      [childPid, { pid: childPid, memory: childMemory, source: childMemory, channels: [childChannel] }],
-    ]),
-  });
-  installKernelWorkerTestScratch(
-    kw as unknown as Record<string, unknown>,
-    new WebAssembly.Memory({ initial: 2, maximum: 2 }),
-    128,
-    4,
-    { kernelExportNames: [] },
-  );
-  return {
-    backing,
-    childMemory,
-    childPid,
-    key,
-    kw,
-    len,
-    mapAddr,
-    parentMemory,
-    parentPid,
-    peerMemory,
-    peerPid,
-  };
-}
-
-describe("anonymous MAP_SHARED coherence", () => {
-  it("merges stale same-page publishers without losing disjoint peer writes", () => {
-    const h = anonymousHarness();
-    const parent = new Uint8Array(h.parentMemory.buffer);
-    const peer = new Uint8Array(h.peerMemory.buffer);
-
-    parent[h.mapAddr + 11] = 0xa1;
-    (h.kw as any).syncAnonymousSharedMappingsFromProcess(
-      (h.kw as any).processes.get(h.parentPid),
-    );
-
-    peer[h.mapAddr + 29] = 0xb2;
-    (h.kw as any).syncAnonymousSharedMappingsFromProcess(
-      (h.kw as any).processes.get(h.peerPid),
-    );
-
-    expect(h.backing.bytes[11]).toBe(0xa1);
-    expect(h.backing.bytes[29]).toBe(0xb2);
-    expect(peer[h.mapAddr + 11]).toBe(0xa1);
-    expect(peer[h.mapAddr + 29]).toBe(0xb2);
-
-    (h.kw as any).syncAnonymousSharedMappingsFromProcess(
-      (h.kw as any).processes.get(h.parentPid),
-    );
-    expect(parent[h.mapAddr + 29]).toBe(0xb2);
-  });
-
-  it("force-publishes a sole observer before fork and inherits one backing", () => {
-    const h = anonymousHarness();
-    (h.kw as any).sharedMappings.delete(h.peerPid);
-    h.backing.refCount = 1;
-    new Uint8Array(h.parentMemory.buffer)[h.mapAddr + 7] = 0x7c;
-
-    (h.kw as any).syncAnonymousSharedMappingsFromProcess(
-      (h.kw as any).processes.get(h.parentPid),
-      { force: true },
-    );
-    h.kw.inheritProcessSharedMappings(h.parentPid, h.childPid);
-
-    expect(h.backing.bytes[7]).toBe(0x7c);
-    expect(new Uint8Array(h.childMemory.buffer)[h.mapAddr + 7]).toBe(0x7c);
-    expect(h.backing.refCount).toBe(2);
-    expect((h.kw as any).sharedMappings.get(h.childPid).size).toBe(1);
-  });
-
-  it("refreshes a sole parent after its child publishes and detaches", () => {
-    const h = anonymousHarness();
-    (h.kw as any).sharedMappings.delete(h.peerPid);
-    h.backing.refCount = 1;
-    h.kw.inheritProcessSharedMappings(h.parentPid, h.childPid);
-
-    const child = new Uint8Array(h.childMemory.buffer);
-    child[h.mapAddr + 17] = 0x6d;
-    (h.kw as any).syncAnonymousSharedMappingsFromProcess(
-      (h.kw as any).processes.get(h.childPid),
-    );
-    expect(h.backing.bytes[17]).toBe(0x6d);
-    expect(h.backing.refCount).toBe(2);
-
-    (h.kw as any).releaseAllSharedMemoryForProcess(h.childPid);
-    expect(h.backing.refCount).toBe(1);
-
-    const parent = new Uint8Array(h.parentMemory.buffer);
-    expect(parent[h.mapAddr + 17]).toBe(0);
-    (h.kw as any).syncAnonymousSharedMappingsFromProcess(
-      (h.kw as any).processes.get(h.parentPid),
-    );
-    expect(parent[h.mapAddr + 17]).toBe(0x6d);
-  });
-
-  it("publishes and releases backing references exactly once at teardown", () => {
-    const h = anonymousHarness();
-    new Uint8Array(h.parentMemory.buffer)[h.mapAddr + 3] = 0x55;
-
-    (h.kw as any).releaseAllSharedMemoryForProcess(h.parentPid);
-    expect(h.backing.bytes[3]).toBe(0x55);
-    expect(h.backing.refCount).toBe(1);
-
-    (h.kw as any).releaseAllSharedMemoryForProcess(h.parentPid);
-    expect(h.backing.refCount).toBe(1);
-
-    (h.kw as any).releaseAllSharedMemoryForProcess(h.peerPid);
-    expect((h.kw as any).anonymousSharedBackings.has(h.key)).toBe(false);
-  });
-
+// The kernel keeps anonymous regions, SysV attachments and its own files
+// coherent. The merge itself is tested in `crates/runtime-core/src/memory.rs`
+// and across processes in direct-shared-memory.test.ts; here is what the host
+// decides: whose memory to synchronize, and when.
+describe("shared-mapping coherence boundary", () => {
   it("rejects a stale pre-exec memory generation at a coherence boundary", () => {
-    const h = anonymousHarness();
+    const pid = 41;
+    const stale = sharedMemory();
     const replacement = sharedMemory();
-    (h.kw as any).processes.set(h.parentPid, {
-      pid: h.parentPid,
-      memory: replacement, source: replacement,
-      channels: [],
+    const sysv = createKernelSharedMappingStub();
+    const kw = Object.assign(createCentralizedKernelWorkerTestDouble(), {
+      processes: new Map([[pid, { pid, memory: replacement, source: replacement, channels: [] }]]),
+      sharedMappings: new Map(),
+      kernelSharedMappingPids: new Set([pid]),
     });
-    new Uint8Array(h.parentMemory.buffer)[h.mapAddr + 1] = 0xff;
+    installSysvMirrorScratch(kw, sysv);
 
-    (h.kw as any).synchronizeSharedMemoryForBoundary({
-      pid: h.parentPid,
-      memory: h.parentMemory,
-    });
+    (kw as any).synchronizeSharedMemoryForBoundary({ pid, memory: stale }, "entry");
+    expect(sysv.calls).toEqual([]);
 
-    expect(h.backing.bytes[1]).toBe(0);
+    (kw as any).synchronizeSharedMemoryForBoundary({ pid, memory: replacement }, "entry");
+    expect(sysv.calls).toHaveLength(1);
   });
 
   it("skips coherence scans when no process has shared mappings", () => {
@@ -260,12 +111,12 @@ describe("anonymous MAP_SHARED coherence", () => {
     expect(sysv.calls).toEqual([]);
   });
 
-  it.each(["POSIX", "SysV"])(
+  it.each(["host file", "kernel-owned"])(
     "runs coherence scans while %s shared mappings exist",
     (mappingKind) => {
       const pid = 52;
       const process = { pid, memory: sharedMemory() };
-      const sharedMappings = mappingKind === "POSIX"
+      const sharedMappings = mappingKind === "host file"
         ? new Map([[pid, new Map()]])
         : new Map<number, Map<number, unknown>>();
       const getPosixMappings = vi.spyOn(sharedMappings, "get");
@@ -275,7 +126,7 @@ describe("anonymous MAP_SHARED coherence", () => {
         sharedMappings,
       });
       installSysvMirrorScratch(kw, sysv);
-      if (mappingKind === "SysV") {
+      if (mappingKind === "kernel-owned") {
         sysv.seed(pid, 0x3000, { segId: 9, size: 256, readOnly: false });
         // The host's cached boundary predicate, as a shmat/fork/exec site
         // would have refreshed it from the kernel.
@@ -284,18 +135,15 @@ describe("anonymous MAP_SHARED coherence", () => {
 
       (kw as any).synchronizeSharedMemoryForBoundary(process);
 
-      // Anonymous and file-backed POSIX scans share the same per-pid map, so
-      // two real map reads prove both production scans ran without replacing
-      // authority-bearing methods.
-      expect(getPosixMappings).toHaveBeenCalledTimes(2);
-      expect(getPosixMappings).toHaveBeenNthCalledWith(1, pid);
-      expect(getPosixMappings).toHaveBeenNthCalledWith(2, pid);
+      // One real map read proves the scan of host-mounted files ran without
+      // replacing authority-bearing methods.
+      expect(getPosixMappings).toHaveBeenCalledTimes(1);
+      expect(getPosixMappings).toHaveBeenCalledWith(pid);
 
-      // The SysV sync is now narrower than the POSIX one: the kernel is
-      // entered only when SysV shared memory exists somewhere on this
-      // machine, so a POSIX-only machine pays nothing for it.
+      // The kernel is entered only for a process that holds one of its
+      // shared mappings, so a machine with none pays nothing for it.
       expect(sysv.callsTo("kernel_shared_mapping_sync_process")).toEqual(
-        mappingKind === "SysV"
+        mappingKind === "kernel-owned"
           ? [{
             name: "kernel_shared_mapping_sync_process",
             args: [pid, 0],
@@ -381,7 +229,6 @@ function sysvHarness(options: SysvMirrorStubOptions = {}) {
     channelTids: new Map(),
     processes,
     sharedMappings: new Map(),
-    anonymousSharedBackings: new Map(),
     // The byte mirror is Rust-owned; the host caches only the per-pid
     // predicate that gates its syscall-boundary early-out.
     kernelSharedMappingPids: new Set(pids.slice(0, 2)),

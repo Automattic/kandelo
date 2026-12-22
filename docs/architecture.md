@@ -2932,14 +2932,17 @@ stay distinct: a child that fits its retained allowance must not be refused
 solely because rollback bytes compete for the same live credit.
 
 Who keeps a mapping coherent follows who owns its bytes. The host keeps
-anonymous regions and files on host-mounted directories
-(`host/src/kernel-worker.ts`). The kernel keeps SysV segments and every file
-it owns — the rootfs, the tmpfs scratch mounts including `/dev/shm`, and
-memfds — in `SharedMappingTable` (`crates/runtime-core/src/memory.rs`),
+files on host-mounted directories
+(`host/src/kernel-worker.ts`). The kernel keeps anonymous regions, SysV
+segments and every file it owns — the rootfs, the tmpfs scratch mounts
+including `/dev/shm`, and memfds — in `SharedMappingTable` (`crates/runtime-core/src/memory.rs`),
 which the host drives through `kernel_shared_mapping_*` entry points at the
 same points it publishes its own mappings: after `mmap`, at `msync`,
 `munmap`, `mremap` and `mprotect`, at the syscall boundaries of a process
-that holds such a mapping, across `fork`, and at `exec` and teardown. A
+that holds such a mapping, across `fork`, and at `exec` and teardown. The
+bytes of an anonymous region and each process's snapshot of it count against
+the kernel's I/O budget, so `mmap` of a region that does not fit fails with
+`ENOMEM`. A
 kernel-owned file needs neither a retained host handle nor a per-syscall
 cache policy: the kernel pins the inode for its mappings, observes
 descriptor writes through a content generation its filesystem advances on

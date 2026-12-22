@@ -8,8 +8,8 @@
  *   unslept time in `rem`; an unwritable `rem` is EFAULT;
  * - an ignored signal does not end a sleep;
  * - a sleep uses no CPU time;
- * - a thread that maps MAP_SHARED memory during another thread's sleep, which
- *   takes the process off the direct path, does not lengthen that sleep;
+ * - a thread that attaches a System V segment during another thread's sleep,
+ *   which takes the process off the direct path, does not lengthen that sleep;
  * - a sleep stopped and continued before its deadline ends at the deadline it
  *   had, with success; one continued after it ends when it is continued;
  * - a default-action signal ends a process whose only thread sleeps.
@@ -29,7 +29,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
+#include <sys/ipc.h>
+#include <sys/shm.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -78,12 +79,13 @@ static void *kick_after_100ms(void *arg)
     return NULL;
 }
 
-static void *map_shared_after_100ms(void *arg)
+static void *attach_shared_after_100ms(void *arg)
 {
     struct timespec wait = ms(100);
     nanosleep(&wait, NULL);
-    void *map = mmap(NULL, 65536, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-    *(void **)arg = map;
+    int segment = shmget(IPC_PRIVATE, 65536, IPC_CREAT | 0600);
+    *(void **)arg = segment < 0 ? (void *)-1 : shmat(segment, NULL, 0);
+    if (segment >= 0) shmctl(segment, IPC_RMID, NULL);
     return NULL;
 }
 
@@ -190,18 +192,18 @@ int main(int argc, char **argv)
     cpu = clock_ms(CLOCK_THREAD_CPUTIME_ID) - cpu;
     if (cpu > 100) return fail(51, "cpu time asleep", cpu);
 
-    void *map = MAP_FAILED;
+    void *attached = (void *)-1;
     request = ms(800);
-    if (pthread_create(&thread, NULL, map_shared_after_100ms, &map)) return 60;
+    if (pthread_create(&thread, NULL, attach_shared_after_100ms, &attached)) return 60;
     started = now_ms();
     result = nanosleep(&request, NULL);
     took = now_ms() - started;
     pthread_join(thread, NULL);
-    if (map == MAP_FAILED) return 61;
-    if (result != 0 || took < 800) return fail(62, "sleep with a new shared mapping", took);
-    /* Restarted when the mapping appeared, it would take 900 ms or more. */
-    if (took > 880) return fail(63, "sleep lengthened by a shared mapping", took);
-    munmap(map, 65536);
+    if (attached == (void *)-1) return 61;
+    if (result != 0 || took < 800) return fail(62, "sleep with a new shared segment", took);
+    /* Restarted when the segment appeared, it would take 900 ms or more. */
+    if (took > 880) return fail(63, "sleep lengthened by a shared segment", took);
+    shmdt(attached);
 
     result = stopped_sleep(1500, 1000, &took);
     if (result != 0) return fail(70, "stopped sleep", result);

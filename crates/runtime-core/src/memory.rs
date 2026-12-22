@@ -355,6 +355,16 @@ impl MemoryManager {
         }
     }
 
+    /// Whether every `MAP_SHARED` mapping is anonymous. The caller can then
+    /// reconcile them without reading another process's memory
+    /// ([`SharedMappingTable::sync_anonymous_from_process`]).
+    pub fn shared_mappings_are_anonymous(&self) -> bool {
+        self.mappings
+            .iter()
+            .filter(|mapping| mapping.flags & wasm_posix_shared::mmap::MAP_SHARED != 0)
+            .all(|mapping| mapping.file.is_none() && mapping.flags & wasm_posix_shared::mmap::MAP_ANONYMOUS != 0)
+    }
+
     pub(crate) fn has_unsupported_group_shared_mapping(&self, group: u32) -> bool {
         self.mappings.iter().any(|mapping| mapping.flags & wasm_posix_shared::mmap::MAP_SHARED != 0
             && !mapping.file.as_ref().and_then(|file| file.private_source.as_ref()).is_some_and(|source| source.is_immutable_shared())
@@ -3886,17 +3896,20 @@ impl SharedMappingFailures {
 /// | SysV segment | the kernel (`crate::ipc::IpcTable`) | this table (`sysv`) |
 /// | regular file the kernel owns: rootfs, tmpfs (including `/dev/shm`), memfd | the kernel | this table (`mappings`, `file_backings`) |
 /// | regular file on a host-mounted directory | the host | `host/src/kernel-worker.ts` |
-/// | anonymous `MAP_SHARED` region | the host | `host/src/kernel-worker.ts` |
+/// | anonymous `MAP_SHARED` region | the kernel | this table (`mappings`, `anon_backings`) |
 ///
 /// The host drives the kernel halves through `kernel_shared_mapping_*` entry
 /// points in `crates/kernel/src/wasm_api.rs`, at the same points it drives its
 /// own: after `mmap`, at `msync`, `munmap`, `mremap` and `mprotect`, at every
 /// syscall boundary of a process that holds such a mapping, across `fork`, and
-/// at `exec` and teardown. The anonymous-region code below
-/// ([`SharedMappingTable::track_anonymous_mapping`] and its peers) is the
-/// same protocol for the host-owned half and is exercised only by the unit
-/// tests here; the host keeps that half, and host-file mappings, in
-/// TypeScript.
+/// at `exec` and teardown. The host keeps only mappings of files on
+/// host-mounted directories, in TypeScript.
+///
+/// An anonymous region's bytes and snapshots are charged to the I/O budget
+/// like a file mapping's, so `mmap` of one that does not fit fails with
+/// `ENOMEM`. A call that runs in the process's own Worker
+/// (`docs/in-thread-kernel.md`) reconciles the process's anonymous regions
+/// itself: that touches only its own memory and this table.
 ///
 /// # How a kernel-owned file stays coherent with descriptor I/O
 ///
@@ -4091,8 +4104,8 @@ impl SharedMappingTable {
 
     // -- anonymous MAP_SHARED --------------------------------------------
 
-    /// Track a new anonymous `MAP_SHARED` interval, seeding its host-owned byte
-    /// store from the region's current contents.
+    /// Track a new anonymous `MAP_SHARED` interval, seeding its byte store
+    /// from the region's current contents.
     pub fn track_anonymous_mapping(
         &mut self,
         pid: u32,
@@ -4130,8 +4143,8 @@ impl SharedMappingTable {
         Ok(())
     }
 
-    /// Merge this process's anonymous `MAP_SHARED` writes into the host-owned
-    /// backings, then import the complete authoritative result.
+    /// Merge this process's anonymous `MAP_SHARED` writes into the
+    /// authoritative backings, then import the complete authoritative result.
     ///
     /// `seen_version` advances only after *both* steps, so a stale process that
     /// publishes a disjoint write cannot mark unseen peer bytes as observed.
@@ -4189,7 +4202,11 @@ impl SharedMappingTable {
             let snapshot = mapping.snapshot.as_mut().expect("checked above");
             let mut current = [0u8; FILE_PAGE_SIZE];
             let mut changed = false;
-            if mapping.writable {
+            // One comparison in place, where the environment has one, answers
+            // the common case of a region nobody stored to.
+            let compare = mapping.writable
+                && io.process_differs_from_snapshot(pid, map_addr, mapping.len, snapshot)? != Some(false);
+            if compare {
                 for offset in (0..mapping.len).step_by(FILE_PAGE_SIZE) {
                     let chunk = FILE_PAGE_SIZE.min(mapping.len - offset);
                     io.read_process(pid, map_addr + offset as u64, &mut current[..chunk])?;

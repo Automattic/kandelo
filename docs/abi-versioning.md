@@ -4338,3 +4338,14 @@ program also imports a tag that marks the host's own exceptions
 (`WPK_FORK_RESUME_GENERATED_HOST_TAG_IMPORT`), so its interface is version 6
 and `HOST_ADAPTER_VERSION` advances from 69 to 70. Programs keep ABI 56.
 Rebuild the kernel and host together.
+
+### Host adapter 71
+
+The kernel keeps anonymous `MAP_SHARED` regions coherent, as it already did
+SysV segments and its own files. After `mmap` of one, the host registers it
+through the new export `kernel_shared_mapping_anonymous_track(pid, addr, len,
+writable, memory_len)`, and unmaps it and fails the call if that refuses. The
+existing `kernel_shared_mapping_*` exports then cover it, and
+`kernel_shared_mapping_sync_process` reconciles it at a syscall's entry as
+well as its completion. The host no longer holds a copy of its bytes. Programs
+keep ABI 56. Rebuild the kernel and host together.
