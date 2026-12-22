@@ -5821,7 +5821,6 @@ pub extern "C" fn kernel_dequeue_signal(
     out_ptr: *mut u8,
     out_capacity: u32,
 ) -> i32 {
-    use wasm_posix_shared::kernel_scratch_wire as signal_wire;
     if let Err(error) = crate::process_wire::validate_signal_delivery_output(out_ptr, out_capacity) {
         return -(error as i32);
     }
@@ -5834,6 +5833,33 @@ pub extern "C" fn kernel_dequeue_signal(
         // The ordinary scratch dequeue may not consume a second signal.
         return -(Errno::EOPNOTSUPP as i32);
     }
+    dequeue_signal_record(table, pid, tid, out_ptr)
+}
+
+/// The in-thread kernel's caught-signal handoff for a memory-group task: the
+/// dequeue [`kernel_dequeue_signal`] performs, which refuses a group task
+/// because its caught signal belongs to its channel's retained completion.
+/// An in-thread call takes one only while that channel is idle
+/// (`ProcessTable::group_channel_idle`), so no completion holds or will
+/// take it: the thread returns to libc from this call, not from the channel.
+/// `out_ptr` must hold `SIGNAL_DELIVERY_BYTES`.
+pub(crate) fn direct_group_dequeue_signal(pid: u32, tid: u32, out_ptr: *mut u8) -> i32 {
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    match table.memory_group_task(pid, tid) {
+        Ok(Some(admission)) if table.group_channel_idle(admission.record()) => {}
+        Ok(Some(_)) => return -(Errno::EBUSY as i32),
+        Ok(None) => return -(Errno::EINVAL as i32),
+        Err(error) => return -(error as i32),
+    }
+    dequeue_signal_record(table, pid, tid, out_ptr)
+}
+
+/// Dequeue one caught signal for task `pid`/`tid` and write its delivery
+/// record to `out_ptr` (`SIGNAL_DELIVERY_BYTES`, validated by the caller).
+/// The caller holds the kernel lock guard.
+fn dequeue_signal_record(table: &mut crate::process_table::ProcessTable, pid: u32, tid: u32, out_ptr: *mut u8) -> i32 {
+    use wasm_posix_shared::kernel_scratch_wire as signal_wire;
     let (proc, locks) = match table.task_and_advisory_locks(pid, tid) {
         Some(pair) => pair, None => return -(Errno::ESRCH as i32),
     };

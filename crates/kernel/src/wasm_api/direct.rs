@@ -199,6 +199,14 @@ pub struct DirectThread {
     /// an exec, a thread of the replaced image must reach the channel, where
     /// the host answers with the exec retirement marker and the thread ends.
     image: Cell<u64>,
+    /// Whether this thread is a memory-group task. Membership is fixed for a
+    /// task's image: a task joins a group only when it is prepared (root,
+    /// fork, exec replacement, pthread), before it runs, and an exec
+    /// replacement is a new image, which `eligible` refuses. So it is
+    /// decided once, at attach. A group task's guest addresses are virtual;
+    /// its Worker's `host_proc_*` imports translate them through the group's
+    /// page tables, with the same write checks the kernel Worker applies.
+    grouped: bool,
     scratch: usize,
     stack_base: usize,
     stack_size: usize,
@@ -397,21 +405,7 @@ pub extern "C" fn kernel_direct_self_attach(
     let desc = (|| {
         let table = unsafe { &*PROCESS_TABLE.0.get() };
         table.validate_task(pid, tid).ok()?;
-        // A memory-group task's calls need the kernel Worker's host steps,
-        // so it gets no descriptor and keeps the channel. Membership is
-        // fixed for a task's image: a task joins a group only when it is
-        // prepared (root, fork, exec replacement, pthread), before it runs,
-        // and an exec replacement is a new image, which `eligible` refuses.
-        // So `eligible` need not ask again on every call.
-        // [KANDELO-MUST-REPLACE] Tolerated until group tasks are supported
-        // here (maintainer, 2026-12-13: grouped processes get in-thread
-        // calls too). The replacement translates a group task's guest
-        // addresses through the group's page tables and runs the grouped
-        // request and completion protocol in this thread, under the same
-        // eligibility rules; docs/in-thread-kernel.md "Limits" tracks it.
-        if table.memory_group_task(pid, tid).ok()?.is_some() {
-            return None;
-        }
+        let grouped = table.memory_group_task(pid, tid).ok()?.is_some();
         let image = table.exec_generation(pid).ok()?;
         if !ensure_shared_stack() {
             return None;
@@ -436,6 +430,7 @@ pub extern "C" fn kernel_direct_self_attach(
             pid: Cell::new(pid),
             tid: Cell::new(tid),
             image: Cell::new(image),
+            grouped,
             scratch,
             stack_base,
             stack_size,
@@ -749,6 +744,11 @@ fn futex_direct(op: u32) -> bool {
     )
 }
 
+/// Whether futex `op` is a wait (`FUTEX_WAIT` or `FUTEX_WAIT_BITSET`).
+fn futex_waits(op: u32) -> bool {
+    matches!(futex_command(op), 0 | 9)
+}
+
 /// Whether a requeue's second word, `raw` (slot 4), is an address a caller of
 /// `pointer_width` can pass. The channel's host checks this slot before the
 /// kernel sees it (`kernel-worker.ts`, `#checkProcessPointerArgument`): a
@@ -882,8 +882,12 @@ fn lock_kind(proc: &Process, fd: i32) -> Option<FdKind> {
 ///   cannot park), and otherwise takes the channel, where it would wait
 ///   anyway.
 ///
-/// Where `fstat` and `close` both run here, neither applies, and the request
-/// is not read: `call` reads it from the program only when needed.
+/// A group task never parks here (`eligible`), so its blocking request runs
+/// here only when nothing conflicts now, as on a host-backed file.
+///
+/// Where `fstat` and `close` both run here and the request may park, neither
+/// applies, and the request is not read: `call` reads it from the program
+/// only when needed.
 // Engines compile each Wasm function on its first call, so a separate
 // function here adds a compile to the first lock call that reaches it.
 // Inlined, it compiles with `eligible`, which every in-thread syscall runs.
@@ -892,10 +896,12 @@ fn lock_eligible(
     table: &crate::process_table::ProcessTable,
     proc: &Process,
     fd: i32,
+    grouped: bool,
     call: impl FnOnce() -> Option<crate::syscalls::AdvisoryLockCall>,
 ) -> Option<bool> {
     let kind = lock_kind(proc, fd)?;
-    if fstats_here(kind) && closes_here(kind) {
+    let may_park = closes_here(kind) && !grouped;
+    if fstats_here(kind) && may_park {
         return Some(false);
     }
     let call = call()?;
@@ -904,7 +910,7 @@ fn lock_eligible(
             return None;
         }
     }
-    if !closes_here(kind)
+    if !may_park
         && crate::syscalls::advisory_lock_would_wait(proc, table.advisory_locks(), fd, call, &mut WasmHostIO)
     {
         return None;
@@ -926,7 +932,7 @@ fn read_flock(pid: u32, pointer_width: u8, raw: i64) -> Option<wasm_posix_shared
 
 /// Per-call eligibility, checked with the lock held and before dispatch.
 /// Returns the transport the dispatch uses (`GUEST_IO` for read/write).
-fn eligible(nr: u32, args: &[i64; 6], pid: u32, image: u64) -> Option<bool> {
+fn eligible(nr: u32, args: &[i64; 6], pid: u32, tid: u32, image: u64, grouped: bool) -> Option<bool> {
     let table = unsafe { &*PROCESS_TABLE.0.get() };
     // A thread of an image exec replaced runs nothing here: the channel path
     // answers it with the exec retirement marker, which ends the thread.
@@ -937,8 +943,15 @@ fn eligible(nr: u32, args: &[i64; 6], pid: u32, image: u64) -> Option<bool> {
     if proc.state != crate::process::ProcessState::Running {
         return None;
     }
-    // Not a memory-group task: its descriptor exists
-    // (`kernel_direct_self_attach`).
+    // A group task's call runs here only while its channel is idle: no call
+    // captured there and no caught signal held for its completion, so this
+    // call may hand libc a caught signal itself (`finish`).
+    if grouped {
+        let admission = table.memory_group_task(pid, tid).ok()??;
+        if !table.group_channel_idle(admission.record()) {
+            return None;
+        }
+    }
     // Shared mappings need the host's coherence step at every syscall
     // boundary, and a file another process maps needs the descriptor fence,
     // which reads other processes' memory.
@@ -965,21 +978,27 @@ fn eligible(nr: u32, args: &[i64; 6], pid: u32, image: u64) -> Option<bool> {
         },
         SYS_CLOSE => closes_here(fd_kind(proc, args[0] as i32)).then_some(false),
         SYS_PREAD | SYS_PWRITE => (fd_kind(proc, args[0] as i32) == FdKind::KernelFile).then_some(true),
-        SYS_FCNTL if fcntl_lock_command(args[1] as u32) => lock_eligible(table, proc, args[0] as i32, || {
+        SYS_FCNTL if fcntl_lock_command(args[1] as u32) => lock_eligible(table, proc, args[0] as i32, grouped, || {
             let flock = read_flock(pid, proc.pointer_width, args[2])?;
             Some(AdvisoryLockCall::Fcntl { cmd: args[1] as u32, flock })
         }),
         SYS_FCNTL => None,
-        SYS_FLOCK => lock_eligible(table, proc, args[0] as i32, || {
+        SYS_FLOCK => lock_eligible(table, proc, args[0] as i32, grouped, || {
             Some(AdvisoryLockCall::Flock { operation: args[1] as u32 })
         }),
         // A wake completes kernel-owned parks; a wait parks in `wait_park`
         // like the channel's, and its thread sleeps on its wake word. A
         // requeue moves parks of either kind to its second word.
+        // A group task never sleeps here: a replica asleep in the kernel
+        // would not acknowledge its image's all-replica pause, which waits
+        // for every replica's checkpoint (`memory_group::wait_queue`). Its
+        // futex waits take the channel, which parks it in the SDK's queue.
         SYS_FUTEX => {
             let op = args[1] as u32;
             let requeue = matches!(futex_command(op), FUTEX_REQUEUE | FUTEX_CMP_REQUEUE);
-            (futex_direct(op) && (!requeue || futex_target_canonical(args[4], proc.pointer_width)))
+            (futex_direct(op)
+                && !(grouped && futex_waits(op))
+                && (!requeue || futex_target_canonical(args[4], proc.pointer_width)))
                 .then_some(false)
         }
         SYS_LSEEK | SYS_LLSEEK | SYS_FSTAT => fstats_here(fd_kind(proc, args[0] as i32)).then_some(false),
@@ -1294,7 +1313,7 @@ fn locked_step(s: &mut LockedStep) {
     let (pid, tid, nr) = (t.pid.get(), t.tid.get(), s.nr);
     if s.first {
         s.first = false;
-        match eligible(nr, &s.args, pid, t.image.get()) {
+        match eligible(nr, &s.args, pid, tid, t.image.get(), t.grouped) {
             Some(guest_io) => {
                 s.guest_io = guest_io;
                 // Noted once it will run here, as the kernel Worker notes a
@@ -1323,7 +1342,7 @@ fn locked_step(s: &mut LockedStep) {
             s.release_token();
             return finish(s, -1, Errno::EINTR as u32);
         }
-        if eligible(nr, &s.args, pid, t.image.get()).is_none() {
+        if eligible(nr, &s.args, pid, tid, t.image.get(), t.grouped).is_none() {
             // The process stopped, or acquired a shared mapping, while
             // asleep. Nothing was transferred, so the channel path can take
             // the call over.
@@ -1360,6 +1379,14 @@ fn locked_step(s: &mut LockedStep) {
                 return finish(s, -1, Errno::EINTR as u32);
             }
             let blocking = kernel_is_fd_nonblock(pid, s.args[0] as i32) == 0;
+            if blocking && t.grouped {
+                // A group task never sleeps here (`eligible`). Nothing was
+                // transferred, so the channel can take the call over and
+                // wait for it.
+                s.release_token();
+                s.outcome = Outcome::Fallback;
+                return;
+            }
             if blocking && signal_pending(t) {
                 // A signal already pending when the call would park interrupts
                 // it, as the channel path's park does; libc runs the handler
@@ -1387,6 +1414,22 @@ fn locked_step(s: &mut LockedStep) {
         // here and wakes this thread. A lock request is re-executed by the
         // kernel Worker's settle when lock state changes.
         let generation = ret as u64;
+        if t.grouped {
+            // Not reached: a group task's futex waits and lock requests
+            // that would wait are not eligible. Should one park anyway,
+            // withdraw it, as an ineligible wake does, so the channel asks
+            // again instead of this replica sleeping in the kernel.
+            let token = crate::wait_park::with(|parks| {
+                parks.claim_direct(generation);
+                parks.withdraw_direct(generation)
+            });
+            if token > 0 {
+                kernel_blocking_retry_release(pid, tid, token);
+            }
+            s.release_token();
+            s.outcome = Outcome::Fallback;
+            return;
+        }
         if crate::wait_park::with(|parks| parks.claim_direct(generation)) {
             // The kernel Worker's park timer must cover this deadline: its
             // doorbell drain settles the parks and re-arms the timer.
@@ -1444,7 +1487,7 @@ fn park_woke(s: &mut LockedStep) {
     }
     let interrupted = signal_pending(t)
         || (s.cancel_wake && t.cancel_requested.swap(0, Ordering::Relaxed) != 0);
-    if interrupted || eligible(s.nr, &s.args, t.pid.get(), t.image.get()).is_none() {
+    if interrupted || eligible(s.nr, &s.args, t.pid.get(), t.tid.get(), t.image.get(), t.grouped).is_none() {
         // A parked lock request pins its descriptor until it ends. Ending it
         // here (no result was decided) releases the pin, as a completion
         // does, before the call returns or the channel starts it again.
@@ -1485,12 +1528,18 @@ fn finish(s: &mut LockedStep, ret: i64, errno: u32) {
     let sig = t.sig.0.get() as usize;
     unsafe { core::ptr::write_bytes(sig as *mut u8, 0, channel::SIG_DELIVERY_SIZE) };
     if signal_pending(t) {
-        kernel_dequeue_signal(
-            pid,
-            t.tid.get(),
-            sig as *mut u8,
-            wasm_posix_shared::kernel_scratch_wire::SIGNAL_DELIVERY_BYTES,
-        );
+        if t.grouped {
+            // Its channel is idle (`eligible`), so this call holds the
+            // caught signal's custody, as an ordinary task's call does.
+            super::direct_group_dequeue_signal(pid, t.tid.get(), sig as *mut u8);
+        } else {
+            kernel_dequeue_signal(
+                pid,
+                t.tid.get(),
+                sig as *mut u8,
+                wasm_posix_shared::kernel_scratch_wire::SIGNAL_DELIVERY_BYTES,
+            );
+        }
         // The dequeue applies default actions, which can end the process.
         if kernel_get_process_exit_signal(pid) > 0 {
             note_direct_exit(pid);
