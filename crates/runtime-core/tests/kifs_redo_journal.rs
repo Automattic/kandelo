@@ -1969,7 +1969,8 @@ fn mounted_journal_uses_one_checkpoint_root_selection() {
         let replicas: Vec<_> = checkpoint.take_reads().into_iter()
             .filter_map(|(offset, _)| (offset < 2 * BLOCK_BYTES as u64).then_some(offset))
             .collect();
-        assert_eq!(replicas, [0, BLOCK_BYTES as u64]);
+        // One page-cache read covers both replicas.
+        assert_eq!(replicas, [0]);
         assert_eq!(rootfs::lstat(b"/first").err(), Some(Errno::ENOENT));
         for path in [b"/moved".as_slice(), b"/alias"] {
             let stat = rootfs::lstat(path).unwrap();

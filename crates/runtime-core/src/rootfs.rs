@@ -505,6 +505,8 @@ struct ImageGeometry {
     /// whole container — the two differ by the header and every other section.
     fs_len: u64,
     capacity_bytes: u64,
+    /// This load of the image, in the page cache.
+    pages: crate::page_cache::Source,
     image: crate::kandelo_image_fs::KandeloImageGeometry,
 }
 
@@ -2698,6 +2700,7 @@ pub fn reset() {
     *PERSISTENT_ROOTFS.lock() = None;
     ROOTFS.with(|state| *state = RootfsState::new());
     crate::rootfs_image::clear();
+    crate::page_cache::clear();
     FOREIGN_MOUNTS.with(|slot| slot.clear());
     ROOTFS_NOSUID.store(false, Ordering::SeqCst);
     // An in-progress image export addresses the store it was built from, so a
@@ -3715,13 +3718,39 @@ type ImageExportReadCache = core::cell::RefCell<Option<crate::persistent_image::
 /// `kernel_rootfs_load_image` call), so a borrow conflict is a bug rather than
 /// contention, and `try_borrow_mut` reports it as `EIO` instead of panicking.
 ///
-/// No block cache. A cache here would be an unmeasured optimisation on a boot
-/// path, and `docs/agent-guidance/performance.md` governs: the cost of this
-/// shape is deliberately left visible until it is measured.
+/// File content is read through the page cache (`crate::page_cache`), which
+/// also lets a process Worker's kernel instance read it. The boot walk is not:
+/// it reads each metadata block once.
 struct HostImageSource<'a, F> {
     byte_source: core::cell::RefCell<F>,
     len: u64,
+    /// The loaded image's name in the page cache, for reads of file content.
+    /// `None` while loading, which walks all metadata once.
+    pages: Option<crate::page_cache::Source>,
     export_cache: Option<&'a ImageExportReadCache>,
+}
+
+impl<F> HostImageSource<'_, F>
+where
+    F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
+{
+    /// Read from the host's image window, whose extent the caller checked.
+    fn read_host(&self, offset: u64, dst: &mut [u8]) -> Result<(), Errno> {
+        let mut byte_source = self.byte_source.try_borrow_mut().map_err(|_| Errno::EIO)?;
+        let mut done = 0usize;
+        while done < dst.len() {
+            let at = offset.checked_add(done as u64).ok_or(Errno::EINVAL)?;
+            let read = (*byte_source)(ByteReq::Image { offset: at }, &mut dst[done..])?;
+            if read == 0 {
+                return Err(Errno::EINVAL); // shorter than the declared length
+            }
+            done = done.checked_add(read).ok_or(Errno::EIO)?;
+            if done > dst.len() {
+                return Err(Errno::EIO); // host overran the buffer it was lent
+            }
+        }
+        Ok(())
+    }
 }
 
 impl<F> crate::kandelo_image_fs::BlockSource for HostImageSource<'_, F>
@@ -3758,20 +3787,10 @@ where
         if end > self.len {
             return Err(Errno::EINVAL);
         }
-        let mut byte_source = self.byte_source.try_borrow_mut().map_err(|_| Errno::EIO)?;
-        let mut done = 0usize;
-        while done < dst.len() {
-            let at = offset.checked_add(done as u64).ok_or(Errno::EINVAL)?;
-            let read = (*byte_source)(ByteReq::Image { offset: at }, &mut dst[done..])?;
-            if read == 0 {
-                return Err(Errno::EINVAL); // shorter than the declared length
-            }
-            done = done.checked_add(read).ok_or(Errno::EIO)?;
-            if done > dst.len() {
-                return Err(Errno::EIO); // host overran the buffer it was lent
-            }
+        match self.pages {
+            Some(pages) => crate::page_cache::read(pages, self.len, offset, dst, |at, bytes| self.read_host(at, bytes)),
+            None => self.read_host(offset, dst),
         }
-        Ok(())
     }
 }
 
@@ -3841,6 +3860,7 @@ impl ImageReadCursor<'_> {
         let source = HostImageSource {
             byte_source: core::cell::RefCell::new(byte_source),
             len: geometry.image_len,
+            pages: Some(geometry.pages),
             export_cache: self.export_cache,
         };
         let filesystem = crate::kandelo_image_fs::KandeloImageFs::from_geometry(
@@ -3876,6 +3896,7 @@ where
     let source = HostImageSource {
         byte_source: core::cell::RefCell::new(byte_source),
         len: geometry.image_len,
+        pages: Some(geometry.pages),
         export_cache: None,
     };
     let filesystem = crate::kandelo_image_fs::KandeloImageFs::from_geometry(
@@ -3982,6 +4003,7 @@ pub fn initialize_saved_kifs_journal(
 
 /// Copy and verify the reachable records while holding the mounted root stable.
 pub fn compact_kifs_v3(target: impl crate::positioned_storage::PositionedStorage) -> Result<(), Errno> {
+    let _no_fill = crate::page_cache::suspend_fill();
     ROOTFS.with(|state| state.kifs.as_mut().ok_or(Errno::ENODEV)?.compact_into(target))
 }
 
@@ -4000,6 +4022,7 @@ pub fn prepare_kifs_handoff(
         if mount.is_journaled() {
             return Err(Errno::ENOTSUP);
         }
+        let _no_fill = crate::page_cache::suspend_fill();
         mount.namespace.prepare_handoff(target, identity)
     })
 }
@@ -4011,7 +4034,7 @@ pub fn activate_kifs_handoff(active: Box<dyn crate::positioned_storage::Position
         if mount.is_journaled() {
             return Err(Errno::ENOTSUP);
         }
-        mount.namespace.activate_handoff(active)
+        mount.namespace.activate_handoff(cached(active))
     })
 }
 
@@ -4031,7 +4054,7 @@ pub fn mount_kifs_v3(
     storage: Box<dyn crate::positioned_storage::PositionedStorage + Send>,
     identity: [u8; 32],
 ) -> Result<(), Errno> {
-    install_mounted_kifs(kifs_mount::MountedKifs::open(storage, identity)?)
+    install_mounted_kifs(kifs_mount::MountedKifs::open(cached(storage), identity)?)
 }
 
 /// Mount a disposable KIFS checkpoint and its separately owned journal.
@@ -4044,8 +4067,16 @@ pub fn mount_kifs_v3_journaled(
     initialize: bool,
 ) -> Result<(), Errno> {
     install_mounted_kifs(kifs_mount::MountedKifs::open_journaled(
-        storage, journal, identity, initialize,
+        cached(storage), journal, identity, initialize,
     )?)
+}
+
+/// Read a mounted volume through the page cache. Its journal is not: a mount
+/// reads that only while it opens.
+fn cached(
+    storage: Box<dyn crate::positioned_storage::PositionedStorage + Send>,
+) -> Box<dyn crate::positioned_storage::PositionedStorage + Send> {
+    Box::new(crate::page_cache::CachedStorage::new(storage))
 }
 
 /// Build a verified successor pair on distinct empty storage handles.
@@ -4060,7 +4091,8 @@ pub fn rotate_kifs_v3_journal(
 ) -> Result<(), Errno> {
     ROOTFS.with(|state| {
         let mount = state.kifs.as_mut().ok_or(Errno::ENODEV)?;
-        mount.rotate_journal(checkpoint, journal, identity, &state.inodes, publish)
+        let _no_fill = crate::page_cache::suspend_fill();
+        mount.rotate_journal(cached(checkpoint), journal, identity, &state.inodes, publish)
     })?;
     revoke_stat_routes();
     Ok(())
@@ -4076,7 +4108,9 @@ pub fn prepare_kifs_journal_checkpoint(
 ) -> Result<(), Errno> {
     ROOTFS.with(|state| {
         let mount = state.kifs.as_mut().ok_or(Errno::ENODEV)?;
-        mount.prepare_journal_checkpoint(checkpoint, identity, Some(active), &state.inodes).map(|_| ())
+        // Copying the whole volume must not push out the pages programs use.
+        let _no_fill = crate::page_cache::suspend_fill();
+        mount.prepare_journal_checkpoint(checkpoint, identity, Some(cached(active)), &state.inodes).map(|_| ())
     })
 }
 
@@ -4223,6 +4257,7 @@ where
     let source = HostImageSource {
         byte_source: core::cell::RefCell::new(byte_source),
         len: image_len,
+        pages: None,
         export_cache: None,
     };
 
@@ -4266,6 +4301,7 @@ where
         fs_offset,
         fs_len,
         capacity_bytes: declared_capacity,
+        pages: crate::page_cache::Source::new(),
         image: filesystem.geometry(),
     };
     ROOTFS.with(|state| state.image = Some(image_geometry));
@@ -5973,6 +6009,7 @@ fn reclaim_io_read_caches() {
         state.verified_reads.clear();
         state.archive_verified_reads.clear();
     });
+    crate::page_cache::clear();
     crate::rootfs_image::discard_read_caches();
     if let Some(mut active) = PERSISTENT_ROOTFS.try_lock() {
         if let Some(mount) = active.as_mut() { mount.journal.discard_read_caches(); }
@@ -6149,6 +6186,8 @@ pub(crate) fn read_for_exec<F>(
 where
     F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 {
+    // A program is read once, whole, and then runs from its compiled module.
+    let _no_fill = crate::page_cache::suspend_fill();
     read_file_bytes(handle, offset, buf, false, byte_source, identity)
 }
 
@@ -8507,6 +8546,7 @@ where
     if offset < 0 {
         return Err(Errno::EINVAL);
     }
+    let _no_fill = crate::page_cache::suspend_fill();
     let offset = offset as u64;
     if offset == 0 {
         IMAGE_EXPORT_CACHE.with(|slot| -> Result<(), Errno> {
@@ -16885,6 +16925,8 @@ mod tests {
             }
         }
         let _guard = TestGuard::acquire();
+        // Every read must reach the source whose failures are under test.
+        let _no_fill = crate::page_cache::suspend_fill();
         let high = 9 * 1024 * 1024 * 1024u64;
         let mut writer = KandeloImageWriter::mkfs_with_inode_capacity(KandeloImageConfig {
             size_bytes: 256 * 1024, max_size_bytes: Some(256 * 1024),
@@ -17068,6 +17110,8 @@ mod tests {
             }
         }
         let _guard = TestGuard::acquire();
+        // Every read must reach the source whose failures are under test.
+        let _no_fill = crate::page_cache::suspend_fill();
         let offset = 9 * 1024 * 1024 * 1024u64;
         let mut writer = KandeloImageWriter::mkfs_with_inode_capacity(KandeloImageConfig {
             size_bytes: 128 * 1024, max_size_bytes: Some(128 * 1024),
@@ -17428,6 +17472,7 @@ mod tests {
                 }
             }),
             len: 24 + exported_body_len + 4,
+            pages: None,
             export_cache: None,
         };
         let (body_offset, body_len) =
