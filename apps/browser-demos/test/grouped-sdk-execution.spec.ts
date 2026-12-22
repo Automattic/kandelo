@@ -165,8 +165,7 @@ for (const probe of probes) for (const grouped of [false, true]) {
     expect(result.stderr).toBe("");
     if (probe.name === 'in-thread') {
       // The grouped process runs these in its own Worker's kernel instance,
-      // in every engine; the blocking read and recv and the sleep waited
-      // on the channel.
+      // in every engine; the calls that had to wait did so on the channel.
       const counts = result.directSyscallCounts as { nr: number; direct: number; fallback: number }[] | undefined;
       const served = (nr: number) => counts?.find(count => count.nr === nr)?.direct ?? 0;
       const fellBack = (nr: number) => counts?.find(count => count.nr === nr)?.fallback ?? 0;
@@ -175,14 +174,16 @@ for (const probe of probes) for (const grouped of [false, true]) {
       expect(served(ABI_SYSCALLS.Read)).toBeGreaterThanOrEqual(100);
       expect(served(ABI_SYSCALLS.Fcntl)).toBeGreaterThanOrEqual(100);
       expect(served(ABI_SYSCALLS.Flock)).toBeGreaterThanOrEqual(100);
-      for (const nr of [ABI_SYSCALLS.Sendto, ABI_SYSCALLS.Recvfrom, ABI_SYSCALLS.Sendmsg, ABI_SYSCALLS.Recvmsg]) {
+      for (const nr of [ABI_SYSCALLS.Sendto, ABI_SYSCALLS.Recvfrom, ABI_SYSCALLS.Sendmsg, ABI_SYSCALLS.Recvmsg,
+        ABI_SYSCALLS.Poll, ABI_SYSCALLS.EpollPwait]) {
         expect(served(nr), `syscall ${nr}: ${JSON.stringify(counts)}`).toBeGreaterThanOrEqual(100);
       }
-      expect(fellBack(ABI_SYSCALLS.Read)).toBeGreaterThanOrEqual(1);
+      for (const nr of [ABI_SYSCALLS.Read, ABI_SYSCALLS.Recvfrom, ABI_SYSCALLS.Poll, ABI_SYSCALLS.EpollPwait]) {
+        expect(fellBack(nr), `syscall ${nr}`).toBeGreaterThanOrEqual(1);
+      }
       const sleeps = [ABI_SYSCALLS.Nanosleep, ABI_SYSCALLS.ClockNanosleep];
       expect(sleeps.map(served)).toEqual([0, 0]);
       expect(sleeps.reduce((total, nr) => total + fellBack(nr), 0)).toBeGreaterThanOrEqual(1);
-      expect(fellBack(ABI_SYSCALLS.Recvfrom)).toBeGreaterThanOrEqual(1);
     }
     if (['exec-precommit-stop', 'exec-precommit-retire'].includes(probe.name)) {
         expect(result.kernelExit).toBe(137);

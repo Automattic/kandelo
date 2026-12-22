@@ -4471,6 +4471,8 @@ fn sys_close_impl(
         }
     }
     let ofd_ref = proc.fd_table.free(fd)?;
+    #[cfg(feature = "direct-entry")]
+    crate::sleepq::wake_channel(crate::sleepq::WaitChannel::Descriptors(proc.pid));
     let idx = ofd_ref.0;
 
     // Snapshot the fields needed for POSIX process-lock cleanup. Final backing
@@ -20100,6 +20102,15 @@ pub fn sys_epoll_ctl(
     // DEL only retires an existing watch; it must remain possible when
     // allocating a source snapshot would fail.
     let sources = if op == 2 { Vec::new() } else { epoll_sources(proc, fd)? };
+    let kernel_owned = match target.file_type {
+        FileType::EventFd => true,
+        FileType::Pipe => target.host_handle < 0,
+        FileType::Socket => proc.sockets.get((-(target.host_handle + 1)) as usize).is_some_and(|sock| {
+            sock.domain == crate::socket::SocketDomain::Unix
+                && sock.sock_type == crate::socket::SocketType::Stream
+        }),
+        _ => false,
+    };
     target.mark_epoll_watched();
     crate::descriptor_backing::with_epolls(|table| {
         let ep = table.get(ep_idx).ok_or(Errno::EBADF)?;
@@ -20111,7 +20122,7 @@ pub fn sys_epoll_ctl(
                 registration: 0, ready_prev: None, ready_next: None, queued: false,
                 fd, ofd_id: target_id, events: events | EPOLLERR | EPOLLHUP,
                 data, pending: true, disabled: false, sources,
-                network_generations: [None; 2], device_generation: None,
+                network_generations: [None; 2], device_generation: None, kernel_owned,
             };
             table.register(ep_idx, pos, interest)?;
         }
@@ -43211,6 +43222,117 @@ pub(crate) mod tests {
                 let _ = sys_close(&mut proc, &mut host, mine);
                 let _ = sys_close(&mut proc, &mut host, peer);
             }
+        }
+    }
+
+    /// What an in-thread `poll` waits for besides pipes and eventfds: a
+    /// connection on a listener, urgent data, and a descriptor closed by
+    /// another thread, which `poll` reports as `POLLNVAL`.
+    #[cfg(feature = "direct-entry")]
+    #[test]
+    fn accepts_urgent_data_and_closes_wake_an_in_thread_poll() {
+        use crate::kernel_sync::WakeWord;
+        use crate::sleepq::{self, WaitChannel};
+        let pid = 81_159;
+        let woke_by = |channel: WaitChannel, change: &mut dyn FnMut()| {
+            let word = WakeWord::new();
+            unsafe { sleepq::register(pid, pid, channel, &word) };
+            change();
+            let woke = !word.is_armed();
+            sleepq::unregister(&word);
+            woke
+        };
+        let token = crate::wakeup::alloc_accept_wake_idx();
+        assert!(woke_by(WaitChannel::Accept(token), &mut || crate::wakeup::push_accept(token)));
+        assert!(!woke_by(WaitChannel::Accept(token), &mut || crate::wakeup::push_accept(token + 1)));
+        assert!(woke_by(WaitChannel::Pipe(900_001), &mut || crate::wakeup::push_urgent(900_001)));
+
+        let mut proc = Process::new(pid);
+        let mut host = MockHostIO::new();
+        let (reader, writer) = sys_pipe(&mut proc).unwrap();
+        assert!(woke_by(WaitChannel::Descriptors(pid), &mut || sys_close(&mut proc, &mut host, reader).unwrap()));
+        assert!(!woke_by(WaitChannel::Descriptors(pid + 1), &mut || sys_close(&mut proc, &mut host, writer).unwrap()));
+    }
+
+    /// An in-thread `epoll_wait` sleeps on its instance alone, so every
+    /// readiness change of a registered description, and a registration
+    /// that is ready at once, must reach that instance's sleepers.
+    #[cfg(feature = "direct-entry")]
+    #[test]
+    fn every_registered_change_wakes_an_in_thread_epoll_wait() {
+        use crate::kernel_sync::WakeWord;
+        use crate::sleepq::{self, WaitChannel};
+        use crate::syscalls::GuestTask;
+        use wasm_posix_shared::socket::{AF_UNIX, SOCK_STREAM};
+        let mut proc = Process::new(81_160);
+        let mut host = MockHostIO::new();
+        let task = GuestTask { pid: proc.pid, tid: proc.pid, pointer_width: 4 };
+        let (events, one) = (IOV_BUFFERS_ADDR, 1u64.to_le_bytes());
+        let (reader, writer) = sys_pipe(&mut proc).unwrap();
+        let counter = sys_eventfd2(&mut proc, 0, 0).unwrap();
+        let (mine, peer) = sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
+        type Change<'a> = &'a mut dyn FnMut(&mut Process, &mut MockHostIO, i32);
+        let changes: [(&str, i32, Change); 5] = [
+            ("a pipe write", reader, &mut |p, h, _| { sys_write(p, h, writer, b"x").unwrap(); }),
+            ("an eventfd write", counter, &mut |p, h, _| { sys_write(p, h, counter, &one).unwrap(); }),
+            ("a socket send", mine, &mut |p, h, _| { sys_write(p, h, peer, b"x").unwrap(); }),
+            ("the peer's close", mine, &mut |p, h, _| sys_close(p, h, peer).unwrap()),
+            ("a ready descriptor added", -1, &mut |p, _, ep| sys_epoll_ctl(p, ep, 1, reader, POLLIN as u32, 0).unwrap()),
+        ];
+        for (what, watched, change) in changes {
+            let ep = sys_epoll_create1(&mut proc, 0).unwrap();
+            if watched >= 0 {
+                // Edge-triggered, so what earlier changes left ready is
+                // consumed below and only the new change is reported.
+                sys_epoll_ctl(&mut proc, ep, 1, watched, POLLIN as u32 | wasm_posix_shared::epoll::EPOLLET, 0).unwrap();
+            }
+            let wait = |proc: &mut Process, host: &mut MockHostIO| {
+                crate::wait_epoll::Request::attempt_unparked(proc, &mut [], host, task, ep, events, 4, -1)
+            };
+            let mut attempt = wait(&mut proc, &mut host);
+            if attempt == Ok(1) { attempt = wait(&mut proc, &mut host); }
+            assert_eq!(attempt, Err(Errno::EAGAIN), "{what}: nothing new is ready");
+            let index = proc.epoll_waits.iter().find(|(tid, _)| *tid == task.tid).expect("the wait holds a lease").1.index;
+            assert!(crate::descriptor_backing::with_epolls(|t| t.get(index).unwrap().kernel_owned()));
+            let word = WakeWord::new();
+            unsafe { sleepq::register(task.pid, task.tid, WaitChannel::Epoll(index as u32), &word) };
+            change(&mut proc, &mut host, ep);
+            let woke = !word.is_armed();
+            sleepq::unregister(&word);
+            assert!(woke, "{what} wakes the sleeper");
+            assert_eq!(wait(&mut proc, &mut host), Ok(1), "{what}: the retry reports it");
+            assert!(proc.epoll_waits.is_empty(), "a finished wait leaves no lease");
+            sys_close(&mut proc, &mut host, ep).unwrap();
+        }
+    }
+
+    /// One registration that needs the host keeps an instance's waits on the
+    /// channel, and removing it brings them back.
+    #[test]
+    fn an_epoll_instance_is_kernel_owned_only_while_all_its_descriptions_are() {
+        use wasm_posix_shared::socket::{AF_INET, SOCK_STREAM};
+        let mut proc = Process::new(81_161);
+        let mut host = MockHostIO::new();
+        let ep = sys_epoll_create1(&mut proc, 0).unwrap();
+        let index = (-(proc.ofd_table.get(proc.fd_table.get(ep).unwrap().ofd_ref.0).unwrap().host_handle + 1)) as usize;
+        let owned = || crate::descriptor_backing::with_epolls(|t| t.get(index).unwrap().kernel_owned());
+        let events = POLLIN as u32;
+        let counter = sys_eventfd2(&mut proc, 0, 0).unwrap();
+        sys_epoll_ctl(&mut proc, ep, 1, counter, events, 0).unwrap();
+        assert!(owned());
+        let network = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
+        let timer = sys_timerfd_create(&mut proc, 0, 0).unwrap();
+        let nested = sys_epoll_create1(&mut proc, 0).unwrap();
+        for fd in [network, timer, nested] {
+            sys_epoll_ctl(&mut proc, ep, 1, fd, events, 0).unwrap();
+            assert!(!owned());
+            sys_epoll_ctl(&mut proc, ep, 3, fd, events, 1).unwrap();
+            assert!(!owned(), "modifying it changes nothing");
+            sys_epoll_ctl(&mut proc, ep, 2, fd, 0, 0).unwrap();
+            assert!(owned());
+            sys_epoll_ctl(&mut proc, ep, 1, fd, events, 0).unwrap();
+            sys_close(&mut proc, &mut host, fd).unwrap();
+            assert!(owned(), "its last close removes it");
         }
     }
 

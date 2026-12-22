@@ -490,7 +490,7 @@ impl Futex for YieldFutex {
 /// model that woke every waiter could not find a lost single wake.
 #[cfg(loom)]
 pub mod loom_futex {
-    use super::{AtomicU32, Futex, Ordering};
+    use super::{AtomicU32, Futex, Ordering, TimedFutex};
     use loom::sync::{Condvar, Mutex};
 
     struct Waiter {
@@ -545,6 +545,14 @@ pub mod loom_futex {
             }
         }
         fn relax() {
+            loom::thread::yield_now();
+        }
+    }
+
+    impl TimedFutex for LoomFutex {
+        /// A timeout that runs out at once: the case a model of the untimed
+        /// wait does not cover. A wake that comes first is that wait.
+        fn wait_for(_word: &AtomicU32, _expected: u32, _timeout_ns: i64) {
             loom::thread::yield_now();
         }
     }

@@ -757,6 +757,9 @@ const SYS_SENDTO: u32 = Syscall::Sendto as u32;
 const SYS_RECVFROM: u32 = Syscall::Recvfrom as u32;
 const SYS_SENDMSG: u32 = Syscall::Sendmsg as u32;
 const SYS_RECVMSG: u32 = Syscall::Recvmsg as u32;
+const SYS_POLL: u32 = Syscall::Poll as u32;
+const SYS_PPOLL: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_PPOLL;
+const SYS_EPOLL_PWAIT: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_EPOLL_PWAIT;
 
 const CLOCK_REALTIME: i64 = wasm_posix_shared::clock::CLOCK_REALTIME as i64;
 const CLOCK_MONOTONIC: i64 = wasm_posix_shared::clock::CLOCK_MONOTONIC as i64;
@@ -850,6 +853,9 @@ enum FdKind {
     UnixStream { recv: Option<u32>, send: Option<u32> },
     /// An eventfd; carries its backing's index.
     EventFd(u32),
+    /// A listening `AF_UNIX` stream socket; carries its accept wake token.
+    /// Only `poll` handles one here.
+    UnixListener(u32),
     Other,
 }
 
@@ -885,17 +891,16 @@ fn ofd_kind(proc: &Process, ofd: &crate::ofd::OpenFileDesc) -> FdKind {
 
 fn unix_stream_kind(proc: &Process, ofd: &crate::ofd::OpenFileDesc) -> FdKind {
     use crate::socket::{SocketDomain, SocketState, SocketType};
-    match proc.sockets.get((-(ofd.host_handle + 1)) as usize) {
-        Some(sock)
-            if sock.domain == SocketDomain::Unix
-                && sock.sock_type == SocketType::Stream
-                && sock.state == SocketState::Connected =>
-        {
-            FdKind::UnixStream {
-                recv: sock.recv_buf_idx.map(|idx| idx as u32),
-                send: sock.send_buf_idx.map(|idx| idx as u32),
-            }
-        }
+    let Some(sock) = proc.sockets.get((-(ofd.host_handle + 1)) as usize) else { return FdKind::Other };
+    if sock.domain != SocketDomain::Unix || sock.sock_type != SocketType::Stream {
+        return FdKind::Other;
+    }
+    match sock.state {
+        SocketState::Connected => FdKind::UnixStream {
+            recv: sock.recv_buf_idx.map(|idx| idx as u32),
+            send: sock.send_buf_idx.map(|idx| idx as u32),
+        },
+        SocketState::Listening => sock.accept_wake_idx.map_or(FdKind::Other, FdKind::UnixListener),
         _ => FdKind::Other,
     }
 }
@@ -992,7 +997,7 @@ fn transfer_eligible(
             };
             (here && !(direction == Transfer::Receive && carries_rights(recv))).then_some(guest_io)
         }
-        FdKind::RootfsFile | FdKind::Other => None,
+        FdKind::RootfsFile | FdKind::UnixListener(_) | FdKind::Other => None,
     }
 }
 
@@ -1027,6 +1032,91 @@ fn transfer_wait(proc: &Process, nr: u32, args: &[i64; 6], retry_token: i64) -> 
     Some(TransferWait { channel, blocking, timed })
 }
 
+/// Whether `nr` waits for descriptors to become ready.
+fn awaits_readiness(nr: u32) -> bool {
+    matches!(nr, SYS_POLL | SYS_PPOLL | SYS_EPOLL_PWAIT)
+}
+
+/// The argument of a readiness wait that holds its timeout in milliseconds
+/// (for `ppoll`, once [`stage_poll`] has read its `timespec`).
+fn timeout_arg(nr: u32) -> usize {
+    if nr == SYS_EPOLL_PWAIT { 3 } else { 2 }
+}
+
+/// The `struct pollfd` array [`stage_poll`] copied into this thread's
+/// scratch.
+fn staged_pollfds(args: &[i64; 6]) -> &'static [wasm_posix_shared::WasmPollFd] {
+    // SAFETY: `stage_poll` checked the count against the scratch capacity
+    // and pointed argument 0 at the scratch data, which is 8-byte aligned
+    // and belongs to this thread. No reference is held across a dispatch,
+    // which writes the results there.
+    unsafe {
+        core::slice::from_raw_parts(args[0] as usize as *const wasm_posix_shared::WasmPollFd, args[1] as usize)
+    }
+}
+
+/// The epoll instance an `epoll_wait` acts on: the one the task's wait in
+/// progress holds (another thread may have closed the descriptor since), or
+/// the one `fd` names.
+fn epoll_index(proc: &Process, tid: u32, fd: i32) -> Option<usize> {
+    if let Some((_, lease)) = proc.epoll_waits.iter().find(|(owner, _)| *owner == tid) {
+        return Some(lease.index);
+    }
+    let ofd = fd_ofd(proc, fd)?;
+    (ofd.file_type == FileType::Epoll).then(|| (-(ofd.host_handle + 1)) as usize)
+}
+
+/// Whether a readiness wait runs here: every descriptor it watches is kernel
+/// state, and it changes no signal mask. If one needs the host, the whole
+/// call uses the channel. A negative or unused number is ready at once
+/// or ignored, and a file is always ready.
+fn readiness_eligible(proc: &Process, tid: u32, nr: u32, args: &[i64; 6]) -> Option<bool> {
+    // An image-build kernel credits a timed wait to the task's logical clock
+    // where the kernel Worker expires it (`image_build_determinism`).
+    if args[timeout_arg(nr)] as i32 > 0 && crate::image_build_determinism::epoch_sec().is_some() {
+        return None;
+    }
+    if nr == SYS_EPOLL_PWAIT {
+        let index = epoll_index(proc, tid, args[0] as i32).filter(|_| args[4] == 0)?;
+        return crate::descriptor_backing::with_epolls(|table| {
+            table.get(index).is_some_and(|epoll| epoll.kernel_owned())
+        })
+        .then_some(true);
+    }
+    staged_pollfds(args)
+        .iter()
+        .all(|entry| entry.fd < 0 || fd_ofd(proc, entry.fd).is_none_or(|ofd| ofd_kind(proc, ofd) != FdKind::Other))
+        .then_some(false)
+}
+
+/// Register this thread on everything that can change a readiness wait's
+/// answer. The caller holds the kernel lock and found nothing ready under it.
+fn register_readiness(t: &DirectThread, proc: &Process, nr: u32, args: &[i64; 6]) {
+    let (pid, tid) = (t.pid.get(), t.tid.get());
+    // SAFETY: as in `sleep_on_channel`.
+    let register = |channel| unsafe { sleepq::register(pid, tid, channel, &t.wake) };
+    if nr == SYS_EPOLL_PWAIT {
+        // The attempt left a lease, which names the instance's index.
+        if let Some(index) = epoll_index(proc, tid, args[0] as i32) {
+            register(WaitChannel::Epoll(index as u32));
+        }
+        return;
+    }
+    register(WaitChannel::Descriptors(pid));
+    for entry in staged_pollfds(args).iter().filter(|entry| entry.fd >= 0) {
+        match fd_kind(proc, entry.fd) {
+            FdKind::Pipe(idx) => register(WaitChannel::Pipe(idx)),
+            FdKind::UnixStream { recv, send } => {
+                recv.into_iter().chain(send).for_each(|idx| register(WaitChannel::Pipe(idx)));
+            }
+            FdKind::EventFd(idx) => register(WaitChannel::EventFd(idx)),
+            FdKind::UnixListener(token) => register(WaitChannel::Accept(token)),
+            // Always ready, or never for the events asked for.
+            FdKind::KernelFile | FdKind::RootfsFile | FdKind::Other => {}
+        }
+    }
+}
+
 /// Whether `close` of a descriptor of `kind` runs here: its last close, if it
 /// is one, needs no host import. True for a tmpfs file in kernel memory, a
 /// kernel pipe, an eventfd, a connected Unix stream socket with no descriptors in flight
@@ -1038,7 +1128,7 @@ fn closes_here(kind: FdKind) -> bool {
         // when the peer is already gone.
         FdKind::UnixStream { recv, send } => !carries_rights(recv) && !carries_rights(send),
         FdKind::RootfsFile => crate::rootfs::namespace_needs_no_host_io(),
-        FdKind::Other => false,
+        FdKind::UnixListener(_) | FdKind::Other => false,
     }
 }
 
@@ -1050,7 +1140,11 @@ fn fstats_here(kind: FdKind) -> bool {
     match kind {
         FdKind::KernelFile => true,
         FdKind::RootfsFile => crate::rootfs::namespace_needs_no_host_io(),
-        FdKind::Pipe(_) | FdKind::UnixStream { .. } | FdKind::EventFd(_) | FdKind::Other => false,
+        FdKind::Pipe(_)
+        | FdKind::UnixStream { .. }
+        | FdKind::EventFd(_)
+        | FdKind::UnixListener(_)
+        | FdKind::Other => false,
     }
 }
 
@@ -1147,15 +1241,8 @@ fn read_flock(pid: u32, pointer_width: u8, raw: i64) -> Option<wasm_posix_shared
 /// again after a sleep (`retry_token` then names the description a blocked
 /// transfer pinned; 0 before). Returns the transport the dispatch uses
 /// (`GUEST_IO` for a transfer with one buffer).
-fn eligible(
-    nr: u32,
-    args: &[i64; 6],
-    pid: u32,
-    tid: u32,
-    image: u64,
-    grouped: bool,
-    retry_token: i64,
-) -> Option<bool> {
+fn eligible(t: &DirectThread, nr: u32, args: &[i64; 6], retry_token: i64) -> Option<bool> {
+    let (pid, tid, image, grouped) = (t.pid.get(), t.tid.get(), t.image.get(), t.grouped);
     let table = unsafe { &*PROCESS_TABLE.0.get() };
     // A thread of an image exec replaced runs nothing here: the channel path
     // answers it with the exec retirement marker, which ends the thread.
@@ -1193,6 +1280,9 @@ fn eligible(
     use crate::syscalls::AdvisoryLockCall;
     if let Some(direction) = transfer(nr) {
         return transfer_eligible(pid, proc, nr, direction, args, retry_token);
+    }
+    if awaits_readiness(nr) {
+        return readiness_eligible(proc, tid, nr, args);
     }
     match nr {
         // A path may name a host-backed mount, whose operations need the
@@ -1314,10 +1404,72 @@ fn stage_path(t: &DirectThread, args: &mut [i64; 6], index: usize) -> bool {
     found
 }
 
-/// Dispatch one request with the lock held: `args` as staged (a path
-/// argument points into scratch), or the record in scratch. Returns
+/// The program's `struct pollfd` array, staged in scratch.
+struct PollArray {
+    addr: u64,
+    len: usize,
+}
+
+/// Copy a `poll` or `ppoll` request into scratch: the descriptor array, and
+/// `ppoll`'s timeout as the milliseconds the kernel's handler takes, as the
+/// channel's host does. The array is read once, when the call starts, and
+/// kept there while the call sleeps. `None` leaves the call to the channel:
+/// an array larger than the scratch, a signal mask, or an argument whose
+/// error the channel reports.
+fn stage_poll(t: &DirectThread, nr: u32, args: &mut [i64; 6]) -> Option<PollArray> {
+    let data = t.scratch + channel::DATA_OFFSET;
+    let count = args[1] as u32 as usize;
+    let len = count.checked_mul(core::mem::size_of::<wasm_posix_shared::WasmPollFd>())?;
+    let addr = args[0] as u32 as u64;
+    if len > DIRECT_SCRATCH_BYTES - channel::DATA_OFFSET || (len != 0 && !read_proc(t.pid.get(), addr, data, len)) {
+        return None;
+    }
+    if nr == SYS_PPOLL {
+        if args[3] != 0 {
+            return None;
+        }
+        let mut timeout = -1i64;
+        if args[2] != 0 {
+            let mut spec = [0i64; 2];
+            if !read_proc(t.pid.get(), args[2] as u32 as u64, spec.as_mut_ptr() as usize, 16) {
+                return None;
+            }
+            let [sec, nsec] = spec;
+            if sec < 0 || !(0..1_000_000_000).contains(&nsec) {
+                return None;
+            }
+            timeout = sec.checked_mul(1000)?.checked_add(nsec / 1_000_000)?;
+            i32::try_from(timeout).ok()?;
+        }
+        args[2] = timeout;
+        args[3..].fill(0);
+    }
+    args[0] = data as i64;
+    Some(PollArray { addr, len })
+}
+
+/// Give the program's request the time its readiness wait has left, before
+/// the channel takes it over: the channel times the request as a new one.
+/// The request is in the program's own channel, which libc filled for this
+/// call and does not read back. `ppoll` takes a pointer, so its `timespec`
+/// goes in the channel's data area, which a request like this leaves unused.
+fn hand_over_timeout(t: &DirectThread, chan: u64, nr: u32, left_ms: i64) {
+    let pid = t.pid.get();
+    let arg = chan + (channel::ARGS_OFFSET + timeout_arg(nr) * channel::ARG_SIZE) as u64;
+    let mut value = left_ms;
+    if nr == SYS_PPOLL {
+        let spec = [left_ms / 1000, left_ms % 1000 * 1_000_000];
+        let data = chan + channel::DATA_OFFSET as u64;
+        write_proc(pid, data, spec.as_ptr() as usize, 16);
+        value = data as i64;
+    }
+    write_proc(pid, arg, &value as *const i64 as usize, channel::ARG_SIZE);
+}
+
+/// Dispatch one request with the lock held: `args` as staged (a path or a
+/// `poll` array points into scratch), or the record in scratch. Returns
 /// `(result, errno)` as the channel encodes them; a record's outputs are
-/// back at their spans.
+/// back at their spans, and a `poll`'s in its staged array.
 fn dispatch_locked(
     t: &DirectThread,
     nr: u32,
@@ -1405,6 +1557,7 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
     let program_args = args;
     let record = flags & channel::REQUEST_FLAG_OPAQUE_RECORD != 0;
     let mut record_len = 0usize;
+    let mut poll_array = None;
     if record {
         use wasm_posix_shared::channel_record::{RECORD_HEADER_BYTES, RECORD_INLINE_BUDGET, RECORD_LEN_OFFSET};
         let data = t.scratch + channel::DATA_OFFSET;
@@ -1431,12 +1584,17 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
         if !stage_path(t, &mut args, 1) {
             return fallback();
         }
+    } else if matches!(nr, SYS_POLL | SYS_PPOLL) {
+        poll_array = stage_poll(t, nr, &mut args);
+        if poll_array.is_none() {
+            return fallback();
+        }
     } else if !matches!(
         nr,
         SYS_GETPID | SYS_GETPPID | SYS_CLOSE | SYS_READ | SYS_WRITE | SYS_PREAD | SYS_PWRITE | SYS_LSEEK
             | SYS_FUTEX | SYS_SCHED_YIELD | SYS_FCNTL | SYS_FLOCK | SYS_NANOSLEEP
             | SYS_CLOCK_NANOSLEEP | SYS_READV | SYS_WRITEV | SYS_SEND | SYS_RECV | SYS_SENDTO | SYS_RECVFROM
-            | SYS_SENDMSG | SYS_RECVMSG
+            | SYS_SENDMSG | SYS_RECVMSG | SYS_EPOLL_PWAIT
     ) {
         // A pointer-bearing syscall libc did not marshal as a record.
         return fallback();
@@ -1444,7 +1602,8 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
     let transport = if record { ChannelTransport::Record } else { ChannelTransport::Raw };
 
     // 2. Run it under the kernel lock, sleeping and retrying while a
-    //    blocking transfer on a pipe, eventfd or Unix stream socket would block. Everything that runs
+    //    blocking transfer on a pipe, eventfd or Unix stream socket would
+    //    block, or a readiness wait finds nothing ready. Everything that runs
     //    with the lock held runs on the shared kernel stack; this thread's
     //    own small stack carries only the lock, the sleep and the copies.
     let mut bkl = Bkl::acquire();
@@ -1460,6 +1619,8 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
         retry_token: 0,
         blocking: None,
         slept: false,
+        deadline: None,
+        left_ms: None,
         park: 0,
         sleep: None,
         timeout: None,
@@ -1483,6 +1644,9 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
             }
             Outcome::Fallback => {
                 drop(bkl);
+                if let Some(left) = step.left_ms {
+                    hand_over_timeout(t, chan, nr, left);
+                }
                 return fallback();
             }
             Outcome::Exited => {
@@ -1522,6 +1686,11 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
             t.scratch + channel::DATA_OFFSET,
             record_len,
         ))
+        && poll_array.is_none_or(|array| {
+            errno != 0
+                || array.len == 0
+                || write_proc(t.pid.get(), array.addr, t.scratch + channel::DATA_OFFSET, array.len)
+        })
         && write_proc(t.pid.get(), chan + channel::SIG_BASE as u64, sig, channel::SIG_DELIVERY_SIZE);
     if ok { 0 } else { -(Errno::EFAULT as i32) }
 }
@@ -1562,6 +1731,11 @@ struct LockedStep<'a> {
     /// it finishes here even if the socket gains a timeout, which applies to
     /// calls that start after it is set.
     slept: bool,
+    /// When a readiness wait with a timeout ends (`CLOCK_MONOTONIC`
+    /// nanoseconds), set when it first sleeps.
+    deadline: Option<i64>,
+    /// The timeout a readiness wait that slept hands to the channel.
+    left_ms: Option<i64>,
     /// The `wait_park` generation this thread sleeps on (a futex wait), or 0.
     park: u64,
     /// The sleep this thread is in (nanosleep, clock_nanosleep).
@@ -1595,7 +1769,7 @@ fn locked_step(s: &mut LockedStep) {
     let (pid, tid, nr) = (t.pid.get(), t.tid.get(), s.nr);
     if s.first {
         s.first = false;
-        match eligible(nr, &s.args, pid, tid, t.image.get(), t.grouped, 0) {
+        match eligible(t, nr, &s.args, 0) {
             Some(guest_io) => {
                 s.guest_io = guest_io;
                 // Noted once it will run here, as the kernel Worker notes a
@@ -1619,6 +1793,12 @@ fn locked_step(s: &mut LockedStep) {
         s.woke = false;
         return park_woke(s);
     }
+    if s.woke && awaits_readiness(nr) {
+        s.woke = false;
+        if !readiness_woke(s) {
+            return;
+        }
+    }
     if s.woke {
         s.woke = false;
         if signal_pending(t) || (s.cancel_wake && t.cancel_requested.swap(0, Ordering::Relaxed) != 0) {
@@ -1628,7 +1808,7 @@ fn locked_step(s: &mut LockedStep) {
             s.release_token();
             return finish(s, -1, Errno::EINTR as u32);
         }
-        if eligible(nr, &s.args, pid, tid, t.image.get(), t.grouped, s.retry_token).is_none() {
+        if eligible(t, nr, &s.args, s.retry_token).is_none() {
             // The process stopped or acquired shared memory while asleep,
             // or the next receive meets passed descriptors. Nothing was
             // transferred, so the channel path can take the call over,
@@ -1680,6 +1860,9 @@ fn locked_step(s: &mut LockedStep) {
         // to the channel is that replay, so the kernel Worker does the wait.
         s.outcome = Outcome::Fallback;
         return;
+    }
+    if errno == Errno::EAGAIN as u32 && awaits_readiness(nr) {
+        return readiness_sleep(s);
     }
     if errno == Errno::EAGAIN as u32 && transfer(nr).is_some() {
         let table = unsafe { &*PROCESS_TABLE.0.get() };
@@ -1845,6 +2028,84 @@ fn transfer_sleep(s: &mut LockedStep, channel: WaitChannel) {
     sleep_on_channel(s, channel);
 }
 
+/// Drop what an unfinished readiness wait holds in the kernel: an
+/// `epoll_wait`'s lease on its instance. An image exec replaced holds none,
+/// and its task's id may be the new image's.
+fn end_readiness_wait(t: &DirectThread, nr: u32) {
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    if nr == SYS_EPOLL_PWAIT
+        && table.image_request(t.pid.get(), t.image.get()) == Ok(crate::process_table::ImageRequest::Current)
+    {
+        if let Some(proc) = table.get_mut(t.pid.get()) {
+            crate::epoll::finish_wait(proc, t.tid.get());
+        }
+    }
+}
+
+/// Nothing a readiness wait watches is ready: sleep until something changes
+/// or its timeout passes.
+fn readiness_sleep(s: &mut LockedStep) {
+    let t = s.t;
+    if t.grouped {
+        // A group task never sleeps here (`eligible`); nothing was consumed.
+        end_readiness_wait(t, s.nr);
+        s.outcome = Outcome::Fallback;
+        return;
+    }
+    // Checked after the attempt, not on waking: a descriptor that is ready
+    // answers the call even when a signal is pending, as on the channel.
+    if signal_pending(t) || (s.cancel_wake && t.cancel_requested.swap(0, Ordering::Relaxed) != 0) {
+        end_readiness_wait(t, s.nr);
+        return finish(s, -1, Errno::EINTR as u32);
+    }
+    let timeout_ms = s.args[timeout_arg(s.nr)] as i32;
+    if timeout_ms > 0 {
+        let now = match crate::wait_park::now_ns(&mut WasmHostIO) {
+            Ok(now) => now,
+            Err(error) => {
+                end_readiness_wait(t, s.nr);
+                return finish(s, -1, error as u32);
+            }
+        };
+        let deadline = *s.deadline.get_or_insert(now.saturating_add(i64::from(timeout_ms) * 1_000_000));
+        s.timeout = Some(deadline.saturating_sub(now).max(0));
+    }
+    let table = unsafe { &*PROCESS_TABLE.0.get() };
+    if let Some(proc) = table.get(t.pid.get()) {
+        register_readiness(t, proc, s.nr, &s.args);
+    }
+    sleep_registered(s);
+}
+
+/// A thread asleep in a readiness wait woke. Returns whether to look again
+/// here; otherwise the channel takes the call over, with the time it has
+/// left. Once the deadline has passed, the last look has no timeout and so
+/// answers whatever it finds.
+fn readiness_woke(s: &mut LockedStep) -> bool {
+    if kernel_get_process_exit_signal(s.t.pid.get()) > 0 {
+        // A signal ended the process: the thread reports the exit, as one
+        // woken from a transfer does.
+        finish(s, -1, Errno::EINTR as u32);
+        return false;
+    }
+    let left = s.deadline.map(|deadline| {
+        let now = crate::wait_park::now_ns(&mut WasmHostIO).unwrap_or(deadline);
+        deadline.saturating_sub(now).max(0)
+    });
+    if eligible(s.t, s.nr, &s.args, 0).is_none() {
+        // The process stopped, was replaced or acquired a shared mapping, or
+        // a watched descriptor now needs the host.
+        end_readiness_wait(s.t, s.nr);
+        s.left_ms = left.map(|ns| (ns + 999_999) / 1_000_000);
+        s.outcome = Outcome::Fallback;
+        return false;
+    }
+    if left == Some(0) {
+        s.args[timeout_arg(s.nr)] = 0;
+    }
+    true
+}
+
 /// Sleep on this thread's wake word until its claimed park is decided.
 fn park_sleep(s: &mut LockedStep) {
     let park = WaitChannel::Park(s.park);
@@ -1857,6 +2118,11 @@ fn sleep_on_channel(s: &mut LockedStep, chan: WaitChannel) {
     // unregisters it after the sleep, before the descriptor can be
     // destroyed.
     unsafe { sleepq::register(s.t.pid.get(), s.t.tid.get(), chan, &s.t.wake) };
+    sleep_registered(s);
+}
+
+/// Sleep after this step: the thread is registered on what it waits for.
+fn sleep_registered(s: &mut LockedStep) {
     s.t.sleeps.fetch_add(1, Ordering::Relaxed);
     note_direct_sleep(s.t.pid.get(), s.t.tid.get(), true);
     s.outcome = Outcome::Sleep;
@@ -1898,7 +2164,7 @@ fn park_woke(s: &mut LockedStep) {
     }
     let interrupted = signal_pending(t)
         || (s.cancel_wake && t.cancel_requested.swap(0, Ordering::Relaxed) != 0);
-    if interrupted || eligible(s.nr, &s.args, t.pid.get(), t.tid.get(), t.image.get(), t.grouped, 0).is_none() {
+    if interrupted || eligible(t, s.nr, &s.args, 0).is_none() {
         // A parked lock request pins its descriptor until it ends. Ending it
         // here (no result was decided) releases the pin, as a completion
         // does, before the call returns or the channel starts it again.

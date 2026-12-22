@@ -11,10 +11,17 @@
  *   eventfd_write_read_us_per_op — write then read in one thread
  *   eventfd_round_trip_us        — wake another process and wait for its
  *                                  answer, both sides in blocking read
+ *
+ * Waiting for one Unix stream socket to become readable:
+ *   poll_wait_us, epoll_wait_us  — as unix_round_trip_us, but each side
+ *                                  waits in poll or epoll_wait, with a
+ *                                  timeout, before a recv that never blocks
  */
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
@@ -151,10 +158,46 @@ static void counters(void) {
     close(pong);
 }
 
+static void await_readable(int fd, int ep) {
+    struct epoll_event event;
+    struct pollfd entry = { fd, POLLIN, 0 };
+    must((ep >= 0 ? epoll_wait(ep, &event, 1, 60000) : poll(&entry, 1, 60000)) == 1, "wait");
+}
+
+static void readiness(int use_epoll) {
+    char buf[MESSAGE] = { 0 };
+    int fd, ep = -1;
+    pid_t pid = peer(&fd);
+    if (use_epoll) {
+        struct epoll_event event = { .events = EPOLLIN };
+        must((ep = epoll_create1(0)) >= 0 && epoll_ctl(ep, EPOLL_CTL_ADD, fd, &event) == 0, "epoll");
+    }
+    if (pid == 0) {
+        for (;;) {
+            await_readable(fd, ep);
+            if (recv(fd, buf, MESSAGE, MSG_DONTWAIT) != MESSAGE) _exit(0);
+            must(send(fd, buf, MESSAGE, 0) == MESSAGE, "echo");
+        }
+    }
+    double start = 0;
+    for (int i = -200; i < ROUND_TRIPS; i++) {
+        if (i == 0) start = now_us();
+        must(send(fd, buf, MESSAGE, 0) == MESSAGE, "send");
+        await_readable(fd, ep);
+        must(recv(fd, buf, MESSAGE, MSG_DONTWAIT) == MESSAGE, "recv");
+    }
+    printf("%s_wait_us=%f\n", use_epoll ? "epoll" : "poll", (now_us() - start) / ROUND_TRIPS);
+    close(fd);
+    reap(pid);
+    if (use_epoll) close(ep);
+}
+
 int main(void) {
     one_thread();
     round_trips();
     bulk();
     counters();
+    readiness(0);
+    readiness(1);
     return 0;
 }

@@ -314,7 +314,7 @@ pub mod direct_entry {
 
     /// The syscall numbers the direct entry may run, before any per-call
     /// check.
-    pub const SYSCALLS: [u32; 31] = [
+    pub const SYSCALLS: [u32; 34] = [
         Syscall::Getpid as u32,
         Syscall::Getppid as u32,
         // Returns at once on either path; see docs/in-thread-kernel.md.
@@ -356,6 +356,11 @@ pub mod direct_entry {
         Syscall::Recvfrom as u32,
         Syscall::Sendmsg as u32,
         Syscall::Recvmsg as u32,
+        // Waits with no signal mask on descriptors whose readiness is all
+        // kernel state. musl's epoll_wait is epoll_pwait.
+        Syscall::Poll as u32,
+        crate::abi::extended_syscalls::SYS_PPOLL,
+        crate::abi::extended_syscalls::SYS_EPOLL_PWAIT,
     ];
 
     /// Whether `nr` is one of [`SYSCALLS`].

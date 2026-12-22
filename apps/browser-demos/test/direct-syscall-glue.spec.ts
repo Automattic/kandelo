@@ -21,6 +21,7 @@ const locksProbe = new URL("../../../host/test/fixtures/direct-syscall-locks.c",
 const sleepProbe = new URL("../../../host/test/fixtures/direct-syscall-sleep.c", import.meta.url);
 const unixProbe = new URL("../../../host/test/fixtures/direct-syscall-unix.c", import.meta.url);
 const eventfdProbe = new URL("../../../host/test/fixtures/direct-syscall-eventfd.c", import.meta.url);
+const pollProbe = new URL("../../../host/test/fixtures/direct-syscall-poll.c", import.meta.url);
 
 let fixture: ReturnType<typeof compileSdkFixture>;
 let threads: ReturnType<typeof compileSdkFixture>;
@@ -31,6 +32,7 @@ let sleeps: ReturnType<typeof compileSdkFixture>;
 let sysv: ReturnType<typeof compileSdkFixture>;
 let unix: ReturnType<typeof compileSdkFixture>;
 let eventfds: ReturnType<typeof compileSdkFixture>;
+let polls: ReturnType<typeof compileSdkFixture>;
 test.use({ serviceWorkers: "block" });
 test.beforeAll(() => {
   test.setTimeout(600_000);
@@ -43,6 +45,7 @@ test.beforeAll(() => {
   sysv = compileSdkFixture(sysvProbe, [], { forkInstrument: true });
   unix = compileSdkFixture(unixProbe, ["-pthread"], { forkInstrument: true });
   eventfds = compileSdkFixture(eventfdProbe, ["-pthread"], { forkInstrument: true });
+  polls = compileSdkFixture(pollProbe, ["-pthread"], { forkInstrument: true });
 });
 test.afterAll(() => {
   fixture?.cleanup();
@@ -54,13 +57,14 @@ test.afterAll(() => {
   sysv?.cleanup();
   unix?.cleanup();
   eventfds?.cleanup();
+  polls?.cleanup();
 });
 
 function counted(counts: DirectSyscallCount[] | null, nr: number): DirectSyscallCount {
   return counts?.find(count => count.nr === nr) ?? { nr, direct: 0, fallback: 0 };
 }
 
-for (const program of ["single-threaded", "threaded", "cputime", "yield", "locks", "sleep", "sysv", "unix", "unix mixed", "eventfd", "eventfd mixed"] as const)
+for (const program of ["single-threaded", "threaded", "cputime", "yield", "locks", "sleep", "sysv", "unix", "unix mixed", "eventfd", "eventfd mixed", "poll", "poll mixed"] as const)
 for (const kind of ["on", "off"] as const) {
   test(`a ${program} program with direct syscalls ${kind}`, async ({ page, baseURL }) => {
     test.setTimeout(120_000);
@@ -69,7 +73,7 @@ for (const kind of ["on", "off"] as const) {
     image.mkdir("/bin", 0o755);
     image.mkdir("/tmp", 0o1777);
     const programPath = { "single-threaded": fixture, threaded: threads, cputime, yield: yields, locks, sleep: sleeps, sysv, unix, "unix mixed": unix,
-      eventfd: eventfds, "eventfd mixed": eventfds }[program].programPath;
+      eventfd: eventfds, "eventfd mixed": eventfds, poll: polls, "poll mixed": polls }[program].programPath;
     image.writeFile("/bin/probe", readFileSync(programPath), 0o755);
     const imageBytes = await image.saveImage();
     await page.route("**/__direct_kernel", route => route.fulfill({ body: Buffer.from(kernelBytes) }));
@@ -164,6 +168,13 @@ for (const kind of ["on", "off"] as const) {
             expect(counted(counts, nr).direct, `syscall ${nr}: ${JSON.stringify(counts)}`).toBeGreaterThanOrEqual(3000);
             if (program === "eventfd mixed") {
               expect(counted(counts, nr).fallback, `syscall ${nr}: ${JSON.stringify(counts)}`).toBeGreaterThanOrEqual(2000);
+            }
+          }
+        } else if (program === "poll" || program === "poll mixed") {
+          for (const nr of [ABI_SYSCALLS.Poll, ABI_SYSCALLS.Ppoll, ABI_SYSCALLS.EpollPwait]) {
+            expect(counted(counts, nr).direct, `syscall ${nr}: ${JSON.stringify(counts)}`).toBeGreaterThanOrEqual(300);
+            if (program === "poll mixed") {
+              expect(counted(counts, nr).fallback, `syscall ${nr}: ${JSON.stringify(counts)}`).toBeGreaterThanOrEqual(300);
             }
           }
         } else if (program === "cputime") {

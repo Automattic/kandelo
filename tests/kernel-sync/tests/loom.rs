@@ -110,6 +110,47 @@ fn sleep_on_never_loses_a_wakeup() {
     });
 }
 
+/// A timed sleep that runs out leaves its word armed. The sleeper looks
+/// again under the lock and, finding nothing, arms the word and sleeps
+/// without a limit: a wake that came at any point, before, during or after
+/// the timeout, must end that sleep or already have made the condition true.
+#[test]
+fn a_timed_out_sleep_never_loses_the_next_wakeup() {
+    bounded(3).check(|| {
+        let lock = Arc::new(KernelLock::new());
+        let wake = Arc::new(WakeWord::new());
+        let ready = Arc::new(UnsafeCell::new(false));
+
+        let sleeper = {
+            let (lock, wake, ready) = (lock.clone(), wake.clone(), ready.clone());
+            thread::spawn(move || {
+                lock.acquire::<LoomFutex>(1, 0);
+                let mut timed = true;
+                while !ready.with(|p| unsafe { *p }) {
+                    wake.arm();
+                    if core::mem::take(&mut timed) {
+                        lock.sleep_on_for::<LoomFutex>(1, &wake, 1, 0);
+                    } else {
+                        lock.sleep_on::<LoomFutex>(1, &wake, 0);
+                    }
+                }
+                lock.release::<LoomFutex>(1);
+            })
+        };
+        let waker = {
+            let (lock, wake, ready) = (lock.clone(), wake.clone(), ready.clone());
+            thread::spawn(move || {
+                lock.acquire::<LoomFutex>(2, 0);
+                ready.with_mut(|p| unsafe { *p = true });
+                wake.wake::<LoomFutex>();
+                lock.release::<LoomFutex>(2);
+            })
+        };
+        sleeper.join().unwrap();
+        waker.join().unwrap();
+    });
+}
+
 /// Recursion survives a sleep: depth 2 before, depth 2 after.
 ///
 /// The sleeper re-checks its condition after arming, under the lock. An

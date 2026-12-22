@@ -31,6 +31,7 @@ const locksProbe = new URL("./fixtures/direct-syscall-locks.c", import.meta.url)
 const sleepProbe = new URL("./fixtures/direct-syscall-sleep.c", import.meta.url);
 const unixProbe = new URL("./fixtures/direct-syscall-unix.c", import.meta.url);
 const eventfdProbe = new URL("./fixtures/direct-syscall-eventfd.c", import.meta.url);
+const pollProbe = new URL("./fixtures/direct-syscall-poll.c", import.meta.url);
 
 let direct: ReturnType<typeof compileSdkFixture>;
 let threads: ReturnType<typeof compileSdkFixture>;
@@ -41,6 +42,7 @@ let sleeps: ReturnType<typeof compileSdkFixture>;
 let sysv: ReturnType<typeof compileSdkFixture>;
 let unix: ReturnType<typeof compileSdkFixture>;
 let eventfds: ReturnType<typeof compileSdkFixture>;
+let polls: ReturnType<typeof compileSdkFixture>;
 let execWhileThreadRuns: ReturnType<typeof compileSdkFixture>;
 let execChild: ReturnType<typeof compileSdkFixture>;
 
@@ -58,6 +60,7 @@ beforeAll(() => {
   sysv = compileSdkFixture(sysvProbe, [], { forkInstrument: true });
   unix = compileSdkFixture(unixProbe, ["-pthread"], { forkInstrument: true });
   eventfds = compileSdkFixture(eventfdProbe, ["-pthread"], { forkInstrument: true });
+  polls = compileSdkFixture(pollProbe, ["-pthread"], { forkInstrument: true });
   const program = (name: string) => compileSdkFixture(
     new URL(`../../programs/${name}.c`, import.meta.url),
     ["-pthread"],
@@ -77,6 +80,7 @@ afterAll(() => {
   sysv?.cleanup();
   unix?.cleanup();
   eventfds?.cleanup();
+  polls?.cleanup();
   execWhileThreadRuns?.cleanup();
   execChild?.cleanup();
 });
@@ -493,6 +497,46 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
         expect(counted(counts, ABI_SYSCALLS.Read).fallback, context).toBe(1);
         expect(counted(counts, ABI_SYSCALLS.Write).fallback, context).toBe(0);
         expect(counted(counts, ABI_SYSCALLS.Close).fallback, context).toBe(0);
+      }
+    }, 150_000);
+  }
+
+  // poll, ppoll and epoll_wait on pipes, eventfds and Unix sockets, in the
+  // same three arrangements, with timeouts, signals, cancellation, stopped
+  // processes, descriptors closed by another thread, and sets that hold a
+  // network socket, whose every wait must take the channel.
+  for (const [mode, directSyscalls] of [["direct", true], ["mixed", true], ["direct", false]] as const) {
+    const where = !directSyscalls ? "on the channel" : mode === "mixed" ? "in the Worker and on the channel" : "in the Worker";
+    it(`waits for readiness ${where}`, async () => {
+      const result = await runCentralizedProgram({
+        programPath: polls.programPath,
+        argv: ["direct-syscall-poll", mode],
+        directSyscalls,
+        captureDirectSyscallCounts: true,
+        timeout: 120_000,
+      });
+      const context = JSON.stringify({ exitCode: result.exitCode, stderr: result.stderr, diagnostics: result.hostDiagnostics, counts: result.directSyscallCounts });
+      expect(result.stderr, context).toBe("");
+      expect(result.stdout, context).toBe("ok\n");
+      expect(result.exitCode).toBe(0);
+      const counts = result.directSyscallCounts;
+      if (!directSyscalls) {
+        expect((counts ?? []).filter(count => count.direct > 0)).toEqual([]);
+        return;
+      }
+      const sides = mode === "mixed" ? 1 : 2;
+      for (const nr of [ABI_SYSCALLS.Poll, ABI_SYSCALLS.Ppoll, ABI_SYSCALLS.EpollPwait]) {
+        // A third of 900 lockstep waits on each side.
+        expect(counted(counts, nr).direct, `syscall ${nr}: ${context}`).toBeGreaterThanOrEqual(300 * sides);
+        if (mode === "mixed") expect(counted(counts, nr).fallback, `syscall ${nr}: ${context}`).toBeGreaterThanOrEqual(300);
+      }
+      if (mode === "direct") {
+        // Two calls on a set with a network socket, and a wait in the
+        // process that is stopped. A network socket also joins a sleeping
+        // epoll_wait, which moves to the channel.
+        expect(counted(counts, ABI_SYSCALLS.Poll).fallback, context).toBe(3);
+        expect(counted(counts, ABI_SYSCALLS.Ppoll).fallback, context).toBe(1);
+        expect(counted(counts, ABI_SYSCALLS.EpollPwait).fallback, context).toBe(4);
       }
     }, 150_000);
   }

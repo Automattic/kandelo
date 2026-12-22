@@ -102,6 +102,7 @@ with and always use the channel.
 | `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg` | the descriptor is a connected `AF_UNIX` stream socket, the call has no address, and it neither passes descriptors nor could receive one ([Passing descriptors](#passing-descriptors)). Datagram sockets use the channel: a datagram's arrival pushes no wake record that names its reader. So do `AF_INET` and `AF_INET6` sockets, loopback ones included |
 | `pread`, `pwrite` | the descriptor is such a tmpfs file |
 | `fstat`, `lseek` | the descriptor is such a tmpfs file, or a rootfs file while no path needs host I/O |
+| `poll`, `ppoll`, `epoll_pwait` (musl's `epoll_wait` too) | the call has no signal mask and every descriptor it watches is kernel state ([Waiting for readiness](#waiting-for-readiness)). If one needs the host, the whole call uses the channel. `select`, `pselect`, `epoll_ctl` and `epoll_create` always use it |
 | `close` | the descriptor is such a tmpfs file, a kernel pipe, an eventfd, a connected Unix stream socket with no passed descriptors queued in either direction, or a rootfs file while no path needs host I/O |
 | `futex` | `FUTEX_WAIT`, `FUTEX_WAKE`, `FUTEX_REQUEUE`, `FUTEX_CMP_REQUEUE`, `FUTEX_WAIT_BITSET` or `FUTEX_WAKE_BITSET`; wake-op, and a requeue whose second address the channel's host would reject, use the channel |
 | `fcntl` (`F_GETLK`, `F_SETLK`, `F_SETLKW` and their `F_OFD_` forms), `flock` | the descriptor is a regular file or directory of any backing whose lock identity open recorded, or a memfd. The lock table is kernel state, so only two cases use the channel: a `SEEK_END` range where `fstat` would (the size is in host storage), and a blocking request that conflicts on a descriptor whose `close` would (below). Other `fcntl` commands, and locks on devices, procfs and synthetic files, use the channel |
@@ -158,8 +159,9 @@ records it once, when it creates the descriptor.
 - It never sleeps here. A thread asleep in the kernel would not acknowledge
   its image's all-thread pause, which waits for every thread's checkpoint.
   Its futex waits and sleeps take the channel; a blocking pipe or socket
-  transfer that would wait falls back with nothing transferred; a blocking
-  lock request runs here only when nothing conflicts now.
+  transfer that would wait falls back with nothing transferred, and a `poll`
+  or `epoll_wait` with nothing ready falls back with nothing consumed; a
+  blocking lock request runs here only when nothing conflicts now.
 
 `fork`, `vfork`, `exec`, `clone` and `posix_spawn` always use the channel.
 
@@ -306,6 +308,45 @@ that would block uses the channel, which times it.
 
 Arming the wake word while still holding the lock, before deciding to sleep,
 is what prevents lost wakeups.
+
+### Waiting for readiness
+
+`poll`, `ppoll` and `epoll_wait` run here when a change to any descriptor
+they watch is a kernel event that wakes its sleepers:
+
+- `poll` accepts kernel pipes, eventfds, connected and listening Unix stream
+  sockets, tmpfs and rootfs files (always ready), negative numbers and unused
+  numbers. An array larger than the thread's scratch (about 1000 entries)
+  uses the channel.
+- An epoll instance qualifies while everything registered in it is a kernel
+  pipe, an eventfd or a Unix stream socket. Each registration records that
+  when it is made, and the instance counts the ones that do not qualify, so
+  the check does not walk the set. Timers, signalfds, terminals, network
+  sockets and nested epoll instances do not qualify.
+
+The first look runs under the kernel lock. If it finds nothing, the thread
+registers its one wake word on every source before it releases the lock: the
+pipes, eventfds and accept tokens a `poll` watches, or the epoll instance,
+which every registered description already notifies and which records that it
+has a waiter. A change made after the look therefore finds the word armed.
+Each wake looks again at everything. A `poll` also wakes when its process
+closes a descriptor, because it names descriptors by number and reports
+`POLLNVAL` for a closed one, as on the channel. An `epoll_wait` holds its
+instance instead, so closing the epoll descriptor does not end it.
+
+A wait with a timeout is timed by the thread itself, which bounds its
+`memory.atomic.wait32` by the time left (`KernelLock::sleep_on_for`); no host
+timer is involved. The deadline is on the kernel's monotonic clock, read when
+the call first sleeps. Once it has passed, the last look has a timeout of
+zero, so a change at the last moment is still reported. A pending signal or a
+cancellation ends the call with `EINTR` only if nothing is ready.
+
+When a wait that has slept must go to the channel (its process stopped, or a
+descriptor that needs the host joined the epoll set), the channel would time
+it from the start again. The thread first puts the time left in the request,
+in its own channel, so the call keeps its deadline.
+
+### Parked waits
 
 A futex wait, or a blocking lock request (`F_SETLKW`, `F_OFD_SETLKW`,
 `flock` without `LOCK_NB`) that conflicts, parks in the kernel's
@@ -741,7 +782,8 @@ twice. That cannot happen to `nanosleep`, which stays in the process Worker.
   the lock, the lock-order checker, the sleep queue and what ends a direct
   sleep.
 - `tests/kernel-sync`: the same lock module compiled standalone, with loom
-  models of mutual exclusion, contended wakeups, the sleep handoff, a passive
+  models of mutual exclusion, contended wakeups, the sleep handoff, a sleep
+  whose timeout runs out as a wake arrives, a passive
   observer on the lock word, an observer that marks the lock before it waits
   and must be woken by the release, a holder that dies at any point after
   taking the lock (the word names it, and poison ends a contender's wait),
@@ -784,15 +826,19 @@ twice. That cannot happen to `nanosleep`, which stays in the process Worker.
   either direction hangs it; it also covers signals, `SO_RCVTIMEO`,
   cancellation, another thread closing the socket, and passed descriptors.
   `direct-syscall-eventfd.c` does the same for eventfd, with a writer waiting
-  on a full counter and several threads on one semaphore.
+  on a full counter and several threads on one semaphore, and
+  `direct-syscall-poll.c` for `poll`, `ppoll` and `epoll_wait`, with
+  timeouts, a process stopped in a timed wait, one-shot and edge-triggered
+  registrations, and sets that need the host.
   `apps/browser-demos/test/direct-syscall-glue.spec.ts` runs these probes in
   Chromium, Firefox and WebKit.
 - `crates/runtime-core` tests
   `every_unix_stream_change_wakes_its_in_thread_sleepers`,
-  `eventfd_changes_wake_their_in_thread_sleepers` and
-  `a_syncobj_signal_wakes_an_eventfd_reader_asleep_in_thread`: each change
-  that can end a wait on a Unix stream socket or an eventfd wakes a sleeper
-  registered for it.
+  `eventfd_changes_wake_their_in_thread_sleepers`,
+  `a_syncobj_signal_wakes_an_eventfd_reader_asleep_in_thread`,
+  `accepts_urgent_data_and_closes_wake_an_in_thread_poll` and
+  `every_registered_change_wakes_an_in_thread_epoll_wait`: each change that
+  can end a wait wakes a sleeper registered for it.
 - `apps/browser-demos/test/launch-after-idle.spec.ts`: `fork`, `exec`,
   `posix_spawn` and `pthread_create` on a machine that has been idle, with
   the in-thread kernel on and off, in the three browsers. It fails if two of
@@ -805,6 +851,8 @@ the features. The `vitest` suite runs the glue test on the shipped kernel.
 ## Limits
 
 - wasm64 processes always use the channel.
+- `select` and `pselect`, and waits with a signal mask (`ppoll`,
+  `epoll_pwait`), use the channel.
 - A grouped process's calls that would sleep take the channel (above).
 - Group storage (`host_group_memory_*`) is reachable only from the kernel
   Worker. An in-thread `open` that needs it, such as procfs generating a
