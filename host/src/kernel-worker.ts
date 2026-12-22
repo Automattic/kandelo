@@ -32678,6 +32678,17 @@ export class CentralizedKernelWorker {
     return this.directAttachment(pid, tid, registration.memory);
   }
 
+  /**
+   * Free the in-thread descriptors of thread `tid` of grouped process `pid`
+   * once its Worker is quiescent, as `releaseDirectThread` does for an
+   * ordinary thread. The owner record names the group memory the
+   * registration names (`directAttachmentForGroupedTask`).
+   */
+  releaseDirectGroupedThread(pid: number, tid: number): void {
+    const registration = this.processes.get(pid);
+    if (registration?.grouped) this.releaseDirectThread(pid, tid, registration.memory);
+  }
+
   /** Arm the doorbell direct syscalls ring (in-thread kernels only). */
   #armDirectDoorbellAtInit(): void {
     if (getWasmPosixKernelRuntimeAccess(this.#kernel).directTls() === null) return;
