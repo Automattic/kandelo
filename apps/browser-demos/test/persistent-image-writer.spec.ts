@@ -59,7 +59,7 @@ for (const profile of ["custom", "development"] as const) {
         let output = "";
         const write = (bytes: Uint8Array) => { output += new TextDecoder().decode(bytes); };
         const boot = async (requireExisting = false, requested?: "legacy" | "development" | "custom") => {
-          active = new BrowserKernel({ kernelOwnedFs: true, kernelMaxPages: 1024, maxMemoryPages: 1024,
+          active = new BrowserKernel({ kernelMaxPages: 1024, maxMemoryPages: 1024,
             memoryProfile: "constrained", onStdout: write, onStderr: write });
           await active.initFromOpfsImage({ kernelWasm, vfsImageFile: file, persistentImageBinding: written.binding,
             experimentalResizablePersistenceName: name, persistentComputerName: name,
@@ -157,7 +157,7 @@ test("OPFS initializes and reopens a journaled Library computer", async ({ page,
         for (const create of [true, false]) {
           let output = "";
           const collect = (bytes: Uint8Array) => { output += new TextDecoder().decode(bytes); };
-          const host = new BrowserKernel({ kernelOwnedFs: true, memoryProfile: "constrained",
+          const host = new BrowserKernel({ memoryProfile: "constrained",
             onStdout: collect, onStderr: collect });
           try {
             await host.initFromOpfsImage({

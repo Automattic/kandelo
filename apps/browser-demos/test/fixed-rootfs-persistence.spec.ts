@@ -75,7 +75,7 @@ for (const mode of ["fixed", "resizable"] as const) {
             if (!emptyImage) await writer.write(bytes);
             await writer.close();
             const diagnostics: Array<{ source?: string; message: string }> = [];
-            const first = new BrowserKernel({ kernelOwnedFs: true, kernelMaxPages: 1024,
+            const first = new BrowserKernel({ kernelMaxPages: 1024,
               onHostDiagnostic: diagnostic => diagnostics.push(diagnostic) });
             const options = {
               kernelWasm, vfsImageFile: file, persistentComputerName: name,
@@ -112,7 +112,7 @@ for (const mode of ["fixed", "resizable"] as const) {
             }
             let retryState = "";
             let retryFailure = "";
-            const retry = new BrowserKernel({ kernelOwnedFs: true, kernelMaxPages: 1024 });
+            const retry = new BrowserKernel({ kernelMaxPages: 1024 });
             try {
               if (emptyImage && !failClose) {
                 const replacement = await file.createWritable();
@@ -202,7 +202,7 @@ for (const mode of ["fixed", "resizable"] as const) {
             let signalAcquired!: () => void;
             const acquired = new Promise<void>(resolve => { signalAcquired = resolve; });
             const events: Array<{ event: string; file: string }> = [];
-            const kernel = new BrowserKernel({ kernelOwnedFs: true, kernelMaxPages: 1024,
+            const kernel = new BrowserKernel({ kernelMaxPages: 1024,
               onHostDiagnostic: diagnostic => {
                 if (diagnostic.source !== "provisional storage fault fixture") return;
                 const event = JSON.parse(diagnostic.message) as { event: string; file: string };
@@ -230,7 +230,7 @@ for (const mode of ["fixed", "resizable"] as const) {
             const stagedBytes = (await target.getFile()).size;
             let retryState = "";
             let retryFailure = "";
-            const retry = new BrowserKernel({ kernelOwnedFs: true, kernelMaxPages: 1024 });
+            const retry = new BrowserKernel({ kernelMaxPages: 1024 });
             try {
               await retry.initFromOpfsImage({ ...options, requireExistingRootfsPersistence: true });
               retryState = new TextDecoder().decode(await retry.readFileFromVfs("/state"));
@@ -287,7 +287,7 @@ async function verifyMetadataQuotaRecovery(page: Page, baseURL: string, scenario
     await writer.close();
     const diagnostics: string[] = [];
     const boot = async (rootfsMetadataBytes: number, requireExisting = false) => {
-      const kernel = new BrowserKernel({ kernelOwnedFs: true, kernelMaxPages: 1024, rootfsMetadataBytes,
+      const kernel = new BrowserKernel({ kernelMaxPages: 1024, rootfsMetadataBytes,
         onStderr: bytes => diagnostics.push(new TextDecoder().decode(bytes)) });
       try {
         await kernel.initFromOpfsImage({ kernelWasm, vfsImageFile: imageFile,
@@ -325,7 +325,7 @@ async function verifyMetadataQuotaRecovery(page: Page, baseURL: string, scenario
     const exporter = await boot(scenario.budget, true);
     try { integrity = await exporter.exportRootfsImageToFile(snapshotFile); }
     finally { await exporter.destroy(); }
-    const checkpoint = new BrowserKernel({ kernelOwnedFs: true, kernelMaxPages: 1024, rootfsMetadataBytes: scenario.budget });
+    const checkpoint = new BrowserKernel({ kernelMaxPages: 1024, rootfsMetadataBytes: scenario.budget });
     try {
       await checkpoint.initFromOpfsImage({ kernelWasm, vfsImageFile: snapshotFile, integrity });
       const { exit } = await checkpoint.spawnFromVfs("/bin/persistence-overwrite", ["persistence-overwrite", scenario.verifyMode]);
@@ -460,7 +460,7 @@ test("browser exports and reboots a physical >4 GiB OPFS image", async ({ playwr
             if (installedBytes !== Number(fetched.headers.get("content-length"))) {
               throw new Error("large fixture stream was truncated");
             }
-            const first = new BrowserKernel({ kernelOwnedFs: true });
+            const first = new BrowserKernel();
             const snapshotFile = await directory.getFileHandle(`${name}.snapshot`, { create: true });
             let integrity: OpfsImageIntegrity;
             try {
@@ -479,7 +479,7 @@ test("browser exports and reboots a physical >4 GiB OPFS image", async ({ playwr
             } finally {
               await first.destroy();
             }
-            const recovered = new BrowserKernel({ kernelOwnedFs: true });
+            const recovered = new BrowserKernel();
             let recoveredState: string;
             try {
               await recovered.initFromOpfsImage({
@@ -494,7 +494,7 @@ test("browser exports and reboots a physical >4 GiB OPFS image", async ({ playwr
             } finally {
               await recovered.destroy();
             }
-            const rebooted = new BrowserKernel({ kernelOwnedFs: true });
+            const rebooted = new BrowserKernel();
             try {
               await rebooted.initFromOpfsImage({ kernelWasm, vfsImageFile: snapshotFile, integrity });
               const stat = await rebooted.statVfsPath("/large");
@@ -595,7 +595,7 @@ test("browser boots an extended VFSI container from OPFS and reopens its journal
         await writer.write(await (await fetch(imageUrl)).arrayBuffer());
         await writer.close();
         const boot = async (requireExisting: boolean) => {
-          const kernel = new BrowserKernel({ kernelOwnedFs: true });
+          const kernel = new BrowserKernel();
           await kernel.initFromOpfsImage({
             kernelWasm,
             vfsImageFile: imageFile,
@@ -669,7 +669,7 @@ test(`browser ${mode} commits the OPFS journal before shutdown`, async ({ playwr
         await writer.write(await (await fetch(imageUrl)).arrayBuffer());
         await writer.close();
         const boot = async () => {
-          const kernel = new BrowserKernel({ kernelOwnedFs: true });
+          const kernel = new BrowserKernel();
           await kernel.initFromOpfsImage({ kernelWasm, vfsImageFile: imageFile, experimentalFixedPersistenceName: name, persistentComputerName: name });
           return kernel;
         };
@@ -754,7 +754,7 @@ test("browser retains a persistent journal lease after an unacknowledged destroy
           }
         };
         const computerLease = await acquireFixedPersistenceRuntimeLease(name);
-        const kernel = new BrowserKernel({ kernelOwnedFs: true });
+        const kernel = new BrowserKernel();
         await kernel.initFromOpfsImage({
           kernelWasm,
           vfsImageFile: imageFile,
@@ -775,7 +775,7 @@ test("browser retains a persistent journal lease after an unacknowledged destroy
         } catch (error) {
           retryRejected = String(error).includes("already running");
         }
-        const competing = new BrowserKernel({ kernelOwnedFs: true });
+        const competing = new BrowserKernel();
         let competingRejected = false;
         try {
           await competing.initFromOpfsImage({ kernelWasm, vfsImageFile: imageFile, experimentalFixedPersistenceName: name, persistentComputerName: `${name}-different` });
@@ -783,7 +783,7 @@ test("browser retains a persistent journal lease after an unacknowledged destroy
           competingRejected = String(error).includes("journal is already open");
         }
         await competing.destroy();
-        const otherJournal = new BrowserKernel({ kernelOwnedFs: true });
+        const otherJournal = new BrowserKernel();
         let otherJournalRejected = false;
         try {
           await otherJournal.initFromOpfsImage({
@@ -813,7 +813,7 @@ test("browser retains a persistent journal lease after an unacknowledged destroy
         const kernelWasm = await (await fetch(kernelUrl)).arrayBuffer();
         const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle("kandelo-persistent-overlay");
         const imageFile = await directory.getFileHandle(`${name}.base`);
-        const kernel = new BrowserKernel({ kernelOwnedFs: true });
+        const kernel = new BrowserKernel();
         try {
           await kernel.initFromOpfsImage({ kernelWasm, vfsImageFile: imageFile, experimentalFixedPersistenceName: name, persistentComputerName: name });
           return new TextDecoder().decode(await kernel.readFileFromVfs("/state"));
@@ -869,7 +869,7 @@ test("browser streams a composed resizable snapshot to OPFS and reboots without 
         await imageWriter.close();
         const kernelWasm = await (await fetch(kernelUrl)).arrayBuffer();
         const bootPersistent = async () => {
-          const kernel = new BrowserKernel({ kernelOwnedFs: true });
+          const kernel = new BrowserKernel();
           await kernel.initFromOpfsImage({
             kernelWasm,
             vfsImageFile: imageFile,
@@ -915,7 +915,7 @@ test("browser streams a composed resizable snapshot to OPFS and reboots without 
         } finally {
           await reopened.destroy();
         }
-        const restored = new BrowserKernel({ kernelOwnedFs: true });
+        const restored = new BrowserKernel();
         let state: string;
         let created: string;
         let fifoExit: number;
@@ -936,7 +936,7 @@ test("browser streams a composed resizable snapshot to OPFS and reboots without 
         } finally {
           await restored.destroy();
         }
-        const baseImage = new BrowserKernel({ kernelOwnedFs: true });
+        const baseImage = new BrowserKernel();
         const repeatedFile = await directory.getFileHandle(`${name}.snapshot-again`, { create: true });
         let repeatedIntegrity: OpfsImageIntegrity;
         try {
@@ -950,7 +950,7 @@ test("browser streams a composed resizable snapshot to OPFS and reboots without 
         } finally {
           await baseImage.destroy();
         }
-        const repeated = new BrowserKernel({ kernelOwnedFs: true });
+        const repeated = new BrowserKernel();
         try {
           await repeated.initFromOpfsImage({ kernelWasm, vfsImageFile: repeatedFile, integrity: repeatedIntegrity });
           const sparse = await repeated.spawnFromVfs("/bin/persistence-overwrite", ["persistence-overwrite", "verify-snapshot-sparse"]);
@@ -965,7 +965,7 @@ test("browser streams a composed resizable snapshot to OPFS and reboots without 
         const corrupter = await snapshotFile.createWritable({ keepExistingData: true });
         await corrupter.write({ type: "write", position: 0, data: Uint8Array.of(0) });
         await corrupter.close();
-        const damaged = new BrowserKernel({ kernelOwnedFs: true });
+        const damaged = new BrowserKernel();
         let damageRejected = false;
         try {
           await damaged.initFromOpfsImage({ kernelWasm, vfsImageFile: snapshotFile, integrity: snapshotIntegrity });
@@ -1029,7 +1029,7 @@ test("browser reopens sparse image and created files after namespace changes", a
         const statuses = [];
         let sparseJournalSize = 0;
         for (const mode of ["resize", "verify-resize", "verify-zero", "rename-state", "verify-rename", "unlink-state", "verify-unlink", "create-file", "verify-created", "verify-created-shrunk", "verify-created-link", "create-symlink", "verify-symlink", "verify-symlink-moved", "create-tree", "verify-tree", "verify-tree-moved", "verify-tree-removed", "set-metadata", "verify-metadata", "replace-open", "verify-replacement", "create-fifo", "verify-fifo", "create-socket", "verify-socket"]) {
-          const kernel = new BrowserKernel({ kernelOwnedFs: true });
+          const kernel = new BrowserKernel();
           try {
             await kernel.initFromOpfsImage({
               kernelWasm,
@@ -1114,7 +1114,7 @@ test("browser bounds resizable timestamp writeback across guest-created files", 
         const writer = await imageFile.createWritable();
         await writer.write(await (await fetch(imageUrl)).arrayBuffer());
         await writer.close();
-        const kernel = new BrowserKernel({ kernelOwnedFs: true });
+        const kernel = new BrowserKernel();
         try {
           await kernel.initFromOpfsImage({
             kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
@@ -1133,7 +1133,7 @@ test("browser bounds resizable timestamp writeback across guest-created files", 
       const verified = await page.evaluate(async ({ moduleUrl, kernelUrl, name }) => {
         const { BrowserKernel } = await import(moduleUrl);
         const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle("kandelo-persistent-overlay");
-        const kernel = new BrowserKernel({ kernelOwnedFs: true });
+        const kernel = new BrowserKernel();
         try {
           await kernel.initFromOpfsImage({
             kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
@@ -1198,7 +1198,7 @@ test("browser kernel mounts a named OPFS journal and reopens it after destroy", 
         const imageWriter = await imageFile.createWritable();
         await imageWriter.write(imageBytes);
         await imageWriter.close();
-        const control = new BrowserKernel({ kernelOwnedFs: true });
+        const control = new BrowserKernel();
         try {
           await control.initFromImage({ kernelWasm: kernelBytes, vfsImage: imageBytes });
         } catch (error) {
@@ -1207,7 +1207,7 @@ test("browser kernel mounts a named OPFS journal and reopens it after destroy", 
           await control.destroy();
         }
         const open = async (phase: string) => {
-          const kernel = new BrowserKernel({ kernelOwnedFs: true });
+          const kernel = new BrowserKernel();
           try {
             await kernel.initFromOpfsImage({ kernelWasm: kernelBytes, vfsImageFile: imageFile, experimentalFixedPersistenceName: name, persistentComputerName: name });
           } catch (error) {
@@ -1232,7 +1232,7 @@ test("browser kernel mounts a named OPFS journal and reopens it after destroy", 
           cacheProbeMatches &&= range !== null && range.byteLength === 1024 * 1024
             && range[0] === (64 * 1024 - 3) % 251
             && range[range.byteLength - 1] === (64 * 1024 - 3 + range.byteLength - 1) % 251;
-          const competing = new BrowserKernel({ kernelOwnedFs: true });
+          const competing = new BrowserKernel();
           try {
             await competing.initFromOpfsImage({ kernelWasm: kernelBytes, vfsImageFile: imageFile, experimentalFixedPersistenceName: name, persistentComputerName: `${name}-different` });
           } catch (error) {
@@ -1293,7 +1293,7 @@ test("browser kernel mounts a named OPFS journal and reopens it after destroy", 
           const writer = await journalFile.createWritable();
           await writer.write(bytes);
           await writer.close();
-          const kernel = new BrowserKernel({ kernelOwnedFs: true });
+          const kernel = new BrowserKernel();
           try {
             await kernel.initFromOpfsImage({
               kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
@@ -1344,7 +1344,7 @@ test("browser kernel mounts a named OPFS journal and reopens it after destroy", 
         await writer.write(await response.arrayBuffer());
         await writer.close();
         const imageFile = await directory.getFileHandle(`${name}.base`);
-        const kernel = new BrowserKernel({ kernelOwnedFs: true });
+        const kernel = new BrowserKernel();
         try {
           await kernel.initFromOpfsImage({
             kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
@@ -1384,7 +1384,7 @@ test("browser kernel mounts a named OPFS journal and reopens it after destroy", 
         };
         const imageFile = await directory.getFileHandle(`${name}.base`);
         const kernelBytes = await (await fetch(kernelUrl)).arrayBuffer();
-        const indexed = new BrowserKernel({ kernelOwnedFs: true });
+        const indexed = new BrowserKernel();
         let indexedState: string;
         try {
           await indexed.initFromOpfsImage({ kernelWasm: kernelBytes, vfsImageFile: imageFile, experimentalFixedPersistenceName: name, persistentComputerName: name });
@@ -1393,7 +1393,7 @@ test("browser kernel mounts a named OPFS journal and reopens it after destroy", 
           await indexed.destroy();
         }
         const refusesReopen = async () => {
-          const kernel = new BrowserKernel({ kernelOwnedFs: true });
+          const kernel = new BrowserKernel();
           try {
             await kernel.initFromOpfsImage({ kernelWasm: kernelBytes, vfsImageFile: imageFile, experimentalFixedPersistenceName: name, persistentComputerName: name });
             return false;
@@ -1468,7 +1468,7 @@ test(`browser ${mode} mode refuses an invalid latest generation without silently
         await imageWriter.write(await (await fetch(imageUrl)).arrayBuffer());
         await imageWriter.close();
         const boot = async () => {
-          const kernel = new BrowserKernel({ kernelOwnedFs: true });
+          const kernel = new BrowserKernel();
           try {
             await kernel.initFromOpfsImage({
               kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
@@ -1647,7 +1647,7 @@ test("browser recovers a committed source write instead of a stale sealed target
         await imageWriter.close();
         const kernelWasm = await (await fetch(kernelUrl)).arrayBuffer();
         const boot = async (requireExisting: boolean) => {
-          const kernel = new BrowserKernel({ kernelOwnedFs: true });
+          const kernel = new BrowserKernel();
           try {
             await kernel.initFromOpfsImage({
               kernelWasm,
@@ -1775,7 +1775,7 @@ test("browser converts an oversized unindexed fixed journal before mounting", as
         const imageWriter = await imageFile.createWritable();
         await imageWriter.write(await (await fetch(imageUrl)).arrayBuffer());
         await imageWriter.close();
-        const kernel = new BrowserKernel({ kernelOwnedFs: true });
+        const kernel = new BrowserKernel();
         try {
           await kernel.initFromOpfsImage({
             kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
@@ -1842,7 +1842,7 @@ test("browser converts an oversized unindexed fixed journal before mounting", as
           }
         };
         const diagnostics: string[] = [];
-        const kernel = new BrowserKernel({ kernelOwnedFs: true, onHostDiagnostic: (diagnostic) => {
+        const kernel = new BrowserKernel({ onHostDiagnostic: (diagnostic) => {
           diagnostics.push(diagnostic.message);
         } });
         try {
@@ -1894,7 +1894,7 @@ test("browser converts an oversized unindexed fixed journal before mounting", as
             const { BrowserKernel } = await import(moduleUrl);
             const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle("kandelo-persistent-overlay");
             const diagnostics: string[] = [];
-            const kernel = new BrowserKernel({ kernelOwnedFs: true, onHostDiagnostic: (diagnostic) => {
+            const kernel = new BrowserKernel({ onHostDiagnostic: (diagnostic) => {
               diagnostics.push(diagnostic.message);
             } });
             try {
@@ -1929,7 +1929,7 @@ test("browser converts an oversized unindexed fixed journal before mounting", as
             const { BrowserKernel } = await import(moduleUrl);
             const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle("kandelo-persistent-overlay");
             const diagnostics: string[] = [];
-            const kernel = new BrowserKernel({ kernelOwnedFs: true, onHostDiagnostic: (diagnostic) => {
+            const kernel = new BrowserKernel({ onHostDiagnostic: (diagnostic) => {
               diagnostics.push(diagnostic.message);
             } });
             try {
@@ -1969,7 +1969,7 @@ test("browser converts an oversized unindexed fixed journal before mounting", as
         const { BrowserKernel } = await import(moduleUrl);
         const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle("kandelo-persistent-overlay");
         const imageFile = await directory.getFileHandle(`${name}.base`);
-        const kernel = new BrowserKernel({ kernelOwnedFs: true });
+        const kernel = new BrowserKernel();
         try {
           await kernel.initFromOpfsImage({
             kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
@@ -2036,7 +2036,7 @@ for (const cut of ["journal", "index", "seal"] as const) {
         const imageWriter = await imageFile.createWritable();
         await imageWriter.write(await (await fetch(imageUrl)).arrayBuffer());
         await imageWriter.close();
-        const kernel = new BrowserKernel({ kernelOwnedFs: true });
+        const kernel = new BrowserKernel();
         try {
           await kernel.initFromOpfsImage({
             kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
@@ -2112,7 +2112,7 @@ for (const cut of ["journal", "index", "seal"] as const) {
             }
           };
         });
-        const kernel = new BrowserKernel({ kernelOwnedFs: true });
+        const kernel = new BrowserKernel();
         (window as unknown as { crashCutKernel: unknown }).crashCutKernel = kernel;
         void kernel.initFromOpfsImage({
           kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
@@ -2146,7 +2146,7 @@ for (const cut of ["journal", "index", "seal"] as const) {
         const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle("kandelo-persistent-overlay");
         const seal = await (await directory.getFileHandle(`${name}.g0.seal`)).getFile();
         const source = await (await directory.getFileHandle(`${name}.journal`)).getFile();
-        const kernel = new BrowserKernel({ kernelOwnedFs: true });
+        const kernel = new BrowserKernel();
         try {
           await kernel.initFromOpfsImage({
             kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
@@ -2172,7 +2172,7 @@ for (const cut of ["journal", "index", "seal"] as const) {
       const rewritten = await page.evaluate(async ({ moduleUrl, kernelUrl, name }) => {
         const { BrowserKernel } = await import(moduleUrl);
         const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle("kandelo-persistent-overlay");
-        const kernel = new BrowserKernel({ kernelOwnedFs: true });
+        const kernel = new BrowserKernel();
         try {
           await kernel.initFromOpfsImage({
             kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
@@ -2274,7 +2274,7 @@ for (const [persistenceMode, cut] of [
             }
           };
         });
-        const kernel = new BrowserKernel({ kernelOwnedFs: true });
+        const kernel = new BrowserKernel();
         (window as unknown as { crashCutKernel: unknown }).crashCutKernel = kernel;
         void (async () => {
           await kernel.initFromOpfsImage({
@@ -2327,7 +2327,7 @@ for (const [persistenceMode, cut] of [
         const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle("kandelo-persistent-overlay");
         const seal = await (await directory.getFileHandle(`${name}.g0.seal`)).getFile();
         const source = await (await directory.getFileHandle(`${name}.journal`)).getFile();
-        const kernel = new BrowserKernel({ kernelOwnedFs: true });
+        const kernel = new BrowserKernel();
         try {
           await kernel.initFromOpfsImage({
             kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
@@ -2361,7 +2361,7 @@ for (const [persistenceMode, cut] of [
       const rewritten = await page.evaluate(async ({ moduleUrl, kernelUrl, name, persistenceMode }) => {
         const { BrowserKernel } = await import(moduleUrl);
         const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle("kandelo-persistent-overlay");
-        const kernel = new BrowserKernel({ kernelOwnedFs: true });
+        const kernel = new BrowserKernel();
         try {
           await kernel.initFromOpfsImage({
             kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
@@ -2429,7 +2429,7 @@ test("browser converts an oversized unindexed resizable journal before mounting"
         const imageWriter = await imageFile.createWritable();
         await imageWriter.write(await (await fetch(imageUrl)).arrayBuffer());
         await imageWriter.close();
-        const kernel = new BrowserKernel({ kernelOwnedFs: true });
+        const kernel = new BrowserKernel();
         try {
           await kernel.initFromOpfsImage({
             kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
@@ -2480,7 +2480,7 @@ test("browser converts an oversized unindexed resizable journal before mounting"
         const { BrowserKernel } = await import(moduleUrl);
         const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle("kandelo-persistent-overlay");
         const imageFile = await directory.getFileHandle(`${name}.base`);
-        const kernel = new BrowserKernel({ kernelOwnedFs: true });
+        const kernel = new BrowserKernel();
         try {
           await kernel.initFromOpfsImage({
             kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
@@ -2555,7 +2555,7 @@ for (const mode of ["fixed-v1", "fixed-v1-two-slots", "fixed-v1-three-slots", "f
         await imageWriter.close();
         const kernelWasm = await (await fetch(kernelUrl)).arrayBuffer();
         const boot = async () => {
-          const kernel = new BrowserKernel({ kernelOwnedFs: true });
+          const kernel = new BrowserKernel();
           await kernel.initFromOpfsImage({
             kernelWasm, vfsImageFile: imageFile,
             ...(mode.startsWith("fixed-v1")
@@ -2680,7 +2680,7 @@ for (const mode of ["fixed-v1", "fixed-v1-two-slots", "fixed-v1-three-slots", "f
         await page.evaluate(async ({ moduleUrl, kernelUrl, name }) => {
           const { BrowserKernel } = await import(moduleUrl);
           const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle("kandelo-persistent-overlay");
-          const kernel = new BrowserKernel({ kernelOwnedFs: true });
+          const kernel = new BrowserKernel();
           try {
             await kernel.initFromOpfsImage({
               kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
@@ -2719,7 +2719,7 @@ for (const mode of ["fixed-v1", "fixed-v1-two-slots", "fixed-v1-three-slots", "f
           const { BrowserKernel } = await import(moduleUrl);
           const { isNoValidOverlayGenerationError } = await import(overlaySelectionUrl);
           const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle("kandelo-persistent-overlay");
-          const kernel = new BrowserKernel({ kernelOwnedFs: true });
+          const kernel = new BrowserKernel();
           try {
             await kernel.initFromOpfsImage({
               kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
@@ -2741,7 +2741,7 @@ for (const mode of ["fixed-v1", "fixed-v1-two-slots", "fixed-v1-three-slots", "f
       const recover = () => page.evaluate(async ({ moduleUrl, kernelUrl, name, mode }) => {
         const { BrowserKernel } = await import(moduleUrl);
         const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle("kandelo-persistent-overlay");
-        const kernel = new BrowserKernel({ kernelOwnedFs: true });
+        const kernel = new BrowserKernel();
         try {
           await kernel.initFromOpfsImage({
             kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
@@ -2833,7 +2833,7 @@ for (const mode of ["fixed-v1", "fixed-v1-two-slots", "fixed-v1-three-slots", "f
             if (suffix !== "seal") await writer.write(Uint8Array.of(1));
             await writer.close();
           }
-          const kernel = new BrowserKernel({ kernelOwnedFs: true });
+          const kernel = new BrowserKernel();
           try {
             await kernel.initFromOpfsImage({
               kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
@@ -2926,7 +2926,7 @@ for (const mode of ["fixed-v1", "fixed-v1-two-slots", "fixed-v1-three-slots", "f
           const kernelWasm = await (await fetch(kernelUrl)).arrayBuffer();
           const imageFile = await directory.getFileHandle(`${name}.base`);
           const boot = async () => {
-            const kernel = new BrowserKernel({ kernelOwnedFs: true });
+            const kernel = new BrowserKernel();
             try {
               await kernel.initFromOpfsImage({
                 kernelWasm,
@@ -2983,7 +2983,7 @@ for (const mode of ["fixed-v1", "fixed-v1-two-slots", "fixed-v1-three-slots", "f
         const rebooted = await page.evaluate(async ({ moduleUrl, kernelUrl, name }) => {
           const { BrowserKernel } = await import(moduleUrl);
           const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle("kandelo-persistent-overlay");
-          const kernel = new BrowserKernel({ kernelOwnedFs: true });
+          const kernel = new BrowserKernel();
           try {
             await kernel.initFromOpfsImage({
               kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
@@ -3049,7 +3049,7 @@ for (const { mode, tombstones, label } of [
           const writer = await imageFile.createWritable();
           await writer.write(await (await fetch(imageUrl)).arrayBuffer());
           await writer.close();
-          const kernel = new BrowserKernel({ kernelOwnedFs: true });
+          const kernel = new BrowserKernel();
           try {
             await kernel.initFromOpfsImage({
               kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(), vfsImageFile: imageFile,
@@ -3095,7 +3095,7 @@ for (const { mode, tombstones, label } of [
           } finally {
             worker.terminate();
           }
-          const kernel = new BrowserKernel({ kernelOwnedFs: true });
+          const kernel = new BrowserKernel();
           try {
             await kernel.initFromOpfsImage({
               kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
@@ -3139,7 +3139,7 @@ for (const { mode, tombstones, label } of [
         const recovered = await page.evaluate(async ({ moduleUrl, kernelUrl, name, mode }) => {
           const { BrowserKernel } = await import(moduleUrl);
           const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle("kandelo-persistent-overlay");
-          const kernel = new BrowserKernel({ kernelOwnedFs: true });
+          const kernel = new BrowserKernel();
           try {
             await kernel.initFromOpfsImage({
               kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
@@ -3198,7 +3198,7 @@ test("browser retires a legacy OPFS journal after two sealed generations", async
         const writer = await imageFile.createWritable();
         await writer.write(await (await fetch(imageUrl)).arrayBuffer());
         await writer.close();
-        const kernel = new BrowserKernel({ kernelOwnedFs: true });
+        const kernel = new BrowserKernel();
         try {
           await kernel.initFromOpfsImage({
             kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
@@ -3258,7 +3258,7 @@ test("browser retires a legacy OPFS journal after two sealed generations", async
           requireExistingRootfsPersistence: true,
         });
 
-        const reopened = new BrowserKernel({ kernelOwnedFs: true });
+        const reopened = new BrowserKernel();
         let size: number | undefined;
         let written: number[] | null;
         try {
@@ -3278,7 +3278,7 @@ test("browser retires a legacy OPFS journal after two sealed generations", async
         const writer = await seal.createWritable();
         await writer.write(Uint8Array.of(0));
         await writer.close();
-        const damaged = new BrowserKernel({ kernelOwnedFs: true });
+        const damaged = new BrowserKernel();
         let refused = false;
         try {
           await boot(damaged);
@@ -3342,7 +3342,7 @@ test("browser replays 8192 distinct blocks and refuses a forged activated index"
         const writer = await imageFile.createWritable();
         await writer.write(await (await fetch(imageUrl)).arrayBuffer());
         await writer.close();
-        const kernel = new BrowserKernel({ kernelOwnedFs: true });
+        const kernel = new BrowserKernel();
         try {
           await kernel.initFromOpfsImage({
             kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
@@ -3399,7 +3399,7 @@ test("browser replays 8192 distinct blocks and refuses a forged activated index"
         const { BrowserKernel } = await import(moduleUrl);
         const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle("kandelo-persistent-overlay");
         const imageFile = await directory.getFileHandle(`${name}.base`);
-        const kernel = new BrowserKernel({ kernelOwnedFs: true });
+        const kernel = new BrowserKernel();
         try {
           await kernel.initFromOpfsImage({
             kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
@@ -3451,7 +3451,7 @@ test("browser replays 8192 distinct blocks and refuses a forged activated index"
           return JSON.stringify(files);
         };
         const before = await inventory();
-        const kernel = new BrowserKernel({ kernelOwnedFs: true });
+        const kernel = new BrowserKernel();
         let error = "";
         try {
           await kernel.initFromOpfsImage({
@@ -3522,7 +3522,7 @@ for (const keepOpen of [false, true]) {
           await writer.write(await (await fetch(imageUrl)).arrayBuffer());
           await writer.close();
           const launch = async () => {
-            const kernel = new BrowserKernel({ kernelOwnedFs: true,
+            const kernel = new BrowserKernel({
               onHostDiagnostic: (diagnostic) => diagnostics.push(`${diagnostic.source}: ${diagnostic.message}`),
               onStderr: (bytes) => diagnostics.push(new TextDecoder().decode(bytes)),
             });
@@ -3651,7 +3651,7 @@ test(`browser ${persistenceMode} termination recovers ${writeMode} writes`, asyn
         const writer = await imageFile.createWritable();
         await writer.write(imageBytes);
         await writer.close();
-        const kernel = new BrowserKernel({ kernelOwnedFs: true });
+        const kernel = new BrowserKernel();
         await kernel.initFromOpfsImage({
           kernelWasm: kernelBytes,
           vfsImageFile: imageFile,
@@ -3690,7 +3690,7 @@ test(`browser ${persistenceMode} termination recovers ${writeMode} writes`, asyn
         const kernelBytes = await (await fetch(kernelUrl)).arrayBuffer();
         const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle("kandelo-persistent-overlay");
         const imageFile = await directory.getFileHandle(`${name}.base`);
-        const kernel = new BrowserKernel({ kernelOwnedFs: true });
+        const kernel = new BrowserKernel();
         try {
           await kernel.initFromOpfsImage({
             kernelWasm: kernelBytes,
@@ -3809,7 +3809,7 @@ for (const { mode, fault, cut, guestMode } of quotaScenarios) {
               this.addEventListener("error", (event) => workerErrors.push(event.message));
             }
           };
-          const kernel = new BrowserKernel({ kernelOwnedFs: true });
+          const kernel = new BrowserKernel();
           await Promise.race([
             kernel.initFromOpfsImage({
               kernelWasm: kernelBytes,
@@ -3882,7 +3882,7 @@ for (const { mode, fault, cut, guestMode } of quotaScenarios) {
           const kernelBytes = await (await fetch(kernelUrl)).arrayBuffer();
           const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle("kandelo-persistent-overlay");
           const imageFile = await directory.getFileHandle(`${name}.base`);
-          const kernel = new BrowserKernel({ kernelOwnedFs: true });
+          const kernel = new BrowserKernel();
           try {
             await kernel.initFromOpfsImage({
               kernelWasm: kernelBytes,

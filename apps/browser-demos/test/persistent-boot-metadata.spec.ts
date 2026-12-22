@@ -46,7 +46,7 @@ for (const path of ["/etc/kandelo/demo.json", "/etc/kandelo/experimental-termina
       const writer = await file.createWritable();
       await writer.write(await (await fetch(imageUrl)).arrayBuffer());
       await writer.close();
-      const kernel = new BrowserKernel({ kernelOwnedFs: true, kernelMaxPages: 1024 });
+      const kernel = new BrowserKernel({ kernelMaxPages: 1024 });
       try {
         await kernel.initFromOpfsImage({ kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
           vfsImageFile: file, experimentalResizablePersistenceName: name, persistentComputerName: name });

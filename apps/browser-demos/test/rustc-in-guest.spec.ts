@@ -56,7 +56,7 @@ test("guest Rust compiler type-checks, compiles, and runs a std program", async 
     const modulePath = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
     const results = await page.evaluate(async ({ moduleUrl, kernelUrl, imageUrl, lazyUrlMap, args, env }) => {
       const { BrowserKernel } = await import(moduleUrl);
-      const createHost = () => new BrowserKernel({ kernelOwnedFs: true, maxWorkers: 8 });
+      const createHost = () => new BrowserKernel({ maxWorkers: 8 });
       let host = createHost();
       const results: Array<{ exitCode: number; stdout: string; stderr: string }> = [];
       let sequence = 0;

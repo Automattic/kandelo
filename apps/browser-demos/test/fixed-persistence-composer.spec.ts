@@ -758,7 +758,7 @@ for (const scenario of [
         }
         const restored = await loadFixedPersistenceImageHandle(name, identity);
         if (restored === null) throw new Error("large image was not published");
-        const kernel = new BrowserKernel({ kernelOwnedFs: true, memoryProfile });
+        const kernel = new BrowserKernel({ memoryProfile });
         let state: string;
         let largeFileSize: number | undefined;
         let written: string;
@@ -785,7 +785,7 @@ for (const scenario of [
         }
         let snapshotIntegrity: OpfsImageIntegrity | undefined;
         if (memoryProfile === "constrained") {
-          const snapshotKernel = new BrowserKernel({ kernelOwnedFs: true, memoryProfile });
+          const snapshotKernel = new BrowserKernel({ memoryProfile });
           try {
             await snapshotKernel.initFromOpfsImage({
               kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
@@ -845,7 +845,7 @@ for (const scenario of [
         const { BrowserKernel } = await import(browserKernelUrl);
         const restored = await loadFixedPersistenceImageHandle(name, identity);
         if (restored === null) throw new Error("large image was not retained across page reload");
-        const kernel = new BrowserKernel({ kernelOwnedFs: true, memoryProfile });
+        const kernel = new BrowserKernel({ memoryProfile });
         let state: string;
         let largeFileSize: number | undefined;
         let tailVerified: boolean;
@@ -871,7 +871,7 @@ for (const scenario of [
         if (snapshotIntegrity !== undefined) {
           const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle("kandelo-persistent-overlay");
           const snapshotFile = await directory.getFileHandle(`${name}.snapshot`);
-          const snapshotKernel = new BrowserKernel({ kernelOwnedFs: true, memoryProfile });
+          const snapshotKernel = new BrowserKernel({ memoryProfile });
           try {
             await snapshotKernel.initFromOpfsImage({
               kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
@@ -976,7 +976,7 @@ test("composer stages a persistent image in OPFS without returning its bytes", a
         const initialJournalPending = restored.journalInitialized === false;
         const kernelBytes = await (await fetch(kernelUrl)).arrayBuffer();
         const open = async (requireExistingRootfsPersistence = false) => {
-          const kernel = new BrowserKernel({ kernelOwnedFs: true });
+          const kernel = new BrowserKernel();
           try {
             await kernel.initFromOpfsImage({
               kernelWasm: kernelBytes,
@@ -1170,7 +1170,7 @@ test("composer stages a persistent image in OPFS without returning its bytes", a
         } catch (error) {
           journalMissingBeforeBoot = error instanceof DOMException && error.name === "NotFoundError";
         }
-        const kernel = new BrowserKernel({ kernelOwnedFs: true });
+        const kernel = new BrowserKernel();
         try {
           await kernel.initFromOpfsImage({
             kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
@@ -1203,7 +1203,7 @@ test("composer stages a persistent image in OPFS without returning its bytes", a
         const { BrowserKernel } = await import(browserKernelUrl);
         const ready = await loadFixedPersistenceImageHandle(name, "composer stream probe");
         if (ready === null) throw new Error("ready image disappeared after reload");
-        const kernel = new BrowserKernel({ kernelOwnedFs: true });
+        const kernel = new BrowserKernel();
         try {
           await kernel.initFromOpfsImage({
             kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
@@ -1261,7 +1261,7 @@ test("strict native admission rejects a committed invalid namespace without modi
       const image = await saveFixedPersistenceImageStream(name, identity,
         imageSource([new Uint8Array(await (await fetch(imageUrl)).arrayBuffer())]), undefined, composition);
       const kernelWasm = await (await fetch(kernelUrl)).arrayBuffer();
-      const first = new BrowserKernel({ kernelOwnedFs: true });
+      const first = new BrowserKernel();
       try {
         await first.initFromOpfsImage({ kernelWasm, vfsImageFile: image.file, persistentImageBinding: image.persistentImageBinding,
           experimentalFixedPersistenceName: image.journalName, persistentComputerName: name });
@@ -1289,7 +1289,7 @@ test("strict native admission rejects a committed invalid namespace without modi
       await writer.close();
       const selected = await loadFixedPersistenceImageHandle(name, identity);
       if (selected === null) throw new Error("Native-only damage silently reset the computer");
-      const kernel = new BrowserKernel({ kernelOwnedFs: true });
+      const kernel = new BrowserKernel();
       let recovery: string | undefined;
       try {
         await kernel.initFromOpfsImage({ kernelWasm, vfsImageFile: selected.file, persistentImageBinding: selected.persistentImageBinding,

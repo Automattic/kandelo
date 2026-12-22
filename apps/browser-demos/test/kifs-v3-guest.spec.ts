@@ -28,7 +28,7 @@ test("boots a portable VFS image exported from a positioned KIFS v3 OPFS volume"
       const name = `portable-kifs-${crypto.randomUUID()}`;
       const file = await root.getFileHandle(name, { create: true });
       const portable = await root.getFileHandle(name + ".vfs", { create: true });
-      const options = { kernelOwnedFs: true, memoryProfile: "constrained" };
+      const options = { memoryProfile: "constrained" };
       const source = new BrowserKernel(options);
       const restored = new BrowserKernel(options);
       const closedLazyAssets = assets.map(asset => ({ ...asset, bytes: Uint8Array.from(asset.bytes) }));
@@ -84,7 +84,6 @@ test("preserves guest file and directory identities across namespace changes and
         const decoder = new TextDecoder();
         let output = "";
         const kernel = new BrowserKernel({
-          kernelOwnedFs: true,
           memoryProfile: "constrained",
           onStdout: (bytes: Uint8Array) => { output += decoder.decode(bytes); },
           onStderr: (bytes: Uint8Array) => { output += decoder.decode(bytes); },
@@ -170,7 +169,7 @@ test("creates small files on a 1 GiB staged package shell and reopens it", async
           let output = "";
           const decoder = new TextDecoder();
           const write = (bytes: Uint8Array) => { output += decoder.decode(bytes); };
-          const host = new BrowserKernel({ kernelOwnedFs: true, memoryProfile: "constrained", onStdout: write, onStderr: write });
+          const host = new BrowserKernel({ memoryProfile: "constrained", onStdout: write, onStderr: write });
           try {
             const start = performance.now();
             await host.initFromOpfsImage({ kernelWasm, vfsImageFile: volume, experimentalKifsV3Identity: identity });
@@ -267,7 +266,7 @@ test("compares a saved package shell before and after shared KIFS upgrade", asyn
         const boot = async (phase: import("../../../host/test/fixtures/kifs-saved-shell-workload").ShellBootPhase, write: (bytes: Uint8Array) => void) => {
           const computerName = stateName(phase);
           const seeding = phase === "seed" || phase === "seed-control";
-          const host = new BrowserKernel({ kernelOwnedFs: true, memoryProfile: "constrained", onStdout: write, onStderr: write,
+          const host = new BrowserKernel({ memoryProfile: "constrained", onStdout: write, onStderr: write,
             onHostDiagnostic(diagnostic) {
               if (diagnostic.source === "Persistent rootfs") console.info(`KIFS host diagnostic: ${diagnostic.message}`);
             } });

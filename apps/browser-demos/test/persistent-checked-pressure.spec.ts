@@ -92,7 +92,7 @@ test(`OPFS checked-base aggregate pressure survives strict reopen and streamed s
           const started = performance.now();
           let output = "";
           const accept = (bytes: Uint8Array) => { output = (output + new TextDecoder().decode(bytes)).slice(-16384); };
-          active = new BrowserKernel({ kernelOwnedFs: true, kernelMaxPages: 1024,
+          active = new BrowserKernel({ kernelMaxPages: 1024,
             maxMemoryPages: 1024, maxWorkers: 1, memoryProfile: "constrained", onStdout: accept, onStderr: accept });
           clean = false;
           const snapshotPhase = phase.startsWith("snapshot");

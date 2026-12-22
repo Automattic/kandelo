@@ -64,7 +64,6 @@ async function prepareNativeAcceptance(page: Page, baseURL: string): Promise<voi
       let stdout = "";
       let stderr = "";
       const kernel = new BrowserKernel({
-        kernelOwnedFs: true,
         corsProxy: request.corsProxyExternalLazyUrls ? {
           url: proxyUrl,
           allowedRequestHeaderNames: [],

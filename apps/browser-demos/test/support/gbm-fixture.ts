@@ -41,7 +41,6 @@ export async function runGbmFixture(
     const { BrowserKernel } = await import(/* @vite-ignore */ url);
     const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
     const kernel = new BrowserKernel({
-      kernelOwnedFs: true,
       onStdout: (data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
       onStderr: (data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
       onHostDiagnostic: (value: unknown) => state.diagnostics.push(value),

@@ -37,7 +37,6 @@ for (const mode of ["namespace", "prime"]) {
       const { BrowserKernel } = await import(/* @vite-ignore */ moduleUrl);
       const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
       const kernel = new BrowserKernel({
-        kernelOwnedFs: true,
         onStdout: (data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
         onStderr: (data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
         onHostDiagnostic: (diagnostic: unknown) => state.diagnostics.push(diagnostic),

@@ -176,8 +176,7 @@ export class PtyTerminal {
    * Spawn a VFS-resident program with PTY-backed stdio and connect
    * xterm.js I/O. Same wiring as {@link PtyTerminal.spawn} but the
    * kernel reads the binary out of its own VFS instead of receiving
-   * `programBytes` from the main thread. Required for `kernelOwnedFs`
-   * demos where main-thread bytes don't exist.
+   * `programBytes` from the main thread, which often has none.
    */
   async spawnFromVfs(
     programPath: string,

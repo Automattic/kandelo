@@ -68,7 +68,7 @@ test(`browser-enforced OPFS quota preserves durable data and allows a source-fre
       let closed = true;
       let verified = false;
       const boot = async (existing: boolean) => {
-        active = new BrowserKernel({ kernelOwnedFs: true, kernelMaxPages: 1024, maxMemoryPages: 1024, memoryProfile: "constrained",
+        active = new BrowserKernel({ kernelMaxPages: 1024, maxMemoryPages: 1024, memoryProfile: "constrained",
           onHostDiagnostic: diagnostic => { if (diagnostic.source === "storage-capacity") storageDiagnostics.push(diagnostic.message); } });
         closed = false;
         await active.initFromOpfsImage({ kifsUpgradeProfile: "custom", kernelWasm, vfsImageFile: base, persistentImageBinding: parameters.binding,

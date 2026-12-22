@@ -60,7 +60,7 @@ test("guest Cargo builds and runs a workspace with a build script on a persisten
     const results = await page.evaluate(async ({ moduleUrl, abiModuleUrl, kernelUrl, imageUrl, lazyUrlMap, env, testArgs, failingArgs, wrongPanicArgs, diagnostics }) => {
       const { BrowserKernel } = await import(moduleUrl);
       const { assertRustProgramAbi } = await import(abiModuleUrl);
-      const createHost = () => new BrowserKernel({ kernelOwnedFs: true, maxWorkers: 8,
+      const createHost = () => new BrowserKernel({ maxWorkers: 8,
         onHostDiagnostic: (event: unknown) => console.info("[cargo host diagnostic]", JSON.stringify(event)),
         onProcessEvent: diagnostics ? (event: unknown) => console.info("[cargo process]", JSON.stringify(event)) : undefined,
       });

@@ -51,7 +51,7 @@ test("guest Rust tools format, lint, document and run a doctest on an OPFS disk"
       const [{ BrowserKernel }, { exerciseRustDevtools }] = await Promise.all([
         import(options.kernelModule), import(options.fixtureModule),
       ]);
-      const host = new BrowserKernel({ kernelOwnedFs: true, maxWorkers: 8 });
+      const host = new BrowserKernel({ maxWorkers: 8 });
       const name = `rust-devtools-${crypto.randomUUID()}`;
       try {
         await host.initFromImage({

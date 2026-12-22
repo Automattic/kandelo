@@ -197,7 +197,7 @@ printf 'LOGIN %s %s %s\n' "$(id -u)" "$(id -g)" "$HOME"`);
     if (new TextDecoder().decode(magic) !== "KIFSWAL\x02") throw new Error("unexpected saved redo revision");
     const kernelWasm = Uint8Array.from(atob(kernelBytes), char => char.charCodeAt(0)).buffer;
     const lazyAssetDirectory = imageOwnedLazyAssetDirectory(installed.lazyAssets);
-    const reader = new BrowserKernel({ kernelOwnedFs: true });
+    const reader = new BrowserKernel();
     let raw: Uint8Array;
     try {
       await reader.initFromOpfsImage({ kernelWasm, lazyAssetDirectory, vfsImageFile: installed.file, persistentImageBinding: installed.persistentImageBinding });
@@ -211,7 +211,7 @@ printf 'LOGIN %s %s %s\n' "$(id -u)" "$(id -g)" "$HOME"`);
       installed.lazyAssets, installed.composition);
     let output = "";
     const capture = (data: Uint8Array) => { output += new TextDecoder().decode(data); };
-    const host = new BrowserKernel({ kernelOwnedFs: true, onStdout: capture, onStderr: capture });
+    const host = new BrowserKernel({ onStdout: capture, onStderr: capture });
     try {
       await host.initFromOpfsImage({ kernelWasm, lazyAssetDirectory, vfsImageFile: legacy.file, persistentImageBinding: legacy.persistentImageBinding,
         persistentComputerName: legacyName, experimentalResizablePersistenceName: legacy.journalName, kifsUpgradeProfile: "legacy" });
@@ -263,7 +263,7 @@ df -Pk / | tail -n 1`;
     const installed = await loadFixedPersistenceImageHandle(legacyName, manifest.identity);
     if (!installed?.journalInitialized) throw new Error("legacy computer is missing");
     const kernelWasm = Uint8Array.from(atob(kernelBytes), char => char.charCodeAt(0)).buffer;
-    const host = new BrowserKernel({ kernelOwnedFs: true });
+    const host = new BrowserKernel();
     try {
       await host.initFromOpfsImage({ kernelWasm, vfsImageFile: installed.file, persistentImageBinding: installed.persistentImageBinding,
         lazyAssetDirectory: imageOwnedLazyAssetDirectory(installed.lazyAssets), persistentComputerName: legacyName,

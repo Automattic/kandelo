@@ -123,7 +123,6 @@ async function runProgram(
   let stdout = "";
   const vfsImage = await finalizeKernelOwnedImage(await createEmptyBuildFs());
   const kernel = new BrowserKernel({
-    kernelOwnedFs: true,
     maxWorkers: 4,
     onStdout: (data) => { stdout += new TextDecoder().decode(data); },
     onStderr: () => {},
@@ -166,7 +165,6 @@ async function runProgramWithExecMap(
   }
   const vfsImage = await finalizeKernelOwnedImage(buildFs);
   const kernel = new BrowserKernel({
-    kernelOwnedFs: true,
     maxWorkers: 4,
     onStdout: (data) => { stdout += new TextDecoder().decode(data); },
     onStderr: () => {},
@@ -368,7 +366,7 @@ async function runWordPress(): Promise<Record<string, number>> {
 
   // Assemble the image in a transient build FS: base WP image + config +
   // dynamic wp-config/mu-plugin, minus any stale database. The kernel worker
-  // then owns the live VFS (kernelOwnedFs).
+  // then owns the live VFS.
   const buildFs = await restoreVerifiedImageForBuild(new Uint8Array(vfsImageBuf), {
     maxByteLength: 1024 * 1024 * 1024,
   });
@@ -381,7 +379,6 @@ async function runWordPress(): Promise<Record<string, number>> {
   const vfsImage = await finalizeKernelOwnedImage(buildFs);
 
   const kernel = new BrowserKernel({
-    kernelOwnedFs: true,
     maxWorkers: 12,
     maxMemoryPages: 4096,
     onStdout: () => {},
@@ -553,7 +550,6 @@ async function runMariaDbWithEngine(engine: string, arch: MariaDbArch = "wasm32"
     }
   };
   const bootstrapKernel = new BrowserKernel({
-    kernelOwnedFs: true,
     maxWorkers: 12,
     onStdout: appendMariaDbOutput,
     onStderr: appendMariaDbOutput,

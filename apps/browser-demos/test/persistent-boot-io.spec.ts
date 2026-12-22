@@ -38,7 +38,7 @@ for (const budget of [768 * 1024, 896 * 1024]) {
           const counts: number[] = [];
           const pages: number[] = [];
           for (const phase of ["replace", "recover", "verify"]) {
-            active = new BrowserKernel({ kernelOwnedFs: true, kernelMaxPages: 1024,
+            active = new BrowserKernel({ kernelMaxPages: 1024,
               rootfsMetadataBytes: parameters.budget, maxMemoryPages: 1024, memoryProfile: "constrained" });
             await active.initFromOpfsImage({ kernelWasm, vfsImageFile: base, persistentImageBinding: parameters.binding,
               kifsUpgradeProfile: "legacy", experimentalResizablePersistenceName: name, persistentComputerName: name });
@@ -134,7 +134,7 @@ test(`normal OPFS double-indirect file reads stay within the positioned I/O boun
         await response.body.pipeTo(await base.createWritable());
         inputClosed = true;
         const kernelWasm = await (await fetch(parameters.kernelUrl)).arrayBuffer();
-        active = new BrowserKernel({ kernelOwnedFs: true, kernelMaxPages: 1024, maxMemoryPages: 1024, memoryProfile: "constrained" });
+        active = new BrowserKernel({ kernelMaxPages: 1024, maxMemoryPages: 1024, memoryProfile: "constrained" });
         await active.initFromOpfsImage({ kernelWasm, vfsImageFile: base,
           persistentImageBinding: { ...parameters.binding, dataCachePages: 2, indexCachePages: 2 },
           kifsUpgradeProfile: "legacy", experimentalResizablePersistenceName: name, persistentComputerName: name });
@@ -221,7 +221,7 @@ test(`normal OPFS reopen reads metadata rather than untouched image payload`, as
           const journalName = `${name}-${fixture.contentBytes}`;
           journals.push(journalName);
           const boot = async (existing: boolean) => {
-            active = new BrowserKernel({ kernelOwnedFs: true, kernelMaxPages: 1024, maxMemoryPages: 1024, memoryProfile: "constrained" });
+            active = new BrowserKernel({ kernelMaxPages: 1024, maxMemoryPages: 1024, memoryProfile: "constrained" });
             await active.initFromOpfsImage({ kernelWasm, vfsImageFile: file, persistentImageBinding: fixture.binding,
               kifsUpgradeProfile: "legacy", experimentalResizablePersistenceName: journalName, persistentComputerName: journalName,
               requireExistingRootfsPersistence: existing });

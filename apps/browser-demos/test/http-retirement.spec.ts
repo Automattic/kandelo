@@ -28,7 +28,7 @@ test("persistent OPFS HTTP timeout waves release unaccepted ownership and preser
       const response = await fetch(parameters.imageUrl);
       if (!response.ok || response.body === null) throw new Error("HTTP retirement base download failed");
       await response.body.pipeTo(await base.createWritable());
-      const kernel = new BrowserKernel({ kernelOwnedFs: true, kernelMaxPages: 1024, maxMemoryPages: 1024,
+      const kernel = new BrowserKernel({ kernelMaxPages: 1024, maxMemoryPages: 1024,
         maxWorkers: 1, memoryProfile: "constrained", onStdout: bytes => transcript.append(bytes),
         onStderr: bytes => transcript.append(bytes) });
       let clean = false;

@@ -56,7 +56,6 @@ test("browser preserves descendant wait/reap and reuses a kernel without retaine
         ppid?: number;
       }> = [];
       const kernel = new BrowserKernel({
-        kernelOwnedFs: true,
         onProcessEvent: (event: {
           kind: "spawn" | "exec" | "exit";
           pid: number;

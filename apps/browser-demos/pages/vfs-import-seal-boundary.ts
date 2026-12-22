@@ -36,7 +36,7 @@ export async function rejectRefusedImageAtBrowserWorkerInit(
   // A REAL KERNEL: the kernel judges the image, so it has to exist to do it.
   // That puts the Rust image loader, rather than host code, in front of
   // untrusted image bytes.
-  const kernel = new BrowserKernel({ kernelOwnedFs: true });
+  const kernel = new BrowserKernel();
   try {
     await kernel.initFromImage({ vfsImage: image });
     throw new Error("refused VFS image unexpectedly passed browser worker init");
