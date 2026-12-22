@@ -165,6 +165,10 @@ test("static Wasm evidence follows the selected suite and host", () => {
     "benchmarks/wasm/hello.wasm",
     "benchmarks/wasm/spawn-bench.wasm",
   ]);
+  assert.deepEqual(usedPaths("node", "go-runtime"), [
+    "benchmarks/wasm/go-bench.wasm",
+  ]);
+  assert.ok(usedPaths("browser", "go-runtime").includes("benchmarks/wasm/go-bench.wasm"));
   assert.deepEqual(usedPaths("browser", "process-lifecycle"), [
     "benchmarks/wasm/pipe-throughput.wasm",
     "benchmarks/wasm/file-throughput.wasm",
@@ -296,6 +300,7 @@ test("browser static evidence matches the benchmark page's top-level Wasm import
     .sort();
   const browserEvidence = BENCHMARK_STATIC_ARTIFACTS
     .filter((artifact) => artifact.hosts?.includes("browser") ?? true)
+    .filter((artifact) => !artifact.browserOnDemand)
     .map((artifact) => artifact.path)
     .sort();
 

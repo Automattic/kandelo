@@ -624,6 +624,7 @@ const SUITE_MODULES: Record<string, string> = {
   "stdin-throughput": "./suites/stdin-throughput.js",
   "process-lifecycle": "./suites/process-lifecycle.js",
   "spawn-scratch": "./suites/spawn-scratch.js",
+  "go-runtime": "./suites/go-runtime.js",
   "wordpress": "./suites/wordpress.js",
   "mariadb-aria": "./suites/mariadb-aria.js",
   "mariadb-aria-64": "./suites/mariadb-aria-64.js",

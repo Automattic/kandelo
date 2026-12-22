@@ -37,7 +37,7 @@ declare global {
 
 /** Suites available in the browser benchmark page. */
 const BROWSER_SUITES = [
-  "syscall-io", "stdin-throughput", "process-lifecycle", "spawn-scratch", "wordpress",
+  "syscall-io", "stdin-throughput", "process-lifecycle", "spawn-scratch", "go-runtime", "wordpress",
   "mariadb-aria", "mariadb-aria-64",
   "mariadb-innodb", "mariadb-innodb-64",
 ];
@@ -50,6 +50,7 @@ const SUITE_TIMEOUTS: Record<string, number> = {
   "stdin-throughput": 120_000,
   "process-lifecycle": 60_000,
   "spawn-scratch": 60_000,
+  "go-runtime": 120_000,
   "wordpress": 300_000,
   "mariadb-aria": 600_000,
   "mariadb-aria-64": 600_000,
@@ -81,7 +82,9 @@ function assertBrowserArtifactsAvailable(
       if (existsSync(selectedPath)) continue;
       throw new Error(
         `Browser benchmark prerequisite is missing: ${artifact.path}.\n` +
-        "Run: scripts/build-programs.sh",
+        (artifact.path.endsWith("/go-bench.wasm")
+          ? "Run: benchmarks/go-bench/build.sh"
+          : "Run: scripts/build-programs.sh"),
       );
     }
   }

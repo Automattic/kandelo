@@ -247,6 +247,7 @@ Some suites require additional binaries:
 | `syscall-io` | Base sysroot + benchmark programs |
 | `process-lifecycle` | Base sysroot + benchmark programs |
 | `spawn-scratch` | Benchmark programs; supplies both executables and uses an empty VFS |
+| `go-runtime` | `benchmarks/wasm/go-bench.wasm`, built with the Kandelo Go toolchain (see [go-runtime](#go-runtime)) |
 | `wordpress` | PHP and unpacked WordPress for Node; the WordPress VFS image for browser |
 | `mariadb-aria`, `mariadb-innodb` | wasm32 MariaDB programs; MariaDB VFS image for browser |
 | `mariadb-aria-64`, `mariadb-innodb-64` | wasm64 MariaDB programs; wasm64 MariaDB VFS image for browser |
@@ -322,9 +323,10 @@ explicitly uses an empty VFS, so it neither resolves nor records a rootfs.
 Browser benchmarks do not record or require the default rootfs because they
 boot generated empty or app images.
 Node static benchmark Wasm inputs are required only by the selected suite that
-consumes them. The browser benchmark page imports its seven micro Wasm URLs at
-module load, so every runnable browser suite requires all seven;
-`exec-bench.wasm` remains Node-only.
+consumes them. The browser benchmark page imports its C micro Wasm URLs at
+module load, so every runnable browser suite requires all of them;
+`exec-bench.wasm` remains Node-only, and `go-bench.wasm` is loaded and required
+only by `go-runtime`.
 After printing the artifact report, the runner stops before workloads when a
 required, selected input is missing.
 
@@ -359,6 +361,9 @@ capacity tests.
 | `file_write_mbps` | MB/s | Write 1 MB to a file |
 | `file_read_mbps` | MB/s | Read 1 MB from a file |
 | `syscall_latency_us` | microseconds | Average `getpid()` round-trip over 1000 calls |
+| `poll_ready_us_per_op`, `epoll_ready_us_per_op` | microseconds/operation | A timed wait whose descriptor is already ready |
+| `poll_timeout_us_per_op`, `select_timeout_us_per_op` | microseconds/operation | A 1 ms timed wait that runs to expiry, the millisecond included |
+| `nanosleep_100us_us`, `nanosleep_1ms_us` | microseconds | How long a `nanosleep()` of 100 µs or 1 ms takes, the requested time included |
 | `lock_many_files_acquire_us_per_op` | microseconds/operation | Acquire separated write locks across 64 files with one to three records each |
 | `lock_many_files_conflict_us_per_op` | microseconds/operation | Find each many-file lock from an independently opened OFD |
 | `lock_many_files_replace_us_per_op` | microseconds/operation | Replace each many-file write lock with a read lock under the same OFD owner |
@@ -483,6 +488,34 @@ because WebAssembly memory grows monotonically and cannot shrink. The kernel
 reads each spawn request straight from the caller's memory (ABI 51), so there
 is no retained spawn scratch to report. These are properties of the measured implementation, not a general
 claim that a final sample can substitute for peak-memory instrumentation.
+
+#### go-runtime
+
+Measures the syscalls the Go runtime makes itself, without libc, and the
+scheduling, locking and collection that depend on them. The other suites run C
+programs, so none of them reaches this code. The program uses an empty VFS and
+writes only to `/tmp`. Build it with the Go toolchain described in
+[go.md](go.md); for a before/after comparison, build each side with its own
+toolchain, because the measured code is in the Go runtime:
+
+```bash
+export KANDELO_GO_ROOT="$PWD/.scratch/go-sdk/go"
+scripts/dev-shell.sh benchmarks/go-bench/build.sh
+```
+
+| Metric | Unit | What it measures |
+|--------|------|------------------|
+| `go_start_ms` | ms | Kernel start plus a Go program that exits at once |
+| `go_time_now_us` | microseconds | `time.Now()`, which reads two clocks |
+| `go_fstat_us` | microseconds | `File.Stat()` on a tmpfs file |
+| `go_stat_path_us` | microseconds | `os.Stat()` on the same file |
+| `go_write_4k_us`, `go_read_4k_us` | microseconds | One 4 KiB `pwrite`/`pread` on that file |
+| `go_usleep_20us_us`, `go_usleep_1000us_us` | microseconds | How long the runtime's internal `usleep` of 20 µs or 1 ms takes |
+| `go_time_sleep_1ms_us` | microseconds | How long `time.Sleep(time.Millisecond)` takes |
+| `go_chan_round_trip_us` | microseconds | Channel round trip between two goroutines on one thread |
+| `go_pipe_round_trip_us` | microseconds | One-byte pipe round trip between two goroutines |
+| `go_mutex_contended_ms` | ms | Four goroutines contending for a mutex on two threads |
+| `go_gc_ms` | ms | `runtime.GC()` with 50,000 live objects, on two threads |
 
 #### wordpress
 
@@ -663,7 +696,7 @@ const SUITE_MODULES: Record<string, string> = {
 };
 ```
 
-Benchmark programs (C source) live in `benchmarks/programs/` and output metrics as `key=value` lines on stdout, which suites parse with a simple regex.
+Benchmark programs live in `benchmarks/programs/` (C) and `benchmarks/go-bench/` (Go) and output metrics as `key=value` lines on stdout, which suites parse with a simple regex.
 
 
 ## Native visible-frame observer controls

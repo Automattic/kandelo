@@ -8,6 +8,7 @@
  *   - "syscall-io": pipe/file throughput and syscall latency
  *   - "process-lifecycle": hello start, fork, clone
  *   - "spawn-scratch": ordinary and large spawn requests
+ *   - "go-runtime": the Go runtime's own syscalls, scheduling and collection
  *   - "wordpress": nginx + PHP-FPM boot with WordPress page load
  *   - "mariadb-aria": MariaDB with Aria engine
  *   - "mariadb-innodb": MariaDB with InnoDB engine
@@ -268,6 +269,28 @@ async function runSpawnScratch(): Promise<Record<string, number>> {
     stdout: spawn.stdout,
     kernelMemoryPages: spawn.kernelMemoryPages,
   });
+}
+
+// ─── go-runtime ─────────────────────────────────────────────────────────────
+
+/** Matches benchmarks/suites/go-runtime.ts. */
+async function runGoRuntime(): Promise<Record<string, number>> {
+  // WHY a glob: go-bench needs the Go toolchain, so a missing build must stop
+  // this suite only.
+  const urls = import.meta.glob<string>("../../../../benchmarks/wasm/go-bench.wasm", {
+    query: "?url", import: "default",
+  });
+  const [load] = Object.values(urls);
+  if (!load) throw new Error("go-bench is not built. Run: benchmarks/go-bench/build.sh");
+  const bytes = await fetchWasm(await load());
+  log("  Running go-bench...");
+  const started = performance.now();
+  const start = await runProgram(bytes, ["go-bench", "start"]);
+  const go_start_ms = performance.now() - started;
+  if (start.exitCode !== 0) throw new Error("go-bench start failed");
+  const run = await runProgram(bytes, ["go-bench"]);
+  if (run.exitCode !== 0) throw new Error(`go-bench failed: ${run.stdout}`);
+  return { go_start_ms, ...parseMetrics(run.stdout) };
 }
 
 // ─── wordpress ──────────────────────────────────────────────────────────────
@@ -761,6 +784,7 @@ const SUITES: Record<string, () => Promise<Record<string, number>>> = {
   "stdin-throughput": runStdinThroughput,
   "process-lifecycle": runProcessLifecycle,
   "spawn-scratch": runSpawnScratch,
+  "go-runtime": runGoRuntime,
   "wordpress": runWordPress,
   "mariadb-aria": () => runMariaDbWithEngine("Aria", "wasm32"),
   "mariadb-aria-64": () => runMariaDbWithEngine("Aria", "wasm64"),
