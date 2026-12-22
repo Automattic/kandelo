@@ -635,6 +635,11 @@ the features. The `vitest` suite runs the glue test on the shipped kernel.
 - A grouped process's calls that would sleep take the channel (above), and
   so does every call while it has a `MAP_SHARED` mapping, its group's own
   shared mappings included.
+- Group storage (`host_group_memory_*`) is reachable only from the kernel
+  Worker. An in-thread `open` that needs it, such as procfs generating a
+  grouped process's `status`, fails with nothing left behind and is run
+  again on the channel. Any other in-thread call that reached it would fail
+  with `ENOSYS`; the eligibility rules keep such calls away from it.
 - Rootfs file contents, host-backed mounts and host-backed descriptors
   (sockets, devices, host files) use the channel, apart from advisory locks
   on host files and directories (above).

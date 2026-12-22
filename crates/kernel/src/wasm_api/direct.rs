@@ -24,7 +24,7 @@
 //! marking played the same role for its Giant lock).
 use super::*;
 use core::cell::Cell;
-use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use crate::kernel_sync::{Futex, KernelLock, WakeWord, WasmFutex, DEFAULT_SPINS};
 use runtime_core::sleepq::{self, WaitChannel};
 use wasm_posix_shared::{channel, Syscall};
@@ -134,6 +134,23 @@ struct DirectExits(core::cell::UnsafeCell<Vec<u32>>);
 // SAFETY: every access holds the kernel lock.
 unsafe impl Sync for DirectExits {}
 static DIRECT_EXITS: DirectExits = DirectExits(core::cell::UnsafeCell::new(Vec::new()));
+
+/// Set when the current in-thread call reached a host import only the
+/// kernel Worker serves: group storage (`host_group_memory_*`), which a
+/// Worker's kernel instance cannot reach, as when procfs measures a grouped
+/// process's resident pages. Written and taken with the kernel lock held.
+static WORKER_ONLY_IMPORT: AtomicBool = AtomicBool::new(false);
+
+/// Refuse a group-storage host import in an in-thread call, noting it so the
+/// call can be handed to the kernel Worker (`locked_step`). In the kernel
+/// Worker's own instance it does nothing.
+pub(crate) fn refuse_worker_only_import() -> Result<(), Errno> {
+    if current_thread().is_none() {
+        return Ok(());
+    }
+    WORKER_ONLY_IMPORT.store(true, Ordering::Relaxed);
+    Err(Errno::ENOSYS)
+}
 
 fn note_direct_exit(pid: u32) {
     let exits = unsafe { &mut *DIRECT_EXITS.0.get() };
@@ -1351,7 +1368,22 @@ fn locked_step(s: &mut LockedStep) {
             return;
         }
     }
+    WORKER_ONLY_IMPORT.store(false, Ordering::Relaxed);
     let (ret, errno) = dispatch_locked(t, s.guest_io, s.transport, s.retry_token);
+    if WORKER_ONLY_IMPORT.swap(false, Ordering::Relaxed) && errno != 0 && matches!(nr, SYS_OPEN | SYS_OPENAT) {
+        // The open needed group storage, which only the kernel Worker
+        // reaches: procfs generates a grouped process's status from it. A
+        // failed open without O_CREAT leaves nothing behind (the descriptor
+        // is rolled back with its content), so the channel can run it.
+        // Anything else that reached it keeps its failure, which the docs
+        // list as a limit.
+        let flags = s.args[if nr == SYS_OPEN { 1 } else { 2 }] as u32;
+        if flags & wasm_posix_shared::flags::O_CREAT == 0 {
+            s.release_token();
+            s.outcome = Outcome::Fallback;
+            return;
+        }
+    }
     if errno == Errno::EAGAIN as u32 && matches!(nr, SYS_OPEN | SYS_OPENAT) {
         // An open that must wait (a FIFO with no peer yet) records its
         // waiter and reports EAGAIN; the kernel Worker parks such an open

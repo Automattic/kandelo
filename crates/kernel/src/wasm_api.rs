@@ -617,45 +617,71 @@ impl HostIO for WasmHostIO {
         checked_host_transfer_result(result, buf.len())
     }
     fn group_memory_create(&mut self, resource: u64, initial: u32, maximum: u32) -> Result<(), Errno> {
+        #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+        direct::refuse_worker_only_import()?;
         checked_group_memory_status(unsafe { host_group_memory_create(resource, initial, maximum) })
     }
     fn group_memory_drop(&mut self, resource: u64) -> Result<(), Errno> {
+        #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+        direct::refuse_worker_only_import()?;
         checked_group_memory_status(unsafe { host_group_memory_drop(resource) })
     }
     fn group_memory_fill(&mut self, resource: u64, address: u32, length: u32, byte: u8) -> Result<(), Errno> {
+        #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+        direct::refuse_worker_only_import()?;
         checked_group_memory_status(unsafe { host_group_memory_fill(resource, address, length, u32::from(byte)) })
     }
     fn group_memory_copy(&mut self, resource: u64, destination: u32, source: u32, length: u32) -> Result<(), Errno> {
+        #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+        direct::refuse_worker_only_import()?;
         checked_group_memory_status(unsafe { host_group_memory_copy(resource, destination, source, length) })
     }
     fn group_memory_next_nonzero(&self, resource: u64, address: u32, words: u32) -> Result<u64, Errno> {
+        #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+        direct::refuse_worker_only_import()?;
         let result = unsafe { host_group_memory_next_nonzero(resource, address, words) };
         if result < 0 { checked_group_memory_word(result)?; }
         Ok(result as u64)
     }
     fn group_memory_atomic_store(&mut self, resource: u64, address: u32, value: u32) -> Result<(), Errno> {
+        #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+        direct::refuse_worker_only_import()?;
         checked_group_memory_status(unsafe { host_group_memory_atomic_store(resource, address, value) })
     }
     fn group_memory_pages(&self, resource: u64) -> Result<u32, Errno> {
+        #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+        direct::refuse_worker_only_import()?;
         checked_group_memory_word(unsafe { host_group_memory_pages(resource) } as i64)
     }
     fn group_memory_grow(&mut self, resource: u64, additional: u32) -> Result<u32, Errno> {
+        #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+        direct::refuse_worker_only_import()?;
         checked_group_memory_word(unsafe { host_group_memory_grow(resource, additional) } as i64)
     }
     fn group_memory_atomic_load(&self, resource: u64, address: u32) -> Result<u32, Errno> {
+        #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+        direct::refuse_worker_only_import()?;
         checked_group_memory_word(unsafe { host_group_memory_atomic_load(resource, address) } as i64)
     }
     fn group_memory_atomic_compare_exchange(&mut self, resource: u64, address: u32, expected: u32, replacement: u32) -> Result<u32, Errno> {
+        #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+        direct::refuse_worker_only_import()?;
         checked_group_memory_word(unsafe { host_group_memory_atomic_compare_exchange(resource, address, expected, replacement) } as i64)
     }
     fn group_memory_atomic_notify(&mut self, resource: u64, address: u32, count: u32) -> Result<u32, Errno> {
+        #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+        direct::refuse_worker_only_import()?;
         checked_group_memory_word(unsafe { host_group_memory_atomic_notify(resource, address, count) } as i64)
     }
     fn group_memory_read(&self, resource: u64, address: u32, output: &mut [u8]) -> Result<(), Errno> {
+        #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+        direct::refuse_worker_only_import()?;
         let length = checked_host_buffer_len(output.len())?;
         checked_group_memory_status(unsafe { host_group_memory_read(resource, address, output.as_mut_ptr(), length) })
     }
     fn group_memory_write(&mut self, resource: u64, address: u32, input: &[u8]) -> Result<(), Errno> {
+        #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+        direct::refuse_worker_only_import()?;
         let length = checked_host_buffer_len(input.len())?;
         checked_group_memory_status(unsafe { host_group_memory_write(resource, address, input.as_ptr(), length) })
     }
