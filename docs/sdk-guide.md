@@ -2293,8 +2293,9 @@ delegation, when any of these is true:
   its mount is refused.
 - The command uses something only the guest can resolve or that changes how
   the toolchain itself runs: `-fplugin=`, `-B`, `-Xclang`, `--sysroot`,
-  `-resource-dir`, `-fuse-ld=`, `-save-temps`, prefix maps, an option with
-  a path the driver does not know how to translate, an option that writes a
+  `-resource-dir`, `-fuse-ld=`, `-save-temps`, a prefix map whose old
+  prefix is relative or off the mounts, an option with a path the driver
+  does not know how to translate, an option that writes a
   file the supervisor does not rewrite (`-dependency-file`,
   `--serialize-diagnostics`), clang's long spellings of short options
   (`--output`, `--write-dependencies`), or an `ar` thin archive or plugin.
@@ -2447,6 +2448,11 @@ guest's clang prints nothing.
 Every path the tool writes stays a guest path: diagnostics, preprocessor
 line markers, `-M` output, dependency files and `nm` listings are rewritten
 from host to guest paths, and debug info and `__FILE__` use prefix maps.
+A prefix map the command passes itself (`-ffile-prefix-map=`,
+`-fdebug-prefix-map=`, `-fmacro-prefix-map=`, as Homebrew passes
+`-ffile-prefix-map=<build directory>=.`) has its old prefix translated to
+the host path, and comes after the driver's own maps, so it wins for its
+prefix, as in the guest: clang applies the last map that matches.
 Dependency rules are then laid out again as clang lays them out, because
 clang breaks their lines by the length of the paths they name.
 The host compiles against a copy of the guest's own SDK sysroot and glue,

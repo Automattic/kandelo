@@ -312,8 +312,8 @@ fn refused_option(arg: &str) -> Option<&'static str> {
     ];
     const PREFIXES: &[&str] = &[
         "-Wp,", "-Wa,", "-B", "-fplugin", "-fpass-plugin", "-fprofile-", "-fsanitize-ignorelist",
-        "-fsanitize-blacklist", "-fsanitize-coverage-", "-fdebug-prefix-map", "-ffile-prefix-map",
-        "-fmacro-prefix-map", "-fcoverage-prefix-map", "-fmodules-", "-fmodule-", "-fprebuilt-module-path",
+        "-fsanitize-blacklist", "-fsanitize-coverage-", "-fcoverage-prefix-map", "-fmodules-", "-fmodule-",
+        "-fprebuilt-module-path",
         "-fcrash-diagnostics", "-fdebug-compilation-dir", "-ffile-compilation-dir",
         "-fcoverage-compilation-dir", "-ftime-trace", "-fsave-optimization-record", "-foptimization-record",
         "-fuse-ld", "--ld-path", "-fxray-", "-fbasic-block-sections", "-save-temps", "-ccc-", "--driver-mode",
@@ -336,6 +336,34 @@ fn refused_option(arg: &str) -> Option<&'static str> {
         return Some("this long spelling is not delegated; its short form is");
     }
     None
+}
+
+/// The prefix maps of debug info and `__FILE__`: `-ffile-prefix-map=OLD=NEW`
+/// and its debug-only and macro-only forms. Homebrew's build environment
+/// passes `-ffile-prefix-map=<build directory>=.` to every compile.
+const PREFIX_MAP_OPTIONS: &[&str] = &["-ffile-prefix-map=", "-fdebug-prefix-map=", "-fmacro-prefix-map="];
+
+/// A prefix map with its old prefix spelled as the build machine names it.
+/// Clang replaces the old prefix where it starts a path it records, and the
+/// native tool records host paths, so the old prefix is translated like any
+/// path the command reads; the new one is text, recorded as written. The
+/// driver puts a delegated run's own host-to-guest maps before the caller's
+/// flags, and clang applies the last map that matches, so this one wins for
+/// its prefix as it does in the guest. `Ok(None)` when `arg` is no prefix map.
+fn prefix_map(mapper: &Mapper<'_>, arg: &str) -> Result<Option<String>, String> {
+    let Some(option) = PREFIX_MAP_OPTIONS.iter().find(|option| arg.starts_with(**option)) else {
+        return Ok(None);
+    };
+    // Clang splits at the first `=`, as here.
+    let Some((old, new)) = arg[option.len()..].split_once('=') else {
+        return Err(format!("{arg} has no `=` between its old and new prefix"));
+    };
+    // WHY: a relative prefix matches paths as clang spells them, which
+    // follow the working directory on each machine differently.
+    if !old.starts_with('/') {
+        return Err(format!("{arg}: only an absolute old prefix is translated"));
+    }
+    Ok(Some(format!("{option}{}={new}", mapper.path(old, Access::Read)?)))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -494,6 +522,10 @@ fn plan_compiler(mapper: &Mapper<'_>, args: &[String]) -> Result<Plan, String> {
         }
         if let Some(reason) = refused_option(arg) {
             return Err(format!("{arg}: {reason}"));
+        }
+        if let Some(mapped) = prefix_map(mapper, arg)? {
+            out.push(mapped);
+            continue;
         }
         if arg == "-" || !arg.starts_with('-') {
             if arg == "-" {
@@ -874,6 +906,27 @@ mod tests {
     }
 
     #[test]
+    fn translates_the_old_prefix_of_a_prefix_map() {
+        let f = fixture("prefix-map");
+        let plan = plan(
+            Tool::Cc,
+            &strings(&[
+                "-g", "-c", "src/a.c", "-ffile-prefix-map=/build=.", "-fdebug-prefix-map=/build/src=/x=y",
+                "-fmacro-prefix-map=/deps/include=",
+            ]),
+            "/build",
+            &f.map,
+        )
+        .unwrap();
+        assert_eq!(plan.args, [
+            "-g".to_string(), "-c".into(), "src/a.c".into(),
+            format!("-ffile-prefix-map={}=.", host(&f, "ws")),
+            format!("-fdebug-prefix-map={}=/x=y", host(&f, "ws/src")),
+            format!("-fmacro-prefix-map={}=", host(&f, "deps/include")),
+        ]);
+    }
+
+    #[test]
     fn refuses_what_it_cannot_translate() {
         let f = fixture("refuse");
         for (args, cwd) in [
@@ -886,7 +939,10 @@ mod tests {
             (vec!["-B", "bin", "-c", "src/a.c"], "/build"),
             (vec!["--version"], "/build"),
             (vec!["-print-search-dirs"], "/build"),
-            (vec!["-c", "src/a.c", "-ffile-prefix-map=/build=/src"], "/build"),
+            (vec!["-c", "src/a.c", "-ffile-prefix-map=src=/src"], "/build"),
+            (vec!["-c", "src/a.c", "-fdebug-prefix-map=/etc=/src"], "/build"),
+            (vec!["-c", "src/a.c", "-fmacro-prefix-map=/build"], "/build"),
+            (vec!["-c", "src/a.c", "-fcoverage-prefix-map=/build=/src"], "/build"),
             (vec!["-mllvm", "-x=/etc", "-c", "src/a.c"], "/build"),
             (vec!["-Wl,--version-script=/etc/v", "src/a.c"], "/build"),
             (vec!["-c", "a.c"], "/deps/include"),

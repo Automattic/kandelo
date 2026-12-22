@@ -804,6 +804,13 @@ fn build_clang_args_internal(
         args.push(target);
     }
     args.push(format!("--sysroot={}", toolchain.sysroot));
+    // A delegated run's host-to-guest maps go before the caller's flags:
+    // clang applies the last map that matches, so a map the caller passes
+    // (its old prefix translated to the host by `delegate::mapping`) wins
+    // for its prefix, as it does in the guest.
+    if may_run_compile {
+        args.extend(delegated_prefix_map_flags());
+    }
 
     if parsed.compile_only {
         args.push("-c".into());
@@ -840,7 +847,6 @@ fn build_clang_args_internal(
         maps.extend(sdk_source_prefix_map_flags(toolchain, arch));
         maps.extend(clang_resource_prefix_map_flags(toolchain, &filtered));
         maps.extend(recipe_work_prefix_map_flags());
-        maps.extend(delegated_prefix_map_flags());
         maps
     } else {
         Vec::new()
