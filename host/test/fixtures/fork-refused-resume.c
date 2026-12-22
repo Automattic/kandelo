@@ -71,7 +71,11 @@ int main(void) {
             return 1;
         }
     }
-    pid_t again = fork();
+    /* wait() returns before the host has released the child's memory: it
+     * waits for the child's Worker to stop. Until then a fork may still be
+     * refused, so keep trying for a while. */
+    pid_t again;
+    for (int tries = 0; (again = fork()) < 0 && errno == err && tries < 500; tries++) usleep(10000);
     if (again == 0) _exit(7);
     if (again < 0) { printf("FAIL: recovery fork errno=%d\n", errno); return 1; }
     int status = 0;
