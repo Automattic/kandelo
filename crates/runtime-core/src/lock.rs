@@ -230,7 +230,20 @@ impl AdvisoryLockManager {
         lock_type: AdvisoryLockType,
         range: LockRange,
     ) -> Option<LockRecord> {
-        let (start, end) = self.file_bounds(file);
+        self.first_conflict(self.file_bounds(file), owner, lock_type, range)
+    }
+
+    /// The conflict test, over one file's records (`file_bounds`). Both
+    /// `get_blocking_lock` and `set_lock` use it, so a caller that asks the
+    /// former first (`syscalls::advisory_lock_would_wait`) gets the answer
+    /// the latter gives.
+    fn first_conflict(
+        &self,
+        (start, end): (usize, usize),
+        owner: LockOwner,
+        lock_type: AdvisoryLockType,
+        range: LockRange,
+    ) -> Option<LockRecord> {
         self.records[start..end].iter().copied().find(|record| {
             record.owner != owner
                 && record.owner.conflicts_in_namespace(owner)
@@ -265,10 +278,8 @@ impl AdvisoryLockManager {
         let (file_start, file_end) = self.file_bounds(file);
 
         // POSIX conflict takes precedence over resource exhaustion.
-        // `get_blocking_lock` is the one conflict test, so a caller that asks
-        // it first (`syscalls::advisory_lock_would_wait`) gets this answer.
         if lock_type.is_some_and(|requested_type| {
-            self.get_blocking_lock(file, owner, requested_type, requested).is_some()
+            self.first_conflict((file_start, file_end), owner, requested_type, requested).is_some()
         }) {
             return Err(Errno::EAGAIN);
         }

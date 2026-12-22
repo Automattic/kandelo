@@ -776,12 +776,14 @@ enum FdKind {
 }
 
 fn fd_kind(proc: &Process, fd: i32) -> FdKind {
-    let Ok(entry) = proc.fd_table.get(fd) else {
-        return FdKind::Other;
-    };
-    let Some(ofd) = proc.ofd_table.get(entry.ofd_ref.0) else {
-        return FdKind::Other;
-    };
+    fd_ofd(proc, fd).map_or(FdKind::Other, ofd_kind)
+}
+
+fn fd_ofd(proc: &Process, fd: i32) -> Option<&crate::ofd::OpenFileDesc> {
+    proc.ofd_table.get(proc.fd_table.get(fd).ok()?.ofd_ref.0)
+}
+
+fn ofd_kind(ofd: &crate::ofd::OpenFileDesc) -> FdKind {
     match ofd.file_type {
         FileType::Pipe if ofd.host_handle < 0 => FdKind::Pipe((-(ofd.host_handle + 1)) as u32),
         // Only a tmpfs file whose bytes are in kernel memory: a host-backed
@@ -816,21 +818,16 @@ fn fstats_here(kind: FdKind) -> bool {
     }
 }
 
-/// Whether `fd` takes advisory locks here: a regular file or directory, of
-/// any backing, whose lock identity open recorded, or a memfd (its identity
-/// is its open description). The lock table, owners and conflicts are all
-/// kernel state, so these locks need no host import, except as
-/// `lock_eligible` describes. Device, procfs and synthetic files keep the
-/// channel.
-fn lockable(proc: &Process, fd: i32) -> bool {
-    let Ok(entry) = proc.fd_table.get(fd) else {
-        return false;
-    };
-    let Some(ofd) = proc.ofd_table.get(entry.ofd_ref.0) else {
-        return false;
-    };
+/// The kind of `fd` if it takes advisory locks here: a regular file or
+/// directory, of any backing, whose lock identity open recorded, or a memfd
+/// (its identity is its open description). The lock table, owners and
+/// conflicts are all kernel state, so these locks need no host import,
+/// except as `lock_eligible` describes. Device, procfs and synthetic files
+/// keep the channel.
+fn lock_kind(proc: &Process, fd: i32) -> Option<FdKind> {
+    let ofd = fd_ofd(proc, fd)?;
     let handle = ofd.host_handle;
-    match ofd.file_type {
+    let lockable = match ofd.file_type {
         FileType::MemFd => true,
         FileType::Regular => {
             ofd.file_id.is_some()
@@ -840,7 +837,8 @@ fn lockable(proc: &Process, fd: i32) -> bool {
         }
         FileType::Directory => ofd.file_id.is_some(),
         _ => false,
-    }
+    };
+    lockable.then(|| ofd_kind(ofd))
 }
 
 /// Per-call eligibility of an advisory lock on a lockable descriptor. Two
@@ -865,10 +863,7 @@ fn lock_eligible(
     fd: i32,
     call: impl FnOnce() -> Option<crate::syscalls::AdvisoryLockCall>,
 ) -> Option<bool> {
-    if !lockable(proc, fd) {
-        return None;
-    }
-    let kind = fd_kind(proc, fd);
+    let kind = lock_kind(proc, fd)?;
     if fstats_here(kind) && closes_here(kind) {
         return Some(false);
     }

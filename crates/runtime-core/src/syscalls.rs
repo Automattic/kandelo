@@ -8596,8 +8596,8 @@ fn advisory_lock_request(
 /// Whether a blocking lock request would wait: it is `F_SETLKW`,
 /// `F_OFD_SETLKW` or a flock(2) lock without `LOCK_NB`, and another owner's
 /// lock conflicts with it now. The answer is the one `AdvisoryLockManager::
-/// set_lock` would give under the same kernel lock (both test
-/// `get_blocking_lock`). The in-thread kernel asks before running a request
+/// set_lock` would give under the same kernel lock (both run its
+/// one conflict test). The in-thread kernel asks before running a request
 /// whose wait it could not finish itself. A request that fails to resolve
 /// does not wait: it completes with its error.
 pub fn advisory_lock_would_wait(
