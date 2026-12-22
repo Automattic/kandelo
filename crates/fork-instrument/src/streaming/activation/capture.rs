@@ -417,7 +417,7 @@ where
         );
         ensure!(
             plan.legacy.delegates.is_empty() && plan.legacy.regions.is_empty(),
-            "on-demand resume does not yet support legacy exception handling on the fork path"
+            "on-demand resume does not support legacy exception handling on the fork path; use --resume=replay"
         );
     }
     let mut output = layout.new_function();

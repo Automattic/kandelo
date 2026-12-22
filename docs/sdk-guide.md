@@ -743,11 +743,15 @@ linked module:
   `kandelo.calltypes` section and reaches the fork instrumenter as wasm-ld
   wrote it: in the same link inside Kandelo, and afterwards on the build
   machine (see [Where instrumentation runs](#where-instrumentation-runs)).
-  The instrumenter runs `wasm-opt -Os` itself after instrumenting.
+  No `wasm-opt` runs after instrumenting, because the instrumented
+  program's resume map names exact offsets; a recipe that wants Binaryen's
+  optimizations runs them before
+  ([optimization around instrumentation](fork-instrumentation.md#optimization-around-instrumentation)).
 - Any other module loses the section and then gets the `wasm-opt` command
   clang scheduled, plus `--skip-pass=constraint-analysis`.
 
-Both `wasm-opt` runs skip Binaryen's `constraint-analysis` pass, which
+That run, and the one the instrumenter makes when asked for `--resume
+replay`, skip Binaryen's `constraint-analysis` pass, which
 Binaryen schedules at `-O3`, `-O4`, `-Os` and `-Oz` since 133. In 133 the
 pass aborts on some LLVM 23 output; 134, which the SDK pins, fixes that.
 It measured no worthwhile size or speed win on Kandelo's programs, so it
@@ -1594,9 +1598,7 @@ links it, so a build can link a program that forks and run it straight
 away, as `make` does with its test and helper programs. The result is the
 same bytes `wasm-fork-instrument program.wasm -o program.wasm` writes with
 its default options: the driver and that command run one library pipeline
-(`fork_instrument::pipeline::prepare_executable`). For the `wasm-opt` step
-the link runs the `wasm-opt` clang finds (`clang -print-prog-name=wasm-opt`;
-the guest SDK ships Binaryen's as `/usr/bin/wasm-opt`). A link the build
+(`fork_instrument::pipeline::prepare_executable`). A link the build
 machine runs for the guest ([Running SDK tools natively](#running-sdk-tools-natively))
 does the same in the native driver, to the same bytes. Shared modules, and
 executables that can load them, are also prepared at link inside Kandelo,
@@ -1629,11 +1631,14 @@ wasm32posix-cc program.c -o program.wasm
 
 # Apply fork instrumentation. Auto-discovers fork-path functions via
 # call-graph analysis from the kernel.kernel_fork import — no onlylist
-# file needed — then runs wasm-opt -Os over the result. The wrapper builds
-# the tool on demand if tools/bin is absent.
+# file needed. The wrapper builds the tool if tools/bin is absent.
 "$REPO_ROOT/scripts/run-wasm-fork-instrument.sh" program.wasm -o program.wasm.instr
 mv program.wasm.instr program.wasm
 ```
+
+Do not run `wasm-opt` on the result: the code that resumes a fork is
+generated from exact offsets the tool recorded
+([on-demand resume](fork-instrumentation.md#on-demand-resume)).
 
 The tool emits seven `wpk_fork_*` exports that the host runtime drives during
 fork. Programs that don't use fork can skip this step entirely, but a program

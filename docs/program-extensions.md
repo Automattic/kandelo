@@ -1134,8 +1134,8 @@ instantiation.
 
 Module `kandelo.fork-resume.v1` declares a program whose saved fork frames
 are resumed by code the host generates, not by replay code compiled into
-the program (`wasm-fork-instrument --resume on-demand`; see
-[on-demand resume](fork-instrumentation.md#on-demand-resume-in-development)).
+the program (`wasm-fork-instrument --resume on-demand`, the default; see
+[on-demand resume](fork-instrumentation.md#on-demand-resume)).
 The program saves its frames as a replay program does, but never reads them
 back, so it imports its frame storage from this module and none of the
 replay imports. The pointer is i32 for memory32 and i64 for memory64; a
@@ -1159,7 +1159,7 @@ as a replay program calls `env.__wpk_fork_boundary`. The frame calls the
 stored entry, whose type is `() -> R` for its function's results `R`, and
 returns its results; the fork returns its result, `-ENOMEM` when storage
 ran out
-([on-demand resume](fork-instrumentation.md#on-demand-resume-in-development)).
+([on-demand resume](fork-instrumentation.md#on-demand-resume)).
 A program with sinks lists them in `kandelo.wpk_fork.boundaries`, as a
 replay program does, but has no `wpk_fork_resume_sink` entry, so each
 record's sink entry case is `0xffffffff`.

@@ -38,7 +38,7 @@ fn complete_native_artifacts_declare_the_same_abi_formats_and_capability_roles()
                     "kernel.kernel_fork"
                 }
                 .into(),
-                ..Default::default()
+                ..Options::replay()
             };
             let native = native::instrument(&input, &options, Default::default()).unwrap();
             let output = native.bytes.bytes();

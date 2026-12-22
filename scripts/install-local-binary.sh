@@ -416,7 +416,7 @@ install_local_binary() {
     local declared_artifact="$requested_artifact"
     local declared_policy=""
     local original_artifact=""
-    local pre_optimize=none post_optimize=Os require_facts=false resume=replay
+    local pre_optimize=none post_optimize=Os require_facts=false resume=on-demand
     if [ "$install_local_mirror" = "1" ] || [ -n "${WASM_POSIX_INSTALL_OUTPUT_METADATA:-}" ]; then
         if [ "$install_local_mirror" = "1" ]; then
             host_target="$(rustc -vV 2>/dev/null | awk '/^host/ {print $2}')"
@@ -463,7 +463,7 @@ install_local_binary() {
             const pre = value.fork_pre_optimize ?? "none";
             const post = value.fork_post_optimize ?? "Os";
             const requireFacts = value.fork_require_facts ?? false;
-            const resume = value.fork_resume ?? "replay";
+            const resume = value.fork_resume ?? "on-demand";
             if (!["none", "O2", "Oz"].includes(pre) || !["Os", "O2", "Oz"].includes(post) ||
                 typeof requireFacts !== "boolean" || (pre !== "none" && requireFacts) ||
                 !["replay", "on-demand"].includes(resume) || (resume === "on-demand" && post !== "Os")) {
@@ -492,7 +492,7 @@ install_local_binary() {
 
     local fork_profile=0
     if [ "$pre_optimize" != none ] || [ "$post_optimize" != Os ] || [ "$require_facts" = true ] \
-        || [ "$resume" != replay ]; then
+        || [ "$resume" != on-demand ]; then
         if [ "$arch" != wasm32 ] || [ "$declared_policy" != auto ]; then
             echo "install_local_binary: fork optimization requires an auto-instrumented wasm32 output" >&2
             return 1
@@ -573,13 +573,10 @@ install_local_binary() {
                 if [ "$pre_optimize" != none ]; then
                     instrument_args+=(--pre-optimize "$pre_optimize")
                 fi
-                if [ "$resume" = on-demand ]; then
-                    # The resume map names exact offsets in the instrumented
-                    # code, so on-demand output runs no post-optimizer; the
-                    # instrumenter defaults to none in this mode.
-                    instrument_args+=(--resume on-demand)
-                elif [ "$post_optimize" != Os ]; then
-                    instrument_args+=(--post-optimize "$post_optimize")
+                # On-demand output, the default, runs no post-optimizer: its
+                # resume map names exact offsets in the instrumented code.
+                if [ "$resume" = replay ]; then
+                    instrument_args+=(--resume replay --post-optimize "$post_optimize")
                 fi
                 if [ "$require_facts" = true ]; then
                     instrument_args+=(--require-facts)

@@ -18,7 +18,7 @@ fn fixture(fork: bool) -> String {
 }
 
 fn instrument(source: &str) -> anyhow::Result<Vec<u8>> {
-    fork_instrument::instrument(&wat::parse_str(source).unwrap(), &Default::default())
+    fork_instrument::instrument(&wat::parse_str(source).unwrap(), &fork_instrument::Options::replay())
 }
 
 /// Runs `fixtures/sdk_continuation.mjs`; see it for the scenario.

@@ -61,7 +61,7 @@ fn optimizer_failure_invalid_output_and_limits_never_replace_the_destination() {
         fs::set_permissions(&output, fs::Permissions::from_mode(0o711)).unwrap();
         let result = Command::new(env!("CARGO_BIN_EXE_wasm-fork-instrument"))
             .arg(&input)
-            .args(["--max-output-bytes", "32768", "-o"])
+            .args(["--resume", "replay", "--max-output-bytes", "32768", "-o"])
             .arg(&output)
             .env("WASM_OPT", &optimizer)
             .env("FAKE_OPT_MODE", mode)

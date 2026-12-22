@@ -32,11 +32,10 @@ fn native_transform_produces_a_cache_binding_the_portable_runtime_reader_accepts
     let profile = profile();
     let plan = PreparationPlan::from_source(ORIGINAL, profile, limits()).unwrap();
     plan.verify_original(ORIGINAL).unwrap();
-    let artifact = fork_instrument::native::instrument(ORIGINAL, &fork_instrument::Options::default(),
-        fork_instrument::native::Limits { output_bytes: limits().output_bytes, ..Default::default() }).unwrap();
-    assert!(artifact.decision.participates);
+    let artifact = fork_instrument::instrument(ORIGINAL, &fork_instrument::Options::default()).unwrap();
+    let artifact = MappedArtifact::snapshot(artifact.as_slice(), limits().output_bytes).unwrap();
     let reference = OriginalReference { length: ORIGINAL.len() as u64, sha256: Sha256::digest(ORIGINAL).into() };
-    let prepared = attach_original_reference(&artifact.bytes, &reference, limits().output_bytes).unwrap();
+    let prepared = attach_original_reference(&artifact, &reference, limits().output_bytes).unwrap();
     assert_ne!(prepared.bytes(), ORIGINAL);
     let receipt = plan.verify_output(prepared.bytes()).unwrap();
     assert_eq!(plan.verify_cached_output(prepared.bytes(), &receipt.encode()).unwrap(), receipt);
@@ -49,12 +48,12 @@ fn native_transform_produces_a_cache_binding_the_portable_runtime_reader_accepts
 
 #[test]
 fn bound_instrumented_output_is_never_accepted_as_an_original_to_instrument_again() {
-    let instrumented = fork_instrument::native::instrument(ORIGINAL, &fork_instrument::Options::default(), Default::default()).unwrap();
-    let reference = OriginalReference { length: instrumented.bytes.bytes().len() as u64, sha256: Sha256::digest(instrumented.bytes.bytes()).into() };
+    let instrumented = fork_instrument::instrument(ORIGINAL, &fork_instrument::Options::default()).unwrap();
+    let reference = OriginalReference { length: instrumented.len() as u64, sha256: Sha256::digest(&instrumented).into() };
     let source = MappedArtifact::snapshot(ORIGINAL, limits().source_bytes).unwrap();
     let misleading = attach_original_reference(&source, &reference, limits().source_bytes).unwrap();
     let plan = PreparationPlan::from_source(misleading.bytes(), profile(), limits()).unwrap();
-    assert_eq!(plan.verify_original(instrumented.bytes.bytes()), Err(wasm_posix_shared::Errno::ENOEXEC));
+    assert_eq!(plan.verify_original(&instrumented), Err(wasm_posix_shared::Errno::ENOEXEC));
 }
 
 #[test]

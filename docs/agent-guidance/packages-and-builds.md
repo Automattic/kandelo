@@ -340,9 +340,9 @@ Fork-using packages must run `scripts/run-wasm-fork-instrument.sh` on
 linked Wasm. Preserve linked code, names and call-type sections when the
 recipe relies on compiler facts. A recipe that checks for usable facts
 should check both the `source facts` line and a positive `bound` count in
-`--sink-report`. By default, the instrumenter optimizes the whole module
-after instrumentation. If a recipe also optimizes before instrumentation,
-document the package-specific reason and validate the resulting fork behavior.
+`--sink-report`. Nothing may rewrite the module after instrumentation: its
+fork resume map names exact code offsets. If a recipe optimizes before
+instrumentation, document the package-specific reason and validate the resulting fork behavior.
 See [optimization around instrumentation](../fork-instrumentation.md#optimization-around-instrumentation).
 Missing `wpk_fork_*` exports are a build/runtime error. Legacy Asyncify
 artifacts are stale and must be rebuilt, not supported.

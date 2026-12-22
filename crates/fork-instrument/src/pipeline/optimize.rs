@@ -7,7 +7,7 @@ use std::{ffi::OsStr, io::Write, path::Path, process::Command};
 
 /// [RUNTIME-WORKAROUND: BINARYEN-133-CONSTRAINT-ANALYSIS] Binaryen 133
 /// runs its new `constraint-analysis` pass at -O3, -O4, -Os and -Oz (the
-/// default `--post-optimize` level is Os), and the pass aborts on code LLVM
+/// `--post-optimize` level for replay output is Os by default), and the pass aborts on code LLVM
 /// 23 emits (FFmpeg's `ff_spatial_dwt`, instrumented or not). The fix,
 /// WebAssembly/binaryen#9258, is in no release yet. The pass also had a run
 /// of wrong-code fixes before 133, and it measured no worthwhile size or

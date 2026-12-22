@@ -314,9 +314,8 @@ if [ ! -f "$RAW_PYTHON" ]; then
 fi
 
 # Do not optimize or instrument here. The output's fork profile in
-# package.toml (`pre = "O2"`, `resume`) has the shared installer below run
-# wasm-opt -O2 and then fork instrumentation on this link, so the profile,
-# not this script, chooses how its forks resume
+# package.toml (`pre = "O2"`) has the shared installer below run
+# wasm-opt -O2 and then fork instrumentation on this link
 # (docs/package-management.md, "fork_optimization").
 FINAL_PYTHON="$WORK_DIR/python.wasm"
 cp "$RAW_PYTHON" "$FINAL_PYTHON"

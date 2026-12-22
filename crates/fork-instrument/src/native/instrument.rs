@@ -48,6 +48,7 @@ pub fn instrument(input: &[u8], options: &Options, limits: Limits) -> Result<Art
 /// Main-program compiler-facts analysis and optional source-map generation
 /// are deliberately outside this entry: those paths have additional storage
 /// owners. No tempfile, environment mutation or child process is used here.
+/// The result is complete: its resume map is attached.
 pub fn instrument_side_module_with_storage(
     input: &[u8],
     limits: Limits,
@@ -57,7 +58,12 @@ pub fn instrument_side_module_with_storage(
         entry_import: "env.fork".into(),
         ..Default::default()
     };
-    instrument_inner(input, &options, limits, None, Some(storage))
+    let mut artifact = instrument_inner(input, &options, limits, None, Some(storage))?;
+    if let Some(map) = artifact.resume_map.take() {
+        (artifact.bytes, _) =
+            crate::resume_map::attach(&artifact.bytes, &map, true, limits.output_bytes, storage)?;
+    }
+    Ok(artifact)
 }
 
 pub fn instrument_with_debug(

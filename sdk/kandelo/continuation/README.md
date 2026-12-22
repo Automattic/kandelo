@@ -26,7 +26,7 @@ scripts/run-wasm-fork-instrument.sh program.linked.wasm -o program.wasm
 
 With `--resume on-demand`, a program that can fork carries no code to rebuild
 a suspended stack; the host generates it the first time each saved call site
-resumes ([on-demand resume](../../../docs/fork-instrumentation.md#on-demand-resume-in-development)).
+resumes ([on-demand resume](../../../docs/fork-instrumentation.md#on-demand-resume)).
 The same archive serves both.
 
 `test.c` is the C fixture for the public API: nested continuations,

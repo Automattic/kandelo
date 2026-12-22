@@ -129,7 +129,7 @@ fn linked_dwarf4_and_dwarf5_resolve_executed_frame_locations() {
                 }
                 .into(),
                 sinks: false,
-                ..Default::default()
+                ..Options::replay()
             };
             let artifact = native::instrument_with_debug(
                 &input,
@@ -171,7 +171,12 @@ fn linked_dwarf4_and_dwarf5_resolve_executed_frame_locations() {
                 }
                 assert!(defined > 3);
             }
-            for optimize in ["none", "O1", "Os"] {
+            for (resume, optimize) in [
+                ("on-demand", "none"),
+                ("replay", "none"),
+                ("replay", "O1"),
+                ("replay", "Os"),
+            ] {
                 let prepared = directory.path().join("cli-prepared.wasm");
                 output(
                     Command::new(env!("CARGO_BIN_EXE_wasm-fork-instrument"))
@@ -188,6 +193,8 @@ fn linked_dwarf4_and_dwarf5_resolve_executed_frame_locations() {
                             } else {
                                 "--debug-map"
                             },
+                            "--resume",
+                            resume,
                             "--post-optimize",
                             optimize,
                         ]),
@@ -389,6 +396,9 @@ fn source_locations_survive_the_shadow_stack_guard() {
                         "--no-sinks",
                         "--keep-names",
                         "--debug-map",
+                        "--resume",
+                        // Only replay output is optimized after instrumentation.
+                        if optimize == "none" { "on-demand" } else { "replay" },
                         "--post-optimize",
                         optimize,
                     ]),
@@ -553,6 +563,8 @@ fn rust_source_locations_survive_the_full_optimized_cli() {
                 "--no-sinks",
                 "--keep-names",
                 "--debug-map",
+                "--resume",
+                "replay",
                 "--post-optimize",
                 "O1",
             ]),
@@ -661,6 +673,9 @@ fn inlined_functions_keep_their_frames() {
                         "--no-sinks",
                         "--keep-names",
                         "--debug-map",
+                        "--resume",
+                        // Only replay output is optimized after instrumentation.
+                        if optimize == "none" { "on-demand" } else { "replay" },
                         "--post-optimize",
                         optimize,
                     ]),

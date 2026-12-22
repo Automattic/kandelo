@@ -75,17 +75,18 @@ pub struct Options {
 
 /// `--resume`: how a fork-capable program's saved frames are resumed.
 ///
-/// WHY two modes: the campaign in
-/// `docs/plans/2026-12-18-on-demand-fork-resume-design.md` replaces in-body
-/// replay with generated resume modules. Both kinds of artifact exist until
-/// every fork-using package is built on demand; then `Replay` is removed.
+/// WHY two modes: replay code slows every function a fork can reach, fork or
+/// no fork, so programs resume on demand by default
+/// (`docs/fork-instrumentation.md`, "On-demand resume"). `Replay` remains for
+/// a program that must fork without the host generating code, or whose stack
+/// crosses side modules built with it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum ResumeMode {
     /// Every activation carries replay code that re-enters it from a frame.
-    #[default]
     Replay,
     /// Activations carry capture code only, plus a resume map. The output
     /// must not be optimized afterwards, so that the map stays exact.
+    #[default]
     OnDemand,
 }
 
@@ -135,6 +136,16 @@ impl Default for Options {
             effective_types: true,
             side_modules: SideModules::default(),
             resume: ResumeMode::default(),
+        }
+    }
+}
+
+impl Options {
+    /// The default options with [`ResumeMode::Replay`].
+    pub fn replay() -> Self {
+        Self {
+            resume: ResumeMode::Replay,
+            ..Self::default()
         }
     }
 }
@@ -199,11 +210,19 @@ pub fn analyze(input: &[u8], opts: &Options) -> Result<Analysis> {
 /// can remain live beside a fork-capable activation, so their mutable globals,
 /// tables, and segment lifetimes remain part of the child process image.
 ///
-/// Uses the native backend. This convenience API copies the final artifact
-/// into a Vec; use `native::instrument` or the CLI for file-backed output.
+/// Uses the native backend. This convenience API copies the final artifact,
+/// with its resume map and names, into a Vec; use `pipeline::run` or the CLI
+/// for file-backed output.
 pub fn instrument(input: &[u8], opts: &Options) -> Result<Vec<u8>> {
-    let artifact = native::instrument(input, opts, Default::default())?;
-    Ok(artifact.bytes.bytes().to_vec())
+    let limits = native::Limits::default();
+    let artifact = native::instrument(input, opts, limits)?;
+    let Some(map) = &artifact.resume_map else {
+        return Ok(artifact.bytes.bytes().to_vec());
+    };
+    let storage = &artifact_io::TemporarySpoolStorage;
+    let (complete, _) =
+        resume_map::attach(&artifact.bytes, map, true, limits.output_bytes, storage)?;
+    Ok(complete.bytes().to_vec())
 }
 
 /// What [`instrument`] would instrument, without rewriting the module.

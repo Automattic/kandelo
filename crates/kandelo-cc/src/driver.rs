@@ -1413,8 +1413,8 @@ const KEEP_TARGET_FEATURES: &str = "--keep-section=target_features";
 /// a separate, re-measured decision: see
 /// tests/runtime-workarounds/BINARYEN-133-CONSTRAINT-ANALYSIS/entry.md and
 /// "Revisit Binaryen's constraint-analysis pass" in
-/// docs/future-improvements.md. fork-instrument's post-instrumentation
-/// wasm-opt carries the same flag (crates/fork-instrument/src/pipeline/optimize.rs).
+/// docs/future-improvements.md. fork-instrument's wasm-opt after replay
+/// instrumentation carries the same flag (crates/fork-instrument/src/pipeline/optimize.rs).
 ///
 /// wasm-opt accepts `--skip-pass` with a pass name it does not know, so the
 /// flag is harmless with a Binaryen that lacks the pass and at levels that
@@ -1469,10 +1469,11 @@ fn comparable_linker(jobs: &[Vec<String>], linker: &[String]) -> Vec<String> {
 /// instrumenter analyses it with the per-function facts in its
 /// `kandelo.calltypes` section. Binaryen's inlining would move call sites
 /// between functions and make those facts describe the wrong functions, so
-/// the module must reach the instrumenter as wasm-ld wrote it. The
-/// instrumenter runs wasm-opt itself after instrumenting. Any other module
-/// needs no facts: it loses the section and gets the optimization clang
-/// scheduled, with one Binaryen pass skipped (`SKIP_CONSTRAINT_ANALYSIS`).
+/// the module must reach the instrumenter as wasm-ld wrote it. No wasm-opt
+/// runs after instrumenting, because the output's fork resume map names
+/// exact code offsets. Any other module needs no facts: it loses the section
+/// and gets the optimization clang scheduled, with one Binaryen pass skipped
+/// (`SKIP_CONSTRAINT_ANALYSIS`).
 pub fn is_fork_capable(module: &[u8]) -> Result<bool> {
     imports_function(module, FORK_ENTRY_IMPORT.0, FORK_ENTRY_IMPORT.1)
 }
@@ -1708,11 +1709,7 @@ fn run_compiler_link(
                         defer_fork_executables: false,
                     })
             {
-                let wasm_opt = match wasm_opt.first() {
-                    Some(job) => job[0].clone(),
-                    None => clang_wasm_opt(compiler, args)?,
-                };
-                prepare_fork_executable(&output, &wasm_opt).map_err(|error| {
+                prepare_fork_executable(&output).map_err(|error| {
                     let _ = std::fs::remove_file(&output);
                     error
                 })?;
@@ -1732,8 +1729,7 @@ fn run_compiler_link(
         }
     }
     // Fork-capable and continuation modules return above, instrumented or
-    // still unoptimized: fork-instrument inserts this same check after its
-    // own wasm-opt. Doing it here would shift indices the instrumenter
+    // still unoptimized: fork-instrument inserts this same check last. Doing it here would shift indices the instrumenter
     // records.
     apply_stack_guard(&output)?;
     stamp_abi_contract(&output, abi_contract)?;
@@ -1758,7 +1754,7 @@ fn prepare_dynamic_link(
         .map_err(|error| format!("cannot spill shared-module GC roots: {error:#}"))?;
 
     if matches!(target, LinkTarget::Guest { .. }) {
-        use fork_instrument::{Options, SideModules, native};
+        use fork_instrument::{Options, SideModules, native, pipeline};
         use wasm_posix_program_abi::program_extensions::is_process_loader_import;
         // Private spool files for the instrumenter: memfd in the guest, an
         // unlinked temporary file on the build machine. The bytes are the
@@ -1798,12 +1794,22 @@ fn prepare_dynamic_link(
                 facts: false,
                 ..Default::default()
             };
-            let prepared = native::instrument(module, &options, Default::default())
-                .map_err(|error| format!("cannot prepare shared-module host: {error:#}"))?;
-            let bytes = prepared.bytes.bytes();
-            return Ok(Some(
-                stack_check::guard_stack_pointer(bytes, false)?.unwrap_or_else(|| bytes.to_vec()),
-            ));
+            let prepared = pipeline::run(
+                module,
+                &options,
+                pipeline::Settings {
+                    optimize: "none",
+                    wasm_opt: std::ffi::OsStr::new("wasm-opt"),
+                    keep_names: true,
+                    debug_map: false,
+                    debug_map_if_present: false,
+                    output_bytes: pipeline::DEFAULT_ARTIFACT_BYTES,
+                    original: None,
+                    require_facts: false,
+                },
+            )
+            .map_err(|error| format!("cannot prepare shared-module host: {error:#}"))?;
+            return Ok(Some(prepared.bytes().to_vec()));
         }
     }
 
@@ -1835,32 +1841,14 @@ fn apply_stack_guard(output: &str) -> Result<()> {
     Ok(())
 }
 
-/// The `wasm-opt` clang finds for this link (`-print-prog-name`): the one it
-/// schedules after an optimized link. An unoptimized link schedules none,
-/// but its fork-capable program still needs the instrumenter's `wasm-opt`.
-fn clang_wasm_opt(compiler: &str, args: &[String]) -> Result<String> {
-    let mut probe = args.to_vec();
-    probe.push("-print-prog-name=wasm-opt".into());
-    let result = start_compiler(compiler, &probe)?.finish();
-    let path = result.stdout.trim_end_matches(['\n', '\r']);
-    if result.exit_code != 0 || path.is_empty() {
-        return Err(format!(
-            "cannot find wasm-opt for fork instrumentation: {compiler} -print-prog-name=wasm-opt failed: {}",
-            result.stderr.trim()
-        ));
-    }
-    Ok(path.to_string())
-}
-
 /// Instrument the fork-capable executable at `output` in place, as
 /// `wasm-fork-instrument <output> -o <output>` does with its default options
-/// (`fork_instrument::pipeline::prepare_executable`), running `wasm_opt`.
-fn prepare_fork_executable(output: &str, wasm_opt: &str) -> Result<()> {
+/// (`fork_instrument::pipeline::prepare_executable`).
+fn prepare_fork_executable(output: &str) -> Result<()> {
     let module =
         std::fs::read(output).map_err(|error| format!("cannot read {output}: {error}"))?;
-    let prepared =
-        fork_instrument::pipeline::prepare_executable(&module, std::ffi::OsStr::new(wasm_opt))
-            .map_err(|error| format!("cannot prepare {output} for fork: {error:#}"))?;
+    let prepared = fork_instrument::pipeline::prepare_executable(&module)
+        .map_err(|error| format!("cannot prepare {output} for fork: {error:#}"))?;
     write_output(output, &prepared)
 }
 

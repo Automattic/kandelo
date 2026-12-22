@@ -45,6 +45,8 @@ describe("borrowed fork replay", () => {
         "../../tools/bin/wasm-fork-instrument",
         import.meta.url,
       )), [
+        "--resume",
+        "replay",
         rawPath,
         "-o",
         instrumentedPath,

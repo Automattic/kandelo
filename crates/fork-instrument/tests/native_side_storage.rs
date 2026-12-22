@@ -62,13 +62,12 @@ fn side_module() -> Vec<u8> {
 #[test]
 fn injected_storage_preserves_original_side_transform_and_result_lifetime() {
     let input = side_module();
-    let expected = native::instrument(
+    let expected = fork_instrument::instrument(
         &input,
         &Options {
             entry_import: "env.fork".into(),
             ..Default::default()
         },
-        Default::default(),
     )
     .unwrap();
     let output = {
@@ -82,7 +81,7 @@ fn injected_storage_preserves_original_side_transform_and_result_lifetime() {
         );
         output
     };
-    assert_eq!(output.bytes.bytes(), expected.bytes.bytes());
+    assert_eq!(output.bytes.bytes(), expected.as_slice());
     assert_eq!(
         artifact_identity(output.bytes.bytes()).unwrap().abi_version,
         ArtifactAbiVersion::Present(wasm_posix_program_abi::ABI_VERSION)

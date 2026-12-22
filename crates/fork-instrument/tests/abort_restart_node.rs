@@ -67,7 +67,7 @@ fn wide_switch() -> String {
 
 fn check_live_restart(fixture: &str, expected_source_tables: usize, frames_before_failure: usize) {
     let input = wat::parse_str(fixture).expect("parse abort fixture");
-    let output = instrument(&input, &Options::default()).expect("instrument abort fixture");
+    let output = instrument(&input, &Options::replay()).expect("instrument abort fixture");
 
     let mut source_tables = 0;
     for payload in wasmparser::Parser::new(0).parse_all(&output) {

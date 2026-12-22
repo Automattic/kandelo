@@ -969,13 +969,14 @@ override individual fields under `[outputs.fork_optimization]`.
 
 ```toml
 [fork_optimization]
-post = "Oz"
+pre = "Oz"
 
 [[outputs]]
 name = "tool"
 wasm = "tool.wasm"
 
 [outputs.fork_optimization]
+pre = "none"
 require_facts = true
 
 [[outputs]]
@@ -983,22 +984,25 @@ name = "helper"
 wasm = "helper.wasm"
 
 [outputs.fork_optimization]
+resume = "replay"
 pre = "O2"
-post = "Os"
+post = "Oz"
 ```
 
-`pre` accepts `none` (the default), `O2` and `Oz`. `post` accepts `Os`
-(the default), `O2` and `Oz`. `require_facts` defaults to false. Set it
-to true when the output must use compiler facts with at least one linked
-function binding. It is incompatible with pre-optimization.
+`pre` accepts `none` (the default), `O2` and `Oz`. `require_facts` defaults
+to false. Set it to true when the output must use compiler facts with at
+least one linked function binding. It is incompatible with
+pre-optimization.
 
-`resume` chooses how the output resumes its saved fork frames: `replay`
-(the default) compiles replay code into the program, and `on-demand`
-emits capture code only and lets the host generate the resuming code
-(the [`kandelo.fork-resume.v1`](program-extensions.md#fork-resume-version-1)
-extension; see [on-demand resume](fork-instrumentation.md#on-demand-resume-in-development)).
-On-demand output runs no post-optimizer, because its resume map names
-exact offsets in the instrumented code, so it refuses an explicit `post`.
+`resume` chooses how the output resumes its saved fork frames. `on-demand`
+(the default) emits capture code only and lets the host generate the
+resuming code (the
+[`kandelo.fork-resume.v1`](program-extensions.md#fork-resume-version-1)
+extension; see [on-demand resume](fork-instrumentation.md#on-demand-resume)).
+`replay` compiles the resuming code into the program. `post` chooses the
+optimizer level after replay instrumentation: `Os` (the default), `O2` or
+`Oz`. On-demand output runs no post-optimizer, because its resume map names
+exact offsets in the instrumented code, so `post` needs `resume = "replay"`.
 
 The installer applies nondefault profiles to raw wasm32 main executables
 that import `kernel.kernel_fork` and use `fork_instrumentation = "auto"`.
@@ -1033,9 +1037,9 @@ The recipe produces `probe.wasm`. Before publication, the normal resolver invoke
 `wasm32posix-shared-memory` and creates a deterministic ZIP containing executable
 `program.wasm`. The derived output must disable ordinary fork instrumentation
 because translation consumes the already instrumented source. A source that
-resumes forks on demand (`resume = "on-demand"`) is translated with its fork
+resumes forks on demand, as the default does, is translated with its fork
 resume map, so its grouped variant resumes on demand too
-([fork instrumentation](fork-instrumentation.md#on-demand-resume-in-development)). Chained outputs,
+([fork instrumentation](fork-instrumentation.md#on-demand-resume)). Chained outputs,
 side modules, stale ABI contracts and unsupported architectures are rejected;
 this setting currently supports SDK memory32 executables only. The source remains
 ordinary and is never rewritten. Adding an output follows the existing

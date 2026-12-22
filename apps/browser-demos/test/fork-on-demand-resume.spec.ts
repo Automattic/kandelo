@@ -134,7 +134,7 @@ const cases: readonly Case[] = [
 ];
 
 const modes = [
-  { mode: "replay", args: [] as readonly string[] },
+  { mode: "replay", args: ["--resume", "replay"] },
   { mode: "on-demand", args: ON_DEMAND },
 ] as const;
 

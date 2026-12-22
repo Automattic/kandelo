@@ -1808,7 +1808,7 @@ apply the same policy.
    depending on identities retained from the original parent.
    The host then calls `setupChannelBase(...)` (which reads the now-correct
    `__tls_base`) and invokes the selected main or pthread resume root.
-8. Each instrumented function's preamble requests and validates the next committed frame, then re-enters the call site where the parent was interrupted. Eventually it reaches the `kernel_fork` call site in the leaf function, which returns 0. Libc then refreshes the copied pthread TID from the kernel through `set_tid_address` before returning to user code.
+8. The host asks the kernel's fork resume generator for a module that continues the saved stack and calls it. The module restores each saved frame, outermost first, and calls the next, down to a leaf that returns the fork's result, 0 in the child. Each frame then continues from the call where the parent was interrupted ([on-demand resume](fork-instrumentation.md#on-demand-resume)). A program instrumented with `--resume replay` instead re-enters its own functions: each one's preamble requests and validates the next committed frame and goes to the interrupted call. Libc then refreshes the copied pthread TID from the kernel through `set_tid_address` before returning to user code.
 9. `wpk_fork_rewind_end` resets state; parent and child independently unmap their continuation chunks; fork returns 0 in child and the child PID in the parent.
 
 ABI 43 also lets libc call `kernel_fork(VFORK)`, which remains the same exact
@@ -11586,10 +11586,8 @@ The SDK (`sdk/`) provides `wasm32posix-cc` which wraps clang with:
 For programs that use `fork()` or fork-like helpers, the in-tree
 `wasm-fork-instrument` tool (see
 [fork-instrumentation.md](fork-instrumentation.md)) runs after linking and
-after any `wasm-opt` pass, and then runs `wasm-opt -Os` over its own output,
-skipping Binaryen's `constraint-analysis` pass (see
-[Revisit Binaryen's constraint-analysis pass](future-improvements.md#revisit-binaryens-constraint-analysis-pass)).
-Build scripts call
+after any `wasm-opt` pass. Its output records exact code offsets for resuming
+a fork, so nothing rewrites it afterwards. Build scripts call
 `scripts/run-wasm-fork-instrument.sh`, which builds the tool on demand if the
 prebuilt `tools/bin/wasm-fork-instrument` is absent. The tool auto-discovers
 fork-path functions via call-graph analysis from the `kernel.kernel_fork`

@@ -14,7 +14,7 @@ import { FORK_ON_DEMAND_ARGS } from "./support/fork-side-module-fixtures";
 import { CONTINUATION_CASES, buildContinuationProgram } from "./support/local-continuation-fixtures";
 
 const modes = [
-  { mode: "replay", args: [] },
+  { mode: "replay", args: ["--resume", "replay"] },
   { mode: "on-demand", args: FORK_ON_DEMAND_ARGS },
 ] as const;
 

@@ -35,6 +35,10 @@ import { ABI_VERSION } from "../src/generated/abi";
 import { ForkAnyrefTransitTable } from "../src/fork-anyref-transit";
 import { registerWasmModuleReflection } from "../src/wasm-module-reflection";
 import {
+  FORK_RESUME_FRAME_COMMIT,
+  FORK_RESUME_FRAME_RESERVE,
+  FORK_RESUME_IN_PLACE,
+  FORK_RESUME_MODULE,
   FORK_TABLES_MODULE,
   FORK_TABLES_RESUME_PEEK,
 } from "../src/generated/program-extensions";
@@ -243,7 +247,9 @@ interface TestForkActivationOwner {
  * execute a continuation, so inert functions are sufficient; tables and the
  * private exception tag still use their exact WebAssembly types. The owner
  * serves both fork-table forms: ABI-56 `env` tables and the
- * `kandelo.fork-tables.v1` namespace that current instrumentation imports.
+ * `kandelo.fork-tables.v1` namespace that current instrumentation imports,
+ * and the frame storage each on-demand activation imports from
+ * `kandelo.fork-resume.v1`.
  */
 function createTestForkActivationOwner(
   firstActivationId = 1,
@@ -272,6 +278,7 @@ function createTestForkActivationOwner(
         ...gcTransit.accessors,
       },
     },
+    activationExtensions: [FORK_RESUME_MODULE],
     prepare(request) {
       const activationId = request.replayActivationId ?? nextActivationId++;
       prepares.push(request);
@@ -321,6 +328,15 @@ function createTestForkActivationOwner(
       return {
         activationId,
         env,
+        extensionImports: {
+          [FORK_RESUME_MODULE]: {
+            [FORK_RESUME_FRAME_RESERVE]: () => 0,
+            [FORK_RESUME_FRAME_COMMIT]: () => {},
+            [FORK_RESUME_IN_PLACE]: () => {
+              throw new Error("test fork owner never resumes a frame");
+            },
+          },
+        },
         savedMutableGlobalImport: () => undefined,
         wrapImports(imports) {
           wrappedImports.push(imports);
@@ -1662,6 +1678,7 @@ describe("side-module fork contract", () => {
     options.forkActivationOwner = {
       processForks: true,
       programExtensionImports: testOwner.owner.programExtensionImports,
+      activationExtensions: testOwner.owner.activationExtensions,
       prepare(request) {
         const prepared = testOwner.owner.prepare(request);
         return {
@@ -1729,6 +1746,7 @@ describe("side-module fork contract", () => {
     options.forkActivationOwner = {
       processForks: true,
       programExtensionImports: testOwner.owner.programExtensionImports,
+      activationExtensions: testOwner.owner.activationExtensions,
       prepare(request) {
         const prepared = testOwner.owner.prepare(request);
         return {
@@ -1781,6 +1799,7 @@ describe("side-module fork contract", () => {
     options.forkActivationOwner = {
       processForks: true,
       programExtensionImports: testOwner.owner.programExtensionImports,
+      activationExtensions: testOwner.owner.activationExtensions,
       prepare(request) {
         return {
           ...testOwner.owner.prepare(request),
@@ -1817,6 +1836,7 @@ describe("side-module fork contract", () => {
     options.forkActivationOwner = {
       processForks: true,
       programExtensionImports: testOwner.owner.programExtensionImports,
+      activationExtensions: testOwner.owner.activationExtensions,
       prepare(request) {
         return {
           ...testOwner.owner.prepare(request),
@@ -1861,6 +1881,7 @@ describe("side-module fork contract", () => {
     options.forkActivationOwner = {
       processForks: true,
       programExtensionImports: testOwner.owner.programExtensionImports,
+      activationExtensions: testOwner.owner.activationExtensions,
       prepare(request) {
         return { ...testOwner.owner.prepare(request), replayImportState: "resolved" };
       },
@@ -1893,6 +1914,7 @@ describe("side-module fork contract", () => {
     options.forkActivationOwner = {
       processForks: true,
       programExtensionImports: testOwner.owner.programExtensionImports,
+      activationExtensions: testOwner.owner.activationExtensions,
       prepare(request) {
         return {
           ...testOwner.owner.prepare(request),
@@ -1943,6 +1965,7 @@ describe("side-module fork contract", () => {
     options.forkActivationOwner = {
       processForks: true,
       programExtensionImports: testOwner.owner.programExtensionImports,
+      activationExtensions: testOwner.owner.activationExtensions,
       prepare(request) {
         const prepared = testOwner.owner.prepare(request);
         return {
@@ -1982,6 +2005,7 @@ describe("side-module fork contract", () => {
     options.forkActivationOwner = {
       processForks: true,
       programExtensionImports: testOwner.owner.programExtensionImports,
+      activationExtensions: testOwner.owner.activationExtensions,
       prepare(request) {
         const prepared = testOwner.owner.prepare(request);
         return {
@@ -2114,6 +2138,7 @@ describe("side-module fork contract", () => {
     options.forkActivationOwner = {
       processForks: true,
       programExtensionImports: testOwner.owner.programExtensionImports,
+      activationExtensions: testOwner.owner.activationExtensions,
       prepare(request) {
         const prepared = testOwner.owner.prepare(request);
         const { fork: _fork, ...envWithoutFork } = prepared.env;

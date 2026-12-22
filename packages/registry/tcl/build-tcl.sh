@@ -171,7 +171,7 @@ fi
 # --- Fork instrumentation ---
 # TCL's exec command uses fork(). Apply fork instrumentation to tclsh.
 # wasm-fork-instrument auto-discovers fork paths via call-graph analysis —
-# no onlylist needed. The tool also runs wasm-opt over the code it adds.
+# no onlylist needed.
 TCLSH="$INSTALL_DIR/bin/tclsh8.6"
 if [ -f "$TCLSH" ]; then
     FORK_INSTRUMENT="$REPO_ROOT/scripts/run-wasm-fork-instrument.sh"

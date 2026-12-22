@@ -51,6 +51,8 @@ describe("instrumented ABORT_UNWINDING", () => {
         instrumentedPath,
         // The 9,000 constant locals exist only to force a 72 KiB frame;
         // wasm-opt would delete them (and takes ~40 s on such a function).
+        "--resume",
+        "replay",
         "--post-optimize",
         "none",
       ]);
@@ -222,6 +224,8 @@ describe("instrumented ABORT_UNWINDING", () => {
         instrumentedPath,
         // The 9,000 constant locals exist only to force a 72 KiB frame;
         // wasm-opt would delete them (and takes ~40 s on such a function).
+        "--resume",
+        "replay",
         "--post-optimize",
         "none",
       ]);
