@@ -109,6 +109,10 @@ The shell's `/usr/bin/kandelo-page-terminal` publishes a terminal request to
 the machine's page. SFWBar's `/usr/bin/kandelo-terminal` launches native Foot
 in its Wayland session. Their distinct names preserve package ownership:
 the base page publisher must not overwrite an optional desktop helper.
+The shell's `/usr/bin/kandelo-open` publishes a link for the page to open in
+the user's browser; `/usr/share/applications/kandelo-open.desktop` and
+`BROWSER` (`/etc/profile.d/browser.sh`) make it the machine's web browser
+for `xdg-open`.
 
 `dos-play` keeps downloaded games, their license files and mutable DOS files
 in the invoking user's `$XDG_DATA_HOME/dos-play`, defaulting to

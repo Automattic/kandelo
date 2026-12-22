@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Browser outside this machine
+Exec=kandelo-open %u
+NoDisplay=true
+MimeType=x-scheme-handler/http;x-scheme-handler/https;
