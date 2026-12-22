@@ -13,6 +13,7 @@
  *                      never uses
  *   poll_timeout_us_per_op / select_timeout_us_per_op — A timed wait that
  *                      runs to expiry, including the timeout itself
+ *   nanosleep_100us_us / nanosleep_1ms_us — How long such a sleep takes
  *   lock_many_files_*_us_per_op — Lock operations across many sparse files
  *   lock_dense_file_*_us_per_op — Lock operations across many ranges on one file
  */
