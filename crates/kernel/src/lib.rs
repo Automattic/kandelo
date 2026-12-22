@@ -244,7 +244,7 @@ mod wasm_api_source_guards {
     #[test]
     fn channel_dispatch_reports_a_final_eagain() {
         let source = include_str!("wasm_api.rs");
-        let start = source.find("fn handle_owned_channel_allocation<").expect("dispatch boundary");
+        let start = source.find("fn dispatch_request<").expect("dispatch boundary");
         let body = &source[start..start + source[start..].find("\n}\n").expect("end")];
         let take = body.find("crate::wait_park::take_eagain_final()").expect("the boundary takes the decision");
         let parked = body.find("if outcome.channel_errno == wasm_posix_shared::wait_completion_wire::PARKED_ERRNO").expect("park check");
@@ -258,18 +258,28 @@ mod wasm_api_source_guards {
     #[test]
     fn channel_dispatch_queues_noted_kgpu_display_records() {
         let source = include_str!("wasm_api.rs");
-        let start = source.find("fn handle_owned_channel_allocation<").expect("dispatch boundary");
+        let start = source.find("fn dispatch_request<").expect("dispatch boundary");
         let dispatch = &source[start..start + source[start..].find("\n}\n").expect("end")];
         let call = dispatch
-            .find("dispatch_channel_result(syscall_nr, &args, scratch_region)")
+            .find("dispatch_channel_result(syscall_nr, args, scratch_region)")
             .expect("dispatch the request");
         let finish = dispatch
-            .find("    finish_channel_dispatch(has_task_binding);\n")
-            .expect("finish dispatch for parked and completed requests");
-        let reply = dispatch
+            .find("    finish_channel_dispatch(has_task_binding);\n    outcome")
+            .expect("finish dispatch for parked and completed requests, as the last step");
+        assert!(call < finish, "finish after the call");
+
+        // Every transport answers from `dispatch_request`, so the finish runs
+        // before the reply is written: here, and in the in-thread kernel.
+        let start = source.find("fn handle_owned_channel_allocation<").expect("channel transport");
+        let transport = &source[start..start + source[start..].find("\n}\n").expect("end")];
+        let run = transport.find("dispatch_request::<GUEST_IO>(").expect("run the request");
+        let reply = transport
             .find("copy_from_slice(&outcome.channel_result.to_le_bytes())")
             .expect("write the channel reply");
-        assert!(call < finish && finish < reply, "finish between the call and its reply");
+        assert!(run < reply, "finish between the call and its reply");
+        // Its definition and `dispatch_request`'s call are the only uses.
+        assert_eq!(source.matches("dispatch_channel_result(").count(), 2);
+        assert!(!include_str!("wasm_api/direct.rs").contains("dispatch_channel_result("));
 
         let start = source.find("fn finish_channel_dispatch(").expect("dispatch cleanup");
         let body = &source[start..start + source[start..].find("\n}\n").expect("end")];
@@ -524,7 +534,7 @@ mod wasm_api_source_guards {
     fn channel_dispatch_never_calls_a_diverging_function() {
         let source = include_str!("wasm_api.rs");
         let start = source
-            .find("fn handle_owned_channel_allocation<")
+            .find("fn dispatch_request<")
             .expect("channel dispatcher start");
         let end = source[start..]
             .find("\n// ---------------------------------------------------------------------------\n// SysV IPC kernel exports")

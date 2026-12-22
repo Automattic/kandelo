@@ -1135,45 +1135,61 @@ fn stage_path(t: &DirectThread, args: &mut [i64; 6], index: usize) -> bool {
     }
     if found {
         args[index] = data as i64;
-        unsafe {
-            ((t.scratch + channel::ARGS_OFFSET + index * channel::ARG_SIZE) as *mut i64)
-                .write_unaligned(data as i64)
-        };
     }
     found
 }
 
-/// Dispatch one request already staged in `t.scratch`, with the lock held.
-/// Returns `(result, errno)` as the channel encodes them.
+/// Dispatch one request with the lock held: `args` as staged (a path
+/// argument points into scratch), or the record in scratch. Returns
+/// `(result, errno)` as the channel encodes them; a record's outputs are
+/// back at their spans.
 fn dispatch_locked(
     t: &DirectThread,
+    nr: u32,
+    args: &[i64; 6],
     guest_io: bool,
     transport: ChannelTransport,
     retry_token: i64,
 ) -> (i64, u32) {
-    if kernel_set_current_tid(t.pid.get(), t.tid.get()) < 0 {
+    let pid = t.pid.get();
+    if kernel_set_current_tid(pid, t.tid.get()) < 0 {
         return (-1, Errno::ESRCH as u32);
     }
-    if guest_io {
-        handle_owned_channel_allocation::<true, DIRECT_SCRATCH_BYTES>(
-            t.scratch,
-            DIRECT_SCRATCH_BYTES,
-            t.pid.get(),
-            retry_token,
-            transport,
-        );
-    } else {
-        handle_owned_channel_allocation::<false, DIRECT_SCRATCH_BYTES>(
-            t.scratch,
-            DIRECT_SCRATCH_BYTES,
-            t.pid.get(),
-            retry_token,
-            transport,
-        );
-    }
-    let ret = unsafe { ((t.scratch + channel::RETURN_OFFSET) as *const i64).read_unaligned() };
-    let errno = header_u32(t.scratch, channel::ERRNO_OFFSET);
-    (ret, errno)
+    // Only this attempt's EAGAIN may ask the host to compact, as in
+    // `handle_owned_channel_allocation`.
+    let _ = crate::rootfs::take_compaction_request();
+    let region = match ChannelScratchRegion::new(
+        t.scratch + channel::DATA_OFFSET,
+        DIRECT_SCRATCH_BYTES - channel::DATA_OFFSET,
+    ) {
+        Ok(region) => region,
+        Err(error) => return refuse_bound(error),
+    };
+    let outcome = match transport {
+        ChannelTransport::Raw if guest_io => dispatch_request::<true>(pid, nr, args, region, retry_token),
+        ChannelTransport::Raw => dispatch_request::<false>(pid, nr, args, region, retry_token),
+        ChannelTransport::Record => {
+            // SAFETY: the scratch belongs to this thread, and nothing else
+            // touches it during this synchronous dispatch.
+            let prepared = match unsafe { crate::channel_scratch::prepare_record_transport(region, nr) } {
+                Ok(prepared) => prepared,
+                Err(error) => return refuse_bound(error),
+            };
+            let outcome =
+                dispatch_request::<false>(pid, nr, &prepared.args, prepared.dispatch_region, retry_token);
+            // SAFETY: the plan's ranges lie in the record just dispatched.
+            unsafe { prepared.copy_back.apply() };
+            outcome
+        }
+    };
+    (outcome.channel_result, outcome.channel_errno)
+}
+
+/// Fail a request that was refused before dispatch, consuming the task
+/// binding a dispatch would have consumed.
+fn refuse_bound(error: Errno) -> (i64, u32) {
+    unsafe { &mut *PROCESS_TABLE.0.get() }.clear_current_tid_binding();
+    (-1, error as u32)
 }
 
 /// Run one syscall from the guest channel at `chan` (a guest address) in
@@ -1440,7 +1456,7 @@ fn locked_step(s: &mut LockedStep) {
         return start_sleep(s);
     }
     WORKER_ONLY_IMPORT.store(false, Ordering::Relaxed);
-    let (ret, errno) = dispatch_locked(t, s.guest_io, s.transport, s.retry_token);
+    let (ret, errno) = dispatch_locked(t, nr, &s.args, s.guest_io, s.transport, s.retry_token);
     if WORKER_ONLY_IMPORT.swap(false, Ordering::Relaxed) && errno != 0 && matches!(nr, SYS_OPEN | SYS_OPENAT) {
         // The open needed group storage, which only the kernel Worker
         // reaches: procfs generates a grouped process's status from it. A
@@ -1850,7 +1866,8 @@ fn shared_stack_used() -> usize {
 }
 
 fn signal_pending(t: &DirectThread) -> bool {
-    // This thread is no memory-group task (`kernel_direct_self_attach`).
+    // `finish` dequeues for a group task too (`direct_group_dequeue_signal`),
+    // so membership does not change the answer here.
     super::signal_dequeue_has_work(t.pid.get(), t.tid.get(), false) > 0
 }
 

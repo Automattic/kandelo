@@ -37,7 +37,8 @@ the in-thread kernel may run, the host's submit module calls the
 3. It checks eligibility (below). An ineligible call returns
    `DIRECT_FALLBACK` before any side effect, and the submit module sends the
    same request on the channel.
-4. It runs the ordinary channel dispatcher on the scratch copy.
+4. It runs the request through the dispatcher the channel path uses
+   (`dispatch_request`), with its copy of the arguments or of the record.
 5. Before releasing the lock it applies exit signals, dequeues one caught
    signal into the thread's signal area, and rings the doorbell if the kernel
    Worker must act (see [Exits and the doorbell](#exits-and-the-doorbell)).
