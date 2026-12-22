@@ -14,6 +14,7 @@ import {
   type ProcessMemorySource,
 } from "./process-memory-views";
 import {
+  FORK_RESUME_MODULE,
   FORK_TABLES_MODULE,
   LOADER_PROGRAM_EXPORTS,
   MEMORY_GROUP_GROWTH_IMPORT,
@@ -33,13 +34,15 @@ import {
   WPK_FORK_CAPABILITIES_VERSION,
   WPK_FORK_CAP_ACTIVATION_STATE_SAFE,
   WPK_FORK_CAP_DYLINK_MAIN,
-  WPK_FORK_CAP_KNOWN_MASK,
+  WPK_FORK_CAP_ON_DEMAND_RESUME,
   WPK_FORK_CAP_SIDE_ENTRY,
   WPK_FORK_REQUIRED_EXPORTS,
 } from "./generated/abi";
 import {
   describeWasmForkArtifactContractFailures,
   extractAbiVersion,
+  acceptedForkCapabilities,
+  forkResumeDeclarationFailure,
   readWasmFunctionImports,
   type WasmFunctionImportType,
   WPK_FORK_CORE_FRAME_IMPORT_NAMES,
@@ -222,7 +225,6 @@ export const FORK_CAPABILITIES_VERSION = WPK_FORK_CAPABILITIES_VERSION;
 export const FORK_CAP_SIDE_ENTRY = WPK_FORK_CAP_SIDE_ENTRY;
 export const FORK_CAP_DYLINK_MAIN = WPK_FORK_CAP_DYLINK_MAIN;
 export const FORK_CAP_ACTIVATION_STATE_SAFE = WPK_FORK_CAP_ACTIVATION_STATE_SAFE;
-const FORK_CAP_KNOWN_MASK = WPK_FORK_CAP_KNOWN_MASK;
 export const FORK_CAPABILITIES_REQUIRED_ABI = 17;
 
 export interface ForkInstrumentCapabilityClaim {
@@ -250,15 +252,26 @@ export function readForkInstrumentCapabilityClaim(
         `expected ${FORK_CAPABILITIES_VERSION}`,
     );
   }
-  if ((data[1]! & ~FORK_CAP_KNOWN_MASK) !== 0) {
+  const declaresForkResume = wasmModuleImports(module).some((entry) => entry.module === FORK_RESUME_MODULE);
+  if ((data[1]! & ~acceptedForkCapabilities(declaresForkResume)) !== 0) {
     throw new Error(`unknown fork-instrument capability flags 0x${data[1]!.toString(16)}`);
   }
+  const declaration = forkResumeDeclarationFailure(data[1]!, declaresForkResume);
+  if (declaration !== null) throw new Error(declaration);
   return { present: true, flags: data[1]! };
 }
 
 /** Return just the validated flags for callers that do not need presence. */
 export function readForkInstrumentCapabilities(module: WebAssembly.Module): number {
   return readForkInstrumentCapabilityClaim(module).flags;
+}
+
+/**
+ * Whether the artifact resumes saved frames through generated code rather
+ * than in-body replay (`wasm-fork-instrument --resume on-demand`).
+ */
+export function forkResumesOnDemand(module: WebAssembly.Module): boolean {
+  return (readForkInstrumentCapabilities(module) & WPK_FORK_CAP_ON_DEMAND_RESUME) !== 0;
 }
 
 /**
@@ -843,6 +856,11 @@ export interface PreparedDylinkForkActivation {
   readonly activationId: number;
   readonly env: Readonly<Record<string, WebAssembly.ImportValue>>;
   /**
+   * This activation's imports of the owner's `activationExtensions`, merged
+   * over the loader's program extension imports.
+   */
+  readonly extensionImports?: WebAssembly.Imports;
+  /**
    * Exact KFMS value for a mutable scalar whose fresh Global wrapper remains
    * owned by the loader's BaseImport provider.
    */
@@ -887,6 +905,12 @@ export interface DylinkForkActivationOwner {
    * as `kandelo.fork-tables.v1`. Merged into the loader's extension imports.
    */
   readonly programExtensionImports?: WebAssembly.Imports;
+  /**
+   * Program extensions the owner serves each activation its own imports of,
+   * through `PreparedDylinkForkActivation.extensionImports`, such as
+   * `kandelo.fork-resume.v1`, whose frame storage is per activation.
+   */
+  readonly activationExtensions?: readonly string[];
   prepare(request: DylinkForkActivationRequest): PreparedDylinkForkActivation;
 }
 
@@ -1550,7 +1574,10 @@ function* instantiateSharedLibrarySteps(
     ) as ArrayBuffer,
   );
   const functionImportsByName = new Map<string, WasmFunctionImportType[]>();
-  const supportedExtensions = new Set(Object.keys(options.programExtensionImports ?? {}));
+  const supportedExtensions = new Set([
+    ...Object.keys(options.programExtensionImports ?? {}),
+    ...options.forkActivationOwner?.activationExtensions ?? [],
+  ]);
   // The translated library imports the caller's physical memory. Those modules
   // are not process-extension host functions, so they are absent from
   // programExtensionImports and would otherwise be refused as unknown.
@@ -2222,6 +2249,7 @@ function* instantiateSharedLibrarySteps(
     // Construct imports
     const imports: WebAssembly.Imports = {
       ...options.programExtensionImports,
+      ...preparedActivation?.extensionImports,
       env: new Proxy({} as Record<string, WebAssembly.ImportValue>, {
         get(_target, prop: string) {
           let value: WebAssembly.ImportValue | WebAssembly.Tag | undefined;

@@ -101,6 +101,8 @@ export class GroupedSessionRuntime {
     if (!this.current(process)) return;
     if (message.type === 'error' && message.pid === process.owner.pid) {
       this.fault(process, Error(message.message), message.wasmIndirectCallTrap);
+    } else if (message.type === 'fork_resume_module' && message.pid === process.owner.pid) {
+      this.kernel.rememberForkResumeModule(process.module, message);
     }
   }
 
@@ -186,6 +188,7 @@ export class GroupedSessionRuntime {
         const message = (value: any) => {
           try {
             if (value.type === 'fork_host_import') { if (!endpoint.dispatch(value.wake)) throw Error('Stale grouped root wake'); }
+            else if (value.type === 'fork_resume_connect') this.kernel.connectForkResume(value);
             else {
               if (value.type === 'memory_quiescent') owner.acceptQuiescence(value);
               this.message(process, value);
@@ -200,7 +203,8 @@ export class GroupedSessionRuntime {
           channelOffset: layout.channelOffset, secureExec, argv, env, ptrWidth: 4,
           externrefGenerationId: generation.id, forkHostImports: endpoint.init,
           kernelAbiVersion: this.kernel.getKernelAbiVersion(), kernelAbiContractDigest: this.kernel.getKernelAbiContractDigest() ?? undefined,
-        syscallSubmit: this.kernel.syscallSubmitModules() };
+        syscallSubmit: this.kernel.syscallSubmitModules(),
+        forkResumeStatus: this.kernel.forkResumeStatus(), forkResumeModules: this.kernel.forkResumeModules(module) };
       },
       startWorker: () => {
         if (this.closed || !worker.start()) throw Error('Grouped root start cancelled');

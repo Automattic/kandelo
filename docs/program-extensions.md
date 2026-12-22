@@ -1130,6 +1130,66 @@ imports an unknown name or signature, or imports the peek without the
 exported table. A host without the interface refuses the module before
 instantiation.
 
+## Fork resume version 1
+
+Module `kandelo.fork-resume.v1` declares a program whose saved fork frames
+are resumed by code the host generates, not by replay code compiled into
+the program (`wasm-fork-instrument --resume on-demand`; see
+[on-demand resume](fork-instrumentation.md#on-demand-resume-in-development)).
+The program saves its frames as a replay program does, but never reads them
+back, so it imports its frame storage from this module and none of the
+replay imports. The pointer is i32 for memory32 and i64 for memory64; a
+wide program's frame nodes hold 64-bit links, so its payload starts 32 bytes
+into the node instead of 24.
+
+| Import | Signature | Meaning |
+|---|---|---|
+| `__kandelo_fork_frame_reserve_v1` | `(size: pointer) -> pointer` | Reserve a frame payload of the given size in the current fork capture; 0 means frame storage is exhausted. Bit 0 set means the payload took the room the host keeps for the last frame, and the frame must resume in place |
+| `__kandelo_fork_frame_commit_v1` | `(payload: pointer) -> ()` | Commit the frame reserved at the payload address |
+| `__kandelo_fork_resume_in_place_v1` | `() -> ()` | After committing a frame whose reservation had bit 0 set, or a fork sink's frame: end the capture (as a failed fork when storage ran out, by forking at a sink) and store the entry of the continuation that resumes the committed frames, this one outermost, in slot 0 of `__kandelo_fork_resume_in_place` |
+
+The reserve and commit functions mean what `env.__wpk_fork_frame_reserve`
+and `env.__wpk_fork_frame_commit` mean for a replay program, except for
+bit 0. The host keeps room for that last frame in every capture, so every
+module importing this interface must import the resume-in-place function.
+A fork sink, a function whose fork child never returns to its caller,
+calls it after committing its own frame instead of continuing the unwind,
+as a replay program calls `env.__wpk_fork_boundary`. The frame calls the
+stored entry, whose type is `() -> R` for its function's results `R`, and
+returns its results; the fork returns its result, `-ENOMEM` when storage
+ran out
+([on-demand resume](fork-instrumentation.md#on-demand-resume-in-development)).
+A program with sinks lists them in `kandelo.wpk_fork.boundaries`, as a
+replay program does, but has no `wpk_fork_resume_sink` entry, so each
+record's sink entry case is `0xffffffff`.
+A module importing this interface must also:
+
+- export a 32-bit funcref table named `__kandelo_fork_resume_in_place`
+  with at least one slot;
+- carry the on-demand bit `WPK_FORK_CAP_ON_DEMAND_RESUME` in its
+  `kandelo.wpk_fork.capabilities` section, which no other program may claim;
+- carry exactly one `kandelo.wpk_fork.resume_map` section, in the format
+  `WPK_FORK_RESUME_MAP_VERSION` describes in `crates/program-abi`. It names
+  the program's three memory accessors, through which the generated code
+  reaches program memory;
+- carry exactly one `kandelo.wpk_fork.resume_header` section, in the format
+  `WPK_FORK_RESUME_HEADER_VERSION` describes, with the largest payload of
+  any map entry. The host reads it to size frame storage, and the generator
+  refuses a program whose header and map disagree;
+- export one 32-bit funcref table, `__wpk_fork_resume_functions`, holding
+  every function the generated code may call;
+- have one process memory, memory32 or memory64.
+
+It must not import `env.__wpk_fork_frame_reserve`, `commit`, `next` or
+`peek`, or `kandelo.fork-tables.v1.__kandelo_fork_resume_peek_v1`.
+Admission refuses a module that breaks any of these rules, imports an
+unknown name or signature, or claims the capability bit without importing
+this interface. A host without the interface refuses the module before
+instantiation. The resume header and map formats and the exports the generated code
+imports are part of this version: packages are built before the kernel that
+resumes them, so an incompatible change to either needs a new module
+version. The generated code itself is internal to the host and its kernel.
+
 ## Shared-memory execution and private growth
 
 A grouped executable requires the shared memory import

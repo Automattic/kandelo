@@ -52,6 +52,8 @@ export async function launchGroupedThreadWorker(options: GroupedThreadWorkerOpti
         try {
           if (message.type === 'fork_host_import') {
             if (!endpoint.dispatch(message.wake)) throw Error('Stale grouped thread host-import wake');
+          } else if (message.type === 'fork_resume_connect') {
+            kernel.connectForkResume(message);
           } else {
             if (message.type === 'memory_quiescent') exact.acceptQuiescence(message);
             if (forward) options.onMessage(message, exact); else messages.push(message);
@@ -76,7 +78,7 @@ export async function launchGroupedThreadWorker(options: GroupedThreadWorkerOpti
         ctidPtr: plan.entry.ctidPtr, tls: plan.allocation.tls,
         ptrWidth: 4, kernelAbiVersion: kernel.getKernelAbiVersion(),
         kernelAbiContractDigest: kernel.getKernelAbiContractDigest() ?? undefined,
-        syscallSubmit: kernel.syscallSubmitModules() };
+        syscallSubmit: kernel.syscallSubmitModules(), forkResumeStatus: kernel.forkResumeStatus() };
     },
     startWorker: () => { if (!ownership.worker.start()) throw Error('Native pthread constructor was cancelled'); },
     constructorUncertain: () => ownership.constructorUncertain,

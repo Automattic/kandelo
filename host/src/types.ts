@@ -7,6 +7,12 @@ export interface KernelConfig {
    * context creation answers ENODEV.
    */
   kgpu?: import("./kgpu/kgpu-host").KgpuHostConfig;
+  /**
+   * Starts the kernel's fork resume generator Worker (`fork-resume-service.ts`),
+   * which the kernel worker starts when a Worker first connects to it.
+   * Absent, every on-demand fork resume that needs the generator fails.
+   */
+  forkResumeServiceWorker?: () => import("./fork-resume-service").ForkResumeServiceWorker;
   maxWorkers: number;
   dataBufferSize: number;
   useSharedMemory: boolean;

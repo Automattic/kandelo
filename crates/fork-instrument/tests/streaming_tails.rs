@@ -123,6 +123,8 @@ fn artifact(wide: bool) -> Vec<u8> {
                     result_block: support.result_block(&plan.results).unwrap(),
                     scalar_codecs: None,
                     boundary: None,
+                    on_demand: false,
+                    in_place_type: None,
                 },
             );
             plans.insert(function, plan);

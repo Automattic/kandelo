@@ -6,8 +6,9 @@ use anyhow::Context;
 use wasm_encoder::{EntityType, reencode::RoundtripReencoder};
 
 // NativeRuntime's seven public controls occupy the first helper ordinals.
-// Guest-local continuations append their own runtime helpers after them.
-const CONTROLS: u32 = 7;
+// Guest-local continuations append their own runtime helpers after them, and
+// on-demand output its memory accessors.
+use super::super::runtime::{CONTROLS, RESUME_ACCESSORS};
 
 pub(super) fn plan<'a>(
     scan: &Scan<'a>,
@@ -19,7 +20,10 @@ pub(super) fn plan<'a>(
     let source_types = SourceTypes::new(scan);
     let gc_plan =
         NativeGcPlan::discover(scan, &source_types, &mut RoundtripReencoder, limits.gc_plan)?;
-    let mut inputs = RuntimeInputs::default();
+    let mut inputs = RuntimeInputs {
+        on_demand: options.on_demand,
+        ..RuntimeInputs::default()
+    };
     let combined_source = options.combined.clone();
     if let Some(source) = &combined_source {
         // Slot zero means "no saved frame"; activation ordinals start at 1.
@@ -33,6 +37,8 @@ pub(super) fn plan<'a>(
     }
     let controls = if combined_source.is_some() {
         super::super::combined::HELPERS
+    } else if options.on_demand {
+        CONTROLS + RESUME_ACCESSORS
     } else {
         CONTROLS
     };
@@ -150,7 +156,16 @@ pub(super) fn plan<'a>(
                 .index(ordinal)
                 .context("native pipeline boundary import disappeared")
         })
-        .transpose()?;
+        .transpose()?
+        // An on-demand sink saves its frame and calls the in-place resume
+        // import, which forks and hands back the generated continuation of
+        // the sink and the frames below it.
+        .or_else(|| {
+            options
+                .on_demand
+                .then(|| runtime.indices().resume_in_place)
+                .flatten()
+        });
     let activations = NativeActivations::plan(
         scan,
         &mut runtime,
@@ -170,6 +185,7 @@ pub(super) fn plan<'a>(
                 .iter()
                 .map(|&function| (function, boundary.expect("reserved boundary callback")))
                 .collect(),
+            on_demand: options.on_demand,
         },
         limits.activations,
     )?;
@@ -183,7 +199,11 @@ pub(super) fn plan<'a>(
                 .get_mut(entry.ordinal as usize)
                 .context("activation ordinal outside the local resume table")?;
             ensure!(slot.is_none(), "duplicate activation ordinal");
-            *slot = Some(entry.resume);
+            *slot = Some(
+                entry
+                    .resume
+                    .context("a local continuation activation has no resume thunk")?,
+            );
         }
         let resumes = resumes
             .into_iter()
@@ -211,6 +231,7 @@ pub(super) fn plan<'a>(
             first_function: cursor.function,
             table_guard: Some(state.tables.reconcile),
             shared_codecs: options.shared_codecs,
+            on_demand: options.on_demand,
         },
         limits.activations.continuation,
     )?;
@@ -236,6 +257,7 @@ pub(super) fn plan<'a>(
         scan,
         &mut runtime,
         &options.boundaries,
+        options.on_demand,
         &activations,
         &mut module,
         &mut cursor,
@@ -252,6 +274,7 @@ pub(super) fn plan<'a>(
         &mut module,
         &mut cursor,
         limits,
+        options.on_demand,
     )?;
     let mut parts = vec![
         runtime.function_declarations(),

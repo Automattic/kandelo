@@ -1,6 +1,12 @@
 import { copyProcessMetadataEntry, processMetadataBytes, type ProcessMetadataEntry } from "./process-metadata-entry";
 import type { ProgramBytes } from "./program-bytes";
 import { compileSyscallSubmitModules, type SyscallSubmitModules } from "./syscall-submit";
+import { ForkResumeModuleCache, type ForkResumeModuleEntry } from "./fork-on-demand-resume";
+import {
+  FORK_RESUME_RESPONSE_BYTES,
+  ForkResumeServiceHost,
+  type ForkResumeConnectMessage,
+} from "./fork-resume-service";
 import { CERT_BYTES, importsStatCache, StatLeasePublisher, type StatLeaseBinding } from "./stat-lease";
 import type { ImportSignature } from "./direct/wasm-import-signatures";
 import { RECORD_COMPLETION_EXIT } from "./generated/abi";
@@ -309,7 +315,7 @@ import {
   type GuestClipboardResult,
 } from "./clipboard";
 import {
-  readKernelSyscallSubmitModuleBytes,
+  readKernelEmbeddedModuleBytes,
   validateKernelHostAdapterManifest,
 } from "./host-adapter-manifest";
 import {
@@ -331,7 +337,7 @@ import {
 import { VforkAddressSpaceBusyError } from "./vfork-lifetime";
 import { readForkContinuationAnchor } from "./fork-continuation";
 import { ForkReplayWorkerStartupError } from "./fork-replay-gate";
-import { EXEC_RETIRE_SIGNAL_CODE, EXIT_RETIRE_SIGNAL_CODE } from "./worker-protocol";
+import { EXEC_RETIRE_SIGNAL_CODE, EXIT_RETIRE_SIGNAL_CODE, type ForkResumeModuleMessage } from "./worker-protocol";
 import {
   PCM_CONTROL,
   PCM_CONTROL_BYTES,
@@ -3235,6 +3241,17 @@ export class CentralizedKernelWorker {
   #kernelPointerWidth: 4 | 8 = 4;
   /** The kernel's syscall submit modules, compiled at initialization. */
   #syscallSubmitModules: SyscallSubmitModules | null = null;
+  #forkResumeModule: WebAssembly.Module | null = null;
+  /** The kernel's fork resume generator Worker, started at the first connection. */
+  readonly #forkResumeService: ForkResumeServiceHost;
+  /**
+   * Compiled fork-resume modules by program (its compiled program module,
+   * which fork children inherit) and stack shape. Process Workers report
+   * what they compile, and each launch of the program starts with them, so
+   * a fork child resuming its parent's stack need not generate. The weak key
+   * drops a program's modules with the program.
+   */
+  readonly #forkResumeModules = new WeakMap<WebAssembly.Module, ForkResumeModuleCache>();
   /**
    * Deferred-resource resolution: the host half of what the `/` image does not
    * carry, addressed by the URI the image recorded, and the scratch store the
@@ -3912,6 +3929,10 @@ export class CentralizedKernelWorker {
       );
     }
     this.#rootfsTransportMetadata = new StorageMemoryBudget(selectRootfsHostMetadataBytes(config.kernelMaxPages));
+    this.#forkResumeService = new ForkResumeServiceHost(
+      config.forkResumeServiceWorker,
+      () => this.forkResumeModule(),
+    );
     this.#kgpuHost = config.kgpu === undefined ? null : new KgpuHost({
       ...config.kgpu,
       groupMemory: () => this.#gpuGroupMemory(),
@@ -5513,6 +5534,7 @@ export class CentralizedKernelWorker {
     // The GPU worker may still hold views of group memory; stop it. No
     // device reset follows: the kernel generation is gone.
     void this.#kgpuHost?.terminate().catch(() => {});
+    this.#forkResumeService.terminate();
     // A poisoned generation can never execute or explicitly settle a parked
     // request again. Drop every detached snapshot synchronously so neither
     // guest memory nor a future kernel generation remains retained.
@@ -7513,8 +7535,13 @@ export class CentralizedKernelWorker {
         // The kernel carries the submit modules programs call to reach it
         // (docs/program-extensions.md); compile each once for every Worker.
         this.#syscallSubmitModules = compileSyscallSubmitModules(
-          readKernelSyscallSubmitModuleBytes(instance, this.#kernelMemory!, 32),
-          readKernelSyscallSubmitModuleBytes(instance, this.#kernelMemory!, 64),
+          readKernelEmbeddedModuleBytes(instance, this.#kernelMemory!, "syscallSubmit32"),
+          readKernelEmbeddedModuleBytes(instance, this.#kernelMemory!, "syscallSubmit64"),
+        );
+        // It also carries the generator that resumes on-demand fork programs
+        // (crates/fork-resume), which the generator Worker instantiates.
+        this.#forkResumeModule = new WebAssembly.Module(
+          readKernelEmbeddedModuleBytes(instance, this.#kernelMemory!, "forkResume"),
         );
 
         // Before anything else touches the kernel: an image builder's kernel
@@ -10477,8 +10504,9 @@ export class CentralizedKernelWorker {
     return this.#kgpuHost?.status() ?? null;
   }
 
-  /** Kernel teardown: stop the GPU worker. */
+  /** Kernel teardown: stop the GPU worker and the fork resume generator. */
   shutdownKgpu(): Promise<void> {
+    this.#forkResumeService.terminate();
     return this.#kgpuHost?.terminate() ?? Promise.resolve();
   }
 
@@ -32627,6 +32655,64 @@ export class CentralizedKernelWorker {
     let kernelId = directKernelIds.get(memory);
     if (kernelId === undefined) directKernelIds.set(memory, kernelId = ++lastDirectKernelId);
     return { kernelId, module, memory, imports: access.directImports() ?? [], growGate };
+  }
+
+  /**
+   * The kernel's compiled fork resume generator (crates/fork-resume), which
+   * the generator Worker instantiates (host/src/fork-resume-service.ts).
+   */
+  forkResumeModule(): WebAssembly.Module {
+    if (this.#forkResumeModule === null) {
+      throw new Error("fork resume module requested before kernel initialization");
+    }
+    return this.#forkResumeModule;
+  }
+
+  /** The generator status buffer every launch gets (`forkResumeStatus`). */
+  forkResumeStatus(): SharedArrayBuffer {
+    return this.#forkResumeService.status;
+  }
+
+  /**
+   * Hand a Worker's channel to the kernel's fork resume generator, starting
+   * its Worker if none runs. The caller has checked the message came from
+   * the process's current Worker; anything else is refused.
+   */
+  connectForkResume(message: ForkResumeConnectMessage): void {
+    if (!(message.response instanceof SharedArrayBuffer)
+        || message.response.byteLength !== FORK_RESUME_RESPONSE_BYTES
+        || typeof message.port?.postMessage !== "function") {
+      throw new Error(`pid=${message.pid}: malformed fork resume connection`);
+    }
+    this.#forkResumeService.connect(message);
+  }
+
+  /**
+   * The resume modules Workers have compiled for `program`, for a launch's
+   * `forkResumeModules`, or undefined when there are none.
+   */
+  forkResumeModules(program: WebAssembly.Module | undefined): ForkResumeModuleEntry[] | undefined {
+    if (program === undefined) return undefined;
+    const entries = this.#forkResumeModules.get(program)?.entries();
+    return entries !== undefined && entries.length > 0 ? entries : undefined;
+  }
+
+  /**
+   * Keep a resume module a Worker running `program` reported compiling.
+   * The caller has checked the message came from that program's current
+   * Worker. Anything that is not a module and a shape is refused, since the
+   * module will be instantiated by the program's other Workers.
+   */
+  rememberForkResumeModule(program: WebAssembly.Module, message: ForkResumeModuleMessage): void {
+    if (typeof message.shape !== "string" || !(message.module instanceof WebAssembly.Module)) {
+      throw new Error(`pid=${message.pid}: malformed fork resume module report`);
+    }
+    let cache = this.#forkResumeModules.get(program);
+    if (cache === undefined) {
+      cache = new ForkResumeModuleCache();
+      this.#forkResumeModules.set(program, cache);
+    }
+    cache.set(message.shape, message.module);
   }
 
   /**

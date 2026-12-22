@@ -24,6 +24,7 @@ import type { CentralizedKernelWorker } from "../src/kernel-worker";
 import { kernelSyscallSubmitModules } from "./support/syscall-submit-module";
 
 const syscallSubmit = await kernelSyscallSubmitModules();
+const forkResumeStatus = new SharedArrayBuffer(4);
 
 const PAGE = 65536, PARENT = 41, CHILD = 73;
 type Host = "node" | "browser";
@@ -99,6 +100,9 @@ function actualMainLaunchControl(host: Host, ptrWidth: 4 | 8, vfork: boolean, mo
     getKernelAbiVersion: () => ABI_VERSION,
     getKernelAbiContractDigest: () => null,
     syscallSubmitModules: () => syscallSubmit,
+    forkResumeStatus: () => forkResumeStatus,
+    // No Worker in the fixture compiles a resume module.
+    forkResumeModules: () => undefined,
     // The fixture launches no compiled program module, so there is no
     // checked artifact policy to send.
     programArtifactPolicy: () => undefined,
@@ -125,7 +129,7 @@ function actualMainLaunchControl(host: Host, ptrWidth: 4 | 8, vfork: boolean, mo
     },
   } satisfies Pick<CentralizedKernelWorker,
     "wasmModules" | "shouldLaunchPendingChild" | "registerProcess" | "inheritProcessSharedMappings" |
-    "reserveHostRegionAt" | "processSecureExec" | "getKernelAbiVersion" | "getKernelAbiContractDigest" | "syscallSubmitModules" |
+    "reserveHostRegionAt" | "processSecureExec" | "getKernelAbiVersion" | "getKernelAbiContractDigest" | "syscallSubmitModules" | "forkResumeStatus" | "forkResumeModules" |
     "getWorkerRealtimeClock" | "finalizePendingChildTermination" | "killBlockedProcessForTeardown" |
     "notifyHostProcessCrashed" | "reapHostOwnedExitedProcess" | "startProcessWorkerWhenRunnable"
   >;

@@ -33,6 +33,9 @@ pub struct Artifact {
     /// Source-map v3 for these exact bytes, when explicitly requested. No map
     /// is allocated or parsed in the default instrumentation path.
     pub source_map: Option<MappedArtifact>,
+    /// The resume map of an on-demand artifact, with offsets into `bytes`.
+    /// It is attached as a section once no later rewrite can move code.
+    pub resume_map: Option<crate::resume_map::ResumeMap>,
 }
 
 pub fn instrument(input: &[u8], options: &Options, limits: Limits) -> Result<Artifact> {
@@ -129,6 +132,7 @@ fn instrument_inner(
             decision: analysis.decision,
             emission: None,
             source_map,
+            resume_map: None,
         });
     }
     limits.pipeline.emission.max_spooled_section_bytes = limits
@@ -151,6 +155,8 @@ fn instrument_inner(
         limits.pipeline.metadata_bytes,
     )?;
     let debug_records = pipeline.take_debug();
+    let resume_records = pipeline.take_resume();
+    let resume_accessors = pipeline.runtime().resume_accessors();
     drop(pipeline);
     let raw = raw.freeze()?;
     progress.note(format_args!("declare features"));
@@ -170,12 +176,16 @@ fn instrument_inner(
     let source_map = debug_records
         .map(|records| records.finish(bytes.bytes(), debug.unwrap().0.section_bytes as u64))
         .transpose()?;
+    let resume_map = resume_records
+        .map(|records| records.finish(bytes.bytes(), resume_accessors))
+        .transpose()?;
     progress.note(format_args!("complete"));
     Ok(Artifact {
         bytes,
         decision,
         emission: Some(emission),
         source_map,
+        resume_map,
     })
 }
 

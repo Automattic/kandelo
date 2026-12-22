@@ -2249,6 +2249,14 @@ fn render_ts_module() -> String {
         shared::abi::WPK_FORK_CAPABILITIES_VERSION
     ));
     out.push_str(&format!(
+        "export const WPK_FORK_RESUME_MAP_SECTION = {:?} as const;\n",
+        shared::abi::WPK_FORK_RESUME_MAP_SECTION
+    ));
+    out.push_str(&format!(
+        "export const WPK_FORK_RESUME_HEADER_SECTION = {:?} as const;\n",
+        shared::abi::WPK_FORK_RESUME_HEADER_SECTION
+    ));
+    out.push_str(&format!(
         "export const WPK_FORK_CAP_SIDE_ENTRY = {} as const;\n",
         shared::abi::WPK_FORK_CAP_SIDE_ENTRY
     ));
@@ -2259,6 +2267,10 @@ fn render_ts_module() -> String {
     out.push_str(&format!(
         "export const WPK_FORK_CAP_ACTIVATION_STATE_SAFE = {} as const;\n",
         shared::abi::WPK_FORK_CAP_ACTIVATION_STATE_SAFE
+    ));
+    out.push_str(&format!(
+        "export const WPK_FORK_CAP_ON_DEMAND_RESUME = {} as const;\n",
+        shared::abi::WPK_FORK_CAP_ON_DEMAND_RESUME
     ));
     out.push_str(&format!(
         "export const WPK_FORK_CAP_KNOWN_MASK = {} as const;\n",
@@ -2410,8 +2422,135 @@ fn render_ts_module() -> String {
             "WPK_FORK_BOUNDARIES_SECTION",
             shared::abi::WPK_FORK_BOUNDARIES_SECTION,
         ),
+        // The on-demand resume contract: the program's function table, the
+        // generated module's imports and the generator module's interface
+        // (host/src/fork-on-demand-resume.ts).
+        (
+            "WPK_FORK_RESUME_FUNCTIONS_EXPORT",
+            shared::abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT,
+        ),
+        (
+            "WPK_FORK_RESUME_GENERATED_PROGRAM_MODULE",
+            shared::abi::WPK_FORK_RESUME_GENERATED_PROGRAM_MODULE,
+        ),
+        (
+            "WPK_FORK_RESUME_GENERATED_RESUME_MODULE",
+            shared::abi::WPK_FORK_RESUME_GENERATED_RESUME_MODULE,
+        ),
+        (
+            "WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX",
+            shared::abi::WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX,
+        ),
+        (
+            "WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT",
+            shared::abi::WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT,
+        ),
+        (
+            "WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT",
+            shared::abi::WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT,
+        ),
+        (
+            "WPK_FORK_RESUME_GENERATED_LEAF_IMPORT",
+            shared::abi::WPK_FORK_RESUME_GENERATED_LEAF_IMPORT,
+        ),
+        (
+            "WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT",
+            shared::abi::WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT,
+        ),
+        (
+            "WPK_FORK_RESUME_MODULE_MEMORY_MODULE",
+            shared::abi::WPK_FORK_RESUME_MODULE_MEMORY_MODULE,
+        ),
+        (
+            "WPK_FORK_RESUME_MODULE_MEMORY_NAME",
+            shared::abi::WPK_FORK_RESUME_MODULE_MEMORY_NAME,
+        ),
+        (
+            "WPK_FORK_RESUME_MODULE_IMPORT_READ",
+            shared::abi::WPK_FORK_RESUME_MODULE_IMPORT_READ,
+        ),
+        (
+            "WPK_FORK_RESUME_MODULE_EXPORT_VERSION",
+            shared::abi::WPK_FORK_RESUME_MODULE_EXPORT_VERSION,
+        ),
+        (
+            "WPK_FORK_RESUME_MODULE_EXPORT_SECTIONS",
+            shared::abi::WPK_FORK_RESUME_MODULE_EXPORT_SECTIONS,
+        ),
+        (
+            "WPK_FORK_RESUME_MODULE_EXPORT_LOAD",
+            shared::abi::WPK_FORK_RESUME_MODULE_EXPORT_LOAD,
+        ),
+        (
+            "WPK_FORK_RESUME_MODULE_EXPORT_STACK",
+            shared::abi::WPK_FORK_RESUME_MODULE_EXPORT_STACK,
+        ),
+        (
+            "WPK_FORK_RESUME_MODULE_EXPORT_SITES",
+            shared::abi::WPK_FORK_RESUME_MODULE_EXPORT_SITES,
+        ),
+        (
+            "WPK_FORK_RESUME_MODULE_EXPORT_GENERATE",
+            shared::abi::WPK_FORK_RESUME_MODULE_EXPORT_GENERATE,
+        ),
+        (
+            "WPK_FORK_RESUME_MODULE_EXPORT_OUTPUT",
+            shared::abi::WPK_FORK_RESUME_MODULE_EXPORT_OUTPUT,
+        ),
+        (
+            "WPK_FORK_RESUME_MODULE_EXPORT_ERROR",
+            shared::abi::WPK_FORK_RESUME_MODULE_EXPORT_ERROR,
+        ),
+        (
+            "WPK_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH",
+            shared::abi::WPK_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH,
+        ),
     ] {
         out.push_str(&format!("export const {name} = {value:?} as const;\n"));
+    }
+    for (name, value) in [
+        (
+            "WPK_FORK_RESUME_MODULE_VERSION",
+            u64::from(shared::abi::WPK_FORK_RESUME_MODULE_VERSION),
+        ),
+        (
+            "WPK_FORK_RESUME_MODULE_INITIAL_PAGES",
+            shared::abi::WPK_FORK_RESUME_MODULE_INITIAL_PAGES,
+        ),
+        (
+            "WPK_FORK_RESUME_MODULE_MAX_PAGES",
+            shared::abi::WPK_FORK_RESUME_MODULE_MAX_PAGES,
+        ),
+        (
+            "WPK_FORK_RESUME_MAP_VERSION",
+            u64::from(shared::abi::WPK_FORK_RESUME_MAP_VERSION),
+        ),
+        (
+            "WPK_FORK_RESUME_HEADER_VERSION",
+            u64::from(shared::abi::WPK_FORK_RESUME_HEADER_VERSION),
+        ),
+        (
+            "WPK_FORK_RESUME_HEADER_MAX_PAYLOAD_OFFSET",
+            shared::abi::WPK_FORK_RESUME_HEADER_MAX_PAYLOAD_OFFSET as u64,
+        ),
+        (
+            "WPK_FORK_RESUME_HEADER_SIZE",
+            shared::abi::WPK_FORK_RESUME_HEADER_SIZE as u64,
+        ),
+        (
+            "WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET",
+            u64::from(shared::abi::WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET),
+        ),
+        (
+            "WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET_64",
+            u64::from(shared::abi::WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET_64),
+        ),
+        (
+            "WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET",
+            u64::from(shared::abi::WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET),
+        ),
+    ] {
+        out.push_str(&format!("export const {name} = {value} as const;\n"));
     }
     out.push_str(&format!(
         "export const WPK_FORK_IMPORTED_GLOBALS_MAGIC = {:?} as const;\n",

@@ -38,7 +38,11 @@ import {
   DEFAULT_MAX_PAGES,
   WASM_PAGE_SIZE,
 } from "./constants";
-import { MAX_KERNEL_IO_BUDGET_BYTES, MAX_REPORTABLE_TRANSFER_BYTES } from "./generated/abi";
+import {
+  MAX_KERNEL_IO_BUDGET_BYTES,
+  MAX_REPORTABLE_TRANSFER_BYTES,
+  WPK_FORK_RESUME_MODULE_MAX_PAGES,
+} from "./generated/abi";
 import { GPU_EXECUTOR_MAX_PAGES } from "./kgpu/protocol";
 import { isJavaScriptCoreUserAgent } from "./user-agent";
 
@@ -51,6 +55,14 @@ import { isJavaScriptCoreUserAgent } from "./user-agent";
  * runs at most one GPU worker, started only when a guest first renders.
  */
 export const GPU_EXECUTOR_RESERVATION_BYTES = GPU_EXECUTOR_MAX_PAGES * 65536;
+
+// The fork-resume generator's ceiling (`forkResumeGeneratorMaxPages`) is
+// defined beside the generator, whose Worker cannot load this module's
+// imports, and budgeted here.
+export {
+  FORK_RESUME_GENERATOR_BASE_BYTES,
+  forkResumeGeneratorMaxPages,
+} from "./fork-resume-budget.ts";
 
 export interface RuntimeMemoryProfile {
   /** Stable identifier, surfaced in diagnostics so the choice is visible. */
@@ -194,14 +206,18 @@ export function runtimeMemoryProfileById(
 }
 
 /** Total address space one machine declares under `profile`, in bytes,
- * with `gpuWorkers` (0 or 1) kgpu GPU workers running and `memoryGroupBytes`
- * of memory-group budget in groups that have launched a program. The
- * machine's ceiling for that last term is `profile.memoryGroupTotalBytes`. */
+ * with `gpuWorkers` (0 or 1) kgpu GPU workers running, `memoryGroupBytes`
+ * of memory-group budget in groups that have launched a program, and
+ * `forkResumeGeneratorPages`, the ceiling of the kernel's one fork-resume
+ * generator (`forkResumeGeneratorMaxPages` of the maps it holds). The
+ * machine's ceiling for the memory-group term is
+ * `profile.memoryGroupTotalBytes`. */
 export function declaredMachineReservationBytes(
   profile: RuntimeMemoryProfile,
   liveProcesses: number,
   gpuWorkers = 0,
   memoryGroupBytes = 0,
+  forkResumeGeneratorPages = 0,
 ): number {
   if (!Number.isSafeInteger(liveProcesses) || liveProcesses < 0) {
     throw new Error(`invalid live process count: ${liveProcesses}`);
@@ -213,11 +229,16 @@ export function declaredMachineReservationBytes(
       || memoryGroupBytes > profile.memoryGroupTotalBytes) {
     throw new Error(`invalid memory-group reservation: ${memoryGroupBytes}`);
   }
+  if (!Number.isSafeInteger(forkResumeGeneratorPages) || forkResumeGeneratorPages < 0
+      || forkResumeGeneratorPages > WPK_FORK_RESUME_MODULE_MAX_PAGES) {
+    throw new Error(`invalid fork-resume generator reservation: ${forkResumeGeneratorPages}`);
+  }
   return (
     profile.kernelMaxPages * WASM_PAGE_SIZE +
     liveProcesses * profile.processMaxPages * WASM_PAGE_SIZE +
     gpuWorkers * GPU_EXECUTOR_RESERVATION_BYTES +
-    memoryGroupBytes
+    memoryGroupBytes +
+    forkResumeGeneratorPages * WASM_PAGE_SIZE
   );
 }
 

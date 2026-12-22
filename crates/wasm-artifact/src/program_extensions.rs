@@ -9,6 +9,7 @@ use wasm_posix_program_abi::program_extensions::{
     loader_v1 as loader, loader_v2 as loader2, psync_v1 as psync, stack_fault_v1 as stack_fault,
     fork_tables_v1 as fork_tables, memgroup_v1 as memgroup, syscall_submit_v1 as syscall_submit,
     syscall_submit_v2 as syscall_submit2,
+    fork_resume_v1 as fork_resume,
     ABI56_LOADER_IMPORTS,
     RESERVED_MODULE_PREFIX,
 };
@@ -31,6 +32,7 @@ pub const IMPLEMENTED: &[&str] = &[
     stack_fault::MODULE,
     clock::MODULE,
     fork_tables::MODULE,
+    fork_resume::MODULE,
     memgroup::MODULE,
     syscall_submit::MODULE,
     syscall_submit2::MODULE,
@@ -97,6 +99,137 @@ fn describe_fork_tables_failures(facts: &ArtifactFacts, failures: &mut Vec<Strin
     }
 }
 
+/// Whether an artifact's saved fork frames are resumed by generated code
+/// (`kandelo.fork-resume.v1`) rather than by replay code in the program.
+pub fn declares_fork_resume(facts: &ArtifactFacts) -> bool {
+    facts
+        .import_descriptors
+        .iter()
+        .any(|import| import.module == fork_resume::MODULE)
+}
+
+/// Whether any fork capability section claims on-demand resume.
+fn claims_on_demand_resume(facts: &ArtifactFacts) -> bool {
+    facts.fork_capabilities.iter().any(|section| {
+        section.get(1).is_some_and(|flags| {
+            flags & wasm_posix_program_abi::abi::WPK_FORK_CAP_ON_DEMAND_RESUME != 0
+        })
+    })
+}
+
+/// The replay imports an on-demand program does not import: the `env`
+/// frame imports, whose frames the program reads back itself, and the
+/// fork-tables resume peek, which selects replay's resume thunks.
+const REPLAY_FRAME_IMPORTS: &[(&str, &str)] = &[
+    (
+        "env",
+        wasm_posix_program_abi::abi::WPK_FORK_FRAME_IMPORT_RESERVE,
+    ),
+    (
+        "env",
+        wasm_posix_program_abi::abi::WPK_FORK_FRAME_IMPORT_COMMIT,
+    ),
+    (
+        "env",
+        wasm_posix_program_abi::abi::WPK_FORK_FRAME_IMPORT_NEXT,
+    ),
+    (
+        "env",
+        wasm_posix_program_abi::abi::WPK_FORK_FRAME_IMPORT_PEEK,
+    ),
+    (fork_tables::MODULE, fork_tables::RESUME_PEEK),
+];
+
+fn describe_fork_resume_failures(facts: &ArtifactFacts, failures: &mut Vec<String>) {
+    use wasm_posix_program_abi::abi;
+    if let Some((module, name)) = REPLAY_FRAME_IMPORTS.iter().find(|(module, name)| {
+        facts
+            .import_descriptors
+            .iter()
+            .any(|import| import.module == *module && import.name == *name)
+    }) {
+        failures.push(format!(
+            "artifact mixes the replay import {module}.{name} with {}",
+            fork_resume::MODULE
+        ));
+    }
+    if !claims_on_demand_resume(facts) {
+        failures.push(format!(
+            "{} requires the {} capability bit 0x{:02x}",
+            fork_resume::MODULE,
+            abi::WPK_FORK_CAPABILITIES_SECTION,
+            abi::WPK_FORK_CAP_ON_DEMAND_RESUME
+        ));
+    }
+    for section in [
+        abi::WPK_FORK_RESUME_HEADER_SECTION,
+        abi::WPK_FORK_RESUME_MAP_SECTION,
+    ] {
+        let found = facts
+            .custom_section_names
+            .iter()
+            .filter(|name| *name == section)
+            .count();
+        if found != 1 {
+            failures.push(format!(
+                "{} requires exactly one {section} section, found {found}",
+                fork_resume::MODULE,
+            ));
+        }
+    }
+    let funcref_table = |name: &str, minimum: u64| {
+        let exported = facts
+            .exports
+            .get(name)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        match exported {
+            [entry] if entry.kind == wasmparser::ExternalKind::Table => {
+                facts.tables.get(entry.index as usize).is_some_and(|table| {
+                    table.element == ValueType::FuncRef
+                        && !table.table64
+                        && table.minimum >= minimum
+                })
+            }
+            _ => false,
+        }
+    };
+    if !funcref_table(abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT, 0) {
+        failures.push(format!(
+            "{} requires one exported 32-bit funcref table {}",
+            fork_resume::MODULE,
+            abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT
+        ));
+    }
+    // The host keeps room for an in-place resume in every on-demand capture,
+    // so every on-demand program must handle one: import the function and
+    // export the table whose slot 0 receives the entry.
+    if !facts
+        .import_descriptors
+        .iter()
+        .any(|import| import.module == fork_resume::MODULE && import.name == fork_resume::RESUME_IN_PLACE)
+    {
+        failures.push(format!(
+            "{} requires the import {}",
+            fork_resume::MODULE,
+            fork_resume::RESUME_IN_PLACE
+        ));
+    }
+    if !funcref_table(fork_resume::IN_PLACE_TABLE, 1) {
+        failures.push(format!(
+            "{} requires one exported 32-bit funcref table {} of at least one slot",
+            fork_resume::MODULE,
+            fork_resume::IN_PLACE_TABLE
+        ));
+    }
+    if !matches!(facts.memory_pointer_widths.as_slice(), [4] | [8]) {
+        failures.push(format!(
+            "{} requires one 32- or 64-bit process memory",
+            fork_resume::MODULE
+        ));
+    }
+}
+
 /// Read the psync declaration from an executable that already passed
 /// artifact policy. Only the import section is needed at exec commit.
 pub fn declares_psync(bytes: &[u8]) -> bool {
@@ -138,6 +271,16 @@ pub fn describe_failures(facts: &ArtifactFacts, supported: &[&str]) -> Vec<Strin
     if declares_fork_tables(facts) && supported.contains(&fork_tables::MODULE) {
         describe_fork_tables_failures(facts, &mut failures);
     }
+    if declares_fork_resume(facts) {
+        if supported.contains(&fork_resume::MODULE) {
+            describe_fork_resume_failures(facts, &mut failures);
+        }
+    } else if claims_on_demand_resume(facts) {
+        failures.push(format!(
+            "on-demand fork resume capability requires importing {}",
+            fork_resume::MODULE
+        ));
+    }
 
     for import in &facts.import_descriptors {
         if !import.module.starts_with(RESERVED_MODULE_PREFIX)
@@ -170,9 +313,17 @@ pub fn describe_failures(facts: &ArtifactFacts, supported: &[&str]) -> Vec<Strin
             }
             continue;
         }
-        if import.module == fork_tables::MODULE && supported.contains(&fork_tables::MODULE) {
+        type Signature = fn(&str) -> Option<(&'static [u8], &'static [u8])>;
+        let typed: Option<Signature> = if import.module == fork_tables::MODULE {
+            Some(fork_tables::function)
+        } else if import.module == fork_resume::MODULE {
+            Some(fork_resume::function)
+        } else {
+            None
+        };
+        if let Some(function) = typed.filter(|_| supported.contains(&import.module.as_str())) {
             let identity = format!("{}.{}", import.module, import.name);
-            let Some((params, results)) = fork_tables::function(&import.name)
+            let Some((params, results)) = function(&import.name)
                 .filter(|_| import.kind == DescriptorKind::Function)
             else {
                 failures.push(format!("unsupported import in program extension {identity}"));
@@ -181,10 +332,21 @@ pub fn describe_failures(facts: &ArtifactFacts, supported: &[&str]) -> Vec<Strin
             let matches: Vec<_> = facts.function_import_entries.iter()
                 .filter(|entry| entry.module == import.module && entry.name == import.name)
                 .collect();
+            // `kandelo.fork-resume.v1` pointers take the process memory's
+            // pointer type; a module with no single memory has none.
+            let pointer = match facts.memory_pointer_widths.as_slice() {
+                [width] => fork_resume::pointer_type(u32::from(*width)),
+                _ => None,
+            };
             let exact = |actual: &[crate::facts::BinaryValueType], expected: &[u8]| {
                 actual.len() == expected.len()
                     && actual.iter().zip(expected).all(|(actual, expected)| {
-                        actual.code == *expected && actual.heap_type.is_none() && !actual.shared
+                        let expected = if *expected == fork_resume::POINTER {
+                            pointer
+                        } else {
+                            Some(*expected)
+                        };
+                        Some(actual.code) == expected && actual.heap_type.is_none() && !actual.shared
                     })
             };
             if matches.len() != 1
@@ -391,5 +553,138 @@ mod tests {
                 "{module}.{name}"
             );
         }
+    }
+
+    #[test]
+    fn fork_resume_extension_declares_on_demand_programs() {
+        use wasm_posix_program_abi::abi;
+        let module = fork_resume::MODULE;
+        let imports = format!(
+            r#"(import "{module}" "{}" (func (param i32) (result i32)))
+               (import "{module}" "{}" (func (param i32)))
+               (import "{module}" "{}" (func))"#,
+            fork_resume::FRAME_RESERVE,
+            fork_resume::FRAME_COMMIT,
+            fork_resume::RESUME_IN_PLACE,
+        );
+        let capability = |flags: u8| {
+            format!(
+                r#"(@custom "{}" "\{:02x}\{flags:02x}")"#,
+                abi::WPK_FORK_CAPABILITIES_SECTION,
+                abi::WPK_FORK_CAPABILITIES_VERSION,
+            )
+        };
+        let on_demand = abi::WPK_FORK_CAP_REQUIRED_FLAGS | abi::WPK_FORK_CAP_ON_DEMAND_RESUME;
+        let resume_header = format!(
+            r#"(@custom "{}" "\00")"#,
+            abi::WPK_FORK_RESUME_HEADER_SECTION
+        );
+        let map_only = format!(
+            r#"(@custom "{}" "\02\00")"#,
+            abi::WPK_FORK_RESUME_MAP_SECTION
+        );
+        // Admission counts the sections; the generator reads them.
+        let map = format!("{resume_header} {map_only}");
+        let functions = format!(
+            r#"(table (export "{}") 1 funcref) (table (export "{}") 1 funcref)"#,
+            abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT,
+            fork_resume::IN_PLACE_TABLE
+        );
+        let resume_functions_only = format!(
+            r#"(table (export "{}") 1 funcref)"#,
+            abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT
+        );
+        let without_in_place = format!(
+            r#"(import "{module}" "{}" (func (param i32) (result i32)))
+               (import "{module}" "{}" (func (param i32)))"#,
+            fork_resume::FRAME_RESERVE,
+            fork_resume::FRAME_COMMIT,
+        );
+        let accepted = format!("{imports} {functions} {} {map}", capability(on_demand));
+        assert!(
+            fork_tables_module(&accepted).is_empty(),
+            "{:?}",
+            fork_tables_module(&accepted)
+        );
+        let bytes = wat::parse_str(format!("(module {accepted} (memory 1))")).unwrap();
+        let facts = read_artifact_facts(&bytes).unwrap();
+        assert!(declares_fork_resume(&facts));
+        // A host without the extension refuses the program before it runs.
+        assert!(!describe_failures(&facts, &[]).is_empty());
+
+        let replay = format!(
+            r#"(import "env" "{}" (func (param i32) (result i32)))"#,
+            abi::WPK_FORK_FRAME_IMPORT_NEXT
+        );
+        let peek = format!(
+            r#"(import "{}" "{}" (func (param i32) (result i32)))"#,
+            fork_tables::MODULE,
+            fork_tables::RESUME_PEEK
+        );
+        for refused in [
+            // The capability bit without the declaration, and the reverse.
+            format!("{functions} {} {map}", capability(on_demand)),
+            format!(
+                "{imports} {functions} {} {map}",
+                capability(abi::WPK_FORK_CAP_REQUIRED_FLAGS)
+            ),
+            // No resume map or header, two of either, or no function table.
+            format!("{imports} {functions} {}", capability(on_demand)),
+            format!("{imports} {functions} {} {map_only}", capability(on_demand)),
+            format!("{imports} {functions} {} {resume_header}", capability(on_demand)),
+            format!(
+                "{imports} {functions} {} {map} {map_only}",
+                capability(on_demand)
+            ),
+            format!(
+                "{imports} {functions} {} {map} {resume_header}",
+                capability(on_demand)
+            ),
+            format!("{imports} {} {map}", capability(on_demand)),
+            // No in-place resume import, or no table for its entry.
+            format!("{without_in_place} {functions} {} {map}", capability(on_demand)),
+            format!("{imports} {resume_functions_only} {} {map}", capability(on_demand)),
+            // Mixed with replay.
+            format!(
+                "{imports} {replay} {functions} {} {map}",
+                capability(on_demand)
+            ),
+            format!(
+                "{imports} {peek} {functions} {} {map}",
+                capability(on_demand)
+            ),
+            // Unknown names and signatures.
+            format!(
+                r#"(import "{module}" "__kandelo_fork_unknown_v1" (func)) {functions} {} {map}"#,
+                capability(on_demand)
+            ),
+            format!(
+                r#"(import "{module}" "{}" (func (param i64) (result i64))) {functions} {} {map}"#,
+                fork_resume::FRAME_RESERVE,
+                capability(on_demand)
+            ),
+        ] {
+            assert!(!fork_tables_module(&refused).is_empty(), "{refused}");
+        }
+        // Pointers take the process memory's type: i64 with 64-bit memory,
+        // where the 32-bit signatures are refused.
+        let wide_imports = format!(
+            r#"(import "{module}" "{}" (func (param i64) (result i64)))
+               (import "{module}" "{}" (func (param i64)))
+               (import "{module}" "{}" (func))"#,
+            fork_resume::FRAME_RESERVE,
+            fork_resume::FRAME_COMMIT,
+            fork_resume::RESUME_IN_PLACE,
+        );
+        let wide = |imports: &str| {
+            let bytes = wat::parse_str(format!(
+                "(module {imports} {functions} {} {map} (memory i64 1))",
+                capability(on_demand)
+            ))
+            .unwrap();
+            describe_failures(&read_artifact_facts(&bytes).unwrap(), IMPLEMENTED)
+        };
+        assert!(wide(&wide_imports).is_empty(), "{:?}", wide(&wide_imports));
+        assert!(!wide(&imports).is_empty());
     }
 }

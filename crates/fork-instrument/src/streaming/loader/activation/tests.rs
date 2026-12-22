@@ -36,6 +36,7 @@ fn generated_driver_is_small_scalar_only_and_bound_to_its_original_import_layout
         first_function: runtime.imports_plan().helper_function_base() + 9,
         table_guard: None,
         shared_codecs: true,
+        on_demand: false,
     };
     let generated = source::input(&loader, 512).unwrap();
     let private = crate::streaming::scan(&generated).unwrap();

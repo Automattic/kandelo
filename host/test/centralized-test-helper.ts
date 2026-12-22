@@ -49,6 +49,7 @@ import type { CentralizedWorkerInitMessage, CentralizedThreadInitMessage, Worker
 import type { MachineUsage, PlatformIO } from "../src/types";
 import type { MemoryGroupLaunch, MemoryGroupMachineOptions } from "../src/memory-group-launch";
 import { nodeKgpuConfig } from "../src/kgpu-node";
+import { createNodeForkResumeServiceWorker } from "../src/fork-resume-service-node";
 import type { KgpuHostStatus } from "../src/kgpu/kgpu-host";
 import type { DirectSyscallCount } from "../src/kernel-protocol-shared";
 import type { SyscallTraceEvent } from "../src/kernel-worker";
@@ -689,6 +690,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
       // device is down and the kernel worker's down-mode timer completes
       // flips (Task 8a). The worker-thread path can run them grouped.
       kgpu: nodeKgpuConfig(undefined),
+      forkResumeServiceWorker: createNodeForkResumeServiceWorker,
     },
     io,
     {
@@ -737,6 +739,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
         const childInitData: CentralizedWorkerInitMessage = {
           type: "centralized_init",
           syscallSubmit: kernelWorker.syscallSubmitModules(),
+          forkResumeStatus: kernelWorker.forkResumeStatus(),
           pid: childPid,
           programBytes: program.programBytes,
           programModule: program.programModule,
@@ -789,6 +792,8 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
             finalizeSpawnWorkerError(message.message);
           } else if (message.type === "fork_host_import") {
             childForkHostImports.dispatch(message.wake);
+          } else if (message.type === "fork_resume_connect") {
+            kernelWorker.connectForkResume(message);
           }
         });
         return 0;
@@ -882,6 +887,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
         const childInitData: CentralizedWorkerInitMessage = {
           type: "centralized_init",
           syscallSubmit: kernelWorker.syscallSubmitModules(),
+          forkResumeStatus: kernelWorker.forkResumeStatus(),
           pid: childPid,
           programBytes: parentProgram,
           memory: childMemory,
@@ -950,6 +956,8 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
             finalizeChildWorkerError(m.message);
           } else if (m.type === "fork_host_import") {
             childForkHostImports.dispatch(m.wake);
+          } else if (m.type === "fork_resume_connect") {
+            kernelWorker.connectForkResume(m);
           }
         });
         observeForkReplayWorker(
@@ -1112,6 +1120,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
               const initData: CentralizedWorkerInitMessage = {
                 type: "centralized_init",
                 syscallSubmit: kernelWorker.syscallSubmitModules(),
+                forkResumeStatus: kernelWorker.forkResumeStatus(),
                 pid: execPid,
                 programBytes: newProgramBytes,
                 programModule: newProgramModule,
@@ -1135,6 +1144,8 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
                 const m = msg as WorkerToHostMessage;
                 if (m.type === "fork_host_import") {
                   replacementForkHostImports?.dispatch(m.wake);
+                } else if (m.type === "fork_resume_connect") {
+                  kernelWorker.connectForkResume(m);
                 }
               });
               kernelWorker.finishProcessExecHandoff(execPid);
@@ -1220,6 +1231,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
         const threadInitData: CentralizedThreadInitMessage = {
           type: "centralized_thread_init",
           syscallSubmit: kernelWorker.syscallSubmitModules(),
+          forkResumeStatus: kernelWorker.forkResumeStatus(),
           pid: clonePid,
           tid,
           programBytes: processProgramBytes.get(clonePid) ?? programBytes,
@@ -1255,6 +1267,8 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
             threadWorker.terminate().catch(() => {});
           } else if (m.type === "fork_host_import") {
             threadForkHostImports.dispatch(m.wake);
+          } else if (m.type === "fork_resume_connect") {
+            kernelWorker.connectForkResume(m);
           }
         });
         threadWorker.on("error", () => {
@@ -1418,6 +1432,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
   const initData: CentralizedWorkerInitMessage = {
     type: "centralized_init",
     syscallSubmit: kernelWorker.syscallSubmitModules(),
+    forkResumeStatus: kernelWorker.forkResumeStatus(),
     pid,
     programBytes,
     memory,
@@ -1473,6 +1488,8 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
       rejectExit(new Error(m.message));
     } else if (m.type === "fork_host_import") {
       mainForkHostImports.dispatch(m.wake);
+    } else if (m.type === "fork_resume_connect") {
+      kernelWorker.connectForkResume(m);
     }
   });
 

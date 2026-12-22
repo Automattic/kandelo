@@ -1354,7 +1354,16 @@ _wasm_has_fork_capability_flag() {
     [ "${capability_hex:0:2}" = "01" ] || return 3
     flags_hex="${capability_hex:2:2}"
     flags=$((16#$flags_hex))
-    [ $((flags & ~7)) -eq 0 ] || return 3
+    # Bit 8 is on-demand resume, which lies outside the known mask and is
+    # valid only beside a `kandelo.fork-resume.v1` declaration. The module
+    # name in the bytes is a necessary condition only: package admission
+    # checks the declaration and the bit agree structurally
+    # (crates/wasm-artifact/src/program_extensions.rs).
+    local known=7
+    if [ $((flags & 8)) -ne 0 ] && LC_ALL=C grep -a -q 'kandelo\.fork-resume\.v1' "$path"; then
+        known=15
+    fi
+    [ $((flags & ~known)) -eq 0 ] || return 3
     [ $((flags & required_flag)) -eq "$required_flag" ]
 }
 

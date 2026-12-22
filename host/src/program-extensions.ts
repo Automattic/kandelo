@@ -37,6 +37,10 @@ import {
   MEMORY_GROUP_GROWTH_IMPORT,
   FORK_TABLES_FUNCTIONS,
   FORK_TABLES_MODULE,
+  FORK_TABLES_RESUME_PEEK,
+  FORK_RESUME_FUNCTIONS,
+  FORK_RESUME_POINTER,
+  FORK_RESUME_MODULE,
 } from "./generated/program-extensions";
 
 interface Import { readonly module: string; readonly name: string; readonly kind: string }
@@ -64,16 +68,38 @@ const EXTENSION_IMPORTS: ReadonlyMap<string, string> = new Map([
   [SYSCALL_SUBMIT_MODULE, SYSCALL_SUBMIT_IMPORT],
   [SYSCALL_SUBMIT2_MODULE, SYSCALL_SUBMIT2_IMPORT],
 ]);
-const FORK_TABLES_SIGNATURES: ReadonlyMap<string, (typeof FORK_TABLES_FUNCTIONS)[number]> =
+type TypedExtensionFunction = {
+  readonly name: string; readonly params: readonly number[]; readonly results: readonly number[];
+};
+const FORK_TABLES_SIGNATURES: ReadonlyMap<string, TypedExtensionFunction> =
   new Map(FORK_TABLES_FUNCTIONS.map((entry) => [entry.name, entry]));
+const FORK_RESUME_SIGNATURES: ReadonlyMap<string, TypedExtensionFunction> =
+  new Map(FORK_RESUME_FUNCTIONS.map((entry) => [entry.name, entry]));
+/** Extension modules whose functions each have their own fixed signature. */
+const TYPED_EXTENSIONS: ReadonlyMap<string, ReadonlyMap<string, TypedExtensionFunction>> = new Map([
+  [FORK_TABLES_MODULE, FORK_TABLES_SIGNATURES],
+  [FORK_RESUME_MODULE, FORK_RESUME_SIGNATURES],
+]);
+/**
+ * The replay imports a `kandelo.fork-resume.v1` program does not import: its
+ * frames are resumed by generated code, never read back by the program.
+ */
+const REPLAY_FRAME_IMPORTS: readonly (readonly [string, string])[] = [
+  ["env", "__wpk_fork_frame_reserve"],
+  ["env", "__wpk_fork_frame_commit"],
+  ["env", "__wpk_fork_frame_next"],
+  ["env", "__wpk_fork_frame_peek"],
+  [FORK_TABLES_MODULE, FORK_TABLES_RESUME_PEEK],
+];
 /** The ABI-56 `env` imports that `kandelo.fork-tables.v1` replaces. */
 const ABI56_FORK_TABLE_IMPORTS: ReadonlySet<string> = new Set([
   "__wpk_fork_resume_table", "__wpk_fork_resume_peek", "__wpk_fork_ref_gc_transit",
 ]);
 const EXTENSION_IMPORT_NAMES: ReadonlySet<string> = new Set([
   ...EXTENSION_IMPORTS.values(), MEMORY_GROUP_GROWTH_IMPORT, ...FORK_TABLES_SIGNATURES.keys(),
+  ...FORK_RESUME_SIGNATURES.keys(),
 ]);
-const implemented = new Set<string>([...EXTENSION_IMPORTS.keys(), FORK_TABLES_MODULE]);
+const implemented = new Set<string>([...EXTENSION_IMPORTS.keys(), FORK_TABLES_MODULE, FORK_RESUME_MODULE]);
 
 /** Nullable abstract `any`, in either binary spelling. */
 function isAnyref(type: ValueType | undefined, code: number | undefined): boolean {
@@ -81,16 +107,24 @@ function isAnyref(type: ValueType | undefined, code: number | undefined): boolea
   return !type.shared && (type.code === 0x6e || (type.code === 0x63 && type.heapType === -0x12));
 }
 
-function matchesForkTablesSignature(
+/**
+ * Whether `actual` is `expected`'s signature. `FORK_RESUME_POINTER` stands
+ * for the process memory's pointer type, which `pointer` gives (undefined
+ * when the process has no single 32- or 64-bit memory).
+ */
+function matchesTypedSignature(
   actual: FunctionImport["signature"],
-  expected: (typeof FORK_TABLES_FUNCTIONS)[number],
+  expected: TypedExtensionFunction,
+  pointer: number | undefined,
 ): boolean {
   const same = (
     codes: readonly number[],
     types: readonly ValueType[] | undefined,
     wanted: readonly number[],
   ) => codes.length === wanted.length && wanted.every((code, index) =>
-    code === 0x6e ? isAnyref(types?.[index], codes[index]) : codes[index] === code);
+    code === 0x6e
+      ? isAnyref(types?.[index], codes[index])
+      : codes[index] === (code === FORK_RESUME_POINTER ? pointer : code));
   return same(actual.params, actual.paramTypes, expected.params)
     && same(actual.results, actual.resultTypes, expected.results);
 }
@@ -162,16 +196,31 @@ export function describeProgramExtensionFailures(
     failures.push(`artifact mixes ABI-56 fork table imports with ${FORK_TABLES_MODULE}`);
   }
 
+  if (supported.has(FORK_RESUME_MODULE) && imports.some((entry) => entry.module === FORK_RESUME_MODULE)) {
+    const replay = REPLAY_FRAME_IMPORTS.find(([module, name]) =>
+      imports.some((entry) => entry.module === module && entry.name === name));
+    if (replay) {
+      failures.push(`artifact mixes the replay import ${replay[0]}.${replay[1]} with ${FORK_RESUME_MODULE}`);
+    }
+    if (memoryPointerWidths.length !== 1 || (memoryPointerWidths[0] !== 4 && memoryPointerWidths[0] !== 8)) {
+      failures.push(`${FORK_RESUME_MODULE} requires one 32- or 64-bit process memory`);
+    }
+  }
+  const pointer = memoryPointerWidths.length === 1
+    ? ({ 4: 0x7f, 8: 0x7e } as Record<number, number>)[memoryPointerWidths[0]!]
+    : undefined;
+
   for (const entry of imports) {
-    if (entry.module === FORK_TABLES_MODULE && supported.has(FORK_TABLES_MODULE)) {
+    const typed = TYPED_EXTENSIONS.get(entry.module);
+    if (typed !== undefined && supported.has(entry.module)) {
       const identity = `${entry.module}.${entry.name}`;
-      const expected = FORK_TABLES_SIGNATURES.get(entry.name);
+      const expected = typed.get(entry.name);
       if (expected === undefined || entry.kind !== "function") {
         failures.push(`unsupported import in program extension ${identity} (${entry.kind})`);
         continue;
       }
       const matches = functions.filter(candidate => candidate.module === entry.module && candidate.name === entry.name);
-      if (matches.length !== 1 || !matchesForkTablesSignature(matches[0]!.signature, expected)) {
+      if (matches.length !== 1 || !matchesTypedSignature(matches[0]!.signature, expected, pointer)) {
         failures.push(`${identity} has an incompatible function signature`);
       }
       continue;

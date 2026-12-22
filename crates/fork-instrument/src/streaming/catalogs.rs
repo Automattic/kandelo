@@ -78,7 +78,7 @@ impl NativeResumeCatalog {
         &self.descriptor
     }
 }
-fn function_table(
+pub(super) fn function_table(
     module: &mut ModuleDeclarationBuilder<'_, '_>,
     name: &str,
     functions: Vec<u32>,

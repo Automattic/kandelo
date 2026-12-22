@@ -109,6 +109,9 @@ pub(super) fn plan<'a>(
         plan.catches.bind_types(&mut support)?;
         plan.legacy.bind_types(&mut support)?;
         support.result_block(&plan.results)?;
+        if options.on_demand {
+            support.nullary_type(&plan.results)?;
+        }
         for call in &plan.continuation.calls {
             let (target, source_type) = target(scan, runtime, call.kind)?;
             let (params, results) =
@@ -122,14 +125,18 @@ pub(super) fn plan<'a>(
             body.type_index,
             limits.metadata_bytes,
         )?;
-        let resume = support.resume_thunk_with_references(
-            runtime.function_index(function)?,
-            &params,
-            &plan.results,
-            &plan.continuation.frame,
-            &plan.continuation.references,
-            &kinds,
-        )?;
+        let resume = if options.on_demand {
+            None
+        } else {
+            Some(support.resume_thunk_with_references(
+                runtime.function_index(function)?,
+                &params,
+                &plan.results,
+                &plan.continuation.frame,
+                &plan.continuation.references,
+                &kinds,
+            )?)
+        };
         entries.insert(
             function,
             NativeActivationEntry {

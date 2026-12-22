@@ -13,6 +13,7 @@ host/test/audio-activity-latch.test.ts	source-only
 host/test/audio-integration.test.ts	prepared-product
 host/test/audio-mix.test.ts	prepared-product
 host/test/audio-signal-interruption.test.ts	prepared-product
+host/test/bash-fork-resume.test.ts	prepared-product
 host/test/benchmark-image-read.test.ts	source-only
 host/test/binary-resolver.test.ts	prepared-product
 host/test/blocked-syscall-signal-death.test.ts	prepared-product
@@ -166,6 +167,8 @@ host/test/fork-memory-clone-guest.test.ts	prepared-product
 host/test/fork-module-state.test.ts	source-only
 host/test/fork-native-file-pipeline.test.ts	source-only
 host/test/fork-native-process.test.ts	prepared-product
+host/test/fork-on-demand-resume.test.ts	prepared-product
+host/test/fork-on-demand-side-module.test.ts	prepared-product
 host/test/fork-process-continuation.test.ts	source-only
 host/test/fork-reference-broker.test.ts	source-only
 host/test/fork-reference-recipes.test.ts	source-only
@@ -175,6 +178,9 @@ host/test/fork-replay-events.test.ts	source-only
 host/test/fork-replay-gate.test.ts	source-only
 host/test/fork-replay-host-parity.test.ts	source-only
 host/test/fork-resume-catalog.test.ts	source-only
+host/test/fork-resume-code.test.ts	source-only
+host/test/fork-resume-extension.test.ts	source-only
+host/test/fork-resume-service.test.ts	prepared-product
 host/test/fork-save-buffer-overrun.test.ts	source-only
 host/test/fork-side-module-contract.test.ts	source-only
 host/test/fork-static-root-catalog.test.ts	source-only
@@ -499,6 +505,7 @@ host/test/pthread.test.ts	prepared-product
 host/test/pty-ownership.test.ts	prepared-product
 host/test/pty-readiness.test.ts	prepared-product
 host/test/putenv.test.ts	prepared-product
+host/test/python-fork-resume.test.ts	prepared-product
 host/test/qt-gui-smoke.test.ts	prepared-product
 host/test/qt-qml-smoke.test.ts	prepared-product
 host/test/qtgallery-smoke.test.ts	prepared-product

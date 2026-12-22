@@ -17,6 +17,9 @@ pub struct LoaderActivationOptions {
     pub first_function: u32,
     pub table_guard: Option<u32>,
     pub shared_codecs: bool,
+    /// Resume the driver through generated code (the resume map) instead of
+    /// a replay thunk, as on-demand source activations are.
+    pub on_demand: bool,
 }
 pub struct NativeLoaderActivation {
     pub entry: NativeActivationEntry,
@@ -82,12 +85,17 @@ impl NativeLegacyLoader {
             support.transport(calls::target(&mut mapping, call.kind)?, &[], &[])?;
         }
         support.result_block(&[ValType::I32])?;
-        let resume = support.resume_thunk(
-            driver,
-            &[ValType::I32],
-            &[ValType::I32],
-            &plan.continuation.frame,
-        )?;
+        let resume = if options.on_demand {
+            support.nullary_type(&[ValType::I32])?;
+            None
+        } else {
+            Some(support.resume_thunk(
+                driver,
+                &[ValType::I32],
+                &[ValType::I32],
+                &plan.continuation.frame,
+            )?)
+        };
         let support = support.freeze()?;
         let mut codecs = FrameCodecCatalog::new(
             environment,
@@ -143,7 +151,12 @@ impl NativeLoaderActivation {
     pub fn declarations(&self) -> &FrozenDeclarations {
         &self.declarations
     }
-    pub fn emit_driver(&self, loader: &NativeLegacyLoader, limit: usize) -> Result<Function> {
+    /// The driver's body, and its resume record when it resumes on demand.
+    pub fn emit_driver(
+        &self,
+        loader: &NativeLegacyLoader,
+        limit: usize,
+    ) -> Result<(Function, Option<ActivationResumeRecord>)> {
         ensure!(
             loader.source == self.source
                 && loader.imports == self.imports
@@ -187,7 +200,9 @@ impl NativeLoaderActivation {
         } else {
             None
         };
-        emit_native_activation(
+        let on_demand = self.options.on_demand;
+        let mut record = on_demand.then(DispatchRecord::default);
+        let function = emit_native_activation(
             &body,
             &plan,
             ActivationEmission {
@@ -197,6 +212,10 @@ impl NativeLoaderActivation {
                 result_block: self.support.lookup_block_type(&[], &[ValType::I32])?,
                 scalar_codecs,
                 boundary: None,
+                on_demand,
+                in_place_type: on_demand
+                    .then(|| self.support.lookup_nullary_type(&[ValType::I32]))
+                    .transpose()?,
             },
             &mut calls::Calls {
                 mapping,
@@ -207,7 +226,12 @@ impl NativeLoaderActivation {
                 metadata_bytes: self.limits.metadata_bytes,
                 work: self.limits.work,
             },
-        )
+            record.as_mut(),
+        )?;
+        let record = record
+            .map(|record| plan.resume_record(self.entry.ordinal, self.runtime, record))
+            .transpose()?;
+        Ok((function, record))
     }
     pub fn emit_helper(&self, ordinal: u32, limit: usize) -> Result<Function> {
         if ordinal < self.support.declarations().function_count() {

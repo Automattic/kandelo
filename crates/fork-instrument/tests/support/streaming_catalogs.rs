@@ -33,8 +33,8 @@ impl Components {
         let entries = activations
             .into_iter()
             .flat_map(NativeActivations::entries)
-            .map(|(_, entry)| (entry.ordinal, entry.resume))
-            .chain(generated.map(|entry| (entry.ordinal, entry.resume)));
+            .map(|(_, entry)| (entry.ordinal, entry.resume.unwrap()))
+            .chain(generated.map(|entry| (entry.ordinal, entry.resume.unwrap())));
         let resume = NativeResumeCatalog::declare(entries, module, 1 << 20).unwrap();
         Self { roots, resume }
     }

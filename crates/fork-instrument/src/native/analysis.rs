@@ -93,6 +93,7 @@ pub fn analyze<'a>(
         scan,
         reaching,
         combined,
+        on_demand: options.resume == crate::ResumeMode::OnDemand,
         boundaries: BTreeSet::new(),
         decision: Decision {
             participates,
@@ -105,7 +106,10 @@ pub fn analyze<'a>(
             dlopen_contract: None,
         },
     };
-    if participates && options.sinks && !side_module && options.entry_import == "kernel.kernel_fork"
+    if participates
+        && options.sinks
+        && !side_module
+        && options.entry_import == "kernel.kernel_fork"
     {
         if analysis.decision.entry_imports.len() == 1 {
             refine(&mut analysis, options, limits).with_context(|| {

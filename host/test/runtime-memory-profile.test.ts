@@ -4,6 +4,8 @@ import {
   clampProcessMaxPages,
   declaredMachineReservationBytes,
   DESKTOP_MEMORY_PROFILE,
+  FORK_RESUME_GENERATOR_BASE_BYTES,
+  forkResumeGeneratorMaxPages,
   GPU_EXECUTOR_RESERVATION_BYTES,
   detectRuntimeMemoryProfile,
   isJavaScriptCoreUserAgent,
@@ -312,6 +314,37 @@ describe("declaredMachineReservationBytes", () => {
     expect(withGpu - declaredMachineReservationBytes(CONSTRAINED_MEMORY_PROFILE, 2)).toBe(16 * MiB);
     expect(withGpu * 3).toBeLessThan(6 * 1024 * MiB);
     expect(() => declaredMachineReservationBytes(DESKTOP_MEMORY_PROFILE, 1, 2)).toThrow(/invalid GPU worker count/);
+  });
+
+  it("charges the kernel's one fork-resume generator ceiling", () => {
+    // Resume map sizes of the on-demand bash and CPython builds measured
+    // 2026-12-19: the generator declares its base plus 4 bytes per map byte.
+    const bash = forkResumeGeneratorMaxPages(166_033);
+    const python = forkResumeGeneratorMaxPages(894_036);
+    expect(FORK_RESUME_GENERATOR_BASE_BYTES).toBe(64 * MiB);
+    expect(bash).toBe(Math.ceil((64 * MiB + 4 * 166_033) / 65536));
+    expect(python * 65536).toBeLessThan(68 * MiB);
+    // The nginx-php machine above with the kernel's one generator holding
+    // both programs still leaves room in WebKit's ~6 GiB pool.
+    const live = 5 + CONSTRAINED_MEMORY_PROFILE.preforkServiceProcesses;
+    const base = declaredMachineReservationBytes(CONSTRAINED_MEMORY_PROFILE, live);
+    const both = forkResumeGeneratorMaxPages(166_033 + 894_036);
+    const withGenerator = declaredMachineReservationBytes(
+      CONSTRAINED_MEMORY_PROFILE, live, 0, 0, both,
+    );
+    expect(withGenerator - base).toBe(both * 65536);
+    expect(withGenerator).toBeLessThan(4 * 1024 * MiB);
+    // One generator per kernel: no more than its module's maximum.
+    expect(() => declaredMachineReservationBytes(CONSTRAINED_MEMORY_PROFILE, 4, 0, 0, 8193))
+      .toThrow(/invalid fork-resume generator reservation/);
+  });
+
+  it("keeps the generator ceiling within the generator's own limits", () => {
+    expect(forkResumeGeneratorMaxPages(0)).toBe(64 * MiB / 65536);
+    // A map so large it would pass the module's declared maximum is
+    // clamped to it; the generator then traps truthfully if it needs more.
+    expect(forkResumeGeneratorMaxPages(1024 * MiB)).toBe(8192);
+    expect(() => forkResumeGeneratorMaxPages(-1)).toThrow(/invalid resume map size/);
   });
 
   it("rejects a nonsense process count", () => {

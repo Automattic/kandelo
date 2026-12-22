@@ -8,6 +8,10 @@ import {
   ForkActivationRegistry,
 } from "./fork-activation-registry";
 import {
+  FORK_RESUME_FRAME_COMMIT,
+  FORK_RESUME_IN_PLACE,
+  FORK_RESUME_FRAME_RESERVE,
+  FORK_RESUME_MODULE,
   FORK_TABLES_MODULE,
   FORK_TABLES_RESUME_PEEK,
   FORK_TABLES_RESUME_TABLE_EXPORT,
@@ -36,6 +40,7 @@ import type {
   DecodedSegmentedForkReferenceTransaction,
 } from "./fork-reference-segments";
 import { processDataView, processMemoryByteLength, type ProcessMemorySource } from "./process-memory-views";
+import type { ForkResumeSavedFrame } from "./fork-on-demand-resume";
 
 const WPK_FORK_NORMAL = 0;
 const WPK_FORK_UNWINDING = 1;
@@ -88,6 +93,13 @@ export interface ForkProcessActivationBinding {
   readonly publishProcessLaunchRoot?: (address: number) => void;
   /** Read the copied or borrowed process launch root after instantiation. */
   readonly readProcessLaunchRoot?: () => number;
+  /**
+   * The activation was instrumented for on-demand resume: it has no in-body
+   * replay, and the host resumes its frames through generated code
+   * (host/src/fork-on-demand-resume.ts). Its rewind control only restores
+   * the fork-time globals.
+   */
+  readonly resumesOnDemand?: boolean;
 }
 
 interface CompleteForkProcessActivation extends ForkProcessActivationBinding {
@@ -96,6 +108,8 @@ interface CompleteForkProcessActivation extends ForkProcessActivationBinding {
   root: number;
   /** Prefix passed to this Worker's replay entry point. */
   replayRoot: number;
+  /** Whether its replay resume thunks are in `resumeTable`. */
+  readonly replayResume: boolean;
 }
 
 function assertActivationId(value: number): void {
@@ -148,6 +162,12 @@ export class ForkProcessContinuationCoordinator {
   private readonly prepared = new Map<number, ForkProcessActivationBinding>();
   private readonly activations = new Map<number, CompleteForkProcessActivation>();
   private readonly events = new ForkReplayEventJournal();
+  /**
+   * The sites of the frames this capture committed, innermost first, while
+   * every frame so far belongs to an on-demand activation; null once a
+   * replay activation commits one.
+   */
+  private capturedSites: { activation: number; ordinal: number; call: number }[] | null = [];
   private phase: ProcessContinuationPhase = "idle";
   private arena: ForkModuleStateArena | null = null;
   private replayOwnership: ProcessReplayOwnership | null = null;
@@ -162,7 +182,7 @@ export class ForkProcessContinuationCoordinator {
    * Bind frame imports before the Wasm instance exists.
    *
    * Instantiation then calls `registerActivation` with the reflected exports
-   * and resume catalog. Splitting these steps avoids a circular dependency
+   * and, for a replay program, its resume catalog. Splitting these steps avoids a circular dependency
    * between imports and the instance that implements the codecs.
    */
   prepareActivation(binding: ForkProcessActivationBinding): void {
@@ -198,9 +218,14 @@ export class ForkProcessContinuationCoordinator {
     this.prepared.set(binding.activationId, binding);
   }
 
+  /**
+   * `resumeSource` is the instance's replay resume catalog. An on-demand
+   * program has none: generated code resumes its frames, so it passes
+   * `undefined` and takes no resume-table slots.
+   */
   registerActivation(
     registration: ForkActivationRegistration,
-    resumeSource: ForkResumeSource,
+    resumeSource: ForkResumeSource | undefined,
   ): void {
     this.requireIdle("register a module activation");
     const binding = this.prepared.get(registration.activationId);
@@ -210,15 +235,17 @@ export class ForkProcessContinuationCoordinator {
       );
     }
     this.registry.registerActivation(registration);
-    try {
-      this.resumeTable.registerActivation(
-        registration.activationId,
-        resumeSource,
-        moduleResumeTable(registration.instance),
-      );
-    } catch (error) {
-      this.registry.unregisterActivation(registration.activationId);
-      throw error;
+    if (resumeSource !== undefined) {
+      try {
+        this.resumeTable.registerActivation(
+          registration.activationId,
+          resumeSource,
+          moduleResumeTable(registration.instance),
+        );
+      } catch (error) {
+        this.registry.unregisterActivation(registration.activationId);
+        throw error;
+      }
     }
     this.prepared.delete(registration.activationId);
     this.activations.set(registration.activationId, {
@@ -226,13 +253,14 @@ export class ForkProcessContinuationCoordinator {
       registration,
       root: 0,
       replayRoot: 0,
+      replayResume: resumeSource !== undefined,
     });
   }
 
   unregisterActivation(activationId: number): void {
     this.requireIdle("unregister a module activation");
     const activation = this.getActivation(activationId);
-    this.resumeTable.unregisterActivation(activationId);
+    if (activation.replayResume) this.resumeTable.unregisterActivation(activationId);
     this.registry.unregisterActivation(activationId);
     this.activations.delete(activationId);
   }
@@ -254,32 +282,10 @@ export class ForkProcessContinuationCoordinator {
     activationId: number,
     onReservationAbort?: (errno: number) => void,
   ): Record<string, WebAssembly.ImportValue> {
-    assertActivationId(activationId);
-    const binding = this.prepared.get(activationId)
-      ?? this.activations.get(activationId);
-    if (!binding) {
-      throw new Error(
-        `${this.label}: fork activation ${activationId} has no continuation binding`,
-      );
-    }
-    const continuation = binding.continuation;
+    const { continuation, reserve, commit } = this.frameStorage(activationId, onReservationAbort);
     return {
-      [WPK_FORK_FRAME_IMPORT_RESERVE]: (size: number | bigint) => {
-        const payload = continuation.reserveFrame(size);
-        if ((payload === 0 || payload === 0n) && onReservationAbort) {
-          onReservationAbort(continuation.abortErrno());
-        }
-        return payload;
-      },
-      [WPK_FORK_FRAME_IMPORT_COMMIT]: (payload: WasmGuestPointer): void => {
-        continuation.commitFrame(payload);
-        const functionOrdinal = this.readFunctionOrdinal(
-          payload,
-          continuation,
-          "committed",
-        );
-        this.events.recordCommit(activationId, functionOrdinal);
-      },
+      [WPK_FORK_FRAME_IMPORT_RESERVE]: reserve,
+      [WPK_FORK_FRAME_IMPORT_COMMIT]: commit,
       [WPK_FORK_FRAME_IMPORT_PEEK]: (size: number | bigint) => {
         const event = this.requireSelectedEvent(activationId, "peek");
         const payload = continuation.peekFrame(size);
@@ -325,6 +331,80 @@ export class ForkProcessContinuationCoordinator {
   }
 
   /**
+   * The `kandelo.fork-resume.v1` namespace for one activation: the same
+   * frame storage as the `env` imports, for an on-demand program, whose
+   * frames generated code resumes. It has no replay imports.
+   */
+  forkResumeImports(
+    activationId: number,
+    onReservationAbort?: (errno: number) => void,
+    resumeInPlace?: () => void,
+  ): WebAssembly.Imports {
+    const { reserve, commit } = this.frameStorage(activationId, onReservationAbort);
+    return {
+      [FORK_RESUME_MODULE]: {
+        [FORK_RESUME_FRAME_RESERVE]: reserve,
+        [FORK_RESUME_FRAME_COMMIT]: commit,
+        ...(resumeInPlace ? { [FORK_RESUME_IN_PLACE]: resumeInPlace } : {}),
+      },
+    };
+  }
+
+  private frameStorage(
+    activationId: number,
+    onReservationAbort: ((errno: number) => void) | undefined,
+  ): {
+    readonly continuation: LinkedForkContinuation;
+    readonly reserve: (size: number | bigint) => WasmGuestPointer;
+    readonly commit: (payload: WasmGuestPointer) => void;
+  } {
+    assertActivationId(activationId);
+    const binding = this.prepared.get(activationId)
+      ?? this.activations.get(activationId);
+    if (!binding) {
+      throw new Error(
+        `${this.label}: fork activation ${activationId} has no continuation binding`,
+      );
+    }
+    const continuation = binding.continuation;
+    return {
+      continuation,
+      reserve: (size) => {
+        const payload = continuation.reserveFrame(size);
+        if ((payload === 0 || payload === 0n) && onReservationAbort) {
+          onReservationAbort(continuation.abortErrno());
+        }
+        return payload;
+      },
+      commit: (payload) => {
+        continuation.commitFrame(payload);
+        const functionOrdinal = this.readFunctionOrdinal(
+          payload,
+          continuation,
+          "committed",
+        );
+        this.events.recordCommit(activationId, functionOrdinal);
+        if (!binding.resumesOnDemand) {
+          this.capturedSites = null;
+        } else if (this.capturedSites !== null) {
+          // An on-demand frame header holds the call ordinal after the
+          // activation ordinal, as `takeOnDemandFrames` reads it.
+          const offset = checkedWasmGuestPointerOffset(
+            payload,
+            continuation.format.ptrWidth,
+            `${this.label}: committed frame`,
+          );
+          this.capturedSites.push({
+            activation: activationId,
+            ordinal: functionOrdinal,
+            call: this.readOrdinalAt(offset + 4, "committed"),
+          });
+        }
+      },
+    };
+  }
+
+  /**
    * The `kandelo.fork-tables.v1` namespace, shared by every activation in
    * this Worker. The resume slot indexes the caller's own exported table,
    * which `ForkResumeTable` keeps identical to every other activation's.
@@ -356,6 +436,7 @@ export class ForkProcessContinuationCoordinator {
       );
     }
     this.events.beginCapture();
+    this.capturedSites = [];
     this.arena = arena;
     this.replayOwnership = "owned";
     try {
@@ -631,8 +712,16 @@ export class ForkProcessContinuationCoordinator {
     this.phase = "abort-replay";
     try {
       this.registry.restoreModuleState();
-      for (const activation of this.activeActivations()) {
+      const active = this.activeActivations();
+      this.requireOneResumeMode(active, "abort replay");
+      for (const activation of active) {
         activation.continuation.beginAbortReplay(errno);
+        if (activation.resumesOnDemand) {
+          // The leaf returns the errno; resume itself is the same as after
+          // a successful fork.
+          this.restoreOnDemandActivation(activation);
+          continue;
+        }
         invokeForkContinuationBegin(
           requireExportFunction(activation, "wpk_fork_abort_begin"),
           activation.root,
@@ -697,6 +786,64 @@ export class ForkProcessContinuationCoordinator {
     }
   }
 
+  /**
+   * Whether the current capture's frame storage ran out, so the frame that
+   * took the room kept for it ends the capture as a failed fork. Otherwise a
+   * frame that ends an on-demand capture in place is a sink.
+   */
+  captureStorageExhausted(): boolean {
+    this.requirePhase("capture", "check capture storage");
+    return this.storageExhaustion() !== null;
+  }
+
+  /** The errno of the activation whose frame storage ran out, if one did. */
+  private storageExhaustion(): number | null {
+    for (const activation of this.orderedActivations()) {
+      const errno = activation.continuation.storageExhaustion();
+      if (errno !== null) return errno;
+    }
+    return null;
+  }
+
+  /**
+   * End an on-demand capture whose frame storage ran out at the frame just
+   * committed, the one calling the in-place resume import, as a failed fork.
+   * Unlike replay's capture abort nothing unwinds further: the host resumes
+   * the committed frames, that frame outermost, from inside it, and the
+   * leaf returns the errno through `finishAbortReplay`. Globals return to
+   * their fork-time values first, as after any on-demand capture. Returns
+   * the errno.
+   */
+  beginInPlaceAbort(): number {
+    this.requirePhase("capture", "resume an exhausted capture in place");
+    const activations = this.orderedActivations();
+    const errno = this.storageExhaustion();
+    if (
+      errno === null
+      || activations.some((activation) => !activation.resumesOnDemand)
+    ) {
+      throw new Error(
+        `${this.label}: in-place resume without an exhausted on-demand capture`,
+      );
+    }
+    try {
+      this.events.sealCapture();
+      this.registry.currentArena().appendReplayEvents(this.events);
+      this.registry.sealCapture();
+      this.registry.beginParentReplay();
+      this.events.beginParentReplay();
+      this.phase = "abort-replay";
+      for (const activation of this.orderedActivations()) {
+        activation.continuation.beginAbortReplay(errno);
+        this.restoreOnDemandActivation(activation);
+      }
+    } catch (error) {
+      this.abort();
+      throw error;
+    }
+    return errno;
+  }
+
   finishReplay(): void {
     if (this.phase !== "parent-replay" && this.phase !== "child-replay") {
       throw new Error(
@@ -713,6 +860,100 @@ export class ForkProcessContinuationCoordinator {
 
   phaseName(): ProcessContinuationPhase {
     return this.phase;
+  }
+
+  /** Whether the continuation being resumed belongs to on-demand activations. */
+  resumesOnDemand(): boolean {
+    const active = this.activeActivations();
+    return active.length > 0 && active.every((activation) => activation.resumesOnDemand);
+  }
+
+  /**
+   * The sites of the sealed capture, outermost frame first, before the fork
+   * syscall and without taking any frame; undefined unless every frame
+   * belongs to an on-demand activation. A parent sends them to the
+   * generator so that its module is generated while the child starts; the
+   * frames themselves are still taken by `takeOnDemandFrames`.
+   */
+  capturedOnDemandSites(): { activation: number; ordinal: number; call: number }[] | undefined {
+    this.requirePhase("sealed-parent", "read the captured on-demand sites");
+    const sites = this.capturedSites;
+    if (sites === null || sites.length === 0) return undefined;
+    return [...sites].reverse();
+  }
+
+  /**
+   * Take the saved stack of an on-demand continuation, outermost frame
+   * first, for the host to resume through generated code. Consumes every
+   * frame and its replay event, as replay's frame imports would. The replay
+   * events order the frames across activations, so a stack that crosses
+   * side modules comes out in its real order, each frame naming the
+   * activation that saved it; every activation on it must resume on demand.
+   *
+   * A borrowed (vfork) child reads the parent's frames without consuming
+   * them, so the parent resumes from the same frames after exec or _exit.
+   */
+  takeOnDemandFrames(): ForkResumeSavedFrame[] {
+    if (
+      this.phase !== "parent-replay"
+      && this.phase !== "child-replay"
+      && this.phase !== "abort-replay"
+    ) {
+      throw new Error(
+        `${this.label}: on-demand frames requested while process continuation is ${this.phase}`,
+      );
+    }
+    const active = this.activeActivations();
+    const replayed = active.filter((activation) => !activation.resumesOnDemand);
+    if (replayed.length !== 0) {
+      throw new Error(
+        `${this.label}: an on-demand stack crosses replay activations `
+        + replayed.map(({ activationId }) => activationId).join(", "),
+      );
+    }
+    const frames: ForkResumeSavedFrame[] = [];
+    for (let event = this.events.peek(); event !== null; event = this.events.peek()) {
+      const activation = active.find(({ activationId }) => activationId === event!.activationId);
+      if (activation === undefined) {
+        throw new Error(
+          `${this.label}: resume selected inactive activation ${event.activationId}`,
+        );
+      }
+      const continuation = activation.continuation;
+      if (!continuation.hasFramesToResume()) {
+        throw new Error(
+          `${this.label}: resume selected ${event.activationId}:${event.functionOrdinal}, `
+          + "but that activation has no frames left",
+        );
+      }
+      const payload = continuation.takeFrameForResume();
+      // The payload is already a validated memory offset, not a guest pointer.
+      const ordinal = this.readOrdinalAt(payload, "resumed");
+      if (ordinal !== event.functionOrdinal) {
+        throw new Error(
+          `${this.label}: resume selected ${event.activationId}:${event.functionOrdinal}, `
+          + `but the frame belongs to ${event.activationId}:${ordinal}`,
+        );
+      }
+      this.events.consume(event.activationId, ordinal);
+      frames.push({
+        activation: event.activationId,
+        payload,
+        ordinal,
+        call: processDataView(this.memory).getUint32(payload + 4, true),
+      });
+    }
+    const left = active.filter(({ continuation }) => continuation.hasFramesToResume());
+    if (left.length !== 0) {
+      throw new Error(
+        `${this.label}: activations ${left.map(({ activationId }) => activationId).join(", ")} `
+        + "have frames left after the last replay event",
+      );
+    }
+    if (frames.length === 0) {
+      throw new Error(`${this.label}: on-demand continuation has no frames`);
+    }
+    return frames;
   }
 
   /**
@@ -817,8 +1058,14 @@ export class ForkProcessContinuationCoordinator {
     expectedState: typeof WPK_FORK_REWINDING,
     beginContinuation = true,
   ): void {
-    for (const activation of this.activeActivations()) {
+    const active = this.activeActivations();
+    this.requireOneResumeMode(active, "replay");
+    for (const activation of active) {
       if (beginContinuation) activation.continuation.beginReplay();
+      if (activation.resumesOnDemand) {
+        this.restoreOnDemandActivation(activation);
+        continue;
+      }
       invokeForkContinuationBegin(
         requireExportFunction(activation, "wpk_fork_rewind_begin"),
         activation.replayRoot,
@@ -829,6 +1076,42 @@ export class ForkProcessContinuationCoordinator {
     }
   }
 
+  /**
+   * Refuse a saved stack whose activations resume in different ways. Replay
+   * re-enters each function through its own body and generated code calls
+   * each one fresh, so neither can carry the other's frames; a replayed
+   * caller would run an on-demand callee from its start.
+   */
+  private requireOneResumeMode(
+    active: readonly CompleteForkProcessActivation[],
+    operation: string,
+  ): void {
+    const onDemand = active.filter((activation) => activation.resumesOnDemand);
+    if (onDemand.length === 0 || onDemand.length === active.length) return;
+    const replayed = active.filter((activation) => !activation.resumesOnDemand);
+    throw new Error(
+      `${this.label}: cannot begin ${operation}: the saved stack crosses on-demand `
+      + `activations ${onDemand.map(({ activationId }) => activationId).join(", ")} `
+      + `and replay activations ${replayed.map(({ activationId }) => activationId).join(", ")}`,
+    );
+  }
+
+  /**
+   * Restore an on-demand activation's fork-time globals and leave it in the
+   * normal state: generated code, which runs as ordinary calls, does the rest.
+   */
+  private restoreOnDemandActivation(activation: CompleteForkProcessActivation): void {
+    invokeForkContinuationBegin(
+      requireExportFunction(activation, "wpk_fork_rewind_begin"),
+      activation.replayRoot,
+      activation.continuation.format.ptrWidth,
+      `${this.label}: activation ${activation.activationId} global restore`,
+    );
+    this.requireActivationState(activation, WPK_FORK_REWINDING, "restore globals");
+    requireExportFunction(activation, "wpk_fork_rewind_end")();
+    this.requireActivationState(activation, WPK_FORK_NORMAL, "restore globals");
+  }
+
   private finishTransaction(abortReplay: boolean): void {
     let failure: unknown;
     const borrowed = this.replayOwnership === "borrowed";
@@ -836,6 +1119,15 @@ export class ForkProcessContinuationCoordinator {
       throw new Error(`${this.label}: borrowed child cannot own abort replay`);
     }
     for (const activation of this.activeActivations()) {
+      if (activation.resumesOnDemand) {
+        // Restored and left normal before generated code ran.
+        try {
+          this.requireActivationState(activation, WPK_FORK_NORMAL, "finish resume");
+        } catch (error) {
+          failure ??= error;
+        }
+        continue;
+      }
       try {
         requireExportFunction(
           activation,
@@ -1054,6 +1346,10 @@ export class ForkProcessContinuationCoordinator {
       continuation.format.ptrWidth,
       `${this.label}: ${operation} frame`,
     );
+    return this.readOrdinalAt(offset, operation);
+  }
+
+  private readOrdinalAt(offset: number, operation: string): number {
     if (offset > processMemoryByteLength(this.memory) - 4) {
       throw new RangeError(
         `${this.label}: ${operation} frame header escapes process memory`,

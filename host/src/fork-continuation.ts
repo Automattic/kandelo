@@ -261,6 +261,12 @@ export class LinkedForkContinuation {
   private committedBytes = 0n;
   private abortFailure: AbortFailure | null = null;
   private replayOwnership: ReplayOwnership | null = null;
+  /** On demand: the largest frame payload, read when a capture first needs it. */
+  private largestPayload: (() => number) | null = null;
+  /** Bytes each capture keeps free at the end of its active chunk. */
+  private headroom = 0;
+  /** Set when a capture's storage ran out and its last frame took the headroom. */
+  private exhausted: AbortFailure | null = null;
 
   constructor(
     private readonly memory: ProcessMemorySource,
@@ -270,6 +276,23 @@ export class LinkedForkContinuation {
     private readonly label: string,
   ) {}
 
+  /**
+   * Keep room in every capture for one more frame of up to `largestPayload()`
+   * bytes, for an on-demand program (`kandelo.fork-resume.v1`). When a new
+   * chunk cannot be mapped, the frame that needed it takes that room and
+   * its reservation comes back with bit 0 set: the program saves it and
+   * resumes in place, so a capture that runs out never needs memory it
+   * cannot get, and every node stays in order in its chunk.
+   */
+  keepRoomForInPlaceResume(largestPayload: () => number): void {
+    this.largestPayload = largestPayload;
+  }
+
+  /** The errno of a capture whose storage ran out at its last frame. */
+  storageExhaustion(): number | null {
+    return this.exhausted?.errno ?? null;
+  }
+
   beginUnwind(): number | bigint {
     if (this.root !== 0) {
       throw new Error(`${this.label}: linked continuation already active`);
@@ -278,10 +301,21 @@ export class LinkedForkContinuation {
       this.format.chunkHeaderSize + this.format.fixedPrefixSize,
       this.format.alignment,
     );
-    const capacity = alignUp(Math.max(initialUsed, WASM_PAGE_SIZE), WASM_PAGE_SIZE);
+    if (this.largestPayload) {
+      const largest = this.largestPayload();
+      if (!Number.isSafeInteger(largest) || largest < 0) {
+        throw new RangeError(`${this.label}: invalid largest frame payload ${largest}`);
+      }
+      this.headroom = alignUp(this.format.nodeHeaderSize + largest, this.format.alignment);
+    }
+    const capacity = alignUp(
+      Math.max(initialUsed + this.headroom, WASM_PAGE_SIZE),
+      WASM_PAGE_SIZE,
+    );
     this.committedFrames = 0n;
     this.committedBytes = 0n;
     this.abortFailure = null;
+    this.exhausted = null;
     this.replayOwnership = "owned";
     let root: number;
     try {
@@ -454,36 +488,52 @@ export class LinkedForkContinuation {
     if (this.abortFailure) {
       throw new Error(`${this.label}: frame reservation after abort began`);
     }
+    if (this.exhausted) {
+      throw new Error(`${this.label}: frame reservation after storage ran out`);
+    }
     const nodeSize = alignUp(
       this.format.nodeHeaderSize + size,
       this.format.alignment,
     );
+    if (this.headroom > 0 && nodeSize > this.headroom) {
+      throw new Error(
+        `${this.label}: a ${size}-byte frame exceeds the program's largest frame payload`,
+      );
+    }
     let chunk = this.activeChunk;
     let used = this.readPtr(chunk + 8 + 4 * this.format.ptrWidth);
     let capacity = this.readPtr(chunk + 8 + 3 * this.format.ptrWidth);
-    if (nodeSize > capacity - used) {
+    let last = false;
+    if (nodeSize + this.headroom > capacity - used) {
       const nextCapacity = alignUp(
-        Math.max(WASM_PAGE_SIZE, this.format.chunkHeaderSize + nodeSize),
+        Math.max(WASM_PAGE_SIZE, this.format.chunkHeaderSize + nodeSize + this.headroom),
         WASM_PAGE_SIZE,
       );
-      let next: number;
+      let next = 0;
       try {
         next = this.allocateChunk(nextCapacity, this.root, chunk);
       } catch (error) {
-        if (error instanceof ContinuationAllocationError) {
+        if (!(error instanceof ContinuationAllocationError)) {
+          this.abortAndRelease(size, error);
+        }
+        if (this.headroom === 0) {
           // WHY: a Wasm save callback cannot unwind through JavaScript with an
           // errno. The null reservation asks the instrumented guest to replay
           // and discard committed frames before the original fork returns it.
           this.beginAbortReplay(error.errno, size, error.message);
           return this.asGuestPtr(0);
         }
-        this.abortAndRelease(size, error);
+        // The frame takes the room kept for it and is the capture's last.
+        this.exhausted = { errno: error.errno, requestedFrame: size, diagnostic: error.message };
+        last = true;
       }
-      this.writePtr(chunk + 8 + 2 * this.format.ptrWidth, next);
-      this.activeChunk = next;
-      chunk = next;
-      used = this.format.chunkHeaderSize;
-      capacity = nextCapacity;
+      if (!last) {
+        this.writePtr(chunk + 8 + 2 * this.format.ptrWidth, next);
+        this.activeChunk = next;
+        chunk = next;
+        used = this.format.chunkHeaderSize;
+        capacity = nextCapacity;
+      }
     }
     if (nodeSize > capacity - used) {
       throw new Error(`${this.label}: allocator returned an undersized continuation chunk`);
@@ -499,7 +549,8 @@ export class LinkedForkContinuation {
     this.writePtr(node + 8 + this.format.ptrWidth, size);
     this.writePtr(node + 8 + 2 * this.format.ptrWidth, nodeSize);
     this.pending = { chunk, node, payload, nextUsed: used + nodeSize };
-    return this.asGuestPtr(payload);
+    // Payloads are aligned, so bit 0 is free to say "save and resume in place".
+    return this.asGuestPtr(last ? payload + 1 : payload);
   }
 
   commitFrame(payload: number | bigint): void {
@@ -554,6 +605,27 @@ export class LinkedForkContinuation {
       this.view().setUint16(node + 6, NODE_CONSUMED, true);
     }
     return this.asGuestPtr(payload);
+  }
+
+  /**
+   * Validate and consume the next committed frame without knowing its size
+   * in advance, for on-demand resume: generated code, not a replay import,
+   * reads the payload. Returns the payload address.
+   */
+  takeFrameForResume(): number {
+    const node = this.replayNode;
+    if (this.root === 0 || node === 0 || this.replayOwnership === null) {
+      throw new Error(`${this.label}: no linked frame is left to resume`);
+    }
+    // A borrowed (vfork) child reads the parent's frames without consuming
+    // them; `nextFrame` leaves their nodes committed for the parent.
+    const size = this.readPtr(node + 8 + this.format.ptrWidth);
+    return this.fromGuestPtr(this.nextFrame(this.asGuestPtr(size)));
+  }
+
+  /** Whether committed frames remain to replay or resume. */
+  hasFramesToResume(): boolean {
+    return this.replayNode !== 0;
   }
 
   private validateNextFrame(expected: number): ValidatedReplayNode {
@@ -982,6 +1054,7 @@ export class LinkedForkContinuation {
     this.replayChunkIndex = -1;
     this.replayExpectedEnd = 0;
     this.abortFailure = null;
+    this.exhausted = null;
     this.replayOwnership = null;
     return chunks;
   }

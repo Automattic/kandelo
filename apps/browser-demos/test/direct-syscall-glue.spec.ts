@@ -149,6 +149,11 @@ for (const kind of ["on", "off"] as const) {
             expect(counted(counts, nr), `syscall ${nr}: ${JSON.stringify(counts)}`).toMatchObject({ fallback: 0 });
             expect(counted(counts, nr).direct, `syscall ${nr}: ${JSON.stringify(counts)}`).toBeGreaterThanOrEqual(1);
           }
+          // sigprocmask runs directly while no signal is pending; the calls
+          // with a pending SIGUSR1 take the channel, which delivers it.
+          const sigprocmask = counted(counts, ABI_SYSCALLS.Sigprocmask);
+          expect(sigprocmask.direct, JSON.stringify(sigprocmask)).toBeGreaterThanOrEqual(102);
+          expect(sigprocmask.fallback, JSON.stringify(sigprocmask)).toBeGreaterThanOrEqual(1);
           // Direct calls reach the kernel's syscall trace, decoded, once each.
           expect(result.trace.some(event => event.nr === ABI_SYSCALLS.ExitGroup)).toBe(true);
           expect(result.trace.filter(event => event.nr === ABI_SYSCALLS.Getpid))

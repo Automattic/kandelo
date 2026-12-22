@@ -47,6 +47,8 @@ pub struct Analysis<'a> {
     /// The SDK continuation provider of a pre-lowered module, instrumented
     /// together with the fork closure.
     pub combined: Option<crate::streaming::combined::CombinedSource>,
+    /// Emit capture code only, with a resume map (`--resume=on-demand`).
+    pub on_demand: bool,
 }
 
 impl<'a> Analysis<'a> {
@@ -65,6 +67,7 @@ impl<'a> Analysis<'a> {
                 boundaries: self.boundaries,
                 side_module: self.decision.side_module,
                 combined: self.combined,
+                on_demand: self.on_demand,
                 ..Default::default()
             },
             limits,

@@ -2,7 +2,7 @@
 //! Analysis supplies an original-index closure. Artifact admission, capability
 //! certification and production command-line selection remain separate gates.
 use super::*;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use std::{collections::BTreeSet, io::Write};
 use wasm_encoder::ExportKind;
 
@@ -36,6 +36,8 @@ pub struct PipelineOptions {
     pub staging_memory: Option<wasm_encoder::MemoryType>,
     /// Also lower the SDK's guest-local continuations in this pass.
     pub combined: Option<super::combined::CombinedSource>,
+    /// Emit activations without replay code and record a resume map.
+    pub on_demand: bool,
 }
 
 /// A frozen native rewrite over borrowed, immutable source bytes. This API
@@ -45,6 +47,7 @@ pub struct NativePipeline<'a> {
     components: Components<'a>,
     limits: PipelineLimits,
     debug: Option<crate::debug_info::Recorder>,
+    resume: Option<crate::resume_map::Recorder>,
 }
 
 struct Components<'a> {
@@ -75,12 +78,23 @@ impl<'a> NativePipeline<'a> {
         options: PipelineOptions,
         limits: PipelineLimits,
     ) -> Result<Self> {
-        let components = planning::plan(&scan, reaching, options, limits)?;
+        let on_demand = options.on_demand;
+        if on_demand {
+            ensure!(
+                options.combined.is_none(),
+                "on-demand resume does not yet support the SDK's guest-local continuations"
+            );
+        }
+        let mut components = planning::plan(&scan, reaching, options, limits)?;
+        if on_demand {
+            export_resume_entities(&scan, &mut components, limits.metadata_bytes)?;
+        }
         Ok(Self {
             scan,
             components,
             limits,
             debug: None,
+            resume: on_demand.then(Default::default),
         })
     }
 
@@ -104,6 +118,10 @@ impl<'a> NativePipeline<'a> {
     }
     pub(crate) fn take_debug(&mut self) -> Option<crate::debug_info::Recorder> {
         self.debug.take()
+    }
+    /// The resume records of an on-demand emission, still Code-relative.
+    pub(crate) fn take_resume(&mut self) -> Option<crate::resume_map::Recorder> {
+        self.resume.take()
     }
 
     /// Add an explicitly requested export without changing frozen indices.
@@ -136,6 +154,9 @@ impl<'a> NativePipeline<'a> {
         if let Some(debug) = &mut self.debug {
             debug.reset()?;
         }
+        if let Some(resume) = &mut self.resume {
+            resume.reset();
+        }
         let descriptors = self.components.descriptors()?;
         let bytes = descriptors.iter().try_fold(0usize, |total, (name, data)| {
             total.checked_add(name.len())?.checked_add(data.len())
@@ -161,6 +182,7 @@ impl<'a> NativePipeline<'a> {
                 components: &mut self.components,
                 ir: self.limits.activations.ir,
                 debug: &mut self.debug,
+                resume: &mut self.resume,
             },
             output,
             self.limits.emission,
@@ -176,6 +198,60 @@ impl<'a> NativePipeline<'a> {
         }
         Ok(report)
     }
+}
+
+/// Export every global, table, memory and tag by index, and a table of every
+/// function, so code generated to resume this module's frames can import the
+/// same entities.
+fn export_resume_entities(
+    scan: &Scan<'_>,
+    components: &mut Components<'_>,
+    budget: usize,
+) -> Result<()> {
+    use wasm_posix_program_abi::abi;
+    let imports = components.runtime.imports_plan();
+    let module = &components.module;
+    let counts = [
+        (
+            abi::WPK_FORK_RESUME_GLOBAL_EXPORT_PREFIX,
+            ExportKind::Global,
+            imports.global_definition_base() + module.global_count(),
+        ),
+        (
+            abi::WPK_FORK_RESUME_TABLE_EXPORT_PREFIX,
+            ExportKind::Table,
+            imports.table_definition_base() + module.table_count(),
+        ),
+        (
+            abi::WPK_FORK_RESUME_MEMORY_EXPORT_PREFIX,
+            ExportKind::Memory,
+            imports.memory_definition_base() + module.memory_count(),
+        ),
+        (
+            abi::WPK_FORK_RESUME_TAG_EXPORT_PREFIX,
+            ExportKind::Tag,
+            imports.tag_definition_base() + module.tag_count(),
+        ),
+    ];
+    let mut builder =
+        ModuleDeclarationBuilder::from_frozen(scan, Some(imports), module.clone(), budget)?;
+    for (prefix, kind, count) in counts {
+        for index in 0..count {
+            builder.export(&format!("{prefix}{index}"), kind, index)?;
+        }
+    }
+    // Generated code calls helpers and imports as well as source functions.
+    let functions = imports
+        .helper_function_base()
+        .checked_add(components.declarations.function_count())
+        .context("function count overflow")?;
+    super::catalogs::function_table(
+        &mut builder,
+        abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT,
+        (0..functions).collect(),
+    )?;
+    components.module = builder.freeze();
+    Ok(())
 }
 
 impl Components<'_> {
@@ -201,11 +277,13 @@ impl Components<'_> {
                 crate::static_reference_catalog::FORMAT_SECTION,
                 self.catalogs.roots.descriptor(),
             ),
-            (
-                crate::instrument::RESUME_CATALOG_SECTION,
-                self.catalogs.resume.descriptor().to_vec(),
-            ),
         ];
+        if let Some(resume) = &self.catalogs.resume {
+            descriptors.push((
+                crate::instrument::RESUME_CATALOG_SECTION,
+                resume.descriptor().to_vec(),
+            ));
+        }
         if let Some(data) = self.sinks.descriptor() {
             descriptors.push((crate::instrument::BOUNDARIES_SECTION, data.to_vec()));
         }

@@ -278,7 +278,9 @@ impl Generated {
         emit(LocalGet(RECORD));
         emit(Call(r.rewind_begin));
         emit(I32Const(0));
-        emit(Call(r.resume_peek));
+        emit(Call(r.resume_peek.expect(
+            "local continuation runtimes always plan the replay peek",
+        )));
         emit(CallIndirect {
             type_index: self.resume_type,
             table_index: r.resume_table,

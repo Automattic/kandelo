@@ -309,6 +309,24 @@ impl ActivationSupportCatalog {
     pub fn result_block(&mut self, results: &[ValType]) -> Result<BlockType> {
         self.block_type(&[], results)
     }
+    /// `() -> results`, the type an on-demand activation calls its in-place
+    /// resume entry through.
+    pub fn nullary_type(&mut self, results: &[ValType]) -> Result<u32> {
+        ensure!(
+            results.len() <= self.budget / 128,
+            "in-place resume type exceeds metadata budget"
+        );
+        if !self.signatures.contains_key(&(Vec::new(), results.to_vec())) {
+            self.charge(
+                results
+                    .len()
+                    .checked_mul(128)
+                    .and_then(|bytes| bytes.checked_add(512))
+                    .context("in-place resume type metadata overflow")?,
+            )?;
+        }
+        self.intern_type(&[], results)
+    }
     /// Typed wrappers forward original block parameters without extra locals.
     pub fn block_type(&mut self, parameters: &[ValType], results: &[ValType]) -> Result<BlockType> {
         let values = parameters
@@ -462,6 +480,16 @@ impl FrozenActivationSupport {
     }
     /// Resolve a previously declared transport while rebuilding one local
     /// emission plan. Unknown shapes fail; emission cannot add declarations.
+    pub fn lookup_nullary_type(&self, results: &[ValType]) -> Result<u32> {
+        ensure!(
+            results.len() <= self.metadata_budget / 128,
+            "in-place resume type lookup exceeds metadata budget"
+        );
+        self.signatures
+            .get(&(Vec::new(), results.to_vec()))
+            .copied()
+            .context("in-place resume type was not declared before freezing")
+    }
     pub fn lookup_transport(
         &self,
         target: ActivationCallTarget,

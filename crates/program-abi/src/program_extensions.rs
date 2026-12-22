@@ -840,6 +840,77 @@ pub mod fork_tables_v1 {
     }
 }
 
+/// Frame storage for programs whose saved frames are resumed by generated
+/// code (`wasm-fork-instrument --resume on-demand`).
+///
+/// WHY an extension: an on-demand program carries no replay code. Its
+/// capture saves frames as replay programs do, but nothing in the program
+/// reads them back: the host generates continuation code from the
+/// program's resume map and calls it. Importing frame storage from this
+/// module declares that contract, so admission accepts the program's
+/// on-demand capability bit only beside it, and a host that cannot generate
+/// resume code refuses the program before instantiation. A module importing
+/// this interface imports none of the replay frame imports
+/// (`env.__wpk_fork_frame_reserve/commit/next/peek`,
+/// `kandelo.fork-tables.v1.__kandelo_fork_resume_peek_v1`).
+pub mod fork_resume_v1 {
+    pub const MODULE: &str = "kandelo.fork-resume.v1";
+    /// `(size: P) -> P`, P being the process memory's pointer type (i32 for
+    /// 32-bit memory, i64 for 64-bit memory). Reserve a frame payload of
+    /// `size` bytes in the current fork capture and return its address, a
+    /// multiple of 8. With
+    /// bit 0 set, frame storage is exhausted and this is the last frame the
+    /// capture can hold (the host keeps room for one frame of the resume
+    /// map's largest payload): the frame saves and commits itself as usual,
+    /// then calls `RESUME_IN_PLACE` instead of continuing the unwind.
+    pub const FRAME_RESERVE: &str = "__kandelo_fork_frame_reserve_v1";
+    /// `(payload: P) -> ()`. Commit the frame reserved at `payload`.
+    pub const FRAME_COMMIT: &str = "__kandelo_fork_frame_commit_v1";
+    /// `() -> ()`. End the capture at the frame just committed. Either its
+    /// storage ran out there, and the host turns the capture into a failed
+    /// fork, or the frame is a fork sink (a boundary in
+    /// `kandelo.wpk_fork.boundaries`, whose callers never unwind), and the
+    /// host forks. Then it puts, in slot 0 of the table the program exports
+    /// as `IN_PLACE_TABLE`, a function `() -> R` (R being the committing
+    /// function's results) that resumes that frame and every frame below it,
+    /// with the fork returning its result (`-ENOMEM` when storage ran out).
+    /// The frame calls it through `call_indirect` and returns its results.
+    pub const RESUME_IN_PLACE: &str = "__kandelo_fork_resume_in_place_v1";
+    /// A funcref table of at least one slot.
+    pub const IN_PLACE_TABLE: &str = "__kandelo_fork_resume_in_place";
+
+    /// The value types of each function, in the binary shorthand encoding,
+    /// with [`POINTER`] standing for the process memory's pointer type: see
+    /// [`pointer_type`]. The process has one memory, 32- or 64-bit.
+    pub const I32: u8 = 0x7f;
+    pub const I64: u8 = 0x7e;
+    /// Not a value type: the pointer type of the process memory.
+    pub const POINTER: u8 = 0x00;
+    pub const FUNCTIONS: &[(&str, &[u8], &[u8])] = &[
+        (FRAME_RESERVE, &[POINTER], &[POINTER]),
+        (FRAME_COMMIT, &[POINTER], &[]),
+        (RESUME_IN_PLACE, &[], &[]),
+    ];
+
+    /// The value type [`POINTER`] stands for in a process whose memory has
+    /// `pointer_width`-byte pointers (4 or 8), or `None` for another width.
+    pub fn pointer_type(pointer_width: u32) -> Option<u8> {
+        match pointer_width {
+            4 => Some(I32),
+            8 => Some(I64),
+            _ => None,
+        }
+    }
+
+    /// The declared signature of one function of this interface.
+    pub fn function(name: &str) -> Option<(&'static [u8], &'static [u8])> {
+        FUNCTIONS
+            .iter()
+            .find(|(candidate, _, _)| *candidate == name)
+            .map(|(_, params, results)| (*params, *results))
+    }
+}
+
 /// A synchronous CLOCK_REALTIME reading from the process worker's host.
 pub mod clock_v1 {
     pub const MODULE: &str = "kandelo.clock.v1";
@@ -883,6 +954,7 @@ pub fn extension_import(module: &str) -> Option<&'static str> {
 pub fn is_extension_import_name(name: &str) -> bool {
     name == memory_group_growth_v1::IMPORT
         || fork_tables_v1::function(name).is_some()
+        || fork_resume_v1::function(name).is_some()
         || EXTENSIONS.iter().any(|(_, import)| *import == name)
 }
 

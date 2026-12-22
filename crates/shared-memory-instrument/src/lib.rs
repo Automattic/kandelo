@@ -9,9 +9,12 @@ use wasmparser::{self as p, Operator as O, Parser, Payload};
 
 use sha2::{Digest, Sha256};
 
+use wasm_posix_program_abi::abi;
 use wasm_posix_program_abi::program_extensions::{
     memory_group_growth_v1 as growth, memory_group_v3 as layout,
 };
+
+mod resume;
 pub const ARTIFACT_SECTION: &str = layout::SECTION;
 pub const EXTENSION_MODULE: &str = layout::MODULE;
 pub const EXTENSION_IMPORT: &str = layout::IMPORT;
@@ -33,6 +36,7 @@ struct Shape {
     functions: Vec<u32>,
     imported_functions: u32,
     function_imports: Vec<(String, String)>,
+    imported_tables: u32,
     globals: u32,
     exports: BTreeMap<String, (p::ExternalKind, u32)>,
     initial: u64,
@@ -68,6 +72,7 @@ fn scan(bytes: &[u8]) -> Result<Shape> {
                                 .push((import.module.into(), import.name.into()));
                         }
                         p::TypeRef::Global(_) => s.globals += 1,
+                        p::TypeRef::Table(_) => s.imported_tables += 1,
                         p::TypeRef::Memory(m) => {
                             ensure!(
                                 !m.memory64 && m.page_size_log2.is_none(),
@@ -388,6 +393,8 @@ struct Rewrite<'a> {
     wrapper_indices: BTreeMap<Vec<u8>, u32>,
     stop_polls: usize,
     side_module: bool,
+    /// On-demand fork resume: what the resume map needs to follow the code.
+    resume: Option<resume::Carry>,
 }
 impl Rewrite<'_> {
     fn stop_poll(&mut self, function: &mut enc::Function) {
@@ -795,6 +802,17 @@ impl Rewrite<'_> {
                 self.side_init(),
             );
         }
+        if self.resume.is_some() {
+            // Generated resume code copies translated bodies, which read
+            // these globals; it imports a program's globals by these names.
+            for global in self.root()..=self.extent() {
+                es.export(
+                    &format!("{}{global}", abi::WPK_FORK_RESUME_GLOBAL_EXPORT_PREFIX),
+                    enc::ExportKind::Global,
+                    global,
+                );
+            }
+        }
         self.exports_done = true;
     }
     fn initialize(&self) -> enc::Function {
@@ -1137,8 +1155,13 @@ impl Reencode for Rewrite<'_> {
             .collect::<std::result::Result<Vec<_>, _>>()?;
         let mut f = enc::Function::new(locals);
         self.stop_poll(&mut f);
+        let base = body.range().start;
+        let mut boundaries = Vec::new();
         let mut ops = body.get_operators_reader()?;
         while !ops.eof() {
+            if self.resume.is_some() {
+                boundaries.push(((ops.original_position() - base) as u32, f.byte_len() as u32));
+            }
             let op = ops.read()?;
             if matches!(op, O::Loop { .. }) {
                 f.instruction(&self.instruction(op)?);
@@ -1196,6 +1219,10 @@ impl Reencode for Rewrite<'_> {
                     f.instruction(&self.instruction(op)?);
                 }
             }
+        }
+        if let Some(carry) = &mut self.resume {
+            boundaries.push(((ops.original_position() - base) as u32, f.byte_len() as u32));
+            carry.boundaries.push(boundaries);
         }
         cs.function(&f);
         Ok(())
@@ -1310,6 +1337,7 @@ fn translate_kind(
     let initial = shape.initial;
     let maximum = shape.maximum;
     let (wrappers, wrapper_indices) = collect_wrappers(source)?;
+    let resume_map = resume::source_map(source, &shape.exports)?;
     let mut stripped = enc::Module::new();
     for payload in Parser::new(0).parse_all(source) {
         let payload = payload?;
@@ -1321,6 +1349,8 @@ fn translate_kind(
                 || s.name().starts_with("kandelo.calltypes")
                 || s.name() == "kandelo.debug.lines"
                 || s.name() == "kandelo.build.key"
+                // Written again for the output below.
+                || s.name() == abi::WPK_FORK_RESUME_MAP_SECTION
             {
                 continue;
             }
@@ -1352,6 +1382,7 @@ fn translate_kind(
         wrapper_indices,
         stop_polls: 0,
         side_module,
+        resume: resume_map.map(|_| resume::Carry::default()),
     };
     let mut module = enc::Module::new();
     rewrite
@@ -1365,7 +1396,16 @@ fn translate_kind(
         name: Cow::Borrowed(ARTIFACT_SECTION),
         data: Cow::Owned(serde_json::to_vec(&report)?),
     });
-    let output = require_extension(&module.finish())?;
+    let mut output = require_extension(&module.finish())?;
+    if let (Some(map), Some(carry)) = (resume_map, &rewrite.resume) {
+        let imported = rewrite.source.imported_functions;
+        output = resume::attach(&output, map, imported, carry, |index| {
+            rewrite.source_function_index(index)
+        })
+        .context("carrying the fork resume map")?;
+        fork_resume::Program::parse(&output, 1 << 16)
+            .context("indexing the translated on-demand program")?;
+    }
     p::Validator::new_with_features(p::WasmFeatures::all())
         .validate_all(&output)
         .context("validating grouped output")?;

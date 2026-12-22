@@ -3,7 +3,8 @@ use super::*;
 
 pub(super) struct Catalogs {
     pub roots: NativeStaticRoots,
-    pub resume: NativeResumeCatalog,
+    /// The replay resume thunks by ordinal. On-demand output has none.
+    pub resume: Option<NativeResumeCatalog>,
 }
 impl Catalogs {
     #[allow(clippy::too_many_arguments)]
@@ -16,6 +17,7 @@ impl Catalogs {
         module: &mut ModuleDeclarationBuilder<'_, '_>,
         cursor: &mut Cursor,
         limits: PipelineLimits,
+        on_demand: bool,
     ) -> Result<Self> {
         let imports = runtime.imports_plan().clone();
         let roots = StaticRootPlan::discover(scan, limits.static_roots)?.freeze(
@@ -34,11 +36,24 @@ impl Catalogs {
             bootstrap.parent,
             limits.metadata_bytes,
         )?;
-        let entries = activations
-            .entries()
-            .map(|(_, entry)| (entry.ordinal, entry.resume))
-            .chain(generated.map(|entry| (entry.ordinal, entry.resume)));
-        let resume = NativeResumeCatalog::declare(entries, module, limits.metadata_bytes)?;
+        // WHY no catalog on demand: the host resumes an on-demand program's
+        // frames through generated code and never reads replay thunks, the
+        // staged loader's driver's included.
+        let resume = if on_demand {
+            None
+        } else {
+            let entries = activations
+                .entries()
+                .map(|(_, entry)| entry.resume.map(|resume| (entry.ordinal, resume)))
+                .chain(generated.map(|entry| entry.resume.map(|resume| (entry.ordinal, resume))))
+                .collect::<Option<Vec<_>>>()
+                .context("a replay activation has no resume thunk")?;
+            Some(NativeResumeCatalog::declare(
+                entries,
+                module,
+                limits.metadata_bytes,
+            )?)
+        };
         Ok(Self { roots, resume })
     }
 }

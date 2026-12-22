@@ -78,13 +78,35 @@ impl FrozenActivationSupport {
             align: if pointer_type == ValType::I64 { 3 } else { 2 },
             memory_index: memory,
         };
-        let mut output = Function::new([]);
+        let mut output = Function::new(if runtime.in_place_global.is_some() {
+            vec![(1, pointer_type)]
+        } else {
+            vec![]
+        });
         output.instruction(&Instruction::LocalGet(0));
         output.instruction(&Instruction::GlobalSet(runtime.call_index_global));
         output.instruction(&Instruction::GlobalGet(runtime.buf_global));
         output.instruction(&Instruction::LocalGet(1));
         output.instruction(&Instruction::Call(runtime.frame_reserve));
-        output.instruction(&store(pointer_type, pointer_field));
+        if let Some(in_place) = runtime.in_place_global {
+            // Bit 0 of an on-demand payload says storage has run out and
+            // this frame is the capture's last: it resumes in place after
+            // saving (`fork_resume_v1::FRAME_RESERVE`).
+            let wide = pointer_type == ValType::I64;
+            output.instruction(&Instruction::LocalTee(2));
+            output.instruction(&ptr_const(pointer_type, -2));
+            output.instruction(&if wide { Instruction::I64And } else { Instruction::I32And });
+            output.instruction(&store(pointer_type, pointer_field));
+            output.instruction(&Instruction::LocalGet(2));
+            if wide {
+                output.instruction(&Instruction::I32WrapI64);
+            }
+            output.instruction(&Instruction::I32Const(1));
+            output.instruction(&Instruction::I32And);
+            output.instruction(&Instruction::GlobalSet(in_place));
+        } else {
+            output.instruction(&store(pointer_type, pointer_field));
+        }
         self.emit_frame_address(&mut output);
         output.instruction(&if pointer_type == ValType::I64 {
             Instruction::I64Eqz
@@ -161,23 +183,28 @@ impl FrozenActivationSupport {
                 output.instruction(&Instruction::Call(guard));
             }
         }
-        output.instruction(&Instruction::GlobalGet(runtime.state_global));
-        output.instruction(&Instruction::I32Const(crate::runtime::STATE_REWINDING));
-        output.instruction(&Instruction::I32GeU);
-        output.instruction(&Instruction::If(BlockType::Empty));
-        output.instruction(&Instruction::I32Const(helper_signature as i32));
-        output.instruction(&Instruction::Call(runtime.resume_peek));
-        output.instruction(&Instruction::LocalTee(resume_slot_local));
-        output.instruction(&Instruction::If(BlockType::Empty));
-        crate::streaming::combined::emit_resume_call(
-            &runtime,
-            resume_signature,
-            resume_slot_local,
-            &mut output,
-        );
-        output.instruction(&Instruction::Return);
-        output.instruction(&Instruction::End);
-        output.instruction(&Instruction::End);
+        // Replay re-enters the callee through its resume thunk. On-demand
+        // output has no resume peek: generated code resumes the frames, so
+        // the helper only makes the call and starts the unwind.
+        if let Some(resume_peek) = runtime.resume_peek {
+            output.instruction(&Instruction::GlobalGet(runtime.state_global));
+            output.instruction(&Instruction::I32Const(crate::runtime::STATE_REWINDING));
+            output.instruction(&Instruction::I32GeU);
+            output.instruction(&Instruction::If(BlockType::Empty));
+            output.instruction(&Instruction::I32Const(helper_signature as i32));
+            output.instruction(&Instruction::Call(resume_peek));
+            output.instruction(&Instruction::LocalTee(resume_slot_local));
+            output.instruction(&Instruction::If(BlockType::Empty));
+            crate::streaming::combined::emit_resume_call(
+                &runtime,
+                resume_signature,
+                resume_slot_local,
+                &mut output,
+            );
+            output.instruction(&Instruction::Return);
+            output.instruction(&Instruction::End);
+            output.instruction(&Instruction::End);
+        }
         for argument in 0..resume_slot_local {
             output.instruction(&Instruction::LocalGet(argument));
             ensure!(
@@ -231,7 +258,11 @@ impl FrozenActivationSupport {
         let mut output = Function::new_with_locals_types(locals);
         if !use_zero_arguments {
             output.instruction(&ptr_const(self.environment.pointer, i64::from(frame_size)));
-            output.instruction(&Instruction::Call(self.runtime.frame_peek));
+            output.instruction(&Instruction::Call(
+                self.runtime
+                    .frame_peek
+                    .context("a resume thunk needs the replay frame peek")?,
+            ));
             output.instruction(&Instruction::LocalSet(0));
         }
         for argument in arguments {

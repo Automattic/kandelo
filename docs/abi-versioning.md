@@ -4255,3 +4255,37 @@ restores a handler's mask and decides `SA_RESTART` for both widths, and libc
 no longer carries its own restart list. Programs keep ABI 56; memory64
 programs built with this SDK need this host. Rebuild the kernel and host
 together.
+
+### Host adapter 67
+
+The kernel carries the wasm32 fork resume generator (`crates/fork-resume`,
+built by `crates/kernel/build/fork_resume.rs`) and exports its location
+through the required exports `kernel_fork_resume_module32_ptr` and
+`kernel_fork_resume_module32_len`. The host compiles it once and gives it to
+one generator Worker per kernel, which every process Worker reaches through
+a channel (`host/src/fork-resume-service.ts`). After a fork, a Worker running
+a program built with `wasm-fork-instrument --resume on-demand` asks it for
+the code that resumes each saved stack
+([on-demand resume](fork-instrumentation.md#on-demand-resume-in-development)).
+The module interface is `WPK_FORK_RESUME_MODULE_*` in
+`crates/program-abi/src/lib.rs`; generator interface 4 takes the stack's
+programs as a list, so two instances of one program on a stack stay
+distinct. The kernel embeds the generator, so a host built for another
+interface fails its first on-demand resume at the generator's version check.
+The capability bit stays outside `WPK_FORK_CAP_KNOWN_MASK` and the program
+digest, so programs keep ABI 56. Rebuild the kernel and host together.
+
+### The `kandelo.fork-resume.v1` extension
+
+An on-demand program declares the
+[program extension](program-extensions.md#fork-resume-version-1)
+`kandelo.fork-resume.v1` by importing its frame storage from it instead of
+`env`. It imports none of the replay frame imports
+(`env.__wpk_fork_frame_reserve/commit/next/peek` and the fork-tables resume
+peek) and no longer exports the fork-tables resume table. Package
+installation and the hosts accept the on-demand capability bit only beside
+that declaration, and a host without the extension refuses such a program
+before instantiation. Every program-surface section, the program digest and
+`HOST_ADAPTER_VERSION` are unchanged, so replay programs build and run as
+before. Programs built with `--resume on-demand` before the extension
+carry the bit without the declaration and are refused; reinstrument them.

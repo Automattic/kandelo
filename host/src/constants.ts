@@ -1,6 +1,7 @@
 import { describeProgramExtensionFailures, isProgramExtensionImportName } from "./program-extensions";
 import { decodeProgramText, type ProgramBytes } from "./program-bytes";
 import {
+  FORK_RESUME_MODULE,
   FORK_TABLES_MODULE,
   FORK_TABLES_RESUME_PEEK,
   FORK_TABLES_RESUME_TABLE_EXPORT,
@@ -15,6 +16,7 @@ import {
   WPK_FORK_CAPABILITIES_SECTION,
   WPK_FORK_CAPABILITIES_VERSION,
   WPK_FORK_CAP_KNOWN_MASK,
+  WPK_FORK_CAP_ON_DEMAND_RESUME,
   WPK_FORK_CAP_REQUIRED_FLAGS,
   WPK_FORK_EXCEPTION_CODEC_HEADER_SIZE,
   WPK_FORK_EXCEPTION_CODEC_SECTION,
@@ -113,8 +115,9 @@ export const DEFAULT_MAX_PAGES = PROCESS_MEMORY_DEFAULT_MAX_PAGES;
 /**
  * Default ceiling for the kernel's own wasm address space (1 GiB).
  *
- * The kernel Wasm starts at 24 pages and grows on demand; this is a host
- * budget, overridable per host via `KernelConfig.kernelMaxPages`.
+ * The kernel Wasm starts at its memory import's declared minimum and grows
+ * on demand; this is a host budget, overridable per host via
+ * `KernelConfig.kernelMaxPages`.
  */
 export const DEFAULT_KERNEL_MAX_PAGES = 16384;
 
@@ -636,6 +639,37 @@ function readName(src: Uint8Array, pos: number): [string, number] {
  */
 export const WPK_FORK_EXPORTS = WPK_FORK_REQUIRED_EXPORTS.map(({ name }) => name);
 
+/**
+ * The fork capability flags a program may claim: the base ABI's flags, and
+ * on-demand resume when the program declares `kandelo.fork-resume.v1`.
+ *
+ * WHY on-demand resume is outside `WPK_FORK_CAP_KNOWN_MASK`: that mask is
+ * part of the program digest. The bit is a property of the extension, so a
+ * program claims it only beside the declaration, and a host without the
+ * extension refuses the declaration before instantiation. These hosts resume
+ * it through the kernel's generator (host/src/fork-on-demand-resume.ts).
+ */
+export function acceptedForkCapabilities(declaresForkResume: boolean): number {
+  return declaresForkResume
+    ? WPK_FORK_CAP_KNOWN_MASK | WPK_FORK_CAP_ON_DEMAND_RESUME
+    : WPK_FORK_CAP_KNOWN_MASK;
+}
+
+/**
+ * Check that a program's on-demand capability bit and its
+ * `kandelo.fork-resume.v1` declaration agree. Returns a failure or null.
+ */
+export function forkResumeDeclarationFailure(flags: number, declaresForkResume: boolean): string | null {
+  const claims = (flags & WPK_FORK_CAP_ON_DEMAND_RESUME) !== 0;
+  if (claims && !declaresForkResume) {
+    return `on-demand fork resume capability requires importing ${FORK_RESUME_MODULE}`;
+  }
+  if (!claims && declaresForkResume) {
+    return `${FORK_RESUME_MODULE} requires the on-demand resume capability bit 0x${WPK_FORK_CAP_ON_DEMAND_RESUME.toString(16)}`;
+  }
+  return null;
+}
+
 export interface WasmFunctionSignature {
   readonly params: readonly number[];
   readonly results: readonly number[];
@@ -1142,7 +1176,7 @@ function validateLinkedFrameDescriptor(descriptor: Uint8Array): number {
   return pointerFormat.bytes;
 }
 
-function validateForkCapabilities(sections: Uint8Array[]): string[] {
+function validateForkCapabilities(sections: Uint8Array[], declaresForkResume: boolean): string[] {
   if (sections.length === 0) {
     return [`missing required ${WPK_FORK_CAPABILITIES_SECTION} capability`];
   }
@@ -1163,11 +1197,13 @@ function validateForkCapabilities(sections: Uint8Array[]): string[] {
     ];
   }
   const flags = capability[1]!;
-  if ((flags & ~WPK_FORK_CAP_KNOWN_MASK) !== 0) {
+  if ((flags & ~acceptedForkCapabilities(declaresForkResume)) !== 0) {
     return [
       `${WPK_FORK_CAPABILITIES_SECTION} has unknown flags 0x${flags.toString(16)}`,
     ];
   }
+  const declaration = forkResumeDeclarationFailure(flags, declaresForkResume);
+  if (declaration !== null) return [declaration];
   if ((flags & WPK_FORK_CAP_REQUIRED_FLAGS) !== WPK_FORK_CAP_REQUIRED_FLAGS) {
     return [
       `${WPK_FORK_CAPABILITIES_SECTION} flags 0x${flags.toString(16)} omit required activation-state safety flags 0x${WPK_FORK_CAP_REQUIRED_FLAGS.toString(16)}`,
@@ -2036,7 +2072,10 @@ function describeForkArtifactContractFailures(
         "rebuild and reinstrument it with the staged loader lowering",
     );
   }
-  failures.push(...validateForkCapabilities(facts.forkCapabilities));
+  failures.push(...validateForkCapabilities(
+    facts.forkCapabilities,
+    facts.functionImportEntries.some((entry) => entry.module === FORK_RESUME_MODULE),
+  ));
   failures.push(
     ...validateForkExceptionCodecDescriptor(facts.exceptionCodecDescriptors),
     ...validateForkImportedGlobalsDescriptor(facts),
@@ -2119,9 +2158,11 @@ function describeForkArtifactContractFailures(
     || facts.tagImports.has(unwindTagIdentity)
     || facts.unwindTransportDescriptors.length > 0;
   if (requiresUnwindTransport) {
+    // An on-demand program takes its frame storage from
+    // `kandelo.fork-resume.v1` instead of the `env` core.
     const hasFrames = WPK_FORK_CORE_FRAME_IMPORT_NAMES.some((name) =>
       facts.functionImports.has(`${WPK_FORK_FRAME_IMPORT_MODULE}.${name}`)
-    );
+    ) || facts.functionImportEntries.some((entry) => entry.module === FORK_RESUME_MODULE);
     failures.push(...validateForkUnwindTransport(facts, hasFrames));
   }
   if (requiresFrameImports) {
@@ -3111,8 +3152,20 @@ export function extractThreadSlotDeclaration(programBytes: ProgramBytes): number
  * Returns 4 for wasm32, 8 for wasm64.
  */
 export function detectPtrWidth(programBytes: ProgramBytes): 4 | 8 {
+  const limits = readImportedMemoryLimits(programBytes);
+  return limits !== null && (limits.flags & 0x04) !== 0 ? 8 : 4;
+}
+
+/**
+ * The limits of a module's imported memory, or null when it imports none.
+ * A host that creates that memory must give it at least `minimum` pages,
+ * which the linker derives from the module's static data and stack.
+ */
+export function readImportedMemoryLimits(
+  programBytes: ProgramBytes,
+): { flags: number; minimum: number; maximum: number | null } | null {
   const src = new Uint8Array(programBytes);
-  if (src.length < 8) return 4;
+  if (src.length < 8) return null;
 
   // Skip magic + version (8 bytes)
   let offset = 8;
@@ -3131,9 +3184,8 @@ export function detectPtrWidth(programBytes: ProgramBytes): 4 | 8 {
         const [fieldLen, fieldLenBytes] = readULEB128(src, pos); pos += fieldLenBytes + fieldLen;
         const kind = src[pos++];
         if (kind === 2) {
-          const limits = readLimits(src, pos);
-          if ((limits.flags & 0x04) !== 0) return 8;
-          return 4;
+          const { flags, minimum, maximum } = readLimits(src, pos);
+          return { flags, minimum, maximum };
         }
         // Skip non-memory imports
         if (kind === 0) { const [, n] = readULEB128(src, pos); pos += n; }
@@ -3156,5 +3208,5 @@ export function detectPtrWidth(programBytes: ProgramBytes): 4 | 8 {
     offset = contentOffset + sectionSize;
   }
 
-  return 4; // default wasm32
+  return null;
 }

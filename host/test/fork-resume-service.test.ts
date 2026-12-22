@@ -1,0 +1,153 @@
+/**
+ * The kernel's fork resume generator Worker and a client of it: a real
+ * generator Worker running the kernel's generator, reached the way a
+ * process Worker reaches it, through a channel handed over at its first
+ * use. Covers generating a module (in the window and, longer, fetched),
+ * the generator asking for a program it does not hold, the generator
+ * starting work ahead (`prepare`), a program it refuses, a host with no
+ * generator Worker, and a generator Worker that dies.
+ */
+import { readFileSync } from "node:fs";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { forkResumesOnDemand } from "../src/dylink";
+import { createNodeForkResumeServiceWorker } from "../src/fork-resume-service-node";
+import {
+  FORK_RESUME_HEADER_BYTES,
+  FORK_RESUME_RESPONSE_BYTES,
+  ForkResumeServiceClient,
+  ForkResumeServiceHost,
+  type ForkResumeClientProgram,
+  type ForkResumeServiceWorker,
+} from "../src/fork-resume-service";
+import { compileSdkFixture } from "./support/compile-sdk-fixture";
+import { kernelForkResumeModule } from "./support/syscall-submit-module";
+
+const ON_DEMAND = ["--resume", "on-demand", "--post-optimize", "none"];
+const BUILD_TIMEOUT_MS = 120_000;
+const EMPTY_MODULE = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+
+let generator: WebAssembly.Module;
+let program: ForkResumeClientProgram;
+let cleanup: (() => void) | undefined;
+
+beforeAll(async () => {
+  generator = await kernelForkResumeModule();
+  const fixture = compileSdkFixture(
+    new URL("../../programs/p_01_fork_main_thread.c", import.meta.url),
+    [],
+    { forkInstrument: true, forkInstrumentArgs: ON_DEMAND, timeout: BUILD_TIMEOUT_MS },
+  );
+  cleanup = fixture.cleanup;
+  const bytes = new Uint8Array(readFileSync(fixture.programPath));
+  const module = new WebAssembly.Module(bytes);
+  expect(forkResumesOnDemand(module)).toBe(true);
+  program = { key: "p01", module, bytes };
+}, BUILD_TIMEOUT_MS + 30_000);
+
+afterAll(() => cleanup?.());
+
+/** A host whose generator Workers the test can see; null for none. */
+function host(create: (() => ForkResumeServiceWorker) | null = createNodeForkResumeServiceWorker) {
+  const workers: ForkResumeServiceWorker[] = [];
+  const service = new ForkResumeServiceHost(
+    create === null ? undefined : (() => {
+      const worker = create();
+      workers.push(worker);
+      return worker;
+    }),
+    () => generator,
+  );
+  return { service, workers };
+}
+
+/** A client whose response buffer has a `window`-byte window. */
+function client(service: ForkResumeServiceHost, window?: number): ForkResumeServiceClient {
+  return new ForkResumeServiceClient(
+    (port, response) => service.connect({ port, response }),
+    service.status,
+    window === undefined ? undefined : FORK_RESUME_HEADER_BYTES + window,
+  );
+}
+
+// The outermost activation's first call: every on-demand program has one.
+const STACK = () => ({ programs: [program], sites: [{ program: 0, ordinal: 0, call: 0 }] });
+
+describe("fork resume generator Worker", () => {
+  it("generates a module, asking for the program it does not hold", () => {
+    const { service, workers } = host();
+    try {
+      const bytes = client(service).generate(STACK(), "test");
+      expect(WebAssembly.validate(bytes)).toBe(true);
+      expect(workers).toHaveLength(1);
+      // A second Worker's client finds the module the first one generated.
+      expect(client(service).generate(STACK(), "test")).toEqual(bytes);
+      expect(workers).toHaveLength(1);
+    } finally {
+      service.terminate();
+    }
+  });
+
+  it("fetches a module longer than the response window", () => {
+    const { service } = host();
+    try {
+      const whole = client(service).generate(STACK(), "test");
+      const fetched = client(service, 16).generate(STACK(), "test");
+      expect(whole.byteLength).toBeGreaterThan(16);
+      expect(fetched).toEqual(whole);
+    } finally {
+      service.terminate();
+    }
+  });
+
+  it("generates ahead for a prepared stack", () => {
+    const { service } = host();
+    try {
+      const ahead = client(service);
+      ahead.prepare(STACK(), "test");
+      expect(WebAssembly.validate(ahead.generate(STACK(), "test"))).toBe(true);
+    } finally {
+      service.terminate();
+    }
+  });
+
+  it("reports a program it refuses", () => {
+    const { service } = host();
+    try {
+      const module = new WebAssembly.Module(EMPTY_MODULE);
+      const plain = { key: "plain", module, bytes: EMPTY_MODULE };
+      expect(() => client(service).generate({ programs: [plain], sites: [{ program: 0, ordinal: 0, call: 0 }] }, "test"))
+        .toThrow(/resume_map sections, expected one/);
+    } finally {
+      service.terminate();
+    }
+  });
+
+  it("refuses every request on a host with no generator Worker", () => {
+    const { service } = host(null);
+    expect(() => client(service).generate(STACK(), "test")).toThrow(/runs no fork resume generator Worker/);
+  });
+
+  it("fails a request on a channel whose generator Worker died, and starts another", async () => {
+    // The host here shares the test's thread, which a waiting client blocks,
+    // so the generator dies before the request, not during it; the client's
+    // check is the same either way.
+    const { service, workers } = host();
+    try {
+      const doomed = client(service);
+      doomed.prepare(STACK(), "test");
+      expect(workers).toHaveLength(1);
+      workers[0]!.terminate();
+      await vi.waitFor(() => expect(Atomics.load(new Int32Array(service.status), 0)).toBe(1));
+      expect(service.running).toBe(false);
+      expect(() => doomed.generate(STACK(), "test")).toThrow(/generator Worker failed/);
+      expect(WebAssembly.validate(doomed.generate(STACK(), "test"))).toBe(true);
+      expect(workers).toHaveLength(2);
+    } finally {
+      service.terminate();
+    }
+  });
+
+  it("sizes the response buffer the kernel worker checks", () => {
+    expect(FORK_RESUME_RESPONSE_BYTES).toBe(FORK_RESUME_HEADER_BYTES + 128 * 1024);
+  });
+});

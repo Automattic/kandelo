@@ -7572,6 +7572,12 @@ fn compute_sha_with_identity_context_for_platform(
                     h.update(b",");
                     h.update(optimization.post().as_str().as_bytes());
                     h.update([b',', u8::from(optimization.requires_facts())]);
+                    // Appended only when set, so replay profiles keep
+                    // their keys.
+                    if optimization.resume() != crate::pkg_manifest::ForkResume::Replay {
+                        h.update(b",resume=");
+                        h.update(optimization.resume().as_str().as_bytes());
+                    }
                 }
                 if let Some(source) = &out.shared_memory_from {
                     h.update(b"|shared_memory_from="); h.update(source.as_bytes());
@@ -16170,6 +16176,7 @@ fn validate_linked_frame_descriptor(
 fn validate_fork_capabilities(
     sections: &[Vec<u8>],
     required_flags: u8,
+    declares_fork_resume: bool,
 ) -> Result<(), String> {
     use wasm_posix_shared::abi;
 
@@ -16200,7 +16207,16 @@ fn validate_fork_capabilities(
         ));
     }
     let flags = capability[1];
-    if flags & !abi::WPK_FORK_CAP_KNOWN_MASK != 0 {
+    // WHY: on-demand resume is outside the known mask, which is part of the
+    // program digest. A program may claim it only beside its
+    // `kandelo.fork-resume.v1` declaration; the shared extension policy
+    // checks the two agree and the rest of that contract.
+    let known = if declares_fork_resume {
+        abi::WPK_FORK_CAP_KNOWN_MASK | abi::WPK_FORK_CAP_ON_DEMAND_RESUME
+    } else {
+        abi::WPK_FORK_CAP_KNOWN_MASK
+    };
+    if flags & !known != 0 {
         return Err(format!(
             "{} has unknown flags 0x{flags:02x}",
             abi::WPK_FORK_CAPABILITIES_SECTION
@@ -16534,6 +16550,9 @@ fn wasm_artifact_policy_failures_with_extensions(
     if let Err(error) = validate_fork_capabilities(
         &facts.fork_capabilities,
         required_capabilities,
+        facts.function_imports.keys().any(|(module, _)| {
+            module == wasm_posix_shared::program_extensions::fork_resume_v1::MODULE
+        }),
     ) {
         failures.push(error);
     }
@@ -18882,6 +18901,7 @@ fn output_metadata_value(m: &DepsManifest, output: &crate::pkg_manifest::Program
         "fork_pre_optimize": output.fork_optimization.pre().as_str(),
         "fork_post_optimize": output.fork_optimization.post().as_str(),
         "fork_require_facts": output.fork_optimization.requires_facts(),
+        "fork_resume": output.fork_optimization.resume().as_str(),
     });
     if let Some(original) = &output.original_wasm {
         value["original_wasm"] = serde_json::json!(original);
@@ -27093,6 +27113,19 @@ wasm = "two.wasm"
 
         std::fs::write(&path, package_default.replace(second, &format!("{second}\nfork_optimization = {{ require_facts = true }}"))).unwrap();
         assert!(registry.load("probe").unwrap_err().contains("cannot require facts after pre-optimization"));
+
+        // Explicit replay keeps the key; on-demand resume is keyed and
+        // reaches the installer, and refuses a post-optimizer.
+        std::fs::write(&path, format!("fork_optimization = {{ resume = \"replay\" }}\n{original}")).unwrap();
+        assert_eq!(sha_of(&registry, "probe"), reference);
+        let on_demand = original.replace(second, &format!("{second}\nfork_optimization = {{ resume = \"on-demand\" }}"));
+        std::fs::write(&path, &on_demand).unwrap();
+        assert_ne!(sha_of(&registry, "probe"), reference);
+        let manifest = registry.load("probe").unwrap();
+        assert_eq!(output_metadata_value(&manifest, &manifest.program_outputs[0])["fork_resume"], "replay");
+        assert_eq!(output_metadata_value(&manifest, &manifest.program_outputs[1])["fork_resume"], "on-demand");
+        std::fs::write(&path, original.replace(second, &format!("{second}\nfork_optimization = {{ resume = \"on-demand\", post = \"O2\" }}"))).unwrap();
+        assert!(registry.load("probe").unwrap_err().contains("runs no post-optimizer"));
     }
 
     #[test]

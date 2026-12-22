@@ -484,8 +484,13 @@ and emitted separately with the normal continuation machinery. Its only user
 locals are the i32 transaction token and entry; its frame is 24 bytes on both
 pointer widths. All three checkpoint sites and the indirect initializer call
 use frozen transports. The initializer transport reconciles the process table
-before normal or private resume routing. The generated driver gets a resume
-catalog entry after the original activation entries. Callers must seed the
+before normal or private resume routing. In replay output the generated driver
+gets a resume catalog entry after the original activation entries. In
+on-demand output it gets a resume map entry instead, at that same ordinal, so
+a fork inside an initializer of a program that imports the historical
+`__wasm_dlopen` resumes the driver through generated code like any other
+frame; the driver is emitted as a helper body, and helper bodies are placed
+for the resume map as source bodies are. Callers must seed the
 original loader imports and enable conservative external dispatch in the
 original closure, then include this generated activation in resume planning.
 Raw protocol emission alone does not claim fork capability.
@@ -2134,6 +2139,163 @@ Why a pass after instrumentation is safe:
 - A missing or failing `wasm-opt` is an error. `--post-optimize none`
   exists to inspect the transform's raw output; shipped artifacts do not use
   it.
+
+### On-demand resume (in development)
+
+`--resume on-demand` emits capture code only: no replay preamble, gates,
+landing dispatch, frame-restore helpers or resume thunks, and its call
+helpers make the call without a replay branch. The program imports its
+frame storage from the
+[`kandelo.fork-resume.v1`](program-extensions.md#fork-resume-version-1)
+extension and none of the replay frame imports. The output carries the
+capability bit
+`WPK_FORK_CAP_ON_DEMAND_RESUME`, a `kandelo.wpk_fork.resume_map` section
+that tells `crates/fork-resume` how to generate the code that resumes saved
+frames, and a 12-byte `kandelo.wpk_fork.resume_header` with the largest
+frame payload, which a forking process reads without copying the map. It
+has no replay resume thunks and no `__wpk_fork_resume_catalog`, so the
+host takes no replay resume-table slots for it. It exports every global,
+table, memory and tag by index plus `__wpk_fork_resume_functions`, a table
+of the functions generated code can call: what the activation bodies call
+or reference and what the map names, listed in the map in index order. The
+instrumenter narrows the table to that list from the bodies it finally
+writes, so each instance holds about half of bash's functions and a third
+of CPython's. It also adds three
+memory accessors (load i32, load i64 and copy), which the resume map names.
+Generated code reaches program memory only through them and the bodies it
+copies, never with loads or stores of its own. The resume map
+names exact offsets in the instrumented code, so the mode runs no
+post-optimizer and refuses any `--post-optimize` level other than `none`.
+
+Shared-memory translation (`wasm32posix-shared-memory`, which derives a
+package's grouped variant from the instrumented executable) rewrites every
+body, shifts defined function indices past its growth import and appends
+functions. It records where each source instruction lands and writes the
+resume map again for its output. Translated bodies also call the
+translator's access wrappers, so it lists the callable functions again
+from the output's bodies, narrows `__wpk_fork_resume_functions` to them,
+and exports the globals it adds under the resume export names. It rewrites the accessors' memory accesses like any other
+source code, so generated code in a grouped process addresses memory through
+the group's translation without either the generator or the host knowing
+about groups (`crates/shared-memory-instrument/src/resume.rs`). An
+on-demand side module's translation (`--side-module`) carries its map the
+same way. On-demand mode does not yet support the SDK's guest-local continuations or legacy
+exception handling on the fork path.
+
+When frame storage runs out mid-capture, the fork fails with `ENOMEM` and
+the process keeps running, as in replay mode, but without replaying. The
+host keeps room for one more frame at the end of the active chunk: the
+node header plus the largest payload, which the resume header records
+and the generator checks against the map. If the next chunk cannot be mapped, the frame being saved takes
+that room and `reserve` returns its payload address with bit 0 set. The
+frame saves and commits as usual, then calls
+`__kandelo_fork_resume_in_place_v1`. The host seals the capture as an
+aborted fork, restores the program's globals, generates continuations for
+the committed chain with this frame outermost, and stores the entry in the
+one-slot table `__kandelo_fork_resume_in_place`. The frame calls the entry
+through that table and returns what it returns. The table call keeps a
+JavaScript frame off the resumed stack and works for any result type. The
+leaf returns `-ENOMEM`, and the frames above the failing one never unwound,
+so they return normally. Each activation pays a few bytes for the check.
+
+[Fork sinks](#fork-sinks-and-compiler-facts) work the same way. The sink
+analysis runs in both modes. A sink saves and commits its frame, then calls
+the same import, and the host, finding storage intact, forks
+(`completeCapturedFork`) instead of failing the capture. In the parent
+the entry resumes the sink and the frames below it, the leaf returns the
+child's pid, and the sink returns to its uninstrumented callers. A child
+whose outermost frame is a sink starts at that frame's generated code, and
+if the sink returns, the host fails the process, as replay's
+`wpk_fork_resume_sink` does, because the frames above it were never
+captured. On-demand output lists its sinks in `kandelo.wpk_fork.boundaries`
+for that check and exports no `wpk_fork_resume_sink`.
+
+The kernel carries the generator as a Wasm module (host adapter 62). The
+process Worker keeps the program bytes for the process's lifetime, and the
+generator reads them through an imported function: the sections before
+the code and the body sizes to index the program, and then only the bodies
+of the functions on each saved stack. The map holds no body offsets,
+because the sizes give them. Its memory does not grow with the program's
+code, and indexing reads only the windows that hold body sizes. After a
+fork the Worker hands it the saved frames, outermost first. It compiles
+the module the generator returns, instantiates it against the program with
+a cursor at the outermost frame's node, and calls its entry, the outermost
+frame's continuation. Each continuation reads its payload from the node at
+the cursor and moves the cursor along the node's link to the next frame
+inward, so resuming reads the committed chain where capture left it and
+never maps memory: a parent resumes after a successful fork even when its
+address space is full. Each continuation restores the locals its function
+still reads and calls the next frame's continuation directly, so the resumed
+stack is a real chain of engine frames. The innermost calls a leaf that
+returns the fork result, in the child, in the parent and after a failed
+fork alike (`host/src/fork-on-demand-resume.ts`). Memory64 programs resume the
+same way: the accessors, node links and cursors are 64-bit, and generated
+code addresses memory with the program's pointer type. A pthread that forks
+resumes the same way in its own Worker, with its start function as the
+outermost frame, and so does the child, whose only thread it is: when the
+start function returns, the child exits with status 0. A thread Worker's
+generator reads the program's original bytes, because the thread variant
+blanks the constructor body and so moves every code offset after it. A
+vfork child resumes from the parked parent's frames without consuming
+them, and the parent resumes from the same frames after the child's exec
+or _exit.
+
+A stack may cross dlopened side modules built with `--resume on-demand`:
+the program calls into a library, which forks or calls back into the
+program, which forks. Each module instance is an activation with its own
+frame storage, so the journal records which instance committed each frame.
+The Worker keeps each on-demand instance's module, bytes and exports while
+it is loaded (`ForkResumePrograms`). One generated module resumes the whole
+stack: it numbers the stack's programs by first appearance, imports each
+one's functions and resume entities from `program.<k>`, and walks each
+program's chain with its own cursor, `resume.cursor.<k>` (a global of the
+program's pointer type), so a frame in a
+library calls the next frame in the main program directly, and the
+reverse. Stack shapes name programs by content: the main program by its
+fork template ID and a side module by the SHA-256 of its bytes, so a shape
+means the same in every Worker of the kernel, and modules for stacks that
+cross a library are shared like any other. Two instances of the same bytes
+on one stack are still two programs of it, each with its own chain and
+cursor. `dlclose` drops the Worker's modules for stacks that cross the
+library. A stack that crosses both replay and on-demand activations fails
+its resume loudly, because neither kind can resume the other's frames.
+
+One generator serves the whole kernel, in its own Worker
+(`host/src/fork-resume-service.ts`), so generating never delays another
+process's syscalls. A process or thread Worker connects at its first need:
+it hands one end of a new `MessageChannel` and a small shared response
+buffer to the kernel worker, which starts the generator Worker if none
+runs and passes them on. A Worker that needs a module posts its stack and
+waits on the buffer, as it waits for a syscall; the generator answers with
+the module, or first asks for a program it does not hold, which the
+Worker then sends (a main program is the kernel's shared image, so this
+copies nothing). A forking parent also posts its stack when it seals its
+capture, before the fork syscall, without waiting, so the generator works
+while the child's Worker starts and keeps the bytes for the parent's own
+resume and the child's. If the generator Worker dies, waiting Workers fail
+their resume loudly, and the next connection starts a new one.
+
+The generator runs on a private memory whose declared maximum is 64 MiB
+plus 4 bytes per resume-map byte of the programs it has indexed (about
+65 MiB for bash, 67 MiB for CPython), up to 512 MiB, and holds at most 16
+programs; past either limit it drops the least recently used. A process
+Worker keeps compiled resume modules by stack shape (the 16 most recently
+used) and asks the generator only at a resume whose shape it lacks.
+Workers report the modules they compile to the kernel worker, which seeds
+each later launch of the same program with them, so a later fork child
+resuming a known stack never waits. JavaScriptCore charges declared
+maxima at construction, so the host's reservation budget counts the
+kernel's one generator (`forkResumeGeneratorMaxPages` in
+`host/src/runtime-memory-profile.ts`). The 64 MiB base is provisional and
+covers generating for function bodies up to about 300 KB; a larger body
+makes the generator trap, and the requesting Worker reports the trap with
+the generator's memory use.
+
+The capability bit stays outside `WPK_FORK_CAP_KNOWN_MASK`, whose value is
+part of the program digest. Package installation and the hosts accept it
+only beside the `kandelo.fork-resume.v1` declaration, so replay and
+on-demand programs install and run side by side. See the
+[design](plans/2026-12-18-on-demand-fork-resume-design.md).
 
 Package installation determines side-module roles from the exact Wasm
 custom sections. A `dylink.0` string in executable data, such as LLVM's

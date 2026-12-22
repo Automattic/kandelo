@@ -567,6 +567,7 @@ dependencies = [
  "anyhow",
  "clap",
  "flate2",
+ "fork-resume",
  "gimli 0.32.3",
  "libc",
  "memmap2",
@@ -592,6 +593,20 @@ dependencies = [
  "fork-instrument",
  "tempfile",
  "wasm-encoder 0.247.0",
+ "wat",
+]
+
+[[package]]
+name = "fork-resume"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dlmalloc",
+ "fork-instrument",
+ "wasm-encoder 0.247.0",
+ "wasm-posix-program-abi",
+ "wasmparser 0.247.0",
+ "wasmtime",
  "wat",
 ]
 
@@ -1587,6 +1602,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "fork-instrument",
+ "fork-resume",
  "serde_json",
  "sha2",
  "tempfile",

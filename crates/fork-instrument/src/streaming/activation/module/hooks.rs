@@ -31,6 +31,15 @@ pub trait NativeSourceHooks: Reencode {
         output.instruction(&instruction);
         Ok(())
     }
+    /// The resume record of an on-demand activation whose body was just
+    /// emitted; `function` is its original index.
+    fn record_activation_resume(
+        &mut self,
+        _function: u32,
+        _record: crate::streaming::ActivationResumeRecord,
+    ) -> Result<()> {
+        Ok(())
+    }
 }
 pub(super) struct Calls<'m, 's, 'a, T> {
     pub catalog: &'m NativeActivations<'a>,

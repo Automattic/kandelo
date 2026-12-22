@@ -5,13 +5,14 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { resolveBinary } from '../../../host/src/binary-resolver';
 import { resolve } from 'node:path';
 import { groupedRootLaunchFixture } from '../../../host/test/support/grouped-root-launch-fixture';
+import { forkResumeWorkerRoute } from './support/worker-url-routes';
 const root = resolve(import.meta.dirname, '../../..');
 let server: Server, url: string;
 test.beforeAll(async () => {
     test.setTimeout(180000);
     const routes = new Map<string, Uint8Array>([['/kernel.wasm', readFileSync(resolveBinary('kernel.wasm'))], ['/rootfs.vfs', await groupedRootLaunchFixture()]]);
-    for (const [route, file] of [['/kernel.mjs', 'host/test/fixtures/grouped-root-launch-browser-worker.ts'], ['/process.mjs', 'host/src/worker-entry-browser.ts']]) {
-        const result = await build({ entryPoints: [resolve(root, file)], bundle: true, write: false, format: 'esm', platform: 'browser', target: 'es2022' });
+    for (const [route, file] of [['/kernel.mjs', 'host/test/fixtures/grouped-root-launch-browser-worker.ts'], ['/process.mjs', 'host/src/worker-entry-browser.ts'], [forkResumeWorkerRoute.route, forkResumeWorkerRoute.source]]) {
+        const result = await build({ entryPoints: [resolve(root, file)], bundle: true, write: false, format: 'esm', platform: 'browser', target: 'es2022', plugins: [forkResumeWorkerRoute.plugin()] });
         routes.set(route, result.outputFiles[0].contents);
     }
     server = createServer((req, res) => { res.setHeader('Cross-Origin-Opener-Policy', 'same-origin'); res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp'); if (req.url === '/') {
