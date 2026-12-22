@@ -25,7 +25,8 @@
 use super::*;
 use core::cell::Cell;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-use crate::kernel_sync::{Futex, KernelLock, WakeWord, WasmFutex, DEFAULT_SPINS};
+use crate::kernel_sync::{Futex, KernelLock, TimedFutex, WakeWord, WasmFutex, DEFAULT_SPINS};
+use runtime_core::direct_sleep::{DirectSleep, SleepStep};
 use runtime_core::sleepq::{self, WaitChannel};
 use wasm_posix_shared::{channel, Syscall};
 
@@ -88,6 +89,31 @@ impl Futex for KernelFutex {
 
     fn abort() -> ! {
         WasmFutex::abort()
+    }
+}
+
+impl TimedFutex for KernelFutex {
+    /// One wait, no longer than the engine's heap safepoint allows.
+    fn wait_for(word: &AtomicU32, expected: u32, timeout_ns: i64) {
+        let mut left = timeout_ns;
+        let mut bound = wasm_posix_shared::syscall_submit::FIRST_BOUND_NS;
+        while left > 0 {
+            let interval = if bound > 0 { left.min(bound) } else { left };
+            // SAFETY: `word` is a live, aligned u32 in shared linear memory.
+            let answer = unsafe {
+                core::arch::wasm32::memory_atomic_wait32(
+                    word as *const AtomicU32 as *mut i32,
+                    expected as i32,
+                    interval,
+                )
+            };
+            left -= interval;
+            if answer != WAIT_TIMED_OUT || left <= 0 {
+                return;
+            }
+            // SAFETY: a host import with no preconditions.
+            bound = unsafe { host_heap_safepoint() };
+        }
     }
 }
 
@@ -716,6 +742,8 @@ const SYS_LSEEK: u32 = Syscall::Seek as u32;
 const SYS_LLSEEK: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_LLSEEK;
 const SYS_FUTEX: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_FUTEX;
 const SYS_SCHED_YIELD: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_SCHED_YIELD;
+const SYS_NANOSLEEP: u32 = Syscall::Nanosleep as u32;
+const SYS_CLOCK_NANOSLEEP: u32 = Syscall::ClockNanosleep as u32;
 const SYS_PREAD: u32 = Syscall::Pread as u32;
 const SYS_PWRITE: u32 = Syscall::Pwrite as u32;
 const SYS_FCNTL: u32 = Syscall::Fcntl as u32;
@@ -767,13 +795,14 @@ fn futex_waits(op: u32) -> bool {
     matches!(futex_command(op), 0 | 9)
 }
 
-/// Whether a requeue's second word, `raw` (slot 4), is an address a caller of
-/// `pointer_width` can pass. The channel's host checks this slot before the
-/// kernel sees it (`kernel-worker.ts`, `#checkProcessPointerArgument`): a
+/// Whether `raw`, a guest address the kernel itself will use, is one a caller
+/// of `pointer_width` can pass. The channel's host checks such a slot (a
+/// requeue's second word, a sleep's two timespecs) before the kernel sees it
+/// (`kernel-worker.ts`, `#checkProcessPointerArgument`): a
 /// wasm32 value must be zero- or sign-extended from 32 bits, and any value
 /// must be a safe JavaScript integer. A value that fails is left to the
 /// channel, so it fails exactly as it always has.
-fn futex_target_canonical(raw: i64, pointer_width: u8) -> bool {
+fn guest_address_canonical(raw: i64, pointer_width: u8) -> bool {
     const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
     let bits = raw as u64;
     match pointer_width {
@@ -1016,7 +1045,19 @@ fn eligible(nr: u32, args: &[i64; 6], pid: u32, tid: u32, image: u64, grouped: b
             let requeue = matches!(futex_command(op), FUTEX_REQUEUE | FUTEX_CMP_REQUEUE);
             (futex_direct(op)
                 && !(grouped && futex_waits(op))
-                && (!requeue || futex_target_canonical(args[4], proc.pointer_width)))
+                && (!requeue || guest_address_canonical(args[4], proc.pointer_width)))
+                .then_some(false)
+        }
+        // The kernel reads the request and writes `rem` in the caller's own
+        // memory; the thread times the sleep itself (`sleep_step`). A group
+        // task never sleeps here (see `SYS_FUTEX`), so its sleeps take the
+        // channel.
+        SYS_NANOSLEEP | SYS_CLOCK_NANOSLEEP => {
+            let first = if nr == SYS_NANOSLEEP { 0 } else { 2 };
+            (!grouped
+                && args[first..first + 2]
+                    .iter()
+                    .all(|&address| guest_address_canonical(address, proc.pointer_width)))
                 .then_some(false)
         }
         SYS_LSEEK | SYS_LLSEEK | SYS_FSTAT => fstats_here(fd_kind(proc, args[0] as i32)).then_some(false),
@@ -1195,7 +1236,8 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
     } else if !matches!(
         nr,
         SYS_GETPID | SYS_GETPPID | SYS_CLOSE | SYS_READ | SYS_WRITE | SYS_PREAD | SYS_PWRITE | SYS_LSEEK
-            | SYS_FUTEX | SYS_SCHED_YIELD | SYS_FCNTL | SYS_FLOCK
+            | SYS_FUTEX | SYS_SCHED_YIELD | SYS_FCNTL | SYS_FLOCK | SYS_NANOSLEEP
+            | SYS_CLOCK_NANOSLEEP
     ) {
         // A pointer-bearing syscall libc did not marshal as a record.
         return fallback();
@@ -1218,6 +1260,8 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
         woke: false,
         retry_token: 0,
         park: 0,
+        sleep: None,
+        timeout: None,
         program_args,
         outcome: Outcome::Done,
         ret: 0,
@@ -1229,7 +1273,10 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
         match step.outcome {
             Outcome::Done => break,
             Outcome::Sleep => {
-                BKL.sleep_on::<KernelFutex>(bkl.0, &t.wake, DEFAULT_SPINS);
+                match step.timeout.take() {
+                    Some(ns) => BKL.sleep_on_for::<KernelFutex>(bkl.0, &t.wake, ns, DEFAULT_SPINS),
+                    None => BKL.sleep_on::<KernelFutex>(bkl.0, &t.wake, DEFAULT_SPINS),
+                }
                 sleepq::unregister(&t.wake);
                 step.woke = true;
             }
@@ -1309,6 +1356,10 @@ struct LockedStep<'a> {
     retry_token: i64,
     /// The `wait_park` generation this thread sleeps on (a futex wait), or 0.
     park: u64,
+    /// The sleep this thread is in (nanosleep, clock_nanosleep).
+    sleep: Option<DirectSleep>,
+    /// How long [`Outcome::Sleep`] may last, or until a wakeup if `None`.
+    timeout: Option<i64>,
     /// The arguments as the program passed them, for the syscall trace.
     program_args: [i64; 6],
     outcome: Outcome,
@@ -1352,6 +1403,10 @@ fn locked_step(s: &mut LockedStep) {
     if s.woke {
         note_direct_sleep(pid, tid, false);
     }
+    if s.woke && s.sleep.is_some() {
+        s.woke = false;
+        return sleep_step(s, None);
+    }
     if s.woke && s.park != 0 {
         s.woke = false;
         return park_woke(s);
@@ -1373,6 +1428,9 @@ fn locked_step(s: &mut LockedStep) {
             s.outcome = Outcome::Fallback;
             return;
         }
+    }
+    if matches!(nr, SYS_NANOSLEEP | SYS_CLOCK_NANOSLEEP) {
+        return start_sleep(s);
     }
     WORKER_ONLY_IMPORT.store(false, Ordering::Relaxed);
     let (ret, errno) = dispatch_locked(t, s.guest_io, s.transport, s.retry_token);
@@ -1480,10 +1538,97 @@ fn locked_step(s: &mut LockedStep) {
     finish(s, ret, errno)
 }
 
+/// Begin a nanosleep or clock_nanosleep: read the request as the channel's
+/// handler does, then sleep here instead of parking (`runtime_core::
+/// direct_sleep` says why).
+fn start_sleep(s: &mut LockedStep) {
+    let (pid, tid) = (s.t.pid.get(), s.t.tid.get());
+    if kernel_set_current_tid(pid, tid) < 0 {
+        return finish(s, -1, Errno::ESRCH as u32);
+    }
+    // SAFETY: the kernel lock is held and no other reference into the table
+    // is live across these calls.
+    let pointer_width = unsafe { &*PROCESS_TABLE.0.get() }.get(pid).map_or(4, |proc| proc.pointer_width);
+    let task = syscalls::GuestTask { pid, tid, pointer_width };
+    // The channel's host widens these before its kernel sees them.
+    let address = |index: usize| {
+        let raw = channel_scalar::process_address_argument(s.nr, &s.args, index);
+        if pointer_width == 4 { u64::from(raw as u32) } else { raw as u64 }
+    };
+    let request = if s.nr == SYS_NANOSLEEP {
+        syscalls::nanosleep_request(&mut WasmHostIO, task, address(0), address(1))
+    } else {
+        syscalls::clock_nanosleep_request(
+            &mut WasmHostIO, task, s.args[0] as u32, s.args[1] as u32, address(2), address(3),
+        )
+    };
+    unsafe { &mut *PROCESS_TABLE.0.get() }.clear_current_tid_binding();
+    match request {
+        Ok(request) => {
+            s.sleep = Some(DirectSleep::new(&request));
+            sleep_step(s, Some(request.now));
+        }
+        Err(error) => finish(s, -1, error as u32),
+    }
+}
+
+/// Sleep, or sleep again after a wakeup or a timeout, until something ends
+/// the sleep. `now` is the time if it was just read.
+fn sleep_step(s: &mut LockedStep, now: Option<i64>) {
+    let t = s.t;
+    let (pid, tid) = (t.pid.get(), t.tid.get());
+    let Some(sleep) = s.sleep else { return finish(s, -1, Errno::EINVAL as u32) };
+    let now = match now.map_or_else(|| crate::wait_park::now_ns(&mut WasmHostIO), Ok) {
+        Ok(now) => now,
+        Err(error) => return finish(s, -1, error as u32),
+    };
+    // SAFETY: as in `start_sleep`.
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    // The channel ends a thread of an image exec replaced, or one that no
+    // longer exists. Nothing else sends a sleep back there: the channel
+    // would start it again at its full length.
+    let step = if table.image_request(pid, t.image.get()) == Ok(crate::process_table::ImageRequest::Current) {
+        sleep.step(table, pid, tid, now)
+    } else {
+        SleepStep::Gone
+    };
+    match step {
+        SleepStep::Gone => s.outcome = Outcome::Fallback,
+        SleepStep::Done => finish(s, 0, 0),
+        SleepStep::Interrupted => {
+            let stored = sleep.remainder_at(now).is_none_or(|(address, bytes)| {
+                WasmHostIO.proc_write_bytes(pid as i32, address, &bytes) == 0
+            });
+            finish(s, -1, if stored { Errno::EINTR } else { Errno::EFAULT } as u32);
+        }
+        SleepStep::Wait { timeout_ns } => {
+            if s.cancel_wake && t.cancel_requested.swap(0, Ordering::Relaxed) != 0 {
+                return finish(s, -1, Errno::EINTR as u32);
+            }
+            s.timeout = Some(timeout_ns);
+            sleep_on_channel(s, WaitChannel::Sleep);
+        }
+        SleepStep::Stopped { newly } => {
+            if newly {
+                // The kernel Worker reports the stop to the parent.
+                ring_doorbell();
+            }
+            s.timeout = None;
+            sleep_on_channel(s, WaitChannel::Sleep);
+        }
+    }
+}
+
 /// Sleep on this thread's wake word until its claimed park is decided.
 fn park_sleep(s: &mut LockedStep) {
+    let park = WaitChannel::Park(s.park);
+    sleep_on_channel(s, park);
+}
+
+/// Register this thread on `chan`; the caller sleeps after this step.
+fn sleep_on_channel(s: &mut LockedStep, chan: WaitChannel) {
     // SAFETY: as for a pipe sleep; the caller unregisters after the sleep.
-    unsafe { sleepq::register(s.t.pid.get(), s.t.tid.get(), WaitChannel::Park(s.park), &s.t.wake) };
+    unsafe { sleepq::register(s.t.pid.get(), s.t.tid.get(), chan, &s.t.wake) };
     s.t.sleeps.fetch_add(1, Ordering::Relaxed);
     note_direct_sleep(s.t.pid.get(), s.t.tid.get(), true);
     s.outcome = Outcome::Sleep;

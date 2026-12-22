@@ -27,12 +27,14 @@ const threadsProbe = new URL("./fixtures/direct-syscall-threads.c", import.meta.
 const cputimeProbe = new URL("./fixtures/direct-syscall-cputime.c", import.meta.url);
 const yieldProbe = new URL("./fixtures/direct-syscall-yield.c", import.meta.url);
 const locksProbe = new URL("./fixtures/direct-syscall-locks.c", import.meta.url);
+const sleepProbe = new URL("./fixtures/direct-syscall-sleep.c", import.meta.url);
 
 let direct: ReturnType<typeof compileSdkFixture>;
 let threads: ReturnType<typeof compileSdkFixture>;
 let cputime: ReturnType<typeof compileSdkFixture>;
 let yields: ReturnType<typeof compileSdkFixture>;
 let locks: ReturnType<typeof compileSdkFixture>;
+let sleeps: ReturnType<typeof compileSdkFixture>;
 let execWhileThreadRuns: ReturnType<typeof compileSdkFixture>;
 let execChild: ReturnType<typeof compileSdkFixture>;
 
@@ -46,6 +48,7 @@ beforeAll(() => {
   cputime = compileSdkFixture(cputimeProbe, ["-pthread"]);
   yields = compileSdkFixture(yieldProbe, ["-pthread"]);
   locks = compileSdkFixture(locksProbe, ["-pthread"]);
+  sleeps = compileSdkFixture(sleepProbe, ["-pthread"], { forkInstrument: true });
   const program = (name: string) => compileSdkFixture(
     new URL(`../../programs/${name}.c`, import.meta.url),
     ["-pthread"],
@@ -61,6 +64,7 @@ afterAll(() => {
   cputime?.cleanup();
   yields?.cleanup();
   locks?.cleanup();
+  sleeps?.cleanup();
   execWhileThreadRuns?.cleanup();
   execChild?.cleanup();
 });
@@ -332,6 +336,48 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
       rmSync(hostPath, { recursive: true, force: true });
     }
   });
+
+  // A sleep runs directly and ends as it does on the channel: at its
+  // deadline, or with EINTR and `rem` for a caught signal, but not for an
+  // ignored one, a stop, or a shared mapping made meanwhile.
+  for (const directSyscalls of [true, false]) {
+    it(`runs nanosleep ${directSyscalls ? "in the Worker" : "on the channel"} through signals, stops and shared mappings`, async () => {
+      const result = await runCentralizedProgram({
+        programPath: sleeps.programPath,
+        directSyscalls,
+        captureDirectSyscallCounts: true,
+        timeout: 60_000,
+      });
+      const context = JSON.stringify({ exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr, diagnostics: result.hostDiagnostics, counts: result.directSyscallCounts });
+      expect(result.exitCode, context).toBe(0);
+      expect(result.stdout, context).toMatch(/^ok\nsleep_us \d+\n$/);
+      expect(result.stderr).toBe("");
+      const direct = [ABI_SYSCALLS.Nanosleep, ABI_SYSCALLS.ClockNanosleep]
+        .reduce((total, nr) => total + counted(result.directSyscallCounts, nr).direct, 0);
+      if (directSyscalls) expect(direct, context).toBeGreaterThanOrEqual(200);
+      else expect(direct, context).toBe(0);
+    }, 90_000);
+  }
+
+  // A thread in a minute-long direct sleep ends with its process, and with
+  // the image exec replaces.
+  for (const how of ["exit", "exec"] as const) {
+    it(`ends a thread asleep in nanosleep when its process calls ${how}`, async () => {
+      const started = performance.now();
+      const result = await runCentralizedProgram({
+        programPath: sleeps.programPath,
+        argv: ["direct-syscall-sleep", how],
+        execPrograms: new Map([["/bin/exec-child", execChild.programPath]]),
+        useDefaultRootfs: false,
+        captureDirectSyscallCounts: true,
+        timeout: 60_000,
+      });
+      const context = JSON.stringify({ exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr, diagnostics: result.hostDiagnostics });
+      // exec-child exits with 42.
+      expect(result.exitCode, context).toBe(how === "exit" ? 0 : 42);
+      expect(performance.now() - started, context).toBeLessThan(30_000);
+    }, 90_000);
+  }
 
   // exec-while-thread-runs.test.ts with every thread making direct calls: a
   // thread of the image exec replaced must still reach the channel, where

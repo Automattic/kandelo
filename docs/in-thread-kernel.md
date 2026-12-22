@@ -95,6 +95,14 @@ with and always use the channel.
 | `futex` | `FUTEX_WAIT`, `FUTEX_WAKE`, `FUTEX_REQUEUE`, `FUTEX_CMP_REQUEUE`, `FUTEX_WAIT_BITSET` or `FUTEX_WAKE_BITSET`; wake-op, and a requeue whose second address the channel's host would reject, use the channel |
 | `fcntl` (`F_GETLK`, `F_SETLK`, `F_SETLKW` and their `F_OFD_` forms), `flock` | the descriptor is a regular file or directory of any backing whose lock identity open recorded, or a memfd. The lock table is kernel state, so only two cases use the channel: a `SEEK_END` range where `fstat` would (the size is in host storage), and a blocking request that conflicts on a descriptor whose `close` would (below). Other `fcntl` commands, and locks on devices, procfs and synthetic files, use the channel |
 | `sigprocmask` | no signal is pending for the thread or its process, blocked or not, so no mask makes one deliverable and the call takes no signal action |
+| `nanosleep`, `clock_nanosleep` | the thread is in no shared-memory group; a request or `rem` address the channel's host would reject uses the channel |
+
+`clock_gettime`, `fstat`, `sigprocmask` and the path calls that return a
+`struct stat` run directly only when the program sends them as a record, which
+carries their buffers in the channel ([`channel_record.rs`](../crates/shared/src/channel_record.rs)).
+libc always does. The Go runtime does for `clock_gettime` and `fstat`. Its
+other calls of this kind, such as the `fstatat` behind `os.Stat` and
+`os.Lstat`, pass raw addresses and use the channel.
 
 A call from a thread of a process image that `exec` replaced always falls
 back: the channel path answers it with the exec retirement marker, which ends
@@ -121,7 +129,7 @@ records it once, when it creates the descriptor.
   caught signal itself, with the dequeue the channel's completion uses.
 - It never sleeps here. A thread asleep in the kernel would not acknowledge
   its image's all-thread pause, which waits for every thread's checkpoint.
-  Its futex waits take the channel; a blocking pipe transfer that would wait
+  Its futex waits and sleeps take the channel; a blocking pipe transfer that would wait
   falls back with nothing transferred; a blocking lock request runs here
   only when nothing conflicts now.
 
@@ -271,6 +279,32 @@ alike, and whichever path later wakes the new word ends both kinds as a wake
 on the old word would. The channel's host checks a requeue's second address
 before the kernel sees it, so a requeue whose second address that check would
 reject stays on the channel and fails as it always has.
+
+A `nanosleep` or `clock_nanosleep` does not park. On the channel the kernel
+Worker must time a sleep, since the sleeping thread runs no kernel code. A
+thread in a direct call can, so it keeps the sleep to itself
+(`runtime_core::direct_sleep`): it waits on its wake word for the time left,
+in intervals the heap safepoint allows, and each time it wakes it takes the
+lock and decides again from the kernel's clock and its own signals. No
+JavaScript timer is involved, so a sleep can end in less than the
+millisecond such timers round up to, and the kernel Worker does no work for
+it.
+
+- A caught or fatal signal that targets the thread ends the sleep with
+  `EINTR`, whatever `SA_RESTART` says, and stores the unslept time in `rem`
+  (`EFAULT` if it cannot). An ignored signal does not end it.
+- A default-action stop does not end it either. The sleeper applies the stop
+  to its process, rings the doorbell so the kernel Worker tells the parent,
+  and waits for the process to continue. The deadline keeps running, so a
+  sleep whose deadline passed meanwhile ends when `SIGCONT` arrives.
+- A shared mapping made by another thread does not matter to a sleep already
+  under way, so the sleep stays where it is. Only a thread whose image was
+  replaced, or that no longer exists, goes back to the channel. A sleep sent
+  there for any other reason would start again at its full length.
+
+The sleeper decides signals for its own thread only. `wait_park`'s sweep
+covers every process and consumes the mark that the kernel Worker's
+`rt_sigtimedwait` pass must see first.
 
 ## Exits and the doorbell
 
@@ -595,12 +629,13 @@ stores its raw number and arguments in the process's history (see
 eligibility check; a call the entry refuses is noted when the channel runs it.
 A call that sleeps in the process Worker and is then taken over by the channel
 (the process stopped, or gained a shared mapping, while it slept) is noted
-twice.
+twice. That cannot happen to `nanosleep`, which stays in the process Worker.
 
 ## Tests
 
 - `crates/runtime-core` unit tests with `--features direct-entry,lock-order`:
-  the lock, the lock-order checker and the sleep queue.
+  the lock, the lock-order checker, the sleep queue and what ends a direct
+  sleep.
 - `tests/kernel-sync`: the same lock module compiled standalone, with loom
   models of mutual exclusion, contended wakeups, the sleep handoff, a passive
   observer on the lock word, an observer that marks the lock before it waits
@@ -628,9 +663,11 @@ twice.
   threads that sleep and wake in direct reads, and cancelling a thread asleep
   in a direct read. Other cases check that direct calls reach the syscall
   trace with decoded arguments, that a thread asleep in a direct read uses no
-  CPU time (`direct-syscall-cputime.c`), and that the syscall log keeps every
+  CPU time (`direct-syscall-cputime.c`), that `nanosleep` ends as it does on
+  the channel through signals, stops, shared mappings, exit and exec
+  (`direct-syscall-sleep.c`), and that the syscall log keeps every
   call on the channel. `apps/browser-demos/test/direct-syscall-glue.spec.ts`
-  runs both probes in Chromium, Firefox and WebKit.
+  runs the probes in Chromium, Firefox and WebKit.
 
 The `cargo-workspace` CI suite runs the first three and builds both
 `direct-entry` kernel variants; the PR check type-checks `runtime-core` with

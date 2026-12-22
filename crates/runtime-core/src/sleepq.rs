@@ -25,6 +25,9 @@ pub enum WaitChannel {
     Pipe(u32),
     /// The kernel-owned park of this generation (`wait_park`) was decided.
     Park(u64),
+    /// Only the thread's own deadline, a signal or a lifecycle change
+    /// (`direct_sleep`).
+    Sleep,
 }
 
 struct Sleeper {

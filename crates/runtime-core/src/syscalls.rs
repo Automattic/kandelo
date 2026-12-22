@@ -19235,15 +19235,24 @@ pub fn read_guest_timespec_ns(host: &mut dyn HostIO, task: GuestTask, addr: u64)
         .unwrap_or(i64::MAX))
 }
 
-/// Park the caller until `deadline` (kernel `CLOCK_MONOTONIC` ns), or answer
-/// at once if it has already passed. `remainder` is the guest `rem` address a
-/// signal interruption fills with the unslept time (relative sleeps only).
-fn park_sleep(
-    task: GuestTask,
-    now: i64,
-    deadline: i64,
-    remainder: Option<u64>,
-) -> Result<ParkOutcome, Errno> {
+/// A sleep the kernel accepted, before anything waits. Both ways to wait
+/// start from it: a channel request parks ([`park_sleep`]), and a thread in
+/// the in-thread kernel sleeps itself (`crate::direct_sleep`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SleepRequest {
+    /// When the request was read, on the kernel's `CLOCK_MONOTONIC`.
+    pub now: i64,
+    /// When the sleep ends, on the same clock.
+    pub deadline: i64,
+    /// The guest `rem` address a signal interruption fills with the unslept
+    /// time (relative sleeps only).
+    pub remainder: Option<u64>,
+}
+
+/// Park the caller until the request's deadline, or answer at once if it has
+/// already passed.
+fn park_sleep(task: GuestTask, request: SleepRequest) -> Result<ParkOutcome, Errno> {
+    let SleepRequest { now, deadline, remainder } = request;
     if deadline <= now {
         return Ok(ParkOutcome::Done(0));
     }
@@ -19289,10 +19298,20 @@ pub fn sys_nanosleep(
     req: u64,
     rem: u64,
 ) -> Result<ParkOutcome, Errno> {
+    park_sleep(task, nanosleep_request(host, task, req, rem)?)
+}
+
+/// Read and check a nanosleep(2) request.
+pub fn nanosleep_request(
+    host: &mut dyn HostIO,
+    task: GuestTask,
+    req: u64,
+    rem: u64,
+) -> Result<SleepRequest, Errno> {
     let span = read_guest_timespec_ns(host, task, req)?;
     let now = crate::wait_park::now_ns(host)?;
     credit_image_build_sleep_ns(span);
-    park_sleep(task, now, now.saturating_add(span), (rem != 0).then_some(rem))
+    Ok(SleepRequest { now, deadline: now.saturating_add(span), remainder: (rem != 0).then_some(rem) })
 }
 
 /// clock_nanosleep(2), owned by the kernel. See [`sys_nanosleep`].
@@ -19312,6 +19331,18 @@ pub fn sys_clock_nanosleep(
     req: u64,
     rem: u64,
 ) -> Result<ParkOutcome, Errno> {
+    park_sleep(task, clock_nanosleep_request(host, task, clock_id, flags, req, rem)?)
+}
+
+/// Read and check a clock_nanosleep(2) request.
+pub fn clock_nanosleep_request(
+    host: &mut dyn HostIO,
+    task: GuestTask,
+    clock_id: u32,
+    flags: u32,
+    req: u64,
+    rem: u64,
+) -> Result<SleepRequest, Errno> {
     use wasm_posix_shared::clock::*;
     const TIMER_ABSTIME: u32 = 1;
     if clock_id != CLOCK_REALTIME && clock_id != CLOCK_MONOTONIC && clock_id != CLOCK_BOOTTIME {
@@ -19321,7 +19352,11 @@ pub fn sys_clock_nanosleep(
     let now = crate::wait_park::now_ns(host)?;
     if flags & TIMER_ABSTIME == 0 {
         credit_image_build_sleep_ns(span);
-        return park_sleep(task, now, now.saturating_add(span), (rem != 0).then_some(rem));
+        return Ok(SleepRequest {
+            now,
+            deadline: now.saturating_add(span),
+            remainder: (rem != 0).then_some(rem),
+        });
     }
     // Measured against the clock the guest computed its deadline on: an
     // image-build kernel's guest clocks are logical, not the kernel's.
@@ -19329,7 +19364,7 @@ pub fn sys_clock_nanosleep(
     if left > 0 {
         credit_image_build_sleep_ns(left);
     }
-    park_sleep(task, now, now.saturating_add(left.max(0)), None)
+    Ok(SleepRequest { now, deadline: now.saturating_add(left.max(0)), remainder: None })
 }
 
 /// Kandelo's `usleep` syscall: a relative sleep with no remainder.
@@ -19337,7 +19372,8 @@ pub fn sys_clock_nanosleep(
 pub fn sys_usleep(host: &mut dyn HostIO, task: GuestTask, usec: u32) -> Result<ParkOutcome, Errno> {
     let now = crate::wait_park::now_ns(host)?;
     credit_image_build_sleep_ns(i64::from(usec) * 1_000);
-    park_sleep(task, now, now.saturating_add(i64::from(usec) * 1_000), None)
+    let deadline = now.saturating_add(i64::from(usec) * 1_000);
+    park_sleep(task, SleepRequest { now, deadline, remainder: None })
 }
 
 

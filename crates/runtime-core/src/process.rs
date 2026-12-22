@@ -1797,6 +1797,11 @@ impl Process {
             return false;
         }
         self.state = ProcessState::Running;
+        // A thread asleep in a direct sleep waits out the stop on its wake
+        // word. SIGCONT's own generation does not wake it when the process
+        // ignores SIGCONT, since the signal is then discarded.
+        #[cfg(feature = "direct-entry")]
+        crate::sleepq::wake_process(self.pid);
         self.set_wait_event(
             wasm_posix_shared::wait::EVENT_CONTINUED,
             0xffff,
@@ -1982,7 +1987,7 @@ impl Process {
             // process-directed signal, which now falls to another, possibly
             // parked, thread: treat the removal as a generation.
             if self.signals.pending != 0 {
-                crate::wait_park::note_signal_generated();
+                crate::wait_park::note_signal_retargeted(self.pid);
             }
             Some(self.identity.threads.swap_remove(idx).into_state())
         } else {
@@ -2224,7 +2229,7 @@ impl Process {
         // without generating anything, so it counts as a generation for
         // kernel-owned parks. Blocking a directed signal changes no target.
         if (old_blocked ^ new_blocked) & self.signals.pending != 0 {
-            crate::wait_park::note_signal_generated();
+            crate::wait_park::note_signal_retargeted(self.pid);
         }
         true
     }

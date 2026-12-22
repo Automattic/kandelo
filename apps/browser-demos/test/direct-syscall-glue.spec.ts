@@ -16,12 +16,14 @@ const threadsProbe = new URL("../../../host/test/fixtures/direct-syscall-threads
 const cputimeProbe = new URL("../../../host/test/fixtures/direct-syscall-cputime.c", import.meta.url);
 const yieldProbe = new URL("../../../host/test/fixtures/direct-syscall-yield.c", import.meta.url);
 const locksProbe = new URL("../../../host/test/fixtures/direct-syscall-locks.c", import.meta.url);
+const sleepProbe = new URL("../../../host/test/fixtures/direct-syscall-sleep.c", import.meta.url);
 
 let fixture: ReturnType<typeof compileSdkFixture>;
 let threads: ReturnType<typeof compileSdkFixture>;
 let cputime: ReturnType<typeof compileSdkFixture>;
 let yields: ReturnType<typeof compileSdkFixture>;
 let locks: ReturnType<typeof compileSdkFixture>;
+let sleeps: ReturnType<typeof compileSdkFixture>;
 test.use({ serviceWorkers: "block" });
 test.beforeAll(() => {
   test.setTimeout(600_000);
@@ -30,6 +32,7 @@ test.beforeAll(() => {
   cputime = compileSdkFixture(cputimeProbe, ["-pthread"]);
   yields = compileSdkFixture(yieldProbe, ["-pthread"]);
   locks = compileSdkFixture(locksProbe, ["-pthread"]);
+  sleeps = compileSdkFixture(sleepProbe, ["-pthread"], { forkInstrument: true });
 });
 test.afterAll(() => {
   fixture?.cleanup();
@@ -37,13 +40,14 @@ test.afterAll(() => {
   cputime?.cleanup();
   yields?.cleanup();
   locks?.cleanup();
+  sleeps?.cleanup();
 });
 
 function counted(counts: DirectSyscallCount[] | null, nr: number): DirectSyscallCount {
   return counts?.find(count => count.nr === nr) ?? { nr, direct: 0, fallback: 0 };
 }
 
-for (const program of ["single-threaded", "threaded", "cputime", "yield", "locks"] as const)
+for (const program of ["single-threaded", "threaded", "cputime", "yield", "locks", "sleep"] as const)
 for (const kind of ["on", "off"] as const) {
   test(`a ${program} program with direct syscalls ${kind}`, async ({ page, baseURL }) => {
     test.setTimeout(120_000);
@@ -51,7 +55,7 @@ for (const kind of ["on", "off"] as const) {
     const image = KandeloImageFs.create();
     image.mkdir("/bin", 0o755);
     image.mkdir("/tmp", 0o1777);
-    const programPath = { "single-threaded": fixture, threaded: threads, cputime, yield: yields, locks }[program].programPath;
+    const programPath = { "single-threaded": fixture, threaded: threads, cputime, yield: yields, locks, sleep: sleeps }[program].programPath;
     image.writeFile("/bin/probe", readFileSync(programPath), 0o755);
     const imageBytes = await image.saveImage();
     await page.route("**/__direct_kernel", route => route.fulfill({ body: Buffer.from(kernelBytes) }));
@@ -104,6 +108,10 @@ for (const kind of ["on", "off"] as const) {
         // sched_yield returns 0, a caught SIGALRM ends a loop of yields, and
         // threads spinning on sched_yield leave the kernel Worker its calls.
         expect(result.stdout).toMatch(/^ok\nyield_us [\d.]+\nspun_ms \d+\n$/);
+      } else if (program === "sleep") {
+        // Sleeps end at their deadline or with EINTR and `rem` for a caught
+        // signal, whatever stops, ignored signals and mappings happen.
+        expect(result.stdout).toMatch(/^ok\nsleep_us \d+\n$/);
       } else {
         expect(result.stdout).toBe("ok\n");
       }
@@ -116,7 +124,9 @@ for (const kind of ["on", "off"] as const) {
       } else {
         const counts = result.counts as DirectSyscallCount[] | null;
         expect(counts, "the kernel reports its counters").not.toBeNull();
-        expect(counted(counts, ABI_SYSCALLS.Getpid)).toMatchObject({ fallback: 0 });
+        // The sleep program forks and maps shared memory, so its later calls
+        // rightly take the channel.
+        if (program !== "sleep") expect(counted(counts, ABI_SYSCALLS.Getpid)).toMatchObject({ fallback: 0 });
         if (program === "cputime") {
           expect(counted(counts, ABI_SYSCALLS.Read).direct, "the blocking read ran directly").toBeGreaterThanOrEqual(1);
         } else if (program === "yield") {
@@ -130,6 +140,10 @@ for (const kind of ["on", "off"] as const) {
             expect(counted(counts, nr), `syscall ${nr}: ${JSON.stringify(counts)}`).toMatchObject({ fallback: 0 });
             expect(counted(counts, nr).direct, `syscall ${nr}: ${JSON.stringify(counts)}`).toBeGreaterThanOrEqual(least);
           }
+        } else if (program === "sleep") {
+          const slept = [ABI_SYSCALLS.Nanosleep, ABI_SYSCALLS.ClockNanosleep]
+            .reduce((total, nr) => total + counted(counts, nr).direct, 0);
+          expect(slept, JSON.stringify(counts)).toBeGreaterThanOrEqual(200);
         } else if (program === "threaded") {
           // Four pthread Workers call getpid 1000 times; the ping-pong makes
           // 400 reads and writes across threads.

@@ -55,6 +55,13 @@ pub trait Futex {
     }
 }
 
+/// A [`Futex`] that can also wait for a bounded time.
+pub trait TimedFutex: Futex {
+    /// Sleep while `*word == expected`, for at most `timeout_ns`. May return
+    /// early, for any reason or none; the caller reads its clock again.
+    fn wait_for(word: &AtomicU32, expected: u32, timeout_ns: i64);
+}
+
 /// The lock word is free.
 const UNLOCKED: u32 = 0;
 /// Set in a held lock word when a thread sleeps on it (or a host observer
@@ -354,6 +361,16 @@ impl KernelLock {
     pub fn sleep_on<F: Futex>(&self, me: ThreadId, wake: &WakeWord, spins: u32) {
         let saved = self.release_all::<F>(me);
         wake.wait::<F>();
+        self.reacquire::<F>(me, saved, spins);
+    }
+
+    /// [`Self::sleep_on`] for at most `timeout_ns`. May return before either
+    /// the wakeup or the timeout, so the caller checks both again.
+    pub fn sleep_on_for<F: TimedFutex>(&self, me: ThreadId, wake: &WakeWord, timeout_ns: i64, spins: u32) {
+        let saved = self.release_all::<F>(me);
+        if wake.is_armed() {
+            F::wait_for(&wake.word, ARMED, timeout_ns);
+        }
         self.reacquire::<F>(me, saved, spins);
     }
 }
