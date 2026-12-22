@@ -734,6 +734,10 @@ impl NativeRuntime {
                 enter_source: source.enter,
                 local_rewind_begin: h(LOCAL_REWIND_BEGIN),
                 local_unwind_end: h(LOCAL_UNWIND_END),
+                stack_base: source
+                    .stack_base
+                    .map(|global| Reencode::global_index(map, global))
+                    .transpose()?,
             };
             indices.combined = Some(combined_indices);
             Some(CombinedRuntime {

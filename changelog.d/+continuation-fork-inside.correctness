@@ -1,0 +1,1 @@
+A program can fork from inside a guest-local continuation again. In Ruby, `fork`, `spawn` and `system` inside a running Fiber could crash the process with `SIGSEGV`, because the fork left the fiber's stack while the stack overflow check still expected to be on it. [Guest-local continuations](https://github.com/Automattic/kandelo/blob/main/docs/fork-instrumentation.md)
