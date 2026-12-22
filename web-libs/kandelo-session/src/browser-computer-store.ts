@@ -222,6 +222,27 @@ export class BrowserComputerStore {
     });
   }
 
+  /**
+   * Replace the local disk image of a computer that boots one: its next boot
+   * starts from `image`, and every file of the saved filesystem is deleted.
+   * It refuses while the computer runs in another tab.
+   */
+  replaceLocalImage(id: string, image: File): Promise<void> {
+    return this.locked(async () => {
+      const record = await this.readUnlocked(id);
+      if (!isLocalVfsImage(record.descriptor)) throw new Error(`Computer ${id} does not boot a local disk image`);
+      const lease = await acquireBrowserPersistenceComputerLease(browserComputerStorageName(id));
+      try {
+        const directory = await browserComputerDirectory(id, false);
+        const handle = await directory.getFileHandle(LOCAL_IMAGE_FILE, { create: true });
+        await image.stream().pipeTo(await handle.createWritable());
+        await directory.getDirectoryHandle("provisioning", { create: true });
+        try { await directory.removeEntry("filesystem", { recursive: true }); }
+        catch (error) { if (!missing(error)) throw error; }
+      } finally { await lease(); }
+    });
+  }
+
   remove(id: string): Promise<void> {
     assertBrowserComputerId(id);
     return this.locked(() => this.removeUnlocked(id));

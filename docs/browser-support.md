@@ -2803,6 +2803,12 @@ The explicit experimental-name interface continues to use its own existing
 directory; those experiments are not imported into Library. Directories provide
 organization, not browser-origin security isolation.
 
+`BrowserComputerStore.replaceLocalImage` writes a new local disk image for a
+computer that boots one, creates `provisioning/` again, and deletes
+`filesystem/`, so the next boot initializes a new filesystem from the new
+image and every file of the old one is gone. It refuses while the computer
+runs in another tab.
+
 **Temporary** computers are also OPFS-backed: their filesystem capacity need
 not fit in memory. They survive reload and become eligible for deletion after
 24 hours without opening them. Cleanup runs at startup, during Library refresh,
