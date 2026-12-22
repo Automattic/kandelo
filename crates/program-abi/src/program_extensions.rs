@@ -1210,6 +1210,26 @@ pub mod continuation_library_v1 {
     }
 }
 
+/// Checkpoint coverage of an instrumented program.
+///
+/// A machine checkpoint stores every thread's call stack in that thread's
+/// own memory, through the fork instrumentation. The instrumenter rewrites
+/// only the frames a thread idles on, so a program asks whether its current
+/// stack can be unwound before it takes a checkpoint.
+pub mod checkpoint_v1 {
+    pub const MODULE: &str = "kandelo.checkpoint.v1";
+    /// `() -> i32`. Whether every frame on the calling thread's stack can
+    /// be unwound. The instrumenter replaces each call with the calling
+    /// frame's own answer; the host answers 1 for a module whose whole
+    /// checkpoint closure is instrumented.
+    pub const COVERED: &str = "__kandelo_checkpoint_covered_v1";
+    /// The mutable `i32` global an instrumented module exports under this
+    /// name passes coverage from a covered caller to its covered callee.
+    /// The host writes 1 into it before it enters `_start` or a thread's
+    /// start function.
+    pub const COVER_EXPORT: &str = "__kandelo_checkpoint_cover_v1";
+}
+
 /// A synchronous CLOCK_REALTIME reading from the process worker's host.
 pub mod clock_v1 {
     pub const MODULE: &str = "kandelo.clock.v1";

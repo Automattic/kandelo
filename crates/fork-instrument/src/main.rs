@@ -4,6 +4,7 @@
 //!
 //! ```text
 //! wasm-fork-instrument <input.wasm> -o <output.wasm> [--entry kernel.kernel_fork]
+//!                      [--checkpoint-entry kandelo.checkpoint.v1.__kandelo_checkpoint_unwind_v1]
 //!                      [--resume on-demand|replay] [--keep-names]
 //!                      [--post-optimize Os|O1|O2|O3|Oz|none]
 //! ```
@@ -214,6 +215,7 @@ fn main() -> Result<()> {
     let input = preoptimized.as_ref().map_or(input, |artifact| artifact.bytes());
     let opts = Options {
         entry_import: cli.entry,
+        checkpoint_import: cli.checkpoint_entry,
         // `preoptimize` drops the facts and their code hash with the code they
         // described, so the sink analysis runs without either
         // (`SinkPolicy::linked_code`).
