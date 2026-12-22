@@ -4080,10 +4080,9 @@ export async function centralizedWorkerMain(
     );
     // In-thread kernel, which the submit module below calls.
     // Its entry is the kernel instance's own export, so the call stays
-    // inside Wasm. A grouped Worker's `memory` is its translated address
-    // space, which its in-thread kernel copies through, and its submit
-    // calls the entry from JavaScript.
-    const directKernel = attachDirectKernel(initData.direct, memory, ptrWidth);
+    // inside Wasm. A grouped Worker's guest addresses are virtual: its
+    // in-thread kernel gets the group's memory and this image's page table.
+    const directKernel = attachDirectKernel(initData.direct, grouped?.directMemory ?? memory, ptrWidth);
     if (directKernel) directKernelForFaults = directKernel;
     // The program's `kandelo.syscall-submit.v1`/`.v2` import: the kernel's submit
     // module on this memory, trying the direct kernel first when there is
@@ -4093,7 +4092,7 @@ export async function centralizedWorkerMain(
       memory,
       ptrWidth,
       direct: directKernel?.syscall,
-      groupedWait32: grouped?.wait32,
+      grouped,
     });
 
     // Check if the module has complete wpk_fork_* instrumentation exports,
@@ -6838,13 +6837,13 @@ export async function centralizedThreadWorkerMain(
     );
     // As in the process Worker: this thread's own kernel instance under its
     // own owner id, which the submit module below calls.
-    threadDirectKernel = attachDirectKernel(initData.direct, memory, ptrWidth);
+    threadDirectKernel = attachDirectKernel(initData.direct, grouped?.directMemory ?? memory, ptrWidth);
     const threadSubmitImports = syscallSubmitImports(module, {
       modules: initData.syscallSubmit,
       memory,
       ptrWidth,
       direct: threadDirectKernel?.syscall,
-      groupedWait32: grouped?.wait32,
+      grouped,
     });
     // pthread_exit leaves through kernel_exit, whose SYS_EXIT retires this
     // thread's channel: unmap its side-module TLS blocks first. A normal

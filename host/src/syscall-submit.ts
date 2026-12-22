@@ -9,8 +9,9 @@
  * process and thread Worker instantiates the one of its program's width on
  * the program's memory and hands the program the export that fits the
  * Worker: in-thread kernel or not, heap safepoints or not. Grouped address
- * spaces, whose memory the module cannot import, get the same transport in
- * JavaScript.
+ * spaces, whose addresses the module cannot translate, get the same
+ * transport from direct/groupsubmit.wat for calls that run in-thread and
+ * from JavaScript for the channel.
  */
 import {
   CH_STATUS,
@@ -18,8 +19,6 @@ import {
   CHANNEL_STATUS_IDLE,
   CHANNEL_STATUS_PENDING,
   CHANNEL_STATUS_TEARDOWN,
-  DIRECT_DONE,
-  DIRECT_EXITED,
   DIRECT_FALLBACK,
   DIRECT_OFFERED_SYSCALLS,
   SYSCALL_SUBMIT_EXPORT_CHANNEL_BOUNDED,
@@ -45,6 +44,7 @@ import {
 import { GroupProcessAddressSpace } from "./process-address-space";
 import type { ProcessMemorySource } from "./process-memory-views";
 import { waitForGroupedChannelCompletion } from "./channel-completion-wait";
+import type { DirectGroupMemory } from "./direct/direct-kernel-instance";
 import { trapProcessWorker } from "./fork-worker-import-exceptions";
 import type { GroupedWorkerWait32 } from "./worker-channel-ipc";
 import { wasmModuleImports } from "./wasm-module-reflection";
@@ -86,13 +86,14 @@ export function compileSyscallSubmitModules(
   };
 }
 
-/** The submit module's own exports handed to programs. */
+/** The submit modules' own exports handed to programs. */
 const submitModuleExports = new WeakSet<object>();
 
 /**
- * Whether `implementation` is a submit module export: Wasm that runs no host
- * code, so import routing must pass it through unwrapped and keep the
- * program's call Wasm-to-Wasm.
+ * Whether `implementation` is a submit module export: Wasm that import
+ * routing must pass through unwrapped, to keep the program's call
+ * Wasm-to-Wasm. The ordinary module runs no host code; the grouped one runs
+ * its channel path in JavaScript, behind the grouped import guard.
  */
 export function isSyscallSubmitModuleExport(implementation: unknown): boolean {
   return typeof implementation === "function" && submitModuleExports.has(implementation);
@@ -113,8 +114,18 @@ export interface SyscallSubmitOptions {
   ptrWidth: 4 | 8;
   /** This Worker's in-thread kernel entry, when it has one. */
   direct?: (channel: bigint) => number;
-  /** A grouped address space's translated wait. */
-  groupedWait32?: GroupedWorkerWait32;
+  /** The grouped Worker's runtime, when `memory` is a grouped address space. */
+  grouped?: GroupedSubmitBinding;
+}
+
+/** What the grouped submit needs of its Worker's `GroupedWorkerRuntime`. */
+export interface GroupedSubmitBinding {
+  readonly wait32: GroupedWorkerWait32;
+  readonly directMemory: DirectGroupMemory;
+  readonly bindCheckpointSlot: (table: WebAssembly.Table) => void;
+  /** The guard around the program's host imports, which checks for a pause or
+   * a stop before and after a call, one that throws included. */
+  readonly guardHostFunctions: (functions: Record<string, Function>) => WebAssembly.ModuleImports;
 }
 
 /**
@@ -141,10 +152,10 @@ export function syscallSubmitImports(
 function syscallSubmitFunction(options: SyscallSubmitOptions): WebAssembly.ImportValue {
   const { memory, ptrWidth } = options;
   if (memory instanceof GroupProcessAddressSpace) {
-    if (typeof options.groupedWait32 !== "function") {
+    if (options.grouped === undefined) {
       throw new Error("grouped syscall submit requires its replica-bound translated wait");
     }
-    return groupedSubmit(memory, options.groupedWait32, options.direct);
+    return groupedSubmit(memory, options.grouped, options.direct);
   }
   if (options.modules === undefined) {
     // WHY: every kernel carries both modules and every kernel worker sends
@@ -206,36 +217,60 @@ function invalid(flags: number, reserved: number): boolean {
   return flags !== 0 || reserved !== 0;
 }
 
-/** The syscalls the in-thread kernel may run; the others skip its entry. */
-const DIRECT_OFFERED = new Set<number>(DIRECT_OFFERED_SYSCALLS);
+/**
+ * groupsubmit.wat in host/src/direct, assembled (tools/xtask checks the
+ * copy).
+ */
+const GROUPSUBMIT_BASE64 =
+  "AGFzbQEAAAABIQZgA39/fwF/YAJ/fwBgAX4Bf2AEf39/fwF+YAF/AGAAAAJFBgFhBGxvYWQAAwFoB2NoYW5uZWwAAAFoBmV4aXRlZAAEAWIEcm9vdAN/AAFiB21heGltdW0DfwABYgdyZXBsaWNhA38AAwQDAgUABAgCcAEBAXAAAAcsBApjaGVja3BvaW50AQAHZW50cmllcwEBCGRlY2xpbmVkAAMGc3VibWl0AAUKaAMEAEEBCwsAIwAjAkEAEQEAC1UCAX4BfxAEAkAgASACcg0AIwAjASAAQQRqQQEQACEDIAP8EAGtWg0AIACtIAOnEQIBIQQgBEUEQBAEQQAPCyAEQQJGBEAgABACAAsLIAAgASACEAELAJ8BBG5hbWUBHgQABGxvYWQBB2NoYW5uZWwCBmV4aXRlZAQEcG9sbAITAQUCAwZudW1iZXIEBmFuc3dlcgMRAQUBAAxvdmVyX2NoYW5uZWwEHAMABnN1Ym1pdAEKY2hlY2twb2ludAIFZW50cnkFFwIAC2NoZWNrcG9pbnRzAQdlbnRyaWVzBxkDAARyb290AQdtYXhpbXVtAgdyZXBsaWNh";
+let compiledGroupSubmit: WebAssembly.Module | undefined;
+function groupSubmitModule(): WebAssembly.Module {
+  return compiledGroupSubmit
+    ??= new WebAssembly.Module(Uint8Array.from(atob(GROUPSUBMIT_BASE64), (c) => c.charCodeAt(0)));
+}
 
 /**
  * A grouped address space: channel offsets are virtual bytes.
  *
- * With an in-thread kernel (`direct`), an offered syscall first runs there,
- * before the request is published: the kernel reads and answers it through
- * this Worker's translated copies, so nothing reaches the kernel Worker.
- * DIRECT_FALLBACK means it did not run and had no side effect; the request
- * then takes the channel. Like the submit module (crates/syscall-submit),
- * this is only transport; the kernel decides each call's eligibility.
+ * With an in-thread kernel (`direct`), the import is groupsubmit.wat's: an
+ * offered syscall first runs there, before the request is published, and
+ * nothing reaches the kernel Worker or JavaScript. DIRECT_FALLBACK means it
+ * did not run and had no side effect; the request then takes the channel,
+ * below. Like the submit module (crates/syscall-submit), this is only
+ * transport; the kernel decides each call's eligibility.
  */
 function groupedSubmit(
   space: GroupProcessAddressSpace,
-  wait32: GroupedWorkerWait32,
+  binding: GroupedSubmitBinding,
   direct: ((channel: bigint) => number) | undefined,
 ): SubmitFunction {
-  return (channel, flags, reserved) => {
+  const { wait32 } = binding;
+  const overChannel: SubmitFunction = (channel, flags, reserved) => {
     if (invalid(flags, reserved)) return SYSCALL_SUBMIT_INVALID_ARGUMENT;
-    const status = Number(channel) + CH_STATUS;
-    if (direct !== undefined && DIRECT_OFFERED.has(space.atomicLoadI32(Number(channel) + CH_SYSCALL))) {
-      const result = direct(BigInt(channel));
-      if (result === DIRECT_DONE) return 0;
-      if (result === DIRECT_EXITED) parkGroupedExited(wait32, status);
-    }
+    // Wasm passes a memory32 address as a signed number.
+    const status = (Number(channel) >>> 0) + CH_STATUS;
     space.atomicStoreI32(status, CHANNEL_STATUS_PENDING);
     space.notifyKernelObserverI32(status, 1);
     waitForGroupedChannelCompletion(wait32, status);
     if (space.atomicLoadI32(status) === CHANNEL_STATUS_TEARDOWN) trapProcessWorker();
     return 0;
   };
+  if (direct === undefined) return overChannel;
+  const exited = (channel: number): void => parkGroupedExited(wait32, (channel >>> 0) + CH_STATUS);
+  const { root, replica, maximumPages, access } = binding.directMemory;
+  const i32 = (initial: number): WebAssembly.Global => new WebAssembly.Global({ value: "i32", mutable: false }, initial);
+  // The guard passes the module's own export through unwrapped, so its two
+  // host functions are guarded here.
+  const exports = new WebAssembly.Instance(groupSubmitModule(), {
+    a: { load: access.load },
+    h: binding.guardHostFunctions({ channel: overChannel, exited }),
+    b: { root: i32(root), maximum: i32(maximumPages), replica: i32(replica) },
+  }).exports as Record<string, WebAssembly.ExportValue>;
+  const entries = exports.entries as WebAssembly.Table;
+  entries.grow(Math.max(...DIRECT_OFFERED_SYSCALLS) + 1, exports.declined);
+  for (const nr of DIRECT_OFFERED_SYSCALLS) entries.set(nr, direct);
+  binding.bindCheckpointSlot(exports.checkpoint as WebAssembly.Table);
+  const submit = exports.submit as SubmitFunction & object;
+  submitModuleExports.add(submit);
+  return submit;
 }

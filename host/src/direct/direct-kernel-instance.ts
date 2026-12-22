@@ -16,7 +16,7 @@
 // the bridge module below, which is bound to this one pid.
 
 import type { DirectKernelAttachment, DirectKernelPreparation } from "../kernel-worker";
-import { DIRECT_DONE, DIRECT_FALLBACK, PROCESS_MEMORY_ACCESS_READ, PROCESS_MEMORY_ACCESS_WRITE } from "../generated/abi";
+import { DIRECT_DONE, DIRECT_FALLBACK } from "../generated/abi";
 import { noteKernelMemoryInstance } from "../wasm-instance-retention";
 import { createHeapSafepointImport } from "../heap-safepoint";
 import { isJavaScriptCoreUserAgent } from "../user-agent";
@@ -74,6 +74,22 @@ function bridge32(): WebAssembly.Module {
   return bridgeModule;
 }
 
+/**
+ * groupbridge32.wat in this directory, assembled (tools/xtask checks the
+ * copy): bridge32's counterpart for a process in a shared-memory group.
+ */
+const GROUPBRIDGE32_BASE64 =
+  "AGFzbQEAAAABOQdgBH9+f38Bf2AEf39+fgF/YAV/f35+fwF/YAV/f35+fwF+YAJ/fgF/YAN/f38Bf2AFf35/f38BfwKEAQsBawZtZW1vcnkCAwGAgAEBZwZtZW1vcnkCAwCAgAQBYQRsaXZlAAEBYQVjaGVjawACAWEEc3BhbgADAWIDcGlkA38AAWIEcm9vdAN/AAFiB21heGltdW0DfwABYgdyZXBsaWNhA38AAWIGc2VyaWFsA34AAWIKZ2VuZXJhdGlvbgN+AAMHBgQFBgAAAAdLAxRob3N0X3Byb2NfcmVhZF9ieXRlcwAGFWhvc3RfcHJvY193cml0ZV9ieXRlcwAHGGhvc3RfcHJvY192YWxpZGF0ZV9yYW5nZQAICtcCBicAIAAjAEcEQEEADwsgAUL/////D1YEQEEADwsjASMDIwQjBRAARQsQACAArSABrXwgAq1CEIZYC8oBAgF+An8gACABEANFBEBBcg8LIAIgAz8AEARFBEBBcg8LIwEjAiABIAOtIAQQAiEFIANFIAVCIIggA61ScgRAIwEjAiABIAOtIAQQAQRAQXIPCwsCQANAIANFDQEgBUIgiKchBiAFpyEHIAZFIAcgBj8BEARFcgRAQXIPCyAEQQFGBEAgAiAHIAb8CgABBSAHIAIgBvwKAQALIAEgBq18IQEgAiAGaiECIAMgBmshAyADRQ0BIwEjAiABIAOtIAQQAiEFDAALC0EACw4AIAAgASACIANBARAFCw4AIAAgASACIANBAhAFCzIAIANBAWtBAUsEQEFqDwsgACABEANFBEBBcg8LIwEjAiABIAKtIAMQAQRAQXIPC0EACwDgAQRuYW1lASkGAARsaXZlAQVjaGVjawIEc3BhbgMFcmVhZHkEBndpdGhpbgUEY29weQJWAwMCAANwaWQBBGFkZHIEAwACYXQBA2xlbgIFcGFnZXMFCAADcGlkAQRhZGRyAgJhdAMDbGVuBAZyaWdodHMFBWZvdW5kBgVjb3VudAcIcGh5c2ljYWwDDwEFAgQEZG9uZQUEbmV4dAQHAQAEcHJvYwYHAgABawEBZwczBgAEc2VsZgEEcm9vdAIHbWF4aW11bQMHcmVwbGljYQQGc2VyaWFsBQpnZW5lcmF0aW9u";
+
+let groupBridgeModule: WebAssembly.Module | null = null;
+
+function groupBridge32(): WebAssembly.Module {
+  if (groupBridgeModule === null) {
+    groupBridgeModule = new WebAssembly.Module(Uint8Array.from(atob(GROUPBRIDGE32_BASE64), (c) => c.charCodeAt(0)));
+  }
+  return groupBridgeModule;
+}
+
 /** `kernel_direct_self_attach` declined this thread; see `attachDirectKernel`. */
 class DirectAttachRefused extends Error {
   constructor(pid: number, tid: number) {
@@ -82,80 +98,30 @@ class DirectAttachRefused extends Error {
 }
 
 /**
- * A grouped Worker's guest memory, as its `GroupProcessAddressSpace` exposes
- * it: virtual addresses, translated through the group's page tables, with
- * read and write authority checked per page. The in-thread kernel's
- * host_proc_* imports go through these, as the kernel Worker's do for the
- * same process (host/src/kernel.ts). A structural type, so this bundle does
- * not import the address-space module.
+ * A grouped Worker's guest memory. Its addresses are virtual, so the bridge
+ * (groupbridge32.wat) reaches the group's one physical memory only through
+ * `access`: the SDK access module's exports, built from
+ * crates/shared/src/group_access.rs, which `GroupProcessAddressSpace` uses
+ * too. The rest names the page table and the control block of exactly this
+ * task's image. A structural type, so this file needs no group modules.
  */
-export interface DirectGroupedSpace {
-  readBytes(address: number, length: number): Uint8Array;
-  writeBytes(address: number, source: Uint8Array): void;
-  checkAccessRange(address: number, length: number, access: "read" | "write"): void;
+export interface DirectGroupMemory {
+  readonly memory: WebAssembly.Memory;
+  readonly root: number;
+  readonly maximumPages: number;
+  readonly replica: number;
+  readonly serial: bigint;
+  readonly generation: bigint;
+  readonly access: { readonly live: Function; readonly check: Function; readonly span: Function; readonly load: Function };
 }
 
-/** Guest memory an in-thread kernel serves: a flat wasm32 Memory or a grouped space. */
-type DirectGuestMemory = WebAssembly.Memory | DirectGroupedSpace;
+/** Guest memory an in-thread kernel serves: a flat wasm32 Memory or a group's. */
+type DirectGuestMemory = WebAssembly.Memory | DirectGroupMemory;
 
-function isGroupedSpace(value: unknown): value is DirectGroupedSpace {
-  const space = value as Partial<DirectGroupedSpace> | null;
-  return typeof space === "object" && space !== null && !(space instanceof WebAssembly.Memory)
-    && typeof space.readBytes === "function" && typeof space.writeBytes === "function"
-    && typeof space.checkAccessRange === "function";
-}
-
-/** A wasm32 guest address from a host_proc_* import, or -1. */
-function groupedAddress(address: bigint): number {
-  return address >= 0n && address <= 0xffff_ffffn ? Number(address) : -1;
-}
-
-/**
- * The procslots functions for a grouped Worker: JavaScript translators over
- * its address space, for pid `pid` only, wrapped as Wasm functions
- * (groupslots.wat). Any fault, including a page without the needed right,
- * is -EFAULT, as from the kernel Worker's grouped host_proc_* imports.
- */
-function groupedProcSlots(
-  space: DirectGroupedSpace,
-  memory: WebAssembly.Memory,
-  pid: number,
-): Record<string, WebAssembly.ExportValue> {
-  const read = (p: number, address: bigint, destination: number, length: number): number => {
-    const guest = groupedAddress(address);
-    const at = checkedKernelRange(memory, destination, length);
-    if (p !== pid || guest < 0 || at < 0) return -EFAULT;
-    try {
-      new Uint8Array(memory.buffer, at, length).set(space.readBytes(guest, length));
-      return 0;
-    } catch {
-      return -EFAULT;
-    }
-  };
-  const write = (p: number, address: bigint, source: number, length: number): number => {
-    const guest = groupedAddress(address);
-    const at = checkedKernelRange(memory, source, length);
-    if (p !== pid || guest < 0 || at < 0) return -EFAULT;
-    try {
-      // writeBytes snapshots the source before it stores anything.
-      space.writeBytes(guest, new Uint8Array(memory.buffer, at, length));
-      return 0;
-    } catch {
-      return -EFAULT;
-    }
-  };
-  const validate = (p: number, address: bigint, length: number, access: number): number => {
-    if (access !== PROCESS_MEMORY_ACCESS_READ && access !== PROCESS_MEMORY_ACCESS_WRITE) return -EINVAL;
-    const guest = groupedAddress(address);
-    if (p !== pid || guest < 0) return -EFAULT;
-    try {
-      space.checkAccessRange(guest, length, access === PROCESS_MEMORY_ACCESS_READ ? "read" : "write");
-      return 0;
-    } catch {
-      return -EFAULT;
-    }
-  };
-  return new WebAssembly.Instance(groupSlots(), { j: { read, write, validate } }).exports;
+function isGroupMemory(value: unknown): value is DirectGroupMemory {
+  const group = value as Partial<DirectGroupMemory> | null;
+  return typeof group === "object" && group !== null && !(group instanceof WebAssembly.Memory)
+    && group.memory instanceof WebAssembly.Memory && typeof group.access?.span === "function";
 }
 
 export interface DirectKernel {
@@ -172,7 +138,6 @@ export interface DirectKernel {
 
 const ENOSYS = 38;
 const EFAULT = 14;
-const EINVAL = 22;
 const EIO = 5;
 /** Largest getrandom fill per call, as in the kernel Worker; Rust loops for the rest. */
 const GETRANDOM_MAX_BYTES = 65_536;
@@ -211,25 +176,10 @@ function trampoline(): WebAssembly.Module {
 /**
  * procslots.wat in this directory, assembled (tools/xtask checks the copy).
  * The kernel instance imports its host_proc_* functions from it; attach
- * fills its table with this process's bridge32 exports.
+ * fills its table with this process's bridge32 or groupbridge32 exports.
  */
 const PROCSLOTS_BASE64 =
   "AGFzbQEAAAABCQFgBH9+f38BfwMEAwAAAAQFAXABAwMHUwQFdGFibGUBABRob3N0X3Byb2NfcmVhZF9ieXRlcwAAFWhvc3RfcHJvY193cml0ZV9ieXRlcwABGGhvc3RfcHJvY192YWxpZGF0ZV9yYW5nZQACCjEDDwAgACABIAIgA0EAEQAACw8AIAAgASACIANBAREAAAsPACAAIAEgAiADQQIRAAALABQEbmFtZQQHAQAEcHJvYwUEAQABdA==";
-/**
- * groupslots.wat in this directory, assembled (tools/xtask checks the copy).
- * For a grouped Worker, attach fills the procslots table with these wrappers
- * of the JavaScript translators instead of bridge32's exports.
- */
-const GROUPSLOTS_BASE64 =
-  "AGFzbQEAAAABCQFgBH9+f38BfwIhAwFqBHJlYWQAAAFqBXdyaXRlAAABagh2YWxpZGF0ZQAAAwQDAAAAB0sDFGhvc3RfcHJvY19yZWFkX2J5dGVzAAMVaG9zdF9wcm9jX3dyaXRlX2J5dGVzAAQYaG9zdF9wcm9jX3ZhbGlkYXRlX3JhbmdlAAUKKAMMACAAIAEgAiADEAALDAAgACABIAIgAxABCwwAIAAgASACIAMQAgsAKARuYW1lARgDAARyZWFkAQV3cml0ZQIIdmFsaWRhdGUEBwEABHByb2M=";
-let groupSlotsModule: WebAssembly.Module | null = null;
-function groupSlots(): WebAssembly.Module {
-  if (groupSlotsModule === null) {
-    groupSlotsModule = new WebAssembly.Module(Uint8Array.from(atob(GROUPSLOTS_BASE64), (c) => c.charCodeAt(0)));
-  }
-  return groupSlotsModule;
-}
-
 let procSlotsModule: WebAssembly.Module | null = null;
 function procSlots(): WebAssembly.Module {
   if (procSlotsModule === null) {
@@ -268,7 +218,7 @@ function exitWhileHoldingLock(kernel: Record<string, unknown>, memory: WebAssemb
  * The submit module's in-thread kernel entry for a Worker that may
  * run direct syscalls. Returns null (the program keeps the channel path) for
  * configurations the in-thread kernel does not serve: wasm64 processes. A
- * grouped Worker passes its address space instead of a Memory.
+ * grouped Worker passes its `DirectGroupMemory` instead of a Memory.
  *
  * Nothing is attached until the Worker makes its Nth eligible syscall
  * (KANDELO_DIRECT_ATTACH_AFTER on Node, default 1): one that makes none uses
@@ -284,7 +234,7 @@ export function attachDirectKernel(
   processMemory: DirectGuestMemory | unknown,
   ptrWidth: 4 | 8,
 ): DirectKernel | null {
-  const grouped = isGroupedSpace(processMemory);
+  const grouped = isGroupMemory(processMemory);
   if (!attachment || ptrWidth !== 4 || !(processMemory instanceof WebAssembly.Memory || grouped)) {
     // This process will not attach: let a prepared instance go.
     prepared = null;
@@ -502,6 +452,45 @@ function takePrepared(kernelId: number): KernelInstance | null {
   return instance !== null && instance.kernelId === kernelId ? instance : null;
 }
 
+/**
+ * The kernel instance's host_proc_* functions for process `pid`: bridge32.wat
+ * over a flat Memory, or groupbridge32.wat over a group's memory and this
+ * image's page table. @internal Exported for tests.
+ */
+export function instantiateGuestBridge(
+  memory: WebAssembly.Memory,
+  growGate: number,
+  pid: number,
+  guest: DirectGuestMemory,
+): Record<string, WebAssembly.ExportValue> {
+  const immutable = (value: "i32" | "i64", initial: number | bigint): WebAssembly.Global =>
+    new WebAssembly.Global({ value, mutable: false }, initial);
+  const instance = instantiateOnKernelMemory(memory, growGate, () =>
+    guest instanceof WebAssembly.Memory
+      ? new WebAssembly.Instance(bridge32(), {
+          k: { memory },
+          p: { memory: guest },
+          b: { pid: immutable("i32", pid) },
+        })
+      : new WebAssembly.Instance(groupBridge32(), {
+          k: { memory },
+          g: { memory: guest.memory },
+          a: { live: guest.access.live, check: guest.access.check, span: guest.access.span },
+          b: {
+            pid: immutable("i32", pid),
+            root: immutable("i32", guest.root),
+            maximum: immutable("i32", guest.maximumPages),
+            replica: immutable("i32", guest.replica),
+            serial: immutable("i64", guest.serial),
+            generation: immutable("i64", guest.generation),
+          },
+        }));
+  // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN]
+  // It imports the kernel memory and the process's or its group's memory.
+  noteKernelMemoryInstance(instance);
+  return instance.exports as Record<string, WebAssembly.ExportValue>;
+}
+
 function instantiateAndAttach(
   attachment: DirectKernelAttachment,
   processMemory: DirectGuestMemory,
@@ -516,22 +505,7 @@ function instantiateAndAttach(
   // A Node realm that serves another process prepares for it from this.
   preparation = { kernelId, module, memory, imports, growGate };
   const bound = takePrepared(kernelId) ?? instantiateKernel(preparation);
-  let bridge: Record<string, WebAssembly.ExportValue>;
-  if (processMemory instanceof WebAssembly.Memory) {
-    const bridgeInstance = instantiateOnKernelMemory(memory, growGate, () => new WebAssembly.Instance(bridge32(), {
-      k: { memory },
-      p: { memory: processMemory },
-      b: { pid: new WebAssembly.Global({ value: "i32", mutable: false }, pid) },
-    }));
-    // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN]
-    // It imports the kernel and the process memory.
-    noteKernelMemoryInstance(bridgeInstance);
-    bridge = bridgeInstance.exports as Record<string, WebAssembly.ExportValue>;
-  } else {
-    // Imports no memory: the translators reach kernel memory and the group
-    // memory through JavaScript views.
-    bridge = groupedProcSlots(processMemory, memory, pid);
-  }
+  const bridge = instantiateGuestBridge(memory, growGate, pid, processMemory);
   bound.slots.set(0, bridge.host_proc_read_bytes);
   bound.slots.set(1, bridge.host_proc_write_bytes);
   bound.slots.set(2, bridge.host_proc_validate_range);

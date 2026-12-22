@@ -1610,35 +1610,32 @@ const auditAllowances: AuditAllowance[] = [
     why: "Generated code for a program's guest-local continuations. It imports only entities the main program exports (its memory, globals, tables, tags and function catalog) under program.0, and the first new table slot under resume. Imports from any other module are refused before instantiation, so it receives exactly the program's own memory, never kernel memory. Its element segment fills only the new slots of the program's own continuation site table.",
   },
   {
-    key: "host/src/direct/direct-kernel-instance.ts::instantiateAndAttach::kernel-memory-escape::new WebAssembly.Instance(bridge32(), { k: { memory }, p: { memory: processMemory }, b: { pid: new WebAssembly.Global({ value: \"i32\", mutable: false }, pid) }, })",
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateGuestBridge::kernel-memory-escape::new WebAssembly.Instance(bridge32(), { k: { memory }, p: { memory: guest }, b: { pid: immutable(\"i32\", pid) }, })",
     disposition: "kernel-control",
-    why: "The bridge module (bridge32.wat) imports the kernel Memory and this Worker's one wasm32 process Memory and exports only the kernel's host_proc_read_bytes/write_bytes/validate_range imports, each bounds-checked in Wasm against that pid. Its exports go only to the kernel instance below.",
+    why: "The bridge module (bridge32.wat) imports the kernel Memory and this Worker's one wasm32 process Memory and exports only the kernel's host_proc_read_bytes/write_bytes/validate_range imports, each bounds-checked in Wasm against that pid. Its exports go only into the procslots table of this Worker's kernel instance.",
   },
   {
-    key: "host/src/direct/direct-kernel-instance.ts::groupedProcSlots::wasm-instance-authority::new WebAssembly.Instance(groupSlots(), { j: { read, write, validate } })",
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateGuestBridge::kernel-memory-escape::new WebAssembly.Instance(groupBridge32(), { k: { memory }, g: { memory: guest.memory }, a: { live: guest.access.live, check: guest.access.check, span: guest.access.span }, b: { pid: immutable(\"i32\", pid), root: immutable(\"i32\", guest.root), maximum: immutable(\"i32\", guest.maximumPages), replica: immutable(\"i32\", guest.replica), serial: immutable(\"i64\", guest.serial), generation: immutable(\"i64\", guest.generation), }, })",
+    disposition: "kernel-control",
+    why: "The grouped bridge (groupbridge32.wat) imports the kernel Memory, this Worker's group Memory and the SDK access module's live, check and span exports, and exports only the kernel's host_proc_read_bytes/write_bytes/validate_range imports. Each proves the pid, the running image, the kernel range and every guest page's rights in Wasm before it copies, and answers EFAULT otherwise. Its exports go only into the procslots table of this Worker's kernel instance.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateGuestBridge::wasm-instance-authority::new WebAssembly.Instance(bridge32(), { k: { memory }, p: { memory: guest }, b: { pid: immutable(\"i32\", pid) }, })",
+    disposition: "kernel-control",
+    authorityOwner: "kernel",
+    why: "The bridge module (bridge32.wat) imports the kernel Memory and this Worker's one wasm32 process Memory and exports only the kernel's host_proc_read_bytes/write_bytes/validate_range imports, each bounds-checked in Wasm against that pid. Its exports go only into the procslots table of this Worker's kernel instance.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateGuestBridge::wasm-instance-authority::new WebAssembly.Instance(groupBridge32(), { k: { memory }, g: { memory: guest.memory }, a: { live: guest.access.live, check: guest.access.check, span: guest.access.span }, b: { pid: immutable(\"i32\", pid), root: immutable(\"i32\", guest.root), maximum: immutable(\"i32\", guest.maximumPages), replica: immutable(\"i32\", guest.replica), serial: immutable(\"i64\", guest.serial), generation: immutable(\"i64\", guest.generation), }, })",
+    disposition: "kernel-control",
+    authorityOwner: "kernel",
+    why: "The grouped bridge (groupbridge32.wat) imports the kernel Memory, this Worker's group Memory and the SDK access module's live, check and span exports, and exports only the kernel's host_proc_read_bytes/write_bytes/validate_range imports. Each proves the pid, the running image, the kernel range and every guest page's rights in Wasm before it copies, and answers EFAULT otherwise. Its exports go only into the procslots table of this Worker's kernel instance.",
+  },
+  {
+    key: "host/src/syscall-submit.ts::groupedSubmit::wasm-instance-authority::new WebAssembly.Instance(groupSubmitModule(), { a: { load: access.load }, h: binding.guardHostFunctions({ channel: overChannel, exited }), b: { root: i32(root), maximum: i32(maximumPages), replica: i32(replica) }, })",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
-    why: "The grouped translator wrappers (groupslots.wat) define no memory and import only the three JavaScript translators above. Their exports go only into the procslots table of this Worker's kernel instance, as bridge32's do for an ordinary Worker.",
-  },
-  {
-    key: "host/src/direct/direct-kernel-instance.ts::groupedProcSlots.read::kernel-view::new Uint8Array(memory.buffer, at, length)",
-    disposition: "rust-lent",
-    why: "host_proc_read_bytes for a grouped Worker: the destination Rust lent through the import, after a range proof against the current kernel buffer (EFAULT otherwise). It receives bytes the Worker's GroupProcessAddressSpace read through the group's page tables with read rights checked, as the kernel Worker's own grouped import does. The view is local to the call.",
-  },
-  {
-    key: "host/src/direct/direct-kernel-instance.ts::groupedProcSlots.read::kernel-write::new Uint8Array(memory.buffer, at, length).set(space.readBytes(guest, length))",
-    disposition: "rust-lent",
-    why: "host_proc_read_bytes for a grouped Worker: the destination Rust lent through the import, after a range proof against the current kernel buffer (EFAULT otherwise). It receives bytes the Worker's GroupProcessAddressSpace read through the group's page tables with read rights checked, as the kernel Worker's own grouped import does. The view is local to the call.",
-  },
-  {
-    key: "host/src/direct/direct-kernel-instance.ts::groupedProcSlots.write::kernel-view::new Uint8Array(memory.buffer, at, length)",
-    disposition: "rust-lent",
-    why: "host_proc_write_bytes for a grouped Worker: the source Rust lent through the import, after a range proof against the current kernel buffer (EFAULT otherwise). GroupProcessAddressSpace.writeBytes snapshots it before it checks write rights and stores into group memory, and keeps no reference, so the view does not outlive the call.",
-  },
-  {
-    key: "host/src/direct/direct-kernel-instance.ts::groupedProcSlots.write::kernel-view-escape::space.writeBytes(guest, new Uint8Array(memory.buffer, at, length))",
-    disposition: "rust-lent",
-    why: "host_proc_write_bytes for a grouped Worker: the source Rust lent through the import, after a range proof against the current kernel buffer (EFAULT otherwise). GroupProcessAddressSpace.writeBytes snapshots it before it checks write rights and stores into group memory, and keeps no reference, so the view does not outlive the call.",
+    why: "The grouped submit module (groupsubmit.wat) defines no memory and imports none, only the SDK access module's translated load, two host functions over the group address space and three constants of this image. Its tables hold the program's own checkpoint and this Worker's in-thread kernel entry, and only its submit export reaches the program.",
   },
   {
     key: "host/src/grouped-worker-initialization.ts::own::kernel-memory-escape::Object.getPrototypeOf(value)",
@@ -1719,12 +1716,6 @@ const auditAllowances: AuditAllowance[] = [
     key: "host/src/direct/direct-kernel-instance.ts::instantiateKernel::kernel-write::view.setBigInt64(sec, ns / 1_000_000_000n, true)",
     disposition: "rust-lent",
     why: "host_clock_gettime writes the two 8-byte destinations Rust lent through the import, after proving both lie in the current kernel buffer (EFAULT otherwise, never a throw under the kernel lock). The view is local to the call.",
-  },
-  {
-    key: "host/src/direct/direct-kernel-instance.ts::instantiateAndAttach::wasm-instance-authority::new WebAssembly.Instance(bridge32(), { k: { memory }, p: { memory: processMemory }, b: { pid: new WebAssembly.Global({ value: \"i32\", mutable: false }, pid) }, })",
-    disposition: "kernel-control",
-    authorityOwner: "kernel",
-    why: "The bridge module (bridge32.wat) imports the kernel Memory and this Worker's one wasm32 process Memory and exports only the kernel's host_proc_read_bytes/write_bytes/validate_range imports, each bounds-checked in Wasm against that pid. Its exports go only to the kernel instance below.",
   },
   {
     key: "host/src/direct/direct-kernel-instance.ts::instantiateKernel::wasm-instance-authority::new WebAssembly.Instance(module, { env: envImports })",

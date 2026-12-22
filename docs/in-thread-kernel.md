@@ -78,6 +78,15 @@ same constant, and `cargo xtask dump-abi` projects the answers into
 `host/src/generated/abi.ts`. Because the list lives in the module, a Worker
 whose program never makes an eligible call never attaches a kernel instance.
 
+A program in a shared-memory group has virtual addresses, so this module
+cannot serve it. Its Worker gets `host/src/direct/groupsubmit.wat` instead,
+which does the same for an offered syscall: it reads the number through the
+group's page tables and calls the in-thread kernel, all in Wasm. It also polls
+the replica's checkpoint before the call and before the program continues, as
+the JavaScript guard around a grouped program's other imports does. A request
+it does not run in-thread goes to the host's channel submit
+(`host/src/syscall-submit.ts`), in JavaScript.
+
 Programs linked before the extension existed keep the glue they were built
 with and always use the channel.
 
@@ -121,8 +130,11 @@ records it once, when it creates the descriptor.
 
 - Its guest addresses are virtual. Its in-thread kernel's `host_proc_*`
   imports translate them through the group's page tables, with the read and
-  write checks the kernel Worker applies to the same process
-  (`GroupProcessAddressSpace`). The request is answered before it is
+  write checks the kernel Worker applies to the same process: both use the
+  translator in `crates/shared/src/group_access.rs`. The page tables cannot
+  change under a copy. The kernel changes a live entry only while every
+  thread of the image is paused, and a thread acknowledges a pause only at a
+  checkpoint, never during a call. The request is answered before it is
   published, so the kernel Worker never sees it.
 - It runs a call here only while its channel is idle: no call captured there
   and no caught signal held for its completion. The call then hands libc a
@@ -406,7 +418,11 @@ attaches:
    whose table is still empty.
 2. Instantiate the bridge module (`host/src/direct/bridge32.wat`), which
    copies between kernel memory and this process's memory only,
-   bounds-checked in Wasm, and put its exports in that table.
+   bounds-checked in Wasm, and put its exports in that table. For a grouped
+   process the bridge is `host/src/direct/groupbridge32.wat`, which copies
+   between kernel memory and the group's memory. It checks and translates
+   every guest range with the SDK access module (`group_access.rs` compiled
+   to Wasm), and refuses once the kernel has stopped the replica.
 3. Take the kernel's boot area, run `kernel_direct_self_attach` on the boot
    stack, then move the instance to the new descriptor's stack and TLS.
 4. Store the kernel's `kernel_direct_syscall` export in the trampoline's slot.
@@ -661,6 +677,14 @@ twice. That cannot happen to `nanosleep`, which stays in the process Worker.
   Worker sleeps waiting for it; the machine fails naming the process
   instead of hanging.
 
+- `host/test/grouped-direct-bridge.test.ts`: the grouped bridge against
+  `GroupProcessAddressSpace`, which must allow and refuse the same accesses,
+  and the grouped submit module's order of checkpoints, in-thread call and
+  channel.
+- `host/test/grouped-in-thread-host.test.ts`: a grouped program run through
+  `NodeKernelHost`, whose Worker supervisor owns its Workers, with direct
+  syscalls on and off. The browser spec below does the same through
+  `BrowserKernel`.
 - `host/test/direct-syscall-glue.test.ts`: an SDK program run through the
   Node host with direct syscalls on and off. It
   checks that the program imports the submit extension and not the kernel

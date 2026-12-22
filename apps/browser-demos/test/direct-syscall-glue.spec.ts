@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
@@ -179,6 +180,75 @@ for (const kind of ["on", "off"] as const) {
       }
     } finally {
       await page.evaluate(async () => { await (globalThis as any).__directProbe?.kernel.destroy(); });
+    }
+    expect(errors).toEqual([]);
+    expect(await memoryBoundaryFailures(page)).toEqual([]);
+  });
+}
+
+// A program in a shared-memory group, through the same BrowserKernel (its
+// Worker supervisor owns the grouped Workers), as
+// host/test/grouped-in-thread-host.test.ts runs it on Node.
+const groupedProbes = [{
+  name: "in-thread", source: "grouped-sdk-in-thread.c", marker: "grouped-sdk-in-thread PASS",
+  served: [[ABI_SYSCALLS.Getpid, 1000], [ABI_SYSCALLS.Write, 101], [ABI_SYSCALLS.Read, 100]],
+}] as const;
+for (const probe of groupedProbes) for (const kind of ["on", "off"] as const) {
+  test(`a grouped ${probe.name} program with direct syscalls ${kind}`, async ({ page, baseURL }) => {
+    test.setTimeout(300_000);
+    const compiled = compileSdkFixture(new URL(`../../../host/test/fixtures/${probe.source}`, import.meta.url),
+      ["-pthread"], { forkInstrument: true });
+    const errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    try {
+      const path = `${compiled.programPath}.grouped.wasm`;
+      execFileSync(fileURLToPath(new URL("../../../sdk/bin/wasm32posix-shared-memory", import.meta.url)),
+        [compiled.programPath, "-o", path], { stdio: "pipe" });
+      const image = KandeloImageFs.create();
+      image.mkdir("/bin", 0o755);
+      image.mkdir("/tmp", 0o1777);
+      image.writeFile("/bin/probe", readFileSync(path), 0o755);
+      const imageBytes = await image.saveImage();
+      image.reset();
+      await page.route("**/__direct_kernel", route => route.fulfill({ body: readFileSync(resolveBinary("kernel.wasm")) }));
+      await page.route("**/__direct_image", route => route.fulfill({ body: Buffer.from(imageBytes) }));
+      await installBrowserMemoryBoundaryProbe(page);
+      await page.goto(new URL("/trap-signal-test.html", baseURL).href);
+      const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+      const result = await page.evaluate(async ({ url, directSyscalls }) => {
+        const { BrowserKernel } = await import(/* @vite-ignore */ url);
+        const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
+        const kernel = new BrowserKernel({ maxMemoryPages: 2048, kernelMaxPages: 1024, directSyscalls,
+          onStdout: (data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
+          onStderr: (data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
+          onHostDiagnostic: (value: unknown) => state.diagnostics.push(value),
+        });
+        try {
+          await kernel.initFromOwnedImage({
+            kernelWasm: await (await fetch("/__direct_kernel")).arrayBuffer(),
+            vfsImage: await (await fetch("/__direct_image")).arrayBuffer(),
+          });
+          const child = await kernel.spawnFromVfs("/bin/probe", ["probe"], {
+            memoryGroup: { create: { memoryBytes: 2048 * 65536, maximumProcesses: 4, maximumTasks: 8 } },
+          });
+          const status = await child.exit;
+          return { ...state, status, counts: await kernel.getDirectSyscallCounts() };
+        } finally {
+          await kernel.destroy();
+        }
+      }, { url: new URL(`/@fs${module}`, baseURL).href, directSyscalls: kind === "on" });
+      expect(result, JSON.stringify(result)).toMatchObject({ status: 0, stderr: "", diagnostics: [] });
+      expect(result.stdout).toContain(probe.marker);
+      const counts = (result.counts ?? []) as DirectSyscallCount[];
+      if (kind === "off") {
+        expect(counts.reduce((total, count) => total + count.direct, 0)).toBe(0);
+      } else {
+        for (const [nr, least] of probe.served) {
+          expect(counted(counts, nr).direct, `syscall ${nr}: ${JSON.stringify(counts)}`).toBeGreaterThanOrEqual(least);
+        }
+      }
+    } finally {
+      compiled.cleanup();
     }
     expect(errors).toEqual([]);
     expect(await memoryBoundaryFailures(page)).toEqual([]);

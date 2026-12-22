@@ -49,7 +49,7 @@ const NEEDS_NO_DRAIN: Record<string, string> = {
   "host/src/fork-resume-generator.ts": "a private, non-shared memory in the fork resume service's Worker",
   "host/src/direct/direct-kernel-instance.ts:trampoline()": "the trampoline imports only a function",
   "host/src/direct/direct-kernel-instance.ts:procSlots()": "the slot module imports nothing",
-  "host/src/direct/direct-kernel-instance.ts:groupSlots()": "the grouped slot module imports only functions",
+  "host/src/syscall-submit.ts:groupSubmitModule()": "the grouped submit module imports only functions and constants",
 };
 
 /** Lines after an instantiation within which its record must follow. */
@@ -74,7 +74,7 @@ describe("shared-memory instance records", () => {
       lines.forEach((line, index) => {
         if (line.trimStart().startsWith("//") || line.trimStart().startsWith("*")) return;
         if (!/new WebAssembly\.Instance\(|WebAssembly\.instantiate\(/.test(line)) return;
-        const exemption = [`${file}:trampoline()`, `${file}:procSlots()`, `${file}:groupSlots()`, file]
+        const exemption = [`${file}:trampoline()`, `${file}:procSlots()`, `${file}:groupSubmitModule()`, file]
           .find((key) => key in NEEDS_NO_DRAIN && (key === file || line.includes(key.slice(file.length + 1))));
         if (exemption) { used.add(exemption); return; }
         const following = lines.slice(index, index + RECORD_WITHIN_LINES).join("\n");

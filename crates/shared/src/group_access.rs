@@ -53,6 +53,35 @@ pub fn wait_fork_replay(memory: &mut impl Memory, replica: u32) -> i32 {
     }
 }
 
+/// Whether the control block at `replica` still runs exactly this task's image
+/// over the page table at `root`. Zero when it does; `PROTECTION` once the
+/// kernel stopped the replica (exit, exec or kill), `METADATA` for any other
+/// image. A copy for a task must not touch its address space after either.
+pub fn live(memory: &impl Memory, root: u32, replica: u32, serial: u64, generation: u64) -> i32 {
+    if replica < L::PAGE_BYTES
+        || replica % 4 != 0
+        || u64::from(replica) + u64::from(L::REPLICA_BYTES) > memory.bytes()
+    {
+        return METADATA;
+    }
+    match memory.load(replica + L::REPLICA_RUN) {
+        0 => return PROTECTION,
+        1 => {}
+        _ => return METADATA,
+    }
+    let wide = |offset: u32| {
+        u64::from(memory.load(replica + offset))
+            | u64::from(memory.load(replica + offset + 4)) << 32
+    };
+    if wide(L::REPLICA_SERIAL) != serial
+        || wide(L::REPLICA_GENERATION) != generation
+        || memory.load(replica + L::REPLICA_ROOT) != root
+    {
+        return METADATA;
+    }
+    0
+}
+
 pub fn length(memory: &impl Memory, root: u32, maximum: u32) -> i64 {
     if root < L::PAGE_BYTES
         || root % L::PAGE_BYTES != 0
@@ -152,6 +181,20 @@ pub fn span(
         return 0;
     }
     (count << 32) | u64::from(first)
+}
+
+/// One aligned guest word, zero-extended, or the negative fault that refused
+/// it.
+pub fn load(memory: &impl Memory, root: u32, maximum: u32, address: u32, rights: u32) -> i64 {
+    if address % 4 != 0 {
+        return i64::from(BOUNDS);
+    }
+    let found = span(memory, root, maximum, u64::from(address), 4, rights);
+    if found == 0 {
+        let fault = check(memory, root, maximum, u64::from(address), 4, rights);
+        return i64::from(if fault < 0 { fault } else { METADATA });
+    }
+    i64::from(memory.load(found as u32))
 }
 
 fn validate_queue(memory: &impl Memory) -> i32 {
@@ -356,6 +399,28 @@ mod tests {
         assert!(memory.wait_actions.is_empty());
     }
     #[test]
+    fn a_copy_is_refused_once_its_replica_stops_or_belongs_to_another_image() {
+        let mut memory = Bytes::new(3);
+        let (root, replica) = (L::PAGE_BYTES, 2 * L::PAGE_BYTES);
+        let (serial, generation) = (0x1_0000_0007u64, 0x2_0000_0009u64);
+        memory.store(replica + L::REPLICA_RUN, 1);
+        memory.store(replica + L::REPLICA_ROOT, root);
+        memory.store(replica + L::REPLICA_SERIAL, 7);
+        memory.store(replica + L::REPLICA_SERIAL + 4, 1);
+        memory.store(replica + L::REPLICA_GENERATION, 9);
+        memory.store(replica + L::REPLICA_GENERATION + 4, 2);
+        assert_eq!(live(&memory, root, replica, serial, generation), 0);
+        assert_eq!(live(&memory, root, replica, 7, generation), METADATA);
+        assert_eq!(live(&memory, root, replica, serial, 9), METADATA);
+        assert_eq!(live(&memory, 2 * root, replica, serial, generation), METADATA);
+        assert_eq!(live(&memory, root, 0, serial, generation), METADATA);
+        assert_eq!(live(&memory, root, 3 * L::PAGE_BYTES, serial, generation), METADATA);
+        memory.store(replica + L::REPLICA_RUN, 0);
+        assert_eq!(live(&memory, root, replica, serial, generation), PROTECTION);
+        memory.store(replica + L::REPLICA_RUN, 2);
+        assert_eq!(live(&memory, root, replica, serial, generation), METADATA);
+    }
+    #[test]
     fn translation_keeps_the_unsigned_memory32_boundary_and_full_span_rights() {
         let mut memory = Bytes::new(8);
         let root = L::PAGE_BYTES;
@@ -404,6 +469,23 @@ mod tests {
             ),
             PROTECTION
         );
+    }
+
+    #[test]
+    fn a_translated_word_is_read_only_through_a_readable_page() {
+        let mut memory = Bytes::new(4);
+        let root = L::PAGE_BYTES;
+        memory.store(root, 3);
+        memory.store(root + L::ROOT_HEADER_BYTES, 2 * L::PAGE_BYTES | 1);
+        memory.store(root + L::ROOT_HEADER_BYTES + 4, 3 * L::PAGE_BYTES | 2);
+        memory.store(2 * L::PAGE_BYTES + 8, 0xffff_fff0);
+        assert_eq!(load(&memory, root, 16, 8, 1), 0xffff_fff0);
+        assert_eq!(load(&memory, root, 16, 9, 1), i64::from(BOUNDS));
+        assert_eq!(load(&memory, root, 16, 8, 2), i64::from(PROTECTION));
+        assert_eq!(load(&memory, root, 16, L::PAGE_BYTES, 1), i64::from(PROTECTION));
+        assert_eq!(load(&memory, root, 16, 2 * L::PAGE_BYTES, 1), i64::from(PROTECTION));
+        assert_eq!(load(&memory, root, 16, 3 * L::PAGE_BYTES, 1), i64::from(BOUNDS));
+        assert_eq!(load(&memory, root, 16, u32::MAX - 3, 1), i64::from(BOUNDS));
     }
 
     #[test]
