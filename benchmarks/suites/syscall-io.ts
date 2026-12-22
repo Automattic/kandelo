@@ -14,8 +14,12 @@
  *   poll_timeout_us_per_op / select_timeout_us_per_op — A timed wait that
  *                      runs to expiry, including the timeout itself
  *   nanosleep_100us_us / nanosleep_1ms_us — How long such a sleep takes
- *   lock_many_files_*_us_per_op — Lock operations across many sparse files
- *   lock_dense_file_*_us_per_op — Lock operations across many ranges on one file
+ *   lock_first_use_us — A process's first lock calls, one of each kind,
+ *                      which include compiling the kernel's lock path
+ *   lock_many_files_*_warm_us_per_op — Warmed lock operations across many
+ *                      sparse files
+ *   lock_dense_file_*_warm_us_per_op — Warmed lock operations across many
+ *                      ranges on one file
  */
 import { resolve, dirname } from "path";
 import { fileURLToPath } from "url";

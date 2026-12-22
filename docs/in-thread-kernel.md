@@ -387,6 +387,33 @@ the kernel cannot repair it. The rule is truthful failure, not recovery:
 The kernel's next entry then traps, and the host fails that kernel instance
 with a message naming the dead holder's process (and thread).
 
+## First use
+
+Engines compile a Wasm function, or start interpreting it, when it is first
+called, so the first in-thread call of a kind costs more than later ones.
+Every process Worker runs the module the kernel Worker compiled, and engines
+share its code within one host process or page, so most of the cost falls
+once, on the first program of a machine to make that kind of call.
+A process's first write lock, conflict query, replacement and unlock on a
+tmpfs file together took (medians, 2026-12-22, Apple silicon):
+
+| | First program of the machine | Later programs |
+|---|---|---|
+| Node 24 | 0.34 ms | 0.01 ms |
+| Chromium 160 | 0.28 ms | 0.01 ms |
+| WebKit 27.2 | 0.14 ms | 0.02 ms |
+| Firefox 162 | 0.02 ms or less (one clock tick) | the same |
+
+The same four calls take about 2 µs once warm.
+`lock_first_use_us` in the `syscall-io` benchmark
+([profiling](profiling.md#syscall-io)) measures it.
+
+Nothing compiles the path ahead of time. No engine ships a standard way to
+ask for it: the WebAssembly compilation-hints proposal is off by default in
+Node 24's V8, and no browser is known to ship it. The other way is to make
+the calls early, which spends the same time at machine start, for every
+machine, whether or not a program ever locks a file.
+
 ## Memory cost
 
 Every instance shares the kernel's compiled code and its one memory. What a
