@@ -15151,7 +15151,6 @@ pub fn sys_recv(
 ) -> Result<usize, Errno> {
     use crate::socket::{SocketDomain, SocketState, SocketType};
     use wasm_posix_shared::socket::{MSG_OOB, MSG_PEEK};
-    const MSG_WAITALL: u32 = 0x100;
 
     if is_netlink_socket(proc, fd) {
         return Err(Errno::EAGAIN);
@@ -21950,6 +21949,9 @@ pub fn sys_fchown(
     }
 }
 
+/// `MSG_WAITALL`: a stream receive waits for the whole requested length.
+const MSG_WAITALL: u32 = 0x100;
+
 /// What one scatter/gather syscall does once its request is assembled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VectorIoKind {
@@ -21957,11 +21959,15 @@ pub enum VectorIoKind {
     Read,
     Pwrite { offset: i64 },
     Pread { offset: i64 },
+    /// `send`, or `sendto` with no address, with its `MSG_*` flags.
+    Send { flags: u32 },
+    /// `recv`, or `recvfrom` with no address, with its `MSG_*` flags.
+    Recv { flags: u32 },
 }
 
 impl VectorIoKind {
     fn is_write(self) -> bool {
-        matches!(self, Self::Write | Self::Pwrite { .. })
+        matches!(self, Self::Write | Self::Pwrite { .. } | Self::Send { .. })
     }
 }
 
@@ -22002,6 +22008,21 @@ fn validate_guest_io_ranges(
     Ok(())
 }
 
+/// The kernel pipe that carries one direction of a Unix stream socket, or
+/// `None` for any other socket and a direction that is shut down.
+fn unix_stream_pipe(
+    proc: &Process,
+    ofd: &crate::ofd::OpenFileDesc,
+    send: bool,
+) -> Option<&'static crate::pipe::PipeBuffer> {
+    let sock = proc.sockets.get((-(ofd.host_handle + 1)) as usize)?;
+    if sock.domain != crate::socket::SocketDomain::Unix || sock.sock_type != crate::socket::SocketType::Stream {
+        return None;
+    }
+    let index = if send { sock.send_buf_idx } else { sock.recv_buf_idx }?;
+    unsafe { crate::pipe::global_pipe_table() }.get(index)
+}
+
 fn prepare_vector_io_request(
     proc: &Process,
     host: &mut dyn HostIO,
@@ -22033,6 +22054,12 @@ fn prepare_vector_io_request(
                 pipe.capacity()
             };
             requested.min(capacity)
+        }
+        // As for a pipe: a stream socket's direction is one kernel pipe.
+        // MSG_WAITALL waits for the whole request, so it keeps its length.
+        FileType::Socket if !matches!(kind, VectorIoKind::Recv { flags } if flags & MSG_WAITALL != 0) => {
+            unix_stream_pipe(proc, ofd, kind.is_write())
+                .map_or(requested, |pipe| requested.min(pipe.capacity()))
         }
         _ => requested,
     };
@@ -22076,6 +22103,10 @@ pub fn sys_guest_io(proc: &mut Process, host: &mut dyn HostIO,
         n if n == Syscall::Write as u32 => VectorIoKind::Write,
         n if n == Syscall::Pread as u32 => VectorIoKind::Pread { offset },
         n if n == Syscall::Pwrite as u32 => VectorIoKind::Pwrite { offset },
+        // The fourth argument is these calls' flags. Only the in-thread
+        // kernel sends them here, with no address argument.
+        n if n == Syscall::Send as u32 || n == Syscall::Sendto as u32 => VectorIoKind::Send { flags: offset as u32 },
+        n if n == Syscall::Recv as u32 || n == Syscall::Recvfrom as u32 => VectorIoKind::Recv { flags: offset as u32 },
         _ => return Err(Errno::EINVAL),
     };
     let index = require_io_fd_access(proc, fd, kind)?;
@@ -22165,7 +22196,8 @@ fn execute_vector_request(proc: &mut Process, host: &mut dyn HostIO,
     let outcome = match kind {
         VectorIoKind::Write => sys_write(proc, host, fd, &request.outgoing),
         VectorIoKind::Pwrite { offset } => sys_pwrite(proc, host, fd, &request.outgoing, offset),
-        VectorIoKind::Read | VectorIoKind::Pread { .. } => {
+        VectorIoKind::Send { flags } => sys_send(proc, host, fd, &request.outgoing, flags),
+        VectorIoKind::Read | VectorIoKind::Pread { .. } | VectorIoKind::Recv { .. } => {
             // Include frozen retries: current permissions may have changed
             // while the exact OFD request was parked. Refuse before consuming
             // a pipe/socket/event or advancing a file offset.
@@ -22180,6 +22212,7 @@ fn execute_vector_request(proc: &mut Process, host: &mut dyn HostIO,
                         VectorIoKind::Pread { offset } => {
                             sys_pread(proc, host, fd, &mut staging, offset)
                         }
+                        VectorIoKind::Recv { flags } => sys_recv(proc, host, fd, &mut staging, flags),
                         _ => unreachable!("write kinds are handled above"),
                     };
                     match read {
@@ -23332,7 +23365,6 @@ pub fn sys_recvmsg(
 ) -> Result<MessageReceive, Errno> {
     use crate::socket::{SocketDomain, SocketState, SocketType};
     use wasm_posix_shared::socket::{MSG_CMSG_CLOEXEC, MSG_OOB, MSG_PEEK};
-    const MSG_WAITALL: u32 = 0x100;
 
     let sock_idx = recvmsg_socket_index(proc, fd)?;
     if proc.sockets.get(sock_idx).is_some_and(|socket| socket.domain == SocketDomain::Netlink) {
@@ -43090,6 +43122,95 @@ pub(crate) mod tests {
             assert_eq!(sys_vector_io(&mut proc, &mut host, &mut locks, tid, Syscall::Readv as u32, writer, u64::MAX, 1, width, VectorIoKind::Read), Err(Errno::EBADF));
             let mut bytes = [0; 4]; assert_eq!(sys_read(&mut proc, &mut host, reader, &mut bytes), Ok(4)); assert_eq!(&bytes, b"okok");
             for fd in [reader, writer] { sys_close_with_locks(&mut proc, &mut locks, &mut host, fd).unwrap(); }
+        }
+    }
+
+    #[test]
+    fn a_blocked_guest_receive_keeps_its_socket_after_close_and_reuse() {
+        use wasm_posix_shared::socket::{AF_UNIX, SOCK_STREAM};
+        let mut proc = Process::new(81_156); let tid = proc.pid;
+        let mut host = MockHostIO::new(); let mut locks = AdvisoryLockManager::new();
+        for (nr, operation) in [
+            (Syscall::Recv, BlockingRetryOperation::Recv),
+            (Syscall::Recvfrom, BlockingRetryOperation::Recvfrom),
+        ] {
+            let (mine, peer) = sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
+            let (other, other_peer) = sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
+            let address = IOV_BUFFERS_ADDR;
+            assert_eq!(sys_guest_io(&mut proc, &mut host, &mut locks, tid, nr as u32, mine, address, 8, 0), Err(Errno::EAGAIN));
+            let token = proc.blocked_retries.token_for(tid, operation).unwrap();
+            let pinned = proc.blocked_retries.binding_for_token(token).unwrap().target.single_ofd().unwrap();
+            assert_eq!(pinned.original_fd, mine);
+            assert_eq!(sys_write(&mut proc, &mut host, other_peer, b"wrong"), Ok(5));
+            assert_eq!(sys_dup2_with_locks(&mut proc, &mut locks, &mut host, other, mine), Ok(mine));
+            // sendto carries the same bytes to the pinned socket's peer.
+            host.proc_memory[address as usize..address as usize + 4].copy_from_slice(b"mine");
+            // The task's own blocked receive holds its one binding, so the
+            // send is another task's.
+            assert_eq!(sys_guest_io(&mut proc, &mut host, &mut locks, tid + 1, Syscall::Sendto as u32, peer, address, 4, 0),
+                Ok(GuestIoOutcome::Complete(4)));
+            host.proc_memory[address as usize..address as usize + 4].fill(0);
+            proc.blocked_retries.activate(tid, token, operation).unwrap();
+            assert_eq!(sys_guest_io(&mut proc, &mut host, &mut locks, tid, nr as u32, mine, address, 8, 0),
+                Ok(GuestIoOutcome::Complete(4)));
+            proc.blocked_retries.clear_active();
+            assert_eq!(&host.proc_memory[address as usize..address as usize + 4], b"mine");
+            release_blocking_retry_binding(&mut proc, &mut locks, &mut host, tid, token).unwrap();
+            for fd in [mine, peer, other, other_peer] { sys_close_with_locks(&mut proc, &mut locks, &mut host, fd).unwrap(); }
+        }
+    }
+
+    /// Every change to a Unix stream socket that can end a wait must wake the
+    /// threads asleep in the in-thread kernel on that direction's pipe. The
+    /// sleeper re-runs its call, so a wake too many is harmless and a wake
+    /// missed is a hang.
+    #[cfg(feature = "direct-entry")]
+    #[test]
+    fn every_unix_stream_change_wakes_its_in_thread_sleepers() {
+        use crate::kernel_sync::WakeWord;
+        use crate::sleepq::{self, WaitChannel};
+        use wasm_posix_shared::socket::{AF_UNIX, SHUT_RD, SHUT_WR, SOCK_STREAM};
+        type Change = fn(&mut Process, &mut MockHostIO, i32, i32);
+        let pipes = |proc: &Process, fd: i32| {
+            let ofd = proc.ofd_table.get(proc.fd_table.get(fd).unwrap().ofd_ref.0).unwrap();
+            let sock = proc.sockets.get((-(ofd.host_handle + 1)) as usize).unwrap();
+            (sock.recv_buf_idx.unwrap() as u32, sock.send_buf_idx.unwrap() as u32)
+        };
+        // `mine` sleeps; the change is made to it or its peer.
+        let receiver: [(&str, Change); 5] = [
+            ("the peer sends", |p, h, _, peer| { sys_write(p, h, peer, b"x").unwrap(); }),
+            ("the peer passes a descriptor", |p, h, _, peer| {
+                let passed = snapshot_scm_rights_fd(p, peer).unwrap();
+                sys_sendmsg(p, h, peer, b"x", 0, None, vec![passed]).unwrap();
+            }),
+            ("the peer shuts down its sending", |p, h, _, peer| sys_shutdown(p, h, peer, SHUT_WR).unwrap()),
+            ("the peer closes", |p, h, _, peer| sys_close(p, h, peer).unwrap()),
+            ("this side shuts down its receiving", |p, h, mine, _| sys_shutdown(p, h, mine, SHUT_RD).unwrap()),
+        ];
+        let sender: [(&str, Change); 4] = [
+            ("the peer receives", |p, h, _, peer| { sys_read(p, h, peer, &mut [0; 8]).unwrap(); }),
+            ("the peer shuts down its receiving", |p, h, _, peer| sys_shutdown(p, h, peer, SHUT_RD).unwrap()),
+            ("the peer closes", |p, h, _, peer| sys_close(p, h, peer).unwrap()),
+            ("this side shuts down its sending", |p, h, mine, _| sys_shutdown(p, h, mine, SHUT_WR).unwrap()),
+        ];
+        let mut proc = Process::new(81_157);
+        let mut host = MockHostIO::new();
+        for (sends, changes) in [(false, &receiver[..]), (true, &sender[..])] {
+            for (what, change) in changes {
+                let (mine, peer) = sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
+                let (recv, send) = pipes(&proc, mine);
+                if sends { sys_write(&mut proc, &mut host, mine, b"queued").unwrap(); }
+                let word = WakeWord::new();
+                let channel = WaitChannel::Pipe(if sends { send } else { recv });
+                unsafe { sleepq::register(proc.pid, proc.pid, channel, &word) };
+                assert!(word.is_armed());
+                change(&mut proc, &mut host, mine, peer);
+                let woke = !word.is_armed();
+                sleepq::unregister(&word);
+                assert!(woke, "a sleeping {} wakes when {what}", if sends { "sender" } else { "receiver" });
+                let _ = sys_close(&mut proc, &mut host, mine);
+                let _ = sys_close(&mut proc, &mut host, peer);
+            }
         }
     }
 

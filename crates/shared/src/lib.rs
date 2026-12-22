@@ -314,7 +314,7 @@ pub mod direct_entry {
 
     /// The syscall numbers the direct entry may run, before any per-call
     /// check.
-    pub const SYSCALLS: [u32; 23] = [
+    pub const SYSCALLS: [u32; 31] = [
         Syscall::Getpid as u32,
         Syscall::Getppid as u32,
         // Returns at once on either path; see docs/in-thread-kernel.md.
@@ -337,8 +337,8 @@ pub mod direct_entry {
         crate::abi::extended_syscalls::SYS_LLSEEK,
         // Waits, wakes and requeues; the kernel checks the command.
         crate::abi::extended_syscalls::SYS_FUTEX,
-        // Record and OFD lock commands, and flock(2), on tmpfs files in
-        // kernel memory; other fcntl commands take the channel.
+        // Record and OFD lock commands, and flock(2), on files, directories
+        // and memfds; other fcntl commands take the channel.
         Syscall::Fcntl as u32,
         crate::abi::extended_syscalls::SYS_FLOCK,
         // Only while no signal is pending, so a mask change makes nothing
@@ -346,6 +346,16 @@ pub mod direct_entry {
         Syscall::Sigprocmask as u32,
         Syscall::Nanosleep as u32,
         Syscall::ClockNanosleep as u32,
+        // Transfers on kernel pipes, tmpfs files and connected Unix stream
+        // sockets; every other socket takes the channel.
+        Syscall::Readv as u32,
+        Syscall::Writev as u32,
+        Syscall::Send as u32,
+        Syscall::Recv as u32,
+        Syscall::Sendto as u32,
+        Syscall::Recvfrom as u32,
+        Syscall::Sendmsg as u32,
+        Syscall::Recvmsg as u32,
     ];
 
     /// Whether `nr` is one of [`SYSCALLS`].

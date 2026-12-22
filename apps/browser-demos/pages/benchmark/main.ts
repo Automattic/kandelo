@@ -34,6 +34,7 @@ import pipeWasmUrl from "../../../../benchmarks/wasm/pipe-throughput.wasm?url";
 import fileWasmUrl from "../../../../benchmarks/wasm/file-throughput.wasm?url";
 import syscallWasmUrl from "../../../../benchmarks/wasm/syscall-latency.wasm?url";
 import blockingWaitWasmUrl from "../../../../benchmarks/wasm/blocking-wait.wasm?url";
+import ipcLatencyWasmUrl from "../../../../benchmarks/wasm/ipc-latency.wasm?url";
 import stdinWasmUrl from "../../../../benchmarks/wasm/stdin-throughput.wasm?url";
 import forkWasmUrl from "../../../../benchmarks/wasm/fork-bench.wasm?url";
 import cloneWasmUrl from "../../../../benchmarks/wasm/clone-bench.wasm?url";
@@ -191,6 +192,7 @@ const syscallIoWasmUrls = {
   "file-throughput": fileWasmUrl,
   "syscall-latency": syscallWasmUrl,
   "blocking-wait": blockingWaitWasmUrl,
+  "ipc-latency": ipcLatencyWasmUrl,
 } satisfies Record<typeof SYSCALL_IO_PROGRAMS[number], string>;
 
 async function runSyscallIo(): Promise<Record<string, number>> {

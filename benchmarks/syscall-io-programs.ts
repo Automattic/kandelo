@@ -4,4 +4,5 @@ export const SYSCALL_IO_PROGRAMS = [
   "file-throughput",
   "syscall-latency",
   "blocking-wait",
+  "ipc-latency",
 ] as const;

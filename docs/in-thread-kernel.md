@@ -98,10 +98,11 @@ with and always use the channel.
 | `getpid`, `getppid`, `sched_yield` | always |
 | `clock_gettime` | `CLOCK_REALTIME` or `CLOCK_MONOTONIC`; CPU clocks are host-accounted |
 | `open`, `openat`, `stat`, `lstat`, `fstatat` | no path needs host I/O: no host directory serves `/`, no host-backed mount, no persistent overlay, and `/` is not a KIFS volume (its blocks are in host storage). The kernel owns every path either way; these lookups and reads go through the kernel Worker's host side. An open that must wait (a FIFO with no peer yet) goes to the kernel Worker, which parks it |
-| `read`, `write` | the descriptor is a tmpfs file whose bytes are in kernel memory (not a host-backed exchange file or group storage) or a kernel pipe |
+| `read`, `write`, `readv`, `writev` | the descriptor is a tmpfs file whose bytes are in kernel memory (not a host-backed exchange file or group storage), a kernel pipe, or a connected Unix stream socket (next row) |
+| `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg` | the descriptor is a connected `AF_UNIX` stream socket, the call has no address, and it neither passes descriptors nor could receive one ([Passing descriptors](#passing-descriptors)). Datagram sockets use the channel: a datagram's arrival pushes no wake record that names its reader. So do `AF_INET` and `AF_INET6` sockets, loopback ones included |
 | `pread`, `pwrite` | the descriptor is such a tmpfs file |
 | `fstat`, `lseek` | the descriptor is such a tmpfs file, or a rootfs file while no path needs host I/O |
-| `close` | the descriptor is such a tmpfs file, a kernel pipe, or a rootfs file while no path needs host I/O |
+| `close` | the descriptor is such a tmpfs file, a kernel pipe, a connected Unix stream socket with no passed descriptors queued in either direction, or a rootfs file while no path needs host I/O |
 | `futex` | `FUTEX_WAIT`, `FUTEX_WAKE`, `FUTEX_REQUEUE`, `FUTEX_CMP_REQUEUE`, `FUTEX_WAIT_BITSET` or `FUTEX_WAKE_BITSET`; wake-op, and a requeue whose second address the channel's host would reject, use the channel |
 | `fcntl` (`F_GETLK`, `F_SETLK`, `F_SETLKW` and their `F_OFD_` forms), `flock` | the descriptor is a regular file or directory of any backing whose lock identity open recorded, or a memfd. The lock table is kernel state, so only two cases use the channel: a `SEEK_END` range where `fstat` would (the size is in host storage), and a blocking request that conflicts on a descriptor whose `close` would (below). Other `fcntl` commands, and locks on devices, procfs and synthetic files, use the channel |
 | `sigprocmask` | no signal is pending for the thread or its process, blocked or not, so no mask makes one deliverable and the call takes no signal action |
@@ -156,9 +157,9 @@ records it once, when it creates the descriptor.
   caught signal itself, with the dequeue the channel's completion uses.
 - It never sleeps here. A thread asleep in the kernel would not acknowledge
   its image's all-thread pause, which waits for every thread's checkpoint.
-  Its futex waits and sleeps take the channel; a blocking pipe transfer that would wait
-  falls back with nothing transferred; a blocking lock request runs here
-  only when nothing conflicts now.
+  Its futex waits and sleeps take the channel; a blocking pipe or socket
+  transfer that would wait falls back with nothing transferred; a blocking
+  lock request runs here only when nothing conflicts now.
 
 `fork`, `vfork`, `exec`, `clone` and `posix_spawn` always use the channel.
 
@@ -175,6 +176,29 @@ direct `sched_yield` still takes the kernel lock, so a caught signal is
 delivered when it returns, a default action ends the process, and a
 stopped process or a thread of a replaced image falls back to the channel,
 as for every other direct call.
+
+### Passing descriptors
+
+A call that passes descriptors over a Unix socket (`SCM_RIGHTS`), or could
+receive one, uses the channel. Sending and installing descriptors is kernel
+state, but discarding them is not always: a `read` or `recv` that crosses a
+passed descriptor, a control buffer too short for it, and the last close of a
+socket that still holds one each release the description, and that release
+can be the last close of a host file, a device or a network socket, whose
+storage only the kernel Worker's host side reaches. Which of these happens is
+known only once the bytes and descriptors have left the queue, when the call
+can no longer fall back. So:
+
+- `sendmsg` with any control data uses the channel;
+- a receive on a socket whose incoming queue holds any descriptor uses the
+  channel, which leaves the queue as it was;
+- a receiver asleep in its Worker that a message with a descriptor wakes
+  goes to the channel with nothing taken from the queue;
+- `close` uses the channel while either direction holds one.
+
+A program that offers a control buffer on every `recvmsg`, as Wayland and
+D-Bus clients do, still runs in its Worker for the messages that carry no
+descriptor.
 
 ## The kernel lock
 
@@ -240,8 +264,12 @@ host has retired that Worker.
 
 ## Sleeping and wakeups
 
-A `read` or `write` on a kernel pipe that would block, on a blocking
-descriptor, sleeps in the kernel rather than falling back:
+A transfer on a kernel pipe or a connected Unix stream socket that would
+block, on a blocking descriptor and without `MSG_DONTWAIT`, sleeps in the
+kernel rather than falling back. A Unix stream socket's two directions are
+kernel pipes, so its sleepers wait on the pipe of their direction. A transfer
+on a socket with a timeout for its direction (`SO_RCVTIMEO`, `SO_SNDTIMEO`)
+that would block uses the channel, which times it.
 
 1. The first attempt returns the kernel's internal `EAGAIN`. The entry takes
    the blocking-retry token (the authority the host takes for a parked channel
@@ -264,8 +292,15 @@ descriptor, sleeps in the kernel rather than falling back:
    `rt_sigreturn` lets the kernel apply `SA_RESTART` as after a channel
    `EINTR`. A cancellation request
    with wake authority does the same. A process that stopped or gained a
-   shared mapping while asleep goes back to the channel path; nothing was
-   transferred yet.
+   shared mapping while asleep goes back to the channel path, as does a
+   receive that now meets a passed descriptor; nothing was transferred yet.
+5. The retry token pins the description the call named, as it does for a
+   parked channel request. Another thread that closes the descriptor, or
+   reuses its number, does not redirect the sleeper: it acts on the pinned
+   description. Such a call cannot go back to the channel, where its number
+   would fail or name another file, so it finishes in the Worker: a stopped
+   process's thread sleeps on until it is continued, and any other reason to
+   fall back is passed over for that one call.
 
 Arming the wake word while still holding the lock, before deciding to sleep,
 is what prevents lost wakeups.
@@ -274,7 +309,9 @@ A futex wait, or a blocking lock request (`F_SETLKW`, `F_OFD_SETLKW`,
 `flock` without `LOCK_NB`) that conflicts, parks in the kernel's
 `wait_park`, exactly as a channel wait does, and the thread then claims the
 park (`Parks::claim_direct`) and sleeps on its wake word under the park's
-wait channel. A parked lock request is re-executed by the kernel Worker's
+wait channel. Before it first sleeps it looks for a pending signal or
+cancellation, as when it wakes: a signal that arrived while the program was
+computing interrupts the wait. A parked lock request is re-executed by the kernel Worker's
 settle whenever advisory-lock state changes, from either path. Whatever ends the park -- a
 `FUTEX_WAKE` from either path, its deadline, or the kernel Worker's signal and
 cancellation sweeps -- stores the result for that thread and wakes it, with no
@@ -352,10 +389,11 @@ The doorbell is also rung when a direct call produced wake records that a
 request the kernel Worker parked on the channel path may be waiting for. The
 kernel Worker publishes whether it holds such requests
 (`kernel_direct_set_host_interest`) as the last step of each of its entries,
-under the lock. When it holds none and the kernel holds no park, pipe
-readiness and advisory-lock records have no consumer, and the direct call
-drops them instead of waking the kernel Worker for every pipe write or lock
-release. A direct `FUTEX_WAKE` that ends waits the kernel parked
+under the lock. When it holds none and no kernel park waits for what changed
+(`Parks::awaits_settle`), pipe readiness and advisory-lock records have no
+consumer, and the direct call drops them instead of waking the kernel Worker
+for every transfer or lock release. A park that waits for something else, such
+as an idle thread's futex wait, does not keep them. A direct `FUTEX_WAKE` that ends waits the kernel parked
 (`wait_park`) also rings it, so the kernel Worker publishes each waiter's
 result to its channel.
 
@@ -738,8 +776,16 @@ twice. That cannot happen to `nanosleep`, which stays in the process Worker.
   CPU time (`direct-syscall-cputime.c`), that `nanosleep` ends as it does on
   the channel through signals, stops, shared mappings, exit and exec
   (`direct-syscall-sleep.c`), and that the syscall log keeps every
-  call on the channel. `apps/browser-demos/test/direct-syscall-glue.spec.ts`
-  runs the probes in Chromium, Firefox and WebKit.
+  call on the channel. `direct-syscall-unix.c` exchanges messages in
+  lockstep over Unix stream sockets, once with both processes in their
+  Workers and once with one of them on the channel, so a wakeup lost in
+  either direction hangs it; it also covers signals, `SO_RCVTIMEO`,
+  cancellation, another thread closing the socket, and passed descriptors.
+  `apps/browser-demos/test/direct-syscall-glue.spec.ts` runs these probes in
+  Chromium, Firefox and WebKit.
+- `crates/runtime-core` test `every_unix_stream_change_wakes_its_in_thread_sleepers`:
+  each change that can end a wait on a Unix stream socket wakes a sleeper
+  registered for it.
 - `apps/browser-demos/test/launch-after-idle.spec.ts`: `fork`, `exec`,
   `posix_spawn` and `pthread_create` on a machine that has been idle, with
   the in-thread kernel on and off, in the three browsers. It fails if two of
@@ -759,8 +805,9 @@ the features. The `vitest` suite runs the glue test on the shipped kernel.
   again on the channel. Any other in-thread call that reached it would fail
   with `ENOSYS`; the eligibility rules keep such calls away from it.
 - Rootfs file contents, host-backed mounts and host-backed descriptors
-  (sockets, devices, host files) use the channel, apart from advisory locks
-  on host files and directories (above).
+  (network sockets, devices, host files) use the channel, apart from advisory
+  locks on host files and directories (above). So do Unix datagram sockets,
+  `connect`, `accept` and the other socket calls that transfer no data.
 - On JavaScriptCore builds without WebKit's fix for
   [`JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN`](../tests/runtime-workarounds/JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN/entry.md)
   (every released Safari, as far as public sources show), two gaps remain
