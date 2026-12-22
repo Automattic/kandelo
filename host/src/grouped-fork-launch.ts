@@ -116,7 +116,8 @@ export async function launchGroupedForkWorker(options: GroupedForkWorkerOptions)
     waitReady: () => ownership.waitReady(),
     deliverLaunch: () => {
       if (!options.isCurrent(ownership)) throw Error('Native fork launch lost its Worker');
-      ownership.deliverLaunch(init, kernel.wasmModules);
+      ownership.deliverLaunch({ ...init,
+        direct: kernel.directAttachmentForGroupedTask(ownership.receipt.pid, ownership.receipt.tid) }, kernel.wasmModules);
     },
     waitReplay: () => replayResult,
     installRuntimeListeners: () => {

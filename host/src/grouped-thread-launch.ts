@@ -94,7 +94,8 @@ export async function launchGroupedThreadWorker(options: GroupedThreadWorkerOpti
     },
     deliverLaunch: () => {
       if (!options.isCurrent(ownership) || !threadModule) throw Error('Native pthread delivery lost its Worker or module');
-      ownership.deliverLaunch(init, kernel.wasmModules);
+      ownership.deliverLaunch({ ...init,
+        direct: kernel.directAttachmentForGroupedTask(ownership.receipt.pid, ownership.receipt.tid) }, kernel.wasmModules);
     },
     cancelNativeObservers: () => {
       forward = false;

@@ -873,8 +873,9 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
             }, onDiagnostic: error => diagnostics.push(String(error)) });
           init = { type: "centralized_init", pid, programBytes, channelOffset: layout.channelOffset,
             syscallSubmit: kernel.syscallSubmitModules(),
-            // In-thread kernel experiments: a direct-entry kernel gives the
-            // ordinary process its own kernel instance; others get none.
+            // A direct-entry kernel gives the ordinary process its own kernel
+            // instance here; a grouped one gets its attachment with its launch,
+            // once its registration names the group memory (deliverLaunch).
             direct: grouped || ordinaryMemory === undefined
               ? undefined
               : kernel.directAttachment(pid, pid, ordinaryMemory),
@@ -937,7 +938,8 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
             waitReady: () => readiness,
             deliverLaunch: () => {
               if (!launch) throw Error('Root fixture lost kernel publication');
-              native.postMessage(createGroupedWorkerLaunch(init, launch.envelope));
+              native.postMessage(createGroupedWorkerLaunch(
+                { ...init, direct: kernel.directAttachmentForGroupedTask(pid, pid) }, launch.envelope));
             },
             sealAbsence: () => kernel.sealMemoryGroupReplicaWorkerAbsence(rootHandle!, worker),
             retireImage: async () => { status(await retryKernelEntryResult(() => kernel.retireMemoryGroupImage(rootHandle!)), 'retire fixture root'); },

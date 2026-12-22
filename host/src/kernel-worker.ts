@@ -32663,6 +32663,21 @@ export class CentralizedKernelWorker {
     };
   }
 
+  /**
+   * The in-thread kernel attachment for task `tid` of grouped process `pid`,
+   * delivered with its Worker's launch. Its owner record names the group's
+   * physical Memory, which is the process registration's `memory`, so the
+   * Worker's descriptors are released with that generation and a Worker
+   * that dies holding the kernel lock is found as for any other process.
+   * Undefined when `pid` is not a registered grouped process, or this kernel
+   * or host runs no direct syscalls.
+   */
+  directAttachmentForGroupedTask(pid: number, tid: number): DirectKernelAttachment | undefined {
+    const registration = this.processes.get(pid);
+    if (!registration?.grouped) return undefined;
+    return this.directAttachment(pid, tid, registration.memory);
+  }
+
   /** Arm the doorbell direct syscalls ring (in-thread kernels only). */
   #armDirectDoorbellAtInit(): void {
     if (getWasmPosixKernelRuntimeAccess(this.#kernel).directTls() === null) return;

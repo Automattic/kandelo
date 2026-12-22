@@ -33,6 +33,7 @@ mod tests {
             ("trampoline.wat", "TRAMPOLINE_BASE64"),
             ("bridge32.wat", "BRIDGE32_BASE64"),
             ("procslots.wat", "PROCSLOTS_BASE64"),
+            ("groupslots.wat", "GROUPSLOTS_BASE64"),
         ] {
             assert_eq!(
                 embedded(constant),

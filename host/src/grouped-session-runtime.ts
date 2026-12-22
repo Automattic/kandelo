@@ -208,7 +208,8 @@ export class GroupedSessionRuntime {
       waitReady: () => owner.waitReady(),
       deliverLaunch: () => {
         if (!this.current(process)) throw Error('Grouped root replaced before launch delivery');
-        owner.deliverLaunch(init, this.kernel.wasmModules);
+        owner.deliverLaunch({ ...init, direct: this.kernel.directAttachmentForGroupedTask(owner.receipt.pid, owner.receipt.tid) },
+          this.kernel.wasmModules);
       },
       sealAbsence: () => {
         bindWorker();
