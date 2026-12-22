@@ -8406,8 +8406,10 @@ pub fn sys_fcntl(proc: &mut Process, fd: i32, cmd: u32, arg: u32) -> Result<i32,
     }
 }
 
+/// The lock identity of open description `ofd_idx`: the one open recorded,
+/// else derived here (the caller records it).
 fn advisory_file_id(
-    proc: &mut Process,
+    proc: &Process,
     host: &mut dyn HostIO,
     ofd_idx: usize,
 ) -> Result<FileId, Errno> {
@@ -8460,7 +8462,6 @@ fn advisory_file_id(
         },
         _ => return Err(Errno::EINVAL),
     };
-    proc.ofd_table.get_mut(ofd_idx).ok_or(Errno::EBADF)?.file_id = Some(file_id);
     Ok(file_id)
 }
 
@@ -8485,15 +8486,27 @@ pub fn sys_fcntl_lock(
     sys_fcntl_lock_with_owner(proc, locks, fd, cmd, flock, host, false)
 }
 
-fn sys_fcntl_lock_with_owner(
-    proc: &mut Process,
-    locks: &mut AdvisoryLockManager,
+/// A record, OFD or flock(2) lock request resolved against its descriptor:
+/// what `AdvisoryLockManager` is asked, before any table change.
+struct AdvisoryLockRequest {
+    ofd_idx: usize,
+    base_cmd: u32,
+    owner: LockOwner,
+    file: FileId,
+    range: LockRange,
+    requested_type: Option<AdvisoryLockType>,
+    status_flags: u32,
+    ofd_id: OfdId,
+}
+
+fn advisory_lock_request(
+    proc: &Process,
     fd: i32,
     cmd: u32,
-    flock: &mut WasmFlock,
+    flock: &WasmFlock,
     host: &mut dyn HostIO,
     force_ofd_owner: bool,
-) -> Result<(), Errno> {
+) -> Result<AdvisoryLockRequest, Errno> {
     use wasm_posix_shared::fcntl_cmd::{F_OFD_GETLK, F_OFD_SETLK, F_OFD_SETLKW};
 
     let ofd_idx = resolve_io_ofd(proc, fd)?;
@@ -8521,15 +8534,7 @@ fn sys_fcntl_lock_with_owner(
         // mistaken for ownership metadata on a machine-wide OfdId lock.
         return Err(Errno::EINVAL);
     }
-    let base_cmd = match cmd {
-        5 => F_GETLK,
-        6 => F_SETLK,
-        7 => F_SETLKW,
-        F_OFD_GETLK => F_GETLK,
-        F_OFD_SETLK => F_SETLK,
-        F_OFD_SETLKW => F_SETLKW,
-        other => other,
-    };
+    let base_cmd = fcntl_lock_base_cmd(cmd);
     if !matches!(base_cmd, F_GETLK | F_SETLK | F_SETLKW) {
         return Err(Errno::EINVAL);
     }
@@ -8577,6 +8582,89 @@ fn sys_fcntl_lock_with_owner(
     let range = LockRange::normalize(start, flock.l_len)?;
     let requested_type = advisory_lock_type(flock.l_type as u32)?;
     let file = advisory_file_id(proc, host, ofd_idx)?;
+    Ok(AdvisoryLockRequest { ofd_idx, base_cmd, owner, file, range, requested_type, status_flags, ofd_id })
+}
+
+/// The record-lock operation an fcntl lock command names: `F_GETLK`,
+/// `F_SETLK` or `F_SETLKW` for either numbering or the `F_OFD_` form, and
+/// any other command unchanged.
+// Engines compile each Wasm function on its first call, so a separate
+// function here adds a compile to the first lock call that reaches it.
+// Inlined, the match compiles with `advisory_lock_request` and
+// `fcntl_lock_reports`.
+#[inline(always)]
+fn fcntl_lock_base_cmd(cmd: u32) -> u32 {
+    match cmd {
+        5 => F_GETLK,
+        6 => F_SETLK,
+        7 => F_SETLKW,
+        F_OFD_GETLK => F_GETLK,
+        F_OFD_SETLK => F_SETLK,
+        F_OFD_SETLKW => F_SETLKW,
+        other => other,
+    }
+}
+
+/// Whether a successful fcntl lock command reports through its `struct
+/// flock`. Only a get-lock does; a set or unlock leaves the struct as the
+/// program passed it, so its caller need not copy it back.
+// Engines compile each Wasm function on its first call, so a separate
+// function here adds a compile to the first lock call that reaches it.
+// Inlined, the test compiles with `channel_fcntl_lock`.
+#[inline(always)]
+pub fn fcntl_lock_reports(cmd: u32) -> bool {
+    fcntl_lock_base_cmd(cmd) == F_GETLK
+}
+
+/// Whether a blocking lock request would wait: it is `F_SETLKW`,
+/// `F_OFD_SETLKW` or a flock(2) lock without `LOCK_NB`, and another owner's
+/// lock conflicts with it now. The answer is the one `AdvisoryLockManager::
+/// set_lock` would give under the same kernel lock (both run its
+/// one conflict test). The in-thread kernel asks before running a request
+/// whose wait it could not finish itself. A request that fails to resolve
+/// does not wait: it completes with its error.
+pub fn advisory_lock_would_wait(
+    proc: &Process,
+    locks: &AdvisoryLockManager,
+    fd: i32,
+    lock: AdvisoryLockCall,
+    host: &mut dyn HostIO,
+) -> bool {
+    let (cmd, flock, force_ofd_owner) = match lock {
+        AdvisoryLockCall::Fcntl { cmd, flock } => (cmd, flock, false),
+        AdvisoryLockCall::Flock { operation } => match flock_request(proc, operation) {
+            Ok((cmd, flock)) => (cmd, flock, true),
+            Err(_) => return false,
+        },
+    };
+    let Ok(request) = advisory_lock_request(proc, fd, cmd, &flock, host, force_ofd_owner) else {
+        return false;
+    };
+    request.base_cmd == F_SETLKW
+        && request.requested_type.is_some_and(|lock_type| {
+            locks.get_blocking_lock(request.file, request.owner, lock_type, request.range).is_some()
+        })
+}
+
+/// A lock request as the program made it, for [`advisory_lock_would_wait`].
+#[derive(Clone, Copy)]
+pub enum AdvisoryLockCall {
+    Fcntl { cmd: u32, flock: WasmFlock },
+    Flock { operation: u32 },
+}
+
+fn sys_fcntl_lock_with_owner(
+    proc: &mut Process,
+    locks: &mut AdvisoryLockManager,
+    fd: i32,
+    cmd: u32,
+    flock: &mut WasmFlock,
+    host: &mut dyn HostIO,
+    force_ofd_owner: bool,
+) -> Result<(), Errno> {
+    let AdvisoryLockRequest { ofd_idx, base_cmd, owner, file, range, requested_type, status_flags, ofd_id } =
+        advisory_lock_request(proc, fd, cmd, flock, host, force_ofd_owner)?;
+    proc.ofd_table.get_mut(ofd_idx).ok_or(Errno::EBADF)?.file_id = Some(file);
 
     if base_cmd == F_GETLK {
         // F_UNLCK is itself a valid record-lock type.  Testing whether an
@@ -8636,6 +8724,28 @@ fn sys_fcntl_lock_with_owner(
     Ok(())
 }
 
+/// The whole-file lock command and range a flock(2) `operation` asks for.
+fn flock_request(proc: &Process, operation: u32) -> Result<(u32, WasmFlock), Errno> {
+    let nonblock = operation & LOCK_NB != 0;
+    let lock_type = match operation & !LOCK_NB {
+        LOCK_SH => F_RDLCK,
+        LOCK_EX => F_WRLCK,
+        LOCK_UN => F_UNLCK,
+        _ => return Err(Errno::EINVAL),
+    };
+    let cmd = if lock_type == F_UNLCK || nonblock { F_SETLK } else { F_SETLKW };
+    let flock = WasmFlock {
+        l_type: lock_type as i16,
+        l_whence: 0, // SEEK_SET
+        _pad1: 0,
+        l_start: 0,
+        l_len: 0, // 0 means entire file
+        l_pid: proc.pid,
+        _pad2: 0,
+    };
+    Ok((cmd, flock))
+}
+
 /// BSD flock() — whole-file locking mapped to fcntl advisory locks.
 ///
 /// Maps LOCK_SH/LOCK_EX/LOCK_UN to F_RDLCK/F_WRLCK/F_UNLCK on the entire file.
@@ -8647,31 +8757,7 @@ pub fn sys_flock(
     operation: u32,
     host: &mut dyn HostIO,
 ) -> Result<(), Errno> {
-    let nonblock = operation & LOCK_NB != 0;
-    let op = operation & !LOCK_NB;
-
-    let lock_type = match op {
-        LOCK_SH => F_RDLCK,
-        LOCK_EX => F_WRLCK,
-        LOCK_UN => F_UNLCK,
-        _ => return Err(Errno::EINVAL),
-    };
-
-    let cmd = if lock_type == F_UNLCK || nonblock {
-        F_SETLK
-    } else {
-        F_SETLKW
-    };
-
-    let mut flock = WasmFlock {
-        l_type: lock_type as i16,
-        l_whence: 0, // SEEK_SET
-        _pad1: 0,
-        l_start: 0,
-        l_len: 0, // 0 means entire file
-        l_pid: proc.pid,
-        _pad2: 0,
-    };
+    let (cmd, mut flock) = flock_request(proc, operation)?;
 
     // flock ownership follows the open file description: dup/fork share it,
     // independent opens do not, and the final machine-wide close releases it.
@@ -32175,6 +32261,59 @@ pub(crate) mod tests {
             Err(Errno::EIO)
         );
         assert!(locks.is_empty());
+    }
+
+    #[test]
+    fn advisory_lock_would_wait_answers_as_the_request_would() {
+        use wasm_posix_shared::fcntl_cmd::{F_OFD_SETLK, F_OFD_SETLKW};
+        let mut proc = Process::new(1);
+        let mut locks = AdvisoryLockManager::new();
+        let mut host = MockHostIO::new();
+        let first = sys_open(&mut proc, &mut host, b"/tmp/would-wait", O_RDWR | O_CREAT, 0o644).unwrap();
+        let second = sys_open(&mut proc, &mut host, b"/tmp/would-wait", O_RDWR, 0).unwrap();
+        let byte = |lock_type: u32, start: i64| WasmFlock {
+            l_type: lock_type as i16,
+            l_whence: SEEK_SET as i16,
+            _pad1: 0,
+            l_start: start,
+            l_len: 1,
+            l_pid: 0,
+            _pad2: 0,
+        };
+        let fcntl = |cmd: u32, flock: WasmFlock| AdvisoryLockCall::Fcntl { cmd, flock };
+
+        let mut held = byte(F_WRLCK, 0);
+        sys_fcntl_lock(&mut proc, &mut locks, first, F_OFD_SETLK, &mut held, &mut host).unwrap();
+        // A blocking request on the held byte would wait, and does.
+        assert!(advisory_lock_would_wait(&proc, &locks, second, fcntl(F_OFD_SETLKW, byte(F_WRLCK, 0)), &mut host));
+        assert_eq!(
+            sys_fcntl_lock(&mut proc, &mut locks, second, F_OFD_SETLKW, &mut byte(F_WRLCK, 0), &mut host),
+            Err(Errno::EAGAIN)
+        );
+        // A nonblocking request, an unlock, the holder's own request and a
+        // free byte never wait.
+        assert!(!advisory_lock_would_wait(&proc, &locks, second, fcntl(F_OFD_SETLK, byte(F_WRLCK, 0)), &mut host));
+        assert!(!advisory_lock_would_wait(&proc, &locks, second, fcntl(F_OFD_SETLKW, byte(F_UNLCK, 0)), &mut host));
+        assert!(!advisory_lock_would_wait(&proc, &locks, first, fcntl(F_OFD_SETLKW, byte(F_WRLCK, 0)), &mut host));
+        assert!(!advisory_lock_would_wait(&proc, &locks, second, fcntl(F_OFD_SETLKW, byte(F_WRLCK, 1)), &mut host));
+        sys_fcntl_lock(&mut proc, &mut locks, second, F_OFD_SETLKW, &mut byte(F_WRLCK, 1), &mut host).unwrap();
+        // A request that fails to resolve completes with its error.
+        assert!(!advisory_lock_would_wait(&proc, &locks, 99, fcntl(F_OFD_SETLKW, byte(F_WRLCK, 0)), &mut host));
+
+        // A flock conversion waits for the other shared holder, and asking
+        // leaves the asker's shared lock in place.
+        let file = proc.ofd_table.get(proc.fd_table.get(first).unwrap().ofd_ref.0).unwrap().file_id.unwrap();
+        let first_ofd = proc.ofd_table.get(proc.fd_table.get(first).unwrap().ofd_ref.0).unwrap().ofd_id;
+        sys_flock(&mut proc, &mut locks, first, LOCK_SH, &mut host).unwrap();
+        sys_flock(&mut proc, &mut locks, second, LOCK_SH, &mut host).unwrap();
+        let flock = |operation: u32| AdvisoryLockCall::Flock { operation };
+        assert!(advisory_lock_would_wait(&proc, &locks, first, flock(LOCK_EX), &mut host));
+        assert_eq!(locks.flock_type(file, first_ofd), Some(AdvisoryLockType::Read));
+        assert!(!advisory_lock_would_wait(&proc, &locks, first, flock(LOCK_EX | LOCK_NB), &mut host));
+        assert!(!advisory_lock_would_wait(&proc, &locks, first, flock(LOCK_SH), &mut host));
+        sys_flock(&mut proc, &mut locks, second, LOCK_UN, &mut host).unwrap();
+        assert!(!advisory_lock_would_wait(&proc, &locks, first, flock(LOCK_EX), &mut host));
+        sys_flock(&mut proc, &mut locks, first, LOCK_EX, &mut host).unwrap();
     }
 
     #[test]

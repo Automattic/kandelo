@@ -5876,15 +5876,34 @@ pub extern "C" fn kernel_signal_suppress_restart(pid: u32, tid: u32) -> i32 {
 /// lease and scoped export call cost far more than the Rust check.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_signal_dequeue_has_work(pid: u32, tid: u32) -> u32 {
+    signal_dequeue_has_work(pid, tid, true)
+}
+
+/// [`kernel_signal_dequeue_has_work`]. `may_be_grouped` is false only for a
+/// caller that already knows `tid` is no memory-group task: the in-thread
+/// kernel, whose descriptors exist only for ordinary tasks
+/// (`direct::kernel_direct_self_attach`). The answer is the same either way.
+// Engines compile each Wasm function on its first call, so a separate
+// function here adds a compile to the first syscall that reaches it.
+// Inlined, it compiles with its two callers; the copy in the export is
+// small.
+#[inline(always)]
+pub(crate) fn signal_dequeue_has_work(pid: u32, tid: u32, may_be_grouped: bool) -> u32 {
     // The dequeue this stands in for is a guarded scope, and entering and
     // leaving one applies queued process exits and drains private-mapping
     // releases. Keep that boundary here so skipping the dequeue does not
     // also delay that work to some later export.
     let _gkl = GklGuard::acquire();
     let table = unsafe { &*PROCESS_TABLE.0.get() };
-    if pid == crate::process_table::SYNTHETIC_INIT_PID
-        || !matches!(table.memory_group_task(pid, tid), Ok(None))
-    {
+    let ordinary = if may_be_grouped {
+        // The kernel Worker asks on every call. Membership is fixed for a
+        // task's image, so it could instead record it once per channel,
+        // when the channel is registered.
+        matches!(table.memory_group_task(pid, tid), Ok(None))
+    } else {
+        table.validate_task(pid, tid).is_ok()
+    };
+    if pid == crate::process_table::SYNTHETIC_INIT_PID || !ordinary {
         return 1;
     }
     match table.get(pid) {
@@ -17340,11 +17359,13 @@ fn channel_fcntl_lock(fd: i32, cmd: u32, flock_addr: u64) -> i32 {
             unsafe { core::ptr::read_unaligned(raw.as_ptr().cast()) };
         match syscalls::sys_fcntl_lock(proc, advisory_locks, fd, cmd, &mut flock, &mut host) {
             Ok(()) => {
-                // F_GETLK reports through the same struct; set-locks never
-                // change it, so writing it back is harmless and uniform.
-                let out: [u8; FLOCK_BYTES] = unsafe { core::mem::transmute(flock) };
-                if host.proc_write_bytes(task.pid as i32, flock_addr, &out) < 0 {
-                    return Err(Errno::EFAULT);
+                // Only a get-lock reports through the struct; a set or
+                // unlock leaves it as the program passed it.
+                if syscalls::fcntl_lock_reports(cmd) {
+                    let out: [u8; FLOCK_BYTES] = unsafe { core::mem::transmute(flock) };
+                    if host.proc_write_bytes(task.pid as i32, flock_addr, &out) < 0 {
+                        return Err(Errno::EFAULT);
+                    }
                 }
                 Ok(syscalls::ParkOutcome::Done(0))
             }

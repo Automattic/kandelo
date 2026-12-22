@@ -397,6 +397,21 @@ pub extern "C" fn kernel_direct_self_attach(
     let desc = (|| {
         let table = unsafe { &*PROCESS_TABLE.0.get() };
         table.validate_task(pid, tid).ok()?;
+        // A memory-group task's calls need the kernel Worker's host steps,
+        // so it gets no descriptor and keeps the channel. Membership is
+        // fixed for a task's image: a task joins a group only when it is
+        // prepared (root, fork, exec replacement, pthread), before it runs,
+        // and an exec replacement is a new image, which `eligible` refuses.
+        // So `eligible` need not ask again on every call.
+        // [KANDELO-MUST-REPLACE] Tolerated until group tasks are supported
+        // here (maintainer, 2026-12-13: grouped processes get in-thread
+        // calls too). The replacement translates a group task's guest
+        // addresses through the group's page tables and runs the grouped
+        // request and completion protocol in this thread, under the same
+        // eligibility rules; docs/in-thread-kernel.md "Limits" tracks it.
+        if table.memory_group_task(pid, tid).ok()?.is_some() {
+            return None;
+        }
         let image = table.exec_generation(pid).ok()?;
         if !ensure_shared_stack() {
             return None;
@@ -776,12 +791,22 @@ enum FdKind {
 }
 
 fn fd_kind(proc: &Process, fd: i32) -> FdKind {
-    let Ok(entry) = proc.fd_table.get(fd) else {
-        return FdKind::Other;
-    };
-    let Some(ofd) = proc.ofd_table.get(entry.ofd_ref.0) else {
-        return FdKind::Other;
-    };
+    fd_ofd(proc, fd).map_or(FdKind::Other, ofd_kind)
+}
+
+// Engines compile each Wasm function on its first call, so a separate
+// function here adds a compile to the first syscall that reaches it.
+// Inlined, the lookup compiles with `fd_kind` and `lock_kind`.
+#[inline(always)]
+fn fd_ofd(proc: &Process, fd: i32) -> Option<&crate::ofd::OpenFileDesc> {
+    proc.ofd_table.get(proc.fd_table.get(fd).ok()?.ofd_ref.0)
+}
+
+// Engines compile each Wasm function on its first call, so a separate
+// function here adds a compile to the first syscall that reaches it.
+// Inlined, it compiles with `fd_kind` and `lock_kind`.
+#[inline(always)]
+fn ofd_kind(ofd: &crate::ofd::OpenFileDesc) -> FdKind {
     match ofd.file_type {
         FileType::Pipe if ofd.host_handle < 0 => FdKind::Pipe((-(ofd.host_handle + 1)) as u32),
         // Only a tmpfs file whose bytes are in kernel memory: a host-backed
@@ -793,9 +818,115 @@ fn fd_kind(proc: &Process, fd: i32) -> FdKind {
     }
 }
 
+/// Whether `close` of a descriptor of `kind` runs here: its last close, if it
+/// is one, needs no host import. True for a tmpfs file in kernel memory, a
+/// kernel pipe, and a rootfs file while no path needs host I/O.
+fn closes_here(kind: FdKind) -> bool {
+    match kind {
+        FdKind::KernelFile | FdKind::Pipe(_) => true,
+        FdKind::RootfsFile => crate::rootfs::namespace_needs_no_host_io(),
+        FdKind::Other => false,
+    }
+}
+
+/// Whether a descriptor of `kind` has its size and metadata in kernel
+/// memory, so `fstat` and `lseek` run here. A rootfs file's come from the
+/// image only while no path needs host I/O; with a persistent overlay or a
+/// KIFS root they are read through the kernel Worker's overlay storage.
+fn fstats_here(kind: FdKind) -> bool {
+    match kind {
+        FdKind::KernelFile => true,
+        FdKind::RootfsFile => crate::rootfs::namespace_needs_no_host_io(),
+        FdKind::Pipe(_) | FdKind::Other => false,
+    }
+}
+
+/// The kind of `fd` if it takes advisory locks here: a regular file or
+/// directory, of any backing, whose lock identity open recorded, or a memfd
+/// (its identity is its open description). The lock table, owners and
+/// conflicts are all kernel state, so these locks need no host import,
+/// except as `lock_eligible` describes. Device, procfs and synthetic files
+/// keep the channel.
+// Engines compile each Wasm function on its first call, so a separate
+// function here adds a compile to the first lock call that reaches it.
+// Inlined, it compiles with `lock_eligible`.
+#[inline(always)]
+fn lock_kind(proc: &Process, fd: i32) -> Option<FdKind> {
+    let ofd = fd_ofd(proc, fd)?;
+    let handle = ofd.host_handle;
+    let lockable = match ofd.file_type {
+        FileType::MemFd => true,
+        FileType::Regular => {
+            ofd.file_id.is_some()
+                && (handle >= 0
+                    || crate::tmpfs::is_tmpfs_file_handle(handle)
+                    || crate::rootfs::is_rootfs_file_handle(handle))
+        }
+        FileType::Directory => ofd.file_id.is_some(),
+        _ => false,
+    };
+    lockable.then(|| ofd_kind(ofd))
+}
+
+/// Per-call eligibility of an advisory lock on a lockable descriptor. Two
+/// steps need what only the kernel Worker's host side has:
+///
+/// - A `SEEK_END` range starts at the file's size, which a host-backed file
+///   keeps in host storage. It runs here only where `fstat` does.
+/// - A blocking request that conflicts parks, and its pin on the descriptor
+///   is released when it ends (`park_woke`). If another thread closed the
+///   descriptor meanwhile, that release is the last close, which needs the
+///   host for a host-backed file. Such a request parks here only where
+///   `close` runs here; elsewhere it runs here only when nothing conflicts
+///   now (`advisory_lock_would_wait`, under the same kernel lock, so it
+///   cannot park), and otherwise takes the channel, where it would wait
+///   anyway.
+///
+/// Where `fstat` and `close` both run here, neither applies, and the request
+/// is not read: `call` reads it from the program only when needed.
+// Engines compile each Wasm function on its first call, so a separate
+// function here adds a compile to the first lock call that reaches it.
+// Inlined, it compiles with `eligible`, which every in-thread syscall runs.
+#[inline(always)]
+fn lock_eligible(
+    table: &crate::process_table::ProcessTable,
+    proc: &Process,
+    fd: i32,
+    call: impl FnOnce() -> Option<crate::syscalls::AdvisoryLockCall>,
+) -> Option<bool> {
+    let kind = lock_kind(proc, fd)?;
+    if fstats_here(kind) && closes_here(kind) {
+        return Some(false);
+    }
+    let call = call()?;
+    if let crate::syscalls::AdvisoryLockCall::Fcntl { flock, .. } = call {
+        if flock.l_whence as u32 == wasm_posix_shared::seek::SEEK_END && !fstats_here(kind) {
+            return None;
+        }
+    }
+    if !closes_here(kind)
+        && crate::syscalls::advisory_lock_would_wait(proc, table.advisory_locks(), fd, call, &mut WasmHostIO)
+    {
+        return None;
+    }
+    Some(false)
+}
+
+/// The `struct flock` a lock command points at. A pointer the program cannot
+/// pass reads nothing; the channel then fails the call as it always has.
+fn read_flock(pid: u32, pointer_width: u8, raw: i64) -> Option<wasm_posix_shared::WasmFlock> {
+    // A wasm32 address may arrive sign-extended (`channel_fcntl_lock`).
+    let addr = if pointer_width == 4 { raw as u32 as u64 } else { raw as u64 };
+    let mut flock = core::mem::MaybeUninit::<wasm_posix_shared::WasmFlock>::uninit();
+    let size = core::mem::size_of::<wasm_posix_shared::WasmFlock>();
+    // SAFETY: WasmFlock is repr(C) plain integers; read_proc fills all
+    // `size` bytes or reports failure.
+    (addr != 0 && read_proc(pid, addr, flock.as_mut_ptr() as usize, size)).then(|| unsafe { flock.assume_init() })
+}
+
 /// Per-call eligibility, checked with the lock held and before dispatch.
 /// Returns the transport the dispatch uses (`GUEST_IO` for read/write).
-fn eligible(nr: u32, args: &[i64; 6], pid: u32, tid: u32, image: u64) -> Option<bool> {
+fn eligible(nr: u32, args: &[i64; 6], pid: u32, image: u64) -> Option<bool> {
     let table = unsafe { &*PROCESS_TABLE.0.get() };
     // A thread of an image exec replaced runs nothing here: the channel path
     // answers it with the exec retirement marker, which ends the thread.
@@ -806,9 +937,8 @@ fn eligible(nr: u32, args: &[i64; 6], pid: u32, tid: u32, image: u64) -> Option<
     if proc.state != crate::process::ProcessState::Running {
         return None;
     }
-    if table.memory_group_task(pid, tid).ok().flatten().is_some() {
-        return None;
-    }
+    // Not a memory-group task: its descriptor exists
+    // (`kernel_direct_self_attach`).
     // Shared mappings need the host's coherence step at every syscall
     // boundary, and a file another process maps needs the descriptor fence,
     // which reads other processes' memory.
@@ -817,13 +947,14 @@ fn eligible(nr: u32, args: &[i64; 6], pid: u32, tid: u32, image: u64) -> Option<
     {
         return None;
     }
+    use crate::syscalls::AdvisoryLockCall;
     match nr {
         // A path may name a host-backed mount, whose operations need the
         // kernel Worker's host handles. Until those move behind a host-service
-        // path, path syscalls run here only when the whole namespace is
-        // kernel-owned (always the case in browsers).
+        // path, path syscalls run here only when no path needs host I/O
+        // (always the case in browsers).
         SYS_OPEN | SYS_OPENAT | SYS_STAT | SYS_LSTAT | SYS_FSTATAT
-            if !crate::rootfs::namespace_is_kernel_owned() =>
+            if !crate::rootfs::namespace_needs_no_host_io() =>
         {
             None
         }
@@ -832,20 +963,16 @@ fn eligible(nr: u32, args: &[i64; 6], pid: u32, tid: u32, image: u64) -> Option<
             FdKind::KernelFile | FdKind::Pipe(_) => Some(true),
             FdKind::RootfsFile | FdKind::Other => None,
         },
-        SYS_CLOSE => match fd_kind(proc, args[0] as i32) {
-            FdKind::KernelFile | FdKind::Pipe(_) => Some(false),
-            FdKind::RootfsFile => crate::rootfs::namespace_is_kernel_owned().then_some(false),
-            FdKind::Other => None,
-        },
+        SYS_CLOSE => closes_here(fd_kind(proc, args[0] as i32)).then_some(false),
         SYS_PREAD | SYS_PWRITE => (fd_kind(proc, args[0] as i32) == FdKind::KernelFile).then_some(true),
-        // Advisory locks on a tmpfs file in kernel memory; locks on other
-        // files take the channel for now. A blocking request that conflicts
-        // parks in `wait_park`, as on the channel, and this thread sleeps on
-        // the claimed park.
-        SYS_FCNTL => (fcntl_lock_command(args[1] as u32)
-            && fd_kind(proc, args[0] as i32) == FdKind::KernelFile)
-            .then_some(false),
-        SYS_FLOCK => (fd_kind(proc, args[0] as i32) == FdKind::KernelFile).then_some(false),
+        SYS_FCNTL if fcntl_lock_command(args[1] as u32) => lock_eligible(table, proc, args[0] as i32, || {
+            let flock = read_flock(pid, proc.pointer_width, args[2])?;
+            Some(AdvisoryLockCall::Fcntl { cmd: args[1] as u32, flock })
+        }),
+        SYS_FCNTL => None,
+        SYS_FLOCK => lock_eligible(table, proc, args[0] as i32, || {
+            Some(AdvisoryLockCall::Flock { operation: args[1] as u32 })
+        }),
         // A wake completes kernel-owned parks; a wait parks in `wait_park`
         // like the channel's, and its thread sleeps on its wake word. A
         // requeue moves parks of either kind to its second word.
@@ -855,14 +982,7 @@ fn eligible(nr: u32, args: &[i64; 6], pid: u32, tid: u32, image: u64) -> Option<
             (futex_direct(op) && (!requeue || futex_target_canonical(args[4], proc.pointer_width)))
                 .then_some(false)
         }
-        // A rootfs file's size and metadata come from the image only when the
-        // namespace is kernel-owned; with a persistent overlay or a KIFS root
-        // they are read through the kernel Worker's overlay storage.
-        SYS_LSEEK | SYS_LLSEEK | SYS_FSTAT => match fd_kind(proc, args[0] as i32) {
-            FdKind::KernelFile => Some(false),
-            FdKind::RootfsFile => crate::rootfs::namespace_is_kernel_owned().then_some(false),
-            FdKind::Pipe(_) | FdKind::Other => None,
-        },
+        SYS_LSEEK | SYS_LLSEEK | SYS_FSTAT => fstats_here(fd_kind(proc, args[0] as i32)).then_some(false),
         _ => Some(false),
     }
 }
@@ -1174,7 +1294,7 @@ fn locked_step(s: &mut LockedStep) {
     let (pid, tid, nr) = (t.pid.get(), t.tid.get(), s.nr);
     if s.first {
         s.first = false;
-        match eligible(nr, &s.args, pid, tid, t.image.get()) {
+        match eligible(nr, &s.args, pid, t.image.get()) {
             Some(guest_io) => {
                 s.guest_io = guest_io;
                 // Noted once it will run here, as the kernel Worker notes a
@@ -1203,7 +1323,7 @@ fn locked_step(s: &mut LockedStep) {
             s.release_token();
             return finish(s, -1, Errno::EINTR as u32);
         }
-        if eligible(nr, &s.args, pid, tid, t.image.get()).is_none() {
+        if eligible(nr, &s.args, pid, t.image.get()).is_none() {
             // The process stopped, or acquired a shared mapping, while
             // asleep. Nothing was transferred, so the channel path can take
             // the call over.
@@ -1324,7 +1444,7 @@ fn park_woke(s: &mut LockedStep) {
     }
     let interrupted = signal_pending(t)
         || (s.cancel_wake && t.cancel_requested.swap(0, Ordering::Relaxed) != 0);
-    if interrupted || eligible(s.nr, &s.args, t.pid.get(), t.tid.get(), t.image.get()).is_none() {
+    if interrupted || eligible(s.nr, &s.args, t.pid.get(), t.image.get()).is_none() {
         // A parked lock request pins its descriptor until it ends. Ending it
         // here (no result was decided) releases the pin, as a completion
         // does, before the call returns or the channel starts it again.
@@ -1491,7 +1611,8 @@ fn shared_stack_used() -> usize {
 }
 
 fn signal_pending(t: &DirectThread) -> bool {
-    kernel_signal_dequeue_has_work(t.pid.get(), t.tid.get()) > 0
+    // This thread is no memory-group task (`kernel_direct_self_attach`).
+    super::signal_dequeue_has_work(t.pid.get(), t.tid.get(), false) > 0
 }
 
 fn ring_doorbell() {

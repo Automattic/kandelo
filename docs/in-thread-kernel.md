@@ -87,23 +87,25 @@ with and always use the channel.
 |---|---|
 | `getpid`, `getppid`, `sched_yield` | always |
 | `clock_gettime` | `CLOCK_REALTIME` or `CLOCK_MONOTONIC`; CPU clocks are host-accounted |
-| `open`, `openat`, `stat`, `lstat`, `fstatat` | the whole namespace is kernel-owned: no host serves `/`, no host-backed mount, no persistent overlay, and `/` is not a KIFS volume (its blocks are in host storage). An open that must wait (a FIFO with no peer yet) goes to the kernel Worker, which parks it |
+| `open`, `openat`, `stat`, `lstat`, `fstatat` | no path needs host I/O: no host directory serves `/`, no host-backed mount, no persistent overlay, and `/` is not a KIFS volume (its blocks are in host storage). The kernel owns every path either way; these lookups and reads go through the kernel Worker's host side. An open that must wait (a FIFO with no peer yet) goes to the kernel Worker, which parks it |
 | `read`, `write` | the descriptor is a tmpfs file whose bytes are in kernel memory (not a host-backed exchange file or group storage) or a kernel pipe |
 | `pread`, `pwrite` | the descriptor is such a tmpfs file |
-| `fstat`, `lseek` | the descriptor is such a tmpfs file, or a rootfs file in a kernel-owned namespace |
-| `close` | the descriptor is such a tmpfs file, a kernel pipe, or a rootfs file in a kernel-owned namespace |
+| `fstat`, `lseek` | the descriptor is such a tmpfs file, or a rootfs file while no path needs host I/O |
+| `close` | the descriptor is such a tmpfs file, a kernel pipe, or a rootfs file while no path needs host I/O |
 | `futex` | `FUTEX_WAIT`, `FUTEX_WAKE`, `FUTEX_REQUEUE`, `FUTEX_CMP_REQUEUE`, `FUTEX_WAIT_BITSET` or `FUTEX_WAKE_BITSET`; wake-op, and a requeue whose second address the channel's host would reject, use the channel |
-| `fcntl` (`F_GETLK`, `F_SETLK`, `F_SETLKW` and their `F_OFD_` forms), `flock` | the descriptor is such a tmpfs file. Locks on other files, and other `fcntl` commands, use the channel |
+| `fcntl` (`F_GETLK`, `F_SETLK`, `F_SETLKW` and their `F_OFD_` forms), `flock` | the descriptor is a regular file or directory of any backing whose lock identity open recorded, or a memfd. The lock table is kernel state, so only two cases use the channel: a `SEEK_END` range where `fstat` would (the size is in host storage), and a blocking request that conflicts on a descriptor whose `close` would (below). Other `fcntl` commands, and locks on devices, procfs and synthetic files, use the channel |
 
 A call from a thread of a process image that `exec` replaced always falls
 back: the channel path answers it with the exec retirement marker, which ends
 the thread. Each descriptor records the image (`exec_generation`) its thread
 belongs to.
 
-Every call also requires that the process is running (not stopped), is not
-part of a shared-memory group, and has no `MAP_SHARED` mapping, and that no
-file has a shared file-backed mapping anywhere in the machine. Those need host
-steps that only the kernel Worker performs. Rootfs file contents fall back
+Every call also requires that the process is running (not stopped) and has
+no `MAP_SHARED` mapping, and that no file has a shared file-backed mapping
+anywhere in the machine. Those need host steps that only the kernel Worker
+performs, as does every call of a thread in a shared-memory group. Such a
+thread gets no descriptor: membership is fixed for a thread's image, so the
+kernel decides it once, when it creates the descriptor. Rootfs file contents fall back
 because the image reader (`host_image_read`) lives in the kernel Worker.
 
 `fork`, `vfork`, `exec`, `clone` and `posix_spawn` always use the channel.
@@ -226,9 +228,15 @@ settle whenever advisory-lock state changes, from either path. Whatever ends the
 cancellation sweeps -- stores the result for that thread and wakes it, with no
 completion queued for the kernel Worker to publish. A woken sleeper takes the
 result, or withdraws the park itself on a pending signal or cancellation
-(`EINTR`). A withdrawn lock request releases the descriptor its park pinned
-(`kernel_blocking_retry_release`), which a completion does through the
-kernel Worker. A park with a deadline rings the doorbell, so the kernel Worker
+(`EINTR`). A lock request releases the descriptor its park pinned
+(`kernel_blocking_retry_release`) when it ends, as a completion does through
+the kernel Worker. If another thread closed the descriptor meanwhile, that
+release is the last close, which for a host-backed file needs the host. So a
+lock request parks here only on a descriptor whose `close` runs here; on any
+other, a blocking request first asks, under the same kernel lock, whether
+it would wait (`advisory_lock_would_wait`, the conflict test `set_lock`
+uses). If not it cannot park and runs here; if so it takes the channel,
+where it would wait anyway. A park with a deadline rings the doorbell, so the kernel Worker
 re-arms its park timer to cover it. When exec or exit retires the image, the
 kernel drops its parks and wakes their direct sleepers. A woken sleeper finds
 no result and its call no longer eligible, so it returns to the channel path,
@@ -609,9 +617,12 @@ the features. The `vitest` suite runs the glue test on the shipped kernel.
 ## Limits
 
 - wasm64 processes and processes in shared-memory groups always use the
-  channel.
+  channel. In-thread calls for grouped processes are planned: the in-thread
+  kernel would translate their addresses through the group's page tables
+  and run the grouped request and completion protocol itself.
 - Rootfs file contents, host-backed mounts and host-backed descriptors
-  (sockets, devices, host files) use the channel.
+  (sockets, devices, host files) use the channel, apart from advisory locks
+  on host files and directories (above).
 - On JavaScriptCore builds without WebKit's fix for
   [`JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN`](../tests/runtime-workarounds/JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN/entry.md)
   (every released Safari, as far as public sources show), two gaps remain

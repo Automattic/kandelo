@@ -1858,7 +1858,9 @@ impl ProcessTable {
         }
     }
 
-    #[cfg(test)]
+    /// Read the machine lock manager: the in-thread kernel asks whether a
+    /// lock request would wait before running it (`direct.rs`).
+    #[cfg(any(test, feature = "direct-entry"))]
     pub fn advisory_locks(&self) -> &AdvisoryLockManager {
         &self.advisory_locks
     }

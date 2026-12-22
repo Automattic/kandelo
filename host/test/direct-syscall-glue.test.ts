@@ -1,4 +1,6 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ABI_SYSCALLS } from "../src/generated/abi";
 import {
@@ -7,6 +9,8 @@ import {
   SYSCALL_SUBMIT_MODULE,
 } from "../src/generated/program-extensions";
 import type { DirectSyscallCount } from "../src/kernel-protocol-shared";
+import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
+import { NodeKernelHost } from "../src/node-kernel-host";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
@@ -252,33 +256,77 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
     });
   }
 
-  // Record, OFD and flock(2) locks on a tmpfs file run in the Worker: those
-  // that succeed or conflict at once, a blocking request that sleeps in the
-  // thread until another description's lock is released, and one a signal
-  // interrupts, which must release its descriptor binding (the probe's next
-  // blocking read on the same thread would fail with EBUSY otherwise).
-  for (const directSyscalls of [true, false]) {
-    it(`runs advisory locks on a tmpfs file with direct syscalls ${directSyscalls ? "on" : "off"}`, async () => {
-      const result = await runCentralizedProgram({
-        programPath: locks.programPath,
-        directSyscalls,
-        captureDirectSyscallCounts: true,
-        timeout: 60_000,
+  // Record, OFD and flock(2) locks (host/test/fixtures/direct-syscall-locks.c)
+  // run in the Worker on a tmpfs or rootfs file: those that succeed or
+  // conflict at once, a SEEK_END range, a blocking request that sleeps in
+  // the thread until another description's lock is released, and one a
+  // signal interrupts, which must release its descriptor binding (the
+  // probe's next blocking read on the same thread would fail with EBUSY
+  // otherwise). The probe also locks its directory and a memfd.
+  const lockCalls = { fcntl: 22, flock: 10 };
+  const expectAllDirect = (counts: DirectSyscallCount[] | null | undefined) => {
+    expect(counted(counts, ABI_SYSCALLS.Fcntl), JSON.stringify(counts)).toMatchObject({ fallback: 0 });
+    expect(counted(counts, ABI_SYSCALLS.Fcntl).direct, JSON.stringify(counts)).toBeGreaterThanOrEqual(lockCalls.fcntl);
+    expect(counted(counts, ABI_SYSCALLS.Flock), JSON.stringify(counts)).toMatchObject({ fallback: 0 });
+    expect(counted(counts, ABI_SYSCALLS.Flock).direct, JSON.stringify(counts)).toBeGreaterThanOrEqual(lockCalls.flock);
+  };
+  for (const [place, directory] of [["a tmpfs", "/tmp"], ["a rootfs", "/"]] as const) {
+    for (const directSyscalls of place === "a tmpfs" ? [true, false] : [true]) {
+      it(`runs advisory locks on ${place} file with direct syscalls ${directSyscalls ? "on" : "off"}`, async () => {
+        const result = await runCentralizedProgram({
+          programPath: locks.programPath,
+          argv: ["direct-syscall-locks", directory],
+          directSyscalls,
+          captureDirectSyscallCounts: true,
+          timeout: 60_000,
+        });
+        expect(result.stderr).toBe("");
+        expect(result.stdout, JSON.stringify({ exitCode: result.exitCode, diagnostics: result.hostDiagnostics })).toBe("ok\n");
+        expect(result.exitCode).toBe(0);
+        const counts = result.directSyscallCounts;
+        if (directSyscalls) {
+          expectAllDirect(counts);
+        } else {
+          expect((counts ?? []).filter(count => count.direct > 0)).toEqual([]);
+        }
       });
-      expect(result.stderr).toBe("");
-      expect(result.stdout, JSON.stringify({ exitCode: result.exitCode, diagnostics: result.hostDiagnostics })).toBe("ok\n");
-      expect(result.exitCode).toBe(0);
-      const counts = result.directSyscallCounts;
-      if (directSyscalls) {
-        expect(counted(counts, ABI_SYSCALLS.Fcntl), JSON.stringify(counts)).toMatchObject({ fallback: 0 });
-        expect(counted(counts, ABI_SYSCALLS.Fcntl).direct, JSON.stringify(counts)).toBeGreaterThanOrEqual(14);
-        expect(counted(counts, ABI_SYSCALLS.Flock), JSON.stringify(counts)).toMatchObject({ fallback: 0 });
-        expect(counted(counts, ABI_SYSCALLS.Flock).direct, JSON.stringify(counts)).toBeGreaterThanOrEqual(5);
-      } else {
-        expect((counts ?? []).filter(count => count.direct > 0)).toEqual([]);
-      }
-    });
+    }
   }
+
+  // On a host directory the lock table is still the kernel's, so the same
+  // calls run in the Worker, except the two that need the host: a SEEK_END
+  // range (the file's size is in host storage) and a blocking request that
+  // conflicts, whose wait could end in the host file's last close. Those
+  // four take the channel: the two SEEK_END calls and the two waits.
+  it("runs advisory locks on a host-directory file in the Worker, except the waits and SEEK_END", async () => {
+    const hostPath = mkdtempSync(join(tmpdir(), "kandelo-direct-locks-"));
+    const fs = KandeloImageFs.create();
+    fs.mkdir("/bin", 0o755);
+    fs.writeFile("/bin/direct-syscall-locks", readFileSync(locks.programPath), 0o755);
+    fs.mkdir("/tmp", 0o1777);
+    let stdout = "";
+    let stderr = "";
+    const host = new NodeKernelHost({
+      rootfsImage: await fs.saveImage(),
+      extraMounts: [{ mountPoint: "/tmp", hostPath }],
+      onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },
+      onStderr: (_pid, data) => { stderr += new TextDecoder().decode(data); },
+    });
+    try {
+      await host.init();
+      const { exit } = await host.spawnFromVfs("/bin/direct-syscall-locks", ["direct-syscall-locks", "/tmp"]);
+      expect(await exit, stderr).toBe(0);
+      expect(stdout, stderr).toBe("ok\n");
+      const counts = await host.getDirectSyscallCounts();
+      expect(counted(counts, ABI_SYSCALLS.Fcntl), JSON.stringify(counts)).toMatchObject({ fallback: 4 });
+      expect(counted(counts, ABI_SYSCALLS.Fcntl).direct, JSON.stringify(counts)).toBeGreaterThanOrEqual(lockCalls.fcntl - 4);
+      expect(counted(counts, ABI_SYSCALLS.Flock), JSON.stringify(counts)).toMatchObject({ fallback: 0 });
+      expect(counted(counts, ABI_SYSCALLS.Flock).direct, JSON.stringify(counts)).toBeGreaterThanOrEqual(lockCalls.flock);
+    } finally {
+      await host.destroy();
+      rmSync(hostPath, { recursive: true, force: true });
+    }
+  });
 
   // exec-while-thread-runs.test.ts with every thread making direct calls: a
   // thread of the image exec replaced must still reach the channel, where
