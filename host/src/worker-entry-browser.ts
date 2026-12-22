@@ -18,6 +18,7 @@ import {
 import { readKernelPort } from "./kernel-port-reader";
 import { runWorkerSupervisor } from "./worker-supervisor";
 import { BrowserWorkerAdapter } from "./worker-adapter-browser";
+import { workerEventLoopTurns } from "./worker-event-loop-turns";
 
 // Web Worker global scope
 const sw = globalThis as unknown as {
@@ -25,6 +26,11 @@ const sw = globalThis as unknown as {
   postMessage(msg: unknown, transfer?: Transferable[]): void;
   close(): void;
 };
+
+// [RUNTIME-WORKAROUND: WEBKIT-WORKER-OVERDUE-TIMER-STALL] A spare Worker
+// and the Worker supervisor sit idle between launches, and a launch takes
+// each of them more than one message.
+workerEventLoopTurns();
 
 // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN]
 // JavaScriptCore crashes when a sibling grows process memory while an
@@ -68,6 +74,7 @@ sw.onmessage = (e: MessageEvent) => {
   // no bundle of its own (host/src/worker-supervisor.ts).
   if (isBrowserSupervisorInit(e.data)) {
     const kernelPort = e.data.port;
+    workerEventLoopTurns().noteMessagesFrom(kernelPort);
     runWorkerSupervisor({
       postMessage: (message, transfer) => kernelPort.postMessage(message, transfer ?? []),
       onMessage: (handler) => {
@@ -89,6 +96,7 @@ sw.onmessage = (e: MessageEvent) => {
   const fromKernel = isKernelPortMessage(e.data)
     ? readKernelPort((deliver) => {
       const port = (e.data as { port: MessagePort }).port;
+      workerEventLoopTurns().noteMessagesFrom(port);
       port.onmessage = (event: MessageEvent) => deliver(event.data);
       return () => { port.onmessage = null; port.close(); };
     })

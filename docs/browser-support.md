@@ -5014,8 +5014,37 @@ Apple M3 Max. With the timer the benchmark completed 36 of 36 runs, with no
 measurable change in syscall latency. Other engines get no timer.
 
 The OPFS proxy worker (`host/src/vfs/opfs-worker.ts`) waits for its
-requests the same way and has no such bound. Whether it meets the defect
-has not been tested.
+requests the same way, with no bound of its own. The turns described in the
+next section deliver a lost wake only for a while after a request. Whether it meets the defect has not been tested.
+
+### WebKit idle workers ignore messages for a second
+
+This is a confirmed WebKit defect with a tagged workaround in the host
+runtime, recorded in the runtime workaround registry as
+[`WEBKIT-WORKER-OVERDUE-TIMER-STALL`](../tests/runtime-workarounds/WEBKIT-WORKER-OVERDUE-TIMER-STALL/entry.md)
+(evidence, standalone reproduction, draft report). A dedicated worker that
+has allocated memory and then been idle for more than about a second runs the
+first message it gets, and does not look at the next one until a second
+later. Chromium and Firefox do not show it. Native Safari has not been
+tested; the reproduction ran on Playwright's WebKit 27.2.
+
+With the in-thread kernel on, starting a process or a thread takes several
+messages between Workers that sit idle between launches. On a machine that
+had been idle, each `fork`, `exec`, `posix_spawn` and `pthread_create`
+therefore took one second longer. With it off, a launch is usually one
+message and rarely met the defect (1 of 24 measured).
+
+**Workaround.** On WebKit browsers every long-lived Worker that waits in its
+event loop takes a few extra turns of it after each activity, from no-op
+timers (`host/src/worker-event-loop-turns.ts`). They let the engine's own
+timers run before one is a second overdue, which is what starts the stall.
+The first turn comes after 250 ms and each later delay doubles; after eleven
+turns, about eight and a half minutes, an idle Worker has no such timer until
+its next activity. Without the turns, the four operations took about 1,020 ms
+on a machine idle for 1.5 to 15 s, and the first `fork` up to 3 s. With them,
+and up to 45 s idle, they took 10 to 50 ms, the first `fork` up to 174 ms.
+Other engines take no such turns. Whether WebKit delays these timers in a
+hidden page, which could bring the pause back there, has not been measured.
 
 ### WebKit page-process crash while creating TextDecoders
 

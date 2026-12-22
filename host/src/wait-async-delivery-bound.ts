@@ -21,6 +21,14 @@
  * does not make the loss rarer, and it wakes an otherwise idle kernel Worker
  * once per period, so it runs only on WebKit and only while the worker has
  * waiters to serve.
+ *
+ * Battery life: a machine has waiters for as long as any process exists, even
+ * a shell at its prompt, so on WebKit this is 100 wakes a second on an idle
+ * machine. That is far more than the turns in `worker-event-loop-turns.ts`,
+ * which back off and end. This timer must not back off the same way: there a
+ * late turn costs one slow launch, here it leaves a guest syscall hanging for
+ * the whole delay. Fewer wakes need a way to deliver the result that does not
+ * depend on a timer.
  */
 import { isJavaScriptCoreUserAgent } from "./user-agent";
 

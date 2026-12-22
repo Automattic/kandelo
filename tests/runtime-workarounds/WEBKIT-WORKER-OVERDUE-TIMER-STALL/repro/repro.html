@@ -1,0 +1,108 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>An idle worker runs one message, then ignores its messages for a second</title>
+<pre id="out"></pre>
+<script>
+// Standalone reproduction; nothing here comes from Kandelo. Serve this
+// directory over HTTP and open repro.html. The verdict is written to
+// window.__reproVerdict and printed on the page.
+//
+// Each worker allocates one ArrayBuffer and then has nothing to do. After
+// IDLE_MS the page posts it two messages GAP_MS apart. The worker answers
+// each as soon as it receives it, and both should be answered within a few
+// milliseconds.
+//
+// The defect: the first message is answered at once, and the second only
+// about one second after the first, although the worker is idle.
+//
+// The allocation matters (?alloc=0 does not reproduce): it makes the
+// engine's garbage collector arm a timer in the worker. So does the idle
+// time: the timer has to be more than a second overdue (?idle=900 does not
+// reproduce).
+//
+// Two sanity checks run beside the measured workers:
+//   timer   the same worker with a repeating 250 ms no-op timer. It must
+//           answer promptly, which shows that neither the allocation nor the
+//           machine's load explains the delay. This is also the workaround.
+//   busy    a worker that computes for 600 ms after its first message. Its
+//           second answer must be late, which shows the page can see a delay.
+// If either check fails the verdict is inconclusive.
+const params = new URLSearchParams(location.search);
+const ALLOC_BYTES = Number(params.get('alloc') ?? '16000000');
+const IDLE_MS = Number(params.get('idle') ?? '2500');
+const GAP_MS = 20;
+const WORKERS = Number(params.get('workers') ?? '6');
+const STALL_MS = 800;   // a second answer this late is the defect
+const PROMPT_MS = 400;  // an answer this soon is prompt on a loaded machine
+const out = document.getElementById('out');
+const log = (line) => { out.textContent += line + '\n'; };
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function workerMain() {
+  let kept;
+  onmessage = ({ data }) => {
+    if (data.type === 'setup') {
+      if (data.alloc > 0) kept = new ArrayBuffer(data.alloc);
+      if (data.timer > 0) setInterval(() => {}, data.timer);
+      postMessage({ type: 'ready' });
+      return;
+    }
+    postMessage({ type: data.type });
+    if (data.type === 'first' && data.busyMs > 0) {
+      const until = performance.now() + data.busyMs;
+      while (performance.now() < until);
+    }
+  };
+}
+const url = URL.createObjectURL(new Blob([`(${workerMain})();`], { type: 'text/javascript' }));
+
+async function measure({ timer = 0, busyMs = 0 }) {
+  const worker = new Worker(url);
+  const waiting = new Map();
+  worker.onmessage = ({ data }) => waiting.get(data.type)?.(performance.now());
+  const answer = (type) => new Promise((resolve) => waiting.set(type, resolve));
+  const ready = answer('ready');
+  worker.postMessage({ type: 'setup', alloc: ALLOC_BYTES, timer });
+  await ready;
+  await sleep(IDLE_MS);
+  const first = answer('first'), second = answer('second');
+  const firstSent = performance.now();
+  worker.postMessage({ type: 'first', busyMs });
+  await sleep(GAP_MS);
+  const secondSent = performance.now();
+  worker.postMessage({ type: 'second' });
+  const row = { firstMs: Math.round(await first - firstSent), secondMs: Math.round(await second - secondSent) };
+  worker.terminate();
+  return row;
+}
+
+(async () => {
+  log(`userAgent: ${navigator.userAgent}`);
+  const plain = await Promise.all(Array.from({ length: WORKERS }, () => measure({})));
+  const timer = await Promise.all(Array.from({ length: WORKERS }, () => measure({ timer: 250 })));
+  const busy = await measure({ timer: 250, busyMs: 600 });
+  log(`plain: ${JSON.stringify(plain)}`);
+  log(`timer: ${JSON.stringify(timer)}`);
+  log(`busy: ${JSON.stringify(busy)}`);
+  const seconds = plain.map((row) => row.secondMs).join(', ');
+  const stalled = plain.filter((row) => row.firstMs < PROMPT_MS && row.secondMs >= STALL_MS).length;
+  let verdict, details;
+  if (busy.secondMs < 500 || timer.some((row) => row.firstMs >= PROMPT_MS || row.secondMs >= PROMPT_MS)) {
+    verdict = 'inconclusive';
+    details = `sanity check failed: busy ${JSON.stringify(busy)}, timer ${JSON.stringify(timer)}`;
+  } else if (stalled * 2 >= plain.length) {
+    verdict = 'reproduced';
+    details = `${stalled} of ${plain.length} idle workers answered a first message at once and a second one late `
+      + `(${seconds} ms after it was posted); with a 250 ms no-op timer the slowest took `
+      + `${Math.max(...timer.map((row) => row.secondMs))} ms`;
+  } else if (plain.every((row) => row.firstMs < PROMPT_MS && row.secondMs < PROMPT_MS)) {
+    verdict = 'not-reproduced';
+    details = `${plain.length} idle workers answered both messages promptly (second: ${seconds} ms)`;
+  } else {
+    verdict = 'inconclusive';
+    details = `unexpected delays: ${JSON.stringify(plain)}`;
+  }
+  window.__reproVerdict = { verdict, details };
+  log(JSON.stringify(window.__reproVerdict));
+})();
+</script>

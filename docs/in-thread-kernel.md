@@ -491,6 +491,12 @@ Worker it owns.
   supervisor in the order the supervisor saw them, so a Worker's last
   messages always arrive before its exit, as with a Worker of its own; they
   carry no memory and no transfer list.
+- A launch therefore takes the supervisor and the spare Worker several
+  messages, after both may have been idle for long. On WebKit an idle worker
+  can ignore its messages for a second after the first
+  ([`WEBKIT-WORKER-OVERDUE-TIMER-STALL`](../tests/runtime-workarounds/WEBKIT-WORKER-OVERDUE-TIMER-STALL/entry.md)),
+  so there every Worker takes a few extra turns of its event loop after each
+  activity, then goes quiet (`host/src/worker-event-loop-turns.ts`).
 - `create` carries the Worker's owner id and life lock, which the lock checks
   below need. A grouped Worker is created before its init exists, so the
   adapter sends them in `attach` just before it posts the grouped launch. The
@@ -668,6 +674,10 @@ twice. That cannot happen to `nanosleep`, which stays in the process Worker.
   (`direct-syscall-sleep.c`), and that the syscall log keeps every
   call on the channel. `apps/browser-demos/test/direct-syscall-glue.spec.ts`
   runs the probes in Chromium, Firefox and WebKit.
+- `apps/browser-demos/test/launch-after-idle.spec.ts`: `fork`, `exec`,
+  `posix_spawn` and `pthread_create` on a machine that has been idle, with
+  the in-thread kernel on and off, in the three browsers. It fails if two of
+  three launches meet WebKit's one-second stall.
 
 The `cargo-workspace` CI suite runs the first three and builds both
 `direct-entry` kernel variants; the PR check type-checks `runtime-core` with

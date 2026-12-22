@@ -2,6 +2,7 @@
 
 import { joinSafeI64, splitSafeI64 } from "./i64";
 import type { StatResult } from "../types";
+import { workerEventLoopTurns } from "../worker-event-loop-turns";
 import { writeOpfsStatResult } from "./opfs-stat";
 import { OPFS_APPEND_CONTRACT_FAILURE } from "./opfs-channel";
 import { opfsAppendWritableLength } from "./opfs-append";
@@ -1419,12 +1420,18 @@ async function pollLoop(): Promise<void> {
     }
 
     await dispatch();
+    // Requests come through shared memory, not as messages.
+    workerEventLoopTurns().noteActivity();
     // The caller resets Complete/Error to Idle only after consuming the
     // result, so the proxy cannot race the synchronous waiter here.
   }
 }
 
 // --- Worker message handler ---
+
+// [RUNTIME-WORKAROUND: WEBKIT-WORKER-OVERDUE-TIMER-STALL] This Worker idles between
+// requests, and serving one takes several turns of its event loop.
+workerEventLoopTurns();
 
 self.onmessage = async (event: MessageEvent) => {
   const { type, buffer } = event.data;
