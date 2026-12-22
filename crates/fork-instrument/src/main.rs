@@ -4,14 +4,13 @@
 //!
 //! ```text
 //! wasm-fork-instrument <input.wasm> -o <output.wasm> [--entry kernel.kernel_fork]
-//!                      [--post-optimize Os|O1|O2|O3|Oz|none] [--keep-names]
+//!                      [--resume on-demand|replay] [--keep-names]
+//!                      [--post-optimize Os|O1|O2|O3|Oz|none]
 //! ```
 //!
-//! After instrumenting, the CLI runs Binaryen's `wasm-opt` over the result
-//! (`$WASM_OPT`, else `wasm-opt` on PATH). Inputs are expected to be
-//! optimized already, so the full pipeline is wasm-opt -> instrument ->
-//! wasm-opt: the first pass shrinks the call graph the instrumenter has to
-//! cover, and this second pass cleans up the code the instrumenter adds.
+//! Inputs are expected to be optimized already. With `--resume replay`, the
+//! CLI also runs Binaryen's `wasm-opt` (`$WASM_OPT`, else `wasm-opt` on PATH)
+//! over the result, to clean up the code the instrumenter adds.
 //!
 //! Exits non-zero with a human-readable error on any failure (parse,
 //! validation, or instrumentation). Errors include the input file path
@@ -232,14 +231,12 @@ fn main() -> Result<()> {
         },
     };
     let post_optimize = match (opts.resume, cli.post_optimize.as_deref()) {
-        (fork_instrument::ResumeMode::OnDemand, None | Some("none")) => "none",
-        (fork_instrument::ResumeMode::OnDemand, Some(level)) => anyhow::bail!(
-            "--resume=on-demand cannot be combined with --post-optimize={level}: \
-             its resume map names exact offsets in the instrumented output"
+        (resume, None) => pipeline::default_post_optimize(resume),
+        (fork_instrument::ResumeMode::OnDemand, Some(level)) if level != "none" => anyhow::bail!(
+            "--post-optimize={level} needs --resume=replay: the resume map of on-demand \
+             output names exact offsets in the instrumented code"
         ),
-        (fork_instrument::ResumeMode::Replay, level) => {
-            level.unwrap_or(pipeline::DEFAULT_POST_OPTIMIZE)
-        }
+        (_, Some(level)) => level,
     };
 
     if cli.sink_report {

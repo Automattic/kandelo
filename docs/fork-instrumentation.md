@@ -2021,9 +2021,33 @@ the previous implementation; its emitter-attribution diagnostic was removed
 with that backend.
 
 
+## How a program resumes after a fork
+
+An instrumented program saves its call stack when it forks. Two modes
+resume it, chosen with `--resume`:
+
+- **On demand**, the default. The program carries only the code that saves
+  its stack, and a map. When a stack has to be resumed, Kandelo generates
+  the code that continues it ([On-demand resume](#on-demand-resume)).
+- **Replay** (`--resume replay`). Every function that can be on a forking
+  stack also carries code that re-enters it from a saved frame, behind a
+  check at each call. That code runs in normal execution too, so programs
+  are larger and most run slower; the measurements are in the
+  [design](plans/2026-12-18-on-demand-fork-resume-design.md). It remains
+  for a program that needs legacy exception handling on the fork path,
+  which on-demand mode refuses, for one that must run `wasm-opt` after
+  instrumentation, and for comparing the two.
+
+A program and the libraries it loads must use the same mode if a fork can
+have both on the stack. A stack that mixes them fails its resume with an
+error that names the modules.
+
+Sections of this document that describe preambles, gates, resume thunks or
+rewinding describe replay mode.
+
 ## Optimization around instrumentation
 
-A fork-using program goes through Binaryen's `wasm-opt` once or twice:
+A fork-using program goes through Binaryen's `wasm-opt` at most twice:
 
 1. **Before instrumentation, only if the recipe asks.** The SDK holds
    clang's post-link `wasm-opt` back for a fork-capable module and leaves
@@ -2040,11 +2064,16 @@ A fork-using program goes through Binaryen's `wasm-opt` once or twice:
    identical-function merging shrink the call graph the instrumenter has
    to cover. Quickshell's raw link has 108,860 functions on the fork path;
    after `wasm-opt -O2` it has 51,960.
-2. **After instrumentation.** The CLI runs
+2. **After instrumentation, only in replay mode.** The CLI runs
    `wasm-opt -Os --skip-pass=constraint-analysis` over its own output
    (`--post-optimize`; `$WASM_OPT`, else `wasm-opt` on PATH). This pass
    simplifies the dispatch and frame code the transform adds, merges or
    removes generated helpers, and drops runtime imports nothing calls.
+   On-demand output is final as the instrumenter writes it: its resume map
+   names exact offsets in the code, so the CLI refuses any
+   `--post-optimize` level other than `none`. A program whose recipe runs
+   no `wasm-opt` before instrumentation therefore ships its code as the
+   linker wrote it.
 
 `xtask audit-fork-optimization` compares one package output across
 optimization profiles. Capture the raw link and the input that the recipe
@@ -2062,8 +2091,9 @@ cargo run -q -p xtask --target "$host_target" -- audit-fork-optimization \
 The new directory contains the resolver's output declaration, input hashes,
 plan reports, final binaries and a `summary.tsv` with plan source, binding
 count, instrumented function count, boundary count and final bytes. The
-candidates use the raw link with final `Os`, `O2` or `Oz`, or a shared
-pre-`O2` or pre-`Oz` pass with final `Os`. The audit also runs any
+candidates instrument the raw link, a pre-`O2` build and a pre-`Oz` build on
+demand, and in replay mode the raw link with final `Os` or `O2` and the
+pre-`O2` build with final `Os`. The audit also runs any
 declared [program workloads](profiling.md#program-workloads) that cover
 the output. Test promising variants with the relevant runtime workload
 before selecting a package profile.
@@ -2108,7 +2138,7 @@ Instrumentation of the same raw link bound compiler facts to 5,733 of
 Vim explicitly uses `--no-facts` after pre-optimization to select analysis
 of that rewritten input.
 
-Why a pass after instrumentation is safe:
+Why a pass after replay instrumentation is safe:
 
 - The transform is expressed in ordinary Wasm semantics plus calls to the
   `__wpk_fork_*` imports. wasm-opt preserves the module's observable
@@ -2136,13 +2166,15 @@ Why a pass after instrumentation is safe:
   them. On Quickshell (2026-10-06) the names were 10.3 MB of a 40.6 MB file,
   and `-Os` saved another 0.4 MB over `-O2`. `--keep-names` keeps the names
   for debugging, so traps and profiles show function names.
-- A missing or failing `wasm-opt` is an error. `--post-optimize none`
-  exists to inspect the transform's raw output; shipped artifacts do not use
-  it.
+- A missing or failing `wasm-opt` is an error in replay mode.
+  `--post-optimize none` exists to inspect replay's raw output; shipped
+  replay artifacts do not use it.
 
-### On-demand resume (in development)
+On-demand output drops the name section too, unless `--keep-names` is given.
 
-`--resume on-demand` emits capture code only: no replay preamble, gates,
+### On-demand resume
+
+`--resume on-demand`, the default, emits capture code only: no replay preamble, gates,
 landing dispatch, frame-restore helpers or resume thunks, and its call
 helpers make the call without a replay branch. The program imports its
 frame storage from the
@@ -2166,6 +2198,8 @@ Generated code reaches program memory only through them and the bodies it
 copies, never with loads or stores of its own. The resume map
 names exact offsets in the instrumented code, so the mode runs no
 post-optimizer and refuses any `--post-optimize` level other than `none`.
+A library that never reaches fork is still instrumented, because a fork
+copies its state; its header and map are present and list no activations.
 
 Shared-memory translation (`wasm32posix-shared-memory`, which derives a
 package's grouped variant from the instrumented executable) rewrites every
@@ -2179,8 +2213,31 @@ source code, so generated code in a grouped process addresses memory through
 the group's translation without either the generator or the host knowing
 about groups (`crates/shared-memory-instrument/src/resume.rs`). An
 on-demand side module's translation (`--side-module`) carries its map the
-same way. On-demand mode does not yet support the SDK's guest-local continuations or legacy
-exception handling on the fork path.
+same way. On-demand mode does not support legacy exception handling on the
+fork path.
+
+[Guest-local continuations](../sdk/kandelo/continuation) of a program that
+can fork resume on demand too. The unit is one saved call site, not one
+stack: each (activation, call) pair gets one generated function in the
+table `__kandelo_continuation_sites`, which the program owns. The function
+restores its frame from the node at a cursor, moves the cursor inward, and
+calls the next frame's function through the table, or
+`kandelo_continuation_suspend` when no frame remains. Before a resume the
+provider writes each frame's table slot into its node. It maps the sites it
+has seen to their slots, and asks the host only for new ones
+(`__kandelo_continuation_sites_v1`), so once its sites are known a switch
+runs no host code, and engines optimize a site's function across every
+stack it appears in. The map is in memory, but its address is in a wasm
+global: it describes one instance's table. A forked child, a vfork child
+and a new pthread are new instances with an empty table, so each starts its
+own map, and a vfork child leaves the one in its parent's memory alone.
+References are different: a frame saves one as an index into its
+instance's own table, and no instance can hand a reference to another. A
+vfork child can resume a continuation that holds one, but in either mode
+the provider ends the child with `SIGABRT` when a continuation suspends
+in it holding a reference, and the parent finds that continuation
+finished. A program that uses continuations but cannot fork keeps the
+local-only lowering, with its replay code, in either mode.
 
 When frame storage runs out mid-capture, the fork fails with `ENOMEM` and
 the process keeps running, as in replay mode, but without replaying. The

@@ -112,9 +112,21 @@ pub(crate) fn attach(
         }
     }
     let accessors = named.accessors.map(&function);
+    let continuations = named.continuations.map(|named| map::Continuations {
+        enter: function(named.enter),
+        run: function(named.run),
+        suspend: function(named.suspend),
+        ..named
+    });
     let functions = map::Functions {
         accessors,
-        callable: fork_resume::callable::callable(output, &accessors, &activations)?,
+        continuations,
+        callable: fork_resume::callable::callable(
+            output,
+            &accessors,
+            continuations.as_ref(),
+            &activations,
+        )?,
     };
     // The output has no module-offset metadata, so how the code moved does
     // not matter here.

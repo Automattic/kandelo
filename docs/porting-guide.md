@@ -84,14 +84,15 @@ make CC=wasm32posix-cc AR=wasm32posix-ar RANLIB=wasm32posix-ranlib [flags]
 
 **fork() support**: If the program uses `fork()` or fork-like behavior, run
 `wasm-fork-instrument` after linking and after any `wasm-opt` pass of your
-own. The tool runs `wasm-opt -Os` over its output itself, skipping Binaryen's `constraint-analysis` pass (see [Revisit Binaryen's constraint-analysis pass](future-improvements.md#revisit-binaryens-constraint-analysis-pass)). Fork-like behavior includes `vfork()`, `_Fork()`, shell
+own, and run no `wasm-opt` on its output: the output records exact code
+offsets for resuming a fork. Fork-like behavior includes `vfork()`, `_Fork()`, shell
 pipelines, command substitution, `system()`, `popen()`, and helper processes
 implemented through fork.
 ```bash
 "$REPO_ROOT/scripts/run-wasm-fork-instrument.sh" program.wasm -o program.wasm
 ```
 
-The tool auto-discovers the fork-call closure via call-graph analysis (direct + indirect calls). No onlylist file is needed, and no manual tracing of fork paths. Optimize before instrumenting (the SDK's `-O` link already runs `wasm-opt`): wasm-opt's inlining shrinks the call graph the tool has to instrument, and the tool's own post-pass then cleans up the code it added. See "Optimization around instrumentation" in [fork-instrumentation.md](fork-instrumentation.md).
+The tool auto-discovers the fork-call closure via call-graph analysis (direct + indirect calls). No onlylist file is needed, and no manual tracing of fork paths. The SDK does not run `wasm-opt` on a link that can fork, so a recipe that wants its optimizations runs it before instrumenting: inlining shrinks the call graph the tool has to instrument, at the cost of the compiler facts it plans from. See "Optimization around instrumentation" in [fork-instrumentation.md](fork-instrumentation.md).
 
 Instrumentation is mandatory for fork-using programs. Do not treat it as an
 optional optimization, and do not use Binaryen Asyncify as a fallback. The host

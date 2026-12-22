@@ -57,7 +57,7 @@ describe("plain-catch payload lifetime", () => {
       const instrumenterPath = fileURLToPath(
         new URL("../../tools/bin/wasm-fork-instrument", import.meta.url),
       );
-      execFileSync(instrumenterPath, [rawPath, "-o", instrumentedPath]);
+      execFileSync(instrumenterPath, ["--resume", "replay", rawPath, "-o", instrumentedPath]);
 
       const instrumentedBytes = readFileSync(instrumentedPath);
       const module = new WebAssembly.Module(instrumentedBytes);
@@ -220,7 +220,7 @@ describe("plain-catch payload lifetime", () => {
       const instrumenterPath = fileURLToPath(
         new URL("../../tools/bin/wasm-fork-instrument", import.meta.url),
       );
-      execFileSync(instrumenterPath, [rawPath, "-o", instrumentedPath]);
+      execFileSync(instrumenterPath, ["--resume", "replay", rawPath, "-o", instrumentedPath]);
 
       const instrumentedBytes = readFileSync(instrumentedPath);
       const module = new WebAssembly.Module(instrumentedBytes);
@@ -353,7 +353,7 @@ describe("plain-catch payload lifetime", () => {
       const instrumenterPath = fileURLToPath(
         new URL("../../tools/bin/wasm-fork-instrument", import.meta.url),
       );
-      execFileSync(instrumenterPath, [rawPath, "-o", instrumentedPath]);
+      execFileSync(instrumenterPath, ["--resume", "replay", rawPath, "-o", instrumentedPath]);
       const instrumentedBytes = readFileSync(instrumentedPath);
       const module = new WebAssembly.Module(instrumentedBytes);
 

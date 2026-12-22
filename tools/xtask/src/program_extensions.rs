@@ -80,6 +80,8 @@ fn outputs() -> Vec<(&'static str, String)> {
         ("FORK_RESUME_FRAME_COMMIT", fork_resume::FRAME_COMMIT),
         ("FORK_RESUME_IN_PLACE", fork_resume::RESUME_IN_PLACE),
         ("FORK_RESUME_IN_PLACE_TABLE", fork_resume::IN_PLACE_TABLE),
+        ("FORK_RESUME_CONTINUATION_SITES", fork_resume::CONTINUATION_SITES),
+        ("FORK_RESUME_CONTINUATION_SITES_TABLE", fork_resume::CONTINUATION_SITES_TABLE),
     ] {
         ts.push_str(&format!("export const {name} = {value:?} as const;\n"));
     }
@@ -334,6 +336,12 @@ fn outputs() -> Vec<(&'static str, String)> {
             if *name == fork_resume::RESUME_IN_PLACE {
                 required_exports.push(serde_json::json!({
                     "name":fork_resume::IN_PLACE_TABLE,"kind":"table",
+                    "element":"funcref","table64":false,"minimum":1,
+                }));
+            }
+            if *name == fork_resume::CONTINUATION_SITES {
+                required_exports.push(serde_json::json!({
+                    "name":fork_resume::CONTINUATION_SITES_TABLE,"kind":"table",
                     "element":"funcref","table64":false,"minimum":1,
                 }));
             }

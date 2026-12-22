@@ -11,7 +11,7 @@ fn library_and_cli_use_the_function_local_transform() {
       (func (export "root") (result i32) i32.const 0 call $fork))"#,
     )
     .unwrap();
-    let options = Options::default();
+    let options = Options::replay();
     let expected = native::instrument(&input, &options, Default::default()).unwrap();
     assert_eq!(
         instrument(&input, &options).unwrap(),
@@ -25,8 +25,7 @@ fn library_and_cli_use_the_function_local_transform() {
         let mut command = Command::new(env!("CARGO_BIN_EXE_wasm-fork-instrument"));
         command
             .arg(&source)
-            .arg("--post-optimize")
-            .arg("none")
+            .args(["--resume", "replay", "--post-optimize", "none"])
             .arg("-o")
             .arg(&destination);
         let result = command.output().unwrap();

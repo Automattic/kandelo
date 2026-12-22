@@ -123,7 +123,7 @@ const cases: readonly Case[] = [
 // Replay runs the same fixtures as the baseline: a case that fails there is
 // a fixture problem, not an on-demand one.
 const modes = [
-  { mode: "replay", args: [] as string[] },
+  { mode: "replay", args: ["--resume", "replay"] },
   { mode: "on-demand", args: ON_DEMAND },
 ] as const;
 

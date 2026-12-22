@@ -89,11 +89,13 @@ impl Recorder {
         self,
         module: &[u8],
         accessors: Option<[u32; abi::WPK_FORK_RESUME_MAP_ACCESSORS]>,
+        continuations: Option<map::Continuations>,
     ) -> Result<ResumeMap> {
         ensure!(self.pending.is_none(), "unplaced resume record");
         let base = crate::debug_info::code_offset(module)?;
         let mut map = ResumeMap {
             accessors: accessors.context("on-demand output has no memory accessors")?,
+            continuations,
             entries: self.entries,
         };
         map.translate(|offset| base + offset);
@@ -106,6 +108,8 @@ impl Recorder {
 pub struct ResumeMap {
     /// Final function indices of the memory accessors, in header order.
     pub accessors: [u32; abi::WPK_FORK_RESUME_MAP_ACCESSORS],
+    /// What the program's guest-local continuations resume through.
+    pub continuations: Option<map::Continuations>,
     pub entries: Vec<Entry>,
 }
 
@@ -276,21 +280,45 @@ fn body_ranges(module: &[u8]) -> Result<Vec<Option<std::ops::Range<u64>>>> {
     Ok(ranges)
 }
 
+/// Where `module` holds its name section, header included, if it follows the
+/// code.
+fn trailing_names(module: &[u8]) -> Result<Option<std::ops::Range<usize>>> {
+    let mut past_code = false;
+    let mut end = 8;
+    for payload in wasmparser::Parser::new(0).parse_all(module) {
+        let payload = payload?;
+        if let Some((id, range)) = payload.as_section() {
+            if let wasmparser::Payload::CustomSection(section) = &payload {
+                if past_code && section.name() == "name" {
+                    return Ok(Some(end..range.end));
+                }
+            }
+            past_code |= id == wasm_encoder::SectionId::Code as u8;
+            end = range.end;
+        }
+    }
+    Ok(None)
+}
+
 /// Narrow `artifact`'s functions table to what generated code can call and
 /// append the resume header and map. Returns the result and how its code
 /// moved, which module-offset metadata (the source map) must follow.
 pub fn attach(
     artifact: &crate::artifact_io::MappedArtifact,
     resume: &ResumeMap,
+    keep_names: bool,
     output_limit: u64,
+    storage: &dyn crate::artifact_io::SpoolStorage,
 ) -> Result<(crate::artifact_io::MappedArtifact, fork_resume::callable::Moved)> {
     use std::io::Write;
     let activations = resume.activations(artifact.bytes())?;
     let functions = map::Functions {
         accessors: resume.accessors,
+        continuations: resume.continuations,
         callable: fork_resume::callable::callable(
             artifact.bytes(),
             &resume.accessors,
+            resume.continuations.as_ref(),
             &activations,
         )?,
     };
@@ -301,8 +329,16 @@ pub fn attach(
     header.extend_from_slice(&0u16.to_le_bytes());
     header.extend_from_slice(&resume.largest_payload().to_le_bytes());
     debug_assert_eq!(header.len(), abi::WPK_FORK_RESUME_HEADER_SIZE);
-    let mut spool = crate::artifact_io::ArtifactSpool::new(output_limit)?;
-    spool.write_all(&filled.bytes)?;
+    let mut spool = crate::artifact_io::ArtifactSpool::with_storage(output_limit, storage)?;
+    // The names follow the code, so leaving them out moves no offset the map
+    // or a source map records.
+    let names = (!keep_names)
+        .then(|| trailing_names(&filled.bytes))
+        .transpose()?
+        .flatten()
+        .unwrap_or(filled.bytes.len()..filled.bytes.len());
+    spool.write_all(&filled.bytes[..names.start])?;
+    spool.write_all(&filled.bytes[names.end..])?;
     for (name, data) in [
         (abi::WPK_FORK_RESUME_HEADER_SECTION, header),
         (abi::WPK_FORK_RESUME_MAP_SECTION, data),

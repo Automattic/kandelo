@@ -2,8 +2,9 @@
 //! does, as a library.
 //!
 //! The pipeline is: remove the link step's shadow-stack checks from a module
-//! that participates in fork, instrument it, run `wasm-opt` over the result,
-//! validate it, and insert the checks once more. The CLI (`src/main.rs`)
+//! that participates in fork, instrument it, run `wasm-opt` over a replay
+//! result, validate it, insert the checks once more, and attach the resume
+//! map of an on-demand result. The CLI (`src/main.rs`)
 //! runs it with its options; the SDK driver (`crates/kandelo-cc`) runs
 //! [`prepare_executable`] when it links a fork-capable program for a Kandelo
 //! guest. Both call this one implementation, so a program the driver
@@ -24,8 +25,14 @@ pub use optimize::SKIP_CONSTRAINT_ANALYSIS;
 /// writes (`--max-input-bytes`, `--max-output-bytes`).
 pub const DEFAULT_ARTIFACT_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 
-/// The CLI's default `--post-optimize` level.
-pub const DEFAULT_POST_OPTIMIZE: &str = "Os";
+/// The CLI's default `--post-optimize` level. On-demand output is final as
+/// the instrumenter writes it: its resume map names exact offsets.
+pub fn default_post_optimize(resume: crate::ResumeMode) -> &'static str {
+    match resume {
+        crate::ResumeMode::Replay => "Os",
+        crate::ResumeMode::OnDemand => "none",
+    }
+}
 
 /// The `wasm-opt` the CLI runs: `$WASM_OPT`, else `wasm-opt` on `PATH`.
 pub fn default_wasm_opt() -> OsString {
@@ -33,13 +40,12 @@ pub fn default_wasm_opt() -> OsString {
 }
 
 /// Prepare a linked executable as `wasm-fork-instrument <input> -o <output>`
-/// does with its default options, running `wasm_opt` as its optimizer.
+/// does with its default options, which run no optimizer.
 ///
-/// The CLI's only other inputs are `$WASM_OPT`, which `wasm_opt` replaces,
-/// and `$WASM_POSIX_BUILD_ORIGINAL_STORE`, which this never reads: it
-/// retains no original program. A module that does not participate in fork
-/// comes back unchanged.
-pub fn prepare_executable(input: &[u8], wasm_opt: &OsStr) -> Result<Vec<u8>> {
+/// The CLI's only other input is `$WASM_POSIX_BUILD_ORIGINAL_STORE`, which
+/// this never reads: it retains no original program. A module that does not
+/// participate in fork comes back unchanged.
+pub fn prepare_executable(input: &[u8]) -> Result<Vec<u8>> {
     let options = Options::default();
     let unguarded = unguard(input, &options.entry_import, "the linked program", DEFAULT_ARTIFACT_BYTES)?;
     let input = unguarded.as_ref().map_or(input, |artifact| artifact.bytes());
@@ -47,8 +53,8 @@ pub fn prepare_executable(input: &[u8], wasm_opt: &OsStr) -> Result<Vec<u8>> {
         input,
         &options,
         Settings {
-            optimize: DEFAULT_POST_OPTIMIZE,
-            wasm_opt,
+            optimize: default_post_optimize(options.resume),
+            wasm_opt: OsStr::new("wasm-opt"),
             keep_names: false,
             debug_map: false,
             debug_map_if_present: false,
@@ -220,7 +226,13 @@ pub fn run(
         }
     }
     if let Some(map) = &resume_map {
-        let (attached, moved) = crate::resume_map::attach(&artifact, map, settings.output_bytes)?;
+        let (attached, moved) = crate::resume_map::attach(
+            &artifact,
+            map,
+            settings.keep_names,
+            settings.output_bytes,
+            &crate::artifact_io::TemporarySpoolStorage,
+        )?;
         artifact = attached;
         // The narrowed table moves the code, so the source map moves too.
         if let Some(map) = &source_map {

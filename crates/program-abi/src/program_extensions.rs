@@ -878,6 +878,17 @@ pub mod fork_resume_v1 {
     pub const RESUME_IN_PLACE: &str = "__kandelo_fork_resume_in_place_v1";
     /// A funcref table of at least one slot.
     pub const IN_PLACE_TABLE: &str = "__kandelo_fork_resume_in_place";
+    /// `(sites: P, count: i32) -> i32`. Imported only by a program that links
+    /// the SDK's guest-local continuations. `sites` is `count` pairs of
+    /// little-endian u32: the activation and call ordinals of saved frames
+    /// this instance has no resume code for. The host generates it, puts one
+    /// function per pair, in order, in new consecutive slots of the table
+    /// exported as `CONTINUATION_SITES_TABLE`, and returns the first slot.
+    /// Each function has type `() -> R`, R being the results of the frame's
+    /// function.
+    pub const CONTINUATION_SITES: &str = "__kandelo_continuation_sites_v1";
+    /// A growable funcref table. Slot 0 is the program's own.
+    pub const CONTINUATION_SITES_TABLE: &str = "__kandelo_continuation_sites";
 
     /// The value types of each function, in the binary shorthand encoding,
     /// with [`POINTER`] standing for the process memory's pointer type: see
@@ -890,6 +901,7 @@ pub mod fork_resume_v1 {
         (FRAME_RESERVE, &[POINTER], &[POINTER]),
         (FRAME_COMMIT, &[POINTER], &[]),
         (RESUME_IN_PLACE, &[], &[]),
+        (CONTINUATION_SITES, &[POINTER, I32], &[I32]),
     ];
 
     /// The value type [`POINTER`] stands for in a process whose memory has

@@ -11,7 +11,7 @@ fn instrument_wat(wat: &str, sinks: bool) -> Vec<u8> {
         &input,
         &Options {
             sinks,
-            ..Options::default()
+            ..Options::replay()
         },
     )
     .expect("instrument");

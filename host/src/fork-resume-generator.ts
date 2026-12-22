@@ -21,6 +21,7 @@ import {
   WPK_FORK_RESUME_MODULE_EXPORT_ERROR,
   WPK_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH,
   WPK_FORK_RESUME_MODULE_EXPORT_GENERATE,
+  WPK_FORK_RESUME_MODULE_EXPORT_GENERATE_SITES,
   WPK_FORK_RESUME_MODULE_EXPORT_LOAD,
   WPK_FORK_RESUME_MODULE_EXPORT_OUTPUT,
   WPK_FORK_RESUME_MODULE_EXPORT_SECTIONS,
@@ -65,6 +66,7 @@ type GeneratorExports = {
   [WPK_FORK_RESUME_MODULE_EXPORT_STACK]: (count: number) => number;
   [WPK_FORK_RESUME_MODULE_EXPORT_SITES]: (count: number) => number;
   [WPK_FORK_RESUME_MODULE_EXPORT_GENERATE]: (count: number) => number;
+  [WPK_FORK_RESUME_MODULE_EXPORT_GENERATE_SITES]: (count: number) => number;
   [WPK_FORK_RESUME_MODULE_EXPORT_OUTPUT]: () => number;
   [WPK_FORK_RESUME_MODULE_EXPORT_ERROR]: () => number;
   [WPK_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH]: () => number;
@@ -313,11 +315,14 @@ export class ForkResumeGenerator {
    * Generate the module that resumes `sites`, outermost first, whose
    * programs are `stack` in the order the sites first reach them. One key
    * may appear twice in `stack`: two instances of the same bytes.
+   * `continuationSites` instead generates one function per site for the site
+   * table of `stack`'s one program.
    */
   generate(
     stack: readonly string[],
     sites: readonly ForkResumeGeneratorSite[],
     label: string,
+    continuationSites = false,
   ): Uint8Array<ArrayBuffer> {
     const instance = this.#ensure(new Set(stack), label);
     const exports = instance.exports;
@@ -338,7 +343,11 @@ export class ForkResumeGenerator {
     const length = instance.run(
       label,
       `generating code for ${sites.length} frames`,
-      () => exports[WPK_FORK_RESUME_MODULE_EXPORT_GENERATE](sites.length),
+      () => exports[
+        continuationSites
+          ? WPK_FORK_RESUME_MODULE_EXPORT_GENERATE_SITES
+          : WPK_FORK_RESUME_MODULE_EXPORT_GENERATE
+      ](sites.length),
     );
     if (length < 0) {
       throw new Error(`${label}: generating fork resume code failed: ${instance.error()}`);

@@ -19,6 +19,7 @@
 import {
   WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX,
   WPK_FORK_RESUME_FUNCTIONS_EXPORT,
+  WPK_FORK_RESUME_GENERATED_BASE_IMPORT,
   WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT,
   WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT,
   WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT,
@@ -33,6 +34,7 @@ import {
   WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET_64,
   WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET,
 } from "./generated/abi";
+import { FORK_RESUME_CONTINUATION_SITES_TABLE } from "./generated/program-extensions";
 import { processDataView, type ProcessMemorySource } from "./process-memory-views";
 import { forkResumeShapeKey, type ForkResumeClientStack } from "./fork-resume-service";
 import { wasmModuleImports } from "./wasm-module-reflection";
@@ -304,10 +306,31 @@ export class ForkResumeCode {
 
   /** The module resuming `frames`, compiled for its shape if not cached. */
   module(frames: readonly ForkResumeFrame[], label: string): WebAssembly.Module {
-    const shape = forkResumeStackShape(frames);
+    return this.#compile(forkResumeStack(frames), label);
+  }
+
+  /** The module holding one function per site of `program`'s continuations. */
+  continuationSites(
+    program: ForkResumeProgram,
+    sites: readonly { readonly ordinal: number; readonly call: number }[],
+    label: string,
+  ): WebAssembly.Module {
+    return this.#compile({
+      programs: [program],
+      sites: sites.map(({ ordinal, call }) => ({ program: 0, ordinal, call })),
+      continuationSites: true,
+    }, label);
+  }
+
+  #compile(stack: ForkResumeClientStack, label: string): WebAssembly.Module {
+    const shape = forkResumeShapeKey(
+      stack.programs.map(({ key }) => key),
+      stack.sites,
+      stack.continuationSites,
+    );
     const cached = this.#modules.get(shape);
     if (cached !== undefined) return cached;
-    const module = new WebAssembly.Module(this.#source.generate(forkResumeStack(frames), label));
+    const module = new WebAssembly.Module(this.#source.generate(stack, label));
     this.#modules.set(shape, module);
     this.#compiled?.(shape, module);
     return module;
@@ -463,6 +486,56 @@ export function prepareOnDemandResume(options: OnDemandResumeOptions): () => unk
   }
 
   return entry as () => unknown;
+}
+
+export interface ContinuationSitesOptions {
+  readonly label: string;
+  readonly code: ForkResumeCode | undefined;
+  /** The main program: only it links the SDK's guest-local continuations. */
+  readonly program: ForkResumeProgram | undefined;
+  readonly memory: ProcessMemorySource;
+  /** The import's arguments. */
+  readonly sites: number;
+  readonly count: number;
+}
+
+/**
+ * The `kandelo.fork-resume.v1` continuation sites import: put resume code for
+ * `count` saved call sites of `program` in new slots of its site table, and
+ * return the first. The program keeps the slots, so it asks once per site and
+ * instance; resuming then runs no host code.
+ */
+export function resolveContinuationSites(options: ContinuationSitesOptions): number {
+  const { label, code, program } = options;
+  if (!code || !program) {
+    throw new Error(`${label}: continuation sites requested before the program started`);
+  }
+  const table = program.instance.exports[FORK_RESUME_CONTINUATION_SITES_TABLE];
+  if (!(table instanceof WebAssembly.Table)) {
+    throw new Error(`${label}: on-demand program exports no ${FORK_RESUME_CONTINUATION_SITES_TABLE} table`);
+  }
+  const view = processDataView(options.memory);
+  const address = options.sites >>> 0;
+  const sites = Array.from({ length: options.count >>> 0 }, (_, index) => ({
+    ordinal: view.getUint32(address + index * 8, true),
+    call: view.getUint32(address + index * 8 + 4, true),
+  }));
+  const module = code.continuationSites(program, sites, label);
+  const name = programModuleName(0);
+  for (const entry of wasmModuleImports(module)) {
+    if (entry.module !== WPK_FORK_RESUME_GENERATED_RESUME_MODULE && entry.module !== name) {
+      throw new Error(`${label}: generated resume code imports ${entry.module}.${entry.name}`);
+    }
+  }
+  const base = table.grow(sites.length);
+  // The module's element segment fills the new slots.
+  new WebAssembly.Instance(module, {
+    [name]: programImports(program, module, name, label),
+    [WPK_FORK_RESUME_GENERATED_RESUME_MODULE]: {
+      [WPK_FORK_RESUME_GENERATED_BASE_IMPORT]: new WebAssembly.Global({ value: "i32" }, base),
+    },
+  });
+  return base;
 }
 
 /** The module generated code imports program `index`'s entities from. */

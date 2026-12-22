@@ -214,7 +214,7 @@ fn roundtrip(caught: bool, split: bool, memory64: bool) {
         );
     }
     let input = wat::parse_str(fixture).expect("parse scratch fixture");
-    let output = instrument(&input, &Options::default()).expect("instrument scratch fixture");
+    let output = instrument(&input, &Options::replay()).expect("instrument scratch fixture");
 
     if split {
         use wasmparser::{Operator, Parser, Payload};

@@ -76,7 +76,7 @@ reference-vector recording. Three changes make it resumable from outside:
    that room saves, commits and resumes itself and the frames below it in
    place through `__kandelo_fork_resume_in_place_v1` and a one-slot table,
    then returns its function's results
-   ([on-demand resume](../fork-instrumentation.md#on-demand-resume-in-development)).
+   ([on-demand resume](../fork-instrumentation.md#on-demand-resume)).
    The proposal wrapped each fork-path call in its own
    `try_table` whose catch lands right after the call:
 
@@ -250,7 +250,7 @@ the child after it has posted its readiness and passed the commit gate
 | Fork from a pthread | child entered through `wpk_fork_resume_thread` | the thread start function is frame 0; the host treats its return as today |
 | Borrowed vfork | child replays the parent's nodes without consuming them | continuations only read payloads, so the child resumes from the parent's frames and the parent resumes later from the same frames |
 | dlopened side module | each module is an activation; the journal orders frames; resume tables are mirrored in every module | each module ships its own resume map; one generated module spans modules, importing each instance's functions and the exact globals, GOT entries, memory and table that instance was given. The child still recreates side modules at their original bases first. Cached continuations are keyed by module and dropped at `dlclose` |
-| Local continuations (Ruby and D fibers) | in-body replay inside the instance, no host | the enter transport calls a host import that instantiates the module for the record's frames (cache hit after the first switch) and returns its entry, then `call_ref`s it from Wasm, so no JavaScript frame sits on the fiber's stack |
+| Local continuations (Ruby and D fibers) | in-body replay inside the instance, no host | one generated function per saved call site, not per stack, in a table the program owns. The provider writes each frame's slot into its node and the functions call each other through the table, so only a new site calls the host and no JavaScript frame sits on the fiber's stack |
 
 ### Side modules
 
@@ -347,8 +347,8 @@ can be sent to the child worker with the fork launch.
 
 Phase 3 status: the kernel embeds the generator module
 (`crates/kernel/build/fork_resume.rs`, host adapter 62), and the host
-compiles it at kernel init for the kernel's generator Worker. Until the flip the
-frames still come from the TypeScript coordinator's linked chain and
+compiles it at kernel init for the kernel's generator Worker. While replay
+remains, the frames still come from the TypeScript coordinator's linked chain and
 journal (`takeOnDemandFrames`), and the leaf is the existing replay branch
 of `kernel_fork`, so the child's commit gate is unchanged. Each Worker
 keeps compiled modules by stack shape, the 16 most recently used
@@ -672,6 +672,12 @@ mode switch.
    `fork-instrumentation.md`. Gate: full host test suite, POSIX and libc
    conformance suites, browser tests, and all benchmark suites on Node and
    browsers against `develop`.
+   Status 2026-12-22: on demand is the default for every fork-using program,
+   including those the SDK links inside Kandelo and guest-local
+   continuations. Replay stays as `--resume replay` instead of being deleted:
+   it takes the legacy exception handling on-demand mode refuses, and lets
+   the two be compared. Keeping it needs no ABI bump, and existing replay
+   programs run unchanged.
 
 ## Risks and open questions
 

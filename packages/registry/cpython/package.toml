@@ -20,12 +20,9 @@ script_path = "packages/registry/cpython/build-cpython.sh"
 name = "cpython"
 wasm = "python.wasm"
 
-# The installer optimizes the link at -O2 before instrumenting it, and its
-# forks (os.fork, subprocess) resume through generated code
-# (docs/fork-instrumentation.md, "On-demand resume").
+# The installer optimizes the link at -O2 before instrumenting it.
 [outputs.fork_optimization]
 pre = "O2"
-resume = "on-demand"
 
 # Pure-Python standard library and license tree. Keeping this non-Wasm runtime
 # closure separate from the executable lets Formulae install a normal keg while

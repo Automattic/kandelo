@@ -20,12 +20,6 @@ script_path = "packages/registry/bash/build-bash.sh"
 name = "bash"
 wasm = "bash.wasm"
 
-# bash is the first on-demand adopter: its subshells and command
-# substitutions resume through generated code
-# (docs/fork-instrumentation.md, "On-demand resume").
-[outputs.fork_optimization]
-resume = "on-demand"
-
 # Normal derived output; the ordinary executable remains available.
 [[outputs]]
 name = "bash-shared"

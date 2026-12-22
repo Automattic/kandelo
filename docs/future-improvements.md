@@ -1822,7 +1822,7 @@ reproduction that the runtime-workarounds suite runs.
 
 1. Collect the inputs `wasm-opt` sees in real builds: raw links of programs
    that do not fork (`wasm32posix-cc ... --no-wasm-opt`), instrumenter
-   output before its own pass (`wasm-fork-instrument IN -o OUT
+   output before its own pass (`wasm-fork-instrument IN -o OUT --resume replay
    --post-optimize none`; to capture links from a package build, set
    `WASM_POSIX_FORK_INSTRUMENT` to a wrapper that copies its input before
    running the real tool), and installed binaries. Use at least the

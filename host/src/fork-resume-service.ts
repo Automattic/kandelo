@@ -88,6 +88,7 @@ export type ForkResumeClientMessage =
       readonly sequence: number;
       readonly stack: readonly string[];
       readonly sites: readonly ForkResumeGeneratorSite[];
+      readonly continuationSites: boolean;
       readonly label: string;
     }
   | {
@@ -108,15 +109,18 @@ export interface ForkResumeConnectMessage {
 
 /**
  * The key one generated module is cached by: the stack's programs and its
- * sites. Generated code depends on nothing else (crates/fork-resume reads
+ * sites, and whether it resumes that stack or holds the sites' functions for
+ * a continuation site table. Generated code depends on nothing else (crates/fork-resume reads
  * nothing else from a frame when generating), so one module resumes every
  * stack with this key.
  */
 export function forkResumeShapeKey(
   stack: readonly string[],
   sites: readonly ForkResumeGeneratorSite[],
+  continuationSites = false,
 ): string {
-  return `${stack.join(",")}|${sites.map(({ program, ordinal, call }) => `${program}:${ordinal}.${call}`).join(" ")}`;
+  const kind = continuationSites ? "sites " : "";
+  return `${stack.join(",")}|${kind}${sites.map(({ program, ordinal, call }) => `${program}:${ordinal}.${call}`).join(" ")}`;
 }
 
 /** A program a stack crosses, as a client holds it. */
@@ -126,6 +130,8 @@ export type ForkResumeClientProgram = ForkResumeGeneratorProgram;
 export interface ForkResumeClientStack {
   readonly programs: readonly ForkResumeClientProgram[];
   readonly sites: readonly ForkResumeGeneratorSite[];
+  /** Generate a function per site for the one program's site table instead. */
+  readonly continuationSites?: boolean;
 }
 
 interface Channel {
@@ -263,6 +269,7 @@ export class ForkResumeServiceClient {
         sequence,
         stack: keys,
         sites: stack.sites,
+        continuationSites: stack.continuationSites === true,
         label,
       }), label);
       if (status === FORK_RESUME_STATUS_MODULE) {

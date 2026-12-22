@@ -2458,6 +2458,10 @@ fn render_ts_module() -> String {
             shared::abi::WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT,
         ),
         (
+            "WPK_FORK_RESUME_GENERATED_BASE_IMPORT",
+            shared::abi::WPK_FORK_RESUME_GENERATED_BASE_IMPORT,
+        ),
+        (
             "WPK_FORK_RESUME_MODULE_MEMORY_MODULE",
             shared::abi::WPK_FORK_RESUME_MODULE_MEMORY_MODULE,
         ),
@@ -2492,6 +2496,10 @@ fn render_ts_module() -> String {
         (
             "WPK_FORK_RESUME_MODULE_EXPORT_GENERATE",
             shared::abi::WPK_FORK_RESUME_MODULE_EXPORT_GENERATE,
+        ),
+        (
+            "WPK_FORK_RESUME_MODULE_EXPORT_GENERATE_SITES",
+            shared::abi::WPK_FORK_RESUME_MODULE_EXPORT_GENERATE_SITES,
         ),
         (
             "WPK_FORK_RESUME_MODULE_EXPORT_OUTPUT",

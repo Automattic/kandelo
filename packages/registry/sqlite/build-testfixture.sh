@@ -321,7 +321,7 @@ fi
 # --- Fork instrumentation ---
 # TCL's exec command uses fork(). Many SQLite tests use exec.
 # wasm-fork-instrument auto-discovers fork paths via call-graph analysis —
-# no onlylist needed. The tool also runs wasm-opt over the code it adds.
+# no onlylist needed.
 FORK_INSTRUMENT="$REPO_ROOT/scripts/run-wasm-fork-instrument.sh"
 echo "==> Applying fork instrumentation..."
 "$FORK_INSTRUMENT" testfixture -o testfixture.instr

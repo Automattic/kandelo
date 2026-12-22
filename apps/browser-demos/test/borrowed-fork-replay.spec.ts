@@ -70,6 +70,8 @@ function buildBorrowedReplayFixture(): { bytes: number[]; cleanup(): void } {
       "../../../tools/bin/wasm-fork-instrument",
       import.meta.url,
     )), [
+      "--resume",
+      "replay",
       rawPath,
       "-o",
       instrumentedPath,
@@ -134,6 +136,8 @@ function buildBorrowedActiveSideFixture(): {
         "../../../tools/bin/wasm-fork-instrument",
         import.meta.url,
       )), [
+        "--resume",
+        "replay",
         ...(side ? ["--entry", "env.fork"] : []),
         rawPath,
         "-o",

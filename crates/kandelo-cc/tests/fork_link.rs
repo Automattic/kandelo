@@ -1,7 +1,7 @@
 //! What a link does with a fork-capable program, by link target
 //! (`kandelo_cc::driver::LinkTarget`). A fake clang "links" a fixed module
-//! and the real Binaryen `wasm-opt` (on PATH, as in scripts/dev-shell.sh)
-//! optimizes the instrumented program.
+//! and schedules the real Binaryen `wasm-opt` (on PATH, as in
+//! scripts/dev-shell.sh).
 #![cfg(unix)]
 
 use kandelo_cc::driver::{LinkTarget, TempDir, run_compiler_driver};
@@ -49,8 +49,7 @@ fn script(dir: &Path, name: &str, body: &str) {
 
 /// A directory with a fake clang that "links" `module` and a `wasm-opt`
 /// that records each run and then runs the real one. With `optimized`, the
-/// trace schedules clang's post-link wasm-opt, as clang does at -O1 and up;
-/// without, clang names its `wasm-opt` only when asked (`-print-prog-name`).
+/// trace schedules clang's post-link wasm-opt, as clang does at -O1 and up.
 struct Fixture {
     dir: TempDir,
 }
@@ -71,7 +70,6 @@ for arg in "$@"; do
   [ "$prev" = -o ] && out=$arg
   [ "$arg" = "-###" ] && trace=1
   [ "$arg" = --no-wasm-opt ] && held=1
-  [ "$arg" = -print-prog-name=wasm-opt ] && {{ echo "$bin/wasm-opt"; exit 0; }}
   prev=$arg
 done
 if [ "$trace" = 1 ]; then
@@ -139,26 +137,21 @@ fn assert_guest_link_is_the_instrumented_cross_link(optimized: bool) {
     assert!(!has_custom_section(&cross, CAPABILITIES));
     assert_eq!(fixture.wasm_opt_runs(), 0, "a cross link leaves the program unoptimized");
     let guest = fixture.link(GUEST);
-    // Clang's wasm-opt, the one it schedules or names, ran once: the
-    // instrumenter's -Os pass.
-    assert_eq!(fixture.wasm_opt_runs(), 1);
+    // The instrumenter's output is final: its resume map names offsets in it.
+    assert_eq!(fixture.wasm_opt_runs(), 0);
     assert!(has_custom_section(&guest, CAPABILITIES), "the guest link is instrumented");
     assert!(has_custom_section(&guest, "kandelo.abi.contract"));
-    let expected = fork_instrument::pipeline::prepare_executable(
-        &cross,
-        fixture.path("wasm-opt").as_os_str(),
-    )
-    .unwrap();
+    let expected = fork_instrument::pipeline::prepare_executable(&cross).unwrap();
     assert_eq!(guest, expected);
 }
 
 #[test]
-fn a_guest_link_instruments_a_fork_capable_program_with_clangs_scheduled_wasm_opt() {
+fn a_guest_link_instruments_an_optimized_fork_capable_program() {
     assert_guest_link_is_the_instrumented_cross_link(true);
 }
 
 #[test]
-fn a_guest_link_instruments_an_unoptimized_fork_capable_program_with_the_wasm_opt_clang_finds() {
+fn a_guest_link_instruments_an_unoptimized_fork_capable_program() {
     assert_guest_link_is_the_instrumented_cross_link(false);
 }
 

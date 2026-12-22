@@ -27,6 +27,12 @@
 //! through it as they would through the original frames. Each continuation
 //! declares only the locals it uses, which keeps those frames small.
 //!
+//! A guest-local continuation (the SDK's fibers) suspends and resumes far
+//! more often than a program forks, from many stacks made of the same frames.
+//! [`generate_sites`] generates for the frames alone: one function per
+//! (activation, call), which finds the next frame's function through a table
+//! of the program instead of calling it directly.
+//!
 //! The layout of the generated module is the contract in
 //! `wasm_posix_program_abi::abi::WPK_FORK_RESUME_GENERATED_*`. See
 //! `docs/plans/2026-12-18-on-demand-fork-resume-design.md`.
@@ -43,6 +49,6 @@ mod module;
 mod peel;
 mod program;
 
-pub use module::{Generated, Site, cursor_import, generate, program_module};
+pub use module::{Generated, Site, cursor_import, generate, generate_sites, program_module};
 pub use program::{Program, Source};
 pub use wasmparser::ValType;

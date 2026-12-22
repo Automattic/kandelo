@@ -18,7 +18,7 @@ fn fixture(fork: bool) -> String {
 }
 
 fn instrument(source: &str) -> anyhow::Result<Vec<u8>> {
-    fork_instrument::instrument(&wat::parse_str(source).unwrap(), &Default::default())
+    fork_instrument::instrument(&wat::parse_str(source).unwrap(), &fork_instrument::Options::replay())
 }
 
 /// Runs `fixtures/sdk_continuation.mjs`; see it for the scenario.
@@ -95,9 +95,9 @@ fn check_capture_stack_reservation(fork: bool) {
             ),
         )
         .replace(
-            "    local.get $size i32.const 16 i32.add call $allocate local.tee $node",
+            "    local.get $size i32.const 24 i32.add call $allocate local.tee $node",
             "    global.get $__stack_pointer i32.const 0x40008 i32.load i32.eq call $require\n    \
-             local.get $size i32.const 16 i32.add call $allocate local.tee $node",
+             local.get $size i32.const 24 i32.add call $allocate local.tee $node",
         );
     run(&instrument(&source).unwrap(), fork);
 }

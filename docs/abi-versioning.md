@@ -4264,13 +4264,14 @@ through the required exports `kernel_fork_resume_module32_ptr` and
 `kernel_fork_resume_module32_len`. The host compiles it once and gives it to
 one generator Worker per kernel, which every process Worker reaches through
 a channel (`host/src/fork-resume-service.ts`). After a fork, a Worker running
-a program built with `wasm-fork-instrument --resume on-demand` asks it for
+a program built with `wasm-fork-instrument --resume on-demand`, the default, asks it for
 the code that resumes each saved stack
-([on-demand resume](fork-instrumentation.md#on-demand-resume-in-development)).
+([on-demand resume](fork-instrumentation.md#on-demand-resume)).
 The module interface is `WPK_FORK_RESUME_MODULE_*` in
 `crates/program-abi/src/lib.rs`; generator interface 4 takes the stack's
 programs as a list, so two instances of one program on a stack stay
-distinct. The kernel embeds the generator, so a host built for another
+distinct, and version 5 also generates the call sites of guest-local
+continuations (`WPK_FORK_RESUME_MODULE_EXPORT_GENERATE_SITES`). The kernel embeds the generator, so a host built for another
 interface fails its first on-demand resume at the generator's version check.
 The capability bit stays outside `WPK_FORK_CAP_KNOWN_MASK` and the program
 digest, so programs keep ABI 56. Rebuild the kernel and host together.
@@ -4286,6 +4287,6 @@ peek) and no longer exports the fork-tables resume table. Package
 installation and the hosts accept the on-demand capability bit only beside
 that declaration, and a host without the extension refuses such a program
 before instantiation. Every program-surface section, the program digest and
-`HOST_ADAPTER_VERSION` are unchanged, so replay programs build and run as
-before. Programs built with `--resume on-demand` before the extension
+`HOST_ADAPTER_VERSION` are unchanged, so replay programs, including every
+program built before on-demand resume became the default, run as before. Programs built with `--resume on-demand` before the extension
 carry the bit without the declaration and are refused; reinstrument them.

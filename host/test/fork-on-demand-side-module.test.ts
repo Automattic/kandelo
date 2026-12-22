@@ -92,7 +92,7 @@ function run(fixture: ForkSideFixture) {
 }
 
 const modes = [
-  { mode: "replay", args: [] as readonly string[] },
+  { mode: "replay", args: ["--resume", "replay"] },
   { mode: "on-demand", args: FORK_ON_DEMAND_ARGS },
 ] as const;
 
@@ -128,7 +128,7 @@ describe.each(modes)("$mode side-module fork resume", ({ mode, args }) => {
 describe("mixed side-module fork resume", () => {
   it("refuses to resume a stack that crosses a replay library from an on-demand program", async () => {
     const { library, main } = FORK_SIDE_CASES[0]!;
-    const fixture = buildForkSideFixture(library, main, FORK_ON_DEMAND_ARGS, [], scratch);
+    const fixture = buildForkSideFixture(library, main, FORK_ON_DEMAND_ARGS, ["--resume", "replay"], scratch);
     try {
       expect(forkResumesOnDemand(new WebAssembly.Module(readFileSync(fixture.libraryPath)))).toBe(false);
       expect(forkResumesOnDemand(new WebAssembly.Module(readFileSync(fixture.programPath)))).toBe(true);

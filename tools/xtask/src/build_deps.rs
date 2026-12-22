@@ -7572,9 +7572,7 @@ fn compute_sha_with_identity_context_for_platform(
                     h.update(b",");
                     h.update(optimization.post().as_str().as_bytes());
                     h.update([b',', u8::from(optimization.requires_facts())]);
-                    // Appended only when set, so replay profiles keep
-                    // their keys.
-                    if optimization.resume() != crate::pkg_manifest::ForkResume::Replay {
+                    if optimization.resume() != crate::pkg_manifest::ForkResume::default() {
                         h.update(b",resume=");
                         h.update(optimization.resume().as_str().as_bytes());
                     }
@@ -16587,7 +16585,7 @@ fn wasm_artifact_policy_failures_with_extensions(
     // imports kernel.kernel_fork or any linked-frame hook, however, the three
     // core hooks are one transactional ABI and publication must reject partial
     // instrumentation before an archive can enter a resolver index. The other
-    // fork-runtime imports serve optional state: wasm-opt runs after
+    // fork-runtime imports serve optional state: wasm-opt runs after replay
     // instrumentation and removes them when nothing calls them, and Wasm code
     // cannot call an import it does not declare. Present ones are still
     // checked for duplicates and signatures below.
@@ -27085,12 +27083,12 @@ wasm = "two.wasm"
         let original = std::fs::read_to_string(&path).unwrap();
         let reference = sha_of(&registry, "probe");
         let explicit_defaults = format!(
-            "fork_optimization = {{ pre = \"none\", post = \"Os\", require_facts = false }}\n{original}"
+            "fork_optimization = {{ pre = \"none\", resume = \"on-demand\", require_facts = false }}\n{original}"
         );
         std::fs::write(&path, explicit_defaults).unwrap();
         assert_eq!(sha_of(&registry, "probe"), reference);
 
-        let policy = "fork_optimization = { pre = \"Oz\", post = \"O2\" }";
+        let policy = "fork_optimization = { pre = \"Oz\", post = \"O2\", resume = \"replay\" }";
         let package_default = format!("{policy}\n{original}");
         std::fs::write(&path, &package_default).unwrap();
         let on_both = sha_of(&registry, "probe");
@@ -27114,17 +27112,15 @@ wasm = "two.wasm"
         std::fs::write(&path, package_default.replace(second, &format!("{second}\nfork_optimization = {{ require_facts = true }}"))).unwrap();
         assert!(registry.load("probe").unwrap_err().contains("cannot require facts after pre-optimization"));
 
-        // Explicit replay keeps the key; on-demand resume is keyed and
-        // reaches the installer, and refuses a post-optimizer.
-        std::fs::write(&path, format!("fork_optimization = {{ resume = \"replay\" }}\n{original}")).unwrap();
-        assert_eq!(sha_of(&registry, "probe"), reference);
-        let on_demand = original.replace(second, &format!("{second}\nfork_optimization = {{ resume = \"on-demand\" }}"));
-        std::fs::write(&path, &on_demand).unwrap();
+        // Replay is keyed and reaches the installer; on-demand resume, the
+        // default, refuses a post-optimizer.
+        let replay = original.replace(second, &format!("{second}\nfork_optimization = {{ resume = \"replay\" }}"));
+        std::fs::write(&path, &replay).unwrap();
         assert_ne!(sha_of(&registry, "probe"), reference);
         let manifest = registry.load("probe").unwrap();
-        assert_eq!(output_metadata_value(&manifest, &manifest.program_outputs[0])["fork_resume"], "replay");
-        assert_eq!(output_metadata_value(&manifest, &manifest.program_outputs[1])["fork_resume"], "on-demand");
-        std::fs::write(&path, original.replace(second, &format!("{second}\nfork_optimization = {{ resume = \"on-demand\", post = \"O2\" }}"))).unwrap();
+        assert_eq!(output_metadata_value(&manifest, &manifest.program_outputs[0])["fork_resume"], "on-demand");
+        assert_eq!(output_metadata_value(&manifest, &manifest.program_outputs[1])["fork_resume"], "replay");
+        std::fs::write(&path, original.replace(second, &format!("{second}\nfork_optimization = {{ post = \"O2\" }}"))).unwrap();
         assert!(registry.load("probe").unwrap_err().contains("runs no post-optimizer"));
     }
 
