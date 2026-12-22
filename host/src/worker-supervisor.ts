@@ -57,7 +57,10 @@ export interface WorkerSupervisorOptions {
 interface Supervised {
   readonly id: number;
   readonly handle: WorkerHandle;
-  readonly direct: SupervisedWorkerDirect | undefined;
+  /** From `create`, or from `attach` for a grouped Worker. */
+  direct: SupervisedWorkerDirect | undefined;
+  /** The Worker said it holds its life lock (`kandelo_life_lock_held`). */
+  lifeLockHeld: boolean;
   /** The Worker is known to be gone: its exit or error event. */
   gone: boolean;
   /**
@@ -102,15 +105,15 @@ export function runWorkerSupervisor(
   };
 
   /**
-   * Worker `record` can no longer run kernel code. If it held the kernel
+   * The Worker `direct` names can no longer run kernel code. If it held the kernel
    * lock, poison it before anything is forwarded, so a kernel Worker
    * blocked acquiring the lock wakes and fails instead of waiting forever.
    */
-  const poisonIfHolder = (record: Supervised): void => {
-    if (record.direct === undefined || observer === null) return;
-    if (observer.poisonIfHolder(record.direct.owner)) {
+  const poisonIfHolder = (direct: SupervisedWorkerDirect | undefined): void => {
+    if (direct === undefined || observer === null) return;
+    if (observer.poisonIfHolder(direct.owner)) {
       console.error(
-        `[worker-supervisor] Worker ${record.direct.owner} ended holding the kernel lock; the lock is poisoned`,
+        `[worker-supervisor] Worker ${direct.owner} ended holding the kernel lock; the lock is poisoned`,
       );
     }
   };
@@ -120,12 +123,12 @@ export function runWorkerSupervisor(
     record.gone = true;
     record.fence.settle();
     record.drained.settle();
-    poisonIfHolder(record);
+    poisonIfHolder(record.direct);
   };
 
   const watchLifeLock = (record: Supervised): void => {
     const direct = record.direct;
-    if (direct === undefined || options.locks === undefined) return;
+    if (direct === undefined || !record.lifeLockHeld || options.locks === undefined) return;
     // Queued behind the Worker's own hold, so the grant comes exactly when
     // the Worker can no longer run kernel code: it ended (however it ended,
     // with or without an event) or its process activation finished. Only
@@ -134,10 +137,23 @@ export function runWorkerSupervisor(
     // not proof that it is gone.
     void options.locks.request(direct.lifeLock, () => {
       record.outOfKernel = true;
-      poisonIfHolder(record);
+      poisonIfHolder(direct);
     }).catch((error: unknown) => {
       console.error(`[worker-supervisor] life lock for Worker ${direct.owner} failed`, error);
     });
+  };
+
+  const attach = (id: number, direct: SupervisedWorkerDirect): void => {
+    const record = workers.get(id);
+    // The launch travels on the Worker's own channel, so the Worker may have
+    // attached, and even died, before this message was handled. Whatever it
+    // did before its identity was known is settled now.
+    if (record === undefined || record.gone) {
+      poisonIfHolder(direct);
+      return;
+    }
+    record.direct = direct;
+    watchLifeLock(record);
   };
 
   const create = (id: number, kernelPort: MessagePort, direct: SupervisedWorkerDirect | undefined): void => {
@@ -157,12 +173,13 @@ export function runWorkerSupervisor(
       return;
     }
     const record: Supervised = {
-      id, handle, direct, gone: false, outOfKernel: false, terminating: false, exited: false,
+      id, handle, direct, lifeLockHeld: false, gone: false, outOfKernel: false, terminating: false, exited: false,
       fence: createWorkerQuiescence(), drained: createWorkerQuiescence(),
     };
     workers.set(id, record);
     handle.on("message", (message: unknown) => {
       if (isLifeLockHeldMessage(message)) {
+        record.lifeLockHeld = true;
         watchLifeLock(record);
         return;
       }
@@ -233,6 +250,9 @@ export function runWorkerSupervisor(
         return;
       case "create":
         create(message.id, message.port, message.direct);
+        return;
+      case "attach":
+        attach(message.id, message.direct);
         return;
       case "dispose":
         // Destroy waits for this answer, so no spare outlives the machine.

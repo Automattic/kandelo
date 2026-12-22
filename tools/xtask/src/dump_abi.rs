@@ -1611,6 +1611,11 @@ fn render_ts_module() -> String {
         shared::direct_entry::FALLBACK,
         shared::direct_entry::EXITED,
     ));
+    out.push_str(&format!(
+        "/** The syscalls the in-thread kernel entry may run (wasm_posix_shared::direct_entry::SYSCALLS). */\n\
+         export const DIRECT_OFFERED_SYSCALLS: readonly number[] = {:?};\n\n",
+        shared::direct_entry::SYSCALLS,
+    ));
     {
         use shared::syscall_submit as s;
         out.push_str(&format!(

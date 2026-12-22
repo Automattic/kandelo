@@ -10,7 +10,7 @@
 
 import type { DirectKernelPreparation } from "./kernel-worker";
 
-/** In-thread kernel identity of a supervised Worker, from its init's `direct`. */
+/** In-thread kernel identity of a supervised Worker, from its init's or grouped launch's `direct`. */
 export interface SupervisedWorkerDirect {
   /** The Worker's owner id: its thread's kernel lock identity. */
   owner: number;
@@ -28,6 +28,12 @@ export type KernelToSupervisorMessage =
    * (`KernelPortMessage`).
    */
   | { type: "create"; id: number; port: MessagePort; direct?: SupervisedWorkerDirect }
+  /**
+   * Worker `id` was created without its in-thread kernel identity and is
+   * about to receive it: a grouped Worker is created with a preparation and
+   * gets its init in a later launch message. Sent before that launch.
+   */
+  | { type: "attach"; id: number; direct: SupervisedWorkerDirect }
   /** Terminate Worker `id` once it holds no kernel lock. */
   | { type: "terminate"; id: number }
   /** The machine is shutting down: end the spare Workers; answered by `disposed`. */

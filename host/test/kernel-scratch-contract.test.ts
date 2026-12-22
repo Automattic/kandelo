@@ -1591,6 +1591,52 @@ const auditAllowances: AuditAllowance[] = [
     why: "The bridge module (bridge32.wat) imports the kernel Memory and this Worker's one wasm32 process Memory and exports only the kernel's host_proc_read_bytes/write_bytes/validate_range imports, each bounds-checked in Wasm against that pid. Its exports go only to the kernel instance below.",
   },
   {
+    key: "host/src/direct/direct-kernel-instance.ts::groupedProcSlots::wasm-instance-authority::new WebAssembly.Instance(groupSlots(), { j: { read, write, validate } })",
+    disposition: "non-kernel",
+    authorityOwner: "process-memory",
+    why: "The grouped translator wrappers (groupslots.wat) define no memory and import only the three JavaScript translators above. Their exports go only into the procslots table of this Worker's kernel instance, as bridge32's do for an ordinary Worker.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::groupedProcSlots.read::kernel-view::new Uint8Array(memory.buffer, at, length)",
+    disposition: "rust-lent",
+    why: "host_proc_read_bytes for a grouped Worker: the destination Rust lent through the import, after a range proof against the current kernel buffer (EFAULT otherwise). It receives bytes the Worker's GroupProcessAddressSpace read through the group's page tables with read rights checked, as the kernel Worker's own grouped import does. The view is local to the call.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::groupedProcSlots.read::kernel-write::new Uint8Array(memory.buffer, at, length).set(space.readBytes(guest, length))",
+    disposition: "rust-lent",
+    why: "host_proc_read_bytes for a grouped Worker: the destination Rust lent through the import, after a range proof against the current kernel buffer (EFAULT otherwise). It receives bytes the Worker's GroupProcessAddressSpace read through the group's page tables with read rights checked, as the kernel Worker's own grouped import does. The view is local to the call.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::groupedProcSlots.write::kernel-view::new Uint8Array(memory.buffer, at, length)",
+    disposition: "rust-lent",
+    why: "host_proc_write_bytes for a grouped Worker: the source Rust lent through the import, after a range proof against the current kernel buffer (EFAULT otherwise). GroupProcessAddressSpace.writeBytes snapshots it before it checks write rights and stores into group memory, and keeps no reference, so the view does not outlive the call.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::groupedProcSlots.write::kernel-view-escape::space.writeBytes(guest, new Uint8Array(memory.buffer, at, length))",
+    disposition: "rust-lent",
+    why: "host_proc_write_bytes for a grouped Worker: the source Rust lent through the import, after a range proof against the current kernel buffer (EFAULT otherwise). GroupProcessAddressSpace.writeBytes snapshots it before it checks write rights and stores into group memory, and keeps no reference, so the view does not outlive the call.",
+  },
+  {
+    key: "host/src/grouped-worker-initialization.ts::own::kernel-memory-escape::Object.getPrototypeOf(value)",
+    disposition: "kernel-control",
+    why: "Validates a grouped launch's start data as a plain record and copies its own data fields. When that data carries a DirectKernelAttachment, this reads only the record's prototype and property descriptors, never the kernel Memory or its contents, and the attachment goes unchanged into the Worker's LAUNCH message, as an ordinary process Worker's start data carries it.",
+  },
+  {
+    key: "host/src/grouped-worker-initialization.ts::own::kernel-memory-escape::Object.getOwnPropertyDescriptors(value)",
+    disposition: "kernel-control",
+    why: "Validates a grouped launch's start data as a plain record and copies its own data fields. When that data carries a DirectKernelAttachment, this reads only the record's prototype and property descriptors, never the kernel Memory or its contents, and the attachment goes unchanged into the Worker's LAUNCH message, as an ordinary process Worker's start data carries it.",
+  },
+  {
+    key: "host/src/grouped-worker-initialization.ts::own::kernel-memory-escape::Object.getOwnPropertySymbols(value)",
+    disposition: "kernel-control",
+    why: "Validates a grouped launch's start data as a plain record and copies its own data fields. When that data carries a DirectKernelAttachment, this reads only the record's prototype and property descriptors, never the kernel Memory or its contents, and the attachment goes unchanged into the Worker's LAUNCH message, as an ordinary process Worker's start data carries it.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.directAttachmentForGroupedTask::kernel-memory-return::this.directAttachment(pid, tid, registration.memory)",
+    disposition: "kernel-control",
+    why: "Only when direct syscalls are enabled and pid is a registered grouped process: the attachment for that grouped Worker's launch, from directAttachment, which carries the shared kernel Memory for the Worker's own kernel instance.",
+  },
+  {
     key: "host/src/direct/direct-kernel-instance.ts::instantiateKernel::kernel-memory-escape::new WebAssembly.Instance(module, { env: envImports })",
     disposition: "kernel-control",
     why: "This Worker's own kernel instance on the shared kernel Memory, the in-thread kernel's core. Its exports stay in this module: only the syscall submit module reaches kernel_direct_syscall, through the trampoline, and kernel policy runs in Rust under the kernel lock.",

@@ -3890,11 +3890,10 @@ export async function centralizedWorkerMain(
     );
     // In-thread kernel, which the submit module below calls.
     // Its entry is the kernel instance's own export, so the call stays
-    // inside Wasm.
-    // [KANDELO-MUST-REPLACE] A grouped process gets none yet, as the kernel
-    // also refuses (`kernel_direct_self_attach`); the maintainer wants
-    // in-thread calls for grouped processes, which replace this skip.
-    const directKernel = grouped ? null : attachDirectKernel(initData.direct, memory, ptrWidth);
+    // inside Wasm. A grouped Worker's `memory` is its translated address
+    // space, which its in-thread kernel copies through, and its submit
+    // calls the entry from JavaScript.
+    const directKernel = attachDirectKernel(initData.direct, memory, ptrWidth);
     if (directKernel) directKernelForFaults = directKernel;
     // The program's `kandelo.syscall-submit.v1`/`.v2` import: the kernel's submit
     // module on this memory, trying the direct kernel first when there is
@@ -6531,8 +6530,7 @@ export async function centralizedThreadWorkerMain(
     );
     // As in the process Worker: this thread's own kernel instance under its
     // own owner id, which the submit module below calls.
-    // [KANDELO-MUST-REPLACE] Skipped for a grouped process, as above.
-    threadDirectKernel = grouped ? null : attachDirectKernel(initData.direct, memory, ptrWidth);
+    threadDirectKernel = attachDirectKernel(initData.direct, memory, ptrWidth);
     const threadSubmitImports = syscallSubmitImports(module, {
       modules: initData.syscallSubmit,
       memory,

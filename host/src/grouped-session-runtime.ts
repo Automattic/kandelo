@@ -208,7 +208,8 @@ export class GroupedSessionRuntime {
       waitReady: () => owner.waitReady(),
       deliverLaunch: () => {
         if (!this.current(process)) throw Error('Grouped root replaced before launch delivery');
-        owner.deliverLaunch(init, this.kernel.wasmModules);
+        owner.deliverLaunch({ ...init, direct: this.kernel.directAttachmentForGroupedTask(owner.receipt.pid, owner.receipt.tid) },
+          this.kernel.wasmModules);
       },
       sealAbsence: () => {
         bindWorker();
@@ -257,6 +258,9 @@ export class GroupedSessionRuntime {
     // thread_exit message repeats it. Only the exact terminal fence proves stop.
     void (async () => {
       await this.kernel.waitForMemoryGroupReplicaQuiescence(thread.handle);
+      // The Worker can no longer run: free its in-thread kernel descriptors,
+      // or fail the kernel if it died holding the kernel lock.
+      this.kernel.releaseDirectGroupedThread(pid, tid);
       this.number(await retry(() => this.kernel.retireMemoryGroupThread(thread.handle)), 'retire grouped pthread');
       this.threads.delete(tid);
     })().catch(error => this.fault(process, error));

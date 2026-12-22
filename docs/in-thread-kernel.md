@@ -103,10 +103,26 @@ belongs to.
 Every call also requires that the process is running (not stopped) and has
 no `MAP_SHARED` mapping, and that no file has a shared file-backed mapping
 anywhere in the machine. Those need host steps that only the kernel Worker
-performs, as does every call of a thread in a shared-memory group. Such a
-thread gets no descriptor: membership is fixed for a thread's image, so the
-kernel decides it once, when it creates the descriptor. Rootfs file contents fall back
-because the image reader (`host_image_read`) lives in the kernel Worker.
+performs. Rootfs file contents fall back because the image reader
+(`host_image_read`) lives in the kernel Worker.
+
+A thread in a shared-memory group runs calls here too, under the same rules
+and three more. Membership is fixed for a thread's image, so the kernel
+records it once, when it creates the descriptor.
+
+- Its guest addresses are virtual. Its in-thread kernel's `host_proc_*`
+  imports translate them through the group's page tables, with the read and
+  write checks the kernel Worker applies to the same process
+  (`GroupProcessAddressSpace`). The request is answered before it is
+  published, so the kernel Worker never sees it.
+- It runs a call here only while its channel is idle: no call captured there
+  and no caught signal held for its completion. The call then hands libc a
+  caught signal itself, with the dequeue the channel's completion uses.
+- It never sleeps here. A thread asleep in the kernel would not acknowledge
+  its image's all-thread pause, which waits for every thread's checkpoint.
+  Its futex waits take the channel; a blocking pipe transfer that would wait
+  falls back with nothing transferred; a blocking lock request runs here
+  only when nothing conflicts now.
 
 `fork`, `vfork`, `exec`, `clone` and `posix_spawn` always use the channel.
 
@@ -377,9 +393,8 @@ throwing while the kernel lock is held. Every other host import belongs to the
 kernel Worker; the eligibility rules above keep direct calls away from them.
 Should one be reached anyway, the instance answers `ENOSYS` and logs a console
 error naming the import, so the gap is visible rather than a silent failure.
-Process and pthread Workers of wasm32
-processes outside shared-memory groups attach; each thread has its own kernel
-instance, stack and descriptor.
+Process and pthread Workers of wasm32 processes attach, grouped ones
+included; each thread has its own kernel instance, stack and descriptor.
 
 ### The kernel Worker
 
@@ -441,6 +456,12 @@ Worker it owns.
   supervisor in the order the supervisor saw them, so a Worker's last
   messages always arrive before its exit, as with a Worker of its own; they
   carry no memory and no transfer list.
+- `create` carries the Worker's owner id and life lock, which the lock checks
+  below need. A grouped Worker is created before its init exists, so the
+  adapter sends them in `attach` just before it posts the grouped launch. The
+  two travel on different channels: when the Worker took its life lock, or
+  ended, before the supervisor handled `attach`, the supervisor starts the
+  life lock watch or runs the poison check then.
 - The supervisor never takes the kernel lock. It holds a kernel instance
   that never attaches (`host/src/direct/direct-lock-observer.ts`), running on
   a stack of its own (`KANDELO_DIRECT_OBSERVER_STACK`), to call
@@ -616,10 +637,15 @@ the features. The `vitest` suite runs the glue test on the shipped kernel.
 
 ## Limits
 
-- wasm64 processes and processes in shared-memory groups always use the
-  channel. In-thread calls for grouped processes are planned: the in-thread
-  kernel would translate their addresses through the group's page tables
-  and run the grouped request and completion protocol itself.
+- wasm64 processes always use the channel.
+- A grouped process's calls that would sleep take the channel (above), and
+  so does every call while it has a `MAP_SHARED` mapping, its group's own
+  shared mappings included.
+- Group storage (`host_group_memory_*`) is reachable only from the kernel
+  Worker. An in-thread `open` that needs it, such as procfs generating a
+  grouped process's `status`, fails with nothing left behind and is run
+  again on the channel. Any other in-thread call that reached it would fail
+  with `ENOSYS`; the eligibility rules keep such calls away from it.
 - Rootfs file contents, host-backed mounts and host-backed descriptors
   (sockets, devices, host files) use the channel, apart from advisory locks
   on host files and directories (above).

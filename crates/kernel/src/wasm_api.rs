@@ -617,45 +617,71 @@ impl HostIO for WasmHostIO {
         checked_host_transfer_result(result, buf.len())
     }
     fn group_memory_create(&mut self, resource: u64, initial: u32, maximum: u32) -> Result<(), Errno> {
+        #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+        direct::refuse_worker_only_import()?;
         checked_group_memory_status(unsafe { host_group_memory_create(resource, initial, maximum) })
     }
     fn group_memory_drop(&mut self, resource: u64) -> Result<(), Errno> {
+        #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+        direct::refuse_worker_only_import()?;
         checked_group_memory_status(unsafe { host_group_memory_drop(resource) })
     }
     fn group_memory_fill(&mut self, resource: u64, address: u32, length: u32, byte: u8) -> Result<(), Errno> {
+        #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+        direct::refuse_worker_only_import()?;
         checked_group_memory_status(unsafe { host_group_memory_fill(resource, address, length, u32::from(byte)) })
     }
     fn group_memory_copy(&mut self, resource: u64, destination: u32, source: u32, length: u32) -> Result<(), Errno> {
+        #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+        direct::refuse_worker_only_import()?;
         checked_group_memory_status(unsafe { host_group_memory_copy(resource, destination, source, length) })
     }
     fn group_memory_next_nonzero(&self, resource: u64, address: u32, words: u32) -> Result<u64, Errno> {
+        #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+        direct::refuse_worker_only_import()?;
         let result = unsafe { host_group_memory_next_nonzero(resource, address, words) };
         if result < 0 { checked_group_memory_word(result)?; }
         Ok(result as u64)
     }
     fn group_memory_atomic_store(&mut self, resource: u64, address: u32, value: u32) -> Result<(), Errno> {
+        #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+        direct::refuse_worker_only_import()?;
         checked_group_memory_status(unsafe { host_group_memory_atomic_store(resource, address, value) })
     }
     fn group_memory_pages(&self, resource: u64) -> Result<u32, Errno> {
+        #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+        direct::refuse_worker_only_import()?;
         checked_group_memory_word(unsafe { host_group_memory_pages(resource) } as i64)
     }
     fn group_memory_grow(&mut self, resource: u64, additional: u32) -> Result<u32, Errno> {
+        #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+        direct::refuse_worker_only_import()?;
         checked_group_memory_word(unsafe { host_group_memory_grow(resource, additional) } as i64)
     }
     fn group_memory_atomic_load(&self, resource: u64, address: u32) -> Result<u32, Errno> {
+        #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+        direct::refuse_worker_only_import()?;
         checked_group_memory_word(unsafe { host_group_memory_atomic_load(resource, address) } as i64)
     }
     fn group_memory_atomic_compare_exchange(&mut self, resource: u64, address: u32, expected: u32, replacement: u32) -> Result<u32, Errno> {
+        #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+        direct::refuse_worker_only_import()?;
         checked_group_memory_word(unsafe { host_group_memory_atomic_compare_exchange(resource, address, expected, replacement) } as i64)
     }
     fn group_memory_atomic_notify(&mut self, resource: u64, address: u32, count: u32) -> Result<u32, Errno> {
+        #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+        direct::refuse_worker_only_import()?;
         checked_group_memory_word(unsafe { host_group_memory_atomic_notify(resource, address, count) } as i64)
     }
     fn group_memory_read(&self, resource: u64, address: u32, output: &mut [u8]) -> Result<(), Errno> {
+        #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+        direct::refuse_worker_only_import()?;
         let length = checked_host_buffer_len(output.len())?;
         checked_group_memory_status(unsafe { host_group_memory_read(resource, address, output.as_mut_ptr(), length) })
     }
     fn group_memory_write(&mut self, resource: u64, address: u32, input: &[u8]) -> Result<(), Errno> {
+        #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+        direct::refuse_worker_only_import()?;
         let length = checked_host_buffer_len(input.len())?;
         checked_group_memory_status(unsafe { host_group_memory_write(resource, address, input.as_ptr(), length) })
     }
@@ -5821,7 +5847,6 @@ pub extern "C" fn kernel_dequeue_signal(
     out_ptr: *mut u8,
     out_capacity: u32,
 ) -> i32 {
-    use wasm_posix_shared::kernel_scratch_wire as signal_wire;
     if let Err(error) = crate::process_wire::validate_signal_delivery_output(out_ptr, out_capacity) {
         return -(error as i32);
     }
@@ -5834,6 +5859,33 @@ pub extern "C" fn kernel_dequeue_signal(
         // The ordinary scratch dequeue may not consume a second signal.
         return -(Errno::EOPNOTSUPP as i32);
     }
+    dequeue_signal_record(table, pid, tid, out_ptr)
+}
+
+/// The in-thread kernel's caught-signal handoff for a memory-group task: the
+/// dequeue [`kernel_dequeue_signal`] performs, which refuses a group task
+/// because its caught signal belongs to its channel's retained completion.
+/// An in-thread call takes one only while that channel is idle
+/// (`ProcessTable::group_channel_idle`), so no completion holds or will
+/// take it: the thread returns to libc from this call, not from the channel.
+/// `out_ptr` must hold `SIGNAL_DELIVERY_BYTES`.
+pub(crate) fn direct_group_dequeue_signal(pid: u32, tid: u32, out_ptr: *mut u8) -> i32 {
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    match table.memory_group_task(pid, tid) {
+        Ok(Some(admission)) if table.group_channel_idle(admission.record()) => {}
+        Ok(Some(_)) => return -(Errno::EBUSY as i32),
+        Ok(None) => return -(Errno::EINVAL as i32),
+        Err(error) => return -(error as i32),
+    }
+    dequeue_signal_record(table, pid, tid, out_ptr)
+}
+
+/// Dequeue one caught signal for task `pid`/`tid` and write its delivery
+/// record to `out_ptr` (`SIGNAL_DELIVERY_BYTES`, validated by the caller).
+/// The caller holds the kernel lock guard.
+fn dequeue_signal_record(table: &mut crate::process_table::ProcessTable, pid: u32, tid: u32, out_ptr: *mut u8) -> i32 {
+    use wasm_posix_shared::kernel_scratch_wire as signal_wire;
     let (proc, locks) = match table.task_and_advisory_locks(pid, tid) {
         Some(pair) => pair, None => return -(Errno::ESRCH as i32),
     };

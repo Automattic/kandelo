@@ -645,7 +645,7 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
           const forkKernel = options.rejectForkLaunchCount ? Object.fromEntries([
             'runMemoryGroupForkLaunch', 'observeMemoryGroupReplicaWorker', 'sealMemoryGroupReplicaWorkerAbsence', 'registerMemoryGroupProcess',
             'processSecureExec', 'getKernelAbiVersion', 'getKernelAbiContractDigest', 'syscallSubmitModules',
-            'shouldLaunchPendingChild',
+            'shouldLaunchPendingChild', 'directAttachmentForGroupedTask',
             'waitForMemoryGroupReplicaQuiescence', 'deactivateMemoryGroupProcess', 'releaseMemoryGroupWorkerReferences',
           ].map(name => [name, (...args: any[]) => {
             const stage = options.rejectForkStage;
@@ -873,8 +873,9 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
             }, onDiagnostic: error => diagnostics.push(String(error)) });
           init = { type: "centralized_init", pid, programBytes, channelOffset: layout.channelOffset,
             syscallSubmit: kernel.syscallSubmitModules(),
-            // In-thread kernel experiments: a direct-entry kernel gives the
-            // ordinary process its own kernel instance; others get none.
+            // A direct-entry kernel gives the ordinary process its own kernel
+            // instance here; a grouped one gets its attachment with its launch,
+            // once its registration names the group memory (deliverLaunch).
             direct: grouped || ordinaryMemory === undefined
               ? undefined
               : kernel.directAttachment(pid, pid, ordinaryMemory),
@@ -937,7 +938,8 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
             waitReady: () => readiness,
             deliverLaunch: () => {
               if (!launch) throw Error('Root fixture lost kernel publication');
-              native.postMessage(createGroupedWorkerLaunch(init, launch.envelope));
+              native.postMessage(createGroupedWorkerLaunch(
+                { ...init, direct: kernel.directAttachmentForGroupedTask(pid, pid) }, launch.envelope));
             },
             sealAbsence: () => kernel.sealMemoryGroupReplicaWorkerAbsence(rootHandle!, worker),
             retireImage: async () => { status(await retryKernelEntryResult(() => kernel.retireMemoryGroupImage(rootHandle!)), 'retire fixture root'); },
@@ -995,7 +997,7 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
       }
       retirement = { before, after: await memoryEvidence(), statuses };
     }
-    result = { grouped, stdout, stderr, kernelExit, processExit, quiescent, processReady, diagnostics, trace, execPreparations, execReturns, execHandoffs, execHandoffResults, execTermination, execReplacementPublications, processWorkerConstructionAttempts, execLedger, memory: await memoryEvidence(),
+    result = { grouped, stdout, stderr, kernelExit, processExit, quiescent, processReady, diagnostics, trace, directSyscallCounts: kernelForDiagnostics!.directSyscallCounts(), execPreparations, execReturns, execHandoffs, execHandoffResults, execTermination, execReplacementPublications, processWorkerConstructionAttempts, execLedger, memory: await memoryEvidence(),
       retirement, threadRetirementMemory, rolledBackForks, injectedForkRefusals, forkWorkerConstructionAttempts, lifecycleEvidence, parkedCalls, failedThreadLaunches, failedThreadWorkers, threadConstructionAttempts,
       threads: [...threads].map(([tid, thread]) => ({ pid: thread.pid, tid, exited: threadExits.has(tid), logicalExited: logicalThreadExits.has(tid), stoppedWithProcess: stoppedWithProcess.has(tid), quiescent: thread.quiescent, joined: nativeJoined(thread), retired: retiredThreads.has(tid) })),
       children: [...children].map(([pid, child]) => ({ pid, ...childStates.get(pid), quiescent: child.quiescent, joined: nativeJoined(child) })) };

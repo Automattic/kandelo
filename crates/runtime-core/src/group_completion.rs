@@ -136,6 +136,16 @@ impl ProcessTable {
         }
         Ok(binding)
     }
+    /// Whether task `receipt`'s grouped channel is idle: bound, attached,
+    /// with no captured call and no caught signal held for its completion.
+    /// The in-thread kernel runs a group task's call only then, so taking a
+    /// caught signal itself cannot consume one the channel's completion owns
+    /// (`prepare_group_completion_signal`).
+    pub fn group_channel_idle(&self, receipt: ReceiptRecord) -> bool {
+        self.completion_binding(receipt).is_ok_and(|binding| {
+            !binding.detached && binding.call.is_none() && binding.signal.is_none()
+        })
+    }
     fn set_completion_binding(&mut self, binding: Binding) {
         *self
             .group_completions()

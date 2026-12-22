@@ -14,9 +14,14 @@
  */
 import {
   CH_STATUS,
+  CH_SYSCALL,
+  CHANNEL_STATUS_IDLE,
   CHANNEL_STATUS_PENDING,
   CHANNEL_STATUS_TEARDOWN,
+  DIRECT_DONE,
+  DIRECT_EXITED,
   DIRECT_FALLBACK,
+  DIRECT_OFFERED_SYSCALLS,
   SYSCALL_SUBMIT_EXPORT_CHANNEL_BOUNDED,
   SYSCALL_SUBMIT_EXPORT_CHANNEL_UNBOUNDED,
   SYSCALL_SUBMIT_EXPORT_DIRECT_BOUNDED,
@@ -35,6 +40,7 @@ import {
 import {
   createHeapSafepointImport,
   engineHoldsHeapAccessWhileWaiting,
+  HEAP_SAFEPOINT_INTERVAL_NS,
 } from "./heap-safepoint";
 import { GroupProcessAddressSpace } from "./process-address-space";
 import type { ProcessMemorySource } from "./process-memory-views";
@@ -138,7 +144,7 @@ function syscallSubmitFunction(options: SyscallSubmitOptions): WebAssembly.Impor
     if (typeof options.groupedWait32 !== "function") {
       throw new Error("grouped syscall submit requires its replica-bound translated wait");
     }
-    return groupedSubmit(memory, options.groupedWait32);
+    return groupedSubmit(memory, options.groupedWait32, options.direct);
   }
   if (options.modules === undefined) {
     // WHY: every kernel carries both modules and every kernel worker sends
@@ -175,16 +181,57 @@ function syscallSubmitFunction(options: SyscallSubmitOptions): WebAssembly.Impor
   return submit;
 }
 
+/**
+ * The in-thread call ended this process (a default signal action). The
+ * kernel Worker runs its group exit, and this thread must not run program
+ * code again: wait on the idle channel, through the replica's translated
+ * wait (which honors pause and stop), until the host retires it, then leave
+ * Wasm, as the submit module's park does.
+ */
+function parkGroupedExited(wait32: GroupedWorkerWait32, status: number): never {
+  // [RUNTIME-WORKAROUND: JSC-BLOCKED-WAIT-GC-STARVATION] Bounded waits with
+  // a heap safepoint between them, as waitForGroupedChannelCompletion does.
+  let bound = HEAP_SAFEPOINT_INTERVAL_NS;
+  let heapSafepoint: (() => bigint) | undefined;
+  for (;;) {
+    const result = wait32(status, CHANNEL_STATUS_IDLE, bound);
+    if (result === 1) return trapProcessWorker();
+    if (result === 2) bound = (heapSafepoint ??= createHeapSafepointImport())();
+    // A spurious wake keeps the thread parked.
+  }
+}
+
 /** Version 1 defines no flags. */
 function invalid(flags: number, reserved: number): boolean {
   return flags !== 0 || reserved !== 0;
 }
 
-/** A grouped address space: channel offsets are virtual bytes. */
-function groupedSubmit(space: GroupProcessAddressSpace, wait32: GroupedWorkerWait32): SubmitFunction {
+/** The syscalls the in-thread kernel may run; the others skip its entry. */
+const DIRECT_OFFERED = new Set<number>(DIRECT_OFFERED_SYSCALLS);
+
+/**
+ * A grouped address space: channel offsets are virtual bytes.
+ *
+ * With an in-thread kernel (`direct`), an offered syscall first runs there,
+ * before the request is published: the kernel reads and answers it through
+ * this Worker's translated copies, so nothing reaches the kernel Worker.
+ * DIRECT_FALLBACK means it did not run and had no side effect; the request
+ * then takes the channel. Like the submit module (crates/syscall-submit),
+ * this is only transport; the kernel decides each call's eligibility.
+ */
+function groupedSubmit(
+  space: GroupProcessAddressSpace,
+  wait32: GroupedWorkerWait32,
+  direct: ((channel: bigint) => number) | undefined,
+): SubmitFunction {
   return (channel, flags, reserved) => {
     if (invalid(flags, reserved)) return SYSCALL_SUBMIT_INVALID_ARGUMENT;
     const status = Number(channel) + CH_STATUS;
+    if (direct !== undefined && DIRECT_OFFERED.has(space.atomicLoadI32(Number(channel) + CH_SYSCALL))) {
+      const result = direct(BigInt(channel));
+      if (result === DIRECT_DONE) return 0;
+      if (result === DIRECT_EXITED) parkGroupedExited(wait32, status);
+    }
     space.atomicStoreI32(status, CHANNEL_STATUS_PENDING);
     space.notifyKernelObserverI32(status, 1);
     waitForGroupedChannelCompletion(wait32, status);
