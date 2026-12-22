@@ -62,6 +62,7 @@ import {
   KGPU_SUBMISSION_SUBMIT,
 } from "../generated/abi.ts";
 import { VblankClock, vblankFrameScheduler, type VblankFrameScope } from "../dri/vblank-clock.ts";
+import { workerEventLoopTurns } from "../worker-event-loop-turns.ts";
 import { EFAULT, EINVAL, ENOMEM, decodeDrawState, type KgpuBackend } from "./backend.ts";
 import { createNullBackend } from "./null-backend.ts";
 
@@ -225,6 +226,7 @@ export async function startGpuWorker(message: unknown, report: (report: GpuWorke
     if (lostBeforeStart || backend.isLost()) throw new Error(RENDERER_LOST);
     // Specs only (slice 7 J8): capture from the worker's first record.
     if (init.capture) shell.startCapture(init.capture.channel);
+    workerEventLoopTurns().noteMessagesFrom(init.port);
     init.port.onmessage = (event: MessageEvent) => shell.message(event.data);
     report({ type: GPU_WORKER_READY });
     // Records forwarded before the worker was listening are already queued.
@@ -1328,6 +1330,9 @@ const scope = globalThis as unknown as {
   addEventListener?: (type: string, listener: (event: MessageEvent) => void, options?: { once?: boolean }) => void;
 };
 if (scope.WorkerGlobalScope !== undefined && typeof scope.addEventListener === "function") {
+  // [RUNTIME-WORKAROUND: WEBKIT-WORKER-OVERDUE-TIMER-STALL] This Worker is idle
+  // while nothing draws, and drawing again can take it several messages.
+  workerEventLoopTurns();
   scope.addEventListener("message", (event) => {
     if ((event.data as { type?: unknown } | null)?.type === GPU_REPLAY_INIT) void startGpuReplay(event.data as GpuReplayInit);
     else void startGpuWorker(event.data, (report) => scope.postMessage!(report));

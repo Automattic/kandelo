@@ -721,6 +721,7 @@ host/test/wordpress-first-boot-secrets.test.ts	prepared-product
 host/test/wordpress-source-layout.test.ts	prepared-product
 host/test/worker-adapter.test.ts	source-only
 host/test/worker-entry.test.ts	prepared-product
+host/test/worker-event-loop-turns.test.ts	source-only
 host/test/worker-exit-trap.test.ts	source-only
 host/test/worker-kernel-import-contract.test.ts	source-only
 host/test/worker-quiescence.test.ts	source-only

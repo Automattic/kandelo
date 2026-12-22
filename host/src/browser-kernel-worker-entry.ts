@@ -24,8 +24,15 @@ import { formatErrorSummary, formatHostErrorDiagnostic } from "./host-diagnostic
 import { BrowserProcessMemoryFactory } from "./browser-process-memory-factory";
 import { isJavaScriptCoreUserAgent, runtimeMemoryProfileSignals } from "./runtime-memory-profile";
 import { installBrowserSetImmediatePolyfill } from "./browser-immediate-polyfill";
+import { workerEventLoopTurns } from "./worker-event-loop-turns";
 
 installBrowserSetImmediatePolyfill();
+// [RUNTIME-WORKAROUND: WEBKIT-WORKER-OVERDUE-TIMER-STALL] A machine with no
+// process has no other timer here, and its next launch takes this Worker
+// several messages. While a process exists, the 10 ms timer of
+// WaitAsyncDeliveryBound already keeps this Worker awake, and these turns add
+// next to nothing to it.
+workerEventLoopTurns();
 
 import {
   CAPTURED_STDIO,
@@ -1084,6 +1091,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   // Process and pthread Workers belong to the Worker supervisor, the
   // kernel Worker's sibling (host/src/worker-supervisor.ts).
   const supervisorPort = msg.supervisorPort;
+  workerEventLoopTurns().noteMessagesFrom(supervisorPort);
   workerAdapter = new SupervisedWorkerAdapter({
     postMessage: (message, transfer) => supervisorPort.postMessage(message, transfer ?? []),
     onMessage: (handler) => { supervisorPort.onmessage = (event: MessageEvent) => handler(event.data); },
