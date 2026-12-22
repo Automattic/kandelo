@@ -9,6 +9,7 @@ import {
 } from "./fork-activation-registry";
 import {
   FORK_RESUME_FRAME_COMMIT,
+  FORK_RESUME_CONTINUATION_SITES,
   FORK_RESUME_IN_PLACE,
   FORK_RESUME_FRAME_RESERVE,
   FORK_RESUME_MODULE,
@@ -339,6 +340,7 @@ export class ForkProcessContinuationCoordinator {
     activationId: number,
     onReservationAbort?: (errno: number) => void,
     resumeInPlace?: () => void,
+    continuationSites?: (sites: number, count: number) => number,
   ): WebAssembly.Imports {
     const { reserve, commit } = this.frameStorage(activationId, onReservationAbort);
     return {
@@ -346,6 +348,7 @@ export class ForkProcessContinuationCoordinator {
         [FORK_RESUME_FRAME_RESERVE]: reserve,
         [FORK_RESUME_FRAME_COMMIT]: commit,
         ...(resumeInPlace ? { [FORK_RESUME_IN_PLACE]: resumeInPlace } : {}),
+        ...(continuationSites ? { [FORK_RESUME_CONTINUATION_SITES]: continuationSites } : {}),
       },
     };
   }

@@ -184,6 +184,7 @@ import {
   forkResumeLargestPayload,
   forkResumeProgramKey,
   prepareOnDemandResume,
+  resolveContinuationSites,
   resumeOnDemand,
 } from "./fork-on-demand-resume";
 import {
@@ -4985,6 +4986,14 @@ export async function centralizedWorkerMain(
               processContinuation.beginCaptureAbort(errno);
             },
             mainResumeInPlace(() => processInstance),
+            (sites, count) => resolveContinuationSites({
+              label: `pid=${pid}: continuation resume`,
+              code: onDemandResumeCode,
+              program: resumePrograms.get(0),
+              memory,
+              sites,
+              count,
+            }),
           ),
           ...submitImports,
         },
@@ -7105,6 +7114,14 @@ export async function centralizedThreadWorkerMain(
             threadCoordinator.beginCaptureAbort(errno);
           },
           threadResumeInPlace(() => threadInstance),
+          (sites, count) => resolveContinuationSites({
+            label: `pid=${pid} tid=${tid}: continuation resume`,
+            code: threadResumeCode,
+            program: threadResumePrograms.get(0),
+            memory,
+            sites,
+            count,
+          }),
         ),
         ...threadSubmitImports,
       },

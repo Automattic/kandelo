@@ -244,6 +244,10 @@ const SDK_PROVIDER: &[(&str, &[wasmparser::ValType], &[wasmparser::ValType])] = 
         ("unwind_end", &[], &[]),
         ("rewind_begin", &[I32], &[]),
         ("rewind_end", &[], &[]),
+        ("resume_sites", &[], &[I32]),
+        ("resolve_sites", &[I32, I32], &[I32]),
+        ("sites_map", &[], &[I32]),
+        ("set_sites_map", &[I32], &[]),
     ]
 };
 
@@ -283,6 +287,13 @@ pub struct CombinedSource {
     pub codecs: [(u32, u32); 4],
     /// unwind_begin, unwind_end, rewind_begin, rewind_end placeholders.
     pub aliases: [u32; 4],
+    /// On-demand resume: the provider function that finds or requests the
+    /// resume code of the active continuation's saved frames, and the three
+    /// placeholders it calls. Replay output never reaches them.
+    pub resume_sites: u32,
+    pub resolve_sites: u32,
+    pub sites_map: u32,
+    pub set_sites_map: u32,
     /// `__stack_base`, when the program checks its shadow stack.
     pub stack_base: Option<u32>,
     /// Provider callbacks run outside a local capture: their call edges do
@@ -343,6 +354,10 @@ impl CombinedSource {
                 f("rewind_begin")?,
                 f("rewind_end")?,
             ],
+            resume_sites: f("resume_sites")?,
+            resolve_sites: f("resolve_sites")?,
+            sites_map: f("sites_map")?,
+            set_sites_map: f("set_sites_map")?,
             stack_base: global_export(scan, "__stack_base")?,
             boundaries,
         }))
@@ -802,7 +817,17 @@ pub const LOCAL_REWIND_END: u32 = 10;
 pub const MUX_TRANSPORT: u32 = 11;
 /// encode/decode for funcref, externref, exnref, anyref
 pub const MUX_CODECS: u32 = 20;
-pub const HELPERS: u32 = 28;
+/// On demand: call a site table slot under the local capture's stop point.
+pub const RUN_SITE: u32 = 28;
+/// On demand: read and write the address of this instance's site map.
+pub const SITES_MAP: u32 = 29;
+pub const SET_SITES_MAP: u32 = 30;
+pub const HELPERS: u32 = 31;
+
+/// How many helpers the runtime declares, controls included.
+pub(super) fn helpers(on_demand: bool) -> u32 {
+    if on_demand { HELPERS } else { RUN_SITE }
+}
 
 /// Inputs resolved by the pipeline before the runtime is planned.
 #[derive(Clone, Debug)]
@@ -824,26 +849,76 @@ pub struct CombinedIndices {
     pub local_unwind_end: u32,
     /// `__stack_base`, when the program checks its shadow stack.
     pub stack_base: Option<u32>,
+    /// On-demand output: how a suspended continuation resumes. Its
+    /// `local_resume_table` is then the site table, which holds one
+    /// generated function per saved call site instead of a resume thunk
+    /// per activation.
+    pub on_demand: Option<OnDemandIndices>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct OnDemandIndices {
+    /// The node of the next frame to resume, which generated code advances.
+    pub cursor_global: u32,
+    /// The address of the provider's map from site to site table slot. Zero in
+    /// a new instance, whose site table is empty.
+    ///
+    /// WHY a global, which no capture saves: the map describes this instance's
+    /// table, and a vfork child is another instance in the same memory.
+    pub sites_map_global: u32,
+    /// The provider function returning the outermost saved node, with every
+    /// saved frame's site table slot filled in.
+    pub resume_sites: u32,
+    pub suspend: u32,
+    pub run: u32,
+    /// `() -> i32`, the type of the frame below the dispatcher.
+    pub run_type: u32,
+    pub load_i32: u32,
+}
+
+/// A provider placeholder, and the function its body forwards to.
+#[derive(Clone, Copy, Debug)]
+pub struct Alias {
+    source: u32,
+    target: u32,
+    params: u32,
+}
+
+impl Alias {
+    pub(super) fn control(source: u32, target: u32, params: u32) -> Self {
+        Self { source, target, params }
+    }
+}
+
+/// What the module declares for continuations.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Entities {
+    pub kind: u32,
+    pub table: u32,
+    pub cursor: Option<u32>,
+    pub sites_map: Option<u32>,
 }
 
 /// Final indices for both transports, selected by `kind_global`.
 #[derive(Clone, Debug)]
 pub struct CombinedRuntime {
     pub indices: CombinedIndices,
-    pub(super) fork: [u32; 9],
+    /// Absent entries are the replay imports of on-demand output.
+    pub(super) fork: [Option<u32>; 9],
     pub(super) local: [u32; 9],
     pub(super) fork_codecs: [u32; 8],
     pub(super) local_codecs: [u32; 8],
+    pub(super) unwind_tag: u32,
     pub(super) stack_pointer: u32,
     pub(super) memory: u32,
-    pub(super) helper_base: u32,
-    pub(super) aliases: [u32; 4],
+    pub(super) aliases: Vec<Alias>,
 }
 
 impl CombinedRuntime {
     pub(super) fn plan_types(
         add_type: &mut dyn FnMut(&[ValType], &[ValType]) -> Result<u32>,
         pointer: ValType,
+        on_demand: bool,
     ) -> Result<Vec<u32>> {
         let pp = add_type(&[pointer], &[pointer])?;
         let pv = add_type(&[pointer], &[])?;
@@ -856,49 +931,64 @@ impl CombinedRuntime {
             functions.push(add_type(&[ValType::Ref(ty)], &[ValType::I32])?);
             functions.push(add_type(&[ValType::I32], &[ValType::Ref(ty)])?);
         }
-        debug_assert_eq!(functions.len() as u32, HELPERS - 7);
+        if on_demand {
+            functions.push(ii);
+            functions.push(add_type(&[], &[ValType::I32])?);
+            functions.push(add_type(&[ValType::I32], &[])?);
+        }
+        debug_assert_eq!(functions.len() as u32, helpers(on_demand) - 7);
         Ok(functions)
     }
 
-    /// The capture-kind global and the local resume table.
+    /// The capture-kind global and the local resume table of
+    /// `resume_slots`, or on demand (`None`) the site table and its state.
     pub(super) fn declare(
         module: &mut ModuleDeclarationBuilder<'_, '_>,
-        resume_slots: u32,
-    ) -> Result<(u32, u32)> {
-        let kind = module.global(
-            GlobalType {
-                val_type: ValType::I32,
-                mutable: true,
-                shared: false,
-            },
-            ConstExpr::i32_const(KIND_FORK),
-        )?;
-        let slots = u64::from(resume_slots);
+        resume_slots: Option<u32>,
+    ) -> Result<Entities> {
+        let mut global = || {
+            module.global(
+                GlobalType {
+                    val_type: ValType::I32,
+                    mutable: true,
+                    shared: false,
+                },
+                ConstExpr::i32_const(0),
+            )
+        };
+        const { assert!(KIND_FORK == 0) };
+        let kind = global()?;
+        let on_demand = resume_slots.is_none();
+        let cursor = on_demand.then(&mut global).transpose()?;
+        let sites_map = on_demand.then(&mut global).transpose()?;
+        // Slot zero of the site table belongs to generated code that
+        // resumes a dispatcher frame; the host appends the others.
         let table = module.table(
             TableType {
                 element_type: RefType::FUNCREF,
-                minimum: slots,
-                maximum: Some(slots),
+                minimum: u64::from(resume_slots.unwrap_or(1)),
+                maximum: resume_slots.map(u64::from),
                 table64: false,
                 shared: false,
             },
             None,
         )?;
-        Ok((kind, table))
+        if on_demand {
+            module.export(
+                wasm_posix_program_abi::program_extensions::fork_resume_v1::CONTINUATION_SITES_TABLE,
+                wasm_encoder::ExportKind::Table,
+                table,
+            )?;
+        }
+        Ok(Entities { kind, table, cursor, sites_map })
     }
 
-    /// The local control a provider placeholder stands for, and its arity.
+    /// The function a provider placeholder stands for, and its arity.
     pub fn alias(&self, function: u32) -> Option<(u32, u32)> {
-        let controls = [
-            (LOCAL_UNWIND_BEGIN, 1),
-            (LOCAL_UNWIND_END, 0),
-            (LOCAL_REWIND_BEGIN, 1),
-            (LOCAL_REWIND_END, 0),
-        ];
         self.aliases
             .iter()
-            .position(|&alias| alias == function)
-            .map(|i| (self.helper_base + controls[i].0, controls[i].1))
+            .find(|alias| alias.source == function)
+            .map(|alias| (alias.target, alias.params))
     }
 
     /// A placeholder body that forwards its parameters to `target`.
@@ -918,6 +1008,51 @@ impl CombinedRuntime {
         let kind = self.indices.kind_global;
         let mut f;
         match ordinal {
+            RUN_SITE => {
+                f = Function::new([(1, ValType::EXNREF)]);
+                let on_demand = self.indices.on_demand.expect("on-demand helper");
+                f.instruction(&Block(BlockType::Result(ValType::EXNREF)));
+                f.instruction(&TryTable(
+                    BlockType::Empty,
+                    std::borrow::Cow::Owned(vec![Handler::OneRef {
+                        tag: self.unwind_tag,
+                        label: 0,
+                    }]),
+                ));
+                f.instruction(&LocalGet(0));
+                f.instruction(&CallIndirect {
+                    type_index: on_demand.run_type,
+                    table_index: self.indices.local_resume_table,
+                });
+                f.instruction(&Return);
+                f.instruction(&End);
+                f.instruction(&Unreachable);
+                f.instruction(&End);
+                end_local_capture(&self.indices, 1, &mut f);
+            }
+            SITES_MAP | SET_SITES_MAP => {
+                f = Function::new([]);
+                let map = self.indices.on_demand.expect("on-demand helper").sites_map_global;
+                if ordinal == SITES_MAP {
+                    f.instruction(&GlobalGet(map));
+                } else {
+                    f.instruction(&LocalGet(0));
+                    f.instruction(&GlobalSet(map));
+                }
+            }
+            LOCAL_REWIND_BEGIN if self.indices.on_demand.is_some() => {
+                // Generated code restores the frames, so nothing rewinds:
+                // only the stack pointer moves, to where the provider can
+                // run below the saved frames.
+                f = Function::new([]);
+                f.instruction(&LocalGet(0));
+                f.instruction(&I32Load(wasm_encoder::MemArg {
+                    offset: 8,
+                    align: 2,
+                    memory_index: self.memory,
+                }));
+                f.instruction(&GlobalSet(self.stack_pointer));
+            }
             LOCAL_UNWIND_BEGIN | LOCAL_REWIND_BEGIN => {
                 f = Function::new([]);
                 let unwind = ordinal == LOCAL_UNWIND_BEGIN;
@@ -997,7 +1132,7 @@ impl CombinedRuntime {
                     1,
                     Some(result),
                     self.local_codecs[i],
-                    self.fork_codecs[i],
+                    Some(self.fork_codecs[i]),
                 );
             }
             _ => unreachable!("unknown combined runtime helper"),
@@ -1013,22 +1148,26 @@ fn mux(
     params: u32,
     result: Option<ValType>,
     local: u32,
-    fork: u32,
+    fork: Option<u32>,
 ) -> Function {
     use Instruction::*;
     let mut f = Function::new([(1, ValType::I32)]);
     f.instruction(&GlobalGet(kind));
     f.instruction(&If(result.map_or(BlockType::Empty, BlockType::Result)));
-    for target in [local, fork] {
+    let arguments = |f: &mut Function| {
         for i in 0..params {
             f.instruction(&LocalGet(i));
         }
-        if target == local {
-            call_normal(&mut f, state, params, target);
-            f.instruction(&Else);
-        } else {
-            f.instruction(&Call(target));
-        }
+    };
+    arguments(&mut f);
+    call_normal(&mut f, state, params, local);
+    f.instruction(&Else);
+    if let Some(fork) = fork {
+        arguments(&mut f);
+        f.instruction(&Call(fork));
+    } else {
+        // On-demand output imports no frame reader, and nothing calls one.
+        f.instruction(&Unreachable);
     }
     f.instruction(&End);
     f
@@ -1097,6 +1236,23 @@ pub fn emit_enter_transport(
     use Instruction::*;
     let combined = runtime.combined.expect("combined runtime");
     let exception = slot_local + 1;
+    if let Some(on_demand) = combined.on_demand {
+        output.instruction(&LocalGet(3)); // resume
+        output.instruction(&If(BlockType::Empty));
+        output.instruction(&LocalGet(0)); // record
+        output.instruction(&Call(combined.local_rewind_begin));
+        output.instruction(&Call(on_demand.resume_sites));
+        output.instruction(&GlobalSet(on_demand.cursor_global));
+        // Restoring a frame reads its references from the provider.
+        output.instruction(&I32Const(KIND_LOCAL));
+        output.instruction(&GlobalSet(combined.kind_global));
+        output.instruction(&GlobalGet(on_demand.cursor_global));
+        const { assert!(wasm_posix_program_abi::abi::WPK_FORK_RESUME_NODE_SLOT_OFFSET == 0) };
+        output.instruction(&Call(on_demand.load_i32));
+        output.instruction(&Call(on_demand.run));
+        output.instruction(&Return);
+        output.instruction(&End);
+    }
     // Labels: 0 caught(exnref) / 1 done(i32)
     output.instruction(&Block(BlockType::Result(ValType::EXNREF)));
     output.instruction(&Block(BlockType::Result(ValType::I32)));
@@ -1107,34 +1263,36 @@ pub fn emit_enter_transport(
             label: 1,
         }]),
     ));
-    output.instruction(&LocalGet(3)); // resume
-    output.instruction(&If(BlockType::Empty));
-    // WHY: only a fresh resume starts a local replay. While a fork, abort or
-    // sink replay rewinds through this transport, `resume` still holds the
-    // value of the enter that was running when the process forked.
-    output.instruction(&GlobalGet(runtime.state_global));
-    output.instruction(&I32Eqz);
-    output.instruction(&If(BlockType::Empty));
-    output.instruction(&LocalGet(0)); // record
-    output.instruction(&Call(combined.local_rewind_begin));
-    output.instruction(&End);
-    output.instruction(&End);
-    output.instruction(&GlobalGet(runtime.state_global));
-    output.instruction(&I32Const(crate::runtime::STATE_REWINDING));
-    output.instruction(&I32GeU);
-    output.instruction(&If(BlockType::Empty));
-    output.instruction(&I32Const(helper_signature as i32));
-    output.instruction(&Call(
-        runtime
-            .resume_peek
-            .expect("combined continuations always plan the replay peek"),
-    ));
-    output.instruction(&LocalTee(slot_local));
-    output.instruction(&If(BlockType::Empty));
-    emit_resume_call(runtime, resume_signature, slot_local, output);
-    output.instruction(&Br(3)); // out of if/if/try_table to `done`
-    output.instruction(&End);
-    output.instruction(&End);
+    if combined.on_demand.is_none() {
+        output.instruction(&LocalGet(3)); // resume
+        output.instruction(&If(BlockType::Empty));
+        // WHY: only a fresh resume starts a local replay. While a fork, abort or
+        // sink replay rewinds through this transport, `resume` still holds the
+        // value of the enter that was running when the process forked.
+        output.instruction(&GlobalGet(runtime.state_global));
+        output.instruction(&I32Eqz);
+        output.instruction(&If(BlockType::Empty));
+        output.instruction(&LocalGet(0)); // record
+        output.instruction(&Call(combined.local_rewind_begin));
+        output.instruction(&End);
+        output.instruction(&End);
+        output.instruction(&GlobalGet(runtime.state_global));
+        output.instruction(&I32Const(crate::runtime::STATE_REWINDING));
+        output.instruction(&I32GeU);
+        output.instruction(&If(BlockType::Empty));
+        output.instruction(&I32Const(helper_signature as i32));
+        output.instruction(&Call(
+            runtime
+                .resume_peek
+                .expect("combined continuations always plan the replay peek"),
+        ));
+        output.instruction(&LocalTee(slot_local));
+        output.instruction(&If(BlockType::Empty));
+        emit_resume_call(runtime, resume_signature, slot_local, output);
+        output.instruction(&Br(3)); // out of if/if/try_table to `done`
+        output.instruction(&End);
+        output.instruction(&End);
+    }
     for argument in 0..4 {
         output.instruction(&LocalGet(argument));
     }
@@ -1149,6 +1307,14 @@ pub fn emit_enter_transport(
     output.instruction(&End); // done
     output.instruction(&Return);
     output.instruction(&End); // caught
+    end_local_capture(&combined, exception, output);
+    output.instruction(&End);
+}
+
+/// With the caught unwind on the operand stack: a local capture stops here
+/// and the function returns 1, and a fork capture continues.
+fn end_local_capture(combined: &CombinedIndices, exception: u32, output: &mut Function) {
+    use Instruction::*;
     output.instruction(&LocalSet(exception));
     output.instruction(&GlobalGet(combined.kind_global));
     output.instruction(&If(BlockType::Empty));
@@ -1167,5 +1333,4 @@ pub fn emit_enter_transport(
     }
     output.instruction(&LocalGet(exception));
     output.instruction(&ThrowRef);
-    output.instruction(&End);
 }

@@ -738,14 +738,19 @@ pub mod abi {
 
     /// Where generated resume code re-enters each on-demand activation.
     ///
-    /// Header: magic `KFRM`, version u16 LE and flags u16 LE (zero). Every
+    /// Header: magic `KFRM`, version u16 LE and flags u16 LE
+    /// (`WPK_FORK_RESUME_MAP_FLAG_CONTINUATIONS` or zero). Every
     /// integer after the header is an unsigned LEB128 u32. Then the function indices
     /// of the program's three memory accessors, in this order: load i32
     /// `(address i32) -> i32`, load i64 `(address i32) -> i64` and copy
     /// `(destination i32, source i32, length i32)`. Generated code
     /// reaches program memory only through them and the bodies it copies, so
     /// a later rewrite of the program's memory accesses (shared-memory
-    /// translation) applies to resume as well. Then the count of functions
+    /// translation) applies to resume as well. With
+    /// `WPK_FORK_RESUME_MAP_FLAG_CONTINUATIONS`, the indices of what
+    /// guest-local continuations resume through follow: the enter transport,
+    /// the site runner and the suspend function, the site table and the
+    /// cursor global. Then the count of functions
     /// generated code may call and their indices in increasing order, each
     /// as its gap from the previous index plus one (from zero for the
     /// first); `WPK_FORK_RESUME_FUNCTIONS_EXPORT` holds them in that order.
@@ -777,6 +782,8 @@ pub mod abi {
     pub const WPK_FORK_RESUME_MAP_MAGIC: [u8; 4] = *b"KFRM";
     pub const WPK_FORK_RESUME_MAP_VERSION: u16 = 6;
     pub const WPK_FORK_RESUME_MAP_HEADER_SIZE: usize = 8;
+    /// The program links the SDK's guest-local continuations.
+    pub const WPK_FORK_RESUME_MAP_FLAG_CONTINUATIONS: u16 = 1 << 0;
     /// How many memory accessors follow the resume map's header.
     pub const WPK_FORK_RESUME_MAP_ACCESSORS: usize = 3;
     pub const WPK_FORK_RESUME_SLOT_LOCAL: u8 = 0;
@@ -842,6 +849,16 @@ pub mod abi {
     pub const WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET: u32 = 8;
     pub const WPK_FORK_RESUME_GENERATED_LEAF_IMPORT: &str = "leaf";
     pub const WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT: &str = "resume";
+    /// A module generated for guest-local continuation sites resumes no one
+    /// stack: it holds one function per site, which continues with whatever
+    /// frame the cursor names next. It imports only from program 0 (the
+    /// cursor and the site table are the program's) and this immutable i32
+    /// global of `WPK_FORK_RESUME_GENERATED_RESUME_MODULE`: the site table
+    /// slot its first function goes in. Its element segment fills the slots.
+    pub const WPK_FORK_RESUME_GENERATED_BASE_IMPORT: &str = "base";
+    /// Where a saved continuation frame's node holds the site table slot of
+    /// its function, an i32. The provider fills it in before a resume.
+    pub const WPK_FORK_RESUME_NODE_SLOT_OFFSET: u32 = 0;
 
     /// The resume generator as a Wasm module (`crates/fork-resume`,
     /// `src/module_abi.rs`). The kernel embeds it and the JavaScript hosts
@@ -856,8 +873,9 @@ pub mod abi {
     /// header beside its capabilities and map. Version 4 takes the stack's
     /// programs as a list (`WPK_FORK_RESUME_MODULE_EXPORT_STACK`), which
     /// may name one loaded program twice, and sites name their program by
-    /// its place in that list.
-    pub const WPK_FORK_RESUME_MODULE_VERSION: u32 = 4;
+    /// its place in that list. Version 5 also generates continuation sites
+    /// (`WPK_FORK_RESUME_MODULE_EXPORT_GENERATE_SITES`).
+    pub const WPK_FORK_RESUME_MODULE_VERSION: u32 = 5;
     pub const WPK_FORK_RESUME_MODULE_MEMORY_MODULE: &str = "env";
     pub const WPK_FORK_RESUME_MODULE_MEMORY_NAME: &str = "memory";
     pub const WPK_FORK_RESUME_MODULE_IMPORT_READ: &str = "fr_read";
@@ -869,17 +887,19 @@ pub mod abi {
     pub const WPK_FORK_RESUME_MODULE_EXPORT_STACK: &str = "fr_stack";
     pub const WPK_FORK_RESUME_MODULE_EXPORT_SITES: &str = "fr_sites";
     pub const WPK_FORK_RESUME_MODULE_EXPORT_GENERATE: &str = "fr_generate";
+    pub const WPK_FORK_RESUME_MODULE_EXPORT_GENERATE_SITES: &str = "fr_generate_sites";
     pub const WPK_FORK_RESUME_MODULE_EXPORT_OUTPUT: &str = "fr_output";
     pub const WPK_FORK_RESUME_MODULE_EXPORT_ERROR: &str = "fr_error";
     pub const WPK_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH: &str = "fr_error_length";
     /// Every export with its parameter and result counts; all are i32.
-    pub const WPK_FORK_RESUME_MODULE_EXPORTS: [(&str, usize, usize); 9] = [
+    pub const WPK_FORK_RESUME_MODULE_EXPORTS: [(&str, usize, usize); 10] = [
         (WPK_FORK_RESUME_MODULE_EXPORT_VERSION, 0, 1),
         (WPK_FORK_RESUME_MODULE_EXPORT_SECTIONS, 3, 1),
         (WPK_FORK_RESUME_MODULE_EXPORT_LOAD, 1, 1),
         (WPK_FORK_RESUME_MODULE_EXPORT_STACK, 1, 1),
         (WPK_FORK_RESUME_MODULE_EXPORT_SITES, 1, 1),
         (WPK_FORK_RESUME_MODULE_EXPORT_GENERATE, 1, 1),
+        (WPK_FORK_RESUME_MODULE_EXPORT_GENERATE_SITES, 1, 1),
         (WPK_FORK_RESUME_MODULE_EXPORT_OUTPUT, 0, 1),
         (WPK_FORK_RESUME_MODULE_EXPORT_ERROR, 0, 1),
         (WPK_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH, 0, 1),

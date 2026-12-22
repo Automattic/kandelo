@@ -186,10 +186,20 @@ fn value_type(byte: u8) -> Result<ValType> {
 pub fn encode(functions: &Functions, activations: &[Activation]) -> Result<Vec<u8>> {
     let mut out = abi::WPK_FORK_RESUME_MAP_MAGIC.to_vec();
     out.extend_from_slice(&abi::WPK_FORK_RESUME_MAP_VERSION.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes());
+    let flags = if functions.continuations.is_some() {
+        abi::WPK_FORK_RESUME_MAP_FLAG_CONTINUATIONS
+    } else {
+        0
+    };
+    out.extend_from_slice(&flags.to_le_bytes());
     let mut write = Writer(&mut out);
     for &accessor in &functions.accessors {
         write.u32(accessor);
+    }
+    if let Some(c) = &functions.continuations {
+        for index in [c.enter, c.run, c.suspend, c.sites, c.cursor] {
+            write.u32(index);
+        }
     }
     write.count(functions.callable.len())?;
     let mut next = 0u32;
@@ -349,10 +359,37 @@ pub fn decode(data: &[u8]) -> Result<Vec<Activation>> {
 /// of the map's header: load i32, load i64, copy.
 pub type Accessors = [u32; abi::WPK_FORK_RESUME_MAP_ACCESSORS];
 
+/// What the program's guest-local continuations resume through, by final
+/// index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Continuations {
+    /// The transport of the dispatcher's one call. A fork that saved the
+    /// dispatcher's frame resumes the frame below it through `run`.
+    pub enter: u32,
+    /// `(slot i32) -> i32`: call the function in that site table slot and
+    /// end a local capture that unwinds out of it.
+    pub run: u32,
+    /// `() -> ()`: what the innermost saved frame called. On a resume it
+    /// ends the resume and returns.
+    pub suspend: u32,
+    /// The site table.
+    pub sites: u32,
+    /// The global holding the node of the next frame to resume.
+    pub cursor: u32,
+}
+
+impl Continuations {
+    /// The functions generated code calls by name.
+    pub(crate) fn callable(&self) -> [u32; 2] {
+        [self.run, self.suspend]
+    }
+}
+
 /// The program functions a map names before its entries.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Functions {
     pub accessors: Accessors,
+    pub continuations: Option<Continuations>,
     /// Every function generated code may call, in increasing index order:
     /// the program's `__wpk_fork_resume_functions` table holds them in
     /// this order, so slot `k` holds `callable[k]`.
@@ -388,12 +425,27 @@ pub fn decode_each(
         "resume map version {version} is not {}",
         abi::WPK_FORK_RESUME_MAP_VERSION
     );
-    ensure!(reader.u16()? == 0, "resume map has unknown flags");
+    let flags = reader.u16()?;
+    ensure!(
+        flags & !abi::WPK_FORK_RESUME_MAP_FLAG_CONTINUATIONS == 0,
+        "resume map has unknown flags"
+    );
     debug_assert_eq!(reader.at, abi::WPK_FORK_RESUME_MAP_HEADER_SIZE);
     let mut accessors = [0; abi::WPK_FORK_RESUME_MAP_ACCESSORS];
     for accessor in &mut accessors {
         *accessor = reader.u32()?;
     }
+    let continuations = if flags & abi::WPK_FORK_RESUME_MAP_FLAG_CONTINUATIONS != 0 {
+        Some(Continuations {
+            enter: reader.u32()?,
+            run: reader.u32()?,
+            suspend: reader.u32()?,
+            sites: reader.u32()?,
+            cursor: reader.u32()?,
+        })
+    } else {
+        None
+    };
     let callable_count = reader.count(1)?;
     let mut callable = Vec::with_capacity(callable_count);
     let mut next = 0u32;
@@ -419,6 +471,7 @@ pub fn decode_each(
     ensure!(reader.at == data.len(), "resume map has trailing bytes");
     Ok(Functions {
         accessors,
+        continuations,
         callable,
     })
 }
@@ -588,6 +641,7 @@ mod tests {
     fn functions() -> Functions {
         Functions {
             accessors: [1, 2, 3],
+            continuations: None,
             callable: vec![1, 2, 3, 7],
         }
     }
@@ -684,6 +738,7 @@ mod tests {
         };
         let named = Functions {
             accessors: [200, 201, 202],
+            continuations: None,
             callable: vec![0, 7, 11, 200, 201, 202],
         };
         let data = encode(&named, core::slice::from_ref(&activation)).unwrap();

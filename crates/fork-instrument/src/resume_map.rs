@@ -89,11 +89,13 @@ impl Recorder {
         self,
         module: &[u8],
         accessors: Option<[u32; abi::WPK_FORK_RESUME_MAP_ACCESSORS]>,
+        continuations: Option<map::Continuations>,
     ) -> Result<ResumeMap> {
         ensure!(self.pending.is_none(), "unplaced resume record");
         let base = crate::debug_info::code_offset(module)?;
         let mut map = ResumeMap {
             accessors: accessors.context("on-demand output has no memory accessors")?,
+            continuations,
             entries: self.entries,
         };
         map.translate(|offset| base + offset);
@@ -106,6 +108,8 @@ impl Recorder {
 pub struct ResumeMap {
     /// Final function indices of the memory accessors, in header order.
     pub accessors: [u32; abi::WPK_FORK_RESUME_MAP_ACCESSORS],
+    /// What the program's guest-local continuations resume through.
+    pub continuations: Option<map::Continuations>,
     pub entries: Vec<Entry>,
 }
 
@@ -288,9 +292,11 @@ pub fn attach(
     let activations = resume.activations(artifact.bytes())?;
     let functions = map::Functions {
         accessors: resume.accessors,
+        continuations: resume.continuations,
         callable: fork_resume::callable::callable(
             artifact.bytes(),
             &resume.accessors,
+            resume.continuations.as_ref(),
             &activations,
         )?,
     };

@@ -13,7 +13,7 @@
 //! The kernel builds and embeds this module (`crates/kernel/build/
 //! fork_resume.rs`); the names and limits are
 //! `wasm_posix_program_abi::abi::WPK_FORK_RESUME_MODULE_*`. Interface
-//! version 4, all integers little-endian. It imports:
+//! version 5, all integers little-endian. It imports:
 //!
 //! - `env.memory`: its private memory.
 //! - `env.fr_read(program, offset, length, destination) -> i32`: copy
@@ -44,6 +44,9 @@
 //!   does, by first appearance on the stack and not by load order, so it
 //!   serves any process whose stack has the same programs in the same
 //!   places. On success the module's length; negative on failure.
+//! - `fr_generate_sites(count) -> i32`: the same, but generate one function
+//!   per site for the site table of the stack's one program, whose
+//!   guest-local continuations saved frames there. No site may repeat.
 //! - `fr_output() -> pointer`: the module bytes.
 //! - `fr_error() -> pointer` and `fr_error_length() -> u32`: the last
 //!   failure's message.
@@ -63,7 +66,7 @@ mod module {
         alloc::{GlobalAlloc, Layout},
         cell::UnsafeCell,
     };
-    use fork_resume::{Program, Site, Source, generate};
+    use fork_resume::{Program, Site, Source, generate, generate_sites};
     use wasm_posix_program_abi::abi;
 
     const VERSION: u32 = abi::WPK_FORK_RESUME_MODULE_VERSION;
@@ -225,6 +228,15 @@ mod module {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn fr_generate(count: usize) -> i32 {
+        run(count, false)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn fr_generate_sites(count: usize) -> i32 {
+        run(count, true)
+    }
+
+    fn run(count: usize, linked: bool) -> i32 {
         let loaded = PROGRAMS.get();
         let stack = STACK.get();
         let raw = SITES.get();
@@ -270,7 +282,12 @@ mod module {
                 (program, host)
             })
             .collect();
-        let generated = match generate(&programs, &sites) {
+        let generated = match (linked, programs.as_slice()) {
+            (false, _) => generate(&programs, &sites),
+            (true, &[(program, source)]) => generate_sites(program, source, &sites),
+            (true, _) => return fail(String::from("continuation sites belong to one program")),
+        };
+        let generated = match generated {
             Ok(generated) => generated,
             Err(error) => return fail(format!("{error:#}")),
         };

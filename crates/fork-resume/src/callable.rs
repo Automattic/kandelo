@@ -13,7 +13,7 @@
 //! The instrumenter and the shared-memory translator both compute the list
 //! from the bodies they finally write, so it is exact for the code the
 //! generator will copy.
-use crate::map::{Activation, Accessors};
+use crate::map::{Accessors, Activation, Continuations};
 use alloc::{borrow::Cow, collections::BTreeSet, vec::Vec};
 use anyhow::{Context, Result, ensure};
 use wasm_encoder::reencode::{Reencode, RoundtripReencoder, utils};
@@ -25,10 +25,14 @@ use wasmparser::{ElementKind, ExternalKind, Operator, Parser, Payload, TypeRef};
 pub fn callable(
     module: &[u8],
     accessors: &Accessors,
+    continuations: Option<&Continuations>,
     activations: &[Activation],
 ) -> Result<Vec<u32>> {
     let functions: BTreeSet<u32> = activations.iter().map(|a| a.function).collect();
     let mut called: BTreeSet<u32> = accessors.iter().copied().collect();
+    if let Some(continuations) = continuations {
+        called.extend(continuations.callable());
+    }
     for activation in activations {
         if let Some(references) = &activation.references {
             called.insert(references.vector_get);

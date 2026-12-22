@@ -90,6 +90,8 @@ pub(crate) struct Continuation<'a> {
     pub results: Vec<ValType>,
     /// The results of the in-flight call, which the next frame returns.
     pub call_results: Vec<ValType>,
+    /// The in-flight call is a continuation dispatcher's call to its entry.
+    pub(crate) enters: bool,
 }
 
 /// Build the continuation for `activation` stopped at call ordinal `call`,
@@ -152,6 +154,10 @@ pub(crate) fn continuation<'p, 'a>(
         other => bail!("resume call site is not a call: {other:?}"),
     };
     let callee = program.func_type(callee_type)?.clone();
+    let enters = matches!(
+        (&ops[call_at], &program.named.continuations),
+        (Operator::Call { function_index }, Some(named)) if *function_index == named.enter
+    );
     let callee_operand = usize::from(!matches!(ops[call_at], Operator::Call { .. }));
     let mut regions = BTreeMap::new();
     for &[restore, enter] in &activation.regions {
@@ -372,7 +378,7 @@ pub(crate) fn continuation<'p, 'a>(
             .map_err(|error| anyhow::anyhow!("{error:?}"))?;
     }
     let frame_io = Restore {
-        cursor: imports.cursor(),
+        cursor: imports.cursor()?,
         wide,
         node_payload: program.node_payload_offset()?,
         locals: &locals,
@@ -475,7 +481,7 @@ pub(crate) fn continuation<'p, 'a>(
     }
     // The next frame of this program is the node this one links to. The
     // cursor and depth globals are described in `module`.
-    let (cursor, depth) = (imports.cursor(), imports.depth());
+    let (cursor, depth) = (imports.cursor()?, imports.depth());
     frame_io.address(
         &mut prologue,
         &[Instruction::GlobalGet(cursor)],
@@ -485,11 +491,15 @@ pub(crate) fn continuation<'p, 'a>(
     prologue.extend([
         Instruction::Call(access[usize::from(wide)]),
         Instruction::GlobalSet(cursor),
-        Instruction::GlobalGet(depth),
-        Instruction::I32Const(1),
-        Instruction::I32Add,
-        Instruction::GlobalSet(depth),
     ]);
+    if let Some(depth) = depth {
+        prologue.extend([
+            Instruction::GlobalGet(depth),
+            Instruction::I32Const(1),
+            Instruction::I32Add,
+            Instruction::GlobalSet(depth),
+        ]);
+    }
     prologue.extend(before);
     let mut before = prologue;
 
@@ -539,6 +549,7 @@ pub(crate) fn continuation<'p, 'a>(
         after,
         results: signature.results().to_vec(),
         call_results: callee.results().to_vec(),
+        enters,
     })
 }
 

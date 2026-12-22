@@ -112,8 +112,9 @@ export class ForkResumeService {
     stack: readonly string[],
     sites: readonly ForkResumeGeneratorSite[],
     label: string,
+    continuationSites = false,
   ): Answer {
-    const shape = forkResumeShapeKey(stack, sites);
+    const shape = forkResumeShapeKey(stack, sites, continuationSites);
     const cached = this.#modules.get(shape);
     if (cached !== undefined) {
       this.#modules.delete(shape);
@@ -128,7 +129,7 @@ export class ForkResumeService {
     }
     let module: Uint8Array<ArrayBuffer> | Error;
     try {
-      module = generator.generate(stack, sites, label);
+      module = generator.generate(stack, sites, label, continuationSites);
     } catch (error) {
       module = error instanceof Error ? error : new Error(String(error));
     }
@@ -157,7 +158,7 @@ export class ForkResumeService {
     } else if (message.type === "generate") {
       let module: Answer;
       try {
-        module = this.#module(message.stack, message.sites, message.label);
+        module = this.#module(message.stack, message.sites, message.label, message.continuationSites);
       } catch (error) {
         module = error instanceof Error ? error : new Error(String(error));
       }

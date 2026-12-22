@@ -47,6 +47,10 @@
   (func $dispatch (export "__kandelo_local_continuation_dispatch_v2")
     (param i32 i32 i32 i32 i32 i32) (result i32) unreachable)
   (func $clear (export "__kandelo_local_continuation_clear_reference") (param i32 i32) unreachable)
+  (func $resolve_sites (export "__kandelo_local_continuation_resolve_sites")
+    (param i32 i32) (result i32) unreachable)
+  (func $sites_map (export "__kandelo_local_continuation_sites_map") (result i32) unreachable)
+  (func $set_sites_map (export "__kandelo_local_continuation_set_sites_map") (param i32) unreachable)
 
   (func (export "__kandelo_local_continuation_dispatch_finish") (param $suspended i32)
     local.get $suspended
@@ -97,40 +101,62 @@
     i32.const 2 global.set $phase
     i32.const 0x40000 call $unwind_begin)
 
-  ;; Frame node: caller +0, size +4, payload +16.
+  ;; Frame node: site slot +0, size +4, previous +8, payload +24.
   (func (export "__kandelo_local_continuation_reserve") (param $size i32) (result i32)
     (local $node i32)
     global.get $phase i32.const 2 i32.eq call $require
     global.get $pending i32.eqz call $require
-    local.get $size i32.const 16 i32.add call $allocate local.tee $node
+    local.get $size i32.const 24 i32.add call $allocate local.tee $node
     local.get $size i32.store offset=4
     local.get $node global.set $pending
-    local.get $node i32.const 16 i32.add)
+    local.get $node i32.const 24 i32.add)
 
   (func (export "__kandelo_local_continuation_commit") (param $payload i32)
     (local $node i32)
-    local.get $payload i32.const 16 i32.sub local.tee $node
+    local.get $payload i32.const 24 i32.sub local.tee $node
     global.get $pending i32.eq call $require
-    local.get $node global.get $cursor i32.store
+    local.get $node global.get $cursor i32.store offset=8
     local.get $node global.set $cursor
     i32.const 0 global.set $pending)
 
   (func $peek (export "__kandelo_local_continuation_peek") (param $size i32) (result i32)
     global.get $cursor call $require
     global.get $cursor i32.load offset=4 local.get $size i32.eq call $require
-    global.get $cursor i32.const 16 i32.add)
+    global.get $cursor i32.const 24 i32.add)
 
   (func (export "__kandelo_local_continuation_next") (param $size i32) (result i32)
     (local $payload i32)
     local.get $size call $peek local.set $payload
-    global.get $cursor i32.load global.set $cursor
+    global.get $cursor i32.load offset=8 global.set $cursor
     local.get $payload)
 
   ;; The first payload word is the zero-based activation ordinal.
   (func (export "__kandelo_local_continuation_resume_peek") (param i32) (result i32)
     global.get $cursor i32.eqz
     if (result i32) i32.const 0
-    else global.get $cursor i32.load offset=16 i32.const 1 i32.add end)
+    else global.get $cursor i32.load offset=24 i32.const 1 i32.add end)
+
+  ;; Resolves every frame's site afresh; the SDK provider keeps the slots of
+  ;; the sites this instance has seen. A site is the payload's first two words.
+  (func (export "__kandelo_local_continuation_resume_sites") (result i32)
+    (local $outermost i32) (local $frame i32) (local $count i32) (local $slot i32)
+    global.get $phase i32.const 4 i32.eq call $require
+    call $sites_map call $set_sites_map
+    global.get $cursor local.tee $outermost local.set $frame
+    loop $collect
+      local.get $count i32.const 3 i32.shl local.get $frame i64.load offset=24 i64.store offset=0x40800
+      local.get $count i32.const 1 i32.add local.set $count
+      local.get $frame i32.load offset=8 local.tee $frame br_if $collect
+    end
+    i32.const 0x40800 local.get $count call $resolve_sites local.set $slot
+    local.get $outermost local.set $frame
+    loop $assign
+      local.get $frame local.get $slot i32.store
+      local.get $slot i32.const 1 i32.add local.set $slot
+      local.get $frame i32.load offset=8 local.tee $frame br_if $assign
+    end
+    i32.const 0 global.set $cursor
+    local.get $outermost)
 
   ;; Reference vector: size +0, used +4, then (kind +8, index +12) slots.
   (func (export "__kandelo_local_continuation_vector_begin") (param $size i32) (result i32)

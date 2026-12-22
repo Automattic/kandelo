@@ -84,6 +84,15 @@ impl<'a> NativeActivations<'a> {
     pub fn declarations(&self) -> &FrozenDeclarations {
         &self.declarations
     }
+    /// The transport of the dispatcher's call to `enter`, the final index of
+    /// the SDK provider's `enter_v3`.
+    pub(crate) fn enter_transport(&self, enter: u32) -> Result<u32> {
+        self.support.lookup_transport(
+            ActivationCallTarget::Direct(enter),
+            &[wasm_encoder::ValType::I32; 4],
+            &[wasm_encoder::ValType::I32],
+        )
+    }
     pub fn entry(&self, source_function: u32) -> Option<NativeActivationEntry> {
         self.entries.get(&source_function).copied()
     }

@@ -222,6 +222,18 @@ fn describe_fork_resume_failures(facts: &ArtifactFacts, failures: &mut Vec<Strin
             fork_resume::IN_PLACE_TABLE
         ));
     }
+    // A program with guest-local continuations names the table their resume
+    // code goes in.
+    if facts.import_descriptors.iter().any(|import| {
+        import.module == fork_resume::MODULE && import.name == fork_resume::CONTINUATION_SITES
+    }) && !funcref_table(fork_resume::CONTINUATION_SITES_TABLE, 1)
+    {
+        failures.push(format!(
+            "{} requires one exported 32-bit funcref table {} of at least one slot",
+            fork_resume::CONTINUATION_SITES,
+            fork_resume::CONTINUATION_SITES_TABLE
+        ));
+    }
     if !matches!(facts.memory_pointer_widths.as_slice(), [4] | [8]) {
         failures.push(format!(
             "{} requires one 32- or 64-bit process memory",

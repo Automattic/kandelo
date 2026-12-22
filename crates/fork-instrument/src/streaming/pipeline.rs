@@ -79,12 +79,6 @@ impl<'a> NativePipeline<'a> {
         limits: PipelineLimits,
     ) -> Result<Self> {
         let on_demand = options.on_demand;
-        if on_demand {
-            ensure!(
-                options.combined.is_none(),
-                "on-demand resume does not yet support the SDK's guest-local continuations"
-            );
-        }
         let mut components = planning::plan(&scan, reaching, options, limits)?;
         if on_demand {
             export_resume_entities(&scan, &mut components, limits.metadata_bytes)?;
@@ -118,6 +112,25 @@ impl<'a> NativePipeline<'a> {
     }
     pub(crate) fn take_debug(&mut self) -> Option<crate::debug_info::Recorder> {
         self.debug.take()
+    }
+    /// What generated code resumes the SDK's guest-local continuations
+    /// through, in on-demand output that links them.
+    pub(crate) fn resume_continuations(&self) -> Result<Option<fork_resume::map::Continuations>> {
+        let Some((combined, on_demand)) = self
+            .runtime()
+            .indices()
+            .combined
+            .and_then(|combined| Some((combined, combined.on_demand?)))
+        else {
+            return Ok(None);
+        };
+        Ok(Some(fork_resume::map::Continuations {
+            enter: self.components.activations.enter_transport(combined.enter)?,
+            run: on_demand.run,
+            suspend: on_demand.suspend,
+            sites: combined.local_resume_table,
+            cursor: on_demand.cursor_global,
+        }))
     }
     /// The resume records of an on-demand emission, still Code-relative.
     pub(crate) fn take_resume(&mut self) -> Option<crate::resume_map::Recorder> {

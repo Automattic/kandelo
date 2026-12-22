@@ -8,7 +8,7 @@ use wasm_encoder::{EntityType, reencode::RoundtripReencoder};
 // NativeRuntime's seven public controls occupy the first helper ordinals.
 // Guest-local continuations append their own runtime helpers after them, and
 // on-demand output its memory accessors.
-use super::super::runtime::{CONTROLS, RESUME_ACCESSORS};
+use super::super::runtime::helper_count;
 
 pub(super) fn plan<'a>(
     scan: &Scan<'a>,
@@ -35,13 +35,7 @@ pub(super) fn plan<'a>(
             resume_slots,
         });
     }
-    let controls = if combined_source.is_some() {
-        super::super::combined::HELPERS
-    } else if options.on_demand {
-        CONTROLS + RESUME_ACCESSORS
-    } else {
-        CONTROLS
-    };
+    let controls = helper_count(combined_source.is_some(), options.on_demand);
     if let Some(memory) = options.staging_memory {
         ensure!(
             scan.types.as_ref().memory_count() == 0,
@@ -190,7 +184,8 @@ pub(super) fn plan<'a>(
         limits.activations,
     )?;
     cursor.advance(activations.declarations())?;
-    if let Some(combined) = runtime.indices().combined {
+    // On demand, generated functions fill the site table instead.
+    if let Some(combined) = runtime.indices().combined.filter(|c| c.on_demand.is_none()) {
         // Local resume slots are activation ordinal + 1, as the SDK
         // provider's `resume_peek` reports them from a frame's first word.
         let mut resumes = vec![None; activations.entries().count()];
