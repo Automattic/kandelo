@@ -13,6 +13,9 @@
  * thread holds at most one blocked-retry binding, so a binding the
  * interrupted lock request failed to release would make that read fail
  * with EBUSY instead of waiting.
+ *
+ * WHY C: the test exercises the lock calls as C programs make them,
+ * through musl's fcntl, flock and memfd_create and its syscall glue.
  */
 #define _GNU_SOURCE
 #include <errno.h>
