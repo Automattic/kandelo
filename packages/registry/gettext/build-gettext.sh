@@ -56,7 +56,7 @@ rm -f "$TREE/bin/spit"
 rm -rf "$TREE/include" "$TREE/lib" "$TREE/share/man" "$TREE/share/info" \
     "$TREE/share/doc" "$TREE/share/locale"
 python3 "$REPO_ROOT/scripts/rewrite-guest-tool-paths.py" "$TREE" \
-    --map "$WASM_POSIX_SYSROOT=/usr/lib/kandelo/wasm32posix/sysroot" \
+    --map "$WASM_POSIX_SYSROOT=/usr" \
     "$WORK" "$REPO_ROOT" "$SRC"
 bash "$REPO_ROOT/images/vfs/scripts/create-deterministic-zip.sh" "$TREE" "$WORK/gettext-data.zip"
 

@@ -29,4 +29,4 @@ inputs = [
 repo_url    = "https://github.com/Automattic/kandelo.git"
 commit      = "UNPUBLISHED"
 # Revision 9 stages graphics libraries from the resolved libdrm package.
-revision    = 9
+revision    = 10

@@ -298,6 +298,7 @@ mod discovery {
     /// Kandelo's SDK layout: `kandelo-sdk.zip` mounted at `/usr`.
     const LLVM_DIR: &str = "/usr/lib/llvm/bin";
     const SDK_DIR: &str = "/usr/lib/kandelo/wasm32posix";
+    const GUEST_SYSROOT: &str = "/usr";
 
     pub fn find_llvm_dir() -> Result<String> {
         let dir = env_nonempty("WASM_POSIX_LLVM_DIR").unwrap_or_else(|| LLVM_DIR.into());
@@ -310,8 +311,16 @@ mod discovery {
         ))
     }
 
+    /// WHY `/usr` for wasm32: Kandelo is the system these programs run on,
+    /// so its C library's headers and libraries are in `/usr/include` and
+    /// `/usr/lib`, where a Unix system keeps them and build systems look
+    /// for them (CMake's `find_path()` searches `/usr/include`). wasm64 is
+    /// a second target here, so its sysroot stays in the SDK directory.
     pub fn find_sysroot(arch: WasmArch) -> Result<String> {
-        Ok(env_nonempty("WASM_POSIX_SYSROOT").unwrap_or_else(|| join(SDK_DIR, sysroot_dir(arch))))
+        Ok(env_nonempty("WASM_POSIX_SYSROOT").unwrap_or_else(|| match arch {
+            WasmArch::Wasm32 => GUEST_SYSROOT.into(),
+            WasmArch::Wasm64 => join(SDK_DIR, sysroot_dir(arch)),
+        }))
     }
 
     /// The SDK's autoconf cross-compilation cache, if present.

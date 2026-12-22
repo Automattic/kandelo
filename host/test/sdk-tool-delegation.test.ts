@@ -353,7 +353,7 @@ describe.skipIf(!available)("SDK tool delegation (Node host)", () => {
       const text = readFileSync(join(work.on, "c", name), "utf8");
       expect(text, name).not.toContain(scratch);
     }
-    expect(readFileSync(join(work.on, "c/dep.M"), "utf8")).toContain("/usr/lib/kandelo/wasm32posix/sysroot/include/stdio.h");
+    expect(readFileSync(join(work.on, "c/dep.M"), "utf8")).toContain("/usr/include/stdio.h");
     const off = tree(join(work.off, "c"));
     const on = tree(join(work.on, "c"));
     const differing = [...off.keys()].filter((name) => on.get(name) !== off.get(name));
@@ -480,6 +480,8 @@ describe.skipIf(!available)("SDK tool delegation (Node host)", () => {
         "cc -c hello.c -o x11.o -fnot-an-option x11.out",
         "cc -fdebug-prefix-map=/etc=/x -c hello.c -o x12.o",
         "cc -ffile-prefix-map=c=/x -c hello.c -o x13.o",
+        // /usr/lib is the sysroot's lib, but only its libraries are copied.
+        "cc -I/usr/lib/llvm -c hello.c -o x14.o",
       ];
       for (const command of commands) await delegated!.run(command, { cwd: "/work/c" });
       expect(decisions.map((d) => [d.args.join(" "), d.delegated])).toEqual(

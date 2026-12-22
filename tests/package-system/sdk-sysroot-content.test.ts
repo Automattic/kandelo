@@ -327,11 +327,12 @@ describe("guest SDK sysroot content", () => {
       output,
     ]);
     expect(listing.status, listing.stderr).toBe(0);
-    const prefix = "lib/kandelo/wasm32posix/sysroot/";
+    // The archive is mounted at /usr, whose include and lib are the
+    // sysroot; lib also holds the toolchain and the SDK's glue.
     const sysrootMembers = listing.stdout
       .split("\n")
-      .filter((name) => name.startsWith(prefix) && !name.endsWith("/"))
-      .map((name) => name.slice(prefix.length))
+      .filter((name) => (name.startsWith("include/") || name.startsWith("lib/")) && !name.endsWith("/"))
+      .filter((name) => !name.startsWith("lib/llvm/") && !name.startsWith("lib/kandelo/"))
       .sort();
     expect(sysrootMembers).toEqual(
       [

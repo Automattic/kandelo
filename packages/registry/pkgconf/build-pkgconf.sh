@@ -16,11 +16,9 @@ export WASM_POSIX_SYSROOT="$REPO_ROOT/sysroot"
 rm -rf "$SRC" "$STAGE"
 kandelo_package_stage_primary_source pkgconf "$SRC" "$WORK"
 
-# The guest SDK's sysroot, which the guest's cc compiles and links against.
-GUEST_SYSROOT=/usr/lib/kandelo/wasm32posix/sysroot
+# The guest's cc compiles and links against /usr, the guest SDK's sysroot.
 PC_PATH=/usr/local/lib/pkgconfig:/usr/local/share/pkgconfig
 PC_PATH=$PC_PATH:/usr/lib/pkgconfig:/usr/share/pkgconfig
-PC_PATH=$PC_PATH:$GUEST_SYSROOT/lib/pkgconfig:$GUEST_SYSROOT/share/pkgconfig
 
 cd "$SRC"
 echo "==> Configuring pkgconf..."
@@ -29,8 +27,8 @@ wasm32posix-configure \
     --disable-shared \
     --enable-static \
     --with-pkg-config-dir="$PC_PATH" \
-    --with-system-libdir="$GUEST_SYSROOT/lib" \
-    --with-system-includedir="$GUEST_SYSROOT/include" \
+    --with-system-libdir=/usr/lib \
+    --with-system-includedir=/usr/include \
     2>&1 | tail -15
 echo "==> Building pkgconf..."
 make -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)" 2>&1 | tail -15
