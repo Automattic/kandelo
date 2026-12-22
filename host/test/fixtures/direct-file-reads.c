@@ -6,11 +6,14 @@
  *
  *   check   contents, offsets, end of file, metadata, signals, changed files
  *   lazy    a file the image names but does not hold
+ *   churn   reads by one thread while another writes enough to make a saved
+ *           computer compact its journal several times
  *   warm    WARM_CALLS reads of cached pages, for the per-syscall counters
  *   bench   latency of repeated and of first reads
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -185,6 +188,58 @@ static void lazy(void)
     CHECK(close(fd) == 0);
 }
 
+static volatile int writing = 1;
+
+static void *read_while_writing(void *unused)
+{
+    static unsigned char bytes[20000];
+    (void)unused;
+    long reads = 0;
+    int fd = open("/data/big", O_RDONLY);
+    CHECK(fd >= 0);
+    for (off_t offset = 0; writing || reads < 1000; offset = (offset + 77777) % (BIG_BYTES - 20000), reads++) {
+        CHECK(pread(fd, bytes, sizeof bytes, offset) == (ssize_t)sizeof bytes);
+        CHECK(matches(bytes, offset, sizeof bytes));
+        if (reads % 16 == 0) {
+            struct stat st;
+            CHECK(stat("/data/big", &st) == 0 && st.st_size == BIG_BYTES);
+            int again = open("/data/big", O_RDONLY);
+            CHECK(again >= 0 && pread(again, bytes, 100, offset) == 100 && matches(bytes, offset, 100));
+            CHECK(close(again) == 0);
+        }
+    }
+    CHECK(close(fd) == 0);
+    return NULL;
+}
+
+static void churn(void)
+{
+    pthread_t reader;
+    CHECK(pthread_create(&reader, NULL, read_while_writing, NULL) == 0);
+    int fd = open("/data/churn", O_CREAT | O_TRUNC | O_RDWR, 0600);
+    CHECK(fd >= 0);
+    enum { BLOCKS = 16, ROUNDS = 24 };
+    for (int round = 1; round <= ROUNDS; round++) {
+        /* Rewrite 1 MiB, then check all of it before the next round. */
+        for (int block = 0; block < BLOCKS; block++) {
+            memset(buffer, round * 7 + block, PAGE);
+            for (size_t done = 0; done < PAGE;) {
+                ssize_t count = pwrite(fd, buffer + done, PAGE - done, (off_t)block * PAGE + done);
+                CHECK(count > 0);
+                done += (size_t)count;
+            }
+        }
+        for (int block = 0; block < BLOCKS; block++) {
+            CHECK(pread(fd, buffer, PAGE, (off_t)block * PAGE) == PAGE);
+            for (int i = 0; i < PAGE; i++) CHECK(buffer[i] == (unsigned char)(round * 7 + block));
+        }
+        CHECK(round % 8 != 0 || fsync(fd) == 0);
+    }
+    writing = 0;
+    CHECK(pthread_join(reader, NULL) == 0);
+    CHECK(fsync(fd) == 0 && close(fd) == 0);
+}
+
 static double now_us(void)
 {
     struct timespec ts;
@@ -235,6 +290,7 @@ int main(int argc, char **argv)
     const char *mode = argc > 1 ? argv[1] : "check";
     if (strcmp(mode, "warm") == 0) warm();
     else if (strcmp(mode, "lazy") == 0) lazy();
+    else if (strcmp(mode, "churn") == 0) churn();
     else if (strcmp(mode, "bench") == 0) bench();
     else check();
     printf("ok\n");

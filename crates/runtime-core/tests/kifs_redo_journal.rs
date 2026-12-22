@@ -1034,7 +1034,7 @@ fn disjoint_buffered_edits_preserve_base_bytes_through_recovery_and_rotation() {
     base.take_reads();
     assert_eq!(write(first_fd, 16, 202), Ok(1));
     expected[0][16] = 202;
-    assert!(!base.take_reads().iter().any(|&(at, _)| at == first_block));
+    assert!(!base.take_reads().iter().any(|&(at, length)| (at..at + length as u64).contains(&first_block)));
     let mut before_sync = [0; BLOCK_BYTES];
     assert_eq!(rootfs::read(first_fd, 0, &mut before_sync, |_, _| Err(Errno::EIO)), Ok(BLOCK_BYTES));
     assert_eq!(before_sync, expected[0]);

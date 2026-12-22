@@ -1,4 +1,4 @@
-import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -33,6 +33,9 @@ const roots = {
 } as const;
 type Root = keyof typeof roots;
 
+const readCalls = ["Read", "Pread", "Fstat", "Llseek"] as const;
+const pathCalls = ["Open", "Stat"] as const;
+
 let directory: string;
 let probe: ReturnType<typeof compileSdkFixture>;
 let kernel: ArrayBuffer;
@@ -40,7 +43,7 @@ let storage: Awaited<ReturnType<typeof buildDirectFileReadsStorage>>;
 
 beforeAll(async () => {
   directory = mkdtempSync(join(tmpdir(), "kandelo-direct-reads-"));
-  probe = compileSdkFixture(DIRECT_FILE_READS_SOURCE);
+  probe = compileSdkFixture(DIRECT_FILE_READS_SOURCE, ["-pthread"]);
   kernel = Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer;
   storage = await buildDirectFileReadsStorage(directory, readFileSync(probe.programPath));
 }, 600_000);
@@ -90,7 +93,7 @@ async function run(root: Root, mode: string, extra: NodeKernelHostOptions = {}) 
     const { exit } = await host.spawnFromVfs("/bin/probe", ["probe", mode], { uid: 0, gid: 0 });
     const status = await exit;
     const counts = await host.getDirectSyscallCounts();
-    return { ...output, status, counts };
+    return { ...output, status, counts, files: Object.fromEntries(readdirSync(state).map(name => [name, statSync(join(state, name)).size])) };
   } finally {
     await host.destroy();
     expect(host.getPersistenceShutdownFailure()).toBeNull();
@@ -101,16 +104,13 @@ function counted(counts: DirectSyscallCount[] | null, nr: number): DirectSyscall
   return counts?.find(count => count.nr === nr) ?? { nr, direct: 0, fallback: 0 };
 }
 
-const readCalls = ["Read", "Pread", "Fstat", "Llseek"] as const;
-const pathCalls = ["Open", "Stat"] as const;
-
 describe.each(Object.keys(roots) as Root[])("files on %s", root => {
   it.each([true, false])("read back exactly, with direct syscalls %s", async directSyscalls => {
     const result = await run(root, "check", { directSyscalls });
     expect(result, JSON.stringify(result)).toMatchObject({ status: 0, stdout: "ok\n", stderr: "", diagnostics: [] });
-    const direct = (result.counts ?? []).reduce((total, count) => total + count.direct, 0);
-    // Every file call of the probe on a legacy computer takes the channel.
-    expect(direct > 0).toBe(directSyscalls && roots[root].reads);
+    const direct = [...readCalls, ...pathCalls]
+      .reduce((total, name) => total + counted(result.counts, ABI_SYSCALLS[name]).direct, 0);
+    expect(direct > 0, JSON.stringify(result.counts)).toBe(directSyscalls && roots[root].reads);
   }, 120_000);
 
   it("are read in the process Worker once cached, where they can be", async () => {
@@ -132,6 +132,20 @@ describe.each(Object.keys(roots) as Root[])("files on %s", root => {
     for (const name of pathCalls) check(name, roots[root].paths);
   }, 120_000);
 });
+
+it("files on a saved computer read back exactly while its journal is compacted", async () => {
+  const quiet = await run("journaled KIFS computer", "warm");
+  const result = await run("journaled KIFS computer", "churn");
+  expect(result, JSON.stringify(result)).toMatchObject({ status: 0, stdout: "ok\n", stderr: "", diagnostics: [] });
+  expect(counted(result.counts, ABI_SYSCALLS.Pread).direct, JSON.stringify(result.counts)).toBeGreaterThan(1000);
+  // Only compaction writes the volume, so the 1 MiB file reached it that way.
+  const volumeBytes = (files: Record<string, number>) => {
+    const volumes = Object.entries(files).filter(([name]) => name.endsWith(".volume"));
+    expect(volumes, JSON.stringify(files)).toHaveLength(1);
+    return volumes[0]![1];
+  };
+  expect(volumeBytes(result.files) - volumeBytes(quiet.files)).toBeGreaterThanOrEqual(1024 * 1024);
+}, 180_000);
 
 it("a lazy file downloads through the channel and reads back exactly", async () => {
   const bytes = new TextEncoder().encode(LAZY_FILE.contents);

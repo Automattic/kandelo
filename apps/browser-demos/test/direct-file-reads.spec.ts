@@ -21,7 +21,7 @@ let storage: Awaited<ReturnType<typeof buildDirectFileReadsStorage>>;
 test.beforeAll(async () => {
   test.setTimeout(600_000);
   directory = mkdtempSync(join(tmpdir(), "kandelo-direct-reads-"));
-  probe = compileSdkFixture(DIRECT_FILE_READS_SOURCE);
+  probe = compileSdkFixture(DIRECT_FILE_READS_SOURCE, ["-pthread"]);
   storage = await buildDirectFileReadsStorage(directory, readFileSync(probe.programPath));
 });
 test.afterAll(() => {
@@ -33,11 +33,13 @@ type Root = "image" | "image file" | "KIFS volume" | "journaled KIFS computer";
 const files: Record<Root, "image" | "volume" | "checked"> = {
   image: "image", "image file": "image", "KIFS volume": "volume", "journaled KIFS computer": "checked",
 };
-const modes = process.env.KANDELO_DIRECT_READS_BENCH === "1" ? ["bench"] : ["check", "warm"];
+const modes = process.env.KANDELO_DIRECT_READS_BENCH === "1" ? ["bench"] : ["check", "warm", "churn"];
 
 for (const root of Object.keys(files) as Root[])
 for (const mode of modes)
-for (const directSyscalls of mode === "warm" ? [true] : [true, false]) {
+for (const directSyscalls of mode === "warm" || mode === "churn" ? [true] : [true, false]) {
+  // Only a KIFS volume has anything to compact.
+  if (mode === "churn" && files[root] === "image") continue;
   test(`${mode}: files on ${root} with direct syscalls ${directSyscalls ? "on" : "off"}`, async ({ page, baseURL }, testInfo) => {
     test.setTimeout(180_000);
     await page.route("**/__reads_kernel", route => route.fulfill({
