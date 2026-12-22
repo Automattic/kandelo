@@ -52,7 +52,8 @@ it('waits for a deferred root reap when destroy starts after execution retiremen
 it('routes natural pthread exit to exact retirement after its stop fence during sustained churn', async () => {
   const waitForMemoryGroupReplicaQuiescence = vi.fn();
   const retireMemoryGroupThread = vi.fn();
-  const kernel = { waitForMemoryGroupReplicaQuiescence, retireMemoryGroupThread } as unknown as CentralizedKernelWorker;
+  const releaseDirectGroupedThread = vi.fn();
+  const kernel = { waitForMemoryGroupReplicaQuiescence, retireMemoryGroupThread, releaseDirectGroupedThread } as unknown as CentralizedKernelWorker;
   const report = vi.fn();
   const session = new GroupedSessionRuntime(kernel, {} as WorkerAdapter,
     false, vi.fn(), report);
@@ -68,8 +69,11 @@ it('routes natural pthread exit to exact retirement after its stop fence during 
     expect(session.threadExit(123, tid)).toBe(true);
     expect(waitForMemoryGroupReplicaQuiescence).toHaveBeenLastCalledWith(thread.handle);
     expect(retireMemoryGroupThread).toHaveBeenCalledTimes(tid - 200);
+    // The thread's in-thread descriptors are freed only after its stop fence.
+    expect(releaseDirectGroupedThread).toHaveBeenCalledTimes(tid - 200);
     stop.resolve();
     await Promise.resolve();
+    expect(releaseDirectGroupedThread).toHaveBeenLastCalledWith(123, tid);
     expect(retireMemoryGroupThread).toHaveBeenLastCalledWith(thread.handle);
     expect(state.threads.get(tid)).toBe(thread);
     retirement.resolve(0);
@@ -82,6 +86,7 @@ it('reports a failed retirement while preserving the exact thread for containmen
   const kernel = {
     waitForMemoryGroupReplicaQuiescence: async () => {},
     retireMemoryGroupThread: async () => -5,
+    releaseDirectGroupedThread: vi.fn(),
     recordMemoryGroupCrash: vi.fn(() => 0),
   } as unknown as CentralizedKernelWorker;
   const report = vi.fn();
