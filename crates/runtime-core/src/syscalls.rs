@@ -6223,9 +6223,7 @@ pub fn sys_write(
                 return Err(Errno::EIO);
             }
             // Master write → line discipline → slave input
-            for &byte in buf.iter() {
-                pty.process_master_input(byte);
-            }
+            pty.master_write(buf);
             Ok(buf.len())
         }
         FileType::PtySlave => {

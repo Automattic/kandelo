@@ -11316,8 +11316,11 @@ process resources and existing signal state. Legacy delivery calls and the
 host-free default signal consumer fail closed if they bypass that ordering.
 
 PTY input follows the same completion path as other signal ingress on both
-Node and browser hosts. After the line discipline queues an ISIG signal to
-the foreground process group, the host drains kernel wakeup events and
+Node and browser hosts, whether the host or a guest terminal emulator writes
+to the master. The line discipline queues an ISIG signal
+(`PtyPair::master_write`), and the kernel raises it for the foreground
+process group at the end of its outermost scope, when no process is
+borrowed. The host then drains kernel wakeup events and
 retires signal-killed workers before notifying terminal observers. This also
 collects interrupted kernel-owned sleeps immediately; a nanosleep parked on
 the channel has no host retry callback that keyboard input could otherwise

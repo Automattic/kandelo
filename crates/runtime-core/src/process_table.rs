@@ -1656,10 +1656,23 @@ impl ProcessTable {
     }
 
     /// Route a PTY input signal to the terminal's foreground process group.
-    pub fn signal_pty_foreground_group(&mut self, pgid: u32, signum: u32) {
+    ///
+    /// A terminating default action is left to the member itself, which every
+    /// terminal wake-up makes check its signals. Ending it here would need the
+    /// host's scan for processes another one killed (`kill` asks for it), on
+    /// every terminal wake-up.
+    fn signal_pty_foreground_group(&mut self, pgid: u32, signum: u32) {
         let mut previous = 0;
         while let Some(pid) = self.next_pid_in_group(pgid, previous) {
             previous = pid;
+    /// Raise the signals terminal input has generated (`pty::master_write`)
+    /// for the process groups that were in the foreground.
+    pub fn deliver_pty_input_signals(&mut self) {
+        for signal in crate::pty::take_input_signals() {
+            self.signal_pty_foreground_group(signal.pgid, signal.signum);
+        }
+    }
+
             let Some(proc) = self.get_mut(pid) else { continue };
             proc.raise_signal(signum);
             // A reader may be waiting on a host retry. Record a deliverable
@@ -4355,6 +4368,85 @@ mod tests {
     fn terminal_resize_ioctl_slave_setter_and_foreground_caller_are_group_scoped() {
         let mut f = ResizeFixture::new();
         for setter in [3, 1] {
+    /// A guest terminal emulator types by writing to the master, so its
+    /// control characters must reach the foreground group as the host's do.
+    #[test]
+    fn control_characters_written_to_a_master_signal_the_foreground_group() {
+        use wasm_posix_shared::signal::{SIGINT, SIGQUIT, SIGTSTP};
+        for (byte, signum) in [(3u8, SIGINT), (28, SIGQUIT), (26, SIGTSTP)] {
+            let mut f = ResizeFixture::new();
+            let _ = crate::pty::take_input_signals();
+            for pid in f.pids {
+                let proc = f.table.get_mut(pid).unwrap();
+                proc.signals
+                    .set_handler(signum, crate::signal::SignalHandler::Handler(1))
+                    .unwrap();
+            }
+            let writer = f.table.get_mut(f.pids[0]).unwrap();
+            let written = crate::syscalls::sys_write(
+                writer,
+                &mut crate::process::test_host::NoopHost,
+                f.fds[0],
+                &[byte],
+            );
+            assert_eq!(written, Ok(1));
+            assert!(crate::pty::has_input_signals());
+            f.table.deliver_pty_input_signals();
+            assert!(!crate::pty::has_input_signals());
+            let pending = f
+                .pids
+                .map(|pid| f.table.get(pid).unwrap().signal_pending_anywhere(signum));
+            assert_eq!(pending, [false, true, true, false], "signal {signum}");
+            assert!(
+                crate::wakeup::take_pty_readiness_changed(),
+                "hosts must recheck the waits this interrupts"
+            );
+        }
+    }
+
+    /// The shell's wait must see the stop even if no member runs again.
+    #[test]
+    fn an_input_signal_stops_the_foreground_group_at_once() {
+        let mut f = ResizeFixture::new();
+        let _ = crate::pty::take_input_signals();
+        crate::pty::get_pty(f.pty).unwrap().master_write(b"\x1a");
+        f.table.deliver_pty_input_signals();
+        let states = f.pids.map(|pid| f.table.get(pid).unwrap().state);
+        assert_eq!(
+            states,
+            [
+                ProcessState::Running,
+                ProcessState::Stopped,
+                ProcessState::Stopped,
+                ProcessState::Running
+            ]
+        );
+    }
+
+    /// Each character signals the group in the foreground when it arrived.
+    #[test]
+    fn input_signals_go_to_the_group_in_the_foreground_when_typed() {
+        use wasm_posix_shared::signal::SIGINT;
+        let mut f = ResizeFixture::new();
+        let _ = crate::pty::take_input_signals();
+        for pid in f.pids {
+            let proc = f.table.get_mut(pid).unwrap();
+            proc.signals
+                .set_handler(SIGINT, crate::signal::SignalHandler::Handler(1))
+                .unwrap();
+        }
+        let pair = crate::pty::get_pty(f.pty).unwrap();
+        pair.master_write(b"\x03");
+        pair.terminal.foreground_pgid = 0;
+        pair.master_write(b"\x03");
+        pair.terminal.foreground_pgid = f.pids[3] as i32;
+        f.table.deliver_pty_input_signals();
+        let pending = f
+            .pids
+            .map(|pid| f.table.get(pid).unwrap().signal_pending_anywhere(SIGINT));
+        assert_eq!(pending, [false, true, true, false]);
+    }
+
             let mut size = ResizeFixture::size(30 + setter as u16, 50, 500, 300);
             f.ioctl(setter, crate::terminal::TIOCSWINSZ, &mut size)
                 .unwrap();
