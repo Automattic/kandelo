@@ -1,8 +1,8 @@
 //! Guest-local continuations on the SDK provider's link protocol
-//! (`fixtures/sdk_continuation.wat`). A program is instrumented once for fork
-//! and continuations, whether or not it can fork. Both must behave the same,
-//! and a fork-capable program's child must be able to resume a continuation
-//! its parent suspended.
+//! (`fixtures/sdk_continuation.wat`). One transform instruments a program for
+//! fork and continuations. A program that cannot fork gets the continuations
+//! alone, and they must behave the same. A fork-capable program's child must
+//! be able to resume a continuation its parent suspended.
 fn fixture(fork: bool) -> String {
     let source = include_str!("fixtures/sdk_continuation.wat");
     if fork {
@@ -115,31 +115,83 @@ fn two_suspended_continuations_resume_in_turn() {
     }
 }
 
-/// The program resumes on demand by default, and lists where its
-/// continuations suspend, though it has no fork entry.
+/// A suspend in a tail call leaves the caller no frame to save.
+///
+/// This replays only a program without fork. With fork, replay calls such a
+/// caller again from its start (docs/fork-instrumentation.md). `host/test/local-continuation.test.ts` covers both on demand.
 #[test]
-fn program_without_fork_resumes_on_demand() {
-    let bytes =
-        fork_instrument::instrument(&wat::parse_str(fixture(false)).unwrap(), &Default::default())
-            .unwrap();
-    let module = wasmparser::Parser::new(0)
-        .parse_all(&bytes)
-        .map(Result::unwrap)
-        .collect::<Vec<_>>();
-    let imports = |wanted: &str| {
-        module.iter().any(|payload| match payload {
-            wasmparser::Payload::ImportSection(section) => section
-                .clone()
-                .into_imports()
-                .any(|import| import.unwrap().name == wanted),
-            _ => false,
-        })
+fn continuation_suspends_in_a_tail_call() {
+    run(&instrument(&fixture(false)).unwrap(), "tail");
+}
+
+/// What instrumentation adds to `source`: import and export names, then
+/// custom sections. LLVM's `target_features` lists what the output uses.
+fn added(source: &[u8], options: &fork_instrument::Options) -> [Vec<String>; 3] {
+    let surface = |bytes: &[u8]| {
+        let mut names = [Vec::new(), Vec::new(), Vec::new()];
+        for payload in wasmparser::Parser::new(0).parse_all(bytes) {
+            match payload.unwrap() {
+                wasmparser::Payload::ImportSection(section) => names[0].extend(
+                    section.into_imports().map(|import| import.unwrap().name.to_owned()),
+                ),
+                wasmparser::Payload::ExportSection(section) => names[1].extend(
+                    section.into_iter().map(|export| export.unwrap().name.to_owned()),
+                ),
+                wasmparser::Payload::CustomSection(section) => {
+                    names[2].push(section.name().to_owned());
+                }
+                _ => {}
+            }
+        }
+        names
     };
-    use wasm_posix_program_abi::program_extensions::fork_resume_v1 as v1;
-    assert!(imports(v1::CONTINUATION_SITES));
-    // Replay reads frames back through this import.
-    assert!(!imports("__wpk_fork_frame_next"));
-    assert!(!imports("kernel_fork"));
+    let before = surface(source);
+    let mut after = surface(&fork_instrument::instrument(source, options).unwrap());
+    for (after, before) in after.iter_mut().zip(&before) {
+        after.retain(|name| !before.contains(name) && name != "target_features");
+    }
+    after
+}
+
+/// A program that cannot fork carries nothing for fork: no controls, frame
+/// imports, module state or reference recipes.
+#[test]
+fn program_without_fork_has_no_fork_surface() {
+    use wasm_posix_program_abi::{abi, program_extensions::continuation_resume_v1 as resume};
+    let source = wat::parse_str(fixture(false)).unwrap();
+    assert_eq!(
+        added(&source, &fork_instrument::Options::replay()),
+        [vec![], vec![], Vec::<String>::new()]
+    );
+    // On demand, the host generates the resume code, so it needs the site
+    // import and what generated code reads and calls.
+    let [imports, mut exports, mut sections] = added(&source, &Default::default());
+    assert_eq!(imports, [resume::SITES]);
+    exports.retain(|name| !name.starts_with(abi::WPK_FORK_RESUME_GLOBAL_EXPORT_PREFIX));
+    exports.sort();
+    assert!(exports.contains(&resume::SITES_TABLE.to_owned()));
+    assert!(exports.contains(&abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT.to_owned()));
+    assert!(
+        exports.iter().all(|name| !name.starts_with("wpk_fork_")
+            && !name.starts_with("__wpk_fork_ref")
+            && !name.starts_with("__wpk_fork_module")),
+        "{exports:?}"
+    );
+    sections.sort();
+    assert_eq!(
+        sections,
+        [abi::WPK_FORK_RESUME_HEADER_SECTION, abi::WPK_FORK_RESUME_MAP_SECTION]
+    );
+}
+
+/// Its fork-free output still says that it was instrumented.
+#[test]
+fn an_instrumented_program_without_fork_is_not_instrumented_again() {
+    let options = Default::default();
+    let source = wat::parse_str(fixture(false)).unwrap();
+    let once = fork_instrument::instrument(&source, &options).unwrap();
+    let error = format!("{:#}", fork_instrument::instrument(&once, &options).unwrap_err());
+    assert!(error.contains("already contains wasm-fork-instrument metadata"), "{error}");
 }
 
 #[test]

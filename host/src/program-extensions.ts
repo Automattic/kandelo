@@ -41,6 +41,8 @@ import {
   FORK_RESUME_FUNCTIONS,
   FORK_RESUME_POINTER,
   FORK_RESUME_MODULE,
+  CONTINUATION_RESUME_FUNCTIONS,
+  CONTINUATION_RESUME_MODULE,
 } from "./generated/program-extensions";
 
 interface Import { readonly module: string; readonly name: string; readonly kind: string }
@@ -75,10 +77,13 @@ const FORK_TABLES_SIGNATURES: ReadonlyMap<string, TypedExtensionFunction> =
   new Map(FORK_TABLES_FUNCTIONS.map((entry) => [entry.name, entry]));
 const FORK_RESUME_SIGNATURES: ReadonlyMap<string, TypedExtensionFunction> =
   new Map(FORK_RESUME_FUNCTIONS.map((entry) => [entry.name, entry]));
+const CONTINUATION_RESUME_SIGNATURES: ReadonlyMap<string, TypedExtensionFunction> =
+  new Map(CONTINUATION_RESUME_FUNCTIONS.map((entry) => [entry.name, entry]));
 /** Extension modules whose functions each have their own fixed signature. */
 const TYPED_EXTENSIONS: ReadonlyMap<string, ReadonlyMap<string, TypedExtensionFunction>> = new Map([
   [FORK_TABLES_MODULE, FORK_TABLES_SIGNATURES],
   [FORK_RESUME_MODULE, FORK_RESUME_SIGNATURES],
+  [CONTINUATION_RESUME_MODULE, CONTINUATION_RESUME_SIGNATURES],
 ]);
 /**
  * The replay imports a `kandelo.fork-resume.v1` program does not import: its
@@ -97,9 +102,9 @@ const ABI56_FORK_TABLE_IMPORTS: ReadonlySet<string> = new Set([
 ]);
 const EXTENSION_IMPORT_NAMES: ReadonlySet<string> = new Set([
   ...EXTENSION_IMPORTS.values(), MEMORY_GROUP_GROWTH_IMPORT, ...FORK_TABLES_SIGNATURES.keys(),
-  ...FORK_RESUME_SIGNATURES.keys(),
+  ...FORK_RESUME_SIGNATURES.keys(), ...CONTINUATION_RESUME_SIGNATURES.keys(),
 ]);
-const implemented = new Set<string>([...EXTENSION_IMPORTS.keys(), FORK_TABLES_MODULE, FORK_RESUME_MODULE]);
+const implemented = new Set<string>([...EXTENSION_IMPORTS.keys(), ...TYPED_EXTENSIONS.keys()]);
 
 /** Nullable abstract `any`, in either binary spelling. */
 function isAnyref(type: ValueType | undefined, code: number | undefined): boolean {
@@ -165,6 +170,16 @@ export function programLoaderVersion(module: WebAssembly.Module): 1 | 2 | undefi
   return undefined;
 }
 
+/**
+ * Whether the host generates the code that resumes the module's guest-local
+ * continuations, and the module has no part in a fork
+ * (`kandelo.continuation-resume.v1`). A program that can fork declares its
+ * continuations through `kandelo.fork-resume.v1` instead.
+ */
+export function resumesContinuationsAlone(module: WebAssembly.Module): boolean {
+  return wasmModuleImports(module).some((entry) => entry.module === CONTINUATION_RESUME_MODULE);
+}
+
 /** Inspect the exact compiled module after the normal signature policy. */
 export function moduleDeclaresPsync(module: WebAssembly.Module): boolean {
   return wasmModuleImports(module).some((entry) =>
@@ -202,8 +217,14 @@ export function describeProgramExtensionFailures(
     if (replay) {
       failures.push(`artifact mixes the replay import ${replay[0]}.${replay[1]} with ${FORK_RESUME_MODULE}`);
     }
-    if (memoryPointerWidths.length !== 1 || (memoryPointerWidths[0] !== 4 && memoryPointerWidths[0] !== 8)) {
-      failures.push(`${FORK_RESUME_MODULE} requires one 32- or 64-bit process memory`);
+    if (imports.some((entry) => entry.module === CONTINUATION_RESUME_MODULE)) {
+      failures.push(`artifact mixes ${CONTINUATION_RESUME_MODULE} with ${FORK_RESUME_MODULE}`);
+    }
+  }
+  for (const module of [FORK_RESUME_MODULE, CONTINUATION_RESUME_MODULE]) {
+    if (supported.has(module) && imports.some((entry) => entry.module === module)
+        && (memoryPointerWidths.length !== 1 || (memoryPointerWidths[0] !== 4 && memoryPointerWidths[0] !== 8))) {
+      failures.push(`${module} requires one 32- or 64-bit process memory`);
     }
   }
   const pointer = memoryPointerWidths.length === 1

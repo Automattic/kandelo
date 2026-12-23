@@ -387,8 +387,8 @@ pub extern "C" fn __kandelo_continuation_dispatch_finish(suspended: c_int) {
     let ctx = active();
     unsafe {
         if suspended != 0 {
-            require((*ctx).phase == Phase::Capturing && !(*ctx).cursor.is_null());
-            require((*ctx).pending.is_null());
+            // An entry that suspends in a tail call leaves no frame to save.
+            require((*ctx).phase == Phase::Capturing && (*ctx).pending.is_null());
             let stack = (*ctx).capture.stack;
             require(stack >= (*ctx).bottom as usize && stack <= (*ctx).top as usize);
             (*ctx).phase = Phase::Suspended;
@@ -604,14 +604,18 @@ impl Sites {
 }
 
 /// The outermost saved frame of the continuation being resumed, once every
-/// saved frame has the slot of the function that resumes it.
+/// saved frame has the slot of the function that resumes it. Null when it
+/// saved none.
 #[unsafe(no_mangle)]
 pub extern "C" fn __kandelo_continuation_resume_sites() -> *mut c_void {
     let ctx = active();
     unsafe {
-        require((*ctx).phase == Phase::Replaying && !(*ctx).cursor.is_null());
-        let map = Sites::of_instance();
+        require((*ctx).phase == Phase::Replaying);
         let outermost = (*ctx).cursor;
+        if outermost.is_null() {
+            return null_mut();
+        }
+        let map = Sites::of_instance();
         let site = |frame: *mut Frame| ptr::read_unaligned(Frame::payload(frame).cast::<Site>());
         let mut missing = 0;
         let mut frame = outermost;

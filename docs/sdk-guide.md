@@ -1646,8 +1646,8 @@ Do not run `wasm-opt` on the result: the code that resumes a fork is
 generated from exact offsets the tool recorded
 ([on-demand resume](fork-instrumentation.md#on-demand-resume)).
 
-The tool emits seven `wpk_fork_*` exports that the host runtime drives during
-fork. Programs that use neither fork nor guest-local continuations can skip
+In a program that can fork, the tool emits seven `wpk_fork_*` exports that
+the host runtime drives during fork. Programs that use neither fork nor guest-local continuations can skip
 this step entirely, but a program that reaches `kernel_fork` without
 complete `wpk_fork_*` instrumentation is invalid.
 

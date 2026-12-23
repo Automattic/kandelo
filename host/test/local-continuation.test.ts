@@ -18,14 +18,14 @@ const modes = [
   { mode: "on-demand", args: FORK_ON_DEMAND_ARGS },
 ] as const;
 
-describe.each(modes)("SDK guest-local continuations, $mode resume", ({ args }) => {
+describe.each(modes)("SDK guest-local continuations, $mode resume", ({ mode, args }) => {
   it.each(
-    CONTINUATION_CASES.flatMap((fixture) => [
+    CONTINUATION_CASES.filter(({ refusesReplay }) => !(mode === "replay" && refusesReplay)).flatMap((fixture) => [
       { ...fixture, grouped: false },
       { ...fixture, name: `${fixture.name}, in a memory group`, grouped: true },
     ].filter(({ grouped }) => !grouped || fixture.groupable !== false)),
-  )("runs $name", async ({ source, stdout, grouped }) => {
-    const program = buildContinuationProgram(source, args);
+  )("runs $name", async ({ source, cflags, stdout, grouped }) => {
+    const program = buildContinuationProgram(source, args, cflags);
     try {
       const result = await runCentralizedProgram({
         programPath: program.programPath,

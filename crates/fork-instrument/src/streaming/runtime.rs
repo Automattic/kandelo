@@ -69,6 +69,10 @@ pub struct RuntimeInputs {
     /// On-demand resume: frame storage comes from `kandelo.fork-resume.v1`
     /// and the replay imports are not planned.
     pub on_demand: bool,
+    /// The program has no fork path, so only the continuations of `combined`
+    /// save frames: no fork import, control or codec is planned, and the
+    /// unwind tag is the module's own.
+    pub continuations_alone: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -103,13 +107,6 @@ pub struct NativeRuntimeIndices {
     pub reference_vector_append: u32,
     pub reference_vector_finish: u32,
     pub reference_vector_get: u32,
-    pub unwind_begin: u32,
-    pub unwind_end: u32,
-    pub rewind_begin: u32,
-    pub rewind_end: u32,
-    pub abort_begin: u32,
-    pub abort_end: u32,
-    pub state: u32,
     pub codecs: NativeReferenceCodecs,
     pub combined: Option<super::combined::CombinedIndices>,
 }
@@ -135,22 +132,21 @@ pub struct NativeRuntime {
     combined: Option<super::combined::CombinedRuntime>,
     /// On-demand output: the final indices of the memory accessors.
     accessors: Option<[u32; RESUME_ACCESSORS as usize]>,
+    /// How many fork controls come before the other helpers.
+    controls: u32,
 }
 
 /// How many helpers the runtime declares: the controls, then those of the
 /// SDK's guest-local continuations, then on-demand output's accessors.
 pub fn helper_count(combined: bool, on_demand: bool) -> u32 {
-    if on_demand {
-        accessor_base(combined) + RESUME_ACCESSORS
-    } else if combined {
-        super::combined::helpers(false)
-    } else {
-        CONTROLS
+    let mut count = CONTROLS;
+    if combined {
+        count += super::combined::helpers(on_demand);
     }
-}
-/// The first memory accessor's ordinal.
-fn accessor_base(combined: bool) -> u32 {
-    if combined { super::combined::HELPERS } else { CONTROLS }
+    if on_demand {
+        count += RESUME_ACCESSORS;
+    }
+    count
 }
 
 /// The public runtime controls, the first helper ordinals.
@@ -160,6 +156,9 @@ pub const CONTROLS: u32 = 7;
 /// a later rewrite of the program's accesses (shared-memory translation)
 /// rewrites them too.
 pub const RESUME_ACCESSORS: u32 = wasm_posix_program_abi::abi::WPK_FORK_RESUME_MAP_ACCESSORS as u32;
+
+/// An index nothing may use. One that escapes fails validation.
+const UNPLANNED: u32 = u32::MAX;
 
 fn add_type(
     types: &mut Vec<FuncType>,
@@ -255,6 +254,11 @@ impl NativeRuntime {
         let vi = add_type(&mut inputs.types, base, &[], &[ValType::I32], budget)?;
         let module = wasm_posix_program_abi::abi::WPK_FORK_FRAME_IMPORT_MODULE;
         let on_demand = inputs.on_demand;
+        let forks = !inputs.continuations_alone;
+        ensure!(
+            forks || inputs.combined.is_some(),
+            "a runtime without fork needs guest-local continuations"
+        );
         // WHY: an on-demand program declares `kandelo.fork-resume.v1` through
         // the frame storage it calls. Its frames are resumed by generated
         // code, never read back through the replay imports.
@@ -273,23 +277,36 @@ impl NativeRuntime {
                 budget,
             )
         };
-        let reserve = function(storage, reserve_name, pp)?;
-        let commit = function(storage, commit_name, pv)?;
-        let in_place = on_demand
+        let mut fork_function = |module, name, ty| -> Result<Option<u32>> {
+            forks.then(|| function(module, name, ty)).transpose()
+        };
+        let reserve = fork_function(storage, reserve_name, pp)?;
+        let commit = fork_function(storage, commit_name, pv)?;
+        let in_place = (on_demand && forks)
             .then(|| {
                 use wasm_posix_program_abi::program_extensions::fork_resume_v1 as v1;
                 function(v1::MODULE, v1::RESUME_IN_PLACE, vv)
             })
             .transpose()?;
         // The SDK provider asks the host for the resume code of saved frames.
+        // WHY its own extension without fork: `kandelo.fork-resume.v1` also
+        // requires the fork surface, which such a program does not have.
         let continuation_sites = sites_type
             .map(|ty| {
-                use wasm_posix_program_abi::program_extensions::fork_resume_v1 as v1;
-                function(v1::MODULE, v1::CONTINUATION_SITES, ty)
+                use wasm_posix_program_abi::program_extensions::{
+                    continuation_resume_v1, fork_resume_v1,
+                };
+                if forks {
+                    function(fork_resume_v1::MODULE, fork_resume_v1::CONTINUATION_SITES, ty)
+                } else {
+                    function(continuation_resume_v1::MODULE, continuation_resume_v1::SITES, ty)
+                }
             })
             .transpose()?;
         let mut replay = |module, name, ty| -> Result<Option<u32>> {
-            (!on_demand).then(|| function(module, name, ty)).transpose()
+            (!on_demand && forks)
+                .then(|| function(module, name, ty))
+                .transpose()
         };
         let next = replay(module, names::IMPORT_FRAME_NEXT, pp)?;
         let peek = replay(module, names::IMPORT_FRAME_PEEK, pp)?;
@@ -301,20 +318,28 @@ impl NativeRuntime {
             names::IMPORT_RESUME_PEEK,
             ii,
         )?;
-        let vector_begin = function(module, names::IMPORT_REFERENCE_VECTOR_BEGIN, ii)?;
-        let vector_append = function(module, names::IMPORT_REFERENCE_VECTOR_APPEND, iiv)?;
-        let vector_finish = function(module, names::IMPORT_REFERENCE_VECTOR_FINISH, ii)?;
-        let vector_get = function(module, names::IMPORT_REFERENCE_VECTOR_GET, iii)?;
-        let unwind_tag = add_import(
-            &mut inputs.imports,
-            names::IMPORT_UNWIND_TAG_MODULE,
-            names::IMPORT_UNWIND_TAG,
-            EntityType::Tag(TagType {
-                kind: TagKind::Exception,
-                func_type_idx: vv,
-            }),
-            budget,
-        )?;
+        let mut fork_function = |module, name, ty| -> Result<Option<u32>> {
+            forks.then(|| function(module, name, ty)).transpose()
+        };
+        let vector_begin = fork_function(module, names::IMPORT_REFERENCE_VECTOR_BEGIN, ii)?;
+        let vector_append = fork_function(module, names::IMPORT_REFERENCE_VECTOR_APPEND, iiv)?;
+        let vector_finish = fork_function(module, names::IMPORT_REFERENCE_VECTOR_FINISH, ii)?;
+        let vector_get = fork_function(module, names::IMPORT_REFERENCE_VECTOR_GET, iii)?;
+        let unwind_tag_type = TagType {
+            kind: TagKind::Exception,
+            func_type_idx: vv,
+        };
+        let unwind_tag = forks
+            .then(|| {
+                add_import(
+                    &mut inputs.imports,
+                    names::IMPORT_UNWIND_TAG_MODULE,
+                    names::IMPORT_UNWIND_TAG,
+                    EntityType::Tag(unwind_tag_type),
+                    budget,
+                )
+            })
+            .transpose()?;
         let mut codecs = [None; 4];
         for (i, reference, encode, decode, override_pair, helper_pair) in [
             (
@@ -350,6 +375,10 @@ impl NativeRuntime {
                 inputs.helper_codecs.anyref,
             ),
         ] {
+            if !forks {
+                // The pre-pass added the provider's codecs.
+                continue;
+            }
             ensure!(
                 override_pair.is_none() || helper_pair.is_none(),
                 "runtime codec has both final and relative helper overrides"
@@ -410,7 +439,7 @@ impl NativeRuntime {
                 .context("runtime provider index overflow")
         };
         let pair = |i: usize| -> Result<CodecPair> {
-            Ok(match codecs[i].unwrap() {
+            Ok(match codecs[i].context("a fork codec is not planned")? {
                 CodecLocation::Final(pair) => pair,
                 CodecLocation::Helper(pair) => CodecPair {
                     encode: helper_index(pair.encode)?,
@@ -422,12 +451,16 @@ impl NativeRuntime {
                 },
             })
         };
-        let reference_codecs = NativeReferenceCodecs {
-            funcref: pair(0)?,
-            externref: pair(1)?,
-            exnref: pair(2)?,
-            anyref: pair(3)?,
-        };
+        let fork_codecs = forks
+            .then(|| -> Result<_> {
+                Ok(NativeReferenceCodecs {
+                    funcref: pair(0)?,
+                    externref: pair(1)?,
+                    exnref: pair(2)?,
+                    anyref: pair(3)?,
+                })
+            })
+            .transpose()?;
         ensure!(
             inputs.codecs.cleanup.is_none() || inputs.helper_codecs.cleanup.is_none(),
             "runtime cleanup has both final and relative helper overrides"
@@ -441,7 +474,12 @@ impl NativeRuntime {
             helper.checked_add(7).is_some(),
             "runtime helper function index overflow"
         );
-        let mut runtime_functions = vec![pv, vv, pv, vv, pv, vv, vi];
+        let mut runtime_functions = if forks {
+            vec![pv, vv, pv, vv, pv, vv, vi]
+        } else {
+            Vec::new()
+        };
+        let controls = runtime_functions.len() as u32;
         if inputs.combined.is_some() {
             let mut add = |params: &[ValType], results: &[ValType]| {
                 add_type(&mut inputs.types, base, params, results, budget)
@@ -450,7 +488,7 @@ impl NativeRuntime {
                 &mut add, pointer, on_demand,
             )?);
         }
-        let accessor_base = accessor_base(inputs.combined.is_some());
+        let accessor_base = runtime_functions.len() as u32;
         // The memory accessors generated resume code calls, in the order of
         // `WPK_FORK_RESUME_MAP_SECTION`'s header (load i32, load i64, copy),
         // taking addresses and lengths of the memory's pointer type.
@@ -491,7 +529,7 @@ impl NativeRuntime {
         let buf_global = global(pointer, zero())?;
         let call_index_global = global(ValType::I32, ConstExpr::i32_const(0))?;
         let frame_global = global(pointer, zero())?;
-        let in_place_global = on_demand
+        let in_place_global = (on_demand && forks)
             .then(|| global(ValType::I32, ConstExpr::i32_const(0)))
             .transpose()?;
         let combined_entities = inputs
@@ -514,6 +552,7 @@ impl NativeRuntime {
             names::EXPORT_STATE,
         ]
         .into_iter()
+        .take(controls as usize)
         .enumerate()
         {
             declarations.export(name, ExportKind::Func, helper + i as u32)?;
@@ -521,56 +560,71 @@ impl NativeRuntime {
         // The host grows this table and mirrors every activation's resume
         // slots into it, so it has no maximum. It is defined after any source
         // tables, so the program's function table keeps its index.
-        let resume_table = declarations.table(
-            TableType {
-                element_type: RefType::FUNCREF,
-                minimum: 1,
-                maximum: None,
-                table64: false,
-                shared: false,
-            },
-            None,
-        )?;
+        let resume_table = if forks {
+            declarations.table(
+                TableType {
+                    element_type: RefType::FUNCREF,
+                    minimum: 1,
+                    maximum: None,
+                    table64: false,
+                    shared: false,
+                },
+                None,
+            )?
+        } else {
+            // Its frames resume through the continuations' own table.
+            combined_entities.context("continuations declare a table")?.table
+        };
         // On-demand output has no resume peek, so no host slot indexes this
         // table for replay. It holds the in-place resume entry instead, which
         // a frame whose storage ran out calls through it.
-        declarations.export(
-            if on_demand {
-                wasm_posix_program_abi::program_extensions::fork_resume_v1::IN_PLACE_TABLE
-            } else {
-                names::EXPORT_RESUME_TABLE
-            },
-            ExportKind::Table,
-            resume_table,
-        )?;
+        if forks {
+            declarations.export(
+                if on_demand {
+                    wasm_posix_program_abi::program_extensions::fork_resume_v1::IN_PLACE_TABLE
+                } else {
+                    names::EXPORT_RESUME_TABLE
+                },
+                ExportKind::Table,
+                resume_table,
+            )?;
+        }
         let imported =
             |ordinal: u32| imports.index(ordinal).context("unfrozen runtime provider");
+        let unwind_tag = match unwind_tag {
+            Some(import) => imported(import)?,
+            None => declarations.tag(unwind_tag_type)?,
+        };
+        // Without fork these are the provider's transport, set below.
+        let forked = |import: Option<u32>| import.map_or(Ok(UNPLANNED), imported);
+        let unplanned = CodecPair {
+            encode: UNPLANNED,
+            decode: UNPLANNED,
+        };
         let indices = NativeRuntimeIndices {
             state_global,
             buf_global,
             call_index_global,
             frame_global,
-            frame_reserve: imported(reserve)?,
-            frame_commit: imported(commit)?,
+            frame_reserve: forked(reserve)?,
+            frame_commit: forked(commit)?,
             frame_next: next.map(imported).transpose()?,
             frame_peek: peek.map(imported).transpose()?,
             resume_peek: resume_peek.map(imported).transpose()?,
             resume_in_place: in_place.map(imported).transpose()?,
             in_place_global,
             resume_table,
-            unwind_tag: imported(unwind_tag)?,
-            reference_vector_begin: imported(vector_begin)?,
-            reference_vector_append: imported(vector_append)?,
-            reference_vector_finish: imported(vector_finish)?,
-            reference_vector_get: imported(vector_get)?,
-            unwind_begin: helper,
-            unwind_end: helper + 1,
-            rewind_begin: helper + 2,
-            rewind_end: helper + 3,
-            abort_begin: helper + 4,
-            abort_end: helper + 5,
-            state: helper + 6,
-            codecs: reference_codecs,
+            unwind_tag,
+            reference_vector_begin: forked(vector_begin)?,
+            reference_vector_append: forked(vector_append)?,
+            reference_vector_finish: forked(vector_finish)?,
+            reference_vector_get: forked(vector_get)?,
+            codecs: fork_codecs.unwrap_or(NativeReferenceCodecs {
+                funcref: unplanned,
+                externref: unplanned,
+                exnref: unplanned,
+                anyref: unplanned,
+            }),
             combined: None,
         };
         let mut indices = indices;
@@ -629,6 +683,8 @@ impl NativeRuntime {
                 .stack_pointer
                 .context("combined continuations require a mutable stack pointer")?;
             let source = &inputs.source;
+            let first = helper + controls;
+            let h = |ordinal: u32| first + ordinal;
             let mut f = |index| -> Result<u32> { Ok(Reencode::function_index(map, index)?) };
             let local = [
                 f(source.reserve)?,
@@ -647,49 +703,51 @@ impl NativeRuntime {
                 local_codecs[2 * i + 1] = f(decode)?;
             }
             let enter = f(source.enter)?;
+            let suspend = f(source.suspend)?;
             // Matched against source bodies during emission.
             let mut aliases = vec![
-                Alias::control(source.aliases[0], helper + LOCAL_UNWIND_BEGIN, 1),
-                Alias::control(source.aliases[1], helper + LOCAL_UNWIND_END, 0),
-                Alias::control(source.aliases[2], helper + LOCAL_REWIND_BEGIN, 1),
-                Alias::control(source.aliases[3], helper + LOCAL_REWIND_END, 0),
+                Alias::control(source.aliases[0], h(LOCAL_UNWIND_BEGIN), 1),
+                Alias::control(source.aliases[1], h(LOCAL_UNWIND_END), 0),
+                Alias::control(source.aliases[2], h(LOCAL_REWIND_BEGIN), 1),
+                Alias::control(source.aliases[3], h(LOCAL_REWIND_END), 0),
             ];
-            let fork = [
-                Some(indices.frame_reserve),
-                Some(indices.frame_commit),
-                indices.frame_next,
-                indices.frame_peek,
-                indices.resume_peek,
-                Some(indices.reference_vector_begin),
-                Some(indices.reference_vector_append),
-                Some(indices.reference_vector_finish),
-                Some(indices.reference_vector_get),
-            ];
-            let c = indices.codecs;
-            let fork_codecs = [
-                c.funcref.encode,
-                c.funcref.decode,
-                c.externref.encode,
-                c.externref.decode,
-                c.exnref.encode,
-                c.exnref.decode,
-                c.anyref.encode,
-                c.anyref.decode,
-            ];
-            let h = |ordinal: u32| helper + ordinal;
-            indices.frame_reserve = h(MUX_TRANSPORT);
-            indices.frame_commit = h(MUX_TRANSPORT + 1);
-            // On-demand output reads no frame back, so these stay absent.
-            indices.frame_next = indices.frame_next.map(|_| h(MUX_TRANSPORT + 2));
-            indices.frame_peek = indices.frame_peek.map(|_| h(MUX_TRANSPORT + 3));
-            indices.resume_peek = indices.resume_peek.map(|_| h(MUX_TRANSPORT + 4));
-            indices.reference_vector_begin = h(MUX_TRANSPORT + 5);
-            indices.reference_vector_append = h(MUX_TRANSPORT + 6);
-            indices.reference_vector_finish = h(MUX_TRANSPORT + 7);
-            indices.reference_vector_get = h(MUX_TRANSPORT + 8);
+            let fork = fork_codecs.map(|c| ForkTransport {
+                frames: [
+                    Some(indices.frame_reserve),
+                    Some(indices.frame_commit),
+                    indices.frame_next,
+                    indices.frame_peek,
+                    indices.resume_peek,
+                    Some(indices.reference_vector_begin),
+                    Some(indices.reference_vector_append),
+                    Some(indices.reference_vector_finish),
+                    Some(indices.reference_vector_get),
+                ],
+                codecs: [
+                    c.funcref.encode,
+                    c.funcref.decode,
+                    c.externref.encode,
+                    c.externref.decode,
+                    c.exnref.encode,
+                    c.exnref.decode,
+                    c.anyref.encode,
+                    c.anyref.decode,
+                ],
+            });
+            indices.frame_reserve = h(TRANSPORT);
+            indices.frame_commit = h(TRANSPORT + 1);
+            // On-demand output reads no frame back.
+            let read = |ordinal: u32| (!on_demand).then(|| h(TRANSPORT + ordinal));
+            indices.frame_next = read(2);
+            indices.frame_peek = read(3);
+            indices.resume_peek = read(4);
+            indices.reference_vector_begin = h(TRANSPORT + 5);
+            indices.reference_vector_append = h(TRANSPORT + 6);
+            indices.reference_vector_finish = h(TRANSPORT + 7);
+            indices.reference_vector_get = h(TRANSPORT + 8);
             let pair = |i: u32| CodecPair {
-                encode: h(MUX_CODECS + 2 * i),
-                decode: h(MUX_CODECS + 2 * i + 1),
+                encode: h(CODECS + 2 * i),
+                decode: h(CODECS + 2 * i + 1),
             };
             indices.codecs = NativeReferenceCodecs {
                 funcref: pair(0),
@@ -706,9 +764,8 @@ impl NativeRuntime {
                     cursor_global: entities.cursor.context("on-demand continuation cursor")?,
                     sites_map_global: entities.sites_map.context("on-demand continuation state")?,
                     resume_sites: Reencode::function_index(map, source.resume_sites)?,
-                    suspend: Reencode::function_index(map, source.suspend)?,
                     run: h(RUN_SITE),
-                    run_type: vi,
+                    run_type: if forks { vi } else { vv },
                     load_i32: accessors.context("on-demand accessors")?[0],
                 })
             } else {
@@ -726,6 +783,8 @@ impl NativeRuntime {
                 enter_source: source.enter,
                 local_rewind_begin: h(LOCAL_REWIND_BEGIN),
                 local_unwind_end: h(LOCAL_UNWIND_END),
+                suspend,
+                forks,
                 stack_base: source
                     .stack_base
                     .map(|global| Reencode::global_index(map, global))
@@ -736,7 +795,6 @@ impl NativeRuntime {
                 indices: combined_indices,
                 fork,
                 local,
-                fork_codecs,
                 local_codecs,
                 stack_pointer,
                 memory: memory.context("combined continuations require linear memory")?,
@@ -759,6 +817,7 @@ impl NativeRuntime {
             cleanup,
             combined,
             accessors,
+            controls,
         })
     }
     /// The memory accessors' final indices, in on-demand output.
@@ -769,8 +828,8 @@ impl NativeRuntime {
     /// (GC and exception codecs) that must not route through the mux.
     pub fn fork_indices(&self) -> NativeRuntimeIndices {
         let mut indices = self.indices;
-        if let Some(combined) = &self.combined {
-            let [r, c, n, p, rp, vb, va, vf, vg] = combined.fork;
+        if let Some(fork) = self.combined.as_ref().and_then(|c| c.fork.as_ref()) {
+            let [r, c, n, p, rp, vb, va, vf, vg] = fork.frames;
             let planned = |index: Option<u32>| index.expect("every program plans this import");
             indices.frame_reserve = planned(r);
             indices.frame_commit = planned(c);
@@ -781,7 +840,7 @@ impl NativeRuntime {
             indices.reference_vector_append = planned(va);
             indices.reference_vector_finish = planned(vf);
             indices.reference_vector_get = planned(vg);
-            let k = combined.fork_codecs;
+            let k = fork.codecs;
             let pair = |i: usize| CodecPair {
                 encode: k[2 * i],
                 decode: k[2 * i + 1],
@@ -843,11 +902,12 @@ impl NativeRuntime {
         self.fixed_prefix
     }
     pub fn emit_control(&self, helper: u32, limit: usize) -> Result<Function> {
-        let first = accessor_base(self.combined.is_some());
-        if self.accessors.is_some() && (first..first + RESUME_ACCESSORS).contains(&helper) {
+        let first = self.functions.function_count() - RESUME_ACCESSORS;
+        if self.accessors.is_some() && helper >= first {
             return self.emit_accessor(helper - first);
         }
-        if helper >= CONTROLS {
+        if helper >= self.controls {
+            let helper = helper - self.controls;
             let combined = self
                 .combined
                 .as_ref()

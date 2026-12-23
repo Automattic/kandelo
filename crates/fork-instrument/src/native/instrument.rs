@@ -147,19 +147,24 @@ fn instrument_inner(
         .max_spooled_section_bytes
         .min(limits.output_bytes);
     progress.note(format_args!("freeze plan"));
+    let fork_surface = !analysis.continuations_alone;
     let (mut pipeline, decision) = analysis.freeze(limits.pipeline)?;
     if let Some(lines) = &lines {
         pipeline.enable_debug(debug.unwrap().0.rows, lines.clone())?;
     }
     progress.note(format_args!("emission"));
     let emission = pipeline.emit_with_storage(&mut raw, storage)?;
-    metadata::write(
-        pipeline.runtime(),
-        &decision,
-        options,
-        &mut raw,
-        limits.pipeline.metadata_bytes,
-    )?;
+    // The resume header and map are all that hosts need to know about
+    // continuations.
+    if fork_surface {
+        metadata::write(
+            pipeline.runtime(),
+            &decision,
+            options,
+            &mut raw,
+            limits.pipeline.metadata_bytes,
+        )?;
+    }
     let debug_records = pipeline.take_debug();
     let resume_records = pipeline.take_resume();
     let resume_accessors = pipeline.runtime().resume_accessors();

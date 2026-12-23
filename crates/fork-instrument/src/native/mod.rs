@@ -50,6 +50,9 @@ pub struct Analysis<'a> {
     /// No function is on a fork path: every activation is there for
     /// guest-local continuations.
     pub continuations_only: bool,
+    /// The program takes no part in a fork or a side module load either, so
+    /// its output has no fork surface.
+    pub continuations_alone: bool,
     /// Emit capture code only, with a resume map (`--resume=on-demand`).
     pub on_demand: bool,
 }
@@ -71,6 +74,7 @@ impl<'a> Analysis<'a> {
                 side_module: self.decision.side_module,
                 combined: self.combined,
                 continuations_only: self.continuations_only,
+                continuations_alone: self.continuations_alone,
                 on_demand: self.on_demand,
                 ..Default::default()
             },

@@ -23,6 +23,10 @@ export interface ContinuationCase {
   readonly name: string;
   readonly source: string;
   readonly stdout: string;
+  /** Compiler arguments the source needs. */
+  readonly cflags?: readonly string[];
+  /** Why the program cannot resume by replay, when it cannot. */
+  readonly refusesReplay?: string;
   /** False for vfork, which shared-memory groups do not support. */
   readonly groupable?: false;
 }
@@ -41,6 +45,19 @@ export const CONTINUATION_CASES: readonly ContinuationCase[] = [
     name: "a program that does not fork, on the continuation's own stack",
     source: fixture("local-continuation-without-fork.c"),
     stdout: "enter 1 0 steps 2\n",
+  },
+  {
+    name: "suspends in a tail call, in a program without fork",
+    source: fixture("local-continuation-tail.c"),
+    cflags: ["-mtail-call"],
+    stdout: "parent 0 1 0 steps 1\n",
+  },
+  {
+    name: "suspends in a tail call, also in a forked child",
+    source: fixture("local-continuation-tail.c"),
+    cflags: ["-mtail-call", "-DFORKS"],
+    refusesReplay: "replay calls a function whose frame a tail call ended again from its start",
+    stdout: "child 0 1 0 steps 1\nparent 0 1 0 steps 1\n",
   },
   {
     // One instrumentation serves both captures: the fork passes through the
@@ -94,7 +111,11 @@ export function buildContinuationArchive(archive: string): void {
 }
 
 /** Builds `source` with the given extra wasm-fork-instrument arguments. */
-export function buildContinuationProgram(source: string, instrumentArgs: readonly string[]) {
+export function buildContinuationProgram(
+  source: string,
+  instrumentArgs: readonly string[],
+  cflags: readonly string[] = [],
+) {
   const base = join(root, "target/host-fs-test-scratch");
   mkdirSync(base, { recursive: true });
   const scratch = mkdtempSync(join(base, "continuation-"));
@@ -111,7 +132,7 @@ export function buildContinuationProgram(source: string, instrumentArgs: readonl
     const cxx = source.endsWith(".cpp");
     run(join(root, `sdk/bin/wasm32posix-${cxx ? "c++" : "cc"}`), [
       ...(cxx ? ["-nostdlib++", "-fwasm-exceptions"] : []),
-      "-O2", "-pthread", `-I${provider}`, source, archive, "-o", linked,
+      "-O2", "-pthread", ...cflags, `-I${provider}`, source, archive, "-o", linked,
     ]);
     run("bash", [
       join(root, "scripts/run-wasm-fork-instrument.sh"), ...instrumentArgs, linked, "-o", programPath,

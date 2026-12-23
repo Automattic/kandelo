@@ -263,10 +263,11 @@ for (const { mode, args } of modes) {
         }
       });
     }
-    for (const { name, source, stdout } of CONTINUATION_CASES) {
+    for (const { name, source, cflags, refusesReplay, stdout } of CONTINUATION_CASES) {
+      if (mode === "replay" && refusesReplay) continue;
       test(`continuation: ${name}`, async ({ page, baseURL }) => {
         test.setTimeout(BUILD_TIMEOUT_MS + 60_000);
-        const fixture = buildContinuationProgram(source, args);
+        const fixture = buildContinuationProgram(source, args, cflags);
         try {
           const result = await runInBrowser(
             page,

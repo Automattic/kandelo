@@ -923,6 +923,37 @@ pub mod fork_resume_v1 {
     }
 }
 
+/// Resume code for the guest-local continuations of a program that cannot
+/// fork (`wasm-fork-instrument --resume on-demand`).
+///
+/// WHY not `fork_resume_v1`, whose continuation sites import does the same:
+/// that interface declares a fork-instrumented program, which must carry the
+/// fork capabilities, controls and module state. A program that only uses the
+/// SDK's continuations has none of them, so it declares only what it needs.
+pub mod continuation_resume_v1 {
+    pub const MODULE: &str = "kandelo.continuation-resume.v1";
+    /// `(sites: P, count: i32) -> i32`, P being the process memory's pointer
+    /// type. The contract of `fork_resume_v1::CONTINUATION_SITES`, for the
+    /// table this program exports as `SITES_TABLE`.
+    pub const SITES: &str = "__kandelo_continuation_resume_sites_v1";
+    /// A growable funcref table. Slot 0 is the program's own.
+    pub const SITES_TABLE: &str = super::fork_resume_v1::CONTINUATION_SITES_TABLE;
+    /// Value types as in `fork_resume_v1::FUNCTIONS`.
+    pub const FUNCTIONS: &[(&str, &[u8], &[u8])] = &[(
+        SITES,
+        &[super::fork_resume_v1::POINTER, super::fork_resume_v1::I32],
+        &[super::fork_resume_v1::I32],
+    )];
+
+    /// The declared signature of one function of this interface.
+    pub fn function(name: &str) -> Option<(&'static [u8], &'static [u8])> {
+        FUNCTIONS
+            .iter()
+            .find(|(candidate, _, _)| *candidate == name)
+            .map(|(_, params, results)| (*params, *results))
+    }
+}
+
 /// A synchronous CLOCK_REALTIME reading from the process worker's host.
 pub mod clock_v1 {
     pub const MODULE: &str = "kandelo.clock.v1";
@@ -967,6 +998,7 @@ pub fn is_extension_import_name(name: &str) -> bool {
     name == memory_group_growth_v1::IMPORT
         || fork_tables_v1::function(name).is_some()
         || fork_resume_v1::function(name).is_some()
+        || continuation_resume_v1::function(name).is_some()
         || EXTENSIONS.iter().any(|(_, import)| *import == name)
 }
 

@@ -94,7 +94,8 @@ struct Entry {
 impl Program {
     /// Index the on-demand program `source`, given the contents of its
     /// `WPK_FORK_CAPABILITIES_SECTION`, `WPK_FORK_RESUME_HEADER_SECTION` and
-    /// `WPK_FORK_RESUME_MAP_SECTION`.
+    /// `WPK_FORK_RESUME_MAP_SECTION`. `capabilities` is empty for a program
+    /// that cannot fork, whose map must then name guest-local continuations.
     ///
     /// It reads `window` bytes at a time, up to the start of the Code
     /// section. A section before the code longer than that is read whole.
@@ -105,11 +106,12 @@ impl Program {
         resume_map: &[u8],
         window: usize,
     ) -> Result<Self> {
-        match capabilities {
+        let forks = match capabilities {
+            [] => false,
             [abi::WPK_FORK_CAPABILITIES_VERSION, flags]
-                if flags & abi::WPK_FORK_CAP_ON_DEMAND_RESUME != 0 => {}
+                if flags & abi::WPK_FORK_CAP_ON_DEMAND_RESUME != 0 => true,
             _ => bail!("program was not instrumented for on-demand resume"),
-        }
+        };
         let length = source.len();
         ensure!(
             u32::try_from(length).is_ok(),
@@ -285,7 +287,11 @@ impl Program {
             });
             Ok(())
         })?;
-        // The host keeps room for a frame this large in every capture.
+        ensure!(
+            forks || named.continuations.is_some(),
+            "program can neither fork nor suspend a guest-local continuation"
+        );
+        // The host keeps room for a frame this large in every fork capture.
         ensure!(
             declared_payload == largest_payload,
             "resume header declares a largest payload of {declared_payload} bytes, \
@@ -340,7 +346,7 @@ impl Program {
         }
         Self::load(
             bytes,
-            capabilities.context("program has no fork capabilities section")?,
+            capabilities.unwrap_or_default(),
             resume_header.context("on-demand program has no resume header")?,
             resume_map.context("on-demand program has no resume map")?,
             window,

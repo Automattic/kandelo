@@ -18,9 +18,10 @@
   (global $__stack_pointer (export "sp") (mut i32) (i32.const 0x60000))
   (global (export "__stack_limit") (mut i32) (i32.const 0x58000))
   (global (export "__stack_base") (mut i32) (i32.const 0x60000))
-  (table $functions (export "__indirect_function_table") 3 funcref)
+  (table $functions (export "__indirect_function_table") 4 funcref)
   (elem (table $functions) (i32.const 1) func $body)
   (elem (table $functions) (i32.const 2) func $interleaved)
+  (elem (table $functions) (i32.const 3) func $tail)
   (elem declare func $seven)
 
   ;; FRESH 0, RUNNING 1, CAPTURING 2, SUSPENDED 3, REPLAYING 4, FINISHED 5
@@ -270,6 +271,17 @@
     local.get $prior i32.const 4 i32.sub i32.load local.get 0 i32.eq call $require
     global.get $__stack_pointer local.get $prior i32.const 16 i32.sub i32.eq call $require
     local.get $prior global.set $__stack_pointer)
+
+  ;; Its last suspend is a tail call, so nothing of it is left to save. With
+  ;; a nonzero argument it suspends once before that, in a frame of its own.
+  (func $tail (type $entry)
+    local.get 0
+    if
+      call $suspend
+      global.get $counter i32.const 1 i32.add global.set $counter
+      i32.const 0 return_call $tail
+    end
+    return_call $suspend)
 
   ;; Enter the selected continuation, whose function is at table index
   ;; `entry`; `resume` is nonzero after a suspension.

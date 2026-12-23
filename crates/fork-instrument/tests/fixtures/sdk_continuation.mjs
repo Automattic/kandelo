@@ -2,7 +2,8 @@
 // is the scenario.
 //
 // `interleaved` keeps two continuations suspended at once and resumes them
-// in turn. In the others one body holds an externref, an exnref, a funcref,
+// in turn. `tail` runs one whose last suspend is a tail call. In the others
+// one body holds an externref, an exnref, a funcref,
 // an i31 and a GC struct across two suspends, then rethrows the exception it
 // caught.
 //
@@ -25,6 +26,7 @@ const ACTIVATION = 7;
 // Indices in the program's function table.
 const BODY = 1;
 const INTERLEAVED = 2;
+const TAIL = 3;
 
 function process_(object) {
   const state = { object, same: 0 };
@@ -35,14 +37,24 @@ function process_(object) {
   return state;
 }
 
-const transit = new WebAssembly.Instance(load('./transit.wasm')).exports.transit;
-const journal = createTableJournal(false, false);
+// Only a program that can fork needs a host for its frames and references.
+const forks = WebAssembly.Module.imports(program).some(({ name }) => name === 'kernel_fork');
 let current;
-const store = createGcStore(program, transit, false, {
-  memory: () => new WebAssembly.Memory({ initial: 8 }),
-  bind: (getInstance, memory) => ({ ...journal.bind(getInstance, memory), h: current.h }),
-});
+let store;
+if (forks) {
+  const transit = new WebAssembly.Instance(load('./transit.wasm')).exports.transit;
+  const journal = createTableJournal(false, false);
+  store = createGcStore(program, transit, false, {
+    memory: () => new WebAssembly.Memory({ initial: 8 }),
+    bind: (getInstance, memory) => ({ ...journal.bind(getInstance, memory), h: current.h }),
+  });
+}
 function instantiate(state) {
+  if (!forks) {
+    const memory = new WebAssembly.Memory({ initial: 8 });
+    const instance = new WebAssembly.Instance(program, { h: state.h, env: { memory } });
+    return { exports: instance.exports, memory };
+  }
   current = state;
   const { instance, memory } = store.instantiate();
   return { exports: instance.exports, memory };
@@ -70,10 +82,8 @@ const parentState = process_({ owner: 'parent' });
 const parent = instantiate(parentState);
 const names = Object.keys(parent.exports);
 assert(!names.some(name => name.startsWith('__kandelo_local_continuation_')), names.join());
-// One transform serves both captures, so a program that cannot fork carries
-// the same controls.
-assert(names.includes('wpk_fork_state'));
-parent.exports.wpk_fork_module_bootstrap();
+assert.equal(names.some(name => name.startsWith('wpk_fork_')), forks);
+if (forks) parent.exports.wpk_fork_module_bootstrap();
 
 if (scenario === 'interleaved') {
   const guest = parent.exports;
@@ -91,6 +101,23 @@ if (scenario === 'interleaved') {
   assert.equal(guest.result.value, 26);
   enter(0, 3, 1, 0, 4);
   assert.equal(guest.result.value, 28);
+  process.exit(0);
+}
+
+if (scenario === 'tail') {
+  const guest = parent.exports;
+  const enter = (argument, resume, suspended) => {
+    assert.equal(guest.enter(TAIL, argument, resume), suspended);
+    assert.deepEqual(window(guest), caller);
+  };
+  enter(0, 0, 1);
+  enter(0, 1, 0);
+  guest.select(1);
+  enter(1, 0, 1);
+  enter(1, 1, 1);
+  assert.equal(guest.counter.value, 1);
+  enter(1, 1, 0);
+  assert.equal(guest.counter.value, 1);
   process.exit(0);
 }
 

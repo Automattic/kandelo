@@ -22,8 +22,8 @@ the dispatcher, suspend function, and guest-owned frame providers. The tool
 consumes the exports, lowers suspension up to the dispatcher, and restores
 the selected linear stack pointer on resume.
 
-A program is instrumented once, for fork and continuations together. A
-pre-pass rewrites the provider's trapping placeholders into ordinary code:
+One transform serves fork and continuations. A program that can fork is
+instrumented once, for both together. A pre-pass rewrites the provider's trapping placeholders into ordinary code:
 `dispatch_v2` becomes the stack switch described below and calls a private
 `enter_v3(record, entry, argument, resume)` that runs the entry, and the
 typed tables that hold references saved by a suspended continuation are
@@ -46,10 +46,19 @@ stack, the fork closure is not pruned to sinks, because a continuation
 running there can still suspend to a dispatcher above the sink.
 
 A program that uses continuations but does not import the fork entry
-(`kernel.kernel_fork`) takes the same path with an empty fork closure: only
-its suspend closure is instrumented, and it gets the same exports and module
-state as a program that can fork. The package installer and links inside
-Kandelo instrument it for its continuations alone. A side module that
+(`kernel.kernel_fork`) or map side modules takes the same path without the
+fork parts (`streaming/pipeline/continuations.rs`). Only its suspend closure
+is instrumented. It gets none of the fork controls, imports or metadata, and
+no module state, reference recipes or thread entries, because those copy an
+instance into a child or keep threads' tables alike when one loads a
+library. Saved frames go straight to the provider, and the exception that
+ends a capture has a tag of the module's own. Neither stack-switch function
+saves a frame, so the outermost saved frame is the entry's, or none when the
+entry suspends in a tail call. A program that maps side modules but cannot
+fork keeps the fork parts, because its threads need them.
+
+The package installer and links inside Kandelo instrument a program for its
+continuations even when it can do neither. A side module that
 carries the provider is refused: each of its instances would need its own
 provider state, and a suspend could cross modules that do not share it. Link
 the provider into the main program only.
@@ -977,7 +986,8 @@ ones or retaining all function-local route plans.
 
 `TailTransferPlan` consumes selected original tail points from the control
 closure. Local direct tails keep their lexical target; imported, indirect and
-reference tails become `return_call` to the matching frozen unwind transport.
+reference tails, and a tail call to the continuations' suspend function,
+become `return_call` to the matching frozen unwind transport.
 The plan can be rebuilt against the read-only frozen catalog during emission.
 Transparent tail-only bodies preserve their original locals and need no
 activation frame. In a rewritten activation, the capture wrapper releases
@@ -985,6 +995,13 @@ virtual-spill scratch before every emitted tail transfer while preserving its
 argument stack and tail return. Default planning limits are 64 MiB of
 conservatively accounted metadata and 104,857,600 work units per function;
 function emission has its separate output limit.
+
+Replay finds no frame for a function whose last call before the capture was
+a tail call. It calls that function again from its start, so what the
+function did before the tail call happens twice, and it traps if the
+function can also save a frame at another call. On-demand resume calls the
+leaf directly and has neither problem. The SDK's compiler emits tail calls
+only with `-mtail-call`.
 
 `FrozenReferenceKinds` maps final heap types to frozen reference codec classes
 once per module. `NativeReferenceIo` plans per-function reference save/restore
@@ -2226,8 +2243,8 @@ on-demand side module's translation (`--side-module`) carries its map the
 same way. On-demand mode does not support legacy exception handling on the
 fork path.
 
-[Guest-local continuations](../sdk/kandelo/continuation) of a program that
-can fork resume on demand too. The unit is one saved call site, not one
+[Guest-local continuations](../sdk/kandelo/continuation) resume on demand
+too. The unit is one saved call site, not one
 stack: each (activation, call) pair gets one generated function in the
 table `__kandelo_continuation_sites`, which the program owns. The function
 restores its frame from the node at a cursor, moves the cursor inward, and
@@ -2235,7 +2252,9 @@ calls the next frame's function through the table, or
 `kandelo_continuation_suspend` when no frame remains. Before a resume the
 provider writes each frame's table slot into its node. It maps the sites it
 has seen to their slots, and asks the host only for new ones
-(`__kandelo_continuation_sites_v1`), so once its sites are known a switch
+(`__kandelo_continuation_sites_v1`, or
+[`kandelo.continuation-resume.v1`](program-extensions.md#continuation-resume-version-1)
+in a program that cannot fork), so once its sites are known a switch
 runs no host code, and engines optimize a site's function across every
 stack it appears in. The map is in memory, but its address is in a wasm
 global: it describes one instance's table. A forked child, a vfork child

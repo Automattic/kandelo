@@ -9,6 +9,8 @@ use wasm_encoder::{
 pub(super) struct Emitter<'s, 'a> {
     pub scan: &'s Scan<'a>,
     pub components: &'s mut Components<'a>,
+    /// The source index of the continuations' `enter_v3`.
+    pub enter: Option<u32>,
     pub ir: IrLimits,
     pub debug: &'s mut Option<crate::debug_info::Recorder>,
     pub resume: &'s mut Option<crate::resume_map::Recorder>,
@@ -54,7 +56,8 @@ impl FunctionTransform for Emitter<'_, '_> {
         Ok(())
     }
     fn defer_module_initializers(&self) -> bool {
-        true
+        // A forked child restores memory and tables instead.
+        self.components.fork.is_some()
     }
     fn imports(&self) -> Option<&FrozenImports> {
         Some(self.components.runtime.imports_plan())
@@ -80,14 +83,29 @@ impl FunctionTransform for Emitter<'_, '_> {
             }
         }
         let components = &mut self.components;
+        if let Some(nullary) = components.nullary_type
+            && self.enter == Some(source.function)
+        {
+            let call = source.instructions.iter().find_map(|source| match source.operation {
+                wasmparser::Operator::CallIndirect { type_index, table_index } => {
+                    Some((type_index, table_index))
+                }
+                _ => None,
+            });
+            let (ty, table) = call.context("the continuation entry call is missing")?;
+            return Ok(super::super::combined::emit_enter(
+                &components.runtime.indices(),
+                components.runtime.type_index(ty)?,
+                components.runtime.table_index(table)?,
+                nullary,
+            ));
+        }
         components.activations.emit_function(
             self.scan,
             source,
             &mut Sources {
                 runtime: &mut components.runtime,
-                plan: &components.gc_plan,
-                constructors: &components.constructors,
-                state: &components.state.rewrites,
+                fork: components.fork.as_ref(),
                 guards: None,
                 debug: self.debug.as_mut(),
                 resume: self.resume.as_mut(),
@@ -113,13 +131,16 @@ impl FunctionTransform for Emitter<'_, '_> {
             components.runtime.function_declarations(),
             components.runtime.emit_control(ordinal, limit)
         );
-        if ordinal < components.loader.declarations().function_count() {
+        let Some(fork) = &components.fork else {
+            return components.activations.emit_helper(ordinal, limit);
+        };
+        if ordinal < fork.loader.declarations().function_count() {
             if ordinal == 0
-                && let Some(activation) = &components.loader_activation
+                && let Some(activation) = &fork.loader_activation
             {
-                let (function, record) = activation.emit_driver(&components.loader, limit)?;
+                let (function, record) = activation.emit_driver(&fork.loader, limit)?;
                 if let Some(record) = record {
-                    let driver = components
+                    let driver = fork
                         .loader
                         .driver
                         .context("an on-demand loader activation has no driver")?;
@@ -130,66 +151,60 @@ impl FunctionTransform for Emitter<'_, '_> {
                 }
                 return Ok(function);
             }
-            return components.loader.emit_helper(ordinal, limit);
+            return fork.loader.emit_helper(ordinal, limit);
         }
-        ordinal -= components.loader.declarations().function_count();
+        ordinal -= fork.loader.declarations().function_count();
         stage!(
-            components.constructors.declarations(),
-            components
-                .constructors
-                .emit_helper(ordinal, &components.gc_plan, limit)
+            fork.constructors.declarations(),
+            fork.constructors.emit_helper(ordinal, &fork.gc_plan, limit)
         );
         stage!(
-            components.gc.declarations(),
-            components
-                .gc
-                .emit_helper(ordinal, &components.gc_plan, limit)
+            fork.gc.declarations(),
+            fork.gc.emit_helper(ordinal, &fork.gc_plan, limit)
         );
         stage!(
-            components.exception.declarations(),
-            components.exception.emit_helper(ordinal, limit)
+            fork.exception.declarations(),
+            fork.exception.emit_helper(ordinal, limit)
         );
-        let state_count = components
+        let state_count = fork
             .state
             .declarations()
             .iter()
             .map(|part| part.function_count())
             .sum::<u32>();
         if ordinal < state_count {
-            return components.state.emit_helper(ordinal, limit);
+            return fork.state.emit_helper(ordinal, limit);
         }
         ordinal -= state_count;
         stage!(
             components.activations.declarations(),
             components.activations.emit_helper(ordinal, limit)
         );
-        if let Some(activation) = &components.loader_activation {
+        if let Some(activation) = &fork.loader_activation {
             stage!(
                 activation.declarations(),
                 activation.emit_helper(ordinal, limit)
             );
         }
         stage!(
-            components.abi_marker.declarations(),
-            components.abi_marker.emit_helper(ordinal, limit)
+            fork.abi_marker.declarations(),
+            fork.abi_marker.emit_helper(ordinal, limit)
         );
         stage!(
-            components.entries.declarations(),
-            components.entries.emit_helper(ordinal, limit)
+            fork.entries.declarations(),
+            fork.entries.emit_helper(ordinal, limit)
         );
         stage!(
-            components.sinks.declarations(),
-            components.sinks.emit_helper(ordinal, limit)
+            fork.sinks.declarations(),
+            fork.sinks.emit_helper(ordinal, limit)
         );
-        components.catalogs.roots.emit_helper(ordinal, limit)
+        fork.catalogs.roots.emit_helper(ordinal, limit)
     }
 }
 
 struct Sources<'a> {
     runtime: &'a mut NativeRuntime,
-    plan: &'a NativeGcPlan,
-    constructors: &'a FrozenGcConstructors,
-    state: &'a FrozenStateRewrites,
+    fork: Option<&'a ForkComponents>,
     /// Set only for a body emitted without continuation code.
     guards: Option<GuardPlan>,
     debug: Option<&'a mut crate::debug_info::Recorder>,
@@ -208,7 +223,7 @@ impl Reencode for Sources<'_> {
 }
 impl NativeSourceHooks for Sources<'_> {
     fn begin_plain_function(&mut self, body: &FunctionIr<'_>) {
-        self.guards = Some(self.state.plan_guards(body));
+        self.guards = self.fork.map(|fork| fork.state.rewrites.plan_guards(body));
     }
     fn record_activation_resume(
         &mut self,
@@ -244,14 +259,20 @@ impl NativeSourceHooks for Sources<'_> {
         output: &mut Function,
         limit: usize,
     ) -> Result<()> {
-        let instruction = match self
+        let Some(fork) = self.fork else {
+            let start = output.byte_len();
+            output.instruction(&instruction);
+            ensure!(output.byte_len() <= limit, "encoded function exceeds output budget");
+            return self.record_source_range(source, start, output.byte_len());
+        };
+        let instruction = match fork
             .constructors
-            .replacement(self.plan, &source.operation)?
+            .replacement(&fork.gc_plan, &source.operation)?
         {
             Some(helper) => Instruction::Call(helper),
             None => instruction,
         };
-        let range = self.state.emit_planned_source_range(
+        let range = fork.state.rewrites.emit_planned_source_range(
             source,
             instruction,
             output,

@@ -89,6 +89,7 @@ pub fn analyze<'a>(
     let combined = crate::streaming::combined::CombinedSource::discover(&scan)?;
     let has_fork_path = side_module || dynamic_linker || !entry_imports.is_empty();
     let participates = has_fork_path || combined.is_some();
+    let combined_alone = combined.is_some() && !has_fork_path;
     let whole_tables = side_module || dynamic_linker;
     let reaching = if has_fork_path {
         scan.reaching_from_seeds(seeds.clone(), whole_tables)?
@@ -104,6 +105,7 @@ pub fn analyze<'a>(
         reaching,
         combined,
         continuations_only: false,
+        continuations_alone: combined_alone,
         on_demand: options.resume == crate::ResumeMode::OnDemand,
         boundaries: BTreeSet::new(),
         decision: Decision {
@@ -172,11 +174,19 @@ pub fn analyze<'a>(
         reaching.activations.extend(local.activations);
         reaching.control_reachable.extend(local.control_reachable);
         reaching.tail_sites.extend(local.tail_sites);
-        // The dispatcher always hosts the transport that ends a local
-        // capture, and is a fork frame when a continuation forks.
-        reaching.activations.insert(combined.dispatch);
-        reaching.control_reachable.insert(combined.dispatch);
-        reaching.control_reachable.insert(combined.enter);
+        if has_fork_path {
+            // The dispatcher hosts the transport that ends a local capture,
+            // and is a fork frame when a continuation forks.
+            reaching.activations.insert(combined.dispatch);
+            reaching.control_reachable.insert(combined.dispatch);
+            reaching.control_reachable.insert(combined.enter);
+        } else {
+            // `emit_enter` ends the capture, and nothing saves either frame.
+            for function in [combined.dispatch, combined.enter] {
+                reaching.activations.remove(&function);
+                reaching.control_reachable.remove(&function);
+            }
+        }
         // Suspend is the local capture's leaf, like the fork import: its
         // callers reach it through transports, and it must re-run fresh on a
         // replay instead of restoring a frame of its own.

@@ -504,7 +504,8 @@ export interface ContinuationSitesOptions {
 }
 
 /**
- * The `kandelo.fork-resume.v1` continuation sites import: put resume code for
+ * The continuation sites import of `kandelo.fork-resume.v1`, or of
+ * `kandelo.continuation-resume.v1` in a program that cannot fork: put resume code for
  * `count` saved call sites of `program` in new slots of its site table, and
  * return the first. The program keeps the slots, so it asks once per site and
  * instance; resuming then runs no host code.

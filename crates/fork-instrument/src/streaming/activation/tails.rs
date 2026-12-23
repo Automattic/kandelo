@@ -29,8 +29,13 @@ pub struct TailTransferPlan {
 
 impl TailTransferPlan {
     /// `selected` contains exact original points from the control closure.
-    /// Local direct tails stay lexical; imported and dynamic tails reuse the
-    /// same frozen transports as ordinary call boundaries.
+    /// Imported and dynamic tails, and a tail call to the continuations'
+    /// suspend function, reuse the same frozen transports as ordinary call
+    /// boundaries. Other local direct tails stay lexical.
+    ///
+    /// WHY suspend: it returns to start an unwind, as the fork import does.
+    /// The transport throws. The caller's caller may be generated resume
+    /// code, which calls the next frame without testing for an unwind.
     #[allow(clippy::too_many_arguments)]
     pub fn plan<T: Reencode>(
         scan: &Scan<'_>,
@@ -50,6 +55,7 @@ impl TailTransferPlan {
             source_types,
             map,
             selected,
+            support.suspend(),
             limits,
             |target, parameters, results| support.transport(target, parameters, results),
         )
@@ -77,6 +83,7 @@ impl TailTransferPlan {
             source_types,
             map,
             selected,
+            support.suspend(),
             limits,
             |target, parameters, results| support.lookup_transport(target, parameters, results),
         )
@@ -89,6 +96,7 @@ impl TailTransferPlan {
         source_types: &SourceTypes,
         map: &mut T,
         selected: &BTreeSet<ProgramPoint>,
+        suspend: Option<u32>,
         limits: TailLimits,
         mut resolve_transport: impl FnMut(ActivationCallTarget, &[ValType], &[ValType]) -> Result<u32>,
     ) -> Result<Self>
@@ -144,13 +152,11 @@ impl TailTransferPlan {
                         .functions
                         .get(function_index as usize)
                         .context("unknown tail callee")?;
-                    if callee.import.is_none() {
+                    let function = map.function_index(function_index)?;
+                    if callee.import.is_none() && suspend != Some(function) {
                         continue;
                     }
-                    (
-                        ActivationCallTarget::Direct(map.function_index(function_index)?),
-                        callee.ty,
-                    )
+                    (ActivationCallTarget::Direct(function), callee.ty)
                 }
                 Operator::ReturnCallIndirect {
                     type_index,
