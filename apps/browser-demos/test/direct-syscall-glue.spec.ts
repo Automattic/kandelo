@@ -16,6 +16,7 @@ const probe = new URL("../../../host/test/fixtures/direct-syscall-probe.c", impo
 const threadsProbe = new URL("../../../host/test/fixtures/direct-syscall-threads.c", import.meta.url);
 const cputimeProbe = new URL("../../../host/test/fixtures/direct-syscall-cputime.c", import.meta.url);
 const yieldProbe = new URL("../../../host/test/fixtures/direct-syscall-yield.c", import.meta.url);
+const sysvProbe = new URL("../../../host/test/fixtures/direct-syscall-sysv.c", import.meta.url);
 const locksProbe = new URL("../../../host/test/fixtures/direct-syscall-locks.c", import.meta.url);
 const sleepProbe = new URL("../../../host/test/fixtures/direct-syscall-sleep.c", import.meta.url);
 
@@ -25,6 +26,7 @@ let cputime: ReturnType<typeof compileSdkFixture>;
 let yields: ReturnType<typeof compileSdkFixture>;
 let locks: ReturnType<typeof compileSdkFixture>;
 let sleeps: ReturnType<typeof compileSdkFixture>;
+let sysv: ReturnType<typeof compileSdkFixture>;
 test.use({ serviceWorkers: "block" });
 test.beforeAll(() => {
   test.setTimeout(600_000);
@@ -34,6 +36,7 @@ test.beforeAll(() => {
   yields = compileSdkFixture(yieldProbe, ["-pthread"]);
   locks = compileSdkFixture(locksProbe, ["-pthread"]);
   sleeps = compileSdkFixture(sleepProbe, ["-pthread"], { forkInstrument: true });
+  sysv = compileSdkFixture(sysvProbe, [], { forkInstrument: true });
 });
 test.afterAll(() => {
   fixture?.cleanup();
@@ -42,13 +45,14 @@ test.afterAll(() => {
   yields?.cleanup();
   locks?.cleanup();
   sleeps?.cleanup();
+  sysv?.cleanup();
 });
 
 function counted(counts: DirectSyscallCount[] | null, nr: number): DirectSyscallCount {
   return counts?.find(count => count.nr === nr) ?? { nr, direct: 0, fallback: 0 };
 }
 
-for (const program of ["single-threaded", "threaded", "cputime", "yield", "locks", "sleep"] as const)
+for (const program of ["single-threaded", "threaded", "cputime", "yield", "locks", "sleep", "sysv"] as const)
 for (const kind of ["on", "off"] as const) {
   test(`a ${program} program with direct syscalls ${kind}`, async ({ page, baseURL }) => {
     test.setTimeout(120_000);
@@ -56,7 +60,7 @@ for (const kind of ["on", "off"] as const) {
     const image = KandeloImageFs.create();
     image.mkdir("/bin", 0o755);
     image.mkdir("/tmp", 0o1777);
-    const programPath = { "single-threaded": fixture, threaded: threads, cputime, yield: yields, locks, sleep: sleeps }[program].programPath;
+    const programPath = { "single-threaded": fixture, threaded: threads, cputime, yield: yields, locks, sleep: sleeps, sysv }[program].programPath;
     image.writeFile("/bin/probe", readFileSync(programPath), 0o755);
     const imageBytes = await image.saveImage();
     await page.route("**/__direct_kernel", route => route.fulfill({ body: Buffer.from(kernelBytes) }));
@@ -126,9 +130,15 @@ for (const kind of ["on", "off"] as const) {
         const counts = result.counts as DirectSyscallCount[] | null;
         expect(counts, "the kernel reports its counters").not.toBeNull();
         // The sleep program forks and maps shared memory, so its later calls
-        // rightly take the channel.
-        if (program !== "sleep") expect(counted(counts, ABI_SYSCALLS.Getpid)).toMatchObject({ fallback: 0 });
-        if (program === "cputime") {
+        // rightly take the channel. libc's fork calls getpid, and the sysv
+        // probe forks while attached.
+        if (program !== "sleep" && program !== "sysv") expect(counted(counts, ABI_SYSCALLS.Getpid)).toMatchObject({ fallback: 0 });
+        if (program === "sysv") {
+          // While attached, the pipe turns took the channel, where the
+          // kernel Worker makes the two copies of the segment agree.
+          expect(counted(counts, ABI_SYSCALLS.Read).direct, JSON.stringify(counts)).toBe(0);
+          expect(counted(counts, ABI_SYSCALLS.Getpid).direct).toBeGreaterThanOrEqual(100);
+        } else if (program === "cputime") {
           expect(counted(counts, ABI_SYSCALLS.Read).direct, "the blocking read ran directly").toBeGreaterThanOrEqual(1);
         } else if (program === "yield") {
           expect(counted(counts, ABI_SYSCALLS.SchedYield), JSON.stringify(counts)).toMatchObject({ fallback: 0 });
@@ -192,6 +202,10 @@ for (const kind of ["on", "off"] as const) {
 const groupedProbes = [{
   name: "in-thread", source: "grouped-sdk-in-thread.c", marker: "grouped-sdk-in-thread PASS",
   served: [[ABI_SYSCALLS.Getpid, 1000], [ABI_SYSCALLS.Write, 101], [ABI_SYSCALLS.Read, 100]],
+}, {
+  // The same calls while the group's own MAP_SHARED mappings are live.
+  name: "shared-mapping", source: "grouped-sdk-shared-in-thread.c", marker: "grouped-sdk-shared-in-thread PASS",
+  served: [[ABI_SYSCALLS.Getpid, 1000], [ABI_SYSCALLS.Write, 200]],
 }] as const;
 for (const probe of groupedProbes) for (const kind of ["on", "off"] as const) {
   test(`a grouped ${probe.name} program with direct syscalls ${kind}`, async ({ page, baseURL }) => {

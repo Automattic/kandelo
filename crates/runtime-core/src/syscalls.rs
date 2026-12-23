@@ -53402,6 +53402,8 @@ impl HostIO for RelSymlinkMock {
         assert!(!proc.memory.is_mapped(address));
         assert!(proc.memory.is_mapped(blocker));
         assert!(proc.memory.has_shared_mapping(), "moving the sole shared mapping must not disable publication boundaries");
+        assert!(proc.memory.needs_shared_mapping_step(None));
+        assert!(proc.memory.needs_shared_mapping_step(Some(1)), "a mirrored mapping needs its step in any group");
         let metadata = proc.memory.mappings().iter().find(|mapping| mapping.addr == moved).unwrap();
         assert_eq!(metadata.prot, PROT_READ);
         assert_eq!(metadata.flags, MAP_SHARED | MAP_ANONYMOUS);
