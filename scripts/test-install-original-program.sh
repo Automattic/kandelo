@@ -92,6 +92,28 @@ if wasm_links_local_continuations "$work/output/continuations.wasm"; then
     fail "installed a program with unreplaced continuation link symbols"
 fi
 
+# Compiler facts and debug information are build inputs. The installed program
+# drops them; the original, the exact link, keeps them.
+cat >"$work/debug.wat" <<'WAT'
+(module
+  (func (export "_start"))
+  (@custom ".debug_line" "lines")
+  (@custom "kandelo.calltypes" "facts")
+  (@custom "kandelo.calltypes.code-sha256" "hash")
+  (@custom "kandelo.kept" "read by the host"))
+WAT
+wat2wasm --enable-annotations "$work/debug.wat" -o "$work/sources/debug"
+cp "$work/sources/debug" "$work/expected-debug"
+declare_output debug
+install_local_binary fixture "$work/sources/debug" debug.wasm
+cmp "$work/expected-debug" "$work/output/originals/debug.wasm"
+if grep -a -q -e '\.debug_' -e 'kandelo\.calltypes' "$work/output/debug.wasm"; then
+    fail "installed compiler facts or debug information"
+fi
+grep -a -q 'kandelo\.kept' "$work/output/debug.wasm" || fail "dropped a section the host reads"
+"$REPO_ROOT/scripts/run-wasm-fork-instrument.sh" "$work/output/debug.wasm" \
+    --verify-original "$work/output/originals/debug.wasm"
+
 declare_output missing
 mkdir "$work/empty-store"
 printf 'keep previous executable\n' >"$work/output/missing.wasm"

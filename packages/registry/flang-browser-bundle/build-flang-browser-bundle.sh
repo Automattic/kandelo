@@ -42,7 +42,7 @@ cp "$flang_dir/share/man/man1/flang.1" "$stage/share/man/man1/flang.1"
 
 source "$repo/scripts/wasm-artifact-guards.sh"
 wasm_require_fork_instrumentation_if_needed "$stage/bin/flang"
-wasm_drop_compiler_facts "$stage/bin/flang"
+wasm_drop_build_only_sections "$stage/bin/flang"
 chmod 0755 "$stage/bin/flang"
 
 archive="$WASM_POSIX_DEP_WORK_DIR/flang.zip"

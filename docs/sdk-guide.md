@@ -746,8 +746,8 @@ linked module:
   wrote it: in the same link inside Kandelo, and afterwards on the build
   machine (see [Where instrumentation runs](#where-instrumentation-runs)).
   No `wasm-opt` runs after instrumenting, because the instrumented
-  program's resume map names exact offsets; a recipe that wants Binaryen's
-  optimizations runs them before
+  program's resume map names exact offsets; a package that wants Binaryen's
+  optimizations asks for them before
   ([optimization around instrumentation](fork-instrumentation.md#optimization-around-instrumentation)).
 - Any other module loses the section and then gets the `wasm-opt` command
   clang scheduled, plus `--skip-pass=constraint-analysis`.
@@ -772,12 +772,15 @@ running kernel's before it runs the program
 and `strip` keep the section. A link whose output already carries another
 digest fails rather than restamping it.
 
-Facts never ship. `install_local_binary` removes `kandelo.calltypes` and
-`kandelo.calltypes.code-sha256` from every artifact it installs, because a
-module can reach installation without passing through the instrumenter: a
-recipe's own `wasm-opt` can delete an unused `kernel.kernel_fork` import
-while keeping the section, and a recipe that links with clang or `wasm-ld`
-directly bypasses the SDK driver.
+Facts and debug information never ship. `install_local_binary` removes
+`kandelo.calltypes`, `kandelo.calltypes.code-sha256` and the DWARF
+`.debug_*` sections from every artifact it installs. The instrumenter drops
+them too, but a module can reach installation without passing through it: a
+program that cannot fork is not instrumented, a recipe's own `wasm-opt` can
+delete an unused `kernel.kernel_fork` import while keeping the sections, and
+a recipe that links with clang or `wasm-ld` directly bypasses the SDK
+driver. Function names stay. To debug with DWARF, use the raw link in the
+package's build tree.
 
 ### Linker flags injected automatically
 
