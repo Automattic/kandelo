@@ -6690,8 +6690,14 @@ publication overlaps rendering, the worklet can consume PCM up to its last
 confirmed producer position within the current generation. Discard reads and
 configuration/generation fences remain mandatory; reset invalidates that cached
 bound. The relay never
-advances playback; the worklet remains its clock. Audio demand reaches the UI
-as a plain notification sampled in the kernel worker. Main is not the audio
+advances playback; the worklet remains its clock. It copies on a 2 ms timer
+only while the device is running or draining, so an idle machine goes quiet.
+The kernel notifies the transport's `state` word when the device changes state;
+the relay waits on that word while nothing plays
+(`host/src/audio/pcm-device-state-watch.ts`). A program that keeps the device
+running without writing, or a sound queued on a page whose audio never started,
+keeps the timer going. Audio demand reaches the UI as a plain notification from
+the kernel worker, on the first of those state changes. Main is not the audio
 clock and does not drain through a timer. At 48 kHz one render quantum is about 2.7 ms; browser
 device `baseLatency`/`outputLatency` is additional and platform-dependent.
 The browser host's demand-driven preparation leaves the worklet
@@ -6747,7 +6753,8 @@ checkpoint's missing acknowledgement.
 Node uses the same cursor and wakeup contract with a wall-clock-paced null sink
 for headless execution, so callbacks cannot run at CPU speed. Its running tick
 follows the device stream's 256-frame period, preserves fractional-frame drift,
-and falls back to 10 ms polling while idle. Each clock update first lets the
+and stops while the device is closed or stopped, until the kernel reports a
+state change. Each clock update first lets the
 mixer supply the frames it is about to take, then consumes; it does not mix
 again until the next update, so the sink reads exactly the consumed bytes for
 its optional observer after the update returns.

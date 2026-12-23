@@ -2831,7 +2831,10 @@ pub mod abi {
     ///     generator Worker instantiates to resume on-demand fork programs.
     /// 68: `kernel_rootfs_mkdir_parents` is removed; the browser writes its
     ///     TLS root only into an image's existing `/etc/ssl/certs`.
-    pub const HOST_ADAPTER_VERSION: u32 = 68;
+    /// 69: the kernel notifies the PCM transport's `state` word whenever it
+    ///     changes it, and hosts wait on that word instead of polling the
+    ///     transport while no audio plays.
+    pub const HOST_ADAPTER_VERSION: u32 = 69;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;

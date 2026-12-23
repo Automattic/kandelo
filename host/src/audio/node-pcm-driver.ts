@@ -1,4 +1,5 @@
 import type { PcmOutputDriver, PcmOutputState } from "./pcm-driver.js";
+import { PcmDeviceStateWatch } from "./pcm-device-state-watch.js";
 import {
   PcmSampleFormat,
   PcmStreamState,
@@ -34,7 +35,6 @@ export interface NodePcmDriverOptions {
     requestedFrames: number;
     config: PcmTransportConfig;
   }) => void;
-  idlePollMs?: number;
 }
 
 const defaultClock: PcmDriverClock = {
@@ -48,11 +48,15 @@ const defaultClock: PcmDriverClock = {
     clearTimeout(handle as ReturnType<typeof setTimeout>),
 };
 
-/** Wall-clock-paced null sink for Node and headless hosts. */
+/**
+ * Wall-clock-paced null sink for Node and headless hosts. Its clock ticks only
+ * while the device is running or draining; the kernel reports when that starts.
+ */
 export class NodePcmDriver implements PcmOutputDriver {
   private readonly clock: PcmDriverClock;
   private readonly listeners = new Set<(state: PcmOutputState) => void>();
   private transport: PcmTransportDescriptor | null = null;
+  private stateWatch: PcmDeviceStateWatch | null = null;
   private timer: unknown = null;
   private state: PcmOutputState = "unprepared";
   private enabled = true;
@@ -75,6 +79,10 @@ export class NodePcmDriver implements PcmOutputDriver {
       return;
     }
     this.transport = transport;
+    this.stateWatch = new PcmDeviceStateWatch(
+      pcmControlWords(transport),
+      () => this.deviceStateChanged(),
+    );
     this.lastNow = this.clock.now();
     this.setState("running");
     this.schedule(0);
@@ -112,6 +120,7 @@ export class NodePcmDriver implements PcmOutputDriver {
     if (this.state === "closed") return;
     this.enabled = false;
     this.cancelTimer();
+    this.stopWatching();
     this.transport = null;
     this.setState("closed");
     this.listeners.clear();
@@ -165,9 +174,7 @@ export class NodePcmDriver implements PcmOutputDriver {
       config.sampleRate === 0 ||
       config.frameBytes === 0
     ) {
-      this.lastNow = now;
-      this.frameRemainder = 0;
-      this.schedule(this.options.idlePollMs ?? 10);
+      // Nothing to pace until `deviceStateChanged`.
       return;
     }
 
@@ -255,6 +262,19 @@ export class NodePcmDriver implements PcmOutputDriver {
     this.schedule(Math.max(1, Math.min(periodMs, untilNextFrame + periodMs)));
   }
 
+  private deviceStateChanged(): void {
+    if (this.timer !== null) return;
+    // The clock was stopped; the time since its last tick was not playback.
+    this.lastNow = this.clock.now();
+    this.frameRemainder = 0;
+    this.schedule(0);
+  }
+
+  private stopWatching(): void {
+    this.stateWatch?.stop();
+    this.stateWatch = null;
+  }
+
   private schedule(delayMs: number): void {
     if (this.timer !== null || !this.enabled || !this.transport) return;
     this.timer = this.clock.setTimeout(() => this.tick(), delayMs);
@@ -280,6 +300,7 @@ export class NodePcmDriver implements PcmOutputDriver {
     }
     this.enabled = false;
     this.cancelTimer();
+    this.stopWatching();
     this.setState("error");
   }
 

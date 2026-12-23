@@ -327,7 +327,28 @@ fn publish_device_state(mixer: &Mixer) {
     if state != pcm::PCM_STATE_RUNNING {
         clear_underrun_episode();
     }
-    TRANSPORT.control.state.store(state, Ordering::Release);
+    if TRANSPORT.control.state.swap(state, Ordering::AcqRel) != state {
+        notify_device_state();
+    }
+}
+
+/// Wake every host waiter on the device state.
+///
+/// Hosts run a timer only while the device is running or draining, so that a
+/// machine that plays nothing goes quiet. This is how they learn that it
+/// started, so every store to `state` outside tests must go through
+/// [`publish_device_state`].
+fn notify_device_state() {
+    #[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
+    use core::arch::wasm32::memory_atomic_notify;
+    #[cfg(all(target_arch = "wasm64", target_feature = "atomics"))]
+    use core::arch::wasm64::memory_atomic_notify;
+    // SAFETY: `state` is a live, aligned word of the kernel's shared memory;
+    // notify only wakes waiters.
+    #[cfg(all(any(target_arch = "wasm32", target_arch = "wasm64"), target_feature = "atomics"))]
+    unsafe {
+        memory_atomic_notify(TRANSPORT.control.state.as_ptr().cast(), u32::MAX);
+    }
 }
 
 /// Mix into the device ring up to the mixer's target, keeping at least

@@ -4298,3 +4298,12 @@ its per-session TLS root only into an image's existing `/etc/ssl/certs`, so
 it no longer creates directories in the kernel-owned root.
 `kernel_exchange_commit` returns `-ENXIO` when the exchange is not mounted.
 Programs keep ABI 56 and its digest. Rebuild the kernel and host together.
+
+### Host adapter 69
+
+The kernel runs `memory.atomic.notify` on the PCM transport's `state` word each
+time it changes that word. The transport's layout and field meanings are
+unchanged. Hosts wait on the word instead of polling the transport while no
+audio plays (`host/src/audio/pcm-device-state-watch.ts`), so a kernel without
+the notify would leave the device silent. Programs keep ABI 56. Rebuild the
+kernel and host together.
