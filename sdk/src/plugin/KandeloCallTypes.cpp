@@ -9,7 +9,7 @@
 // 0. Pipeline start: a three-parameter main(argc, argv, envp) gets the
 //    __main_argc_argv entry that crt1 calls (MainEnvpPass). After step 1, a
 //    call through a function pointer without a prototype passes only the
-//    arguments the function takes (UnprototypedCallPass).
+//    arguments the function takes (ExtraArgumentsPass).
 // 1. Pipeline start (before any optimization): clang has emitted CFI type
 //    tests (-Xclang -fsanitize=cfi-icall plus -fwhole-program-vtables). For
 //    every indirect call guarded by a test, attach the test's type id to the
@@ -107,8 +107,9 @@ std::string kandeloRemapIRRecordName(StringRef Name);
 void kandeloClearRecordPathOptions();
 // A sanitizer other than the plugin's cfi-icall is enabled (AST half).
 bool &kandeloOtherSanitizers();
-// Type ids of the unprototyped function types this unit calls through.
-std::set<std::string> &kandeloUnprototypedCalls();
+// Type ids of the function types this unit calls through that may pass more
+// arguments than the function takes.
+std::set<std::string> &kandeloExtraArgumentCalls();
 
 static cl::opt<std::string> OutPath("kandelo-calltypes-out", cl::init(""),
                                     cl::desc("Also write the Kandelo call-type facts to this file (debugging)"));
@@ -494,14 +495,19 @@ struct TagPass : PassInfoMixin<TagPass> {
 //
 // WHY the call and not the place that converts the function's address: only
 // the call knows its arguments, and a wrapper would give the function a
-// second address, which programs compare. WHY only unprototyped types: C
-// checks the arguments of every other call, so only these can disagree
-// without a cast that names the wrong type (KandeloFnCasts.cpp warns about
-// those). Every other call is unchanged. C23 and C++ have no such types.
+// second address, which programs compare. WHY only unprototyped types by
+// default: C checks the arguments of every other call, so only these can
+// disagree without a cast that names the wrong type (KandeloFnCasts.cpp warns
+// about those). C23 and C++ have no such types.
+//
+// GLib's API is built on such casts, `(GFunc) g_free`. A compile that passes
+// --kandelo-callback-casts gets the same treatment for its calls through
+// prototyped pointers; that list of types is the only difference
+// (docs/sdk-workarounds.md, `callback-casts`).
 //
 // The test is Wasm GC's ref.test on the table entry, so an object with such
 // a call needs that feature.
-struct UnprototypedCallPass : PassInfoMixin<UnprototypedCallPass> {
+struct ExtraArgumentsPass : PassInfoMixin<ExtraArgumentsPass> {
   // One dispatcher for each type, origin and use of the result.
   using Key = std::tuple<FunctionType *, void *, MDNode *, MDNode *, bool>;
 
@@ -539,7 +545,7 @@ private:
     MDNode *Types = CB.getMetadata("kandelo.icall");
     if (!Types || Types->getNumOperands() != 1) return false;
     auto *Id = dyn_cast<MDString>(Types->getOperand(0));
-    if (!Id || !kandeloUnprototypedCalls().count(Id->getString().str())) return false;
+    if (!Id || !kandeloExtraArgumentCalls().count(Id->getString().str())) return false;
     return (isa<CallInst>(CB) || isa<InvokeInst>(CB)) && !CB.isMustTailCall() && !CB.hasOperandBundles() &&
            !CB.getFunctionType()->isVarArg() && CB.getCallingConv() == CallingConv::C;
   }
@@ -719,7 +725,7 @@ private:
     }
     callAs(B, Slow, CB, Origin, T); // no match: trap as any other call does
 
-    Function *Fast = create(CB, "__kandelo_unprototyped_call" + suffix(CB));
+    Function *Fast = create(CB, "__kandelo_extra_arguments_call" + suffix(CB));
     BasicBlock *Entry = BasicBlock::Create(Ctx, "entry", Fast), *Match = BasicBlock::Create(Ctx, "match", Fast),
                *Other = BasicBlock::Create(Ctx, "other", Fast);
     B.SetInsertPoint(Entry);
@@ -1270,7 +1276,7 @@ struct EmitPass : PassInfoMixin<EmitPass> {
     kandeloModuleId().clear();
     kandeloClearRecordPathOptions();
     kandeloOtherSanitizers() = true;
-    kandeloUnprototypedCalls().clear();
+    kandeloExtraArgumentCalls().clear();
     // LLVM-sized programs can accumulate more than wasm-ld's 32-bit section
     // limit in these repetitive names/flow records. Preserve every fact in
     // a length-framed zlib chunk; the instrumenter decodes each chunk before
@@ -1314,7 +1320,7 @@ void kandeloRegisterCallTypesPasses(PassBuilder &PB) {
       [](ModulePassManager &MPM, OptimizationLevel) {
         MPM.addPass(MainEnvpPass());
         MPM.addPass(TagPass());
-        MPM.addPass(UnprototypedCallPass()); // reads TagPass's type ids
+        MPM.addPass(ExtraArgumentsPass()); // reads TagPass's type ids
       });
   PB.registerOptimizerLastEPCallback(
       [](ModulePassManager &MPM, OptimizationLevel, ThinOrFullLTOPhase) { MPM.addPass(EmitPass()); });

@@ -432,6 +432,14 @@
             # build-libepoxy.sh runs autoreconf and aclocal needs the
             # macro definitions. Host-side m4 only, no X libraries.
             pkgs.util-macros
+            # vala, intltool, gtk-doc — LXDE's releases are source archives
+            # with neither a configure script nor generated code. lxsession
+            # and libfm contain Vala, which valac turns into C on the build
+            # machine; intltoolize and gtkdocize supply the m4 macros and
+            # makefile fragments their autogen.sh asks for.
+            pkgs.vala
+            pkgs.intltool
+            pkgs.gtk-doc
             # Host glib dev tools — glib-compile-resources and
             # glib-compile-schemas are compiled C programs (not
             # scripts), so the wasm32 glib port cannot provide them.

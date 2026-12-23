@@ -6,8 +6,8 @@
 //! addresses flow, function-pointer casts) into a `kandelo.calltypes` custom
 //! section of each object. Fork instrumentation reads them from the linked
 //! module (docs/sdk-guide.md, "Compiler facts for fork instrumentation").
-//! The plugin also implements the `unprototyped-call` and `envp-main`
-//! workarounds (docs/sdk-workarounds.md).
+//! The plugin also implements the `unprototyped-call`, `callback-casts` and
+//! `envp-main` workarounds (docs/sdk-workarounds.md).
 //!
 //! On the build machine the plugin is a shared library compiled against the
 //! headers of the exact LLVM/Clang that loads it. It is built on first use
