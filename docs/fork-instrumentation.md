@@ -1984,7 +1984,9 @@ sections:
   scanning the handler list of the frame's code block in order, and the
   baseline tier compiles the whole module into one block. An extra handler
   therefore lengthens the scan for every frame, including frames without a
-  handler. The unwind handler calls
+  handler (measured in
+  [`FIREFOX-WASM-HANDLER-LINEAR-SEARCH`](../tests/runtime-workarounds/FIREFOX-WASM-HANDLER-LINEAR-SEARCH/entry.md)).
+  The unwind handler calls
   `__wpk_fork_select_unwind_frame(call_index, frame_size)` and branches to
   the postamble or the abort restart. A function with two or more
   fork-reaching call sites records each call's static index in one i32 local

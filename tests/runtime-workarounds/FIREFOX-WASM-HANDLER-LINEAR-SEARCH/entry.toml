@@ -1,0 +1,46 @@
+id = "FIREFOX-WASM-HANDLER-LINEAR-SEARCH"
+# A performance defect: exceptions are delivered correctly, but slowly.
+kind = "bug"
+status = "confirmed"
+runtimes = ["firefox", "firefox-stable"]
+summary = "Throwing a Wasm exception searches the module's exception handlers one by one for every frame it passes, so a throw's cost grows with the size of the module"
+reports = "human-only"
+
+# The page times the same throw in modules that differ only in how many
+# functions that never run contain a handler. Chromium and WebKit are
+# controls, run by hand with the driver.
+[[repro]]
+kind = "browser-page"
+entry = "repro.html"
+targets = ["firefox"]
+self_judging = true
+attempts = 2
+min_reproduced = 1
+timeout_seconds = 60
+
+# No product workaround exists; these prose sites disclose the defect.
+[[sites_without_tags]]
+path = "docs/browser-support.md"
+note = "Prose: the Firefox known-limitation section for this defect; links this entry. No workaround is implemented."
+
+[[sites_without_tags]]
+path = "docs/fork-instrumentation.md"
+note = "Prose: why the fork instrumenter emits no handler that does nothing, and the link to this entry. That rule helps every engine and stays when Firefox is fixed."
+
+[[observed]]
+runtime = "firefox"
+version = "162.0"
+os = "macos"
+reproduced = true
+date = 2026-12-23
+source = "suite"
+released = false
+
+[[observed]]
+runtime = "firefox-stable"
+version = "161.0.1"
+os = "macos"
+reproduced = true
+date = 2026-12-23
+source = "manual"
+released = true

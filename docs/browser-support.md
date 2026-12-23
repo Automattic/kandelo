@@ -5332,6 +5332,22 @@ added, and the kernel was first told a display about three quarters of the
 real height. The computer view's workspace is now a flex column rather
 than a one-cell grid, so no browser lays it out through the defect.
 
+### Firefox slow WebAssembly exceptions in large programs
+
+In Firefox, throwing a WebAssembly exception takes longer the more
+exception handlers the program contains, even handlers that never run. For
+every frame an exception passes, Firefox searches the module's handlers
+one by one. A standalone, self-judging reproduction is recorded as
+[`FIREFOX-WASM-HANDLER-LINEAR-SEARCH`](../tests/runtime-workarounds/FIREFOX-WASM-HANDLER-LINEAR-SEARCH/entry.md):
+a throw through 11 frames on released Firefox 161.0.1 on macOS takes 22 to
+35 µs with no other handlers in the module and 414 to 479 µs with 100,000.
+Chromium and WebKit stay under 1 µs. Programs that throw often, such as
+Ruby code that creates many fibers, start slowly and speed up as Firefox
+recompiles the functions they use. Results are correct. There is no
+workaround. Mozilla tracks the cause as
+[bug 1966536](https://bugzilla.mozilla.org/show_bug.cgi?id=1966536). Linux
+and Windows have not been checked.
+
 ### Firefox crash when a Worker ends a starting classic Worker
 
 Playwright's Firefox 155 crashes its content process when a dedicated
