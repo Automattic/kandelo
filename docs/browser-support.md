@@ -65,6 +65,84 @@ set them directly; its first activation may require a reload. An insecure
 remote HTTP origin cannot be repaired by that service worker. See
 [Directory-scoped production hosting](#directory-scoped-production-hosting).
 
+## Service worker and storage setup failures
+
+Before boot, Kandelo must register its service worker and store data for the
+page's origin. When either fails, the app names the cause it can verify and
+shows the browser's original error under **Technical details**. A failure
+that has nothing to do with the service worker or storage keeps its own
+message; if storage also refuses writes, the storage report appears below it.
+
+A browser's registration rejection rarely names its cause. Firefox 162
+rejects with "encountered an error during installation" both when the
+origin's storage group is full and when the script answers HTTP 404, so the
+diagnosis never interprets that text. It gathers independent evidence
+(`web-libs/kandelo-session/src/browser-setup-diagnosis.ts`):
+
+| Failure | What the page detects | How it is reported |
+|---|---|---|
+| Insecure origin (for example a LAN address over HTTP) | `window.isSecureContext` is false | Confirmed |
+| Service workers turned off (private window, setting, policy or extension) | `navigator.serviceWorker` is missing on a secure page; which of these did it is not detectable | Confirmed that the API is missing; the reason is not claimed |
+| Script fetch failure | The page fetches the script itself: network error, non-2xx status or non-JavaScript type | Confirmed |
+| Site data blocked | Opening IndexedDB throws `SecurityError` | Confirmed |
+| Storage full | A 1 MiB incompressible IndexedDB write is refused with `QuotaExceededError` | Likely, when only the probe failed; confirmed when the failure itself was a quota error |
+| Storage not working (for example damaged site data) | The write probe fails with an error other than `SecurityError` or `QuotaExceededError`, such as `UnknownError` | Likely; the screens say Kandelo cannot repair it and that clearing site data removes every saved computer |
+| Origin private file system refused | `navigator.storage.getDirectory()` fails (WebKit's ephemeral storage, which Safari uses for private windows, does this) | Confirmed that it is refused; whether this is a private window is not claimed |
+| Cross-origin isolation still off | `window.crossOriginIsolated` is false after Kandelo's worker took control and the page reloaded; the page also reports whether it runs in a frame | Likely; a framed page is told to open in its own tab, otherwise the reason (extension, security software, browser setting) is not claimed |
+| Worker too slow to take control | Setup stopped waiting while Kandelo's worker was still installing, waiting or activating, or was active without controlling the page | Confirmed, with the state the worker was in |
+| Nearly full | This origin's reported usage is at least 90% of its reported quota | Likely |
+
+Anything else is reported as an unknown cause, with every check's result.
+
+Two cases recover without a screen. When another script (an older
+deployment, or another app on the same address) is registered at Kandelo's
+scope, `register()` returns while that worker is still active and Kandelo's
+is installing; setup waits for Kandelo's worker to take over instead of
+failing. A forced reload (Shift+Reload) loads the page without any worker,
+and an already active worker does not claim pages again by itself, so setup
+asks it to (`claim-clients`). The first case was observed in Chromium 160,
+Firefox 162 and WebKit 27.2. The forced reload was observed in Chromium
+only; Playwright cannot force one in Firefox or WebKit.
+
+**Storage grouping differs by engine.** Firefox's quota manager groups
+origins by site: every port and scheme of an IP address such as `127.0.0.1`
+shares one limit, and a domain shares it with its other subdomains.
+Chromium and WebKit give each origin (scheme, host and port) its own quota.
+In Firefox, `navigator.storage.estimate()` reports the group's limit but
+only this origin's usage, so an origin whose sibling ports filled the group
+can report 0 bytes used. The write probe, not the estimate, detects a full
+group. A full Firefox group stops a new service worker from installing.
+Chromium still installs one into a full origin, but OPFS, Cache Storage and
+IndexedDB writes fail. These observations come from Firefox 162, Chromium
+160 and WebKit 27.2 under Playwright, with Firefox constrained by
+`dom.quotaManager.temporaryStorage.fixedLimit` and Chromium by the DevTools
+`Storage.overrideQuotaForOrigin` command. The DevTools override does not
+change the quota that `estimate()` reports.
+
+**Preflight.** On a page that Kandelo's service worker does not yet control,
+the app runs the write probe before boot, because the browser is about to
+store the worker's script. A controlled page reads only the estimate, so
+ordinary loads write no probe. A refused write, blocked storage, or usage at
+or above 90% of the quota shows a warning first; the visitor can free space
+or choose **Start Kandelo anyway**.
+
+**Freeing space.** The warning and failure screens list this origin's saved
+computers (through the computer library, which refuses to delete a computer
+open in another tab), cached lazy downloads, unfinished image exports and
+experimental persistent storage, with sizes
+(`web-libs/kandelo-session/src/browser-storage-inventory.ts`). Each deletion
+needs an explicit confirmation that names what will be lost; experimental
+persistent storage is listed but not deletable here. Another origin's data,
+including a sibling port in Firefox's group, is visible only from that
+origin or the browser's site data settings, which the screens explain. For
+loopback development addresses, the screens link the other loopback
+hostname (`localhost` for `127.0.0.1`, and the reverse); it has separate,
+initially empty storage.
+
+Playwright cannot lower WebKit's quota, so the WebKit test covers the
+refused origin private file system instead of a full quota
+(`apps/browser-demos/test/storage-setup-failure.spec.ts`).
+
 ## Architecture
 
 The kernel runs in a dedicated web worker, freeing the main thread for UI rendering and coordination only. The main thread uses `BrowserKernel` as a thin proxy that communicates with the kernel worker via `postMessage`.

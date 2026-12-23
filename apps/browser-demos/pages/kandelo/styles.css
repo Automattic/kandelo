@@ -5129,3 +5129,40 @@
 }
 .kmodeset-canvas-slot { position: relative; flex: 0 0 auto; }
 .kmodeset-canvas { display: block; }
+
+/* ── Storage and service-worker troubleshooting (before boot) ─────────── */
+.kstorage-page { box-sizing: border-box; min-height: 100dvh; padding: 32px 16px; color: var(--k-text); background: var(--k-bg); font-family: var(--k-font-ui); }
+.kstorage { max-width: 720px; margin: 0 auto; font-size: 15px; line-height: 1.55; }
+.kstorage h1 { margin: 4px 0 8px; font-size: 24px; line-height: 1.25; }
+.kstorage h2 { margin: 24px 0 6px; font-size: 16px; }
+.kstorage p { margin: 0 0 10px; }
+.kstorage code { font-family: var(--k-font-mono); font-size: 13px; overflow-wrap: anywhere; }
+.kstorage a { color: var(--k-accent-ink); overflow-wrap: anywhere; }
+.kstorage-eyebrow { color: var(--k-text-muted); font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
+.kstorage-certainty { color: var(--k-warn-ink); font-weight: 600; }
+.kstorage-evidence { margin: 0 0 10px; padding-left: 20px; }
+.kstorage-evidence li { margin: 2px 0; }
+.kstorage-meter { margin: 12px 0; padding: 12px; border: 1px solid var(--k-border); border-radius: var(--k-radius-sm); background: var(--k-surface); }
+.kstorage-meter-values { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; margin-bottom: 6px; font-size: 14px; }
+.kstorage-meter progress { display: block; width: 100%; height: 8px; appearance: none; border: none; border-radius: 4px; overflow: hidden; background: var(--k-surface-sunk); }
+.kstorage-meter progress::-webkit-progress-bar { background: var(--k-surface-sunk); }
+.kstorage-meter progress::-webkit-progress-value { background: var(--k-warn); }
+.kstorage-meter progress::-moz-progress-bar { background: var(--k-warn); }
+.kstorage-items { margin: 8px 0; padding: 0; list-style: none; border: 1px solid var(--k-border); border-radius: var(--k-radius-sm); background: var(--k-surface); }
+.kstorage-items li { display: flex; align-items: center; gap: 12px; padding: 10px 12px; }
+.kstorage-items li + li { border-top: 1px solid var(--k-border); }
+.kstorage-item-text { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.kstorage-item-text strong { overflow-wrap: anywhere; }
+.kstorage-item-text span, .kstorage-note { color: var(--k-text-muted); font-size: 13px; overflow-wrap: anywhere; }
+.kstorage-size { flex-shrink: 0; font-variant-numeric: tabular-nums; }
+.kstorage-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
+.kstorage-primary { font-weight: 600; }
+.kstorage-danger { color: var(--k-err-ink); font-weight: 600; }
+.kstorage-raw, .kstorage-details pre { box-sizing: border-box; max-width: 100%; padding: 10px; overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--k-border); border-radius: var(--k-radius-sm); background: var(--k-surface-sunk); font-family: var(--k-font-mono); font-size: 12px; }
+.kstorage-details { margin-top: 24px; }
+.kstorage-details summary { cursor: pointer; font-weight: 600; }
+.kstorage-related { margin-top: 24px; }
+.kstorage-confirm { box-sizing: border-box; width: min(480px, calc(100vw - 32px)); padding: 20px; color: var(--k-text); background: var(--k-surface); border: 1px solid var(--k-border-strong); border-radius: 12px; }
+.kstorage-confirm::backdrop { background: #0006; }
+.kstorage-confirm h2 { margin: 0 0 10px; font-size: 18px; overflow-wrap: anywhere; }
+.kstorage-confirm p { margin: 0 0 10px; font-size: 14px; line-height: 1.55; }
