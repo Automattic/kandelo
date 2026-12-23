@@ -243,4 +243,23 @@ describe('kgpu WebGL 2 backend: OpenGL ES 3.0 sized images', () => {
       expect(gl.getError(), label).toBe(0);
     }
   });
+
+  // glamor (the X server) draws text through an R8 texture it renders into.
+  it('r8_and_rg8_textures_are_color_attachments', () => {
+    for (const [internalformat, format, pixel] of [[0x8229, 0x1903, [255, 0, 0, 255]], [0x822b, 0x8227, [255, 51, 0, 255]]] as const) {
+      const { backend: b, gl } = counted();
+      b.createContext(1);
+      expect(b.createTexture(1, 5, TEXTURE_2D)).toBe(0);
+      expect(b.textureImage(1, 5, TEXTURE_2D, 0, internalformat, 2, 2, format, UNSIGNED_BYTE, null)).toBe(0);
+      expect(b.createFramebuffer(1, 3)).toBe(0);
+      expect(b.framebufferAttach(1, 3, 0x8ce0, 0x1702 /* GL_TEXTURE */, 5, TEXTURE_2D, 0)).toBe(0);
+      b.bindFramebuffer(1, 3);
+      b.clearColor(1, 1, 0.2, 0.6, 0.4);
+      expect(b.clear(1, 0x4000)).toBe(0);
+      const out = new Uint8Array(4);
+      expect(b.readPixels(1, 0, 0, 1, 1, out, UNSIGNED_BYTE)).toBe(0);
+      expect(gl.getError!()).toBe(0);
+      expect(Array.from(out)).toEqual(pixel);
+    }
+  });
 });

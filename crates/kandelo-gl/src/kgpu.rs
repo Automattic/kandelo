@@ -638,6 +638,8 @@ mod fake {
         pub acquire_errno: Option<i32>,
         pub devices: alloc::collections::BTreeMap<usize, (i32, u64)>,
         pub surfaces: alloc::collections::BTreeMap<usize, FakeGbmSurface>,
+        /// Live `gbm_bo`s; an export's `fd` names an `add_dmabuf` dma-buf.
+        pub bos: alloc::collections::BTreeMap<usize, crate::egl::native::GbmBo>,
     }
 
     /// A dma-buf the fake knows: the BO it names, whether that BO has CPU
@@ -1127,6 +1129,10 @@ mod fake {
             self.log.push(Call::GbmSurfaceMetadata { window });
             let s = self.gbm.surfaces.get(&window)?;
             Some(crate::egl::native::SurfaceMetadata { width: s.width, height: s.height, format: s.format, flags: s.flags })
+        }
+
+        fn gbm_bo_export(&mut self, bo: usize) -> Result<crate::egl::native::GbmBo, i32> {
+            self.gbm.bos.get(&bo).copied().ok_or(crate::egl::native::EINVAL)
         }
 
         fn gbm_window_acquire(&mut self, window: usize) -> Result<(usize, crate::egl::native::GbmFrame), i32> {

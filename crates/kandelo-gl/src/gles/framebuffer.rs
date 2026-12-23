@@ -335,14 +335,15 @@ pub enum ColorClass {
 /// A color-renderable image as the driver acts on it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Color {
-    /// Its implementation read pair (`GL_IMPLEMENTATION_COLOR_READ_FORMAT`
-    /// and `_TYPE`): for an image OpenGL ES 2.0 has, its own (format, type)
-    /// pixel pair, which copies from it also read.
+    /// The pixel pair the driver holds it as, which copies from it read:
+    /// for an image OpenGL ES 2.0 has, its own (format, type).
     pub format: GLenum,
     pub type_: GLenum,
     /// Red, green, blue and alpha bits.
     pub bits: [i32; 4],
     pub class: ColorClass,
+    /// The program asked for `GL_BGRA_EXT`, which is held as RGBA.
+    pub bgra: bool,
     /// Its colors are sRGB-encoded (`SRGB8_ALPHA8`).
     pub srgb: bool,
     /// One of OpenGL ES 2.0's images (an unsized pair, or a sized format
@@ -356,7 +357,27 @@ impl Color {
     /// are floating point, every other pair fixed point.
     fn es2(format: GLenum, type_: GLenum, bits: [i32; 4]) -> Self {
         let class = if type_ == GL_HALF_FLOAT_OES { ColorClass::Float } else { ColorClass::Fixed };
-        Self { format, type_, bits, class, srgb: false, es2: true }
+        Self { format, type_, bits, class, bgra: false, srgb: false, es2: true }
+    }
+
+    /// A `GL_EXT_texture_format_BGRA8888` image: RGBA8 storage.
+    const BGRA: Self = Self {
+        format: GL_RGBA,
+        type_: GL_UNSIGNED_BYTE,
+        bits: [8; 4],
+        class: ColorClass::Fixed,
+        bgra: true,
+        srgb: false,
+        es2: true,
+    };
+
+    /// Its implementation read pair (`GL_IMPLEMENTATION_COLOR_READ_FORMAT`
+    /// and `_TYPE`). A BGRA image answers BGRA
+    /// (`GL_EXT_read_format_bgra`), as Mesa does: glamor needs its pixels
+    /// back in the order it stored them, and wlroots takes this answer as
+    /// the order to read.
+    pub fn read_pair(&self) -> (GLenum, GLenum) {
+        (if self.bgra { GL_BGRA_EXT } else { self.format }, self.type_)
     }
 }
 
@@ -480,9 +501,8 @@ impl Image {
 /// `GL_EXT_texture_rg`), and RED and RG bytes (`GL_EXT_texture_rg`).
 pub(crate) fn texture_renderable(format: GLenum, type_: GLenum) -> Renderable {
     match color_texture(format, type_) {
-        // A BGRA image is RGBA8 storage: the framebuffer reads and copies
-        // it as RGBA bytes, as the executor holds it.
-        Some(bits) => Renderable::Color(Color::es2(super::format::desc_format(format), type_, bits)),
+        Some(_) if format == GL_BGRA_EXT => Renderable::Color(Color::BGRA),
+        Some(bits) => Renderable::Color(Color::es2(format, type_, bits)),
         None => Renderable::Not,
     }
 }
@@ -498,7 +518,7 @@ pub(crate) fn sized_renderable(s: &tex::Sized, es3: bool) -> Renderable {
     use tex::Kind;
     let bits = s.bits.map(i32::from);
     let color = |format, type_, class| {
-        Renderable::Color(Color { format, type_, bits, class, srgb: s.srgb, es2: false })
+        Renderable::Color(Color { format, type_, bits, class, bgra: false, srgb: s.srgb, es2: false })
     };
     match s.kind {
         Kind::Depth => Renderable::Depth(i32::from(s.depth_bits)),
@@ -550,9 +570,7 @@ pub(crate) fn renderbuffer_renderable(format: GLenum) -> Renderable {
         GL_RGB565 => color(GL_RGB, GL_UNSIGNED_SHORT_5_6_5, [5, 6, 5, 0]),
         GL_RGB8_OES => color(GL_RGB, GL_UNSIGNED_BYTE, [8, 8, 8, 0]),
         GL_RGBA8_OES => color(GL_RGBA, GL_UNSIGNED_BYTE, [8; 4]),
-        // GL_EXT_texture_format_BGRA8888: RGBA8 storage, read and copied
-        // as RGBA bytes.
-        GL_BGRA_EXT | GL_BGRA8_EXT => color(GL_RGBA, GL_UNSIGNED_BYTE, [8; 4]),
+        GL_BGRA_EXT | GL_BGRA8_EXT => Renderable::Color(Color::BGRA),
         GL_RGBA16F_EXT => color(GL_RGBA, GL_HALF_FLOAT_OES, [16; 4]),
         GL_RGB16F_EXT => Renderable::UnsupportedColor,
         GL_R8_EXT => color(GL_RED_EXT, GL_UNSIGNED_BYTE, [8, 0, 0, 0]),

@@ -459,25 +459,14 @@ const char *gbm_device_get_backend_name(struct gbm_device *gbm) {
     return "kandelo";
 }
 
-/* A bo purely used as a GL render target — RENDERING set, none of the
- * CPU-facing usages (SCANOUT, CURSOR, WRITE, LINEAR) — can be a GPU-tier
- * bo: unmappable, backed by a host WebGLTexture the compositor samples
- * zero-copy. Anything the CPU must map (the scanout ring is SCANOUT|
- * RENDERING; cursors are CURSOR|WRITE) stays a linear dumb bo. */
+/* A bo the renderer draws into (RENDERING) that no CPU usage was asked for
+ * (CURSOR, WRITE, LINEAR) is a GPU-tier bo: unmappable, backed by GPU
+ * storage. SCANOUT does not make a bo CPU-facing. The host shows a GPU-tier
+ * scanout buffer on the GL-owned display canvas at each flip, and a renderer
+ * that draws into its own scanout buffers (wlroots' gbm allocator, Xorg's
+ * modesetting driver with glamor) imports them as EGL images, which only
+ * GPU storage can be. */
 static int usage_wants_gpu_tier(uint32_t flags) {
-    const uint32_t cpu_facing =
-        GBM_BO_USE_SCANOUT | GBM_BO_USE_CURSOR |
-        GBM_BO_USE_WRITE   | GBM_BO_USE_LINEAR;
-    return (flags & GBM_BO_USE_RENDERING) && !(flags & cpu_facing);
-}
-
-/* The modifier entry points are the ones a renderer that draws into its
- * own scanout buffers allocates through (wlroots' gbm allocator). Their
- * SCANOUT|RENDERING bos are GPU-tier: the renderer fills them with GL, and
- * the host shows a GPU-tier scanout buffer on the GL-owned display canvas
- * at each flip. gbm_bo_create keeps SCANOUT CPU-facing for the gbm_surface
- * ring and for compositors that blit into their scanout buffer on the CPU. */
-static int modifier_usage_wants_gpu_tier(uint32_t flags) {
     const uint32_t cpu_facing =
         GBM_BO_USE_CURSOR | GBM_BO_USE_WRITE | GBM_BO_USE_LINEAR;
     return (flags & GBM_BO_USE_RENDERING) && !(flags & cpu_facing);
@@ -534,7 +523,7 @@ static struct gbm_bo *bo_create(struct gbm_device *gbm,
     bo->cpp      = layout->cpp[0];
     bo->modifier = DRM_FORMAT_MOD_LINEAR;
 
-    /* GPU tier first for render-only bos. On any error — notably ENOSYS
+    /* GPU tier first for render targets. On any error — notably ENOSYS
      * when the host has no shared GL context yet (headless, or before the
      * compositor's context exists) — fall through to a CPU-tier dumb bo,
      * which BIND_FOREIGN_TEXTURE still samples via a host-side upload. */
@@ -647,7 +636,7 @@ struct gbm_bo *gbm_bo_create_with_modifiers2(struct gbm_device *gbm,
         return NULL;
     }
     return bo_create(gbm, width, height, format, flags,
-                     modifier_usage_wants_gpu_tier(flags), 0);
+                     usage_wants_gpu_tier(flags), 0);
 }
 
 struct gbm_bo *gbm_bo_create_with_modifiers(struct gbm_device *gbm,

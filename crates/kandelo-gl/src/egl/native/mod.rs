@@ -72,6 +72,20 @@ pub struct SurfaceMetadata {
     pub flags: u32,
 }
 
+/// A `gbm_bo` as libgbm's public calls describe it, with a new dma-buf fd
+/// for it that the caller owns (`gbm_bo_get_fd`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GbmBo {
+    pub fd: i32,
+    pub width: u32,
+    pub height: u32,
+    /// Its fourcc.
+    pub format: u32,
+    pub offset: u32,
+    pub stride: u32,
+    pub modifier: u64,
+}
+
 /// libgbm's private window hooks (`libc/glue/gbm_window.h`, and the
 /// definitions of `_wpk_gbm_device_metadata` and
 /// `_wpk_gbm_surface_metadata` in `libc/glue/libgbm_stub.c`), with the
@@ -96,6 +110,11 @@ pub trait Native: WaylandNative {
     /// `_wpk_gbm_surface_metadata`, if `window` is a live `gbm_surface`.
     fn gbm_surface_metadata(&mut self, _window: usize) -> Option<SurfaceMetadata> {
         None
+    }
+    /// `gbm_bo` `bo`, exported. As in Mesa, `bo` must be a live `gbm_bo`:
+    /// libgbm keeps no list of them to check against.
+    fn gbm_bo_export(&mut self, _bo: usize) -> Result<GbmBo, i32> {
+        Err(ENOSYS)
     }
     /// `_wpk_gbm_window_acquire`: the window lease and its idle back frame.
     fn gbm_window_acquire(&mut self, _window: usize) -> Result<(usize, GbmFrame), i32> {

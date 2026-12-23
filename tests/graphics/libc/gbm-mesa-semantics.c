@@ -28,9 +28,9 @@
 int _wpk_gbm_surface_metadata(const void *, uint32_t *, uint32_t *, uint32_t *, uint32_t *);
 int _wpk_gbm_device_metadata(const void *, int *, uint64_t *);
 
-#define MAX_HANDLES 64
-static struct wpk_drm_bo_info bo_metadata[64];
-int graphics_gbm_native_bo_info(uint32_t handle,int fd,struct wpk_drm_bo_info *info){(void)fd;assert(handle<64);*info=bo_metadata[handle];return 0;}
+#define MAX_HANDLES 128
+static struct wpk_drm_bo_info bo_metadata[MAX_HANDLES];
+int graphics_gbm_native_bo_info(uint32_t handle,int fd,struct wpk_drm_bo_info *info){(void)fd;assert(handle<MAX_HANDLES);*info=bo_metadata[handle];return 0;}
 static unsigned created;              /* last allocated GEM handle */
 static unsigned live[MAX_HANDLES];    /* GEM handle reference: 1 while open */
 static unsigned closes[MAX_HANDLES];  /* drmCloseBufferHandle calls per handle */
@@ -633,6 +633,21 @@ static void widened_formats(void) {
             GBM_BO_USE_SCANOUT | GBM_BO_USE_RENDERING);
         assert(formats[i].scanout ? bo && last_gpu_format == format : (!bo && errno == EINVAL));
         if (bo) gbm_bo_destroy(bo);
+        /* The plain entry point follows the same rule: a scanout buffer the
+         * renderer draws into is GPU storage (Xorg's modesetting driver
+         * allocates its front buffer this way). A CPU usage keeps it dumb. */
+        if (formats[i].scanout) {
+            last_gpu_format = 0;
+            bo = gbm_bo_create(device, 5, 3, format,
+                GBM_BO_USE_SCANOUT | GBM_BO_USE_RENDERING);
+            assert(bo && last_gpu_format == format);
+            gbm_bo_destroy(bo);
+            last_gpu_format = 0;
+            bo = gbm_bo_create(device, 5, 3, format,
+                GBM_BO_USE_SCANOUT | GBM_BO_USE_RENDERING | GBM_BO_USE_LINEAR);
+            assert(bo && last_gpu_format == 0);
+            gbm_bo_destroy(bo);
+        }
         gpu_context = 0;
         /* No cursor or EGL window. */
         assert(gbm_device_is_format_supported(device, format, GBM_BO_USE_CURSOR) == 0);
