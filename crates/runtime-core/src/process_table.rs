@@ -96,6 +96,9 @@ pub struct ProcessTable {
     group_operations: crate::group_operation::Operations,
     group_completions: crate::group_completion::Completions,
     exec_controls: crate::exec_control::Controls,
+    /// CPU time of processes that have left the table, for `/proc/stat`,
+    /// whose counts never go back.
+    removed_cpu: crate::cpu_time::CpuTime,
     root_controls: crate::root_control::Roots,
     retirement_controls: crate::retirement_control::Controls,
     /// The kernel GPU device behind `kandelo.kgpu.v2` (`crate::dri::kgpu`).
@@ -1059,6 +1062,7 @@ impl ProcessTable {
             group_operations: crate::group_operation::Operations::new(),
             group_completions: crate::group_completion::Completions::new(),
             exec_controls: crate::exec_control::Controls::new(),
+            removed_cpu: crate::cpu_time::CpuTime::new(0, 0),
             root_controls: crate::root_control::Roots::new(),
             retirement_controls: crate::retirement_control::Controls::new(),
             kgpu: crate::dri::kgpu::KgpuDevice::new(),
@@ -1424,6 +1428,7 @@ impl ProcessTable {
             let _ = ipc.shmdt(mapping.shmid, pid);
         }
 
+        self.removed_cpu = self.removed_cpu.saturating_add(proc.cpu.gone);
         let had_framebuffer_binding = proc.fb_binding.is_some();
         let resources = ProcessRemovalResources {
             ofds: core::mem::replace(&mut proc.ofd_table, crate::ofd::OfdTable::new()),
@@ -1655,6 +1660,14 @@ impl ProcessTable {
         crate::owned_resource::finish_mapping(proc,locks,host,tid,token,transaction,errno)
     }
 
+    /// Raise the signals terminal input has generated (`pty::master_write`)
+    /// for the process groups that were in the foreground.
+    pub fn deliver_pty_input_signals(&mut self) {
+        for signal in crate::pty::take_input_signals() {
+            self.signal_pty_foreground_group(signal.pgid, signal.signum);
+        }
+    }
+
     /// Route a PTY input signal to the terminal's foreground process group.
     ///
     /// A terminating default action is left to the member itself, which every
@@ -1665,14 +1678,6 @@ impl ProcessTable {
         let mut previous = 0;
         while let Some(pid) = self.next_pid_in_group(pgid, previous) {
             previous = pid;
-    /// Raise the signals terminal input has generated (`pty::master_write`)
-    /// for the process groups that were in the foreground.
-    pub fn deliver_pty_input_signals(&mut self) {
-        for signal in crate::pty::take_input_signals() {
-            self.signal_pty_foreground_group(signal.pgid, signal.signum);
-        }
-    }
-
             let Some(proc) = self.get_mut(pid) else { continue };
             proc.raise_signal(signum);
             // A reader may be waiting on a host retry. Record a deliverable
@@ -2525,6 +2530,18 @@ impl ProcessTable {
 
     pub fn iter(&self) -> impl Iterator<Item = &Process> {
         self.processes.values()
+    }
+
+    /// The CPU time of every process since boot, for `/proc/stat`.
+    pub fn machine_cpu(
+        &self,
+        host: &mut dyn crate::process::HostIO,
+    ) -> Result<crate::cpu_time::CpuTime, Errno> {
+        let mut total = self.removed_cpu;
+        for proc in self.processes.values() {
+            total = total.saturating_add(crate::cpu_time::process_cpu(proc, host)?);
+        }
+        Ok(total)
     }
 
     /// Collect PIDs that should be visible through procfs.
@@ -4351,23 +4368,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn terminal_resize_ioctl_identical_dimensions_do_not_signal() {
-        let mut f = ResizeFixture::new();
-        let mut size = ResizeFixture::size(24, 80, 0, 0);
-        f.ioctl(0, crate::terminal::TIOCSWINSZ, &mut size).unwrap();
-        assert_eq!(
-            f.pending(),
-            [false; 4],
-            "a no-op resize must generate no SIGWINCH"
-        );
-        assert!(!crate::wakeup::take_pty_readiness_changed());
-    }
-
-    #[test]
-    fn terminal_resize_ioctl_slave_setter_and_foreground_caller_are_group_scoped() {
-        let mut f = ResizeFixture::new();
-        for setter in [3, 1] {
     /// A guest terminal emulator types by writing to the master, so its
     /// control characters must reach the foreground group as the host's do.
     #[test]
@@ -4447,6 +4447,23 @@ mod tests {
         assert_eq!(pending, [false, true, true, false]);
     }
 
+    #[test]
+    fn terminal_resize_ioctl_identical_dimensions_do_not_signal() {
+        let mut f = ResizeFixture::new();
+        let mut size = ResizeFixture::size(24, 80, 0, 0);
+        f.ioctl(0, crate::terminal::TIOCSWINSZ, &mut size).unwrap();
+        assert_eq!(
+            f.pending(),
+            [false; 4],
+            "a no-op resize must generate no SIGWINCH"
+        );
+        assert!(!crate::wakeup::take_pty_readiness_changed());
+    }
+
+    #[test]
+    fn terminal_resize_ioctl_slave_setter_and_foreground_caller_are_group_scoped() {
+        let mut f = ResizeFixture::new();
+        for setter in [3, 1] {
             let mut size = ResizeFixture::size(30 + setter as u16, 50, 500, 300);
             f.ioctl(setter, crate::terminal::TIOCSWINSZ, &mut size)
                 .unwrap();

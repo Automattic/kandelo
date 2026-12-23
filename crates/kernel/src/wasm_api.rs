@@ -989,6 +989,8 @@ impl HostIO for WasmHostIO {
     }
 
     fn task_cpu_time(&mut self, pid: u32, tid: u32) -> Result<(u64, u64), Errno> {
+        #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+        direct::refuse_worker_only_import()?;
         let mut user_ns: u64 = 0;
         let mut system_ns: u64 = 0;
         let result = unsafe {
@@ -1298,9 +1300,9 @@ impl HostIO for WasmHostIO {
         #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
         direct::refuse_worker_only_import()?;
         unsafe { host_kms_set_master(pid, file_id, lease_id) }
+        Ok(())
     }
 
-        Ok(())
     fn kms_drop_master(&mut self, pid: i32, file_id: u64, lease_id: u64) -> i32 {
         unsafe { host_kms_drop_master(pid, file_id, lease_id) }
     }
@@ -18824,12 +18826,12 @@ pub extern "C" fn kernel_pty_create(pid: u32) -> i32 {
 /// as the guard is released.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_pty_master_write(pty_idx: u32, buf_ptr: *const u8, buf_len: u32) -> i32 {
+    let _gkl = GklGuard::acquire();
     let pty = match crate::pty::get_pty(pty_idx as usize) {
         Some(p) => p,
         None => return -(Errno::ENOENT as i32),
     };
 
-    let _gkl = GklGuard::acquire();
     let data = unsafe { core::slice::from_raw_parts(buf_ptr, buf_len as usize) };
     pty.master_write(data);
 

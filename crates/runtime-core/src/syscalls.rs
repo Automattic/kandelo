@@ -33240,7 +33240,7 @@ pub(crate) mod tests {
         let mut host = MockHostIO::new();
         assert_eq!(table.create_process().unwrap(), PARENT);
         table.get_mut(PARENT).unwrap().argv = crate::process::ProcessStrings::copy_from(&vec![b"parent-program".to_vec()]).unwrap();
-        let expected = crate::procfs::generate_stat(table.get(PARENT).unwrap()).unwrap();
+        let expected = crate::procfs::generate_stat(table.get(PARENT).unwrap(), None).unwrap();
         let inherited_fd = crate::procfs::procfs_open(
             table.get_mut(PARENT).unwrap(),
             &crate::procfs::ProcfsEntry::Stat(PARENT),
@@ -33302,7 +33302,7 @@ pub(crate) mod tests {
         .unwrap();
         assert_eq!(&third, &expected[16..27]);
 
-        let fresh_expected = crate::procfs::generate_stat(table.get(spawn_child).unwrap()).unwrap();
+        let fresh_expected = crate::procfs::generate_stat(table.get(spawn_child).unwrap(), None).unwrap();
         let fresh_fd = crate::procfs::procfs_open(
             table.get_mut(spawn_child).unwrap(),
             &crate::procfs::ProcfsEntry::Stat(spawn_child),

@@ -162,9 +162,12 @@ unsafe impl Sync for DirectExits {}
 static DIRECT_EXITS: DirectExits = DirectExits(core::cell::UnsafeCell::new(Vec::new()));
 
 /// Set when the current in-thread call reached a host import only the
-/// kernel Worker serves: group storage (`host_group_memory_*`), which a
-/// Worker's kernel instance cannot reach, as when procfs measures a grouped
-/// process's resident pages. Written and taken with the kernel lock held.
+/// kernel Worker serves: group storage (`host_group_memory_*`), as when
+/// procfs measures a grouped process's resident pages; the live threads' CPU
+/// time (`host_task_cpu_time`), as when procfs reports a process's; or the
+/// display's owner (`host_kms_set_master`), when the first open of
+/// `/dev/dri/card0` becomes DRM master. Written and taken with the kernel
+/// lock held.
 static WORKER_ONLY_IMPORT: AtomicBool = AtomicBool::new(false);
 
 /// Refuse such a host import in an in-thread call, noting it so the
