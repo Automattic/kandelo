@@ -1,0 +1,31 @@
+# Loads themed X cursors.
+
+kind = "library"
+
+name = "libxcursor"
+version = "1.2.3"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+  "xorgproto@2026.1",
+  "libx11@1.8.14",
+  "libxrender@0.9.13",
+  "libxfixes@6.0.2",
+]
+
+[source]
+url = "https://www.x.org/releases/individual/lib/libXcursor-1.2.3.tar.xz"
+sha256 = "fde9402dd4cfe79da71e2d96bb980afc5e6ff4f8a7d74c159e1966afb2b2c2c0"
+provider = "archive"
+
+[license]
+spdx = "MIT"
+url = "https://gitlab.freedesktop.org/xorg/lib/libxcursor/-/blob/libXcursor-1.2.3/COPYING"
+
+[build]
+script_path = "packages/registry/libxcursor/build-libxcursor.sh"
+
+[outputs]
+libs = ["lib/libXcursor.a"]
+headers = ["include/X11/Xcursor/Xcursor.h"]
+pkgconfig = ["lib/pkgconfig/xcursor.pc"]

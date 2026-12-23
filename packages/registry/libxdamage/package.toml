@@ -1,0 +1,30 @@
+# Client side of the X Damage extension.
+
+kind = "library"
+
+name = "libxdamage"
+version = "1.1.7"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+  "xorgproto@2026.1",
+  "libx11@1.8.14",
+  "libxfixes@6.0.2",
+]
+
+[source]
+url = "https://www.x.org/releases/individual/lib/libXdamage-1.1.7.tar.xz"
+sha256 = "127067f521d3ee467b97bcb145aeba1078e2454d448e8748eb984d5b397bde24"
+provider = "archive"
+
+[license]
+spdx = "MIT"
+url = "https://gitlab.freedesktop.org/xorg/lib/libxdamage/-/blob/libXdamage-1.1.7/COPYING"
+
+[build]
+script_path = "packages/registry/libxdamage/build-libxdamage.sh"
+
+[outputs]
+libs = ["lib/libXdamage.a"]
+headers = ["include/X11/extensions/Xdamage.h"]
+pkgconfig = ["lib/pkgconfig/xdamage.pc"]

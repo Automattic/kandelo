@@ -1,0 +1,29 @@
+# xcb-aux and xcb-event helpers, used by startup-notification.
+
+kind = "library"
+
+name = "xcb-util"
+version = "0.4.1"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+  "libxcb@1.17.0",
+  "xorgproto@2026.1",
+]
+
+[source]
+url = "https://www.x.org/releases/individual/xcb/xcb-util-0.4.1.tar.xz"
+sha256 = "5abe3bbbd8e54f0fa3ec945291b7e8fa8cfd3cccc43718f8758430f94126e512"
+provider = "archive"
+
+[license]
+spdx = "X11"
+url = "https://gitlab.freedesktop.org/xorg/xcb/xcb-util/-/blob/xcb-util-0.4.1/COPYING"
+
+[build]
+script_path = "packages/registry/xcb-util/build-xcb-util.sh"
+
+[outputs]
+libs = ["lib/libxcb-util.a"]
+headers = ["include/xcb/xcb_aux.h"]
+pkgconfig = ["lib/pkgconfig/xcb-aux.pc", "lib/pkgconfig/xcb-event.pc"]

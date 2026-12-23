@@ -1,0 +1,32 @@
+# The X protocol C binding. libX11 sends and receives through it.
+
+kind = "library"
+
+name = "libxcb"
+version = "1.17.0"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+  "xcb-proto@1.17.0",
+  "libpthread-stubs@0.5",
+  "libxau@1.0.12",
+  "libxdmcp@1.1.5",
+  "xorgproto@2026.1",
+]
+
+[source]
+url = "https://www.x.org/releases/individual/xcb/libxcb-1.17.0.tar.xz"
+sha256 = "599ebf9996710fea71622e6e184f3a8ad5b43d0e5fa8c4e407123c88a59a6d55"
+provider = "archive"
+
+[license]
+spdx = "X11"
+url = "https://gitlab.freedesktop.org/xorg/xcb/libxcb/-/blob/libxcb-1.17.0/COPYING"
+
+[build]
+script_path = "packages/registry/libxcb/build-libxcb.sh"
+
+[outputs]
+libs = ["lib/libxcb.a", "lib/libxcb-shm.a", "lib/libxcb-render.a", "lib/libxcb-randr.a", "lib/libxcb-xkb.a", "lib/libxcb-xfixes.a", "lib/libxcb-shape.a", "lib/libxcb-sync.a"]
+headers = ["include/xcb/xcb.h"]
+pkgconfig = ["lib/pkgconfig/xcb.pc", "lib/pkgconfig/xcb-shm.pc", "lib/pkgconfig/xcb-render.pc"]

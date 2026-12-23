@@ -1,0 +1,29 @@
+# The Inter-Client Exchange protocol library, below libSM.
+
+kind = "library"
+
+name = "libice"
+version = "1.1.2"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+  "xorgproto@2026.1",
+  "xtrans@1.6.0",
+]
+
+[source]
+url = "https://www.x.org/releases/individual/lib/libICE-1.1.2.tar.xz"
+sha256 = "974e4ed414225eb3c716985df9709f4da8d22a67a2890066bc6dfc89ad298625"
+provider = "archive"
+
+[license]
+spdx = "MIT"
+url = "https://gitlab.freedesktop.org/xorg/lib/libice/-/blob/libICE-1.1.2/COPYING"
+
+[build]
+script_path = "packages/registry/libice/build-libice.sh"
+
+[outputs]
+libs = ["lib/libICE.a"]
+headers = ["include/X11/ICE/ICElib.h"]
+pkgconfig = ["lib/pkgconfig/ice.pc"]

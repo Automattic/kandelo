@@ -1,0 +1,39 @@
+# Reads and writes compiled keyboard maps. The X server and xkbcomp use it.
+
+kind = "library"
+
+name = "libxkbfile"
+version = "1.2.0"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+  "xorgproto@2026.1",
+  "libx11@1.8.14",
+]
+
+[[host_tools]]
+name = "meson"
+version_constraint = ">=1.4.0"
+install_hints = { darwin = "provided by flake.nix (pkgs.meson); enter scripts/dev-shell.sh", linux = "provided by flake.nix (pkgs.meson); enter scripts/dev-shell.sh" }
+
+[[host_tools]]
+name = "ninja"
+version_constraint = ">=1.8"
+install_hints = { darwin = "provided by flake.nix (pkgs.ninja); enter scripts/dev-shell.sh", linux = "provided by flake.nix (pkgs.ninja); enter scripts/dev-shell.sh" }
+
+[source]
+url = "https://www.x.org/releases/individual/lib/libxkbfile-1.2.0.tar.xz"
+sha256 = "7f71884e5faf56fb0e823f3848599cf9b5a9afce51c90982baeb64f635233ebf"
+provider = "archive"
+
+[license]
+spdx = "MIT"
+url = "https://gitlab.freedesktop.org/xorg/lib/libxkbfile/-/blob/libxkbfile-1.2.0/COPYING"
+
+[build]
+script_path = "packages/registry/libxkbfile/build-libxkbfile.sh"
+
+[outputs]
+libs = ["lib/libxkbfile.a"]
+headers = ["include/X11/extensions/XKBfile.h"]
+pkgconfig = ["lib/pkgconfig/xkbfile.pc"]

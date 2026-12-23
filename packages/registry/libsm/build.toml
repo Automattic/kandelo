@@ -1,0 +1,10 @@
+script_path = "packages/registry/libsm/build-libsm.sh"
+repo_url = "https://github.com/Automattic/kandelo.git"
+commit = "UNPUBLISHED"
+revision = 1
+
+inputs = [
+  "packages/registry/libsm/build-libsm.sh",
+  "scripts/upstream-package.sh",
+  "scripts/package-build-roots.sh",
+]

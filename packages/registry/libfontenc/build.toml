@@ -1,0 +1,10 @@
+script_path = "packages/registry/libfontenc/build-libfontenc.sh"
+repo_url = "https://github.com/Automattic/kandelo.git"
+commit = "UNPUBLISHED"
+revision = 1
+
+inputs = [
+  "packages/registry/libfontenc/build-libfontenc.sh",
+  "scripts/upstream-package.sh",
+  "scripts/package-build-roots.sh",
+]

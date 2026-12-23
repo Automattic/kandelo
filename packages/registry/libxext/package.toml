@@ -1,0 +1,29 @@
+# Client side of the common X extensions: shape, MIT-SHM, sync, DPMS.
+
+kind = "library"
+
+name = "libxext"
+version = "1.3.7"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+  "xorgproto@2026.1",
+  "libx11@1.8.14",
+]
+
+[source]
+url = "https://www.x.org/releases/individual/lib/libXext-1.3.7.tar.xz"
+sha256 = "6c643c7035cdacf67afd68f25d01b90ef889d546c9fcd7c0adf7c2cf91e3a32d"
+provider = "archive"
+
+[license]
+spdx = "MIT"
+url = "https://gitlab.freedesktop.org/xorg/lib/libxext/-/blob/libXext-1.3.7/COPYING"
+
+[build]
+script_path = "packages/registry/libxext/build-libxext.sh"
+
+[outputs]
+libs = ["lib/libXext.a"]
+headers = ["include/X11/extensions/XShm.h", "include/X11/extensions/shape.h"]
+pkgconfig = ["lib/pkgconfig/xext.pc"]

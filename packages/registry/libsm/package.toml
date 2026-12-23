@@ -1,0 +1,30 @@
+# The X session management library.
+
+kind = "library"
+
+name = "libsm"
+version = "1.2.6"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+  "xorgproto@2026.1",
+  "xtrans@1.6.0",
+  "libice@1.1.2",
+]
+
+[source]
+url = "https://www.x.org/releases/individual/lib/libSM-1.2.6.tar.xz"
+sha256 = "be7c0abdb15cbfd29ac62573c1c82e877f9d4047ad15321e7ea97d1e43d835be"
+provider = "archive"
+
+[license]
+spdx = "MIT"
+url = "https://gitlab.freedesktop.org/xorg/lib/libsm/-/blob/libSM-1.2.6/COPYING"
+
+[build]
+script_path = "packages/registry/libsm/build-libsm.sh"
+
+[outputs]
+libs = ["lib/libSM.a"]
+headers = ["include/X11/SM/SMlib.h"]
+pkgconfig = ["lib/pkgconfig/sm.pc"]

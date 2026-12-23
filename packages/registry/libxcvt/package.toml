@@ -1,0 +1,36 @@
+# Computes display timings (CVT and GTF) for the X server's mode list.
+
+kind = "library"
+
+name = "libxcvt"
+version = "0.1.3"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = []
+
+[[host_tools]]
+name = "meson"
+version_constraint = ">=1.4.0"
+install_hints = { darwin = "provided by flake.nix (pkgs.meson); enter scripts/dev-shell.sh", linux = "provided by flake.nix (pkgs.meson); enter scripts/dev-shell.sh" }
+
+[[host_tools]]
+name = "ninja"
+version_constraint = ">=1.8"
+install_hints = { darwin = "provided by flake.nix (pkgs.ninja); enter scripts/dev-shell.sh", linux = "provided by flake.nix (pkgs.ninja); enter scripts/dev-shell.sh" }
+
+[source]
+url = "https://www.x.org/releases/individual/lib/libxcvt-0.1.3.tar.xz"
+sha256 = "a929998a8767de7dfa36d6da4751cdbeef34ed630714f2f4a767b351f2442e01"
+provider = "archive"
+
+[license]
+spdx = "MIT"
+url = "https://gitlab.freedesktop.org/xorg/lib/libxcvt/-/blob/libxcvt-0.1.3/COPYING"
+
+[build]
+script_path = "packages/registry/libxcvt/build-libxcvt.sh"
+
+[outputs]
+libs = ["lib/libxcvt.a"]
+headers = ["include/libxcvt/libxcvt.h"]
+pkgconfig = ["lib/pkgconfig/libxcvt.pc"]

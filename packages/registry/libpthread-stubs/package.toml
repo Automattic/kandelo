@@ -1,0 +1,28 @@
+# libxcb requires the pthread-stubs module off Linux. musl's libc has the real
+# functions, so upstream installs only the pkg-config file.
+
+kind = "library"
+
+name = "libpthread-stubs"
+version = "0.5"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+]
+
+[source]
+url = "https://www.x.org/releases/individual/xcb/libpthread-stubs-0.5.tar.xz"
+sha256 = "59da566decceba7c2a7970a4a03b48d9905f1262ff94410a649224e33d2442bc"
+provider = "archive"
+
+[license]
+spdx = "MIT"
+url = "https://gitlab.freedesktop.org/xorg/xcb/libpthread-stubs/-/blob/libpthread-stubs-0.5/COPYING"
+
+[build]
+script_path = "packages/registry/libpthread-stubs/build-libpthread-stubs.sh"
+
+[outputs]
+libs = []
+headers = []
+pkgconfig = ["lib/pkgconfig/pthread-stubs.pc"]

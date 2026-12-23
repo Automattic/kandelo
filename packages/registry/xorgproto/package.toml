@@ -1,0 +1,28 @@
+# The X Window System protocol headers, shared by the X server and every
+# client library. Headers and pkg-config files only.
+
+kind = "library"
+
+name = "xorgproto"
+version = "2026.1"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+]
+
+[source]
+url = "https://www.x.org/releases/individual/proto/xorgproto-2026.1.tar.xz"
+sha256 = "f9bfe4a9ed8c8ab9d2a3b0d49797f046052dadd06b7a8b45dbffaffb137e8290"
+provider = "archive"
+
+[license]
+spdx = "MIT"
+url = "https://gitlab.freedesktop.org/xorg/proto/xorgproto/-/blob/xorgproto-2026.1/COPYING"
+
+[build]
+script_path = "packages/registry/xorgproto/build-xorgproto.sh"
+
+[outputs]
+libs = []
+headers = ["include/X11/X.h", "include/X11/Xproto.h", "include/X11/extensions/XI2proto.h", "include/X11/fonts/fontstruct.h", "include/GL/glxproto.h"]
+pkgconfig = ["share/pkgconfig/xproto.pc", "share/pkgconfig/xextproto.pc", "share/pkgconfig/randrproto.pc", "share/pkgconfig/renderproto.pc", "share/pkgconfig/inputproto.pc", "share/pkgconfig/kbproto.pc", "share/pkgconfig/fixesproto.pc"]

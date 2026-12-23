@@ -1,0 +1,13 @@
+script_path = "packages/registry/setxkbmap/build-setxkbmap.sh"
+repo_url = "https://github.com/Automattic/kandelo.git"
+commit = "UNPUBLISHED"
+revision = 1
+
+inputs = [
+  "packages/registry/setxkbmap/build-setxkbmap.sh",
+  "scripts/upstream-package.sh",
+  "scripts/package-build-roots.sh",
+  "scripts/install-local-binary.sh",
+  "scripts/wasm-artifact-guards.sh",
+  "scripts/run-wasm-fork-instrument.sh",
+]

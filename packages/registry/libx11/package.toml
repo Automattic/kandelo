@@ -1,0 +1,34 @@
+# Xlib. Its locale and compose data install under share/X11/locale, where
+# programs look for them as /usr/share/X11/locale.
+
+kind = "library"
+
+name = "libx11"
+version = "1.8.14"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+  "xorgproto@2026.1",
+  "xtrans@1.6.0",
+  "libxcb@1.17.0",
+  "libxau@1.0.12",
+  "libxdmcp@1.1.5",
+  "libpthread-stubs@0.5",
+]
+
+[source]
+url = "https://www.x.org/releases/individual/lib/libX11-1.8.14.tar.xz"
+sha256 = "bbc78c46217174655c2b32b138ad119f3ac15f50808b4d0b3a2677a4b1afc950"
+provider = "archive"
+
+[license]
+spdx = "MIT"
+url = "https://gitlab.freedesktop.org/xorg/lib/libx11/-/blob/libX11-1.8.14/COPYING"
+
+[build]
+script_path = "packages/registry/libx11/build-libx11.sh"
+
+[outputs]
+libs = ["lib/libX11.a", "lib/libX11-xcb.a"]
+headers = ["include/X11/Xlib.h", "include/X11/Xutil.h", "share/X11/locale/locale.dir"]
+pkgconfig = ["lib/pkgconfig/x11.pc", "lib/pkgconfig/x11-xcb.pc"]

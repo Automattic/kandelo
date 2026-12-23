@@ -1,0 +1,10 @@
+script_path = "packages/registry/libxi/build-libxi.sh"
+repo_url = "https://github.com/Automattic/kandelo.git"
+commit = "UNPUBLISHED"
+revision = 1
+
+inputs = [
+  "packages/registry/libxi/build-libxi.sh",
+  "scripts/upstream-package.sh",
+  "scripts/package-build-roots.sh",
+]

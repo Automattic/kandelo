@@ -1,0 +1,29 @@
+# Client side of the XFixes extension: regions, cursors, selection events.
+
+kind = "library"
+
+name = "libxfixes"
+version = "6.0.2"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+  "xorgproto@2026.1",
+  "libx11@1.8.14",
+]
+
+[source]
+url = "https://www.x.org/releases/individual/lib/libXfixes-6.0.2.tar.xz"
+sha256 = "39f115d72d9c5f8111e4684164d3d68cc1fd21f9b27ff2401b08fddfc0f409ba"
+provider = "archive"
+
+[license]
+spdx = "MIT"
+url = "https://gitlab.freedesktop.org/xorg/lib/libxfixes/-/blob/libXfixes-6.0.2/COPYING"
+
+[build]
+script_path = "packages/registry/libxfixes/build-libxfixes.sh"
+
+[outputs]
+libs = ["lib/libXfixes.a"]
+headers = ["include/X11/extensions/Xfixes.h"]
+pkgconfig = ["lib/pkgconfig/xfixes.pc"]

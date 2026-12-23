@@ -28,6 +28,7 @@ dependency_only = [
   "swift-cmark-source",
   "swift-llvm-project-source",
   "wordpress-sqlite-integration-source",
+  "xf86-input-libinput-source",
 ]
 registry_non_roots = [
   { name = "toywasm-core", reason = "portable interpreter validation library; resolve explicitly until an installed package consumes it" },
@@ -131,6 +132,14 @@ reason = "retired standalone browser product; use WordPress with MariaDB"
 [[dormant_products]]
 name = "browser-mariadb-wasm64"
 reason = "dormant product"
+
+[[packages]]
+name = "at-spi2-atk"
+class = "platform"
+
+[[packages]]
+name = "at-spi2-core"
+class = "platform"
 
 [[packages]]
 name = "atk"
@@ -685,6 +694,10 @@ name = "libdisplay-info"
 class = "platform"
 
 [[packages]]
+name = "libdbus"
+class = "platform"
+
+[[packages]]
 name = "libdrm"
 class = "platform"
 
@@ -1084,6 +1097,300 @@ class = "platform"
 name = "bibata-cursor-theme"
 class = "platform"
 
+# The X Window System: client libraries, then the programs an X session runs.
+[[packages]]
+name = "xorgproto"
+class = "platform"
+
+[[packages]]
+name = "xtrans"
+class = "platform"
+
+[[packages]]
+name = "libpthread-stubs"
+class = "platform"
+
+[[packages]]
+name = "xcb-proto"
+class = "platform"
+
+[[packages]]
+name = "libxau"
+class = "platform"
+
+[[packages]]
+name = "libxdmcp"
+class = "platform"
+
+[[packages]]
+name = "libxcb"
+class = "platform"
+
+[[packages]]
+name = "libx11"
+class = "platform"
+
+[[packages]]
+name = "libxext"
+class = "platform"
+
+[[packages]]
+name = "libxrender"
+class = "platform"
+
+[[packages]]
+name = "libxfixes"
+class = "platform"
+
+[[packages]]
+name = "libxdamage"
+class = "platform"
+
+[[packages]]
+name = "libxcomposite"
+class = "platform"
+
+[[packages]]
+name = "libxcursor"
+class = "platform"
+
+[[packages]]
+name = "libxi"
+class = "platform"
+
+[[packages]]
+name = "libxrandr"
+class = "platform"
+
+[[packages]]
+name = "libxinerama"
+class = "platform"
+
+[[packages]]
+name = "libxtst"
+class = "platform"
+
+[[packages]]
+name = "libxres"
+class = "platform"
+
+[[packages]]
+name = "libxscrnsaver"
+class = "platform"
+
+[[packages]]
+name = "libxft"
+class = "platform"
+
+[[packages]]
+name = "libice"
+class = "platform"
+
+[[packages]]
+name = "libsm"
+class = "platform"
+
+[[packages]]
+name = "libxt"
+class = "platform"
+
+[[packages]]
+name = "libxmu"
+class = "platform"
+
+[[packages]]
+name = "libxkbfile"
+class = "platform"
+
+[[packages]]
+name = "libfontenc"
+class = "platform"
+
+[[packages]]
+name = "libxfont2"
+class = "platform"
+
+[[packages]]
+name = "libxcvt"
+class = "platform"
+
+[[packages]]
+name = "xcb-util"
+class = "platform"
+
+[[packages]]
+name = "startup-notification"
+class = "platform"
+
+[[packages]]
+name = "xorg-server"
+class = "user-software"
+
+# The LXDE desktop: what it is built from, then its programs and data.
+[[packages]]
+name = "lz4"
+class = "platform"
+
+[[packages]]
+name = "polkit"
+class = "platform"
+
+[[packages]]
+name = "libexif"
+class = "platform"
+
+[[packages]]
+name = "fast-float"
+class = "platform"
+
+[[packages]]
+name = "simdutf"
+class = "platform"
+
+[[packages]]
+name = "libfm-extra"
+class = "platform"
+
+[[packages]]
+name = "libmenu-cache"
+class = "platform"
+
+[[packages]]
+name = "libfm"
+class = "platform"
+
+[[packages]]
+name = "libwnck"
+class = "platform"
+
+[[packages]]
+name = "keybinder"
+class = "platform"
+
+[[packages]]
+name = "vte"
+class = "platform"
+
+[[packages]]
+name = "dbus"
+class = "platform"
+
+[[packages]]
+name = "shared-mime-info"
+class = "platform"
+
+[[packages]]
+name = "hicolor-icon-theme"
+class = "platform"
+
+[[packages]]
+name = "dejavu-fonts"
+class = "platform"
+
+[[packages]]
+name = "xev"
+class = "user-software"
+
+[[packages]]
+name = "menu-cache"
+class = "user-software"
+
+[[packages]]
+name = "libfm-tools"
+class = "user-software"
+
+[[packages]]
+name = "lxmenu-data"
+class = "user-software"
+
+[[packages]]
+name = "lxde-icon-theme"
+class = "user-software"
+
+[[packages]]
+name = "lxde-common"
+class = "user-software"
+
+[[packages]]
+name = "openbox"
+class = "user-software"
+
+[[packages]]
+name = "pcmanfm"
+class = "user-software"
+
+[[packages]]
+name = "lxpanel"
+class = "user-software"
+
+[[packages]]
+name = "lxsession"
+class = "user-software"
+
+[[packages]]
+name = "lxterminal"
+class = "user-software"
+
+[[packages]]
+name = "lxappearance"
+class = "user-software"
+
+[[packages]]
+name = "lxinput"
+class = "user-software"
+
+[[packages]]
+name = "lxrandr"
+class = "user-software"
+
+[[packages]]
+name = "lxtask"
+class = "user-software"
+
+[[packages]]
+name = "gpicview"
+class = "user-software"
+
+[[packages]]
+name = "l3afpad"
+class = "user-software"
+
+[[packages]]
+name = "lxde-desktop"
+class = "user-software"
+
+[[packages]]
+name = "xkbcomp"
+class = "user-software"
+
+[[packages]]
+name = "xauth"
+class = "user-software"
+
+[[packages]]
+name = "xrdb"
+class = "user-software"
+
+[[packages]]
+name = "setxkbmap"
+class = "user-software"
+
+[[packages]]
+name = "xprop"
+class = "user-software"
+
+[[packages]]
+name = "xrandr"
+class = "user-software"
+
+[[packages]]
+name = "xset"
+class = "user-software"
+
+[[packages]]
+name = "xinit"
+class = "user-software"
+
 [[packages]]
 name = "cage"
 class = "user-software"
@@ -1471,10 +1778,6 @@ name = "cli11"
 reason = "retired desktop demo or its exclusive dependency; Cage and Sway remain supported"
 
 [[exclusions]]
-name = "dbus"
-reason = "retired desktop demo or its exclusive dependency; Cage and Sway remain supported"
-
-[[exclusions]]
 name = "dbus-docs"
 reason = "retired desktop demo or its exclusive dependency; Cage and Sway remain supported"
 
@@ -1484,10 +1787,6 @@ reason = "kept as source but not relinked against the Rust GL driver (Rust GPU s
 
 [[exclusions]]
 name = "labwc-docs"
-reason = "retired desktop demo or its exclusive dependency; Cage and Sway remain supported"
-
-[[exclusions]]
-name = "libdbus"
 reason = "retired desktop demo or its exclusive dependency; Cage and Sway remain supported"
 
 [[exclusions]]
