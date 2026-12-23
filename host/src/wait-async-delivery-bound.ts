@@ -15,31 +15,44 @@
  * long as nothing else happens in the kernel Worker, which for a machine
  * whose only activity is that guest is forever.
  *
- * A repeating no-op timer is the unrelated event. Each time it fires, the
- * worker's event loop takes a turn and delivers whatever was stranded, so a
- * lost delivery costs at most one period instead of an unbounded wait. It
- * does not make the loss rarer, and it wakes an otherwise idle kernel Worker
- * once per period, so it runs only on WebKit and only while the worker has
- * waiters to serve.
+ * A no-op timer is the unrelated event. Each time it fires, the worker's
+ * event loop takes a turn and delivers whatever was stranded, so a lost
+ * delivery costs at most one timer delay instead of an unbounded wait. It
+ * does not make the loss rarer.
  *
- * Battery life: a machine has waiters for as long as any process exists, even
- * a shell at its prompt, so on WebKit this is 100 wakes a second on an idle
- * machine. That is far more than the turns in `worker-event-loop-turns.ts`,
- * which back off and end. This timer must not back off the same way: there a
- * late turn costs one slow launch, here it leaves a guest syscall hanging for
- * the whole delay. Fewer wakes need a way to deliver the result that does not
- * depend on a timer.
+ * Battery life: a timer that repeated every 10 ms for as long as a process
+ * existed would wake an idle machine 100 times a second. Two facts make most
+ * of those wakes useless:
+ *
+ *  - A wake is lost only if it arrives in the moment the worker goes back to
+ *    sleep, so losses follow activity. A busy worker keeps the 10 ms delay;
+ *    while nothing happens, each delay doubles up to
+ *    `WAIT_ASYNC_DELIVERY_MAX_MS`. A lost wake is then late by no more than
+ *    that, and not by more than about the quiet time before it.
+ *  - Only an armed waiter can lose a wake. Once the owner reports none, the
+ *    timer stops. That is the usual idle machine: a shell at its prompt has
+ *    its request parked in the kernel, and no guest can send another.
+ *
+ * The delays must not grow without end while a waiter is armed: this hangs a
+ * guest syscall for the whole delay, where the turns of
+ * `worker-event-loop-turns.ts`, which do end, risk one slow launch.
  */
 import { isJavaScriptCoreUserAgent } from "./user-agent";
 
 /**
- * Longest time a settled `Atomics.waitAsync` may stay undelivered.
- *
- * Ten milliseconds is below what a person notices in an interactive program
- * and below one 60 Hz frame, while an idle worker pays one empty timer
- * callback per period.
+ * Longest time a settled `Atomics.waitAsync` may stay undelivered in a busy
+ * worker. Ten milliseconds is below what a person notices in an interactive
+ * program and below one 60 Hz frame.
  */
 export const WAIT_ASYNC_DELIVERY_BOUND_MS = 10;
+
+/**
+ * The same bound in a worker that has been quiet for a while, about twice
+ * this long. WHY not longer: this timer also keeps the engine's own timers
+ * from becoming a second overdue, which stalls a WebKit worker
+ * (WEBKIT-WORKER-OVERDUE-TIMER-STALL).
+ */
+export const WAIT_ASYNC_DELIVERY_MAX_MS = 500;
 
 /**
  * Whether this engine can strand a settled `Atomics.waitAsync` in an idle
@@ -54,49 +67,77 @@ export function engineStrandsWaitAsyncDelivery(
   return isJavaScriptCoreUserAgent(userAgent);
 }
 
-/** The interval scheduler of the worker whose waiters need the bound. */
+/** The timers of the worker whose waiters need the bound. */
 export interface WaitAsyncDeliveryTimers {
-  setInterval(callback: () => void, delayMs: number): unknown;
-  clearInterval(timer: unknown): void;
+  setTimeout(callback: () => void, delayMs: number): unknown;
+  clearTimeout(timer: unknown): void;
 }
 
-/**
- * Owns the one repeating timer that bounds delivery for a worker.
- *
- * `start` and `stop` are idempotent so the owner can call them at every point
- * where its set of waiters may have become non-empty or empty.
- */
+export interface WaitAsyncDeliveryOwner {
+  /** Whether another thread may still have to wake a waiter of this worker. */
+  hasWaiters(): boolean;
+  /** The timer stopped because no waiter was left. */
+  onQuiet?(): void;
+}
+
+/** Owns the one timer that bounds delivery for a worker. */
 export class WaitAsyncDeliveryBound {
   readonly #timers: WaitAsyncDeliveryTimers;
+  readonly #owner: WaitAsyncDeliveryOwner;
   readonly #needed: boolean;
   #timer: unknown;
-  #running = false;
+  /** Delay of the pending timer, or 0 when none is pending. */
+  #delayMs = 0;
+  #armedSinceTurn = false;
 
   constructor(
     timers: WaitAsyncDeliveryTimers,
+    owner: WaitAsyncDeliveryOwner,
     needed: boolean = engineStrandsWaitAsyncDelivery(),
   ) {
     this.#timers = timers;
+    this.#owner = owner;
     this.#needed = needed;
   }
 
   get running(): boolean {
-    return this.#running;
+    return this.#delayMs !== 0;
   }
 
-  start(): void {
-    if (!this.#needed || this.#running) return;
-    // The callback has nothing to do: the turn of the event loop that runs it
-    // is what delivers a stranded result.
-    this.#timer = this.#timers.setInterval(() => {}, WAIT_ASYNC_DELIVERY_BOUND_MS);
-    this.#running = true;
+  /**
+   * The owner armed a waiter. The kernel Worker calls this for every request
+   * it waits for, so in a busy worker it only sets a flag.
+   */
+  waiterArmed(): void {
+    if (!this.#needed) return;
+    this.#armedSinceTurn = true;
+    if (this.#delayMs === WAIT_ASYNC_DELIVERY_BOUND_MS) return;
+    this.stop();
+    this.#schedule(WAIT_ASYNC_DELIVERY_BOUND_MS);
   }
 
   stop(): void {
-    if (!this.#running) return;
-    this.#running = false;
+    if (this.#delayMs === 0) return;
+    this.#delayMs = 0;
     const timer = this.#timer;
     this.#timer = undefined;
-    this.#timers.clearInterval(timer);
+    this.#timers.clearTimeout(timer);
+  }
+
+  #schedule(delayMs: number): void {
+    this.#delayMs = delayMs;
+    this.#timer = this.#timers.setTimeout(() => {
+      // The turn of the event loop that runs this is what delivers a stranded
+      // result; what follows only decides when the next one comes.
+      this.#delayMs = 0;
+      if (this.#armedSinceTurn) {
+        this.#armedSinceTurn = false;
+        this.#schedule(WAIT_ASYNC_DELIVERY_BOUND_MS);
+      } else if (this.#owner.hasWaiters()) {
+        this.#schedule(Math.min(delayMs * 2, WAIT_ASYNC_DELIVERY_MAX_MS));
+      } else {
+        this.#owner.onQuiet?.();
+      }
+    }, delayMs);
   }
 }

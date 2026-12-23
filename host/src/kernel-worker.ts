@@ -190,6 +190,7 @@ import {
 } from "./networking/in-kernel-http";
 import { HttpRequestAdmission } from "./networking/http-request-admission";
 import { WaitAsyncDeliveryBound } from "./wait-async-delivery-bound";
+import { workerEventLoopTurns } from "./worker-event-loop-turns";
 import {
   ABI_KERNEL_EXPORT,
   ABI_SYSCALL_NAMES,
@@ -3319,16 +3320,28 @@ export class CentralizedKernelWorker {
   #rootfsPersistentImageBinding: PersistentImageReadBinding | null = null;
   #rootfsWritebackTimer?: ReturnType<typeof setInterval>;
   /**
-   * [RUNTIME-WORKAROUND: WEBKIT-WORKER-WAITASYNC-LOST-WAKE] Runs while a
-   * process is registered. Every channel listener is an unbounded
-   * `Atomics.waitAsync`, and WebKit can strand its result in an idle worker
-   * until an unrelated event runs there; this timer is that event.
+   * [RUNTIME-WORKAROUND: WEBKIT-WORKER-WAITASYNC-LOST-WAKE] Every channel
+   * listener is an unbounded `Atomics.waitAsync`, and WebKit can strand its
+   * result in an idle worker until an unrelated event runs there; this timer
+   * is that event.
+   *
+   * It runs while a channel listener is armed. That also covers the direct
+   * syscall doorbell: only a thread that runs guest or kernel code rings it,
+   * and such a thread's channel is idle, so its listener is armed. The PCM
+   * wake observer needs no bound: in a browser its notify comes from this
+   * same Worker (`BrowserPcmMirror`).
    */
   readonly #waitAsyncDeliveryBound = new WaitAsyncDeliveryBound({
-    setInterval: (callback, delayMs) => this.#registerInterval(callback, delayMs),
-    clearInterval: (timer) => {
-      this.#cancelRegisteredInterval(timer as ReturnType<typeof setInterval>);
+    setTimeout: (callback, delayMs) => this.#registerTimeout(callback, delayMs),
+    clearTimeout: (timer) => {
+      this.#cancelRegisteredTimeout(timer as ReturnType<typeof setTimeout>);
     },
+  }, {
+    hasWaiters: () => this.pendingChannelListenerCounts.size > 0,
+    // [RUNTIME-WORKAROUND: WEBKIT-WORKER-OVERDUE-TIMER-STALL] The timer kept
+    // this Worker's event loop turning; syscalls are no messages, so nothing
+    // else has counted them as activity.
+    onQuiet: () => { workerEventLoopTurns().noteActivity(); },
   });
   #positionedRootfs: {
     storage: PersistentOverlayStorage;
@@ -11018,9 +11031,6 @@ export class CentralizedKernelWorker {
           if (this.usePolling) {
             this.startPolling();
           } else {
-            // [RUNTIME-WORKAROUND: WEBKIT-WORKER-WAITASYNC-LOST-WAKE] Bound
-            // delivery before the first listener below is armed.
-            this.#waitAsyncDeliveryBound.start();
             for (const channel of channels) {
               this.listenOnChannel(channel);
             }
@@ -12203,9 +12213,6 @@ export class CentralizedKernelWorker {
     if (this.usePolling && this.processes.size === 0) {
       this.stopPolling();
     }
-    // [RUNTIME-WORKAROUND: WEBKIT-WORKER-WAITASYNC-LOST-WAKE] No process
-    // means no channel listener is left to deliver to.
-    if (this.processes.size === 0) this.#waitAsyncDeliveryBound.stop();
 
     // Clean up PTY state
     const ptyIdx = this.ptyIndexByPid.get(pid);
@@ -12700,9 +12707,6 @@ export class CentralizedKernelWorker {
     // Failure reports read the history until this exact registration goes.
     const forget = this.#kernelInstanceForEntry(entry).exports.kernel_syscall_history_forget as (pid: number) => void;
     forget(pid);
-    // [RUNTIME-WORKAROUND: WEBKIT-WORKER-WAITASYNC-LOST-WAKE] No process
-    // means no channel listener is left to deliver to.
-    if (this.processes.size === 0) this.#waitAsyncDeliveryBound.stop();
     this.execHandoffPids?.delete(pid);
     this.execHandoffExitSignals?.delete(pid);
     this.committedExecSecureExec.delete(pid);
@@ -14704,6 +14708,9 @@ export class CentralizedKernelWorker {
   private beginChannelListenerWait(channel: ChannelInfo): void {
     const counts = this.pendingChannelListenerCounts ??= new Map();
     counts.set(channel, (counts.get(channel) ?? 0) + 1);
+    // [RUNTIME-WORKAROUND: WEBKIT-WORKER-WAITASYNC-LOST-WAKE] Every channel
+    // wait starts here.
+    this.#waitAsyncDeliveryBound.waiterArmed();
   }
 
   private finishChannelListenerWait(channel: ChannelInfo): boolean {

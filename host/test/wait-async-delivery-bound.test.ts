@@ -2,14 +2,14 @@
  * Bounded delivery of Atomics.waitAsync results on WebKit.
  *
  * A WebKit worker can leave a settled waitAsync undelivered until an
- * unrelated event runs in it; a repeating no-op timer is that event. The
- * defect itself is reproduced by the standalone page under
+ * unrelated event runs in it; a no-op timer is that event. The defect itself is reproduced by the standalone page under
  * tests/runtime-workarounds/WEBKIT-WORKER-WAITASYNC-LOST-WAKE. These tests
  * cover which engines get the timer and that its owner holds exactly one.
  */
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   WAIT_ASYNC_DELIVERY_BOUND_MS,
+  WAIT_ASYNC_DELIVERY_MAX_MS,
   WaitAsyncDeliveryBound,
   engineStrandsWaitAsyncDelivery,
 } from "../src/wait-async-delivery-bound";
@@ -33,20 +33,21 @@ const USER_AGENTS = {
   node: "Node.js/24",
 } as const;
 
-function fakeTimers() {
-  let next = 1;
-  const live = new Map<number, { callback: () => void; delayMs: number }>();
-  return {
-    live,
-    setInterval: vi.fn((callback: () => void, delayMs: number) => {
-      live.set(next, { callback, delayMs });
-      return next++;
-    }),
-    clearInterval: vi.fn((timer: unknown) => { live.delete(timer as number); }),
-  };
+/** A bound on fake time whose owner has `state.waiters` armed waiters. */
+function boundOn(needed?: boolean) {
+  const delays: number[] = [];
+  const state = { waiters: 0, quiet: 0 };
+  const bound = new WaitAsyncDeliveryBound({
+    setTimeout: (callback, delayMs) => { delays.push(delayMs); return setTimeout(callback, delayMs); },
+    clearTimeout: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
+  }, { hasWaiters: () => state.waiters > 0, onQuiet: () => { state.quiet++; } }, needed);
+  return { bound, delays, state };
 }
 
 describe("waitAsync delivery bound", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
   it("applies to WebKit browsers only", () => {
     expect(engineStrandsWaitAsyncDelivery(USER_AGENTS.safariMac)).toBe(true);
     expect(engineStrandsWaitAsyncDelivery(USER_AGENTS.safariIos)).toBe(true);
@@ -59,52 +60,86 @@ describe("waitAsync delivery bound", () => {
     expect(engineStrandsWaitAsyncDelivery(undefined)).toBe(false);
   });
 
-  it("holds one repeating timer between start and stop", () => {
-    const timers = fakeTimers();
-    const bound = new WaitAsyncDeliveryBound(timers, true);
-    expect(bound.running).toBe(false);
+  it("keeps the shortest delay while waiters keep being armed", () => {
+    const { bound, delays, state } = boundOn(true);
+    state.waiters = 1;
+    for (let ms = 0; ms < 1000; ms++) {
+      bound.waiterArmed();
+      expect(vi.getTimerCount()).toBe(1);
+      vi.advanceTimersByTime(1);
+    }
+    expect(new Set(delays)).toEqual(new Set([WAIT_ASYNC_DELIVERY_BOUND_MS]));
+    // One timer for each ten requests, not one for each.
+    expect(delays).toHaveLength(1000 / WAIT_ASYNC_DELIVERY_BOUND_MS + 1);
+  });
 
-    bound.start();
-    bound.start();
+  it("backs off while a waiter stays armed, and never stops", () => {
+    // A stranded wake hangs a guest syscall until the next turn, so there
+    // must always be a next one.
+    const { bound, delays, state } = boundOn(true);
+    state.waiters = 1;
+    bound.waiterArmed();
+    vi.advanceTimersByTime(3600 * 1000);
+    expect(delays.slice(0, 9)).toEqual([10, 10, 20, 40, 80, 160, 320, 500, 500]);
+    expect(Math.max(...delays)).toBe(WAIT_ASYNC_DELIVERY_MAX_MS);
     expect(bound.running).toBe(true);
-    expect(timers.setInterval).toHaveBeenCalledOnce();
-    expect([...timers.live.values()].map(timer => timer.delayMs))
-      .toEqual([WAIT_ASYNC_DELIVERY_BOUND_MS]);
-    // The turn of the event loop is the effect; the callback itself is empty.
-    expect(() => [...timers.live.values()][0]!.callback()).not.toThrow();
+    expect(vi.getTimerCount()).toBe(1);
+    expect(state.quiet).toBe(0);
 
+    // Activity brings back the short delay at once.
+    bound.waiterArmed();
+    expect(delays.at(-1)).toBe(WAIT_ASYNC_DELIVERY_BOUND_MS);
+    expect(vi.getTimerCount()).toBe(1);
+  });
+
+  it("stops once no waiter is left, and starts again with the next one", () => {
+    // Battery life: a shell at its prompt must not keep the worker awake.
+    const { bound, delays, state } = boundOn(true);
+    state.waiters = 1;
+    bound.waiterArmed();
+    state.waiters = 0;
+    vi.advanceTimersByTime(3600 * 1000);
+    expect(delays).toEqual([10, 10]);
+    expect(bound.running).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(state.quiet).toBe(1);
+
+    state.waiters = 1;
+    bound.waiterArmed();
+    expect(bound.running).toBe(true);
+    expect(vi.getTimerCount()).toBe(1);
     bound.stop();
     bound.stop();
     expect(bound.running).toBe(false);
-    expect(timers.clearInterval).toHaveBeenCalledOnce();
-    expect(timers.live.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(state.quiet).toBe(1);
+  });
 
-    bound.start();
-    expect(timers.setInterval).toHaveBeenCalledTimes(2);
-    expect(timers.live.size).toBe(1);
+  it("stays under the second after which an overdue engine timer stalls WebKit", () => {
+    // WEBKIT-WORKER-OVERDUE-TIMER-STALL, with room for a turn that runs late.
+    expect(WAIT_ASYNC_DELIVERY_MAX_MS).toBeLessThanOrEqual(500);
   });
 
   it("schedules nothing on an engine without the defect", () => {
-    const timers = fakeTimers();
-    const bound = new WaitAsyncDeliveryBound(timers, false);
-    bound.start();
+    const { bound, delays, state } = boundOn(false);
+    state.waiters = 1;
+    bound.waiterArmed();
     bound.stop();
     expect(bound.running).toBe(false);
-    expect(timers.setInterval).not.toHaveBeenCalled();
-    expect(timers.clearInterval).not.toHaveBeenCalled();
+    expect(delays).toEqual([]);
   });
 
   it("reads the engine from the worker's user agent by default", () => {
     vi.stubGlobal("navigator", { userAgent: USER_AGENTS.safariMac });
     try {
-      const timers = fakeTimers();
-      new WaitAsyncDeliveryBound(timers).start();
-      expect(timers.setInterval).toHaveBeenCalledOnce();
+      const { bound, delays } = boundOn();
+      bound.waiterArmed();
+      expect(delays).toEqual([WAIT_ASYNC_DELIVERY_BOUND_MS]);
     } finally {
       vi.unstubAllGlobals();
     }
-    const timers = fakeTimers();
-    new WaitAsyncDeliveryBound(timers).start();
-    expect(timers.setInterval).not.toHaveBeenCalled();
+    const { bound, delays } = boundOn();
+    bound.waiterArmed();
+    expect(delays).toEqual([]);
   });
 });

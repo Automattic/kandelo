@@ -39,7 +39,7 @@
  * takes no turns, so this cannot help it: the first messages it reads
  * afterwards can still wait a second.
  *
- * This is separate from `WaitAsyncDeliveryBound`, whose 10 ms period bounds a
+ * This is separate from `WaitAsyncDeliveryBound`, whose timer bounds a
  * different WebKit defect and runs while there are waiters to serve.
  *
  * WHY JavaScript: the worker event loop is a JavaScript host facility

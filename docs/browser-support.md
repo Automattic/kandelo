@@ -5003,19 +5003,25 @@ until something else happened in the kernel Worker. With no other activity
 it never returned. The syscall round-trip benchmark, a loop of `getpid` and
 `pread` with nothing else running, hung in 8 of 32 WebKit runs.
 
-**Workaround.** On WebKit browsers the kernel Worker keeps a repeating
-10 ms timer with an empty callback while any process is registered
+WebKit fixed this on its main branch in December 2026
+([bug 325822](https://bugs.webkit.org/show_bug.cgi?id=325822)); no public
+Safari release branch had the fix on 2026-12-22.
+
+**Workaround.** On WebKit browsers the kernel Worker runs a no-op timer while
+a guest thread could send it a request
 (`host/src/wait-async-delivery-bound.ts`). Each time it fires, the Worker's
 event loop takes a turn and delivers a stranded wake. The loss still
 happens, roughly once in a million syscalls in that benchmark, and then
-costs up to about 10 ms instead of an unbounded wait. An idle kernel Worker
-wakes 100 times a second for it, which measured 0.37% of one core on an
-Apple M3 Max. With the timer the benchmark completed 36 of 36 runs, with no
-measurable change in syscall latency. Other engines get no timer.
+costs up to about 10 ms instead of an unbounded wait. The delay is 10 ms
+while guests make requests, and grows to at most 500 ms while they do not.
+The timer stops when every guest thread waits for the kernel, as when a shell
+sits at its prompt, because no request can arrive then. Other engines get no
+timer.
 
 The OPFS proxy worker (`host/src/vfs/opfs-worker.ts`) waits for its
 requests the same way, with no bound of its own. The turns described in the
-next section deliver a lost wake only for a while after a request. Whether it meets the defect has not been tested.
+next section deliver a lost wake only for a while after a request. Whether it
+meets the defect has not been tested.
 
 ### WebKit idle workers ignore messages for a second
 

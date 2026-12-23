@@ -29,9 +29,9 @@ import { workerEventLoopTurns } from "./worker-event-loop-turns";
 installBrowserSetImmediatePolyfill();
 // [RUNTIME-WORKAROUND: WEBKIT-WORKER-OVERDUE-TIMER-STALL] A machine with no
 // process has no other timer here, and its next launch takes this Worker
-// several messages. While a process exists, the 10 ms timer of
-// WaitAsyncDeliveryBound already keeps this Worker awake, and these turns add
-// next to nothing to it.
+// several messages. While guests make requests, WaitAsyncDeliveryBound's timer
+// keeps the event loop turning instead, and it counts as an activity here when
+// it stops (kernel-worker.ts).
 workerEventLoopTurns();
 
 import {

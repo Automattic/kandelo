@@ -21,13 +21,13 @@ attempts = 2
 min_reproduced = 1
 timeout_seconds = 120
 
-# Playwright webkit-2388 (Playwright 1.65.2), repro.html through driver.mjs.
+# Playwright webkit-2405, repro.html through driver.mjs.
 [[observed]]
 runtime = "webkit"
 version = "27.2"
 os = "macos"
 reproduced = true
-date = 2026-12-09
+date = 2026-12-22
 source = "suite"
 released = false
 
