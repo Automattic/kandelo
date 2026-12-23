@@ -22,7 +22,11 @@ use wasm_posix_shared::Errno;
 
 pub(crate) const PAGE_BYTES: usize = 64 * 1024;
 /// Most memory the cache uses, spare buffer included.
-const MAX_BYTES: usize = 8 * 1024 * 1024;
+const MAX_BYTES: usize = 32 * 1024 * 1024;
+/// The I/O limit of a kernel with the default memory maximum. A smaller one
+/// means a host with little memory to spare (`CONSTRAINED_MEMORY_PROFILE`).
+const FULL_IO_LIMIT: usize =
+    wasm_posix_shared::platform_limits::MAX_KERNEL_IO_BUDGET_BYTES - crate::io_buffer::WRITEBACK_BYTES;
 
 static CACHE: Mutex<PageCache> = Mutex::new(PageCache::new());
 static NEXT_SOURCE: AtomicU64 = AtomicU64::new(1);
@@ -42,8 +46,17 @@ impl Source {
 /// derives from the kernel memory's maximum. The pages are not charged to
 /// that budget: its users treat a refusal as `ENOMEM` for the program, and
 /// pages kept only for speed must not cause one.
+///
+/// A quarter of a full limit holds what a warm WordPress page reads (its
+/// source, PHP's compiled files and the database); with half as much, those
+/// files evict each other on every request.
 fn buffer_limit() -> usize {
-    (crate::io_buffer::IO_MEMORY.usage().1 / 16).min(MAX_BYTES) / PAGE_BYTES
+    buffers_for(crate::io_buffer::IO_MEMORY.usage().1)
+}
+
+fn buffers_for(io_limit: usize) -> usize {
+    let share = if io_limit >= FULL_IO_LIMIT { 4 } else { 16 };
+    (io_limit / share).min(MAX_BYTES) / PAGE_BYTES
 }
 
 /// While held, reads use cached pages but add none. For readers that pass
@@ -427,6 +440,17 @@ mod tests {
             reader.check(page * PAGE, 9);
         }
         assert_eq!(reader.cache.lock().buffers(), 2);
+    }
+
+    #[test]
+    fn the_limit_follows_the_kernels_memory() {
+        const MIB: usize = 1024 * 1024;
+        let bytes = |io_limit| buffers_for(io_limit) * PAGE_BYTES;
+        // The desktop and constrained profiles, and a 64 MiB kernel.
+        assert_eq!(bytes(126 * MIB), 63 * MIB / 2);
+        assert_eq!(bytes(94 * MIB), 94 * MIB / 16);
+        assert_eq!(bytes(6 * MIB), 6 * MIB / 16);
+        assert!(bytes(usize::MAX) <= MAX_BYTES);
     }
 
     #[test]

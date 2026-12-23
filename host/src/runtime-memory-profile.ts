@@ -78,7 +78,7 @@ export interface RuntimeMemoryProfile {
    * the machine) and the kernel's own heap share this one memory. The boot
    * image's own file bodies are not copied in; the kernel reads them from the
    * host through `host_image_read` until a guest modifies them, and keeps at
-   * most 8 MiB of recently read pages (`page_cache.rs` in runtime-core).
+   * most 32 MiB of recently read pages (`page_cache.rs` in runtime-core).
    */
   readonly kernelMaxPages: number;
   /**
