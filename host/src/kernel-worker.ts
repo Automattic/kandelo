@@ -3329,7 +3329,8 @@ export class CentralizedKernelWorker {
    * syscall doorbell: only a thread that runs guest or kernel code rings it,
    * and such a thread's channel is idle, so its listener is armed. The PCM
    * wake observer needs no bound: in a browser its notify comes from this
-   * same Worker (`BrowserPcmMirror`).
+   * same Worker (`BrowserPcmMirror`). Nor do the `PcmDeviceStateWatch`es, for
+   * the reasons given there.
    */
   readonly #waitAsyncDeliveryBound = new WaitAsyncDeliveryBound({
     setTimeout: (callback, delayMs) => this.#registerTimeout(callback, delayMs),

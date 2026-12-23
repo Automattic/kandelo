@@ -4,13 +4,16 @@ import {
   readDiscardPosition, readPcmConfig, writeConsumerPosition, writeSeqlockedU64,
   signalPcmConsumerProgress, validatePcmTransport, type PcmTransportDescriptor,
 } from "./pcm-transport";
+import { PcmDeviceStateWatch } from "./pcm-device-state-watch";
 
 /**
  * A bounded window for the persistent AudioWorklet realm. A subarray of kernel
  * Memory would retain its entire address-space reservation after machine exit.
  * Rust owns configuration/production; the worklet alone advances consumption.
  * This relay copies bytes and cursor publications, never advances the clock or
- * adds queue capacity. Its timer runs in the kernel Worker, not browser main.
+ * adds queue capacity. Its timer runs in the kernel Worker, not browser main,
+ * and only while the device is running or draining: in every other state both
+ * cursors are still, and the kernel reports the next change.
  */
 export class BrowserPcmMirror {
   readonly transport: PcmTransportDescriptor;
@@ -22,7 +25,8 @@ export class BrowserPcmMirror {
   private copiedProducer = 0n;
   private copiedDiscard = 0n;
   private consumerWake = 0;
-  private timer: ReturnType<typeof setInterval> | null;
+  private readonly stateWatch: PcmDeviceStateWatch;
+  private timer: ReturnType<typeof setInterval> | null = null;
 
   constructor(original: PcmTransportDescriptor) {
     validatePcmTransport(original);
@@ -36,16 +40,31 @@ export class BrowserPcmMirror {
     this.target = pcmControlWords(this.transport);
     this.targetRing = pcmDataBytes(this.transport);
     writeConsumerPosition(this.target, readConsumerPosition(this.source));
-    this.sync();
-    this.timer = setInterval(() => this.sync(), 2);
+    this.stateWatch = new PcmDeviceStateWatch(pcmControlWords(original), () => this.relay());
+    this.relay();
   }
 
   close(): void {
+    this.stateWatch.stop();
+    this.stopTimer();
+  }
+
+  private stopTimer(): void {
     if (this.timer !== null) clearInterval(this.timer);
     this.timer = null;
   }
 
-  private sync(): void {
+  private relay(): void {
+    const state = this.sync();
+    if (state !== PcmStreamState.Running && state !== PcmStreamState.Draining) {
+      this.stopTimer();
+    } else {
+      this.timer ??= setInterval(() => this.relay(), 2);
+    }
+  }
+
+  /** Copy both directions once; returns the device state the worklet now sees. */
+  private sync(): PcmStreamState {
     const s = this.source, t = this.target;
     const config = readPcmConfig(s);
     const changed = config.generation !== this.generation;
@@ -91,9 +110,12 @@ export class BrowserPcmMirror {
     // Never overwrite the worklet-owned consumer cursor or wake sequence.
     for (const field of [C.magic, C.version, C.headerBytes, C.physicalCapacityBytes,
       C.activeCapacityBytes, C.format, C.sampleRate, C.channels, C.frameBytes,
-      C.fragmentBytes, C.fragments, C.state, C.transportMode]) {
+      C.fragmentBytes, C.fragments, C.transportMode]) {
       Atomics.store(t, field, Atomics.load(s, field));
     }
+    // The state just read, not a fresh load: the relay stops its timer on it,
+    // so the worklet must not be left with a different one.
+    Atomics.store(t, C.state, config.state);
     // An unchanged cursor must remain readable. Republishing it every relay
     // tick creates odd-sequence windows that can silence an audio quantum,
     // particularly for discard, whose in-flight updates must fence playback.
@@ -115,5 +137,6 @@ export class BrowserPcmMirror {
     this.generation = config.generation;
     this.copiedProducer = producer;
     this.copiedDiscard = discard;
+    return config.state;
   }
 }

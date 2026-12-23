@@ -18,6 +18,8 @@ import {
 import {
   createPcmKernelWorker,
   createPcmTransport,
+  deliverWakes,
+  publishDeviceState,
   writeProducer,
   writeRing,
 } from "./pcm-test-helpers";
@@ -247,6 +249,39 @@ describe("NodePcmDriver", () => {
     expect(clock.pending).toBe(1);
     await driver.close();
     expect(driver.getState()).toBe("closed");
+    expect(clock.pending).toBe(0);
+  });
+
+  it("keeps no timer while nothing plays and does not count that time as playback", async () => {
+    const descriptor = createPcmTransport({ state: PcmStreamState.Closed });
+    const clock = new FakeClock();
+    const requests: number[] = [];
+    const driver = new NodePcmDriver({
+      clock,
+      clockUpdate: kernelClockUpdate(descriptor, requests),
+    });
+
+    await driver.prepare(descriptor);
+    clock.runNext();
+    expect(clock.pending).toBe(0);
+
+    clock.time += 60_000;
+    writeProducer(descriptor, 960n * 4n);
+    publishDeviceState(descriptor, PcmStreamState.Running);
+    await deliverWakes();
+    clock.runNext();
+    expect(requests).toEqual([]);
+    clock.runNext(10);
+    expect(requests).toEqual([480]);
+
+    publishDeviceState(descriptor, PcmStreamState.Stopped);
+    await deliverWakes();
+    clock.runNext(10);
+    expect(clock.pending).toBe(0);
+
+    await driver.close();
+    publishDeviceState(descriptor, PcmStreamState.Running);
+    await deliverWakes();
     expect(clock.pending).toBe(0);
   });
 

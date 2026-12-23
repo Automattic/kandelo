@@ -8,7 +8,7 @@
 #![cfg_attr(target_arch = "wasm64", feature(simd_wasm64))]
 #![feature(allocator_api, optimize_attribute)]
 #![cfg_attr(
-    all(feature = "direct-entry", target_arch = "wasm32", target_feature = "atomics"),
+    all(any(target_arch = "wasm32", target_arch = "wasm64"), target_feature = "atomics"),
     feature(stdarch_wasm_atomic_wait)
 )]
 

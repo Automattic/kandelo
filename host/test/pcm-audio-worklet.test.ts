@@ -11,12 +11,16 @@ import {
   readConsumerPosition,
   readEffectiveConsumerPosition,
   storeU32,
+  readProducerPosition,
+  writeConsumerPosition,
 } from "../src/audio/pcm-transport";
 // The production worklet is deliberately a self-contained JavaScript asset.
 // @ts-expect-error JavaScript worklet asset has no declaration file.
 import { KandeloPcmProcessor } from "../src/audio/pcm-audio-worklet.js";
 import {
   createPcmTransport,
+  deliverWakes,
+  publishDeviceState,
   writeConsumer,
   writeDiscard,
   writeProducer,
@@ -516,6 +520,50 @@ describe("bounded browser PCM relay", () => {
       writeDiscard(original, 4n);
       vi.advanceTimersByTime(2);
       expect(Atomics.load(target, PCM_CONTROL.discardSeq)).toBe(discardSequence + 2);
+    } finally { mirror.close(); vi.useRealTimers(); }
+  });
+
+  it("runs no timer while nothing plays and starts as soon as the kernel reports playback", async () => {
+    vi.useFakeTimers();
+    const original = createPcmTransport({ state: PcmStreamState.Closed });
+    const mirror = new BrowserPcmMirror(original);
+    const target = pcmControlWords(mirror.transport);
+    try {
+      expect(vi.getTimerCount()).toBe(0);
+      publishDeviceState(original, PcmStreamState.Stopped);
+      await deliverWakes();
+      expect(Atomics.load(target, PCM_CONTROL.state)).toBe(PcmStreamState.Stopped);
+      expect(vi.getTimerCount()).toBe(0);
+
+      // Twice: the relay must keep watching after it has stopped once.
+      for (const end of [8n, 16n]) {
+        writeProducer(original, end);
+        publishDeviceState(original, PcmStreamState.Running);
+        await deliverWakes();
+        // Copied by the wake itself; the fake clock has not moved.
+        expect(readProducerPosition(target)).toBe(end);
+        expect(Atomics.load(target, PCM_CONTROL.state)).toBe(PcmStreamState.Running);
+        expect(vi.getTimerCount()).toBe(1);
+
+        // A drain still needs the worklet's cursor, so the relay runs on.
+        publishDeviceState(original, PcmStreamState.Draining);
+        await deliverWakes();
+        expect(vi.getTimerCount()).toBe(1);
+        writeConsumerPosition(target, end);
+        signalPcmConsumerProgress(target);
+        vi.advanceTimersByTime(2);
+        expect(readConsumerPosition(pcmControlWords(original))).toBe(end);
+
+        publishDeviceState(original, PcmStreamState.Stopped);
+        await deliverWakes();
+        expect(Atomics.load(target, PCM_CONTROL.state)).toBe(PcmStreamState.Stopped);
+        expect(vi.getTimerCount()).toBe(0);
+      }
+
+      mirror.close();
+      publishDeviceState(original, PcmStreamState.Running);
+      await deliverWakes();
+      expect(vi.getTimerCount()).toBe(0);
     } finally { mirror.close(); vi.useRealTimers(); }
   });
 

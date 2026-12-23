@@ -73,6 +73,26 @@ export function createPcmTransport(
   return descriptor;
 }
 
+/** Change the device state as the kernel does: store it, then notify. */
+export function publishDeviceState(
+  descriptor: PcmTransportDescriptor,
+  state: PcmStreamState,
+): void {
+  const words = pcmControlWords(descriptor);
+  storeU32(words, PCM_CONTROL.state, state);
+  Atomics.notify(words, PCM_CONTROL.state);
+}
+
+const settleTimeout = globalThis.setTimeout;
+
+/**
+ * Let notified `Atomics.waitAsync` results reach their waiters. It keeps the
+ * real timer, so it also works while a test has faked them.
+ */
+export function deliverWakes(): Promise<void> {
+  return new Promise((resolve) => settleTimeout(resolve, 5));
+}
+
 const PCM_TEST_CONTROL_OFFSET = 4096;
 const PCM_TEST_SCRATCH_OFFSET = 2 * 65_536;
 const PCM_TEST_SCRATCH_CAPACITY = 65_536;
