@@ -1,0 +1,79 @@
+# @suggest-upstream
+# Purpose: let glamor run on an OpenGL ES driver without
+# GL_OES_texture_border_clamp.
+#
+# Reason: an untiled X picture is transparent outside its pixmap. glamor gets
+# that from the texture unit's border color, and refuses to start on a GLES
+# driver that has none: "GL_OES_texture_border_clamp required". WebGL 2, which
+# Kandelo's GL driver runs on, does not offer the extension.
+#
+# Justification: a platform boundary, crossed with glamor's own code. Its
+# composite shader already returns the transparent border itself (RepeatFix)
+# for pixmaps split over several textures and for transformed pictures without
+# an alpha channel. The patch takes that path for every untiled picture when
+# the driver has no border clamp. A driver that has it behaves as before. One
+# difference remains: with bilinear filtering the picture's edge is hard
+# instead of fading over half a texel.
+#
+# Exit: drop it if WebGL gains border clamp, or when a release makes the
+# extension optional.
+--- a/glamor/glamor.c	2026-12-23 09:37:11
++++ b/glamor/glamor.c	2026-12-23 09:37:11
+@@ -721,10 +721,6 @@
+             goto fail;
+         }
+ 
+-        if (!epoxy_has_gl_extension("GL_OES_texture_border_clamp")) {
+-            ErrorF("GL_OES_texture_border_clamp required\n");
+-            goto fail;
+-        }
+     }
+ 
+     if (!epoxy_has_gl_extension("GL_ARB_vertex_array_object") &&
+@@ -776,6 +772,10 @@
+         (glamor_priv->is_gles && epoxy_gl_version() >= 30) ||
+         epoxy_has_gl_extension("GL_EXT_texture_rg") ||
+         epoxy_has_gl_extension("GL_ARB_texture_rg");
++
++    glamor_priv->has_border_clamp =
++        !glamor_priv->is_gles ||
++        epoxy_has_gl_extension("GL_OES_texture_border_clamp");
+ 
+     glamor_priv->can_copyplane = (gl_version >= 30);
+ 
+--- a/glamor/glamor_priv.h	2026-12-23 09:37:11
++++ b/glamor/glamor_priv.h	2026-12-23 09:37:11
+@@ -245,6 +245,7 @@
+     Bool has_clear_texture;
+     Bool has_texture_swizzle;
+     Bool has_rg;
++    Bool has_border_clamp;
+     Bool is_core_profile;
+     Bool can_copyplane;
+     Bool use_gpu_shader4;
+--- a/glamor/glamor_render.c	2026-12-23 09:37:11
++++ b/glamor/glamor_render.c	2026-12-23 09:37:11
+@@ -598,8 +598,13 @@
+     repeat_type = picture->repeatType;
+     switch (picture->repeatType) {
+     case RepeatNone:
+-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
+-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER);
++        /* Without border clamp, RepeatFix returns the border in the shader. */
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S,
++                        glamor_priv->has_border_clamp ?
++                        GL_CLAMP_TO_BORDER : GL_CLAMP_TO_EDGE);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T,
++                        glamor_priv->has_border_clamp ?
++                        GL_CLAMP_TO_BORDER : GL_CLAMP_TO_EDGE);
+         break;
+     case RepeatNormal:
+         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+@@ -635,6 +640,7 @@
+      * is RGB (no alpha), which we use for 16bpp textures.
+      */
+     if (glamor_pixmap_priv_is_large(pixmap_priv) ||
++        (repeat_type == RepeatNone && !glamor_priv->has_border_clamp) ||
+         (!PICT_FORMAT_A(picture->format) &&
+          repeat_type == RepeatNone && picture->transform)) {
+         glamor_pixmap_fbo_fix_wh_ratio(wh, pixmap, pixmap_priv);

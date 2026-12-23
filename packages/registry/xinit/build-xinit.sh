@@ -7,14 +7,16 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$REPO_ROOT/scripts/upstream-package.sh"
 
 kandelo_upstream_begin
+patch --fuzz=0 -p1 -d "$PKG_SRC" \
+    < "$SCRIPT_DIR/patches/0001-startx-run-cookie-pipeline.patch"
 # WHY MCOOKIE: configure looks on the build machine for a command that makes
-# the session's access cookie. openssl is its choice on systems without
-# mcookie(1), such as macOS and the BSDs.
+# the session's access cookie. This is its choice for systems with neither
+# mcookie(1) nor openssl(1), in the option names POSIX has.
 # WHY RAWCPP: xinit's scripts are C preprocessor templates.
 kandelo_upstream_configure \
     --with-xserver=/usr/bin/Xorg \
     --with-xterm=x-terminal-emulator \
-    MCOOKIE="/usr/bin/openssl rand -hex 16" \
+    MCOOKIE="/usr/bin/od -A n -t x1 -N 16 /dev/urandom | /usr/bin/tr -d ' '" \
     RAWCPP="${CC_FOR_BUILD%/*}/cpp" \
     --without-launchd
 kandelo_upstream_make

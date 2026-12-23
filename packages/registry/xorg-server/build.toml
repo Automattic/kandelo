@@ -1,0 +1,19 @@
+script_path = "packages/registry/xorg-server/build-xorg-server.sh"
+repo_url = "https://github.com/Automattic/kandelo.git"
+commit = "UNPUBLISHED"
+revision = 1
+
+inputs = [
+  "packages/registry/xorg-server/build-xorg-server.sh",
+  "packages/registry/xorg-server/link-server.sh",
+  "packages/registry/xorg-server/20-evdev-kbd.conf",
+  "packages/registry/xorg-server/patches",
+  "scripts/package-build-roots.sh",
+  "scripts/upstream-package.sh",
+  # The server links the GL driver.
+  "cargo:kandelo-gl",
+  "crates/kandelo-gl/build-archive.sh",
+  "sdk/rust/wasm32-unknown-kandelo.json",
+  "scripts/build-gl-driver.sh",
+  "scripts/write-graphics-pkgconfig.sh",
+]

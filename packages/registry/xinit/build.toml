@@ -5,6 +5,7 @@ revision = 1
 
 inputs = [
   "packages/registry/xinit/build-xinit.sh",
+  "packages/registry/xinit/patches",
   "scripts/upstream-package.sh",
   "scripts/package-build-roots.sh",
   "scripts/install-local-binary.sh",

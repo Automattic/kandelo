@@ -1,0 +1,102 @@
+# The X.Org X server with its modesetting video driver. It draws with the GPU
+# through glamor (EGL and OpenGL ES on a GBM device), sets display modes with
+# DRM/KMS, and shows windows for programs that use X11.
+#
+# Drivers are modules the server opens at run time, as upstream builds them.
+# The libinput input driver is a separate upstream release, built here because
+# the server must provide the libraries its modules use (link-server.sh).
+
+kind = "program"
+
+name = "xorg-server"
+version = "26.1.0"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+  "xorgproto@2026.1",
+  "xtrans@1.6.0",
+  "libxau@1.0.12",
+  "libxdmcp@1.1.5",
+  "libxcvt@0.1.3",
+  "libxfont2@2.0.10",
+  "libxkbfile@1.2.0",
+  "libx11@1.8.14",
+  "libepoxy@1.5.10",
+  "pixman@0.46.4",
+  "libdrm@2.4.134",
+  "libudev-zero@1.0.5",
+  "libinput@1.28.1",
+  "xf86-input-libinput-source@1.5.0",
+  "openssl@3.3.2",
+]
+
+[[host_tools]]
+name = "meson"
+version_constraint = ">=1.4.0"
+install_hints = { darwin = "provided by flake.nix (pkgs.meson); enter scripts/dev-shell.sh", linux = "provided by flake.nix (pkgs.meson); enter scripts/dev-shell.sh" }
+
+[[host_tools]]
+name = "ninja"
+version_constraint = ">=1.8"
+install_hints = { darwin = "provided by flake.nix (pkgs.ninja); enter scripts/dev-shell.sh", linux = "provided by flake.nix (pkgs.ninja); enter scripts/dev-shell.sh" }
+
+[[host_tools]]
+name = "python3"
+version_constraint = ">=3.11"
+probe = { args = ["--version"], version_regex = "Python (\\d+\\.\\d+(?:\\.\\d+)?)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+[[host_tools]]
+name = "patch"
+version_constraint = ">=2.7"
+probe = { args = ["--version"], version_regex = "patch (\\d+\\.\\d+(?:\\.\\d+)?)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+[source]
+url = "https://www.x.org/releases/individual/xserver/xorg-server-26.1.0.tar.xz"
+sha256 = "c6733ccc95bef576112c8df23ad76284352e339fefbdf60758376522db835f1c"
+provider = "archive"
+
+[license]
+spdx = "MIT"
+url = "https://gitlab.freedesktop.org/xorg/xserver/-/blob/xorg-server-26.1.0/COPYING"
+
+[build]
+script_path = "packages/registry/xorg-server/build-xorg-server.sh"
+
+[[outputs]]
+name = "Xorg"
+wasm = "Xorg.wasm"
+fork_instrumentation = "auto"
+
+# The GPU serves only programs in its memory group, so the desktop runs this
+# form of the server.
+[[outputs]]
+name = "Xorg-shared"
+wasm = "Xorg-shared.zip"
+shared_memory_from = "Xorg"
+fork_instrumentation = "disabled"
+
+[[runtime_files]]
+artifact = "lib/xorg/modules/drivers/modesetting_drv.so"
+guest_path = "/usr/lib/xorg/modules/drivers/modesetting_drv.so"
+
+[[runtime_files]]
+artifact = "lib/xorg/modules/input/libinput_drv.so"
+guest_path = "/usr/lib/xorg/modules/input/libinput_drv.so"
+
+[[runtime_files]]
+artifact = "lib/xorg/modules/libglamoregl.so"
+guest_path = "/usr/lib/xorg/modules/libglamoregl.so"
+
+[[runtime_files]]
+artifact = "lib/xorg/modules/libshadow.so"
+guest_path = "/usr/lib/xorg/modules/libshadow.so"
+
+[[runtime_files]]
+artifact = "share/X11/xorg.conf.d/40-libinput.conf"
+guest_path = "/usr/share/X11/xorg.conf.d/40-libinput.conf"
+
+[[runtime_files]]
+artifact = "share/X11/xorg.conf.d/20-evdev-kbd.conf"
+guest_path = "/usr/share/X11/xorg.conf.d/20-evdev-kbd.conf"

@@ -1,0 +1,79 @@
+# @suggest-upstream
+# Purpose: src/dispatch_common.c finds EGL and GLES entry points in a driver
+# that is linked into the program when no shared libEGL or libGLESv2 can be
+# opened.
+#
+# Reason: epoxy finds the driver with dlopen("libEGL.so.1") and
+# dlopen("libGLESv2.so.2"). Kandelo's GL driver is a static library
+# (crates/kandelo-gl, installed as libEGL.a), so the first GL call of a
+# program that links it, such as the X server's glamor, prints "Couldn't open
+# libEGL.so.1" and aborts.
+#
+# Justification: upstream portability. EGL 1.5 and
+# EGL_KHR_client_get_all_proc_addresses make eglGetProcAddress the one entry
+# point a static program needs, and epoxy already relies on it on Android.
+# The shared library still wins when there is one, and the weak reference
+# leaves programs without a driver as they are: GTK programs that never create
+# a GL context do not link one.
+#
+# Exit: drop it when upstream supports a linked driver, or when Kandelo ships
+# its GL driver as a shared library under these names.
+--- a/src/dispatch_common.c
++++ b/src/dispatch_common.c
+@@ -289,7 +289,29 @@
+     library_initialized = true;
+ }
+ 
++/*
++ * A static program has no libEGL.so to dlopen(), and no GL symbols for
++ * dlsym(), but it may contain the driver itself.  The reference is weak, so
++ * linking epoxy does not pull a driver into programs that do not use one.
++ */
++#if PLATFORM_HAS_EGL && !defined(_WIN32) && !defined(__APPLE__)
++typedef void (*linked_egl_proc)(void);
++extern linked_egl_proc
++linked_egl_get_proc_address(const char *name)
++    __asm__("eglGetProcAddress") __attribute__((weak));
++
++static char linked_egl_handle;
++
+ static bool
++linked_egl_provides(const char *lib_name)
++{
++    return linked_egl_get_proc_address &&
++        (!strcmp(lib_name, EGL_LIB) || !strcmp(lib_name, GLES1_LIB) ||
++         !strcmp(lib_name, GLES2_LIB));
++}
++#endif
++
++static bool
+ get_dlopen_handle(void **handle, const char *lib_name, bool exit_on_fail, bool load)
+ {
+     if (*handle)
+@@ -310,6 +332,12 @@
+             flags |= RTLD_NOLOAD;
+ 
+         *handle = dlopen(lib_name, flags);
++#if PLATFORM_HAS_EGL && !defined(__APPLE__)
++        if (!*handle && linked_egl_provides(lib_name)) {
++            (void)dlerror();
++            *handle = &linked_egl_handle;
++        }
++#endif
+         if (!*handle) {
+             if (exit_on_fail) {
+                 fprintf(stderr, "Couldn't open %s: %s\n", lib_name, dlerror());
+@@ -334,7 +362,12 @@
+ #ifdef _WIN32
+     result = GetProcAddress(*handle, name);
+ #else
+-    result = dlsym(*handle, name);
++#if PLATFORM_HAS_EGL && !defined(__APPLE__)
++    if (*handle == &linked_egl_handle)
++        result = (void *)linked_egl_get_proc_address(name);
++    else
++#endif
++        result = dlsym(*handle, name);
+     if (!result)
+         error = dlerror();
+ #endif

@@ -1,0 +1,21 @@
+# @suggest-upstream
+# Purpose: let startx make its access cookie with the pipeline that configure
+#   chooses on systems without mcookie(1) and openssl(1).
+# Reason: that choice is "od ... /dev/urandom | tr -d ' '". startx expands it
+#   from a variable, and a shell does not look for pipes or quotes in the
+#   result, so od takes "|" and "tr" for file names. xauth then refuses the
+#   cookie, and the X server runs without its access check.
+# Justification: an upstream defect on any such system. eval runs the text as
+#   the command it is; mcookie and openssl run as before.
+# Exit: drop it when a release runs the pipeline.
+--- a/startx.in
++++ b/startx.in
+@@ -268,7 +268,7 @@
+ 
+     authdisplay=${display:-:0}
+     if [ -n "$has_cookie_maker" ] && [ -n "$mk_cookie" ] ; then
+-        mcookie=$($mk_cookie)
++        mcookie=$(eval "$mk_cookie")
+     else
+         if [ -r /dev/urandom ]; then
+             mcookie=$(dd if=/dev/urandom bs=16 count=1 2>/dev/null | hexdump -e \"%08x\")

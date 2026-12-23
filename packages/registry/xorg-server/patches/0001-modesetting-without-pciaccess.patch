@@ -1,0 +1,30 @@
+# @suggest-upstream
+# Purpose: hw/xfree86/drivers/modesetting/driver.c includes xf86Pci.h only when
+# the server is built with libpciaccess.
+#
+# Reason: xf86Pci.h includes pciaccess.h, so with -Dpciaccess=false the driver
+# fails to compile: "fatal error: 'pciaccess.h' file not found".
+#
+# Justification: upstream portability. Every use of the header in this file is
+# already under XSERVER_LIBPCIACCESS, and the option is upstream's own. Kandelo
+# has no PCI bus, so there is no library to add instead.
+#
+# Exit: drop it when a release builds modesetting with -Dpciaccess=false.
+--- a/hw/xfree86/drivers/modesetting/driver.c
++++ b/hw/xfree86/drivers/modesetting/driver.c
+@@ -44,7 +44,6 @@
+ #include "xf86Priv.h"
+ #include "xf86_OSproc.h"
+ #include "compiler.h"
+-#include "xf86Pci.h"
+ #include "mipointer.h"
+ #include "mipointrst.h"
+ #include "micmap.h"
+@@ -63,6 +62,7 @@
+ #endif
+ #ifdef XSERVER_LIBPCIACCESS
+ #include <pciaccess.h>
++#include "xf86Pci.h"
+ #endif
+ #include "driver.h"
+ 

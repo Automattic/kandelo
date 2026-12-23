@@ -737,6 +737,7 @@ host/test/worker-supervisor-dead-holder.test.ts	prepared-product
 host/test/worker-supervisor-lifecycle.test.ts	source-only
 host/test/wpkdraw-smoke.test.ts	prepared-product
 host/test/xattr-unsupported.test.ts	prepared-product
+host/test/xorg-smoke.test.ts	prepared-product
 host/test/zip.test.ts	source-only
 packages/registry/bash/test/bash.test.ts	prepared-product
 packages/registry/bzip2/test/bzip2.test.ts	prepared-product

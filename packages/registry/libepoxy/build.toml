@@ -1,10 +1,10 @@
 script_path = "packages/registry/libepoxy/build-libepoxy.sh"
 inputs = [
   "packages/registry/libepoxy/build-libepoxy.sh",
+  "packages/registry/libepoxy/patches",
   "scripts/package-build-roots.sh",
-  "packages/registry/libepoxy/src/EGL/eglplatform.h",
-  "packages/registry/libepoxy/src/KHR/khrplatform.h",
+  "scripts/upstream-package.sh",
 ]
 repo_url    = "https://github.com/Automattic/kandelo.git"
-commit      = "cf81d0f7c"
+commit      = "UNPUBLISHED"
 revision    = 1

@@ -1,0 +1,26 @@
+# @suggest-upstream
+# Purpose: let glamor draw text on an OpenGL ES 3 driver without
+#   GL_EXT_blend_func_extended.
+# Reason: the ES 3 text shader declares the two outputs of dual-source
+#   blending even when the program does not use them. GLSL ES 3.00 allows
+#   several outputs without a location only with that extension, so the shader
+#   does not compile and the server stops at the first text. WebGL 2, which
+#   Kandelo's GL driver runs on, does not offer the extension.
+# Justification: upstream portability. The compiler defines the macro exactly
+#   when it has the extension, and glamor already has a way to draw subpixel
+#   text without it. With the extension the shader is the same as before.
+# Exit: drop it when a release declares the outputs only where they are used.
+--- a/glamor/glamor_composite_glyphs.c
++++ b/glamor/glamor_composite_glyphs.c
+@@ -188,8 +188,10 @@
+                 GLAMOR_POS(gl_Position, (primitive.xy + pos))
+                 "       glyph_pos = (source + pos) * ATLAS_DIM_INV;\n"),
+     .fs_vars = ("in vec2 glyph_pos;\n"
++                "#ifdef GL_EXT_blend_func_extended\n"
+                 "out vec4 color0;\n"
+-                "out vec4 color1;\n"),
++                "out vec4 color1;\n"
++                "#endif\n"),
+     .fs_exec = ("       vec4 mask = texture(atlas, glyph_pos);\n"),
+     .source_name = "source",
+     .locations = glamor_program_location_atlas,
