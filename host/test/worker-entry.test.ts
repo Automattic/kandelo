@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { centralizedWorkerMain } from "../src/worker-main";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { extractHeapBase } from "../src/constants";
+import { forkResumesOnDemand } from "../src/dylink";
 import { ForkExternrefProcessOwner } from "../src/fork-externref-process-owner";
 import { ForkHostImportOwnerRuntime } from "../src/fork-host-import-runtime";
 import { computeProcessMemoryLayout, createProcessMemory } from "../src/process-memory";
@@ -83,15 +84,22 @@ describe.skipIf(!hasBinary)("centralizedWorkerMain", () => {
 
 describe("centralizedWorkerMain program bytes", () => {
   it.each([
-    ["an SDK module", new URL("../../examples/hello.wasm", import.meta.url)],
-    [
-      "a fork-instrumented SDK module",
-      new URL("../../examples/wait_lifecycle_test.wasm", import.meta.url),
-    ],
-  ])("detaches the program bytes of %s before it reports ready", async (_kind, path) => {
+    {
+      does: "frees the bytes of a program that cannot fork",
+      path: new URL("../../examples/hello.wasm", import.meta.url),
+      freed: true,
+    },
+    {
+      // After each fork the Worker generates resume code from these bytes.
+      does: "keeps the bytes of a program that resumes forks on demand",
+      path: new URL("../../examples/wait_lifecycle_test.wasm", import.meta.url),
+      freed: false,
+    },
+  ])("$does when it reports ready", async ({ path, freed }) => {
     const pid = 102;
     const buf = readFileSync(path);
     const programBytes = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+    expect(forkResumesOnDemand(new WebAssembly.Module(programBytes))).toBe(!freed);
     const layout = computeProcessMemoryLayout({
       ptrWidth: 4,
       programBytes,
@@ -133,6 +141,6 @@ describe("centralizedWorkerMain program bytes", () => {
       externrefOwner.releaseGeneration(generation);
     }
 
-    expect(detachedAtReady).toBe(true);
+    expect(detachedAtReady).toBe(freed);
   });
 });
