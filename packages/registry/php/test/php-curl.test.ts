@@ -1,7 +1,7 @@
+import { execFileSync } from "node:child_process";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   existsSync,
-  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -11,23 +11,14 @@ import {
   makeHostScratchTempRoot,
   runCentralizedProgram,
 } from "../../../../host/test/centralized-test-helper";
-import { tryResolveBinary } from "../../../../host/src/binary-resolver";
+import {
+  prepareProgramIndexChecker,
+  tryResolveBinary,
+} from "../../../../host/src/binary-resolver";
 import { NodePlatformIO } from "../../../../host/src/platform/node";
-import {
-  FORK_MODULE_TABLE_GENERATION_ADDR_IMPORT,
-} from "../../../../host/src/fork-activation-registry";
-import {
-  WPK_FORK_EXCEPTION_IMPORT_ACTIVATION,
-  WPK_FORK_REQUIRED_IMPORTS,
-  WPK_FORK_REQUIRED_TABLE_IMPORTS,
-  WPK_FORK_UNWIND_TAG_IMPORT_NAME,
-} from "../../../../host/src/generated/abi";
-import {
-  FORK_TABLES_FUNCTIONS,
-  FORK_TABLES_MODULE,
-} from "../../../../host/src/generated/program-extensions";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+const repoRoot = join(__dirname, "../../../..");
 
 const phpBinaryPath =
   tryResolveBinary("programs/php/php.wasm") ??
@@ -46,49 +37,16 @@ afterEach(() => {
 });
 
 describe.skipIf(!READY)("PHP curl as a runtime-loadable side module", () => {
-  it("has a closed main-module import set", () => {
-    const mainModule = new WebAssembly.Module(readFileSync(phpBinaryPath));
-    const sideModule = new WebAssembly.Module(readFileSync(curlSoPath));
-    const mainExports = new Set(
-      WebAssembly.Module.exports(mainModule).map(({ name }) => name),
-    );
-    const sideExports = new Set(
-      WebAssembly.Module.exports(sideModule).map(({ name }) => name),
-    );
-    const loaderImports = new Set([
-      "memory",
-      "__indirect_function_table",
-      "__stack_pointer",
-      "__memory_base",
-      "__table_base",
-      "__c_longjmp",
-      WPK_FORK_EXCEPTION_IMPORT_ACTIVATION,
-      WPK_FORK_UNWIND_TAG_IMPORT_NAME,
-      FORK_MODULE_TABLE_GENERATION_ADDR_IMPORT,
-      ...WPK_FORK_REQUIRED_IMPORTS.map(({ name }) => name),
-      ...WPK_FORK_REQUIRED_TABLE_IMPORTS.map(({ name }) => name),
-    ]);
-    // The process's fork activation owner serves the fork-tables namespace
-    // to every fork-instrumented module the loader maps.
-    const forkTablesImports = new Set<string>(FORK_TABLES_FUNCTIONS.map(({ name }) => name));
-
-    const missing = WebAssembly.Module.imports(sideModule)
-      .filter(({ module, name }) => {
-        if (module === "env") {
-          return !loaderImports.has(name) && !mainExports.has(name);
-        }
-        if (module === "GOT.mem" || module === "GOT.func") {
-          return !mainExports.has(name) && !sideExports.has(name);
-        }
-        if (module === FORK_TABLES_MODULE) {
-          return !forkTablesImports.has(name);
-        }
-        return true;
-      })
-      .map(({ module, name, kind }) => `${module}.${name}:${kind}`)
-      .sort();
-
-    expect(missing).toEqual([]);
+  it("finds every symbol curl.so needs in php.wasm", () => {
+    // PHP offers most symbols through its dynamic symbol index, not as Wasm
+    // exports. xtask applies the loader's own binding rule to both.
+    const missing = execFileSync(prepareProgramIndexChecker(repoRoot), [
+      "side-module-imports",
+      "--missing",
+      phpBinaryPath,
+      curlSoPath,
+    ], { cwd: repoRoot, encoding: "utf8" });
+    expect(missing).toBe("");
   });
 
   it("keeps curl out of base php.wasm", async () => {
