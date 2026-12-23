@@ -1604,6 +1604,12 @@ const auditAllowances: AuditAllowance[] = [
     why: "Generated resume code is a continuation of the programs' own functions: from each program on the stack (the main program and any loaded on-demand side module) under program.<k>, it imports only entities that program exports (its memory, globals, tables, tags and function catalog), plus this Worker's cursors, depth and leaf under resume. Imports from any other module are refused before instantiation, so it receives exactly the programs' own memory, never kernel memory.",
   },
   {
+    key: "host/src/fork-on-demand-resume.ts::resolveContinuationSites::wasm-instance-authority::new WebAssembly.Instance(module, { [name]: programImports(program, module, name, label), [WPK_FORK_RESUME_GENERATED_RESUME_MODULE]: { [WPK_FORK_RESUME_GENERATED_BASE_IMPORT]: new WebAssembly.Global({ value: \"i32\" }, base), }, })",
+    disposition: "non-kernel",
+    authorityOwner: "process-memory",
+    why: "Generated code for a program's guest-local continuations. It imports only entities the main program exports (its memory, globals, tables, tags and function catalog) under program.0, and the first new table slot under resume. Imports from any other module are refused before instantiation, so it receives exactly the program's own memory, never kernel memory. Its element segment fills only the new slots of the program's own continuation site table.",
+  },
+  {
     key: "host/src/direct/direct-kernel-instance.ts::instantiateAndAttach::kernel-memory-escape::new WebAssembly.Instance(bridge32(), { k: { memory }, p: { memory: processMemory }, b: { pid: new WebAssembly.Global({ value: \"i32\", mutable: false }, pid) }, })",
     disposition: "kernel-control",
     why: "The bridge module (bridge32.wat) imports the kernel Memory and this Worker's one wasm32 process Memory and exports only the kernel's host_proc_read_bytes/write_bytes/validate_range imports, each bounds-checked in Wasm against that pid. Its exports go only to the kernel instance below.",

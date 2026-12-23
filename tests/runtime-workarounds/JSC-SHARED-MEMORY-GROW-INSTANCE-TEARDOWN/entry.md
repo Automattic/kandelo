@@ -79,7 +79,8 @@ same check that selects JSC's process-memory budget):
   so the garbage collector never destroys one while another thread can
   still grow it. Every such instance is recorded: the program's own and its
   side modules' (`host/src/worker-main.ts`, `host/src/dylink.ts`), the
-  syscall submit module's (`host/src/syscall-submit.ts`), the memory-fill
+  generated modules that resume a fork or a continuation
+  (`host/src/fork-on-demand-resume.ts`), the syscall submit module's (`host/src/syscall-submit.ts`), the memory-fill
   and memory-group access helpers' (`host/src/memory-fill.ts`,
   `host/src/memory-group-notification.ts`, whose caches the drain empties
   first), and the in-thread kernel's (`host/src/direct/`).
@@ -116,7 +117,8 @@ terminating thread workers at once.
 Cost on WebKit: a process holds one idle worker (its VM and instance) for
 every thread it has created, until the process exits or execs. A program
 that keeps creating threads uses more memory over its life. dlclose'd side
-modules also stay instantiated until their worker ends.
+modules also stay instantiated until their worker ends, and so does one small
+generated module for each fork a thread makes from an on-demand program.
 
 A narrow window remains at process exit: a thread still running can grow
 memory while its siblings are being terminated. The faithful reproduction
