@@ -3395,7 +3395,10 @@ resolves it under the lazy-asset directory the page passes
 - In a production deployment that directory is the authenticated asset
   group. `scripts/build-local-vfs-asset-group.ts` opens each shipped image,
   lists its lazy entries, and stages exactly those bodies, checked by size
-  and SHA-256.
+  and SHA-256. The `extraLazyMembers` option of `buildLocalVfsAssetGroup`
+  names more paths under the binaries root to stage. A page that composes
+  its images in the browser needs it, because no shipped image references
+  the lazy bodies of those images.
 - On the Vite dev server it is the `@kandelo-lazy/` route
   (`apps/browser-demos/vite/dev-lazy-assets.ts`). The route passes the
   member path to the same binary resolver the Node host uses for lazy
