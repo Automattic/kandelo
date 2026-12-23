@@ -2261,7 +2261,7 @@ export interface GroupedForkLaunchRequest {
 }
 
 export interface ResolvedSpawnProgram {
-  programBytes: ProgramBytes;
+  programBytes: SharedArrayBuffer;
   programModule: WebAssembly.Module;
   argv: ProcessMetadataEntry[];
   /** The memory group the kernel decided this child runs in, or undefined

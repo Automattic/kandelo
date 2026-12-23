@@ -8,8 +8,9 @@
  * launches exhausts the engine's memory. The kernel worker therefore keeps
  * one `SharedArrayBuffer` per program image (see
  * `WasmModuleCache.sharedProgramImage`), which every Worker shares instead of
- * copying. The bytes are never written after the image is created; no guest
- * can reach this buffer.
+ * copying. Worker init messages accept only that image, so no launch path can
+ * send a private copy. The bytes are never written after the image is created;
+ * no guest can reach this buffer.
  *
  * Engines refuse shared buffers in a few APIs (`WebAssembly.compile`,
  * `crypto.subtle.digest`, and the JS API spec's `BufferSource`). Callers of
@@ -25,12 +26,6 @@ export function isSharedProgramBytes(bytes: ProgramBytes): bytes is SharedArrayB
  * when it is private, otherwise a private copy. */
 export function privateProgramBytes(bytes: ProgramBytes): ArrayBuffer {
   return isSharedProgramBytes(bytes) ? new Uint8Array(bytes).slice().buffer : bytes;
-}
-
-/** Whether a structured-clone payload carries program bytes. */
-export function isProgramBytes(value: unknown): value is ProgramBytes {
-  return value instanceof ArrayBuffer
-    || (typeof SharedArrayBuffer !== "undefined" && value instanceof SharedArrayBuffer);
 }
 
 /** Decode text from a view that may lie in a shared image: browsers'

@@ -100,6 +100,13 @@ function groupedExecInput() {
   return { fixture, source, ptes, memory: launch.envelope.memory };
 }
 
+/** What the kernel's module cache does for a launch (`sharedProgramImage`). */
+function shareProgramImage(bytes: ArrayBuffer): SharedArrayBuffer {
+  const image = new SharedArrayBuffer(bytes.byteLength);
+  new Uint8Array(image).set(new Uint8Array(bytes));
+  return image;
+}
+
 describe("exec metadata through explicit image sources", () => {
   it.each([4, 8] as const)("reads scattered strings and unaligned wasm%s pointer arrays", pointerWidth => {
     const { fixture, source } = groupedExecInput(), worker = createWorker({});
@@ -181,6 +188,7 @@ describe("exact virtual exec caller identity", () => {
     const caller = { registration, channel, source: channel.source, request, tid: channel.pid };
     return launchPreparedExecTarget({
       kernel: worker,
+      shareProgramImage,
       compileModule: bytes => WebAssembly.compile(bytes),
       ownerPid: channel.pid, pid: channel.pid, callerTid: channel.pid,
       diagnosticPath: path, argv, envp: [], expectedAbi: ABI_VERSION,
@@ -324,6 +332,7 @@ describe("opaque prepared exec target launch", () => {
         expectedAbi: ABI_VERSION,
         prepareInitialTarget: () => { attempt("prepare"); return 31; },
         prepareInterpreterTarget: () => { attempt("interpreter"); return 32; },
+        shareProgramImage,
         compileModule: bytes => WebAssembly.compile(bytes),
         commitTarget: commit,
       }, async () => ({ onCommitFailure: discard, startAfterCommit: start }))).resolves.toBe(0);
@@ -413,6 +422,7 @@ describe("opaque prepared exec target launch", () => {
       argv: ["script", "argument"],
       envp: ["A=B"],
       expectedAbi: ABI_VERSION,
+      shareProgramImage,
       compileModule: (bytes: ArrayBuffer) => WebAssembly.compile(bytes),
       prepareInitialTarget: () => 31,
       prepareInterpreterTarget: (path) => {
@@ -482,6 +492,7 @@ describe("opaque prepared exec target launch", () => {
         argv: ["program"],
         envp: [],
         expectedAbi: ABI_VERSION,
+        shareProgramImage,
         compileModule: bytes => WebAssembly.compile(bytes),
         prepareInitialTarget: () => 41,
         // The launcher prepares the image through this same entry.
@@ -575,6 +586,7 @@ describe("opaque prepared exec target launch", () => {
         argv: ["program"],
         envp: [],
         expectedAbi: ABI_VERSION,
+        shareProgramImage,
         compileModule: async (bytes: ArrayBuffer) => {
           compiled.push(bytes.byteLength);
           return WebAssembly.compile(bytes);
@@ -674,6 +686,7 @@ describe("opaque prepared exec target launch", () => {
         argv: ["script"],
         envp: [],
         expectedAbi: ABI_VERSION,
+        shareProgramImage,
         compileModule: (bytes: ArrayBuffer) => WebAssembly.compile(bytes),
         prepareInitialTarget: () => contend("prepare initial", () => 41),
         prepareInterpreterTarget: () => contend("prepare interpreter", () => 42),
@@ -736,6 +749,7 @@ describe("opaque prepared exec target launch", () => {
       argv: ["program"],
       envp: [] as string[],
       expectedAbi: ABI_VERSION,
+      shareProgramImage,
       compileModule: (bytes: ArrayBuffer) => WebAssembly.compile(bytes),
       prepareInitialTarget: () => nextTarget++,
       prepareInterpreterTarget: () => {
@@ -801,6 +815,7 @@ describe("opaque prepared exec target launch", () => {
       argv: ["program"],
       envp: [],
       expectedAbi: ABI_VERSION,
+      shareProgramImage,
       compileModule: (bytes: ArrayBuffer) => WebAssembly.compile(bytes),
       prepareInitialTarget: () => target,
       prepareInterpreterTarget: () => {
@@ -868,6 +883,7 @@ describe("opaque prepared exec target launch", () => {
       argv: ["program"],
       envp: [],
       expectedAbi: ABI_VERSION,
+      shareProgramImage,
       compileModule: (bytes: ArrayBuffer) => WebAssembly.compile(bytes),
       prepareInitialTarget: () => 51,
       prepareInterpreterTarget: () => {
@@ -936,6 +952,7 @@ describe("opaque prepared exec target launch", () => {
       argv: ["program"],
       envp: [],
       expectedAbi: ABI_VERSION,
+      shareProgramImage,
       compileModule: (bytes: ArrayBuffer) => WebAssembly.compile(bytes),
       prepareInitialTarget: () => 52,
       prepareInterpreterTarget: () => {
@@ -986,6 +1003,7 @@ describe("opaque prepared exec target launch", () => {
       argv: ["program"],
       envp: [],
       expectedAbi: ABI_VERSION,
+      shareProgramImage,
       compileModule: (bytes: ArrayBuffer) => WebAssembly.compile(bytes),
       prepareInitialTarget: () => 53,
       prepareInterpreterTarget: () => {
@@ -2874,6 +2892,7 @@ describe("prepared exec backend ownership", () => {
         }, execTargetAdmit: () => ({ kind: "program" }), execTargetCancel: cancel },
       ownerPid: 7, pid: 7, callerTid: 7, diagnosticPath: "/bin/exact", argv: ["exact"], envp: [], expectedAbi: ABI_VERSION,
       prepareInitialTarget: () => 31, prepareInterpreterTarget: () => { throw Error('not a script'); },
+      shareProgramImage,
       compileModule: bytes => WebAssembly.compile(bytes), prepareBackend,
       commitTarget: (_target, _size, consumed) => { consumed(); events.push('commit'); return 0; },
     };
@@ -2893,6 +2912,7 @@ describe("prepared exec backend ownership", () => {
       ...options,
       kernel: { ...options.kernel, execTargetSize, execTargetAdmit },
       prepareImage: async () => image,
+      shareProgramImage,
       compileModule,
       commitTarget,
     }, async request => {

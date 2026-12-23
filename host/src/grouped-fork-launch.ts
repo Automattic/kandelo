@@ -16,7 +16,7 @@ export interface GroupedForkWorkerOptions {
   readonly externrefs: ForkExternrefProcessOwner;
   readonly imports: ForkHostImportOwnerRuntime;
   readonly parentGeneration: ForkExternrefGeneration;
-  readonly programBytes: ArrayBuffer;
+  readonly programBytes: SharedArrayBuffer;
   readonly programModule?: WebAssembly.Module;
   readonly maximumVirtualPages: number;
   /** Node joins a terminated Worker. Browser termination alone proves no stop. */

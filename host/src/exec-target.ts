@@ -9,7 +9,6 @@ import { waitForDeferredFetch } from "./vfs/rootfs-lazy-archives";
 import { KernelReentrantEntryError } from "./kernel-entry-gate";
 import { retryKernelEntryResult } from "./kernel-entry-retry";
 import type { KernelExecContentIdentity } from "./wasm-module-cache";
-import type { ProgramBytes } from "./program-bytes";
 
 const EAGAIN = 11;
 const EFBIG = 27;
@@ -295,9 +294,8 @@ export interface PreparedExecLaunchRequest {
   diagnosticPath: string;
   readonly argv: ProcessMetadataEntry[];
   readonly envp: ProcessMetadataEntry[];
-  /** The kernel-admitted image, shared across Workers when the kernel
-   * supplies `shareProgramImage`. */
-  readonly targetBytes: ProgramBytes;
+  /** The kernel-admitted image, shared by every Worker that runs it. */
+  readonly targetBytes: SharedArrayBuffer;
   readonly targetModule: WebAssembly.Module;
   readonly groupedExec?: GroupedExecReservation;
   /** The memory group the kernel decided this image runs in, or undefined
@@ -339,7 +337,7 @@ export interface PreparedExecLaunchOptions {
   readonly compileModule: CompileWasmModule;
   /** The one shared copy of the compiled image for every Worker that runs
    * it, after `compileModule` identified these bytes. */
-  readonly shareProgramImage?: (bytes: ArrayBuffer) => ProgramBytes;
+  readonly shareProgramImage: (bytes: ArrayBuffer) => SharedArrayBuffer;
   /** Only the shared launcher sees the retained token. Backend preparation
    * returns an opaque context, never commit/target authority to callbacks. */
   readonly prepareBackend?: (target: number, bytes: ArrayBuffer) => PreparedExecBackend | Promise<PreparedExecBackend>;
@@ -512,9 +510,7 @@ export async function launchPreparedExecTarget(
       diagnosticPath: finalDiagnosticPath,
       argv: launchArgv,
       envp: [...options.envp],
-      // Grouped images keep their own byte handling; only ordinary Workers
-      // share the image.
-      targetBytes: grouped ? targetBytes : options.shareProgramImage?.(targetBytes) ?? targetBytes,
+      targetBytes: options.shareProgramImage(targetBytes),
       targetModule,
       ...(backend ? { groupedExec: backend.reservation } : {}),
       ...(memoryGroup > 0 ? { memoryGroup } : {}),

@@ -1,5 +1,4 @@
 import { processMetadataText, type ProcessMetadataEntry } from "./process-metadata-entry";
-import { privateProgramBytes } from "./program-bytes";
 import { GroupedWorkerObjects } from './grouped-worker-objects';
 import { CentralizedKernelWorker, type CentralizedKernelCallbacks } from './kernel-worker';
 import type { ProcessMemoryLayout } from './process-memory';
@@ -19,7 +18,7 @@ import { observeWasmIndirectCallTrap } from './trap-signals';
 
 interface Process {
   owner: GroupedWorkerObjects;
-  bytes: ArrayBuffer;
+  bytes: SharedArrayBuffer;
   module: WebAssembly.Module;
   layout: ProcessMemoryLayout;
   retiring?: Promise<void>;
@@ -128,7 +127,7 @@ export class GroupedSessionRuntime {
    * exec committed into the group: its ordinary image has retired, its host
    * registration is the empty one exec leaves behind, and its process state
    * (descriptors, signals, credentials) is kept. */
-  launch(pid: number, group: number, bytes: ArrayBuffer, module: WebAssembly.Module, argv: ProcessMetadataEntry[], env: ProcessMetadataEntry[],
+  launch(pid: number, group: number, bytes: SharedArrayBuffer, module: WebAssembly.Module, argv: ProcessMetadataEntry[], env: ProcessMetadataEntry[],
     maximumPages: number, defaultThreadSlots: number, secureExec: boolean, committedExecutable = false,
     replacesExecImage = false): Promise<void> {
     const pending = this.launchRoot(pid, group, bytes, module, argv, env, maximumPages, defaultThreadSlots, secureExec,
@@ -138,7 +137,7 @@ export class GroupedSessionRuntime {
     return pending;
   }
 
-  private async launchRoot(pid: number, group: number, bytes: ArrayBuffer, module: WebAssembly.Module, argv: ProcessMetadataEntry[], env: ProcessMetadataEntry[],
+  private async launchRoot(pid: number, group: number, bytes: SharedArrayBuffer, module: WebAssembly.Module, argv: ProcessMetadataEntry[], env: ProcessMetadataEntry[],
     maximumPages: number, defaultThreadSlots: number, secureExec: boolean, committedExecutable: boolean,
     replacesExecImage: boolean): Promise<void> {
     if (this.closed || this.closing || this.processes.has(pid) || !this.accepts(module)
@@ -286,9 +285,7 @@ export class GroupedSessionRuntime {
       },
       retain: owner => {
         const layout = request.groupedExec!.layout;
-        // Grouped exec targets are never shared (exec-target.ts), so this
-        // returns the admitted buffer itself.
-        this.processes.set(owner.pid, { owner, bytes: privateProgramBytes(request.targetBytes),
+        this.processes.set(owner.pid, { owner, bytes: request.targetBytes,
           module: request.targetModule, layout });
       },
       onTerminated: (_signal, status) => {

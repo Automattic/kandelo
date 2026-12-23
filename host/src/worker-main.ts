@@ -1,5 +1,5 @@
 import { processMetadataBytes, type ProcessMetadataEntry } from "./process-metadata-entry";
-import { decodeProgramText, isSharedProgramBytes, privateProgramBytes, type ProgramBytes } from "./program-bytes";
+import { decodeProgramText, privateProgramBytes, type ProgramBytes } from "./program-bytes";
 import { ProcessImportFailures } from "./process-import-failure";
 import { beginProcessWorkerExecution, isProcessWorkerStartupCanceled } from "./worker-quiescence";
 import { attachDirectKernel, type DirectKernel } from "./direct/direct-kernel-instance";
@@ -3926,21 +3926,6 @@ export async function centralizedWorkerMain(
     const { memory: physicalMemory, programBytes, channelOffset, pid, startupPermit } = initData;
     if (isProcessWorkerStartupCanceled(startupPermit)) return;
     const memory = grouped?.source ?? physicalMemory;
-    // WHY: the kernel keeps its own copy of the program bytes, and a running
-    // process never reads them again. Detaching frees them at once: an idle
-    // process worker waits in Atomics.wait and rarely collects garbage.
-    // Two kinds of program keep them for the process's lifetime: one that
-    // imports a stack-capture extension (v1 or v2), whose import reads them
-    // for debug metadata on the first capture, and an on-demand fork
-    // program, whose resume generator reads them after each fork. A shared
-    // image is the kernel's one copy, so keeping it costs this Worker
-    // nothing more than the reference.
-    let retainProgramBytes = false;
-    const releaseProgramBytes = () => {
-      // A shared image is the kernel's one copy; this Worker only drops its
-      // reference.
-      if (!retainProgramBytes && !isSharedProgramBytes(programBytes)) programBytes.transfer(0);
-    };
     const ptrWidth = initData.ptrWidth ?? 4;
     // The kernel host's check covers ordinary launch; a grouped Worker
     // admits extensions that launch refuses, so it checks for itself.
@@ -3956,15 +3941,12 @@ export async function centralizedWorkerMain(
           artifactPolicy.failures.join("; "),
       );
     }
-    const prepared = grouped ? grouped.takePreparedProgram(privateProgramBytes(programBytes)) : initData.programModule;
+    const prepared = grouped ? grouped.takePreparedProgram(programBytes) : initData.programModule;
     const module = prepared ?? await WebAssembly.compile(privateProgramBytes(programBytes));
     // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] JavaScriptCore
     // cannot reflect a fork artifact's imports; answer from its bytes.
     registerWasmModuleReflection(module, programBytes);
-    retainProgramBytes = wasmModuleImports(module)
-      .some((entry) => entry.module === STACK_MODULE || entry.module === STACK2_MODULE)
-      || forkResumesOnDemand(module);
-    grouped?.validate(module, privateProgramBytes(programBytes), pid, pid);
+    grouped?.validate(module, programBytes, pid, pid);
     if (grouped && ptrWidth !== 4) throw new Error("Grouped execution requires memory32");
     // --- WASI module detection and handling ---
     if (isWasiModule(module)) {
@@ -4038,7 +4020,6 @@ export async function centralizedWorkerMain(
       wasiShim.init();
 
       // Signal ready
-      releaseProgramBytes();
       port.postMessage({ type: "ready", pid } satisfies WorkerToHostMessage);
 
       // Run _start
@@ -5105,7 +5086,7 @@ export async function centralizedWorkerMain(
           module,
           memory,
           channelOffset,
-          programBytes as ArrayBuffer,
+          programBytes,
           ptrWidth,
         );
       } else {
@@ -5197,13 +5178,12 @@ export async function centralizedWorkerMain(
           module,
           memory,
           channelOffset,
-          programBytes as ArrayBuffer,
+          programBytes,
           ptrWidth,
         );
       }
 
       // Signal ready
-      releaseProgramBytes();
       port.postMessage({ type: "ready", pid } satisfies WorkerToHostMessage);
 
       // Run with wpk_fork_* instrumentation
@@ -5489,11 +5469,10 @@ export async function centralizedWorkerMain(
         module,
         memory,
         channelOffset,
-        programBytes as ArrayBuffer,
+        programBytes,
         ptrWidth,
       );
 
-      releaseProgramBytes();
       port.postMessage({ type: "ready", pid } satisfies WorkerToHostMessage);
 
       let exitCode = 0;
@@ -6546,15 +6525,13 @@ export async function centralizedThreadWorkerMain(
   };
 
   try {
-    if (grouped) assertDeferredGroupedStart(privateProgramBytes(initData.programBytes));
+    if (grouped) assertDeferredGroupedStart(initData.programBytes);
     // Strip the start section AND neuter the constructor function body to prevent
     // constructors from re-running. Thread instances share memory with the main
     // thread; re-running constructors would clobber global state.
-    let programBytes: ArrayBuffer | null = null;
-    if (grouped || !initData.programModule) {
-      programBytes = patchWasmForThread(privateProgramBytes(initData.programBytes));
-    }
-    const prepared = grouped ? grouped.takePreparedProgram(privateProgramBytes(initData.programBytes)) : initData.programModule;
+    // A prepared module was compiled from bytes the kernel patched the same way.
+    const prepared = grouped ? grouped.takePreparedProgram(initData.programBytes) : initData.programModule;
+    const programBytes = prepared ? null : patchWasmForThread(privateProgramBytes(initData.programBytes));
     const module = prepared ?? new WebAssembly.Module(programBytes!);
     // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] JavaScriptCore
     // cannot reflect a fork artifact's imports; answer from its bytes.
@@ -6563,7 +6540,7 @@ export async function centralizedThreadWorkerMain(
       programBytes ?? initData.programBytes,
     );
 
-    grouped?.validate(module, programBytes ?? privateProgramBytes(initData.programBytes), pid, tid);
+    grouped?.validate(module, programBytes ?? initData.programBytes, pid, tid);
     if (grouped && ptrWidth !== 4) throw new Error("Grouped threads require memory32");
     const hasForkInstrumentation = hasCompleteForkInstrumentation(module, pid);
     const threadResumesOnDemand = hasForkInstrumentation && forkResumesOnDemand(module);

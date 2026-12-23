@@ -94,19 +94,24 @@ export function observeGroupedWorkerReady(worker: WorkerHandle, prepare: ReturnT
 export async function waitForGroupedWorkerReady(worker: WorkerHandle, expected: Expectation, timeoutMs = 10000): Promise<void> {
   return observeGroupedWorkerReady(worker, createGroupedWorkerPrepare(expected), timeoutMs).result;
 }
-/** Send only after readiness and exact Rust publication have both succeeded. */
+/** Send only after readiness and exact Rust publication have both succeeded.
+ * Every launch needs `cache`: a fork parent and child must agree on the program
+ * key it supplies. */
 export function createGroupedWorkerLaunch(init: GroupedWorkerInit, envelope: ProcessMemoryEnvelope,
-    cache?: WasmModuleCache): unknown {
+    cache: WasmModuleCache): unknown {
   const data = own(init);
   if (Object.hasOwn(data, 'memory')) return fail('Grouped launch must carry its backing exactly once');
   // The caller's optional module is never a proof about these bytes. Only
   // the kernel Worker's compiler can supply the module in its launch message.
   delete data.programModule;
   delete data.cachedGroupProgram;
-  if ((data.type === 'centralized_init' || data.type === 'centralized_thread_init') && data.programBytes instanceof ArrayBuffer) {
+  if ((data.type === 'centralized_init' || data.type === 'centralized_thread_init') && data.programBytes instanceof SharedArrayBuffer) {
     const variant = data.type === 'centralized_thread_init' ? 'thread' : 'program';
-    const compiled = cache?.cachedModuleForOwnedBytes(data.programBytes, variant);
+    const compiled = cache.cachedModuleForOwnedBytes(data.programBytes, variant);
     if (compiled) data.cachedGroupProgram = compiled;
+    // Without this key the Worker copies the whole program to hash it.
+    const templateId = cache.programTemplateId(data.programBytes);
+    if (templateId) data.programTemplateId = templateId;
   }
   return { type: LAUNCH, init: data, envelope };
 }
@@ -159,7 +164,7 @@ export async function receiveGroupedWorkerInitialization(
   let grouped: GroupedWorkerRuntime;
   try {
     const program = init.cachedGroupProgram instanceof WebAssembly.Module
-      && init.programBytes instanceof ArrayBuffer ? { bytes: init.programBytes, module: init.cachedGroupProgram } : undefined;
+      && init.programBytes instanceof SharedArrayBuffer ? { bytes: init.programBytes, module: init.cachedGroupProgram } : undefined;
     delete init.cachedGroupProgram;
     grouped = new GroupedWorkerRuntime(launch.envelope, { ...expected, assertLive: () => {} }, program);
   }
