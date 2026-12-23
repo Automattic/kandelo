@@ -4290,3 +4290,11 @@ before instantiation. Every program-surface section, the program digest and
 `HOST_ADAPTER_VERSION` are unchanged, so replay programs, including every
 program built before on-demand resume became the default, run as before. Programs built with `--resume on-demand` before the extension
 carry the bit without the declaration and are refused; reinstrument them.
+
+### Host adapter 68
+
+The `kernel_rootfs_mkdir_parents` export is removed. The browser host writes
+its per-session TLS root only into an image's existing `/etc/ssl/certs`, so
+it no longer creates directories in the kernel-owned root.
+`kernel_exchange_commit` returns `-ENXIO` when the exchange is not mounted.
+Programs keep ABI 56 and its digest. Rebuild the kernel and host together.

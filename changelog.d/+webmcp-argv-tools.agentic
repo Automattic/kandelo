@@ -1,0 +1,1 @@
+**A WebMCP tool file can run a program directly, with no shell.** Write `command` as a list, such as `["/usr/bin/id", "{flag}"]`: the first item is the program's absolute path and each argument fills its own item, so a value never splits into several arguments or reaches a shell. See [image-declared tools](https://github.com/Automattic/kandelo/blob/main/docs/webmcp.md).

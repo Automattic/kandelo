@@ -1377,9 +1377,10 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
 
   // Install the TLS-MITM CA certificate so guest OpenSSL trusts it. This runs
   // after `init` because the kernel owns `/`, and before any guest process is
-  // launched, which is what the trust requires. The directory chain is created
-  // explicitly because a demo image need not carry `/etc/ssl/certs`, and the
-  // write opens with `O_CREAT`, which needs the parent to exist.
+  // launched, which is what the trust requires. Only an image that carries
+  // the certificate directory gets the bundle: that directory is what a
+  // package with a TLS client installs, and an image without one has nothing
+  // to trust it, so the host adds no file or directory of its own to it.
   //
   // A failure is reported, not swallowed: every outbound HTTPS connection this
   // session is terminated by the MITM, so a guest that does not trust the CA
@@ -1387,7 +1388,6 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   const installBrowserCa = () => {
     if (!rootImage.has() || v3Identity !== undefined) return;
     try {
-      kernelWorker.rootfsMkdirParents(BROWSER_MITM_CA_BUNDLE_PATH, 0o755);
       if (msg.experimentalResizablePersistenceName !== undefined) {
         kernelWorker.rootfsUnlinkFile(BROWSER_MITM_CA_BUNDLE_PATH);
       }
@@ -1397,6 +1397,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
         0o644,
       );
     } catch (error) {
+      if (error instanceof KernelScratchError && (error.errno === ERRNO.ENOENT || error.errno === ERRNO.ENOTDIR)) return;
       console.error(
         `[kernel-worker] Failed to install the MITM CA certificate at ${BROWSER_MITM_CA_BUNDLE_PATH};`
         + " guest TLS clients will reject every HTTPS connection this session:",
