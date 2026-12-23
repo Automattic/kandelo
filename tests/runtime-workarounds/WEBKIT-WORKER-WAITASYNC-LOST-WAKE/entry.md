@@ -1,7 +1,8 @@
 # WEBKIT-WORKER-WAITASYNC-LOST-WAKE
 
 Status: confirmed on Playwright WebKit 27.2 (`webkit-2388`, Playwright
-1.65.2), macOS 27.2.1 on arm64. Native Safari has not been tested.
+1.65.2, and `webkit-2405`), macOS on arm64. Native Safari has not been
+tested. Fixed on WebKit's main branch, not yet in a Safari release.
 
 ## Defect
 
@@ -22,17 +23,27 @@ asynchronous waiter's promise on the waiter's agent, and HTML requires an
 event loop to keep running its queued tasks. Neither sets a deadline, but
 neither allows a queued task to wait for an unrelated one.
 
-Likely cause, from reading WebKit's source on 2026-12-09 and not verified
-by instrumenting the engine: `WorkerDedicatedRunLoop::runInMode`
-(`Source/WebCore/workers/WorkerRunLoop.cpp`) computes how long it may sleep
-from `CFRunLoopGetNextTimerFireDate`, and only afterwards registers the
+Cause: `WorkerDedicatedRunLoop::runInMode`
+(`Source/WebCore/workers/WorkerRunLoop.cpp`) looked at the worker's pending
+timers to compute how long it may sleep, and only afterwards registered the
 callback that wakes it when JavaScriptCore schedules a timer
 (`addTimerSetNotification`). `Atomics.notify` on another thread delivers an
 asynchronous waiter through JavaScriptCore's `DeferredWorkTimer`, which is
-such a timer. A notify between those two steps schedules the timer after
-the sleep time was computed and before the wake callback exists, so the
-worker sleeps for the old duration. This matches every observation below,
-including that a later wake delivers the result.
+such a timer. A notify between those two steps is seen by neither, so the
+worker sleeps for the old duration. Later notifies do not help: they find the
+timer already scheduled and wake nobody.
+
+WebKit fixed this on its main branch on 2026-12-14
+([bug 325822](https://bugs.webkit.org/show_bug.cgi?id=325822), 330220@main)
+by registering first. Its commit message gives the cause above, which this
+entry had inferred from the source on 2026-12-09. On 2026-12-22 none of the
+14 newest public Safari release branches (`safari-7625.2.8.11-branch` to
+`safari-7626.1.17.18-branch`, `safari-7626-branch` included) had the change,
+and Playwright's WebKit 27.2 (`webkit-2405`) still reproduced the defect in 3
+of 3 runs.
+
+A wake can therefore be lost only in the moment in which the worker goes back
+to sleep. Once it sleeps, every notify wakes it.
 
 ## Why Kandelo is affected
 
@@ -59,23 +70,42 @@ immune.
 
 ## Workaround and its cost
 
-On WebKit browsers the kernel Worker keeps one repeating timer with an
-empty callback while any process is registered
-(`host/src/wait-async-delivery-bound.ts`, started and stopped in
+On WebKit browsers the kernel Worker runs a no-op timer while one of its
+channel listeners is armed (`host/src/wait-async-delivery-bound.ts`, used in
 `host/src/kernel-worker.ts`). Each time it fires, the Worker's event loop
-takes a turn and delivers whatever was stranded. The period is 10 ms.
+takes a turn and delivers whatever was stranded. The Worker supervisor does
+the same while it waits for the kernel lock
+(`host/src/direct/direct-lock-observer.ts`).
 
 The timer does not prevent the loss or make it rarer. It bounds it: a lost
-delivery costs at most about one period. In the standalone page a 10 ms
+delivery costs at most about one delay. In the standalone page a 10 ms
 timer gave a slowest request of 14.6 ms in 2.16 million requests, and a
 100 ms timer 100.9 ms in 1.04 million.
 
+The delay follows the cause. While listeners keep being armed, that is, while
+guests make requests, it is 10 ms. With no new one it doubles each time up to
+500 ms, since losses follow activity. When no listener is armed the timer
+stops: a guest thread whose request the kernel holds cannot send another, so
+there is no wake to lose. An earlier version repeated every 10 ms for as long
+as a process existed, which kept an idle machine awake.
+
 Costs:
 
-- An otherwise idle kernel Worker wakes 100 times a second on WebKit. A
-  page whose only worker runs such a timer used 0.37% of one core over 30 s
-  on the test Mac, against 0.03% with no timer and 0.10% with a 100 ms one.
-  The energy cost has not been measured.
+- Wakes of the kernel Worker from this timer on an idle machine, counted on
+  Playwright WebKit 27.2 on 2026-12-22 over 20 s:
+
+  | Idle machine | every 10 ms | now |
+  |---|---|---|
+  | Bash at its prompt | 97 a second | none |
+  | A program in `sleep`, which waits in its own Worker | not counted | 2 a second |
+
+  The kernel Worker has other timers that also run on an idle machine.
+- A lost wake in a Worker that had been quiet costs up to 500 ms. It needs a
+  request in the same instant as one of the few turns the quiet Worker takes.
+  It has not been observed.
+- The energy cost has not been measured. A page whose only worker runs a
+  repeating 10 ms timer used 0.37% of one core over 30 s on an Apple M3 Max,
+  against 0.10% with a 100 ms one and 0.03% with none.
 - A syscall that meets the defect takes up to about 10 ms instead of
   microseconds. In the round-trip benchmark that was roughly one request in
   a million.
@@ -160,6 +190,25 @@ with the workaround: ordinary `getpid` 29.6 and 29.5 µs, ordinary `pread`
 guests), grouped `getpid` 29.8 and 30.1 µs, grouped `pread` 35.7 and
 35.9 µs.
 
+**With the delay that backs off.** On 2026-12-22, Playwright WebKit 27.2
+(`webkit-2405`), Apple M5 Max. The benchmark's syscalls now run in the
+guest's own Worker and never meet the defect, so these runs used a temporary
+copy that sent them through the channel, with 500,000 requests per guest and
+six guests per run, the three timers interleaved:
+
+| Timer | Runs completed |
+|---|---|
+| Backs off and stops (now) | 6 of 6 |
+| Every 10 ms (before) | 6 of 6 |
+| None | 1 of 6; the others hung |
+
+Median latency did not differ measurably: ordinary `getpid` 23.7 and 22.7 µs
+with the new and the old timer over all six runs, and 22.1 and 22.9 µs over
+the last four. One more run of each timer was discarded because the computer
+slept during it. `launch-after-idle.spec.ts` changed to idle for 15 s, with
+the kernel Worker's audio timers removed so that nothing else kept it awake,
+started every process and thread within 80 ms.
+
 ## Why this is not a Kandelo defect
 
 The standalone page contains no Kandelo code and uses only
@@ -180,7 +229,8 @@ Chromium and Firefox run the same page for a minute without a stall.
 
 ## Draft upstream report
 
-Not filed.
+Not filed, and no longer needed: WebKit fixed this independently (see
+"Defect"). Kept as the record of what was found.
 
 - **Title:** Dedicated worker misses an `Atomics.waitAsync` wake that
   arrives while it returns to its event loop
@@ -198,7 +248,7 @@ Not filed.
 - **Actual:** `reproduced`: after some tens of thousands of requests, one
   stays unanswered for 2 s and is answered about a millisecond after the
   page posts the worker a message.
-- **Possible cause:** see "Defect" above;
+- **Cause:** see "Defect" above;
   `WorkerDedicatedRunLoop::runInMode` computes its sleep time before
   `addTimerSetNotification`.
 - **Versions:** Playwright WebKit 27.2 (`webkit-2388`), macOS 27.2.1,
@@ -209,6 +259,9 @@ Not filed.
 Remove the workaround when released Safari versions that Kandelo supports
 no longer reproduce `repro.html`. Delete
 `host/src/wait-async-delivery-bound.ts`, its test, the
-`#waitAsyncDeliveryBound` field and its four call sites in
-`host/src/kernel-worker.ts`, and the two tests in
-`host/test/multi-worker.test.ts`.
+`#waitAsyncDeliveryBound` field and its two call sites in
+`host/src/kernel-worker.ts`, its use in
+`host/src/direct/direct-lock-observer.ts`, and the two tests in
+`host/test/multi-worker.test.ts`. The timer also keeps the kernel Worker's
+event loop turning between syscalls, which are not messages, so check
+`WEBKIT-WORKER-OVERDUE-TIMER-STALL` when removing it.

@@ -81,9 +81,11 @@ Costs and limits:
   Workers, the last 128 s after the fork, and no message restarted them. The
   tenth and eleventh were not reached.
 - A Worker that stays active takes at most four turns a second.
-- The kernel Worker also wakes 100 times a second while a process exists, for
-  `WEBKIT-WORKER-WAITASYNC-LOST-WAKE`. That is 360,000 wakes an hour, so it,
-  not this, is what keeps an idle machine from going quiet on WebKit.
+- The kernel Worker has other timers that run on an idle machine and wake it
+  far more often than these turns.
+- Syscalls are not messages. While guests make requests, the timer for
+  `WEBKIT-WORKER-WAITASYNC-LOST-WAKE` keeps the kernel Worker turning, and
+  when that timer stops it counts as an activity here.
 - The energy cost has not been measured; these are counts of wakes.
 - An engine timer that falls due after the last turn, or more than a second
   before a late one, can still cause one stall. None was seen in idle times
