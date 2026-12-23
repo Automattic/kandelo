@@ -20,6 +20,8 @@
  * @internal
  */
 const retainedInstances = new Set<WebAssembly.Instance>();
+/** Kernel memory objects those instances import; see `noteKernelMemoryInstance`. */
+const retainedKernelMemories = new Set<WebAssembly.Memory>();
 /** Drops a cache's hold on a retained instance; see `noteProcessMemoryInstance`. */
 const cacheReleases = new Set<() => void>();
 let retaining = false;
@@ -50,9 +52,16 @@ export function noteProcessMemoryInstance(instance: WebAssembly.Instance, forget
  * (an unused prepared instance, or one whose attach was refused) while
  * another thread grows that memory. The instance is still destroyed when its
  * Worker ends, and the kernel memory may grow then; see the workaround entry.
+ *
+ * `memory` is the exact kernel memory object the instance imports. A Worker
+ * receives the kernel memory once when it prepares as a spare and again with
+ * its launch, and each delivery makes its own object. The drain must keep
+ * the imported one alive; another object for the same memory does not count.
  */
-export function noteKernelMemoryInstance(instance: WebAssembly.Instance): void {
-  if (retaining) retainedInstances.add(instance);
+export function noteKernelMemoryInstance(instance: WebAssembly.Instance, memory: WebAssembly.Memory): void {
+  if (!retaining) return;
+  retainedInstances.add(instance);
+  retainedKernelMemories.add(memory);
 }
 
 /** A task boundary without setTimeout's nesting clamp (4 ms on WebKit). */
@@ -91,8 +100,8 @@ let drainRoots: { registry: FinalizationRegistry<number>; keepAlive: readonly We
  * destroy the instance's `WebAssembly.Memory` object before the instance,
  * and the grow then reads it. So before the Worker ends, every retained
  * instance is released and collected while the VM still runs and while each
- * memory object is kept alive (`keepAlive`, every shared memory the
- * instances import): an instance's destructor unregisters it
+ * memory object is kept alive (`keepAlive`, and every kernel memory object
+ * recorded with its instance): an instance's destructor unregisters it
  * from its memories, and a `FinalizationRegistry` callback for an instance
  * runs only after that destructor. The returned promise resolves once every
  * instance has been reported; the caller then lets the Worker be terminated.
@@ -151,4 +160,5 @@ export async function drainRetainedInstances(
   }
   // The memories stay referenced until here, after every instance is gone.
   drainRoots = undefined;
+  retainedKernelMemories.clear();
 }

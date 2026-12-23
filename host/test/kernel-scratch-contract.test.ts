@@ -1775,6 +1775,11 @@ const auditAllowances: AuditAllowance[] = [
     why: "On JavaScriptCore only (the JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN workaround), a process Worker's drain, once its activation ends, keeps its own kernel Memory referenced until every instance it retained is collected, so the instances unregister from a live memory. drainRetainedInstances holds the reference and clones its buffer to drive a collection (see the structuredClone allowance); nothing reads, writes or posts the memory there.",
   },
   {
+    key: "host/src/wasm-instance-retention.ts::noteKernelMemoryInstance::kernel-memory-escape::retainedKernelMemories.add(memory)",
+    disposition: "kernel-control",
+    why: "On JavaScriptCore only (the JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN workaround), a process Worker records the exact kernel Memory object each of its kernel instances imports, in a module-level set that the drain empties when every instance is collected. The set only keeps the object alive, so an instance never outlives the Memory object a grow reads through it; nothing reads, writes or posts the memory there.",
+  },
+  {
     key: "host/src/wasm-instance-retention.ts::drainRetainedInstances::kernel-buffer-escape::structuredClone(memory.buffer)",
     disposition: "kernel-control",
     why: "On JavaScriptCore only (the JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN workaround), the drain clones the buffer of each Memory the Worker already holds, the kernel Memory among them, and drops the clone at once: the engine charges each new wrapper of a shared buffer with its whole length, which prompts the full collection that collects the retained instances. The clone wraps the same bytes and stays in the Worker; nothing reads, writes, keeps or posts it.",

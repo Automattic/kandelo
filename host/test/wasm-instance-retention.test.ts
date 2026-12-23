@@ -3,8 +3,10 @@ import { join, relative } from "node:path";
 import { runInNewContext } from "node:vm";
 import { setFlagsFromString } from "node:v8";
 import { describe, expect, it } from "vitest";
-import { fillMemoryBytes } from "../src/memory-fill";
-import { drainRetainedInstances, retainWasmInstancesUntilWorkerEnds } from "../src/wasm-instance-retention";
+import { fillMemoryBytes, MEMORY_FILL32_WASM } from "../src/memory-fill";
+import {
+  drainRetainedInstances, noteKernelMemoryInstance, retainWasmInstancesUntilWorkerEnds,
+} from "../src/wasm-instance-retention";
 
 // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN] A Worker on
 // JavaScriptCore may end only after its drain has seen every instance it
@@ -34,6 +36,31 @@ describe("drainRetainedInstances", () => {
     }
     expect(drained, "the memory-fill cache still holds its instance").toBe(true);
     await drain;
+  });
+
+  it("keeps the memory object an instance imports, not only another object for the same memory", async () => {
+    const gc = forceGc();
+    retainWasmInstancesUntilWorkerEnds();
+    // A Worker receives the kernel memory in more than one message, and each
+    // delivery makes its own Memory object. This one is reachable only
+    // through its instance, as a spare's prepared kernel memory is.
+    let memoryCollected = false;
+    const watch = new FinalizationRegistry<number>(() => { memoryCollected = true; });
+    (() => {
+      const memory = new WebAssembly.Memory({ initial: 1, maximum: 4, shared: true });
+      watch.register(memory, 0);
+      const module = new WebAssembly.Module(MEMORY_FILL32_WASM);
+      noteKernelMemoryInstance(new WebAssembly.Instance(module, { m: { m: memory } }), memory);
+    })();
+
+    let collectedBeforeDrained: boolean | undefined;
+    const drain = drainRetainedInstances([]).then(() => { collectedBeforeDrained = memoryCollected; });
+    for (let turn = 0; turn < 200 && collectedBeforeDrained === undefined; turn++) {
+      gc();
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    await drain;
+    expect(collectedBeforeDrained).toBe(false);
   });
 });
 
