@@ -16,3 +16,13 @@ export function isJavaScriptCoreUserAgent(
   return userAgent !== undefined && /Safari/.test(userAgent) &&
     !/Chrome|Chromium|Android|Firefox/.test(userAgent);
 }
+
+/**
+ * Whether the JavaScript engine is JavaScriptCore: a WebKit browser, or Bun.
+ * For engine defects. Browser policy, such as memory budgets, keys on
+ * `isJavaScriptCoreUserAgent` instead.
+ */
+export function isJavaScriptCoreRuntime(userAgent: string | undefined): boolean {
+  return userAgent !== undefined
+    && (/\bBun\//.test(userAgent) || isJavaScriptCoreUserAgent(userAgent));
+}

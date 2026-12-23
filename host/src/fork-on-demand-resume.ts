@@ -38,6 +38,7 @@ import {
 import { FORK_RESUME_CONTINUATION_SITES_TABLE } from "./generated/program-extensions";
 import { processDataView, type ProcessMemorySource } from "./process-memory-views";
 import { forkResumeShapeKey, type ForkResumeClientStack } from "./fork-resume-service";
+import { instantiateOnProcessMemory } from "./instance-memory-size";
 import { noteProcessMemoryInstance } from "./wasm-instance-retention";
 import { wasmModuleImports } from "./wasm-module-reflection";
 
@@ -389,6 +390,30 @@ export function resumeOnDemand(options: OnDemandResumeOptions): unknown {
   return prepareOnDemandResume(options)();
 }
 
+/**
+ * Create an instance of generated code. It has no start function and `create`
+ * only links it, so `create` may run again.
+ *
+ * Code copied from a program that addresses memory imports the program's
+ * memory, which the process's other threads may grow meanwhile and later.
+ */
+function instantiateResumeCode(
+  memory: ProcessMemorySource,
+  ptrWidth: 4 | 8,
+  module: WebAssembly.Module,
+  create: () => WebAssembly.Instance,
+): WebAssembly.Instance {
+  if (!wasmModuleImports(module).some((entry) => entry.kind === "memory")) return create();
+  // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE]
+  // A group's memory has its whole extent from the start on affected engines.
+  const instance = memory instanceof WebAssembly.Memory
+    ? instantiateOnProcessMemory(memory, ptrWidth, create)
+    : create();
+  // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN]
+  noteProcessMemoryInstance(instance);
+  return instance;
+}
+
 /** What generated code imports from `program`: its exports and its functions. */
 function programImports(
   program: ForkResumeProgram,
@@ -482,10 +507,8 @@ export function prepareOnDemandResume(options: OnDemandResumeOptions): () => unk
   resume[WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT] = new WebAssembly.Global({ value: "i32", mutable: true }, 0);
   resume[WPK_FORK_RESUME_GENERATED_LEAF_IMPORT] = options.leaf as WebAssembly.ImportValue;
   resume[WPK_FORK_RESUME_GENERATED_HOST_TAG_IMPORT] = hostExceptionTag();
-  const instance = new WebAssembly.Instance(module, imports);
-  // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN] The bodies
-  // it copies from the program use process memory, which it then imports.
-  noteProcessMemoryInstance(instance);
+  const instance = instantiateResumeCode(options.memory, options.ptrWidth, module,
+    () => new WebAssembly.Instance(module, imports));
   const entry = instance.exports[WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT];
   if (typeof entry !== "function") {
     throw new Error(`${label}: generated resume code exports no ${WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT}`);
@@ -500,6 +523,7 @@ export interface ContinuationSitesOptions {
   /** The main program: only it links the SDK's guest-local continuations. */
   readonly program: ForkResumeProgram | undefined;
   readonly memory: ProcessMemorySource;
+  readonly ptrWidth: 4 | 8;
   /** The import's arguments. */
   readonly sites: number;
   readonly count: number;
@@ -536,16 +560,16 @@ export function resolveContinuationSites(options: ContinuationSitesOptions): num
     }
   }
   const base = table.grow(sites.length);
-  // The module's element segment fills the new slots.
-  const instance = new WebAssembly.Instance(module, {
+  const imports: WebAssembly.Imports = {
     [name]: programImports(program, module, name, label),
     [WPK_FORK_RESUME_GENERATED_RESUME_MODULE]: {
       [WPK_FORK_RESUME_GENERATED_BASE_IMPORT]: new WebAssembly.Global({ value: "i32" }, base),
       [WPK_FORK_RESUME_GENERATED_HOST_TAG_IMPORT]: hostExceptionTag(),
     },
-  });
-  // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN] As above.
-  noteProcessMemoryInstance(instance);
+  };
+  // The module's element segment fills the new slots; creating the instance
+  // again would fill the same slots.
+  instantiateResumeCode(options.memory, options.ptrWidth, module, () => new WebAssembly.Instance(module, imports));
   return base;
 }
 

@@ -1598,16 +1598,16 @@ const auditAllowances: AuditAllowance[] = [
     why: "The fork resume generator (crates/fork-resume, embedded in the kernel) imports only its private memory above and the program reader; the kernel build check forbids any other import. The reader copies ranges of an indexed program's immutable bytes (a main program's or a loaded side module's, sent to the generator Worker as a copy and never program memory) into the generator's memory. The generator writes generated code there and never sees kernel or program memory.",
   },
   {
+    key: "host/src/fork-on-demand-resume.ts::resolveContinuationSites::wasm-instance-authority::new WebAssembly.Instance(module, imports)",
+    disposition: "non-kernel",
+    authorityOwner: "process-memory",
+    why: "Generated resume code for the main program's own saved call sites. It imports only entities that program exports (its memory, globals, tables, tags and function catalog) and the first new slot of the program's site table. Imports from any other module are refused before instantiation, so it receives exactly the program's own memory, never kernel memory.",
+  },
+  {
     key: "host/src/fork-on-demand-resume.ts::prepareOnDemandResume::wasm-instance-authority::new WebAssembly.Instance(module, imports)",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
     why: "Generated resume code is a continuation of the programs' own functions: from each program on the stack (the main program and any loaded on-demand side module) under program.<k>, it imports only entities that program exports (its memory, globals, tables, tags and function catalog), plus this Worker's cursors, depth and leaf under resume. Imports from any other module are refused before instantiation, so it receives exactly the programs' own memory, never kernel memory.",
-  },
-  {
-    key: "host/src/fork-on-demand-resume.ts::resolveContinuationSites::wasm-instance-authority::new WebAssembly.Instance(module, { [name]: programImports(program, module, name, label), [WPK_FORK_RESUME_GENERATED_RESUME_MODULE]: { [WPK_FORK_RESUME_GENERATED_BASE_IMPORT]: new WebAssembly.Global({ value: \"i32\" }, base), }, })",
-    disposition: "non-kernel",
-    authorityOwner: "process-memory",
-    why: "Generated code for a program's guest-local continuations. It imports only entities the main program exports (its memory, globals, tables, tags and function catalog) under program.0, and the first new table slot under resume. Imports from any other module are refused before instantiation, so it receives exactly the program's own memory, never kernel memory. Its element segment fills only the new slots of the program's own continuation site table.",
   },
   {
     key: "host/src/direct/direct-kernel-instance.ts::instantiateGuestBridge::kernel-memory-escape::new WebAssembly.Instance(bridge32(), { k: { memory }, p: { memory: guest }, b: { pid: immutable(\"i32\", pid) }, })",
@@ -2035,6 +2035,16 @@ const auditAllowances: AuditAllowance[] = [
     why: "kernel_direct_lock_holder is ()->i32, called after taking the kernel lock trapped: it reads the poisoned lock word and returns the dead holder's owner id, which only names the process in the failure message. No pointer or scratch authority crosses the call.",
   },
   {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateOnKernelMemory.livePages::kernel-memory-escape::memory.grow(0)",
+    disposition: "kernel-control",
+    why: "Reads the kernel memory's true size under the engine's lock, before and after an instantiation on it. Growing by zero pages changes nothing; the size only decides whether the instance is created again (the JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE workaround on Bun).",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateOnKernelMemory.livePages::kernel-memory-return::(): number => memory.grow(0)",
+    disposition: "kernel-control",
+    why: "Reads the kernel memory's true size under the engine's lock, before and after an instantiation on it. Growing by zero pages changes nothing; the size only decides whether the instance is created again (the JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE workaround on Bun).",
+  },
+  {
     key: "host/src/direct/direct-kernel-instance.ts::instantiateOnKernelMemory::kernel-view::new Int32Array(memory.buffer, growGate, 1)",
     disposition: "kernel-control",
     why: "The kernel-memory grow gate: one i32 whose address comes from the kernel's kernel_memory_grow_gate_addr export; the Int32Array constructor rejects an out-of-range or misaligned address before any access. On JavaScriptCore an instantiation on kernel memory counts itself in and out of this word so the kernel never grows the memory while an instance is being created (the JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN workaround); the view is local to the instantiation.",
@@ -2421,6 +2431,11 @@ const auditAllowances: AuditAllowance[] = [
     why: "The SpiderMonkey Node-compat adapter intentionally evaluates package JavaScript as its documented script-loader boundary; it is outside the kernel worker and receives no kernel WebAssembly authority.",
   },
   {
+    key: "tests/runtime-workarounds/JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE/repro/repro.mjs::<module>::dynamic-code-contract::(0, eval)(script)",
+    disposition: "non-kernel",
+    why: "The standalone Bun reproduction runs the script of the page next to it, so that both are one reproduction. It contains no Kandelo code and has no kernel memory.",
+  },
+  {
     key: "scripts/node-core-survey/supplemental/test-kandelo-dynamic-parser-formats.js::<module>::dynamic-code-contract::eval(source)",
     disposition: "non-kernel",
     why: "The survey compiles only the parser inputs declared in this fixture using direct eval. The fixture runs in a test Node process with no kernel memory authority.",
@@ -2604,11 +2619,10 @@ const auditAllowances: AuditAllowance[] = [
     why: "The positioned image composer checks exactly six byte-transport imports, owns its private nonshared module memory, and lends bounded windows to a token-bound target. It cannot access a running kernel instance; Rust owns format construction and verification.",
   },
   {
-    key: "host/src/dylink.ts::instantiateSharedLibrarySteps::wasm-instance-authority::new WebAssembly.Instance(module, instanceImports)",
+    key: "host/src/dylink.ts::instantiateSharedLibrarySteps.create::wasm-instance-authority::new WebAssembly.Instance(created, instanceImports)",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
-    count: 2,
-    why: "Both branches instantiate a user process's dynamically linked shared library with that activation's wrapped process imports. The optional synchronous wrapper binds stack capture to the owning module; neither branch receives kernel memory.",
+    why: "Instantiates a user process's dynamically linked shared library with that activation's wrapped process imports. The optional synchronous wrapper binds stack capture to the owning module; the instantiation never receives kernel memory.",
   },
   {
     key: "host/src/fork-anyref-transit.ts::ForkAnyrefTransitTable.constructor::wasm-instance-authority::new WebAssembly.Instance(compileProviderModule())",
@@ -2617,7 +2631,7 @@ const auditAllowances: AuditAllowance[] = [
     why: "The fork transit provider has no imports or linear memory and owns only the process worker's temporary externref table.",
   },
   {
-    key: "host/src/memory-fill.ts::fillerFor::wasm-instance-authority::new WebAssembly.Instance(fill32Module, { m: { m: memory } })",
+    key: "host/src/memory-fill.ts::fillerFor::wasm-instance-authority::new WebAssembly.Instance(module, { m: { m: memory } })",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
     why: "This stateless helper imports one shared wasm32 process or group memory that its caller already holds and exports a single memory.fill function. Its module is a fixed byte array checked against its source text by memory-fill.test.ts: no start function, data, table, globals, growth or callbacks. The kernel's memory64 Memory cannot satisfy the wasm32 import, so linking fails and the caller keeps its typed-array fill. It creates no Memory and owns no lifecycle: the function is cached in a WeakMap keyed by the Memory, so it is released with that Memory. Callers do their own bounds checks first.",
@@ -2721,13 +2735,13 @@ const auditAllowances: AuditAllowance[] = [
     why: "This ordinary memory32 factory creates caller-owned process memory.",
   },
   {
-    key: "host/src/worker-main.ts::centralizedThreadWorkerMain::wasm-instance-authority::new WebAssembly.Instance(module, threadInstanceImports)",
+    key: "host/src/worker-main.ts::centralizedThreadWorkerMain::wasm-instance-authority::new WebAssembly.Instance(module, (threadMainImportedState?.imports ?? guardedThreadImports) as WebAssembly.Imports)",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
     why: "This thread worker executes a user module against the activation-owned wrapped view of that process's imports.",
   },
   {
-    key: "host/src/worker-main.ts::centralizedWorkerMain::wasm-instance-authority::WebAssembly.instantiate( module, mainInstantiationImports as unknown as WebAssembly.Imports, )",
+    key: "host/src/worker-main.ts::centralizedWorkerMain::wasm-instance-authority::WebAssembly.instantiate( module, mainImportedStatePreparation.imports as unknown as WebAssembly.Imports, )",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
     why: "This replay-capable main activation receives reconstructed process imports and caller-owned process memory, never kernel memory.",

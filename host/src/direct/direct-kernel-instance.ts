@@ -19,7 +19,7 @@ import type { DirectKernelAttachment, DirectKernelPreparation } from "../kernel-
 import { DIRECT_DONE, DIRECT_FALLBACK } from "../generated/abi";
 import { noteKernelMemoryInstance } from "../wasm-instance-retention";
 import { createHeapSafepointImport } from "../heap-safepoint";
-import { isJavaScriptCoreUserAgent } from "../user-agent";
+import { isJavaScriptCoreRuntime, isJavaScriptCoreUserAgent } from "../user-agent";
 
 // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN] On
 // JavaScriptCore builds without WebKit 2bde8cfd8ecd, an instance records its
@@ -28,8 +28,20 @@ import { isJavaScriptCoreUserAgent } from "../user-agent";
 // therefore counts itself in the kernel's grow gate, and the kernel's one
 // growth path (crates/kernel/src/memory_grow.rs) waits for the count to
 // drop. Other engines need no gate and do not count themselves.
+//
+// WHY Bun does not count itself, although its engine is JavaScriptCore: the
+// Node host may terminate() a Worker at any point, and one ended while
+// counted would block every later grow. The browser host ends a Worker only
+// after its drain. Bun checks the memory's size around the instantiation and
+// creates the instance again after a grow, as for process memory
+// (instance-memory-size.ts, which explains why the check is complete). The
+// kernel module's start function only finds that its memory is initialized,
+// so it may run again; the bridge has none.
 const GROW_GATE_GROWING = 1 << 31;
 const gateInstantiations = isJavaScriptCoreUserAgent(
+  (globalThis as { navigator?: { userAgent?: string } }).navigator?.userAgent,
+);
+const repeatInstantiations = !gateInstantiations && isJavaScriptCoreRuntime(
   (globalThis as { navigator?: { userAgent?: string } }).navigator?.userAgent,
 );
 
@@ -38,6 +50,15 @@ export function instantiateOnKernelMemory(
   growGate: number,
   create: () => WebAssembly.Instance,
 ): WebAssembly.Instance {
+  // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE]
+  if (repeatInstantiations) {
+    const livePages = (): number => memory.grow(0);
+    for (;;) {
+      const before = livePages();
+      const instance = create();
+      if (livePages() === before) return instance;
+    }
+  }
   if (!gateInstantiations) return create();
   const word = new Int32Array(memory.buffer, growGate, 1);
   for (;;) {

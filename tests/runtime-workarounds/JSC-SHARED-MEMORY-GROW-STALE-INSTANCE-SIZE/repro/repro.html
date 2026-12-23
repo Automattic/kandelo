@@ -1,0 +1,167 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>An instance created while another worker grows its shared WebAssembly.Memory keeps the old size</title>
+<pre id="out"></pre>
+<script>
+// Standalone reproduction; nothing here comes from Kandelo. Serve this
+// directory cross-origin isolated:
+//   Cross-Origin-Opener-Policy: same-origin
+//   Cross-Origin-Embedder-Policy: require-corp
+// and open repro.html. The verdict is written to window.__reproVerdict and
+// printed on the page.
+//
+// Question: does an instance know the size of its shared memory when another
+// worker grew the memory while the instance was being created?
+//
+// Each round, one "grower" worker grows a new shared memory page by page to
+// its maximum while "starter" workers create instances that import it. After
+// creating an instance, a starter calls memory.grow(0), which returns the
+// memory's size, and then runs memory.size in the instance. Shared memories
+// never shrink, so memory.size, executed later, must not be smaller. An
+// instance for which it is smaller is stale. No timing assumption is
+// involved, and a grow running at the same time cannot cause a false report.
+//
+// The first stale instance found while the memory can stand still is also
+// used: the grower pauses, and the instance loads, stores, fills and copies
+// at the memory's last page, which are all valid. fill and copy were run
+// often enough beforehand to be compiled by the engine's top tier.
+//
+// Every instance stays reachable, so none is destroyed while the memory
+// grows (a different WebKit defect crashes the page in that case).
+//
+// Sanity check: too few grows or instances make the verdict inconclusive.
+//
+// Query parameters (defaults are the reproduction):
+//   maximum=1024   memory maximum, in 64 KiB pages
+//   rounds=8       memories used
+//   starters=2     workers creating instances
+//   grow=1         0 leaves the memory alone (nothing may be stale)
+const params = new URLSearchParams(location.search);
+const MAXIMUM = Number(params.get('maximum') ?? '1024');
+const ROUNDS = Number(params.get('rounds') ?? '8');
+const STARTERS = Number(params.get('starters') ?? '2');
+const GROW = (params.get('grow') ?? '1') === '1';
+
+// probe.wat in this directory, assembled (wasm-tools parse probe.wat).
+const wasmBytes = Uint8Array.from(atob(
+  'AGFzbQEAAAABHAVgAAF/YAF/AX9gAn9/AGADf39/AGAEf39/fwACEgEDZW52Bm1lbW9yeQIDAYCABAMGBQABAgMEByUFBHNpemUA'
+  + 'AARsb2FkAAEFc3RvcmUAAgRmaWxsAAMEY29weQAECkkFBAA/AAsHACAALQAACwkAIAAgAToAAAsXAANAIABBByAB/AsAIAJBAWsi'
+  + 'Ag0ACwsYAANAIAAgASAC/AoAACADQQFrIgMNAAsLADcEbmFtZQIjAgMDAAJ0bwEDbGVuAgFuBAQAAnRvAQRmcm9tAgNsZW4DAW4D'
+  + 'CwIDAQABbAQBAAFs'
+), (c) => c.charCodeAt(0));
+
+const out = document.getElementById('out');
+const log = (line) => { out.textContent += line + '\n'; };
+
+// Words of the control buffer both kinds of worker share.
+//   READY starters ready; GO grower started; PAUSE a starter asks for quiet;
+//   PAUSED the grower stopped; DONE the memory is at its maximum
+const WORDS = 'const READY = 0, GO = 1, PAUSE = 2, PAUSED = 3, DONE = 4;';
+
+function growerMain() {
+  onmessage = ({ data: { memory, control, starters, grow } }) => {
+    const words = new Int32Array(control);
+    while (Atomics.load(words, READY) < starters);
+    Atomics.store(words, GO, 1);
+    const end = performance.now() + 1000;
+    let grows = 0;
+    for (;;) {
+      if (Atomics.load(words, PAUSE) !== 0) {
+        Atomics.store(words, PAUSED, 1);
+        while (Atomics.load(words, PAUSE) !== 0);
+        Atomics.store(words, PAUSED, 0);
+      }
+      if (!grow) { if (performance.now() > end) break; continue; }
+      try { memory.grow(1); } catch { break; }
+      grows++;
+      for (let i = 0; i < 2000; i++) Atomics.load(words, GO);
+    }
+    Atomics.store(words, DONE, 1);
+    postMessage({ grows });
+  };
+}
+
+function starterMain() {
+  const kept = [];
+  let warm = false;
+  const attempt = (action) => { try { action(); return 'ok'; } catch (error) { return String(error.message); } };
+  onmessage = ({ data: { memory, module, control } }) => {
+    const words = new Int32Array(control);
+    const create = () => {
+      const { exports } = new WebAssembly.Instance(module, { env: { memory } });
+      kept.push(exports);
+      return exports;
+    };
+    if (!warm) {
+      const { fill, copy } = create();
+      for (let i = 0; i < 3000; i++) { fill(64, 8, 1000); copy(128, 64, 8, 1000); }
+      warm = true;
+    }
+    Atomics.add(words, READY, 1);
+    while (Atomics.load(words, GO) === 0);
+    let created = 0, stale = 0, uses = null;
+    while (Atomics.load(words, DONE) === 0 && created < 20000) {
+      const instance = create();
+      created++;
+      const size = memory.grow(0); // first, so that a later grow cannot matter
+      if (instance.size() >= size) continue;
+      stale++;
+      if (uses !== null || Atomics.compareExchange(words, PAUSE, 0, 1) !== 0) continue;
+      while (Atomics.load(words, PAUSED) === 0 && Atomics.load(words, DONE) === 0);
+      const pages = memory.grow(0), recorded = instance.size();
+      if (recorded < pages) {
+        const last = pages * 65536 - 64;
+        uses = {
+          pages, recorded,
+          load: attempt(() => instance.load(last)),
+          store: attempt(() => instance.store(last, 1)),
+          fill: attempt(() => instance.fill(last, 8, 1)),
+          copy: attempt(() => instance.copy(last, 64, 8, 1)),
+          fillInFreshInstance: attempt(() => create().fill(last, 8, 1)),
+        };
+      }
+      Atomics.store(words, PAUSE, 0);
+    }
+    postMessage({ created, stale, uses });
+  };
+}
+
+const start = (main) => new Worker(URL.createObjectURL(new Blob([`${WORDS}(${main})();`], { type: 'text/javascript' })));
+const next = (worker) => new Promise((resolve, reject) => {
+  worker.onmessage = ({ data }) => resolve(data);
+  worker.onerror = (event) => reject(new Error(`worker error: ${event.message}`));
+});
+
+async function main() {
+  if (typeof SharedArrayBuffer === 'undefined' || !crossOriginIsolated) {
+    return { verdict: 'inconclusive', details: 'page is not cross-origin isolated; shared memory unavailable' };
+  }
+  const module = await WebAssembly.compile(wasmBytes);
+  const grower = start(growerMain);
+  const starters = Array.from({ length: STARTERS }, () => start(starterMain));
+  let created = 0, stale = 0, grows = 0, uses = null;
+  for (let round = 0; round < ROUNDS; round++) {
+    const memory = new WebAssembly.Memory({ initial: 1, maximum: MAXIMUM, shared: true });
+    const control = new SharedArrayBuffer(20);
+    const answers = [next(grower), ...starters.map(next)];
+    for (const starter of starters) starter.postMessage({ memory, module, control });
+    grower.postMessage({ memory, control, starters: STARTERS, grow: GROW });
+    const [grown, ...results] = await Promise.all(answers);
+    grows += grown.grows;
+    for (const result of results) {
+      created += result.created;
+      stale += result.stale;
+      uses ??= result.uses;
+    }
+  }
+  const details = JSON.stringify({ created, stale, grows, uses });
+  if (stale > 0) return { verdict: 'reproduced', details };
+  if (created < 1000 || (GROW && grows < 1000)) return { verdict: 'inconclusive', details: `too little happened: ${details}` };
+  return { verdict: 'not-reproduced', details };
+}
+
+main().then(
+  (verdict) => { window.__reproVerdict = verdict; log(`${verdict.verdict}: ${verdict.details}`); },
+  (error) => { window.__reproVerdict = { verdict: 'inconclusive', details: `repro failed: ${error}` }; log(String(error)); },
+);
+</script>

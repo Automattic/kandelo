@@ -28,6 +28,8 @@
  * collection and blocked workers".
  */
 
+import { isJavaScriptCoreRuntime } from "./user-agent";
+
 /** Bound between safepoints while a JavaScriptCore process is blocked. */
 export const HEAP_SAFEPOINT_INTERVAL_NS = 100_000_000n;
 
@@ -36,17 +38,12 @@ export const HEAP_SAFEPOINT_UNBOUNDED = -1n;
 
 /**
  * Whether this engine keeps heap access while a worker is blocked in a
- * synchronous atomic wait. Only JavaScriptCore does; it identifies itself as
- * Safari (Chromium and Firefox advertise "Safari" too, but also their own
- * tokens) or as Bun.
+ * synchronous atomic wait. Only JavaScriptCore does.
  */
 export function engineHoldsHeapAccessWhileWaiting(
   userAgent: string | undefined,
 ): boolean {
-  if (userAgent === undefined) return false;
-  if (/\bBun\//.test(userAgent)) return true;
-  return /Safari/.test(userAgent)
-    && !/Chrome|Chromium|Android|Firefox/.test(userAgent);
+  return isJavaScriptCoreRuntime(userAgent);
 }
 
 // Keep the newest allocation reachable so an optimizing compiler cannot

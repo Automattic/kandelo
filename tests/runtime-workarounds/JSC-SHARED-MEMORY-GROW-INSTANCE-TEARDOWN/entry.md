@@ -1,7 +1,8 @@
 # JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN
 
-Status: confirmed on Playwright WebKit build webkit-2359 (reported as
-26.6) on macOS. Released Safari has not been checked. Not filed.
+Status: confirmed on Playwright WebKit builds webkit-2359 (reported as
+26.6) and webkit-2388 on macOS. `repro.html` does not crash Safari 27.3.1.
+Its script crashes Bun 1.4.4, where Kandelo has no workaround. Not filed.
 
 ## Defect
 
@@ -49,11 +50,16 @@ installed webkit-2388 the faulting instruction is that load.
 Fixed upstream by 2bde8cfd8ecd (327337@main, 2026-11-19,
 https://bugs.webkit.org/show_bug.cgi?id=330591, "Refresh shared-memory
 caches without the JS memory wrapper"): instances keep their own
-references to the underlying memories. Neither public Safari release branch
-(`safari-7624.5.3.10-branch`, `safari-7625.2.8.18-branch`) contains it, and
-no cherry-pick was found, so released Safari is presumed affected. The same
-fix closes a second window: an instance records its memory's size before it
-registers on the memory, so a grow in between leaves it a stale size.
+references to the underlying memories. The Safari release branches
+`safari-7624.5.3.10-branch` and `safari-7625.2.8.18-branch` have neither the
+fix nor a cherry-pick of it. `safari-7626.1.17.18-branch`, the line Safari
+27.3 is built from, does not have it either, but an earlier change there
+("Update cached memory base+size from Wasm::Memory", 2026-10-24) already
+makes an instance hold its own references, and Safari 27.3.1 survives
+`repro.html` (below). The same fix closes a second window, in which a new
+instance keeps an old memory size. Safari 27.3.1 still has that one; it is
+recorded as
+[`JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE`](../JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE/entry.md).
 
 ## Why Kandelo is affected
 
@@ -194,6 +200,7 @@ fixed build from an affected one.
 |---|---|---|
 | webkit-2359 (Playwright 1.63, `26.6`) | `repro.html` | crashed 3 / 3 |
 | webkit-2388 (Playwright 1.65, `27.2`, before the fix) | `repro.html`, `repro-faithful.html` | crashed 3 / 3 each |
+| Safari 27.3.1 (2026-12-22, through safaridriver) | `repro.html?seconds=40` | no crash, 40,568 teardowns, 638,946 grows |
 | webkit-2405 (Playwright 1.66, `27.2`, after the fix) | `repro.html` (terminate, close, wasm grow, gc), `repro-faithful.html` | 0 crashes in 17 runs, about 400,000 teardowns |
 
 Probes for the workaround design (pages kept with the investigation, not in
@@ -280,43 +287,31 @@ BroadcastChannel are released in `prepareForDestruction`, before
 `clearScript()` destroys the VM; the parent's `Worker` object is
 collectable from `terminate()` on; `MessagePort` has no close event).
 
-## Known gaps that remain (open, deferred until after #2084)
+## Known gaps that remain
 
-These are not covered by the workaround above. Each is a real exposure on
-JavaScriptCore builds without WebKit 2bde8cfd8ecd, which as far as public
-sources show includes every released Safari.
+**A Worker that never returns to JavaScript never drains, so it is never
+ended** (https://github.com/Automattic/kandelo/issues/2127). The drain runs
+when the Worker leaves Wasm: at a syscall on a retired channel, a trap, or
+the end of its program. A Worker spinning in
+guest code that makes no further syscall, or waiting with a raw
+`memory.atomic.wait` outside a syscall, never gets there. Kandelo then
+keeps it running rather than terminate it, because terminating it could
+destroy its instances while the memory grows. It keeps its CPU time and
+memory until its machine is destroyed. Calling `terminate()` would not
+stop it anyway: WebKit does not interrupt a Wasm loop on `terminate()`
+(see Evidence), so this is the same cost Kandelo already pays on WebKit
+for a killed compute-bound process, now explicit. The process itself is
+dead in the kernel (its exit status, `waitpid` and resources are
+handled); only the Worker remains. A Worker whose instances stay
+reachable by mistake shows the same symptom, with a console warning from
+the drain.
 
-1. **Process memory: a new instance can start with a stale memory size**
-   (https://github.com/Automattic/kandelo/issues/2126).
-   The kernel memory's grow gate (`crates/kernel/src/memory_grow.rs`) keeps
-   kernel-memory grows away from instantiations, but process memory has no
-   such gate: guest code grows it directly with `memory.grow`, which
-   Kandelo cannot hold back. When a process creates a pthread (or loads a
-   side module) while another of its threads grows the memory, the new
-   instance can record the size before the grow and register on the memory
-   after it, keeping the smaller size. Code in that instance can then trap
-   on a valid address, which ends the guest process with a fatal signal.
-   The tab does not crash. This predates the in-thread kernel. Possible
-   directions: route guest growth through a host or kernel call that can be
-   gated, check the instance's view of the size after instantiating and
-   re-instantiate when it is stale, or make `memory.grow` itself go through
-   an import. None is implemented.
-
-2. **A Worker that never returns to JavaScript never drains, so it is never
-   ended** (https://github.com/Automattic/kandelo/issues/2127). The drain runs when the Worker leaves Wasm: at a syscall on a
-   retired channel, a trap, or the end of its program. A Worker spinning in
-   guest code that makes no further syscall, or waiting with a raw
-   `memory.atomic.wait` outside a syscall, never gets there. Kandelo then
-   keeps it running rather than terminate it, because terminating it could
-   destroy its instances while the memory grows. It keeps its CPU time and
-   memory until its machine is destroyed. Calling `terminate()` would not
-   stop it anyway: WebKit does not interrupt a Wasm loop on `terminate()`
-   (see Evidence), so this is the same cost Kandelo already pays on WebKit
-   for a killed compute-bound process, now explicit. The process itself is
-   dead in the kernel (its exit status, `waitpid` and resources are
-   handled); only the Worker remains. A Worker whose instances stay
-   reachable by mistake shows the same symptom, with a console warning from
-   the drain.
+**Bun is affected and has no workaround.** The page's script in terminate
+mode ends Bun 1.4.4 with a segmentation fault within seconds, 2 / 2
+(2026-12-22); in gc mode it survived 2 / 2. The Node host, which Bun uses,
+ends each Worker with `terminate()` and has no drain. Kandelo under Bun, with
+a program that starts 300 threads while another maps memory, ended Bun itself
+in 3 of about 160 runs. Node.js is not affected.
 
 ## Why this is not a Kandelo defect
 

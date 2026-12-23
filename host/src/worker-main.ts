@@ -285,6 +285,7 @@ import { isWasiModule, wasiModuleDefinesMemory } from "./wasi-detect";
 import { observeWasmIndirectCallTrap } from "./trap-signals";
 import { synchronizeReceivedSharedWasmMemory } from "./shared-wasm-memory-growth";
 import { noteProcessMemoryInstance } from "./wasm-instance-retention";
+import { instantiateOnProcessMemory, instantiateOnProcessMemoryAsync } from "./instance-memory-size";
 import {
   registerWasmModuleReflection,
   wasmModuleExports,
@@ -542,16 +543,17 @@ async function continuationResumeAlone(options: {
   readonly programBytes: ProgramBytes;
   readonly templateId: Uint8Array | undefined;
   readonly memory: ProcessMemorySource;
+  readonly ptrWidth: 4 | 8;
   readonly code: ForkResumeCode;
 }): Promise<ContinuationResume | undefined> {
-  const { label, module, programBytes, memory, code } = options;
+  const { label, module, programBytes, memory, ptrWidth, code } = options;
   if (!resumesContinuationsAlone(module)) return undefined;
   const key = forkResumeProgramKey(
     options.templateId ?? await computeForkModuleTemplateId(privateProgramBytes(programBytes)),
   );
   let program: ForkResumeProgram | undefined;
   const resolve = (sites: number, count: number) =>
-    resolveContinuationSites({ label, code, program, memory, sites, count });
+    resolveContinuationSites({ label, code, program, memory, ptrWidth, sites, count });
   return {
     imports: {
       [CONTINUATION_RESUME_MODULE]: { [CONTINUATION_RESUME_SITES]: resolve },
@@ -1284,11 +1286,17 @@ function createProcessDylinkActivationOwner(
           );
         },
         wrapImports: (imports) => {
-          if (importsWrapped) {
+          if (released || registered) {
             throw new Error(
-              `${request.name}: activation ${activationId} wrapped its imports twice`,
+              `${request.name}: activation ${activationId} wrapped its imports `
+              + "after its instance was registered or released",
             );
           }
+          // The loader creates the instance again when the process's memory
+          // grew meanwhile (instance-memory-size.ts). Only the last
+          // instantiation's reads count.
+          importedStatePreparation?.abort();
+          importedStatePreparation = null;
           importsWrapped = true;
           let resolvedImports = imports;
           if (childPlanner) {
@@ -5027,6 +5035,7 @@ export async function centralizedWorkerMain(
               code: onDemandResumeCode,
               program: resumePrograms.get(0),
               memory,
+              ptrWidth,
               sites,
               count,
             }),
@@ -5040,12 +5049,6 @@ export async function centralizedWorkerMain(
         artifactPolicy.functionImports,
       );
       const guardedMainImports = grouped ? grouped.imports(routedImportObject, channelOffset, importFailures) : routedImportObject;
-      const reconstructedMainImports = importedStatePlanner
-        ? importedStatePlanner.importsForActivation(
-            0,
-            guardedMainImports as unknown as ForkWasmImports,
-          )
-        : guardedMainImports;
       // WHY: reconstruction supplies copied identities; capture wraps that
       // resolved view so this child can safely become the parent of another
       // fresh instance without retaining the previous fork arena.
@@ -5053,19 +5056,33 @@ export async function centralizedWorkerMain(
         processHostImportRuntime.clear();
         return;
       }
-      const mainImportedStatePreparation =
-        importedStateCapture.prepareActivation(
-          0,
-          module,
-          reconstructedMainImports,
-        );
-      const mainInstantiationImports = mainImportedStatePreparation.imports;
+      let mainImportedStatePreparation: PreparedForkParentActivation | undefined;
       let instance: WebAssembly.Instance;
       try {
-        instance = await WebAssembly.instantiate(
-          module,
-          mainInstantiationImports as unknown as WebAssembly.Imports,
-        );
+        // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE]
+        // A vfork child runs on its parent's memory, which the parent's
+        // other threads may grow meanwhile. Each prepared import object
+        // serves one instantiation, so a repeat prepares its own.
+        instance = await instantiateOnProcessMemoryAsync(physicalMemory, ptrWidth, () => {
+          mainImportedStatePreparation?.abort();
+          mainImportedStatePreparation = undefined;
+          const reconstructedMainImports = importedStatePlanner
+            ? importedStatePlanner.importsForActivation(
+                0,
+                guardedMainImports as unknown as ForkWasmImports,
+              )
+            : guardedMainImports;
+          mainImportedStatePreparation = importedStateCapture.prepareActivation(
+            0,
+            module,
+            reconstructedMainImports,
+          );
+          return WebAssembly.instantiate(
+            module,
+            mainImportedStatePreparation.imports as unknown as WebAssembly.Imports,
+          );
+        });
+        noteProcessMemoryInstance(instance);
       } catch (error) {
         mainImportedStatePreparation?.abort();
         if (earlyChildReferences) {
@@ -5080,7 +5097,6 @@ export async function centralizedWorkerMain(
         importedStatePlanner?.clear();
         throw error;
       }
-      noteProcessMemoryInstance(instance);
       processInstance = instance;
       grouped?.bind(instance, initData.isForkChild ? 0 : 1);
       mainImportedStatePreparation?.complete(instance);
@@ -5489,6 +5505,7 @@ export async function centralizedWorkerMain(
         programBytes,
         templateId: initData.programTemplateId,
         memory,
+        ptrWidth,
         code: new ForkResumeCode(
           forkResumeServiceClient(port, pid, initData.forkResumeStatus),
           initData.forkResumeModules,
@@ -7131,6 +7148,7 @@ export async function centralizedThreadWorkerMain(
           programBytes: initData.programBytes,
           templateId: initData.programTemplateId,
           memory,
+          ptrWidth,
           code: new ForkResumeCode(forkResumeServiceClient(port, pid, initData.forkResumeStatus)),
         });
     const importObject = buildImportObject(
@@ -7168,6 +7186,7 @@ export async function centralizedThreadWorkerMain(
             code: threadResumeCode,
             program: threadResumePrograms.get(0),
             memory,
+            ptrWidth,
             sites,
             count,
           }),
@@ -7183,15 +7202,22 @@ export async function centralizedThreadWorkerMain(
         )
       : importObject;
     const guardedThreadImports = grouped ? grouped.imports(routedThreadImportObject, channelOffset, importFailures) : routedThreadImportObject;
-    const threadMainImportedState =
-      threadImportedStateCapture?.prepareActivation(
+    let threadMainImportedState: PreparedForkParentActivation | undefined;
+    // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE]
+    // The process's other threads run and may grow its memory while this one
+    // starts. The thread module has no start section (patchWasmForThread), so
+    // creating it again repeats no program code; each prepared import object
+    // serves one instantiation.
+    const instance = instantiateOnProcessMemory(physicalMemory, ptrWidth, () => {
+      threadMainImportedState?.abort();
+      threadMainImportedState = threadImportedStateCapture?.prepareActivation(
         0,
         module,
         guardedThreadImports,
       );
-    const threadInstanceImports = (threadMainImportedState?.imports ??
-      guardedThreadImports) as WebAssembly.Imports;
-    const instance = new WebAssembly.Instance(module, threadInstanceImports);
+      return new WebAssembly.Instance(module, (threadMainImportedState?.imports ??
+        guardedThreadImports) as WebAssembly.Imports);
+    });
     noteProcessMemoryInstance(instance);
     threadInstance = instance;
     threadContinuationResume?.bind(instance);

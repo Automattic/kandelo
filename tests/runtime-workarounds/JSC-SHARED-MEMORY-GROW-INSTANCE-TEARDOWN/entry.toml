@@ -1,7 +1,7 @@
 id = "JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN"
 kind = "bug"
 status = "confirmed"
-runtimes = ["webkit"]
+runtimes = ["webkit", "bun"]
 summary = "Growing a shared WebAssembly.Memory while another thread destroys an instance that imports it crashes the web content process (SIGSEGV in updateMatchingCachedMemoriesConcurrently): reproduces on WebKit build 2359"
 reports = "human-only"
 
@@ -27,3 +27,25 @@ reproduced = true
 date = 2026-10-27
 source = "suite"
 released = false
+
+# Playwright webkit-2405 (Playwright 1.66), which has the upstream fix.
+# webkit-2388 reports the same version and does reproduce; see entry.md.
+[[observed]]
+runtime = "webkit"
+version = "27.2"
+os = "macos"
+reproduced = false
+date = 2026-12-22
+source = "suite"
+released = false
+
+# The dev shell's Bun, with repro.html's script. Kandelo's Node host has no
+# workaround; see "Known gaps that remain" in entry.md.
+[[observed]]
+runtime = "bun"
+version = "1.4.4"
+os = "macos"
+reproduced = true
+date = 2026-12-22
+source = "manual"
+released = true
