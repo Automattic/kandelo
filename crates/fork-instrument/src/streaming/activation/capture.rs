@@ -347,6 +347,12 @@ pub struct ActivationResumeRecord {
 /// catch instead selects a frame, then either saves it or restarts the live
 /// activation after allocation failure. Keep these depths and the cleanup
 /// paths together when changing the wrapper.
+///
+/// `escaping_exception` and `outer_try` release scratch storage when an
+/// exception leaves the function. Without scratch they are plain blocks, so an
+/// exception passes the frame without being caught and thrown again. Engines
+/// pay for each handler and each throw: Firefox searches every handler in the
+/// module, in order, for each frame an exception reaches.
 pub fn emit_native_activation<T: ContinuationHooks>(
     body: &FunctionIr<'_>,
     plan: &NativeActivationPlan,
@@ -452,11 +458,17 @@ where
         output.instruction(&Instruction::End);
     }
     output.instruction(&Instruction::Block(emission.result_block)); // common normal exit
-    output.instruction(&Instruction::Block(BlockType::Result(ValType::EXNREF))); // escaping exception
-    output.instruction(&Instruction::TryTable(
-        BlockType::Empty,
-        Cow::Owned(vec![Catch::AllRef { label: 0 }]),
-    ));
+    if layout.scratch.is_some() {
+        output.instruction(&Instruction::Block(BlockType::Result(ValType::EXNREF)));
+        output.instruction(&Instruction::TryTable(
+            BlockType::Empty,
+            Cow::Owned(vec![Catch::AllRef { label: 0 }]),
+        ));
+    } else {
+        // Nothing to release: keep only the labels.
+        output.instruction(&Instruction::Block(BlockType::Empty));
+        output.instruction(&Instruction::Block(BlockType::Empty));
+    }
     // Live abort/boundary restart. An on-demand activation never restarts, but
     // keeps the label so every depth below stays the same.
     output.instruction(&if emission.on_demand {
@@ -576,10 +588,14 @@ where
     output.instruction(&Instruction::End);
     output.instruction(&Instruction::Unreachable);
     output.instruction(&Instruction::End);
-    emit_scratch_cleanup_outside_local_capture(layout, runtime, &mut output, |output| {
-        layout.emit_scratch_release(output, limits.output_bytes)
-    })?;
-    output.instruction(&Instruction::ThrowRef);
+    if layout.scratch.is_some() {
+        emit_scratch_cleanup_outside_local_capture(layout, runtime, &mut output, |output| {
+            layout.emit_scratch_release(output, limits.output_bytes)
+        })?;
+        output.instruction(&Instruction::ThrowRef);
+    } else {
+        output.instruction(&Instruction::Unreachable);
+    }
     output.instruction(&Instruction::End);
     layout.emit_scratch_release(&mut output, limits.output_bytes)?;
     output.instruction(&Instruction::End);

@@ -783,8 +783,9 @@ memory and a mutable pointer-width `__stack_pointer` are available. User scalar
 fields remain first, and the spill tail stays contiguous for bulk frame I/O.
 Scratch values have no physical Wasm locals; one base and one temporary per
 scalar type serve their loads/stores. Reserve/release/reseed and bulk save/
-restore primitives support both pointer widths. The native activation wrapper
-installs cleanup for normal, escaping-exception and tail exits; modern source
+restore primitives support both pointer widths. For a frame with scratch, the
+native activation wrapper installs cleanup for normal, escaping-exception and
+tail exits; modern source
 catch landings reseed scratch before entering user handlers. Discover the frame
 environment and source type catalog once per module, then discard each local
 frame plan.
@@ -954,8 +955,9 @@ and production module-state integration are described below.
 
 `NativeActivationPlan` and `emit_native_activation` now compose the dispatcher
 with linked-frame scalar capture/restore, a function-wide private-tag catch,
-live allocation-failure restart and a typed common exit. An outer exception
-reference boundary releases scratch before propagating escaping exceptions.
+live allocation-failure restart and a typed common exit. In a frame with
+shadow-stack scratch, an outer exception reference boundary releases it before
+propagating escaping exceptions. Other frames have no such boundary.
 Scalar frame I/O can use the shared codecs or inline loads/stores; scratch
 payloads use bulk frame copies before commit and after restore. Planning
 extensions reserve wrapper temporaries before the local layout freezes.
@@ -1975,7 +1977,14 @@ sections:
   Both copies share the frame layout, call ordinals, unwind handler, and exit
   cleanup. Selection depends on the linked input and applies on every host.
 - **One unwind catch per function.** Each function's body sits in a single
-  `try_table` that catches the private unwind tag; the handler calls
+  `try_table` that catches the private unwind tag. Only a function with
+  shadow-stack scratch gets a second, outer `try_table`, which catches every
+  exception to release the scratch and rethrows it. Handlers are not free:
+  SpiderMonkey finds the handler for each Wasm frame an exception passes by
+  scanning the handler list of the frame's code block in order, and the
+  baseline tier compiles the whole module into one block. An extra handler
+  therefore lengthens the scan for every frame, including frames without a
+  handler. The unwind handler calls
   `__wpk_fork_select_unwind_frame(call_index, frame_size)` and branches to
   the postamble or the abort restart. A function with two or more
   fork-reaching call sites records each call's static index in one i32 local

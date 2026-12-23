@@ -152,6 +152,46 @@ fn declared_locals_of_run(bytes: &[u8]) -> u32 {
     result.expect("exported run function has a code entry")
 }
 
+/// `catch_all_ref` handlers in each of the first two defined functions,
+/// `$work` and `run`.
+fn catch_all_handlers(bytes: &[u8]) -> Vec<usize> {
+    use wasmparser::{Catch, Operator, Parser, Payload};
+    Parser::new(0)
+        .parse_all(bytes)
+        .filter_map(|payload| match payload.expect("parse instrumented module") {
+            Payload::CodeSectionEntry(body) => Some(body),
+            _ => None,
+        })
+        .take(2)
+        .map(|body| {
+            body.get_operators_reader()
+                .expect("operators reader")
+                .into_iter()
+                .filter(|operator| {
+                    matches!(
+                        operator.as_ref().expect("operator"),
+                        Operator::TryTable { try_table }
+                            if try_table.catches.iter().any(|c| matches!(c, Catch::AllRef { .. }))
+                    )
+                })
+                .count()
+        })
+        .collect()
+}
+
+/// Only a frame with scratch storage has something to release when an
+/// exception leaves it. Any other frame must let the exception pass: catching
+/// and rethrowing it costs a throw per frame, and one more handler for
+/// engines to search.
+#[test]
+fn only_a_frame_with_scratch_catches_escaping_exceptions() {
+    let input = wat::parse_str(scratch_fixture(false, false)).expect("fixture");
+    for options in [Options::replay(), Options::default()] {
+        let output = instrument(&input, &options).expect("instrument");
+        assert_eq!(catch_all_handlers(&output), [0, 1]);
+    }
+}
+
 #[test]
 fn scratch_spill_caller_roundtrips_capture_and_replay() {
     roundtrip(false, false, false);
