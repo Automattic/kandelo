@@ -157,7 +157,7 @@ fn added(source: &[u8], options: &fork_instrument::Options) -> [Vec<String>; 3] 
 /// imports, module state or reference recipes.
 #[test]
 fn program_without_fork_has_no_fork_surface() {
-    use wasm_posix_program_abi::{abi, program_extensions::continuation_resume_v1 as resume};
+    use wasm_posix_program_abi::{abi, program_extensions::continuation_resume_v2 as resume};
     let source = wat::parse_str(fixture(false)).unwrap();
     assert_eq!(
         added(&source, &fork_instrument::Options::replay()),

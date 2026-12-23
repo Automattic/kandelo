@@ -28,6 +28,9 @@ With `--resume on-demand`, the default, a program carries no code to rebuild
 a suspended stack, whether or not it can fork; the host generates it the
 first time each saved call site resumes
 ([on-demand resume](../../../docs/fork-instrumentation.md#on-demand-resume)).
+A resume brings back the function that suspended, and each of its callers when
+control returns to it, so a switch costs the same at any call depth. With
+`--resume replay`, every switch runs through all of them.
 The same archive serves both.
 
 `test.c` is the C fixture for the public API: nested continuations,

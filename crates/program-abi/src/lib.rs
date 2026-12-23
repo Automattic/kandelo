@@ -739,7 +739,8 @@ pub mod abi {
     /// Where generated resume code re-enters each on-demand activation.
     ///
     /// Header: magic `KFRM`, version u16 LE and flags u16 LE
-    /// (`WPK_FORK_RESUME_MAP_FLAG_CONTINUATIONS` or zero). Every
+    /// (`WPK_FORK_RESUME_MAP_FLAG_CONTINUATIONS`,
+    /// `WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS` or zero). Every
     /// integer after the header is an unsigned LEB128 u32. Then the function indices
     /// of the program's three memory accessors, in this order: load i32
     /// `(address i32) -> i32`, load i64 `(address i32) -> i64` and copy
@@ -750,7 +751,11 @@ pub mod abi {
     /// `WPK_FORK_RESUME_MAP_FLAG_CONTINUATIONS`, the indices of what
     /// guest-local continuations resume through follow: the enter transport,
     /// the site runner and the suspend function, the site table and the
-    /// cursor global. Then the count of functions
+    /// cursor global. With `WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS`
+    /// instead, they are the enter transport, the site runner, the site
+    /// table, the cursor global, the functions that free a restored frame and
+    /// find the next caller, and the tag that unwinds a capture.
+    /// Then the count of functions
     /// generated code may call and their indices in increasing order, each
     /// as its gap from the previous index plus one (from zero for the
     /// first); `WPK_FORK_RESUME_FUNCTIONS_EXPORT` holds them in that order.
@@ -784,6 +789,8 @@ pub mod abi {
     pub const WPK_FORK_RESUME_MAP_HEADER_SIZE: usize = 8;
     /// The program links the SDK's guest-local continuations.
     pub const WPK_FORK_RESUME_MAP_FLAG_CONTINUATIONS: u16 = 1 << 0;
+    /// The same, resumed one frame at a time (`kandelo.continuation-resume.v2`).
+    pub const WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS: u16 = 1 << 1;
     /// How many memory accessors follow the resume map's header.
     pub const WPK_FORK_RESUME_MAP_ACCESSORS: usize = 3;
     pub const WPK_FORK_RESUME_SLOT_LOCAL: u8 = 0;
@@ -856,6 +863,13 @@ pub mod abi {
     /// global of `WPK_FORK_RESUME_GENERATED_RESUME_MODULE`: the site table
     /// slot its first function goes in. Its element segment fills the slots.
     pub const WPK_FORK_RESUME_GENERATED_BASE_IMPORT: &str = "base";
+    /// The tag of the host's own exceptions, `(externref) -> ()`, which
+    /// generated code for a program with guest-local continuations imports
+    /// from `WPK_FORK_RESUME_GENERATED_RESUME_MODULE`: `WebAssembly.JSTag` in
+    /// a JavaScript host. An exception with this tag does not bring back the
+    /// saved callers of a continuation. A host without such a tag supplies one
+    /// nothing throws.
+    pub const WPK_FORK_RESUME_GENERATED_HOST_TAG_IMPORT: &str = "host_exception";
     /// Where a saved continuation frame's node holds the site table slot of
     /// its function, an i32. The provider fills it in before a resume.
     pub const WPK_FORK_RESUME_NODE_SLOT_OFFSET: u32 = 0;
@@ -874,8 +888,11 @@ pub mod abi {
     /// programs as a list (`WPK_FORK_RESUME_MODULE_EXPORT_STACK`), which
     /// may name one loaded program twice, and sites name their program by
     /// its place in that list. Version 5 also generates continuation sites
-    /// (`WPK_FORK_RESUME_MODULE_EXPORT_GENERATE_SITES`).
-    pub const WPK_FORK_RESUME_MODULE_VERSION: u32 = 5;
+    /// (`WPK_FORK_RESUME_MODULE_EXPORT_GENERATE_SITES`). Version 6 reads
+    /// resume maps with `WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS`,
+    /// whose generated modules import
+    /// `WPK_FORK_RESUME_GENERATED_HOST_TAG_IMPORT`.
+    pub const WPK_FORK_RESUME_MODULE_VERSION: u32 = 6;
     pub const WPK_FORK_RESUME_MODULE_MEMORY_MODULE: &str = "env";
     pub const WPK_FORK_RESUME_MODULE_MEMORY_NAME: &str = "memory";
     pub const WPK_FORK_RESUME_MODULE_IMPORT_READ: &str = "fr_read";

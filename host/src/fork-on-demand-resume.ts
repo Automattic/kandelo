@@ -23,6 +23,7 @@ import {
   WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT,
   WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT,
   WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT,
+  WPK_FORK_RESUME_GENERATED_HOST_TAG_IMPORT,
   WPK_FORK_RESUME_GENERATED_LEAF_IMPORT,
   WPK_FORK_RESUME_GENERATED_PROGRAM_MODULE,
   WPK_FORK_RESUME_GENERATED_RESUME_MODULE,
@@ -480,6 +481,7 @@ export function prepareOnDemandResume(options: OnDemandResumeOptions): () => unk
   });
   resume[WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT] = new WebAssembly.Global({ value: "i32", mutable: true }, 0);
   resume[WPK_FORK_RESUME_GENERATED_LEAF_IMPORT] = options.leaf as WebAssembly.ImportValue;
+  resume[WPK_FORK_RESUME_GENERATED_HOST_TAG_IMPORT] = hostExceptionTag();
   const instance = new WebAssembly.Instance(module, imports);
   // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN] The bodies
   // it copies from the program use process memory, which it then imports.
@@ -504,10 +506,11 @@ export interface ContinuationSitesOptions {
 }
 
 /**
- * The continuation sites import of `kandelo.fork-resume.v1`, or of
- * `kandelo.continuation-resume.v1` in a program that cannot fork: put resume code for
- * `count` saved call sites of `program` in new slots of its site table, and
- * return the first. The program keeps the slots, so it asks once per site and
+ * The continuation sites import of `kandelo.continuation-resume.v2`, and of
+ * its predecessors `kandelo.continuation-resume.v1` and
+ * `kandelo.fork-resume.v1`: put resume code for `count` saved call sites of
+ * `program` in new slots of its site table, and return the first. The
+ * program's resume map says which kind of code it expects. The program keeps the slots, so it asks once per site and
  * instance; resuming then runs no host code.
  */
 export function resolveContinuationSites(options: ContinuationSitesOptions): number {
@@ -538,11 +541,25 @@ export function resolveContinuationSites(options: ContinuationSitesOptions): num
     [name]: programImports(program, module, name, label),
     [WPK_FORK_RESUME_GENERATED_RESUME_MODULE]: {
       [WPK_FORK_RESUME_GENERATED_BASE_IMPORT]: new WebAssembly.Global({ value: "i32" }, base),
+      [WPK_FORK_RESUME_GENERATED_HOST_TAG_IMPORT]: hostExceptionTag(),
     },
   });
   // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN] As above.
   noteProcessMemoryInstance(instance);
   return base;
+}
+
+/**
+ * The tag generated code recognizes this host's own exceptions by, so that
+ * one that ends a process does not first run the saved callers of a
+ * guest-local continuation. In an engine without `WebAssembly.JSTag` it is a
+ * tag nothing throws, and those callers do run.
+ */
+function hostExceptionTag(): WebAssembly.ImportValue {
+  const tag = (WebAssembly as { JSTag?: WebAssembly.Tag }).JSTag
+    ?? new WebAssembly.Tag({ parameters: ["externref"] });
+  // TypeScript's `ImportValue` does not list tags.
+  return tag as unknown as WebAssembly.ImportValue;
 }
 
 /** The module generated code imports program `index`'s entities from. */

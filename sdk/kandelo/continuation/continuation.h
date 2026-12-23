@@ -26,6 +26,10 @@ int kandelo_continuation_destroy(struct kandelo_continuation *);
 
 // Visit valid conservative roots in the saved shadow stack and capture
 // records. The caller must keep the owner quiescent throughout the visit.
+//
+// Also call it for a continuation that is running: a resume brings back one
+// function at a time, and the callers still saved are visited here. The
+// running functions' shadow stack is not.
 void kandelo_continuation_visit_saved(
     const struct kandelo_continuation *,
     void (*visit)(void *address, size_t size, void *argument),

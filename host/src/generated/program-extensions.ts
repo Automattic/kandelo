@@ -44,6 +44,8 @@ export const FORK_RESUME_CONTINUATION_SITES = "__kandelo_continuation_sites_v1" 
 export const FORK_RESUME_CONTINUATION_SITES_TABLE = "__kandelo_continuation_sites" as const;
 export const CONTINUATION_RESUME_MODULE = "kandelo.continuation-resume.v1" as const;
 export const CONTINUATION_RESUME_SITES = "__kandelo_continuation_resume_sites_v1" as const;
+export const CONTINUATION_RESUME2_MODULE = "kandelo.continuation-resume.v2" as const;
+export const CONTINUATION_RESUME2_SITES = "__kandelo_continuation_resume_sites_v2" as const;
 export const STACK_MAX_PACKET_BYTES = 65536 as const;
 export const STACK_MAX_FRAMES = 128 as const;
 export const STACK_MAX_NAME_BYTES = 4096 as const;
@@ -121,6 +123,9 @@ export const FORK_RESUME_FUNCTIONS = [
 ] as const;
 export const CONTINUATION_RESUME_FUNCTIONS = [
   { name: "__kandelo_continuation_resume_sites_v1", params: [0, 127], results: [127] },
+] as const;
+export const CONTINUATION_RESUME2_FUNCTIONS = [
+  { name: "__kandelo_continuation_resume_sites_v2", params: [0, 127], results: [127] },
 ] as const;
 export const ABI56_LOADER_IMPORTS = ["__wasm_dlclose", "__wasm_dlerror", "__wasm_dlopen", "__wasm_dlopen_commit", "__wasm_dlopen_main", "__wasm_dlopen_next", "__wasm_dlopen_prepare", "__wasm_dlsym"] as const;
 export const LOADER_ACTIVATION_FUNCTIONS = ["fork"] as const;

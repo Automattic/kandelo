@@ -11,7 +11,8 @@
  * window.
  */
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stampFixtureAbiContract } from "./stamp-abi-contract";
@@ -25,7 +26,7 @@ export interface ContinuationCase {
   readonly stdout: string;
   /** Compiler arguments the source needs. */
   readonly cflags?: readonly string[];
-  /** Why the program cannot resume by replay, when it cannot. */
+  /** Why the case does not apply to replay, when it does not. */
   readonly refusesReplay?: string;
   /** False for vfork, which shared-memory groups do not support. */
   readonly groupable?: false;
@@ -85,6 +86,24 @@ export const CONTINUATION_CASES: readonly ContinuationCase[] = [
     groupable: false,
   },
   {
+    name: "callers that come back by a return or an exception, across suspends, a fork and an exit",
+    source: fixture("local-continuation-callers.cpp"),
+    stdout: "main value 28 suspends 11, jumped 1000 cleaned 8 suspends 6\nthread value 28 suspends 11, jumped 1000 cleaned 8 suspends 6\nchild value 1015 suspends 3\nparent value 2015 suspends 3\nexited 9\n",
+  },
+  {
+    name: "what the saved callers of a running continuation hold is visited",
+    source: fixture("local-continuation-visit-running.c"),
+    refusesReplay: "replay brings every caller back at once, so none is saved while one runs",
+    stdout: "suspended 1, running 0 1 0, result 42\n",
+  },
+  {
+    name: "tail calls in a resumed function whose callers are still saved",
+    source: fixture("local-continuation-callers-tail.c"),
+    cflags: ["-mtail-call"],
+    refusesReplay: "replay calls a function whose frame a tail call ended again from its start",
+    stdout: "11101 11205 -105 11107 11212 calls 9 suspends 9\n",
+  },
+  {
     name: "references and an exception held across a suspend, also in a forked child",
     source: fixture("local-continuation-references.cpp"),
     stdout: "child steps 3 cleaned 30 result 3115\nparent steps 3 cleaned 30 result 3115\n",
@@ -95,6 +114,36 @@ export const CONTINUATION_CASES: readonly ContinuationCase[] = [
     stdout: "main steps 3 cleaned 30 result 3115\nthread steps 3 cleaned 30 result 3115\n",
   },
 ];
+
+/**
+ * Programs built before `kandelo.continuation-resume.v2`, kept byte for byte
+ * (fixtures/frozen/README.md): every saved function comes back at once. Hosts
+ * keep running them.
+ */
+export const FROZEN_CONTINUATION_PROGRAMS = [
+  {
+    name: "kandelo.fork-resume.v1",
+    file: "whole-stack-continuations.wasm",
+    sha256: "55266fe8a98cf86eec7b26852b4f403067d094d13be7877a32fb482dd5e3130f",
+    stdout: "child steps 3 cleaned 30 result 3115\nparent steps 3 cleaned 30 result 3115\n",
+  },
+  {
+    name: "kandelo.continuation-resume.v1",
+    file: "whole-stack-continuations-without-fork.wasm",
+    sha256: "28f6a084a4e1a5e6bfde2d721987304af58be030af6e77d11ac5acb7f35925fe",
+    stdout: "main steps 3 cleaned 30 result 3115\nthread steps 3 cleaned 30 result 3115\n",
+  },
+] as const;
+
+/** The path of a frozen program, whose bytes must be the recorded ones. */
+export function frozenContinuationProgram(
+  { file, sha256 }: (typeof FROZEN_CONTINUATION_PROGRAMS)[number],
+): string {
+  const path = fixture(`frozen/${file}`);
+  const actual = createHash("sha256").update(readFileSync(path)).digest("hex");
+  if (actual !== sha256) throw new Error(`${file} is not the frozen program: sha256 ${actual}`);
+  return path;
+}
 
 /** Where `continuation.h` is, for a compiler's `-I`. */
 export const CONTINUATION_INCLUDE = provider;

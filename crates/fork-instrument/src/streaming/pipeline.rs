@@ -152,7 +152,11 @@ impl<'a> NativePipeline<'a> {
                 combined.enter
             },
             run: on_demand.run,
-            suspend: combined.suspend,
+            resume: fork_resume::map::ContinuationResume::Frame {
+                restored: on_demand.restored,
+                leave: on_demand.leave,
+                unwind: self.runtime().indices().unwind_tag,
+            },
             sites: combined.local_resume_table,
             cursor: on_demand.cursor_global,
         }))

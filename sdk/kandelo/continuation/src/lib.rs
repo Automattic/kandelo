@@ -148,6 +148,8 @@ export_name!("__kandelo_continuation_vector_append", "vector_append");
 export_name!("__kandelo_continuation_vector_finish", "vector_finish");
 export_name!("__kandelo_continuation_vector_get", "vector_get");
 export_name!("__kandelo_continuation_resume_sites", "resume_sites");
+export_name!("__kandelo_continuation_restored", "restored");
+export_name!("__kandelo_continuation_leave", "leave");
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
@@ -202,13 +204,21 @@ pub struct ReferenceVector {
 /// `..._SLOT_OFFSET`.
 #[repr(C)]
 struct Frame {
-    /// The site table slot that resumes this frame; set on each resume.
+    /// The site table slot that resumes this frame, in the instance whose map
+    /// is `sites`.
     slot: u32,
     size: usize,
     /// The frame saved before this one: the next one inward.
     previous: *mut Frame,
     references: *mut ReferenceVector,
-    reserved: [u32; 2],
+    /// The frame of this one's caller: the next one outward.
+    caller: *mut Frame,
+    /// The site map `slot` came from, null before the first resume.
+    ///
+    /// WHY its address identifies the instance: an instance that starts on a
+    /// copy of another's memory, or on the memory itself (a forked child, a
+    /// vfork child), has no map yet, and never frees the other's.
+    sites: *const Sites,
 }
 
 const _: () = assert!(
@@ -234,10 +244,16 @@ impl ReferenceVector {
 #[repr(C)]
 pub struct Continuation {
     capture: CapturePrefix,
-    /// Every frame of the capture, latest first, linked by `previous`.
-    allocations: *mut Frame,
+    /// The frames of the capture under way, innermost and outermost.
+    innermost: *mut Frame,
+    outermost: *mut Frame,
     pending: *mut Frame,
+    /// The next frame to replay. On-demand programs have none.
     cursor: *mut Frame,
+    /// Every saved frame whose function is not running, innermost first,
+    /// linked by `caller`. A resume on demand brings back one function at a
+    /// time, so a running continuation can still have saved callers.
+    saved: *mut Frame,
     parent: *mut Continuation,
     phase: Phase,
     owner: PthreadT,
@@ -274,26 +290,30 @@ unsafe fn pending() -> *mut Frame {
     frame
 }
 
-unsafe fn discard_capture(ctx: *mut Continuation) {
+/// Free the innermost saved frame and its references.
+unsafe fn free_innermost(ctx: *mut Continuation) {
     unsafe {
-        let mut frame = (*ctx).allocations;
-        while !frame.is_null() {
-            let next = (*frame).previous;
-            let vector = (*frame).references;
-            if !vector.is_null() {
-                for position in 0..(*vector).used {
-                    let slot = ReferenceVector::slot(vector, position);
-                    if (*slot).index != 0 {
-                        __kandelo_continuation_clear_reference((*slot).kind, (*slot).index);
-                    }
+        let frame = (*ctx).saved;
+        (*ctx).saved = (*frame).caller;
+        let vector = (*frame).references;
+        if !vector.is_null() {
+            for position in 0..(*vector).used {
+                let slot = ReferenceVector::slot(vector, position);
+                if (*slot).index != 0 {
+                    __kandelo_continuation_clear_reference((*slot).kind, (*slot).index);
                 }
-                free(vector.cast());
             }
-            free(frame.cast());
-            frame = next;
+            free(vector.cast());
         }
-        (*ctx).allocations = null_mut();
-        (*ctx).pending = null_mut();
+        free(frame.cast());
+    }
+}
+
+unsafe fn discard_saved(ctx: *mut Continuation) {
+    unsafe {
+        while !(*ctx).saved.is_null() {
+            free_innermost(ctx);
+        }
         (*ctx).cursor = null_mut();
         (*ctx).capture.frame = 0;
         (*ctx).capture.stack = 0;
@@ -375,7 +395,7 @@ pub unsafe extern "C" fn kandelo_continuation_destroy(ctx: *mut Continuation) ->
             set_errno(EBUSY);
             return -1;
         }
-        discard_capture(ctx);
+        discard_saved(ctx);
         free(ctx.cast());
     }
     0
@@ -391,9 +411,16 @@ pub extern "C" fn __kandelo_continuation_dispatch_finish(suspended: c_int) {
             require((*ctx).phase == Phase::Capturing && (*ctx).pending.is_null());
             let stack = (*ctx).capture.stack;
             require(stack >= (*ctx).bottom as usize && stack <= (*ctx).top as usize);
+            // The caller of the last function that unwound may still be saved.
+            if !(*ctx).outermost.is_null() {
+                (*(*ctx).outermost).caller = (*ctx).saved;
+                (*ctx).saved = (*ctx).innermost;
+                (*ctx).innermost = null_mut();
+                (*ctx).outermost = null_mut();
+            }
             (*ctx).phase = Phase::Suspended;
         } else {
-            require((*ctx).phase == Phase::Running);
+            require((*ctx).phase == Phase::Running && (*ctx).saved.is_null());
             (*ctx).phase = Phase::Finished;
         }
         ACTIVE.set((*ctx).parent);
@@ -414,10 +441,10 @@ pub extern "C" fn kandelo_continuation_suspend() {
             require((*ctx).cursor.is_null());
             __kandelo_continuation_rewind_end();
             (*ctx).phase = Phase::Running;
-            discard_capture(ctx);
+            discard_saved(ctx);
             return;
         }
-        require((*ctx).phase == Phase::Running && (*ctx).allocations.is_null());
+        require((*ctx).phase == Phase::Running && (*ctx).outermost.is_null());
         (*ctx).phase = Phase::Capturing;
         __kandelo_continuation_unwind_begin(&raw mut (*ctx).capture);
     }
@@ -431,9 +458,14 @@ pub extern "C" fn __kandelo_continuation_reserve(size: usize) -> *mut c_void {
         require(size >= size_of::<u32>() && size <= usize::MAX - size_of::<Frame>());
         let frame = calloc(1, size_of::<Frame>() + size).cast::<Frame>();
         require(!frame.is_null());
-        (*frame).previous = (*ctx).allocations;
         (*frame).size = size;
-        (*ctx).allocations = frame;
+        (*frame).previous = (*ctx).outermost;
+        if (*ctx).outermost.is_null() {
+            (*ctx).innermost = frame;
+        } else {
+            (*(*ctx).outermost).caller = frame;
+        }
+        (*ctx).outermost = frame;
         (*ctx).pending = frame;
         Frame::payload(frame)
     }
@@ -603,39 +635,41 @@ impl Sites {
     }
 }
 
-/// The outermost saved frame of the continuation being resumed, once every
-/// saved frame has the slot of the function that resumes it. Null when it
-/// saved none.
-#[unsafe(no_mangle)]
-pub extern "C" fn __kandelo_continuation_resume_sites() -> *mut c_void {
-    let ctx = active();
+/// The innermost saved frame, with the slot of the function that resumes it,
+/// or null when no frame is saved.
+///
+/// The first call that finds a frame without one looks every frame up, so
+/// one request to the host covers them all. A frame that has its slot is above
+/// callers that have theirs, so later calls look at new frames only.
+unsafe fn innermost_with_slot(ctx: *mut Continuation) -> *mut Frame {
     unsafe {
-        require((*ctx).phase == Phase::Replaying);
-        let outermost = (*ctx).cursor;
-        if outermost.is_null() {
-            return null_mut();
+        let innermost = (*ctx).saved;
+        if innermost.is_null() {
+            return innermost;
         }
         let map = Sites::of_instance();
         let site = |frame: *mut Frame| ptr::read_unaligned(Frame::payload(frame).cast::<Site>());
+        // Whether `frame` is one this call looks up.
+        let unknown = |frame: *mut Frame| !frame.is_null() && !ptr::eq((*frame).sites, map);
         let mut missing = 0;
-        let mut frame = outermost;
-        while !frame.is_null() {
+        let mut frame = innermost;
+        while unknown(frame) {
             (*frame).slot = map.slot(site(frame));
             missing += usize::from((*frame).slot == 0);
-            frame = (*frame).previous;
+            frame = (*frame).caller;
         }
         if missing != 0 {
             let sites = calloc(missing, size_of::<Site>()).cast::<Site>();
             require(!sites.is_null());
             let mut count = 0;
-            frame = outermost;
-            while !frame.is_null() {
+            frame = innermost;
+            while unknown(frame) {
                 let wanted = site(frame);
                 if (*frame).slot == 0 && !(0..count).any(|index| *sites.add(index) == wanted) {
                     *sites.add(count) = wanted;
                     count += 1;
                 }
-                frame = (*frame).previous;
+                frame = (*frame).caller;
             }
             let first = __kandelo_continuation_resolve_sites(sites, count);
             require(first != 0);
@@ -643,16 +677,51 @@ pub extern "C" fn __kandelo_continuation_resume_sites() -> *mut c_void {
                 map.insert(*sites.add(index), first + index as u32);
             }
             free(sites.cast());
-            frame = outermost;
-            while !frame.is_null() {
-                (*frame).slot = map.slot(site(frame));
-                frame = (*frame).previous;
-            }
         }
-        // Generated code takes the frames through its own cursor. The
-        // innermost one ends the resume through `kandelo_continuation_suspend`.
+        frame = innermost;
+        while unknown(frame) {
+            if (*frame).slot == 0 {
+                (*frame).slot = map.slot(site(frame));
+            }
+            (*frame).sites = map;
+            frame = (*frame).caller;
+        }
+        innermost
+    }
+}
+
+/// Resume on demand: the innermost saved frame, whose function goes on as if
+/// its call to `kandelo_continuation_suspend` had returned. Null when a tail
+/// call left no frame.
+#[unsafe(no_mangle)]
+pub extern "C" fn __kandelo_continuation_resume_sites() -> *mut c_void {
+    let ctx = active();
+    unsafe {
+        require((*ctx).phase == Phase::Replaying);
+        (*ctx).phase = Phase::Running;
         (*ctx).cursor = null_mut();
-        outermost.cast()
+        innermost_with_slot(ctx).cast()
+    }
+}
+
+/// Generated code has restored the innermost saved frame.
+#[unsafe(no_mangle)]
+pub extern "C" fn __kandelo_continuation_restored() {
+    let ctx = active();
+    unsafe {
+        require((*ctx).phase == Phase::Running && !(*ctx).saved.is_null());
+        free_innermost(ctx);
+    }
+}
+
+/// A resumed function has returned or thrown: the frame of its caller, which
+/// goes on from there, or null when the continuation has none left.
+#[unsafe(no_mangle)]
+pub extern "C" fn __kandelo_continuation_leave() -> *mut c_void {
+    let ctx = active();
+    unsafe {
+        require((*ctx).phase == Phase::Running);
+        innermost_with_slot(ctx).cast()
     }
 }
 
@@ -696,9 +765,11 @@ unsafe fn refuse_reference_from_vfork_child() -> ! {
     unsafe {
         ACTIVE.set((*ctx).parent);
         (*ctx).parent = null_mut();
-        (*ctx).allocations = null_mut();
+        (*ctx).innermost = null_mut();
+        (*ctx).outermost = null_mut();
         (*ctx).pending = null_mut();
         (*ctx).cursor = null_mut();
+        (*ctx).saved = null_mut();
         (*ctx).phase = Phase::Finished;
         write(2, MESSAGE.as_ptr().cast(), MESSAGE.len());
         kill(getpid(), SIGABRT);
@@ -770,16 +841,15 @@ pub unsafe extern "C" fn kandelo_continuation_visit_saved(
     argument: *mut c_void,
 ) {
     unsafe {
-        if (*ctx).phase != Phase::Suspended {
-            return;
-        }
         let Some(visit) = visit else { abort() };
-        let stack = (*ctx).capture.stack;
-        visit(stack as *mut c_void, (*ctx).top as usize - stack, argument);
-        let mut frame = (*ctx).allocations;
+        if (*ctx).phase == Phase::Suspended {
+            let stack = (*ctx).capture.stack;
+            visit(stack as *mut c_void, (*ctx).top as usize - stack, argument);
+        }
+        let mut frame = (*ctx).saved;
         while !frame.is_null() {
             visit(Frame::payload(frame), (*frame).size, argument);
-            frame = (*frame).previous;
+            frame = (*frame).caller;
         }
     }
 }

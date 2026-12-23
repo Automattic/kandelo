@@ -2834,7 +2834,9 @@ pub mod abi {
     /// 69: the kernel notifies the PCM transport's `state` word whenever it
     ///     changes it, and hosts wait on that word instead of polling the
     ///     transport while no audio plays.
-    pub const HOST_ADAPTER_VERSION: u32 = 69;
+    /// 70: the generator resumes guest-local continuations one function at a
+    ///     time, and its code imports a tag for the host's own exceptions.
+    pub const HOST_ADAPTER_VERSION: u32 = 70;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;

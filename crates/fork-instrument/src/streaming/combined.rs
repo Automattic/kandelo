@@ -218,6 +218,8 @@ const SDK_PROVIDER: &[(&str, &[wasmparser::ValType], &[wasmparser::ValType])] = 
         ("rewind_begin", &[I32], &[]),
         ("rewind_end", &[], &[]),
         ("resume_sites", &[], &[I32]),
+        ("restored", &[], &[]),
+        ("leave", &[], &[I32]),
         ("resolve_sites", &[I32, I32], &[I32]),
         ("sites_map", &[], &[I32]),
         ("set_sites_map", &[I32], &[]),
@@ -264,6 +266,9 @@ pub struct CombinedSource {
     /// resume code of the active continuation's saved frames, and the three
     /// placeholders it calls. Replay output never reaches them.
     pub resume_sites: u32,
+    /// The provider functions behind the `RESTORED` and `LEAVE` helpers.
+    pub restored: u32,
+    pub leave: u32,
     pub resolve_sites: u32,
     pub sites_map: u32,
     pub set_sites_map: u32,
@@ -328,6 +333,8 @@ impl CombinedSource {
                 f("rewind_end")?,
             ],
             resume_sites: f("resume_sites")?,
+            restored: f("restored")?,
+            leave: f("leave")?,
             resolve_sites: f("resolve_sites")?,
             sites_map: f("sites_map")?,
             set_sites_map: f("set_sites_map")?,
@@ -795,7 +802,12 @@ pub const RUN_SITE: u32 = 21;
 /// On demand: read and write the address of this instance's site map.
 pub const SITES_MAP: u32 = 22;
 pub const SET_SITES_MAP: u32 = 23;
-pub const HELPERS: u32 = 24;
+/// On demand: a saved frame's function has restored it.
+pub const RESTORED: u32 = 24;
+/// On demand: a resumed function is done. Returns the site table slot of its
+/// saved caller, with the cursor at that caller's frame, or zero.
+pub const LEAVE: u32 = 25;
+pub const HELPERS: u32 = 26;
 
 /// How many continuation helpers the runtime declares.
 pub(super) fn helpers(on_demand: bool) -> u32 {
@@ -820,7 +832,7 @@ pub struct CombinedIndices {
     pub enter_source: u32,
     pub local_rewind_begin: u32,
     pub local_unwind_end: u32,
-    /// `suspend`, which ends a resume when no frame is left to return into.
+    /// `suspend`, which ends a replay when no frame is left to return into.
     pub suspend: u32,
     /// Without a fork path there is one kind of capture, and `enter_v3`
     /// saves no frame (`emit_enter`).
@@ -836,7 +848,7 @@ pub struct CombinedIndices {
 
 #[derive(Clone, Copy, Debug)]
 pub struct OnDemandIndices {
-    /// The node of the next frame to resume, which generated code advances.
+    /// The node of the saved frame that generated code restores next.
     pub cursor_global: u32,
     /// The address of the provider's map from site to site table slot. Zero in
     /// a new instance, whose site table is empty.
@@ -844,13 +856,17 @@ pub struct OnDemandIndices {
     /// WHY a global, which no capture saves: the map describes this instance's
     /// table, and a vfork child is another instance in the same memory.
     pub sites_map_global: u32,
-    /// The provider function returning the outermost saved node, with every
+    /// The provider function returning the innermost saved node, with every
     /// saved frame's site table slot filled in.
     pub resume_sites: u32,
+    /// The provider functions behind `RESTORED` and `LEAVE`.
+    pub provider_restored: u32,
+    pub provider_leave: u32,
     pub run: u32,
-    /// The type of the outermost saved frame's site function: `() -> i32` for
-    /// `enter_v3`'s, or `() -> ()` for the entry's in a program that cannot
-    /// fork.
+    pub restored: u32,
+    pub leave: u32,
+    /// `(exnref) -> i32`, the type of the innermost saved frame's site
+    /// function: the suspend function it called returns nothing.
     pub run_type: u32,
     pub load_i32: u32,
 }
@@ -921,6 +937,8 @@ impl CombinedRuntime {
             functions.push(ii);
             functions.push(add_type(&[], &[ValType::I32])?);
             functions.push(add_type(&[ValType::I32], &[])?);
+            functions.push(vv);
+            functions.push(add_type(&[], &[ValType::I32])?);
         }
         debug_assert_eq!(functions.len() as u32, helpers(on_demand));
         Ok(functions)
@@ -1005,14 +1023,13 @@ impl CombinedRuntime {
                         label: 0,
                     }]),
                 ));
+                // The call the function continues did not throw.
+                f.instruction(&RefNull(RefType::EXNREF.heap_type));
                 f.instruction(&LocalGet(0));
                 f.instruction(&CallIndirect {
                     type_index: on_demand.run_type,
                     table_index: self.indices.local_resume_table,
                 });
-                if !self.indices.forks {
-                    f.instruction(&I32Const(0));
-                }
                 f.instruction(&Return);
                 f.instruction(&End);
                 f.instruction(&Unreachable);
@@ -1028,6 +1045,19 @@ impl CombinedRuntime {
                     f.instruction(&LocalGet(0));
                     f.instruction(&GlobalSet(map));
                 }
+            }
+            RESTORED => {
+                f = Function::new([]);
+                let on_demand = self.indices.on_demand.expect("on-demand helper");
+                f.instruction(&I32Const(KIND_FORK));
+                f.instruction(&GlobalSet(kind));
+                f.instruction(&Call(on_demand.provider_restored));
+            }
+            LEAVE => {
+                f = Function::new([]);
+                let on_demand = self.indices.on_demand.expect("on-demand helper");
+                f.instruction(&Call(on_demand.provider_leave));
+                emit_next_slot(kind, &on_demand, &mut f);
             }
             LOCAL_REWIND_BEGIN if self.indices.on_demand.is_some() => {
                 // Generated code restores the frames, so nothing rewinds:
@@ -1228,15 +1258,8 @@ pub fn emit_enter(
     const EXCEPTION: u32 = 5;
     let combined = runtime.combined.expect("continuation runtime");
     let mut output = Function::new_with_locals_types([ValType::I32, ValType::EXNREF]);
-    // The entry can suspend in a tail call, which leaves no frame: what is
-    // left of the continuation is the suspend's return.
-    let finish = |output: &mut Function| {
-        output.instruction(&Call(combined.suspend));
-        output.instruction(&I32Const(0));
-        output.instruction(&Return);
-    };
     if combined.on_demand.is_some() {
-        emit_on_demand_resume(&combined, Some(&finish), &mut output);
+        emit_on_demand_resume(&combined, &mut output);
     }
     output.instruction(&Block(BlockType::Result(ValType::EXNREF)));
     output.instruction(&TryTable(
@@ -1256,7 +1279,11 @@ pub fn emit_enter(
         output.instruction(&LocalTee(SLOT));
         output.instruction(&I32Eqz);
         output.instruction(&If(BlockType::Empty));
-        finish(&mut output);
+        // The entry can suspend in a tail call, which leaves no frame: what
+        // is left of the continuation is the suspend's return.
+        output.instruction(&Call(combined.suspend));
+        output.instruction(&I32Const(0));
+        output.instruction(&Return);
         output.instruction(&End);
         output.instruction(&LocalGet(SLOT));
         output.instruction(&CallIndirect {
@@ -1284,35 +1311,44 @@ pub fn emit_enter(
     output
 }
 
-/// On demand, resume the record in local 0 if local 3 asks for it, and return
-/// what the dispatcher gets. `finish` handles a record with no saved frame,
-/// which cannot happen when `enter_v3` saves its own.
-fn emit_on_demand_resume(
-    combined: &CombinedIndices,
-    finish: Option<&dyn Fn(&mut Function)>,
-    output: &mut Function,
-) {
+/// With a node on the operand stack: point the cursor at it and leave its site
+/// table slot, or zero for a null node, which no site has.
+fn emit_next_slot(kind: u32, on_demand: &OnDemandIndices, output: &mut Function) {
     use Instruction::*;
+    output.instruction(&GlobalSet(on_demand.cursor_global));
+    output.instruction(&GlobalGet(on_demand.cursor_global));
+    output.instruction(&If(BlockType::Result(ValType::I32)));
+    // Restoring a frame reads its references from the provider.
+    output.instruction(&I32Const(KIND_LOCAL));
+    output.instruction(&GlobalSet(kind));
+    output.instruction(&GlobalGet(on_demand.cursor_global));
+    const { assert!(wasm_posix_program_abi::abi::WPK_FORK_RESUME_NODE_SLOT_OFFSET == 0) };
+    output.instruction(&Call(on_demand.load_i32));
+    output.instruction(&Else);
+    output.instruction(&I32Const(0));
+    output.instruction(&End);
+}
+
+/// On demand, resume the record in local 0 if local 3 asks for it, and return
+/// what the dispatcher gets. Uses local 4.
+fn emit_on_demand_resume(combined: &CombinedIndices, output: &mut Function) {
+    use Instruction::*;
+    const SLOT: u32 = 4;
     let on_demand = combined.on_demand.expect("on-demand continuations");
     output.instruction(&LocalGet(3)); // resume
     output.instruction(&If(BlockType::Empty));
     output.instruction(&LocalGet(0)); // record
     output.instruction(&Call(combined.local_rewind_begin));
     output.instruction(&Call(on_demand.resume_sites));
-    output.instruction(&GlobalSet(on_demand.cursor_global));
-    if let Some(finish) = finish {
-        output.instruction(&GlobalGet(on_demand.cursor_global));
-        output.instruction(&I32Eqz);
-        output.instruction(&If(BlockType::Empty));
-        finish(output);
-        output.instruction(&End);
-    }
-    // Restoring a frame reads its references from the provider.
-    output.instruction(&I32Const(KIND_LOCAL));
-    output.instruction(&GlobalSet(combined.kind_global));
-    output.instruction(&GlobalGet(on_demand.cursor_global));
-    const { assert!(wasm_posix_program_abi::abi::WPK_FORK_RESUME_NODE_SLOT_OFFSET == 0) };
-    output.instruction(&Call(on_demand.load_i32));
+    emit_next_slot(combined.kind_global, &on_demand, output);
+    output.instruction(&LocalTee(SLOT));
+    output.instruction(&I32Eqz);
+    output.instruction(&If(BlockType::Empty));
+    // The entry suspended in a tail call, so nothing is left to run.
+    output.instruction(&I32Const(0));
+    output.instruction(&Return);
+    output.instruction(&End);
+    output.instruction(&LocalGet(SLOT));
     output.instruction(&Call(on_demand.run));
     output.instruction(&Return);
     output.instruction(&End);
@@ -1335,7 +1371,8 @@ pub fn emit_enter_transport(
     let combined = runtime.combined.expect("combined runtime");
     let exception = slot_local + 1;
     if combined.on_demand.is_some() {
-        emit_on_demand_resume(&combined, None, output);
+        debug_assert_eq!(slot_local, 4);
+        emit_on_demand_resume(&combined, output);
     }
     // Labels: 0 caught(exnref) / 1 done(i32)
     output.instruction(&Block(BlockType::Result(ValType::EXNREF)));

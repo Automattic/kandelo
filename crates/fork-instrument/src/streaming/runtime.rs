@@ -252,6 +252,9 @@ impl NativeRuntime {
             })
             .transpose()?;
         let vi = add_type(&mut inputs.types, base, &[], &[ValType::I32], budget)?;
+        // The type of a saved frame's site function when its call returns
+        // nothing (`crates/fork-resume/src/peel.rs`, `Shape::Saved`).
+        let run_type = add_type(&mut inputs.types, base, &[ValType::EXNREF], &[ValType::I32], budget)?;
         let module = wasm_posix_program_abi::abi::WPK_FORK_FRAME_IMPORT_MODULE;
         let on_demand = inputs.on_demand;
         let forks = !inputs.continuations_alone;
@@ -289,18 +292,12 @@ impl NativeRuntime {
             })
             .transpose()?;
         // The SDK provider asks the host for the resume code of saved frames.
-        // WHY its own extension without fork: `kandelo.fork-resume.v1` also
-        // requires the fork surface, which such a program does not have.
+        // WHY its own extension: `kandelo.fork-resume.v1` requires the fork
+        // surface, which a program that cannot fork does not have.
         let continuation_sites = sites_type
             .map(|ty| {
-                use wasm_posix_program_abi::program_extensions::{
-                    continuation_resume_v1, fork_resume_v1,
-                };
-                if forks {
-                    function(fork_resume_v1::MODULE, fork_resume_v1::CONTINUATION_SITES, ty)
-                } else {
-                    function(continuation_resume_v1::MODULE, continuation_resume_v1::SITES, ty)
-                }
+                use wasm_posix_program_abi::program_extensions::continuation_resume_v2 as resume;
+                function(resume::MODULE, resume::SITES, ty)
             })
             .transpose()?;
         let mut replay = |module, name, ty| -> Result<Option<u32>> {
@@ -764,8 +761,12 @@ impl NativeRuntime {
                     cursor_global: entities.cursor.context("on-demand continuation cursor")?,
                     sites_map_global: entities.sites_map.context("on-demand continuation state")?,
                     resume_sites: Reencode::function_index(map, source.resume_sites)?,
+                    provider_restored: Reencode::function_index(map, source.restored)?,
+                    provider_leave: Reencode::function_index(map, source.leave)?,
                     run: h(RUN_SITE),
-                    run_type: if forks { vi } else { vv },
+                    restored: h(RESTORED),
+                    leave: h(LEAVE),
+                    run_type,
                     load_i32: accessors.context("on-demand accessors")?[0],
                 })
             } else {

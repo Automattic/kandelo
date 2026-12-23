@@ -1,6 +1,7 @@
 //! Assemble a generated resume module.
 use crate::{
-    peel,
+    map::ContinuationResume,
+    peel::{self, Shape},
     program::{Program, Source},
 };
 use alloc::{
@@ -86,8 +87,21 @@ pub(crate) struct Imports<'p> {
     /// Added function types, already encoded: a concrete reference type
     /// names a type of the program it came from.
     extra_types: Vec<(Vec<wasm_encoder::ValType>, Vec<wasm_encoder::ValType>)>,
+    /// The host's tag for its own exceptions, before the programs' tags, when
+    /// a program links guest-local continuations.
+    host_tag: bool,
     pub(crate) declared: BTreeSet<u32>,
     pub(crate) unsupported: Option<&'static str>,
+}
+
+/// What a function that resumes on its own uses ([`Shape`]), by
+/// generated-module index.
+pub(crate) struct Detach {
+    pub restored: u32,
+    pub leave: u32,
+    pub sites: u32,
+    pub unwind: u32,
+    pub host: u32,
 }
 
 fn allocate(map: &mut BTreeMap<(u32, u32), u32>, key: (u32, u32), base: u32) -> u32 {
@@ -103,6 +117,7 @@ impl<'p> Imports<'p> {
             type_offsets.push(program_types);
             program_types += program.types.len() as u32;
         }
+        let host_tag = programs.iter().any(|program| program.by_frame());
         // Frame restore code reaches memory through the program's
         // accessors, so a memory is imported only for copied code that
         // addresses one.
@@ -118,6 +133,7 @@ impl<'p> Imports<'p> {
             memories: BTreeMap::new(),
             tags: BTreeMap::new(),
             extra_types: Vec::new(),
+            host_tag,
             declared: BTreeSet::new(),
             unsupported: None,
         }
@@ -153,6 +169,21 @@ impl<'p> Imports<'p> {
             .named
             .continuations
             .context("the program links no guest-local continuations")
+    }
+
+    pub(crate) fn detach(&mut self) -> Result<Detach> {
+        let named = self.continuations()?;
+        let ContinuationResume::Frame { restored, leave, unwind } = named.resume else {
+            bail!("the program's continuations resume a whole stack");
+        };
+        let error = |error| anyhow!("{error:?}");
+        Ok(Detach {
+            restored: self.function_index(restored).map_err(error)?,
+            leave: self.function_index(leave).map_err(error)?,
+            sites: self.table_index(named.sites).map_err(error)?,
+            unwind: self.tag_index(unwind).map_err(error)?,
+            host: 0,
+        })
     }
 
     fn global_base(&self) -> u32 {
@@ -205,7 +236,8 @@ impl<'p> Imports<'p> {
         Ok(instruction)
     }
 
-    fn imports(&self) -> Result<(ImportSection, u32)> {
+    /// `host_tag` is the type of the host's tag, when code uses it.
+    fn imports(&self, host_tag: Option<u32>) -> Result<(ImportSection, u32)> {
         let mut section = ImportSection::new();
         let module = |program: u32| program_module(program);
         let error = |error| anyhow!("{error:?}");
@@ -303,6 +335,16 @@ impl<'p> Imports<'p> {
                 EntityType::Global(ty),
             );
         }
+        if let Some(ty) = host_tag {
+            section.import(
+                abi::WPK_FORK_RESUME_GENERATED_RESUME_MODULE,
+                abi::WPK_FORK_RESUME_GENERATED_HOST_TAG_IMPORT,
+                EntityType::Tag(wasm_encoder::TagType {
+                    kind: wasm_encoder::TagKind::Exception,
+                    func_type_idx: ty,
+                }),
+            );
+        }
         for (_, (program, index)) in sorted(&self.tags) {
             section.import(
                 &module(program),
@@ -363,7 +405,7 @@ impl Reencode for Imports<'_> {
     }
     fn tag_index(&mut self, t: u32) -> Result<u32, wasm_encoder::reencode::Error> {
         let key = self.key(t);
-        Ok(allocate(&mut self.tags, key, 0))
+        Ok(allocate(&mut self.tags, key, u32::from(self.host_tag)))
     }
     fn data_index(&mut self, d: u32) -> Result<u32, wasm_encoder::reencode::Error> {
         self.unsupported
@@ -402,10 +444,16 @@ pub fn generate<S: Source + ?Sized>(
 
 /// Generate one function per site of `sites`, distinct frames of `program`'s
 /// guest-local continuations, for its site table. A function restores the
-/// frame the program's cursor names and continues with whatever frame that
-/// links to: the function in that node's slot, or the suspend function when
-/// there is none, which ends the resume. So one function serves every saved
-/// stack its site appears on. See
+/// frame the program's cursor names, continues it with what its in-flight
+/// call returned or threw, and hands its own outcome to the function of its
+/// saved caller. So only the innermost frame is brought back when the
+/// continuation resumes, each caller follows when control returns to it, and
+/// one function serves every saved stack its site appears on.
+///
+/// In a program instrumented to resume a whole stack
+/// ([`ContinuationResume::Stack`]), a function continues with whatever frame
+/// its own links to instead: the function in that node's slot, or the suspend
+/// function when there is none, which ends the resume. See
 /// `WPK_FORK_RESUME_GENERATED_BASE_IMPORT` for the module's interface.
 pub fn generate_sites<S: Source + ?Sized>(
     program: &Program,
@@ -457,10 +505,14 @@ fn assemble<S: Source + ?Sized>(
     let mut imports = Imports::new(programs.iter().map(|&(program, _)| program).collect(), linked);
     let mut bodies: Vec<(Site, peel::Continuation<'_>)> = Vec::new();
     let mut runners: Vec<Option<Runner>> = Vec::new();
-    let mut unique: BTreeMap<Site, usize> = BTreeMap::new();
+    // A function is a site and its shape: a fork can save the same call both
+    // in a continuation's outermost function and elsewhere on the stack.
+    let mut unique: BTreeMap<(Site, Shape), usize> = BTreeMap::new();
+    let by_stack = linked && !programs.iter().all(|(program, _)| program.by_frame());
+    let mut shape = if linked && !by_stack { Shape::Saved } else { Shape::Stacked };
     let mut chain = Vec::with_capacity(sites.len());
     for &site in sites {
-        let index = match unique.get(&site) {
+        let index = match unique.get(&(site, shape)) {
             Some(&index) => index,
             None => {
                 let program = program_of(&site)?;
@@ -472,6 +524,7 @@ fn assemble<S: Source + ?Sized>(
                     &code_of[&(site.program, activation.function)],
                     &activation,
                     site.call,
+                    shape,
                 )
                 .with_context(|| {
                     format!("resume site {}:{}:{}", site.program, site.ordinal, site.call)
@@ -487,12 +540,17 @@ fn assemble<S: Source + ?Sized>(
                 } else {
                     None
                 });
-                unique.insert(site, bodies.len());
+                unique.insert((site, shape), bodies.len());
                 bodies.push((site, continuation));
                 bodies.len() - 1
             }
         };
         chain.push(index);
+        if !linked {
+            // The frame below a dispatcher is a continuation's outermost.
+            let outermost = runners[index].is_some() && program_of(&site)?.by_frame();
+            shape = if outermost { Shape::Outermost } else { Shape::Stacked };
+        }
     }
     if let Some(why) = imports.unsupported {
         bail!("unsupported: {why}");
@@ -501,19 +559,28 @@ fn assemble<S: Source + ?Sized>(
     let leaf_results = bodies[innermost].1.call_results.clone();
     imports.enter(bodies[innermost].0.program as usize);
     let leaf_type = imports.function_type(&[], &leaf_results);
-    let link = if linked {
+    let error = |error| anyhow!("{error:?}");
+    let sites_table = if linked {
         let named = imports.continuations()?;
-        let error = |error| anyhow!("{error:?}");
-        Some(Link {
-            cursor: imports.cursor()?,
-            sites: imports.table_index(named.sites).map_err(error)?,
-            suspend: imports.function_index(named.suspend).map_err(error)?,
-            load: imports
-                .function_index(programs[0].0.named.accessors[0])
-                .map_err(error)?,
-        })
+        Some(imports.table_index(named.sites).map_err(error)?)
     } else {
         None
+    };
+    let link = match (sites_table, by_stack.then(|| imports.continuations()).transpose()?) {
+        (Some(sites), Some(named)) => {
+            let ContinuationResume::Stack { suspend } = named.resume else {
+                bail!("the program's continuations resume one frame at a time");
+            };
+            Some(Link {
+                cursor: imports.cursor()?,
+                sites,
+                suspend: imports.function_index(suspend).map_err(error)?,
+                load: imports
+                    .function_index(programs[0].0.named.accessors[0])
+                    .map_err(error)?,
+            })
+        }
+        _ => None,
     };
 
     // Every program function the code uses is imported by now; the leaf
@@ -607,7 +674,9 @@ fn assemble<S: Source + ?Sized>(
         if let Some(link) = &link {
             let ty = imports.function_type(&[], &body.call_results);
             link.next(&mut out, ty, body.call_results.is_empty(), &thunks);
-        } else {
+        } else if !linked {
+            // A frame that resumes on its own already has what its call
+            // returned.
             let depth = imports.depth().context("a stack's continuations count their depth")?;
             if runner.is_some() {
                 imports.declared.extend(next.iter().map(|&(_, target)| function(target)));
@@ -635,6 +704,9 @@ fn assemble<S: Source + ?Sized>(
                 .map_err(|error| anyhow!("{error:?}"))?;
         }
     }
+    let host_tag = imports.host_tag.then(|| {
+        imports.function_type(&[ValType::EXTERNREF], &[])
+    });
     for (params, results) in core::mem::take(&mut imports.extra_types) {
         types.ty().function(params, results);
     }
@@ -642,7 +714,7 @@ fn assemble<S: Source + ?Sized>(
     if let Some(why) = imports.unsupported {
         bail!("unsupported: {why}");
     }
-    let (mut import_section, function_imports) = imports.imports()?;
+    let (mut import_section, function_imports) = imports.imports(host_tag)?;
     debug_assert_eq!(function_imports, program_imports);
     let mut export_section = ExportSection::new();
     if !linked {
@@ -670,10 +742,10 @@ fn assemble<S: Source + ?Sized>(
     module.section(&functions);
     module.section(&export_section);
     let mut elements = ElementSection::new();
-    if let Some(link) = &link {
+    if let Some(sites) = sites_table {
         // The base is the first global, before the program's.
         elements.active(
-            Some(link.sites),
+            Some(sites),
             &wasm_encoder::ConstExpr::global_get(0),
             Elements::Functions(Cow::Owned(
                 (0..bodies.len() as u32).map(|index| first + index).collect(),

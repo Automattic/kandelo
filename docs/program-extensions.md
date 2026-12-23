@@ -1144,7 +1144,7 @@ into the node instead of 24.
 | `__kandelo_fork_frame_reserve_v1` | `(size: pointer) -> pointer` | Reserve a frame payload of the given size in the current fork capture; 0 means frame storage is exhausted. Bit 0 set means the payload took the room the host keeps for the last frame, and the frame must resume in place |
 | `__kandelo_fork_frame_commit_v1` | `(payload: pointer) -> ()` | Commit the frame reserved at the payload address |
 | `__kandelo_fork_resume_in_place_v1` | `() -> ()` | After committing a frame whose reservation had bit 0 set, or a fork sink's frame: end the capture (as a failed fork when storage ran out, by forking at a sink) and store the entry of the continuation that resumes the committed frames, this one outermost, in slot 0 of `__kandelo_fork_resume_in_place` |
-| `__kandelo_continuation_sites_v1` | `(sites: pointer, count: i32) -> i32` | Only in a program that links the SDK's guest-local continuations. `sites` holds `count` pairs of little-endian u32, the activation and call ordinals of saved frames. Append one resume function per pair, in order, to the table `__kandelo_continuation_sites` and return the first slot |
+| `__kandelo_continuation_sites_v1` | `(sites: pointer, count: i32) -> i32` | Only in a program that links the SDK's guest-local continuations and was built before [`kandelo.continuation-resume.v2`](#continuation-resume-version-2), which replaces it. `sites` holds `count` pairs of little-endian u32, the activation and call ordinals of saved frames. Append one resume function per pair, in order, to the table `__kandelo_continuation_sites` and return the first slot |
 
 The reserve and commit functions mean what `env.__wpk_fork_frame_reserve`
 and `env.__wpk_fork_frame_commit` mean for a replay program, except for
@@ -1195,8 +1195,11 @@ version. The generated code itself is internal to the host and its kernel.
 Module `kandelo.continuation-resume.v1` declares a program that suspends the
 SDK's [guest-local continuations](../sdk/kandelo/continuation), cannot fork,
 and leaves the code that resumes them to the host
-(`wasm-fork-instrument --resume on-demand`, the default). A program that can
+(`wasm-fork-instrument --resume on-demand`). A program that can
 fork declares its continuations through `kandelo.fork-resume.v1` instead.
+The instrumenter now produces
+[version 2](#continuation-resume-version-2); hosts keep running programs
+built for this one.
 
 | Import | Signature | Meaning |
 |---|---|---|
@@ -1222,6 +1225,44 @@ that breaks these rules, and a host without the interface refuses the module
 before instantiation. As in `kandelo.fork-resume.v1`, an incompatible change
 to the header, the map or the exports that generated code imports needs a
 new module version.
+
+## Continuation resume version 2
+
+Module `kandelo.continuation-resume.v2` declares a program that suspends the
+SDK's [guest-local continuations](../sdk/kandelo/continuation) and leaves the
+code that resumes them to the host (`wasm-fork-instrument --resume on-demand`,
+the default). Its resume code brings back one saved function at a time: the
+innermost one first, and each caller when control returns to it
+([on-demand resume](fork-instrumentation.md#on-demand-resume)). In version 1
+and in `kandelo.fork-resume.v1`'s `__kandelo_continuation_sites_v1`, a resume
+brings back every saved function at once.
+
+| Import | Signature | Meaning |
+|---|---|---|
+| `__kandelo_continuation_resume_sites_v2` | `(sites: pointer, count: i32) -> i32` | The same request as `kandelo.fork-resume.v1`'s `__kandelo_continuation_sites_v1`, for functions of the kind the resume map asks for |
+
+A program that can fork imports this beside `kandelo.fork-resume.v1`. One that
+cannot imports it alone, and then needs none of the fork exports, imports or
+sections. A module importing this interface must also:
+
+- carry exactly one `kandelo.wpk_fork.resume_header` and one
+  `kandelo.wpk_fork.resume_map` section, in the formats
+  `kandelo.fork-resume.v1` uses. The map's flags are
+  `WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS`, and it names the provider
+  functions, table and tag that the generated functions use, which
+  `crates/program-abi` describes;
+- export the 32-bit funcref tables `__wpk_fork_resume_functions` and
+  `__kandelo_continuation_sites`, as a `kandelo.fork-resume.v1` program
+  does;
+- have one process memory, memory32 or memory64. The provider supports
+  memory32 only.
+
+It must import neither `kandelo.continuation-resume.v1` nor
+`__kandelo_continuation_sites_v1`: a program has one resume map, which asks
+for one kind of resume code. Admission refuses a module that breaks these
+rules, and a host without the interface refuses the module before
+instantiation. An incompatible change to the formats or to what the map names
+needs a new module version.
 
 ## Shared-memory execution and private growth
 

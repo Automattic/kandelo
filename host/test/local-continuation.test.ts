@@ -11,7 +11,12 @@
 import { describe, expect, it } from "vitest";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { FORK_ON_DEMAND_ARGS } from "./support/fork-side-module-fixtures";
-import { CONTINUATION_CASES, buildContinuationProgram } from "./support/local-continuation-fixtures";
+import {
+  CONTINUATION_CASES,
+  FROZEN_CONTINUATION_PROGRAMS,
+  buildContinuationProgram,
+  frozenContinuationProgram,
+} from "./support/local-continuation-fixtures";
 
 const modes = [
   { mode: "replay", args: ["--resume", "replay"] },
@@ -39,5 +44,21 @@ describe.each(modes)("SDK guest-local continuations, $mode resume", ({ mode, arg
     } finally {
       program.cleanup();
     }
+  }, 300_000);
+});
+
+describe("guest-local continuations of a program built before one-function resume", () => {
+  it.each(
+    FROZEN_CONTINUATION_PROGRAMS.flatMap((frozen) => [{ frozen, grouped: false }, { frozen, grouped: true }]),
+  )("runs a $frozen.name program, in a memory group: $grouped", async ({ frozen, grouped }) => {
+    const result = await runCentralizedProgram({
+      programPath: frozenContinuationProgram(frozen),
+      argv: ["continuation"],
+      useDefaultRootfs: false,
+      grouped,
+      timeout: 60_000,
+    });
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(result.stdout).toBe(frozen.stdout);
   }, 300_000);
 });

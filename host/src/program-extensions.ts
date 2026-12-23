@@ -38,9 +38,12 @@ import {
   FORK_TABLES_FUNCTIONS,
   FORK_TABLES_MODULE,
   FORK_TABLES_RESUME_PEEK,
+  FORK_RESUME_CONTINUATION_SITES,
   FORK_RESUME_FUNCTIONS,
   FORK_RESUME_POINTER,
   FORK_RESUME_MODULE,
+  CONTINUATION_RESUME2_FUNCTIONS,
+  CONTINUATION_RESUME2_MODULE,
   CONTINUATION_RESUME_FUNCTIONS,
   CONTINUATION_RESUME_MODULE,
 } from "./generated/program-extensions";
@@ -79,11 +82,14 @@ const FORK_RESUME_SIGNATURES: ReadonlyMap<string, TypedExtensionFunction> =
   new Map(FORK_RESUME_FUNCTIONS.map((entry) => [entry.name, entry]));
 const CONTINUATION_RESUME_SIGNATURES: ReadonlyMap<string, TypedExtensionFunction> =
   new Map(CONTINUATION_RESUME_FUNCTIONS.map((entry) => [entry.name, entry]));
+const CONTINUATION_RESUME2_SIGNATURES: ReadonlyMap<string, TypedExtensionFunction> =
+  new Map(CONTINUATION_RESUME2_FUNCTIONS.map((entry) => [entry.name, entry]));
 /** Extension modules whose functions each have their own fixed signature. */
 const TYPED_EXTENSIONS: ReadonlyMap<string, ReadonlyMap<string, TypedExtensionFunction>> = new Map([
   [FORK_TABLES_MODULE, FORK_TABLES_SIGNATURES],
   [FORK_RESUME_MODULE, FORK_RESUME_SIGNATURES],
   [CONTINUATION_RESUME_MODULE, CONTINUATION_RESUME_SIGNATURES],
+  [CONTINUATION_RESUME2_MODULE, CONTINUATION_RESUME2_SIGNATURES],
 ]);
 /**
  * The replay imports a `kandelo.fork-resume.v1` program does not import: its
@@ -103,6 +109,7 @@ const ABI56_FORK_TABLE_IMPORTS: ReadonlySet<string> = new Set([
 const EXTENSION_IMPORT_NAMES: ReadonlySet<string> = new Set([
   ...EXTENSION_IMPORTS.values(), MEMORY_GROUP_GROWTH_IMPORT, ...FORK_TABLES_SIGNATURES.keys(),
   ...FORK_RESUME_SIGNATURES.keys(), ...CONTINUATION_RESUME_SIGNATURES.keys(),
+  ...CONTINUATION_RESUME2_SIGNATURES.keys(),
 ]);
 const implemented = new Set<string>([...EXTENSION_IMPORTS.keys(), ...TYPED_EXTENSIONS.keys()]);
 
@@ -173,11 +180,12 @@ export function programLoaderVersion(module: WebAssembly.Module): 1 | 2 | undefi
 /**
  * Whether the host generates the code that resumes the module's guest-local
  * continuations, and the module has no part in a fork
- * (`kandelo.continuation-resume.v1`). A program that can fork declares its
- * continuations through `kandelo.fork-resume.v1` instead.
+ * (`kandelo.continuation-resume.v1`, or v2 without `kandelo.fork-resume.v1`).
  */
 export function resumesContinuationsAlone(module: WebAssembly.Module): boolean {
-  return wasmModuleImports(module).some((entry) => entry.module === CONTINUATION_RESUME_MODULE);
+  const modules = new Set(wasmModuleImports(module).map((entry) => entry.module));
+  return modules.has(CONTINUATION_RESUME_MODULE)
+    || (modules.has(CONTINUATION_RESUME2_MODULE) && !modules.has(FORK_RESUME_MODULE));
 }
 
 /** Inspect the exact compiled module after the normal signature policy. */
@@ -221,7 +229,18 @@ export function describeProgramExtensionFailures(
       failures.push(`artifact mixes ${CONTINUATION_RESUME_MODULE} with ${FORK_RESUME_MODULE}`);
     }
   }
-  for (const module of [FORK_RESUME_MODULE, CONTINUATION_RESUME_MODULE]) {
+  // One resume map describes one way of resuming, so a program declares one.
+  if (supported.has(CONTINUATION_RESUME2_MODULE)
+      && imports.some((entry) => entry.module === CONTINUATION_RESUME2_MODULE)) {
+    if (imports.some((entry) => entry.module === CONTINUATION_RESUME_MODULE)) {
+      failures.push(`artifact mixes ${CONTINUATION_RESUME_MODULE} with ${CONTINUATION_RESUME2_MODULE}`);
+    }
+    if (imports.some((entry) =>
+      entry.module === FORK_RESUME_MODULE && entry.name === FORK_RESUME_CONTINUATION_SITES)) {
+      failures.push(`artifact mixes ${CONTINUATION_RESUME2_MODULE} with ${FORK_RESUME_CONTINUATION_SITES}`);
+    }
+  }
+  for (const module of [FORK_RESUME_MODULE, CONTINUATION_RESUME_MODULE, CONTINUATION_RESUME2_MODULE]) {
     if (supported.has(module) && imports.some((entry) => entry.module === module)
         && (memoryPointerWidths.length !== 1 || (memoryPointerWidths[0] !== 4 && memoryPointerWidths[0] !== 8))) {
       failures.push(`${module} requires one 32- or 64-bit process memory`);

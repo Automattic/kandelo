@@ -2244,28 +2244,54 @@ same way. On-demand mode does not support legacy exception handling on the
 fork path.
 
 [Guest-local continuations](../sdk/kandelo/continuation) resume on demand
-too. The unit is one saved call site, not one
-stack: each (activation, call) pair gets one generated function in the
-table `__kandelo_continuation_sites`, which the program owns. The function
-restores its frame from the node at a cursor, moves the cursor inward, and
-calls the next frame's function through the table, or
-`kandelo_continuation_suspend` when no frame remains. Before a resume the
-provider writes each frame's table slot into its node. It maps the sites it
-has seen to their slots, and asks the host only for new ones
-(`__kandelo_continuation_sites_v1`, or
-[`kandelo.continuation-resume.v1`](program-extensions.md#continuation-resume-version-1)
-in a program that cannot fork), so once its sites are known a switch
-runs no host code, and engines optimize a site's function across every
-stack it appears in. The map is in memory, but its address is in a wasm
-global: it describes one instance's table. A forked child, a vfork child
-and a new pthread are new instances with an empty table, so each starts its
-own map, and a vfork child leaves the one in its parent's memory alone.
-References are different: a frame saves one as an index into its
-instance's own table, and no instance can hand a reference to another. A
-vfork child can resume a continuation that holds one, but in either mode
-the provider ends the child with `SIGABRT` when a continuation suspends
-in it holding a reference, and the parent finds that continuation
+too, one function at a time. A resume brings back only the innermost saved
+function, and each of its callers when control returns to it, so a switch
+costs the same however deep the stack is. The unit is one saved call site,
+not one stack: each (activation, call) pair gets one generated function in
+the table `__kandelo_continuation_sites`, which the program owns. It takes
+the results of the call it stopped at, or an exception that call threw:
+
+1. It restores its frame from the node at the cursor global and calls the
+   provider's `restored`, which frees the node.
+2. It continues after the call with those results, or throws the exception
+   there, so the function's own handlers and destructors run.
+3. When the function returns or throws, it calls the provider's `leave`,
+   which points the cursor at the caller's node and returns the caller's
+   table slot, and tail-calls that slot with the results or the exception.
+   With no caller left it returns, or throws, to the dispatcher.
+
+A function that suspends again is saved on top of the callers still saved
+from before, which are not touched. A tail call in the original function
+becomes an ordinary call, whose result step 3 then hands on. Two kinds of
+exception pass through without bringing callers back: the unwind of a
+capture, whose callers stay saved, and a JavaScript exception, with which
+the host ends a process. The second is recognized by `WebAssembly.JSTag`;
+an engine without it does bring the callers back.
+
+A fork in a resumed function saves only the functions that are running. The
+callers still saved are in memory, which the child has a copy of. The child
+resumes its fork frames as one chain of calls, as above, and the outermost
+of them on the continuation's stack ends as in step 3.
+
+Before a resume the provider writes each saved frame's table slot into its
+node. It maps the sites it has seen to their slots, and asks the host only
+for new ones
+([`kandelo.continuation-resume.v2`](program-extensions.md#continuation-resume-version-2)),
+so once its sites are known a switch runs no host code, and engines optimize
+a site's function across every stack it appears in. The map is in memory,
+but its address is in a wasm global: it describes one instance's table. A
+forked child, a vfork child and a new pthread are new instances with an
+empty table, so each starts its own map, and a vfork child leaves the one in
+its parent's memory alone. References are different: a frame saves one as an
+index into its instance's own table, and no instance can hand a reference to
+another. A vfork child can resume a continuation that holds one, but in
+either mode the provider ends the child with `SIGABRT` when a continuation
+suspends in it holding a reference, and the parent finds that continuation
 finished.
+
+Programs built before `kandelo.continuation-resume.v2` carry a resume map
+that asks for the earlier code, in which every saved function comes back at
+once, each calling the next. The generator still produces it.
 
 When frame storage runs out mid-capture, the fork fails with `ENOMEM` and
 the process keeps running, as in replay mode, but without replaying. The

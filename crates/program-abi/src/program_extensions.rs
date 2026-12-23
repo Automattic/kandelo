@@ -954,6 +954,40 @@ pub mod continuation_resume_v1 {
     }
 }
 
+/// Resume code for guest-local continuations that brings back one saved
+/// function at a time: a resume runs only the innermost one, and each of its
+/// callers when it returns or throws. A program that can fork declares this
+/// beside `fork_resume_v1`; one that cannot declares it alone.
+///
+/// WHY a new version: what a program does for its resume code to work (its
+/// resume map's layout and the functions the map names) is part of the
+/// extension's version. `continuation_resume_v1` and
+/// `fork_resume_v1::CONTINUATION_SITES` bring back every saved function at
+/// once, and hosts keep serving programs built for them.
+pub mod continuation_resume_v2 {
+    pub const MODULE: &str = "kandelo.continuation-resume.v2";
+    /// `(sites: P, count: i32) -> i32`, as `continuation_resume_v1::SITES`.
+    /// The slots receive functions that follow the resume map's
+    /// `WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS` contract.
+    pub const SITES: &str = "__kandelo_continuation_resume_sites_v2";
+    /// A growable funcref table. Slot 0 is the program's own.
+    pub const SITES_TABLE: &str = super::fork_resume_v1::CONTINUATION_SITES_TABLE;
+    /// Value types as in `fork_resume_v1::FUNCTIONS`.
+    pub const FUNCTIONS: &[(&str, &[u8], &[u8])] = &[(
+        SITES,
+        &[super::fork_resume_v1::POINTER, super::fork_resume_v1::I32],
+        &[super::fork_resume_v1::I32],
+    )];
+
+    /// The declared signature of one function of this interface.
+    pub fn function(name: &str) -> Option<(&'static [u8], &'static [u8])> {
+        FUNCTIONS
+            .iter()
+            .find(|(candidate, _, _)| *candidate == name)
+            .map(|(_, params, results)| (*params, *results))
+    }
+}
+
 /// A synchronous CLOCK_REALTIME reading from the process worker's host.
 pub mod clock_v1 {
     pub const MODULE: &str = "kandelo.clock.v1";
@@ -999,6 +1033,7 @@ pub fn is_extension_import_name(name: &str) -> bool {
         || fork_tables_v1::function(name).is_some()
         || fork_resume_v1::function(name).is_some()
         || continuation_resume_v1::function(name).is_some()
+        || continuation_resume_v2::function(name).is_some()
         || EXTENSIONS.iter().any(|(_, import)| *import == name)
 }
 

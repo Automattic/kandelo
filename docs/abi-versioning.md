@@ -4295,13 +4295,13 @@ carry the bit without the declaration and are refused; reinstrument them.
 
 A program that suspends guest-local continuations but cannot fork declares
 the [program extension](program-extensions.md#continuation-resume-version-1)
-`kandelo.continuation-resume.v1` when it resumes them on demand, the
-default. It carries no fork surface, so the fork capability bit does not
-apply to it. A host without the extension refuses it before instantiation.
-The generator now indexes a program without a capabilities section when its
-map names continuations; its interface, the program digest, the base
-snapshot and `HOST_ADAPTER_VERSION` are unchanged. Programs instrumented
-earlier carry their replay code and run as before.
+`kandelo.continuation-resume.v1` when it resumes them on demand. It carries
+no fork surface, so the fork capability bit does not apply to it. A host
+without the extension refuses it before instantiation. The generator now
+indexes a program without a capabilities section when its map names
+continuations; its interface, the program digest, the base snapshot and
+`HOST_ADAPTER_VERSION` are unchanged. Programs instrumented earlier carry
+their replay code and run as before.
 
 ### Host adapter 68
 
@@ -4319,3 +4319,22 @@ unchanged. Hosts wait on the word instead of polling the transport while no
 audio plays (`host/src/audio/pcm-device-state-watch.ts`), so a kernel without
 the notify would leave the device silent. Programs keep ABI 56. Rebuild the
 kernel and host together.
+
+### The `kandelo.continuation-resume.v2` extension and host adapter 70
+
+A program that suspends guest-local continuations now declares the
+[program extension](program-extensions.md#continuation-resume-version-2)
+`kandelo.continuation-resume.v2`, whether or not it can fork. Its resume map
+sets a new flag, `WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS`, and names what
+resuming one saved function at a time needs. The map's version and every other
+entry are unchanged, so programs that only fork are byte for byte what they
+were. Programs built for `kandelo.continuation-resume.v1`, or that import
+`__kandelo_continuation_sites_v1` from `kandelo.fork-resume.v1`, keep their
+flag and the resume code it asks for, and run as before. A host without the
+extension refuses a new program before instantiation.
+
+The generator in the kernel reads both flags. Generated code for a new
+program also imports a tag that marks the host's own exceptions
+(`WPK_FORK_RESUME_GENERATED_HOST_TAG_IMPORT`), so its interface is version 6
+and `HOST_ADAPTER_VERSION` advances from 69 to 70. Programs keep ABI 56.
+Rebuild the kernel and host together.
