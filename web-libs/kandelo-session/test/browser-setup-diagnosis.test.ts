@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 
 import {
   STORAGE_PROBE_BYTES,
+  CrossOriginIsolationError,
+  ServiceWorkerControlTimeoutError,
   ServiceWorkerSetupError,
+  describeSetupFailure,
   detectBrowserEngine,
   diagnoseBrowserSetup,
   errorChain,
@@ -22,6 +25,8 @@ function facts(change: Partial<BrowserSetupFacts> = {}): BrowserSetupFacts {
     pageUrl: "http://127.0.0.1:5192/?computer=x",
     engine: "firefox",
     secureContext: true,
+    crossOriginIsolated: false,
+    framed: false,
     serviceWorkerApi: true,
     controllerScript: null,
     estimate: { usage: 0, quota: 10 * MiB },
@@ -121,22 +126,6 @@ describe("diagnoseBrowserSetup", () => {
     expect(diagnosis.explanation).toContain("cannot tell whether this is a private window");
   });
 
-  it("reports another script registered for Kandelo's scope", () => {
-    const diagnosis = diagnoseBrowserSetup(facts({
-      registrations: [{ scope: SCOPE, activeScript: "http://127.0.0.1:5192/old-worker.js" }],
-    }), swFailure)!;
-    expect(diagnosis.cause).toBe("stale-registration");
-    expect(diagnosis.actions).toContain("remove-stale-registration");
-  });
-
-  it("reports a page the active worker does not control", () => {
-    const diagnosis = diagnoseBrowserSetup(facts({
-      registrations: [{ scope: SCOPE, activeScript: SCRIPT }],
-      controllerScript: null,
-    }), swFailure)!;
-    expect(diagnosis.cause).toBe("uncontrolled-page");
-  });
-
   it("calls nearly full storage likely, not confirmed", () => {
     const diagnosis = diagnoseBrowserSetup(facts({ estimate: { usage: 95 * MiB, quota: 100 * MiB } }), swFailure)!;
     expect(diagnosis.cause).toBe("storage-nearly-full");
@@ -147,6 +136,43 @@ describe("diagnoseBrowserSetup", () => {
     const diagnosis = diagnoseBrowserSetup(facts({ controllerScript: SCRIPT }), swFailure)!;
     expect(diagnosis.cause).toBe("unknown");
     expect(diagnosis.certainty).toBe("unknown");
+    expect(diagnosis.explanation).not.toMatch(/can store data/);
+  });
+
+  it("reports storage that fails for a reason other than a full or blocked store", () => {
+    const error = "UnknownError: The operation failed for reasons unrelated to the database itself";
+    for (const failure of [swFailure, { stage: "other" as const, chain: [{ name: "Error", message: "open failed" }] }]) {
+      const diagnosis = diagnoseBrowserSetup(facts({ writeProbe: { outcome: "failed", error } }), failure)!;
+      expect(diagnosis.cause).toBe("storage-error");
+      expect(diagnosis.certainty).toBe("likely");
+      expect(diagnosis.evidence.join("\n")).toContain(error);
+      expect(diagnosis.explanation).toContain("every computer saved at this address");
+      expect(diagnosis.actions).toEqual(["site-settings", "alternate-address", "reload"]);
+    }
+  });
+
+  it("names missing cross-origin isolation, and a frame when there is one", () => {
+    const failure = describeSetupFailure(new ServiceWorkerSetupError(new CrossOriginIsolationError("not isolated")));
+    const own = diagnoseBrowserSetup(facts({ controllerScript: SCRIPT }), failure)!;
+    expect(own.cause).toBe("isolation-unavailable");
+    expect(own.evidence).toContain(`${SCRIPT} controls the page.`);
+    expect(own.explanation).toContain("Kandelo cannot tell which one did");
+    const framed = diagnoseBrowserSetup(facts({ controllerScript: SCRIPT, framed: true }), failure)!;
+    expect(framed.explanation).toContain("Open Kandelo in its own tab");
+    expect(framed.evidence).toContain("The page runs inside a frame.");
+  });
+
+  it("says where Kandelo's worker stood when setup stopped waiting", () => {
+    const timeout = (pending: "installing" | "not-controlling" | "missing") =>
+      describeSetupFailure(new ServiceWorkerSetupError(new ServiceWorkerControlTimeoutError("timed out", pending)));
+    const installing = diagnoseBrowserSetup(facts(), timeout("installing"))!;
+    expect(installing.cause).toBe("service-worker-timeout");
+    expect(installing.certainty).toBe("confirmed");
+    expect(installing.evidence).toEqual(["The service worker was still installing when Kandelo stopped waiting."]);
+    expect(diagnoseBrowserSetup(facts(), timeout("not-controlling"))!.title).toBe("Kandelo's service worker did not take control of this page");
+    expect(diagnoseBrowserSetup(facts({ controllerScript: SCRIPT }), timeout("missing"))!.cause).toBe("unknown");
+    // A full store explains a slow install better than the timeout does.
+    expect(diagnoseBrowserSetup(facts({ writeProbe: { outcome: "quota-exceeded", bytes: STORAGE_PROBE_BYTES, error: "QuotaExceededError" } }), timeout("installing"))!.cause).toBe("storage-full");
   });
 
   it("leaves other setup failures to their own message", () => {

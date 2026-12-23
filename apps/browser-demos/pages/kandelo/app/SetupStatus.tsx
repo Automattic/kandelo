@@ -3,8 +3,8 @@ import { HelpDialog } from "./HelpDialog";
 import { StorageTroubleshooter } from "./StorageTroubleshooter";
 import {
   collectBrowserSetupFacts,
+  describeSetupFailure,
   diagnoseBrowserSetup,
-  errorChain,
   setupFailureStage,
   type BrowserSetupDiagnosis,
   type BrowserSetupFacts,
@@ -31,7 +31,7 @@ export function SetupStatus({ error, failure }: { error?: string; failure?: unkn
       serviceWorkerScopeUrl: location.scopeUrl,
     }).then(facts => {
       if (!current) return;
-      setChecked({ facts, diagnosis: diagnoseBrowserSetup(facts, { stage: setupFailureStage(failure), chain: errorChain(failure) }) });
+      setChecked({ facts, diagnosis: diagnoseBrowserSetup(facts, describeSetupFailure(failure)) });
     }, () => {});
     return () => { current = false; };
   }, [failure]);

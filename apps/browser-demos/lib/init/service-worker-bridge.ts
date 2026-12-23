@@ -10,6 +10,10 @@ import {
   deploymentScopeFromServiceWorkerUrl,
   normalizeDeploymentBase,
 } from "../../../../web-libs/kandelo-session/src/deployment-scope";
+import {
+  ServiceWorkerControlTimeoutError,
+  type PendingServiceWorker,
+} from "../../../../web-libs/kandelo-session/src/browser-setup-diagnosis";
 
 const SERVICE_WORKER_READY_TIMEOUT_MS = 10_000;
 
@@ -27,10 +31,19 @@ function waitForOwnedServiceWorker(
   return new Promise((resolve, reject) => {
     const cleanupCallbacks: Array<() => void> = [];
     let settled = false;
+    const pendingState = (): PendingServiceWorker => {
+      if (registration.installing) return "installing";
+      if (registration.waiting) return "waiting";
+      if (!registration.active) return "missing";
+      if (registration.active.state !== "activated") return "activating";
+      return "not-controlling";
+    };
     const timeout = window.setTimeout(() => {
-      finish(() => reject(new Error(
+      const pending = pendingState();
+      finish(() => reject(new ServiceWorkerControlTimeoutError(
         "Timed out waiting for service worker control by " +
-          `${expectedScriptUrl} at scope ${expectedScopeUrl}`,
+          `${expectedScriptUrl} at scope ${expectedScopeUrl} (worker ${pending})`,
+        pending,
       )));
     }, SERVICE_WORKER_READY_TIMEOUT_MS);
 
@@ -52,6 +65,7 @@ function waitForOwnedServiceWorker(
       });
     };
 
+    let claimRequested = false;
     const checkOwnership = () => {
       if (settled) return;
       observeWorker(registration.installing);
@@ -60,7 +74,13 @@ function waitForOwnedServiceWorker(
 
       const active = registration.active;
       if (!active) return;
+      const pending = registration.installing ?? registration.waiting;
+      const pendingLive = pending !== null && pending !== active && pending.state !== "redundant";
       if (active.scriptURL !== expectedScriptUrl) {
+        // register() has started replacing a worker with another script URL
+        // (an older deployment, or another app at this scope). Kandelo's
+        // worker skips waiting and claims the page, so wait for it.
+        if (pendingLive && pending?.scriptURL === expectedScriptUrl) return;
         finish(() => reject(new Error(
           `Returned registration active script ${active.scriptURL} does not match ` +
             `requested script ${expectedScriptUrl}`,
@@ -70,11 +90,16 @@ function waitForOwnedServiceWorker(
 
       // A previous controller can have the same URL but an older asset-cache
       // generation. Wait for the pending update and its activation/claim.
-      const pending = registration.installing ?? registration.waiting;
-      if ((pending && pending !== active && pending.state !== "redundant") ||
-          active.state !== "activated") return;
+      if (pendingLive || active.state !== "activated") return;
 
       const controller = navigator.serviceWorker.controller;
+      if (controller === null && !claimRequested) {
+        // A forced reload bypasses the worker, and an already active worker
+        // does not claim again by itself. Ask it to; controllerchange follows.
+        claimRequested = true;
+        active.postMessage({ type: "claim-clients" });
+        return;
+      }
       if (!controller || controller.scriptURL !== expectedScriptUrl ||
           controller.state !== "activated") return;
       finish(() => resolve(controller));

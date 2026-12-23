@@ -143,31 +143,6 @@ function UsageMeter({ facts }: { facts: BrowserSetupFacts }) {
   </div>;
 }
 
-function RemoveStaleRegistration({ facts }: { facts: BrowserSetupFacts }) {
-  const [state, setState] = React.useState<"idle" | "confirm" | "done" | string>("idle");
-  const stale = facts.registrations?.find(registration => registration.scope === facts.expectedScopeUrl
-    && registration.activeScript !== facts.expectedScriptUrl);
-  if (!stale) return null;
-  const remove = async () => {
-    try {
-      const registration = await navigator.serviceWorker.getRegistration(stale.scope);
-      if (!registration || registration.scope !== stale.scope) throw new Error("the registration is gone");
-      await registration.unregister();
-      setState("done");
-    } catch (cause) { setState(`The registration was not removed: ${String(cause)}`); }
-  };
-  if (state === "done") return <p role="status">The older service worker was removed. Choose <strong>Try again</strong>.</p>;
-  if (state === "confirm") {
-    return <p>Remove the service worker registered to <code>{stale.activeScript}</code>? Pages that rely on it at this address stop working offline until they register it again. No computers are deleted.{" "}
-      <button type="button" onClick={() => void remove()}>Remove it</button>{" "}
-      <button type="button" onClick={() => setState("idle")}>Cancel</button></p>;
-  }
-  return <>
-    <p><button type="button" onClick={() => setState("confirm")}>Remove the older service worker…</button></p>
-    {state !== "idle" && <p role="alert">{state}</p>}
-  </>;
-}
-
 export function StorageTroubleshooter({ problem, facts, rawError, onContinue, onFactsChanged }: {
   problem: StorageProblem;
   facts: BrowserSetupFacts;
@@ -220,7 +195,6 @@ export function StorageTroubleshooter({ problem, facts, rawError, onContinue, on
       <p>{siteSettingsSteps(grouping.engine, grouping.host)} Removing a site’s data there deletes every computer saved at that address.</p>
     </>}
 
-    {problem.actions.includes("remove-stale-registration") && <RemoveStaleRegistration facts={facts} />}
 
     {!storageCause && grouping.alternateUrl && problem.actions.includes("alternate-address") &&
       <p>For local development, open <a href={grouping.alternateUrl}>{grouping.alternateUrl}</a> instead.</p>}

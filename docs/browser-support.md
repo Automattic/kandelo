@@ -86,12 +86,23 @@ diagnosis never interprets that text. It gathers independent evidence
 | Script fetch failure | The page fetches the script itself: network error, non-2xx status or non-JavaScript type | Confirmed |
 | Site data blocked | Opening IndexedDB throws `SecurityError` | Confirmed |
 | Storage full | A 1 MiB incompressible IndexedDB write is refused with `QuotaExceededError` | Likely, when only the probe failed; confirmed when the failure itself was a quota error |
+| Storage not working (for example damaged site data) | The write probe fails with an error other than `SecurityError` or `QuotaExceededError`, such as `UnknownError` | Likely; the screens say Kandelo cannot repair it and that clearing site data removes every saved computer |
 | Origin private file system refused | `navigator.storage.getDirectory()` fails (WebKit's ephemeral storage, which Safari uses for private windows, does this) | Confirmed that it is refused; whether this is a private window is not claimed |
-| Stale registration | Another script is registered for Kandelo's scope | Likely |
-| Uncontrolled page | Kandelo's worker is active but does not control the page, as after a forced reload | Likely |
+| Cross-origin isolation still off | `window.crossOriginIsolated` is false after Kandelo's worker took control and the page reloaded; the page also reports whether it runs in a frame | Likely; a framed page is told to open in its own tab, otherwise the reason (extension, security software, browser setting) is not claimed |
+| Worker too slow to take control | Setup stopped waiting while Kandelo's worker was still installing, waiting or activating, or was active without controlling the page | Confirmed, with the state the worker was in |
 | Nearly full | This origin's reported usage is at least 90% of its reported quota | Likely |
 
-Anything else is reported as an unknown cause, with the checks that passed.
+Anything else is reported as an unknown cause, with every check's result.
+
+Two cases recover without a screen. When another script (an older
+deployment, or another app on the same address) is registered at Kandelo's
+scope, `register()` returns while that worker is still active and Kandelo's
+is installing; setup waits for Kandelo's worker to take over instead of
+failing. A forced reload (Shift+Reload) loads the page without any worker,
+and an already active worker does not claim pages again by itself, so setup
+asks it to (`claim-clients`). The first case was observed in Chromium 160,
+Firefox 162 and WebKit 27.2. The forced reload was observed in Chromium
+only; Playwright cannot force one in Firefox or WebKit.
 
 **Storage grouping differs by engine.** Firefox's quota manager groups
 origins by site: every port and scheme of an IP address such as `127.0.0.1`

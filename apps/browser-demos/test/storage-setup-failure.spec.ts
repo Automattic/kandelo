@@ -1,5 +1,7 @@
+import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
-import { resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { expect, test, type Page } from "../playwright-test";
 
 // What the setup screens show when the browser cannot install Kandelo's
@@ -7,7 +9,8 @@ import { expect, test, type Page } from "../playwright-test";
 // allows: Firefox through its quota-manager limit, Chromium through the
 // DevTools quota override. Playwright cannot lower WebKit's quota, so WebKit
 // covers its private (ephemeral) storage, which refuses the origin private
-// file system.
+// file system. The last tests cover the setup cases Kandelo recovers from by
+// itself, and a frame that keeps cross-origin isolation off.
 
 const storeUrl = "/@fs/" + resolve(import.meta.dirname, "../../../web-libs/kandelo-session/src/browser-computer-store.ts");
 const STORAGE_HEADING = /Storage for this site is (likely )?full/;
@@ -151,4 +154,83 @@ test("WebKit: private storage that refuses the origin private file system is nam
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("This window cannot store Kandelo computers");
   await expect(page.getByText(/navigator\.storage\.getDirectory\(\) failed: UnknownError/)).toBeVisible();
   await expect(page.getByText(/cannot tell whether this is a private window/)).toBeVisible();
+});
+
+async function serveOnce(html: string): Promise<{ url: string; close: () => Promise<void> }> {
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { "content-type": "text/html" });
+    response.end(html);
+  });
+  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
+  return {
+    url: `http://127.0.0.1:${(server.address() as { port: number }).port}/`,
+    close: () => new Promise(done => server.close(() => done())),
+  };
+}
+
+test("another worker script at Kandelo's scope is replaced, not reported", async ({ playwright, browserName, baseURL }, testInfo) => {
+  // WebKit backs the origin private file system only in a persistent context.
+  const use = testInfo.project.use as { channel?: string; launchOptions?: Record<string, unknown> };
+  const profile = await mkdtemp(join(tmpdir(), "kandelo-sw-replace-"));
+  const context = await playwright[browserName].launchPersistentContext(profile, { channel: use.channel, ...(use.launchOptions ?? {}) });
+  try {
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(new URL("/trap-signal-test.html", baseURL).href);
+    // An older deployment's script URL. register() returns while it is still
+    // the active worker and Kandelo's is installing.
+    await page.evaluate(async () => {
+      const registration = await navigator.serviceWorker.register("/service-worker.js?older-deployment=1", { scope: "/" });
+      const worker = registration.installing ?? registration.waiting ?? registration.active!;
+      if (worker.state !== "activated") {
+        await new Promise<void>(done => worker.addEventListener("statechange", () => { if (worker.state === "activated") done(); }));
+      }
+    });
+    await page.goto(new URL("/", baseURL).href);
+    const expected = new URL("/service-worker.js", baseURL).href;
+    await page.waitForFunction(script => navigator.serviceWorker.controller?.scriptURL === script, expected, { timeout: 60_000 });
+    await expect(page.locator(".xterm")).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByText("Kandelo could not start")).toHaveCount(0);
+  } finally {
+    await context.close();
+    await rm(profile, { recursive: true, force: true });
+  }
+});
+
+test("Chromium: a forced reload, which bypasses the worker, still starts Kandelo", async ({ page, context, browserName }) => {
+  test.skip(browserName !== "chromium", "Playwright can force a reload that bypasses the worker only through DevTools");
+  await context.addInitScript(() => {
+    if (window.top !== window) return;
+    const loads = JSON.parse(sessionStorage.getItem("controller-at-load") ?? "[]") as string[];
+    loads.push(navigator.serviceWorker.controller?.scriptURL ?? "none");
+    sessionStorage.setItem("controller-at-load", JSON.stringify(loads));
+  });
+  await page.goto("/");
+  await expect(page.locator(".xterm")).toBeVisible({ timeout: 60_000 });
+  const cdp = await context.newCDPSession(page);
+  const reloaded = page.waitForEvent("load");
+  await cdp.send("Page.reload", { ignoreCache: true });
+  await reloaded;
+  await expect(page.locator(".xterm")).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByText("Kandelo could not start")).toHaveCount(0);
+  const loads = await page.evaluate(() => JSON.parse(sessionStorage.getItem("controller-at-load")!) as string[]);
+  // The forced reload started without the worker; Kandelo then asked it to
+  // take control instead of waiting for control that never comes.
+  expect(loads.at(-1)).toBe("none");
+  expect(await page.evaluate(() => navigator.serviceWorker.controller?.scriptURL)).toMatch(/\/service-worker\.js$/);
+});
+
+test("a frame on another origin is named as the reason isolation stays off", async ({ page, browserName, baseURL }) => {
+  // Playwright's default WebKit context refuses the origin private file
+  // system first (see the WebKit test above).
+  test.skip(browserName === "webkit", "WebKit's ephemeral storage fails earlier");
+  const host = await serveOnce(`<!doctype html><title>Embedding page</title><iframe src="${new URL("/", baseURL).href}" style="width:1000px;height:800px"></iframe>`);
+  try {
+    await page.goto(host.url);
+    const frame = page.frameLocator("iframe");
+    await expect(frame.getByRole("heading", { level: 1 })).toHaveText("This browser did not turn on cross-origin isolation", { timeout: 60_000 });
+    await expect(frame.getByText("Open Kandelo in its own tab")).toBeVisible();
+    await expect(frame.getByText("The page runs inside a frame.")).toBeVisible();
+  } finally {
+    await host.close();
+  }
 });

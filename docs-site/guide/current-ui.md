@@ -25,8 +25,9 @@ Cross-Origin-Embedder-Policy: require-corp
 ```
 
 The static deployment uses a service worker to add the required isolation
-headers. Reload if an old worker is still active. Clearing site data also
-removes local computers; export important files before doing so.
+headers. If an older worker is still active, or a forced reload skipped the
+worker, Kandelo waits for its own worker to take over. Clearing site data
+also removes local computers; export important files before doing so.
 
 If Kandelo cannot install its service worker or store data, it shows what it
 checked and the likely cause before booting. When storage is full, it lists

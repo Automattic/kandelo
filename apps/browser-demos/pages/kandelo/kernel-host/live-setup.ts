@@ -148,7 +148,7 @@ import {
   deploymentScopeFromServiceWorkerUrl,
 } from "../../../../../web-libs/kandelo-session/src/deployment-scope";
 import { createCoiReloadSessionState } from "./coi-reload-session-state";
-import { ServiceWorkerSetupError } from "../../../../../web-libs/kandelo-session/src/browser-setup-diagnosis";
+import { CrossOriginIsolationError, ServiceWorkerSetupError } from "../../../../../web-libs/kandelo-session/src/browser-setup-diagnosis";
 import { DinitBootStatusTracker } from "./dinit-boot-status";
 import {
   countUsage,
@@ -879,7 +879,7 @@ async function createLiveHostWithLease(
           if (COI_RELOAD_SESSION_STATE.wasAttempted()) {
             recordIsolationReload("failed");
             COI_RELOAD_SESSION_STATE.clear();
-            throw new Error(
+            throw new CrossOriginIsolationError(
               "Kandelo could not enable cross-origin isolation after the service worker became active. " +
                 "Reload the page; if this persists, clear site data for this site and check whether a browser extension is blocking service workers or COOP/COEP headers.",
             );

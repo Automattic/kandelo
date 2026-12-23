@@ -62,6 +62,9 @@ export interface BrowserSetupFacts {
   pageUrl: string;
   engine: BrowserEngine;
   secureContext: boolean;
+  crossOriginIsolated: boolean;
+  /** The page runs inside another page's frame. */
+  framed: boolean;
   serviceWorkerApi: boolean;
   controllerScript: string | null;
   estimate: StorageEstimateFact | null;
@@ -84,18 +87,18 @@ export type BrowserSetupCause =
   | "service-worker-script"
   | "storage-blocked"
   | "storage-full"
+  | "storage-error"
   | "file-storage-unavailable"
+  | "isolation-unavailable"
+  | "service-worker-timeout"
   | "storage-nearly-full"
-  | "stale-registration"
-  | "uncontrolled-page"
   | "unknown";
 
 export type BrowserSetupAction =
   | "free-space"
   | "site-settings"
   | "alternate-address"
-  | "reload"
-  | "remove-stale-registration";
+  | "reload";
 
 export interface BrowserSetupDiagnosis {
   cause: BrowserSetupCause;
@@ -132,7 +135,47 @@ export class ServiceWorkerSetupError extends Error {
   }
 }
 
+/** Where Kandelo's own worker stood when setup stopped waiting for it. */
+export type PendingServiceWorker = "installing" | "waiting" | "activating" | "not-controlling" | "missing";
+
+/** Kandelo's service worker did not take control of the page in time. */
+export class ServiceWorkerControlTimeoutError extends Error {
+  readonly pending: PendingServiceWorker;
+  constructor(message: string, pending: PendingServiceWorker) {
+    super(message);
+    this.name = "ServiceWorkerControlTimeoutError";
+    this.pending = pending;
+  }
+}
+
+/** The page stayed without cross-origin isolation after Kandelo's worker
+ * took control and the page reloaded. */
+export class CrossOriginIsolationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "CrossOriginIsolationError";
+  }
+}
+
 export interface ErrorLink { name: string; message: string }
+
+export interface SetupFailure {
+  stage: SetupFailureStage;
+  chain: ErrorLink[];
+  /** Set when setup timed out waiting for Kandelo's worker. */
+  pendingWorker?: PendingServiceWorker | null;
+}
+
+/** Stage, error chain and timeout state of a setup failure. */
+export function describeSetupFailure(error: unknown): SetupFailure {
+  let pendingWorker: PendingServiceWorker | null = null;
+  let current: unknown = error;
+  for (let depth = 0; depth < 8 && current; depth++) {
+    if (current instanceof ServiceWorkerControlTimeoutError) { pendingWorker = current.pending; break; }
+    current = (current as { cause?: unknown }).cause;
+  }
+  return { stage: setupFailureStage(error), chain: errorChain(error), pendingWorker };
+}
 
 /** The error and its causes, outermost first, as name/message pairs. */
 export function errorChain(error: unknown): ErrorLink[] {
@@ -253,7 +296,7 @@ function quotaInChain(chain: ErrorLink[]): boolean {
  */
 export function diagnoseBrowserSetup(
   facts: BrowserSetupFacts,
-  failure: { stage: SetupFailureStage; chain: ErrorLink[] },
+  failure: SetupFailure,
 ): BrowserSetupDiagnosis | null {
   const grouping = storageGrouping(facts.pageUrl, facts.engine);
   const base = { grouping };
@@ -309,6 +352,13 @@ export function diagnoseBrowserSetup(
       evidence: lines,
       actions: ["free-space", "site-settings", ...(grouping.alternateUrl ? ["alternate-address" as const] : []), "reload"] };
   }
+  if (facts.writeProbe?.outcome === "failed") {
+    return { ...base, cause: "storage-error", certainty: "likely",
+      title: "This site's storage is not working",
+      explanation: "A small test write failed with an error that does not mean full or blocked storage. Damaged site data can do this, for example after a crash, or after a newer version of the browser used this profile. Kandelo cannot repair it. Clearing this site's data in the browser's settings removes the damaged data, and with it every computer saved at this address.",
+      evidence: evidence(probeLine),
+      actions: ["site-settings", ...(grouping.alternateUrl ? ["alternate-address" as const] : []), "reload"] };
+  }
   if (facts.fileSystem.outcome !== "ok") {
     return { ...base, cause: "file-storage-unavailable", certainty: "confirmed",
       title: "This window cannot store Kandelo computers",
@@ -318,25 +368,32 @@ export function diagnoseBrowserSetup(
         : `navigator.storage.getDirectory() failed: ${facts.fileSystem.error}.`],
       actions: ["reload"] };
   }
-  if (serviceWorkerStage && facts.registrations !== null && facts.expectedScopeUrl !== null) {
-    const stale = facts.registrations.find(registration => registration.scope === facts.expectedScopeUrl
-      && registration.activeScript !== null && registration.activeScript !== facts.expectedScriptUrl);
-    if (stale) {
-      return { ...base, cause: "stale-registration", certainty: "likely",
-        title: "An older service worker still controls this address",
-        explanation: "Another service worker script is registered for Kandelo's address. It can keep Kandelo's own worker from taking over.",
-        evidence: [`${stale.scope} is registered to ${stale.activeScript}, not ${facts.expectedScriptUrl}.`],
-        actions: ["remove-stale-registration", "reload"] };
-    }
-    const own = facts.registrations.find(registration => registration.scope === facts.expectedScopeUrl
-      && registration.activeScript === facts.expectedScriptUrl);
-    if (own && facts.controllerScript === null) {
-      return { ...base, cause: "uncontrolled-page", certainty: "likely",
-        title: "This page load skipped Kandelo's service worker",
-        explanation: "Kandelo's service worker is installed, but it does not control this page. A forced reload (Shift+Reload) loads the page without it. Reload the page normally.",
-        evidence: ["The service worker is active, but navigator.serviceWorker.controller is empty."],
-        actions: ["reload"] };
-    }
+  if (serviceWorkerStage && failure.chain.some(link => link.name === "CrossOriginIsolationError")) {
+    return { ...base, cause: "isolation-unavailable", certainty: "likely",
+      title: "This browser did not turn on cross-origin isolation",
+      explanation: facts.framed
+        ? "Kandelo needs cross-origin isolation to share memory between its workers. This page runs inside another page's frame, and a framed page is isolated only when the page around it is isolated and allows it. Open Kandelo in its own tab."
+        : "Kandelo needs cross-origin isolation to share memory between its workers. Kandelo sends the headers that turn it on, but the page is still not isolated after a reload. An extension, security software that changes web traffic, or a browser setting can prevent it. Kandelo cannot tell which one did.",
+      evidence: evidence(
+        "window.crossOriginIsolated is false after the reload Kandelo requested.",
+        facts.controllerScript ? `${facts.controllerScript} controls the page.` : null,
+        facts.framed ? "The page runs inside a frame." : null,
+      ),
+      actions: ["reload"] };
+  }
+  if (serviceWorkerStage && failure.pendingWorker && failure.pendingWorker !== "missing") {
+    const state = failure.pendingWorker;
+    const stillRunning = state !== "not-controlling";
+    const phase = state === "waiting" ? "waiting to replace the previous version" : state;
+    return { ...base, cause: "service-worker-timeout", certainty: "confirmed",
+      title: stillRunning ? "Kandelo's service worker took too long to start" : "Kandelo's service worker did not take control of this page",
+      explanation: stillRunning
+        ? `The browser was still ${phase} Kandelo's service worker when Kandelo stopped waiting. A slow disk or a busy computer can delay it. Try again.`
+        : "Kandelo's service worker is running, and Kandelo asked it to take control of this page, but it did not. Reload the page.",
+      evidence: [stillRunning
+        ? `The service worker was still ${phase} when Kandelo stopped waiting.`
+        : "The service worker was active, but navigator.serviceWorker.controller was still empty."],
+      actions: ["reload"] };
   }
   if (nearQuota(facts.estimate)) {
     return { ...base, cause: "storage-nearly-full", certainty: "likely",
@@ -348,7 +405,7 @@ export function diagnoseBrowserSetup(
   if (!serviceWorkerStage) return null;
   return { ...base, cause: "unknown", certainty: "unknown",
     title: "Kandelo could not set up its service worker",
-    explanation: "Kandelo's checks did not find the cause. The script loads, this site can store data, and no other service worker holds this address. The browser's own message is below.",
+    explanation: "Kandelo's checks, listed below, did not find the cause. The browser's own message is below them.",
     evidence: evidence(probeLine, ...usageEvidence(facts, grouping)),
     actions: ["reload", "site-settings"] };
 }
@@ -511,6 +568,8 @@ export async function collectBrowserSetupFacts(options: CollectSetupFactsOptions
     pageUrl: location.href,
     engine: detectBrowserEngine(navigator.userAgent),
     secureContext: window.isSecureContext,
+    crossOriginIsolated: window.crossOriginIsolated,
+    framed: window.self !== window.top,
     serviceWorkerApi,
     controllerScript: serviceWorkerApi ? navigator.serviceWorker.controller?.scriptURL ?? null : null,
     estimate,
@@ -530,6 +589,8 @@ export function formatBrowserSetupFacts(facts: BrowserSetupFacts): string {
     `page: ${facts.pageUrl}`,
     `engine: ${facts.engine}`,
     `secure context: ${facts.secureContext}`,
+    `cross-origin isolated: ${facts.crossOriginIsolated}`,
+    `framed: ${facts.framed}`,
     `service worker API: ${facts.serviceWorkerApi}`,
     `controller: ${facts.controllerScript ?? "none"}`,
     `storage estimate: ${facts.estimate ? `${facts.estimate.usage} of ${facts.estimate.quota} bytes` : "unavailable"}`,

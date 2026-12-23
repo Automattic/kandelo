@@ -6,6 +6,7 @@ import {
   initServiceWorkerBridge,
   UnconfirmedPersistentWebBridgeOwnership,
 } from "./service-worker-bridge";
+import { ServiceWorkerControlTimeoutError } from "../../../../web-libs/kandelo-session/src/browser-setup-diagnosis";
 
 type Listener = () => void;
 
@@ -270,6 +271,63 @@ test("rejects an active worker whose script is not the requested script", async 
     assert.equal(fixture.container.listenerCount(), 0);
     assert.equal(fixture.registration.listenerCount(), 0);
     assert.equal(clock.count(), 0);
+  });
+});
+
+test("waits for its own worker to replace an active worker with another script", async () => {
+  // An older deployment, or another app at this scope: register() returns
+  // while that worker is still active and the requested one is installing.
+  const fixture = readyFixture({
+    activeScriptUrl: "https://example.test/a/service-worker.js?old=1",
+    controllerScriptUrl: "https://example.test/a/service-worker.js?old=1",
+  });
+  const replacement = new FakeWorker("https://example.test/a/service-worker.js");
+  replacement.state = "installing";
+  fixture.registration.installing = replacement;
+  await withBrowserGlobals(fixture.pageUrl, fixture.container, async (clock) => {
+    const ready = ensureServiceWorkerReady("/a/service-worker.js");
+    await flushPromises();
+    fixture.registration.installing = null;
+    fixture.registration.active = replacement;
+    replacement.state = "activated";
+    replacement.emit("statechange");
+    fixture.container.controller = replacement;
+    fixture.container.emit("controllerchange");
+    assert.equal(await ready, replacement);
+    assert.equal(clock.count(), 0);
+  });
+});
+
+test("asks an active worker that does not control the page to claim it", async () => {
+  // A forced reload loads the page without the already active worker.
+  const fixture = readyFixture({ controllerScriptUrl: null });
+  const messages: unknown[] = [];
+  fixture.registration.active!.postMessageHandler = message => { messages.push(message); };
+  await withBrowserGlobals(fixture.pageUrl, fixture.container, async (clock) => {
+    const ready = ensureServiceWorkerReady("/a/service-worker.js");
+    await flushPromises();
+    assert.deepEqual(messages, [{ type: "claim-clients" }]);
+    fixture.container.emit("controllerchange");
+    assert.deepEqual(messages, [{ type: "claim-clients" }], "asks only once");
+    fixture.container.controller = fixture.registration.active;
+    fixture.container.emit("controllerchange");
+    assert.equal(await ready, fixture.registration.active);
+    assert.equal(clock.count(), 0);
+  });
+});
+
+test("reports where its worker stood when it stops waiting", async () => {
+  const fixture = readyFixture({ controllerScriptUrl: null });
+  const installing = new FakeWorker("https://example.test/a/service-worker.js");
+  installing.state = "installing";
+  fixture.registration.active = null;
+  fixture.registration.installing = installing;
+  await withBrowserGlobals(fixture.pageUrl, fixture.container, async (clock) => {
+    const ready = ensureServiceWorkerReady("/a/service-worker.js");
+    await flushPromises();
+    clock.fire();
+    await assert.rejects(ready, (error: unknown) =>
+      error instanceof ServiceWorkerControlTimeoutError && error.pending === "installing");
   });
 });
 

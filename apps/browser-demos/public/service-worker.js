@@ -975,6 +975,13 @@ if (typeof window !== "undefined") {
   // --- Configuration via postMessage ---
   self.addEventListener("message", function (event) {
     var msg = event.data;
+    // A forced reload (Shift+Reload) loads the page without this worker, and
+    // an already active worker never runs activate's claim again. The page
+    // asks for the claim so it does not wait for control that never comes.
+    if (msg && msg.type === "claim-clients") {
+      event.waitUntil(self.clients.claim());
+      return;
+    }
     if (msg && msg.type === "init-bridge") {
       var port = event.ports[0];
       var replyPort = event.ports[1];
