@@ -20,10 +20,6 @@ script_path = "packages/registry/cpython/build-cpython.sh"
 name = "cpython"
 wasm = "python.wasm"
 
-# The installer optimizes the link at -O2 before instrumenting it.
-[outputs.fork_optimization]
-pre = "O2"
-
 # Pure-Python standard library and license tree. Keeping this non-Wasm runtime
 # closure separate from the executable lets Formulae install a normal keg while
 # VFS builders consume the same immutable bytes through the resolver contract.

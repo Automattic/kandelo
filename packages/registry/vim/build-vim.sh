@@ -7,9 +7,10 @@ set -euo pipefail
 # Resolves ncurses via `cargo xtask build-deps resolve ncurses` — the
 # shared library cache (or builds it on miss). See
 # docs/package-management.md.
-# Applies fork instrumentation so fork+exec works (:!command, filters).
-# wasm-fork-instrument auto-discovers fork paths via call-graph
-# analysis — no onlylist is needed.
+# The shared installer applies fork instrumentation so fork+exec works
+# (:!command, filters). It instruments the link as wasm-ld wrote it, so do
+# not run wasm-opt here (docs/fork-instrumentation.md, "Optimization around
+# instrumentation").
 #
 # Output: bin/vim.wasm and runtime/ under the resolver work root (beside
 # this script when run standalone).
@@ -61,15 +62,6 @@ fi
 
 # ncurses is resolved via cargo xtask build-deps below — no
 # pre-flight check needed (the resolve step builds-on-miss if absent).
-
-# Check for wasm-opt (used for -O2 optimization after build).
-WASM_OPT="$(command -v wasm-opt 2>/dev/null || true)"
-if [ -z "$WASM_OPT" ]; then
-    echo "ERROR: wasm-opt not found. Install binaryen." >&2
-    exit 1
-fi
-
-FORK_INSTRUMENT="$REPO_ROOT/scripts/run-wasm-fork-instrument.sh"
 
 export WASM_POSIX_SYSROOT="$SYSROOT"
 
@@ -184,7 +176,8 @@ if [ ! -f src/auto/config.mk ]; then
     # cursor-motion entries like %p1/%p2.
     export ac_cv_func_tgetent=yes
 
-    # -gline-tables-only retained for symbolication / debug stack traces.
+    # -gline-tables-only keeps line tables in the raw link (src/vim) for
+    # symbolication. The installed vim.wasm carries none.
     # -I<ncurses>/include pulls in the top-level termcap.h and
     # curses.h symlinks the ncurses build emits.
     export CFLAGS="-O2 -gline-tables-only -I$NCURSES_PREFIX/include"
@@ -276,22 +269,6 @@ if [ ! -f "$SRC_DIR/src/vim" ]; then
 fi
 
 cp "$SRC_DIR/src/vim" "$BIN_DIR/vim.wasm"
-SIZE_BEFORE=$(wc -c < "$BIN_DIR/vim.wasm" | tr -d ' ')
-echo "==> Pre-instrumentation size: $(echo "$SIZE_BEFORE" | numfmt --to=iec 2>/dev/null || echo "${SIZE_BEFORE} bytes")"
-
-# --- Size optimization + fork instrumentation ---
-# Optimizing first produced a smaller instrumented Vim in the ABI 56
-# comparison (see docs/fork-instrumentation.md). The rewrite invalidates
-# the linked compiler facts, so explicitly plan from the resulting Wasm.
-echo "==> Optimizing vim.wasm with wasm-opt -O2..."
-"$WASM_OPT" -O2 "$BIN_DIR/vim.wasm" -o "$BIN_DIR/vim.wasm"
-
-echo "==> Applying fork instrumentation..."
-"$FORK_INSTRUMENT" "$BIN_DIR/vim.wasm" --no-facts -o "$BIN_DIR/vim.wasm.instr"
-mv "$BIN_DIR/vim.wasm.instr" "$BIN_DIR/vim.wasm"
-
-SIZE_AFTER=$(wc -c < "$BIN_DIR/vim.wasm" | tr -d ' ')
-echo "==> Final size: $(echo "$SIZE_AFTER" | numfmt --to=iec 2>/dev/null || echo "${SIZE_AFTER} bytes")"
 
 echo ""
 echo "==> vim built successfully!"

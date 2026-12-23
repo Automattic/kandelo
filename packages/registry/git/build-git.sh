@@ -110,15 +110,6 @@ if [ ! -f "$CURL_PREFIX/lib/libcurl.a" ] || [ ! -f "$CURL_PREFIX/include/curl/cu
 fi
 echo "==> libcurl at $CURL_PREFIX"
 
-# Check for wasm-opt (required for -O2 optimization after build).
-WASM_OPT="$(command -v wasm-opt 2>/dev/null || true)"
-if [ -z "$WASM_OPT" ]; then
-    echo "ERROR: wasm-opt not found. Install binaryen." >&2
-    exit 1
-fi
-
-FORK_INSTRUMENT="$REPO_ROOT/scripts/run-wasm-fork-instrument.sh"
-
 # --- Download Git source ---
 kandelo_package_stage_primary_source git "$SRC_DIR" "$KANDELO_PACKAGE_WORK_DIR"
 
@@ -137,9 +128,8 @@ STRIP = wasm32posix-strip
 prefix = /usr
 sysconfdir = /etc
 
-# Optimization + debug info for symbolication. -gline-tables-only emits
-# DWARF line tables without full debug info and is retained for general
-# debuggability.
+# -gline-tables-only keeps DWARF line tables in the raw links for
+# symbolication. The installed programs carry none.
 CFLAGS = -O2 -gline-tables-only
 
 # Disable optional features that need unavailable infrastructure
@@ -232,44 +222,19 @@ if [ ! -f "$SRC_DIR/git-remote-http" ]; then
 fi
 cp "$SRC_DIR/git-remote-http" "$BIN_DIR/git-remote-http.wasm"
 echo "==> Collected git-remote-http.wasm"
-SIZE_BEFORE=$(wc -c < "$BIN_DIR/git.wasm" | tr -d ' ')
-echo "==> Pre-instrument size: $(echo "$SIZE_BEFORE" | numfmt --to=iec 2>/dev/null || echo "${SIZE_BEFORE} bytes")"
 
 # --- Fork instrumentation ---
-# git.wasm reaches the instrumenter as wasm-ld wrote it. Its compiler facts
-# (the `kandelo.calltypes` section) describe that exact code, and they shrink
-# git's fork-path instrumentation to a few dozen functions; a wasm-opt pass
-# first would inline call sites across functions, and the instrumenter would
-# then ignore the facts (their code hash no longer matches). Nothing may
-# rewrite the module afterwards, because its fork resume map names exact code
-# offsets, so git.wasm gets no wasm-opt pass.
-echo "==> Applying fork instrumentation to git.wasm..."
-"$FORK_INSTRUMENT" "$BIN_DIR/git.wasm" -o "$BIN_DIR/git.wasm.instr"
-mv "$BIN_DIR/git.wasm.instr" "$BIN_DIR/git.wasm"
-
-SIZE_AFTER=$(wc -c < "$BIN_DIR/git.wasm" | tr -d ' ')
-echo "==> Post-instrument size: $(echo "$SIZE_AFTER" | numfmt --to=iec 2>/dev/null || echo "${SIZE_AFTER} bytes")"
-
-# git-remote-http keeps wasm-opt first: curl's SIGALRM longjmp keeps most
-# of it on the fork path even with facts, so the inlined, smaller call graph
-# instruments smaller (docs/plans/2026-10-02-fork-sinks.md, "jmp_buf identity
-# and curl").
-# Apply the same pipeline to git-remote-http — libcurl may call fork()
-# internally (e.g., for DNS resolution when pthreads are unavailable).
-# git-remote-http is always built post-Phase-7 (HTTP/HTTPS transport
-# is required, not optional).
-if [ -f "$BIN_DIR/git-remote-http.wasm" ]; then
-    echo "==> Optimizing + instrumenting git-remote-http.wasm..."
-    RH_SIZE_BEFORE=$(wc -c < "$BIN_DIR/git-remote-http.wasm" | tr -d ' ')
-    "$WASM_OPT" -g -O2 "$BIN_DIR/git-remote-http.wasm" -o "$BIN_DIR/git-remote-http.wasm"
-    "$FORK_INSTRUMENT" "$BIN_DIR/git-remote-http.wasm" -o "$BIN_DIR/git-remote-http.wasm.instr"
-    mv "$BIN_DIR/git-remote-http.wasm.instr" "$BIN_DIR/git-remote-http.wasm"
-    RH_SIZE_AFTER=$(wc -c < "$BIN_DIR/git-remote-http.wasm" | tr -d ' ')
-    echo "==> git-remote-http: $(echo "$RH_SIZE_BEFORE" | numfmt --to=iec 2>/dev/null || echo "${RH_SIZE_BEFORE}") -> $(echo "$RH_SIZE_AFTER" | numfmt --to=iec 2>/dev/null || echo "${RH_SIZE_AFTER}")"
-fi
+# Do not optimize or instrument here: the installer below takes both links as
+# wasm-ld wrote them. The compiler facts in them (the `kandelo.calltypes`
+# section) describe that exact code. They shrink git's fork-path
+# instrumentation to a few dozen functions; optimizing git first would make
+# them stale and the program 46% bigger. git-remote-http needs only a few
+# instrumented functions either way, so package.toml has the installer
+# optimize it first (docs/fork-instrumentation.md, "Optimization around
+# instrumentation").
 
 echo ""
-echo "==> git built successfully with fork support!"
+echo "==> git built successfully!"
 echo "Binary: $BIN_DIR/git.wasm"
 echo "HTTP transport: $BIN_DIR/git-remote-http.wasm"
 

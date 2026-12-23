@@ -313,10 +313,10 @@ if [ ! -f "$RAW_PYTHON" ]; then
     exit 1
 fi
 
-# Do not optimize or instrument here. The output's fork profile in
-# package.toml (`pre = "O2"`) has the shared installer below run
-# wasm-opt -O2 and then fork instrumentation on this link
-# (docs/package-management.md, "fork_optimization").
+# Do not optimize or instrument here. The shared installer below instruments
+# the link as wasm-ld wrote it. Running wasm-opt first made the interpreter
+# slower (docs/fork-instrumentation.md, "Optimization around
+# instrumentation").
 FINAL_PYTHON="$WORK_DIR/python.wasm"
 cp "$RAW_PYTHON" "$FINAL_PYTHON"
 chmod 0755 "$FINAL_PYTHON"

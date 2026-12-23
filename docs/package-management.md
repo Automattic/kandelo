@@ -992,7 +992,9 @@ post = "Oz"
 `pre` accepts `none` (the default), `O2` and `Oz`. `require_facts` defaults
 to false. Set it to true when the output must use compiler facts with at
 least one linked function binding. It is incompatible with
-pre-optimization.
+pre-optimization. Leave `pre` at `none` unless a measurement of the program
+favors it: optimizing first makes most programs slower
+([optimization around instrumentation](fork-instrumentation.md#optimization-around-instrumentation)).
 
 `resume` chooses how the output resumes its saved fork frames. `on-demand`
 (the default) emits capture code only and lets the host generate the
