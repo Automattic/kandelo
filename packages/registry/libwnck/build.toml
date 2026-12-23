@@ -1,0 +1,11 @@
+script_path = "packages/registry/libwnck/build-libwnck.sh"
+repo_url = "https://github.com/Automattic/kandelo.git"
+commit = "UNPUBLISHED"
+revision = 1
+
+inputs = [
+  "packages/registry/libwnck/build-libwnck.sh",
+  "packages/registry/libwnck/patches",
+  "scripts/upstream-package.sh",
+  "scripts/package-build-roots.sh",
+]

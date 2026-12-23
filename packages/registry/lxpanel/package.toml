@@ -1,0 +1,88 @@
+# The LXDE panel, with the plugins that show something Kandelo has. Left out:
+# battery, CPU frequency and temperature (no such hardware), Wi-Fi
+# (netstat), ALSA volume, application indicators, and the weather plugin,
+# whose service needs an API key.
+
+kind = "program"
+
+name = "lxpanel"
+version = "0.11.1"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+  "glib@2.84.4",
+  "gtk3@3.24.34",
+  "libfm@1.4.1",
+  "libwnck@43.3",
+  "keybinder@0.3.2",
+  "libmenu-cache@1.1.1",
+  "libxml2@2.13.8",
+  "libx11@1.8.14",
+]
+runtime_libraries = [
+  "libfm@1.4.1",
+]
+
+[[host_tools]]
+name = "patch"
+version_constraint = ">=2.7"
+probe = { args = ["--version"], version_regex = "patch (\\d+\\.\\d+(?:\\.\\d+)?)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+[source]
+url = "https://github.com/lxde/lxpanel/archive/refs/tags/0.11.1.tar.gz"
+sha256 = "24334dde6ed37d32bb021f902dbd54a1e6cdd01f35a778d80fcd3acd23a0e93b"
+provider = "archive"
+
+[license]
+spdx = "GPL-2.0-or-later"
+url = "https://github.com/lxde/lxpanel/blob/0.11.1/COPYING"
+
+[build]
+script_path = "packages/registry/lxpanel/build-lxpanel.sh"
+
+[[outputs]]
+name = "lxpanel"
+wasm = "lxpanel.wasm"
+fork_instrumentation = "auto"
+
+[[outputs]]
+name = "lxpanelctl"
+wasm = "lxpanelctl.wasm"
+fork_instrumentation = "auto"
+
+# An image installs it at /.
+[[outputs]]
+name = "lxpanel-data"
+wasm = "lxpanel-data.zip"
+fork_instrumentation = "disabled"
+
+[[runtime_files]]
+artifact = "plugins/cpu.so"
+guest_path = "/usr/lib/lxpanel/plugins/cpu.so"
+mode = 0o755
+
+[[runtime_files]]
+artifact = "plugins/deskno.so"
+guest_path = "/usr/lib/lxpanel/plugins/deskno.so"
+mode = 0o755
+
+[[runtime_files]]
+artifact = "plugins/kbled.so"
+guest_path = "/usr/lib/lxpanel/plugins/kbled.so"
+mode = 0o755
+
+[[runtime_files]]
+artifact = "plugins/monitors.so"
+guest_path = "/usr/lib/lxpanel/plugins/monitors.so"
+mode = 0o755
+
+[[runtime_files]]
+artifact = "plugins/netstatus.so"
+guest_path = "/usr/lib/lxpanel/plugins/netstatus.so"
+mode = 0o755
+
+[[runtime_files]]
+artifact = "plugins/xkb.so"
+guest_path = "/usr/lib/lxpanel/plugins/xkb.so"
+mode = 0o755

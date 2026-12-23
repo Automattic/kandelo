@@ -1,0 +1,41 @@
+# A small text editor: the GTK 3 version of Leafpad, LXDE's editor.
+
+kind = "program"
+
+name = "l3afpad"
+version = "0.8.18.1.11"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+  "glib@2.84.4",
+  "gtk3@3.24.34",
+]
+
+[[host_tools]]
+name = "patch"
+version_constraint = ">=2.7"
+probe = { args = ["--version"], version_regex = "patch (\\d+\\.\\d+(?:\\.\\d+)?)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+[source]
+url = "https://github.com/stevenhoneyman/l3afpad/archive/refs/tags/v0.8.18.1.11.tar.gz"
+sha256 = "86f374b2f950b7c60dda50aa80a5034b8e3c80ded5cd3284c2d5921b31652793"
+provider = "archive"
+
+[license]
+spdx = "GPL-2.0-or-later"
+url = "https://github.com/stevenhoneyman/l3afpad/blob/v0.8.18.1.11/COPYING"
+
+[build]
+script_path = "packages/registry/l3afpad/build-l3afpad.sh"
+
+[[outputs]]
+name = "l3afpad"
+wasm = "l3afpad.wasm"
+fork_instrumentation = "auto"
+
+# An image installs it at /.
+[[outputs]]
+name = "l3afpad-data"
+wasm = "l3afpad-data.zip"
+fork_instrumentation = "disabled"

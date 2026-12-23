@@ -1,0 +1,39 @@
+# Purpose: Show each process's CPU share when /proc/meminfo is missing.
+# Reason: The function that reads the memory figures also counts the
+#   processors, but only after it opened /proc/meminfo. Kandelo has no such
+#   file, so the count stays 0 and the shares are divided by 0.
+# Justification: The two figures do not depend on each other. lxtask would
+#   divide by 0 on any system without that file.
+# Exit condition: Drop when upstream counts the processors first, or when
+#   Kandelo provides /proc/meminfo.
+# @suggest-upstream
+--- a/src/xfce-taskmanager-linux.c
++++ b/src/xfce-taskmanager-linux.c
+@@ -259,6 +259,13 @@
+     gchar buffer[100];
+     int reach;
+     static int cpu_count;
++
++    if(!cpu_count)
++    {
++        /* cpu_count=get_nprocs(); */
++        cpu_count = sysconf(_SC_NPROCESSORS_ONLN);
++    }
++    sys_stat->cpu_count=cpu_count;
+ 
+     file = fopen ("/proc/meminfo", "r");
+     if(!file) return FALSE;
+@@ -283,13 +290,6 @@
+         if(reach==5) break;
+     }
+     fclose (file);
+-
+-    if(!cpu_count)
+-    {
+-        /* cpu_count=get_nprocs(); */
+-        cpu_count = sysconf(_SC_NPROCESSORS_ONLN);
+-    }
+-    sys_stat->cpu_count=cpu_count;
+     return TRUE;
+ }
+ 

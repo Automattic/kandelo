@@ -1,0 +1,27 @@
+# The layout and category names of the LXDE application menu.
+
+kind = "program"
+
+name = "lxmenu-data"
+version = "0.1.7"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = []
+
+[source]
+url = "https://github.com/lxde/lxmenu-data/archive/refs/tags/0.1.7.tar.gz"
+sha256 = "9f601c68f6e993451587dd422e352aa5478b7f584947587d38773f329b9b6ab4"
+provider = "archive"
+
+[license]
+spdx = "LGPL-2.1-or-later"
+url = "https://github.com/lxde/lxmenu-data/blob/0.1.7/COPYING"
+
+[build]
+script_path = "packages/registry/lxmenu-data/build-lxmenu-data.sh"
+
+# An image installs it at /.
+[[outputs]]
+name = "lxmenu-data"
+wasm = "lxmenu-data.zip"
+fork_instrumentation = "disabled"

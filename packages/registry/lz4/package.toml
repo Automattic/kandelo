@@ -1,0 +1,47 @@
+# LZ4 compression. VTE compresses its scrollback with it.
+
+kind = "library"
+
+name = "lz4"
+version = "1.10.0"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = []
+[[host_tools]]
+name = "meson"
+version_constraint = ">=1.4.0"
+install_hints = { darwin = "provided by flake.nix (pkgs.meson); enter scripts/dev-shell.sh", linux = "provided by flake.nix (pkgs.meson); enter scripts/dev-shell.sh" }
+
+[[host_tools]]
+name = "ninja"
+version_constraint = ">=1.8"
+install_hints = { darwin = "provided by flake.nix (pkgs.ninja); enter scripts/dev-shell.sh", linux = "provided by flake.nix (pkgs.ninja); enter scripts/dev-shell.sh" }
+
+[[host_tools]]
+name = "python3"
+version_constraint = ">=3.11"
+probe = { args = ["--version"], version_regex = "Python (\\d+\\.\\d+(?:\\.\\d+)?)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+[[host_tools]]
+name = "patch"
+version_constraint = ">=2.7"
+probe = { args = ["--version"], version_regex = "patch (\\d+\\.\\d+(?:\\.\\d+)?)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+[source]
+url = "https://github.com/lz4/lz4/releases/download/v1.10.0/lz4-1.10.0.tar.gz"
+sha256 = "537512904744b35e232912055ccf8ec66d768639ff3abe5788d90d792ec5f48b"
+provider = "archive"
+
+[license]
+spdx = "BSD-2-Clause"
+url = "https://github.com/lz4/lz4/blob/v1.10.0/lib/LICENSE"
+
+[build]
+script_path = "packages/registry/lz4/build-lz4.sh"
+
+[outputs]
+libs = ["lib/liblz4.a"]
+headers = ["include/lz4.h", "include/lz4hc.h", "include/lz4frame.h"]
+pkgconfig = ["lib/pkgconfig/liblz4.pc"]

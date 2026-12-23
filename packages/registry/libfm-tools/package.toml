@@ -1,0 +1,49 @@
+# The settings, data files and two dialogs that belong to libfm: the preferred
+# applications chooser and the shortcut editor.
+
+kind = "program"
+
+name = "libfm-tools"
+version = "1.4.1"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+  "libfm@1.4.1",
+]
+runtime_libraries = [
+  "libfm@1.4.1",
+]
+
+[[host_tools]]
+name = "patch"
+version_constraint = ">=2.7"
+probe = { args = ["--version"], version_regex = "patch (\\d+\\.\\d+(?:\\.\\d+)?)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+[source]
+url = "https://github.com/lxde/libfm/archive/refs/tags/1.4.1.tar.gz"
+sha256 = "1dff59162eb1ca5d1a6b945de4d0bdf2256a5264f54c9225b8599adce45dcb05"
+provider = "archive"
+
+[license]
+spdx = "GPL-2.0-or-later"
+url = "https://github.com/lxde/libfm/blob/1.4.1/COPYING"
+
+[build]
+script_path = "packages/registry/libfm-tools/build-libfm-tools.sh"
+
+[[outputs]]
+name = "libfm-pref-apps"
+wasm = "libfm-pref-apps.wasm"
+fork_instrumentation = "auto"
+
+[[outputs]]
+name = "lxshortcut"
+wasm = "lxshortcut.wasm"
+fork_instrumentation = "auto"
+
+# An image installs it at /.
+[[outputs]]
+name = "libfm-data"
+wasm = "libfm-data.zip"
+fork_instrumentation = "disabled"

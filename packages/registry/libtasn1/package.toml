@@ -1,0 +1,26 @@
+# ASN.1 structures, the encoding of certificates. gnutls reads them with it.
+
+kind = "library"
+
+name = "libtasn1"
+version = "4.21.0"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = []
+
+[source]
+url = "https://ftp.gnu.org/gnu/libtasn1/libtasn1-4.21.0.tar.gz"
+sha256 = "1d8a444a223cc5464240777346e125de51d8e6abf0b8bac742ac84609167dc87"
+provider = "archive"
+
+[license]
+spdx = "LGPL-2.1-or-later"
+url = "https://gitlab.com/gnutls/libtasn1/-/blob/v4.21.0/COPYING.LESSERv2"
+
+[build]
+script_path = "packages/registry/libtasn1/build-libtasn1.sh"
+
+[outputs]
+libs = ["lib/libtasn1.a"]
+headers = ["include/libtasn1.h"]
+pkgconfig = ["lib/pkgconfig/libtasn1.pc"]

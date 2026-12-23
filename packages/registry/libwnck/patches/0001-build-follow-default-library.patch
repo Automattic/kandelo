@@ -1,0 +1,20 @@
+# Purpose: Build a static libwnck when Meson's default_library option
+#   asks for one.
+# Reason: libwnck/meson.build calls shared_library() by name, so
+#   `meson setup -Ddefault_library=static` still links a shared library.
+#   Kandelo's programs are static: the SDK's cross file sets that option.
+# Justification: library() is Meson's own call for "the kind the builder
+#   chose". Its default is shared, so no other build changes.
+# Exit condition: Drop when upstream uses library().
+# @suggest-upstream
+--- a/libwnck/meson.build
++++ b/libwnck/meson.build
+@@ -123,7 +123,7 @@
+   sources: headers + [enum_types[1]],
+ )
+ 
+-libwnck_lib = shared_library(LIBNAME,
++libwnck_lib = library(LIBNAME,
+   dependencies: libwnck_dep,
+   sources: sources + a11y_sources + enum_types + resources,
+   version: '@0@.@1@.@2@'.format(LIBWNCK_SOVERSION, LIBWNCK_CURRENT, LIBWNCK_REVISION),

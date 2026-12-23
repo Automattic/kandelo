@@ -1,0 +1,12 @@
+script_path = "packages/registry/gpicview/build-gpicview.sh"
+repo_url = "https://github.com/Automattic/kandelo.git"
+commit = "UNPUBLISHED"
+revision = 1
+
+inputs = [
+  "packages/registry/gpicview/build-gpicview.sh",
+  "scripts/upstream-package.sh",
+  "scripts/package-build-roots.sh",
+  "scripts/upstream-program.sh",
+  "scripts/install-local-binary.sh",
+]

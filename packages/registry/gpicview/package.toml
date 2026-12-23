@@ -1,0 +1,37 @@
+# The LXDE image viewer.
+
+kind = "program"
+
+name = "gpicview"
+version = "0.3.1"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+  "glib@2.84.4",
+  "gtk3@3.24.34",
+  "libjpeg-turbo@3.2.1",
+  "libx11@1.8.14",
+]
+
+[source]
+url = "https://github.com/lxde/gpicview/archive/refs/tags/0.3.1.tar.gz"
+sha256 = "b65dd991368ed2b08645a50cb6d4831e21e3c0d0f7d72394d40105ddba754533"
+provider = "archive"
+
+[license]
+spdx = "GPL-2.0-or-later"
+url = "https://github.com/lxde/gpicview/blob/0.3.1/COPYING"
+
+[build]
+script_path = "packages/registry/gpicview/build-gpicview.sh"
+
+[[outputs]]
+name = "gpicview"
+wasm = "gpicview.wasm"
+fork_instrumentation = "auto"
+
+# An image installs it at /.
+[[outputs]]
+name = "gpicview-data"
+wasm = "gpicview-data.zip"
+fork_instrumentation = "disabled"

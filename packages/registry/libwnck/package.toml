@@ -1,0 +1,52 @@
+# Window list, pager and tasklist widgets for X11. lxpanel uses them.
+
+kind = "library"
+
+name = "libwnck"
+version = "43.3"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+  "gtk3@3.24.34",
+  "libx11@1.8.14",
+  "libxres@1.2.3",
+  "startup-notification@0.12",
+]
+[[host_tools]]
+name = "meson"
+version_constraint = ">=1.4.0"
+install_hints = { darwin = "provided by flake.nix (pkgs.meson); enter scripts/dev-shell.sh", linux = "provided by flake.nix (pkgs.meson); enter scripts/dev-shell.sh" }
+
+[[host_tools]]
+name = "ninja"
+version_constraint = ">=1.8"
+install_hints = { darwin = "provided by flake.nix (pkgs.ninja); enter scripts/dev-shell.sh", linux = "provided by flake.nix (pkgs.ninja); enter scripts/dev-shell.sh" }
+
+[[host_tools]]
+name = "python3"
+version_constraint = ">=3.11"
+probe = { args = ["--version"], version_regex = "Python (\\d+\\.\\d+(?:\\.\\d+)?)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+[[host_tools]]
+name = "patch"
+version_constraint = ">=2.7"
+probe = { args = ["--version"], version_regex = "patch (\\d+\\.\\d+(?:\\.\\d+)?)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+[source]
+url = "https://download.gnome.org/sources/libwnck/43/libwnck-43.3.tar.xz"
+sha256 = "6af8ac41a8f067ade1d3caaed254a83423b5f61ad3f7a460fcacbac2e192bdf7"
+provider = "archive"
+
+[license]
+spdx = "LGPL-2.0-or-later"
+url = "https://gitlab.gnome.org/GNOME/libwnck/-/blob/43.3/COPYING"
+
+[build]
+script_path = "packages/registry/libwnck/build-libwnck.sh"
+
+[outputs]
+libs = ["lib/libwnck-3.a"]
+headers = ["include/libwnck-3.0"]
+pkgconfig = ["lib/pkgconfig/libwnck-3.0.pc"]

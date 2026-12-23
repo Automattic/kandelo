@@ -1,0 +1,31 @@
+# TLS and the ciphers under it. vte encrypts the scrollback it writes to files
+# with it.
+
+kind = "library"
+
+name = "gnutls"
+version = "3.8.14"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+  "gmp@6.3.0",
+  "nettle@3.10.2",
+  "libtasn1@4.21.0",
+]
+
+[source]
+url = "https://www.gnupg.org/ftp/gcrypt/gnutls/v3.8/gnutls-3.8.14.tar.xz"
+sha256 = "7e2d258071f5db9620aa7ff34259331d004f7beafa3eb18560cfaf60acfbf02a"
+provider = "archive"
+
+[license]
+spdx = "LGPL-2.1-or-later"
+url = "https://gitlab.com/gnutls/gnutls/-/blob/3.8.14/COPYING.LESSERv2"
+
+[build]
+script_path = "packages/registry/gnutls/build-gnutls.sh"
+
+[outputs]
+libs = ["lib/libgnutls.a"]
+headers = ["include/gnutls"]
+pkgconfig = ["lib/pkgconfig/gnutls.pc"]

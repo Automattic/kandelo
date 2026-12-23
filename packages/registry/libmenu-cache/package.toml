@@ -1,0 +1,30 @@
+# Reads the freedesktop.org application menu, for lxpanel and libfm. The
+# menu-cache package has the daemon it talks to.
+
+kind = "library"
+
+name = "libmenu-cache"
+version = "1.1.1"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+  "glib@2.84.4",
+  "libfm-extra@1.4.1",
+]
+
+[source]
+url = "https://github.com/lxde/menu-cache/archive/refs/tags/1.1.1.tar.gz"
+sha256 = "e8af90467df271c3c8700c840ca470ca2915699c6f213c502a87d74608748f08"
+provider = "archive"
+
+[license]
+spdx = "LGPL-2.1-or-later"
+url = "https://github.com/lxde/menu-cache/blob/1.1.1/COPYING"
+
+[build]
+script_path = "packages/registry/libmenu-cache/build-libmenu-cache.sh"
+
+[outputs]
+libs = ["lib/libmenu-cache.a"]
+headers = ["include/menu-cache"]
+pkgconfig = ["lib/pkgconfig/libmenu-cache.pc"]

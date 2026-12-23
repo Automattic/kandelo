@@ -1,0 +1,19 @@
+script_path = "packages/registry/lxde-icon-theme/build-lxde-icon-theme.sh"
+repo_url = "https://github.com/Automattic/kandelo.git"
+commit = "UNPUBLISHED"
+revision = 1
+
+inputs = [
+  "packages/registry/lxde-icon-theme/build-lxde-icon-theme.sh",
+  "scripts/upstream-package.sh",
+  "scripts/package-build-roots.sh",
+  "scripts/upstream-program.sh",
+  "scripts/install-local-binary.sh",
+  # The icon index is written inside a Kandelo machine: the runner and the
+  # host runtime it boots are part of the output's identity
+  # (docs/package-management.md, "Building inside Kandelo").
+  "scripts/guest-build.sh",
+  "scripts/guest-build.ts",
+  "host/src",
+  "cargo:runtime-core",
+]

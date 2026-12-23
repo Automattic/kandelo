@@ -1,0 +1,34 @@
+# The LXDE session: startlxde, and the default panel, window manager and
+# desktop settings.
+
+kind = "program"
+
+name = "lxde-common"
+version = "0.99.4"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = []
+
+[[host_tools]]
+name = "patch"
+version_constraint = ">=2.7"
+probe = { args = ["--version"], version_regex = "patch (\\d+\\.\\d+(?:\\.\\d+)?)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+[source]
+url = "https://github.com/lxde/lxde-common/archive/refs/tags/0.99.4.tar.gz"
+sha256 = "5353378efdc295c9be25cf4a3b5783fde4039b8cebbe426cea9cafc2aee3a3c6"
+provider = "archive"
+
+[license]
+spdx = "GPL-2.0-or-later"
+url = "https://github.com/lxde/lxde-common/blob/0.99.4/COPYING"
+
+[build]
+script_path = "packages/registry/lxde-common/build-lxde-common.sh"
+
+# An image installs it at /.
+[[outputs]]
+name = "lxde-common"
+wasm = "lxde-common.zip"
+fork_instrumentation = "disabled"

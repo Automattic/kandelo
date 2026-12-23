@@ -1,0 +1,36 @@
+# Screen resolution settings.
+
+kind = "program"
+
+name = "lxrandr"
+version = "0.3.3"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+  "glib@2.84.4",
+  "gtk3@3.24.34",
+  "libx11@1.8.14",
+]
+
+[source]
+url = "https://github.com/lxde/lxrandr/archive/refs/tags/0.3.3.tar.gz"
+sha256 = "24d0abaee830b0b2973ba9d2e46b3c801445342f7d5d3297c021a8a4a471f512"
+provider = "archive"
+
+[license]
+spdx = "GPL-2.0-or-later"
+url = "https://github.com/lxde/lxrandr/blob/0.3.3/COPYING"
+
+[build]
+script_path = "packages/registry/lxrandr/build-lxrandr.sh"
+
+[[outputs]]
+name = "lxrandr"
+wasm = "lxrandr.wasm"
+fork_instrumentation = "auto"
+
+# An image installs it at /.
+[[outputs]]
+name = "lxrandr-data"
+wasm = "lxrandr-data.zip"
+fork_instrumentation = "disabled"

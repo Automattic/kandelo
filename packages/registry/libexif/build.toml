@@ -1,0 +1,10 @@
+script_path = "packages/registry/libexif/build-libexif.sh"
+repo_url = "https://github.com/Automattic/kandelo.git"
+commit = "UNPUBLISHED"
+revision = 1
+
+inputs = [
+  "packages/registry/libexif/build-libexif.sh",
+  "scripts/upstream-package.sh",
+  "scripts/package-build-roots.sh",
+]

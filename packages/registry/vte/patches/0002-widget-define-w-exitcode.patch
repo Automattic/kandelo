@@ -1,0 +1,21 @@
+# Purpose: Build VTE with a C library that has no W_EXITCODE.
+# Reason: widget.cc makes a wait status with W_EXITCODE. The BSDs, macOS and
+#   glibc define it in <sys/wait.h>, but POSIX does not have it and musl,
+#   Kandelo's C library, leaves it out.
+# Justification: The macro is defined only if the header did not. Its value is
+#   the one every system above uses, and musl's WIFSIGNALED reads it back.
+#   Alpine Linux, which also uses musl, carries the same change.
+# Exit condition: Drop when upstream stops relying on W_EXITCODE.
+# @suggest-upstream
+--- a/src/widget.cc
++++ b/src/widget.cc
+@@ -21,6 +21,9 @@
+ #include "widget.hh"
+ 
+ #include <sys/wait.h> // for W_EXITCODE
++#ifndef W_EXITCODE
++#define W_EXITCODE(ret, sig) ((ret) << 8 | (sig))
++#endif
+ 
+ #include <exception>
+ #include <new>

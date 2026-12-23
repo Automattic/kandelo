@@ -1,0 +1,18 @@
+# @suggest-upstream
+# Purpose: let Openbox find its own menu in an LXDE session.
+# Reason: the build installs menu.xml in $sysconfdir/xdg/openbox/LXDE, next to
+#   rc.xml, but rc.xml still names its older place, so Openbox starts with
+#   "Unable to find a valid menu file" on every system.
+# Justification: an upstream defect. The patch names the installed file.
+# Exit: drop it when a release names the right place.
+--- a/openbox/rc.xml.in
++++ b/openbox/rc.xml.in
+@@ -662,7 +662,7 @@
+        just don't make menu ids clash or, well, it'll be kind of pointless -->
+ 
+   <!-- default menu file (or custom one in $HOME/.config/openbox/) -->
+-  <file>@prefix@/share/lxde/openbox/menu.xml</file>
++  <file>@sysconfdir@/xdg/openbox/LXDE/menu.xml</file>
+   <hideDelay>200</hideDelay>
+   <!-- if a press-release lasts longer than this setting (in milliseconds), the
+        menu is hidden again -->

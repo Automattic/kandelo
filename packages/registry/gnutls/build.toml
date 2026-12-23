@@ -1,0 +1,10 @@
+script_path = "packages/registry/gnutls/build-gnutls.sh"
+repo_url = "https://github.com/Automattic/kandelo.git"
+commit = "UNPUBLISHED"
+revision = 1
+
+inputs = [
+  "packages/registry/gnutls/build-gnutls.sh",
+  "scripts/upstream-package.sh",
+  "scripts/package-build-roots.sh",
+]

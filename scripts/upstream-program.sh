@@ -26,13 +26,23 @@ kandelo_upstream_xtask() {
 }
 
 # Moves programs out of the stage into declared outputs. The installer applies
-# each output's fork policy.
+# each output's fork policy, which takes minutes of one CPU for a GTK program,
+# so programs are installed at the same time, up to the job limit.
 kandelo_upstream_programs() {
-    local name
+    local name pid pids=() failed=0
     for name in "$@"; do
-        mv "$PKG_STAGE/usr/bin/$name" "$KANDELO_PACKAGE_WORK_DIR/$name.wasm"
-        install_local_binary "$PKG_NAME" "$KANDELO_PACKAGE_WORK_DIR/$name.wasm" "$name.wasm"
+        if [ "${#pids[@]}" -ge "$PKG_JOBS" ]; then
+            wait "${pids[0]}" || failed=1
+            pids=("${pids[@]:1}")
+        fi
+        mv "$PKG_STAGE/usr/bin/$name" "$KANDELO_PACKAGE_WORK_DIR/$name.wasm" || return 1
+        install_local_binary "$PKG_NAME" "$KANDELO_PACKAGE_WORK_DIR/$name.wasm" "$name.wasm" &
+        pids+=("$!")
     done
+    for pid in "${pids[@]}"; do
+        wait "$pid" || failed=1
+    done
+    return "$failed"
 }
 
 # Builds the plugin that DIR/Makefile calls NAME.la as the side module OUT.
@@ -63,13 +73,18 @@ kandelo_upstream_libtool_module() {
 # $WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS. Pass the flags to make, not to
 # configure, whose test programs do not have the symbols.
 kandelo_upstream_module_exports() {
-    local file
+    local file lists=()
     for file in "$@"; do
         case "$file" in
-            *.so) kandelo_upstream_xtask side-module-imports "$file" ;;
-            *) cat "$file" ;;
+            *.so)
+                lists+=("$KANDELO_PACKAGE_WORK_DIR/$(basename "$file" .so)-imports.txt")
+                kandelo_upstream_xtask side-module-imports "$file" \
+                    -o "${lists[${#lists[@]}-1]}" >&2 || return 1
+                ;;
+            *) lists+=("$file") ;;
         esac
-    done | sort -u | sed 's/.*/-Wl,-u,& -Wl,--export=&/' | paste -sd ' ' -
+    done
+    sort -u "${lists[@]}" | sed 's/.*/-Wl,-u,& -Wl,--export=&/' | paste -sd ' ' -
 }
 
 # Packs what is left in the stage. Development files are not part of a

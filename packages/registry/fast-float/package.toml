@@ -1,0 +1,24 @@
+# Number parsing, as C++ headers. VTE reads control sequences with it.
+
+kind = "library"
+
+name = "fast-float"
+version = "8.1.0"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = []
+
+[source]
+url = "https://github.com/fastfloat/fast_float/archive/refs/tags/v8.1.0.tar.gz"
+sha256 = "4bfabb5979716995090ce68dce83f88f99629bc17ae280eae79311c5340143e1"
+provider = "archive"
+
+[license]
+spdx = "Apache-2.0 OR MIT OR BSL-1.0"
+url = "https://github.com/fastfloat/fast_float/blob/v8.1.0/LICENSE-MIT"
+
+[build]
+script_path = "packages/registry/fast-float/build-fast-float.sh"
+
+[outputs]
+headers = ["include/fast_float"]
