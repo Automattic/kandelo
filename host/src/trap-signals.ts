@@ -111,6 +111,7 @@ const TRAP_PATTERNS: TrapPattern[] = [
       /RuntimeError:[^\n]*\bindex out of bounds\b/i,
       /table index (?:is )?out of bounds/i,
       /table index (?:is )?outside/i,
+      /out of bounds table access/i,
       /out of bounds call_indirect/i,
       /indirect call.*out of bounds/i,
     ],

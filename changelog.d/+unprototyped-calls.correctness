@@ -1,0 +1,11 @@
+**Older C programs that pass a callback more arguments than it takes now
+run.** A C function pointer declared with empty parentheses, such as
+`int (*handler)()`, doesn't say what the function takes, and programs often
+pass one extra argument to every callback. macOS, Linux and the BSDs ignore
+the extra argument, while on Kandelo the program was killed with SIGILL. The
+SDK now drops it. In Bash, `read -t` returns when its timeout expires, and
+`source file args` and `fc -e` keep running. Calls through a pointer type
+that states its parameters still need the right function.
+[SDK workarounds](https://github.com/Automattic/kandelo/blob/main/docs/sdk-workarounds.md)
+now lists this and everything else the SDK does to make software from other
+systems work.

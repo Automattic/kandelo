@@ -6,8 +6,9 @@
 //!
 //! Each prints the shell `export` statements its caller evaluates. PATCHES
 //! holds package-local `<crate>-<version>.patch` files; the SDK's crate ports
-//! in REPO/sdk/rust/crate-patches apply to every package too. Progress goes
-//! to stderr.
+//! in REPO/sdk/rust/crate-patches apply to every package too
+//! ([SDK-WORKAROUND: psm-stack-switch], docs/sdk-workarounds.md). Progress
+//! goes to stderr.
 
 use crate::sdk_crates::toml_string;
 use crate::sysroot::{copy_tree, remove};

@@ -229,8 +229,7 @@ done
 # objects carry the `kandelo.calltypes` facts fork instrumentation reads,
 # like every object the SDK compiles (docs/sdk-guide.md, "Compiler facts for
 # fork instrumentation"). This recipe drives clang directly, so ask the SDK
-# for the plugin built for this exact compiler and pass the SDK's flags. The
-# plugin leaves the code unchanged.
+# for the plugin built for this exact compiler and pass the SDK's flags.
 CALLTYPES_PLUGIN="$(bash "$REPO_ROOT/scripts/calltypes-plugin.sh" "$LLVM_CLANG")"
 CALLTYPES_FLAGS="-Xclang -fsanitize=cfi-icall -Xclang -fsanitize-trap=cfi-icall -Xclang -flto-unit -Xclang -fwhole-program-vtables -Xclang -load -Xclang $CALLTYPES_PLUGIN -Xclang -add-plugin -Xclang kandelo-fncasts -fpass-plugin=$CALLTYPES_PLUGIN"
 

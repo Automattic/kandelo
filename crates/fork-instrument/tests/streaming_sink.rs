@@ -329,6 +329,36 @@ fn unsupported_gc_is_explicit_and_never_proves_a_sink() {
     assert!(result.unsupported);
 }
 
+/// The SDK emits this before a call through an unprototyped pointer.
+#[test]
+fn function_type_tests_are_supported_with_an_unknown_result() {
+    let input = wat::parse_str(
+        r#"(module (type $t (func)) (table 1 funcref)
+          (func (param i32) (result i32)
+            local.get 0 table.get 0 ref.test (ref $t))
+          (func (param i32) (result i32)
+            local.get 0 table.get 0 ref.test (ref null $t)))"#,
+    )
+    .unwrap();
+    let scan = scan(&input).unwrap();
+    for function in 0..2 {
+        let body = scan
+            .body_provider(Default::default())
+            .load(function)
+            .unwrap();
+        let result = evaluate(
+            &scan,
+            &body,
+            &mut Env,
+            Default::default(),
+            Default::default(),
+        )
+        .unwrap();
+        assert!(!result.unsupported);
+        assert_eq!(result.returned, Some(Value::Unknown));
+    }
+}
+
 fn table_matrix(functions: usize, tables: usize) -> Vec<u8> {
     let mut text = String::from("(module ");
     for f in 0..functions {

@@ -1248,6 +1248,8 @@ fn ignores_frame_address(op: &Operator<'_>) -> bool {
             | TableSet { .. }
             | RefIsNull
             | RefAsNonNull
+            | RefTestNonNull { .. }
+            | RefTestNullable { .. }
             | V128Load8Lane { .. }
             | V128Load16Lane { .. }
             | V128Load32Lane { .. }
@@ -1260,6 +1262,15 @@ fn ignores_frame_address(op: &Operator<'_>) -> bool {
 }
 
 fn supported_scalar(op: &Operator<'_>) -> bool {
+    // WHY only these two GC operators: ref.test turns a reference into an
+    // unknown i32 and has no other effect. The SDK emits it before a call
+    // through an unprototyped function pointer (docs/sdk-workarounds.md).
+    if matches!(
+        op,
+        Operator::RefTestNonNull { .. } | Operator::RefTestNullable { .. }
+    ) {
+        return true;
+    }
     macro_rules! proposals {
         ($(@$proposal:ident $op:ident $({ $($arg:ident: $ty:ty),* })? => $visit:ident ($($ann:tt)*))*) => {
             match op {

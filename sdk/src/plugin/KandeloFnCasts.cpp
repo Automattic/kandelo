@@ -97,6 +97,14 @@ bool &kandeloOtherSanitizers() {
   return b;
 }
 
+// Type ids of the unprototyped function types this unit calls through a
+// pointer. C mangles `int ()` differently from `int (void)`, so clang's CFI
+// type id on a call says which it is (UnprototypedCallPass).
+std::set<std::string> &kandeloUnprototypedCalls() {
+  static std::set<std::string> s;
+  return s;
+}
+
 // Shared with the LLVM pass, which receives Clang's printed IR names after
 // their source locations have been rendered. Keep only the active unit's maps.
 LangOptions &kandeloRecordPathOptions() {
@@ -326,6 +334,9 @@ public:
       if (const auto *D = dyn_cast<DeclRefExpr>(C->IgnoreParenImpCasts())) InCallee.insert(D);
     // Arguments of calls that never move a function between types.
     const FunctionDecl *FD = E->getDirectCallee();
+    if (!FD)
+      if (const FunctionType *T = fnType(E->getCallee()->getType()); T && isa<FunctionNoProtoType>(T))
+        kandeloUnprototypedCalls().insert(mangleType(QualType(T, 0)));
     if (!FD || !FD->getIdentifier()) return true;
     llvm::StringRef n = FD->getName();
     static const std::set<std::string> kNoMove = {
@@ -966,7 +977,7 @@ private:
 // The warning belongs to clang's -Wcast-function-type-mismatch group, so
 // `-Wno-cast-function-type-mismatch` and `-Werror=...` control it as usual.
 struct WasmCastDiags {
-  unsigned NamedFn, Converted, PassedFn, CastHere;
+  unsigned NamedFn, Converted, PassedFn, CastHere, Variadic;
 
   // Registers the warnings, then applies the command line's warning options
   // again. WHY: clang applies -W options when it creates the diagnostics
@@ -988,6 +999,8 @@ struct WasmCastDiags {
         id("calling %0 through %2 traps on WebAssembly: %1 calls this parameter as %2, but %0 has signature %3 and "
            "the call uses %4"),
         Diags.getCustomDiagID(DiagnosticsEngine::Note, "the parameter is called as %0 here"),
+        id("calling variadic function %1 through %0 passes the wrong arguments on WebAssembly: the call does not "
+           "know that %1 takes its variable arguments through a pointer"),
     };
     ProcessWarningOptions(Diags, CI.getDiagnosticOpts(), CI.getVirtualFileSystem(), /*ReportDiags=*/false);
     return D;
@@ -998,11 +1011,20 @@ class WasmSignatureCasts : public RecursiveASTVisitor<WasmSignatureCasts> {
 public:
   WasmSignatureCasts(const CompilerInstance &CI, ASTContext &C, const WasmCastDiags &IDs)
       : Ctx(C), Diags(C.getDiagnostics()), Gen(CreateLLVMCodeGen(CI, "kandelo-wasm-signatures", LLVM)),
-        NamedFn(IDs.NamedFn), Converted(IDs.Converted), PassedFn(IDs.PassedFn), CastHere(IDs.CastHere) {
+        NamedFn(IDs.NamedFn), Converted(IDs.Converted), PassedFn(IDs.PassedFn), CastHere(IDs.CastHere),
+        Variadic(IDs.Variadic) {
     Gen->Initialize(C);
   }
 
   bool VisitExplicitCastExpr(ExplicitCastExpr *E) {
+    // An unprototyped call passes every argument directly, and printf's Wasm
+    // type, (i32, i32) -> i32, is also that of a function with two such
+    // parameters. The call therefore cannot tell at run time either
+    // (UnprototypedCallPass). Clang rejects this conversion without a cast.
+    if (const auto *P = E->getType().getCanonicalType()->getAs<PointerType>();
+        P && isa<FunctionNoProtoType>(P->getPointeeType().getCanonicalType()))
+      if (const FunctionDecl *FD = designated(E->getSubExpr()); FD && FD->isVariadic())
+        Diags.Report(E->getBeginLoc(), Variadic) << E->getType() << FD;
     const FunctionProtoType *To = callable(E->getType());
     if (!To || isGeneric(To)) return true;
     std::optional<std::string> Call = signature(To);
@@ -1069,7 +1091,7 @@ private:
   DiagnosticsEngine &Diags;
   llvm::LLVMContext LLVM;
   std::unique_ptr<CodeGenerator> Gen;
-  unsigned NamedFn, Converted, PassedFn, CastHere;
+  unsigned NamedFn, Converted, PassedFn, CastHere, Variadic;
   std::map<const ParmVarDecl *, std::vector<const ExplicitCastExpr *>> ParamCasts;
   std::map<std::pair<const FunctionDecl *, unsigned>, std::vector<std::pair<const Expr *, const FunctionDecl *>>>
       Passed;
@@ -1192,6 +1214,7 @@ public:
     // runs cc1 in-process per file): start from nothing, so a unit whose
     // code generation never ran (-fsyntax-only, an error) leaks nothing.
     kandeloAstFacts().clear();
+    kandeloUnprototypedCalls().clear();
     kandeloModuleId() = remappedMainFile(CI, C.getSourceManager());
     kandeloRecordPathOptions().MacroPrefixMap = C.getLangOpts().MacroPrefixMap;
     kandeloOtherSanitizers() = static_cast<bool>(CI.getLangOpts().Sanitize.Mask & ~SanitizerKind::CFIICall);

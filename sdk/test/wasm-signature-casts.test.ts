@@ -80,6 +80,18 @@ it('stays quiet about casts that keep the Wasm signature or store a function gen
   expect(await warnings('keeps', KEEPS)).toEqual([]);
 }, 120_000);
 
+it('warns when a variadic function is called without a prototype', async () => {
+  const found = await warnings('variadic', `
+int printf(const char *, ...);
+int plain(int);
+typedef int Function();
+Function *variadic = (Function *)printf;
+Function *fixed = (Function *)plain;
+`, ['-std=gnu17']);
+  expect(found.map(line => Number(line.match(/variadic\.c:(\d+):/)?.[1]))).toEqual([5]);
+  expect(found[0]).toContain("calling variadic function 'printf'");
+}, 120_000);
+
 it('is controlled by -Wcast-function-type-mismatch and stays a warning under -Werror', async () => {
   expect(await warnings('quiet', TRAPS, ['-Wno-cast-function-type-mismatch'])).toEqual([]);
   expect(await warnings('werror', TRAPS, ['-Werror'])).toHaveLength(5);

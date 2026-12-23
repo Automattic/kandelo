@@ -1,5 +1,6 @@
 /*
  * Opt-in mprotect(): sysroot/lib/libkandelo-mprotect.a
+ * [SDK-WORKAROUND: mprotect-stand-in] (docs/sdk-workarounds.md)
  *
  * WebAssembly linear memory has no page protection: every byte below the
  * memory's size is readable and writable, and data memory is never
