@@ -7,17 +7,20 @@ import { noteProcessMemoryInstance } from './wasm-instance-retention';
  * No helper owns pages, group identity, budgets or retirement policy. */
 interface SDKMemoryAccess {
   version(): number;
+  live(root: number, replica: number, serial: bigint, generation: bigint): number;
   length(root: number, maximum: number): bigint;
   check(root: number, maximum: number, address: bigint, length: bigint, rights: number): number;
   span(root: number, maximum: number, address: bigint, length: bigint, rights: number): bigint;
+  load(root: number, maximum: number, address: number, rights: number): bigint;
   store(address: number, value: number): void;
   notify(address: number, count: number, nonblocking: number): bigint;
   wait_fork_replay(replica: number): number;
 }
+export type MemoryGroupAccess = Pick<SDKMemoryAccess, 'live' | 'length' | 'check' | 'span' | 'load'>;
 interface Publication { readonly publish: () => void; failed: boolean; error?: unknown }
 interface PreparedAccess {
   readonly native: SDKMemoryAccess;
-  readonly translation: Pick<SDKMemoryAccess, 'length' | 'check' | 'span'>;
+  readonly translation: MemoryGroupAccess;
   publish(address: number, count: number, publish: () => void): number;
 }
 let accessModule: WebAssembly.Module | undefined;
@@ -36,9 +39,9 @@ function prepared(memory: WebAssembly.Memory): PreparedAccess {
   // helper imports the group memory like any other instance on it.
   noteProcessMemoryInstance(instance, () => accesses.delete(memory));
   const native = instance.exports as unknown as SDKMemoryAccess;
-  if (['version', 'length', 'check', 'span', 'store', 'notify', 'wait_fork_replay'].some(name => typeof instance.exports[name] !== 'function')
+  if (['version', 'live', 'length', 'check', 'span', 'load', 'store', 'notify', 'wait_fork_replay'].some(name => typeof instance.exports[name] !== 'function')
       || native.version() !== G.MEMORY_GROUP_HOST_ACCESS_VERSION) throw new MemoryGroupProtocolFault('Incompatible SDK memory access helper');
-  const owner: PreparedAccess = { native, translation: { length: native.length, check: native.check, span: native.span }, publish: (address, count, publish) => {
+  const owner: PreparedAccess = { native, translation: { live: native.live, length: native.length, check: native.check, span: native.span, load: native.load }, publish: (address, count, publish) => {
     if (publication) throw new MemoryGroupProtocolFault('Reentrant group publication');
     const current: Publication = { publish, failed: false };
     publication = current;
@@ -59,7 +62,7 @@ function prepared(memory: WebAssembly.Memory): PreparedAccess {
   accesses.set(memory, owner);
   return owner;
 }
-export function memoryGroupAccess(memory: WebAssembly.Memory): Pick<SDKMemoryAccess, 'length' | 'check' | 'span'> { return prepared(memory).translation; }
+export function memoryGroupAccess(memory: WebAssembly.Memory): MemoryGroupAccess { return prepared(memory).translation; }
 /** Bind before entering any process-shared critical section. */
 export function prepareMemoryGroupQueueUnlock(memory: WebAssembly.Memory): void { prepared(memory); }
 export function prepareMemoryGroupPhysicalStore(memory: WebAssembly.Memory): (address: number, value: number) => void {

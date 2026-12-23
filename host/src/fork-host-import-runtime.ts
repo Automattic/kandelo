@@ -465,6 +465,8 @@ export class ForkHostImportWorkerRuntime {
       // WHY: as for the transit functions above. The syscall submit module
       // (host/src/syscall-submit.ts) is Wasm that runs no host code, and it
       // carries every syscall: a wrapper would put JavaScript on that path.
+      // A grouped program's reaches host code only for the channel, behind
+      // the grouped import guard.
       return localImplementation;
     }
     if (signatureRequiresDirectWasmBoundary(imported.signature)) {

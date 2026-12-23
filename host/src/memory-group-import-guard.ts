@@ -1,5 +1,6 @@
 import { MemoryGroupProtocolFault } from './memory-group-protocol';
 import type { TrapImportFailure } from './process-import-failure';
+import { isSyscallSubmitModuleExport } from './syscall-submit';
 import { trapProcessWorker } from './fork-worker-import-exceptions';
 
 interface GuardedCall { target?: Function }
@@ -34,6 +35,10 @@ export class MemoryGroupImportGuard {
     this.checkpoint();
   }
   private wrapFunction(target: Function): Function {
+    // The grouped submit module polls the same checkpoint itself, in Wasm
+    // (host/src/direct/groupsubmit.wat); a wrapper would put JavaScript back
+    // on every in-thread syscall.
+    if (isSyscallSubmitModuleExport(target)) return target;
     const existing = this.wrappers.get(target);
     if (existing) return existing;
     const call: GuardedCall = { target }, owner = this;

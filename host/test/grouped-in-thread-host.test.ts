@@ -1,0 +1,71 @@
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
+import { ABI_SYSCALLS } from "../src/generated/abi";
+import { NodeKernelHost } from "../src/node-kernel-host";
+import { compileSdkFixture } from "./support/compile-sdk-fixture";
+import { TEST_MEMORY_GROUPS, memoryGroupOfPages } from "./support/memory-group";
+
+// grouped-sdk-execution.test.ts runs grouped programs on a fixture that
+// creates their Workers itself. These run through NodeKernelHost, whose
+// Worker supervisor owns the Workers, as applications do.
+interface GroupedRun {
+  status: number;
+  stdout: string;
+  stderr: string;
+  served(nr: number): number;
+  fellBack(nr: number): number;
+}
+
+async function runGrouped(source: string, directSyscalls: boolean): Promise<GroupedRun> {
+  const fixture = compileSdkFixture(new URL(`./fixtures/${source}`, import.meta.url), ["-pthread"], { forkInstrument: true });
+  let host: NodeKernelHost | undefined;
+  try {
+    const path = `${fixture.programPath}.grouped.wasm`;
+    execFileSync(fileURLToPath(new URL("../../sdk/bin/wasm32posix-shared-memory", import.meta.url)),
+      [fixture.programPath, "-o", path], { stdio: "pipe" });
+    const image = KandeloImageFs.create();
+    image.mkdir("/tmp", 0o1777);
+    const rootfsImage = await image.saveImage();
+    image.reset();
+    let stdout = "", stderr = "";
+    host = new NodeKernelHost({
+      rootfsImage, maxPages: 2048, kernelMaxPages: 1024, memoryGroups: TEST_MEMORY_GROUPS, directSyscalls,
+      onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
+      onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
+    });
+    await host.init();
+    const status = await host.spawn(Uint8Array.from(readFileSync(path)).buffer, [source], {
+      memoryGroup: memoryGroupOfPages(2048, { maximumProcesses: 4, maximumTasks: 8 }),
+      stdin: new Uint8Array(),
+    });
+    const counts = await host.getDirectSyscallCounts();
+    const count = (nr: number) => counts?.find((entry) => entry.nr === nr);
+    return { status, stdout, stderr,
+      served: (nr) => count(nr)?.direct ?? 0, fellBack: (nr) => count(nr)?.fallback ?? 0 };
+  } finally {
+    await host?.destroy().catch(() => {});
+    fixture.cleanup();
+  }
+}
+
+describe("a program in a shared-memory group on NodeKernelHost", () => {
+  it("runs its eligible syscalls in its own Workers", async () => {
+    const run = await runGrouped("grouped-sdk-in-thread.c", true);
+    expect(run).toMatchObject({ status: 0, stderr: "" });
+    expect(run.stdout).toContain("grouped-sdk-in-thread PASS");
+    expect(run.served(ABI_SYSCALLS.Getpid)).toBeGreaterThanOrEqual(1000);
+    expect(run.served(ABI_SYSCALLS.Write)).toBeGreaterThanOrEqual(101);
+    expect(run.served(ABI_SYSCALLS.Read)).toBeGreaterThanOrEqual(100);
+    expect(run.fellBack(ABI_SYSCALLS.Read)).toBeGreaterThanOrEqual(1);
+  }, 120_000);
+
+  it("runs the same program on the channel with direct syscalls off", async () => {
+    const run = await runGrouped("grouped-sdk-in-thread.c", false);
+    expect(run).toMatchObject({ status: 0, stderr: "" });
+    expect(run.stdout).toContain("grouped-sdk-in-thread PASS");
+    expect(run.served(ABI_SYSCALLS.Getpid)).toBe(0);
+  }, 120_000);
+});

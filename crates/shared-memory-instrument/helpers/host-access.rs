@@ -60,6 +60,10 @@ pub extern "C" fn version() -> u32 {
     group_access::VERSION
 }
 #[unsafe(no_mangle)]
+pub extern "C" fn live(root: u32, replica: u32, serial: u64, generation: u64) -> i32 {
+    group_access::live(&Imported, root, replica, serial, generation)
+}
+#[unsafe(no_mangle)]
 pub extern "C" fn length(root: u32, maximum: u32) -> i64 {
     group_access::length(&Imported, root, maximum)
 }
@@ -70,6 +74,10 @@ pub extern "C" fn check(root: u32, maximum: u32, address: u64, bytes: u64, right
 #[unsafe(no_mangle)]
 pub extern "C" fn span(root: u32, maximum: u32, address: u64, bytes: u64, rights: u32) -> u64 {
     group_access::span(&Imported, root, maximum, address, bytes, rights)
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn load(root: u32, maximum: u32, address: u32, rights: u32) -> i64 {
+    group_access::load(&Imported, root, maximum, address, rights)
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn store(address: u32, value: u32) {
