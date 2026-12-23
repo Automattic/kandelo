@@ -2144,7 +2144,7 @@ fn namespace_lstat_step(
     let parent = parent.filter(|_| !matches!(name, b"" | b"." | b".."));
     if let Some(entry) = crate::procfs::match_procfs(path, proc.pid) {
         crate::procfs::validate_entry(proc, &entry)?;
-        return Ok((crate::procfs::procfs_stat(&entry, 0, false), None));
+        return Ok((crate::procfs::procfs_stat(proc, &entry, 0, false), None));
     }
     // `/proc` is wholly kernel-owned. Unknown names must not fall through to
     // a rootfs backend where they could expose or mutate a hidden inode.
@@ -8114,9 +8114,10 @@ pub(crate) fn fstat_ofd(proc: &Process, host: &mut dyn HostIO, ofd_idx: usize) -
                 .ok_or(Errno::EBADF)
         })?;
         if let Some(entry) = crate::procfs::match_procfs(&ofd.path, proc.pid) {
-            Ok(crate::procfs::procfs_stat(&entry, size, true))
+            Ok(crate::procfs::procfs_stat(proc, &entry, size, true))
         } else {
             Ok(crate::procfs::procfs_stat(
+                proc,
                 &crate::procfs::ProcfsEntry::Stat(proc.pid),
                 size,
                 true,
@@ -8124,9 +8125,10 @@ pub(crate) fn fstat_ofd(proc: &Process, host: &mut dyn HostIO, ofd_idx: usize) -
         }
     } else if ofd.host_handle == crate::procfs::PROCFS_DIR_HANDLE {
         if let Some(entry) = crate::procfs::match_procfs(&ofd.path, proc.pid) {
-            Ok(crate::procfs::procfs_stat(&entry, 0, true))
+            Ok(crate::procfs::procfs_stat(proc, &entry, 0, true))
         } else {
             Ok(crate::procfs::procfs_stat(
+                proc,
                 &crate::procfs::ProcfsEntry::Root,
                 0,
                 true,
@@ -8977,7 +8979,7 @@ fn procfs_entry_stat(
             }
         }
     }
-    Ok(crate::procfs::procfs_stat(entry, 0, follow))
+    Ok(crate::procfs::procfs_stat(proc, entry, 0, follow))
 }
 
 pub fn sys_stat(proc: &mut Process, host: &mut dyn HostIO, path: &[u8]) -> Result<WasmStat, Errno> {

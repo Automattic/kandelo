@@ -914,9 +914,34 @@ fn procfs_ino(pid: u32, entry_type: u8) -> u64 {
     0x50_00_0000u64 | ((pid as u64) << 8) | (entry_type as u64)
 }
 
-/// Build a synthetic WasmStat for a procfs entry.
+/// The user and group a procfs entry belongs to: the effective IDs of the
+/// process it describes, as on Linux. Process lists that run without
+/// privileges (`ps`, task managers) read a process's owner from here.
+/// Machine-wide entries, and those of a process that is gone, are root's.
+fn procfs_owner(proc: &Process, entry: &ProcfsEntry) -> (u32, u32) {
+    let owner = |of: &Process| (of.effective_uid(), of.effective_gid());
+    match entry_pid(entry) {
+        None => (0, 0),
+        Some(pid) if pid == proc.pid => owner(proc),
+        #[cfg(any(target_arch = "wasm32", target_arch = "wasm64"))]
+        Some(pid) => {
+            let table = unsafe { &*crate::process_table::GLOBAL_PROCESS_TABLE.0.get() };
+            table.get(pid).map_or((0, 0), owner)
+        }
+        #[cfg(not(any(target_arch = "wasm32", target_arch = "wasm64")))]
+        Some(_) => (0, 0),
+    }
+}
+
+/// Build a synthetic WasmStat for a procfs entry that `proc` looks at.
 /// `content_size` is used for regular file st_size (pass 0 for dirs/symlinks).
-pub fn procfs_stat(entry: &ProcfsEntry, content_size: u64, follow_symlinks: bool) -> WasmStat {
+pub fn procfs_stat(
+    proc: &Process,
+    entry: &ProcfsEntry,
+    content_size: u64,
+    follow_symlinks: bool,
+) -> WasmStat {
+    let (st_uid, st_gid) = procfs_owner(proc, entry);
     if entry.is_symlink() && !follow_symlinks {
         let (pid, etype) = entry_ids(entry);
         return WasmStat {
@@ -924,8 +949,8 @@ pub fn procfs_stat(entry: &ProcfsEntry, content_size: u64, follow_symlinks: bool
             st_ino: procfs_ino(pid, etype),
             st_mode: S_IFLNK | 0o777,
             st_nlink: 1,
-            st_uid: 0,
-            st_gid: 0,
+            st_uid,
+            st_gid,
             st_size: 0,
             st_atime_sec: 0,
             st_atime_nsec: 0,
@@ -947,8 +972,8 @@ pub fn procfs_stat(entry: &ProcfsEntry, content_size: u64, follow_symlinks: bool
             st_ino: procfs_ino(pid, etype),
             st_mode: S_IFDIR | 0o555,
             st_nlink: 2,
-            st_uid: 0,
-            st_gid: 0,
+            st_uid,
+            st_gid,
             st_size: 0,
             st_atime_sec: 0,
             st_atime_nsec: 0,
@@ -970,8 +995,8 @@ pub fn procfs_stat(entry: &ProcfsEntry, content_size: u64, follow_symlinks: bool
         st_ino: procfs_ino(pid, etype),
         st_mode: S_IFREG | 0o444,
         st_nlink: 1,
-        st_uid: 0,
-        st_gid: 0,
+        st_uid,
+        st_gid,
         st_size: content_size,
         st_atime_sec: 0,
         st_atime_nsec: 0,
@@ -2023,7 +2048,7 @@ mod tests {
                 path.push(b'/');
                 path.extend_from_slice(name.as_slice());
                 let entry = match_procfs(&path, 1).unwrap();
-                assert_eq!(procfs_stat(&entry, 0, false).st_ino, *d_ino, "{:?}", entry);
+                assert_eq!(procfs_stat(&proc, &entry, 0, false).st_ino, *d_ino, "{:?}", entry);
                 if let Some(previous) = seen.insert(*d_ino, path.clone()) {
                     panic!(
                         "{} and {} share inode {:#x}",
@@ -2196,25 +2221,46 @@ mod tests {
 
     #[test]
     fn test_procfs_stat_dir() {
+        let proc = Process::new(1);
         let entry = ProcfsEntry::Root;
-        let st = procfs_stat(&entry, 0, true);
+        let st = procfs_stat(&proc, &entry, 0, true);
         assert_eq!(st.st_mode, S_IFDIR | 0o555);
         assert_eq!(st.st_dev, 0x50);
     }
 
     #[test]
     fn test_procfs_stat_symlink_nofollow() {
+        let proc = Process::new(1);
         let entry = ProcfsEntry::SelfLink;
-        let st = procfs_stat(&entry, 0, false);
+        let st = procfs_stat(&proc, &entry, 0, false);
         assert_eq!(st.st_mode, S_IFLNK | 0o777);
     }
 
     #[test]
     fn test_procfs_stat_regular() {
+        let proc = Process::new(1);
         let entry = ProcfsEntry::Stat(1);
-        let st = procfs_stat(&entry, 100, true);
+        let st = procfs_stat(&proc, &entry, 100, true);
         assert_eq!(st.st_mode, S_IFREG | 0o444);
         assert_eq!(st.st_size, 100);
+    }
+
+    #[test]
+    fn process_entries_belong_to_the_process_and_machine_entries_to_root() {
+        let mut proc = Process::new(7);
+        proc.install_credentials(Credentials::from_ids(1000, 100));
+        for entry in [
+            ProcfsEntry::PidDir(7),
+            ProcfsEntry::Stat(7),
+            ProcfsEntry::Exe(7),
+        ] {
+            let st = procfs_stat(&proc, &entry, 0, false);
+            assert_eq!((st.st_uid, st.st_gid), (1000, 100), "{entry:?}");
+        }
+        for entry in [ProcfsEntry::Root, ProcfsEntry::SelfLink, ProcfsEntry::MachineStat] {
+            let st = procfs_stat(&proc, &entry, 0, false);
+            assert_eq!((st.st_uid, st.st_gid), (0, 0), "{entry:?}");
+        }
     }
 
     #[test]

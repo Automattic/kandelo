@@ -1,9 +1,11 @@
 /* /proc/stat, /proc/<pid>/stat and /proc/<pid>/statm report the CPU time and
- * size of a program that uses some, its own and another process's. */
+ * size of a program that uses some, its own and another process's. A process's
+ * entries belong to its effective user. */
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -55,6 +57,18 @@ static unsigned long pages(int pid)
     return size;
 }
 
+static uid_t owner(int pid)
+{
+    char path[64];
+    struct stat by_path, by_fd;
+    snprintf(path, sizeof path, "/proc/%d/stat", pid);
+    FILE *file = fopen(path, "r");
+    if (!file || stat(path, &by_path) || fstat(fileno(file), &by_fd)) fail(path);
+    fclose(file);
+    if (by_path.st_uid != by_fd.st_uid) fail("stat and fstat name different owners");
+    return by_path.st_uid;
+}
+
 int main(void)
 {
     unsigned long long idle, later_idle;
@@ -78,6 +92,7 @@ int main(void)
     if (pipe(ready)) fail("pipe");
     pid_t child = fork();
     if (child == 0) {
+        if (setgid(1000) || setuid(1000)) _exit(1);
         spin(0.3);
         write(ready[1], "x", 1);
         pause();
@@ -86,6 +101,8 @@ int main(void)
     if (read(ready[0], &byte, 1) != 1) fail("read");
     if (process(child) < 20) fail("the child's CPU time");
     if (pages(child) == 0) fail("the child's size");
+    if (owner(getpid()) != geteuid()) fail("the owner of its own entries");
+    if (owner(child) != 1000) fail("the owner of the child's entries");
     busy = machine(&idle);
     kill(child, SIGKILL);
     waitpid(child, NULL, 0);
