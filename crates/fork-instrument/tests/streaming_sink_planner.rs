@@ -113,6 +113,7 @@ fn native_sink_plans_match_signal_policy_and_record_required_guards() {
         text,
         sink::SinkPolicy {
             signal: sink::SignalPolicy::Gate,
+            ..Default::default()
         },
     );
     assert!(strict.required_signal_gates.is_empty());

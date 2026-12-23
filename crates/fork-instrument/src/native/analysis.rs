@@ -271,13 +271,19 @@ fn refine(analysis: &mut Analysis<'_>, options: &Options, limits: AnalysisLimits
     if analysis.decision.dynamic_linker {
         return Ok(());
     }
+    let policy = SinkPolicy {
+        // The link step's hash is the only proof that no optimizer rewrote
+        // the code since. It holds without usable facts too (`--no-facts`).
+        linked_code: analysis.scan.verify_facts_hash().is_ok(),
+        ..Default::default()
+    };
     let mut store = FactsStore::empty(limits.storage)?;
     let mut program = sink::Program::build(&analysis.scan, &mut store, limits.program)?;
     if let Some(plan) = sink::plan_sinks(
         &mut program,
         seed,
         &analysis.reaching,
-        SinkPolicy::default(),
+        policy,
         limits.sinks,
     )? {
         drop(program);

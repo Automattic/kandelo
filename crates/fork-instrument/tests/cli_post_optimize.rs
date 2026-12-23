@@ -28,16 +28,30 @@ const PLAIN_WAT: &str = r#"
   (func (export "_start")))
 "#;
 
+/// `$fork_child` forks with vfork's flag, which makes its caller `$launch` a
+/// sink: the callers of `$launch` stay uninstrumented. Both are called twice
+/// and do enough that `-Oz` does not inline them.
+const VFORK_WAT: &str = r#"
+(module (@custom "kandelo.calltypes" "stale")
+  (import "kernel" "kernel_fork" (func $fork (param i32) (result i32)))
+  (memory (export "memory") 1)
+  (func $fork_child (param i32) (result i32)
+    (i32.store (i32.const 64) (i32.add (i32.load (i32.const 64)) (local.get 0)))
+    (i32.store (i32.const 68) (i32.mul (i32.load (i32.const 72)) (local.get 0)))
+    (i32.store (i32.const 76) (i32.xor (i32.load (i32.const 80)) (local.get 0)))
+    (call $fork (i32.const 1)))
+  (func $launch (param i32)
+    (i32.store (i32.const 84) (call $fork_child (i32.load (i32.const 88))))
+    (i32.store (i32.const 92) (call $fork_child (local.get 0))))
+  (func $first (export "first") (call $launch (i32.const 7)))
+  (func $second (export "second") (call $launch (i32.const 9))))
+"#;
+
 #[test]
-fn pre_optimization_strips_facts_and_uses_the_fork_closure() {
+fn pre_optimization_strips_facts_and_keeps_the_sink_analysis() {
     let dir = TempDir::new("pre-optimized");
     let input = dir.join("input.wasm");
-    let wat = FORK_WAT.replacen(
-        "(module",
-        "(module (@custom \"kandelo.calltypes\" \"stale\")",
-        1,
-    );
-    fs::write(&input, wat::parse_str(wat).unwrap()).unwrap();
+    fs::write(&input, wat::parse_str(VFORK_WAT).unwrap()).unwrap();
     let report = Command::new(env!("CARGO_BIN_EXE_wasm-fork-instrument"))
         .arg(&input)
         .args(["--pre-optimize", "Oz", "--sink-report"])
@@ -45,7 +59,12 @@ fn pre_optimization_strips_facts_and_uses_the_fork_closure() {
         .unwrap();
     assert!(report.status.success(), "{:?}", report);
     let report = String::from_utf8(report.stdout).unwrap();
-    assert!(report.starts_with("source\tclosure\n"), "{report}");
+    assert!(report.starts_with("source\tbuiltin\n"), "{report}");
+    let instrumented: Vec<_> = report
+        .lines()
+        .filter_map(|line| line.strip_prefix("A\t"))
+        .collect();
+    assert_eq!(instrumented, ["fork_child", "launch"], "{report}");
     assert!(!report.contains("facts-error"), "{report}");
     let output = dir.join("output.wasm");
     let result = instrument(&input, &output, &["--pre-optimize", "Oz"], None);

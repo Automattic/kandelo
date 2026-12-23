@@ -2941,7 +2941,14 @@ The analysis resolves each `call_indirect` in one of two ways.
   would then describe the wrong functions. A mismatch or a missing hash
   prints one line and falls back to the analysis without facts.
 - **Without facts**, call sites match by Wasm signature (plus the musl
-  registry, parameter and constant-slot refinements).
+  registry, parameter and constant-slot refinements). In rewritten code,
+  the musl registry and thread-cancellation refinements are off. They take
+  a function that is missing by name, such as `pthread_atfork` or
+  `pthread_cancel`, as proof that nothing registers a callback or cancels a
+  thread. That holds only in the code the linker wrote: `wasm-opt` can
+  inline the function into its caller and remove it, and a callback that
+  forks would be missed. The instrumenter counts code as the linker's only
+  when `kandelo.calltypes.code-sha256` matches it.
 
 Facts are bound to functions without a linker map. Objects keep their order
 on both sides, so each module function is matched, in index order, to a

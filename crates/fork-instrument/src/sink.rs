@@ -14,12 +14,24 @@ pub enum SignalPolicy {
 #[derive(Clone, Copy, Debug)]
 pub struct SinkPolicy {
     pub signal: SignalPolicy,
+    /// The code is what the linker wrote, so the libc registries and the
+    /// cancellation rule may count a function that is missing by name as one
+    /// nothing calls.
+    ///
+    /// WHY: those rules enumerate every caller of functions such as
+    /// `pthread_atfork`, `__pthread_once` and `pthread_cancel`. An optimizer
+    /// that runs after the link can inline one into its callers, remove it,
+    /// or renumber its parameters, and a callback registered at an inlined
+    /// call would then be missed. Rules about a function that is still there
+    /// (`_exit` never returns) hold either way.
+    pub linked_code: bool,
 }
 
 impl Default for SinkPolicy {
     fn default() -> Self {
         SinkPolicy {
             signal: SignalPolicy::Strict,
+            linked_code: true,
         }
     }
 }
