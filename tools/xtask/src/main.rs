@@ -33,6 +33,8 @@
 //!   archive-extract-member
 //!                         Stream one exact regular package-archive member to
 //!                         a new output file without exposing partial bytes.
+//!   pack-tree <dir> <out.zip>
+//!                         Pack an installed tree as a lazy image archive.
 //!   local-build           Resolve and source-build a package closure locally.
 //!                         `plan --set <file> --status [--json]` is a
 //!                         read-only dry run listing each node as cached or
@@ -111,6 +113,7 @@ mod local_build_disk_guard;
 mod local_build_executor;
 mod local_build_timing;
 mod mariadb_test;
+mod pack_tree;
 mod package_archive_limits;
 mod package_matrix;
 mod package_source;
@@ -145,7 +148,7 @@ fn main() -> ExitCode {
         None => {
             eprintln!("usage: xtask <subcommand> [args...]");
             eprintln!(
-                "subcommands: vfs, wasm-indirect-call-report, dump-abi, check-program-env-imports, bundle-program, build-deps, compute-cache-key-sha, workspace-closure-sha, vfs-image, sort-package-matrix, partition-package-matrix, package-dependency-artifacts, package-source, artifact-policy, image-family stage, php-test prepare-fixtures|stage, mariadb-test stage|curated-names|stage-stock|stage-results, archive-extract-member, set-build-commit, local-build, check-determinism, bootstrap, clean, cache-gc, verify-fresh, check-rust-development, audit-fork-optimization, perf-program, test-failures, deqp-glsl-corpus, khronos-headers check|verify-upstream, runtime-workarounds check|list|run, autoconf-probes measure|update|check"
+                "subcommands: vfs, wasm-indirect-call-report, dump-abi, check-program-env-imports, bundle-program, build-deps, compute-cache-key-sha, workspace-closure-sha, vfs-image, sort-package-matrix, partition-package-matrix, package-dependency-artifacts, package-source, artifact-policy, image-family stage, php-test prepare-fixtures|stage, mariadb-test stage|curated-names|stage-stock|stage-results, archive-extract-member, pack-tree, set-build-commit, local-build, check-determinism, bootstrap, clean, cache-gc, verify-fresh, check-rust-development, audit-fork-optimization, perf-program, test-failures, deqp-glsl-corpus, khronos-headers check|verify-upstream, runtime-workarounds check|list|run, autoconf-probes measure|update|check"
             );
             return ExitCode::from(2);
         }
@@ -193,6 +196,7 @@ fn main() -> ExitCode {
         "mariadb-test" => mariadb_test::run(rest),
         "image-family" => image_family::run(rest),
         "archive-extract-member" => archive_extract_member::run(rest),
+        "pack-tree" => pack_tree::run(rest),
         "set-build-commit" => update_pkg_manifest::run(rest),
         "local-build" => local_build::run(rest),
         "check-determinism" => determinism_check::run(rest),

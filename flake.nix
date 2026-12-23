@@ -436,10 +436,21 @@
             # with neither a configure script nor generated code. lxsession
             # and libfm contain Vala, which valac turns into C on the build
             # machine; intltoolize and gtkdocize supply the m4 macros and
-            # makefile fragments their autogen.sh asks for.
+            # makefile fragments their autogen.sh asks for. gettext compiles
+            # their translations, and their scripts call which(1).
             pkgs.vala
             pkgs.intltool
             pkgs.gtk-doc
+            pkgs.gettext
+            pkgs.which
+            # shared-mime-info, desktop-file-utils, libxml2: the compiled
+            # MIME database and the list of programs that open each type,
+            # which distributions generate when a package is installed. An
+            # image ships them ready made. xmllint checks shared-mime-info's
+            # source.
+            pkgs.shared-mime-info
+            pkgs.desktop-file-utils
+            pkgs.libxml2
             # Host glib dev tools — glib-compile-resources and
             # glib-compile-schemas are compiled C programs (not
             # scripts), so the wasm32 glib port cannot provide them.

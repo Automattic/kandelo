@@ -41,6 +41,8 @@
 //!                          normalised.
 //!   sha      <name>        Print the cache-key sha (transitive).
 //!   path     <name>        Print the canonical cache path.
+//!   pkg-config-path <name> Print a PKG_CONFIG_PATH for the resolved package
+//!                          and everything it depends on.
 //!   resolve  <name>        Ensure the package is built, print its path.
 //!                          `--force-source-build` bypasses the selected
 //!                          package's cache/index entry.
@@ -18639,6 +18641,12 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
                     }
                     cmd_path(&manifest, &registry, arch, resolve_policy)
                 }
+                "pkg-config-path" => {
+                    if extra.is_some() {
+                        return Err("build-deps pkg-config-path: unexpected extra arg".into());
+                    }
+                    cmd_pkg_config_path(&manifest, &registry, arch, resolve_policy)
+                }
                 "resolve" => {
                     if extra.is_some() {
                         return Err("build-deps resolve: unexpected extra arg".into());
@@ -18830,6 +18838,49 @@ fn cmd_path(
     arch: TargetArch,
     policy: ResolvePolicy,
 ) -> Result<(), String> {
+    println!("{}", planned_path(m, registry, arch, policy)?.display());
+    Ok(())
+}
+
+/// `pkg-config-path <name|path>`: the `PKG_CONFIG_PATH` a package that
+/// depends on this one is built with. For code outside the registry that
+/// links a resolved library, such as `scripts/build-programs.sh`.
+fn cmd_pkg_config_path(
+    m: &DepsManifest,
+    registry: &Registry,
+    arch: TargetArch,
+    policy: ResolvePolicy,
+) -> Result<(), String> {
+    let mut paths = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    let mut pending = vec![m.clone()];
+    while let Some(node) = pending.pop() {
+        if !seen.insert(node.name.clone()) {
+            continue;
+        }
+        let path = planned_path(&node, registry, arch, policy)?;
+        if !path.is_dir() {
+            return Err(format!(
+                "build-deps pkg-config-path: {} is not built; run `build-deps resolve {}` first",
+                node.spec(),
+                m.name
+            ));
+        }
+        paths.insert(path);
+        for dependency in &node.depends_on {
+            pending.push(registry.load(&dependency.name)?);
+        }
+    }
+    println!("{}", compose_pkgconfig_path(&paths));
+    Ok(())
+}
+
+fn planned_path(
+    m: &DepsManifest,
+    registry: &Registry,
+    arch: TargetArch,
+    policy: ResolvePolicy,
+) -> Result<PathBuf, String> {
     let mut memo = BTreeMap::new();
     let mut chain = Vec::new();
     let abi_version = current_abi_version();
@@ -18848,9 +18899,7 @@ fn cmd_path(
         ResolvePolicy::SourceOnlyV1 => plan_source_only_cache_roots()?.compiled,
         ResolvePolicy::Default => default_cache_root(),
     };
-    let path = canonical_path(&cache_root, m, arch, abi_version, &sha);
-    println!("{}", path.display());
-    Ok(())
+    Ok(canonical_path(&cache_root, m, arch, abi_version, &sha))
 }
 
 /// `output-path <name|path> <wasm-basename>`: print the relative path
