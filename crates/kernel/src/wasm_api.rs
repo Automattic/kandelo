@@ -1294,10 +1294,13 @@ impl HostIO for WasmHostIO {
         unsafe { host_fb_write(pid, offset, bytes.as_ptr(), bytes.len()) }
     }
 
-    fn kms_set_master(&mut self, pid: i32, file_id: u64, lease_id: u64) {
+    fn kms_set_master(&mut self, pid: i32, file_id: u64, lease_id: u64) -> Result<(), Errno> {
+        #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+        direct::refuse_worker_only_import()?;
         unsafe { host_kms_set_master(pid, file_id, lease_id) }
     }
 
+        Ok(())
     fn kms_drop_master(&mut self, pid: i32, file_id: u64, lease_id: u64) -> i32 {
         unsafe { host_kms_drop_master(pid, file_id, lease_id) }
     }

@@ -841,13 +841,19 @@ fn install_dri_state_on_open(description: &mut crate::ofd::OpenFileDesc,
         let ofd_id = description.ofd_id;
         let holds_master = crate::dri::master::current().is_none()
             && crate::dri::master::try_set_master(pid as i32, ofd_id).is_ok();
+        if holds_master {
+            let grant = crate::dri::master::current().expect("admitted DRM master grant");
+            if let Err(error) = host.kms_set_master(pid as i32, grant.ofd_id.0, grant.lease_id) {
+                // The open fails, and the process's own kernel instance
+                // hands it to the kernel Worker, which can reach the host's
+                // display. That open must find the display free.
+                crate::dri::master::drop_master(ofd_id);
+                return Err(error);
+            }
+        }
         let mut kms = kms.borrow_mut();
         kms.holds_master = holds_master; kms.was_master = holds_master;
         kms.master_object = crate::dri::master::current().map(|grant| grant.ofd_id);
-        if holds_master {
-            let grant = crate::dri::master::current().expect("admitted DRM master grant");
-            host.kms_set_master(pid as i32, grant.ofd_id.0, grant.lease_id);
-        }
     }
     Ok(())
 }
@@ -25461,6 +25467,8 @@ pub(crate) mod tests {
         fsync_calls: Vec<i64>,
         proc_write_calls: Vec<(i32, u64, Vec<u8>)>,
         pub(crate) cursor_supported: bool,
+        /// Answer `kms_set_master` with this error.
+        set_master_error: Option<Errno>,
         /// Simulated guest linear memory for `proc_read_bytes` /
         /// `proc_write_bytes`. Without it every cross-memory call fails with
         /// the trait's `-ENOSYS` default, which would make a test that means
@@ -25604,6 +25612,7 @@ pub(crate) mod tests {
                 fsync_calls: Vec::new(),
                 proc_write_calls: Vec::new(),
                 cursor_supported: false,
+                set_master_error: None,
                 // 64 KiB — one wasm page, enough for every address these
                 // tests use and small enough that a deliberately-high
                 // address is out of range.
@@ -26024,6 +26033,9 @@ pub(crate) mod tests {
 
     impl HostIO for MockHostIO {
         fn kms_cursor_supported(&mut self) -> bool { self.cursor_supported }
+        fn kms_set_master(&mut self, _pid: i32, _file_id: u64, _lease_id: u64) -> Result<(), Errno> {
+            self.set_master_error.map_or(Ok(()), Err)
+        }
 
         fn task_cpu_time(&mut self, pid: u32, tid: u32) -> Result<(u64, u64), Errno> {
             self.task_cpu.get(&(pid, tid)).copied().ok_or(Errno::ESRCH)
@@ -57624,6 +57636,22 @@ impl HostIO for RelSymlinkMock {
         let third = sys_open(&mut proc, &mut host, b"/dev/dri/card0", O_RDWR, 0).unwrap();
         assert!(holds_master(&proc, third));
         assert!(!holds_master(&proc, second));
+    }
+
+    // A process's own kernel instance cannot tell the host's display who the
+    // master is, so it fails the open and the kernel Worker runs it again.
+    #[test]
+    fn dri_card0_open_the_host_did_not_learn_of_leaves_no_master() {
+        let _g_master = crate::dri::master::lock_for_test();
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        host.set_master_error = Some(Errno::ENOSYS);
+        assert_eq!(sys_open(&mut proc, &mut host, b"/dev/dri/card0", O_RDWR, 0), Err(Errno::ENOSYS));
+        assert!(crate::dri::master::current().is_none());
+        host.set_master_error = None;
+        let fd = sys_open(&mut proc, &mut host, b"/dev/dri/card0", O_RDWR, 0).unwrap();
+        let ofd_idx = proc.fd_table.get(fd).unwrap().ofd_ref.0;
+        assert!(proc.ofd_table.get(ofd_idx).unwrap().kms().unwrap().holds_master);
     }
 
     #[test]

@@ -28,6 +28,7 @@ const cputimeProbe = new URL("./fixtures/direct-syscall-cputime.c", import.meta.
 const yieldProbe = new URL("./fixtures/direct-syscall-yield.c", import.meta.url);
 const sysvProbe = new URL("./fixtures/direct-syscall-sysv.c", import.meta.url);
 const locksProbe = new URL("./fixtures/direct-syscall-locks.c", import.meta.url);
+const openCardProbe = new URL("./fixtures/direct-syscall-open-card.c", import.meta.url);
 const sleepProbe = new URL("./fixtures/direct-syscall-sleep.c", import.meta.url);
 const unixProbe = new URL("./fixtures/direct-syscall-unix.c", import.meta.url);
 const eventfdProbe = new URL("./fixtures/direct-syscall-eventfd.c", import.meta.url);
@@ -39,6 +40,7 @@ let cputime: ReturnType<typeof compileSdkFixture>;
 let yields: ReturnType<typeof compileSdkFixture>;
 let locks: ReturnType<typeof compileSdkFixture>;
 let sleeps: ReturnType<typeof compileSdkFixture>;
+let openCard: ReturnType<typeof compileSdkFixture>;
 let sysv: ReturnType<typeof compileSdkFixture>;
 let unix: ReturnType<typeof compileSdkFixture>;
 let eventfds: ReturnType<typeof compileSdkFixture>;
@@ -57,6 +59,7 @@ beforeAll(() => {
   yields = compileSdkFixture(yieldProbe, ["-pthread"]);
   locks = compileSdkFixture(locksProbe, ["-pthread"]);
   sleeps = compileSdkFixture(sleepProbe, ["-pthread"], { forkInstrument: true });
+  openCard = compileSdkFixture(openCardProbe);
   sysv = compileSdkFixture(sysvProbe, [], { forkInstrument: true });
   unix = compileSdkFixture(unixProbe, ["-pthread"], { forkInstrument: true });
   eventfds = compileSdkFixture(eventfdProbe, ["-pthread"], { forkInstrument: true });
@@ -365,6 +368,23 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
       rmSync(hostPath, { recursive: true, force: true });
     }
   });
+
+  // Becoming DRM master is news for the host's display, which only the kernel
+  // Worker reaches, so that open is handed over instead of losing the news.
+  it("hands the open that becomes DRM master to the kernel Worker", async () => {
+    const result = await runCentralizedProgram({
+      programPath: openCard.programPath,
+      captureDirectSyscallCounts: true,
+      timeout: 60_000,
+    });
+    const context = JSON.stringify({ stderr: result.stderr, diagnostics: result.hostDiagnostics, counts: result.directSyscallCounts });
+    expect(result.stdout, context).toBe("ok\n");
+    const nr = [ABI_SYSCALLS.Open, ABI_SYSCALLS.Openat]
+      .find((call) => counted(result.directSyscallCounts, call).fallback > 0);
+    expect(nr, context).toBeDefined();
+    expect(counted(result.directSyscallCounts, nr!), context).toMatchObject({ fallback: 1 });
+    expect(counted(result.directSyscallCounts, nr!).direct, context).toBeGreaterThanOrEqual(1);
+  }, 90_000);
 
   // A sleep runs directly and ends as it does on the channel: at its
   // deadline, or with EINTR and `rem` for a caught signal, but not for an

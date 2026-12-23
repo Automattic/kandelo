@@ -167,7 +167,7 @@ static DIRECT_EXITS: DirectExits = DirectExits(core::cell::UnsafeCell::new(Vec::
 /// process's resident pages. Written and taken with the kernel lock held.
 static WORKER_ONLY_IMPORT: AtomicBool = AtomicBool::new(false);
 
-/// Refuse a group-storage host import in an in-thread call, noting it so the
+/// Refuse such a host import in an in-thread call, noting it so the
 /// call can be handed to the kernel Worker (`locked_step`). In the kernel
 /// Worker's own instance it does nothing.
 pub(crate) fn refuse_worker_only_import() -> Result<(), Errno> {
@@ -1840,12 +1840,11 @@ fn locked_step(s: &mut LockedStep) {
     WORKER_ONLY_IMPORT.store(false, Ordering::Relaxed);
     let (ret, errno) = dispatch_locked(t, nr, &s.args, s.guest_io, s.transport, s.retry_token);
     if WORKER_ONLY_IMPORT.swap(false, Ordering::Relaxed) && errno != 0 && matches!(nr, SYS_OPEN | SYS_OPENAT) {
-        // The open needed group storage, which only the kernel Worker
-        // reaches: procfs generates a grouped process's status from it. A
-        // failed open without O_CREAT leaves nothing behind (the descriptor
-        // is rolled back with its content), so the channel can run it.
-        // Anything else that reached it keeps its failure, which the docs
-        // list as a limit.
+        // The open needed a host service only the kernel Worker reaches
+        // (`WORKER_ONLY_IMPORT`). A failed open without O_CREAT leaves
+        // nothing behind (the descriptor is rolled back with its content), so
+        // the channel can run it. Anything else that reached it keeps its
+        // failure, which the docs list as a limit.
         let flags = s.args[if nr == SYS_OPEN { 1 } else { 2 }] as u32;
         if flags & wasm_posix_shared::flags::O_CREAT == 0 {
             s.release_token();
