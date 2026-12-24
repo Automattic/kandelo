@@ -227,15 +227,10 @@ fn member_data_range(data: &[u8], e: &ZipEntry) -> Result<(usize, usize), Errno>
 /// kernel instance. The declared size is the most this may produce, so one
 /// fallible reservation of it is the whole allocation.
 pub fn extract(data: &[u8], e: &ZipEntry) -> Result<alloc::vec::Vec<u8>, Errno> {
-    extract_with_offset(data, e).map(|(decoded, _)| decoded)
-}
-
-/// Decode a member and return the start of the validated compressed extent.
-pub(crate) fn extract_with_offset(data: &[u8], e: &ZipEntry) -> Result<(alloc::vec::Vec<u8>, usize), Errno> {
     let (start, end) = member_data_range(data, e)?;
     let expected = usize::try_from(e.uncompressed_size).map_err(|_| Errno::EIO)?;
 
-    let decoded = match e.method {
+    match e.method {
         METHOD_STORE => {
             if e.compressed_size != e.uncompressed_size {
                 return Err(Errno::EINVAL);
@@ -270,8 +265,7 @@ pub(crate) fn extract_with_offset(data: &[u8], e: &ZipEntry) -> Result<(alloc::v
         }
         METHOD_ZSTD => crate::zstd::decompress(&data[start..end], e.uncompressed_size as usize),
         _ => Err(Errno::EINVAL),
-    }?;
-    Ok((decoded, start))
+    }
 }
 
 /// Mode bits shared with `host/src/generated/abi.ts` `FILE_MODES`.

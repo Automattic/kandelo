@@ -1,6 +1,6 @@
-//! A lazy file read must answer `ENOMEM` when the kernel heap cannot hold
-//! the bytes, and leave the kernel able to serve the file once memory is
-//! available.
+//! A lazy file read that must keep the bytes answers `ENOMEM` when the kernel
+//! heap cannot hold them, and leaves the kernel able to serve the file once
+//! memory is available. A read that only caches them succeeds either way.
 //!
 //! WHY a capped allocator: the kernel's heap is its fixed-size Wasm linear
 //! memory, and every infallible allocation that cannot be served there
@@ -87,6 +87,8 @@ const MEMBER_BYTES: usize = 8 * 1024 * 1024;
 /// The small allocations a read makes besides the file's bytes (addresses,
 /// map nodes, the parsed central directory).
 const SLACK: usize = 256 * 1024;
+/// The most of a packed archive the kernel keeps: four cached 1 MiB chunks.
+const CHUNKS: usize = 4 * 1024 * 1024;
 
 /// Deterministic bytes that DEFLATE shrinks, like a Wasm program does.
 fn member_bytes() -> Vec<u8> {
@@ -252,8 +254,12 @@ fn image(uri: &[u8], archive: Option<&[u8]>, member: &[u8], member_digest: bool)
 /// A read that asks for bytes the kernel does not hold yet answers `EAGAIN`;
 /// the host then delivers them, uncapped, and the read is retried.
 fn read_with_headroom(headroom: usize, host: &mut Host) -> Result<Vec<u8>, Errno> {
+    read_path_with_headroom(b"/big", headroom, host)
+}
+
+fn read_path_with_headroom(path: &[u8], headroom: usize, host: &mut Host) -> Result<Vec<u8>, Errno> {
     let mut window = vec![0u8; 64 * 1024];
-    let handle = rootfs::open(b"/big", 0, 0, 0, 0).unwrap();
+    let handle = rootfs::open(path, 0, 0, 0, 0).unwrap();
     let result = loop {
         cap_headroom(headroom);
         let mut source = |request: ByteReq, buffer: &mut [u8]| host.read(request, buffer);
@@ -282,7 +288,7 @@ fn lazy_reads_fail_with_enomem_and_recover_when_the_heap_is_full() {
     host.serve(b"test:store", &zip(0, &member));
     host.serve(b"test:big", &member);
     image(b"test:deflate", Some(&archive), &member, true);
-    // Room for the fetched archive but not the inflated member.
+    // No room for the inflated member.
     assert_eq!(read_with_headroom(archive.len() + MEMBER_BYTES / 2, &mut host), Err(Errno::ENOMEM));
     // Room for one inflated copy: the inode takes the member over instead
     // of keeping a second copy, so this fits.
@@ -291,19 +297,31 @@ fn lazy_reads_fail_with_enomem_and_recover_when_the_heap_is_full() {
         Ok(expected),
     );
 
-    // The same member with room for its inflation but not a second copy.
-    image(b"test:deflate", Some(&archive), &member, true);
-    assert_eq!(
-        read_with_headroom(archive.len() + MEMBER_BYTES + SLACK, &mut host).as_deref(),
-        Ok(expected),
-    );
+    // Members with no digest of their own are only cached. One that fits is
+    // kept without its packed archive, which stays in the host's store.
+    for (uri, packed) in [(b"test:deflate".as_slice(), &archive), (b"test:store", &zip(0, &member))] {
+        image(uri, Some(packed), &member, false);
+        let before = LIVE.load(Ordering::SeqCst);
+        assert_eq!(read_with_headroom(MEMBER_BYTES + SLACK + CHUNKS, &mut host).as_deref(), Ok(expected));
+        let kept = LIVE.load(Ordering::SeqCst) - before;
+        assert!((MEMBER_BYTES..MEMBER_BYTES + SLACK + CHUNKS).contains(&kept), "kept {kept} bytes");
 
-    // A STORE member with no digest: read through the archive's member
-    // cache without materializing the inode.
-    let stored = zip(0, &member);
-    image(b"test:store", Some(&stored), &member, false);
-    assert_eq!(read_with_headroom(stored.len() + MEMBER_BYTES / 2, &mut host), Err(Errno::ENOMEM));
-    assert_eq!(read_with_headroom(usize::MAX / 2, &mut host).as_deref(), Ok(expected));
+        // A second member takes the memory of the first when there is no
+        // more to be had.
+        rootfs::declare_archive(2, packed.len() as u64).unwrap();
+        rootfs::set_archive_source(2, uri, &Sha256::digest(packed)).unwrap();
+        rootfs::insert_lazy_file(
+            b"/second", 2, MEMBER, member.len() as u64, 0o755, 0, 0, 3, b"", b"", b"",
+        )
+        .unwrap();
+        let second = read_path_with_headroom(b"/second", MEMBER_BYTES / 2, &mut host);
+        assert_eq!(second.as_deref(), Ok(expected));
+        assert!(LIVE.load(Ordering::SeqCst) - before < MEMBER_BYTES + SLACK + CHUNKS);
+
+        // With no room to decode the member at all, the read streams it.
+        image(uri, Some(packed), &member, false);
+        assert_eq!(read_with_headroom(MEMBER_BYTES / 2, &mut host).as_deref(), Ok(expected));
+    }
 
     // A standalone deferred file with a digest: materialized from its own
     // address.

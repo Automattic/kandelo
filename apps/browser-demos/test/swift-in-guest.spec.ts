@@ -143,8 +143,8 @@ test("guest Swift compiler compiles, links and runs a POSIX program", async ({ p
       }
       const name = `swift-${crypto.randomUUID()}`;
       try {
-        // Toolchain files belong on disk: an ephemeral rootfs keeps every
-        // hydrated archive member in the kernel's linear memory.
+        // Toolchain files belong on disk: an ephemeral rootfs keeps recently read
+        // archive members in kernel memory, up to a quarter of it.
         await host.initFromImage({
           kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
           vfsImage: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()), lazyUrlMap,

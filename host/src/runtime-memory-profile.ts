@@ -73,9 +73,10 @@ export interface RuntimeMemoryProfile {
    * Kernel wasm address-space ceiling, in 64 KiB pages.
    *
    * This is also the filesystem budget: the kernel owns `/` and the tmpfs
-   * scratch mounts, so every byte a guest writes, every lazy archive the host
-   * fetches (kept whole, with the members extracted from it, for the life of
-   * the machine) and the kernel's own heap share this one memory. The boot
+   * scratch mounts, so every byte a guest writes, the members it decodes from
+   * lazy archives (a quarter of this memory at most; see
+   * `decoded_member_limit` in runtime-core) and the kernel's own heap share
+   * this one memory. The boot
    * image's own file bodies are not copied in; the kernel reads them from the
    * host through `host_image_read` until a guest modifies them, and keeps at
    * most 32 MiB of recently read pages (`page_cache.rs` in runtime-core).

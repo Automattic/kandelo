@@ -45,8 +45,8 @@ function integrity(bytes: Uint8Array): { sha256: string; bytes: number } {
 describe.skipIf(!available)("Node lazy archive runtime paths", () => {
   // With the in-kernel rootfs owning `/`, a closed-source lazy ZIP archive
   // must (a) be fetched from its bound source exactly once even across
-  // repeated guest reads of the same archive (the kernel's archive provider
-  // caches the raw archive after the first fetch), and (b) fail CLOSED — a real
+  // repeated guest reads of the same archive (the resolver's store keeps the
+  // archive after the first fetch), and (b) fail CLOSED — a real
   // guest read fails with EIO — when the archive's transport URL is not bound
   // to any allowed source. ZIP (`registerLazyArchive` ->
   // `buildRootfsResolution` -> `host_resolve_resource`) is the only lazy-archive
