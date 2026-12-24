@@ -1,0 +1,1 @@
+**Short system calls spend less time on kernel bookkeeping.** `getpid`, `fcntl` locks and `flock` take 2 to 8% less time on Node and in Chromium, Firefox and WebKit, because the kernel's check for finished processes and released mappings no longer costs a function call each time.
