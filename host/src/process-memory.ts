@@ -1836,13 +1836,22 @@ export function growMemoryToCover(
   endOffset: number,
   ptrWidth: 4 | 8 = 4,
 ): void {
+  const grow = (delta: number): number =>
+    Number(memory.grow((ptrWidth === 8 ? BigInt(delta) : delta) as number));
   const requiredPages = Math.ceil(endOffset / WASM_PAGE_SIZE);
-  const currentPages = Math.ceil(memory.buffer.byteLength / WASM_PAGE_SIZE);
-  const delta = requiredPages - currentPages;
-  if (delta <= 0) return;
-  if (ptrWidth === 8) {
-    memory.grow(BigInt(delta) as any);
-  } else {
-    memory.grow(delta);
+  let currentPages = Math.ceil(memory.buffer.byteLength / WASM_PAGE_SIZE);
+  while (currentPages < requiredPages) {
+    try {
+      grow(requiredPages - currentPages);
+      return;
+    } catch (error) {
+      // Another thread of the process can grow the memory after its size was
+      // read here, with memory.grow. The delta then reaches past the maximum
+      // although the range fits, so take the size again. Growing by zero
+      // pages returns the live size; an unchanged one is a real failure.
+      const livePages = grow(0);
+      if (livePages <= currentPages) throw error;
+      currentPages = livePages;
+    }
   }
 }
