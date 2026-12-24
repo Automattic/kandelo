@@ -149,15 +149,26 @@ function servePhpArtifacts(): Plugin {
   };
 }
 
+// Required for SharedArrayBuffer. A middleware sets these because Vite's own
+// `server.headers` are missing from its 304 responses, and WebKit refuses a
+// worker's module that answers without them.
+function crossOriginIsolation(): Plugin {
+  return {
+    name: "cross-origin-isolation",
+    configureServer(server) {
+      server.middlewares.use((_req, res, next) => {
+        res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
+        res.setHeader("Cross-Origin-Embedder-Policy", "require-corp");
+        next();
+      });
+    },
+  };
+}
+
 export default {
   root: __dirname,
-  plugins: [resolveKernelArtifactsAlias(), servePhpArtifacts()],
+  plugins: [crossOriginIsolation(), resolveKernelArtifactsAlias(), servePhpArtifacts()],
   server: {
-    headers: {
-      // Required for SharedArrayBuffer
-      "Cross-Origin-Opener-Policy": "same-origin",
-      "Cross-Origin-Embedder-Policy": "require-corp",
-    },
     fs: {
       allow: [repoRoot],
     },

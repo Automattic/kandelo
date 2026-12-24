@@ -1,0 +1,191 @@
+# Purpose: run Zend's fibers on Kandelo's guest-local continuations.
+# Reason: Wasm cannot switch stacks, so Zend's assembly and ucontext backends cannot work.
+# Justification: a third backend, chosen by ZEND_FIBER_KANDELO, that uses the SDK's continuation library (sdk/kandelo/continuation) as Ruby's does. The guard page goes because pages cannot be protected; the SDK's stack guard stops a fiber that overflows its stack instead.
+# Exit: remove when Zend has a fiber backend for Wasm that Kandelo can use.
+--- a/Zend/zend_fibers.c
++++ b/Zend/zend_fibers.c
+@@ -42,6 +42,10 @@
+ # include <ucontext.h>
+ #endif
+ 
++#ifdef ZEND_FIBER_KANDELO
++# include <kandelo-continuation.h>
++#endif
++
+ #ifndef ZEND_WIN32
+ # include <unistd.h>
+ # include <sys/mman.h>
+@@ -96,6 +100,8 @@
+ #ifdef ZEND_FIBER_UCONTEXT
+ 	/* Embedded ucontext to avoid unnecessary memory allocations. */
+ 	ucontext_t ucontext;
++#elif defined(ZEND_FIBER_KANDELO)
++	struct kandelo_continuation *continuation;
+ #elif BOOST_CONTEXT_SHADOW_STACK
+ 	/* Shadow stack: base, size */
+ 	void *ss_base;
+@@ -163,7 +169,7 @@
+ #endif
+ }
+ 
+-#ifdef ZEND_FIBER_UCONTEXT
++#if defined(ZEND_FIBER_UCONTEXT) || defined(ZEND_FIBER_KANDELO)
+ ZEND_TLS zend_fiber_transfer *transfer_data;
+ #else
+ /* boost_context_data is our customized definition of struct transfer_t as
+@@ -195,6 +201,32 @@
+ 
+ ZEND_TLS uint32_t zend_fiber_switch_blocking = 0;
+ 
++#ifdef ZEND_FIBER_KANDELO
++/* The context a suspending fiber switches to. */
++ZEND_TLS zend_fiber_context *zend_fiber_next_context;
++
++/* A continuation can only suspend to the context that entered it, while Zend
++ * switches between any two contexts. So the main context enters every fiber:
++ * a fiber names the context to switch to and suspends, and the main context
++ * enters that one, until a fiber switches back to it. */
++static void zend_fiber_continuation_switch(zend_fiber_context *from, zend_fiber_context *to)
++{
++	if (from->stack) {
++		zend_fiber_next_context = to;
++		kandelo_continuation_suspend();
++		return;
++	}
++
++	while (to != from) {
++		/* A fiber's function never returns, so a fiber always suspends. */
++		if (kandelo_continuation_enter(to->stack->continuation) != 1) {
++			zend_error_noreturn(E_CORE_ERROR, "Fiber switch failed");
++		}
++		to = zend_fiber_next_context;
++	}
++}
++#endif
++
+ #define ZEND_FIBER_DEFAULT_PAGE_SIZE 4096
+ 
+ static size_t zend_fiber_get_page_size(void)
+@@ -284,6 +316,10 @@
+ 	stack->pointer = (void *) ((uintptr_t) pointer + ZEND_FIBER_GUARD_PAGES * page_size);
+ 	stack->size = stack_size;
+ 
++#ifdef ZEND_FIBER_KANDELO
++	stack->continuation = NULL;
++#endif
++
+ #if !defined(ZEND_FIBER_UCONTEXT) && BOOST_CONTEXT_SHADOW_STACK
+ 	/* shadow stack saves ret address only, need less space */
+ 	stack->ss_size= stack_size >> 5;
+@@ -316,6 +352,12 @@
+ 
+ static void zend_fiber_stack_free(zend_fiber_stack *stack)
+ {
++#ifdef ZEND_FIBER_KANDELO
++	if (stack->continuation) {
++		kandelo_continuation_destroy(stack->continuation);
++	}
++#endif
++
+ #ifdef VALGRIND_STACK_DEREGISTER
+ 	VALGRIND_STACK_DEREGISTER(stack->valgrind_stack_id);
+ #endif
+@@ -369,12 +411,14 @@
+ 
+ #ifdef ZEND_FIBER_UCONTEXT
+ static ZEND_NORETURN void zend_fiber_trampoline(void)
++#elif defined(ZEND_FIBER_KANDELO)
++static ZEND_NORETURN void zend_fiber_trampoline(void *unused)
+ #else
+ static ZEND_NORETURN void zend_fiber_trampoline(boost_context_data data)
+ #endif
+ {
+ 	/* Initialize transfer struct with a copy of passed data. */
+-#ifdef ZEND_FIBER_UCONTEXT
++#if defined(ZEND_FIBER_UCONTEXT) || defined(ZEND_FIBER_KANDELO)
+ 	zend_fiber_transfer transfer = *transfer_data;
+ #else
+ 	zend_fiber_transfer transfer = *data.transfer;
+@@ -386,7 +430,7 @@
+ 	__sanitizer_finish_switch_fiber(NULL, &from->stack->asan_pointer, &from->stack->asan_size);
+ #endif
+ 
+-#ifndef ZEND_FIBER_UCONTEXT
++#if !defined(ZEND_FIBER_UCONTEXT) && !defined(ZEND_FIBER_KANDELO)
+ 	/* Get the context that resumed us and update its handle to allow for symmetric coroutines. */
+ 	from->handle = data.handle;
+ #endif
+@@ -445,6 +489,20 @@
+ 	makecontext(handle, (void (*)(void)) zend_fiber_trampoline, 0);
+ 
+ 	context->handle = handle;
++#elif defined(ZEND_FIBER_KANDELO)
++	context->stack->continuation = kandelo_continuation_create(
++		context->stack->pointer,
++		(void *) ((uintptr_t) context->stack->pointer + context->stack->size),
++		zend_fiber_trampoline, NULL);
++
++	if (UNEXPECTED(!context->stack->continuation)) {
++		zend_throw_exception_ex(NULL, 0, "Fiber continuation allocate failed: %s (%d)", strerror(errno), errno);
++		zend_fiber_stack_free(context->stack);
++		context->stack = NULL;
++		return FAILURE;
++	}
++
++	context->handle = context->stack->continuation;
+ #else
+ 	// Stack grows down, calculate the top of the stack. make_fcontext then shifts pointer to lower 16-byte boundary.
+ 	void *stack = (void *) ((uintptr_t) context->stack->pointer + context->stack->size);
+@@ -529,6 +587,13 @@
+ 	transfer_data = transfer;
+ 
+ 	swapcontext(from->handle, to->handle);
++
++	/* Copy transfer struct because it might live on the other fiber's stack that will eventually be destroyed. */
++	*transfer = *transfer_data;
++#elif defined(ZEND_FIBER_KANDELO)
++	transfer_data = transfer;
++
++	zend_fiber_continuation_switch(from, to);
+ 
+ 	/* Copy transfer struct because it might live on the other fiber's stack that will eventually be destroyed. */
+ 	*transfer = *transfer_data;
+@@ -541,7 +606,7 @@
+ 
+ 	to = transfer->context;
+ 
+-#ifndef ZEND_FIBER_UCONTEXT
++#if !defined(ZEND_FIBER_UCONTEXT) && !defined(ZEND_FIBER_KANDELO)
+ 	/* Get the context that resumed us and update its handle to allow for symmetric coroutines. */
+ 	to->handle = data.handle;
+ #endif
+@@ -1177,7 +1242,12 @@
+ 
+ #ifdef ZEND_FIBER_UCONTEXT
+ 	context->handle = &context->stack->ucontext;
++#endif
+ #endif
++
++#ifdef ZEND_FIBER_KANDELO
++	/* The main context has no stack of its own; only its identity matters. */
++	context->handle = context;
+ #endif
+ 
+ 	context->status = ZEND_FIBER_STATUS_RUNNING;
+--- a/Zend/zend_fibers.h
++++ b/Zend/zend_fibers.h
+@@ -23,7 +23,13 @@
+ #include "zend_API.h"
+ #include "zend_types.h"
+ 
+-#define ZEND_FIBER_GUARD_PAGES 1
++#ifdef ZEND_FIBER_KANDELO
++/* Kandelo cannot protect pages. Its stack guard checks every move of the
++ * stack pointer against the running fiber's own stack instead. */
++# define ZEND_FIBER_GUARD_PAGES 0
++#else
++# define ZEND_FIBER_GUARD_PAGES 1
++#endif
+ 
+ #define ZEND_FIBER_DEFAULT_C_STACK_SIZE (4096 * (((sizeof(void *)) < 8) ? 256 : 512))
+ #define ZEND_FIBER_VM_STACK_SIZE (1024 * sizeof(zval))

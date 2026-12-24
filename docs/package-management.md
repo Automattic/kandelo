@@ -993,7 +993,9 @@ post = "Oz"
 to false. Set it to true when the output must use compiler facts with at
 least one linked function binding. It is incompatible with
 pre-optimization. Leave `pre` at `none` unless a measurement of the program
-favors it: optimizing first makes most programs slower
+favors it: optimizing first makes most programs slower. The instrumenter
+refuses it for a program that links the SDK's guest-local continuations, whose
+placeholder functions must reach it as they were linked
 ([optimization around instrumentation](fork-instrumentation.md#optimization-around-instrumentation)).
 
 `resume` chooses how the output resumes its saved fork frames. `on-demand`
@@ -3370,9 +3372,8 @@ Declarations in the registry:
 | file | `read_only = "accept-unenforced"` | libmagic's `apprentice_map` seals a loaded compiled magic database (`.mgc`) with `PROT_READ` as hardening and refuses the database if that fails. Nothing writes the map afterwards. Text databases, such as the shipped `/usr/share/misc/magic`, never reach the call. |
 
 Packages whose `mprotect` callers only widen access link `-lkandelo-mprotect`
-and declare nothing. PHP links it too: Zend's fiber stack guard gets
-`ENOTSUP`, and `Fiber::start()` throws a catchable exception ("Fiber stack
-protect failed") instead of reaching `makecontext()`.
+and declare nothing. PHP links it too, for OPcache. Its fibers need no fiction:
+Kandelo's fiber backend for Zend allocates fiber stacks without a guard page.
 
 A library package cannot declare a fiction, so a library's `mprotect` callers
 reach its consumers one of three ways:

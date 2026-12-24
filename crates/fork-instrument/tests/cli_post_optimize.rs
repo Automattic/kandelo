@@ -74,6 +74,25 @@ fn pre_optimization_strips_facts_and_keeps_the_sink_analysis() {
     assert!(!has_custom_section(&output, "kandelo.calltypes"));
 }
 
+/// wasm-opt would inline the provider's placeholders, which only trap until
+/// instrumentation gives them their code.
+#[test]
+fn pre_optimization_refuses_a_program_that_links_the_continuation_provider() {
+    let dir = TempDir::new("pre-optimized-continuations");
+    let input = dir.join("input.wasm");
+    let output = dir.join("output.wasm");
+    let program = VFORK_WAT.replace(
+        "(func $first ",
+        "(func (export \"__kandelo_local_continuation_enter\") (unreachable)) (func $first ",
+    );
+    fs::write(&input, wat::parse_str(program).unwrap()).unwrap();
+    let result = instrument(&input, &output, &["--pre-optimize", "Oz"], None);
+    assert!(!result.status.success(), "{:?}", result);
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(stderr.contains("continuation provider's placeholders"), "{stderr}");
+    assert!(!output.exists());
+}
+
 #[test]
 fn requiring_facts_checks_the_actual_plan_before_publication() {
     use fork_instrument::facts;

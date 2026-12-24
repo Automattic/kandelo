@@ -224,6 +224,54 @@ async function main() {
       return;
     }
 
+    // Fibers on their own too, so the case can run in every engine: switches
+    // between fibers, one of them suspended below libcurl's frames in curl.so,
+    // and a fork inside a fiber that both processes resume.
+    if (new URL(window.location.href).searchParams.has("fibers")) {
+      const curl = await fetch("/php-artifacts/curl.so").then((r) => r.arrayBuffer());
+      const result = await runPhp(
+        phpBytes,
+        kernelBytes,
+        rootfsBytes,
+        { "/home/fixture.txt": "from-libcurl", "/home/fibers.php": `<?php
+          $mapped = new Fiber(fn () => array_map(fn ($x) => Fiber::suspend($x) + $x, [1, 2, 3]));
+          $transfer = new Fiber(function () {
+              $ch = curl_init("file:///home/fixture.txt");
+              $got = "";
+              curl_setopt($ch, CURLOPT_WRITEFUNCTION, function ($ch, $bytes) use (&$got) {
+                  $got .= Fiber::suspend() . $bytes;
+                  return strlen($bytes);
+              });
+              return var_export(curl_exec($ch), true) . " " . $got;
+          });
+          $transfer->start();
+          for ($v = $mapped->start(); !$mapped->isTerminated(); $v = $mapped->resume($v * 10));
+          echo implode(",", $mapped->getReturn()), "\n";
+          $transfer->resume("resumed ");
+          echo $transfer->getReturn(), "\n";
+
+          $forked = new Fiber(function () {
+              $pid = pcntl_fork();
+              Fiber::suspend($pid);
+              return "done";
+          });
+          $pid = $forked->start();
+          $forked->resume();
+          if ($pid === 0) exit($forked->getReturn() === "done" ? 3 : 4);
+          pcntl_waitpid($pid, $status);
+          echo pcntl_wexitstatus($status), " ", $forked->getReturn(), "\n";
+        ` },
+        ["php", "-n", "-d", "extension_dir=/usr/lib/php/extensions", "-d", "extension=curl.so", "/home/fibers.php"],
+        { "/usr/lib/php/extensions/curl.so": { bytes: curl, mode: 0o755 } },
+      );
+      stdoutEl.textContent = result.stdout;
+      stderrEl.textContent = result.stderr;
+      exitCodeEl.textContent = String(result.exitCode);
+      resultsEl.textContent = JSON.stringify({ fibers: result.stdout.trim() });
+      statusEl.textContent = "done";
+      return;
+    }
+
     const [zipBytes, curlBytes] = await Promise.all([
       fetch("/php-artifacts/zip.so").then((r) => r.arrayBuffer()),
       fetch("/php-artifacts/curl.so").then((r) => r.arrayBuffer()),

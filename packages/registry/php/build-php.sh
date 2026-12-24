@@ -213,6 +213,20 @@ mkdir -p "$BIN_DIR"
 
 cd "$SRC_DIR"
 
+# PHP's fibers run on the SDK's guest-local continuation provider
+# (sdk/kandelo/continuation), a Rust static library. Wasm cannot switch stacks,
+# so a fiber is a continuation: wasm-fork-instrument rewrites the functions that
+# can be on a fiber's stack when it suspends to save their frames in guest
+# memory (patches/0007).
+KANDELO_CONTINUATION_DIR="$WORK_DIR/kandelo-continuation"
+rm -rf "$KANDELO_CONTINUATION_DIR"
+mkdir -p "$KANDELO_CONTINUATION_DIR/include" "$KANDELO_CONTINUATION_DIR/lib"
+cp "$REPO_ROOT/sdk/kandelo/continuation/continuation.h" \
+    "$KANDELO_CONTINUATION_DIR/include/kandelo-continuation.h"
+CARGO_TARGET_DIR="$KANDELO_CONTINUATION_DIR/target" \
+    bash "$REPO_ROOT/sdk/kandelo/continuation/build-archive.sh" \
+    --out "$KANDELO_CONTINUATION_DIR/lib/libkandelo-continuation.a"
+
 # Apply patches for Wasm compatibility
 echo "==> Patching PHP for Wasm..."
 for patch_file in "$SCRIPT_DIR"/patches/*.patch; do
@@ -965,22 +979,14 @@ if [ ! -f Makefile ]; then
     # pcntl_unshare() when this target cannot provide namespace isolation, so
     # override the cross probe with the target's real capability.
     #
-    # Zend always compiles Fibers, and with no Fiber assembly for Wasm
-    # (--disable-fiber-asm) it builds them on <ucontext.h>. Kandelo does not
-    # support ucontext and libc defines none of it, so PHP opts in to the
-    # SDK's abort-on-call stand-ins: PHP code that never starts a Fiber runs
-    # normally, and starting one aborts with a diagnostic naming ucontext.
-    #
-    # Zend's fiber stack allocator also makes a PROT_NONE guard page, so PHP
-    # calls mprotect() and links the SDK's opt-in. That mprotect() refuses
-    # the guard with ENOTSUP (Kandelo has no page protection), and
-    # Fiber::start() throws "Fiber stack protect failed" before it reaches
-    # ucontext. No mprotect fiction is declared: the exception is the truthful
-    # outcome for fibers that could not run anyway.
+    # Zend's fibers run on the SDK's guest-local continuations, linked as
+    # -lkandelo-continuation (patches/0007). OPcache calls mprotect(), so PHP
+    # links the SDK's opt-in; Kandelo has no page protection, so the calls
+    # fail with ENOTSUP, and no fiction is declared.
     PKG_CONFIG_PATH="$DEP_PKG_CONFIG_PATH" \
-    LIBS="-lkandelo-ucontext-unsupported -lkandelo-mprotect" \
+    LIBS="-lkandelo-continuation -lkandelo-mprotect" \
     CPPFLAGS="$DEP_CPPFLAGS" \
-    LDFLAGS="$DEP_LDFLAGS -ldl -Wl,--export-all \
+    LDFLAGS="$DEP_LDFLAGS -L$KANDELO_CONTINUATION_DIR/lib -ldl -Wl,--export-all \
 -u setgid -u setuid -u initgroups -u writev -u asctime \
 -u rand -u srand -u remove \
 -u inet_pton -u inet_ntop -u sched_yield -u alarm -u basename -u fnmatch \
@@ -1107,9 +1113,15 @@ if [ ! -f Makefile ]; then
         -e 's/^#define HAVE_RAND_EGD 1/\/* #undef HAVE_RAND_EGD *\//' \
         -e 's/^#define HAVE_FORKX 1/\/* #undef HAVE_FORKX *\//' \
         -e 's/^#define HAVE_RFORK 1/\/* #undef HAVE_RFORK *\//' \
+        -e 's/^#define ZEND_FIBER_UCONTEXT 1/#define ZEND_FIBER_KANDELO 1/' \
         -e 's/^#define PHP_OS .*/#define PHP_OS "Kandelo"/' \
         -e 's/^#define PHP_UNAME .*/#define PHP_UNAME "Kandelo wasm32-posix-kernel"/' \
         main/php_config.h && rm -f main/php_config.h.bak
+    # Without this, Zend would build its ucontext backend, which only aborts.
+    if ! grep -q '^#define ZEND_FIBER_KANDELO 1' main/php_config.h; then
+        echo "ERROR: configure did not define ZEND_FIBER_UCONTEXT, which this build replaces with ZEND_FIBER_KANDELO" >&2
+        exit 1
+    fi
 
     # Do not bake the host build prefix into PHP's runtime extension_dir.
     # Upstream configure expands it from --prefix, but Kandelo programs run in
@@ -1225,6 +1237,8 @@ fi
 # last. With libxml2's upstream layout that is `-I…/include/libxml2`,
 # the directory PHP's `#include <libxml/parser.h>` resolves against.
 EXTRA_INC_LIBXML="-D_GNU_SOURCE -I${LIBXML2_PREFIX}/include/libxml2"
+# Zend/zend_fibers.c includes <kandelo-continuation.h>.
+EXTRA_INC_LIBXML+=" -I$KANDELO_CONTINUATION_DIR/include"
 
 echo "==> Building PHP CLI..."
 make -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)" EXTRA_CFLAGS="$EXTRA_INC_LIBXML" cli
@@ -1413,9 +1427,8 @@ cp sapi/fpm/php-fpm "$BIN_DIR/php-fpm.wasm"
 
 # CLI and FPM both retain libc paths that can reach kernel_fork
 # (system/popen/fork wrappers for CLI, worker forks for FPM). Do not optimize
-# or instrument them here: their fork profile in package.toml (`pre = "O2"`)
-# has the shared installer below run wasm-opt and then fork instrumentation
-# (docs/package-management.md, "Fork optimization profiles").
+# or instrument them here: the shared installer below runs fork
+# instrumentation, which must see the continuation provider as it was linked.
 
 chmod 0755 "$BIN_DIR/php.wasm" "$BIN_DIR/php-fpm.wasm"
 
