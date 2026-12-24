@@ -1,0 +1,1 @@
+**`fork` is up to 20% faster for small programs.** A fork skips the empty parts of the parent's memory, and finding them took longer than copying the rest. For a shell, a fork and exit takes 5.1 ms instead of 6.1 ms on Node, and about 1 ms less in Chromium.

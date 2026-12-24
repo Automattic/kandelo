@@ -1792,8 +1792,8 @@ export function copyArrayBufferInChunks(
  * WHY: every caller copies into a buffer or Memory it has just created, so the
  * destination is all zero. Skipping all-zero source chunks leaves those
  * destination pages untouched, so the host never commits them. A forked PHP
- * address space is often more than half zero pages. Page-sized views also
- * avoid one potentially multi-gigabyte TypedArray view.
+ * address space is often more than half zero pages. The views cover at most
+ * one dense copy chunk, never a multi-gigabyte address space.
  */
 export function copyIntoZeroedArrayBuffer(
   destination: ArrayBufferLike,
@@ -1808,26 +1808,51 @@ export function copyIntoZeroedArrayBuffer(
   if (!Number.isSafeInteger(chunkBytes) || chunkBytes <= 0 || chunkBytes % 4 !== 0) {
     throw new Error(`invalid process memory copy chunk length: ${chunkBytes}`);
   }
-  for (let offset = 0; offset < source.byteLength; offset += chunkBytes) {
-    const length = Math.min(chunkBytes, source.byteLength - offset);
-    if (isZeroChunk(source, offset, length)) continue;
-    new Uint8Array(destination, offset, length).set(
-      new Uint8Array(source, offset, length),
-    );
+  // A window holds whole chunks, so no chunk is split between two views.
+  const windowBytes = Math.max(
+    chunkBytes,
+    PROCESS_MEMORY_DENSE_COPY_CHUNK_BYTES
+      - PROCESS_MEMORY_DENSE_COPY_CHUNK_BYTES % chunkBytes,
+  );
+  for (let start = 0; start < source.byteLength; start += windowBytes) {
+    const end = Math.min(start + windowBytes, source.byteLength);
+    const words = new Int32Array(source, start, (end - start) >> 2);
+    for (let offset = start; offset < end; offset += chunkBytes) {
+      const length = Math.min(chunkBytes, end - offset);
+      const firstWord = (offset - start) >> 2;
+      if (
+        wordsAreZero(words, firstWord, firstWord + (length >> 2))
+        && ((length & 3) === 0
+          || new Uint8Array(source, offset + length - (length & 3), length & 3)
+            .every((byte) => byte === 0))
+      ) continue;
+      new Uint8Array(destination, offset, length).set(
+        new Uint8Array(source, offset, length),
+      );
+    }
   }
 }
 
-function isZeroChunk(
-  buffer: ArrayBufferLike,
-  offset: number,
-  length: number,
-): boolean {
-  const words = new Int32Array(buffer, offset, length >> 2);
-  for (let index = 0; index < words.length; index++) {
-    if (words[index] !== 0) return false;
+/**
+ * Whether `words[from]` up to `words[to]` are all zero.
+ *
+ * WHY eight words at a time: most of a small process's address space is
+ * zero, so a fork spends its copy reading zeros, not copying. A shell forks
+ * with 17 of 161 pages in use, and testing one word at a time took 1.0 to
+ * 2.4 ms of each fork, by engine. This loop takes 0.3 to 0.8 ms. Wider
+ * elements are not faster: BigInt64Array is several times slower in
+ * Chromium and WebKit.
+ */
+function wordsAreZero(words: Int32Array, from: number, to: number): boolean {
+  let index = from;
+  for (const last = to - 7; index < last; index += 8) {
+    if ((words[index] | words[index + 1] | words[index + 2] | words[index + 3]
+      | words[index + 4] | words[index + 5] | words[index + 6] | words[index + 7]) !== 0) {
+      return false;
+    }
   }
-  const tail = new Uint8Array(buffer, offset + words.byteLength, length & 3);
-  return tail.every((byte) => byte === 0);
+  for (; index < to; index++) if (words[index] !== 0) return false;
+  return true;
 }
 
 export function growMemoryToCover(

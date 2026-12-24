@@ -707,6 +707,38 @@ describe("ProcessMemoryAllocator", () => {
     ]);
   });
 
+  it("copies a page that holds one non-zero byte, wherever it is", () => {
+    const page = 64 * 1024;
+    // Every byte of the first and last 40, which cover each position in the
+    // eight-word step and the chunk's edges.
+    const positions = Array.from({ length: 40 }, (_, index) => [index, page - 1 - index]).flat();
+    for (const position of positions) {
+      const source = new ArrayBuffer(3 * page);
+      const destination = new ArrayBuffer(3 * page);
+      new Uint8Array(source)[page + position] = 0x80;
+      copyIntoZeroedArrayBuffer(destination, source);
+      expect(Buffer.compare(Buffer.from(destination), Buffer.from(source)), `byte ${position}`).toBe(0);
+    }
+    // Chunks whose word count is not a multiple of eight.
+    for (let word = 0; word < 11; word++) {
+      const source = new ArrayBuffer(44);
+      const destination = new ArrayBuffer(44);
+      new Int32Array(source)[word] = 1;
+      copyIntoZeroedArrayBuffer(destination, source, 44);
+      expect([...new Int32Array(destination)]).toEqual([...new Int32Array(source)]);
+    }
+  });
+
+  it("copies both sides of the boundary between two source views", () => {
+    const page = 64 * 1024;
+    const view = 64 * 1024 * 1024;
+    const source = new ArrayBuffer(view + 2 * page);
+    const destination = new ArrayBuffer(view + 2 * page);
+    for (const offset of [0, view - 1, view, view + 2 * page - 1]) new Uint8Array(source)[offset] = 7;
+    copyIntoZeroedArrayBuffer(destination, source);
+    expect(Buffer.compare(Buffer.from(destination), Buffer.from(source))).toBe(0);
+  });
+
   it("writes every destination chunk in dense mode", () => {
     const source = new ArrayBuffer(12);
     const destination = new ArrayBuffer(12);
