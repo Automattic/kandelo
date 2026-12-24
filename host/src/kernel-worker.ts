@@ -18255,9 +18255,8 @@ export class CentralizedKernelWorker {
       }
 
       // --- Process memory growth for brk/mmap/mremap ---
-      // The kernel's ensure_memory_covers() grows the KERNEL's Wasm memory, not
-      // the process's. We must grow the process's
-      // WebAssembly.Memory here so the process can access the new addresses.
+      // The kernel only assigns addresses. Grow the process's own
+      // WebAssembly.Memory here so that it can use them.
       if (
         retVal > 0
         && (
@@ -28458,11 +28457,10 @@ export class CentralizedKernelWorker {
   // -----------------------------------------------------------------------
   // Process memory management
   //
-  // The kernel's ensure_memory_covers() grows the KERNEL's Wasm memory
-  // (memory index 0 in the kernel module). But the
-  // process runs in a different WebAssembly.Memory. After brk/mmap/mremap
-  // syscalls, we must grow the process's memory to cover the returned
-  // addresses — otherwise the process gets "memory access out of bounds".
+  // The kernel assigns addresses, but a process runs in a
+  // WebAssembly.Memory of its own. After brk/mmap/mremap syscalls, we must
+  // grow that memory to cover the returned addresses — otherwise the process
+  // gets "memory access out of bounds".
   // -----------------------------------------------------------------------
 
   private ensureFixedMmapProcessMemoryCapacity(

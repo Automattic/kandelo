@@ -1,7 +1,7 @@
 //! Every growth of the kernel's own linear memory.
 //!
-//! The kernel grows its memory in two places: its allocator's page source and
-//! `ensure_memory_covers`. Both come here, so there is one growth path.
+//! The kernel's allocator grows it, for the kernel's own data. A guest
+//! address needs no kernel memory: a process has its own.
 //!
 //! [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN] With the
 //! in-thread kernel, other Workers instantiate the kernel module (and its

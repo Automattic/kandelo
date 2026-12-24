@@ -1,0 +1,1 @@
+**The kernel no longer reserves memory for programs' own memory.** Each time a program allocated memory, the kernel also grew its own memory to the same address, and kernel memory never shrinks. After a program that mapped 256 MiB, the kernel held 278 MB; it now holds 3.7 MB.
