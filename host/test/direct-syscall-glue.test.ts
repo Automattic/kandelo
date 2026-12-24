@@ -32,6 +32,7 @@ const sleepProbe = new URL("./fixtures/direct-syscall-sleep.c", import.meta.url)
 const streamProbe = new URL("./fixtures/direct-syscall-stream.c", import.meta.url);
 const eventfdProbe = new URL("./fixtures/direct-syscall-eventfd.c", import.meta.url);
 const pollProbe = new URL("./fixtures/direct-syscall-poll.c", import.meta.url);
+const acceptProbe = new URL("./fixtures/direct-syscall-accept.c", import.meta.url);
 
 let direct: ReturnType<typeof compileSdkFixture>;
 let threads: ReturnType<typeof compileSdkFixture>;
@@ -43,6 +44,7 @@ let sysv: ReturnType<typeof compileSdkFixture>;
 let streams: ReturnType<typeof compileSdkFixture>;
 let eventfds: ReturnType<typeof compileSdkFixture>;
 let polls: ReturnType<typeof compileSdkFixture>;
+let accepts: ReturnType<typeof compileSdkFixture>;
 let execWhileThreadRuns: ReturnType<typeof compileSdkFixture>;
 let execChild: ReturnType<typeof compileSdkFixture>;
 
@@ -71,6 +73,7 @@ beforeAll(() => {
   streams = compileSdkFixture(streamProbe, ["-pthread"], { forkInstrument: true });
   eventfds = compileSdkFixture(eventfdProbe, ["-pthread"], { forkInstrument: true });
   polls = compileSdkFixture(pollProbe, ["-pthread"], { forkInstrument: true });
+  accepts = compileSdkFixture(acceptProbe, ["-pthread"], { forkInstrument: true });
   const program = (name: string) => compileSdkFixture(
     new URL(`../../programs/${name}.c`, import.meta.url),
     ["-pthread"],
@@ -91,6 +94,7 @@ afterAll(() => {
   streams?.cleanup();
   eventfds?.cleanup();
   polls?.cleanup();
+  accepts?.cleanup();
   execWhileThreadRuns?.cleanup();
   execChild?.cleanup();
 });
@@ -474,6 +478,40 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
         for (const nr of [ABI_SYSCALLS.Write, ABI_SYSCALLS.Readv, ABI_SYSCALLS.Sendto]) {
           expect(fellBack(nr), `syscall ${nr}: ${context}`).toBe(0);
         }
+      }
+    }, 150_000);
+  }
+
+  // accept, and the calls that set up sockets and epoll sets, in the same
+  // three arrangements.
+  for (const [mode, directSyscalls] of [["direct", true], ["mixed", true], ["direct", false]] as const) {
+    const where = !directSyscalls ? "on the channel" : mode === "mixed" ? "in the Worker and on the channel" : "in the Worker";
+    it(`accepts connections and sets up sockets ${where}`, async () => {
+      const result = await runCentralizedProgram({
+        programPath: accepts.programPath,
+        argv: ["direct-syscall-accept", mode],
+        directSyscalls,
+        captureDirectSyscallCounts: true,
+        timeout: 120_000,
+      });
+      const context = JSON.stringify({ exitCode: result.exitCode, stderr: result.stderr, diagnostics: result.hostDiagnostics, counts: result.directSyscallCounts });
+      expect(result.stderr, context).toBe("");
+      expect(result.stdout, context).toBe("ok\n");
+      expect(result.exitCode).toBe(0);
+      const counts = result.directSyscallCounts;
+      if (!directSyscalls) {
+        expect((counts ?? []).filter(count => count.direct > 0)).toEqual([]);
+        return;
+      }
+      // 200 connections of each family, half with accept4, and 200 more
+      // among threads.
+      expect(counted(counts, ABI_SYSCALLS.Accept).direct, context).toBeGreaterThanOrEqual(400);
+      expect(counted(counts, ABI_SYSCALLS.Accept4).direct, context).toBeGreaterThanOrEqual(200);
+      // One on a connected socket and one on a closed descriptor.
+      if (mode === "direct") expectFallbacks(counts, ABI_SYSCALLS.Accept, 2, context);
+      for (const nr of [ABI_SYSCALLS.Getpeername, ABI_SYSCALLS.Fcntl, ABI_SYSCALLS.EpollCtl, ABI_SYSCALLS.EpollCreate1,
+        ABI_SYSCALLS.Setsockopt, ABI_SYSCALLS.Getsockopt, ABI_SYSCALLS.Shutdown]) {
+        expect(counted(counts, nr).direct, `syscall ${nr}: ${context}`).toBeGreaterThanOrEqual(1);
       }
     }, 150_000);
   }

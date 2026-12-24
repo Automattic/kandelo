@@ -35,7 +35,8 @@ the in-thread kernel may run, the host's submit module calls the
    the call has one) from process memory into the thread's kernel scratch.
    A record for a call that must keep raw arguments
    (`crates/shared/src/host_raw_syscalls.rs`) goes to the channel unread,
-   which answers it with `EINVAL`.
+   which answers it with `EINVAL`. A record is judged by the arguments in
+   it, not by those in the header, since they are the ones that run.
 2. It takes the kernel lock and switches to the shared kernel stack.
 3. It checks eligibility (below). An ineligible call returns
    `DIRECT_FALLBACK` before any side effect, and the submit module sends the
@@ -105,10 +106,14 @@ with and always use the channel.
 | `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg` | the descriptor is a stream socket connected within the machine (`AF_UNIX`, or TCP to a listener here), the call has no address, and it neither passes descriptors nor could receive one ([Passing descriptors](#passing-descriptors)). Datagram sockets use the channel: a datagram's arrival pushes no wake record that names its reader. So does TCP with a peer outside the machine, whose bytes the kernel Worker's host side moves |
 | `pread`, `pwrite` | the descriptor is such a tmpfs file; `pread` also for a rootfs file |
 | `fstat`, `lseek` | the descriptor is such a tmpfs file, or a rootfs file without a legacy persistent overlay |
-| `poll`, `ppoll`, `select`, `pselect`, `epoll_pwait` (musl's `epoll_wait` too) | the call has no signal mask and every descriptor it watches is kernel state ([Waiting for readiness](#waiting-for-readiness)). If one needs the host, the whole call uses the channel. `epoll_ctl` and `epoll_create` always use it |
+| `poll`, `ppoll`, `select`, `pselect`, `epoll_pwait` (musl's `epoll_wait` too) | the call has no signal mask and every descriptor it watches is kernel state ([Waiting for readiness](#waiting-for-readiness)). If one needs the host, the whole call uses the channel. |
+| `accept`, `accept4` | the descriptor is a listening stream socket. A connection from outside the machine is accepted here too; the kernel Worker queued it |
+| `epoll_create`, `epoll_create1`, `epoll_ctl` | always to create a set or remove a registration; to add or change one, when the target is kernel state as for `poll`. The kernel Worker must start watching any other for a thread it has parked on the set |
+| `setsockopt`, `getsockopt`, `getsockname`, `getpeername` | the descriptor is a socket with no host connection |
+| `shutdown` | the descriptor is a stream socket that `close` would run here for |
 | `close` | the descriptor is such a tmpfs file, a kernel pipe, an eventfd, a stream socket connected within the machine with no passed descriptors queued in either direction, or a rootfs file without a legacy persistent overlay. The last close of an unlinked file on a KIFS root frees its blocks, so it uses the channel |
 | `futex` | `FUTEX_WAIT`, `FUTEX_WAKE`, `FUTEX_REQUEUE`, `FUTEX_CMP_REQUEUE`, `FUTEX_WAIT_BITSET` or `FUTEX_WAKE_BITSET`; wake-op, and a requeue whose second address the channel's host would reject, use the channel |
-| `fcntl` (`F_GETLK`, `F_SETLK`, `F_SETLKW` and their `F_OFD_` forms), `flock` | the descriptor is a regular file or directory of any backing whose lock identity open recorded, or a memfd. The lock table is kernel state, so only two cases use the channel: a `SEEK_END` range where `fstat` would (the size is in host storage), and a blocking request that conflicts on a descriptor whose `close` would (below). Other `fcntl` commands, and locks on devices, procfs and synthetic files, use the channel |
+| `fcntl` (`F_GETLK`, `F_SETLK`, `F_SETLKW` and their `F_OFD_` forms), `flock` | the descriptor is a regular file or directory of any backing whose lock identity open recorded, or a memfd. The lock table is kernel state, so only two cases use the channel: a `SEEK_END` range where `fstat` would (the size is in host storage), and a blocking request that conflicts on a descriptor whose `close` would (below). `F_GETFD`, `F_SETFD`, `F_GETFL` and `F_SETFL` run here on any descriptor. Other `fcntl` commands, and locks on devices, procfs and synthetic files, use the channel |
 | `sigprocmask` | no signal is pending for the thread or its process, blocked or not, so no mask makes one deliverable and the call takes no signal action |
 | `nanosleep`, `clock_nanosleep` | the thread is in no shared-memory group; a request or `rem` address the channel's host would reject uses the channel |
 
@@ -332,7 +337,9 @@ the machine that would block, on a blocking descriptor and without
 `MSG_DONTWAIT`, sleeps in the kernel rather than falling back. Such a
 socket's two directions are kernel pipes, whether it is a Unix socket or TCP
 to a listener here (`SocketInfo::stream_pipes`), so its sleepers wait on the
-pipe of their direction. A transfer on a socket with a timeout for its
+pipe of their direction. An `accept` with no connection queued sleeps the same
+way, on the accept token of its listener, which every connection queued there
+wakes. A transfer or `accept` on a socket with a timeout for its
 direction (`SO_RCVTIMEO`, `SO_SNDTIMEO`) that would block uses the channel,
 which times it.
 
@@ -937,6 +944,9 @@ twice. That cannot happen to `nanosleep`, which stays in the process Worker.
   `direct-syscall-poll.c` for `poll`, `ppoll`, `epoll_wait` and `select`, with
   timeouts, a process stopped in a timed wait, one-shot and edge-triggered
   registrations, and sets that need the host.
+  `direct-syscall-accept.c` accepts connections in lockstep with another
+  process and among threads, and covers what ends a waiting `accept`, socket
+  options, names, `shutdown` and changes to epoll sets.
   `direct-syscall-outside.c` is a server whose peer is outside the machine:
   it waits in-thread for connections, bytes and room that the host provides.
   `apps/browser-demos/test/direct-syscall-glue.spec.ts` runs these probes in
@@ -989,8 +999,8 @@ the features. The `vitest` suite runs the glue test on the shipped kernel.
 - Writes to rootfs files, `readv` of one, and the first read of each page use
   the channel. So do host-backed mounts and host-backed descriptors (network
   sockets, devices, host files), apart from advisory locks on host files and
-  directories (above), and Unix datagram sockets, `connect`, `accept` and the
-  other socket calls that transfer no data.
+  directories (above), and Unix datagram sockets, `socket`,
+  `socketpair`, `bind`, `listen` and `connect`.
 - Bun has the JavaScriptCore defect of
   [`JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN`](../tests/runtime-workarounds/JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN/entry.md),
   and the Node host has no drain, so Bun itself can crash when a thread ends

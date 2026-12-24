@@ -771,6 +771,16 @@ const SYS_POLL: u32 = Syscall::Poll as u32;
 const SYS_PPOLL: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_PPOLL;
 const SYS_EPOLL_PWAIT: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_EPOLL_PWAIT;
 const SYS_SELECT: u32 = Syscall::Select as u32;
+const SYS_ACCEPT: u32 = Syscall::Accept as u32;
+const SYS_ACCEPT4: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_ACCEPT4;
+const SYS_EPOLL_CREATE: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_EPOLL_CREATE;
+const SYS_EPOLL_CREATE1: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_EPOLL_CREATE1;
+const SYS_EPOLL_CTL: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_EPOLL_CTL;
+const SYS_SETSOCKOPT: u32 = Syscall::Setsockopt as u32;
+const SYS_GETSOCKOPT: u32 = Syscall::Getsockopt as u32;
+const SYS_GETSOCKNAME: u32 = Syscall::Getsockname as u32;
+const SYS_GETPEERNAME: u32 = Syscall::Getpeername as u32;
+const SYS_SHUTDOWN: u32 = Syscall::Shutdown as u32;
 const SYS_PSELECT6: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_PSELECT6;
 
 const CLOCK_REALTIME: i64 = wasm_posix_shared::clock::CLOCK_REALTIME as i64;
@@ -867,8 +877,7 @@ enum FdKind {
     Stream(StreamPipes),
     /// An eventfd; carries its backing's index.
     EventFd(u32),
-    /// A listening stream socket; carries its accept wake token. Only `poll`
-    /// handles one here.
+    /// A listening stream socket; carries its accept wake token.
     Listener(u32),
     Other,
 }
@@ -941,9 +950,11 @@ enum Transfer {
 }
 
 /// The direction of a call that may wait for a pipe, socket or eventfd, or `None` for
-/// every other call.
+/// every other call. `accept` receives a connection: it waits, is pinned and
+/// times out as a receive does.
 fn transfer(nr: u32) -> Option<Transfer> {
     match nr {
+        SYS_ACCEPT | SYS_ACCEPT4 => Some(Transfer::Receive),
         SYS_READ | SYS_READV | SYS_RECV | SYS_RECVFROM | SYS_RECVMSG => Some(Transfer::Receive),
         SYS_WRITE | SYS_WRITEV | SYS_SEND | SYS_SENDTO | SYS_SENDMSG => Some(Transfer::Send),
         _ => None,
@@ -981,7 +992,8 @@ fn names_pinned(proc: &Process, fd: i32, retry_token: i64) -> bool {
 
 /// Per-call eligibility of a data transfer, returning the transport as
 /// [`eligible`] does. Files take `read`, `write` and their vector forms
-/// here; the socket calls need a connected stream socket. A rootfs file takes
+/// here; `accept` needs a listener and the other socket calls a connected
+/// stream socket. A rootfs file takes
 /// `read` alone: one buffer of a `readv` could be filled before the page cache
 /// lacks a page of the next, and the channel could not then run it afresh.
 fn transfer_eligible(
@@ -1011,13 +1023,28 @@ fn transfer_eligible(
                 // Any control message: descriptors to pass, or credentials.
                 SYS_SENDMSG => crate::msghdr::read_msghdr(&mut WasmHostIO, pid as i32, args[1] as u64, proc.pointer_width)
                     .is_ok_and(|header| header.control_len == 0),
+                SYS_ACCEPT | SYS_ACCEPT4 => false,
                 _ => true,
             };
             (here && !(direction == Transfer::Receive && carries_rights(recv))).then_some(guest_io)
         }
         FdKind::RootfsFile => (nr == SYS_READ && reads_here(ofd)).then_some(guest_io),
-        FdKind::Listener(_) | FdKind::Other => None,
+        FdKind::Listener(_) => accepts(nr).then_some(false),
+        FdKind::Other => None,
     }
+}
+
+fn accepts(nr: u32) -> bool {
+    matches!(nr, SYS_ACCEPT | SYS_ACCEPT4)
+}
+
+/// Whether `fd` is a socket whose options, names and state are all in the
+/// kernel: any but one connected, or connecting, through the host.
+fn kernel_socket(proc: &Process, fd: i32) -> bool {
+    fd_ofd(proc, fd).is_some_and(|ofd| {
+        ofd.file_type == FileType::Socket
+            && proc.sockets.get((-(ofd.host_handle + 1)) as usize).is_some_and(|sock| sock.host_net_handle.is_none())
+    })
 }
 
 /// How a transfer that would block waits.
@@ -1039,6 +1066,7 @@ fn transfer_wait(proc: &Process, nr: u32, args: &[i64; 6], retry_token: i64) -> 
             WaitChannel::Pipe(if direction == Transfer::Receive { recv } else { send }?)
         }
         FdKind::EventFd(idx) => WaitChannel::EventFd(idx),
+        FdKind::Listener(token) => WaitChannel::Accept(token),
         _ => return None,
     };
     let timed = ofd.file_type == FileType::Socket
@@ -1412,7 +1440,27 @@ fn eligible(t: &DirectThread, nr: u32, args: &[i64; 6], retry_token: i64) -> Opt
             let flock = read_flock(pid, proc.pointer_width, args[2])?;
             Some(AdvisoryLockCall::Fcntl { cmd: args[1] as u32, flock })
         }),
-        SYS_FCNTL => None,
+        // The descriptor's flags and its description's; the rest take the
+        // channel.
+        SYS_FCNTL => {
+            use wasm_posix_shared::fcntl_cmd::{F_GETFD, F_GETFL, F_SETFD, F_SETFL};
+            matches!(args[1] as u32, F_GETFD | F_SETFD | F_GETFL | F_SETFL).then_some(false)
+        }
+        SYS_EPOLL_CREATE | SYS_EPOLL_CREATE1 => Some(false),
+        // A waiter in the kernel Worker must start watching a descriptor of
+        // the host's that joins its set, so adding or changing one goes there.
+        SYS_EPOLL_CTL => (!crate::syscalls::epoll_ctl_reads_event(args[1] as i32)
+            || fd_ofd(proc, args[2] as i32).is_none_or(|ofd| ofd_kind(proc, ofd) != FdKind::Other))
+            .then_some(false),
+        SYS_SETSOCKOPT | SYS_GETSOCKOPT | SYS_GETSOCKNAME | SYS_GETPEERNAME => {
+            kernel_socket(proc, args[0] as i32).then_some(false)
+        }
+        // As the socket's last close: shutting down receiving discards what
+        // is queued, and a peer outside the machine must be told.
+        SYS_SHUTDOWN => match fd_kind(proc, args[0] as i32) {
+            kind @ FdKind::Stream(_) => closes_here(kind).then_some(false),
+            _ => None,
+        },
         SYS_FLOCK => lock_eligible(table, proc, args[0] as i32, grouped, || {
             Some(AdvisoryLockCall::Flock { operation: args[1] as u32 })
         }),
@@ -1466,13 +1514,17 @@ fn header_u32(scratch: usize, offset: usize) -> u32 {
 }
 
 fn header_args(scratch: usize) -> [i64; 6] {
-    let mut args = [0i64; 6];
-    for (i, arg) in args.iter_mut().enumerate() {
-        *arg = unsafe {
-            ((scratch + channel::ARGS_OFFSET + i * channel::ARG_SIZE) as *const i64).read_unaligned()
-        };
-    }
-    args
+    read_args(scratch + channel::ARGS_OFFSET)
+}
+
+/// The arguments of the marshalled record at `data`.
+fn record_args(data: usize) -> [i64; 6] {
+    read_args(data + core::mem::offset_of!(wasm_posix_shared::channel_record::RecordHeader, scalar_args))
+}
+
+/// Six argument words at `at`, in this thread's scratch.
+fn read_args(at: usize) -> [i64; 6] {
+    core::array::from_fn(|i| unsafe { ((at + i * channel::ARG_SIZE) as *const i64).read_unaligned() })
 }
 
 /// Copy the NUL-terminated path at guest `addr` into scratch data and point
@@ -1515,7 +1567,7 @@ fn stage_path(t: &DirectThread, args: &mut [i64; 6], index: usize) -> bool {
     found
 }
 
-/// What a staged readiness wait writes back to the program when it succeeds:
+/// What a staged call writes back to the program when it succeeds:
 /// guest address, offset in the scratch data area, and length.
 type StagedOutputs = [(u64, usize, usize); 3];
 
@@ -1613,6 +1665,44 @@ fn stage_select(t: &DirectThread, nr: u32, args: &mut [i64; 6]) -> Option<Staged
     }
     args[5] = 0;
     Some(outputs)
+}
+
+/// Prepare an `accept` or `accept4` request: room in scratch for the peer's
+/// address, then its length, laid out as the channel's host does. `None`
+/// for an argument whose error the channel reports.
+fn stage_accept(t: &DirectThread, args: &mut [i64; 6]) -> Option<StagedOutputs> {
+    if args[1] == 0 {
+        // The length is ignored without an address.
+        args[2] = 0;
+        return Some([(0, 0, 0); 3]);
+    }
+    let (address, length) = (args[1] as u32 as u64, args[2] as u32 as u64);
+    let mut capacity = 0i32;
+    if length == 0 || !read_proc(t.pid.get(), length, &mut capacity as *mut i32 as usize, 4) {
+        return None;
+    }
+    let capacity = usize::try_from(capacity).ok()?.min(wasm_posix_shared::kernel_scratch_wire::SOCKADDR_STORAGE_BYTES as usize);
+    let data = t.scratch + channel::DATA_OFFSET;
+    let length_offset = capacity.next_multiple_of(8);
+    // SAFETY: at most 136 bytes of this thread's scratch.
+    unsafe { ((data + length_offset) as *mut u32).write_unaligned(capacity as u32) };
+    args[1] = data as i64;
+    args[2] = (data + length_offset) as i64;
+    Some([(address, 0, capacity), (length, length_offset, 4), (0, 0, 0)])
+}
+
+/// Copy `epoll_ctl`'s event into scratch, unless the call ignores it.
+fn stage_epoll_ctl(t: &DirectThread, args: &mut [i64; 6]) -> Option<StagedOutputs> {
+    let event = args[3] as u32 as u64;
+    args[3] = 0;
+    if event != 0 && crate::syscalls::epoll_ctl_reads_event(args[1] as i32) {
+        let data = t.scratch + channel::DATA_OFFSET;
+        if !read_proc(t.pid.get(), event, data, core::mem::size_of::<wasm_posix_shared::WasmEpollEvent>()) {
+            return None;
+        }
+        args[3] = data as i64;
+    }
+    Some([(0, 0, 0); 3])
 }
 
 /// Give the program's request the time its readiness wait has left, before
@@ -1771,6 +1861,9 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
         {
             return fallback();
         }
+        // The arguments that will run are the record's, so eligibility is
+        // judged by those, whatever the program wrote in the header.
+        args = record_args(data);
     } else if matches!(nr, SYS_OPEN | SYS_ACCESS) {
         if !stage_path(t, &mut args, 0) {
             return fallback();
@@ -1779,8 +1872,13 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
         if !stage_path(t, &mut args, 1) {
             return fallback();
         }
-    } else if matches!(nr, SYS_POLL | SYS_PPOLL) || selects(nr) {
-        let staged = if selects(nr) { stage_select(t, nr, &mut args) } else { stage_poll(t, nr, &mut args) };
+    } else if let SYS_POLL | SYS_PPOLL | SYS_SELECT | SYS_PSELECT6 | SYS_ACCEPT | SYS_ACCEPT4 | SYS_EPOLL_CTL = nr {
+        let staged = match nr {
+            SYS_POLL | SYS_PPOLL => stage_poll(t, nr, &mut args),
+            SYS_SELECT | SYS_PSELECT6 => stage_select(t, nr, &mut args),
+            SYS_EPOLL_CTL => stage_epoll_ctl(t, &mut args),
+            _ => stage_accept(t, &mut args),
+        };
         match staged {
             Some(staged) => outputs = staged,
             None => return fallback(),
@@ -1790,7 +1888,7 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
         SYS_GETPID | SYS_GETPPID | SYS_CLOSE | SYS_READ | SYS_WRITE | SYS_PREAD | SYS_PWRITE | SYS_LSEEK
             | SYS_FUTEX | SYS_SCHED_YIELD | SYS_FCNTL | SYS_FLOCK | SYS_NANOSLEEP
             | SYS_CLOCK_NANOSLEEP | SYS_READV | SYS_WRITEV | SYS_SEND | SYS_RECV | SYS_SENDTO | SYS_RECVFROM
-            | SYS_SENDMSG | SYS_RECVMSG | SYS_EPOLL_PWAIT
+            | SYS_SENDMSG | SYS_RECVMSG | SYS_EPOLL_PWAIT | SYS_EPOLL_CREATE | SYS_EPOLL_CREATE1 | SYS_SHUTDOWN
     ) {
         // A pointer-bearing syscall libc did not marshal as a record.
         return fallback();
@@ -1868,6 +1966,11 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
     unsafe {
         ((t.scratch + channel::RETURN_OFFSET) as *mut i64).write_unaligned(ret);
         ((t.scratch + channel::ERRNO_OFFSET) as *mut u32).write_unaligned(errno);
+    }
+    if accepts(nr) && errno == 0 {
+        // Only the bytes the address has, not all the room it was given.
+        let length = header_u32(t.scratch, channel::DATA_OFFSET + outputs[1].1) as usize;
+        outputs[0].2 = outputs[0].2.min(length);
     }
     let ok = write_proc(
         t.pid.get(),
