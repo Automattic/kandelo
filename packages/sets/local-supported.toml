@@ -705,6 +705,10 @@ name = "libevent-tests"
 class = "test-support"
 
 [[packages]]
+name = "zlib-shared"
+class = "test-support"
+
+[[packages]]
 name = "libevdev"
 class = "platform"
 
