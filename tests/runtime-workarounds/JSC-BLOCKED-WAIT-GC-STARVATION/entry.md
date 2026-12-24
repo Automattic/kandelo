@@ -94,6 +94,16 @@ four terminated workers in `~VM` → `Heap::lastChanceToFinalize`, the thread
 creating a new `WebAssembly.Memory` in `tryCreate` → `collectSync` →
 `waitForCollection`, and about 26 workers in `waitSyncImpl`.
 
+A guest wait that skips the safepoint brings the hang back. Zig's standard
+library parked idle threads in its own unbounded `memory.atomic.wait32`. On
+Playwright WebKit 27.2 (`webkit-2405`, macOS 27.3, 2026-12-24), 2 of 3
+parallel `zig build` runs stopped for good. One-second samples of both page
+processes showed the same picture: all six helpers in `drainFromShared`, the
+kernel Worker in `Heap::waitForCollection` under `WebAssembly.Memory`
+construction, and three Zig threads in that wait. Every other blocked guest
+thread was still waking for its safepoint. Zig now sleeps in the kernel's
+futex (`sdk/zig/0003-stdlib-musl.patch`).
+
 The standalone page `repro/repro.html` (24 workers that start a collection
 and then block; see its header for the modes), sampled 3 s after the
 workers blocked (`sample <WebContent pid> 2`; collections counted with

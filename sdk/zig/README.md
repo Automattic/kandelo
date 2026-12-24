@@ -22,7 +22,8 @@ SDK and fork-instrumented before execution. The upstream child-process test
 checks piped input and output, a child exit status of 42, and the error for a
 missing executable. It runs with both an absolute path and one starting with
 `..`. The SDK smoke also checks the musl ABI layouts and performs a `termios`
-round trip on a pseudoterminal. It exercises libc allocation, independent TLS
+round trip on a pseudoterminal. It checks that `std.Io` futex waits time out,
+wake and can be canceled. It exercises libc allocation, independent TLS
 across three pthreads, `fork` and `waitpid`, and wide-integer and floating-point
 operations with Zig's compiler runtime.
 
@@ -39,7 +40,15 @@ The 2026-11-23 rerun on the `5f5e3dd9e` develop base reproduced these counts.
 | `std.Io.Threaded` | 82 | 2 | 0 |
 | `std.posix` | 85 | 4 | 0 |
 
-The smoke and both child-process cases passed on each host. The upstream
+A rerun on 2026-12-24 covered Node, Chromium, Firefox and Playwright's WebKit,
+with the same result on each. The smoke, child-process, `std.Io.Threaded` and
+`std.posix` groups passed, and `std.Thread` had its one known failure. Two
+groups had regressed with earlier platform changes: `openExecutable` in
+`std.fs` fails (172 passed) because an `fstat` in the in-thread kernel answers
+`ENOSYS`, and `std.process` does not start because Kandelo no longer provides
+its `env.mprotect` import.
+
+In November the smoke and both child-process cases passed on each host. The upstream
 `sigaltstack` test also passed on each host, querying the alternate stack
 and checking that libc rejects undersized storage. The failing
 `Thread.test.setName, getName` case changes another thread's name. Musl
@@ -95,7 +104,11 @@ compiler. The Kandelo C/C++ SDK is available for separate C and C++ builds.
 Without `-j`, the compiler gives at most a quarter of its address space to
 thread stacks, which are 60 MiB each: 4 threads in the default 1 GiB. `-j`
 sets another count. About 14 threads or more run out of memory there, and in
-WebKit 8 threads sometimes run the whole page out of memory.
+WebKit 8 threads sometimes run the whole page out of memory. For deeply nested
+code the compiler also starts a few helper threads that take turns, even with
+`-j1`, because one browser engine stack cannot hold the nesting. Very long
+`else if` chains can still overflow
+[WebKit's stack](../../docs/browser-support.md#engine-stack-depth).
 
 From a writable guest directory containing the files in [guest/smoke](guest/smoke),
 compile and run the sample.
@@ -138,10 +151,11 @@ npx tsx scripts/guest-build.ts \
   'unset KANDELO_CC_DEFER_FORK_INSTRUMENTATION; export PATH=/opt/zig/bin:$PATH; zig build -j1; ./zig-out/bin/guest-zig-smoke.wasm'
 ```
 
-Both `zig build-exe` and `zig build` compiled and ran the sample on Node and
-Chromium. The executable printed `zig build inside Kandelo passed` and
-exited with status 0 in each case. A second `zig build` in the same Node
-guest also built and ran the sample successfully.
+Both `zig build-exe` and `zig build` compiled and ran the sample on Node,
+Chromium, Firefox and Playwright's WebKit. The executable printed
+`zig build inside Kandelo passed` and exited with status 0 in each case. A
+second `zig build` in the same Node guest also built and ran the sample
+successfully.
 
 The checked-in smoke suite runs both hosts from the same fixture image and
 checks that Zig reuses cached objects and archives until the SDK identity
