@@ -17,3 +17,4 @@ sdk/go/x-term/patches/*.patch -whitespace
 packages/registry/libcurl/patches/0001-report-peer-verification-result.patch whitespace=-blank-at-eol
 packages/registry/php/patches/0005-read-wasm-pthread-stack-bounds.patch whitespace=-space-before-tab
 packages/registry/php/patches/0006-keep-wasm-automatic-call-stack-budget.patch whitespace=-space-before-tab
+packages/registry/php/patches/0007-run-fibers-on-kandelo-continuations.patch -whitespace

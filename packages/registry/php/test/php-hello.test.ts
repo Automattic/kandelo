@@ -68,21 +68,6 @@ describe.skipIf(!PHP_AVAILABLE)("PHP CLI on kandelo", () => {
         expect(exitCode).toBe(0);
     }, 60_000);
 
-    // Zend sets up a protected stack before calling ucontext. The SDK rejects
-    // the guard-page mprotect request and Zend reports that failure to PHP.
-    it("reports the unsupported stack guard when a Fiber starts", async () => {
-        const { stdout, stderr, exitCode } = await runCentralizedProgram({
-            programPath: phpBinaryPath,
-            argv: [
-                "php", "-n", "-d", "display_errors=stderr", "-d", "log_errors=0",
-                "-r", 'echo "before\n"; (new Fiber(function () { echo "inside\n"; }))->start(); echo "after\n";',
-            ],
-        });
-        expect(stdout).toBe("before\n");
-        expect(stderr).toMatch(/Uncaught Exception: Fiber stack protect failed: mprotect failed: [^\n]+ \(95\)/);
-        expect(exitCode).toBe(255);
-    }, 60_000);
-
     const tmpDir = join(__dirname, ".tmp");
 
     afterAll(() => {

@@ -25,3 +25,30 @@ is smaller. That keeps the default PHP check inside the engine's separate
 WebAssembly call stack budget for the upstream property-hook recursion tests.
 An explicit `zend.max_allowed_stack_size` setting still controls the Zend
 check. WebAssembly host limits can apply before that setting is reached.
+
+## Fibers
+
+Wasm cannot switch stacks, so Zend's assembly and `ucontext` fiber backends
+cannot work. [A third backend](patches/0007-run-fibers-on-kandelo-continuations.patch)
+makes each fiber a guest-local continuation of the SDK
+(`sdk/kandelo/continuation`). `wasm-fork-instrument` rewrites the functions
+that can be on a fiber's stack when it suspends, so they save their frames in
+guest memory and later resume from them.
+
+A continuation suspends only to the context that entered it, while Zend
+switches between any two fibers. So the main context enters every fiber: a
+fiber names the context to switch to and suspends, and the main context enters
+that one.
+
+Fiber stacks have no guard page, because Kandelo cannot protect pages. Zend's
+own recursion limit is computed from the fiber's stack and throws an `Error`
+first. C code that recurses without checking that limit, such as `print_r()`,
+is stopped at the end of the fiber's stack by the SDK's stack guard, which ends
+the process with `SIGSEGV`.
+
+A fiber can suspend while functions of an extension loaded at run time, such as
+`curl.so`, are on its stack.
+
+The programs are instrumented as they were linked. `wasm-opt` cannot run before
+instrumentation in a program that links the continuation provider
+([fork optimization profiles](../../../docs/package-management.md)).

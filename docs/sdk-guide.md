@@ -851,12 +851,12 @@ package that accepts the boundary names them explicitly.
 | `-lkandelo-mprotect` | `mprotect` | Accepts a request that keeps read and write access (`PROT_READ\|PROT_WRITE`, with or without `PROT_EXEC`) and fails with `ENOTSUP` for one that would remove read or write access; `EINVAL` for unknown protection bits. |
 
 ucontext is unsupported (see `docs/posix-status.md`), so by default a program
-that calls it fails to link. PHP opts in because Zend always compiles Fibers on
-`<ucontext.h>` when the target has no Fiber assembly: PHP code that never starts
-a Fiber runs normally, and starting one stops with the diagnostic above. The
-stand-ins abort instead of returning `-1`/`ENOSYS` because PHP ignores those
-return values, so an error return would let a Fiber run on an uninitialized
-context. Do not link these libraries to make a link error go away unless the
+that calls it fails to link. Opt in for a program that refers to these
+functions only on a path it never takes. The stand-ins abort instead of
+returning `-1`/`ENOSYS` because callers such as Zend's ucontext fiber backend
+ignore those return values, and would go on to run on an uninitialized context.
+A program that needs to switch between stacks can use the SDK's
+[guest-local continuations](../sdk/kandelo/continuation/README.md) instead, as PHP's and Ruby's fibers do. Do not link these libraries to make a link error go away unless the
 program is known not to depend on the API.
 
 WebAssembly memory has no page protection, so libc.a defines no public

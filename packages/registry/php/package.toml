@@ -25,12 +25,6 @@ script_path = "packages/registry/php/build-php.sh"
 name = "php"
 wasm = "php.wasm"
 
-# Optimizing the link first makes the CLI no slower, repeated forks about 5%
-# faster and the file 2% smaller (docs/fork-instrumentation.md, "Optimization
-# around instrumentation").
-[outputs.fork_optimization]
-pre = "O2"
-
 # php-fpm shipped as a second output. The CLI + FPM builds were
 # previously two parallel scripts (this dir's build-php.sh + the
 # now-removed packages/registry/nginx/demo/build-php-fpm.sh) using two separate
@@ -41,11 +35,6 @@ pre = "O2"
 [[outputs]]
 name = "php-fpm"
 wasm = "php-fpm.wasm"
-
-# The same code as the CLI, and its size changes the same way. Its speed was
-# not measured separately.
-[outputs.fork_optimization]
-pre = "O2"
 
 # PHP 8.5 includes OPcache in CLI/FPM. Caching is opt-in and requires
 # opcache.file_cache_only=1 plus a configured file cache: cross-process
@@ -103,3 +92,15 @@ guest_path = "/usr/lib/php/icu.dat"
 [[runtime_files]]
 artifact = "sessions.json"
 guest_path = "/usr/share/kandelo/sessions/php.json"
+
+# PHP's fibers link the continuation provider, a Rust static library
+# (sdk/kandelo/continuation/build-archive.sh).
+[[host_tools]]
+name = "cargo"
+version_constraint = ">=1.97.0"
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+[[host_tools]]
+name = "rustc"
+version_constraint = ">=1.97.0"
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }

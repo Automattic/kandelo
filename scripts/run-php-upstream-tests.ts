@@ -765,12 +765,6 @@ function unsupportedReason(test: PhptTest): string | null {
   ) {
     return "PHP DNS record-query functions are not enabled in the Kandelo PHP build";
   }
-  if (
-    test.rel.startsWith("Zend/tests/fibers/") ||
-    /\b(?:new\s+\\?Fiber|\\?Fiber::|ReflectionFiber|_?ZendTestFiber)\b/.test(source)
-  ) {
-    return "PHP Fibers require ucontext/boost context switching, which the Kandelo PHP build does not support yet";
-  }
   const sapiOnly = [
     "POST",
     "POST_RAW",

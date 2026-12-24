@@ -777,6 +777,7 @@ packages/registry/openssl/test/certificates.test.ts	prepared-product
 packages/registry/openssl/test/ssl-basic.test.ts	prepared-product
 packages/registry/php/test/php-concurrent-sqlite.test.ts	prepared-product
 packages/registry/php/test/php-curl.test.ts	prepared-product
+packages/registry/php/test/php-fibers.test.ts	prepared-product
 packages/registry/php/test/php-hello.test.ts	prepared-product
 packages/registry/php/test/php-intl.test.ts	prepared-product
 packages/registry/php/test/php-pdo-column-metadata.test.ts	prepared-product

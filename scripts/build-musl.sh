@@ -523,9 +523,9 @@ echo "==> Building sigsetjmp helpers..."
 # 8b. Build the opt-in ucontext stand-ins (NOT part of libc.a)
 # ---------------------------------------------------------------
 # ucontext is unsupported, so by default a program that calls it fails to
-# link. Packages that reference ucontext without depending on it (PHP's
-# always-compiled Fibers) opt in with -lkandelo-ucontext-unsupported; see
-# the source for why these abort instead of returning an error.
+# link. Packages that reference ucontext without depending on it opt in with
+# -lkandelo-ucontext-unsupported; see the source for why these abort instead
+# of returning an error.
 echo "==> Building opt-in ucontext stand-ins..."
 "$CC" --target=$TARGET -O2 $RED_ZONE_FLAGS \
     -matomics -mbulk-memory \

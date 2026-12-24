@@ -8,20 +8,21 @@
  * therefore defines none of them, and by default a program that calls them
  * fails to link. That link failure is the platform boundary.
  *
- * Some software references ucontext without depending on it. PHP 8.3 is the
- * motivating case: Zend always compiles Fibers, and without Fiber assembly
- * for the target it needs <ucontext.h>, but PHP code that never starts a
- * Fiber never calls these functions. A package in that position can link
- * this library to accept the boundary explicitly:
+ * Some software references ucontext without depending on it: it calls these
+ * functions only for a feature the program never uses. A package in that
+ * position can link this library to accept the boundary explicitly:
  *
  *     LIBS="-lkandelo-ucontext-unsupported"
  *
  * Each function writes a diagnostic to stderr and aborts, so a program that
  * does reach ucontext stops with SIGABRT at the unsupported call instead of
- * running on. Returning -1/ENOSYS was rejected: PHP ignores the return values
- * of getcontext() and swapcontext(), so an error return would let a Fiber
- * "start" on an uninitialized context and misbehave silently. WordPress
- * Playground makes the same choice for its PHP builds.
+ * running on. Returning -1/ENOSYS was rejected: callers such as PHP's ucontext
+ * fiber backend ignore the return values of getcontext() and swapcontext(), so
+ * an error return would let a fiber "start" on an uninitialized context and
+ * misbehave silently.
+ *
+ * A program that needs coroutines can use the SDK's guest-local continuations
+ * (sdk/kandelo/continuation), as PHP's and Ruby's fibers do.
  *
  * This library is not linked by default and must stay that way: linking it
  * implicitly would turn a visible link-time gap into a runtime abort for

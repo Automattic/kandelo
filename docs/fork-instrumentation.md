@@ -2136,12 +2136,12 @@ change, and PHP's repeated forks are 5% slower.
 measurements, not an effect we can explain, so measure again after a Binaryen
 or browser engine update instead of assuming they still hold.
 
-These package outputs ask for the pass:
+One package output asks for the pass: Git's `git-remote-http`, which needs
+almost no instrumentation either way and is 8% smaller with it.
 
-- Git's `git-remote-http`, which needs almost no instrumentation either way
-  and is 8% smaller with it.
-- PHP's CLI and FPM, which are 2% smaller, with faster repeated forks in the
-  CLI. FPM's speed was not measured.
+PHP asked for it until its fibers began to use guest-local continuations. The
+pass cannot run on such a program: `wasm-opt` would inline the placeholders
+that instrumentation replaces, so `--pre-optimize` refuses it.
 
 A large C++ program is the other case worth measuring, because the pass
 merges many of its functions: Quickshell's raw link has 108,860 functions on
