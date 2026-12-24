@@ -506,9 +506,13 @@ pub mod loader_v2 {
 /// may hold no module for any version; the caller then reads the file and
 /// uses INSPECT and MAP.
 ///
-/// A binding to a side module's function goes through that module's table
-/// slot, as a binding to the executable's does since version 2, so a library
-/// need not export the functions it offers.
+/// ADVANCE takes a flag in field 1. With `DEFER_CONSTRUCTORS` it finishes
+/// without the module's constructors, which the caller runs as ordinary guest
+/// code. So every library of a program can be bound before any library code
+/// runs, and a constructor may start threads and fork. A binding to a side module's
+/// function goes through that module's table slot, as a binding to the
+/// executable's does since version 2, so a library need not export the
+/// functions it offers.
 pub mod loader_v3 {
     pub use super::loader_v2::{
         ADVANCE, INDEX_HEADER_BYTES, INDEX_MAGIC_V1, INDEX_MAGIC_V2, INDEX_PROVIDED_MODULES_OFFSET,
@@ -530,11 +534,24 @@ pub mod loader_v3 {
     /// claim against the file and ignores a wrong one.
     pub const NAME_VERSION: u32 = 9;
 
+    /// ADVANCE's field 1: the caller runs the module's constructors itself.
+    /// They have a row in its symbol index (`CONSTRUCTORS`). The mapping then
+    /// finishes before any code of the module runs.
+    pub const DEFER_CONSTRUCTORS: u32 = 1;
+    /// The index row of a module's constructors.
+    pub const CONSTRUCTORS: &str = "__wasm_call_ctors";
+
+    /// Where libc looks for a library by name after `LD_LIBRARY_PATH` and
+    /// the program's run path. The host compiles a program's libraries early
+    /// by the same list.
+    pub const LIBRARY_PATH: &str = "/lib:/usr/local/lib:/usr/lib";
+
     /// The constants version 3 adds to [`super::loader_v2::WIRE`].
     pub const ADDED_WIRE: &[(&str, u32)] = &[
         ("INSPECT_VERSION", INSPECT_VERSION),
         ("MAP_VERSION", MAP_VERSION),
         ("NAME_VERSION", NAME_VERSION),
+        ("DEFER_CONSTRUCTORS", DEFER_CONSTRUCTORS),
     ];
 }
 

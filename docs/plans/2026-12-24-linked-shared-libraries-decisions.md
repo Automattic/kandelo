@@ -1,0 +1,210 @@
+# Linked shared libraries: decisions to review
+
+Companion to [the design and measurements](2026-12-24-linked-shared-libraries.md).
+The maintainer approved steps 2 to 4 on 2026-12-24 and asked for every
+decision to be recorded here for a joint review. Each entry says what was
+chosen, why, what it costs, and what changing it later would take.
+
+Status: **open** entries wait for the review; **settled** entries were
+confirmed by the maintainer.
+
+## Answers assumed from the step 1 report
+
+The report asked two design questions. The approval did not answer them
+separately, so the recommended answer was used for both.
+
+### D1. libc stays inside each program (open)
+
+- **Chosen:** no shared libc. A library imports libc functions from the program.
+- **Why:** libc owns the syscall channel, the heap and start-up, which must
+  exist before any library can be opened.
+- **Cost:** a library update that needs a libc function the program lacks
+  stops the program at start with a message until it is relinked.
+- **To change:** a shared libc can be added without changing the file format.
+
+### D2. A program cannot replace a function a library calls internally (open)
+
+- **Chosen:** a library's own functions and variables bind inside it
+  (`-Bsymbolic`). Only weak data, which is how C++ emits type information,
+  vtables and inline static variables, is one object per process.
+- **Why:** the alternative raised loading time by 60-140% at 10,000 functions.
+- **Cost:** no `LD_PRELOAD`-style replacement of those functions. An
+  inline C++ function has one address per module.
+- **Why weak data is the exception:** a test showed that the program did not
+  recognize an exception whose type is a template defined in both modules.
+- **To change:** relink the library without the option; programs are unaffected.
+
+## Step 2
+
+### D3. Six stacked pull requests (open)
+
+- **Chosen:** sharing for `dlopen` first, then linking programs, zlib as the real
+  test, C++ libraries, memory groups, and images that find the libraries their
+  programs name.
+- **Why:** each part can be reviewed and tested alone, and the first is useful
+  without the rest.
+
+### D4. A new loader interface, `kandelo.loader.v3` (open)
+
+- **Chosen:** new programs import v3. Hosts keep serving v1 and v2.
+- **Why:** an older host would start a program linked against libraries and
+  then fail at its first fork. With v3 it refuses the program at launch.
+- **Alternative:** add the two requests to v2, as `REASON` and `TLS_BASE` were.
+  Less code, but the failure on an older host would come late.
+- **Cost:** a third supported loader version in the host.
+
+  Existing v1 and v2 programs keep working but do not share compiled modules.
+
+### D5. libc learns a file's version through `fcntl` (open)
+
+- **Chosen:** a private `fcntl` command returns the kernel's content version of
+  an open file. libc uses it to name a compiled library.
+- **Why:** only the kernel knows which content a descriptor refers to, and
+  `fcntl` already crosses every syscall path without new marshalling.
+- **Alternative:** a new syscall number.
+
+### D6. Only files everyone can read are shared (open)
+
+- **Chosen:** the version of a file without read permission for others is
+  reported as unknown, so each process compiles such a library itself.
+- **Why:** versions are small numbers. A process could guess the version of a
+  library it may not read and map its code.
+- **Limit:** a readable file inside a private directory is not covered.
+
+### D13. The kernel worker checks what a process says it compiled (open)
+
+- **Chosen:** a process that compiles a library reports the module with the
+  file's path. The kernel worker reads that file itself, compares SHA-256
+  digests and only then gives the module to other programs.
+- **Why:** the program supplies the bytes and the name. Without the check, any
+  program could make every other user's programs run its code.
+- **Cost:** one extra read of each new library, once per version.
+- **Alternative:** compile again in the kernel worker, which needs no digest
+  but compiles each such library twice.
+
+### D25. In Safari, a shared library finds each thread's channel by an import (open)
+
+- **Background:** since #2188, WebKit runs guest code with added checks, so that a
+  killed program that is computing stops. A library's checks held the address of
+  one thread's channel, so its module could not be shared.
+- **Chosen:** a shared library's checks import that address. The rewriter offered
+  this form for fork resume code, but not for a module with global variables of
+  its own, which most libraries have. It now supports them. One module then
+  serves every thread of every program.
+- **Tested:** programs that compute in a shared library are killed, for a library
+  opened with `dlopen` and for one the program was linked against.
+
+### D14. New programs receive every compiled library, not only their own (open)
+
+- **Chosen:** a program that can load libraries gets all live modules at launch.
+- **Why:** what it will `dlopen` is not known. With 30 libraries live, a small
+  program's launch time did not change on Node, Chromium, Firefox or WebKit.
+- **To change:** remember per program which libraries it used.
+
+### D7. All libraries are bound before any constructor runs (open)
+
+- **Chosen:** libc maps every library, binds the program and the libraries, and
+  only then runs constructors, dependencies first. This is what the report
+  proposed.
+- **History:** the first version finished each library before mapping the next.
+  A review showed what that broke: a library constructor could not call a
+  program function that uses a later library, and a thread started by a
+  constructor kept null addresses of later libraries for its whole life.
+- **Start-up runs as a constructor of the program,** after the C++ library's own
+  initializers, because the C++ library is inside the program. Before, a
+  library constructor that used `std::cout` crashed.
+- **Not changed:** `dlopen` still finishes each library before the next, and
+  dependency cycles are refused.
+- **Known limit:** if two libraries define the same C++ inline variable and the
+  program only declares it, the program can see a different copy than they do.
+
+### D8. No type hash in the symbol index (open)
+
+- **Differs from the report,** which proposed comparing function types at start.
+- **Why:** the engine already checks the type at every such call and traps, so
+  a mismatch cannot corrupt memory. Other systems check nothing here.
+- **Cost:** a changed function type is reported at the call, not at start.
+
+### D9. Relocations are split into several functions, not a table (open)
+
+- **Differs from the report,** which proposed a table applied by a loop.
+- **Why:** the build limit is on the size of one function. Splitting removes it
+  with a few lines in the linker. A table would sit in every process's memory
+  (about 700 KB for 90,000 pointers), while code is shared.
+- **Cost:** V8 still compiles that code the first time (13-17 ms at 90,000).
+
+### D10. One SDK option builds libraries that programs can link against (open)
+
+- **Chosen:** `-fkandelo-shared-libraries`, given in the library package's `CC`.
+  It compiles with `-fPIC` and Unix default visibility, and links `-shared`
+  outputs with a soname, `-Bsymbolic` and only default-visibility symbols.
+- **Why:** these settings only work together, and the package's build files need
+  no change.
+- **Changed by D22:** programs do not need the option.
+
+### D22. Each library declares its default, and programs can override it (settled)
+
+- **From the maintainer (2026-12-24):** a library's package should be able to say
+  that linking with it is shared by default. Packages that depend on it then
+  follow without changes. A package can override the default for one library or
+  for all of its libraries, in either direction.
+- **Which setting wins,** most specific first: the program's choice for that
+  library, the program's choice for all libraries, the library's default,
+  static.
+- **Why it is better than the first version,** which asked every program to opt
+  in: whoever ports the library decides once, and nobody else has to act.
+- **A library does not know its users,** and nothing in its package or file lists
+  them (maintainer, 2026-12-24). The default is the porter's judgment. Size and
+  likely usage are clues for it, not inputs the build system reads.
+- **Guidance for porters** goes into the package guide and the porting skill, for
+  new ports and for looking again at existing ones. It gives hints, not rules:
+  - lean towards shared for a large library (sharing broke even at about 10,000
+    functions) that several programs are likely to run with at the same time;
+  - lean towards static for a small library, or one that usually has a single
+    running user;
+  - expect a cost for programs that fork often, start often, or make very many
+    tiny calls into the library;
+  - measure when it is close, and write the reason next to the setting.
+- **What it needs:**
+  - the default recorded in the library file itself, so that it also holds for
+    links outside the package system and inside Kandelo;
+  - images that include the shared libraries their programs name, found from the
+    programs themselves. Otherwise a new default would leave programs without
+    their library;
+  - `-fPIC` for program files that read a library's variables. A library can
+    pass that on in its pkg-config `Cflags`. Checked: a program that only calls
+    functions links without it.
+- **How it is spelled:** `-fkandelo-link-default=shared` when linking the library;
+  `-fkandelo-link=static` or `-fkandelo-link=gtk-3:static` when linking a
+  program. `-static`, `-Wl,-Bstatic` and `-Wl,-Bdynamic` keep their usual
+  meaning.
+- **The linker decides,** so the choice also holds for a library that CMake or
+  Meson passes as a path. Those tools prefer the `.so` file when both exist,
+  which would otherwise ignore a static default.
+- **Plugins are never candidates.** Only a `.so` built with the option of D10
+  records a default.
+
+### D11. Run paths work for programs only (open)
+
+- **Chosen:** `-rpath` is honoured for programs linked against a shared library. A
+  library's own dependencies are searched in its directory first, then the
+  default directories.
+- **Why:** installed packages use `/usr/lib`; a program run path covers
+  running from a build tree.
+
+### D15. Libraries stay compiled for 30 seconds after their last user (open)
+
+- **Chosen:** the retention window programs already have, with its own limit of
+  128 MiB of Wasm bytes, so libraries never push programs out.
+
+### D16. Partial builds and spot tests here, full suites in CI (settled)
+
+- **From the maintainer (2026-12-24):** build only what the change needs and spot
+  test it. The pull requests' CI runs the rest.
+- **Cost:** programs that ship today, such as Waybar or MariaDB, were not run
+  with this change before the pull requests opened.
+
+### D12. The loading-time diagnostics are removed (open)
+
+- **Why:** they cost code in every process. The benchmark keeps the start,
+  fork, memory and call measurements; the breakdown is recorded in the report.

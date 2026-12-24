@@ -725,6 +725,25 @@ function readDefinedFunctionExports(
   return result;
 }
 
+/**
+ * The libraries an executable was linked against, from the custom section
+ * wasm-ld writes beside the kandelo_dynlink segment (sdk/lld): each name
+ * NUL-terminated. Empty for a static program.
+ */
+export function decodeDynamicLibraries(wasmBytes: Uint8Array): string[] {
+  const offset = { value: 8 };
+  while (offset.value < wasmBytes.length) {
+    const id = wasmBytes[offset.value++];
+    const size = readVarUint(wasmBytes, offset);
+    const end = offset.value + size;
+    if (id === 0 && readString(wasmBytes, offset) === "kandelo.dynlink") {
+      return new TextDecoder().decode(wasmBytes.slice(offset.value, end)).split("\0").filter(Boolean);
+    }
+    offset.value = end;
+  }
+  return [];
+}
+
 /** Decode once everything the loader reads from a library's bytes. */
 export function describeLibrary(wasmBytes: Uint8Array<ArrayBuffer>): LibraryFacts {
   const metadata = parseDylinkSection(wasmBytes);
@@ -4295,7 +4314,8 @@ export class DynamicLinker {
     return index;
   }
 
-  nextDlopenInitialization(token: number): number {
+  /** `deferConstructors`: the guest runs the module's constructors itself. */
+  nextDlopenInitialization(token: number, deferConstructors = false): number {
     const transaction = this.pendingDlopens.get(token);
     if (!transaction) {
       this.lastError = `invalid staged dlopen token ${String(token)}`;
@@ -4332,7 +4352,10 @@ export class DynamicLinker {
       ) {
         transaction.tableIndex = this.reserveInitializationSlot();
       }
-      const cursor = transaction.steps.next();
+      let cursor = transaction.steps.next();
+      if (deferConstructors && !cursor.done && cursor.value.stage === "constructors") {
+        cursor = transaction.steps.next();
+      }
       if (cursor.done) {
         transaction.loaded = cursor.value;
         if (transaction.tableIndex !== undefined) {

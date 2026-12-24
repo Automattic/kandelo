@@ -8,6 +8,7 @@ import {
 import { waitForDeferredFetch } from "./vfs/rootfs-lazy-archives";
 import { KernelReentrantEntryError } from "./kernel-entry-gate";
 import { retryKernelEntryResult } from "./kernel-entry-retry";
+import type { ProgramBytes } from "./program-bytes";
 import type { KernelExecContentIdentity } from "./wasm-module-cache";
 
 const EAGAIN = 11;
@@ -335,6 +336,8 @@ export interface PreparedExecLaunchOptions {
   ) => number;
   /** Compile, or reuse the module already compiled for, exactly these bytes. */
   readonly compileModule: CompileWasmModule;
+  /** Have the libraries the target was linked against compiled for its launch. */
+  readonly prepareLibraries?: (module: WebAssembly.Module, bytes: ProgramBytes) => Promise<void>;
   /** The one shared copy of the compiled image for every Worker that runs
    * it, after `compileModule` identified these bytes. */
   readonly shareProgramImage: (bytes: ArrayBuffer) => SharedArrayBuffer;
@@ -503,6 +506,10 @@ export async function launchPreparedExecTarget(
         );
       }
       throw cause;
+    }
+
+    if (memoryGroup === 0) {
+      await options.prepareLibraries?.(targetModule, targetBytes);
     }
 
     const request: PreparedExecLaunchRequest = {

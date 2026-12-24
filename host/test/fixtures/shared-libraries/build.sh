@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Build the shared-library fixture into a new directory. WHY shell: it only
+# runs the SDK's compiler and instrumenter, as a package's build system does.
+# KANDELO_FIXTURE_ARCH=wasm64 builds it for memory64.
+set -euo pipefail
+SRC="$(cd "$(dirname "$0")" && pwd)"
+REPO="$(cd "$SRC/../../../.." && pwd)"
+OUT="$1"
+mkdir -p "$OUT/link" "$OUT/static" "$OUT/incompatible"
+STATIC_CC=${KANDELO_FIXTURE_ARCH:-wasm32}posix-cc
+# Not named CC: the dev shell exports that, and cargo below would use it.
+LIBRARY_CC="$STATIC_CC -fkandelo-shared-libraries -fkandelo-link-default=shared -O2"
+# The programs read library variables, whose addresses are known at start.
+PROGRAM_CC="$STATIC_CC -O2 -fPIC"
+instrument() { "$REPO/scripts/run-wasm-fork-instrument.sh" "$@"; }
+
+library() { # name, output directory, extra compiler arguments...
+    local name=$1 out=$2; shift 2
+    $LIBRARY_CC -shared "$SRC/$name.c" "$@" -Wl,-soname,"lib$name.so.1" -o "$OUT/link/lib$name.so"
+    instrument --entry env.fork "$OUT/link/lib$name.so" -o "$out/lib$name.so.1"
+}
+program() { # output, compiler arguments...
+    local out=$1; shift
+    "$@" -o "$out.linked"
+    instrument "$out.linked" -o "$out.wasm"
+}
+
+# A later libbase that dropped a function its users still need.
+library base "$OUT/incompatible" -Dbase_sum=base_sum_v2
+library base "$OUT"
+library top "$OUT" -L"$OUT/link" -lbase
+program "$OUT/program-a" $PROGRAM_CC "$SRC/program-a.c" -L"$OUT/link" -ltop -lbase
+program "$OUT/program-b" $PROGRAM_CC "$SRC/program-b.c" -L"$OUT/link" -ltop -lbase
+program "$OUT/program-b-runpath" $PROGRAM_CC "$SRC/program-b.c" -L"$OUT/link" -ltop -lbase -Wl,-rpath,/opt/fixture/lib
+# A program that opens the libraries by name instead of linking them.
+program "$OUT/program-c" $STATIC_CC -O2 -ldl "$SRC/program-c.c" -Wl,--export-dynamic \
+    $(printf -- "-Wl,-u,%s " puts fflush strcat strstr dlclose __cxa_atexit)
+# The same programs without shared libraries.
+program "$OUT/static/program-b" $STATIC_CC -O2 "$SRC/program-b.c" "$SRC/top.c" "$SRC/base.c"
+program "$OUT/static/program-a" $STATIC_CC -O2 "$SRC/program-a.c" "$SRC/top.c" "$SRC/base.c" -Wl,--export-dynamic

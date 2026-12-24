@@ -56,6 +56,7 @@ fn outputs() -> Vec<(&'static str, String)> {
         ("LOADER2_IMPORT", loader2::IMPORT),
         ("LOADER3_MODULE", loader3::MODULE),
         ("LOADER3_IMPORT", loader3::IMPORT),
+        ("LOADER3_LIBRARY_PATH", loader3::LIBRARY_PATH),
         ("LOADER2_PROGRAM_MODULE", loader2::PROGRAM_MODULE),
         ("LOADER2_RELOCATION_MODULE_PREFIX", loader2::RELOCATION_MODULE_PREFIX),
         ("STAT_CACHE_MODULE", stat_cache::MODULE),
@@ -181,6 +182,7 @@ fn outputs() -> Vec<(&'static str, String)> {
         ts.push_str(&format!("export const LOADER3_{name} = {value} as const;\n"));
         c.push_str(&format!("#define KANDELO_LOADER_{name} {value}u\n"));
     }
+    c.push_str(&format!("#define KANDELO_LOADER_LIBRARY_PATH \"{}\"\n", loader3::LIBRARY_PATH));
     for (name, value) in klog::ERRORS {
         ts.push_str(&format!("export const KLOG_{name} = {value} as const;\n"));
     }

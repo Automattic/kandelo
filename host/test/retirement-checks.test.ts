@@ -167,7 +167,7 @@ class LocalWorker implements RetirementChecksWorker {
     if (this.silent) return;
     setTimeout(() => {
       try {
-        const result = this.rewriter!.rewrite(new Uint8Array(message.program), "channel-global");
+        const result = this.rewriter!.rewrite(new Uint8Array(message.program), message.base);
         this.received(result.bytes
           ? { id: message.id, bytes: result.bytes.buffer, skippedFunctions: 0 } : { id: message.id });
       } catch (error) {
@@ -207,6 +207,11 @@ describe("the rewriter Worker", () => {
     const cache = new WasmModuleCache({ rewrite: (image) => checks.rewrite(image) });
     const thread = await cache.threadModule(LIBRARY.slice().buffer, () => PROGRAM.slice().buffer);
     spinRetired(thread);
+  });
+
+  it("rewrites a shared library for the channel of whoever runs it", async () => {
+    const { service: checks } = service();
+    spinRetired(await WebAssembly.compile((await checks.rewrite(LIBRARY.slice().buffer, { wide: false }))!));
   });
 
   it("answers concurrent requests each with its own program", async () => {

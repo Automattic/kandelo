@@ -259,6 +259,7 @@ import {
   LOADER_TLS_BASE,
   LOADER2_IMPORT,
   LOADER2_MODULE,
+  LOADER3_DEFER_CONSTRUCTORS,
   LOADER3_IMPORT,
   LOADER3_INSPECT_VERSION,
   LOADER3_MAP_VERSION,
@@ -2821,7 +2822,8 @@ export function buildDlopenImports(
       if (action !== LOADER_ADVANCE) return -22;
       transaction = readField(0);
       if (!ownedDlopenTransactions.has(transaction)) return -22;
-      const entry = linker.nextDlopenInitialization(transaction);
+      const entry = linker.nextDlopenInitialization(
+        transaction, version === 3 && readField(1) === LOADER3_DEFER_CONSTRUCTORS);
       const result = processDataView(memory, packet.offset, packet.length);
       writeGuestWord(result, 3, linker.guestTableHighWater());
       if (entry > 0) {

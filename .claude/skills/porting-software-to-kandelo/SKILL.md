@@ -52,6 +52,7 @@ with absolute compiler paths or direct sysroot reads.
 | Dep include/lib flags | `docs/package-management.md` "The CPPFLAGS/LDFLAGS contract" |
 | `kernel_abi` value | Current `ABI_VERSION` in `crates/program-abi/src/lib.rs`. Required with `[build]`; recorded as a floor but not yet enforced, so neighbouring manifests and doc examples carry stale values. Do not copy them. |
 | C++ programs | `depends_on` libcxx plus `kandelo_package_prepare_private_sysroot`, as in `packages/registry/dinit/` |
+| Library ports: link programs statically or against a shared library by default | Hints in `docs/agent-guidance/packages-and-builds.md` "Static or shared by default"; the options in `docs/sdk-guide.md` "Programs that share libraries". Worth a look when you touch an existing large library too |
 | Rust programs and dependency portability | `sdk/rust/README.md` "Porting Rust dependencies"; termchat is the standalone program reference, librsvg/rsvg-convert cover native dependencies |
 | Fork-using programs | `docs/fork-instrumentation.md` |
 | Choosing fork optimization order | Use `xtask audit-fork-optimization` when comparing build orders for an executable. See [optimization around instrumentation](../../../docs/fork-instrumentation.md#optimization-around-instrumentation). |

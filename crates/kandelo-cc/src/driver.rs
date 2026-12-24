@@ -862,6 +862,7 @@ fn build_clang_args_internal(
     }
 
     if linking {
+        args.extend(crate::flags::link_choice_flags(&parsed));
         // Keep clang and lld in the same resolved LLVM tree. Without an
         // explicit linker path, clang can pick an unrelated ambient wasm-ld.
         args.push(format!("-fuse-ld={}", join(&toolchain.llvm_dir, "wasm-ld")));
@@ -883,9 +884,12 @@ fn build_clang_args_internal(
                 .windows(2)
                 .any(|pair| pair[0] == "-Xlinker" && pair[1] == "--no-export-dynamic");
             args.extend(
-                shared_link_flags()
+                shared_link_flags(&parsed)
                     .into_iter()
-                    .filter(|flag| !caller_limits_exports || flag != "-Wl,--export-all"),
+                    .filter(|flag| {
+                        !caller_limits_exports
+                            || (flag != "-Wl,--export-all" && flag != "-Wl,--export-dynamic")
+                    }),
             );
         } else {
             let Some(lld_major) = toolchain.lld_major else {
@@ -1722,7 +1726,12 @@ fn run_compiler_link(
             write_output(&output, &stripped)?;
         }
     }
-    if let Some(job) = wasm_opt.first() {
+    // A library that binds its own symbols (`shared_link_flags`) computes their
+    // addresses in a small function that every thread runs. wasm-opt inlines it
+    // into the start function, which wasm-fork-instrument then cannot take
+    // apart, and the library's addresses are wrong in every other thread.
+    let binds_itself = args.iter().any(|arg| arg == "-Wl,--Bsymbolic");
+    if let Some(job) = wasm_opt.first().filter(|_| !binds_itself) {
         // [RUNTIME-WORKAROUND: BINARYEN-133-CONSTRAINT-ANALYSIS] skip the pass.
         let job = post_link_wasm_opt_job(job);
         let exit_code = run_passthrough(&job[0], &job[1..]);

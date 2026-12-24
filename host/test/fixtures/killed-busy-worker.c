@@ -20,7 +20,9 @@
  *   thread-exit  a pthread exits the process, the main thread computes
  *
  * Built with -DFORKS it has only `fork`, with -DLOADS only `side-module`,
- * and with -DLIBRARY it is that library.
+ * and with -DLIBRARY it is that library. With -DLINKED it has only
+ * `shared-library`, the same as `side-module` for a program that is linked
+ * against the library.
  */
 #ifdef LIBRARY
 #include <stdint.h>
@@ -101,6 +103,13 @@ __attribute__((noinline)) static int fork_and_compute(void) {
 
 static int child(const char *mode) {
     return strcmp(mode, "fork") == 0 ? fork_and_compute() : 3;
+}
+#elif defined(LINKED)
+void library_compute_forever(void (*ready)(void));
+static int child(const char *mode) {
+    if (strcmp(mode, "shared-library") != 0) return 3;
+    library_compute_forever(say_ready);
+    return 3;
 }
 #elif defined(LOADS)
 static int child(const char *mode) {

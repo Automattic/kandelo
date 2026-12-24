@@ -2795,7 +2795,9 @@ compilations and reuse counted separately) for diagnostics.
 in a real browser that three processes running the same threaded program
 compile one thread module between them.
 
-**Libraries programs load.** A library opened with `dlopen` is compiled by
+**Libraries programs load.** The kernel worker compiles the libraries a
+program was linked against before it starts the program, so programs that
+start together wait for one compilation. A library opened with `dlopen` is compiled by
 the first process that opens it. That process reports the module, and the
 kernel worker gives it to every program launched later that can load
 libraries (`host/src/shared-libraries.ts`). A library is named by the
@@ -2811,8 +2813,8 @@ running programs keep the old one.
   128 MiB of Wasm bytes.
 - Each process compiles its own copy of a library that only some users may
   read, that lies on a host mount, that is opened by a relative path, or
-  that is loaded in a memory group. Two programs that open a new library at
-  the same moment can each compile it. A thread or fork child whose process
+  that is loaded in a memory group. Two programs that `dlopen` a new library
+  at the same moment can each compile it. A thread or fork child whose process
   compiled a library compiles it again unless the report arrived first.
 
 `getWasmModuleCacheStats().libraries` counts the compilations and the

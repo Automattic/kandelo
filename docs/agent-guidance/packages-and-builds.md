@@ -233,6 +233,35 @@ After submission, record the upstream URL in the package README or patch
 preamble and remove the marker from the review queue. Keep the carried patch
 until the packaged upstream release includes the fix.
 
+## Static or shared by default
+
+A library port can offer a shared library and set how programs link it by
+default ([programs that share libraries](../sdk-guide.md#programs-that-share-libraries)).
+Packages that use it follow that default and can override it, so setting it
+well once helps everyone. Consider it for a new library port, and for an
+existing one when you work on it.
+
+These are hints. Use your judgment, and do not record who uses a library: that
+is a clue for you, not something the library should know.
+
+- **Lean towards shared** for a large library that several programs are likely
+  to run with at the same time. Each program then costs much less memory, and
+  every program after the first starts faster. In our measurements sharing
+  broke even at about 10,000 functions and clearly paid off at 90,000.
+- **Lean towards static** for a small library, or one that usually has a single
+  running user. Loading costs every process a few milliseconds.
+- **Look closer** when programs that use it start or fork very often, or make
+  very many tiny calls into it. Each fork loads the libraries again, and a call
+  into a library costs one to two nanoseconds more.
+- **When it is close,** measure both with `benchmarks/shared-libraries` or a real
+  program, or leave it static.
+
+Ship the static library too, and write a short reason next to the setting.
+
+A package that also builds for wasm64 cannot offer its shared library to images
+yet: `[[side_modules]]` needs a translation for memory groups, which only
+wasm32 has.
+
 ## Man pages for ports
 
 When upstream provides man pages (including its normally generated pages),

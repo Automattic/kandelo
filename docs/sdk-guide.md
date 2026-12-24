@@ -350,6 +350,89 @@ library installed beside its variant is refused. A
 library built inside Kandelo with its own clang has no variant, so only
 ordinary processes can load it.
 
+### Programs that share libraries
+
+A program can be linked against `.so` files, as on macOS, Linux and the BSDs.
+All programs that use such a library share one copy of its file and of its
+compiled code. Each process still has its own copy of the library's writable
+data. A library is linked statically unless its package or the program says
+otherwise.
+
+**Build the library** with `-fkandelo-shared-libraries` in `CC`, for every
+compile and link of its package. Compiles are then position-independent and
+have Unix default visibility, so the library offers every symbol its code does
+not mark hidden. `-shared` records the library's `-soname`. Ship the `.a` as
+well, so programs keep the choice.
+
+```bash
+CC="wasm32posix-cc -fkandelo-shared-libraries -fkandelo-link-default=shared"
+$CC -shared -Wl,-soname,libgreet.so.1 greet.c -o libgreet.so.1.0
+ln -s libgreet.so.1.0 libgreet.so.1 && ln -s libgreet.so.1 libgreet.so
+```
+
+**Set the library's default** with `-fkandelo-link-default=shared` or `static`
+(the default) on that `-shared` link. The `.so` file records it. Programs that
+use the library then follow it without changes:
+
+```bash
+wasm32posix-cc main.c -L. -lgreet -o main.wasm   # linked against libgreet.so.1
+```
+
+**Override it in a program** for one library or for all of them:
+
+```bash
+-fkandelo-link=static                      # every library
+-fkandelo-link=greet:static,gtk-3:shared   # these two
+```
+
+The most specific setting wins: the program's choice for that library, its
+choice for all libraries, the library's default. `-static` means
+`-fkandelo-link=static`. `-Wl,-Bstatic` and `-Wl,-Bdynamic` choose for the
+libraries after them. All of this also applies when a build system passes a
+library as a path, such as `/usr/lib/libgreet.so` or
+`/usr/lib/libgreet.so.1.0`. A `.so` that was not built with the option is a
+plugin, and no program can be linked against it.
+
+A program file that reads a library's *variables* needs `-fPIC`; calling
+functions does not. The linker names the symbol when it is missing. A library
+whose variables are part of its interface can add `-fPIC` to `Cflags` in its
+pkg-config file, so that programs get it without changes. Such a program also
+takes its run path from `-Wl,-rpath`.
+
+Both programs and libraries need the fork instrumenter, like every program
+that loads modules. Package builds use `scripts/run-wasm-fork-instrument.sh`,
+with `--entry env.fork` for a library. `cc` inside Kandelo does it itself.
+
+**Which default to set** is the porter's judgment;
+[the package guide](agent-guidance/packages-and-builds.md#static-or-shared-by-default)
+has hints.
+
+**At start,** libc finds, loads and binds all libraries. Then it runs the
+libraries' constructors with dependencies first, and the program's after
+them. The C++ runtime is ready before any of them. libc looks for a library in
+`LD_LIBRARY_PATH` (not for set-ID programs), the program's run path, `/lib`,
+`/usr/local/lib` and `/usr/lib`. It first looks for a library's own
+dependencies beside that library. If a library or symbol is missing, the
+program prints the reason and exits with status 127:
+
+```
+main: error while loading shared libraries: symbol not found: greet
+```
+
+**Differences from other systems:**
+
+- libc is part of each program, not a library. The link includes the libc
+  functions the libraries need and fails if one does not exist. A library
+  updated later to need another libc function stops the program at start until
+  the program is linked again.
+- A library always uses its own definitions. A program or a preloaded library
+  cannot replace a function that the library calls internally.
+- A program cannot name a library's thread-local variable. The library must
+  offer a function for it. `errno` works.
+- Libraries cannot depend on each other in a cycle.
+- `-Wl,--version-script` hides no symbols.
+- Programs in a memory group cannot be linked against libraries yet.
+
 #### Plugin modules and the programs that load them
 
 A side module carries no libc. The process resolves the module's imports
@@ -2061,8 +2144,8 @@ package is in `/usr/lib/meson`, outside Python's own tree, and
 the SDK's cross files. `cpu_family()` reports the selected Wasm architecture.
 Executables are unsuffixed: Meson's `.js` convention for Emscripten
 applies only to system names starting with `wasm`. As with Libtool, build static libraries: `library()` defaults
-to shared, and a Kandelo program cannot be linked against a shared
-library, so use `static_library()` or `-Ddefault_library=static`. Meson
+to shared, and Meson inside Kandelo does not link programs against shared
+libraries yet, so use `static_library()` or `-Ddefault_library=static`. Meson
 refuses an executable's `link_with` of a shared library with a message
 that says so (a package patch); without it the link would fail with
 "attempted static link of dynamic object". `shared_module()` builds a
@@ -2073,7 +2156,8 @@ time unless told otherwise. `packages/registry/meson/README.md` and
 `packages/registry/ninja/README.md` have the detail.
 
 **Libtool** builds `dlopen` modules shared and every other library
-static. A Kandelo executable cannot be linked against a shared library
+static. It does not use
+[shared libraries for programs](#programs-that-share-libraries) yet
 (linking a program against one fails with "attempted static link of
 dynamic object"), but `dlopen()` loads the side modules `cc -shared`
 builds. The shipped `libtool.m4` and `ltmain.sh` recognize the Kandelo

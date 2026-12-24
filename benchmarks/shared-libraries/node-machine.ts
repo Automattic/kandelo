@@ -1,0 +1,31 @@
+/** One measured Node machine in its own process, driven by measure.ts. */
+import { readFileSync } from "node:fs";
+import { NodeKernelHost } from "../../host/src/node-kernel-host";
+import { MeasuredMachine } from "./machine";
+
+let host: NodeKernelHost | undefined;
+let errors = "";
+const machine = new MeasuredMachine(() => host!);
+const methods: Record<string, (...args: any[]) => Promise<unknown>> = {
+  async boot(image: string) {
+    host = new NodeKernelHost({
+      maxWorkers: 4,
+      rootfsImage: new Uint8Array(readFileSync(image)),
+      onStdout: (_pid, data) => machine.write(data),
+      onStderr: (_pid, data) => { errors += new TextDecoder().decode(data); },
+      onHostDiagnostic: (diagnostic) => { errors += JSON.stringify(diagnostic); },
+    });
+    await host.init();
+  },
+  run: (argv: string[]) => machine.run(argv),
+  hold: (path: string) => machine.hold(path),
+  errors: async () => errors,
+  stats: () => host!.getWasmModuleCacheStats(),
+};
+process.on("message", async ({ id, name, args }: any) => {
+  try {
+    process.send!({ id, value: await methods[name]!(...args) });
+  } catch (error) {
+    process.send!({ id, error: `${String(error)} ${errors}` });
+  }
+});

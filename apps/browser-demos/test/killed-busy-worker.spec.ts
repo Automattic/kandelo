@@ -18,7 +18,7 @@ import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 const source = new URL("../../../host/test/fixtures/killed-busy-worker.c", import.meta.url);
 
 type Fixture = ReturnType<typeof compileSdkFixture>;
-let built: { threads: Fixture; forks: Fixture; loads: Fixture; library: Fixture } | undefined;
+let built: { threads: Fixture; forks: Fixture; loads: Fixture; linked: Fixture; shared: Fixture; library: Fixture } | undefined;
 const cleanups: (() => void)[] = [];
 test.use({ serviceWorkers: "block" });
 test.beforeAll(() => {
@@ -28,12 +28,17 @@ test.beforeAll(() => {
     cleanups.push(fixture.cleanup);
     return fixture;
   };
+  const shared = build([
+    "-DLIBRARY", "-shared", "-fkandelo-shared-libraries", "-Wl,-soname,libcompute.so",
+  ], { forkInstrument: true, forkInstrumentArgs: ["--entry", "env.fork"] });
   built = {
     threads: build(["-pthread"]),
     forks: build(["-DFORKS"], { forkInstrument: true }),
     loads: build(["-DLOADS", "-ldl", "-Wl,--no-kandelo-fork-for-plugins"], {
       forkInstrument: true,
     }),
+    linked: build(["-DLINKED", shared.programPath], { forkInstrument: true }),
+    shared,
     library: build(["-DLIBRARY", "-shared", "-fPIC"]),
   };
 });
@@ -41,7 +46,7 @@ test.afterAll(() => { for (const cleanup of cleanups) cleanup(); });
 
 /** Each mode and how many Workers it has at once, the parent's included. */
 const modes = {
-  loop: 2, recursion: 2, "thread-loop": 3, wait: 2, fork: 3, "side-module": 2,
+  loop: 2, recursion: 2, "thread-loop": 3, wait: 2, fork: 3, "side-module": 2, "shared-library": 2,
   exec: 3, "thread-exec": 3, "thread-exit": 3,
 } as const;
 
@@ -52,11 +57,12 @@ for (const mode of Object.keys(modes) as (keyof typeof modes)[]) {
     const image = KandeloImageFs.create();
     image.mkdir("/bin", 0o755);
     image.mkdir("/tmp", 0o1777);
-    const { threads, forks, loads, library } = built!;
-    const program = mode === "fork" ? forks : mode === "side-module" ? loads : threads;
+    const { threads, forks, loads, linked, shared, library } = built!;
+    const program = mode === "fork" ? forks : mode === "side-module" ? loads
+      : mode === "shared-library" ? linked : threads;
     image.writeFile("/bin/probe", readFileSync(program.programPath), 0o755);
     image.mkdir("/lib", 0o755);
-    image.writeFile("/lib/libcompute.so", readFileSync(library.programPath), 0o755);
+    image.writeFile("/lib/libcompute.so", readFileSync((mode === "shared-library" ? shared : library).programPath), 0o755);
     const imageBytes = await image.saveImage();
     await page.route("**/__kill_kernel", route => route.fulfill({ body: Buffer.from(kernelBytes) }));
     await page.route("**/__kill_image", route => route.fulfill({ body: Buffer.from(imageBytes) }));
@@ -108,7 +114,8 @@ for (const mode of Object.keys(modes) as (keyof typeof modes)[]) {
       }
     }, { url: new URL(`/@fs${module}`, baseURL).href, mode });
     expect(result, warnings.join("\n")).toMatchObject({ status: 0, stdout: "gone\n", stderr: "" });
-    expect(result.compiledLibraries).toBe(mode === "side-module" ? 1 : 0);
+    expect(result.compiledLibraries)
+      .toBe(mode === "side-module" || mode === "shared-library" ? 1 : 0);
     expect(result.most).toBeGreaterThanOrEqual(modes[mode]);
     expect(result.left, "Workers still running guest code after every process ended").toBe(0);
     expect(warnings.filter(text => text.includes("still reachable"))).toEqual([]);
