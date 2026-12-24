@@ -5,7 +5,7 @@
  * - 1000 calls return 0, and "yield_us" reports their mean time;
  * - a 20 ms SIGALRM timer ends a loop that does nothing but call
  *   sched_yield, so a caught signal reaches a thread whose calls never block;
- * - while four threads spin on sched_yield, the main thread makes 200 getuid
+ * - while four threads spin on sched_yield, the main thread makes 200 getrlimit
  *   calls, which the kernel Worker serves, so spinning threads leave the
  *   kernel lock to the kernel Worker; "spun_ms" reports how long they took.
  *
@@ -22,12 +22,13 @@
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 
 #define SPINNERS 4
-#define UID_CALLS 200
+#define LIMIT_CALLS 200
 
 static volatile sig_atomic_t fired;
 static volatile int stop;
@@ -100,9 +101,10 @@ int main(int argc, char **argv)
     for (int i = 0; i < SPINNERS; i++)
         if (pthread_create(&spinners[i], NULL, spin_until_stopped, NULL)) return 20;
     started = now_ms();
-    uid_t uid = getuid();
-    for (int i = 1; i < UID_CALLS; i++)
-        if (getuid() != uid) return 21;
+    struct rlimit limit, again;
+    if (getrlimit(RLIMIT_NOFILE, &limit)) return 21;
+    for (int i = 1; i < LIMIT_CALLS; i++)
+        if (getrlimit(RLIMIT_NOFILE, &again) || again.rlim_cur != limit.rlim_cur) return 21;
     double spun = now_ms() - started;
     stop = 1;
     void *result;
