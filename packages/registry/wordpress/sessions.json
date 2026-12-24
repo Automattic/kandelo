@@ -2,7 +2,7 @@
   "kind": "kandelo-package-sessions",
   "version": 1,
   "package": "wordpress",
-  "packageVersion": "7.0",
+  "packageVersion": "7.2",
   "offers": [
     {
       "id": "service",
