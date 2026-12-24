@@ -8,7 +8,7 @@ use crate::kifs_v3::redo_journal::{
 };
 use crate::positioned_storage::PositionedStorage;
 
-use crate::ofd::OfdPath;
+use crate::ofd::{DirectoryResume, OfdPath};
 
 pub(super) struct MountedKifs {
     pub(super) directory_paths: crate::IoBuffer<(u64, OfdPath)>,
@@ -19,30 +19,6 @@ pub(super) struct MountedKifs {
     rotation_error: Option<Errno>,
     rotation_requested: bool,
     prepared_journal: Option<crate::IoBox<PreparedJournalHandoff>>,
-    /// Where recent directory listings stopped; see [`DirentCursor`].
-    dirent_cursors: Vec<DirentCursor>,
-}
-
-/// Directory listings resumed by name, so far.
-const MAX_DIRENT_CURSORS: usize = 8;
-
-/// Where a `getdents` call stopped: the directory, the namespace revision,
-/// the cookie it returned and the name of the last entry it emitted.
-///
-/// WHY: directory entries are stored by name, and a cookie is a numeric
-/// position. Without a cursor each call walked from the first entry to the
-/// cookie, one B-tree lookup per entry, so listing a directory of N entries
-/// cost about N^2/2 lookups. Under a file-heavy load those calls ran 10 ms
-/// (113 ms on Firefox, whose OPFS reads cost ~20 us each) and starved every
-/// other process on the kernel Worker, including audio. A cursor resumes the
-/// next call at its successor. It is used only at the same revision, so a
-/// changed namespace falls back to the walk and cookies keep their meaning.
-struct DirentCursor {
-    inode: u64,
-    revision: u64,
-    cookie: i64,
-    /// `None` when no on-disk entry was emitted yet.
-    last: Option<([u8; 255], usize)>,
 }
 
 struct PreparedJournalHandoff {
@@ -74,7 +50,6 @@ impl MountedKifs {
             rotation_error: None,
             rotation_requested: false,
             prepared_journal: None,
-            dirent_cursors: Vec::new(),
         })
     }
 
@@ -119,7 +94,6 @@ impl MountedKifs {
             rotation_error: None,
             rotation_requested: false,
             prepared_journal: None,
-            dirent_cursors: Vec::new(),
         })
     }
 
@@ -374,9 +348,10 @@ impl MountedKifs {
         buf: &mut [u8],
         offset: i64,
         mount_entries: &[(&[u8], u8, u64)],
+        resume: &mut DirectoryResume,
     ) -> Result<(usize, i64, bool), Errno> {
         let record = self.inode(number)?;
-        self.getdents(number, record, buf, offset, mount_entries)
+        self.getdents(number, record, buf, offset, mount_entries, resume)
     }
 
     pub(super) fn size(&mut self, number: u64) -> Result<i64, Errno> {
@@ -646,6 +621,7 @@ impl MountedKifs {
         buf: &mut [u8],
         offset: i64,
         extra: &[(&[u8], u8, u64)],
+        resume: &mut DirectoryResume,
     ) -> Result<(usize, i64, bool), Errno> {
         if offset < 0 {
             return Err(Errno::EINVAL);
@@ -694,22 +670,14 @@ impl MountedKifs {
         }
 
         // The on-disk iterator resumes by name. Resume where the previous
-        // call on this directory stopped, or walk to the numeric cookie used
-        // by getdents and seekdir.
+        // call on this open description stopped, or walk to the numeric
+        // cookie of any other position (seekdir).
         let mut prior = [0; 255];
         let mut prior_length = None;
-        let revision = self.namespace.revision();
-        if offset > position {
-            if let Some(index) = self.dirent_cursors.iter().position(|cursor| {
-                cursor.inode == inode && cursor.revision == revision && cursor.cookie == offset
-            }) {
-                let cursor = self.dirent_cursors.remove(index);
-                if let Some((bytes, length)) = cursor.last {
-                    prior = bytes;
-                    prior_length = Some(length);
-                }
-                position = offset;
-            }
+        if let Some(last) = resume.after(offset) {
+            prior[..last.len()].copy_from_slice(last);
+            prior_length = Some(last.len());
+            position = offset;
         }
         let mut name = [0; 255];
         let mut result = None;
@@ -729,18 +697,10 @@ impl MountedKifs {
             position = position.checked_add(1).ok_or(Errno::EOVERFLOW)?;
         }
         let result = result.unwrap_or((written, cookie, true));
-        // The next call resumes after the last name this one emitted, at the
-        // cookie it returns.
-        if self.dirent_cursors.len() >= MAX_DIRENT_CURSORS {
-            self.dirent_cursors.remove(0);
-        }
-        if self.dirent_cursors.try_reserve(1).is_ok() {
-            self.dirent_cursors.push(DirentCursor {
-                inode,
-                revision,
-                cookie: result.1,
-                last: prior_length.map(|length| (prior, length)),
-            });
+        // Only on success: a call that meets a page missing from the cache is
+        // repeated.
+        if let Some(length) = prior_length {
+            resume.set(result.1, &prior[..length]);
         }
         Ok(result)
     }

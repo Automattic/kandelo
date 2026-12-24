@@ -10440,7 +10440,9 @@ pub fn sys_getdents64(
         }
         mount_points.extend(foreign.iter().map(|(name, stat)| (name.as_slice(), 4, stat.st_ino)));
         let (bytes, new_offset, exhausted) = if crate::rootfs::is_rootfs_file_handle(ofd.host_handle) {
-            crate::rootfs::getdents_for_handle(ofd.host_handle, buf, entry_offset, &mount_points)?
+            ofd.shared_state().with_directory_resume(|resume| {
+                crate::rootfs::getdents_for_handle(ofd.host_handle, buf, entry_offset, &mount_points, resume)
+            })?
         } else {
             crate::rootfs::getdents64(&path, buf, entry_offset, &mount_points)?
         };

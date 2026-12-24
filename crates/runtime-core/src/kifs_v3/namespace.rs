@@ -442,14 +442,14 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         })
     }
 
-    /// Read one directory entry after the given name into caller-owned space.
-    /// The caller has already checked the parent inode's type.
-    /// Advances with every committed change to the volume. A position
-    /// derived from the namespace is valid only at the revision it was taken.
+    /// Advances with every committed change to the volume.
+    #[cfg(test)]
     pub(crate) fn revision(&self) -> u64 {
         self.volume.revision
     }
 
+    /// Read one directory entry after the given name into caller-owned space.
+    /// The caller has already checked the parent inode's type.
     pub(crate) fn next_dirent(
         &mut self,
         parent: u64,

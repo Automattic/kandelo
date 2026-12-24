@@ -1,16 +1,21 @@
 /*
- * Reads regular files of the root filesystem and checks every byte, for
+ * Reads regular files of the root filesystem and checks every byte, and
+ * lists directories there and on /tmp, for
  * host/test/direct-file-reads.test.ts and its browser counterpart
  * (docs/in-thread-kernel.md). The test builds /data/big: BIG_BYTES of
- * pattern(offset). Exits with the line of the first wrong result.
+ * pattern(offset), and /data/many: MANY empty files, a directory and a
+ * symbolic link. Exits with the line of the first wrong result.
  *
- *   check   contents, offsets, end of file, metadata, signals, changed files
+ *   check   contents, offsets, end of file, metadata, signals, changed files,
+ *           directories
  *   lazy    a file the image names but does not hold
  *   churn   reads by one thread while another writes enough to make a saved
  *           computer compact its journal several times
  *   warm    WARM_CALLS reads of cached pages, for the per-syscall counters
  *   bench   latency of repeated and of first reads
  */
+#define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -19,12 +24,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
 #define BIG_BYTES (5 * 1024 * 1024 + 123)
 #define PAGE 65536
 #define WARM_CALLS 200
+#define MANY 300
 #define CHECK(condition) do { if (!(condition)) { \
     fprintf(stderr, "line %d: %s (errno %d)\n", __LINE__, #condition, errno); exit(1); } } while (0)
 
@@ -44,6 +51,121 @@ static int matches(const unsigned char *bytes, off_t offset, size_t length)
 
 static volatile sig_atomic_t signals;
 static void on_signal(int number) { (void)number; signals++; }
+
+/* ---- Directories. ---- */
+
+/* Count each file-<n> of `dir` from its position on; returns how many other
+ * names were seen, "." and ".." included. */
+static int list(DIR *dir, int seen[MANY])
+{
+    struct dirent *entry;
+    int others = 0, n;
+    char end;
+    for (errno = 0; (entry = readdir(dir)); errno = 0) {
+        if (sscanf(entry->d_name, "file-%d%c", &n, &end) == 1 && n >= 0 && n < MANY) {
+            CHECK(entry->d_type == DT_REG && entry->d_ino != 0);
+            seen[n]++;
+            continue;
+        }
+        others++;
+        if (!strcmp(entry->d_name, "link")) CHECK(entry->d_type == DT_LNK);
+        else CHECK(entry->d_type == DT_DIR);
+    }
+    CHECK(errno == 0);
+    return others;
+}
+
+static void lists_all(DIR *dir, int others)
+{
+    int seen[MANY] = { 0 };
+    CHECK(list(dir, seen) == others);
+    for (int n = 0; n < MANY; n++) CHECK(seen[n] == 1);
+    CHECK(readdir(dir) == NULL); /* the end stays the end */
+}
+
+/* `path` holds MANY files, a directory and a link. */
+static void directory(const char *path)
+{
+    char name[300];
+    int seen[MANY] = { 0 }, status;
+    struct dirent *entry;
+    DIR *dir = opendir(path);
+    CHECK(dir);
+    lists_all(dir, 4);
+    rewinddir(dir);
+    lists_all(dir, 4);
+
+    /* Every position is one to return to. */
+    long places[MANY + 4];
+    char names[MANY + 4][32];
+    rewinddir(dir);
+    for (int i = 0; i < MANY + 4; i++) {
+        places[i] = telldir(dir);
+        CHECK((entry = readdir(dir)));
+        snprintf(names[i], sizeof names[i], "%s", entry->d_name);
+    }
+    for (int i = MANY + 3; i >= 0; i -= 13) {
+        seekdir(dir, places[i]);
+        CHECK((entry = readdir(dir)) && !strcmp(entry->d_name, names[i]));
+    }
+
+    /* A change shows after a rewind; removing the files already listed
+     * neither skips nor repeats another. */
+    snprintf(name, sizeof name, "%s/late", path);
+    CHECK(mkdir(name, 0755) == 0);
+    rewinddir(dir);
+    lists_all(dir, 5);
+    CHECK(rmdir(name) == 0);
+    rewinddir(dir);
+    while ((entry = readdir(dir))) {
+        int n;
+        if (sscanf(entry->d_name, "file-%d", &n) != 1) continue;
+        seen[n]++;
+        snprintf(name, sizeof name, "%s/file-%d", path, n);
+        CHECK(unlink(name) == 0);
+    }
+    for (int n = 0; n < MANY; n++) CHECK(seen[n] == 1);
+    rewinddir(dir);
+    memset(seen, 0, sizeof seen);
+    CHECK(list(dir, seen) == 4);
+    for (int n = 0; n < MANY; n++) CHECK(seen[n] == 0);
+
+    /* Processes that share a description share its position. */
+    int fd = dirfd(dir);
+    char records[2048];
+    CHECK(lseek(fd, 0, SEEK_SET) == 0);
+    pid_t pid = fork();
+    CHECK(pid >= 0);
+    if (pid == 0) _exit(getdents(fd, (void *)records, sizeof records) > 0 && getdents(fd, (void *)records, sizeof records) == 0 ? 0 : 1);
+    CHECK(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    CHECK(getdents(fd, (void *)records, sizeof records) == 0);
+    CHECK(lseek(fd, 0, SEEK_SET) == 0 && getdents(fd, (void *)records, sizeof records) > 0);
+    CHECK(lseek(fd, -1, SEEK_SET) == -1 && errno == EINVAL);
+    CHECK(read(fd, records, 1) == -1 && errno == EISDIR);
+    CHECK(closedir(dir) == 0);
+
+    /* A removed directory is empty, and its last close lets it go. */
+    snprintf(name, sizeof name, "%s/gone", path);
+    CHECK(mkdir(name, 0755) == 0 && (dir = opendir(name)) && rmdir(name) == 0);
+    while ((entry = readdir(dir))) CHECK(entry->d_name[0] == '.');
+    CHECK(closedir(dir) == 0 && access(name, F_OK) == -1 && errno == ENOENT);
+    fd = open("/data/big", O_RDONLY);
+    CHECK(fd >= 0 && getdents(fd, (void *)records, sizeof records) == -1 && errno == ENOTDIR && close(fd) == 0);
+}
+
+static void fill(const char *path)
+{
+    char name[300];
+    CHECK(mkdir(path, 0755) == 0);
+    for (int n = 0; n < MANY; n++) {
+        snprintf(name, sizeof name, "%s/file-%d", path, n);
+        CHECK(close(open(name, O_CREAT | O_EXCL | O_WRONLY, 0644)) == 0);
+    }
+    snprintf(name, sizeof name, "%s/sub", path);
+    CHECK(mkdir(name, 0755) == 0);
+    snprintf(name, sizeof name, "%s/link", path);
+    CHECK(symlink("sub", name) == 0);
+}
 
 static void check(void)
 {
@@ -160,6 +282,12 @@ static void check(void)
     int linked = open("/data/link", O_RDONLY);
     CHECK(linked >= 0 && read(linked, buffer, 50) == 50 && matches(buffer, 0, 50));
     CHECK(close(linked) == 0 && close(fd) == 0);
+
+    directory("/data/many");
+    fill("/data/made");
+    directory("/data/made");
+    fill("/tmp/made");
+    directory("/tmp/made");
 }
 
 static void warm(void)
