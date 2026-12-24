@@ -7,6 +7,7 @@ import type {
   DylinkInitializationStage,
 } from "./dylink";
 import { computeForkModuleTemplateIdSync } from "./fork-module-state";
+import { libraryImageByTemplateId, libraryImageOf } from "./library-image";
 
 const ARCHIVE_MAGIC = 0x414c_464b; // "KFLA" in little-endian memory.
 const ARCHIVE_VERSION = 4;
@@ -330,7 +331,34 @@ function decodeProviderDependencies(
   return dependencies;
 }
 
+/** The bytes a record stores: none for a shared library image, which every
+ * Worker of the process already holds and finds by the record's template ID. */
+function storedModuleBytes(bytes: Readonly<Uint8Array>): Readonly<Uint8Array> {
+  return libraryImageOf(bytes) ? new Uint8Array(0) : bytes;
+}
+
+/** A record's module bytes. An image this Worker holds for them is preferred,
+ * because its module is already compiled. */
+function recordedModuleBytes(
+  digest: Uint8Array,
+  length: number,
+  read: () => Uint8Array,
+  label: string,
+): Uint8Array {
+  const image = libraryImageByTemplateId(digest);
+  if (image) return new Uint8Array(image.bytes);
+  if (length === 0) throw new Error(`${label}: this Worker holds no image for the archived library`);
+  return read();
+}
+
+function ownModuleBytes(bytes: Readonly<Uint8Array>): Uint8Array {
+  return libraryImageOf(bytes) ? bytes as Uint8Array : new Uint8Array(bytes);
+}
+
 function equalBytes(left: Readonly<Uint8Array>, right: Readonly<Uint8Array>): boolean {
+  if (left.buffer === right.buffer && left.byteOffset === right.byteOffset) {
+    return left.length === right.length;
+  }
   return left.length === right.length
     && left.every((byte, index) => byte === right[index]);
 }
@@ -1253,7 +1281,7 @@ export class DylinkForkArchive {
     const name = new TextEncoder().encode(state.name);
     const nameAligned = align8(name.length);
     const totalSize =
-      TRANSACTION_HEADER_SIZE + nameAligned + state.moduleBytes.length;
+      TRANSACTION_HEADER_SIZE + nameAligned + storedModuleBytes(state.moduleBytes).length;
     const allocation = this.allocate(totalSize);
     if (allocation.size !== totalSize) {
       throw new Error(
@@ -1273,7 +1301,7 @@ export class DylinkForkArchive {
     this.writeU64(address + 16, totalSize);
     view.setUint32(address + 24, state.token, true);
     view.setUint32(address + 28, name.length, true);
-    view.setUint32(address + 32, state.moduleBytes.length, true);
+    view.setUint32(address + 32, storedModuleBytes(state.moduleBytes).length, true);
     view.setUint32(
       address + 36,
       state.globalVisibility ? TRANSACTION_FLAG_GLOBAL : 0,
@@ -1281,7 +1309,7 @@ export class DylinkForkArchive {
     );
     this.writeRecordBytes(address, totalSize, TRANSACTION_DIGEST_OFFSET, computeForkModuleTemplateIdSync(state.moduleBytes));
     this.writeRecordBytes(address, totalSize, TRANSACTION_HEADER_SIZE, name);
-    this.writeRecordBytes(address, totalSize, TRANSACTION_HEADER_SIZE + nameAligned, state.moduleBytes);
+    this.writeRecordBytes(address, totalSize, TRANSACTION_HEADER_SIZE + nameAligned, storedModuleBytes(state.moduleBytes) as Uint8Array);
     return {
       allocation,
       state: this.copyTransaction(state),
@@ -1358,8 +1386,13 @@ export class DylinkForkArchive {
         `${this.label}: staged transaction ${ordinal} has invalid UTF-8 name`,
       );
     }
-    const moduleBytes = readProcessBytes(this.memory, address + TRANSACTION_HEADER_SIZE + align8(nameLength), bytesLength);
     const expectedDigest = readProcessBytes(this.memory, address + TRANSACTION_DIGEST_OFFSET, MODULE_DIGEST_SIZE);
+    const moduleBytes = recordedModuleBytes(
+      expectedDigest,
+      bytesLength,
+      () => readProcessBytes(this.memory, address + TRANSACTION_HEADER_SIZE + align8(nameLength), bytesLength),
+      this.label,
+    );
     if (
       !equalBytes(
         expectedDigest,
@@ -1385,7 +1418,8 @@ export class DylinkForkArchive {
   private allocateModule(state: DylinkForkLibraryState): IndexedModule {
     const name = new TextEncoder().encode(state.name);
     const nameAligned = align8(name.length);
-    const moduleBytesAligned = align8(state.moduleBytes.length);
+    const storedBytes = storedModuleBytes(state.moduleBytes) as Uint8Array;
+    const moduleBytesAligned = align8(storedBytes.length);
     const providers = encodeProviderDependencies(state);
     const providerBytesAligned = align8(providers.bytes.length);
     const allocations = canonicalMemoryAllocations(state);
@@ -1423,7 +1457,7 @@ export class DylinkForkArchive {
     view.setUint32(address + 52, state.handle ?? 0, true);
     view.setUint32(address + 56, state.refCount ?? 0, true);
     view.setUint32(address + 60, name.length, true);
-    view.setUint32(address + 64, state.moduleBytes.length, true);
+    view.setUint32(address + 64, storedBytes.length, true);
     view.setUint32(
       address + 68,
       (state.initialization === undefined ? 0 : MODULE_FLAG_INITIALIZING)
@@ -1437,7 +1471,7 @@ export class DylinkForkArchive {
     );
     this.writeRecordBytes(address, totalSize, MODULE_DIGEST_OFFSET, computeForkModuleTemplateIdSync(state.moduleBytes));
     this.writeRecordBytes(address, totalSize, MODULE_HEADER_SIZE, name);
-    this.writeRecordBytes(address, totalSize, MODULE_HEADER_SIZE + nameAligned, state.moduleBytes);
+    this.writeRecordBytes(address, totalSize, MODULE_HEADER_SIZE + nameAligned, storedBytes);
     this.writeRecordBytes(address, totalSize, MODULE_HEADER_SIZE + nameAligned + moduleBytesAligned, providers.bytes);
     const allocationOffset =
       address
@@ -1543,7 +1577,12 @@ export class DylinkForkArchive {
     if (name.length === 0) {
       throw new Error(`${this.label}: module ${ordinal} has an empty name`);
     }
-    const moduleBytes = readProcessBytes(this.memory, address + MODULE_HEADER_SIZE + align8(nameLength), bytesLength);
+    const moduleBytes = recordedModuleBytes(
+      readProcessBytes(this.memory, address + MODULE_DIGEST_OFFSET, MODULE_DIGEST_SIZE),
+      bytesLength,
+      () => readProcessBytes(this.memory, address + MODULE_HEADER_SIZE + align8(nameLength), bytesLength),
+      `${this.label}: module ${name}`,
+    );
     const providerBytes = readProcessBytes(this.memory, address
           + MODULE_HEADER_SIZE
           + align8(nameLength)
@@ -2027,7 +2066,7 @@ export class DylinkForkArchive {
     const allocations = canonicalMemoryAllocations(state);
     return {
       name: state.name,
-      moduleBytes: new Uint8Array(state.moduleBytes),
+      moduleBytes: ownModuleBytes(state.moduleBytes),
       memoryBase: state.memoryBase,
       tableBase: state.tableBase,
       ...(state.activationId === undefined
@@ -2062,7 +2101,7 @@ export class DylinkForkArchive {
     return {
       token: state.token,
       name: state.name,
-      moduleBytes: new Uint8Array(state.moduleBytes),
+      moduleBytes: ownModuleBytes(state.moduleBytes),
       globalVisibility: state.globalVisibility,
     };
   }

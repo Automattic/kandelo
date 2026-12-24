@@ -639,8 +639,8 @@ describe('integration: compile C program', () => {
       const module = new WebAssembly.Module(readFileSync(outFile));
       const imports = WebAssembly.Module.imports(module);
       expect(imports).toContainEqual({
-        module: 'kandelo.loader.v2',
-        name: '__kandelo_map_module_v2',
+        module: 'kandelo.loader.v3',
+        name: '__kandelo_map_module_v3',
         kind: 'function',
       });
       expect(imports.some(({ name }) => /^(__wasm_dl|_Z)/.test(name))).toBe(false);
@@ -694,7 +694,7 @@ describe('integration: compile C program', () => {
         expect(link.exitCode, link.stderr).toBe(0);
         const module = new WebAssembly.Module(readFileSync(output));
         const imports = WebAssembly.Module.imports(module);
-        expect(imports.some(({ module }) => module === 'kandelo.loader.v2')).toBe(used);
+        expect(imports.some(({ module }) => module === 'kandelo.loader.v3')).toBe(used);
         expect(imports.some(({ name }) => name === 'kernel_clone')).toBe(threaded);
         const description = JSON.stringify({ used, threaded, flags });
         expect(imports.some(({ name }) => name === 'kernel_fork'), description).toBe(needsFork);

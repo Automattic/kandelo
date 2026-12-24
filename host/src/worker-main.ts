@@ -8,6 +8,7 @@ import {
   GROUPED_WORKER_EXTENSIONS,
   isProvidedImportModule,
   programLoaderVersion,
+  type LoaderVersion,
   resumesContinuationsAlone,
   suspendsContinuations,
 } from './program-extensions';
@@ -48,8 +49,17 @@ import {
   type DylinkForkActivationOwner,
   type DylinkForkState,
   type GuestLocalFunctionBinding,
+  type DylinkMetadata,
   type LoadedSharedLibrary,
 } from "./dylink";
+import {
+  createLibraryImage,
+  installLibraryImages,
+  libraryFacts,
+  libraryImageByVersion,
+  libraryImageOf,
+  type LibraryImage,
+} from "./library-image";
 import {
   DylinkForkArchive,
   DylinkForkTableReplica,
@@ -249,6 +259,11 @@ import {
   LOADER_TLS_BASE,
   LOADER2_IMPORT,
   LOADER2_MODULE,
+  LOADER3_IMPORT,
+  LOADER3_INSPECT_VERSION,
+  LOADER3_MAP_VERSION,
+  LOADER3_MODULE,
+  LOADER3_NAME_VERSION,
   PSYNC_BUFFER_TOO_SMALL,
   PSYNC_IMPORT,
   PSYNC_INVALID_ADDRESS,
@@ -301,6 +316,7 @@ import { synchronizeReceivedSharedWasmMemory } from "./shared-wasm-memory-growth
 import { noteProcessMemoryInstance } from "./wasm-instance-retention";
 import { instantiateOnProcessMemory, instantiateOnProcessMemoryAsync } from "./instance-memory-size";
 import {
+  registerDecodedWasmModuleReflection,
   registerWasmModuleReflection,
   wasmModuleExports,
   wasmModuleImports,
@@ -435,6 +451,12 @@ export function isProcessTeardownInterrupt(
 ): boolean {
   return errno === EINTR_ERRNO
     && view.getUint32(channelOffset + CH_SIG_SIGNUM, true) === SIGKILL;
+}
+
+/** The process ended while the host prepared a library for a new thread. The
+ * thread has not run, and no failure is to be reported. */
+class ProcessTeardownInterrupt extends Error {
+  constructor() { super("the process ended while a library was mapped"); }
 }
 
 function clearWorkerRetirementMarker(
@@ -1681,6 +1703,16 @@ function installedGroupedSideModule(
   };
 }
 
+/** How this Worker gives the kernel worker a library it compiled. */
+let shareLibrary: ((path: string, image: LibraryImage) => void) | undefined;
+
+function connectLibraries(port: MessagePort, images: readonly LibraryImage[] | undefined): void {
+  installLibraryImages(images);
+  shareLibrary = (path, image) => {
+    port.postMessage({ type: "library_compiled", path, image } satisfies WorkerToHostMessage);
+  };
+}
+
 export function buildDlopenImports(
   memory: ProcessMemorySource,
   channelOffset: number,
@@ -1714,7 +1746,7 @@ export function buildDlopenImports(
   /** The process-owned loader the program imports
    * (`programLoaderVersion`). Without it, the first mapping request fixes
    * the version. */
-  programLoaderVersion?: 1 | 2,
+  programLoaderVersion?: LoaderVersion,
 ): DlopenSupport {
   if (
     !Number.isInteger(workerIdentity) ||
@@ -1797,8 +1829,8 @@ export function buildDlopenImports(
     // Without a coordinator the namespace is absent and a module requiring
     // it is refused as unsupported.
     ...forkActivationOwner?.programExtensionImports,
-    // Both loader versions are served; a program imports one (admission
-    // refuses one that imports both), and that version fixes how every
+    // Every loader version is served; a program imports one (admission
+    // refuses one that imports two), and that version fixes how every
     // side module it maps binds (`loaderVersion` below).
     [LOADER_MODULE]: {
       [LOADER_IMPORT]: (packet: WasmGuestPointer, length: number, action: number) =>
@@ -1807,6 +1839,10 @@ export function buildDlopenImports(
     [LOADER2_MODULE]: {
       [LOADER2_IMPORT]: (packet: WasmGuestPointer, length: number, action: number) =>
         mapGuestModule(2, packet, length, action),
+    },
+    [LOADER3_MODULE]: {
+      [LOADER3_IMPORT]: (packet: WasmGuestPointer, length: number, action: number) =>
+        mapGuestModule(3, packet, length, action),
     },
     [KLOG_MODULE]: { [KLOG_IMPORT]: klogImport },
     [KGPU2_MODULE]: { [KGPU2_IMPORT]: kgpu2Import },
@@ -2160,6 +2196,7 @@ export function buildDlopenImports(
     clearDeferredSignalDelivery(view, base);
     channel.resetStatus();
 
+    if (isProcessTeardownInterrupt(view, base, err || -result)) throw new ProcessTeardownInterrupt();
     if (err || result < 0) {
       throw new Error(
         `dlopen: mmap(${requested}) failed errno=${err || -result}`,
@@ -2541,7 +2578,7 @@ export function buildDlopenImports(
       } else if (module === "GOT.mem" && kind === "global" &&
                  !(LOADER_DATA as readonly string[]).includes(name)) {
         bindings.push({ module, name, kind: LOADER_BIND_DATA });
-      } else if (loaderVersion === 2 && kind === "function" && isProvidedImportModule(module)) {
+      } else if (loaderVersion !== 1 && kind === "function" && isProvidedImportModule(module)) {
         bindings.push({ module, name, kind: LOADER_BIND_DIRECT });
       }
     }
@@ -2570,11 +2607,55 @@ export function buildDlopenImports(
       try { return guestModulePath(key) ?? key; } catch { return key; }
     });
   };
-  let inspected: { source: number; bytes: Uint8Array; module: WebAssembly.Module } | undefined;
+  let inspected: { source: number; bytes: Uint8Array<ArrayBuffer>; module: WebAssembly.Module } | undefined;
   let preparedGuestModule: { name: string; module: WebAssembly.Module } | undefined;
+  /** libc's module metadata: counts, dependency names, import rows, index. */
+  const encodeModuleMetadata = (
+    metadata: DylinkMetadata,
+    imports: readonly WebAssembly.ModuleImportDescriptor[],
+    symtab: Uint8Array,
+  ): { size: number; write: (dest: Uint8Array) => void } | undefined => {
+    // A v2 row is the kind, the import module, then the name; a v1 row
+    // has no module (libc/glue/dlopen.c, bind_imports).
+    const rows = guestBindingImports(imports).map(({ module, name, kind }) => ({
+      module: loaderVersion !== 1 ? encoder.encode(module) : undefined,
+      name: encoder.encode(name),
+      kind: metadata.weakImports.has(name) ? kind | LOADER_BIND_WEAK : kind,
+    }));
+    if (rows.length > LOADER_MAX_IMPORTS) return undefined;
+    const dependencies = metadata.neededDynlibs.map(name => encoder.encode(name));
+    const size = 12
+      + rows.reduce((size, { module, name }) =>
+        size + 8 + name.length + 1 + (module ? 4 + module.length + 1 : 0), 0)
+      + dependencies.reduce((size, name) => size + 4 + name.length + 1, 0) + symtab.byteLength;
+    return {
+      size,
+      write: (dest) => {
+        const view = new DataView(dest.buffer, dest.byteOffset, dest.byteLength);
+        view.setUint32(0, rows.length, true);
+        view.setUint32(4, symtab.byteLength, true);
+        view.setUint32(8, dependencies.length, true);
+        let offset = 12;
+        const writeName = (name: Uint8Array): void => {
+          view.setUint32(offset, name.length + 1, true);
+          dest.set(name, offset + 4);
+          offset += 4 + name.length + 1;
+          dest[offset - 1] = 0;
+        };
+        for (const dependency of dependencies) writeName(dependency);
+        for (const { module, name, kind } of rows) {
+          view.setUint32(offset, kind, true);
+          offset += 4;
+          if (module) writeName(module);
+          writeName(name);
+        }
+        dest.set(symtab, offset);
+      },
+    };
+  };
 
   function mapGuestModule(
-    version: 1 | 2,
+    version: LoaderVersion,
     packetPtr: WasmGuestPointer,
     packetLength: number,
     action: number,
@@ -2596,6 +2677,37 @@ export function buildDlopenImports(
       if (packet.length !== 4 * ptrWidth) return -22;
       const request = processDataView(memory, packet.offset, packet.length);
       const readField = (index: number): number => readGuestWord(request, index);
+      if (action === LOADER3_INSPECT_VERSION && version === 3) {
+        // A group maps the translated variant of a library, not these bytes.
+        const image = memory instanceof WebAssembly.Memory ? libraryImageByVersion(readField(0)) : undefined;
+        if (!image) return -ERRNO.ENOENT;
+        const { index, metadata, imports, ptrWidth: width } = libraryFacts(image);
+        if (width !== ptrWidth) return -ERRNO.ENOEXEC;
+        const encoded = encodeModuleMetadata(
+          metadata, imports, new Uint8Array(image.bytes, index.offset, index.length));
+        if (!encoded) return -22;
+        if (encoded.size > readField(2)) return encoded.size;
+        const output = guestRange(readField(1), encoded.size, "guest module metadata");
+        encoded.write(new Uint8Array((memory as WebAssembly.Memory).buffer, output.offset, encoded.size));
+        return encoded.size;
+      }
+      if (action === LOADER3_MAP_VERSION && version === 3) {
+        const image = libraryImageByVersion(readField(0));
+        const name = guestMappingName(readField(2));
+        if (!image || preparedGuestModule || loadedLibraries.has(name)) return -22;
+        const linker = getLinker();
+        linker.guestTableHighWater(readField(3));
+        claimLoaderOwnership();
+        guestRefusal = undefined;
+        transaction = linker.beginDlopenSync(name, new Uint8Array(image.bytes), false);
+        if (transaction <= 0) {
+          recordGuestRefusal(linker.dlerror());
+          releaseLoaderOwnershipIfIdle();
+          return -22;
+        }
+        ownedDlopenTransactions.add(transaction);
+        return transaction;
+      }
       if (action === LOADER_INSPECT) {
         inspected = undefined;
         if (readField(1) > 64 * 1024 * 1024) return -22;
@@ -2617,50 +2729,32 @@ export function buildDlopenImports(
         // thread_local that loaded before.
         if (!metadata || metadata.neededDynlibs.length > LOADER_MAX_IMPORTS) return -22;
         if (detectPtrWidth(bytes.buffer) !== ptrWidth) return -ERRNO.ENOEXEC;
-        const compiled = compileGuestModule(bytes as Uint8Array<ArrayBuffer>, "a side module");
+        // libc may name the file next, and then other Workers run this module.
+        const compiled = compileGuestModule(
+          bytes as Uint8Array<ArrayBuffer>, "a side module", version === 3 && shareLibrary !== undefined);
         const [symtab, duplicate] = WebAssembly.Module.customSections(compiled, "kandelo.dynsym.v1");
         if (!symtab) return -ERRNO.ENOEXEC;
         if (duplicate) return -ERRNO.EINVAL;
         // Decode the same ordered descriptors used during attachment, even
         // on engines that cannot reflect all supported Wasm reference types.
         const imports = readWasmImportDescriptors(bytes.buffer);
-        // A v2 row is the kind, the import module, then the name; a v1 row
-        // has no module (libc/glue/dlopen.c, bind_imports).
-        const rows = guestBindingImports(imports).map(({ module, name, kind }) => ({
-          module: loaderVersion === 2 ? encoder.encode(module) : undefined,
-          name: encoder.encode(name),
-          kind: metadata.weakImports.has(name) ? kind | LOADER_BIND_WEAK : kind,
-        }));
-        if (rows.length > LOADER_MAX_IMPORTS) return -22;
-        const dependencies = metadata.neededDynlibs.map(name => encoder.encode(name));
-        const size = 12
-          + rows.reduce((size, { module, name }) =>
-            size + 8 + name.length + 1 + (module ? 4 + module.length + 1 : 0), 0)
-          + dependencies.reduce((size, name) => size + 4 + name.length + 1, 0) + symtab.byteLength;
-        if (size > output.length) return -105;
-        const dest = new Uint8Array(size);
-        const view = new DataView(dest.buffer, dest.byteOffset, dest.byteLength);
-        view.setUint32(0, rows.length, true);
-        view.setUint32(4, symtab.byteLength, true);
-        view.setUint32(8, dependencies.length, true);
-        let offset = 12;
-        const writeName = (name: Uint8Array): void => {
-          view.setUint32(offset, name.length + 1, true);
-          dest.set(name, offset + 4);
-          offset += 4 + name.length + 1;
-          dest[offset - 1] = 0;
-        };
-        for (const dependency of dependencies) writeName(dependency);
-        for (const { module, name, kind } of rows) {
-          view.setUint32(offset, kind, true);
-          offset += 4;
-          if (module) writeName(module);
-          writeName(name);
-        }
-        dest.set(new Uint8Array(symtab), offset);
+        const encoded = encodeModuleMetadata(metadata, imports, new Uint8Array(symtab));
+        if (!encoded) return -22;
+        if (encoded.size > output.length) return -105;
+        const dest = new Uint8Array(encoded.size);
+        encoded.write(dest);
         writeProcessBytes(memory, output.offset, dest);
         inspected = { source: source.offset, bytes, module: compiled };
-        return size;
+        return encoded.size;
+      }
+      if (action === LOADER3_NAME_VERSION && version === 3) {
+        const path = guestRange(readField(1), readField(2), "guest library path");
+        if (!inspected || path.length > 4096) return -22;
+        shareLibrary?.(
+          new TextDecoder().decode(readProcessBytes(memory, path.offset, path.length)),
+          createLibraryImage(readField(0), inspected.module, inspected.bytes),
+        );
+        return 0;
       }
       if (action === LOADER_REASON) {
         const output = guestRange(readField(0), readField(1), "guest loader reason");
@@ -2927,9 +3021,11 @@ export function buildDlopenImports(
           // executable exports every dynamic symbol, and in a fork child
           // its slots are still empty here, so v1 binds by export name.
           const slotTarget = address < tableLength(table) ? getTableEntry(table, address) : null;
-          const target = !providerName && loaderVersion === 2
+          // A table-bound side provider has no export either; its baseline
+          // fills its slots when a fork replay instantiates it.
+          const target = !providerName && loaderVersion !== 1
             ? slotTarget
-            : exports?.[exportName];
+            : exports?.[exportName] ?? (loaderVersion === 3 ? slotTarget : undefined);
           if (typeof target !== "function" || (!replaying && slotTarget !== target))
             throw new Error(`guest mapping import ${module}.${name} has no callable provider`);
           const prior = moduleFunctions.get(name);
@@ -4103,6 +4199,7 @@ export async function centralizedWorkerMain(
     () => kernelExitStatus !== null,
   );
   try {
+    connectLibraries(port, initData.libraries);
     const { memory: physicalMemory, programBytes, channelOffset, pid, startupPermit } = initData;
     if (isProcessWorkerStartupCanceled(startupPermit)) return;
     const memory = grouped?.source ?? physicalMemory;
@@ -5003,15 +5100,14 @@ export async function centralizedWorkerMain(
                 "is duplicated or aliases the main activation",
             );
           }
-          const activationModule = new WebAssembly.Module(
+          const image = libraryImageOf(library.moduleBytes);
+          const activationModule = image?.module ?? new WebAssembly.Module(
             library.moduleBytes as unknown as BufferSource,
           );
           // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES]
           // JavaScriptCore cannot reflect a module with an anyref table.
-          registerWasmModuleReflection(
-            activationModule,
-            library.moduleBytes,
-          );
+          if (image) registerDecodedWasmModuleReflection(activationModule, libraryFacts(image));
+          else registerWasmModuleReflection(activationModule, library.moduleBytes);
           modules.set(library.activationId, activationModule);
         }
         const declarations = [...modules]
@@ -6612,6 +6708,7 @@ export async function centralizedThreadWorkerMain(
   initData: CentralizedThreadInitMessage,
   grouped?: GroupedWorkerRuntime,
 ): Promise<void> {
+  connectLibraries(port, initData.libraries);
   const {
     memory: physicalMemory,
     processChannelOffset,
@@ -7620,6 +7717,13 @@ export async function centralizedThreadWorkerMain(
       return;
     }
     const failure = importFailures.diagnostic;
+    if ((failure ? failure.error : err) instanceof ProcessTeardownInterrupt) {
+      threadTableReplication?.abortActiveMutations();
+      releasePthreadForkLock();
+      threadExternrefTokens?.clear();
+      threadHostImportRuntime?.clear();
+      return;
+    }
     try {
       if (!failure) {
         if (grouped?.stopRequested) {

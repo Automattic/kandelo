@@ -13,13 +13,18 @@
 #include "kandelo-loader-wire.h"
 #include "loader-internal.h"
 
-/* Loader v2 (docs/program-extensions.md): the host binds an import the
- * executable provides through the row's table slot, and Inspect rows name
- * their import module. */
-__attribute__((import_module("kandelo.loader.v2"), import_name("__kandelo_map_module_v2")))
-extern int __kandelo_map_module_v2(uintptr_t *, uint32_t, int);
+/* Loader v3 (docs/program-extensions.md): the host binds an import another
+ * module provides through the row's table slot, Inspect rows name their
+ * import module, and a library the host already compiled is mapped by its
+ * file version instead of its bytes. */
+__attribute__((import_module("kandelo.loader.v3"), import_name("__kandelo_map_module_v3")))
+extern int __kandelo_map_module_v3(uintptr_t *, uint32_t, int);
 extern void __wasm_posix_signal_checkpoint(void);
 extern void __cxa_finalize(void *);
+
+/* Kandelo's fcntl command (crates/shared, fcntl_cmd). Private to libc: the
+ * answer only has a meaning to the loader interface. */
+#define F_KANDELO_FILE_VERSION 0x4b01
 
 enum module_state { LOADING, ACTIVE, FINALIZING };
 
@@ -41,6 +46,8 @@ struct guest_module {
     uint32_t generation;
     uint32_t path_length;
     char *path;
+    /* Inspect's answer. The symbol index is its last index_size bytes. */
+    unsigned char *metadata;
     const unsigned char *index;
     size_t index_size;
     uintptr_t table_base;
@@ -124,7 +131,7 @@ static void append_module(struct guest_module *module)
 
 static void destroy_module_record(struct guest_module *module)
 {
-    free((void *)module->index);
+    free(module->metadata);
     free(module->bindings);
     free(module->dependencies);
     free(module->path);
@@ -163,7 +170,7 @@ static int collect_modules(void)
         dead->state = FINALIZING;
         if (dead->memory_base) __cxa_finalize((void *)(uintptr_t)dead->memory_base);
         uintptr_t packet[] = {(uintptr_t)dead, 0, 0, 0};
-        if (__kandelo_map_module_v2(packet, sizeof(packet), KANDELO_LOADER_RETIRE) < 0) {
+        if (__kandelo_map_module_v3(packet, sizeof(packet), KANDELO_LOADER_RETIRE) < 0) {
             __kandelo_loader_set_error("cannot retire side module: ", dead->path);
             return -1;
         }
@@ -393,7 +400,7 @@ static void set_refusal(const char *generic, const char *path)
 {
     char reason[sizeof(__kandelo_loader_error.text)];
     uintptr_t packet[] = {(uintptr_t)reason, sizeof(reason), 0, 0};
-    int length = __kandelo_map_module_v2(packet, sizeof(packet), KANDELO_LOADER_REASON);
+    int length = __kandelo_map_module_v3(packet, sizeof(packet), KANDELO_LOADER_REASON);
     if (length > 0 && (size_t)length < sizeof(reason)) {
         reason[length] = 0;
         if (strstr(reason, path)) {
@@ -408,6 +415,120 @@ static void set_refusal(const char *generic, const char *path)
     }
 }
 
+/* One library file while it loads. */
+struct library_file {
+    const char *path;
+    int fd;
+    uint32_t size;
+    /* The kernel's name for the file's content, or 0 when it has none. */
+    int version;
+    /* Null when the host maps `version` from the module it holds. */
+    unsigned char *bytes;
+    unsigned char *metadata;
+};
+
+static int file_version(int fd)
+{
+    int version = fcntl(fd, F_KANDELO_FILE_VERSION);
+    return version > 0 ? version : 0;
+}
+
+static void close_library(struct library_file *file)
+{
+    if (file->fd >= 0) close(file->fd);
+    free(file->bytes);
+    free(file->metadata);
+    *file = (struct library_file){.fd = -1};
+}
+
+/* Metadata of a module the host holds for this version. Returns its size, or
+ * zero when the file must be read. */
+static int inspect_held(struct library_file *file)
+{
+    if (!file->version) return 0;
+    uintptr_t packet[] = {file->version, 0, 0, 0};
+    int size = __kandelo_map_module_v3(packet, sizeof(packet), KANDELO_LOADER_INSPECT_VERSION);
+    if (size <= 0 || !(file->metadata = malloc(size))) return 0;
+    packet[1] = (uintptr_t)file->metadata;
+    packet[2] = size;
+    if (__kandelo_map_module_v3(packet, sizeof(packet), KANDELO_LOADER_INSPECT_VERSION) == size)
+        return size;
+    free(file->metadata);
+    file->metadata = 0;
+    return 0;
+}
+
+static int read_library(struct library_file *file)
+{
+    uint32_t offset = 0;
+    while (offset < file->size) {
+        ssize_t count = read(file->fd, file->bytes + offset, file->size - offset);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) return 0;
+        /* A file whose content arrives on first use has a version only
+         * then. Start over, so that the version covers every byte. */
+        if (!offset && !file->version && (file->version = file_version(file->fd))) {
+            if (lseek(file->fd, 0, SEEK_SET)) return 0;
+            continue;
+        }
+        offset += count;
+    }
+    return 1;
+}
+
+/* Fill in the metadata and, unless the host holds the module, the bytes.
+ * Returns the metadata size, or -1 with the loader error set. */
+static int inspect_library(struct library_file *file)
+{
+    const char *path = file->path;
+    file->version = file_version(file->fd);
+    int size = inspect_held(file);
+    if (size) return size;
+
+    const uint32_t metadata_limit = 1024 * 1024;
+    file->bytes = malloc(file->size);
+    file->metadata = malloc(metadata_limit);
+    if (!file->bytes || !file->metadata) {
+        __kandelo_loader_set_error("cannot allocate side module metadata: ", path);
+        return -1;
+    }
+    if (!read_library(file)) {
+        __kandelo_loader_set_error("cannot read side module: ", path);
+        return -1;
+    }
+    uintptr_t packet[] = {(uintptr_t)file->bytes, file->size, (uintptr_t)file->metadata, metadata_limit};
+    size = __kandelo_map_module_v3(packet, sizeof(packet), KANDELO_LOADER_INSPECT);
+    if (size == -ENOEXEC) {
+        __kandelo_loader_set_error(sizeof(uintptr_t) == 8
+            ? "rebuild as a wasm64 Kandelo side module: "
+            : "rebuild as a wasm32 Kandelo side module: ", path);
+        return -1;
+    }
+    if (size == -EOPNOTSUPP) {
+        // Each pthread Worker has its own function table; only the
+        // instrumenter's table barriers keep them in step with mappings.
+        __kandelo_loader_set_error("threaded program needs wasm-fork-instrument table barriers to load ", path);
+        return -1;
+    }
+    if (size < 12 || (uint32_t)size > metadata_limit) {
+        __kandelo_loader_set_error("side module inspection failed: ", path);
+        return -1;
+    }
+    /* Offer the module to other programs, unless the file changed during the
+     * read. The host looks the file up again, so it needs a full path. */
+    if (path[0] == '/' && file->version && file_version(file->fd) == file->version) {
+        packet[0] = file->version;
+        packet[1] = (uintptr_t)path;
+        packet[2] = strlen(path);
+        packet[3] = 0;
+        __kandelo_map_module_v3(packet, sizeof(packet), KANDELO_LOADER_NAME_VERSION);
+    }
+    file->version = 0;
+    unsigned char *metadata = realloc(file->metadata, size);
+    if (metadata) file->metadata = metadata;
+    return size;
+}
+
 static struct guest_module *load_side(const char *path)
 {
     if (path[0] == '/') {
@@ -416,18 +537,17 @@ static struct guest_module *load_side(const char *path)
     }
 
     struct guest_module *module = 0;
-    unsigned char *bytes = 0, *metadata = 0;
-    int fd = open(path, O_RDONLY);
+    struct library_file file = {.path = path, .fd = open(path, O_RDONLY)};
     int linked = 0;
-    struct stat file;
-    if (fd < 0 || fstat(fd, &file) < 0 || file.st_size <= 0 ||
-        file.st_size > 64 * 1024 * 1024) {
+    struct stat status;
+    if (file.fd < 0 || fstat(file.fd, &status) < 0 || status.st_size <= 0 ||
+        status.st_size > 64 * 1024 * 1024) {
         __kandelo_loader_set_error("cannot open side module: ", path);
         goto fail;
     }
     for (struct guest_module *candidate = modules; candidate; candidate = candidate->next) {
-        if (candidate->device == file.st_dev && candidate->inode == file.st_ino) {
-            close(fd);
+        if (candidate->device == status.st_dev && candidate->inode == status.st_ino) {
+            close_library(&file);
             return existing_module(candidate, path);
         }
     }
@@ -436,55 +556,22 @@ static struct guest_module *load_side(const char *path)
         __kandelo_loader_set_error("cannot allocate side module: ", path);
         goto fail;
     }
-    module->device = file.st_dev;
-    module->inode = file.st_ino;
+    module->device = status.st_dev;
+    module->inode = status.st_ino;
     module->path_length = strlen(module->path);
     append_module(module);
     linked = 1;
 
-    uint32_t byte_count = file.st_size;
-    const uint32_t metadata_limit = 1024 * 1024;
-    bytes = malloc(byte_count);
-    metadata = malloc(metadata_limit);
-    if (!bytes || !metadata) {
-        __kandelo_loader_set_error("cannot allocate side module metadata: ", path);
-        goto fail;
-    }
-
-    size_t offset = 0;
-    while (offset < byte_count) {
-        ssize_t count = read(fd, bytes + offset, byte_count - offset);
-        if (count < 0 && errno == EINTR) continue;
-        if (count <= 0) {
-            __kandelo_loader_set_error("cannot read side module: ", path);
-            goto fail;
-        }
-        offset += count;
-    }
-    close(fd);
-    fd = -1;
-
-    uintptr_t packet[] = {(uintptr_t)bytes, byte_count, (uintptr_t)metadata, metadata_limit};
-    int size = __kandelo_map_module_v2(packet, sizeof(packet), KANDELO_LOADER_INSPECT);
-    if (size == -ENOEXEC) {
-        __kandelo_loader_set_error(sizeof(uintptr_t) == 8
-            ? "rebuild as a wasm64 Kandelo side module: "
-            : "rebuild as a wasm32 Kandelo side module: ", path);
-        goto fail;
-    }
-    if (size == -EOPNOTSUPP) {
-        // Each pthread Worker has its own function table; only the
-        // instrumenter's table barriers keep them in step with mappings.
-        __kandelo_loader_set_error("threaded program needs wasm-fork-instrument table barriers to load ", path);
-        goto fail;
-    }
-    if (size < 12 || (uint32_t)size > metadata_limit) {
-        __kandelo_loader_set_error("side module inspection failed: ", path);
-        goto fail;
-    }
+    file.size = status.st_size;
+    int size = inspect_library(&file);
+    if (size < 0) goto fail;
+    close(file.fd);
+    file.fd = -1;
+    const unsigned char *metadata = module->metadata = file.metadata;
+    file.metadata = 0;
 
     uint32_t index_size;
-    offset = 0;
+    size_t offset = 0;
     if (!read_word(metadata, size, &offset, &module->binding_count) ||
         !read_word(metadata, size, &offset, &index_size) ||
         !read_word(metadata, size, &offset, &module->dependency_count) ||
@@ -505,10 +592,7 @@ static struct guest_module *load_side(const char *path)
         module->dependencies[i] = load_needed(path, name);
         if (!module->dependencies[i]) goto fail;
     }
-    unsigned char *index = malloc(index_size);
-    if (!index) goto allocation_failure;
-    memcpy(index, metadata + end, index_size);
-    module->index = index;
+    module->index = metadata + end;
     module->index_size = index_size;
     if (module->binding_count) {
         module->bindings = calloc(module->binding_count, sizeof(*module->bindings));
@@ -519,26 +603,24 @@ static struct guest_module *load_side(const char *path)
         goto fail;
     }
 
-
     if (generation == UINT32_MAX) {
         __kandelo_loader_set_error("side module generation exhausted", 0);
         goto fail;
     }
     module->generation = ++generation;
-    packet[2] = (uintptr_t)module;
-    packet[3] = table_high_water;
-    int transaction = __kandelo_map_module_v2(packet, sizeof(packet), KANDELO_LOADER_MAP);
+    uintptr_t packet[] = {
+        file.bytes ? (uintptr_t)file.bytes : (uintptr_t)file.version,
+        file.bytes ? file.size : 0, (uintptr_t)module, table_high_water};
+    int transaction = __kandelo_map_module_v3(packet, sizeof(packet),
+        file.bytes ? KANDELO_LOADER_MAP : KANDELO_LOADER_MAP_VERSION);
     if (transaction <= 0) {
         set_refusal("side module mapping failed: ", path);
         goto fail;
     }
-    free(bytes);
-    bytes = 0;
-    free(metadata);
-    metadata = 0;
+    close_library(&file);
     packet[0] = transaction;
     for (;;) {
-        int entry = __kandelo_map_module_v2(packet, sizeof(packet), KANDELO_LOADER_ADVANCE);
+        int entry = __kandelo_map_module_v3(packet, sizeof(packet), KANDELO_LOADER_ADVANCE);
         if (packet[3] > table_high_water) table_high_water = packet[3];
         __wasm_posix_signal_checkpoint();
         if (entry < 0) {
@@ -561,9 +643,7 @@ invalid:
 allocation_failure:
     __kandelo_loader_set_error("cannot allocate side module bindings: ", path);
 fail:
-    if (fd >= 0) close(fd);
-    free(bytes);
-    free(metadata);
+    close_library(&file);
     if (module) {
         if (linked) unlink_module(module);
         destroy_module_record(module);
@@ -676,7 +756,7 @@ static void *thread_local_address(struct guest_module *module, uintptr_t offset,
                                   const char *name)
 {
     uintptr_t packet[] = {(uintptr_t)module, 0, 0, 0};
-    if (__kandelo_map_module_v2(packet, sizeof(packet), KANDELO_LOADER_TLS_BASE) < 0 ||
+    if (__kandelo_map_module_v3(packet, sizeof(packet), KANDELO_LOADER_TLS_BASE) < 0 ||
         !packet[1] || offset > UINTPTR_MAX - packet[1]) {
         __kandelo_loader_set_error("no thread-local block for symbol: ", name);
         return 0;

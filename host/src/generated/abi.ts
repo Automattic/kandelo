@@ -1080,6 +1080,7 @@ export const HOST_ADAPTER_OPTIONAL_KERNEL_EXPORTS = [
   "kernel_rootfs_export_portable_read",
   "kernel_rootfs_format_version",
   "kernel_rootfs_initialize_saved_kifs_journal",
+  "kernel_rootfs_inspect_file_version",
   "kernel_rootfs_kifs_compaction_needed",
   "kernel_rootfs_mount_kifs_v3",
   "kernel_rootfs_mount_kifs_v3_journaled",

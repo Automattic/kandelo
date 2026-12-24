@@ -236,6 +236,7 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = intrinsicObjectFreeze([
   "kernel_rootfs_inspect_stat",
   "kernel_rootfs_inspect_read_file",
   "kernel_rootfs_inspect_directory",
+  "kernel_rootfs_inspect_file_version",
   "kernel_rootfs_lazy_resource_limits",
   "kernel_rootfs_unlink_file",
   "kernel_rootfs_write_file",
@@ -384,6 +385,7 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_kgpu_drain":
     case "kernel_kgpu_complete":
     case "kernel_rootfs_stat_mode":
+    case "kernel_rootfs_inspect_file_version":
     case "kernel_rootfs_unlink_file":
     case "kernel_truncate":
     case "kernel_uname":
@@ -592,6 +594,7 @@ function isKernelScratchExportName(
     case "kernel_watch_fs_changes":
     case "kernel_drain_fs_changes":
     case "kernel_rootfs_stat_mode":
+    case "kernel_rootfs_inspect_file_version":
     case "kernel_rootfs_inspect_stat":
     case "kernel_rootfs_inspect_read_file":
     case "kernel_rootfs_inspect_directory":

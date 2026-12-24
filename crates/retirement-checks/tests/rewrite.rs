@@ -384,11 +384,54 @@ fn a_new_import_serves_a_module_without_globals_of_its_own() {
     ))
     .unwrap();
     retire(&rewrite(&wasm, &IMPORT).unwrap(), "loop");
-    let own = wat::parse_str(
-        r#"(module (import "env" "memory" (memory 1)) (global i32 (i32.const 1)) (func (loop)))"#,
-    )
-    .unwrap();
-    assert!(Plan::new(own.as_slice(), &IMPORT).is_err());
+}
+
+/// The import takes the first own global's index, and that one moves.
+#[test]
+fn an_imported_channel_leaves_the_modules_own_globals_working() {
+    let module = |globals: &str, more: &str| {
+        wat::parse_str(format!(
+            r#"(module
+              (import "env" "memory" (memory 1 16 shared))
+              (import "env" "__channel_base" (global $other (mut i32)))
+              {globals}
+              (func (export "loop") {READY} (loop $l (br $l)))
+              {more})"#
+        ))
+        .unwrap()
+    };
+    // Without a check of its own, a function still names the moved global.
+    let count = r#"
+        (export "first" (global $first)) (export "last" (global $last)) (export "again" (global $first))
+        (elem (table 0) (i32.const 0) func $count) (table 1 funcref)
+        (data (i32.const 8) "x") (data "passive")
+        (func $count (export "count") (result i32)
+          (global.set $first (i32.add (global.get $first) (i32.const 1)))
+          (i32.add (i32.mul (global.get $first) (i32.const 100)) (global.get $last)))"#;
+    for (globals, first, last) in [
+        ("(global $first (mut i32) (i32.const 4)) (global (mut i64) (i64.const 9)) (global $last i32 (i32.const 7))", 4, 7),
+        ("(global $first (mut i32) (i32.const 4)) (global $last i32 (i32.const 7))", 4, 7),
+    ] {
+        let out = rewrite(&module(globals, count), &IMPORT).unwrap();
+        let mut run = start(&out);
+        let count = run.instance.get_typed_func::<(), i32>(&mut run.store, "count").unwrap();
+        assert_eq!(count.call(&mut run.store, ()).unwrap(), (first + 1) * 100 + last);
+        for (name, value) in [("first", first + 1), ("again", first + 1), ("last", last)] {
+            let global = run.instance.get_global(&mut run.store, name).unwrap();
+            assert_eq!(global.get(&mut run.store).i32(), Some(value), "{name}");
+        }
+        retire(&out, "loop");
+    }
+    // An index that takes two bytes where it took one.
+    let many = "(global $first (mut i32) (i32.const 4))".to_string()
+        + &"(global i32 (i32.const 0))".repeat(200)
+        + "(global $last i32 (i32.const 7))";
+    let mut run = start(&rewrite(&module(&many, count), &IMPORT).unwrap());
+    let count = run.instance.get_typed_func::<(), i32>(&mut run.store, "count").unwrap();
+    assert_eq!(count.call(&mut run.store, ()).unwrap(), 507);
+
+    let refused = module("(global $first i32 (i32.const 4)) (global i32 (global.get $first))", "");
+    assert!(Plan::new(refused.as_slice(), &IMPORT).is_err());
 }
 
 #[test]
@@ -496,7 +539,10 @@ fn only_compilation_hints_are_dropped_outside_the_code() {
 
 #[test]
 fn malformed_modules_are_refused_without_panicking() {
-    let wasm = program("(func (export \"f\") (local i32) (loop (br 0)) (call 0))");
+    let wasm = program(
+        "(global $g (export \"g\") (mut i32) (i32.const 1)) (data (i32.const 0) \"x\")
+         (func (export \"f\") (local i32) (global.set $g (i32.const 2)) (loop (br 0)) (call 0))",
+    );
     for length in 0..wasm.len() {
         let _ = Plan::new(&wasm[..length], &Base::ChannelGlobal);
     }
@@ -504,9 +550,11 @@ fn malformed_modules_are_refused_without_panicking() {
         for value in [0, 0x7f, 0x80, 0xff, wasm[at].wrapping_add(1)] {
             let mut changed = wasm.clone();
             changed[at] = value;
-            if let Ok(Ok(plan)) = Plan::new(changed.as_slice(), &Base::ChannelGlobal) {
-                let mut out = Vec::new();
-                plan.write(changed.as_slice(), &mut out).unwrap();
+            for base in [Base::ChannelGlobal, IMPORT] {
+                if let Ok(Ok(plan)) = Plan::new(changed.as_slice(), &base) {
+                    let mut out = Vec::new();
+                    plan.write(changed.as_slice(), &mut out).unwrap();
+                }
             }
         }
     }

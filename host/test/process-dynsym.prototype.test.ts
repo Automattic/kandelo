@@ -54,8 +54,8 @@ it.skipIf(process.env.KANDELO_PROCESS_DYNSYM_PROTOTYPE !== "1").each([
     const imports = WebAssembly.Module.imports(module);
     expect(imports.filter(({ name }) => /^__wasm_dl/.test(name))).toEqual([]);
     expect(imports).toContainEqual({
-      module: "kandelo.loader.v2",
-      name: "__kandelo_map_module_v2",
+      module: "kandelo.loader.v3",
+      name: "__kandelo_map_module_v3",
       kind: "function",
     });
     // The side module reaches these through the program's index rows (a

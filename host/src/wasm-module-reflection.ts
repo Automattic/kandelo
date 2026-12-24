@@ -53,6 +53,14 @@ export function registerWasmModuleReflection(
   });
 }
 
+/** Bind reflection that was already decoded from the module's exact bytes. */
+export function registerDecodedWasmModuleReflection(
+  module: WebAssembly.Module,
+  reflection: RegisteredModuleReflection,
+): void {
+  registeredReflection.set(module, reflection);
+}
+
 export function wasmModuleImports(
   module: WebAssembly.Module,
 ): readonly DecodedWasmImportDescriptor[] {

@@ -762,8 +762,8 @@ recognizes artifacts using the ABI-56 host loader imports. SDK links
 refuse those imports in new executables. Artifacts may declare one
 loader interface. The host rejects mixed interfaces before execution.
 
-New links use [version 2](#side-module-mapping-version-2); the SDK
-linker allowance no longer offers version 1. The host keeps serving
+New links use [version 3](#side-module-mapping-version-3); the SDK
+linker allowance no longer offers version 1 or 2. The host keeps serving
 version 1 for programs already built with it. **Removal condition:**
 remove version 1 once no supported package artifact imports
 `kandelo.loader.v1`.
@@ -822,9 +822,47 @@ executable links with `--kandelo-provide-import-module=napi`, so an
 addon built with stock headers by node-gyp loads unchanged.
 
 A program imports exactly one loader version. Native admission and the
-host refuse an artifact that imports both versions, or either with the
+host refuse an artifact that imports two versions, or any with the
 ABI-56 host loader imports. The host answers `-EINVAL` to a request
-through the version the program did not import.
+through a version the program did not import.
+
+**Removal condition:** remove version 2 once no supported package artifact
+imports `kandelo.loader.v2`.
+
+## Side module mapping version 3
+
+An executable that can open a named side module declares
+`kandelo.loader.v3.__kandelo_map_module_v3`. It has version 2's
+signature, actions, rows and index formats. Three things differ.
+
+**A library the host already compiled is mapped without its bytes.** The
+kernel gives each content of a file a version, a number it never uses
+again for other content. `fcntl(fd, F_KANDELO_FILE_VERSION)` (command
+0x4b01) answers it for an open file, or 0 when the file has none to give:
+one that not everyone may read, or one on a host mount. The host keeps one
+compiled module per version and gives a new process those it holds, so
+libc asks for the version before it reads the file.
+
+| Action | Request words | Result |
+| --- | --- | --- |
+| Inspect version (7) | Version, response buffer, capacity, zero | Inspect's encoded byte count, with the buffer filled when it fits, or `-ENOENT` when this Worker holds no such module |
+| Map version (8) | Version, zero, guest mapping record, table high-water mark | As Map |
+| Name version (9) | Version, path, path length, zero | Zero, or a negative error; libc ignores both |
+
+After `-ENOENT` libc reads the file and uses Inspect and Map. If the version
+is still the same after the read, it calls Name version, so that later
+programs receive the module. The path must be absolute. The host does not
+trust the claim: the kernel worker reads the file at that path itself and
+takes the module only if it was compiled from the same bytes. A host may
+answer every Inspect version with `-ENOENT`; programs then only lose the
+sharing.
+
+**Side module functions bind through table slots too.** The host binds a
+row that a side module provides to its Wasm export when there is one, and
+otherwise to the function in the row's table slot. wasm-ld writes a library
+without exports for its indexed symbols when given
+`--kandelo-table-bound-dynsym` with `-shared`. Programs on version 1 or 2
+cannot load such a library.
 
 ## Stat cache version 1
 

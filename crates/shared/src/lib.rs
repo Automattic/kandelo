@@ -1565,6 +1565,9 @@ pub mod fcntl_cmd {
     pub const F_DUPFD_QUERY: u32 = 1027;
     pub const F_DUPFD_CLOEXEC: u32 = 1030;
     pub const F_DUPFD_CLOFORK: u32 = 1028;
+    /// Kandelo's: the kernel's name for the exact content of an open regular
+    /// file, or 0 when it has none to give (see `sys_fcntl`).
+    pub const F_KANDELO_FILE_VERSION: u32 = 0x4b01;
     pub const F_OFD_GETLK: u32 = 36;
     pub const F_OFD_SETLK: u32 = 37;
     pub const F_OFD_SETLKW: u32 = 38;
@@ -3324,6 +3327,7 @@ pub mod abi {
         HostAdapterKernelExport::optional("kernel_rootfs_export_portable_read"),
         HostAdapterKernelExport::optional("kernel_rootfs_format_version"),
         HostAdapterKernelExport::optional("kernel_rootfs_initialize_saved_kifs_journal"),
+        HostAdapterKernelExport::optional("kernel_rootfs_inspect_file_version"),
         HostAdapterKernelExport::optional("kernel_rootfs_kifs_compaction_needed"),
         HostAdapterKernelExport::optional("kernel_rootfs_mount_kifs_v3"),
         HostAdapterKernelExport::optional("kernel_rootfs_mount_kifs_v3_journaled"),

@@ -497,12 +497,54 @@ pub mod loader_v2 {
     }
 }
 
+/// Version 2, plus libraries the host already compiled.
+///
+/// A library file has a version: `fcntl(fd, F_KANDELO_FILE_VERSION)`
+/// answers the kernel's name for the exact content of an open file. The
+/// host keeps one compiled module per version and gives it to every
+/// program, so libc asks for the version before it reads the file. A host
+/// may hold no module for any version; the caller then reads the file and
+/// uses INSPECT and MAP.
+///
+/// A binding to a side module's function goes through that module's table
+/// slot, as a binding to the executable's does since version 2, so a library
+/// need not export the functions it offers.
+pub mod loader_v3 {
+    pub use super::loader_v2::{
+        ADVANCE, INDEX_HEADER_BYTES, INDEX_MAGIC_V1, INDEX_MAGIC_V2, INDEX_PROVIDED_MODULES_OFFSET,
+        INDEX_ROW_BYTES, INSPECT, MAP, PROGRAM_MODULE, REASON, RELOCATION_MODULE_PREFIX, RETIRE,
+        TLS_BASE, is_provided_module, program_binding,
+    };
+    pub const MODULE: &str = "kandelo.loader.v3";
+    pub const IMPORT: &str = "__kandelo_map_module_v3";
+    /// `[version, buffer, capacity, 0]`: answer INSPECT's metadata for the
+    /// module of `version`. Returns its byte count and fills the buffer when
+    /// it fits, or `-ENOENT` when the host holds no such module.
+    pub const INSPECT_VERSION: u32 = 7;
+    /// `[version, 0, record, table high water]`: MAP the module of `version`.
+    pub const MAP_VERSION: u32 = 8;
+    /// `[version, path, path length, 0]`: the bytes last inspected are the
+    /// content `version` names of the file at the absolute `path`, so the
+    /// host may give their module to other programs. libc calls it when the
+    /// version did not change while it read the file. The host checks the
+    /// claim against the file and ignores a wrong one.
+    pub const NAME_VERSION: u32 = 9;
+
+    /// The constants version 3 adds to [`super::loader_v2::WIRE`].
+    pub const ADDED_WIRE: &[(&str, u32)] = &[
+        ("INSPECT_VERSION", INSPECT_VERSION),
+        ("MAP_VERSION", MAP_VERSION),
+        ("NAME_VERSION", NAME_VERSION),
+    ];
+}
+
 /// The process-owned loaders' mapping imports, newest first. A program
 /// imports exactly one (`wasm_artifact::program_extensions` refuses one
 /// that mixes them). Code that detects a program able to map modules by
 /// its import names reads this list, so a new loader version is never
 /// missed by one of them.
 pub const PROCESS_LOADER_IMPORTS: &[(&str, &str)] = &[
+    (loader_v3::MODULE, loader_v3::IMPORT),
     (loader_v2::MODULE, loader_v2::IMPORT),
     (loader_v1::MODULE, loader_v1::IMPORT),
 ];
@@ -1138,6 +1180,7 @@ pub const EXTENSIONS: &[(&str, &str)] = &[
     (kgpu_v2::MODULE, kgpu_v2::IMPORT),
     (loader_v1::MODULE, loader_v1::IMPORT),
     (loader_v2::MODULE, loader_v2::IMPORT),
+    (loader_v3::MODULE, loader_v3::IMPORT),
     (stat_cache_v1::MODULE, stat_cache_v1::IMPORT),
     (psync_v1::MODULE, psync_v1::IMPORT),
     (stack_fault_v1::MODULE, stack_fault_v1::IMPORT),

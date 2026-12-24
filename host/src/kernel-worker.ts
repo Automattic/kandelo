@@ -180,6 +180,8 @@ import {
 } from "./exchange-host";
 import { type KernelExecContentIdentity, WasmModuleCache } from "./wasm-module-cache";
 import { RetirementChecksService } from "./retirement-checks-service";
+import { SharedLibraries } from "./shared-libraries";
+import { readNamespaceFileWithRetry } from "./process-lifecycle";
 import {
   BoundedHttpResponseChunks,
   buildRawHttpRequest,
@@ -3433,6 +3435,11 @@ export class CentralizedKernelWorker {
    */
   readonly wasmModules = new WasmModuleCache({
     rewrite: async (image) => await this.#retirementChecks?.service.rewrite(image),
+  });
+  /** Compiled shared libraries, one per file version. */
+  readonly sharedLibraries = new SharedLibraries({
+    version: (path) => retryKernelEntryResult(() => this.rootfsFileVersion(path)),
+    read: (path) => readNamespaceFileWithRetry(this, path),
   });
   /** Capacity travels with the allocator-owned pointer. */
   #scratchRegion: KernelScratchRegion | null = null;
@@ -7221,6 +7228,25 @@ export class CentralizedKernelWorker {
       throw new KernelScratchError("rootfs stat failed", failErrno);
     }
     return mode;
+  }
+
+  /** The kernel's version of a file everyone may read, or 0 when it has none. */
+  rootfsFileVersion(path: string): number {
+    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
+    const encoded = new TextEncoder().encode(path);
+    let version = 0;
+    this.#runImmediateKernelEntry("inspect file version", (entry) => {
+      const region = this.#requireMainScratchRegion();
+      if (encoded.length > region.capacity) return undefined;
+      version = region.withLease((lease) => {
+        lease.copyFrom(encoded, 0, 0, encoded.length);
+        return this.#invokeEntryScratchExport(entry, lease, "kernel_rootfs_inspect_file_version", [
+          lease.exportPointer(0, encoded.length), encoded.length,
+        ]);
+      });
+      return undefined;
+    });
+    return Math.max(0, version);
   }
 
   /** Inspect the authoritative namespace, including kernel scratch mounts. */

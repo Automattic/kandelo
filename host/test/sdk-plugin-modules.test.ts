@@ -29,7 +29,7 @@ const FIXTURE = join(__dirname, "fixtures/guest-build/plugins");
 const CC = join(REPO_ROOT, "sdk/bin/wasm32posix-cc");
 const CXX = join(REPO_ROOT, "sdk/bin/wasm32posix-c++");
 const BUILD_DIR = makeHostScratchTempRoot("sdk-plugin-modules-");
-const loaderImport = "kandelo.loader.v2.__kandelo_map_module_v2";
+const loaderImport = "kandelo.loader.v3.__kandelo_map_module_v3";
 const pluginOutput = "plugin: host_scale=3\nplugin_run(7) = 22\n";
 
 const hasSysroot = existsSync(join(REPO_ROOT, "sysroot", "lib", "libc.a"));
@@ -116,7 +116,7 @@ describe.skipIf(!hasSysroot || !hasKernel || !existsSync(CC))("SDK plugin module
   });
 
   it("provides the program's symbols and the libc it links, but not the platform glue", { timeout: 60_000 }, () => {
-    // kandelo.loader.v2: -rdynamic symbols are rows of the program's dynamic
+    // Since kandelo.loader.v2, -rdynamic symbols are rows of the program's dynamic
     // symbol index, which plugins bind from, and not Wasm exports.
     const names = [...programProvidedSymbols(readFileSync(host))];
     for (const name of ["host_callback", "host_scale", "printf", "dlopen", "dlsym"]) {

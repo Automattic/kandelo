@@ -848,7 +848,9 @@ clear. The Worker then fences and drains as above.
 - Main programs are rewritten once per compilation, in a Worker of the kernel
   (`host/src/retirement-checks-service.ts`), so other processes' system calls
   do not wait. The process Worker rewrites its side modules, and the fork
-  resume generator's Worker rewrites the code it generates.
+  resume generator's Worker rewrites the code it generates. The checks of a
+  library that other programs share import the channel's address, so one
+  compiled module serves them all.
 - Everything else that uses a program's bytes, fork resume included, keeps
   the original. Function indices do not change.
 - Programs in memory groups have safe points of their own and get no checks.

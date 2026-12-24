@@ -322,9 +322,9 @@ table imports, pointer globals, and GOT entries are width-specific.
 `dlopen`, `dlsym`, `dlclose` and `dlerror` come from libc, with or without
 `-ldl`. The SDK requires its matching wasm-ld to link programs that use
 the loader and to build side modules. Rebuild both sides when moving to
-this SDK. New executables import loader version 2
-([side module mapping](program-extensions.md#side-module-mapping-version-2)).
-Already-built executables that import loader version 1, or the ABI-56 loader
+this SDK. New executables import loader version 3
+([side module mapping](program-extensions.md#side-module-mapping-version-3)).
+Already-built executables that import loader version 1 or 2, or the ABI-56 loader
 imports, can still run with their existing side modules. Go's internal linker
 requires external link mode when a build requests dynamic loading.
 

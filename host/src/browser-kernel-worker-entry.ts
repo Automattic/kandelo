@@ -43,6 +43,7 @@ import {
   retryKernelEntryResult,
   retryKernelEntryResultForGeneration,
 } from "./kernel-entry-retry";
+import type { LibraryImage } from "./library-image";
 import type {
   ForkBorrowedReplayWorkspace,
   ForkContinuationContext,
@@ -284,6 +285,8 @@ interface ProcessInfo extends ProcessGenerationOwnership {
    * compiles.
    */
   programModule: WebAssembly.Module;
+  /** The compiled libraries its Worker received (shared-libraries.ts). */
+  libraries: readonly LibraryImage[];
   worker: WorkerHandle;
   argv: ProcessMetadataEntry[];
   channelOffset: number;
@@ -321,6 +324,7 @@ function registerObservedProcess(pid: number, info: ProcessInfo): void {
   // An exec replaces the pid's generation: its old image lost a user.
   const replaced = processes.get(pid);
   processes.set(pid, info);
+  if (replaced) kernelWorker.sharedLibraries.released(replaced.libraries);
   if (replaced && replaced.programModule !== info.programModule) {
     kernelWorker.wasmModules.released(replaced.programModule);
   }
@@ -580,6 +584,7 @@ const processGenerationDetaches =
       processes.delete(pid);
       // Restart the module's retention window from the process's end.
       kernelWorker.wasmModules.released(current.programModule);
+      kernelWorker.sharedLibraries.released(current.libraries);
       threadModuleCache.delete(pid);
       threadedProcessPids.delete(pid);
       ptyByPid.delete(pid);
@@ -1739,12 +1744,14 @@ async function handleSpawn(msg: Extract<MainToKernelMessage, { type: "spawn" }>)
         },
       });
       createdForkHostImports = forkHostImports;
+      const libraries = kernelWorker.sharedLibraries.forProgram(programModule);
       const initData: CentralizedWorkerInitMessage = {
         type: "centralized_init",
         syscallSubmit: kernelWorker.syscallSubmitModules(),
         forkResumeStatus: kernelWorker.forkResumeStatus(),
         retirementChecks: kernelWorker.retirementChecksModule(),
         forkResumeModules: kernelWorker.forkResumeModules(programModule),
+        libraries,
         realtimeClock: kernelWorker.getWorkerRealtimeClock(),
         direct: kernelWorker.directAttachment(pid, pid, memory),
         statLeaseBinding: kernelWorker.createStatLeaseBinding(pid, memory, ptrWidth, programModule),
@@ -1780,6 +1787,7 @@ async function handleSpawn(msg: Extract<MainToKernelMessage, { type: "spawn" }>)
         framebufferExposed: false,
         programBytes,
         programModule,
+        libraries,
         worker,
         argv,
         channelOffset,
@@ -1894,6 +1902,7 @@ function installProcessWorkerListeners(
   worker: WorkerHandle,
   pid: number,
 ): void {
+  kernelWorker.sharedLibraries.listen(worker);
   let exited = false;
   const finalize = (
     status: number,
@@ -2295,6 +2304,8 @@ async function handleVfork(
       forkResumeStatus: kernelWorker.forkResumeStatus(),
       retirementChecks: kernelWorker.retirementChecksModule(),
       forkResumeModules: kernelWorker.forkResumeModules(parentInfo.programModule),
+      // It runs on the parent's memory and loader state.
+      libraries: parentInfo.libraries,
       realtimeClock: kernelWorker.getWorkerRealtimeClock(),
       direct: kernelWorker.directAttachment(childPid, childPid, parentMemory),
       pid: childPid,
@@ -2348,6 +2359,7 @@ async function handleVfork(
       framebufferExposed: false,
       programBytes: parentInfo.programBytes,
       programModule: parentInfo.programModule,
+      libraries: childInitData.libraries ?? [],
       worker: childWorker,
       argv: parentInfo.argv,
       channelOffset: childChannelOffset,
@@ -2707,6 +2719,7 @@ async function handleOrdinaryFork(
       forkResumeStatus: kernelWorker.forkResumeStatus(),
       retirementChecks: kernelWorker.retirementChecksModule(),
       forkResumeModules: kernelWorker.forkResumeModules(parentInfo.programModule),
+      libraries: kernelWorker.sharedLibraries.forFork(parentInfo.programModule, parentInfo.libraries),
       realtimeClock: kernelWorker.getWorkerRealtimeClock(),
       direct: kernelWorker.directAttachment(childPid, childPid, childMemory),
       pid: childPid,
@@ -2749,6 +2762,7 @@ async function handleOrdinaryFork(
       framebufferExposed: false,
       programBytes: parentInfo.programBytes,
       programModule: parentInfo.programModule,
+      libraries: childInitData.libraries ?? [],
       worker,
       argv: parentInfo.argv,
       channelOffset: childChannelOffset,
@@ -3139,12 +3153,14 @@ async function handleExec(
       });
 
       const startupPermit = createProcessWorkerStartupPermit();
+      const libraries = kernelWorker.sharedLibraries.forProgram(programModule);
       const execInitData: CentralizedWorkerInitMessage = {
         type: "centralized_init",
         syscallSubmit: kernelWorker.syscallSubmitModules(),
         forkResumeStatus: kernelWorker.forkResumeStatus(),
         retirementChecks: kernelWorker.retirementChecksModule(),
         forkResumeModules: kernelWorker.forkResumeModules(programModule),
+        libraries,
         realtimeClock: kernelWorker.getWorkerRealtimeClock(),
         direct: kernelWorker.directAttachment(pid, pid, newMemory),
         statLeaseBinding: kernelWorker.createStatLeaseBinding(pid, newMemory, ptrWidth, programModule),
@@ -3210,6 +3226,7 @@ async function handleExec(
         framebufferExposed: false,
         programBytes: bytes,
         programModule,
+        libraries,
         worker: replacementWorker,
         argv: launchArgv,
         channelOffset: newChannelOffset,
@@ -3465,6 +3482,7 @@ async function handleJoinExec(
       if (processes.get(pid) === initiatingInfo) {
         processes.delete(pid);
         kernelWorker.wasmModules.released(initiatingInfo.programModule);
+        kernelWorker.sharedLibraries.released(initiatingInfo.libraries);
       }
       threadModuleCache.delete(pid);
       externrefProcessOwner.releaseGeneration(initiatingInfo.externrefGeneration);
@@ -3675,12 +3693,14 @@ async function handleLeaveExec(
         },
       });
       forkHostImports = processForkHostImports;
+      const libraries = kernelWorker.sharedLibraries.forProgram(programModule);
       const initData: CentralizedWorkerInitMessage = {
         type: "centralized_init",
         syscallSubmit: kernelWorker.syscallSubmitModules(),
         forkResumeStatus: kernelWorker.forkResumeStatus(),
         retirementChecks: kernelWorker.retirementChecksModule(),
         forkResumeModules: kernelWorker.forkResumeModules(programModule),
+        libraries,
         statLeaseBinding: kernelWorker.createStatLeaseBinding(pid, memory, ptrWidth, programModule),
         pid,
         programBytes: bytes,
@@ -3711,6 +3731,7 @@ async function handleLeaveExec(
         framebufferExposed: false,
         programBytes: bytes,
         programModule,
+        libraries,
         worker,
         argv: launchArgv,
         channelOffset,
@@ -3911,12 +3932,14 @@ async function handlePosixSpawn(
       },
     });
     forkHostImports = processForkHostImports;
+    const libraries = kernelWorker.sharedLibraries.forProgram(programModule);
     const initData: CentralizedWorkerInitMessage = {
       type: "centralized_init",
       syscallSubmit: kernelWorker.syscallSubmitModules(),
       forkResumeStatus: kernelWorker.forkResumeStatus(),
       retirementChecks: kernelWorker.retirementChecksModule(),
       forkResumeModules: kernelWorker.forkResumeModules(programModule),
+      libraries,
       realtimeClock: kernelWorker.getWorkerRealtimeClock(),
       direct: kernelWorker.directAttachment(childPid, childPid, newMemory),
       pid: childPid,
@@ -3966,6 +3989,7 @@ async function handlePosixSpawn(
       framebufferExposed: false,
       programBytes,
       programModule,
+      libraries,
       worker,
       argv,
       channelOffset: newChannelOffset,
@@ -4163,6 +4187,7 @@ async function handleClone(
     realtimeClock: kernelWorker.getWorkerRealtimeClock(),
     pid,
     tid,
+    libraries: processInfo.libraries,
     direct: kernelWorker.directAttachment(pid, tid, memory),
     startupPermit,
     programBytes: processInfo.programBytes,
@@ -4293,6 +4318,7 @@ async function handleClone(
     }
   };
 
+  kernelWorker.sharedLibraries.listen(threadWorker);
   threadWorker.on("message", (msg: unknown) => {
     const m = msg as WorkerToHostMessage;
     if (m.type === "thread_ready" && m.pid === pid && m.tid === tid) {
@@ -5281,6 +5307,7 @@ async function performDestroy() {
     processGenerationDetaches.pendingCount === 0 && processes.size === 0;
   threadModuleCache.clear();
   kernelWorker?.wasmModules.clear();
+  kernelWorker?.sharedLibraries.clear();
   threadWorkers.clear();
   threadedProcessPids.clear();
   ptyByPid.clear();
@@ -5691,7 +5718,7 @@ sw.onmessage = (e: MessageEvent) => {
       break;
     }
     case "get_wasm_module_cache_stats":
-      respond(msg.requestId, kernelWorker.wasmModules.stats());
+      respond(msg.requestId, { ...kernelWorker.wasmModules.stats(), libraries: kernelWorker.sharedLibraries.stats() });
       break;
     case "get_gpu_status":
       respond(msg.requestId, kernelWorker.kgpuStatus());

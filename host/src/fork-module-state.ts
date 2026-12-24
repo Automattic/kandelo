@@ -1,3 +1,4 @@
+import { libraryImageOf } from "./library-image";
 import { processDataView, processMemoryByteLength, readProcessBytes, writeProcessBytes,
   fillProcessBytes, borrowOrCopyProcessBytes, type ProcessMemorySource } from "./process-memory-views";
 import { WASM_PAGE_SIZE } from "./constants";
@@ -628,6 +629,8 @@ function rotateRight32(value: number, amount: number): number {
 export function computeForkModuleTemplateIdSync(
   bytes: ArrayBuffer | ArrayBufferView,
 ): Uint8Array {
+  const image = bytes instanceof ArrayBuffer ? undefined : libraryImageOf(bytes);
+  if (image) return image.templateId;
   const source = bytes instanceof ArrayBuffer
     ? new Uint8Array(bytes)
     : new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);

@@ -1205,7 +1205,7 @@ Compiled into every user program. Three main files:
 |------|---------|
 | `channel_syscall.c` | Channel-based syscall dispatcher. Writes syscall number + args to SharedArrayBuffer, notifies kernel via `Atomics.store` + `Atomics.notify`, waits for response via `Atomics.wait`. Also handles fork (`wasm-fork-instrument` save/restore), clone (thread setup), exec, and signal delivery. |
 | `compiler_rt.c` | Compiler runtime: soft-float (`__floatditf`, `__fixunstfdi`, etc.) and 64-bit builtins needed by musl on wasm32. |
-| `dlopen.c` | Process-owned `dlopen`/`dlsym`: handles, scopes and symbol binding in libc; the host maps the selected module through `kandelo.loader.v2`. |
+| `dlopen.c` | Process-owned `dlopen`/`dlsym`: handles, scopes and symbol binding in libc; the host maps the selected module through `kandelo.loader.v3`. |
 
 ## Syscall Channel Protocol
 
@@ -1950,7 +1950,7 @@ canonical pointer-width tag identity across the main image and all side
 modules; a main-exported tag wins over the host-created fallback.
 
 Current libc owns dynamic loading in the process
-([side module mapping version 2](program-extensions.md#side-module-mapping-version-2)).
+([side module mapping version 3](program-extensions.md#side-module-mapping-version-3)).
 It reads each module's import rows and dynamic symbol index through the
 loader's Inspect action, chooses a provider for every row (the executable,
 then `RTLD_GLOBAL` modules, then the module's own dependency scope) and hands
@@ -1961,8 +1961,8 @@ looks an executable symbol up by Wasm export name, and the symbols
 `GOT.*`, such as N-API's `napi`, binds only from a module whose index
 declares that it provides that import module. Advance runs each initializer
 as an ordinary Wasm call from libc, so the property below holds for this
-path too. The host still serves loader version 1 (export binding) for
-programs built with it, and the ABI-56 host loader described next for
+path too. The host still serves loader versions 1 (export binding) and 2 for
+programs built with them, and the ABI-56 host loader described next for
 artifacts that import it.
 
 ABI 43 libc drives dynamic initialization as a non-reentrant transaction.
@@ -2794,6 +2794,29 @@ compilations and reuse counted separately) for diagnostics.
 `apps/browser-demos/test/wasm-module-cache-threads.spec.ts` uses them to check
 in a real browser that three processes running the same threaded program
 compile one thread module between them.
+
+**Libraries programs load.** A library opened with `dlopen` is compiled by
+the first process that opens it. That process reports the module, and the
+kernel worker gives it to every program launched later that can load
+libraries (`host/src/shared-libraries.ts`). A library is named by the
+kernel's version of its file, so a replaced library is compiled again and
+running programs keep the old one.
+
+- The kernel worker checks each report by reading the file itself. A process
+  chooses what it reports, and other users' programs will run the result.
+- A process, its threads and its fork children hold the same libraries. The
+  fork archive in process memory then names such a library instead of
+  carrying its bytes.
+- A module stays while a process holds it, and for 30 seconds after, within
+  128 MiB of Wasm bytes.
+- Each process compiles its own copy of a library that only some users may
+  read, that lies on a host mount, that is opened by a relative path, or
+  that is loaded in a memory group. Two programs that open a new library at
+  the same moment can each compile it. A thread or fork child whose process
+  compiled a library compiles it again unless the report arrived first.
+
+`getWasmModuleCacheStats().libraries` counts the compilations and the
+libraries a new program would receive.
 
 ## Memory Layout
 

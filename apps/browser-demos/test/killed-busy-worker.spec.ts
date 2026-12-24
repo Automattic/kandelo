@@ -78,6 +78,12 @@ for (const mode of Object.keys(modes) as (keyof typeof modes)[]) {
           kernelWasm: await (await fetch("/__kill_kernel")).arrayBuffer(),
           vfsImage: new Uint8Array(await (await fetch("/__kill_image")).arrayBuffer()),
         });
+        // The first of these programs compiles the library, and the second
+        // runs that module.
+        if (mode === "side-module") {
+          await (await kernel.spawnFromVfs("/bin/probe", ["probe", mode])).exit;
+          state.stdout = "";
+        }
         const parent = await kernel.spawnFromVfs("/bin/probe", ["probe", mode]);
         let most = 0;
         let exited = false;
@@ -95,12 +101,14 @@ for (const mode of Object.keys(modes) as (keyof typeof modes)[]) {
           await new Promise(resolve => setTimeout(resolve, 20));
           left = await running();
         }
-        return { ...state, status, most, left };
+        const { libraries } = await kernel.getWasmModuleCacheStats();
+        return { ...state, status, most, left, compiledLibraries: libraries?.compiles };
       } finally {
         await kernel.destroy();
       }
     }, { url: new URL(`/@fs${module}`, baseURL).href, mode });
     expect(result, warnings.join("\n")).toMatchObject({ status: 0, stdout: "gone\n", stderr: "" });
+    expect(result.compiledLibraries).toBe(mode === "side-module" ? 1 : 0);
     expect(result.most).toBeGreaterThanOrEqual(modes[mode]);
     expect(result.left, "Workers still running guest code after every process ended").toBe(0);
     expect(warnings.filter(text => text.includes("still reachable"))).toEqual([]);

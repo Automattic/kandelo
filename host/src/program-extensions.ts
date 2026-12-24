@@ -14,6 +14,8 @@ import {
   LOADER_MODULE,
   LOADER2_IMPORT,
   LOADER2_MODULE,
+  LOADER3_IMPORT,
+  LOADER3_MODULE,
   LOADER2_PROGRAM_MODULE,
   LOADER2_RELOCATION_MODULE_PREFIX,
   PSYNC_IMPORT,
@@ -72,6 +74,7 @@ const EXTENSION_IMPORTS: ReadonlyMap<string, string> = new Map([
   [KGPU2_MODULE, KGPU2_IMPORT],
   [LOADER_MODULE, LOADER_IMPORT],
   [LOADER2_MODULE, LOADER2_IMPORT],
+  [LOADER3_MODULE, LOADER3_IMPORT],
   [STAT_CACHE_MODULE, STAT_CACHE_IMPORT],
   [PSYNC_MODULE, PSYNC_IMPORT],
   [STACK_FAULT_MODULE, STACK_FAULT_IMPORT],
@@ -182,14 +185,17 @@ export function isProvidedImportModule(module: string): boolean {
     && !module.startsWith(RESERVED_MODULE_PREFIX);
 }
 
+/** A version of the process-owned loader interface (`kandelo.loader.v<N>`). */
+export type LoaderVersion = 1 | 2 | 3;
+
 /**
- * The process-owned loader version a program imports: 2 for
- * `kandelo.loader.v2`, 1 for `kandelo.loader.v1`, or undefined when it
- * imports neither. Admission refuses a program that imports both.
+ * The process-owned loader version a program imports, or undefined when it
+ * imports none. Admission refuses a program that imports two.
  */
-export function programLoaderVersion(module: WebAssembly.Module): 1 | 2 | undefined {
+export function programLoaderVersion(module: WebAssembly.Module): LoaderVersion | undefined {
   for (const entry of wasmModuleImports(module)) {
     if (entry.kind !== "function") continue;
+    if (entry.module === LOADER3_MODULE && entry.name === LOADER3_IMPORT) return 3;
     if (entry.module === LOADER2_MODULE && entry.name === LOADER2_IMPORT) return 2;
     if (entry.module === LOADER_MODULE && entry.name === LOADER_IMPORT) return 1;
   }
@@ -243,16 +249,15 @@ export function describeProgramExtensionFailures(
 ): string[] {
   const failures: string[] = [];
   const importsModule = (module: string) => functions.some(entry => entry.module === module);
-  if ((importsModule(LOADER_MODULE) || importsModule(LOADER2_MODULE)) &&
+  const loaders = [LOADER_MODULE, LOADER2_MODULE, LOADER3_MODULE].filter(importsModule);
+  if (loaders.length > 0 &&
       functions.some(({ module, name }) =>
         module === "env" && (ABI56_LOADER_IMPORTS as readonly string[]).includes(name))) {
     failures.push("artifact mixes the ABI-56 loader with the process-owned loader");
   }
   // Mirrors crates/wasm-artifact: one loader version decides how every
-  // mapped side module binds (by export name in v1, by table slot in v2).
-  if (importsModule(LOADER_MODULE) && importsModule(LOADER2_MODULE)) {
-    failures.push(`artifact mixes ${LOADER_MODULE} with ${LOADER2_MODULE}`);
-  }
+  // mapped side module binds (by export name in v1, by table slot since v2).
+  if (loaders.length > 1) failures.push(`artifact mixes ${loaders.join(" with ")}`);
 
   if (supported.has(FORK_TABLES_MODULE)
       && imports.some((entry) => entry.module === FORK_TABLES_MODULE)

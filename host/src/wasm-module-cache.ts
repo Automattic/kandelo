@@ -38,6 +38,7 @@
  * many small modules never fill the large budget.
  */
 
+import type { SharedLibraryStats } from "./shared-libraries";
 import { registerWasmModuleReflection } from "./wasm-module-reflection";
 import { isSharedProgramBytes, privateProgramBytes, type ProgramBytes } from "./program-bytes";
 
@@ -114,6 +115,8 @@ export interface WasmModuleCacheStats {
   readonly retainedBytes: number;
   /** The part of `retainedBytes` held by the large pool. */
   readonly retainedLargeBytes: number;
+  /** Compiled shared libraries, which have their own cache. */
+  readonly libraries?: SharedLibraryStats;
 }
 
 export interface WasmModuleCacheOptions {
@@ -373,6 +376,12 @@ export class WasmModuleCache {
     for (const key of known.keys) {
       this.#retain(key, module, known.byteLength, false);
     }
+  }
+
+  /** Retain a module compiled elsewhere like one this cache produced. */
+  adopt(key: string, module: WebAssembly.Module, byteLength: number): void {
+    this.#modules.set(module, { keys: [key], byteLength });
+    this.#retain(key, module, byteLength, true);
   }
 
   /** Drop every entry and retained module, e.g. when the kernel is destroyed. */
