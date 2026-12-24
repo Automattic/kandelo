@@ -8,6 +8,7 @@ import { ensureDirRecursive, writeVfsBinary } from "../../src/vfs/image-helpers"
 import { resolveBinary } from "../../src/binary-resolver";
 import { NodeKernelHost } from "../../src/node-kernel-host";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
+import type { MemoryGroupLaunch } from "../../src/memory-group-launch";
 import type { SharedLibraryStats } from "../../src/shared-libraries";
 
 export interface ProgramRun {
@@ -37,7 +38,10 @@ export class SharedLibraryMachine {
   private constructor(readonly host: NodeKernelHost) {}
 
   /** Boot with `files`, guest path to host path or contents. */
-  static async boot(files: Record<string, string | Uint8Array>): Promise<SharedLibraryMachine> {
+  static async boot(
+    files: Record<string, string | Uint8Array>,
+    options: Partial<ConstructorParameters<typeof NodeKernelHost>[0]> = {},
+  ): Promise<SharedLibraryMachine> {
     const saved = await buildImage(files);
     let machine: SharedLibraryMachine;
     const host = new NodeKernelHost({
@@ -46,6 +50,7 @@ export class SharedLibraryMachine {
       onStdout: (_pid, data) => machine.#append("stdout", data),
       onStderr: (_pid, data) => machine.#append("stderr", data),
       onHostDiagnostic: (diagnostic) => { machine.diagnostics.push(diagnostic); },
+      ...options,
     });
     machine = new SharedLibraryMachine(host);
     await host.init();
@@ -57,10 +62,12 @@ export class SharedLibraryMachine {
   }
 
   /** Run one program to its end. Its children's output is included. */
-  async run(path: string, argv: string[] = [path], env: string[] = []): Promise<ProgramRun> {
+  async run(
+    path: string, argv: string[] = [path], env: string[] = [], memoryGroup?: MemoryGroupLaunch,
+  ): Promise<ProgramRun> {
     this.#latest = { stdout: "", stderr: "" };
     const output = this.#latest;
-    const { exit } = await this.host.spawnFromVfs(path, argv, { env });
+    const { exit } = await this.host.spawnFromVfs(path, argv, { env, memoryGroup });
     const exitCode = await exit;
     return { exitCode, ...output };
   }

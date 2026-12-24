@@ -97,7 +97,7 @@ function actualMainLaunchControl(host: Host, ptrWidth: 4 | 8, vfork: boolean, mo
     wasmModules: new WasmModuleCache(),
     // No program in the fixture loads a library.
     sharedLibraries: new SharedLibraries({
-      version: async () => 0, read: async () => null,
+      version: async () => 0, read: async () => null, admitTranslation: async () => undefined,
     }),
     shouldLaunchPendingChild: () => true,
     registerProcess() {},

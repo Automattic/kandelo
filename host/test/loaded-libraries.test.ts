@@ -86,6 +86,7 @@ describe("a report of a compiled library", () => {
   const libraries = (versions: number[], content: Uint8Array | null = bytes) => new SharedLibraries({
     version: async () => versions.shift()!,
     read: async () => content,
+    admitTranslation: async () => undefined,
   });
 
   it("is accepted when the file has that content", async () => {

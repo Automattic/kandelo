@@ -1,4 +1,5 @@
 import { GroupedWorkerObjects } from './grouped-worker-objects';
+import type { LibraryImage } from './library-image';
 import type { CentralizedKernelWorker, GroupedThreadChannelAttachment, GroupedThreadLaunch } from './kernel-worker';
 import type { ForkExternrefGeneration } from './fork-reference-broker';
 import type { ForkHostImportOwnerRuntime } from './fork-host-import-runtime';
@@ -7,6 +8,8 @@ import type { WorkerAdapter } from './worker-adapter';
 import { patchWasmForThread } from './worker-main';
 
 export interface GroupedThreadWorkerOptions {
+  /** The compiled libraries its Worker receives (shared-libraries.ts). */
+  readonly libraries: readonly LibraryImage[];
   readonly kernel: CentralizedKernelWorker;
   readonly attachment: GroupedThreadChannelAttachment;
   readonly adapter: WorkerAdapter;
@@ -78,7 +81,8 @@ export async function launchGroupedThreadWorker(options: GroupedThreadWorkerOpti
         ctidPtr: plan.entry.ctidPtr, tls: plan.allocation.tls,
         ptrWidth: 4, kernelAbiVersion: kernel.getKernelAbiVersion(),
         kernelAbiContractDigest: kernel.getKernelAbiContractDigest() ?? undefined,
-        syscallSubmit: kernel.syscallSubmitModules(), forkResumeStatus: kernel.forkResumeStatus() };
+        syscallSubmit: kernel.syscallSubmitModules(), forkResumeStatus: kernel.forkResumeStatus(), libraries: options.libraries };
+      kernel.sharedLibraries.listen(ownership.worker);
     },
     startWorker: () => { if (!ownership.worker.start()) throw Error('Native pthread constructor was cancelled'); },
     constructorUncertain: () => ownership.constructorUncertain,

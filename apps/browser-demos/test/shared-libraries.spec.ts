@@ -1,9 +1,12 @@
 import { expect, test } from "../playwright-test";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveBinary } from "../../../host/src/binary-resolver";
+import { sharedMemoryProgramPath } from "../../../host/src/shared-memory-program";
+import { buildImage } from "../../../host/test/support/shared-library-machine";
 import type { WasmModuleCacheStats } from "../../../host/src/wasm-module-cache";
 
 // Programs linked against the same libraries share one compiled copy of each
@@ -11,7 +14,7 @@ import type { WasmModuleCacheStats } from "../../../host/src/wasm-module-cache";
 // Node half and the failures.
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-const out = mkdtempSync(join(tmpdir(), "kandelo-shared-libraries-"));
+const out = mkdtempSync(join(repoRoot, ".scratch/shared-libraries-"));
 
 test.beforeAll(() => {
   test.setTimeout(300_000);
@@ -48,4 +51,47 @@ test("programs linked against shared libraries share them", async ({ page }) => 
   expect(result.stdout).toContain("program-b from-a: counter=5 calls=0 hook=-4 compute=30 events=base,top\n");
   expect(result.stdout).toContain("program-a passed\n");
   expect(result.wasmModuleCacheStats!.libraries).toEqual({ compiles: 2, live: 2 });
+});
+
+test("programs in a memory group share them", async ({ page }) => {
+  test.setTimeout(120_000);
+  const files: Record<string, string> = {};
+  for (const [path, name] of [
+    ["/bin/program-a", "program-a.wasm"], ["/bin/program-b", "program-b.wasm"],
+    ["/usr/lib/libbase.so.1", "libbase.so.1"], ["/usr/lib/libtop.so.1", "libtop.so.1"],
+  ] as const) {
+    files[path] = join(out, name);
+    const digest = createHash("sha256").update(readFileSync(files[path])).digest("hex");
+    files[sharedMemoryProgramPath(digest)] = join(out, "grouped", name);
+  }
+  writeFileSync(join(out, "group.image"), await buildImage(files));
+  writeFileSync(join(out, "kernel.wasm"), readFileSync(resolveBinary("kernel.wasm")));
+  writeFileSync(join(out, "index.html"), "<!doctype html><title>Shared libraries in a memory group</title>");
+  await page.goto(`/@fs${out}/index.html`);
+  const result = await page.evaluate(async ({ root, out }) => {
+    const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+    const [kernelWasm, vfsImage] = await Promise.all(["kernel.wasm", "group.image"]
+      .map((name) => fetch(`/@fs${out}/${name}`).then((response) => response.arrayBuffer())));
+    let output = "";
+    const diagnostics: unknown[] = [];
+    const append = (bytes: Uint8Array) => { output += new TextDecoder().decode(bytes); };
+    const host = new BrowserKernel({
+      onStdout: append, onStderr: append, onHostDiagnostic: (event: unknown) => diagnostics.push(event),
+    });
+    try {
+      await host.initFromOwnedImage({ kernelWasm, vfsImage });
+      const codes: number[] = [];
+      for (const name of ["program-a", "program-b"]) {
+        const { exit } = await host.spawnFromVfs(`/bin/${name}`, [name], {
+          memoryGroup: { create: { name: "test", memoryBytes: 4096 * 65536 }, joinExisting: true },
+        });
+        codes.push(await exit);
+      }
+      return { codes, output, diagnostics, libraries: (await host.getWasmModuleCacheStats()).libraries };
+    } finally { await host.destroy(); }
+  }, { root: repoRoot, out });
+  expect(result, JSON.stringify(result)).toMatchObject({
+    codes: [0, 0], diagnostics: [], libraries: { compiles: 2, live: 2 },
+  });
+  expect(result.output).toContain("program-a passed\n");
 });

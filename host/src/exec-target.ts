@@ -337,7 +337,9 @@ export interface PreparedExecLaunchOptions {
   /** Compile, or reuse the module already compiled for, exactly these bytes. */
   readonly compileModule: CompileWasmModule;
   /** Have the libraries the target was linked against compiled for its launch. */
-  readonly prepareLibraries?: (module: WebAssembly.Module, bytes: ProgramBytes) => Promise<void>;
+  readonly prepareLibraries?: (
+    module: WebAssembly.Module, bytes: ProgramBytes, grouped: boolean,
+  ) => Promise<void>;
   /** The one shared copy of the compiled image for every Worker that runs
    * it, after `compileModule` identified these bytes. */
   readonly shareProgramImage: (bytes: ArrayBuffer) => SharedArrayBuffer;
@@ -508,9 +510,7 @@ export async function launchPreparedExecTarget(
       throw cause;
     }
 
-    if (memoryGroup === 0) {
-      await options.prepareLibraries?.(targetModule, targetBytes);
-    }
+    await options.prepareLibraries?.(targetModule, targetBytes, grouped);
 
     const request: PreparedExecLaunchRequest = {
       pid: options.pid,

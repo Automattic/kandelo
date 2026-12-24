@@ -1056,6 +1056,7 @@ export const HOST_ADAPTER_OPTIONAL_KERNEL_EXPORTS = [
   "kernel_group_retirement_control",
   "kernel_group_root_control",
   "kernel_handle_channel_record_complete",
+  "kernel_library_variant_admit",
   "kernel_memory_group_capabilities",
   "kernel_memory_group_prepare_process",
   "kernel_memory_group_protocol_version",

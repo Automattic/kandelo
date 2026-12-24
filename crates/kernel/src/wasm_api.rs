@@ -3537,6 +3537,30 @@ pub extern "C" fn kernel_rootfs_inspect_file_version(path_ptr: *const u8, path_l
     }
 }
 
+/// Admit the installed translation of the library whose bytes hash to the 32
+/// bytes at `digest_ptr`, and replace them with the SHA-256 of the admitted
+/// bytes (`side_module_variant::admit_installed_variant`).
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_library_variant_admit(digest_ptr: *mut u8, digest_len: u32) -> i32 {
+    if digest_ptr.is_null() {
+        return -(Errno::EFAULT as i32);
+    }
+    if digest_len != 32 {
+        return -(Errno::EINVAL as i32);
+    }
+    let mut source = [0u8; 32];
+    source.copy_from_slice(unsafe { slice::from_raw_parts(digest_ptr, 32) });
+    match inspection_init().and_then(|process| {
+        crate::side_module_variant::admit_installed_variant(process, &mut WasmHostIO, &source)
+    }) {
+        Ok(digest) => {
+            unsafe { slice::from_raw_parts_mut(digest_ptr, 32) }.copy_from_slice(&digest);
+            0
+        }
+        Err(error) => -(error as i32),
+    }
+}
+
 /// Stream one live directory snapshot. Each record is a length-prefixed name,
 /// WasmStat, and a length-prefixed symlink target (empty for other entries).
 /// Offset zero replaces the snapshot; reading EOF releases the cache.

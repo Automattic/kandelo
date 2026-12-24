@@ -3440,6 +3440,7 @@ export class CentralizedKernelWorker {
   readonly sharedLibraries = new SharedLibraries({
     version: (path) => retryKernelEntryResult(() => this.rootfsFileVersion(path)),
     read: (path) => readNamespaceFileWithRetry(this, path),
+    admitTranslation: (digest) => retryKernelEntryResult(() => this.admitLibraryTranslation(digest)),
   }, async (library) => await this.#retirementChecks?.service
     .rewrite(library, { wide: detectPtrWidth(library) === 8 }));
   /** Capacity travels with the allocator-owned pointer. */
@@ -7248,6 +7249,24 @@ export class CentralizedKernelWorker {
       return undefined;
     });
     return Math.max(0, version);
+  }
+
+  /** The SHA-256 of the installed translation of the library that has
+   * `digest`, once the kernel admitted it, or undefined. */
+  admitLibraryTranslation(digest: Uint8Array): Uint8Array | undefined {
+    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
+    let admitted: Uint8Array | undefined;
+    this.#runImmediateKernelEntry("admit library translation", (entry) => {
+      this.#requireMainScratchRegion().withLease((lease) => {
+        lease.copyFrom(digest, 0, 0, digest.length);
+        const result = this.#invokeEntryScratchExport(entry, lease, "kernel_library_variant_admit", [
+          lease.exportPointer(0, digest.length), digest.length,
+        ]);
+        if (result === 0) admitted = lease.copyOut(0, digest.length);
+      });
+      return undefined;
+    });
+    return admitted;
   }
 
   /** Inspect the authoritative namespace, including kernel scratch mounts. */
@@ -26245,7 +26264,7 @@ export class CentralizedKernelWorker {
       prepareInterpreterTarget: (interpreter) => this.execTargetPrepare(pid, pid, AT_FDCWD, interpreter, 0),
       commitTarget: (target, size, consumed) => this.kernelInitialExecCommit(pid, target, size, consumed),
       compileModule: (bytes, contentId) => this.wasmModules.programModule(bytes, contentId),
-      prepareLibraries: (module, bytes) => this.sharedLibraries.prepare(module, bytes),
+      prepareLibraries: (module, bytes, grouped) => this.sharedLibraries.prepare(module, bytes, grouped),
       shareProgramImage: bytes => this.wasmModules.sharedProgramImage(bytes),
     }, async (request) => {
       const metadata = this.validateExecMetadata(request.argv, request.envp, detectPtrWidth(request.targetBytes));
@@ -26293,7 +26312,7 @@ export class CentralizedKernelWorker {
             markTargetConsumed,
           ),
         compileModule: (bytes, contentId) => this.wasmModules.programModule(bytes, contentId),
-        prepareLibraries: (module, bytes) => this.sharedLibraries.prepare(module, bytes),
+        prepareLibraries: (module, bytes, grouped) => this.sharedLibraries.prepare(module, bytes, grouped),
         shareProgramImage: bytes => this.wasmModules.sharedProgramImage(bytes),
       }, async (request) => ({
         // onSpawn owns no replacement image before commit. If a future host
@@ -26382,7 +26401,7 @@ export class CentralizedKernelWorker {
             expectedCaller,
           ),
         compileModule: (bytes, contentId) => this.wasmModules.programModule(bytes, contentId),
-        prepareLibraries: (module, bytes) => this.sharedLibraries.prepare(module, bytes),
+        prepareLibraries: (module, bytes, grouped) => this.sharedLibraries.prepare(module, bytes, grouped),
         shareProgramImage: bytes => this.wasmModules.sharedProgramImage(bytes),
         prepareImage: group === undefined ? undefined
           : (target, bytes, prepare) => this.#prepareMemoryGroupProgram(pid, target, bytes, prepare),

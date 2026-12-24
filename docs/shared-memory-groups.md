@@ -464,6 +464,21 @@ library. Install a library stamped (`cargo xtask stamp-abi-contract`)
 before translating it: the translator records the stamped bytes' digest.
 Ordinary processes load the ordinary library unchanged.
 
+**Programs linked against shared libraries** run in a group too, once the
+program and each library are translated
+([programs that share libraries](sdk-guide.md#programs-that-share-libraries)).
+Each process has its own copy of a library's writable data, as in an ordinary
+process.
+
+Processes of all groups share one compiled copy of each translated library
+(`host/src/shared-libraries.ts`). The kernel worker has the kernel admit the
+variant with the same checks (`admit_installed_variant`), reads it, compares
+its SHA-256 with the admitted one and compiles it. It does this before it
+starts a program that was linked against the library, and after a program
+opened one with `dlopen`. A process that receives the module then neither
+reads nor scans the library again. Without it the process loads the variant
+as described above.
+
 The package build derives the variants: every `.so` runtime file of a
 program package with a grouped output (ScummVM's engine plugins), and every
 `.so` of a library package (Node's Amaro and Undici libraries), unless the

@@ -913,7 +913,7 @@ function actualCloneRetirementControl(
     wasmModules: new WasmModuleCache(),
     // No program in the fixture loads a library.
     sharedLibraries: new SharedLibraries({
-      version: async () => 0, read: async () => null,
+      version: async () => 0, read: async () => null, admitTranslation: async () => undefined,
     }),
     isExecHandoffActive: () => false,
     isProcessExecutionActive: () => true,

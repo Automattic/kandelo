@@ -2811,9 +2811,10 @@ running programs keep the old one.
   carrying its bytes.
 - A module stays while a process holds it, and for 30 seconds after, within
   128 MiB of Wasm bytes.
+- Memory groups run translated code, so a library has a second module for them
+  ([side modules](shared-memory-groups.md#side-modules)).
 - Each process compiles its own copy of a library that only some users may
-  read, that lies on a host mount, that is opened by a relative path, or
-  that is loaded in a memory group. Two programs that `dlopen` a new library
+  read, that lies on a host mount, or that is opened by a relative path. Two programs that `dlopen` a new library
   at the same moment can each compile it. A thread or fork child whose process
   compiled a library compiles it again unless the report arrived first.
 

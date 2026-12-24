@@ -334,7 +334,7 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
             };
             const value = Reflect.get(target, key, target); return typeof value === 'function' ? value.bind(target) : value;
           } });
-          return prepareGroupedExecWorker({ kernel: execKernel, request, adapter: processAdapter, externrefs: owner, imports,
+          return prepareGroupedExecWorker({ libraries: [], kernel: execKernel, request, adapter: processAdapter, externrefs: owner, imports,
             previousImage: rootHandle,
             previousGeneration: generation, terminationProvesQuiescence: options.joinOnExit,
             onCommitted: () => {
@@ -576,7 +576,7 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
           const processGeneration = attachment.pid === rootPid ? generation : children.get(attachment.pid)?.generation;
           if (!processGeneration || !processLayout) throw Error('Missing exact grouped pthread process image');
           const before = await memoryEvidence();
-          try { await launchGroupedThreadWorker({ kernel, attachment, adapter: threadAdapter, imports, generation: processGeneration,
+          try { await launchGroupedThreadWorker({ libraries: [], kernel, attachment, adapter: threadAdapter, imports, generation: processGeneration,
             programBytes: kernel.wasmModules.sharedProgramImage(options.programBytes), terminationProvesQuiescence: options.joinOnExit,
             isCurrent: thread => threads.get(thread.tid) === thread,
             retain: thread => {
@@ -669,11 +669,11 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
               injectedForkRefusals++; refused = Error('fixture grouped fork registration refusal'); throw refused;
             }
             return Reflect.apply((kernel as any)[name], kernel, args);
-          }])), { wasmModules: kernel.wasmModules }) as unknown as CentralizedKernelWorker : kernel;
+          }])), { wasmModules: kernel.wasmModules, sharedLibraries: kernel.sharedLibraries }) as unknown as CentralizedKernelWorker : kernel;
           try {
             const parentGeneration = request.parentPid === rootPid ? generation : children.get(request.parentPid)?.generation;
             if (!parentGeneration || !processLayout) throw Error('Missing exact grouped fork parent');
-            await launchGroupedForkWorker({ kernel: forkKernel, request, adapter: { createWorker: init => { forkWorkerConstructionAttempts++; return adapter.createWorker(init); } }, externrefs: owner, imports, parentGeneration,
+            await launchGroupedForkWorker({ libraries: [], kernel: forkKernel, request, adapter: { createWorker: init => { forkWorkerConstructionAttempts++; return adapter.createWorker(init); } }, externrefs: owner, imports, parentGeneration,
               programBytes: kernel.wasmModules.sharedProgramImage(options.programBytes),
               maximumVirtualPages: processLayout.maximumPages, terminationProvesQuiescence: options.joinOnExit,
               isCurrent: child => children.get(child.pid) === child,
