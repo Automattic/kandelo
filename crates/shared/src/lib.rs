@@ -314,7 +314,7 @@ pub mod direct_entry {
 
     /// The syscall numbers the direct entry may run, before any per-call
     /// check.
-    pub const SYSCALLS: [u32; 50] = [
+    pub const SYSCALLS: [u32; 70] = [
         Syscall::Getpid as u32,
         Syscall::Getppid as u32,
         // Returns at once on either path; see docs/in-thread-kernel.md.
@@ -381,18 +381,72 @@ pub mod direct_entry {
         Syscall::Shutdown as u32,
         // Of tmpfs and rootfs directories.
         Syscall::Getdents64 as u32,
+        // What a program does as it starts, and a shell before each command.
+        Syscall::Dup as u32,
+        Syscall::Dup2 as u32,
+        Syscall::Dup3 as u32,
+        Syscall::Pipe as u32,
+        Syscall::Pipe2 as u32,
+        Syscall::Sigaction as u32,
+        crate::abi::extended_syscalls::SYS_STATX,
+        crate::abi::extended_syscalls::SYS_SET_TID_ADDRESS,
+        crate::abi::extended_syscalls::SYS_PRCTL,
+        crate::abi::extended_syscalls::SYS_GETTID,
+        crate::abi::extended_syscalls::SYS_GETPGID,
+        Syscall::Getpgrp as u32,
+        Syscall::Getsid as u32,
+        Syscall::Getuid as u32,
+        Syscall::Geteuid as u32,
+        Syscall::Getgid as u32,
+        Syscall::Getegid as u32,
+        Syscall::Umask as u32,
+        Syscall::Uname as u32,
+        Syscall::Getcwd as u32,
     ];
 
     /// Whether `nr` is one of [`SYSCALLS`].
+    ///
+    /// WHY: the submit module may have no data segment, so this must compile
+    /// to arithmetic on constants. A search of the list becomes a table in
+    /// memory once the list is too long to unroll, as does indexing by `nr`.
     pub const fn offered(nr: u32) -> bool {
+        let mut word = 0;
+        let mut i = 0;
+        while i < BITS.len() {
+            word |= BITS[i] * (nr / 64 == i as u32) as u64;
+            i += 1;
+        }
+        word >> (nr % 64) & 1 != 0
+    }
+
+    /// [`SYSCALLS`] as a bit set, up to its highest number.
+    const BITS: [u64; WORDS] = {
+        let mut bits = [0; WORDS];
         let mut i = 0;
         while i < SYSCALLS.len() {
-            if SYSCALLS[i] == nr {
-                return true;
+            bits[SYSCALLS[i] as usize / 64] |= 1 << (SYSCALLS[i] % 64);
+            i += 1;
+        }
+        bits
+    };
+
+    const WORDS: usize = {
+        let (mut highest, mut i) = (0, 0);
+        while i < SYSCALLS.len() {
+            if SYSCALLS[i] > highest {
+                highest = SYSCALLS[i];
             }
             i += 1;
         }
-        false
+        highest as usize / 64 + 1
+    };
+
+    #[test]
+    fn offered_is_the_list() {
+        for nr in 0..2048 {
+            assert_eq!(offered(nr), SYSCALLS.contains(&nr), "{nr}");
+        }
+        assert!(!offered(u32::MAX));
     }
 }
 

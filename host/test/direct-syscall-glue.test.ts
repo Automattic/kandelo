@@ -33,6 +33,7 @@ const streamProbe = new URL("./fixtures/direct-syscall-stream.c", import.meta.ur
 const eventfdProbe = new URL("./fixtures/direct-syscall-eventfd.c", import.meta.url);
 const pollProbe = new URL("./fixtures/direct-syscall-poll.c", import.meta.url);
 const acceptProbe = new URL("./fixtures/direct-syscall-accept.c", import.meta.url);
+const setupProbe = new URL("./fixtures/direct-syscall-setup.c", import.meta.url);
 
 let direct: ReturnType<typeof compileSdkFixture>;
 let threads: ReturnType<typeof compileSdkFixture>;
@@ -45,6 +46,7 @@ let streams: ReturnType<typeof compileSdkFixture>;
 let eventfds: ReturnType<typeof compileSdkFixture>;
 let polls: ReturnType<typeof compileSdkFixture>;
 let accepts: ReturnType<typeof compileSdkFixture>;
+let setups: ReturnType<typeof compileSdkFixture>;
 let execWhileThreadRuns: ReturnType<typeof compileSdkFixture>;
 let execChild: ReturnType<typeof compileSdkFixture>;
 
@@ -74,6 +76,7 @@ beforeAll(() => {
   eventfds = compileSdkFixture(eventfdProbe, ["-pthread"], { forkInstrument: true });
   polls = compileSdkFixture(pollProbe, ["-pthread"], { forkInstrument: true });
   accepts = compileSdkFixture(acceptProbe, ["-pthread"], { forkInstrument: true });
+  setups = compileSdkFixture(setupProbe, ["-pthread"], { forkInstrument: true });
   const program = (name: string) => compileSdkFixture(
     new URL(`../../programs/${name}.c`, import.meta.url),
     ["-pthread"],
@@ -95,6 +98,7 @@ afterAll(() => {
   eventfds?.cleanup();
   polls?.cleanup();
   accepts?.cleanup();
+  setups?.cleanup();
   execWhileThreadRuns?.cleanup();
   execChild?.cleanup();
 });
@@ -138,7 +142,7 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
     expect(sigprocmask.direct, JSON.stringify(sigprocmask)).toBeGreaterThanOrEqual(102);
     expect(sigprocmask.fallback, JSON.stringify(sigprocmask)).toBeGreaterThanOrEqual(1);
     // Nothing outside the offered list reached the direct entry.
-    expect(counted(counts, ABI_SYSCALLS.Pipe)).toEqual({ nr: ABI_SYSCALLS.Pipe, direct: 0, fallback: 0 });
+    expect(counted(counts, ABI_SYSCALLS.ExitGroup)).toEqual({ nr: ABI_SYSCALLS.ExitGroup, direct: 0, fallback: 0 });
   });
 
   for (const directSyscalls of [true, false]) {
@@ -267,7 +271,7 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
 
   // sched_yield runs directly, a caught signal still reaches a thread that
   // only yields, and threads spinning on sched_yield leave the kernel lock to
-  // the kernel Worker's channel calls (getuid).
+  // the kernel Worker's channel calls (getrlimit).
   for (const directSyscalls of [true, false]) {
     it(`runs sched_yield ${directSyscalls ? "in the Worker" : "on the channel"} with signals and spinning threads`, async () => {
       const result = await runCentralizedProgram({
@@ -284,8 +288,8 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
       if (directSyscalls) {
         expect(yieldCount, JSON.stringify(result.directSyscallCounts)).toMatchObject({ fallback: 0 });
         expect(yieldCount.direct).toBeGreaterThanOrEqual(1001);
-        // getuid is not offered to the direct entry; the kernel Worker ran it.
-        expect(counted(result.directSyscallCounts, ABI_SYSCALLS.Getuid).direct).toBe(0);
+        // getrlimit is not offered to the direct entry; the kernel Worker ran it.
+        expect(counted(result.directSyscallCounts, ABI_SYSCALLS.Prlimit64).direct).toBe(0);
       } else {
         expect(yieldCount.direct).toBe(0);
       }
@@ -515,6 +519,34 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
         expect(counted(counts, nr).direct, `syscall ${nr}: ${context}`).toBeGreaterThanOrEqual(1);
       }
     }, 150_000);
+  }
+
+  // What a program does as it starts, and a shell before each command.
+  for (const directSyscalls of [true, false]) {
+    it(`sets up descriptors, signals and names ${directSyscalls ? "in the Worker" : "on the channel"}`, async () => {
+      const result = await runCentralizedProgram({
+        programPath: setups.programPath,
+        argv: ["direct-syscall-setup"],
+        directSyscalls,
+        captureDirectSyscallCounts: true,
+        timeout: 60_000,
+      });
+      const context = JSON.stringify({ exitCode: result.exitCode, stderr: result.stderr, diagnostics: result.hostDiagnostics, counts: result.directSyscallCounts });
+      expect(result.stderr, context).toBe("");
+      expect(result.stdout, context).toBe("ok\n");
+      expect(result.exitCode).toBe(0);
+      const counts = result.directSyscallCounts;
+      if (!directSyscalls) {
+        expect((counts ?? []).filter(count => count.direct > 0)).toEqual([]);
+        return;
+      }
+      for (const [name, least] of Object.entries({ Dup: 100, Dup2: 100, Dup3: 100, Fcntl: 800, Close: 300, Sigaction: 300,
+        Statx: 100, Fstat: 100, Pipe: 4, Pipe2: 1, Prctl: 3, Gettid: 1, Getpgid: 1, Getsid: 1, Umask: 3, Uname: 1, Getcwd: 2,
+        SetTidAddress: 1, Getuid: 1, Geteuid: 1, Getgid: 1, Getegid: 1 })) {
+        expect(counted(counts, ABI_SYSCALLS[name as keyof typeof ABI_SYSCALLS]).direct, `${name}: ${context}`).toBeGreaterThanOrEqual(least);
+      }
+      expectFallbacks(counts, ABI_SYSCALLS.Dup2, 0, context);
+    }, 90_000);
   }
 
   // A server that waits for connections, bytes and room from outside the

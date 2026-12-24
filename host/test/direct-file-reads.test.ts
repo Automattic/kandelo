@@ -109,7 +109,8 @@ describe.each(Object.keys(roots) as Root[])("files on %s", root => {
   it.each([true, false])("read back exactly, with direct syscalls %s", async directSyscalls => {
     const result = await run(root, "check", { directSyscalls });
     expect(result, JSON.stringify(result)).toMatchObject({ status: 0, stdout: "ok\n", stderr: "", diagnostics: [] });
-    const direct = [...readCalls, ...pathCalls]
+    // Not lseek, which the probe also makes on directories of /tmp.
+    const direct = [...readCalls, ...pathCalls].filter(name => name !== "Llseek")
       .reduce((total, name) => total + counted(result.counts, ABI_SYSCALLS[name]).direct, 0);
     expect(direct > 0, JSON.stringify(result.counts)).toBe(directSyscalls && roots[root].reads);
   }, 120_000);

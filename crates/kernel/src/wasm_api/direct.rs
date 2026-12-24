@@ -772,6 +772,23 @@ const SYS_PPOLL: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_PPOLL;
 const SYS_EPOLL_PWAIT: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_EPOLL_PWAIT;
 const SYS_SELECT: u32 = Syscall::Select as u32;
 const SYS_GETDENTS64: u32 = Syscall::Getdents64 as u32;
+const SYS_DUP: u32 = Syscall::Dup as u32;
+const SYS_DUP2: u32 = Syscall::Dup2 as u32;
+const SYS_DUP3: u32 = Syscall::Dup3 as u32;
+const SYS_SIGACTION: u32 = Syscall::Sigaction as u32;
+const SYS_GETCWD: u32 = Syscall::Getcwd as u32;
+const SYS_GETPGRP: u32 = Syscall::Getpgrp as u32;
+const SYS_GETSID: u32 = Syscall::Getsid as u32;
+const SYS_GETUID: u32 = Syscall::Getuid as u32;
+const SYS_GETEUID: u32 = Syscall::Geteuid as u32;
+const SYS_GETGID: u32 = Syscall::Getgid as u32;
+const SYS_GETEGID: u32 = Syscall::Getegid as u32;
+const SYS_UMASK: u32 = Syscall::Umask as u32;
+const SYS_STATX: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_STATX;
+const SYS_SET_TID_ADDRESS: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_SET_TID_ADDRESS;
+const SYS_PRCTL: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_PRCTL;
+const SYS_GETTID: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_GETTID;
+const SYS_GETPGID: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_GETPGID;
 const SYS_ACCEPT: u32 = Syscall::Accept as u32;
 const SYS_ACCEPT4: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_ACCEPT4;
 const SYS_EPOLL_CREATE: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_EPOLL_CREATE;
@@ -1252,15 +1269,44 @@ fn reads_here(ofd: &crate::ofd::OpenFileDesc) -> bool {
     crate::rootfs::reads_through_page_cache(ofd.host_handle)
 }
 
-/// Whether the directory `ofd` is read, rewound and closed here: a tmpfs or
-/// rootfs one, whose position is kernel state and whose entries are in kernel
-/// memory or behind the page cache. With a host-backed mount, listing its
-/// parent asks the host about the mount point.
-fn directory_here(ofd: &crate::ofd::OpenFileDesc) -> bool {
+/// Whether `ofd` is a tmpfs or rootfs directory, whose position is kernel
+/// state.
+fn kernel_directory(ofd: &crate::ofd::OpenFileDesc) -> bool {
     ofd.file_type == FileType::Directory
         && (crate::rootfs::is_rootfs_file_handle(ofd.host_handle)
             || matches!(ofd.host_handle, crate::rootfs::ROOTFS_DIR_SENTINEL | crate::tmpfs::TMPFS_DIR_SENTINEL))
-        && crate::rootfs::no_path_uses_host_handles()
+}
+
+/// Whether closing `fd` runs here. One that names nothing fails. One whose
+/// description another descriptor of the process still names needs nothing of
+/// the host, unless its lock identity is yet to be asked for.
+fn close_here(proc: &Process, fd: i32) -> bool {
+    let Some(ofd) = fd_ofd(proc, fd) else { return true };
+    if ofd.ref_count > 1 {
+        return ofd.host_handle < 0
+            || ofd.file_id.is_some()
+            || !matches!(ofd.file_type, FileType::Regular | FileType::Directory);
+    }
+    let kind = ofd_kind(proc, ofd);
+    closes_here(kind)
+        || ((kind == FdKind::RootfsFile || kernel_directory(ofd))
+            && (!crate::rootfs::is_rootfs_file_handle(ofd.host_handle)
+                || crate::rootfs::closes_without_storage(ofd.host_handle)))
+}
+
+/// Whether `fstat` of `ofd` runs here: its metadata is in kernel memory or
+/// behind the page cache. A named pipe's is that of a path.
+fn fstat_here(proc: &Process, ofd: &crate::ofd::OpenFileDesc) -> bool {
+    match ofd_kind(proc, ofd) {
+        FdKind::Pipe(idx) => {
+            // SAFETY: the caller holds the kernel lock.
+            let pipe = unsafe { crate::pipe::global_pipe_table().get(idx as usize) };
+            pipe.is_some_and(|pipe| !pipe.is_fifo())
+        }
+        // The rest are the same for every one of their kind.
+        FdKind::EventFd(_) | FdKind::Stream(_) | FdKind::Listener(_) => true,
+        kind => fstats_here(kind) || (kernel_directory(ofd) && crate::rootfs::stats_through_page_cache()),
+    }
 }
 
 /// The `O_*` flags of an `open` or `openat`.
@@ -1278,7 +1324,7 @@ fn reruns_on_channel(nr: u32, args: &[i64; 6]) -> bool {
         // A lock reads the file's size (`SEEK_END`) before it changes the
         // lock table, and a directory's position moves only once its entries
         // are read.
-        SYS_GETDENTS64 | SYS_READ | SYS_PREAD | SYS_STAT | SYS_LSTAT | SYS_FSTATAT | SYS_ACCESS | SYS_FACCESSAT | SYS_FACCESSAT2
+        SYS_GETDENTS64 | SYS_GETCWD | SYS_READ | SYS_PREAD | SYS_STAT | SYS_LSTAT | SYS_STATX | SYS_FSTATAT | SYS_ACCESS | SYS_FACCESSAT | SYS_FACCESSAT2
         | SYS_FSTAT | SYS_LSEEK | SYS_LLSEEK | SYS_FCNTL => true,
         _ => false,
     }
@@ -1425,7 +1471,8 @@ fn eligible(t: &DirectThread, nr: u32, args: &[i64; 6], retry_token: i64) -> Opt
         // A path may name a host-backed mount, whose operations need the
         // kernel Worker's host handles. Until those move behind a host-service
         // path, path syscalls run here only when no path uses host handles.
-        SYS_OPEN | SYS_OPENAT | SYS_STAT | SYS_LSTAT | SYS_FSTATAT | SYS_ACCESS | SYS_FACCESSAT | SYS_FACCESSAT2
+        SYS_OPEN | SYS_OPENAT | SYS_STAT | SYS_LSTAT | SYS_STATX | SYS_FSTATAT | SYS_ACCESS | SYS_FACCESSAT
+        | SYS_FACCESSAT2 | SYS_GETCWD
             if !crate::rootfs::no_path_uses_host_handles() =>
         {
             None
@@ -1439,17 +1486,13 @@ fn eligible(t: &DirectThread, nr: u32, args: &[i64; 6], retry_token: i64) -> Opt
             None
         }
         SYS_CLOCK_GETTIME => matches!(args[0], CLOCK_REALTIME | CLOCK_MONOTONIC).then_some(false),
-        SYS_CLOSE => {
-            let fd = args[0] as i32;
-            let kind = fd_kind(proc, fd);
-            let here = closes_here(kind)
-                || fd_ofd(proc, fd).is_some_and(|ofd| {
-                    let rootfs = crate::rootfs::is_rootfs_file_handle(ofd.host_handle);
-                    (kind == FdKind::RootfsFile || directory_here(ofd))
-                        && (!rootfs || crate::rootfs::closes_without_storage(ofd.host_handle))
-                });
-            here.then_some(false)
-        }
+        SYS_CLOSE => close_here(proc, args[0] as i32).then_some(false),
+        // The new descriptor's old description is closed. With a bad old
+        // descriptor, or the same one twice, nothing is.
+        SYS_DUP2 | SYS_DUP3 => (args[0] as i32 == args[1] as i32
+            || fd_ofd(proc, args[0] as i32).is_none()
+            || close_here(proc, args[1] as i32))
+        .then_some(false),
         SYS_PREAD | SYS_PWRITE => match fd_kind(proc, args[0] as i32) {
             FdKind::KernelFile => Some(true),
             FdKind::RootfsFile => (nr == SYS_PREAD && fd_ofd(proc, args[0] as i32).is_some_and(reads_here)).then_some(true),
@@ -1459,11 +1502,17 @@ fn eligible(t: &DirectThread, nr: u32, args: &[i64; 6], retry_token: i64) -> Opt
             let flock = read_flock(pid, proc.pointer_width, args[2])?;
             Some(AdvisoryLockCall::Fcntl { cmd: args[1] as u32, flock })
         }),
-        // The descriptor's flags and its description's; the rest take the
-        // channel.
+        // The descriptor's flags and its description's, and duplicating it;
+        // the rest take the channel.
         SYS_FCNTL => {
-            use wasm_posix_shared::fcntl_cmd::{F_GETFD, F_GETFL, F_SETFD, F_SETFL};
-            matches!(args[1] as u32, F_GETFD | F_SETFD | F_GETFL | F_SETFL).then_some(false)
+            use wasm_posix_shared::fcntl_cmd::{
+                F_DUPFD, F_DUPFD_CLOEXEC, F_DUPFD_CLOFORK, F_GETFD, F_GETFL, F_SETFD, F_SETFL,
+            };
+            matches!(
+                args[1] as u32,
+                F_GETFD | F_SETFD | F_GETFL | F_SETFL | F_DUPFD | F_DUPFD_CLOEXEC | F_DUPFD_CLOFORK
+            )
+            .then_some(false)
         }
         SYS_EPOLL_CREATE | SYS_EPOLL_CREATE1 => Some(false),
         // A waiter in the kernel Worker must start watching a descriptor of
@@ -1510,16 +1559,20 @@ fn eligible(t: &DirectThread, nr: u32, args: &[i64; 6], retry_token: i64) -> Opt
                     .all(|&address| guest_address_canonical(address, proc.pointer_width)))
                 .then_some(false)
         }
-        SYS_FSTAT => fstats_here(fd_kind(proc, args[0] as i32)).then_some(false),
+        SYS_FSTAT => fd_ofd(proc, args[0] as i32).is_some_and(|ofd| fstat_here(proc, ofd)).then_some(false),
         SYS_LSEEK | SYS_LLSEEK => fd_ofd(proc, args[0] as i32)
-            .is_some_and(|ofd| fstats_here(ofd_kind(proc, ofd)) || directory_here(ofd))
+            .is_some_and(|ofd| fstats_here(ofd_kind(proc, ofd)) || kernel_directory(ofd))
             .then_some(false),
-        SYS_GETDENTS64 => fd_ofd(proc, args[0] as i32).is_some_and(directory_here).then_some(false),
+        // Its entries are in kernel memory or behind the page cache, but
+        // listing the parent of a host-backed mount asks the host about it.
+        SYS_GETDENTS64 => (crate::rootfs::no_path_uses_host_handles()
+            && fd_ofd(proc, args[0] as i32).is_some_and(kernel_directory))
+        .then_some(false),
         // With no signal pending for the thread, blocked or not, no mask can
         // make one deliverable, so the call takes no signal action (a stop
         // needs the kernel Worker). The lock keeps a signal from arriving
-        // before the dispatch.
-        SYS_SIGPROCMASK => (proc.pending_for(tid) == 0).then_some(false),
+        // before the dispatch. Nor does a new action then act on one.
+        SYS_SIGPROCMASK | SYS_SIGACTION => (proc.pending_for(tid) == 0).then_some(false),
         _ => Some(false),
     }
 }
@@ -1714,6 +1767,25 @@ fn stage_accept(t: &DirectThread, args: &mut [i64; 6]) -> Option<StagedOutputs> 
     Some([(address, 0, capacity), (length, length_offset, 4), (0, 0, 0)])
 }
 
+/// Prepare a `prctl`: only the two thread-name options take a buffer.
+fn stage_prctl(t: &DirectThread, args: &mut [i64; 6]) -> Option<StagedOutputs> {
+    use wasm_posix_shared::prctl::{PR_GET_NAME, PR_SET_NAME};
+    let option = args[0] as u32;
+    let mut outputs = [(0, 0, 0); 3];
+    if matches!(option, PR_SET_NAME | PR_GET_NAME) {
+        let len = wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize;
+        let (addr, data) = (args[1] as u32 as u64, t.scratch + channel::DATA_OFFSET);
+        if addr == 0 || !read_proc(t.pid.get(), addr, data, len) {
+            return None;
+        }
+        args[1] = data as i64;
+        if option == PR_GET_NAME {
+            outputs[0] = (addr, 0, len);
+        }
+    }
+    Some(outputs)
+}
+
 /// Copy `epoll_ctl`'s event into scratch, unless the call ignores it.
 fn stage_epoll_ctl(t: &DirectThread, args: &mut [i64; 6]) -> Option<StagedOutputs> {
     let event = args[3] as u32 as u64;
@@ -1895,8 +1967,11 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
         if !stage_path(t, &mut args, 1) {
             return fallback();
         }
-    } else if let SYS_POLL | SYS_PPOLL | SYS_SELECT | SYS_PSELECT6 | SYS_ACCEPT | SYS_ACCEPT4 | SYS_EPOLL_CTL = nr {
+    } else if let SYS_POLL | SYS_PPOLL | SYS_SELECT | SYS_PSELECT6 | SYS_ACCEPT | SYS_ACCEPT4 | SYS_EPOLL_CTL
+    | SYS_PRCTL = nr
+    {
         let staged = match nr {
+            SYS_PRCTL => stage_prctl(t, &mut args),
             SYS_POLL | SYS_PPOLL => stage_poll(t, nr, &mut args),
             SYS_SELECT | SYS_PSELECT6 => stage_select(t, nr, &mut args),
             SYS_EPOLL_CTL => stage_epoll_ctl(t, &mut args),
@@ -1912,6 +1987,8 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
             | SYS_FUTEX | SYS_SCHED_YIELD | SYS_FCNTL | SYS_FLOCK | SYS_NANOSLEEP
             | SYS_CLOCK_NANOSLEEP | SYS_READV | SYS_WRITEV | SYS_SEND | SYS_RECV | SYS_SENDTO | SYS_RECVFROM
             | SYS_SENDMSG | SYS_RECVMSG | SYS_EPOLL_PWAIT | SYS_EPOLL_CREATE | SYS_EPOLL_CREATE1 | SYS_SHUTDOWN
+            | SYS_DUP | SYS_DUP2 | SYS_DUP3 | SYS_SET_TID_ADDRESS | SYS_GETTID | SYS_GETPGID | SYS_GETPGRP
+            | SYS_GETSID | SYS_GETUID | SYS_GETEUID | SYS_GETGID | SYS_GETEGID | SYS_UMASK
     ) {
         // A pointer-bearing syscall libc did not marshal as a record.
         return fallback();
