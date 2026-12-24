@@ -1,0 +1,1 @@
+**Deleting files while listing their directory no longer leaves some behind.** On a saved computer, a program that removed each file as `readdir` returned it skipped as many of the rest as it had removed, so a large directory was only partly emptied. The listing now continues after the last name it returned. Listing on boot images and in `/tmp` was already right.

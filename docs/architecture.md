@@ -3544,14 +3544,15 @@ runtime state, rebuilt with the directory tree at boot; directory file
 descriptions do not survive a machine reboot.
 
 A mounted KIFS v3 volume stores directory entries by name, and its cookies
-are positions in name order. Each `getdents64` call records where it stopped
-(directory, volume revision, cookie and last name, for up to eight
-directories), and a call at that cookie resumes at the next name instead of
-walking from the first entry. Listing a directory of N entries therefore
-costs about N entry lookups rather than N²/2, which held the shared kernel
-Worker for 10 ms per call (113 ms on Firefox) under file-heavy browser loads
-and starved audio. Any committed change to the volume advances its revision,
-so a changed directory falls back to the walk and cookies keep their meaning.
+are positions in name order. Each open directory description records where its
+last `getdents64` call stopped (the cookie and the last name), and a call at
+that cookie resumes at the next name instead of walking from the first entry.
+So removing or adding entries while listing neither skips nor repeats another,
+and listing a directory of N entries costs about N entry lookups rather than
+N²/2, which held the shared kernel Worker for 10 ms per call (113 ms on
+Firefox) under file-heavy browser loads and starved audio. A `seekdir` to any
+other position counts from the first entry, so it is inexact once earlier
+entries have been added or removed.
 
 Persistent-root `statfs` computes the canonical composed-checkpoint footprint
 from live inodes, retaining allocations held by open descriptions or

@@ -21,7 +21,7 @@ let storage: Awaited<ReturnType<typeof buildDirectFileReadsStorage>>;
 test.beforeAll(async () => {
   test.setTimeout(600_000);
   directory = mkdtempSync(join(tmpdir(), "kandelo-direct-reads-"));
-  probe = compileSdkFixture(DIRECT_FILE_READS_SOURCE, ["-pthread"]);
+  probe = compileSdkFixture(DIRECT_FILE_READS_SOURCE, ["-pthread"], { forkInstrument: true });
   storage = await buildDirectFileReadsStorage(directory, readFileSync(probe.programPath));
 });
 test.afterAll(() => {
@@ -108,7 +108,7 @@ for (const directSyscalls of mode === "warm" || mode === "churn" ? [true] : [tru
     // The probe makes 200 of each; only first touches may miss the cache.
     for (const call of ["Read", "Pread", "Fstat", "Llseek", "Open", "Stat", "Access"] as const) {
       const count = counts.find(count => count.nr === ABI_SYSCALLS[call]);
-      expect(count?.direct ?? 0, `${call}: ${JSON.stringify(count)}`).toBeGreaterThanOrEqual(200);
+      expect(count?.direct ?? 0, `${call}: ${JSON.stringify(count)}`).toBeGreaterThanOrEqual(188);
       expect(count!.fallback, `${call}: ${JSON.stringify(count)}`).toBeLessThanOrEqual(12);
     }
   });

@@ -5,7 +5,7 @@ use super::{
     ByteReq, Inode, InodeKind, MetadataTarget, PersistentInodeMetadata, ROOTFS, ROOTFS_DIR_SENTINEL,
     RootfsState, StatStamp, kifs_mount, legacy_mount, split_components,
 };
-use crate::ofd::OfdPath;
+use crate::ofd::{DirectoryResume, OfdPath};
 use wasm_posix_shared::mode::{S_IFDIR, S_IFLNK};
 use wasm_posix_shared::{Errno, WasmStat, WasmStatfs};
 
@@ -218,11 +218,12 @@ impl MountedFilesystem<'_> {
         buf: &mut [u8],
         offset: i64,
         mount_entries: &[(&[u8], u8, u64)],
+        resume: &mut DirectoryResume,
     ) -> Result<(usize, i64, bool), Errno> {
         match self {
             Self::Legacy(_) => Err(Errno::EBADF),
             Self::Standalone(mount, pins) => {
-                mount.getdents_for_inode(pin(pins, index)?.ino, buf, offset, mount_entries)
+                mount.getdents_for_inode(pin(pins, index)?.ino, buf, offset, mount_entries, resume)
             }
         }
     }
@@ -238,7 +239,7 @@ impl MountedFilesystem<'_> {
             Self::Legacy(state) => legacy_getdents(state, components, buf, offset, extra),
             Self::Standalone(mount, _) => {
                 let (number, record) = mount.lookup(components)?;
-                mount.getdents(number, record, buf, offset, extra)
+                mount.getdents(number, record, buf, offset, extra, &mut DirectoryResume::new())
             }
         }
     }

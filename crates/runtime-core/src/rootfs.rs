@@ -6816,9 +6816,16 @@ pub(crate) fn directory_handle_path(handle: i64) -> Result<crate::ofd::OfdPath, 
     ROOTFS.with(|state| state.mounted_filesystem().directory_handle_path(index))
 }
 
-pub(crate) fn getdents_for_handle(handle: i64, buf: &mut [u8], offset: i64, mount_entries: &[(&[u8], u8, u64)]) -> Result<(usize, i64, bool), Errno> {
+/// `getdents64` of an open directory. `resume` belongs to its open description.
+pub(crate) fn getdents_for_handle(
+    handle: i64,
+    buf: &mut [u8],
+    offset: i64,
+    mount_entries: &[(&[u8], u8, u64)],
+    resume: &mut crate::ofd::DirectoryResume,
+) -> Result<(usize, i64, bool), Errno> {
     let index = file_handle_to_inode(handle)?;
-    ROOTFS.with(|state| state.mounted_filesystem().getdents_for_handle(index, buf, offset, mount_entries))
+    ROOTFS.with(|state| state.mounted_filesystem().getdents_for_handle(index, buf, offset, mount_entries, resume))
 }
 
 pub(crate) fn owns_inode_description(handle: i64, directory: bool) -> bool {
@@ -13032,7 +13039,7 @@ mod tests {
     #[test]
     fn kifs_v3_directory_handles_publish_paths_with_rename_and_reclaim_on_close() {
         use crate::kifs_v3::{KifsNamespace, DEFAULT_VOLUME_BLOCKS};
-        use crate::ofd::OfdPath;
+        use crate::ofd::{DirectoryResume, OfdPath};
         let _guard = TestGuard::acquire();
         let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
         KifsNamespace::format(storage.clone(), DEFAULT_VOLUME_BLOCKS, [6; 32], kifs_mount::now_timestamp()).unwrap();
@@ -13044,7 +13051,7 @@ mod tests {
         let handle = open_directory_handle(&OfdPath::copy_from(b"/outer/held").unwrap()).unwrap();
         let id = fstat(handle).unwrap().st_ino;
         let mut dirents = [0; 128];
-        let (written, _, _) = getdents_for_handle(handle, &mut dirents, 0, &[(b"mounted", 4, 91)]).unwrap();
+        let (written, _, _) = getdents_for_handle(handle, &mut dirents, 0, &[(b"mounted", 4, 91)], &mut DirectoryResume::new()).unwrap();
         assert!(dirents[..written].windows(8).any(|name| name == b"mounted\0"));
         {
             let _limit = crate::io_buffer::test_budget(crate::io_buffer::IO_MEMORY.usage().0);
@@ -13058,7 +13065,7 @@ mod tests {
         rmdir(b"/moved/held").unwrap();
         assert!(matches!(directory_handle_path(handle), Err(Errno::ENOENT)));
         assert_eq!(fstat(handle).unwrap().st_nlink, 0);
-        assert_eq!(getdents_for_handle(handle, &mut [0; 64], 0, &[]), Ok((0, 0, true)));
+        assert_eq!(getdents_for_handle(handle, &mut [0; 64], 0, &[], &mut DirectoryResume::new()), Ok((0, 0, true)));
         assert!(release_handle(handle));
         rmdir(b"/moved").unwrap();
         ROOTFS.with(|state| {
@@ -15467,16 +15474,21 @@ mod tests {
         );
     }
 
-    /// Page a mounted KIFS directory of `entries` files through `getdents64`
-    /// with a small buffer. Returns every name and the entry lookups it took.
-    fn page_kifs_directory(path: &[u8], buffer: usize) -> (Vec<Vec<u8>>, usize) {
+    /// List a mounted KIFS directory through one open description with a
+    /// small buffer, calling `listed` with each name between calls. Returns
+    /// every name and the entry lookups it took.
+    fn page_kifs_directory(path: &[u8], buffer: usize, listed: impl Fn(&[u8])) -> (Vec<Vec<u8>>, usize) {
         use core::sync::atomic::Ordering;
         let before = crate::kifs_v3::NEXT_DIRENT_CALLS.load(Ordering::Relaxed);
         let mut buf = alloc::vec![0u8; buffer];
         let mut cookie = 0;
         let mut names = Vec::new();
+        let handle = open_directory_handle(&crate::ofd::OfdPath::copy_from(path).unwrap()).unwrap();
+        let mut resume = crate::ofd::DirectoryResume::new();
         loop {
-            let (written, next, exhausted) = getdents64(path, &mut buf, cookie, &[]).unwrap();
+            let (written, next, exhausted) =
+                getdents_for_handle(handle, &mut buf, cookie, &[], &mut resume).unwrap();
+            let seen = names.len();
             let mut position = 0;
             while position < written {
                 let record = &buf[position..written];
@@ -15487,8 +15499,10 @@ mod tests {
                 position += size;
             }
             cookie = next;
+            names[seen..].iter().for_each(|name| listed(name));
             if exhausted { break; }
         }
+        release_handle(handle);
         let lookups = crate::kifs_v3::NEXT_DIRENT_CALLS.load(Ordering::Relaxed) - before;
         (names, lookups)
     }
@@ -15509,7 +15523,7 @@ mod tests {
         mount_kifs_v3(Box::new(storage), identity).unwrap();
 
         // Two or three entries per call: hundreds of calls over one directory.
-        let (names, lookups) = page_kifs_directory(b"/wide", 80);
+        let (names, lookups) = page_kifs_directory(b"/wide", 80, |_| {});
         assert_eq!(names.len(), entries as usize + 2);
         assert_eq!(names[0], b".");
         assert_eq!(names[1], b"..");
@@ -15528,13 +15542,16 @@ mod tests {
         assert_eq!(&buf[19..19 + 9], b"file-0498");
         assert!(size <= written);
 
-        // A changed namespace does not resume a stale cursor: a listing
-        // after a removal is complete and in order.
-        let (_, _, _) = getdents64(b"/wide", &mut buf, 0, &[]).unwrap();
-        unlink(b"/wide/file-0000").unwrap();
-        let (names, _) = page_kifs_directory(b"/wide", 80);
-        assert_eq!(names.len(), entries as usize + 1);
-        assert_eq!(names[2], b"file-0001");
+        // Removing the files as they are listed skips none, whatever else
+        // lists the directory meanwhile.
+        let (names, _) = page_kifs_directory(b"/wide", 80, |name| {
+            if name.starts_with(b".") { return; }
+            unlink(&[b"/wide/", name].concat()).unwrap();
+            page_kifs_directory(b"/wide", 4096, |_| {});
+        });
+        assert_eq!(names.len(), entries as usize + 2);
+        let (names, _) = page_kifs_directory(b"/wide", 80, |_| {});
+        assert_eq!(names.len(), 2);
     }
 
     #[test]

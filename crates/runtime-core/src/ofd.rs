@@ -933,6 +933,41 @@ struct SharedOfdStateInner {
     vfs_watch: Cell<Option<OfdId>>,
     // Forked descriptions and queued SCM_RIGHTS entries share this inode pin.
     directory_inode: Cell<Option<i64>>,
+    directory_resume: Cell<Option<IoBox<DirectoryResume>>>,
+}
+
+/// Where the last `getdents64` of an open description stopped, for a
+/// directory whose filesystem keeps entries by name: at `cookie`, after
+/// `name`.
+///
+/// WHY: there a cookie counts entries, so removing one that was listed
+/// already moves the rest to lower cookies. Resuming by count would skip as
+/// many entries as were removed, and a program that deletes a directory's
+/// files as it lists them would leave some behind. It would also walk to the
+/// cookie from the first entry on every call.
+pub struct DirectoryResume {
+    cookie: i64,
+    length: usize,
+    name: [u8; 255],
+}
+
+impl DirectoryResume {
+    pub(crate) const fn new() -> Self {
+        Self { cookie: -1, length: 0, name: [0; 255] }
+    }
+
+    /// The name to list from at `cookie`, if this is where the last call
+    /// stopped.
+    pub(crate) fn after(&self, cookie: i64) -> Option<&[u8]> {
+        (self.cookie == cookie).then(|| &self.name[..self.length])
+    }
+
+    /// Record that `cookie` follows `name`, of at most 255 bytes.
+    pub(crate) fn set(&mut self, cookie: i64, name: &[u8]) {
+        self.name[..name.len()].copy_from_slice(name);
+        self.length = name.len();
+        self.cookie = cookie;
+    }
 }
 
 impl Drop for SharedOfdStateInner {
@@ -972,7 +1007,23 @@ impl SharedOfdState {
             epoll_identity: Cell::new(None),
             vfs_watch: Cell::new(None),
             directory_inode: Cell::new(None),
+            directory_resume: Cell::new(None),
         })?))
+    }
+
+    /// Run `list` with where the last `getdents64` of this description
+    /// stopped.
+    pub(crate) fn with_directory_resume<R>(
+        &self,
+        list: impl FnOnce(&mut DirectoryResume) -> Result<R, Errno>,
+    ) -> Result<R, Errno> {
+        let mut resume = match self.0.directory_resume.take() {
+            Some(resume) => resume,
+            None => IoBox::try_new(DirectoryResume::new())?,
+        };
+        let result = list(&mut resume);
+        self.0.directory_resume.set(Some(resume));
+        result
     }
 
     fn status_flags(&self) -> u32 {
@@ -1202,6 +1253,8 @@ impl OpenFileDesc {
         } else if self.host_handle == crate::procfs::PROCFS_DIR_HANDLE
             || self.host_handle == crate::devfs::DEVFS_DIR_HANDLE
             || self.host_handle == crate::sysfs::SYSFS_DIR_HANDLE
+            || self.host_handle == crate::tmpfs::TMPFS_DIR_SENTINEL
+            || self.host_handle == crate::rootfs::ROOTFS_DIR_SENTINEL
         {
             self.host_handle
         } else {
@@ -2222,6 +2275,8 @@ mod tests {
             crate::devfs::DEVFS_DIR_HANDLE,
             crate::procfs::PROCFS_DIR_HANDLE,
             crate::sysfs::SYSFS_DIR_HANDLE,
+            crate::tmpfs::TMPFS_DIR_SENTINEL,
+            crate::rootfs::ROOTFS_DIR_SENTINEL,
         ] {
             let mut source = OfdTable::new();
             let source_idx = source.create(

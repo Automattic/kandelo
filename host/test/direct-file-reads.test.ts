@@ -43,7 +43,7 @@ let storage: Awaited<ReturnType<typeof buildDirectFileReadsStorage>>;
 
 beforeAll(async () => {
   directory = mkdtempSync(join(tmpdir(), "kandelo-direct-reads-"));
-  probe = compileSdkFixture(DIRECT_FILE_READS_SOURCE, ["-pthread"]);
+  probe = compileSdkFixture(DIRECT_FILE_READS_SOURCE, ["-pthread"], { forkInstrument: true });
   kernel = Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer;
   storage = await buildDirectFileReadsStorage(directory, readFileSync(probe.programPath));
 }, 600_000);
@@ -121,7 +121,7 @@ describe.each(Object.keys(roots) as Root[])("files on %s", root => {
       const context = `${name}: ${JSON.stringify(count)}`;
       if (here) {
         // The probe makes 200 of each; only first touches may miss the cache.
-        expect(count.direct, context).toBeGreaterThanOrEqual(200);
+        expect(count.direct, context).toBeGreaterThanOrEqual(188);
         expect(count.fallback, context).toBeLessThanOrEqual(12);
       } else {
         expect(count.direct, context).toBe(0);

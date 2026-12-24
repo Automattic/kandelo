@@ -15,6 +15,10 @@ export function fillDirectFileReadsImage(image: KandeloImageFs, program: Uint8Ar
   image.writeFile("/bin/probe", program, 0o755);
   image.writeFile("/data/big", pattern(5 * 1024 * 1024 + 123), 0o644);
   image.writeFile("/data/changed", pattern(70_000), 0o644);
+  image.mkdir("/data/many", 0o755);
+  for (let n = 0; n < 300; n++) image.writeFile(`/data/many/file-${n}`, new Uint8Array(), 0o644);
+  image.mkdir("/data/many/sub", 0o755);
+  image.symlink("sub", "/data/many/link");
 }
 
 export const LAZY_FILE = {

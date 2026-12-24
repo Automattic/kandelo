@@ -274,9 +274,12 @@ rather than stable directory identities: rename/unlink followed by recreation
 can therefore make `getcwd()`, `fchdir()`, or a dirfd-relative operation refer
 to a different directory than the original OFD.
 
-Rootfs and tmpfs directory cookies remain stable while returned entries
-are removed or renamed. `getdents64` therefore continues to return every
-unchanged survivor, including across libc's buffered `readdir` calls.
+Removing or renaming returned entries of a rootfs or tmpfs directory does not
+disturb a listing: `getdents64` continues to return every unchanged survivor,
+including across libc's buffered `readdir` calls. Cookies stay stable too,
+except on a KIFS volume, where one counts entries in name order: a `seekdir`
+back to a `telldir` position there is inexact once earlier entries have been
+added or removed.
 Synthetic root mount names occupy fixed prefix slots. Directory ordering
 is unspecified; cookies must be passed back unchanged rather than treated
 as dense list indexes.
