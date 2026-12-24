@@ -16,7 +16,7 @@ test("worker inspection reports native guest writes, mount-crossing links and la
   const modulePath = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
   const result = await page.evaluate(async ({ moduleUrl, kernelUrl, imageUrl, command }) => {
     const { BrowserKernel } = await import(moduleUrl);
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     try {
       await kernel.initFromImage({
         kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
@@ -62,7 +62,7 @@ test("worker inspection lists live procfs descriptors and devfs through guest cl
   const result = await page.evaluate(async ({ moduleUrl, helperUrl, kernelUrl, imageUrl }) => {
     const { BrowserKernel } = await import(moduleUrl);
     const { virtualInspection } = await import(helperUrl);
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     try {
       await kernel.initFromImage({ kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(), vfsImage: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()) });
       return await virtualInspection(kernel, (pid, listener) => kernel.onPtyOutput(pid, listener));

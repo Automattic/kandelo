@@ -41,7 +41,7 @@ for (const directSyscalls of [true, false]) {
     const result = await page.evaluate(async ({ url, directSyscalls }) => {
       const { BrowserKernel } = await import(/* @vite-ignore */ url);
       const output = { stdout: "", stderr: "" };
-      const kernel = new BrowserKernel({ kernelOwnedFs: true, directSyscalls,
+      const kernel = new BrowserKernel({ directSyscalls,
         onStdout: (data: Uint8Array) => { output.stdout += new TextDecoder().decode(data); },
         onStderr: (data: Uint8Array) => { output.stderr += new TextDecoder().decode(data); },
       });

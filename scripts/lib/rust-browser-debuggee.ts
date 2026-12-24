@@ -11,8 +11,7 @@ export async function runRustBrowserDebuggee(options: {
       const text = bytes ? decoders[stream].decode(bytes,{stream:true}) : decoders[stream].decode();
       outputDone = outputDone.then(() => (globalThis as any).__rustDebugOutput(stream,text));
     };
-    const host = new BrowserKernel({ kernelOwnedFs:true,
-      onStdout:(data: Uint8Array) => output('stdout',data), onStderr:(data: Uint8Array) => output('stderr',data) });
+    const host = new BrowserKernel({ onStdout:(data: Uint8Array) => output('stdout',data), onStderr:(data: Uint8Array) => output('stderr',data) });
     const state: {host:BrowserKernel;directory?:string} = {host};
     active = state;
     const kernelWasm = options.kernel ? await (await fetch(options.origin+'/kernel.wasm')).arrayBuffer() : undefined;

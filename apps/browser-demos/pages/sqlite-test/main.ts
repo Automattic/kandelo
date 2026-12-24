@@ -175,7 +175,7 @@ async function init() {
       if (line) console.info(`[sqlite-progress] ${line}`);
     };
     // Assemble the test image in a transient build FS, then hand ownership to
-    // the kernel worker (kernelOwnedFs) so the main thread holds no VFS
+    // the kernel worker so the main thread holds no VFS
     // SharedArrayBuffer across the per-test loop (Safari OOM fix).
     const buildFs = await createFs(options.fileBacked ? SQLITE_FILE_IMAGE_CAPACITY : SQLITE_MEMORY_IMAGE_CAPACITY);
     if (argv[1] === "kandelo-testrunner.tcl") {
@@ -183,7 +183,6 @@ async function init() {
     }
     const vfsImage = await finalizeKernelOwnedImage(buildFs);
     const kernel = new BrowserKernel({
-      kernelOwnedFs: true,
       maxWorkers: 4,
       enableSyscallLog: import.meta.env.VITE_SQLITE_BROWSER_SYSCALL_LOG === "1",
       syscallLogPtrWidth: sqliteSyscallLogPtrWidth(),

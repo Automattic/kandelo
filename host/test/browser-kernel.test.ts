@@ -121,8 +121,7 @@ function stubPersistenceWebLocks(): Set<string> {
 }
 
 // SharedArrayBuffer + WebAssembly.Memory aren't available in some Node
-// configurations. We use the real ones (Node supports them) but stub the
-// kernelOwnedFs path so the constructor doesn't try to format a SAB.
+// configurations. We use the real ones (Node supports them).
 async function loadBrowserKernel() {
   // Dynamic import after globals are stubbed.
   const mod = await import("../src/browser-kernel-host");
@@ -223,7 +222,7 @@ describe("BrowserKernel", () => {
   it("forwards exact generation observations without manufacturing a Worker", async () => {
     const BrowserKernel = await loadBrowserKernel();
     const callback = vi.fn((_event: import("../src/process-generation-observation").ProcessGenerationEvent) => { throw Error("observer"); });
-    const kernel = new BrowserKernel({ kernelOwnedFs: true, onProcessGenerationEvent: callback });
+    const kernel = new BrowserKernel({ onProcessGenerationEvent: callback });
     const event = { kind: "admitted" as const, pid: 41, executionId: 9 };
     const testable = kernel as unknown as { handleWorkerMessage(message: unknown, observationRealm?: number): void };
     expect(() => testable.handleWorkerMessage({ type: "process_generation_event", event }, 7)).not.toThrow();
@@ -235,7 +234,7 @@ describe("BrowserKernel", () => {
 
   it.each([false, true])("selects process generation observation at normal init (%s)", async enabled => {
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true,
+    const kernel = new BrowserKernel({
       onProcessGenerationEvent: enabled ? () => {} : undefined });
     const init = kernel.initFromImage({ kernelWasm: new Uint8Array([1, 2, 3]).buffer,
       vfsImage: new Uint8Array([4, 5, 6]) });
@@ -250,13 +249,13 @@ describe("BrowserKernel", () => {
     const BrowserKernel = await loadBrowserKernel();
     // The constructor allocates only the small shm SAB — no VFS SAB and no
     // worker until boot()/initFromImage().
-    new BrowserKernel({ kernelOwnedFs: true });
+    new BrowserKernel();
     expect(MockWorker.instances).toHaveLength(0);
   });
 
   it("does not load or fetch default artifacts when both byte arrays are explicit", async () => {
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     const kernelWasm = new Uint8Array([1, 2, 3]).buffer;
     const vfsImage = new Uint8Array([4, 5, 6]);
     const initPromise = kernel.initFromImage({ kernelWasm, vfsImage });
@@ -277,7 +276,7 @@ describe("BrowserKernel", () => {
 
   it("routes scalar snapshot progress only to its live export request", async () => {
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     const init = kernel.initFromImage({ kernelWasm: new ArrayBuffer(1), vfsImage: Uint8Array.of(1) });
     await new Promise(resolve => setTimeout(resolve, 0));
     const worker = MockWorker.instances[0]!;
@@ -316,7 +315,7 @@ describe("BrowserKernel", () => {
       };
     }));
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     const vfsImage = new Uint8Array([10, 11]);
     const initPromise = kernel.initFromImage({ vfsImage });
 
@@ -341,7 +340,7 @@ describe("BrowserKernel", () => {
       };
     }));
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     const kernelWasm = new Uint8Array([15, 16]).buffer;
     const initPromise = kernel.initFromImage({
       kernelWasm,
@@ -367,7 +366,7 @@ describe("BrowserKernel", () => {
 
   it("snapshots and transfers an exhaustive lazy-asset binding to the worker", async () => {
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     const source = new Uint8Array([1, 2, 3, 4]);
     const url = "https://github.com/example/project/releases/download/v1/a.tar.gz";
     const initPromise = kernel.initFromImage({
@@ -398,7 +397,7 @@ describe("BrowserKernel", () => {
   it("preserves caller bytes through initFromImage copy semantics", async () => {
     MockWorker.detachTransfers = true;
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     const sourceBuffer = new ArrayBuffer(4);
     new Uint8Array(sourceBuffer).set([1, 2, 3, 4]);
     const source = new Uint8Array(sourceBuffer);
@@ -424,7 +423,7 @@ describe("BrowserKernel", () => {
   it("detaches exactly the caller-owned VFS buffer through initFromOwnedImage", async () => {
     MockWorker.detachTransfers = true;
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     const owned = new ArrayBuffer(4);
     new Uint8Array(owned).set([4, 3, 2, 1]);
     const initPromise = kernel.initFromOwnedImage({
@@ -447,7 +446,7 @@ describe("BrowserKernel", () => {
   it("boots and spawns from a caller-owned VFS image", async () => {
     MockWorker.detachTransfers = true;
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     const owned = new ArrayBuffer(3);
     new Uint8Array(owned).set([7, 8, 9]);
     const bootPromise = kernel.bootFromOwnedImage({
@@ -475,7 +474,7 @@ describe("BrowserKernel", () => {
 
   it("keeps an explicitly empty lazy transport closed in the worker", async () => {
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     const initPromise = kernel.initFromImage({
       kernelWasm: new ArrayBuffer(8),
       vfsImage: new Uint8Array(0),
@@ -502,7 +501,6 @@ describe("BrowserKernel", () => {
       allowAnonymousGetHeaderOmission: true,
     };
     const kernel = new BrowserKernel({
-      kernelOwnedFs: true,
       corsProxy,
     });
     corsProxy.url = "https://mutated.example/?url=";
@@ -539,7 +537,6 @@ describe("BrowserKernel", () => {
     const BrowserKernel = await loadBrowserKernel();
 
     expect(() => new BrowserKernel({
-      kernelOwnedFs: true,
       corsProxy: {
         url: "file:///tmp/not-a-proxy",
         allowedRequestHeaderNames: ["accept"],
@@ -552,7 +549,7 @@ describe("BrowserKernel", () => {
 
   it("boot() spawns a worker, sends init, and resolves on `ready`", async () => {
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
 
     const bootPromise = kernel.boot({
       kernelWasm: new ArrayBuffer(8),
@@ -595,7 +592,7 @@ describe("BrowserKernel", () => {
 
   it("preserves a short spawnFromVfs exit that precedes the spawn response continuation", async () => {
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     const initPromise = kernel.initFromImage({
       kernelWasm: new ArrayBuffer(8),
       vfsImage: new Uint8Array(0),
@@ -627,7 +624,7 @@ describe("BrowserKernel", () => {
 
   it("uses the worker pid when fork has reserved the preceding pid", async () => {
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     const bootPromise = kernel.boot({
       kernelWasm: new ArrayBuffer(8),
       vfsImage: new Uint8Array(0),
@@ -676,7 +673,6 @@ describe("BrowserKernel", () => {
     const onHostDiagnostic = vi.fn();
     const onStderr = vi.fn();
     const kernel = new BrowserKernel({
-      kernelOwnedFs: true,
       onHostDiagnostic,
       onStderr,
     });
@@ -721,7 +717,6 @@ describe("BrowserKernel", () => {
     const onProcessStdout = vi.fn();
     const onProcessStderr = vi.fn();
     const kernel = new BrowserKernel({
-      kernelOwnedFs: true,
       onProcessStdout,
       onProcessStderr,
     });
@@ -744,7 +739,6 @@ describe("BrowserKernel", () => {
     const onStderr = vi.fn();
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
     const kernel = new BrowserKernel({
-      kernelOwnedFs: true,
       onHostDiagnostic,
       onStderr,
     });
@@ -789,7 +783,7 @@ describe("BrowserKernel", () => {
 
   it("fails pending and future work when the kernel worker reports a fatal instance", async () => {
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     const initPromise = kernel.initFromImage({
       kernelWasm: new ArrayBuffer(8),
       vfsImage: new Uint8Array(0),
@@ -835,7 +829,7 @@ describe("BrowserKernel", () => {
 
   it("rejects initialization when the kernel becomes fatal before ready", async () => {
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     const initPromise = kernel.initFromImage({
       kernelWasm: new ArrayBuffer(8),
       vfsImage: new Uint8Array(0),
@@ -863,7 +857,6 @@ describe("BrowserKernel", () => {
       exitStatus?: number;
     }> = [];
     const kernel = new BrowserKernel({
-      kernelOwnedFs: true,
       onProcessEvent: (event) => processEvents.push(event),
     });
 
@@ -892,7 +885,7 @@ describe("BrowserKernel", () => {
 
   it("readFileFromVfs round-trips a path to the worker and back", async () => {
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     void kernel.boot({ kernelWasm: new ArrayBuffer(8), vfsImage: new Uint8Array(0), argv: ["/init"] });
     await new Promise((r) => setTimeout(r, 0));
     const w = MockWorker.instances[0]!;
@@ -911,7 +904,7 @@ describe("BrowserKernel", () => {
 
   it("readDirFromVfs round-trips a path to the worker and back", async () => {
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     void kernel.boot({ kernelWasm: new ArrayBuffer(8), vfsImage: new Uint8Array(0), argv: ["/init"] });
     await new Promise((r) => setTimeout(r, 0));
     const w = MockWorker.instances[0]!;
@@ -932,7 +925,7 @@ describe("BrowserKernel", () => {
 
   it("subscribeVfsChanges watches a prefix in the worker and fans out matching events", async () => {
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     void kernel.boot({ kernelWasm: new ArrayBuffer(8), vfsImage: new Uint8Array(0), argv: ["/init"] });
     await new Promise((r) => setTimeout(r, 0));
     const w = MockWorker.instances[0]!;
@@ -962,7 +955,7 @@ describe("BrowserKernel", () => {
 
   it("signalProcess round-trips through the browser kernel worker", async () => {
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     const initPromise = kernel.initFromImage({
       kernelWasm: new ArrayBuffer(8),
       vfsImage: new Uint8Array(0),
@@ -986,7 +979,7 @@ describe("BrowserKernel", () => {
 
   it("mutates files through the VFS-owning worker with lossless snapshots", async () => {
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     const initPromise = kernel.initFromImage({
       kernelWasm: new ArrayBuffer(8),
       vfsImage: new Uint8Array(0),
@@ -1042,7 +1035,7 @@ describe("BrowserKernel", () => {
 
   it("rejects rootfs export before the kernel worker is initialized", async () => {
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
 
     await expect(kernel.exportRootfsImage()).rejects.toThrow(
       "rootfs export requires an initialized kernel",
@@ -1053,7 +1046,7 @@ describe("BrowserKernel", () => {
 
   it("returns the exact rootfs bytes supplied by the worker", async () => {
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     const initPromise = kernel.initFromImage({
       kernelWasm: new ArrayBuffer(8),
       vfsImage: new Uint8Array(0),
@@ -1081,7 +1074,7 @@ describe("BrowserKernel", () => {
 
   it("fails closed for malformed and rejected rootfs export responses", async () => {
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     const initPromise = kernel.initFromImage({
       kernelWasm: new ArrayBuffer(8),
       vfsImage: new Uint8Array(0),
@@ -1119,7 +1112,7 @@ describe("BrowserKernel", () => {
 
   it("keeps concurrent rootfs export responses paired to their requests", async () => {
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     const initPromise = kernel.initFromImage({
       kernelWasm: new ArrayBuffer(8),
       vfsImage: new Uint8Array(0),
@@ -1157,7 +1150,7 @@ describe("BrowserKernel", () => {
 
   it("reads and validates kernel allocator page telemetry", async () => {
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     const initPromise = kernel.initFromImage({
       kernelWasm: new ArrayBuffer(8),
       vfsImage: new Uint8Array(0),
@@ -1192,7 +1185,7 @@ describe("BrowserKernel", () => {
   describe("fetchInKernel", () => {
     async function bootedKernel() {
       const BrowserKernel = await loadBrowserKernel();
-      const kernel = new BrowserKernel({ kernelOwnedFs: true });
+      const kernel = new BrowserKernel();
       const bootPromise = kernel.boot({
         kernelWasm: new ArrayBuffer(8),
         vfsImage: new Uint8Array(0),
@@ -1326,7 +1319,7 @@ describe("BrowserKernel", () => {
 
   it("rejects outstanding browser filesystem and HTTP requests after realm shutdown", async () => {
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     const initialized = kernel.initFromImage({ kernelWasm: new ArrayBuffer(8), vfsImage: new Uint8Array(0) });
     await vi.waitFor(() => expect(MockWorker.instances).toHaveLength(1));
     const worker = MockWorker.instances[0]!;
@@ -1372,7 +1365,7 @@ describe("BrowserKernel", () => {
 
   it("destroy() terminates the worker after graceful generation detach", async () => {
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     const bootPromise = kernel.boot({
       kernelWasm: new ArrayBuffer(8),
       vfsImage: new Uint8Array(0),
@@ -1407,7 +1400,6 @@ describe("BrowserKernel", () => {
     const diagnostics: string[] = [];
     const BrowserKernel = await loadBrowserKernel();
     const kernel = new BrowserKernel({
-      kernelOwnedFs: true,
       onHostDiagnostic: (diagnostic) => diagnostics.push(diagnostic.message),
     });
     const initPromise = kernel.initFromImage({
@@ -1469,7 +1461,7 @@ describe("BrowserKernel", () => {
 
   it("fails closed when PTY output floods the pre-listener race window", async () => {
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     const testable = kernel as unknown as {
       handleWorkerMessage(message: unknown): void;
       pendingPtyOutput: Map<number, unknown>;
@@ -1510,7 +1502,7 @@ describe("BrowserKernel", () => {
     vi.useFakeTimers();
     try {
       const BrowserKernel = await loadBrowserKernel();
-      const kernel = new BrowserKernel({ kernelOwnedFs: true });
+      const kernel = new BrowserKernel();
       const testable = kernel as unknown as {
         workerStarted: boolean;
         initialized: boolean;
@@ -1542,7 +1534,6 @@ describe("BrowserKernel", () => {
       const diagnostics: string[] = [];
       const BrowserKernel = await loadBrowserKernel();
       const kernel = new BrowserKernel({
-        kernelOwnedFs: true,
         onHostDiagnostic: diagnostic => diagnostics.push(diagnostic.message),
       });
       const testable = kernel as unknown as {
@@ -1577,7 +1568,6 @@ describe("BrowserKernel", () => {
       const diagnostics: string[] = [];
       const BrowserKernel = await loadBrowserKernel();
       const kernel = new BrowserKernel({
-        kernelOwnedFs: true,
         onHostDiagnostic: (diagnostic) => diagnostics.push(diagnostic.message),
       });
       const testable = kernel as unknown as {
@@ -1612,7 +1602,6 @@ describe("BrowserKernel", () => {
     const diagnostics: string[] = [];
     const BrowserKernel = await loadBrowserKernel();
     const kernel = new BrowserKernel({
-      kernelOwnedFs: true,
       onHostDiagnostic: (diagnostic) => diagnostics.push(diagnostic.message),
     });
     const testable = kernel as unknown as {
@@ -1646,7 +1635,7 @@ describe("BrowserKernel", () => {
 
   it("requires a computer identity for browser rootfs persistence", async () => {
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     await expect(kernel.initFromOpfsImage({
       kernelWasm: new ArrayBuffer(8),
       vfsImageFile: {} as FileSystemFileHandle,
@@ -1664,7 +1653,7 @@ describe("BrowserKernel", () => {
       experimentalFixedPersistenceName: "journal-lease-probe",
       persistentComputerName: "journal-lease-probe",
     };
-    const first = new BrowserKernel({ kernelOwnedFs: true });
+    const first = new BrowserKernel();
     const initialBoot = first.initFromOpfsImage(options);
     await expect(first.initFromOpfsImage({
       ...options,
@@ -1676,7 +1665,7 @@ describe("BrowserKernel", () => {
     await initialBoot;
     await expect(first.initFromOpfsImage(options)).rejects.toThrow("already running");
 
-    const competing = new BrowserKernel({ kernelOwnedFs: true });
+    const competing = new BrowserKernel();
     const competingOptions = { ...options, persistentComputerName: "other-journal-lease-computer" };
     await expect(competing.initFromOpfsImage(competingOptions)).rejects.toThrow("journal is already open");
     expect(MockWorker.instances).toHaveLength(1);
@@ -1708,7 +1697,7 @@ describe("BrowserKernel", () => {
     await competing.destroy();
     expect(held.size).toBe(0);
 
-    const failed = new BrowserKernel({ kernelOwnedFs: true });
+    const failed = new BrowserKernel();
     const failedBoot = failed.initFromOpfsImage(options);
     const failedBootRejection = expect(failedBoot).rejects.toThrow("injected initialization failure");
     await vi.waitFor(() => expect(MockWorker.instances).toHaveLength(3));
@@ -1727,7 +1716,7 @@ describe("BrowserKernel", () => {
       const held = stubPersistenceWebLocks();
       const BrowserKernel = await loadBrowserKernel();
       const name = `failed-init-${mode}-${outcome}`;
-      const kernel = new BrowserKernel({ kernelOwnedFs: true });
+      const kernel = new BrowserKernel();
       const initialization = kernel.initFromOpfsImage({
         kernelWasm: new ArrayBuffer(8), vfsImageFile: {} as FileSystemFileHandle,
         persistentComputerName: name,
@@ -1753,7 +1742,7 @@ describe("BrowserKernel", () => {
         kernelWasm: new ArrayBuffer(8), vfsImageFile: {} as FileSystemFileHandle,
         persistentComputerName: name, experimentalFixedPersistenceName: name,
       })).rejects.toThrow("already running");
-      const competing = new BrowserKernel({ kernelOwnedFs: true });
+      const competing = new BrowserKernel();
       await expect(competing.initFromOpfsImage({
         kernelWasm: new ArrayBuffer(8), vfsImageFile: {} as FileSystemFileHandle,
         persistentComputerName: `${name}-other`, experimentalFixedPersistenceName: name,
@@ -1764,7 +1753,7 @@ describe("BrowserKernel", () => {
   it.each(["fixed", "resizable"] as const)("releases %s failed-init ownership only after acknowledged storage closure", async (mode) => {
     const held = stubPersistenceWebLocks();
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     const name = `acknowledged-init-${mode}`;
     const options = {
       kernelWasm: new ArrayBuffer(8), vfsImageFile: {} as FileSystemFileHandle,
@@ -1804,7 +1793,7 @@ describe("BrowserKernel", () => {
   it.each(["fixed", "resizable"] as const)("retains %s failed-init ownership after a malformed close acknowledgement", async (mode) => {
     const held = stubPersistenceWebLocks();
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     const name = `malformed-init-${mode}`;
     const initialization = kernel.initFromOpfsImage({
       kernelWasm: new ArrayBuffer(8), vfsImageFile: {} as FileSystemFileHandle,
@@ -1827,7 +1816,7 @@ describe("BrowserKernel", () => {
     try {
       const held = stubPersistenceWebLocks();
       const BrowserKernel = await loadBrowserKernel();
-      const kernel = new BrowserKernel({ kernelOwnedFs: true });
+      const kernel = new BrowserKernel();
       const name = `timed-out-init-${mode}`;
       const initialization = kernel.initFromOpfsImage({
         kernelWasm: new ArrayBuffer(8), vfsImageFile: {} as FileSystemFileHandle,
@@ -1859,7 +1848,7 @@ describe("BrowserKernel", () => {
       experimentalFixedPersistenceName: "timed-out-journal",
       persistentComputerName: "timed-out-journal",
     };
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     const initialization = kernel.initFromOpfsImage(options);
     await vi.waitFor(() => expect(MockWorker.instances).toHaveLength(1));
     const worker = MockWorker.instances[0]!;
@@ -1884,7 +1873,7 @@ describe("BrowserKernel", () => {
       await Promise.resolve();
       expect(kernel.hasUnconfirmedKernelQuiescence()).toBe(true);
       await expect(kernel.initFromOpfsImage(options)).rejects.toThrow("already running");
-      const competing = new BrowserKernel({ kernelOwnedFs: true });
+      const competing = new BrowserKernel();
       await expect(competing.initFromOpfsImage({ ...options, persistentComputerName: "other-timed-out-computer" })).rejects.toThrow("journal is already open");
     } finally {
       vi.useRealTimers();
@@ -1894,7 +1883,7 @@ describe("BrowserKernel", () => {
   it("keeps persistent browser ownership until delayed storage shutdown is acknowledged", async () => {
     const held = stubPersistenceWebLocks();
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     const initialization = kernel.initFromOpfsImage({
       kernelWasm: new ArrayBuffer(8), vfsImageFile: {} as FileSystemFileHandle,
       experimentalResizablePersistenceName: "delayed-storage", persistentComputerName: "delayed-storage",
@@ -1932,14 +1921,14 @@ describe("BrowserKernel", () => {
       persistentComputerName: "shared-computer",
       persistenceComputerLease: lease,
     };
-    const first = new BrowserKernel({ kernelOwnedFs: true });
+    const first = new BrowserKernel();
     const initialization = first.initFromOpfsImage(options);
     await vi.waitFor(() => expect(MockWorker.instances).toHaveLength(1));
     MockWorker.instances[0]!.simulateMessage({ type: "ready" });
     await initialization;
     await expect(lease()).rejects.toThrow("still owned by a kernel");
 
-    const competing = new BrowserKernel({ kernelOwnedFs: true });
+    const competing = new BrowserKernel();
     const otherJournal = { ...options, experimentalFixedPersistenceName: "second-computer-journal", persistenceComputerLease: undefined };
     await expect(competing.initFromOpfsImage(otherJournal)).rejects.toThrow("computer is already running");
     expect(MockWorker.instances).toHaveLength(1);
@@ -1977,7 +1966,7 @@ describe("BrowserKernel", () => {
   it("releases a journal lease after an acknowledged storage close with other teardown errors", async () => {
     const held = stubPersistenceWebLocks();
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     const initialization = kernel.initFromOpfsImage({
       kernelWasm: new ArrayBuffer(8),
       vfsImageFile: {} as FileSystemFileHandle,
@@ -2000,7 +1989,7 @@ describe("BrowserKernel", () => {
 
   it("drops framebuffer pixel mirrors on clean and trap exits", async () => {
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     const dispatch = (
       kernel as unknown as {
         handleWorkerMessage(message: unknown): void;
@@ -2032,7 +2021,7 @@ describe("BrowserKernel", () => {
 
   it("keeps an exec successor when stale framebuffer messages arrive", async () => {
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     const worker = new MockWorker("mock://kernel");
     (
       kernel as unknown as { kernelWorkerHandle: MockWorker }
@@ -2124,7 +2113,7 @@ describe("BrowserKernel", () => {
 
   it("allows an ordinary same-generation framebuffer reopen after unbind", async () => {
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     const dispatch = (
       kernel as unknown as {
         handleWorkerMessage(message: unknown): void;
@@ -2155,7 +2144,7 @@ describe("BrowserKernel", () => {
   it("does not attach unused PCM memory when user activation primes the audio clock", async () => {
     const audio = browserAudioGlobals();
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     const initialized = kernel.initFromImage({ kernelWasm: new ArrayBuffer(8), vfsImage: new Uint8Array(0) });
     await vi.waitFor(() => expect(MockWorker.instances).toHaveLength(1));
     const worker = MockWorker.instances[0]!;
@@ -2183,7 +2172,7 @@ describe("BrowserKernel", () => {
   it("automatically binds later guest demand even without UI activity subscribers", async () => {
     const audio = browserAudioGlobals();
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     const initialized = kernel.initFromImage({ kernelWasm: new ArrayBuffer(8), vfsImage: new Uint8Array(0) });
     await vi.waitFor(() => expect(MockWorker.instances).toHaveLength(1));
     const worker = MockWorker.instances[0]!;
@@ -2211,7 +2200,6 @@ describe("BrowserKernel", () => {
     const audio = browserAudioGlobals();
     const BrowserKernel = await loadBrowserKernel();
     const kernel = new BrowserKernel({
-      kernelOwnedFs: true,
       audioWorkletUrl: "/assets/kandelo-pcm-output.js",
     });
     const initPromise = kernel.initFromImage({
@@ -2253,7 +2241,7 @@ describe("BrowserKernel", () => {
   it("settles browser PCM before terminating the worker and leaves the shared context open", async () => {
     const audio = browserAudioGlobals();
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     const initPromise = kernel.initFromImage({
       kernelWasm: new ArrayBuffer(8),
       vfsImage: new Uint8Array(0),
@@ -2336,7 +2324,7 @@ describe("BrowserKernel", () => {
     let loaded!: () => void;
     audio.addModule.mockImplementationOnce(() => new Promise<void>(resolve => { loaded = resolve; }));
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     const initialized = kernel.initFromImage({ kernelWasm: new ArrayBuffer(8), vfsImage: new Uint8Array(0) });
     await vi.waitFor(() => expect(MockWorker.instances).toHaveLength(1));
     const worker = MockWorker.instances[0]!;
@@ -2356,7 +2344,7 @@ describe("BrowserKernel", () => {
     const audio = browserAudioGlobals();
     const BrowserKernel = await loadBrowserKernel();
     const diagnostics: string[] = [];
-    const kernel = new BrowserKernel({ kernelOwnedFs: true,
+    const kernel = new BrowserKernel({
       onHostDiagnostic: event => diagnostics.push(event.message) });
     const initialized = kernel.initFromImage({ kernelWasm: new ArrayBuffer(8), vfsImage: new Uint8Array(0) });
     await vi.waitFor(() => expect(MockWorker.instances).toHaveLength(1));
@@ -2379,7 +2367,7 @@ describe("BrowserKernel", () => {
     expect(worker.terminated).toBe(true);
     expect(audio.node.port.postMessage.mock.calls.filter(([message]) => message.type === "detach")).toHaveLength(1);
     expect(diagnostics.some(message => message.includes("PCM audio context is quarantined"))).toBe(true);
-    const successor = new BrowserKernel({ kernelOwnedFs: true,
+    const successor = new BrowserKernel({
       onHostDiagnostic: event => diagnostics.push(event.message) });
     const replacement = successor.initFromImage({ kernelWasm: new ArrayBuffer(8), vfsImage: new Uint8Array(0) });
     await vi.waitFor(() => expect(MockWorker.instances).toHaveLength(2));
@@ -2405,7 +2393,7 @@ describe("BrowserKernel", () => {
     audio.node.port.postMessage.mockImplementation(() => {});
     const BrowserKernel = await loadBrowserKernel();
     const diagnostics: string[] = [];
-    const kernel = new BrowserKernel({ kernelOwnedFs: true,
+    const kernel = new BrowserKernel({
       onHostDiagnostic: diagnostic => diagnostics.push(diagnostic.message) });
     const initializing = kernel.initFromImage({ kernelWasm: new ArrayBuffer(8), vfsImage: new Uint8Array(0) });
     await new Promise(resolve => setTimeout(resolve, 0));
@@ -2432,7 +2420,7 @@ describe("BrowserKernel", () => {
           return operation(lock);
         }),
     } });
-    const waitingSuccessor = new BrowserKernel({ kernelOwnedFs: true });
+    const waitingSuccessor = new BrowserKernel();
     const pendingBoot = waitingSuccessor.initFromOpfsImage({ kernelWasm: new ArrayBuffer(8),
       vfsImageFile: {} as FileSystemFileHandle, persistentComputerName: "audio-retirement-race",
       experimentalResizablePersistenceName: "audio-retirement-race" });
@@ -2461,7 +2449,7 @@ describe("BrowserKernel", () => {
     await pendingPrepare;
     expect(audio.AudioWorkletNodeCtor).toHaveBeenCalledOnce();
     audio.node.port.onmessage?.({ data: { type: "detached" } } as MessageEvent);
-    const successor = new BrowserKernel({ kernelOwnedFs: true });
+    const successor = new BrowserKernel();
     const successorBoot = successor.initFromImage({ kernelWasm: new ArrayBuffer(8), vfsImage: new Uint8Array(0) });
     await vi.waitFor(() => expect(MockWorker.instances).toHaveLength(3));
     MockWorker.instances[2]!.simulateMessage({ type: "ready" });

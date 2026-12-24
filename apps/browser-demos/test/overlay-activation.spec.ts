@@ -32,7 +32,7 @@ for (const damage of ["magic", "version", "checksum", "short"] as const) {
       const writer = await base.createWritable();
       await writer.write(await (await fetch(imageUrl)).arrayBuffer());
       await writer.close();
-      const create = () => new BrowserKernel({ kernelOwnedFs: true, kernelMaxPages: 1024 });
+      const create = () => new BrowserKernel({ kernelMaxPages: 1024 });
       const init = (kernel: InstanceType<typeof BrowserKernel>, existing: boolean) => kernel.initFromOpfsImage({
         kernelWasm, vfsImageFile: base, persistentComputerName: name,
         experimentalResizablePersistenceName: name, requireExistingRootfsPersistence: existing,
@@ -105,7 +105,7 @@ for (const mode of ["fixed", "resizable"] as const) {
         const writer = await base.createWritable();
         await writer.write(await (await fetch(imageUrl)).arrayBuffer());
         await writer.close();
-        const create = () => new BrowserKernel({ kernelOwnedFs: true, kernelMaxPages: 1024 });
+        const create = () => new BrowserKernel({ kernelMaxPages: 1024 });
         const init = (kernel: InstanceType<typeof BrowserKernel>, existing: boolean) => kernel.initFromOpfsImage({
           kernelWasm, vfsImageFile: base, persistentComputerName: name,
           ...(mode === "fixed" ? { experimentalFixedPersistenceName: name } : { experimentalResizablePersistenceName: name }),

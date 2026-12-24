@@ -1,0 +1,1 @@
+**Remove `kernelOwnedFs` from your `BrowserKernel` options.** The option did nothing: the kernel always owns the filesystem. JavaScript that still passes it keeps working, and TypeScript now reports it as unknown. [Boot a machine from an image](https://github.com/Automattic/kandelo/blob/main/docs-site/guide/browser-apps.md)

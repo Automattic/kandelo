@@ -323,7 +323,7 @@ export async function composeKandeloImage(
   // (deferred/lazy entries) survives the round trip unchanged. After
   // `saveImage()` the serialized bytes are transferred out and this whole
   // realm is terminated; the kernel worker rebuilds+owns the live FS from the
-  // bytes (kernelOwnedFs).
+  // bytes.
   //
   // Seals are verified by the load itself: `loadImage` runs
   // `seal::verify_cohorts` and unloads the image if it fails, so an

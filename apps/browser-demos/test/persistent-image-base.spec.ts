@@ -53,7 +53,7 @@ test(`host-staged quota failure rejects boot, releases storage and preserves gue
         inputClosed = true;
         const kernelWasm = await (await fetch(parameters.kernelUrl)).arrayBuffer();
         const boot = async (existing: boolean) => {
-          active = new BrowserKernel({ kernelOwnedFs: true, kernelMaxPages: 1024, maxMemoryPages: 1024, memoryProfile: "constrained" });
+          active = new BrowserKernel({ kernelMaxPages: 1024, maxMemoryPages: 1024, memoryProfile: "constrained" });
           await active.initFromOpfsImage({ kernelWasm, vfsImageFile: base, persistentImageBinding: parameters.binding,
             kifsUpgradeProfile: "legacy", experimentalResizablePersistenceName: name, persistentComputerName: name, requireExistingRootfsPersistence: existing });
           return active;
@@ -139,7 +139,7 @@ for (const bootstrapSource of ["resident", "deferred"] as const) {
           const lengths: number[] = [];
           const marker = "/etc/ssl/certs/guest-owned-marker";
           for (let phase = 0; phase < 3; phase++) {
-            active = new BrowserKernel({ kernelOwnedFs: true, kernelMaxPages: 1024, maxMemoryPages: 1024, memoryProfile: "constrained" });
+            active = new BrowserKernel({ kernelMaxPages: 1024, maxMemoryPages: 1024, memoryProfile: "constrained" });
             await active.initFromOpfsImage({ kernelWasm, vfsImageFile: base, persistentImageBinding: parameters.binding,
               kifsUpgradeProfile: "legacy", experimentalResizablePersistenceName: name, persistentComputerName: name,
               requireExistingRootfsPersistence: phase !== 0 });
@@ -210,7 +210,7 @@ test(`host-staged TLS resource refusal does not strand a full logical filesystem
         inputClosed = true;
         const kernelWasm = await (await fetch(parameters.kernelUrl)).arrayBuffer();
         for (let phase = 0; phase < 3; phase++) {
-          active = new BrowserKernel({ kernelOwnedFs: true, kernelMaxPages: 1024, maxMemoryPages: 1024, memoryProfile: "constrained",
+          active = new BrowserKernel({ kernelMaxPages: 1024, maxMemoryPages: 1024, memoryProfile: "constrained",
             onHostDiagnostic: diagnostic => diagnostics.push(diagnostic) });
           await active.initFromOpfsImage({ kernelWasm, vfsImageFile: base, persistentImageBinding: parameters.binding,
             kifsUpgradeProfile: "legacy", experimentalResizablePersistenceName: name, persistentComputerName: name, requireExistingRootfsPersistence: phase !== 0 });
@@ -289,7 +289,7 @@ test(`Rust-verified base and journal survive real OPFS worker restart`, async ({
       const kernelWasm = await (await fetch(kernelUrl)).arrayBuffer();
       let active: InstanceType<typeof BrowserKernel> | undefined;
       const boot = async (identity = binding, requireExisting = false) => {
-        active = new BrowserKernel({ kernelOwnedFs: true, kernelMaxPages: 1024, maxMemoryPages: 1024, memoryProfile: "constrained" });
+        active = new BrowserKernel({ kernelMaxPages: 1024, maxMemoryPages: 1024, memoryProfile: "constrained" });
         await active.initFromOpfsImage({
           kernelWasm, vfsImageFile: file, persistentImageBinding: identity,
           kifsUpgradeProfile: "legacy", experimentalResizablePersistenceName: name, persistentComputerName: name,

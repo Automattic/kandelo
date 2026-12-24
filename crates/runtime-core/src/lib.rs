@@ -32,6 +32,7 @@ mod directory_entries;
 mod metadata_budget;
 mod inline_list;
 mod io_buffer;
+pub mod page_cache;
 pub use inline_list::InlineList;
 pub use io_buffer::{IoBuffer, IoDeque};
 mod io_owner;

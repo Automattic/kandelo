@@ -10,7 +10,7 @@ metadata, and sharing behavior. App-specific React wiring and page fixtures
 belong under `apps/browser-demos`.
 
 The main thread must never own a VFS `SharedArrayBuffer` — live or staging.
-The kernel worker owns the live filesystem (`kernelOwnedFs`), and boot-time
+The kernel worker owns the live filesystem, and boot-time
 image composition runs in a disposable worker
 (`apps/browser-demos/pages/kandelo/kernel-host/image-composer.ts`) whose
 staging buffer dies with its realm. `Worker.terminate()` is the only mechanism

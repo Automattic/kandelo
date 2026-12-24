@@ -97,13 +97,13 @@ with and always use the channel.
 |---|---|
 | `getpid`, `getppid`, `sched_yield` | always |
 | `clock_gettime` | `CLOCK_REALTIME` or `CLOCK_MONOTONIC`; CPU clocks are host-accounted |
-| `open`, `openat`, `stat`, `lstat`, `fstatat` | no path needs host I/O: no host directory serves `/`, no host-backed mount, no persistent overlay, and `/` is not a KIFS volume (its blocks are in host storage). The kernel owns every path either way; these lookups and reads go through the kernel Worker's host side. An open that must wait (a FIFO with no peer yet) goes to the kernel Worker, which parks it |
-| `read`, `write`, `readv`, `writev` | the descriptor is a tmpfs file whose bytes are in kernel memory (not a host-backed exchange file or group storage), a kernel pipe, an eventfd, or a connected Unix stream socket (next row) |
+| `open`, `openat`, `stat`, `lstat`, `fstatat` | no path uses host handles: no host directory serves `/`, no host-backed mount, no legacy persistent overlay. The kernel owns every path either way; these lookups go through the kernel Worker's host side. On a KIFS root, an open that may create or truncate its file uses the channel. An open that must wait (a FIFO with no peer yet) goes to the kernel Worker, which parks it |
+| `read`, `write`, `readv`, `writev` | the descriptor is a tmpfs file whose bytes are in kernel memory (not a host-backed exchange file or group storage), a kernel pipe, an eventfd, or a connected Unix stream socket (next row); `read` also for a rootfs file (below), but not `readv`, which could fill one buffer before it meets a page that is not cached |
 | `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg` | the descriptor is a connected `AF_UNIX` stream socket, the call has no address, and it neither passes descriptors nor could receive one ([Passing descriptors](#passing-descriptors)). Datagram sockets use the channel: a datagram's arrival pushes no wake record that names its reader. So do `AF_INET` and `AF_INET6` sockets, loopback ones included |
-| `pread`, `pwrite` | the descriptor is such a tmpfs file |
-| `fstat`, `lseek` | the descriptor is such a tmpfs file, or a rootfs file while no path needs host I/O |
+| `pread`, `pwrite` | the descriptor is such a tmpfs file; `pread` also for a rootfs file |
+| `fstat`, `lseek` | the descriptor is such a tmpfs file, or a rootfs file without a legacy persistent overlay |
 | `poll`, `ppoll`, `epoll_pwait` (musl's `epoll_wait` too) | the call has no signal mask and every descriptor it watches is kernel state ([Waiting for readiness](#waiting-for-readiness)). If one needs the host, the whole call uses the channel. `select`, `pselect`, `epoll_ctl` and `epoll_create` always use it |
-| `close` | the descriptor is such a tmpfs file, a kernel pipe, an eventfd, a connected Unix stream socket with no passed descriptors queued in either direction, or a rootfs file while no path needs host I/O |
+| `close` | the descriptor is such a tmpfs file, a kernel pipe, an eventfd, a connected Unix stream socket with no passed descriptors queued in either direction, or a rootfs file without a legacy persistent overlay. The last close of an unlinked file on a KIFS root frees its blocks, so it uses the channel |
 | `futex` | `FUTEX_WAIT`, `FUTEX_WAKE`, `FUTEX_REQUEUE`, `FUTEX_CMP_REQUEUE`, `FUTEX_WAIT_BITSET` or `FUTEX_WAKE_BITSET`; wake-op, and a requeue whose second address the channel's host would reject, use the channel |
 | `fcntl` (`F_GETLK`, `F_SETLK`, `F_SETLKW` and their `F_OFD_` forms), `flock` | the descriptor is a regular file or directory of any backing whose lock identity open recorded, or a memfd. The lock table is kernel state, so only two cases use the channel: a `SEEK_END` range where `fstat` would (the size is in host storage), and a blocking request that conflicts on a descriptor whose `close` would (below). Other `fcntl` commands, and locks on devices, procfs and synthetic files, use the channel |
 | `sigprocmask` | no signal is pending for the thread or its process, blocked or not, so no mask makes one deliverable and the call takes no signal action |
@@ -127,9 +127,43 @@ shared file-backed mapping anywhere in the machine. Ordinary processes have
 separate linear memories, so memory they share is a copy in each; the kernel
 Worker makes the copies agree at every syscall boundary ([shared mapping
 coherence](architecture.md#shared-mapping-coherence)), a step only it can
-perform. A group's own shared mappings are exempt (below). Rootfs file
-contents fall back because the image reader (`host_image_read`) lives in the
-kernel Worker.
+perform. A group's own shared mappings are exempt (below).
+
+### Files behind the page cache
+
+The bytes and metadata of a rootfs file may be in host storage: the boot
+image, or the KIFS v3 volume of a saved computer. Only the kernel Worker has
+its handles. The kernel keeps recently read 64 KiB pages of that storage in
+its own memory (`crates/runtime-core/src/page_cache.rs`), which every Worker's
+instance shares, and a call runs in the process Worker when they hold all it
+needs.
+
+A call that needs another page is refused when it asks for storage
+(`refuse_worker_only_import`). The entry then returns `DIRECT_FALLBACK`, and
+the kernel Worker runs the call from the start and caches the page. So only
+calls that change nothing before they read storage are tried here; the table
+sends the others to the channel at once. The kernel lock is held throughout,
+so no page is dropped under a call. A read of several pages needs them all: a
+file read never returns short because part of it was not cached.
+
+| File | `read` and `pread` |
+|---|---|
+| Unchanged file of the boot image | here, when cached |
+| File on a KIFS v3 volume, with or without a journal, unsynced changes included | here, when cached |
+| Image file changed or created since boot | here; its bytes are in kernel memory |
+| File or archive member still to be downloaded | channel, until the kernel holds all of it |
+| Any file under a legacy persistent overlay | channel |
+| File on a host-backed mount | channel |
+
+- The cache takes at most a sixteenth of the kernel's I/O limit, and at most
+  8 MiB, for the whole machine. It grows as pages are read, adds nothing to
+  the kernel memory's declared maximum, and ends with the kernel memory. No
+  process owns any of it.
+- Each mounted volume is a separate source of pages, so pages of a volume
+  that compaction replaced never answer reads of its successor.
+- Loading a program, exporting and compacting read cached pages but add none.
+- KIFS checks the CRC32C of each block from the volume on every read, cached
+  or not.
 
 A thread in a shared-memory group runs calls here too, under the same rules
 except as follows. Membership is fixed for a thread's image, so the kernel
@@ -149,9 +183,10 @@ records it once, when it creates the descriptor.
   the kernel Worker does no coherence step for them either. That covers
   anonymous mappings, tmpfs files, memfds and graphics buffers, and read-only
   mappings of rootfs files, which nothing can write while they are mapped
-  (`MemoryManager::needs_shared_mapping_step`). Once a file is mapped this
-  way its bytes are in group storage, so reads, writes, `fstat`, `lseek` and
-  `close` on it use the channel. An ordinary process's shared file mapping
+  (`MemoryManager::needs_shared_mapping_step`). Once a tmpfs file or memfd is
+  mapped this way its bytes are in group storage, so reads, writes, `fstat`,
+  `lseek` and `close` on it use the channel. A rootfs file keeps its bytes and
+  is read as any other. An ordinary process's shared file mapping
   elsewhere in the machine still sends every call to the channel.
 - It runs a call here only while its channel is idle: no call captured there
   and no caught signal held for its completion. The call then hands libc a
@@ -770,8 +805,9 @@ The kernel records the syscall trace and each process's recent-syscall
 history itself (`crates/runtime-core/src/syscall_trace.rs`), so direct calls
 appear beside channel calls. Without a trace subscription, noting a call only
 stores its raw number and arguments in the process's history (see
-[profiling](profiling.md)). A direct call is noted once it passes the
-eligibility check; a call the entry refuses is noted when the channel runs it.
+[profiling](profiling.md)). A call is noted by the path that runs it: a
+direct call once it cannot fall back any more, and one that falls back when
+the channel runs it.
 A call that sleeps in the process Worker and is then taken over by the channel
 (the process stopped, or gained a shared mapping, while it slept) is noted
 twice. That cannot happen to `nanosleep`, which stays in the process Worker.
@@ -844,6 +880,15 @@ twice. That cannot happen to `nanosleep`, which stays in the process Worker.
   the in-thread kernel on and off, in the three browsers. It fails if two of
   three launches meet WebKit's one-second stall.
 
+- `host/test/direct-file-reads.test.ts` and
+  `apps/browser-demos/test/direct-file-reads.spec.ts`: a program checks every
+  byte it reads from an image, an image file, a KIFS volume and a journaled
+  saved computer, with direct syscalls on and off, and the counters show
+  which path ran. On Node also a legacy saved computer, an unrelated host
+  mount and a file still to be downloaded. The unit test
+  `a_refused_kifs_read_leaves_nothing_behind` refuses each storage access of
+  every such call in turn.
+
 The `cargo-workspace` CI suite runs the first three and builds both
 `direct-entry` kernel variants; the PR check type-checks `runtime-core` with
 the features. The `vitest` suite runs the glue test on the shipped kernel.
@@ -859,10 +904,11 @@ the features. The `vitest` suite runs the glue test on the shipped kernel.
   grouped process's `status`, fails with nothing left behind and is run
   again on the channel. Any other in-thread call that reached it would fail
   with `ENOSYS`; the eligibility rules keep such calls away from it.
-- Rootfs file contents, host-backed mounts and host-backed descriptors
-  (network sockets, devices, host files) use the channel, apart from advisory
-  locks on host files and directories (above). So do Unix datagram sockets,
-  `connect`, `accept` and the other socket calls that transfer no data.
+- Writes to rootfs files, `readv` of one, and the first read of each page use
+  the channel. So do host-backed mounts and host-backed descriptors (network
+  sockets, devices, host files), apart from advisory locks on host files and
+  directories (above), and Unix datagram sockets, `connect`, `accept` and the
+  other socket calls that transfer no data.
 - On JavaScriptCore builds without WebKit's fix for
   [`JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN`](../tests/runtime-workarounds/JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN/entry.md)
   (every released Safari, as far as public sources show), two gaps remain

@@ -1,5 +1,5 @@
-// Shared helpers for booting BrowserKernel machines that OWN their VFS
-// (kernelOwnedFs), so the main thread never holds a live VFS.
+// Shared helpers for booting BrowserKernel machines whose kernel worker
+// holds the VFS, so the main thread never holds a live VFS.
 //
 // Why this exists: on WebKit, a SharedArrayBuffer the persistent main thread
 // holds is reclaimed only by a GC cycle that reserved WASM/SAB memory rarely

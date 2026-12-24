@@ -1034,7 +1034,7 @@ fn disjoint_buffered_edits_preserve_base_bytes_through_recovery_and_rotation() {
     base.take_reads();
     assert_eq!(write(first_fd, 16, 202), Ok(1));
     expected[0][16] = 202;
-    assert!(!base.take_reads().iter().any(|&(at, _)| at == first_block));
+    assert!(!base.take_reads().iter().any(|&(at, length)| (at..at + length as u64).contains(&first_block)));
     let mut before_sync = [0; BLOCK_BYTES];
     assert_eq!(rootfs::read(first_fd, 0, &mut before_sync, |_, _| Err(Errno::EIO)), Ok(BLOCK_BYTES));
     assert_eq!(before_sync, expected[0]);
@@ -1969,7 +1969,8 @@ fn mounted_journal_uses_one_checkpoint_root_selection() {
         let replicas: Vec<_> = checkpoint.take_reads().into_iter()
             .filter_map(|(offset, _)| (offset < 2 * BLOCK_BYTES as u64).then_some(offset))
             .collect();
-        assert_eq!(replicas, [0, BLOCK_BYTES as u64]);
+        // One page-cache read covers both replicas.
+        assert_eq!(replicas, [0]);
         assert_eq!(rootfs::lstat(b"/first").err(), Some(Errno::ENOENT));
         for path in [b"/moved".as_slice(), b"/alias"] {
             let stat = rootfs::lstat(path).unwrap();

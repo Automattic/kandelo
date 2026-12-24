@@ -113,7 +113,6 @@ async function main(): Promise<void> {
     const vfsImage = await memfs.saveImage();
 
     kernel = new BrowserKernel({
-      kernelOwnedFs: true,
       maxWorkers: 2,
       maxMemoryPages: MAX_PROCESS_PAGES,
       onStdout: (data) => { stdout += decoder.decode(data); },

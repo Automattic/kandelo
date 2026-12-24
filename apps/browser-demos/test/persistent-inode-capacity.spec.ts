@@ -94,7 +94,7 @@ test("OPFS keeps the source after a verified pre-activation cut and reclaims sta
 
     const boot = async (phase: "seed" | "recover" | "reopen") => {
       let output = "";
-      const kernel = new BrowserKernel({ kernelOwnedFs: true,
+      const kernel = new BrowserKernel({
         onStdout: bytes => { output += decoder.decode(bytes); },
         onStderr: bytes => { output += decoder.decode(bytes); },
       });
@@ -210,7 +210,6 @@ test("OPFS creates and recovers more small files than the old shell headroom", a
       let output = "";
       const decoder = new TextDecoder();
       const kernel = new BrowserKernel({
-        kernelOwnedFs: true,
         kernelMaxPages: 2048,
         onStdout: bytes => { output += decoder.decode(bytes); },
         onStderr: bytes => { output += decoder.decode(bytes); },
@@ -283,7 +282,7 @@ for (const scenario of [
         for (const recovered of [false, true]) {
           let output = "";
           const decoder = new TextDecoder();
-          const kernel = new BrowserKernel({ kernelOwnedFs: true, kernelMaxPages: 1024,
+          const kernel = new BrowserKernel({ kernelMaxPages: 1024,
             onStdout: bytes => { output = (output + decoder.decode(bytes)).slice(-16384); },
             onStderr: bytes => { output = (output + decoder.decode(bytes)).slice(-16384); },
           });
@@ -350,7 +349,7 @@ test("OPFS refuses host transport metadata before opening a journal and permits 
       const writer = await base.createWritable();
       await writer.write(await (await fetch(imageUrl)).arrayBuffer());
       await writer.close();
-      const oversized = new BrowserKernel({ kernelOwnedFs: true, kernelMaxPages: 4096 });
+      const oversized = new BrowserKernel({ kernelMaxPages: 4096 });
       let failure = "";
       closed = false;
       try {
@@ -371,7 +370,7 @@ test("OPFS refuses host transport metadata before opening a journal and permits 
       const retryWriter = await retryFile.createWritable();
       await retryWriter.write(await (await fetch(retryUrl)).arrayBuffer());
       await retryWriter.close();
-      const retry = new BrowserKernel({ kernelOwnedFs: true, kernelMaxPages: 4096 });
+      const retry = new BrowserKernel({ kernelMaxPages: 4096 });
       closed = false;
       try {
         await retry.initFromOpfsImage({ kernelWasm, vfsImageFile: retryFile,
@@ -582,7 +581,7 @@ for (const deflated of [false, true]) {
         const memory: { phase: string; pages: number }[] = [];
         for (const phase of ["initial", "recover", "checkpoint"]) {
           let stderr = "";
-          const kernel = new BrowserKernel({ kernelOwnedFs: true, kernelMaxPages: 1024,
+          const kernel = new BrowserKernel({ kernelMaxPages: 1024,
             onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
           });
           try {
@@ -651,7 +650,6 @@ test("OPFS shutdown cancels admitted deferred exec and preserves dirty files", a
     const kernelWasm = await (await fetch(kernelUrl)).arrayBuffer();
     const diagnostics: string[] = [];
     const kernel = new BrowserKernel({
-      kernelOwnedFs: true,
       kernelMaxPages: 1024,
       onHostDiagnostic: diagnostic => diagnostics.push(diagnostic.source + ": " + diagnostic.message),
     });
@@ -667,7 +665,7 @@ test("OPFS shutdown cancels admitted deferred exec and preserves dirty files", a
       const failures = diagnostics.filter(message => message.startsWith("kernel worker destroy:"));
       if (failures.length > 0) return { diagnostics: failures };
       const failed = await pending;
-      const reopened = new BrowserKernel({ kernelOwnedFs: true, kernelMaxPages: 1024 });
+      const reopened = new BrowserKernel({ kernelMaxPages: 1024 });
       try {
         await reopened.initFromOpfsImage({ ...options, requireExistingRootfsPersistence: true });
         const bytes = await reopened.readFileFromVfs("/pending");
@@ -729,7 +727,7 @@ test("OPFS deferred reads survive healthy progress beyond thirty seconds", async
     await writer.close();
     const events: { status: string; loadedBytes: number; elapsedMs: number }[] = [];
     let started = 0;
-    const kernel = new BrowserKernel({ kernelOwnedFs: true, kernelMaxPages: 1024,
+    const kernel = new BrowserKernel({ kernelMaxPages: 1024,
       onLazyDownload: event => events.push({ status: event.status, loadedBytes: event.loadedBytes, elapsedMs: performance.now() - started }),
     });
     try {
@@ -808,7 +806,6 @@ test("OPFS file-size and inode capacities survive unlink, strict reboot, and che
       let output = "";
       const decoder = new TextDecoder();
       const kernel = new BrowserKernel({
-        kernelOwnedFs: true,
         kernelMaxPages: 1024,
         onStdout: (bytes) => { output += decoder.decode(bytes); },
         onStderr: (bytes) => { output += decoder.decode(bytes); },

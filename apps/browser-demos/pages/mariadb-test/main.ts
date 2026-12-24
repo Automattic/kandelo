@@ -195,7 +195,6 @@ async function init() {
   const portReady = new Promise<void>((resolve) => { portReadyResolve = resolve; });
 
   kernel = new BrowserKernel({
-    kernelOwnedFs: true,
     maxWorkers: 12,
     onStdout: (_data) => {
       // Server stdout — mostly noise, ignore for tests.

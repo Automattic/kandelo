@@ -104,7 +104,7 @@ test(`browser codec publishes a closed OPFS target before kernel reuse`, async (
       const geometry = await codec.inspectPersistentImageFile(file, moduleBytes, written.physicalLength, written.identitySha256);
       const kernelWasm = await (await fetch(kernelUrl)).arrayBuffer();
       const boot = async (requireExisting = false) => {
-        active = new BrowserKernel({ kernelOwnedFs: true, kernelMaxPages: 1024, maxMemoryPages: 1024, memoryProfile: "constrained" });
+        active = new BrowserKernel({ kernelMaxPages: 1024, maxMemoryPages: 1024, memoryProfile: "constrained" });
         await active.initFromOpfsImage({ kernelWasm, vfsImageFile: file,
           persistentImageBinding: { identitySha256: written.identitySha256, dataCachePages: 1, indexCachePages: 1 },
           experimentalResizablePersistenceName: name, persistentComputerName: name,

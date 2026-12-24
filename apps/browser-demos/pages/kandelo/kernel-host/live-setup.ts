@@ -1784,8 +1784,8 @@ async function bootProfile(
   // accumulating across machine switches until Safari throws "Out of memory".
   // The worker returns plain transferable bytes for ephemeral boots or streams
   // bounded chunks into OPFS for persistent boots. The kernel worker then
-  // rebuilds and owns the live VFS
-  // (kernelOwnedFs). Supersession is enforced by terminating the worker,
+  // rebuilds and owns the live VFS.
+  // Supersession is enforced by terminating the worker,
   // which also frees its staging memory. See image-composer.ts for the
   // composition itself.
   let composed: ComposeImageResult;
@@ -1946,7 +1946,6 @@ async function bootProfile(
           image: new URL(distro.name + ".erofs", linuxAssets).href,
         })),
       },
-      kernelOwnedFs: true,
       ...display,
       ...specGpuTestHooks(),
       // Keep the host on the same memory profile as the app-side sizing
@@ -2141,7 +2140,7 @@ async function bootProfile(
           if (referenceIdentity(reference) !== referenceIdentityAtBoot) throw new Error("The reference image has changed or is unavailable. Choose All files to export without comparison.");
           readerOwnsSource = true;
           return await openReferenceFiles(
-            () => new BrowserKernel({ kernelOwnedFs: true, memoryProfile: memoryProfileOverride(), corsProxy: BROWSER_CORS_PROXY, maxWorkers: 1 }),
+            () => new BrowserKernel({ memoryProfile: memoryProfileOverride(), corsProxy: BROWSER_CORS_PROXY, maxWorkers: 1 }),
             async reader => {
               const source = reference.positionedSource;
               // Retain the URL policy rather than the initial boot image's bytes.

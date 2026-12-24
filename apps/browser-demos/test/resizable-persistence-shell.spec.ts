@@ -57,7 +57,7 @@ test("guest df enumerates filesystems without persistence", async ({ page, baseU
     const { BrowserKernel } = await import(moduleUrl);
     let output = "";
     const decoder = new TextDecoder();
-    const kernel = new BrowserKernel({ kernelOwnedFs: true,
+    const kernel = new BrowserKernel({
       onStdout: (bytes: Uint8Array) => { output += decoder.decode(bytes); },
       onStderr: (bytes: Uint8Array) => { output += decoder.decode(bytes); },
     });

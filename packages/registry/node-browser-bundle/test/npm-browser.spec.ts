@@ -75,8 +75,7 @@ test('installed npm preserves offline and controlled-registry behavior', async (
                 }
             })();
             return runNpmCases(new Uint8Array(image), new Uint8Array(kernel), inventory, (options: any) => {
-                const browser = new BrowserKernel({ kernelOwnedFs: true,
-                    onProcessStdout: options.onStdout, onProcessStderr: options.onStderr,
+                const browser = new BrowserKernel({ onProcessStdout: options.onStdout, onProcessStderr: options.onStderr,
                     onHostDiagnostic: options.onHostDiagnostic, onProcessEvent: options.onProcessEvent,
                     onProcessGenerationEvent: options.onProcessGenerationEvent,
                     onLazyDownload: options.onLazyDownload,

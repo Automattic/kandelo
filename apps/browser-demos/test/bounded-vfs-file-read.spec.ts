@@ -30,7 +30,7 @@ test(`OPFS whole-file read admission preserves ranges, symlinks, exec and recove
       const kernelWasm = await (await fetch(kernelUrl)).arrayBuffer();
       let active: InstanceType<typeof BrowserKernel> | undefined;
       const boot = async (existing: boolean) => {
-        active = new BrowserKernel({ kernelOwnedFs: true, kernelMaxPages: 1024,
+        active = new BrowserKernel({ kernelMaxPages: 1024,
           maxMemoryPages: 1024, maxWorkers: 1, memoryProfile: "constrained", maxVfsFileReadBytes: 1024 });
         await active.initFromOpfsImage({ kernelWasm, vfsImageFile: file, persistentImageBinding: binding,
           experimentalResizablePersistenceName: name, persistentComputerName: name,

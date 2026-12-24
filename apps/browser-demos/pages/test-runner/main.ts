@@ -272,7 +272,6 @@ async function init() {
     const decoder = new TextDecoder();
     const hostDiagnostics: string[] = [];
     const kernel = new BrowserKernel({
-      kernelOwnedFs: true,
       onStdout: (data: Uint8Array) => {
         if (session) session.stdout += decoder.decode(data);
       },
@@ -407,7 +406,6 @@ async function init() {
     const vfsImage = await finalizeKernelOwnedImage(buildFs);
 
     const kernel = new BrowserKernel({
-      kernelOwnedFs: true,
       // Null exercises an embedder with direct guest fetches. Undefined keeps
       // this runner's usual explicit proxy, whose requests the service worker
       // must preserve rather than treating them as unwrapped guest traffic.

@@ -179,7 +179,6 @@ async function runInBrowser(
     const { BrowserKernel } = await import(/* @vite-ignore */ url);
     const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
     const kernel = new BrowserKernel({
-      kernelOwnedFs: true,
       ...(maxProcessMemoryBytes === undefined ? {} : { maxProcessMemoryBytes }),
       ...(maxMemoryPages === undefined ? {} : { maxMemoryPages }),
       onStdout: (data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },

@@ -257,13 +257,6 @@ export interface BrowserKernelOptions {
   onProcessGenerationEvent?: (event: ProcessGenerationEvent) => void;
   /** Pre-compiled thread module for clone(). Avoids recompiling large wasm for each thread. */
   threadModule?: WebAssembly.Module;
-  /** The kernel worker always owns the VFS exclusively: the main thread holds
-   *  no VFS SharedArrayBuffer, so it is reclaimed by `Worker.terminate()` and
-   *  never accumulates across image switches (Safari OOM fix). Demos build a
-   *  VFS image with `KandeloImageFs` + `saveImage()` and pass it to
-   *  {@link BrowserKernel.boot} / {@link BrowserKernel.initFromImage}. Accepted
-   *  for backward compatibility; the value is ignored (there is no other mode). */
-  kernelOwnedFs?: boolean;
   /** Debug: log every syscall to the kernel-worker console. Noisy. */
   enableSyscallLog?: boolean;
   /** Debug: only log syscalls for processes of the given pointer width
@@ -1191,9 +1184,8 @@ export class BrowserKernel {
    *
    * This does not transfer any `programBytes` across the worker boundary —
    * the kernel reads the binary out of its own filesystem at `programPath`. Use
-   * this in `kernelOwnedFs: true` mode (or whenever the binary is already in
-   * the VFS) to avoid re-shipping multi-megabyte binaries the kernel already
-   * has.
+   * this whenever the binary is already in the VFS, to avoid re-shipping
+   * multi-megabyte binaries the kernel already has.
    *
    * Like every top-level spawn path, the Rust kernel allocates the pid and
    * the worker returns it.

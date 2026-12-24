@@ -22,7 +22,6 @@ test(`DOSBox Pure interprets VGA, BIOS keyboard and DOS filesystem calls${suspen
       const state = { stderr: "", kernel: null as any, child: null as any, detach: null as any, keys: null as any };
       (window as any).__dosTest = state;
       const kernel = state.kernel = new BrowserKernel({
-        kernelOwnedFs: true,
         onStderr: (bytes: Uint8Array) => { state.stderr += new TextDecoder().decode(bytes); },
       });
       await kernel.initFromImage({
