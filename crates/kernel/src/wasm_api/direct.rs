@@ -180,6 +180,22 @@ pub(crate) fn refuse_worker_only_import() -> Result<(), Errno> {
     Err(Errno::ENOSYS)
 }
 
+/// Set when the current in-thread call turned out to be the kernel Worker's to
+/// run: an open whose path names one of the host's devices, which is known
+/// only once the path is resolved. Written and taken with the kernel lock held.
+static KERNEL_WORKERS_CALL: AtomicBool = AtomicBool::new(false);
+
+/// End an in-thread call that is the kernel Worker's to run, before it changes
+/// anything; `locked_step` then sends it there. In the kernel Worker's own
+/// instance it does nothing.
+pub(crate) fn leave_to_kernel_worker() -> Result<(), Errno> {
+    if current_thread().is_none() {
+        return Ok(());
+    }
+    KERNEL_WORKERS_CALL.store(true, Ordering::Relaxed);
+    Err(Errno::ENOSYS)
+}
+
 /// Whether this instance is a process Worker's, running an in-thread call.
 pub(crate) fn in_process_worker() -> bool {
     current_thread().is_some()
@@ -2221,12 +2237,13 @@ fn locked_step(s: &mut LockedStep) {
     // A call is noted in the trace by the path that runs it, so one the
     // channel may still take over is noted after its first attempt.
     let may_rerun = reruns_on_channel(nr, &s.args);
+    let note_after = may_rerun || matches!(nr, SYS_OPEN | SYS_OPENAT);
     if s.first {
         s.first = false;
         match eligible(t, nr, &s.args, 0) {
             Some(guest_io) => {
                 s.guest_io = guest_io;
-                if !may_rerun {
+                if !note_after {
                     crate::syscall_trace::note(&mut WasmHostIO, pid, tid, nr, s.program_args);
                 }
             }
@@ -2302,7 +2319,13 @@ fn locked_step(s: &mut LockedStep) {
         restore_sets(&s.args);
     }
     WORKER_ONLY_IMPORT.store(false, Ordering::Relaxed);
+    KERNEL_WORKERS_CALL.store(false, Ordering::Relaxed);
     let (ret, errno) = dispatch_locked(t, nr, &s.args, s.guest_io, s.transport, s.retry_token);
+    if KERNEL_WORKERS_CALL.swap(false, Ordering::Relaxed) {
+        s.release_token();
+        s.outcome = Outcome::Fallback;
+        return;
+    }
     if WORKER_ONLY_IMPORT.swap(false, Ordering::Relaxed) && errno != 0 && may_rerun {
         // The call needed something only the kernel Worker reaches: group
         // storage, from which procfs generates a grouped process's status, or
@@ -2312,7 +2335,7 @@ fn locked_step(s: &mut LockedStep) {
         s.outcome = Outcome::Fallback;
         return;
     }
-    if first && may_rerun {
+    if first && note_after {
         crate::syscall_trace::note(&mut WasmHostIO, pid, tid, nr, s.program_args);
     }
     if errno == Errno::EAGAIN as u32 && matches!(nr, SYS_OPEN | SYS_OPENAT) {

@@ -248,6 +248,30 @@ impl VirtualDevice {
         }
     }
 
+    /// Whether the host provides what is behind this device: a display, sound,
+    /// input, the clipboard or the console. The kernel Worker is the only one
+    /// that talks to the host about these, so it runs every open of one
+    /// (`HostIO::begin_host_device_open`). The rest are kernel state alone,
+    /// and opening one is the same in any kernel instance.
+    fn belongs_to_host(self) -> bool {
+        match self {
+            VirtualDevice::Fb0
+            | VirtualDevice::Mice
+            | VirtualDevice::Dsp
+            | VirtualDevice::DriRenderD128
+            | VirtualDevice::DriCard0
+            | VirtualDevice::InputEvent { .. }
+            | VirtualDevice::Clipboard
+            | VirtualDevice::Console => true,
+            VirtualDevice::Null
+            | VirtualDevice::Zero
+            | VirtualDevice::Urandom
+            | VirtualDevice::Full
+            | VirtualDevice::Kmsg
+            | VirtualDevice::FsEvents => false,
+        }
+    }
+
     /// Synthetic inode number for stat.
     pub fn ino(self) -> u64 {
         match self {
@@ -3706,6 +3730,9 @@ pub fn sys_open(
 
     // Virtual device nodes — handle in-kernel, no host call
     if let Some(dev) = match_virtual_device(&resolved) {
+        if dev.belongs_to_host() {
+            host.begin_host_device_open()?;
+        }
         let status_flags = oflags & !CREATION_FLAGS;
         if dev == VirtualDevice::Dsp {
             // /dev/dsp is playback-only, but the standard OSS open (pcaudiolib,
@@ -17878,6 +17905,9 @@ pub fn sys_openat(
 
     // Virtual device nodes — handle in-kernel, no host call
     if let Some(dev) = match_virtual_device(&resolved) {
+        if dev.belongs_to_host() {
+            host.begin_host_device_open()?;
+        }
         let status_flags = oflags & !CREATION_FLAGS;
         if dev == VirtualDevice::Dsp {
             // /dev/dsp is playback-only, but the standard OSS open (pcaudiolib,
@@ -25478,6 +25508,8 @@ pub(crate) mod tests {
 
     /// Mock host I/O for testing.
     pub(crate) struct MockHostIO {
+        /// Refuse opens of the host's devices, as a process Worker's kernel does.
+        refuse_host_devices: bool,
         /// Every directory this double was asked to open, in order.
         opendir_paths: Vec<Vec<u8>>,
         next_handle: i64,
@@ -25631,6 +25663,7 @@ pub(crate) mod tests {
             // exposes no directory capability, and would make this mock one.
             mock_publish_root_anchor();
             MockHostIO {
+                refuse_host_devices: false,
                 opendir_paths: Vec::new(),
                 next_handle: 100,
                 dir_entry_returned: false,
@@ -26494,6 +26527,9 @@ pub(crate) mod tests {
         fn unbind_framebuffer(&mut self, _pid: i32) {}
         fn fb_write(&mut self, _pid: i32, _offset: usize, _bytes: &[u8]) {}
 
+        fn begin_host_device_open(&mut self) -> Result<(), Errno> {
+            if self.refuse_host_devices { Err(Errno::ENOSYS) } else { Ok(()) }
+        }
         fn kms_drop_master(&mut self, _pid: i32, _file_id: u64, _lease_id: u64) -> i32 {
             self.dri_cleanup_calls.push("drop_master");
             self.dri_cleanup_status
@@ -58725,6 +58761,48 @@ impl HostIO for RelSymlinkMock {
                 .unwrap()
                 .holds_master
         );
+    }
+
+    #[test]
+    fn a_process_worker_leaves_the_hosts_devices_to_the_kernel_worker() {
+        // The refusal must come before the open claims anything, so that the
+        // kernel Worker's run of the same call finds the device untouched.
+        let _g_master = crate::dri::master::lock_for_test();
+        let _g_reg = crate::dri::bo::TEST_REGISTRY_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        host.refuse_host_devices = true;
+        let open_descriptors = proc.fd_table.iter().count();
+        for path in [
+            b"/dev/dri/card0".as_slice(),
+            b"/dev/dri/renderD128",
+            b"/dev/fb0",
+            b"/dev/input/mice",
+            b"/dev/input/event0",
+            b"/dev/input/event1",
+            b"/dev/dsp",
+            b"/dev/kandelo/clipboard",
+            b"/dev/console",
+        ] {
+            for oflags in [O_RDWR, O_RDWR | O_CREAT] {
+                assert_eq!(sys_open(&mut proc, &mut host, path, oflags, 0o666), Err(Errno::ENOSYS));
+                assert_eq!(sys_openat(&mut proc, &mut host, AT_FDCWD, path, oflags, 0o666), Err(Errno::ENOSYS));
+            }
+        }
+        assert_eq!(proc.fd_table.iter().count(), open_descriptors);
+        assert!(crate::dri::master::current().is_none());
+
+        for path in [b"/dev/null".as_slice(), b"/dev/zero", b"/dev/full", b"/dev/urandom", b"/dev/kmsg"] {
+            let fd = sys_open(&mut proc, &mut host, path, O_RDONLY, 0).unwrap();
+            sys_close(&mut proc, &mut host, fd).unwrap();
+        }
+
+        host.refuse_host_devices = false;
+        let fd = sys_open(&mut proc, &mut host, b"/dev/dri/card0", O_RDWR, 0).unwrap();
+        assert!(crate::dri::master::current().is_some());
+        sys_close(&mut proc, &mut host, fd).unwrap();
     }
 
     #[test]
