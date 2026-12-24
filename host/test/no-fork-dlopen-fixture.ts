@@ -26,6 +26,8 @@ export interface NoForkDlopenFixture {
   readonly declaredPath: string;
   /** Threaded, with guest-local continuations: no-fork-dlopen-continuation.c. */
   readonly continuationPath: string;
+  /** The same program linked with -ldl, which keeps its fork entry. */
+  readonly forkingContinuationPath: string;
   /** no-fork-dlopen-threads.c left uninstrumented. */
   readonly threadsRawPath: string;
   /** Guest path -> host path of each side module. */
@@ -113,14 +115,19 @@ export function buildNoForkDlopenFixture(): NoForkDlopenFixture {
     const threadsRaw = main("no-fork-dlopen-threads", ["-pthread"], "no-fork-dlopen-threads-raw", false);
     const continuationArchive = join(buildDir, "libkandelo-continuation.a");
     buildContinuationArchive(continuationArchive);
-    const continuation = main("no-fork-dlopen-continuation", [
-      "-pthread", `-I${CONTINUATION_INCLUDE}`, continuationArchive,
-    ]);
+    const continuationFlags = ["-pthread", `-I${CONTINUATION_INCLUDE}`, continuationArchive];
+    const continuation = main("no-fork-dlopen-continuation", continuationFlags);
+    const forkingContinuation = main(
+      "no-fork-dlopen-continuation",
+      [...continuationFlags, "-ldl"],
+      "fork-dlopen-continuation",
+    );
     return {
       programPath: program.path,
       threadsPath: threads.path,
       declaredPath: declared.path,
       continuationPath: continuation.path,
+      forkingContinuationPath: forkingContinuation.path,
       threadsRawPath: threadsRaw.path,
       libraries,
       sinkReports: {

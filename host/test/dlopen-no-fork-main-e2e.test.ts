@@ -15,6 +15,8 @@ import {
 } from "./no-fork-dlopen-fixture";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
+// A process its host stops with a Wasm trap: 128 + SIGILL.
+const SIGILL_STATUS = 132;
 const hasPrerequisites =
   existsSync(join(repoRoot, "sysroot", "lib", "libc.a"))
   && tryResolveBinary("kernel.wasm") !== null;
@@ -104,21 +106,45 @@ describe.skipIf(!hasPrerequisites)("dlopen from a main program without fork", ()
     }, 60_000);
   }
 
-  it.each([NO_FORK_DLOPEN_PLAIN, NO_FORK_DLOPEN_INSTRUMENTED])(
-    "continuations on two threads call a side module around a suspend (%s)",
-    async (library) => {
-      const result = await runCentralizedProgram({
-        programPath: fixture.continuationPath,
-        argv: ["no-fork-dlopen-continuation", library],
-        execPrograms: new Map(fixture.libraries),
-        useDefaultRootfs: false,
-        timeout: 30_000,
-      });
-      expect(result.exitCode, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`).toBe(0);
-      expect(result.stdout).toBe("main 42 106\nthread 42 106\n");
-    },
-    60_000,
-  );
+  const runContinuation = (programPath: string, ...args: string[]) =>
+    runCentralizedProgram({
+      programPath,
+      argv: ["no-fork-dlopen-continuation", ...args],
+      execPrograms: new Map(fixture.libraries),
+      useDefaultRootfs: false,
+      timeout: 30_000,
+    });
+
+  it("continuations on two threads call a side module around a suspend", async () => {
+    const result = await runContinuation(fixture.continuationPath, NO_FORK_DLOPEN_INSTRUMENTED);
+    expect(result.exitCode, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`).toBe(0);
+    expect(result.stdout).toBe("main 42 106\nthread 42 106\n");
+  }, 60_000);
+
+  // An uninstrumented function would vanish from a suspended stack unseen.
+  it("refuses an uninstrumented side module in a program that uses continuations", async () => {
+    const result = await runContinuation(fixture.continuationPath, NO_FORK_DLOPEN_PLAIN);
+    expect(result.exitCode, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`).toBe(3);
+    expect(result.stdout).toContain(
+      `${NO_FORK_DLOPEN_PLAIN}: this program uses fibers (guest-local continuations)`,
+    );
+  }, 60_000);
+
+  for (const [kind, path] of [
+    ["without fork", () => fixture.continuationPath],
+    ["with fork", () => fixture.forkingContinuationPath],
+  ] as const) {
+    for (const [who, before] of [["main", ""], ["thread", "main 42 106\n"]] as const) {
+      it(`names the side module a continuation suspends in (${kind}, ${who})`, async () => {
+        const result = await runContinuation(path(), NO_FORK_DLOPEN_INSTRUMENTED, who);
+        expect(result.stdout).toBe(before);
+        expect(result.exitCode).toBe(SIGILL_STATUS);
+        expect(result.hostDiagnostics.map((diagnostic) => diagnostic.message).join("\n")).toContain(
+          `${NO_FORK_DLOPEN_INSTRUMENTED}: a fiber (guest-local continuation) was suspended`,
+        );
+      }, 60_000);
+    }
+  }
 
   // Without the barriers a Worker would call an empty table slot, so the
   // hosts refuse every mapping in an uninstrumented program that can start

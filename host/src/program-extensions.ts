@@ -188,6 +188,18 @@ export function resumesContinuationsAlone(module: WebAssembly.Module): boolean {
     || (modules.has(CONTINUATION_RESUME2_MODULE) && !modules.has(FORK_RESUME_MODULE));
 }
 
+/**
+ * Whether a program suspends guest-local continuations (the SDK's fibers) and
+ * resumes them through generated code, with or without a fork path. A program
+ * built with `--resume replay` declares nothing that tells it apart.
+ */
+export function suspendsContinuations(module: WebAssembly.Module): boolean {
+  return wasmModuleImports(module).some((entry) =>
+    entry.module === CONTINUATION_RESUME_MODULE
+    || entry.module === CONTINUATION_RESUME2_MODULE
+    || (entry.module === FORK_RESUME_MODULE && entry.name === FORK_RESUME_CONTINUATION_SITES));
+}
+
 /** Inspect the exact compiled module after the normal signature policy. */
 export function moduleDeclaresPsync(module: WebAssembly.Module): boolean {
   return wasmModuleImports(module).some((entry) =>

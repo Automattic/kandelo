@@ -2326,6 +2326,17 @@ either mode the provider ends the child with `SIGABRT` when a continuation
 suspends in it holding a reference, and the parent finds that continuation
 finished.
 
+A continuation cannot suspend while a function of a dlopened side module is
+on its stack: the module's frames go to the host's fork storage, which only a
+fork opens, not to the provider. The host refuses the module's first frame
+and ends the process with an error naming the module
+(`forkOnlyFrameStorage`). A module's functions may run between suspends. An
+uninstrumented one would leave the suspended stack without a trace, so
+`dlopen` refuses such a module in a program that resumes continuations on
+demand. A program built with `--resume replay` declares nothing the host
+could recognize it by: if it cannot fork, `dlopen` accepts an uninstrumented
+module, and a suspend through it loses that module's calls.
+
 Programs built before `kandelo.continuation-resume.v2` carry a resume map
 that asks for the earlier code, in which every saved function comes back at
 once, each calling the next. The generator still produces it.
