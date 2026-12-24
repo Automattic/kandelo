@@ -2241,6 +2241,50 @@ ldc2 compile on a cold WebKit run is the check.
 **Files:** `sdk/d/ldc-1.43.0-kandelo.patch` (`KandeloFibers`),
 `sdk/kandelo/continuation/`, `crates/fork-instrument/`
 
+### Let fibers move between threads
+
+A paused fiber (a [guest-local continuation](../sdk/kandelo/continuation/README.md))
+can only be resumed or destroyed on the pthread that last ran it. On any
+other, both calls return `-1` with `EXDEV`. A fiber that has not started yet
+can start on any pthread. This is a known limitation that we are open to
+lifting, not a decision against it.
+
+**Who is affected.** We know of nothing Kandelo ships that needs this. Ruby
+and PHP keep each fiber on one thread. Go and Rust `async` move paused tasks
+between threads, but keep them in ordinary memory instead of using this
+library. It would matter to runtimes that give each task its own stack and
+spread the tasks over several threads: Julia, C++ libraries such as bRPC's
+bthread, and D programs that call `Fiber.allowMigration()` once
+[D has fibers](#support-d-fibers-without-instrumenting-whole-programs).
+
+**What is already in place.** A paused fiber's frames and its stack are in
+the process's shared memory, which every thread can read. Resume code is
+looked up separately in each Wasm instance, and a `fork` or `vfork` child,
+which is a new instance, can already resume a fiber its parent paused.
+
+**The challenge.** Each pthread is its own Wasm instance:
+- **References.** Function, exception and garbage-collected references
+  cannot be stored in linear memory. A saved frame holds an index into a
+  table of the instance that paused it, which means nothing in another one.
+  `fork` converts references into a form another instance can rebuild, but
+  only the instance that owns them can do that.
+- **Thread-local variables.** Compiled code may keep the address of a
+  thread-local variable, such as `errno`, across a pause. After a move it
+  would go on using the old thread's copy. Native fibers have the same
+  problem, so a program has to say that it is safe.
+
+**Possible first step.** Let a program opt in for each fiber, move only
+fibers whose saved frames hold no references, and keep returning `EXDEV`
+for the rest. Convert references later, if a real program needs it.
+
+**Done when:** a fiber that opted in pauses on one pthread and resumes on
+another on Node, Chromium, Firefox and WebKit, including with a loaded
+library's functions on its stack. One that did not opt in, or that holds a
+reference, still fails with `EXDEV` and can resume on its own thread.
+
+**Files:** `sdk/kandelo/continuation/`, `crates/fork-instrument/`,
+`host/test/local-continuation.test.ts`
+
 ### Provide the missing complex-multiply and `__int128` conversion builtins
 
 `libc/glue/compiler_rt.c` does not define `__floattitf` (`__int128` to
