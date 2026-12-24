@@ -5937,10 +5937,9 @@ pub extern "C" fn kernel_signal_dequeue_has_work(pid: u32, tid: u32) -> u32 {
     signal_dequeue_has_work(pid, tid, true)
 }
 
-/// [`kernel_signal_dequeue_has_work`]. `may_be_grouped` is false only for a
-/// caller that already knows `tid` is no memory-group task: the in-thread
-/// kernel, whose descriptors exist only for ordinary tasks
-/// (`direct::kernel_direct_self_attach`). The answer is the same either way.
+/// [`kernel_signal_dequeue_has_work`]. `may_be_grouped` is false only for the
+/// in-thread kernel, whose own dequeue serves memory-group tasks too
+/// (`direct_group_dequeue_signal`), so it needs no membership lookup.
 // Engines compile each Wasm function on its first call, so a separate
 // function here adds a compile to the first syscall that reaches it.
 // Inlined, it compiles with its two callers; the copy in the export is
@@ -5954,9 +5953,9 @@ pub(crate) fn signal_dequeue_has_work(pid: u32, tid: u32, may_be_grouped: bool) 
     let _gkl = GklGuard::acquire();
     let table = unsafe { &*PROCESS_TABLE.0.get() };
     let ordinary = if may_be_grouped {
-        // The kernel Worker asks on every call. Membership is fixed for a
-        // task's image, so it could instead record it once per channel,
-        // when the channel is registered.
+        // The kernel Worker asks on every call. The lookup is under 0.3% of
+        // its time on a channel getuid (Node CPU profile, 2026-12-22), too
+        // little for recording membership per channel to show.
         matches!(table.memory_group_task(pid, tid), Ok(None))
     } else {
         table.validate_task(pid, tid).is_ok()
@@ -6573,19 +6572,103 @@ fn finish_channel_dispatch(has_task_binding: bool) {
     queue_noted_kgpu_display();
 }
 
-// Specialize the private guest-address transport at compile time. Ordinary
-// raw/record calls retain their original transport and parking decisions.
+/// Run one decoded request of the task `kernel_set_current_tid` bound, and
+/// consume that binding: the part of a syscall every transport shares. The
+/// host transports decode a channel allocation first
+/// ([`handle_owned_channel_allocation`]); the in-thread kernel, which already
+/// holds the request, calls this directly.
+///
+/// `scratch_region` is all the kernel memory a rewritten pointer argument may
+/// name. `GUEST_IO` selects the private guest-address transport at compile
+/// time; raw and record requests keep their scratch interpretation and
+/// parking decisions.
+fn dispatch_request<const GUEST_IO: bool>(
+    pid: u32,
+    syscall_nr: u32,
+    args: &[i64; 6],
+    scratch_region: ChannelScratchRegion,
+    retry_token: i64,
+) -> ChannelDispatchOutcome {
+    // Every request consumes an explicit kernel-validated task binding
+    // installed by kernel_set_current_tid. Missing or stale ambient state must
+    // not silently become main-thread authority.
+    let has_task_binding = unsafe { &*PROCESS_TABLE.0.get() }.has_current_tid_binding(pid);
+    let activation = if has_task_binding {
+        activate_blocking_retry_for_current_task(syscall_nr, retry_token)
+    } else {
+        Err(Errno::ESRCH)
+    };
+    // Descriptor fence: before the kernel reads or writes the content of a
+    // file it owns, every `MAP_SHARED` mapping of that file publishes, so the
+    // descriptor operation observes (or lands after) stores already made
+    // through a mapping. Runs before any `&mut Process` borrow, because the
+    // mapping table reads other processes' memory. See
+    // `runtime_core::memory::DescriptorFence`.
+    let activation = activation.and_then(|()| fence_channel_storage(syscall_nr, args));
+    let mut outcome = if let Err(error) = activation {
+        ChannelDispatchOutcome::narrow(-(error as i32))
+    } else if GUEST_IO {
+        channel_guest_io(syscall_nr, args)
+    } else {
+        dispatch_channel_result(syscall_nr, args, scratch_region)
+    };
+    // A blocking transfer on a kernel pipe that would block parks here, after
+    // the first attempt ran on the host-staged buffer (the hot path is
+    // unchanged); see `park_blocked_transfer`.
+    if has_task_binding
+        && !GUEST_IO
+        && retry_token == 0
+        && outcome.channel_errno == Errno::EAGAIN as u32
+        && matches!(
+            syscall_nr,
+            crate::wait_retry::SYS_READ
+                | crate::wait_retry::SYS_WRITE
+                | crate::wait_retry::SYS_SEND
+                | crate::wait_retry::SYS_RECV
+                | crate::wait_retry::SYS_SENDTO
+                | crate::wait_retry::SYS_RECVFROM
+        )
+    {
+        if let Some(result) = park_blocked_transfer(syscall_nr, args) {
+            outcome = ChannelDispatchOutcome::narrow(result);
+        }
+    }
+    // A kernel-owned park answers `ret = generation, errno = PARKED_ERRNO`
+    // (see `wasm_posix_shared::wait_completion_wire`). Always consume the
+    // cell so a generation can never leak into a later entry's result.
+    let parked_generation = crate::wait_park::take_parked_result();
+    // A non-blocking call's EAGAIN is its answer, not a park the host
+    // retries (`wait_park::note_eagain_final`); consumed every entry, as
+    // the park generation is.
+    if crate::wait_park::take_eagain_final() && outcome.channel_errno == Errno::EAGAIN as u32 {
+        outcome.channel_errno = wasm_posix_shared::wait_completion_wire::FINAL_EAGAIN_ERRNO;
+    }
+    if outcome.channel_errno == wasm_posix_shared::wait_completion_wire::PARKED_ERRNO {
+        match parked_generation.and_then(|g| i64::try_from(g).ok()) {
+            Some(generation) => outcome.channel_result = generation,
+            None => outcome = ChannelDispatchOutcome::narrow(-(Errno::EIO as i32)),
+        }
+    }
+    if crate::blocked_retry::result_needs_target(syscall_nr, outcome.channel_errno) {
+        // connect(2) exposes EINPROGRESS/EALREADY while a host TCP handshake
+        // is pending instead of leaking HostIO's internal EAGAIN sentinel.
+        // Pin before returning to JavaScript anyway: the host may sleep and
+        // retry a blocking socket, and close+reuse must not redirect it.
+        if let Err(error) = retain_blocking_retry_target(syscall_nr, args) {
+            outcome = ChannelDispatchOutcome::narrow(-(error as i32));
+        }
+    }
+    finish_channel_dispatch(has_task_binding);
+    outcome
+}
+
 /// Dispatch one already-owned widened-channel allocation.
 ///
 /// `allocation_capacity` covers the header and the complete initialized data
 /// area. The ordinary public export keeps its exact fixed-capacity ABI below;
 /// the tokenized large-channel export can call this same implementation with a
 /// larger Rust-owned allocation without weakening that public boundary.
-///
-/// `MINIMUM_CAPACITY` is `MIN_CHANNEL_SIZE` for every host transport. The
-/// in-thread kernel's direct entry (feature `direct-entry`) stages only a
-/// header and a bounded record or path in a smaller per-thread scratch.
-fn handle_owned_channel_allocation<const GUEST_IO: bool, const MINIMUM_CAPACITY: usize>(
+fn handle_owned_channel_allocation<const GUEST_IO: bool>(
     offset: usize,
     allocation_capacity: usize,
     pid: u32,
@@ -6599,7 +6682,7 @@ fn handle_owned_channel_allocation<const GUEST_IO: bool, const MINIMUM_CAPACITY:
     // compact; otherwise an unrelated pipe/socket EAGAIN could inherit it.
     let _ = crate::rootfs::take_compaction_request();
 
-    if offset == 0 || allocation_capacity < MINIMUM_CAPACITY {
+    if offset == 0 || allocation_capacity < MIN_CHANNEL_SIZE {
         unsafe { &mut *PROCESS_TABLE.0.get() }.clear_current_tid_binding();
         return -(if offset == 0 {
             Errno::EFAULT
@@ -6622,14 +6705,6 @@ fn handle_owned_channel_allocation<const GUEST_IO: bool, const MINIMUM_CAPACITY:
                 return -(error as i32);
             }
         };
-
-    // Every mailbox call consumes an explicit kernel-validated task binding
-    // installed by kernel_set_current_tid. Missing or stale ambient state must
-    // not silently become main-thread authority.
-    let has_task_binding = {
-        let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-        table.has_current_tid_binding(pid)
-    };
 
     // Read syscall number and args from kernel memory
     let base = offset;
@@ -6718,72 +6793,7 @@ fn handle_owned_channel_allocation<const GUEST_IO: bool, const MINIMUM_CAPACITY:
     // kernel memory terms. The JS layer sets pointer args as absolute
     // kernel-memory addresses, so we pass them through unchanged.
 
-    let activation = if has_task_binding {
-        activate_blocking_retry_for_current_task(syscall_nr, retry_token)
-    } else {
-        Err(Errno::ESRCH)
-    };
-    // Descriptor fence: before the kernel reads or writes the content of a
-    // file it owns, every `MAP_SHARED` mapping of that file publishes, so the
-    // descriptor operation observes (or lands after) stores already made
-    // through a mapping. Runs before any `&mut Process` borrow, because the
-    // mapping table reads other processes' memory. See
-    // `runtime_core::memory::DescriptorFence`.
-    let activation = activation.and_then(|()| fence_channel_storage(syscall_nr, &args));
-    let mut outcome = if let Err(error) = activation {
-        ChannelDispatchOutcome::narrow(-(error as i32))
-    } else if GUEST_IO {
-        channel_guest_io(syscall_nr, &args)
-    } else {
-        dispatch_channel_result(syscall_nr, &args, scratch_region)
-    };
-    // A blocking transfer on a kernel pipe that would block parks here, after
-    // the first attempt ran on the host-staged buffer (the hot path is
-    // unchanged); see `park_blocked_transfer`.
-    if has_task_binding
-        && !GUEST_IO
-        && retry_token == 0
-        && outcome.channel_errno == Errno::EAGAIN as u32
-        && matches!(
-            syscall_nr,
-            crate::wait_retry::SYS_READ
-                | crate::wait_retry::SYS_WRITE
-                | crate::wait_retry::SYS_SEND
-                | crate::wait_retry::SYS_RECV
-                | crate::wait_retry::SYS_SENDTO
-                | crate::wait_retry::SYS_RECVFROM
-        )
-    {
-        if let Some(result) = park_blocked_transfer(syscall_nr, &args) {
-            outcome = ChannelDispatchOutcome::narrow(result);
-        }
-    }
-    // A kernel-owned park answers `ret = generation, errno = PARKED_ERRNO`
-    // (see `wasm_posix_shared::wait_completion_wire`). Always consume the
-    // cell so a generation can never leak into a later entry's result.
-    let parked_generation = crate::wait_park::take_parked_result();
-    // A non-blocking call's EAGAIN is its answer, not a park the host
-    // retries (`wait_park::note_eagain_final`); consumed every entry, as
-    // the park generation is.
-    if crate::wait_park::take_eagain_final() && outcome.channel_errno == Errno::EAGAIN as u32 {
-        outcome.channel_errno = wasm_posix_shared::wait_completion_wire::FINAL_EAGAIN_ERRNO;
-    }
-    if outcome.channel_errno == wasm_posix_shared::wait_completion_wire::PARKED_ERRNO {
-        match parked_generation.and_then(|g| i64::try_from(g).ok()) {
-            Some(generation) => outcome.channel_result = generation,
-            None => outcome = ChannelDispatchOutcome::narrow(-(Errno::EIO as i32)),
-        }
-    }
-    if crate::blocked_retry::result_needs_target(syscall_nr, outcome.channel_errno) {
-        // connect(2) exposes EINPROGRESS/EALREADY while a host TCP handshake
-        // is pending instead of leaking HostIO's internal EAGAIN sentinel.
-        // Pin before returning to JavaScript anyway: the host may sleep and
-        // retry a blocking socket, and close+reuse must not redirect it.
-        if let Err(error) = retain_blocking_retry_target(syscall_nr, &args) {
-            outcome = ChannelDispatchOutcome::narrow(-(error as i32));
-        }
-    }
-    finish_channel_dispatch(has_task_binding);
+    let outcome = dispatch_request::<GUEST_IO>(pid, syscall_nr, &args, scratch_region, retry_token);
 
     // Write result back to channel
     let out = unsafe {
@@ -6824,7 +6834,7 @@ pub extern "C" fn kernel_handle_channel(
         unsafe { &mut *PROCESS_TABLE.0.get() }.clear_current_tid_binding();
         return -(Errno::EINVAL as i32);
     }
-    handle_owned_channel_allocation::<false, { wasm_posix_shared::channel::MIN_CHANNEL_SIZE }>(
+    handle_owned_channel_allocation::<false>(
         scratch_ptr,
         capacity as usize,
         pid,
@@ -6843,7 +6853,7 @@ pub extern "C" fn kernel_handle_guest_io(scratch_ptr: usize, capacity: u32,
         unsafe { &mut *PROCESS_TABLE.0.get() }.clear_current_tid_binding();
         return -(Errno::EINVAL as i32);
     }
-    handle_owned_channel_allocation::<true, { wasm_posix_shared::channel::MIN_CHANNEL_SIZE }>(scratch_ptr, capacity as usize, pid,
+    handle_owned_channel_allocation::<true>(scratch_ptr, capacity as usize, pid,
         retry_token, ChannelTransport::Raw)
 }
 
@@ -6894,7 +6904,7 @@ pub extern "C" fn kernel_handle_channel_record(
         unsafe { &mut *PROCESS_TABLE.0.get() }.clear_current_tid_binding();
         return -(Errno::EINVAL as i32);
     }
-    handle_owned_channel_allocation::<false, { wasm_posix_shared::channel::MIN_CHANNEL_SIZE }>(
+    handle_owned_channel_allocation::<false>(
         scratch_ptr,
         capacity as usize,
         pid,
@@ -11296,7 +11306,7 @@ pub extern "C" fn kernel_transfer_channel_execute(
 
         // handle_owned_channel_allocation consumes the exact binding and runs
         // the same SCM_RIGHTS cleanup boundary as the ordinary channel.
-        let _syscall_mirror = handle_owned_channel_allocation::<false, { wasm_posix_shared::channel::MIN_CHANNEL_SIZE }>(
+        let _syscall_mirror = handle_owned_channel_allocation::<false>(
             bytes.as_mut_ptr() as usize,
             bytes.len(),
             pid,
