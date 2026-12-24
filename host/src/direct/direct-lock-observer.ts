@@ -55,7 +55,7 @@ export class DirectLockObserver {
     // ends.
     const instance = instantiateOnKernelMemory(memory, growGate,
       () => new WebAssembly.Instance(module, { env }));
-    noteKernelMemoryInstance(instance);
+    noteKernelMemoryInstance(instance, memory);
     const kernel = instance.exports as Record<string, unknown>;
     const stack = kernel.KANDELO_DIRECT_OBSERVER_STACK as WebAssembly.Global | undefined;
     const stackPointer = kernel.__stack_pointer as WebAssembly.Global | undefined;

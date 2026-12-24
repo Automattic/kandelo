@@ -432,7 +432,7 @@ function instantiateKernel(source: DirectKernelPreparation): KernelInstance {
   if (exitHoldingLock) testInstance = instance;
   // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN]
   // It imports the kernel memory; on JavaScriptCore it lives until its Worker ends.
-  noteKernelMemoryInstance(instance);
+  noteKernelMemoryInstance(instance, memory);
   return {
     kernelId,
     instance,
@@ -487,7 +487,7 @@ export function instantiateGuestBridge(
         }));
   // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN]
   // It imports the kernel memory and the process's or its group's memory.
-  noteKernelMemoryInstance(instance);
+  noteKernelMemoryInstance(instance, memory);
   return instance.exports as Record<string, WebAssembly.ExportValue>;
 }
 

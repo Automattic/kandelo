@@ -761,7 +761,10 @@ instance until its activation returns. It then posts its terminal fence
 (`memory_quiescent`), so the kernel reaps the process at once, and drains:
 it drops the instances and waits, keeping their memories alive, until a
 `FinalizationRegistry` reports each one collected
-(`host/src/wasm-instance-retention.ts`). It then posts
+(`host/src/wasm-instance-retention.ts`). Each kernel instance is recorded
+with the exact `WebAssembly.Memory` object it imports, because a Worker that
+prepared as a spare received the kernel memory more than once, as separate
+objects. It then posts
 `kandelo_instances_drained` to the supervisor and closes. The supervisor
 calls `terminate()` only after that message, or once the Worker is gone
 (`WorkerSupervisorOptions.terminateAfterFence`). Every instance a process or

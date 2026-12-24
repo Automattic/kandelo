@@ -219,6 +219,18 @@ then reads a destroyed wrapper. A collection sweeps in the other order. So
 the drain must have the instance collected while the wrapper is kept alive,
 before the VM is torn down.
 
+The wrapper that has to be kept is the one the instance imports. Each
+delivery of a memory to a Worker makes its own `WebAssembly.Memory` object,
+and a spare Worker receives the kernel memory twice: when it prepares its
+kernel instance and again with its launch. The drain used to keep only the
+second, so the prepared instance and the first could die in one collection.
+That crashed the tab twice under Kandelo on webkit-2388 (2026-12-22), the
+dying instance inside the drain's own collection. Each kernel instance is now
+recorded with the memory object it imports (`noteKernelMemoryInstance`). A
+page that gives each victim one memory twice crashed 3 / 3 within 0.4 s when
+the drain kept only the other object, and 0 / 3 (20 s, about 610 drains each)
+when it kept both.
+
 Old instances die only in a full collection. Each `structuredClone` of a
 `SharedArrayBuffer` makes a new wrapper over the same bytes, and the heap
 charges it the buffer's whole length (`Heap::addReference`,
