@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { MEMORY_GROUP_MAXIMUM_PAGES, MEMORY_GROUP_PAGE_BYTES } from "../src/generated/program-extensions";
 import {
   CONSTRAINED_MEMORY_PROFILE,
   clampProcessMaxPages,
@@ -345,6 +346,15 @@ describe("declaredMachineReservationBytes", () => {
     // clamped to it; the generator then traps truthfully if it needs more.
     expect(forkResumeGeneratorMaxPages(1024 * MiB)).toBe(8192);
     expect(() => forkResumeGeneratorMaxPages(-1)).toThrow(/invalid resume map size/);
+  });
+
+  it("gives one display group all a constrained host has, and half of a desktop's total", () => {
+    // Every KMS program of a machine shares one group. On a small
+    // reservation pool nothing may exceed the total; elsewhere a user's own
+    // groups must still fit beside a full-size display group.
+    expect(CONSTRAINED_MEMORY_PROFILE.memoryGroupMaximumBytes).toBe(CONSTRAINED_MEMORY_PROFILE.memoryGroupTotalBytes);
+    expect(DESKTOP_MEMORY_PROFILE.memoryGroupMaximumBytes).toBe(MEMORY_GROUP_MAXIMUM_PAGES * MEMORY_GROUP_PAGE_BYTES);
+    expect(DESKTOP_MEMORY_PROFILE.memoryGroupTotalBytes).toBe(2 * DESKTOP_MEMORY_PROFILE.memoryGroupMaximumBytes);
   });
 
   it("rejects a nonsense process count", () => {

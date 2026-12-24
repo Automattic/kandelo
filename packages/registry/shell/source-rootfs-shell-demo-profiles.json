@@ -57,7 +57,7 @@
         ],
         "memoryGroup": {
           "name": "display",
-          "memory": "512M",
+          "memory": "1G",
           "gpu": true
         }
       },
@@ -220,7 +220,7 @@
         ],
         "memoryGroup": {
           "name": "display",
-          "memory": "512M",
+          "memory": "1G",
           "gpu": true
         }
       },
@@ -257,7 +257,7 @@
         ],
         "memoryGroup": {
           "name": "display",
-          "memory": "512M",
+          "memory": "1G",
           "gpu": true
         }
       },
@@ -294,7 +294,7 @@
         ],
         "memoryGroup": {
           "name": "display",
-          "memory": "512M",
+          "memory": "1G",
           "gpu": true
         }
       },
@@ -502,7 +502,7 @@
         ],
         "memoryGroup": {
           "name": "display",
-          "memory": "512M",
+          "memory": "1G",
           "gpu": true
         }
       },
@@ -577,7 +577,7 @@
         ],
         "memoryGroup": {
           "name": "display",
-          "memory": "512M",
+          "memory": "1G",
           "gpu": true
         }
       },
@@ -614,7 +614,7 @@
         ],
         "memoryGroup": {
           "name": "display",
-          "memory": "512M",
+          "memory": "1G",
           "gpu": true
         }
       },
@@ -672,7 +672,7 @@
         ],
         "memoryGroup": {
           "name": "display",
-          "memory": "512M",
+          "memory": "1G",
           "gpu": true
         }
       },
@@ -723,7 +723,7 @@
         ],
         "memoryGroup": {
           "name": "display",
-          "memory": "512M",
+          "memory": "1G",
           "gpu": true
         }
       },
@@ -775,7 +775,7 @@
         ],
         "memoryGroup": {
           "name": "display",
-          "memory": "512M",
+          "memory": "1G",
           "gpu": true
         }
       },

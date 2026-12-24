@@ -14,7 +14,7 @@ import { ensurePersistentProfileAssets } from "./persistent-profile-assets";
 import { runImageActivityCommand } from "./image-activity-command";
 import { createServiceControls } from "./service-controls";
 import { imageActivity, imageActivityPresentation } from "../../../../../web-libs/kandelo-session/src/image-activities";
-import { applyMachineProgramAfterExit, constructMachineKernel, machineMemoryGroup } from "../../../../../web-libs/kandelo-session/src/machine-display";
+import { applyMachineProgramAfterExit, constructMachineKernel, limitMemoryGroup, machineMemoryGroup } from "../../../../../web-libs/kandelo-session/src/machine-display";
 // The deployment's GPU executor (Rust GPU slice 6 ruling H5). A build that
 // cannot supply it fails, so a kgpu display machine's request is granted
 // whenever this app runs; the URL is the deployment's, never an image's.
@@ -2115,8 +2115,12 @@ async function bootProfile(
     await markFilesystemInitialized?.();
     assertCurrent();
     // A launch into the machine's memory group asks the kernel for the
-    // group the image declares for this machine.
-    const memoryGroup = machineMemoryGroup(imageConfig, profileId);
+    // group the image declares for this machine, within what this host's
+    // memory profile gives one group.
+    const declaredMemoryGroup = machineMemoryGroup(imageConfig, profileId);
+    const memoryGroup = declaredMemoryGroup === undefined
+      ? undefined
+      : limitMemoryGroup(declaredMemoryGroup, HOST_MEMORY_PROFILE.memoryGroupMaximumBytes);
     host.attachKernel(kernel, {
       ...(displayPort === null ? {} : { displayPort }),
       ...(memoryGroup === undefined ? {} : { memoryGroup }),

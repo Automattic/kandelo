@@ -136,9 +136,11 @@ machine is given its RAM size, and the kernel charges every group against it:
 memoryGroups: { totalBytes: 1024 * 1024 * 1024, maximumGroups: 8 }
 ```
 
-When the option is omitted the hosts use the runtime memory profile: 1 GiB
+When the option is omitted the hosts use the runtime memory profile: 2 GiB
 and 8 groups on a desktop browser and on Node.js, 512 MiB and 2 groups on a
-constrained browser. On WebKit a shared memory's maximum is reserved when it
+constrained browser. The shell image asks for a 1 GiB `display` group, the
+most one group can hold; the browser app lowers that to 512 MiB on a
+constrained browser before it asks the kernel. On WebKit a shared memory's maximum is reserved when it
 is constructed, so the kernel constructs a group's backing at its full budget
 there and the total is real address space; elsewhere a backing starts at one
 granule and grows. A reservation the engine has not yet collected can make a

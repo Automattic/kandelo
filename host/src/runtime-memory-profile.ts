@@ -101,6 +101,13 @@ export interface RuntimeMemoryProfile {
    * construction, so on WebKit this is real reservation once groups run.
    */
   readonly memoryGroupTotalBytes: number;
+  /**
+   * The largest budget the app asks for when it creates the group an image's
+   * display programs share. An image states the size its programs want; a
+   * host with a small reservation pool grants less (`limitMemoryGroup`,
+   * machine-display.ts in kandelo-session).
+   */
+  readonly memoryGroupMaximumBytes: number;
   /** Most memory groups a machine may have at once. */
   readonly memoryGroupMaximumGroups: number;
 }
@@ -156,9 +163,14 @@ export const DESKTOP_MEMORY_PROFILE: RuntimeMemoryProfile = {
   processMaxPages: DEFAULT_MAX_PAGES,
   kernelMaxPages: DEFAULT_KERNEL_MAX_PAGES,
   preforkServiceProcesses: 6,
-  // Starting values, not measurements. One desktop group of 512 MiB (the
-  // budget the app passed by hand before the kernel owned groups) fits twice.
-  memoryGroupTotalBytes: 1024 * 1024 * 1024,
+  // Every program on the KMS display shares one group. Measured on Chromium
+  // 2026-12-24: Sway, a Freeciv game on its first turn and one ScummVM game
+  // held 338 MiB in a 3800x1972 display, so a group of 512 MiB filled up in
+  // ordinary use and the next program failed to start with ENOMEM. 1 GiB is
+  // the most one group's memory can hold (MEMORY_GROUP_MAXIMUM_PAGES). The
+  // total leaves as much again for groups a user creates.
+  memoryGroupTotalBytes: 2 * 1024 * 1024 * 1024,
+  memoryGroupMaximumBytes: 1024 * 1024 * 1024,
   memoryGroupMaximumGroups: 8,
 };
 
@@ -192,6 +204,7 @@ export const CONSTRAINED_MEMORY_PROFILE: RuntimeMemoryProfile = {
   // groups. WebKit commits a group's whole budget at its first launch, so
   // this is charged against the same small pool.
   memoryGroupTotalBytes: 512 * 1024 * 1024,
+  memoryGroupMaximumBytes: 512 * 1024 * 1024,
   memoryGroupMaximumGroups: 2,
 };
 

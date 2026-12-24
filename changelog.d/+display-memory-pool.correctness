@@ -1,0 +1,1 @@
+**Several games can share one desktop.** Every program on the display shares one pool of memory, which was 512 MB. A desktop with two games could fill it, and the next program failed to start with "Out of memory". The pool is now 1 GB, except on iPhone and iPad, where it stays 512 MB. A computer you already saved keeps the size it was created with.
