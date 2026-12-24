@@ -1,7 +1,8 @@
 /*
- * Data transfer on connected Unix stream sockets through the in-thread
- * kernel (docs/in-thread-kernel.md). argv[1] picks how the second process of
- * each exchange makes its calls:
+ * Data transfer on connected stream sockets through the in-thread kernel
+ * (docs/in-thread-kernel.md). argv[2] picks the sockets: "unix" (default) or
+ * "tcp", a connection to a listener in the same machine. argv[1] picks how
+ * the second process of each exchange makes its calls:
  *
  * - "direct" (default): in its own Worker, like the first;
  * - "mixed": on the channel. The child attaches a System V segment, which
@@ -21,6 +22,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <netinet/in.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
@@ -44,9 +46,24 @@
 
 enum { ROUNDS = 1000, BULK = 1 << 20 };
 
-static int mixed;
+static int mixed, tcp;
 
-static void pair(int fds[2]) { CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0); }
+static void pair(int fds[2])
+{
+    if (!tcp) {
+        CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+        return;
+    }
+    struct sockaddr_in name = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    socklen_t len = sizeof name;
+    int listener = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(listener >= 0 && bind(listener, (struct sockaddr *)&name, len) == 0 && listen(listener, 1) == 0);
+    CHECK(getsockname(listener, (struct sockaddr *)&name, &len) == 0);
+    CHECK((fds[0] = socket(AF_INET, SOCK_STREAM, 0)) >= 0);
+    CHECK(connect(fds[0], (struct sockaddr *)&name, sizeof name) == 0);
+    CHECK((fds[1] = accept(listener, NULL, NULL)) >= 0);
+    CHECK(close(listener) == 0);
+}
 
 static void sleep_ms(long ms)
 {
@@ -134,9 +151,10 @@ static void lockstep(void)
     }
     if (pid == 0) _exit(0);
     reap(pid);
-    /* The peer is gone: end of file, then EPIPE with SIGPIPE suppressed. */
+    /* The peer is gone: end of file, then EPIPE with SIGPIPE suppressed. A
+     * TCP sender learns of it only from a reset (reset_while_asleep). */
     CHECK(recv(fd, &value, sizeof value, 0) == 0);
-    CHECK(send(fd, &value, sizeof value, MSG_NOSIGNAL) == -1 && errno == EPIPE);
+    if (!tcp) CHECK(send(fd, &value, sizeof value, MSG_NOSIGNAL) == -1 && errno == EPIPE);
     CHECK(close(fd) == 0);
 }
 
@@ -264,8 +282,12 @@ static void signals(void)
         end_sleep(&s);
         CHECK(s.n == 5 && memcmp(s.buf, "again", 5) == 0 && handled == 1);
     }
-    CHECK(close(fds[0]) == 0);
     /* A caught SIGPIPE reaches its handler before send returns. */
+    struct linger none = { 1, 0 };
+    char c;
+    if (tcp) CHECK(setsockopt(fds[0], SOL_SOCKET, SO_LINGER, &none, sizeof none) == 0);
+    CHECK(close(fds[0]) == 0);
+    if (tcp) CHECK(recv(fds[1], &c, 1, 0) == -1 && errno == ECONNRESET);
     catch(SIGPIPE, 0);
     CHECK(send(fds[1], "x", 1, 0) == -1 && errno == EPIPE && handled == 1);
     CHECK(close(fds[1]) == 0);
@@ -327,7 +349,8 @@ static void closed_while_asleep(int use_pipe)
     char c;
     for (int how = 0; how < 5; how++) {
         if (use_pipe && how != 0 && how != 3) continue; /* read and readv */
-        CHECK((use_pipe ? pipe(mine) : socketpair(AF_UNIX, SOCK_STREAM, 0, mine)) == 0);
+        if (use_pipe) CHECK(pipe(mine) == 0);
+        else pair(mine);
         pair(other);
         CHECK(write(other[1], "wrong", 5) == 5);
         begin_sleep(&s, mine[0], how);
@@ -354,6 +377,25 @@ static void ended_while_asleep(void)
         CHECK(s.n == 0);
         CHECK(close(fds[0]) == 0);
         if (own) CHECK(close(fds[1]) == 0);
+    }
+}
+
+/* A TCP peer that closes with no linger time resets the connection: the
+ * receiver asleep in this process learns of it as an error. */
+static void reset_while_asleep(void)
+{
+    struct sleeper s;
+    struct linger none = { 1, 0 };
+    int fds[2];
+    for (int how = 0; how < 5; how++) {
+        pair(fds);
+        begin_sleep(&s, fds[how & 1], how);
+        CHECK(setsockopt(fds[~how & 1], SOL_SOCKET, SO_LINGER, &none, sizeof none) == 0);
+        CHECK(close(fds[~how & 1]) == 0);
+        end_sleep(&s);
+        CHECK(s.n == -1 && s.error == ECONNRESET);
+        CHECK(send(fds[how & 1], "x", 1, MSG_NOSIGNAL) == -1 && errno == EPIPE);
+        CHECK(close(fds[how & 1]) == 0);
     }
 }
 
@@ -456,6 +498,7 @@ static void rights(void)
 int main(int argc, char **argv)
 {
     mixed = argc > 1 && strcmp(argv[1], "mixed") == 0;
+    tcp = argc > 2 && strcmp(argv[2], "tcp") == 0;
     lockstep();
     bulk(0);
     bulk(1);
@@ -467,7 +510,8 @@ int main(int argc, char **argv)
     closed_while_asleep(0);
     closed_while_asleep(1);
     ended_while_asleep();
-    rights();
+    if (tcp) reset_while_asleep();
+    else rights();
     printf("ok\n");
     return 0;
 }

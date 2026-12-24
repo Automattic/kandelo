@@ -6,6 +6,7 @@
  *   unix_round_trip_us        — a message to another process and back, both
  *                               sides in blocking recv
  *   unix_mbps                 — 16 MiB from another process, 16 KiB a call
+ * tcp_*: the same over TCP to a listener in the same machine.
  *
  * eventfd counters:
  *   eventfd_write_read_us_per_op — write then read in one thread
@@ -17,6 +18,7 @@
  *                                  waits in poll or epoll_wait, with a
  *                                  timeout, before a recv that never blocks
  */
+#include <netinet/in.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -45,16 +47,36 @@ static void must(int ok, const char *what) {
     if (!ok) { perror(what); exit(1); }
 }
 
-static void one_thread(void) {
+/* A connected pair: Unix stream sockets, or both ends of a local TCP
+ * connection. */
+static void stream_pair(int tcp, int fds[2]) {
+    if (!tcp) {
+        must(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0, "socketpair");
+        return;
+    }
+    struct sockaddr_in name = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    socklen_t len = sizeof name;
+    int listener = socket(AF_INET, SOCK_STREAM, 0);
+    must(listener >= 0 && bind(listener, (struct sockaddr *)&name, len) == 0 && listen(listener, 1) == 0
+        && getsockname(listener, (struct sockaddr *)&name, &len) == 0, "listen");
+    fds[0] = socket(AF_INET, SOCK_STREAM, 0);
+    must(fds[0] >= 0 && connect(fds[0], (struct sockaddr *)&name, sizeof name) == 0, "connect");
+    must((fds[1] = accept(listener, NULL, NULL)) >= 0, "accept");
+    close(listener);
+}
+
+static const char *family(int tcp) { return tcp ? "tcp" : "unix"; }
+
+static void one_thread(int tcp) {
     int fds[2];
     char buf[MESSAGE] = { 0 };
-    must(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0, "socketpair");
+    stream_pair(tcp, fds);
     double start = now_us();
     for (int i = 0; i < PAIRS; i++) {
         must(send(fds[0], buf, MESSAGE, 0) == MESSAGE, "send");
         must(recv(fds[1], buf, MESSAGE, 0) == MESSAGE, "recv");
     }
-    printf("unix_send_recv_us_per_op=%f\n", (now_us() - start) / (2 * PAIRS));
+    printf("%s_send_recv_us_per_op=%f\n", family(tcp), (now_us() - start) / (2 * PAIRS));
 
     struct iovec iov = { buf, MESSAGE };
     struct msghdr msg = { .msg_iov = &iov, .msg_iovlen = 1 };
@@ -63,15 +85,15 @@ static void one_thread(void) {
         must(sendmsg(fds[0], &msg, 0) == MESSAGE, "sendmsg");
         must(recvmsg(fds[1], &msg, 0) == MESSAGE, "recvmsg");
     }
-    printf("unix_message_us_per_op=%f\n", (now_us() - start) / (2 * PAIRS));
+    printf("%s_message_us_per_op=%f\n", family(tcp), (now_us() - start) / (2 * PAIRS));
     close(fds[0]);
     close(fds[1]);
 }
 
-/* Fork a peer that holds the other end of a new socket pair. */
-static pid_t peer(int *fd) {
+/* Fork a peer that holds the other end of a new pair. */
+static pid_t peer(int tcp, int *fd) {
     int fds[2];
-    must(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0, "socketpair");
+    stream_pair(tcp, fds);
     fflush(stdout);
     pid_t pid = fork();
     must(pid >= 0, "fork");
@@ -85,10 +107,10 @@ static void reap(pid_t pid) {
     must(waitpid(pid, &status, 0) == pid && status == 0, "peer");
 }
 
-static void round_trips(void) {
+static void round_trips(int tcp) {
     char buf[MESSAGE] = { 0 };
     int fd;
-    pid_t pid = peer(&fd);
+    pid_t pid = peer(tcp, &fd);
     if (pid == 0) {
         while (recv(fd, buf, MESSAGE, 0) == MESSAGE)
             must(send(fd, buf, MESSAGE, 0) == MESSAGE, "echo");
@@ -100,15 +122,15 @@ static void round_trips(void) {
         must(send(fd, buf, MESSAGE, 0) == MESSAGE, "send");
         must(recv(fd, buf, MESSAGE, 0) == MESSAGE, "recv");
     }
-    printf("unix_round_trip_us=%f\n", (now_us() - start) / ROUND_TRIPS);
+    printf("%s_round_trip_us=%f\n", family(tcp), (now_us() - start) / ROUND_TRIPS);
     close(fd);
     reap(pid);
 }
 
-static void bulk(void) {
+static void bulk(int tcp) {
     static char buf[CHUNK];
     int fd;
-    pid_t pid = peer(&fd);
+    pid_t pid = peer(tcp, &fd);
     if (pid == 0) {
         for (size_t sent = 0; sent < BULK; ) {
             size_t want = BULK - sent < CHUNK ? BULK - sent : CHUNK;
@@ -124,7 +146,7 @@ static void bulk(void) {
     ssize_t n;
     while ((n = recv(fd, buf, CHUNK, 0)) > 0) received += n;
     must(received == BULK, "bulk");
-    printf("unix_mbps=%f\n", (BULK / 1048576.0) / ((now_us() - start) / 1e6));
+    printf("%s_mbps=%f\n", family(tcp), (BULK / 1048576.0) / ((now_us() - start) / 1e6));
     close(fd);
     reap(pid);
 }
@@ -167,7 +189,7 @@ static void await_readable(int fd, int ep) {
 static void readiness(int use_epoll) {
     char buf[MESSAGE] = { 0 };
     int fd, ep = -1;
-    pid_t pid = peer(&fd);
+    pid_t pid = peer(0, &fd);
     if (use_epoll) {
         struct epoll_event event = { .events = EPOLLIN };
         must((ep = epoll_create1(0)) >= 0 && epoll_ctl(ep, EPOLL_CTL_ADD, fd, &event) == 0, "epoll");
@@ -193,9 +215,11 @@ static void readiness(int use_epoll) {
 }
 
 int main(void) {
-    one_thread();
-    round_trips();
-    bulk();
+    for (int tcp = 0; tcp < 2; tcp++) {
+        one_thread(tcp);
+        round_trips(tcp);
+        bulk(tcp);
+    }
     counters();
     readiness(0);
     readiness(1);

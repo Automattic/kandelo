@@ -807,6 +807,17 @@ fn next_socket_endpoint_id() -> u64 {
     }
 }
 
+/// See [`SocketInfo::stream_pipes`]. A direction is `None` once a Unix socket
+/// has shut it down.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct StreamPipes {
+    pub recv: Option<u32>,
+    pub send: Option<u32>,
+    /// The other end is outside the machine: the host moves the bytes
+    /// between these pipes and its own connection.
+    pub host_peer: bool,
+}
+
 /// Per-socket kernel state.
 ///
 /// `Clone` is hand-written (not derived) so that fork/spawn cloning
@@ -1012,6 +1023,34 @@ impl SocketInfo {
 
     pub(crate) fn is_tcp(&self) -> bool {
         self.sock_type == SocketType::Stream && matches!(self.domain, SocketDomain::Inet | SocketDomain::Inet6)
+    }
+
+    /// The kernel pipes of a connected stream socket: every `AF_UNIX` one, a
+    /// TCP connection within this machine, and one the host accepted for a
+    /// listener here. `None` for a connection the program opened to the
+    /// outside, whose bytes and readiness are the host's.
+    pub fn stream_pipes(&self) -> Option<StreamPipes> {
+        if self.sock_type != SocketType::Stream || self.state != SocketState::Connected {
+            return None;
+        }
+        let host_peer = match self.domain {
+            SocketDomain::Unix => false,
+            SocketDomain::Inet | SocketDomain::Inet6 => {
+                if self.host_net_handle.is_some() || self.recv_buf_idx.or(self.send_buf_idx).is_none() {
+                    return None;
+                }
+                let pipes = unsafe { crate::pipe::global_pipe_table() };
+                self.host_connection_id != 0
+                    || [self.recv_buf_idx, self.send_buf_idx].into_iter().flatten()
+                        .any(|idx| pipes.get(idx).is_some_and(|pipe| pipe.tcp_connection_id() != 0))
+            }
+            SocketDomain::Netlink => return None,
+        };
+        Some(StreamPipes {
+            recv: self.recv_buf_idx.map(|idx| idx as u32),
+            send: self.send_buf_idx.map(|idx| idx as u32),
+            host_peer,
+        })
     }
 
     /// Directly delegated or accepted through a host data stream.

@@ -29,7 +29,7 @@ const yieldProbe = new URL("./fixtures/direct-syscall-yield.c", import.meta.url)
 const sysvProbe = new URL("./fixtures/direct-syscall-sysv.c", import.meta.url);
 const locksProbe = new URL("./fixtures/direct-syscall-locks.c", import.meta.url);
 const sleepProbe = new URL("./fixtures/direct-syscall-sleep.c", import.meta.url);
-const unixProbe = new URL("./fixtures/direct-syscall-unix.c", import.meta.url);
+const streamProbe = new URL("./fixtures/direct-syscall-stream.c", import.meta.url);
 const eventfdProbe = new URL("./fixtures/direct-syscall-eventfd.c", import.meta.url);
 const pollProbe = new URL("./fixtures/direct-syscall-poll.c", import.meta.url);
 
@@ -40,7 +40,7 @@ let yields: ReturnType<typeof compileSdkFixture>;
 let locks: ReturnType<typeof compileSdkFixture>;
 let sleeps: ReturnType<typeof compileSdkFixture>;
 let sysv: ReturnType<typeof compileSdkFixture>;
-let unix: ReturnType<typeof compileSdkFixture>;
+let streams: ReturnType<typeof compileSdkFixture>;
 let eventfds: ReturnType<typeof compileSdkFixture>;
 let polls: ReturnType<typeof compileSdkFixture>;
 let execWhileThreadRuns: ReturnType<typeof compileSdkFixture>;
@@ -48,6 +48,16 @@ let execChild: ReturnType<typeof compileSdkFixture>;
 
 function counted(counts: DirectSyscallCount[] | null | undefined, nr: number): DirectSyscallCount {
   return counts?.find(count => count.nr === nr) ?? { nr, direct: 0, fallback: 0 };
+}
+
+/**
+ * The probes kill a process whose thread is asleep in one such call. If its
+ * parent has already collected it when the thread wakes, that call falls back
+ * too, to the channel where the host ends the thread.
+ */
+function expectFallbacks(counts: Parameters<typeof counted>[0], nr: number, expected: number, context: string): void {
+  const { fallback } = counted(counts, nr);
+  expect([expected, expected + 1], `syscall ${nr}: ${context}`).toContain(fallback);
 }
 
 beforeAll(() => {
@@ -58,7 +68,7 @@ beforeAll(() => {
   locks = compileSdkFixture(locksProbe, ["-pthread"]);
   sleeps = compileSdkFixture(sleepProbe, ["-pthread"], { forkInstrument: true });
   sysv = compileSdkFixture(sysvProbe, [], { forkInstrument: true });
-  unix = compileSdkFixture(unixProbe, ["-pthread"], { forkInstrument: true });
+  streams = compileSdkFixture(streamProbe, ["-pthread"], { forkInstrument: true });
   eventfds = compileSdkFixture(eventfdProbe, ["-pthread"], { forkInstrument: true });
   polls = compileSdkFixture(pollProbe, ["-pthread"], { forkInstrument: true });
   const program = (name: string) => compileSdkFixture(
@@ -78,7 +88,7 @@ afterAll(() => {
   locks?.cleanup();
   sleeps?.cleanup();
   sysv?.cleanup();
-  unix?.cleanup();
+  streams?.cleanup();
   eventfds?.cleanup();
   polls?.cleanup();
   execWhileThreadRuns?.cleanup();
@@ -408,17 +418,19 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
     }, 90_000);
   }
 
-  // Transfers on connected Unix stream sockets. In "mixed" the second
+  // Transfers on connected stream sockets, Unix ones and TCP within the
+  // machine. In "mixed" the second
   // process of every exchange is on the channel, so each wakeup crosses from
   // one path to the other; the exchanges are lockstep, so a lost one hangs
   // the program. The probe also covers signals, SO_RCVTIMEO, cancellation,
-  // another thread closing or shutting down the socket, and SCM_RIGHTS.
-  for (const [mode, directSyscalls] of [["direct", true], ["mixed", true], ["direct", false]] as const) {
+  // another thread closing or shutting down the socket, and SCM_RIGHTS or a
+  // TCP reset.
+  for (const family of ["unix", "tcp"] as const) for (const [mode, directSyscalls] of [["direct", true], ["mixed", true], ["direct", false]] as const) {
     const where = !directSyscalls ? "on the channel" : mode === "mixed" ? "in the Worker and on the channel" : "in the Worker";
-    it(`transfers data on Unix stream sockets ${where}`, async () => {
+    it(`transfers data on ${family === "unix" ? "Unix" : "local TCP"} stream sockets ${where}`, async () => {
       const result = await runCentralizedProgram({
-        programPath: unix.programPath,
-        argv: ["direct-syscall-unix", mode],
+        programPath: streams.programPath,
+        argv: ["direct-syscall-stream", mode, family],
         directSyscalls,
         captureDirectSyscallCounts: true,
         timeout: 120_000,
@@ -446,15 +458,17 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
         }
       } else {
         // What the direct path leaves to the channel: a receive with an
-        // address and one with a socket timeout that has to wait; the four
-        // sends that pass a descriptor; the receives and the last close of
-        // a socket that would meet one.
+        // address and one with a socket timeout that has to wait; and for
+        // Unix sockets the four sends that pass a descriptor, and the
+        // receives and the last close of a socket that would meet one.
         const fellBack = (nr: number) => counted(counts, nr).fallback;
-        expect(fellBack(ABI_SYSCALLS.Recvfrom), context).toBe(2);
-        expect(fellBack(ABI_SYSCALLS.Sendmsg), context).toBe(4);
-        expect(fellBack(ABI_SYSCALLS.Recvmsg), context).toBe(3);
-        expect(fellBack(ABI_SYSCALLS.Read), context).toBe(1);
-        expect(fellBack(ABI_SYSCALLS.Close), context).toBe(1);
+        expectFallbacks(counts, ABI_SYSCALLS.Recvfrom, 2, context);
+        const rights = family === "unix";
+        expect(fellBack(ABI_SYSCALLS.Sendmsg), context).toBe(rights ? 4 : 0);
+        expect(fellBack(ABI_SYSCALLS.Recvmsg), context).toBe(rights ? 3 : 0);
+        expect(fellBack(ABI_SYSCALLS.Read), context).toBe(rights ? 1 : 0);
+        // Closing a TCP listener also uses the channel; each pair closes one.
+        if (rights) expect(fellBack(ABI_SYSCALLS.Close), context).toBe(1);
         // printf writes "ok" with writev to standard output, a host descriptor.
         expect(fellBack(ABI_SYSCALLS.Writev), context).toBe(1);
         for (const nr of [ABI_SYSCALLS.Write, ABI_SYSCALLS.Readv, ABI_SYSCALLS.Sendto]) {
@@ -462,6 +476,51 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
         }
       }
     }, 150_000);
+  }
+
+  // A server that waits for connections, bytes and room from outside the
+  // machine: the host fills and drains the kernel pipes it waits on.
+  for (const directSyscalls of [true, false]) {
+    it(`waits for a peer outside the machine with direct syscalls ${directSyscalls ? "on" : "off"}`, async () => {
+      const program = compileSdkFixture(new URL("./fixtures/direct-syscall-outside.c", import.meta.url), [], { forkInstrument: true });
+      let stdout = "", stderr = "";
+      const host = new NodeKernelHost({
+        directSyscalls,
+        onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
+        onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
+      });
+      try {
+        await host.init();
+        const port = 18_641, requests = 8;
+        const exit = host.spawn(Uint8Array.from(readFileSync(program.programPath)).buffer, ["outside", `${port}`, `${requests}`]);
+        for (let served = 0, attempts = 0; served < requests; attempts++) {
+          const request = { method: "GET", url: "/", headers: { Host: "guest" }, body: null };
+          const response = await host.fetchInKernel(port, request, { timeoutMs: 20_000 }).catch((error: unknown) => {
+            // The server may not have reached listen() yet.
+            if (served > 0 || attempts > 100) throw new Error(`request ${served}: ${stderr}`, { cause: error });
+          });
+          if (!response) { await new Promise((resolve) => setTimeout(resolve, 50)); continue; }
+          expect(response.status).toBe(200);
+          expect(response.body.length).toBe(300_000);
+          expect(response.body.every((byte) => byte === 0x6b)).toBe(true);
+          served++;
+        }
+        expect(await exit, stderr).toBe(0);
+        expect({ stdout, stderr }).toEqual({ stdout: "ok\n", stderr: "" });
+        const counts = await host.getDirectSyscallCounts();
+        const context = JSON.stringify(counts);
+        for (const nr of [ABI_SYSCALLS.Poll, ABI_SYSCALLS.EpollPwait]) {
+          // At least the wait for each connection.
+          if (directSyscalls) expect(counted(counts, nr).direct, context).toBeGreaterThanOrEqual(4);
+          expect(counted(counts, nr).fallback, context).toBe(0);
+        }
+        // The bytes themselves are the kernel Worker's to move.
+        expect(counted(counts, ABI_SYSCALLS.Read).direct, context).toBe(0);
+      } finally {
+        await host.destroy().catch(() => {});
+        program.cleanup();
+      }
+    }, 120_000);
   }
 
   // eventfd reads and writes, in the same three arrangements: lockstep
@@ -501,10 +560,11 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
     }, 150_000);
   }
 
-  // poll, ppoll and epoll_wait on pipes, eventfds and Unix sockets, in the
+  // poll, ppoll and epoll_wait on pipes, eventfds, Unix sockets and TCP
+  // within the machine, in the
   // same three arrangements, with timeouts, signals, cancellation, stopped
   // processes, descriptors closed by another thread, and sets that hold a
-  // network socket, whose every wait must take the channel.
+  // UDP socket, whose every wait must take the channel.
   for (const [mode, directSyscalls] of [["direct", true], ["mixed", true], ["direct", false]] as const) {
     const where = !directSyscalls ? "on the channel" : mode === "mixed" ? "in the Worker and on the channel" : "in the Worker";
     it(`waits for readiness ${where}`, async () => {
@@ -531,12 +591,12 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
         if (mode === "mixed") expect(counted(counts, nr).fallback, `syscall ${nr}: ${context}`).toBeGreaterThanOrEqual(300);
       }
       if (mode === "direct") {
-        // Two calls on a set with a network socket, and a wait in the
-        // process that is stopped. A network socket also joins a sleeping
+        // Two calls on a set with a UDP socket, and a wait in the
+        // process that is stopped. A UDP socket also joins a sleeping
         // epoll_wait, which moves to the channel.
-        expect(counted(counts, ABI_SYSCALLS.Poll).fallback, context).toBe(3);
-        expect(counted(counts, ABI_SYSCALLS.Ppoll).fallback, context).toBe(1);
-        expect(counted(counts, ABI_SYSCALLS.EpollPwait).fallback, context).toBe(4);
+        expectFallbacks(counts, ABI_SYSCALLS.Poll, 3, context);
+        expectFallbacks(counts, ABI_SYSCALLS.Ppoll, 1, context);
+        expectFallbacks(counts, ABI_SYSCALLS.EpollPwait, 4, context);
       }
     }, 150_000);
   }
