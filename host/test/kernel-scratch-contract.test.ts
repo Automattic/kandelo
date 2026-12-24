@@ -573,13 +573,6 @@ const ownershipSeeds: OwnershipSeed[] = [
     why: "This view is host-owned framebuffer storage, not kernel memory.",
   },
   {
-    declaration: "host/src/kernel-worker.ts::AnonymousSharedMmapBacking.bytes",
-    target: "value",
-    owner: "shared-memory",
-    form: "view",
-    why: "This host view owns an anonymous shared mapping backing.",
-  },
-  {
     declaration: "host/src/kernel-worker.ts::SharedMmapMapping.snapshot",
     target: "value",
     owner: "shared-memory",
@@ -996,6 +989,9 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   // `bigint`, or a `KernelPointer` produced by `toKernelPtr` from an address
   // the kernel itself returned. None of them lends a host-owned buffer, so
   // none needs a scratch lease.
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#ksmAnonymousTrack::kernel-export-direct-use::anonymousTrack(pid, addr, len, writable, memoryLen)",
+  ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#ksmFileTrack::kernel-export-direct-use::fileTrack(pid, addr, fd, len, fileOffset, writable, memoryLen)",
   ),
