@@ -1,0 +1,32 @@
+# GLib's helper between a launching program and the program it launches.
+# GIO runs every command line that did not come through D-Bus activation as
+# `gio-launch-desktop COMMAND`, so that GIO_LAUNCHED_DESKTOP_FILE_PID can name
+# the new process. Without it, "Run" in LXPanel and "Open with" in PCManFM
+# start nothing.
+#
+# A package of its own, because `glib` is a library package with no guest
+# programs. Keep its version equal to glib's.
+
+kind = "program"
+
+name = "gio-launch-desktop"
+version = "2.84.4"
+kernel_abi = 56
+arches = ["wasm32"]
+
+[source]
+url = "https://download.gnome.org/sources/glib/2.84/glib-2.84.4.tar.xz"
+sha256 = "8a9ea10943c36fc117e253f80c91e477b673525ae45762942858aef57631bb90"
+provider = "archive"
+
+[license]
+spdx = "LGPL-2.1-or-later"
+url = "https://gitlab.gnome.org/GNOME/glib/-/blob/2.84.4/gio/gio-launch-desktop.c"
+
+[build]
+script_path = "packages/registry/gio-launch-desktop/build-gio-launch-desktop.sh"
+
+[[outputs]]
+name = "gio-launch-desktop"
+wasm = "gio-launch-desktop.wasm"
+fork_instrumentation = "auto"
