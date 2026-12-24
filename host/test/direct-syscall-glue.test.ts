@@ -462,17 +462,18 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
         }
       } else {
         // What the direct path leaves to the channel: a receive with an
-        // address and one with a socket timeout that has to wait; and for
+        // address; and for
         // Unix sockets the four sends that pass a descriptor, and the
         // receives and the last close of a socket that would meet one.
         const fellBack = (nr: number) => counted(counts, nr).fallback;
-        expectFallbacks(counts, ABI_SYSCALLS.Recvfrom, 2, context);
+        expectFallbacks(counts, ABI_SYSCALLS.Recvfrom, 1, context);
         const rights = family === "unix";
         expect(fellBack(ABI_SYSCALLS.Sendmsg), context).toBe(rights ? 4 : 0);
         expect(fellBack(ABI_SYSCALLS.Recvmsg), context).toBe(rights ? 3 : 0);
         expect(fellBack(ABI_SYSCALLS.Read), context).toBe(rights ? 1 : 0);
-        // Closing a TCP listener also uses the channel; each pair closes one.
-        if (rights) expect(fellBack(ABI_SYSCALLS.Close), context).toBe(1);
+        // Closing a listener also uses the channel, as the timeout check does
+        // once and each TCP pair does.
+        if (rights) expect(fellBack(ABI_SYSCALLS.Close), context).toBe(2);
         // printf writes "ok" with writev to standard output, a host descriptor.
         expect(fellBack(ABI_SYSCALLS.Writev), context).toBe(1);
         for (const nr of [ABI_SYSCALLS.Write, ABI_SYSCALLS.Readv, ABI_SYSCALLS.Sendto]) {

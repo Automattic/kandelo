@@ -339,9 +339,12 @@ socket's two directions are kernel pipes, whether it is a Unix socket or TCP
 to a listener here (`SocketInfo::stream_pipes`), so its sleepers wait on the
 pipe of their direction. An `accept` with no connection queued sleeps the same
 way, on the accept token of its listener, which every connection queued there
-wakes. A transfer or `accept` on a socket with a timeout for its
-direction (`SO_RCVTIMEO`, `SO_SNDTIMEO`) that would block uses the channel,
-which times it.
+wakes. A transfer or `accept` on a socket with a timeout for its direction
+(`SO_RCVTIMEO`, `SO_SNDTIMEO`) times itself, as a readiness wait does
+([below](#waiting-for-readiness)): its deadline is set when it first sleeps,
+and once it has passed a last look answers `EAGAIN`. A caught signal ends
+such a call with `EINTR` whatever `SA_RESTART` says, and a process stopped
+past the deadline reports it when continued.
 
 1. The first attempt returns the kernel's internal `EAGAIN`. The entry takes
    the blocking-retry token (the authority the host takes for a parked channel

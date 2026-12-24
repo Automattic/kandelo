@@ -1053,8 +1053,9 @@ struct TransferWait {
     channel: WaitChannel,
     /// Neither the description nor the call is non-blocking.
     blocking: bool,
-    /// The socket has a receive or send timeout for this direction.
-    timed: bool,
+    /// The socket's receive or send timeout for this direction, in
+    /// microseconds, or 0.
+    timeout_us: u64,
 }
 
 fn transfer_wait(proc: &Process, nr: u32, args: &[i64; 6], retry_token: i64) -> Option<TransferWait> {
@@ -1069,14 +1070,16 @@ fn transfer_wait(proc: &Process, nr: u32, args: &[i64; 6], retry_token: i64) -> 
         FdKind::Listener(token) => WaitChannel::Accept(token),
         _ => return None,
     };
-    let timed = ofd.file_type == FileType::Socket
-        && proc.sockets.get((-(ofd.host_handle + 1)) as usize).is_some_and(|sock| match direction {
-            Transfer::Receive => sock.recv_timeout_us > 0,
-            Transfer::Send => sock.send_timeout_us > 0,
-        });
+    let sock = (ofd.file_type == FileType::Socket)
+        .then(|| proc.sockets.get((-(ofd.host_handle + 1)) as usize))
+        .flatten();
+    let timeout_us = sock.map_or(0, |sock| match direction {
+        Transfer::Receive => sock.recv_timeout_us,
+        Transfer::Send => sock.send_timeout_us,
+    });
     let blocking = ofd.status_flags() & wasm_posix_shared::flags::O_NONBLOCK == 0
         && message_flags(nr, args) & wasm_posix_shared::socket::MSG_DONTWAIT == 0;
-    Some(TransferWait { channel, blocking, timed })
+    Some(TransferWait { channel, blocking, timeout_us })
 }
 
 /// Whether `nr` waits for descriptors to become ready.
@@ -2026,11 +2029,11 @@ struct LockedStep<'a> {
     /// would: another thread may change `O_NONBLOCK` while it sleeps.
     blocking: Option<bool>,
     /// The transfer has slept here. Its descriptor may be closed since, so
-    /// it finishes here even if the socket gains a timeout, which applies to
-    /// calls that start after it is set.
+    /// it finishes here. A socket timeout set since then applies to calls
+    /// that start after it.
     slept: bool,
-    /// When a readiness wait with a timeout ends (`CLOCK_MONOTONIC`
-    /// nanoseconds), set when it first sleeps.
+    /// When a readiness wait, or a transfer on a socket with a timeout, ends
+    /// (`CLOCK_MONOTONIC` nanoseconds), set when it first would sleep.
     deadline: Option<i64>,
     /// The timeout a readiness wait that slept hands to the channel.
     left_ms: Option<i64>,
@@ -2117,18 +2120,25 @@ fn locked_step(s: &mut LockedStep) {
             // unless another thread closed the descriptor meanwhile: a new
             // request would then fail, or name another file, where a request
             // parked on the channel keeps its description. Such a call is
-            // finished here instead, once the process runs.
+            // finished here instead, once the process runs. So is one with a
+            // socket timeout whose process stopped, since the channel would
+            // time it afresh.
             let table = unsafe { &*PROCESS_TABLE.0.get() };
             let current = table.image_request(pid, t.image.get()) == Ok(crate::process_table::ImageRequest::Current);
             let proc = table.get(pid).filter(|_| current);
-            match proc.filter(|proc| !names_pinned(proc, s.args[0] as i32, s.retry_token)) {
-                Some(proc) if proc.state == crate::process::ProcessState::Running => {}
-                Some(proc) => {
+            let renamed = proc.is_some_and(|proc| !names_pinned(proc, s.args[0] as i32, s.retry_token));
+            match proc {
+                Some(proc)
+                    if proc.state != crate::process::ProcessState::Running && (renamed || s.deadline.is_some()) =>
+                {
                     if let Some(wait) = transfer_wait(proc, nr, &s.args, s.retry_token) {
+                        // Until it is continued, whatever its deadline: a
+                        // stopped process returns from nothing.
                         return transfer_sleep(s, wait.channel);
                     }
                 }
-                None => {
+                Some(_) if renamed => {}
+                _ => {
                     s.release_token();
                     s.outcome = Outcome::Fallback;
                     return;
@@ -2183,15 +2193,29 @@ fn locked_step(s: &mut LockedStep) {
                 return finish(s, -1, Errno::EINTR as u32);
             }
             let blocking = *s.blocking.get_or_insert(wait.blocking);
-            if blocking && (t.grouped || wait.timed) && !s.slept {
-                // A group task never sleeps here (`eligible`), and a socket
-                // timeout is timed on the channel, which also keeps its
-                // interrupted calls from restarting. Nothing was
-                // transferred, so the channel can take the call over and
-                // wait for it.
+            let timed = wait.timeout_us > 0;
+            let build = timed && crate::image_build_determinism::epoch_sec().is_some();
+            if blocking && (t.grouped || build) && !s.slept {
+                // A group task never sleeps here (`eligible`), and an image
+                // build's timed waits advance its own clock, on the channel
+                // (`readiness_eligible`). Nothing was transferred, so the
+                // channel can take the call over and wait for it.
                 s.release_token();
                 s.outcome = Outcome::Fallback;
                 return;
+            }
+            let mut left = None;
+            if blocking && (s.deadline.is_some() || timed && !s.slept) {
+                let now = match crate::wait_park::now_ns(&mut WasmHostIO) {
+                    Ok(now) => now,
+                    Err(error) => {
+                        s.release_token();
+                        return finish(s, -1, error as u32);
+                    }
+                };
+                let length = i64::try_from(wait.timeout_us).unwrap_or(i64::MAX).saturating_mul(1000);
+                let deadline = *s.deadline.get_or_insert(now.saturating_add(length));
+                left = Some(deadline.saturating_sub(now));
             }
             if blocking && signal_pending(t) {
                 // A signal already pending when the call would park interrupts
@@ -2200,7 +2224,13 @@ fn locked_step(s: &mut LockedStep) {
                 s.release_token();
                 return finish(s, -1, Errno::EINTR as u32);
             }
+            if left.is_some_and(|left| left <= 0) {
+                // The timeout passed and this last look found nothing.
+                s.release_token();
+                return finish(s, -1, errno);
+            }
             if blocking {
+                s.timeout = left;
                 return transfer_sleep(s, wait.channel);
             }
         }
@@ -2551,6 +2581,12 @@ fn finish(s: &mut LockedStep, ret: i64, errno: u32) {
                 sig as *mut u8,
                 wasm_posix_shared::kernel_scratch_wire::SIGNAL_DELIVERY_BYTES,
             );
+        }
+        if transfer(s.nr).is_some() && s.deadline.is_some() && header_u32(sig, 0) != 0 {
+            // A caught signal ends a call with a socket timeout whatever
+            // `SA_RESTART` says: restarted, it would wait its whole timeout
+            // again.
+            super::kernel_signal_suppress_restart(pid, t.tid.get());
         }
         // The dequeue applies default actions, which can end the process.
         if kernel_get_process_exit_signal(pid) > 0 {
