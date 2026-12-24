@@ -1344,4 +1344,32 @@ for other in names-continuations abi; do
     fi
 done
 
+cat >"$work/build-only.wat" <<'WAT'
+(module
+  (memory 1)
+  (data (i32.const 0) "SECTION-TEXT .debug_info")
+  (func $kept_name (export "_start"))
+  (@custom ".debug_info" "DWARF")
+  (@custom ".debug_line" "DWARF")
+  (@custom "kandelo.calltypes" "FACTS")
+  (@custom "kandelo.calltypes.code-sha256" "FACTS")
+  (@custom "kandelo.abi.contract" "CONTRACT"))
+WAT
+wat2wasm --enable-annotations --debug-names "$work/build-only.wat" -o "$work/build-only.wasm"
+chmod 0555 "$work/build-only.wasm"
+wasm_drop_build_only_sections "$work/build-only.wasm"
+sections="$(wasm-objdump -h "$work/build-only.wasm" | sed -n 's/^ *Custom .*"\(.*\)"$/\1/p' | sort | tr '\n' ' ')"
+if [ "$sections" != "kandelo.abi.contract name " ]; then
+    echo "ERROR: unexpected custom sections after dropping build-only ones: $sections" >&2
+    exit 1
+fi
+if [ ! -x "$work/build-only.wasm" ]; then
+    echo "ERROR: dropping build-only sections changed the program's mode" >&2
+    exit 1
+fi
+# The text alone, in a data segment, leaves the program as it is.
+cp "$work/build-only.wasm" "$work/build-only-again.wasm"
+wasm_drop_build_only_sections "$work/build-only-again.wasm"
+cmp "$work/build-only.wasm" "$work/build-only-again.wasm"
+
 echo "test-wasm-artifact-guards.sh: ok"

@@ -2076,21 +2076,18 @@ rewinding describe replay mode.
 
 A fork-using program goes through Binaryen's `wasm-opt` at most twice:
 
-1. **Before instrumentation, only if the recipe asks.** The SDK holds
+1. **Before instrumentation, only if the package asks.** The SDK holds
    clang's post-link `wasm-opt` back for a fork-capable module and leaves
    it as `wasm-ld` wrote it, so the compiler facts still describe the
    linked functions (see "Links" in the
-   [SDK guide](sdk-guide.md#compiler-facts-for-fork-instrumentation)). Some
-   recipes (CPython, Git's `git-remote-http`, PHP, Vim) run their own
-   `wasm-opt -O2` before instrumenting. A recipe can also use a
+   [SDK guide](sdk-guide.md#compiler-facts-for-fork-instrumentation)). A
+   package can request the pass with a
    [fork optimization profile](package-management.md#fork-optimization-profiles)
-   to request the pre-pass through the installer. The instrumenter drops
-   the original call-type and source-location sections before this pass and
-   uses the full fork closure. Inlining can erase the source-level patterns
-   that the sink analysis uses. Inlining, dead-function removal and
-   identical-function merging shrink the call graph the instrumenter has
-   to cover. Quickshell's raw link has 108,860 functions on the fork path;
-   after `wasm-opt -O2` it has 51,960.
+   (`pre`). Prefer that to a `wasm-opt` call in the recipe. The profile
+   drops the compiler facts, which would describe the wrong code, and any
+   DWARF, which keeps Binaryen from inlining and merging functions. The
+   [analysis without facts](#fork-sinks-and-compiler-facts) then plans from
+   the rewritten code.
 2. **After instrumentation, only in replay mode.** The CLI runs
    `wasm-opt -Os --skip-pass=constraint-analysis` over its own output
    (`--post-optimize`; `$WASM_OPT`, else `wasm-opt` on PATH). This pass
@@ -2098,9 +2095,57 @@ A fork-using program goes through Binaryen's `wasm-opt` at most twice:
    removes generated helpers, and drops runtime imports nothing calls.
    On-demand output is final as the instrumenter writes it: its resume map
    names exact offsets in the code, so the CLI refuses any
-   `--post-optimize` level other than `none`. A program whose recipe runs
-   no `wasm-opt` before instrumentation therefore ships its code as the
-   linker wrote it.
+   `--post-optimize` level other than `none`. A program whose package asks
+   for no pre-pass therefore ships its code as the linker wrote it.
+
+**Leave the pre-pass off unless a measurement of the program favors it.** This
+rule covers programs that can fork. A program that cannot fork has no compiler
+facts to lose, and the SDK still gives it clang's post-link `wasm-opt`: grep,
+gzip, zstd and jq are 6% to 11% smaller with it and run within about 1% of the
+same speed. The exception is a program that uses guest-local
+continuations: it is instrumented too, so the SDK leaves it as `wasm-ld` wrote
+it.
+
+For a program that can fork, leaving the pass off usually costs a little size
+and gains a little speed. For one that depends on its compiler facts, it also
+saves a lot of size. Measured on demand on 2026-12-22, from `-O2` first to the
+link as the linker wrote it (negative means smaller or faster without the
+pass):
+
+| program | instrumented functions | size | zstd size | run time |
+|---|---|---|---|---|
+| git | 4,411 → 25 | −31.6% | −28.2% | −5.6% |
+| gawk | 610 → 767 | +1.0% | −1.7% | −4.6% |
+| perl | 2,766 → 3,604 | +4.3% | +0.9% | −4.1% |
+| python | 7,903 → 9,743 | +2.9% | −1.0% | −2.6% |
+| bash | 1,447 → 1,932 | +3.6% | +0.4% | −2.3% |
+| vim | 3,514 → 4,410 | +2.0% | −0.6% | −2.0% |
+| find | 1 → 3 | +7.1% | +4.6% | −1.0% |
+| SpiderMonkey's `js` | 16,904 → 27,731 | +9.0% | −0.1% | −0.7% |
+| php | 21,233 → 23,345 | +1.9% | −0.7% | +0.6% |
+| git-remote-http | 2 → 4 | +8.8% | +4.5% | +1.1% |
+
+Run time is the geometric mean over Node.js, Chromium, Firefox and WebKit of
+one workload per program that does not measure forking (git-remote-http
+without WebKit). Treat differences of about 1% as noise. Fork speed was
+measured for three programs: without the pass, CPython's first fork is 9%
+faster, Vim's forks do not change, and PHP's repeated forks are 5% slower.
+
+**Why the pass makes programs slower is not known.** The times are
+measurements, not an effect we can explain, so measure again after a Binaryen
+or browser engine update instead of assuming they still hold.
+
+These package outputs ask for the pass:
+
+- Git's `git-remote-http`, which needs almost no instrumentation either way
+  and is 8% smaller with it.
+- The SpiderMonkey shell, which is 8% smaller at no clear cost in speed.
+- PHP's CLI and FPM, which are 2% smaller, with faster repeated forks in the
+  CLI. FPM's speed was not measured.
+
+A large C++ program is the other case worth measuring, because the pass
+merges many of its functions: Quickshell's raw link has 108,860 functions on
+the full fork closure, and after `wasm-opt -O2` it has 51,960.
 
 `xtask audit-fork-optimization` compares one package output across
 optimization profiles. Capture the raw link and the input that the recipe
@@ -2137,7 +2182,8 @@ worthwhile size or speed win on Kandelo's programs. The skip is to be revisited,
 and [Revisit Binaryen's constraint-analysis pass](future-improvements.md#revisit-binaryens-constraint-analysis-pass).
 The table below was measured before Kandelo moved to Binaryen 133.
 
-Measured on code-section size (static, captured links, 2026-10-02):
+Measured in replay mode on code-section size (static, captured links,
+2026-10-02):
 
 | program | wasm-opt → instrument | + wasm-opt after | instrument → wasm-opt |
 |---|---|---|---|
@@ -2155,15 +2201,6 @@ Instrumenting the raw link instead (last column) gives up step 1: every
 function of the unoptimized graph gets instrumented, and wasm-opt does not
 recover that afterwards. On C programs the difference is small; on Qt
 programs it is large.
-
-In a matched ABI 56 build of Vim 9.1.0900 at `c2a3365cf` with Binaryen
-133, the recipe's `-O2` pre-pass followed by instrumentation and final
-`-Os` gave a 5,133,557-byte module with 3,496 instrumented functions.
-Instrumentation of the same raw link bound compiler facts to 5,733 of
-5,736 functions and instrumented 4,374. The facts-first module was
-5,148,560 bytes with final `-Os` and 5,165,049 bytes with final `-O2`.
-Vim explicitly uses `--no-facts` after pre-optimization to select analysis
-of that rewritten input.
 
 Why a pass after replay instrumentation is safe:
 
@@ -2941,7 +2978,14 @@ The analysis resolves each `call_indirect` in one of two ways.
   would then describe the wrong functions. A mismatch or a missing hash
   prints one line and falls back to the analysis without facts.
 - **Without facts**, call sites match by Wasm signature (plus the musl
-  registry, parameter and constant-slot refinements).
+  registry, parameter and constant-slot refinements). In rewritten code,
+  the musl registry and thread-cancellation refinements are off. They take
+  a function that is missing by name, such as `pthread_atfork` or
+  `pthread_cancel`, as proof that nothing registers a callback or cancels a
+  thread. That holds only in the code the linker wrote: `wasm-opt` can
+  inline the function into its caller and remove it, and a callback that
+  forks would be missed. The instrumenter counts code as the linker's only
+  when `kandelo.calltypes.code-sha256` matches it.
 
 Facts are bound to functions without a linker map. Objects keep their order
 on both sides, so each module function is matched, in index order, to a

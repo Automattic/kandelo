@@ -212,7 +212,7 @@ echo "==> Pre-instrumentation size: $(echo "$SIZE_BEFORE" | numfmt --to=iec 2>/d
 # SDK recorded for the functions as linked; optimizing first makes them
 # stale, and bash is then instrumented without them, with a larger and more
 # conservative plan. The shared installer below instruments the linked
-# binary and then runs wasm-opt -O2 itself (docs/sdk-guide.md, "Fork
+# binary as it is (docs/fork-instrumentation.md, "Optimization around
 # instrumentation").
 # Install into local-binaries/ (resolver priority 1) and the resolver
 # scratch dir when invoked by xtask build-deps / archive-stage.

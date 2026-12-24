@@ -1195,6 +1195,15 @@ fn native_cancellation_policy_requires_absence_of_local_writers() {
         let mut program = Program::build(&scan, &mut store, Default::default()).unwrap();
         let plan = PolicyPlan::build(&mut program, Default::default(), Default::default()).unwrap();
         assert_eq!(plan.cancel_cut(caller, callee), cut, "{writer}");
+        // In rewritten code the writer may have been inlined.
+        let mut store = FactsStore::empty(Default::default()).unwrap();
+        let mut program = Program::build(&scan, &mut store, Default::default()).unwrap();
+        let rewritten = fork_instrument::sink::SinkPolicy {
+            linked_code: false,
+            ..Default::default()
+        };
+        let rewritten = PolicyPlan::build(&mut program, rewritten, Default::default()).unwrap();
+        assert!(!rewritten.cancel_cut(caller, callee), "{writer}");
         let selected = plan
             .resolve(
                 ProgramPoint {
@@ -1227,7 +1236,10 @@ fn native_signal_policy_records_required_gates_and_excludes_tail_dispatch() {
     for policy in [SignalPolicy::Gate, SignalPolicy::Strict] {
         let plan = PolicyPlan::build(
             &mut program,
-            SinkPolicy { signal: policy },
+            SinkPolicy {
+                signal: policy,
+                ..Default::default()
+            },
             Default::default(),
         )
         .unwrap();

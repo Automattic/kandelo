@@ -652,7 +652,7 @@ install_local_binary() {
         "$repo_root/scripts/run-wasm-fork-instrument.sh" "$src" \
             --verify-original "$WASM_POSIX_DEP_OUT_DIR/$original_artifact" || return 1
     fi
-    wasm_drop_compiler_facts "$src" || return 1
+    wasm_drop_build_only_sections "$src" || return 1
 
     if [ "$install_local_mirror" = "1" ]; then
         local source_parent

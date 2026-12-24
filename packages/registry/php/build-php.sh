@@ -4,8 +4,7 @@ set -euo pipefail
 # Builds two PHP binaries from one source tree:
 #
 #   sapi/cli/php        → php.wasm     (CLI)
-#   sapi/fpm/php-fpm    → php-fpm.wasm (FastCGI Process Manager;
-#                                       fork-instrumented)
+#   sapi/fpm/php-fpm    → php-fpm.wasm (FastCGI Process Manager)
 #
 # The two builds were previously separate scripts (this one + the
 # now-removed packages/registry/nginx/demo/build-php-fpm.sh). Unifying them lets a
@@ -1083,9 +1082,9 @@ if [ ! -f Makefile ]; then
         --with-config-file-path=/etc \
         --with-config-file-scan-dir=/etc/php.d \
         CFLAGS="-O2 -gline-tables-only $REPRODUCIBLE_PREFIX_MAPS -DZEND_USE_ASM_ARITHMETIC=0"
-    # CFLAGS includes -gline-tables-only for debug stack traces.
-    # The debug-trace value is worth keeping. CLI inherits the same
-    # flags; it just produces a slightly larger binary.
+    # -gline-tables-only keeps line tables in the raw links
+    # (sapi/cli/php, sapi/fpm/php-fpm) for symbolication. The installed
+    # programs carry none.
 
     # Patch config.h: disable features that pass link-time checks
     # (--allow-undefined) but are not currently usable through Kandelo's PHP
@@ -1234,8 +1233,6 @@ echo "==> Building PHP FPM..."
 make -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)" EXTRA_CFLAGS="$EXTRA_INC_LIBXML" fpm
 
 echo "==> Both PHP binaries built successfully!"
-
-FORK_INSTRUMENT="$REPO_ROOT/scripts/run-wasm-fork-instrument.sh"
 
 # PHP 8.5 builds OPcache into CLI/FPM. Their normal fork instrumentation
 # covers its code; there is no separate opcache.so to link or load.
@@ -1415,28 +1412,10 @@ cp sapi/cli/php "$BIN_DIR/php.wasm"
 cp sapi/fpm/php-fpm "$BIN_DIR/php-fpm.wasm"
 
 # CLI and FPM both retain libc paths that can reach kernel_fork
-# (system/popen/fork wrappers for CLI, worker forks for FPM), so both
-# must be fork-instrumented. wasm-opt runs first so instrumentation covers
-# the smaller, inlined call graph. wasm-fork-instrument auto-discovers fork
-# paths via call-graph analysis; no onlylist file is required.
-WASM_OPT="$(command -v wasm-opt 2>/dev/null || true)"
-if [ -z "$WASM_OPT" ]; then
-    echo "ERROR: wasm-opt is required for deterministic PHP package outputs" >&2
-    exit 1
-fi
-echo "==> Optimizing CLI binary with wasm-opt -O2..."
-"$WASM_OPT" -O2 "$BIN_DIR/php.wasm" -o "$BIN_DIR/php.wasm"
-
-echo "==> Optimizing FPM binary with wasm-opt -O2..."
-"$WASM_OPT" -O2 "$BIN_DIR/php-fpm.wasm" -o "$BIN_DIR/php-fpm.wasm"
-
-echo "==> Applying fork instrumentation to CLI..."
-"$FORK_INSTRUMENT" "$BIN_DIR/php.wasm" -o "$BIN_DIR/php.wasm.instr"
-mv "$BIN_DIR/php.wasm.instr" "$BIN_DIR/php.wasm"
-
-echo "==> Applying fork instrumentation to FPM..."
-"$FORK_INSTRUMENT" "$BIN_DIR/php-fpm.wasm" -o "$BIN_DIR/php-fpm.wasm.instr"
-mv "$BIN_DIR/php-fpm.wasm.instr" "$BIN_DIR/php-fpm.wasm"
+# (system/popen/fork wrappers for CLI, worker forks for FPM). Do not optimize
+# or instrument them here: their fork profile in package.toml (`pre = "O2"`)
+# has the shared installer below run wasm-opt and then fork instrumentation
+# (docs/package-management.md, "Fork optimization profiles").
 
 chmod 0755 "$BIN_DIR/php.wasm" "$BIN_DIR/php-fpm.wasm"
 

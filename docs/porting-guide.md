@@ -82,17 +82,17 @@ make CC=wasm32posix-cc AR=wasm32posix-ar RANLIB=wasm32posix-ranlib [flags]
 
 **Missing features**: Check [wasm-limitations.md](wasm-limitations.md) for what cannot be implemented (mprotect, raw server sockets in browser, `PTHREAD_CANCEL_ASYNCHRONOUS`). Most software has graceful fallbacks for these.
 
-**fork() support**: If the program uses `fork()` or fork-like behavior, run
-`wasm-fork-instrument` after linking and after any `wasm-opt` pass of your
-own, and run no `wasm-opt` on its output: the output records exact code
-offsets for resuming a fork. Fork-like behavior includes `vfork()`, `_Fork()`, shell
-pipelines, command substitution, `system()`, `popen()`, and helper processes
-implemented through fork.
+**fork() support**: If the program uses `fork()` or fork-like behavior, pass
+the link to `install_local_binary`, which runs `wasm-fork-instrument`, or run
+it yourself after linking. Run no `wasm-opt` on its output: the output
+records exact code offsets for resuming a fork. Fork-like behavior includes
+`vfork()`, `_Fork()`, shell pipelines, command substitution, `system()`,
+`popen()`, and helper processes implemented through fork.
 ```bash
 "$REPO_ROOT/scripts/run-wasm-fork-instrument.sh" program.wasm -o program.wasm
 ```
 
-The tool auto-discovers the fork-call closure via call-graph analysis (direct + indirect calls). No onlylist file is needed, and no manual tracing of fork paths. The SDK does not run `wasm-opt` on a link that can fork, so a recipe that wants its optimizations runs it before instrumenting: inlining shrinks the call graph the tool has to instrument, at the cost of the compiler facts it plans from. See "Optimization around instrumentation" in [fork-instrumentation.md](fork-instrumentation.md).
+The tool auto-discovers the fork-call closure via call-graph analysis (direct + indirect calls). No onlylist file is needed, and no manual tracing of fork paths. The SDK does not run `wasm-opt` on a link that can fork, and a recipe should not either: it discards the compiler facts the tool plans from and made most measured programs slower. If a measurement favors it for your program, set `pre` in its [fork optimization profile](package-management.md#fork-optimization-profiles). See "Optimization around instrumentation" in [fork-instrumentation.md](fork-instrumentation.md).
 
 Instrumentation is mandatory for fork-using programs. Do not treat it as an
 optional optimization, and do not use Binaryen Asyncify as a fallback. The host

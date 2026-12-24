@@ -299,3 +299,61 @@ fn vfork_caller_is_a_boundary_by_contract() {
     assert!(is_instrumented(&out, "spawn"));
     assert!(!is_instrumented(&out, "main"));
 }
+
+/// What `wasm-opt` leaves of a thread-specific-data destructor that forks:
+/// `__pthread_key_create` was inlined into its only caller and removed, and
+/// the destructor is called through a slot loaded from memory.
+const INLINED_REGISTRATION: &str = r#"
+(module
+  (type $dtor (func (param i32)))
+  (import "kernel" "kernel_fork" (func $kernel_fork (param i32) (result i32)))
+  (memory 1)
+  (table 2 funcref)
+  (elem (i32.const 1) $forking_dtor)
+  (func $forking_dtor (type $dtor) (drop (call $kernel_fork (i32.const 0))))
+  (func $__pthread_tsd_run_dtors
+    (call_indirect (type $dtor) (i32.const 0) (i32.load (i32.const 16))))
+  (func $main (export "_start")
+    (i32.store (i32.const 16) (i32.const 1))
+    (call $__pthread_tsd_run_dtors)))
+"#;
+
+/// The module as the SDK's link step leaves it: stamped with the hash of the
+/// code the linker wrote.
+fn with_link_hash(mut bytes: Vec<u8>) -> Vec<u8> {
+    use wasm_encoder::{CustomSection, Encode};
+    let hash = fork_instrument::facts::code_sha256(&bytes).unwrap();
+    bytes.push(0);
+    CustomSection {
+        name: fork_instrument::facts::CODE_HASH_SECTION.into(),
+        data: hash.as_slice().into(),
+    }
+    .encode(&mut bytes);
+    bytes
+}
+
+/// A function that is missing by name proves that nothing registered a
+/// callback only in code the linker wrote. In rewritten code the function
+/// may have been inlined, and its callback may fork.
+#[test]
+fn a_missing_registration_function_proves_nothing_in_rewritten_code() {
+    let rewritten = wat::parse_str(INLINED_REGISTRATION).unwrap();
+    let linked = with_link_hash(rewritten.clone());
+    // The hash of other code: rewritten after linking.
+    let stale = {
+        let mut other = with_link_hash(rewritten.clone());
+        *other.last_mut().unwrap() ^= 1;
+        other
+    };
+    for (bytes, instrumented) in [(rewritten, true), (stale, true), (linked, false)] {
+        let report = fork_instrument::sink_report(&bytes, &Options::default()).unwrap();
+        assert_eq!(report.source, fork_instrument::PlanSource::Builtin);
+        for function in ["__pthread_tsd_run_dtors", "main"] {
+            assert_eq!(
+                report.instrumented.iter().any(|name| name == function),
+                instrumented,
+                "{function}: {report:?}"
+            );
+        }
+    }
+}

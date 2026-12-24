@@ -58,25 +58,33 @@ wasm_require_no_legacy_asyncify() {
     esac
 }
 
-# Remove the compiler facts fork instrumentation reads (`kandelo.calltypes`
-# and `kandelo.calltypes.code-sha256`, docs/sdk-guide.md) from an artifact
-# about to be installed. WHY: they are build inputs, not part of an
-# artifact. wasm-fork-instrument removes them, but a module can reach
-# installation without it: a recipe's own wasm-opt deletes an unused
-# kernel_fork import and keeps the unknown section, or a recipe links with
-# clang or wasm-ld directly instead of the SDK driver. The facts are often
-# larger than the code. The code is left byte-for-byte unchanged.
-wasm_drop_compiler_facts() {
+# Remove what only a build reads from an artifact about to be installed: the
+# compiler facts fork instrumentation reads (`kandelo.calltypes` and
+# `kandelo.calltypes.code-sha256`, docs/sdk-guide.md) and DWARF debug
+# information (`.debug_*`). The code, the function names and the `kandelo.*`
+# sections the host reads are left byte-for-byte unchanged.
+#
+# WHY here: wasm-fork-instrument removes both, but a module can reach
+# installation without it. The SDK's own wasm-opt keeps DWARF in a program
+# that cannot fork, a recipe's wasm-opt deletes an unused kernel_fork import
+# and keeps the unknown facts section, and a recipe can link with clang or
+# wasm-ld directly instead of the SDK driver. Many upstream builds default to
+# `-g`, nothing in Kandelo reads the DWARF of an installed program (source
+# lines come from its `--debug-map`, docs/fork-instrumentation.md), and either
+# section can be larger than the code.
+wasm_drop_build_only_sections() {
     local path="${1:-}"
     wasm_is_binary "$path" || return 0
-    grep -a -q 'kandelo\.calltypes' "$path" 2>/dev/null || return 0
+    # A program can contain these names as text, such as a debugger. The
+    # rewrite then finds no such section and changes nothing.
+    grep -a -q -e 'kandelo\.calltypes' -e '\.debug_' "$path" 2>/dev/null || return 0
     if ! command -v llvm-objcopy >/dev/null 2>&1; then
-        echo "ERROR: $path carries kandelo.calltypes compiler facts and llvm-objcopy is not on PATH to remove them." >&2
+        echo "ERROR: $path may carry compiler facts or debug information, and llvm-objcopy is not on PATH to remove them." >&2
         echo "       Run inside scripts/dev-shell.sh." >&2
         return 1
     fi
-    local stripped="$path.facts-dropped.$$"
-    if ! llvm-objcopy --remove-section=kandelo.calltypes \
+    local stripped="$path.build-only-dropped.$$"
+    if ! llvm-objcopy --strip-debug --remove-section=kandelo.calltypes \
         --remove-section=kandelo.calltypes.code-sha256 "$path" "$stripped"; then
         rm -f "$stripped"
         return 1
