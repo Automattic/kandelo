@@ -1122,6 +1122,20 @@ A partial image's closure holds only its selected programs, so it carries
 only what they load. Both declarations enter the declaring package's cache
 key.
 
+**Linked shared libraries.** A program that is
+[linked against a shared library](sdk-guide.md#programs-that-share-libraries)
+names it in its own file, and so does a library linked against another. The
+resolver reads the names there, so neither the program's package nor the image
+declares anything, and `runtime_libraries` stays for libraries that programs
+open with `dlopen`. The library's package says in `[[side_modules]]` where it is
+installed, as above; the file name in `guest_path` must be its `-soname`. An
+image then gets every library that the programs in its dependency closure
+name, and the libraries those need. A build fails when an output names a
+library that no package in its closure installs, unless the package itself
+provides it. The resolver does not look inside an output that is an archive:
+a package that ships its programs only in one still has to list their libraries
+in `runtime_libraries`.
+
 A library with `[[side_modules]]` is the one kind of library the program
 mirror carries: each side module and its grouped variant are projected under
 `programs/<arch>/<library>/` (`programs/wasm32/libudev-zero/lib/libudev.so`

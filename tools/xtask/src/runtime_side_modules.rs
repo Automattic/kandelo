@@ -1,9 +1,15 @@
 //! Library side modules that programs load at run time.
 //!
+//! A program that is *linked against* a shared library names it, and so does a
+//! library linked against another. The resolver reads those names from the
+//! built files ([`linked_libraries`]), so nobody declares them, and a program
+//! follows when a library starts to be linked shared by default. A build fails
+//! when no package the program depends on installs a library it names.
+//!
 //! A program that `dlopen`s a library by name (SDL opens `libudev.so.1`)
 //! needs that library's side module in the image it runs from, and a
 //! memory-group process needs its grouped variant at the content address
-//! too. Nothing about a program's own outputs names the library, so the
+//! too. Nothing about a program's own outputs names that library, so the
 //! package that does the loading says so: `runtime_libraries` lists the
 //! libraries (each also a `depends_on` entry), and each such library names
 //! the installed path of its side modules in `[[side_modules]]`.
@@ -115,6 +121,191 @@ fn imports(library: &DepsManifest, root: &Path, artifact: &str) -> Result<Vec<St
     crate::side_module_imports::parse(&text).map_err(|error| format!("{}: {list}: {error}", library.name))
 }
 
+/// The packages `target` depends on, directly or not, each with the arch it is
+/// resolved for, in a stable order.
+fn dependency_closure(
+    target: &DepsManifest,
+    registry: &Registry,
+    arch: TargetArch,
+) -> Result<Vec<(DepsManifest, TargetArch)>, String> {
+    let mut found = BTreeMap::new();
+    let mut pending = vec![(target.clone(), arch)];
+    while let Some((manifest, arch)) = pending.pop() {
+        for dependency in &manifest.depends_on {
+            let loaded = registry.load(&dependency.name)?;
+            let arch = dependency_target_arch(&manifest, &loaded, arch)?;
+            if let std::collections::btree_map::Entry::Vacant(entry) = found.entry((loaded.name.clone(), arch)) {
+                entry.insert(loaded.clone());
+                pending.push((loaded, arch));
+            }
+        }
+    }
+    Ok(found.into_iter().map(|((_, arch), manifest)| (manifest, arch)).collect())
+}
+
+/// The libraries a linked module names, and the name it has as a library.
+#[derive(Default)]
+struct LinkedNames {
+    needed: Vec<String>,
+    soname: Option<String>,
+}
+
+/// Read them from what wasm-ld records: `kandelo.dynlink` in a program,
+/// `dylink.0`'s needed list and `kandelo.soname` in a library
+/// (docs/program-extensions.md). Empty for a file that is no core module.
+fn linked_names(bytes: &[u8]) -> Result<LinkedNames, String> {
+    use wasmparser::{Dylink0Subsection, KnownCustom, Parser, Payload};
+    let mut names = LinkedNames::default();
+    if !Parser::is_core_wasm(bytes) {
+        return Ok(names);
+    }
+    let text = |data: &[u8]| String::from_utf8(data.to_vec()).map_err(|error| error.to_string());
+    for payload in Parser::new(0).parse_all(bytes) {
+        let Payload::CustomSection(section) = payload.map_err(|error| error.to_string())? else { continue };
+        match section.name() {
+            "kandelo.dynlink" => names.needed.extend(
+                text(section.data())?.split('\0').filter(|name| !name.is_empty()).map(String::from),
+            ),
+            "kandelo.soname" => names.soname = Some(text(section.data())?.trim_end_matches('\0').to_string()),
+            "dylink.0" => {
+                let KnownCustom::Dylink0(subsections) = section.as_known() else {
+                    return Err("invalid dylink.0 section".into());
+                };
+                for subsection in subsections {
+                    if let Dylink0Subsection::Needed(needed) = subsection.map_err(|error| error.to_string())? {
+                        names.needed.extend(needed.into_iter().map(String::from));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(names)
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// The libraries the outputs of `package`, built at `root`, are linked against,
+/// found among the packages it depends on by the file name each installs. A
+/// name that the package itself provides needs no other package. Any other
+/// name is an error: the program could not start.
+fn linked_libraries(
+    package: &DepsManifest,
+    registry: &Registry,
+    arch: TargetArch,
+    root: &Path,
+) -> Result<Vec<(DepsManifest, TargetArch)>, String> {
+    let artifacts = package.program_outputs.iter().map(|output| &output.wasm)
+        .chain(package.runtime_files.iter().map(|file| &file.artifact))
+        .chain(package.side_modules.iter().map(|side_module| &side_module.artifact));
+    let mut own: BTreeSet<String> = package.runtime_files.iter().map(|file| &file.guest_path)
+        .chain(package.side_modules.iter().map(|side_module| &side_module.guest_path))
+        .map(|path| file_name(path).to_string())
+        .collect();
+    let mut needed = BTreeMap::new();
+    for artifact in artifacts {
+        // Outputs are also archives and images. Their names do not tell.
+        let path = root.join(artifact);
+        let mut magic = Vec::new();
+        std::fs::File::open(&path)
+            .and_then(|file| std::io::Read::read_to_end(&mut std::io::Read::take(file, 4), &mut magic))
+            .map_err(|error| format!("{}: read {artifact}: {error}", package.spec()))?;
+        if magic != *b"\0asm" {
+            continue;
+        }
+        let bytes = std::fs::read(&path).map_err(|error| format!("{}: read {artifact}: {error}", package.spec()))?;
+        let names = linked_names(&bytes).map_err(|error| format!("{}: {artifact}: {error}", package.spec()))?;
+        own.extend(names.soname);
+        for name in names.needed {
+            needed.entry(name).or_insert(artifact);
+        }
+    }
+    needed.retain(|name, _| !own.contains(file_name(name)));
+    if needed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let closure = dependency_closure(package, registry, arch)?;
+    needed.into_iter().map(|(name, artifact)| {
+        closure.iter().find(|(library, _)| {
+            library.kind == ManifestKind::Library
+                && library.side_modules.iter().any(|side_module| {
+                    if name.contains('/') { side_module.guest_path == name }
+                    else { file_name(&side_module.guest_path) == name }
+                })
+        }).cloned().ok_or_else(|| format!(
+            "{}: {artifact} is linked against {name}, but no package it depends on installs that \
+             file: a library that programs share declares it in [[side_modules]]",
+            package.spec()
+        ))
+    }).collect()
+}
+
+/// Refuse a build whose outputs name a shared library that its dependencies do
+/// not install ([`linked_libraries`]).
+pub(super) fn check_linked_libraries(
+    target: &DepsManifest,
+    registry: &Registry,
+    arch: TargetArch,
+    root: &Path,
+) -> Result<(), String> {
+    linked_libraries(target, registry, arch, root).map(|_| ())
+}
+
+/// The validated cache entry of a package in `target`'s closure.
+fn cache_root(
+    package: &DepsManifest,
+    registry: &Registry,
+    cache: &Path,
+    arch: TargetArch,
+    abi: u32,
+    policy: ResolvePolicy,
+) -> Result<PathBuf, String> {
+    let key = manifest_cache_key_sha_for_policy(package, registry, arch, abi, policy)?;
+    let root = canonical_path(cache, package, arch, abi, &hex_to_32(&key)?);
+    validate_cache_entry(package, &root, arch, abi, &key)?;
+    Ok(root)
+}
+
+/// Add to `roots` every library that the programs in `target`'s closure, or
+/// the libraries in `roots`, are linked against.
+fn add_linked_libraries(
+    roots: &mut Vec<(DepsManifest, TargetArch, PathBuf)>,
+    target: &DepsManifest,
+    registry: &Registry,
+    cache: &Path,
+    arch: TargetArch,
+    abi: u32,
+    policy: ResolvePolicy,
+) -> Result<(), String> {
+    let mut linked = Vec::new();
+    for (program, arch) in dependency_closure(target, registry, arch)? {
+        // Its build checked that every library it names is in its closure.
+        if program.kind == ManifestKind::Program
+            && dependency_closure(&program, registry, arch)?.iter()
+                .any(|(library, _)| library.kind == ManifestKind::Library && !library.side_modules.is_empty())
+        {
+            let root = cache_root(&program, registry, cache, arch, abi, policy)?;
+            linked.extend(linked_libraries(&program, registry, arch, &root)?);
+        }
+    }
+    for (library, arch, root) in roots.iter() {
+        linked.extend(linked_libraries(library, registry, *arch, root)?);
+    }
+    while let Some((library, arch)) = linked.pop() {
+        if roots.iter().any(|(known, known_arch, _)| known.name == library.name && *known_arch == arch) {
+            continue;
+        }
+        let root = cache_root(&library, registry, cache, arch, abi, policy)?;
+        validate_library(&library, &root)?;
+        linked.extend(linked_libraries(&library, registry, arch, &root)?);
+        roots.push((library, arch, root));
+    }
+    roots.sort_by(|left, right| (&left.0.name, left.1).cmp(&(&right.0.name, right.1)));
+    Ok(())
+}
+
 /// Each library `target`'s closure loads at run time, with its validated
 /// cache entry.
 fn closure_library_roots(
@@ -127,9 +318,7 @@ fn closure_library_roots(
 ) -> Result<Vec<(DepsManifest, TargetArch, PathBuf)>, String> {
     let mut roots = Vec::new();
     for (library, library_arch) in closure_runtime_libraries(target, registry, arch)? {
-        let key = manifest_cache_key_sha_for_policy(&library, registry, library_arch, abi, policy)?;
-        let root = canonical_path(cache, &library, library_arch, abi, &hex_to_32(&key)?);
-        validate_cache_entry(&library, &root, library_arch, abi, &key)?;
+        let root = cache_root(&library, registry, cache, library_arch, abi, policy)?;
         validate_library(&library, &root)?;
         roots.push((library, library_arch, root));
     }
@@ -238,7 +427,11 @@ pub(super) fn dependency_inputs(
     policy: ResolvePolicy,
     work: &Path,
 ) -> Result<Option<DependencyInputs>, String> {
-    let roots = closure_library_roots(target, registry, cache, arch, abi, policy)?;
+    let mut roots = closure_library_roots(target, registry, cache, arch, abi, policy)?;
+    // Only a dlopen needs exports: a program linked against a library offers
+    // it everything through its symbol index, which the linker checks.
+    let (symbols, _) = closure_imports(&roots)?;
+    add_linked_libraries(&mut roots, target, registry, cache, arch, abi, policy)?;
     let mut modules = Vec::new();
     for (library, library_arch, root) in &roots {
         modules.extend(records(library, *library_arch, root)?);
@@ -253,7 +446,6 @@ pub(super) fn dependency_inputs(
     .map_err(|error| error.to_string())?;
     let side_modules = work.join("dependency-runtime-side-modules.json");
     write_readonly(&side_modules, &bytes)?;
-    let (symbols, _) = closure_imports(&roots)?;
     let imports = work.join("dependency-runtime-library-imports.txt");
     write_readonly(
         &imports,
@@ -389,6 +581,79 @@ mod tests {
         let target = registry.load("image-a").unwrap();
         let error = closure_runtime_libraries(&target, &registry, TargetArch::Wasm32).unwrap_err();
         assert!(error.contains("declares no [[side_modules]]"), "{error}");
+    }
+
+    /// A module with the custom sections wasm-ld writes for `needed` and `soname`.
+    fn linked_module(program: bool, needed: &[&str], soname: Option<&str>) -> Vec<u8> {
+        let mut bytes = b"\0asm\x01\0\0\0".to_vec();
+        let mut custom = |name: &str, data: &[u8]| {
+            let mut body = vec![name.len() as u8];
+            body.extend(name.as_bytes());
+            body.extend(data);
+            bytes.push(0);
+            bytes.push(u8::try_from(body.len()).unwrap());
+            assert!(body.len() < 128);
+            bytes.extend(body);
+        };
+        if program {
+            custom("kandelo.dynlink", needed.iter().map(|name| format!("{name}\0")).collect::<String>().as_bytes());
+        } else {
+            let mut list = vec![needed.len() as u8];
+            for name in needed {
+                list.push(name.len() as u8);
+                list.extend(name.as_bytes());
+            }
+            let mut data = vec![2, list.len() as u8];
+            data.extend(list);
+            custom("dylink.0", &data);
+        }
+        if let Some(soname) = soname {
+            custom("kandelo.soname", soname.as_bytes());
+        }
+        bytes
+    }
+
+    /// Nobody declares a library that a program is linked against.
+    #[test]
+    fn linked_programs_and_libraries_name_the_libraries_they_need() {
+        let dir = tempfile::tempdir().unwrap();
+        let packages = dir.path().join("registry");
+        let outputs = |name: &str| format!(
+            "[outputs]\nlibs = [\"lib/lib{name}.so\"]\nfiles = [\"lib/lib{name}-imports.txt\"]\n\n\
+             [[side_modules]]\nartifact = \"lib/lib{name}.so\"\nguest_path = \"/usr/lib/lib{name}.so.1\"\n");
+        write_package(&packages, "glib", &manifest("library", "glib", &[], &[], &outputs("glib")));
+        write_package(&packages, "gtk", &manifest("library", "gtk", &["glib@1.0"], &[], &outputs("gtk")));
+        write_package(&packages, "panel", &manifest("program", "panel", &["gtk@1.0"], &[], PROGRAM_OUTPUTS));
+        write_package(&packages, "lonely", &manifest("program", "lonely", &[], &[], PROGRAM_OUTPUTS));
+        let registry = Registry { roots: vec![packages.clone()] };
+        let root = dir.path().join("out");
+        std::fs::create_dir_all(root.join("lib")).unwrap();
+        let names = |package: &str| {
+            linked_libraries(&registry.load(package).unwrap(), &registry, TargetArch::Wasm32, &root)
+                .map(|found| found.into_iter().map(|(library, _)| library.name).collect::<Vec<_>>())
+        };
+
+        let program = root.join("ffplay.wasm");
+        std::fs::write(&program, linked_module(true, &["libgtk.so.1"], None)).unwrap();
+        assert_eq!(names("panel").unwrap(), ["gtk"]);
+        let error = names("lonely").unwrap_err();
+        assert!(error.contains("ffplay.wasm is linked against libgtk.so.1"), "{error}");
+
+        std::fs::write(root.join("lib/libgtk.so"), linked_module(false, &["libglib.so.1"], Some("libgtk.so.1"))).unwrap();
+        assert_eq!(names("gtk").unwrap(), ["glib"]);
+
+        // A static program, and an output that is no Wasm file.
+        std::fs::write(&program, linked_module(true, &[], None)).unwrap();
+        assert!(names("lonely").unwrap().is_empty());
+        std::fs::write(&program, "PK").unwrap();
+        assert!(names("lonely").unwrap().is_empty());
+
+        // A package that ships the library beside its programs.
+        write_package(&packages, "own", &manifest("program", "own", &[], &[],
+            &format!("{PROGRAM_OUTPUTS}\n[[outputs]]\nname = \"libown\"\nwasm = \"libown.so\"\n")));
+        std::fs::write(&program, linked_module(true, &["libown.so.1"], None)).unwrap();
+        std::fs::write(root.join("libown.so"), linked_module(false, &[], Some("libown.so.1"))).unwrap();
+        assert!(names("own").unwrap().is_empty());
     }
 
     #[test]
