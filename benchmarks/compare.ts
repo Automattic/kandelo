@@ -26,6 +26,7 @@ const HIGHER_IS_BETTER = new Set([
   "file_read_mbps",
   "stdin_mbps",
   "unix_mbps",
+  "tcp_mbps",
 ]);
 
 function isRegression(key: string, pctChange: number): boolean {

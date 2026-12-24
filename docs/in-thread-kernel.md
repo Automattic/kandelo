@@ -101,12 +101,12 @@ with and always use the channel.
 | `getpid`, `getppid`, `sched_yield` | always |
 | `clock_gettime` | `CLOCK_REALTIME` or `CLOCK_MONOTONIC`; CPU clocks are host-accounted |
 | `open`, `openat`, `stat`, `lstat`, `fstatat`, `access`, `faccessat`, `faccessat2` | no path uses host handles: no host directory serves `/`, no host-backed mount, no legacy persistent overlay. The kernel owns every path either way; these lookups go through the kernel Worker's host side. On a KIFS root, an open that may create or truncate its file uses the channel. An open that must wait (a FIFO with no peer yet) goes to the kernel Worker, which parks it |
-| `read`, `write`, `readv`, `writev` | the descriptor is a tmpfs file whose bytes are in kernel memory (not a host-backed exchange file or group storage), a kernel pipe, an eventfd, or a connected Unix stream socket (next row); `read` also for a rootfs file (below), but not `readv`, which could fill one buffer before it meets a page that is not cached |
-| `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg` | the descriptor is a connected `AF_UNIX` stream socket, the call has no address, and it neither passes descriptors nor could receive one ([Passing descriptors](#passing-descriptors)). Datagram sockets use the channel: a datagram's arrival pushes no wake record that names its reader. So do `AF_INET` and `AF_INET6` sockets, loopback ones included |
+| `read`, `write`, `readv`, `writev` | the descriptor is a tmpfs file whose bytes are in kernel memory (not a host-backed exchange file or group storage), a kernel pipe, an eventfd, or a connected stream socket (next row); `read` also for a rootfs file (below), but not `readv`, which could fill one buffer before it meets a page that is not cached |
+| `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg` | the descriptor is a stream socket connected within the machine (`AF_UNIX`, or TCP to a listener here), the call has no address, and it neither passes descriptors nor could receive one ([Passing descriptors](#passing-descriptors)). Datagram sockets use the channel: a datagram's arrival pushes no wake record that names its reader. So does TCP with a peer outside the machine, whose bytes the kernel Worker's host side moves |
 | `pread`, `pwrite` | the descriptor is such a tmpfs file; `pread` also for a rootfs file |
 | `fstat`, `lseek` | the descriptor is such a tmpfs file, or a rootfs file without a legacy persistent overlay |
 | `poll`, `ppoll`, `epoll_pwait` (musl's `epoll_wait` too) | the call has no signal mask and every descriptor it watches is kernel state ([Waiting for readiness](#waiting-for-readiness)). If one needs the host, the whole call uses the channel. `select`, `pselect`, `epoll_ctl` and `epoll_create` always use it |
-| `close` | the descriptor is such a tmpfs file, a kernel pipe, an eventfd, a connected Unix stream socket with no passed descriptors queued in either direction, or a rootfs file without a legacy persistent overlay. The last close of an unlinked file on a KIFS root frees its blocks, so it uses the channel |
+| `close` | the descriptor is such a tmpfs file, a kernel pipe, an eventfd, a stream socket connected within the machine with no passed descriptors queued in either direction, or a rootfs file without a legacy persistent overlay. The last close of an unlinked file on a KIFS root frees its blocks, so it uses the channel |
 | `futex` | `FUTEX_WAIT`, `FUTEX_WAKE`, `FUTEX_REQUEUE`, `FUTEX_CMP_REQUEUE`, `FUTEX_WAIT_BITSET` or `FUTEX_WAKE_BITSET`; wake-op, and a requeue whose second address the channel's host would reject, use the channel |
 | `fcntl` (`F_GETLK`, `F_SETLK`, `F_SETLKW` and their `F_OFD_` forms), `flock` | the descriptor is a regular file or directory of any backing whose lock identity open recorded, or a memfd. The lock table is kernel state, so only two cases use the channel: a `SEEK_END` range where `fstat` would (the size is in host storage), and a blocking request that conflicts on a descriptor whose `close` would (below). Other `fcntl` commands, and locks on devices, procfs and synthetic files, use the channel |
 | `sigprocmask` | no signal is pending for the thread or its process, blocked or not, so no mask makes one deliverable and the call takes no signal action |
@@ -327,12 +327,14 @@ host has retired that Worker.
 
 ## Sleeping and wakeups
 
-A transfer on a kernel pipe, an eventfd or a connected Unix stream socket
-that would block, on a blocking descriptor and without `MSG_DONTWAIT`, sleeps
-in the kernel rather than falling back. A Unix stream socket's two directions are
-kernel pipes, so its sleepers wait on the pipe of their direction. A transfer
-on a socket with a timeout for its direction (`SO_RCVTIMEO`, `SO_SNDTIMEO`)
-that would block uses the channel, which times it.
+A transfer on a kernel pipe, an eventfd or a stream socket connected within
+the machine that would block, on a blocking descriptor and without
+`MSG_DONTWAIT`, sleeps in the kernel rather than falling back. Such a
+socket's two directions are kernel pipes, whether it is a Unix socket or TCP
+to a listener here (`SocketInfo::stream_pipes`), so its sleepers wait on the
+pipe of their direction. A transfer on a socket with a timeout for its
+direction (`SO_RCVTIMEO`, `SO_SNDTIMEO`) that would block uses the channel,
+which times it.
 
 1. The first attempt returns the kernel's internal `EAGAIN`. The entry takes
    the blocking-retry token (the authority the host takes for a parked channel
@@ -375,15 +377,23 @@ is what prevents lost wakeups.
 `poll`, `ppoll` and `epoll_wait` run here when a change to any descriptor
 they watch is a kernel event that wakes its sleepers:
 
-- `poll` accepts kernel pipes, eventfds, connected and listening Unix stream
-  sockets, tmpfs and rootfs files (always ready), negative numbers and unused
-  numbers. An array larger than the thread's scratch (about 1000 entries)
+- `poll` accepts kernel pipes, eventfds, connected and listening stream
+  sockets (below), tmpfs and rootfs files (always ready), negative numbers
+  and unused numbers. An array larger than the thread's scratch (about 1000 entries)
   uses the channel.
 - An epoll instance qualifies while everything registered in it is a kernel
-  pipe, an eventfd or a Unix stream socket. Each registration records that
+  pipe, an eventfd or such a stream socket. Each registration records that
   when it is made, and the instance counts the ones that do not qualify, so
-  the check does not walk the set. Timers, signalfds, terminals, network
+  the check does not walk the set. Timers, signalfds, terminals, datagram
   sockets and nested epoll instances do not qualify.
+- A stream socket qualifies while its readiness is that of kernel pipes or of
+  an accept queue: every Unix one, a TCP listener, and a TCP connection
+  within the machine or accepted from outside. The kernel Worker writes an
+  outside peer's bytes to the pipe, which wakes the waiter like any other
+  write; only the transfers themselves use the channel. A TCP connection the
+  program opened to the outside has no pipes and does not qualify. Nor does
+  a TCP socket added to an epoll set before it is connected, since it may
+  become one, until it is removed and added again.
 
 The first look runs under the kernel lock. If it finds nothing, the thread
 registers its one wake word on every source before it releases the lock: the
@@ -912,20 +922,24 @@ twice. That cannot happen to `nanosleep`, which stays in the process Worker.
   CPU time (`direct-syscall-cputime.c`), that `nanosleep` ends as it does on
   the channel through signals, stops, shared mappings, exit and exec
   (`direct-syscall-sleep.c`), and that the syscall log keeps every
-  call on the channel. `direct-syscall-unix.c` exchanges messages in
-  lockstep over Unix stream sockets, once with both processes in their
-  Workers and once with one of them on the channel, so a wakeup lost in
-  either direction hangs it; it also covers signals, `SO_RCVTIMEO`,
-  cancellation, another thread closing the socket, and passed descriptors.
+  call on the channel. `direct-syscall-stream.c` exchanges messages in
+  lockstep over Unix stream sockets, and over TCP within the machine, once
+  with both processes in their Workers and once with one of them on the
+  channel, so a wakeup lost in either direction hangs it; it also covers
+  signals, `SO_RCVTIMEO`, cancellation, another thread closing the socket,
+  passed descriptors and a TCP reset.
   `direct-syscall-eventfd.c` does the same for eventfd, with a writer waiting
   on a full counter and several threads on one semaphore, and
   `direct-syscall-poll.c` for `poll`, `ppoll` and `epoll_wait`, with
   timeouts, a process stopped in a timed wait, one-shot and edge-triggered
   registrations, and sets that need the host.
+  `direct-syscall-outside.c` is a server whose peer is outside the machine:
+  it waits in-thread for connections, bytes and room that the host provides.
   `apps/browser-demos/test/direct-syscall-glue.spec.ts` runs these probes in
   Chromium, Firefox and WebKit.
 - `crates/runtime-core` tests
   `every_unix_stream_change_wakes_its_in_thread_sleepers`,
+  `every_local_tcp_change_wakes_its_in_thread_sleepers`,
   `eventfd_changes_wake_their_in_thread_sleepers`,
   `a_syncobj_signal_wakes_an_eventfd_reader_asleep_in_thread`,
   `accepts_urgent_data_and_closes_wake_an_in_thread_poll` and

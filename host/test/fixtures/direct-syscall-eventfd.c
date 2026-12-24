@@ -3,7 +3,7 @@
  * (docs/in-thread-kernel.md). argv[1] is "direct" (default) or "mixed", in
  * which the child of each exchange attaches a System V segment and so makes
  * every later call on the channel while its parent stays in its
- * Worker, as in direct-syscall-unix.c. The exchanges are lockstep, so a lost
+ * Worker, as in direct-syscall-stream.c. The exchanges are lockstep, so a lost
  * wakeup hangs the program instead of slowing it.
  *
  * Prints "ok" when every check passes.

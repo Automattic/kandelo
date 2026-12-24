@@ -13,7 +13,8 @@
  *                      never uses
  *   poll_timeout_us_per_op / select_timeout_us_per_op — A timed wait that
  *                      runs to expiry, including the timeout itself
- *   unix_*           — Transfers and round trips on Unix stream sockets
+ *   unix_* / tcp_*   — Transfers and round trips on Unix stream sockets and
+ *                      on TCP within the machine
  *   eventfd_*        — Writes, reads and round trips on eventfd counters
  *   poll_wait_us / epoll_wait_us — A round trip whose sides wait in poll or
  *                      epoll_wait

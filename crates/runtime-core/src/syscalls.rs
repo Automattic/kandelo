@@ -20106,8 +20106,13 @@ pub fn sys_epoll_ctl(
         FileType::EventFd => true,
         FileType::Pipe => target.host_handle < 0,
         FileType::Socket => proc.sockets.get((-(target.host_handle + 1)) as usize).is_some_and(|sock| {
-            sock.domain == crate::socket::SocketDomain::Unix
-                && sock.sock_type == crate::socket::SocketType::Stream
+            // Kernel pipes and accept queues, whoever fills them, for as long
+            // as the registration lasts. A TCP socket that is not connected
+            // yet may still become the host's.
+            sock.sock_type == crate::socket::SocketType::Stream
+                && (sock.domain == crate::socket::SocketDomain::Unix
+                    || sock.state == crate::socket::SocketState::Listening
+                    || sock.stream_pipes().is_some())
         }),
         _ => false,
     };
@@ -43225,6 +43230,107 @@ pub(crate) mod tests {
         }
     }
 
+    /// A connected TCP pair within one process: the client and the accepted
+    /// end, and the listener.
+    fn local_tcp_pair(proc: &mut Process, host: &mut MockHostIO) -> (i32, i32, i32) {
+        use wasm_posix_shared::socket::{AF_INET, SOCK_STREAM};
+        let listener = sys_socket(proc, host, AF_INET, SOCK_STREAM, 0).unwrap();
+        sys_bind(proc, host, listener, &[2, 0, 0, 0, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+        sys_listen(proc, host, listener, 1).unwrap();
+        let mut addr = [0u8; 16];
+        sys_getsockname(proc, listener, &mut addr).unwrap();
+        let client = sys_socket(proc, host, AF_INET, SOCK_STREAM, 0).unwrap();
+        sys_connect(proc, host, client, &addr).unwrap();
+        (client, sys_accept(proc, host, listener).unwrap(), listener)
+    }
+
+    fn stream_pipes_of(proc: &Process, fd: i32) -> Option<crate::socket::StreamPipes> {
+        let ofd = proc.ofd_table.get(proc.fd_table.get(fd).unwrap().ofd_ref.0).unwrap();
+        proc.sockets.get((-(ofd.host_handle + 1)) as usize).unwrap().stream_pipes()
+    }
+
+    /// As `every_unix_stream_change_wakes_its_in_thread_sleepers`, for TCP
+    /// within the machine, whose shutdowns keep both pipes and whose close
+    /// can reset the connection (`SO_LINGER` with no time).
+    #[cfg(feature = "direct-entry")]
+    #[test]
+    fn every_local_tcp_change_wakes_its_in_thread_sleepers() {
+        use crate::kernel_sync::WakeWord;
+        use crate::sleepq::{self, WaitChannel};
+        use wasm_posix_shared::socket::{SHUT_RD, SHUT_WR};
+        type Change = fn(&mut Process, &mut MockHostIO, i32, i32);
+        let receiver: [(&str, Change); 5] = [
+            ("the peer sends", |p, h, _, peer| { sys_write(p, h, peer, b"x").unwrap(); }),
+            ("the peer shuts down its sending", |p, h, _, peer| sys_shutdown(p, h, peer, SHUT_WR).unwrap()),
+            ("the peer closes", |p, h, _, peer| sys_close(p, h, peer).unwrap()),
+            ("the peer resets", |p, h, _, peer| {
+                sys_setsockopt_linger(p, peer, 1, 0).unwrap();
+                sys_close(p, h, peer).unwrap();
+            }),
+            ("this side shuts down its receiving", |p, h, mine, _| sys_shutdown(p, h, mine, SHUT_RD).unwrap()),
+        ];
+        let sender: [(&str, Change); 5] = [
+            ("the peer receives", |p, h, _, peer| { sys_read(p, h, peer, &mut [0; 8]).unwrap(); }),
+            ("the peer shuts down its receiving", |p, h, _, peer| sys_shutdown(p, h, peer, SHUT_RD).unwrap()),
+            ("the peer closes", |p, h, _, peer| sys_close(p, h, peer).unwrap()),
+            ("the peer resets", |p, h, _, peer| {
+                sys_setsockopt_linger(p, peer, 1, 0).unwrap();
+                sys_close(p, h, peer).unwrap();
+            }),
+            ("this side shuts down its sending", |p, h, mine, _| sys_shutdown(p, h, mine, SHUT_WR).unwrap()),
+        ];
+        let mut proc = Process::new(81_162);
+        let mut host = MockHostIO::new();
+        for (sends, changes) in [(false, &receiver[..]), (true, &sender[..])] {
+            for (what, change) in changes {
+                for accepted in [false, true] {
+                    let (client, server, listener) = local_tcp_pair(&mut proc, &mut host);
+                    let (mine, peer) = if accepted { (server, client) } else { (client, server) };
+                    let pipes = stream_pipes_of(&proc, mine).unwrap();
+                    assert!(!pipes.host_peer);
+                    if sends { sys_write(&mut proc, &mut host, mine, b"queued").unwrap(); }
+                    let word = WakeWord::new();
+                    let channel = WaitChannel::Pipe(if sends { pipes.send } else { pipes.recv }.unwrap());
+                    unsafe { sleepq::register(proc.pid, proc.pid, channel, &word) };
+                    change(&mut proc, &mut host, mine, peer);
+                    let woke = !word.is_armed();
+                    sleepq::unregister(&word);
+                    assert!(woke, "a sleeping {} wakes when {what}", if sends { "sender" } else { "receiver" });
+                    for fd in [mine, peer, listener] {
+                        let _ = sys_close(&mut proc, &mut host, fd);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Which stream sockets are kernel pipes, and which have a peer outside
+    /// the machine, a forked copy included: the pipe carries the connection.
+    #[test]
+    fn stream_pipes_tell_a_local_peer_from_an_outside_one() {
+        use wasm_posix_shared::socket::{AF_INET, SOCK_DGRAM, SOCK_STREAM};
+        let mut proc = Process::new(81_163);
+        let mut host = MockHostIO::new();
+        let (client, server, listener) = local_tcp_pair(&mut proc, &mut host);
+        let (ours, theirs) = (stream_pipes_of(&proc, client).unwrap(), stream_pipes_of(&proc, server).unwrap());
+        assert_eq!((ours.recv, ours.send, ours.host_peer), (theirs.send, theirs.recv, false));
+        assert_eq!(stream_pipes_of(&proc, listener), None);
+        for kind in [SOCK_STREAM, SOCK_DGRAM] {
+            let fd = sys_socket(&mut proc, &mut host, AF_INET, kind, 0).unwrap();
+            assert_eq!(stream_pipes_of(&proc, fd), None, "not connected");
+        }
+        let pipes = unsafe { crate::pipe::global_pipe_table() };
+        let (recv, send) = pipes.alloc_tcp_pair(16).unwrap();
+        assert_ne!(pipes.get(recv).unwrap().tcp_connection_id(), 0);
+        let index = (-(proc.ofd_table.get(proc.fd_table.get(server).unwrap().ofd_ref.0).unwrap().host_handle + 1)) as usize;
+        {
+            // As a fork leaves an accepted outside connection.
+            let mut sock = proc.sockets.get_mut(index).unwrap();
+            (sock.recv_buf_idx, sock.send_buf_idx, sock.host_connection_id) = (Some(recv), Some(send), 0);
+        }
+        assert!(stream_pipes_of(&proc, server).unwrap().host_peer);
+    }
+
     /// What an in-thread `poll` waits for besides pipes and eventfds: a
     /// connection on a listener, urgent data, and a descriptor closed by
     /// another thread, which `poll` reports as `POLLNVAL`.
@@ -43320,6 +43426,12 @@ pub(crate) mod tests {
         let counter = sys_eventfd2(&mut proc, 0, 0).unwrap();
         sys_epoll_ctl(&mut proc, ep, 1, counter, events, 0).unwrap();
         assert!(owned());
+        // TCP within the machine: pipes and an accept queue.
+        let (client, server, listener) = local_tcp_pair(&mut proc, &mut host);
+        for fd in [client, server, listener] {
+            sys_epoll_ctl(&mut proc, ep, 1, fd, events, 0).unwrap();
+            assert!(owned());
+        }
         let network = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
         let timer = sys_timerfd_create(&mut proc, 0, 0).unwrap();
         let nested = sys_epoll_create1(&mut proc, 0).unwrap();

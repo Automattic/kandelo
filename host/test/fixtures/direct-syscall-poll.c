@@ -3,7 +3,7 @@
  * (docs/in-thread-kernel.md). argv[1] is "direct" (default) or "mixed", in
  * which the child of each exchange attaches a System V segment and so makes
  * every later call on the channel while its parent stays in its
- * Worker, as in direct-syscall-unix.c. The exchanges are lockstep and wait
+ * Worker, as in direct-syscall-stream.c. The exchanges are lockstep and wait
  * without a timeout, so a lost wakeup hangs the program.
  *
  * Checks that measure a wait's length bound it below by its timeout, and
@@ -373,6 +373,30 @@ static void what_wakes(void)
     }
     CHECK(close(listener) == 0 && unlink(name.sun_path) == 0);
 
+    /* The same for a TCP listener, then bytes on the connection. */
+    struct sockaddr_in local = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    socklen_t len = sizeof local;
+    listener = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(listener >= 0 && bind(listener, (struct sockaddr *)&local, len) == 0 && listen(listener, 4) == 0);
+    CHECK(getsockname(listener, (struct sockaddr *)&local, &len) == 0);
+    watch(ep, listener, EPOLLIN);
+    for (int how = 0; how < HOWS; how++) {
+        begin_sleep(&s, how, how == EPOLL ? ep : listener, POLLIN, -1);
+        int client = socket(AF_INET, SOCK_STREAM, 0);
+        CHECK(client >= 0 && connect(client, (struct sockaddr *)&local, sizeof local) == 0);
+        end_sleep(&s, NULL);
+        CHECK(s.n == 1 && s.revents == POLLIN);
+        int server = accept(listener, NULL, NULL);
+        CHECK(server >= 0);
+        if (how == EPOLL) watch(ep, server, EPOLLIN);
+        begin_sleep(&s, how, how == EPOLL ? ep : server, POLLIN, -1);
+        CHECK(send(client, "t", 1, 0) == 1);
+        end_sleep(&s, NULL);
+        CHECK(s.n == 1 && s.revents == POLLIN);
+        CHECK(close(server) == 0 && close(client) == 0);
+    }
+    CHECK(close(listener) == 0);
+
     /* Another thread adds a descriptor that is ready, to an empty set. */
     CHECK(pipe(fds) == 0 && write(fds[1], "x", 1) == 1);
     begin_sleep(&s, EPOLL, ep, 0, -1);
@@ -417,18 +441,18 @@ static void with_the_host(void)
 {
     struct epoll_event event;
     int fds[2], ep = epoll_create1(0);
-    int network = socket(AF_INET, SOCK_STREAM, 0);
+    int network = socket(AF_INET, SOCK_DGRAM, 0);
     struct sockaddr_in any = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
     socklen_t len = sizeof any;
     CHECK(pipe(fds) == 0 && ep >= 0 && network >= 0);
-    CHECK(bind(network, (struct sockaddr *)&any, sizeof any) == 0 && listen(network, 1) == 0);
+    CHECK(bind(network, (struct sockaddr *)&any, sizeof any) == 0);
     CHECK(getsockname(network, (struct sockaddr *)&any, &len) == 0);
     struct pollfd set[2] = { { fds[0], POLLIN, 0 }, { network, POLLIN, 0 } };
     watch(ep, fds[0], EPOLLIN);
     watch(ep, network, EPOLLIN);
     CHECK(poll(set, 2, 0) == 0 && epoll_wait(ep, &event, 1, 0) == 0);
-    int client = socket(AF_INET, SOCK_STREAM, 0);
-    CHECK(client >= 0 && connect(client, (struct sockaddr *)&any, sizeof any) == 0);
+    int client = socket(AF_INET, SOCK_DGRAM, 0);
+    CHECK(client >= 0 && sendto(client, "d", 1, 0, (struct sockaddr *)&any, sizeof any) == 1);
     CHECK(poll(set, 2, -1) == 1 && set[0].revents == 0 && set[1].revents == POLLIN);
     CHECK(epoll_wait(ep, &event, 1, -1) == 1 && event.data.fd == network);
     CHECK(close(client) == 0 && close(network) == 0);

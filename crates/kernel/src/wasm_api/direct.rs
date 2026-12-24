@@ -26,6 +26,7 @@ use super::*;
 use core::cell::Cell;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use crate::kernel_sync::{Futex, KernelLock, TimedFutex, WakeWord, WasmFutex, DEFAULT_SPINS};
+use crate::socket::StreamPipes;
 use runtime_core::direct_sleep::{DirectSleep, SleepStep};
 use runtime_core::sleepq::{self, WaitChannel};
 use wasm_posix_shared::{channel, Syscall};
@@ -855,17 +856,18 @@ enum FdKind {
     RootfsFile,
     /// A kernel pipe (also FIFOs); carries the pipe index.
     Pipe(u32),
-    /// A connected `AF_UNIX` stream socket. Its two directions are kernel
-    /// pipes (`None` once that direction is shut down). Unix datagram
-    /// sockets are `Other`: a datagram's arrival pushes no wake record that
+    /// A connected stream socket whose two directions are kernel pipes: an
+    /// `AF_UNIX` one, or TCP to a listener in this machine or accepted by
+    /// one. TCP the program opened to the outside is `Other`, as are
+    /// datagram sockets: a datagram's arrival pushes no wake record that
     /// names its reader, so a reader parked on the channel would not learn
     /// of an in-thread send.
-    UnixStream { recv: Option<u32>, send: Option<u32> },
+    Stream(StreamPipes),
     /// An eventfd; carries its backing's index.
     EventFd(u32),
-    /// A listening `AF_UNIX` stream socket; carries its accept wake token.
-    /// Only `poll` handles one here.
-    UnixListener(u32),
+    /// A listening stream socket; carries its accept wake token. Only `poll`
+    /// handles one here.
+    Listener(u32),
     Other,
 }
 
@@ -893,29 +895,27 @@ fn ofd_kind(proc: &Process, ofd: &crate::ofd::OpenFileDesc) -> FdKind {
         // the kernel Worker's host imports.
         FileType::Regular if crate::tmpfs::is_kernel_data_file_handle(ofd.host_handle) => FdKind::KernelFile,
         FileType::Regular if crate::rootfs::is_rootfs_file_handle(ofd.host_handle) => FdKind::RootfsFile,
-        FileType::Socket => unix_stream_kind(proc, ofd),
+        FileType::Socket => stream_kind(proc, ofd),
         FileType::EventFd => FdKind::EventFd((-(ofd.host_handle + 1)) as u32),
         _ => FdKind::Other,
     }
 }
 
-fn unix_stream_kind(proc: &Process, ofd: &crate::ofd::OpenFileDesc) -> FdKind {
-    use crate::socket::{SocketDomain, SocketState, SocketType};
+fn stream_kind(proc: &Process, ofd: &crate::ofd::OpenFileDesc) -> FdKind {
+    use crate::socket::{SocketState, SocketType};
     let Some(sock) = proc.sockets.get((-(ofd.host_handle + 1)) as usize) else { return FdKind::Other };
-    if sock.domain != SocketDomain::Unix || sock.sock_type != SocketType::Stream {
-        return FdKind::Other;
+    if let Some(pipes) = sock.stream_pipes() {
+        return FdKind::Stream(pipes);
     }
-    match sock.state {
-        SocketState::Connected => FdKind::UnixStream {
-            recv: sock.recv_buf_idx.map(|idx| idx as u32),
-            send: sock.send_buf_idx.map(|idx| idx as u32),
-        },
-        SocketState::Listening => sock.accept_wake_idx.map_or(FdKind::Other, FdKind::UnixListener),
+    match sock.accept_wake_idx {
+        Some(token) if sock.sock_type == SocketType::Stream && sock.state == SocketState::Listening => {
+            FdKind::Listener(token)
+        }
         _ => FdKind::Other,
     }
 }
 
-/// Whether kernel pipe `idx`, one direction of a Unix stream socket, holds
+/// Whether kernel pipe `idx`, one direction of a stream socket, holds
 /// descriptors in flight (`SCM_RIGHTS`).
 ///
 /// Passing descriptors stays on the channel. Sending or installing them is
@@ -979,7 +979,7 @@ fn names_pinned(proc: &Process, fd: i32, retry_token: i64) -> bool {
 
 /// Per-call eligibility of a data transfer, returning the transport as
 /// [`eligible`] does. Files take `read`, `write` and their vector forms
-/// here; the socket calls need a connected Unix stream. A rootfs file takes
+/// here; the socket calls need a connected stream socket. A rootfs file takes
 /// `read` alone: one buffer of a `readv` could be filled before the page cache
 /// lacks a page of the next, and the channel could not then run it afresh.
 fn transfer_eligible(
@@ -997,7 +997,10 @@ fn transfer_eligible(
         FdKind::KernelFile | FdKind::Pipe(_) | FdKind::EventFd(_) => {
             matches!(nr, SYS_READ | SYS_WRITE | SYS_READV | SYS_WRITEV).then_some(guest_io)
         }
-        FdKind::UnixStream { recv, .. } => {
+        // The host must be told of bytes for a peer outside the machine, and
+        // of room for its bytes, which only the channel path does.
+        FdKind::Stream(StreamPipes { host_peer: true, .. }) => None,
+        FdKind::Stream(StreamPipes { recv, .. }) => {
             let here = match nr {
                 // An address goes to the channel, which reports the errors
                 // a stream socket gives for one.
@@ -1011,7 +1014,7 @@ fn transfer_eligible(
             (here && !(direction == Transfer::Receive && carries_rights(recv))).then_some(guest_io)
         }
         FdKind::RootfsFile => (nr == SYS_READ && reads_here(ofd)).then_some(guest_io),
-        FdKind::UnixListener(_) | FdKind::Other => None,
+        FdKind::Listener(_) | FdKind::Other => None,
     }
 }
 
@@ -1030,7 +1033,7 @@ fn transfer_wait(proc: &Process, nr: u32, args: &[i64; 6], retry_token: i64) -> 
     let ofd = transfer_ofd(proc, args[0] as i32, retry_token)?;
     let channel = match ofd_kind(proc, ofd) {
         FdKind::Pipe(idx) => WaitChannel::Pipe(idx),
-        FdKind::UnixStream { recv, send } => {
+        FdKind::Stream(StreamPipes { recv, send, .. }) => {
             WaitChannel::Pipe(if direction == Transfer::Receive { recv } else { send }?)
         }
         FdKind::EventFd(idx) => WaitChannel::EventFd(idx),
@@ -1120,11 +1123,11 @@ fn register_readiness(t: &DirectThread, proc: &Process, nr: u32, args: &[i64; 6]
     for entry in staged_pollfds(args).iter().filter(|entry| entry.fd >= 0) {
         match fd_kind(proc, entry.fd) {
             FdKind::Pipe(idx) => register(WaitChannel::Pipe(idx)),
-            FdKind::UnixStream { recv, send } => {
+            FdKind::Stream(StreamPipes { recv, send, .. }) => {
                 recv.into_iter().chain(send).for_each(|idx| register(WaitChannel::Pipe(idx)));
             }
             FdKind::EventFd(idx) => register(WaitChannel::EventFd(idx)),
-            FdKind::UnixListener(token) => register(WaitChannel::Accept(token)),
+            FdKind::Listener(token) => register(WaitChannel::Accept(token)),
             // Always ready, or never for the events asked for.
             FdKind::KernelFile | FdKind::RootfsFile | FdKind::Other => {}
         }
@@ -1133,8 +1136,8 @@ fn register_readiness(t: &DirectThread, proc: &Process, nr: u32, args: &[i64; 6]
 
 /// Whether the last close of a descriptor of `kind` needs no host import,
 /// now or later. True for a tmpfs file in kernel memory, a kernel pipe, an
-/// eventfd, a connected Unix stream socket with no descriptors in flight in
-/// either direction, and a rootfs file whose changes are all in kernel memory.
+/// eventfd, a stream socket connected within the machine with no descriptors
+/// in flight in either direction, and a rootfs file whose changes are all in kernel memory.
 /// On a KIFS root the last close of a file that has been unlinked by then
 /// reclaims its blocks.
 fn closes_here(kind: FdKind) -> bool {
@@ -1142,9 +1145,11 @@ fn closes_here(kind: FdKind) -> bool {
         FdKind::KernelFile | FdKind::Pipe(_) | FdKind::EventFd(_) => true,
         // Closing one end can also discard what the other direction holds,
         // when the peer is already gone.
-        FdKind::UnixStream { recv, send } => !carries_rights(recv) && !carries_rights(send),
+        FdKind::Stream(StreamPipes { recv, send, host_peer }) => {
+            !host_peer && !carries_rights(recv) && !carries_rights(send)
+        }
         FdKind::RootfsFile => crate::rootfs::stats_through_page_cache() && !crate::rootfs::is_kifs_root(),
-        FdKind::UnixListener(_) | FdKind::Other => false,
+        FdKind::Listener(_) | FdKind::Other => false,
     }
 }
 
@@ -1155,9 +1160,9 @@ fn fstats_here(kind: FdKind) -> bool {
         FdKind::KernelFile => true,
         FdKind::RootfsFile => crate::rootfs::stats_through_page_cache(),
         FdKind::Pipe(_)
-        | FdKind::UnixStream { .. }
+        | FdKind::Stream(_)
         | FdKind::EventFd(_)
-        | FdKind::UnixListener(_)
+        | FdKind::Listener(_)
         | FdKind::Other => false,
     }
 }
@@ -1682,7 +1687,7 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
     let transport = if record { ChannelTransport::Record } else { ChannelTransport::Raw };
 
     // 2. Run it under the kernel lock, sleeping and retrying while a
-    //    blocking transfer on a pipe, eventfd or Unix stream socket would
+    //    blocking transfer on a pipe, eventfd or stream socket would
     //    block, or a readiness wait finds nothing ready. Everything that runs
     //    with the lock held runs on the shared kernel stack; this thread's
     //    own small stack carries only the lock, the sleep and the copies.
