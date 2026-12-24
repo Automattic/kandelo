@@ -985,6 +985,8 @@ twice. That cannot happen to `nanosleep`, which stays in the process Worker.
   options, names, `shutdown` and changes to epoll sets.
   `direct-syscall-outside.c` is a server whose peer is outside the machine:
   it waits in-thread for connections, bytes and room that the host provides.
+  `tcp-peer-closed.c`, which `host/test/tcp-peer-closed.test.ts` runs on Node,
+  covers what sending to a closed TCP peer reports and which waits it ends.
   `apps/browser-demos/test/direct-syscall-glue.spec.ts` runs these probes in
   Chromium, Firefox and WebKit.
 - `crates/runtime-core` tests

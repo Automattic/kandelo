@@ -626,10 +626,12 @@ pub struct PipeBuffer {
     /// a carrier queue with no externally owned reader can be discarded.
     in_flight_read_count: u32,
     in_flight_write_count: u32,
-    /// The receive half of a normally closed TCP endpoint remains as an
-    /// orphaned discard sink until the peer closes its write half. This models
-    /// TCP's simplex FIN without inventing a fixed number of successful writes
-    /// after EOF.
+    /// The receive half of a normally closed TCP endpoint. The FIN told the
+    /// peer only that no more bytes will come, so the peer may still send:
+    /// the first bytes it sends are accepted and answered with a reset
+    /// (`PipeTable::reset_if_peer_closed`). When the peer is outside the
+    /// machine, the host's end of the connection decides that instead, and
+    /// bytes it writes here are dropped.
     orphaned_read: bool,
     /// Pending socket error shared by inherited pipe endpoints and cleared on observation.
     pending_stream_error: u32,
@@ -639,10 +641,13 @@ pub struct PipeBuffer {
     socket_write_shutdown: bool,
     tcp_connection_id: u32,
     stream_reset: bool,
+    /// On a receive pipe, the peer had already ended its sending when the
+    /// connection was reset.
+    reset_after_fin: bool,
     /// A TCP endpoint shut its receive half with `shutdown(SHUT_RD)`. Its
     /// reads are end-of-file and the peer's later bytes are dropped, but the
     /// peer's writes still succeed: a read shutdown sends nothing to the
-    /// peer on macOS, Linux and the BSDs.
+    /// peer. (macOS 27 answers later bytes with a reset; Linux drops them.)
     tcp_read_discard: bool,
     /// Index of this pipe in the PipeTable (for wakeup events).
     pipe_idx: u32,
@@ -732,8 +737,7 @@ impl PipeBuffer {
     /// `shutdown(SHUT_RD)` on a TCP endpoint whose pipes stay with the
     /// connection. Local reads become end-of-file and bytes already queued
     /// are dropped. Unlike `shutdown_read`, the peer isn't told: its writes
-    /// keep succeeding and are discarded, as a read shutdown behaves on
-    /// macOS, Linux and the BSDs.
+    /// keep succeeding and are discarded (see `tcp_read_discard`).
     pub fn shutdown_tcp_read(&mut self) {
         if self.tcp_read_discard || self.socket_read_shutdown {
             return;
@@ -804,6 +808,7 @@ impl PipeBuffer {
         }
         if !self.stream_reset {
             self.stream_reset = true;
+            self.reset_after_fin = receive && !self.is_write_end_open();
             self.pending_stream_error = error.map_or(0, |error| error as u32);
         }
         // A bridge can still be copying already delivered bytes into the
@@ -911,6 +916,7 @@ impl PipeBuffer {
             socket_write_shutdown: false,
             tcp_connection_id: 0,
             stream_reset: false,
+            reset_after_fin: false,
             tcp_read_discard: false,
             pipe_idx: 0,
             is_fifo: false,
@@ -1458,7 +1464,7 @@ impl PipeBuffer {
             return Ok(0);
         }
         if self.len == previous_len {
-            // An orphaned TCP read side is an explicit discard sink. Data may
+            // A closed TCP peer's receive half drops the bytes. Data may
             // report success there, but there is no readable carrier range to
             // which descriptors could safely remain attached.
             return Ok(bytes_written);
@@ -1695,10 +1701,11 @@ impl PipeBuffer {
 
     /// Close one TCP read end with orderly-close semantics.
     ///
-    /// The last real reader becomes an orphaned discard sink while a writer is
-    /// still open. This is the pipe-backed equivalent of an operating system
-    /// retaining a TCP control block after the application closes its socket.
-    /// An abortive close uses `close_read_end` instead.
+    /// After the last real reader, the receive half stays as an orphan while a
+    /// writer is still open (`orphaned_read`). This is the pipe-backed
+    /// equivalent of an operating system retaining a TCP control block after
+    /// the application closes its socket. An abortive close uses
+    /// `close_read_end` instead.
     pub fn close_read_end_orderly(&mut self) {
         self.read_count = self.read_count.saturating_sub(1);
         if self.read_count == 0 {
@@ -1789,7 +1796,7 @@ impl PipeBuffer {
 
     /// Returns true if an application-owned reader remains.
     ///
-    /// Unlike `is_read_end_open`, this excludes TCP's orphaned discard sink so
+    /// Unlike `is_read_end_open`, this excludes TCP's orphaned receive half so
     /// host bridges can distinguish SHUT_WR from a final close.
     pub fn has_readers(&self) -> bool {
         self.read_count > 0
@@ -1961,9 +1968,12 @@ impl PipeTable {
         if found { Ok(()) } else { Err(Errno::ENOTCONN) }
     }
 
-    /// Abort a wholly kernel-backed connection from the closing socket's
-    /// direction. Its outgoing pipe is already the peer's receive queue.
-    pub(crate) fn abort_local_tcp(&mut self, outgoing: usize, incoming: usize) -> bool {
+    /// Reset a wholly kernel-backed connection, as when one end sends the
+    /// other an RST. `outgoing` carries bytes from the end that resets to the
+    /// one that survives, whose receive queue it already is: bytes there stay
+    /// readable, and the error follows them. Returns false, changing nothing,
+    /// for a connection whose peer is outside the machine.
+    pub(crate) fn reset_local_tcp(&mut self, outgoing: usize, incoming: usize) -> bool {
         let (Some(outgoing_pipe), Some(incoming_pipe)) = (self.get(outgoing), self.get(incoming))
         else {
             return false;
@@ -1974,18 +1984,44 @@ impl PipeTable {
         {
             return false;
         }
-        let error = match (outgoing_pipe.is_write_end_open(), incoming_pipe.is_write_end_open()) {
-            (true, _) => Some(Errno::ECONNRESET),
-            (false, true) => Some(Errno::EPIPE),
-            (false, false) => None,
-        };
+        // Once both ends have sent a FIN the connection is over, and a reset
+        // tells the survivor nothing.
+        let error = (outgoing_pipe.is_write_end_open() || incoming_pipe.is_write_end_open())
+            .then_some(Errno::ECONNRESET);
         self.get_mut(outgoing)
-            .expect("closing socket still owns its writer")
+            .expect("the resetting end still has its outgoing pipe")
             .reset_tcp(true, error, true);
         self.get_mut(incoming)
-            .expect("closing socket still owns its reader")
+            .expect("the resetting end still has its incoming pipe")
             .reset_tcp(false, None, true);
         true
+    }
+
+    /// Bytes are about to be sent on `send` by the socket receiving on
+    /// `recv`. If its peer within the machine has closed, no one can read
+    /// them: like a real TCP, accept them once and reset the connection, so
+    /// that the loss reaches the sender. Returns whether it did.
+    pub(crate) fn reset_if_peer_closed(&mut self, send: usize, recv: Option<usize>) -> bool {
+        let closed = self.get(send).is_some_and(|pipe| pipe.orphaned_read && !pipe.stream_reset);
+        closed && recv.is_some_and(|recv| self.reset_local_tcp(recv, send))
+    }
+
+    /// The error a send on a reset connection reports, or `None` if the
+    /// connection was not reset.
+    ///
+    /// After a FIN from the peer it is EPIPE, as on macOS, Linux and the
+    /// BSDs, and the reset's own error stays pending for a receive or
+    /// SO_ERROR, as on macOS and the BSDs. Otherwise the send takes the
+    /// pending error, as on Linux, and later sends report EPIPE.
+    pub(crate) fn reset_send_error(&mut self, send: usize, recv: Option<usize>) -> Option<Errno> {
+        if !self.get(send)?.stream_reset {
+            return None;
+        }
+        let pending = recv
+            .and_then(|recv| self.get_mut(recv))
+            .filter(|pipe| !pipe.reset_after_fin)
+            .and_then(PipeBuffer::take_stream_error);
+        Some(pending.unwrap_or(Errno::EPIPE))
     }
 
     /// Allocate two pipe buffers with adjacent indices (`second_idx == first_idx + 1`).
@@ -2470,7 +2506,7 @@ mod tests {
         for (closing_fin, peer_fin, expected_error) in [
             (false, false, Some(Errno::ECONNRESET)),
             (false, true, Some(Errno::ECONNRESET)),
-            (true, false, Some(Errno::EPIPE)),
+            (true, false, Some(Errno::ECONNRESET)),
             (true, true, None),
         ] {
             let mut table = PipeTable::new();
@@ -2483,7 +2519,7 @@ mod tests {
                     pipe.close_write_end();
                 }
             }
-            assert!(table.abort_local_tcp(outgoing, incoming));
+            assert!(table.reset_local_tcp(outgoing, incoming));
 
             let peer_recv = table.get_mut(outgoing).unwrap();
             let mut received = [0; 3];

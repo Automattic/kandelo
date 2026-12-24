@@ -6178,29 +6178,23 @@ pub fn sys_write(
                 SocketDomain::Inet | SocketDomain::Inet6 => {
                     // Loopback path: use pipe buffers if available
                     if let Some(send_buf_idx) = sock.send_buf_idx {
-                        loop {
-                            let pipe =
-                                unsafe { crate::pipe::global_pipe_table().get_mut(send_buf_idx) }
-                                    .ok_or(Errno::EBADF)?;
-                            if pipe.stream_was_reset() {
-                                // End the send-pipe borrow before taking the
-                                // one pending error on the receive pipe.
-                                if let Some(error) = take_socket_stream_error(&sock) {
-                                    return Err(error);
-                                }
+                        let pipes = unsafe { crate::pipe::global_pipe_table() };
+                        if let Some(error) = pipes.reset_send_error(send_buf_idx, sock.recv_buf_idx) {
+                            if error == Errno::EPIPE {
                                 proc.signals.raise(wasm_posix_shared::signal::SIGPIPE);
-                                return Err(Errno::EPIPE);
                             }
-                            if !pipe.is_read_end_open() {
-                                proc.signals.raise(wasm_posix_shared::signal::SIGPIPE);
-                                return Err(Errno::EPIPE);
-                            }
-                            let n = pipe.try_write(buf)?;
-                            if n > 0 {
-                                return Ok(n);
-                            }
-                            return Err(Errno::EAGAIN);
+                            return Err(error);
                         }
+                        if pipes.reset_if_peer_closed(send_buf_idx, sock.recv_buf_idx) {
+                            return Ok(buf.len());
+                        }
+                        let pipe = pipes.get_mut(send_buf_idx).ok_or(Errno::EBADF)?;
+                        if !pipe.is_read_end_open() {
+                            proc.signals.raise(wasm_posix_shared::signal::SIGPIPE);
+                            return Err(Errno::EPIPE);
+                        }
+                        let n = pipe.try_write(buf)?;
+                        return if n > 0 { Ok(n) } else { Err(Errno::EAGAIN) };
                     }
                     // External path: delegate to host.  A stream write that
                     // fails with EPIPE must also generate SIGPIPE; the host
@@ -15163,20 +15157,18 @@ pub fn sys_send(
             return Err(Errno::EOPNOTSUPP);
         }
         let (&byte, prefix) = buf.split_last().ok_or(Errno::EINVAL)?;
-        let send_idx = sock.send_buf_idx;
-        if send_idx
-            .and_then(|idx| unsafe { crate::pipe::global_pipe_table().get(idx) })
-            .is_some_and(|pipe| pipe.stream_was_reset())
-        {
-            if let Some(error) = take_socket_stream_error(&sock) {
+        let (send_idx, recv_idx) = (sock.send_buf_idx, sock.recv_buf_idx);
+        drop(sock);
+        let pipes = unsafe { crate::pipe::global_pipe_table() };
+        let result = send_idx.ok_or(Errno::EPIPE).and_then(|send| {
+            if let Some(error) = pipes.reset_send_error(send, recv_idx) {
                 return Err(error);
             }
-        }
-        drop(sock);
-        let result = send_idx
-            .and_then(|idx| unsafe { crate::pipe::global_pipe_table().get_mut(idx) })
-            .ok_or(Errno::EPIPE)
-            .and_then(|pipe| pipe.send_urgent(prefix, byte));
+            if pipes.reset_if_peer_closed(send, recv_idx) {
+                return Ok(buf.len());
+            }
+            pipes.get_mut(send).ok_or(Errno::EPIPE)?.send_urgent(prefix, byte)
+        });
         if result == Err(Errno::EPIPE) && flags & MSG_NOSIGNAL == 0 {
             proc.signals.raise(wasm_posix_shared::signal::SIGPIPE);
         }
@@ -22747,7 +22739,9 @@ pub fn sys_select_with_peers(
     // needs no second bitmap allocation and skips unrequested descriptors.
     // The host publishes the results only when the operation succeeds.
     let requested_events = [POLLIN, POLLOUT, POLLPRI];
-    let ready_events = [POLLIN | POLLHUP | POLLERR, POLLOUT | POLLERR, POLLPRI];
+    // A write to a disconnected descriptor fails at once instead of waiting,
+    // so it is ready although poll reports POLLHUP in place of POLLOUT.
+    let ready_events = [POLLIN | POLLHUP | POLLERR, POLLOUT | POLLHUP | POLLERR, POLLPRI];
     let mut ready = 0i32;
     for byte in 0..set_bytes {
         let requested = sets.each_ref().map(|set| set.as_ref().map_or(0, |bits| bits[byte]));
@@ -37943,8 +37937,8 @@ pub(crate) mod tests {
         for (closing_shutdown, peer_fin, error) in [
             (None, false, Some(Errno::ECONNRESET)),
             (Some(SHUT_RD), false, Some(Errno::ECONNRESET)),
-            (Some(SHUT_WR), false, Some(Errno::EPIPE)),
-            (Some(SHUT_RDWR), false, Some(Errno::EPIPE)),
+            (Some(SHUT_WR), false, Some(Errno::ECONNRESET)),
+            (Some(SHUT_RDWR), false, Some(Errno::ECONNRESET)),
             (Some(SHUT_RDWR), true, None),
         ] {
             let client = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
@@ -38020,7 +38014,7 @@ pub(crate) mod tests {
         sys_close(&mut proc, &mut host, peer).unwrap();
         assert_eq!(sys_write(&mut proc, &mut host, client, b"foo"), Ok(3));
         assert!(!proc.signals.is_pending(wasm_posix_shared::signal::SIGPIPE));
-        assert_eq!(sys_read(&mut proc, &mut host, client, &mut buf), Ok(0));
+        assert_eq!(sys_read(&mut proc, &mut host, client, &mut buf), Err(Errno::ECONNRESET));
 
         sys_close(&mut proc, &mut host, client).unwrap();
         sys_close(&mut proc, &mut host, listener).unwrap();
@@ -43427,6 +43421,31 @@ pub(crate) mod tests {
         }
     }
 
+    /// A send to a closed peer resets the connection, which wakes the
+    /// sender's own threads asleep on either direction.
+    #[cfg(feature = "direct-entry")]
+    #[test]
+    fn a_reset_by_a_closed_tcp_peer_wakes_the_senders_other_threads() {
+        use crate::kernel_sync::WakeWord;
+        use crate::sleepq::{self, WaitChannel};
+        let mut proc = Process::new(81_164);
+        let mut host = MockHostIO::new();
+        for receives in [true, false] {
+            let (client, server, listener) = local_tcp_pair(&mut proc, &mut host);
+            sys_close(&mut proc, &mut host, server).unwrap();
+            let pipes = stream_pipes_of(&proc, client).unwrap();
+            let word = WakeWord::new();
+            let channel = WaitChannel::Pipe(if receives { pipes.recv } else { pipes.send }.unwrap());
+            unsafe { sleepq::register(proc.pid, proc.pid, channel, &word) };
+            assert!(word.is_armed());
+            assert_eq!(sys_write(&mut proc, &mut host, client, b"lost"), Ok(4));
+            let woke = !word.is_armed();
+            sleepq::unregister(&word);
+            assert!(woke, "receives {receives}");
+            for fd in [client, listener] { sys_close(&mut proc, &mut host, fd).unwrap(); }
+        }
+    }
+
     /// Which stream sockets are kernel pipes, and which have a peer outside
     /// the machine, a forked copy included: the pipe carries the connection.
     #[test]
@@ -47571,7 +47590,7 @@ impl HostIO for NetMock {
     }
 
     #[test]
-    fn test_tcp_loopback_close_drains_then_discards_post_fin_writes() {
+    fn test_tcp_loopback_close_drains_then_resets_on_a_later_write() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         use wasm_posix_shared::socket::*;
@@ -47629,9 +47648,11 @@ impl HostIO for NetMock {
             12
         );
         assert_eq!(
-            sys_write(&mut proc, &mut host, client_fd, b"post-fin-two").unwrap(),
-            12
+            sys_write(&mut proc, &mut host, client_fd, b"post-fin-two"),
+            Err(Errno::EPIPE)
         );
+        assert_eq!(sys_read(&mut proc, &mut host, client_fd, &mut buf), Err(Errno::ECONNRESET));
+        assert_eq!(sys_read(&mut proc, &mut host, client_fd, &mut buf), Ok(0));
 
         sys_close(&mut proc, &mut host, client_fd).unwrap();
         let pipe_table = unsafe { crate::pipe::global_pipe_table() };
