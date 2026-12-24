@@ -97,7 +97,6 @@ interface ModuleExports extends Partial<PersistentWriterExports> {
   sm_reset(rootMode: number, uid: number, gid: number): number;
   sm_image_metadata(out: number, outLen: number): number;
   sm_loaded_image_capacity(): bigint;
-  sm_set_export_inode_capacity(inodes: number): number;
   sm_mkdir(p: number, pl: number, mode: number, uid: number, gid: number): number;
   sm_mkdir_parents(p: number, pl: number, mode: number, uid: number, gid: number): number;
   sm_symlink(t: number, tl: number, l: number, ll: number, uid: number, gid: number): number;
@@ -1588,20 +1587,6 @@ export class KandeloImageFs {
     this.requestedCapacityBytes = bytes;
     try { this.setImageMetadata(this.imageOptionsMetadata()); }
     catch (error) { this.requestedCapacityBytes = previous; throw error; }
-  }
-
-  /**
-   * Set the inode floor of {@link exportContainer}. A KIFS v3 image makes an
-   * inode from any free block, so {@link exportImage} has no such number.
-   */
-  setExportInodeCapacity(inodes: number): void {
-    if (!Number.isInteger(inodes) || inodes < 0 || inodes > 0xffff_ffff) {
-      throw new RangeError("Invalid exported inode capacity");
-    }
-    if (typeof this.exports.sm_set_export_inode_capacity !== "function") {
-      throw new Error("Kandelo image module lacks its inode capacity export; rebuild the image modules");
-    }
-    this.check(this.exports.sm_set_export_inode_capacity(inodes), "setExportInodeCapacity", "");
   }
 
   private lastMetadata: unknown | null = null;

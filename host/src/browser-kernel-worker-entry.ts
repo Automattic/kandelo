@@ -82,7 +82,7 @@ import { openOpfsFileReference } from "./vfs/opfs-file-reference";
 import type { ResolvedStore } from "./vfs/resolved-store";
 import { openOpfsDeferredByteStorage } from "./vfs/opfs-deferred-byte-storage";
 import { BrowserTimeProvider } from "./vfs/time";
-import { OpfsOverlayStorageFile } from "./vfs/overlay-storage";
+import { OpfsOverlayStorageFile, overlayStorageReader } from "./vfs/overlay-storage";
 import type { PersistentOverlayStorage } from "./vfs/overlay-storage";
 import { LiveOverlayCompactor, type LiveFilesystemCompactor, NoValidOverlayGenerationError, validateSavedKifsProfile } from "./vfs/overlay-generation-selection";
 import { UnconfirmedOverlayActivationError } from "./vfs/overlay-generation-activation";
@@ -981,6 +981,10 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   } else if (msg.rootfsPersistentImageBinding !== undefined) {
     throw new Error("persistent image binding requires an OPFS source");
   }
+  if (msg.savedDisk !== undefined && (msg.opfsImage !== undefined || msg.vfsImage.byteLength !== 0
+    || msg.experimentalResizablePersistenceName === undefined)) {
+    throw new Error("A saved disk needs a name and no image beside it");
+  }
   // WHY: structured cloning strips the host-side freeze. Revalidate into one
   // worker-owned immutable copy before either browser network path sees it.
   const {
@@ -1316,6 +1320,13 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   // The kernel owns `/`: hand it the boot image and the byte pipe for what the
   // image does not carry before `init` loads them. Mirrors the Node entry.
   let finalizeRootfsTransport: ((standalone?: boolean) => void) | undefined;
+  // A new computer's disk is the image it loads from, so both use one handle.
+  let installing: import("./vfs/overlay-storage").PersistentOverlayStorage | null = null;
+  if (msg.savedDisk?.install) {
+    installing = await OpfsOverlayStorageFile.openFile(
+      msg.experimentalResizablePersistenceName!, "g0", "volume", false, storageCloseLedger);
+    if (installing === null) throw new Error("The downloaded image is missing from the computer's storage");
+  }
   if (v3Identity !== undefined) {
     const file = await openOpfsFileReference(msg.opfsImage!);
     const storage = await OpfsOverlayStorageFile.openHandle(file, storageCloseLedger);
@@ -1327,11 +1338,11 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
       resolvedStore = await openOpfsDeferredByteStorage(msg.experimentalResizablePersistenceName ?? msg.experimentalFixedPersistenceName);
     }
     finalizeRootfsTransport = configureRootfsOverlayFromImage(kernelWorker, {
-      ...(v3Identity !== undefined ? { standaloneVolume: true as const } : {
-        imageRead: opfsImageReader === null
+      ...(v3Identity !== undefined || msg.savedDisk?.install === false ? { standaloneVolume: true as const } : {
+        imageRead: installing !== null ? overlayStorageReader(installing) : opfsImageReader === null
           ? imageReadFromContainer(msg.vfsImage)
           : (at, destination) => opfsImageReader!.readAt(at, destination),
-        imageLength: opfsImageReader?.length ?? msg.vfsImage.byteLength,
+        imageLength: installing?.len() ?? opfsImageReader?.length ?? msg.vfsImage.byteLength,
         persistentImageBinding: msg.rootfsPersistentImageBinding,
       }),
       onLazyProgress: (event) => post({ type: "lazy_download", event }),
@@ -1515,9 +1526,14 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
       activationCodec: kernelWorker.overlayActivationCodec(),
       sealCodec: kernelWorker.overlaySealCodec(),
       listSlots: () => OpfsOverlayStorageFile.listSlots(persistenceName),
-      open: (slot, file, create) => OpfsOverlayStorageFile.openFile(
-        persistenceName, slot, file, create, storageCloseLedger,
-      ),
+      open: async (slot, file, create) => {
+        if (installing !== null && slot === "g0" && file === "volume") {
+          const volume = installing;
+          installing = null;
+          return volume;
+        }
+        return OpfsOverlayStorageFile.openFile(persistenceName, slot, file, create, storageCloseLedger);
+      },
       remove: (slot, file) => OpfsOverlayStorageFile.removeFile(persistenceName, slot, file),
     } satisfies import("./vfs/overlay-generation-selection").OverlayGenerationFiles;
     const boot = await kernelWorker.bootComputerPersistence(
@@ -1525,12 +1541,15 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
       (message, source) => post({
         type: "host_diagnostic", pid: 0, source: source ?? "Persistent rootfs", message,
       }),
-      msg.kifsUpgradeProfile, () => finalizeRootfsTransport?.(), msg.journalEnabled,
+      msg.kifsUpgradeProfile, () => finalizeRootfsTransport?.(), msg.journalEnabled, msg.savedDisk,
     );
     if ("volume" in boot) {
       persistentOverlay = boot.volume;
       persistentOverlayIndex = boot.redo ?? null;
       finalizeRootfsTransport?.(true);
+      // The disk has everything now, so the image's owner may remove it.
+      opfsImageReader?.close();
+      opfsImageReader = null;
       liveOverlayCompactor = kernelWorker.createLiveKifsCompactor(boot, files, (volume, redo) => {
         persistentOverlay = volume;
         persistentOverlayIndex = redo ?? null;
@@ -4754,6 +4773,21 @@ async function handleWriteVfsFile(msg: Extract<MainToKernelMessage, { type: "wri
   }
 }
 
+function handlePrepareVfsDirectory(msg: Extract<MainToKernelMessage, { type: "prepare_vfs_directory" }>) {
+  if (!rootImage.has()) { respondError(msg.requestId, "VFS is not initialized"); return; }
+  let releaseMutation: (() => void) | undefined;
+  try {
+    releaseMutation = rootfsSnapshotGate.beginMutation("prepare a rootfs directory");
+    kernelWorker.rootfsPrepareDirectory(msg.path, msg.mode, msg.uid, msg.gid);
+    kernelWorker.syncRootfsPersistence();
+    respond(msg.requestId, true);
+  } catch (err) {
+    respondError(msg.requestId, formatError(err));
+  } finally {
+    releaseMutation?.();
+  }
+}
+
 function handleUnlinkVfsFile(msg: Extract<MainToKernelMessage, { type: "unlink_vfs_file" }>) {
   if (!rootImage.has()) { respondError(msg.requestId, "VFS is not initialized"); return; }
   let releaseMutation: (() => void) | undefined;
@@ -5655,6 +5689,7 @@ sw.onmessage = (e: MessageEvent) => {
     case "read_vfs_dir": void handleReadVfsDir(msg); break;
     case "stat_vfs_path": void handleStatVfsPath(msg); break;
     case "write_vfs_file": void handleWriteVfsFile(msg); break;
+    case "prepare_vfs_directory": handlePrepareVfsDirectory(msg); break;
     case "unlink_vfs_file": handleUnlinkVfsFile(msg); break;
     case "export_rootfs_image": void handleExportRootfsImage(msg); break;
     case "export_rootfs_image_to_file":

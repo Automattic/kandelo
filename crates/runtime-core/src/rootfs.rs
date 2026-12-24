@@ -4206,28 +4206,21 @@ pub fn stage_saved_kifs_v3(
     Ok(())
 }
 
-/// Copy the loaded `/` image, a KIFS v3 volume, to where a computer keeps its
-/// disk. [`install_image`] makes a disk of the copy.
-pub fn copy_image(
-    target: impl crate::positioned_storage::PositionedStorage,
-    byte_source: impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-) -> Result<(), Errno> {
-    let geometry = ROOTFS.with(|state| state.image).ok_or(Errno::ENODEV)?;
-    kifs_install::copy(target, geometry, byte_source)
-}
-
-/// Make a new computer's disk of `volume`, which holds the bytes of the loaded
-/// `/` image and nothing else. Loading checked the tree and the image's
-/// promises about it. This checks the contents of every file, then writes the
-/// computer's identity and size and starts an empty journal. No file moves.
-/// Mount the disk next: that drops the loaded tree.
+/// Make a new computer's disk of the loaded `/` image. `volume` is empty, or
+/// already holds the bytes of a KIFS v3 image and nothing else.
+///
+/// Loading checked the tree and the image's promises about it. This checks the
+/// contents of every file, then writes the computer's identity and size and
+/// starts an empty journal. An older image is converted into the volume and
+/// compared with it. Mount the disk next: that drops the loaded tree.
 pub fn install_image(
     volume: impl crate::positioned_storage::PositionedStorage,
     journal: impl crate::positioned_storage::PositionedStorage,
     identity: [u8; 32],
+    byte_source: impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 ) -> Result<(), Errno> {
     let geometry = ROOTFS.with(|state| state.image).ok_or(Errno::ENODEV)?;
-    kifs_install::install(volume, journal, geometry, identity)
+    kifs_install::install(volume, journal, geometry, identity, byte_source)
 }
 
 /// Initialize the log from an inert, verified saved checkpoint.
@@ -6742,6 +6735,27 @@ where
     result
 }
 
+/// Give the directory at `path` an owner and a mode, making it and the
+/// directories above it if they are missing. Those above belong to root.
+pub fn prepare_directory(path: &[u8], mode: u32, uid: u32, gid: u32) -> Result<(), Errno> {
+    let resolved = match resolve_read_symlinks(path) {
+        Ok(resolved) => resolved,
+        Err(Errno::ENOENT) => path.to_vec(),
+        Err(error) => return Err(error),
+    };
+    match lstat(&resolved) {
+        Ok(stat) if stat.st_mode & S_IFMT != S_IFDIR => return Err(Errno::ENOTDIR),
+        Ok(_) => {}
+        Err(Errno::ENOENT) => {
+            mkdir_parents_checked(&resolved, 0o755, 0, 0)?;
+            mkdir(&resolved, mode & 0o7777, uid, gid)?;
+        }
+        Err(error) => return Err(error),
+    }
+    chown(&resolved, uid, gid, false)?;
+    chmod(&resolved, mode & 0o7777)
+}
+
 /// fstat an open rootfs file handle.
 pub fn fstat(handle: i64) -> Result<WasmStat, Errno> {
     let idx = file_handle_to_inode(handle)?;
@@ -8759,9 +8773,11 @@ pub fn set_image_capacity(bytes: u64) -> Result<(), Errno> {
     Ok(())
 }
 
-/// Request an independent inode floor for detached image exports. Zero restores
-/// the loaded image's policy or the default for a tree without a backing image.
-pub fn set_export_inode_capacity(inodes: u32) -> Result<(), Errno> {
+/// Request an independent inode floor for an image in the older format, which
+/// only tests still make. Zero restores the loaded image's policy or the
+/// default for a tree without a backing image.
+#[cfg(test)]
+fn set_export_inode_capacity(inodes: u32) -> Result<(), Errno> {
     if inodes != 0 && u64::from(inodes) <= RESERVED_IMAGE_INODES {
         return Err(Errno::EINVAL);
     }

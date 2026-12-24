@@ -5064,6 +5064,21 @@ async function handleStatVfsPath(
   }
 }
 
+function handlePrepareVfsDirectory(msg: Extract<MainToKernelMessage, { type: "prepare_vfs_directory" }>) {
+  if (!rootImage.has()) { respondError(msg.requestId, "VFS is not initialized"); return; }
+  let releaseMutation: (() => void) | undefined;
+  try {
+    releaseMutation = rootfsSnapshotGate.beginMutation("prepare a rootfs directory");
+    kernelWorker.rootfsPrepareDirectory(msg.path, msg.mode, msg.uid, msg.gid);
+    kernelWorker.syncRootfsPersistence();
+    respond(msg.requestId, true);
+  } catch (error) {
+    respondError(msg.requestId, error instanceof Error ? error.message : String(error));
+  } finally {
+    releaseMutation?.();
+  }
+}
+
 async function handleWriteVfsFile(
   msg: Extract<MainToKernelMessage, { type: "write_vfs_file" }>,
 ) {
@@ -5232,6 +5247,9 @@ port.on("message", (msg: MainToKernelMessage) => {
       break;
     case "stat_vfs_path":
       void handleStatVfsPath(msg);
+      break;
+    case "prepare_vfs_directory":
+      handlePrepareVfsDirectory(msg);
       break;
     case "write_vfs_file":
       void handleWriteVfsFile(msg);

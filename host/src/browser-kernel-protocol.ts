@@ -55,6 +55,7 @@ export type {
   WakeBlockedReadersMessage,
   WakeBlockedWritersMessage,
   HttpRequestMessage,
+  PrepareVfsDirectoryMessage,
   WriteVfsFileMessage,
   ReadVfsFileRangeMessage,
   ProcEventMessage,
@@ -105,6 +106,7 @@ import type {
   WakeBlockedReadersMessage,
   WakeBlockedWritersMessage,
   HttpRequestMessage,
+  PrepareVfsDirectoryMessage,
   WriteVfsFileMessage,
   ReadVfsFileRangeMessage,
   ProcEventMessage,
@@ -194,6 +196,8 @@ export interface InitMessage {
   /** Positioned OPFS source in place of `vfsImage`; opened by the kernel worker. */
   opfsImage?: OpfsFileReference;
   opfsImageIntegrity?: OpfsImageIntegrity;
+  /** A saved computer that needs no image: its own disk has everything. */
+  savedDisk?: import("./vfs/overlay-generation-selection").SavedDiskSource;
   rootfsPersistentImageBinding?: import("./vfs/image-integrity").PersistentImageReadBinding;
   experimentalKifsV3Identity?: string;
   experimentalFixedPersistenceName?: string;
@@ -501,6 +505,7 @@ export type MainToKernelMessage =
   | ReadVfsFileRangeMessage
   | ReadVfsDirMessage
   | StatVfsPathMessage
+  | PrepareVfsDirectoryMessage
   | WriteVfsFileMessage
   | UnlinkVfsFileMessage
   | ExportRootfsImageMessage

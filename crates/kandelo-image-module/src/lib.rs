@@ -1160,11 +1160,6 @@ pub extern "C" fn sm_loaded_image_capacity() -> u64 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sm_set_export_inode_capacity(inodes: u32) -> i32 {
-    ok_or_errno(rootfs::set_export_inode_capacity(inodes))
-}
-
-#[unsafe(no_mangle)]
 pub unsafe extern "C" fn sm_image_metadata(out_ptr: usize, out_len: usize) -> i32 {
     if out_len != 0 && out_ptr == 0 {
         return err(Errno::EINVAL);

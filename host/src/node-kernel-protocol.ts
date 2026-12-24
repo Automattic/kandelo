@@ -51,6 +51,7 @@ export type {
   WakeBlockedReadersMessage,
   WakeBlockedWritersMessage,
   HttpRequestMessage,
+  PrepareVfsDirectoryMessage,
   WriteVfsFileMessage,
   ReadVfsFileRangeMessage,
   ProcEventMessage,
@@ -101,6 +102,7 @@ import type {
   WakeBlockedReadersMessage,
   WakeBlockedWritersMessage,
   HttpRequestMessage,
+  PrepareVfsDirectoryMessage,
   WriteVfsFileMessage,
   ReadVfsFileRangeMessage,
   ProcEventMessage,
@@ -423,6 +425,7 @@ export type MainToKernelMessage =
   | ReadVfsFileRangeMessage
   | ReadVfsDirMessage
   | StatVfsPathMessage
+  | PrepareVfsDirectoryMessage
   | WriteVfsFileMessage
   | OwnedJobMessage
   | GetForkCountRequestMessage

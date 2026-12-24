@@ -1,6 +1,6 @@
-//! Make a computer's disk of the loaded image. Both are KIFS v3 volumes, so
-//! the disk is a copy of the image with an identity of its own, and no file is
-//! rewritten.
+//! Make a computer's disk of the loaded image. When both are KIFS v3 volumes,
+//! the disk is the image with an identity of its own, and no file is rewritten.
+//! An older image is converted once.
 use super::*;
 use crate::IoBuffer;
 use crate::image_reader::IMAGE_IDENTITY;
@@ -13,22 +13,39 @@ use crate::positioned_storage::PositionedStorage;
 
 const SETID: u32 = 0o6000;
 
-fn loaded_volume(image: ImageGeometry) -> Result<KifsVolumeRoot, Errno> {
-    match image.body {
-        ImageBody::Volume(root) => Ok(root),
-        ImageBody::Container { .. } => Err(Errno::EOPNOTSUPP),
-    }
+/// `volume` is empty, or holds the bytes of a KIFS v3 image already.
+pub(super) fn install<V: PositionedStorage>(
+    mut volume: V,
+    journal: impl PositionedStorage,
+    image: ImageGeometry,
+    identity: [u8; 32],
+    byte_source: impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
+) -> Result<(), Errno> {
+    let empty = volume.len()? == 0;
+    let volume = match image.body {
+        ImageBody::Volume(root) => {
+            if empty {
+                copy(&mut volume, image, byte_source)?;
+            }
+            adopt(volume, image, root, identity)?
+        }
+        ImageBody::Container { .. } if !empty => return Err(Errno::EEXIST),
+        ImageBody::Container { .. } => {
+            let capacity = loaded_image_capacity_bytes().ok_or(Errno::EIO)?;
+            let capacity = capacity.div_ceil(BLOCK_BYTES as u64).max(DEFAULT_VOLUME_BLOCKS);
+            stage_kifs_v3(volume, capacity, identity, byte_source)?.into_volume()
+        }
+    };
+    // Last, because a computer needs both files: until now no mount succeeds.
+    RedoJournal::create(journal, checkpoint_identity(&volume))?;
+    Ok(())
 }
 
-pub(super) fn copy(
-    mut target: impl PositionedStorage,
+fn copy(
+    target: &mut impl PositionedStorage,
     image: ImageGeometry,
     byte_source: impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 ) -> Result<(), Errno> {
-    loaded_volume(image)?;
-    if target.len()? != 0 {
-        return Err(Errno::EEXIST);
-    }
     let source = HostImageSource {
         byte_source: core::cell::RefCell::new(byte_source),
         len: image.image_len,
@@ -46,13 +63,12 @@ pub(super) fn copy(
     Ok(())
 }
 
-pub(super) fn install(
-    mut volume: impl PositionedStorage,
-    journal: impl PositionedStorage,
+fn adopt<V: PositionedStorage>(
+    mut volume: V,
     image: ImageGeometry,
+    loaded: KifsVolumeRoot,
     identity: [u8; 32],
-) -> Result<(), Errno> {
-    let loaded = loaded_volume(image)?;
+) -> Result<KifsVolume<V>, Errno> {
     if volume.len()? != image.image_len {
         return Err(Errno::EIO);
     }
@@ -87,7 +103,5 @@ pub(super) fn install(
         }
         Ok(())
     })?;
-    // Last, because a computer needs both files: until now no mount succeeds.
-    RedoJournal::create(journal, checkpoint_identity(&volume))?;
-    Ok(())
+    Ok(volume)
 }
