@@ -53,6 +53,16 @@ static void check(void)
     CHECK(fstat(fd, &st) == 0 && st.st_size == BIG_BYTES && S_ISREG(st.st_mode));
     CHECK(stat("/data/big", &path) == 0 && path.st_ino == st.st_ino && path.st_size == st.st_size);
     CHECK(stat("/data/missing", &path) == -1 && errno == ENOENT);
+    CHECK(access("/data/big", F_OK) == 0 && access("/data/big", R_OK | W_OK) == 0);
+    /* Root may run a file only if someone may. */
+    CHECK(access("/data/big", X_OK) == -1 && errno == EACCES && access("/bin/probe", X_OK) == 0);
+    CHECK(access("/data/missing", F_OK) == -1 && errno == ENOENT);
+    CHECK(access("/data/big/below", F_OK) == -1 && errno == ENOTDIR);
+    CHECK(access("/data/big", 8) == -1 && errno == EINVAL);
+    int data = open("/data", O_RDONLY | O_DIRECTORY);
+    CHECK(data >= 0 && faccessat(data, "big", R_OK, 0) == 0 && faccessat(data, "big", R_OK, AT_EACCESS) == 0);
+    CHECK(faccessat(data, "missing", F_OK, 0) == -1 && errno == ENOENT);
+    CHECK(close(data) == 0);
 
     /* Twice, so the second pass finds pages the first brought in. */
     for (int pass = 0; pass < 2; pass++) {
@@ -161,6 +171,7 @@ static void warm(void)
         CHECK(pread(fd, buffer, 4096, i) == 4096 && matches(buffer, i, 4096));
         CHECK(lseek(fd, i, SEEK_SET) == i && read(fd, buffer, 100) == 100 && matches(buffer, i, 100));
         CHECK(fstat(fd, &st) == 0 && stat("/data/big", &st) == 0);
+        CHECK(access("/data/big", R_OK) == 0 && access("/data/none", F_OK) == -1);
         int again = open("/data/big", O_RDONLY);
         CHECK(again >= 0 && close(again) == 0);
     }

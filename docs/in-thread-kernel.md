@@ -97,7 +97,7 @@ with and always use the channel.
 |---|---|
 | `getpid`, `getppid`, `sched_yield` | always |
 | `clock_gettime` | `CLOCK_REALTIME` or `CLOCK_MONOTONIC`; CPU clocks are host-accounted |
-| `open`, `openat`, `stat`, `lstat`, `fstatat` | no path uses host handles: no host directory serves `/`, no host-backed mount, no legacy persistent overlay. The kernel owns every path either way; these lookups go through the kernel Worker's host side. On a KIFS root, an open that may create or truncate its file uses the channel. An open that must wait (a FIFO with no peer yet) goes to the kernel Worker, which parks it |
+| `open`, `openat`, `stat`, `lstat`, `fstatat`, `access`, `faccessat`, `faccessat2` | no path uses host handles: no host directory serves `/`, no host-backed mount, no legacy persistent overlay. The kernel owns every path either way; these lookups go through the kernel Worker's host side. On a KIFS root, an open that may create or truncate its file uses the channel. An open that must wait (a FIFO with no peer yet) goes to the kernel Worker, which parks it |
 | `read`, `write`, `readv`, `writev` | the descriptor is a tmpfs file whose bytes are in kernel memory (not a host-backed exchange file or group storage), a kernel pipe, an eventfd, or a connected Unix stream socket (next row); `read` also for a rootfs file (below), but not `readv`, which could fill one buffer before it meets a page that is not cached |
 | `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg` | the descriptor is a connected `AF_UNIX` stream socket, the call has no address, and it neither passes descriptors nor could receive one ([Passing descriptors](#passing-descriptors)). Datagram sockets use the channel: a datagram's arrival pushes no wake record that names its reader. So do `AF_INET` and `AF_INET6` sockets, loopback ones included |
 | `pread`, `pwrite` | the descriptor is such a tmpfs file; `pread` also for a rootfs file |
@@ -177,8 +177,9 @@ file read never returns short because part of it was not cached.
 | Any file under a legacy persistent overlay | channel |
 | File on a host-backed mount | channel |
 
-- The cache takes at most a sixteenth of the kernel's I/O limit, and at most
-  8 MiB, for the whole machine. It grows as pages are read, adds nothing to
+- The cache takes at most 32 MiB for the whole machine, a quarter of the
+  kernel's I/O limit. A kernel with less than the default memory maximum, as
+  on iOS, gives it a sixteenth, about 6 MiB there. It grows as pages are read, adds nothing to
   the kernel memory's declared maximum, and ends with the kernel memory. No
   process owns any of it.
 - Each mounted volume is a separate source of pages, so pages of a volume

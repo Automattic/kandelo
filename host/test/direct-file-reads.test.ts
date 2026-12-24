@@ -34,7 +34,7 @@ const roots = {
 type Root = keyof typeof roots;
 
 const readCalls = ["Read", "Pread", "Fstat", "Llseek"] as const;
-const pathCalls = ["Open", "Stat"] as const;
+const pathCalls = ["Open", "Stat", "Access"] as const;
 
 let directory: string;
 let probe: ReturnType<typeof compileSdkFixture>;

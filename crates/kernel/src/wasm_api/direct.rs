@@ -744,6 +744,9 @@ const SYS_GETPPID: u32 = Syscall::Getppid as u32;
 const SYS_CLOCK_GETTIME: u32 = Syscall::ClockGettime as u32;
 const SYS_OPENAT: u32 = Syscall::Openat as u32;
 const SYS_FSTATAT: u32 = Syscall::Fstatat as u32;
+const SYS_ACCESS: u32 = Syscall::Access as u32;
+const SYS_FACCESSAT: u32 = Syscall::Faccessat as u32;
+const SYS_FACCESSAT2: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_FACCESSAT2;
 const SYS_LSEEK: u32 = Syscall::Seek as u32;
 const SYS_LLSEEK: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_LLSEEK;
 const SYS_FUTEX: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_FUTEX;
@@ -1178,8 +1181,8 @@ fn reruns_on_channel(nr: u32, args: &[i64; 6]) -> bool {
         SYS_OPEN | SYS_OPENAT => open_flags(nr, args) & wasm_posix_shared::flags::O_CREAT == 0,
         // A lock reads the file's size (`SEEK_END`) before it changes the
         // lock table.
-        SYS_READ | SYS_PREAD | SYS_STAT | SYS_LSTAT | SYS_FSTATAT | SYS_FSTAT | SYS_LSEEK | SYS_LLSEEK
-        | SYS_FCNTL => true,
+        SYS_READ | SYS_PREAD | SYS_STAT | SYS_LSTAT | SYS_FSTATAT | SYS_ACCESS | SYS_FACCESSAT | SYS_FACCESSAT2
+        | SYS_FSTAT | SYS_LSEEK | SYS_LLSEEK | SYS_FCNTL => true,
         _ => false,
     }
 }
@@ -1325,7 +1328,7 @@ fn eligible(t: &DirectThread, nr: u32, args: &[i64; 6], retry_token: i64) -> Opt
         // A path may name a host-backed mount, whose operations need the
         // kernel Worker's host handles. Until those move behind a host-service
         // path, path syscalls run here only when no path uses host handles.
-        SYS_OPEN | SYS_OPENAT | SYS_STAT | SYS_LSTAT | SYS_FSTATAT
+        SYS_OPEN | SYS_OPENAT | SYS_STAT | SYS_LSTAT | SYS_FSTATAT | SYS_ACCESS | SYS_FACCESSAT | SYS_FACCESSAT2
             if !crate::rootfs::no_path_uses_host_handles() =>
         {
             None
@@ -1631,11 +1634,11 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
         {
             return fallback();
         }
-    } else if matches!(nr, SYS_OPEN) {
+    } else if matches!(nr, SYS_OPEN | SYS_ACCESS) {
         if !stage_path(t, &mut args, 0) {
             return fallback();
         }
-    } else if matches!(nr, SYS_OPENAT) {
+    } else if matches!(nr, SYS_OPENAT | SYS_FACCESSAT | SYS_FACCESSAT2) {
         if !stage_path(t, &mut args, 1) {
             return fallback();
         }
