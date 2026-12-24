@@ -23,7 +23,7 @@ function digestWorkspace(codec: OverlaySealCodec, length: number): DigestWorkspa
   return { hash: codec.hasher(), scratch: new Uint8Array(Math.min(OVERLAY_DIGEST_CHUNK_BYTES, length)) };
 }
 
-function digestRange(codec: OverlaySealCodec, storage: PersistentOverlayStorage, start: number, length: number,
+function digestRange(codec: OverlaySealCodec, storage: Pick<PersistentOverlayStorage, "readExactAt">, start: number, length: number,
   workspace?: DigestWorkspace): Uint8Array {
   if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(length) || length <= 0
     || !Number.isSafeInteger(start + length)) throw new InvalidOverlaySealError();
@@ -37,7 +37,8 @@ function digestRange(codec: OverlaySealCodec, storage: PersistentOverlayStorage,
   return hash.finish();
 }
 
-export function digestOverlayStoragePrefix(codec: OverlaySealCodec, storage: PersistentOverlayStorage, length: number): Uint8Array {
+export function digestOverlayStoragePrefix(codec: OverlaySealCodec,
+  storage: Pick<PersistentOverlayStorage, "readExactAt">, length: number): Uint8Array {
   return digestRange(codec, storage, 0, length);
 }
 

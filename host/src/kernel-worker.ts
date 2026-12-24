@@ -1,3 +1,4 @@
+import { hexToBytes } from "@noble/hashes/utils.js";
 import { copyProcessMetadataEntry, processMetadataBytes, type ProcessMetadataEntry } from "./process-metadata-entry";
 import type { ProgramBytes } from "./program-bytes";
 import { compileSyscallSubmitModules, type SyscallSubmitModules } from "./syscall-submit";
@@ -81,6 +82,7 @@ import {
   type StagedRootfsImageStorage, type StagedRootfsImageProgress, type TemporaryImageStorage,
 } from "./vfs/staged-rootfs-image";
 import { createOverlayActivationCodec, type OverlayActivationCodec } from "./vfs/overlay-activation-codec";
+import { digestOverlayStoragePrefix } from "./vfs/overlay-generation-seal";
 import { createOverlaySealCodec, type OverlaySealCodec } from "./vfs/overlay-seal-codec";
 import type { VfsDirEntrySnapshot, VfsPathStat } from "./vfs/vfs";
 import { assertVfsFileRange } from "./vfs/file-range";
@@ -6084,6 +6086,44 @@ export class CentralizedKernelWorker {
     if (status !== 0) throw new KernelScratchError("KIFS journal initialization failed", -status);
   }
 
+  /** Make a computer's disk of the loaded KIFS v3 image, in two empty files. */
+  installRootfsImage(volume: PersistentOverlayStorage, redo: PersistentOverlayStorage, identity: string): void {
+    const words = persistentImageIdentityWords(identity);
+    const observed = { failure: null as { cause: unknown } | null };
+    let status: number = -ERRNO.EIO;
+    this.#runImmediateKernelEntry("install the rootfs image", entry => {
+      const install = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_install_image;
+      if (typeof install !== "function") throw new Error("kernel lacks KIFS image installation");
+      status = this.#kernel.withInactiveKifsPair(
+        this.#monitorPersistentOverlayStorage(volume, observed),
+        this.#monitorPersistentOverlayStorage(redo, observed),
+        () => install(...words),
+      );
+    });
+    if (observed.failure !== null) throw observed.failure.cause;
+    if (status !== 0) {
+      throw new KernelScratchError(`Filesystem installation failed (errno ${-status})`, -status);
+    }
+  }
+
+  /** The SHA-256 of the loaded `/` image, which names what a saved computer started from. */
+  rootfsImageDigest(): Uint8Array {
+    if (this.#rootfsPersistentImageBinding !== null) {
+      return hexToBytes(this.#rootfsPersistentImageBinding.identitySha256);
+    }
+    const read = this.#rootfsImageRead;
+    if (read === null) throw new Error("no rootfs image to identify");
+    return digestOverlayStoragePrefix(this.overlaySealCodec(), {
+      readExactAt(offset, output) {
+        for (let done = 0; done < output.length;) {
+          const count = read(Number(offset) + done, output.subarray(done));
+          if (count <= 0) throw new KernelScratchError("Reading the rootfs image failed", count < 0 ? -count : ERRNO.EIO);
+          done += count;
+        }
+      },
+    }, this.#rootfsImageLength);
+  }
+
   createLiveKifsCompactor(
     active: SavedKifsGeneration, files: OverlayGenerationFiles,
     onGeneration: (volume: PersistentOverlayStorage, redo?: PersistentOverlayStorage) => void,
@@ -6749,6 +6789,7 @@ export class CentralizedKernelWorker {
     return output;
   }
 
+  /** The image as bytes. Nothing may run meanwhile. */
   async exportRootfsImageBytes(openTemporary: () => TemporaryImageStorage | Promise<TemporaryImageStorage>) {
     // An unsaved computer may have no place for files.
     const file = this.#positionedRootfs === null ? memoryImageStorage() : await openTemporary();
@@ -6758,7 +6799,6 @@ export class CentralizedKernelWorker {
   /** Write an image that starts on another deployment. Programs may stay alive. */
   stageBootableRootfsImage(storage: StagedRootfsImageStorage, onProgress?: (progress: StagedRootfsImageProgress) => void): number {
     return this.#writeRootfsImage(storage, true, onProgress);
-  /** The image as bytes. Nothing may run meanwhile. */
   }
 
   /** Write an image for this deployment. Nothing may run meanwhile. */

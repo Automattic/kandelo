@@ -41,7 +41,7 @@ const encoder = new TextEncoder();
 
 const largeWriteBytes = 2 * 1024 * 1024;
 
-it("reclaims a native export plan after a real destination-write failure without destroying the kernel", async () => {
+it("frees an export after its destination refuses a write and keeps the kernel usable", async () => {
   if (kernelPath === null) throw new Error("Current ABI-matched kernel is required");
   const directory = mkdtempSync(join(tmpdir(), "kandelo-export-cancel-"));
   let worker: Worker | undefined;
@@ -1108,12 +1108,9 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
         expect(integrity.length).toBeLessThan(64 * 1024 * 1024);
         const snapshot = readFileSync(snapshotPath);
         expect(integrity.length).toBe(snapshot.byteLength);
-        expect(snapshot.readUInt32LE(20)).toBe(2);
+        expect(snapshot.toString("latin1", 0, 4)).toBe("KIFS");
         expect(KandeloImageFs.readImageCapacity(new Uint8Array(snapshot)))
           .toEqual(KandeloImageFs.readImageCapacity(image));
-        expect(snapshot.readUInt32LE(32)).toBe(new DataView(
-          image.buffer, image.byteOffset, image.byteLength,
-        ).getUint32(32, true));
         expect(integrity.chunkBytes).toBe(1024 * 1024);
         expect(integrity.imageSha256).toBe(createHash("sha256").update(snapshot).digest("hex"));
         expect(integrity.chunkSha256).toBeUndefined();
@@ -1151,7 +1148,7 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
         ) as ArrayBuffer);
         const repeated = await baseImage.exportRootfsImageToFile(repeatedSnapshotPath);
         expect(repeated.length).toBeLessThan(64 * 1024 * 1024);
-        expect(readFileSync(repeatedSnapshotPath).readUInt32LE(20)).toBe(2);
+        expect(readFileSync(repeatedSnapshotPath, "latin1").slice(0, 4)).toBe("KIFS");
       } finally {
         await baseImage.destroy();
       }

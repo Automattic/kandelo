@@ -276,8 +276,9 @@ async function verifyMetadataQuotaRecovery(page: Page, baseURL: string, scenario
   await page.route(kernelUrl, (route) => route.fulfill({ body: readFileSync(kernelPath!) }));
   await page.route(imageUrl, (route) => route.fulfill({ body: Buffer.from(image) }));
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-  const result = await page.evaluate(async ({ moduleUrl, kernelUrl, imageUrl, scenario }) => {
+  const result = await page.evaluate(async ({ moduleUrl, reportUrl, kernelUrl, imageUrl, scenario }) => {
     const { BrowserKernel } = await import(moduleUrl);
+    const { parseFilesystemMemoryReport } = await import(reportUrl);
     const kernelWasm = await (await fetch(kernelUrl)).arrayBuffer();
     const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle("kandelo-persistent-overlay", { create: true });
     const name = `metadata-quota-${crypto.randomUUID()}`;
@@ -297,7 +298,13 @@ async function verifyMetadataQuotaRecovery(page: Page, baseURL: string, scenario
       } catch (error) { await kernel.destroy(); throw error; }
     };
     const first = await boot(scenario.budget);
+    let replayDenialBudget: number;
     try {
+      // Enough for the base image. Replaying the retained journal entries
+      // needs additional live metadata.
+      const report = new TextDecoder().decode((await first.readFileFromVfs("/proc/kandelo/fs_memory"))!);
+      const { namespace } = parseFilesystemMemoryReport(report).owners;
+      replayDenialBudget = Math.max(namespace.peak_live, Math.ceil(namespace.peak_temporary / 2));
       const { exit } = await first.spawnFromVfs("/bin/persistence-overwrite", ["persistence-overwrite", scenario.createMode]);
       const status = await exit;
       if (status !== 0) throw new Error(`guest ${scenario.createMode} failed with exit ${status}: ${diagnostics.join("")}`);
@@ -306,7 +313,7 @@ async function verifyMetadataQuotaRecovery(page: Page, baseURL: string, scenario
     const committed = new Uint8Array(await (await journalFile.getFile()).arrayBuffer());
     let refused = "";
     try {
-      const unexpected = await boot(8192, true);
+      const unexpected = await boot(replayDenialBudget, true);
       await unexpected.destroy();
       throw new Error("metadata recovery unexpectedly fit the smaller budget");
     } catch (error) { refused = String(error); }
@@ -334,7 +341,8 @@ async function verifyMetadataQuotaRecovery(page: Page, baseURL: string, scenario
     } finally { await checkpoint.destroy(); }
     return { refused, journalBytes: committed.length,
       unchanged: committed.length === retained.length && committed.every((byte, index) => byte === retained[index]), state };
-  }, { moduleUrl: new URL(`/@fs/${browserKernelPath}`, baseURL).href, kernelUrl, imageUrl, scenario });
+  }, { moduleUrl: new URL(`/@fs/${browserKernelPath}`, baseURL).href,
+    reportUrl: new URL(`/@fs/${resolve(testDirectory, "../../../host/test/fixtures/filesystem-memory.ts")}`, baseURL).href, kernelUrl, imageUrl, scenario });
   expect(result.refused).toContain("errno 12");
   expect(result.refused).not.toContain("must be rebuilt");
   expect(result.journalBytes).toBeGreaterThan(72);
@@ -901,8 +909,8 @@ test("browser streams a composed resizable snapshot to OPFS and reboots without 
           if (snapshotIntegrity.length >= 64 * 1024 * 1024) {
             throw new Error("snapshot export materialized the sparse hole");
           }
-          const snapshotVersion = new DataView(await (await snapshotFile.getFile()).slice(20, 24).arrayBuffer()).getUint32(0, true);
-          if (snapshotVersion !== 2) throw new Error("snapshot did not use extended KIFS format");
+          const snapshotMagic = await (await snapshotFile.getFile()).slice(0, 4).text();
+          if (snapshotMagic !== "KIFS") throw new Error("the snapshot is not a KIFS v3 volume");
           let overwriteRejected = false;
           try {
             await reopened.exportRootfsImageToFile(snapshotFile);
@@ -945,8 +953,8 @@ test("browser streams a composed resizable snapshot to OPFS and reboots without 
           if (repeatedIntegrity.length >= 64 * 1024 * 1024) {
             throw new Error("re-export materialized the base-image sparse hole");
           }
-          const repeatedVersion = new DataView(await (await repeatedFile.getFile()).slice(20, 24).arrayBuffer()).getUint32(0, true);
-          if (repeatedVersion !== 2) throw new Error("re-export lost extended KIFS format");
+          const repeatedMagic = await (await repeatedFile.getFile()).slice(0, 4).text();
+          if (repeatedMagic !== "KIFS") throw new Error("the re-export is not a KIFS v3 volume");
         } finally {
           await baseImage.destroy();
         }
@@ -960,8 +968,8 @@ test("browser streams a composed resizable snapshot to OPFS and reboots without 
         } finally {
           await repeated.destroy();
         }
-        const snapshotHeader = new DataView(await (await snapshotFile.getFile()).slice(0, 88).arrayBuffer());
-        const capacity = { inodes: snapshotHeader.getUint32(32, true), blocks: snapshotHeader.getUint32(84, true) };
+        const superblock = new DataView(await (await snapshotFile.getFile()).slice(0, 32).arrayBuffer());
+        const capacityBlocks = Number(superblock.getBigUint64(24, true));
         const corrupter = await snapshotFile.createWritable({ keepExistingData: true });
         await corrupter.write({ type: "write", position: 0, data: Uint8Array.of(0) });
         await corrupter.close();
@@ -974,11 +982,11 @@ test("browser streams a composed resizable snapshot to OPFS and reboots without 
         } finally {
           await damaged.destroy();
         }
-        return { state, created, fifoExit, socketExit, sparseExit, snapshotBytes: snapshotIntegrity.length, damageRejected, capacity };
+        return { state, created, fifoExit, socketExit, sparseExit, snapshotBytes: snapshotIntegrity.length, damageRejected, capacityBlocks };
       }, { moduleUrl: new URL(`/@fs/${browserKernelPath}`, baseURL).href, kernelUrl, imageUrl });
       const sourceHeader = new DataView(image.buffer, image.byteOffset, image.byteLength);
       expect(result).toEqual({ state: "SNAP", created: "created", fifoExit: 0, socketExit: 0, sparseExit: 0, snapshotBytes: expect.any(Number), damageRejected: true,
-        capacity: { inodes: sourceHeader.getUint32(32, true), blocks: sourceHeader.getUint32(84, true) } });
+        capacityBlocks: sourceHeader.getUint32(84, true) });
       expect(result.snapshotBytes).toBeGreaterThan(0);
     } finally {
       await context.close();

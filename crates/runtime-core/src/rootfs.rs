@@ -50,6 +50,7 @@ use wasm_posix_shared::WasmStatfs;
 use wasm_posix_shared::mode::{S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK};
 
 mod kifs_image;
+mod kifs_install;
 mod kifs_import;
 mod kifs_mount;
 mod legacy_mount;
@@ -4205,6 +4206,30 @@ pub fn stage_saved_kifs_v3(
     };
     stage_kifs_v3(target, capacity, identity, byte_source)?;
     Ok(())
+}
+
+/// Copy the loaded `/` image, a KIFS v3 volume, to where a computer keeps its
+/// disk. [`install_image`] makes a disk of the copy.
+pub fn copy_image(
+    target: impl crate::positioned_storage::PositionedStorage,
+    byte_source: impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
+) -> Result<(), Errno> {
+    let geometry = ROOTFS.with(|state| state.image).ok_or(Errno::ENODEV)?;
+    kifs_install::copy(target, geometry, byte_source)
+}
+
+/// Make a new computer's disk of `volume`, which holds the bytes of the loaded
+/// `/` image and nothing else. Loading checked the tree and the image's
+/// promises about it. This checks the contents of every file, then writes the
+/// computer's identity and size and starts an empty journal. No file moves.
+/// Mount the disk next: that drops the loaded tree.
+pub fn install_image(
+    volume: impl crate::positioned_storage::PositionedStorage,
+    journal: impl crate::positioned_storage::PositionedStorage,
+    identity: [u8; 32],
+) -> Result<(), Errno> {
+    let geometry = ROOTFS.with(|state| state.image).ok_or(Errno::ENODEV)?;
+    kifs_install::install(volume, journal, geometry, identity)
 }
 
 /// Initialize the log from an inert, verified saved checkpoint.
@@ -16768,6 +16793,7 @@ mod tests {
     }
 
     mod kifs_image;
+    mod kifs_install;
     mod persistent_image;
 
     /// A host that owns `image` and serves only [`ByteReq::Image`]. Blob and

@@ -108,7 +108,7 @@ struct Superblock {
 
 /// A committed tree another reader has already checked. An image keeps this
 /// between reads, so each one starts at the tree and not at the superblocks.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct KifsVolumeRoot(Superblock);
 
 /// Whether these are the first bytes of a KIFS v3 volume. The older formats
@@ -533,7 +533,7 @@ impl<S: PositionedStorage> KifsVolume<S> {
         &mut self,
         visit: impl FnMut(Key<'_>, &[u8]) -> Result<(), Errno>,
     ) -> Result<(), Errno> {
-        self.visit_records(true, visit)
+        self.visit_records(Contents::Checked, visit)
     }
 
     /// [`Self::visit_verified`] without reading file contents. A damaged file
@@ -542,12 +542,47 @@ impl<S: PositionedStorage> KifsVolume<S> {
         &mut self,
         visit: impl FnMut(Key<'_>, &[u8]) -> Result<(), Errno>,
     ) -> Result<(), Errno> {
-        self.visit_records(false, visit)
+        self.visit_records(Contents::Unread, visit)
+    }
+
+    /// [`Self::visit_verified`] for a volume someone else wrote. Also refuse a
+    /// file with bytes after its end. This filesystem never leaves any there,
+    /// so growing a file does not clear them, and a program would read them.
+    pub(crate) fn visit_image(
+        &mut self,
+        visit: impl FnMut(Key<'_>, &[u8]) -> Result<(), Errno>,
+    ) -> Result<(), Errno> {
+        self.visit_records(Contents::CheckedToTheEnd, visit)
+    }
+
+    /// Make this volume a disk of its own, with at least the space it has now.
+    /// `apply` runs in the same transaction. One published commit changes
+    /// everything, and until both of its copies are written, neither the old
+    /// nor the new identity opens the volume.
+    pub(crate) fn adopt(
+        &mut self,
+        identity: [u8; 32],
+        capacity_blocks: u64,
+        apply: impl FnOnce(&mut Transaction<'_, S>) -> Result<(), Errno>,
+    ) -> Result<(), Errno> {
+        self.transaction(|transaction| {
+            apply(transaction)?;
+            transaction.next.identity = identity;
+            transaction.next.usage.capacity_blocks = capacity_blocks;
+            Ok(())
+        })?;
+        // As in `KifsVolumeBuilder::finish`: a new disk starts with both.
+        for slot in [0, 1] {
+            if read_superblock(&mut self.storage, slot)? != Some(self.live) {
+                return Err(Errno::EIO);
+            }
+        }
+        Ok(())
     }
 
     fn visit_records(
         &mut self,
-        check_contents: bool,
+        contents: Contents,
         mut visit: impl FnMut(Key<'_>, &[u8]) -> Result<(), Errno>,
     ) -> Result<(), Errno> {
         let root = self.live;
@@ -560,6 +595,18 @@ impl<S: PositionedStorage> KifsVolume<S> {
         let mut last: Option<EncodedKey> = None;
         let mut scan = self.scan()?;
         let mut payload_reads = CheckpointReadBatch::new()?;
+        // Where the file ends in each block of the batch.
+        let mut ends = [BLOCK_BYTES; BLOCK_BATCH];
+        let check_end = |end: usize, payload: &[u8; BLOCK_BYTES]| {
+            if payload[end..].iter().any(|byte| *byte != 0) {
+                return Err(Errno::EIO);
+            }
+            Ok(())
+        };
+        // Files and their sizes, and the one the current block belongs to.
+        // Inodes come before blocks, and both in order of their number.
+        let mut files: IoBuffer<(u64, u64)> = IoBuffer::new();
+        let mut file = 0;
         scan.visit(
             root.root,
             root.level,
@@ -577,12 +624,31 @@ impl<S: PositionedStorage> KifsVolume<S> {
                 let key = decode_key(key)?;
                 match key {
                     Key::Inode(inode) if inode >= root.next_inode => return Err(Errno::EIO),
-                    Key::Block { .. } => {
+                    Key::Inode(inode) if contents == Contents::CheckedToTheEnd => {
+                        let record = value.try_into().map_err(|_| Errno::EIO)?;
+                        files.try_push((inode, InodeRecord::decode(record)?.size))?;
+                    }
+                    Key::Block { inode, block } => {
                         let location = PageRef::decode(value, leaf)?;
                         check_block_extent(location, leaf)?;
-                        if check_contents {
+                        if contents != Contents::Unread {
                             if !payload_reads.can_append(location) {
-                                payload_reads.drain(storage, journal_tail_start, |_, _| Ok(()))?;
+                                payload_reads.drain(storage, journal_tail_start, |slot, payload| {
+                                    check_end(ends[slot], payload)
+                                })?;
+                            }
+                            if contents == Contents::CheckedToTheEnd {
+                                while files.get(file).is_some_and(|(number, _)| *number < inode) {
+                                    file += 1;
+                                }
+                                let size = files
+                                    .get(file)
+                                    .filter(|(number, _)| *number == inode)
+                                    .ok_or(Errno::EIO)?
+                                    .1;
+                                ends[payload_reads.len] = size
+                                    .saturating_sub(block.saturating_mul(BLOCK_BYTES as u64))
+                                    .min(BLOCK_BYTES as u64) as usize;
                             }
                             payload_reads.append(location);
                         }
@@ -595,7 +661,9 @@ impl<S: PositionedStorage> KifsVolume<S> {
                 Ok(true)
             },
         )?;
-        payload_reads.drain(scan.storage, journal_tail_start, |_, _| Ok(()))?;
+        payload_reads.drain(scan.storage, journal_tail_start, |slot, payload| {
+            check_end(ends[slot], payload)
+        })?;
         if found != root.usage {
             return Err(Errno::EIO);
         }
@@ -878,6 +946,14 @@ impl<S: PositionedStorage> KifsVolume<S> {
         self.first_write_slot = (next.sequence % 2) ^ 1;
         Ok(())
     }
+}
+
+/// What a pass over the records does with the blocks of files.
+#[derive(Clone, Copy, PartialEq)]
+enum Contents {
+    Unread,
+    Checked,
+    CheckedToTheEnd,
 }
 
 fn record_bytes(key: &[u8], value_length: usize) -> u64 {

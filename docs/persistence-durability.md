@@ -300,6 +300,22 @@ visible journaled writes, to produce a portable `.kandelo-disk` file.
 The exported computer boots from its own disk. The original checkpoint
 and redo log continue to back the saved Library computer.
 
+### Starting a computer from a KIFS v3 image
+
+An image and a disk have the same format, so the disk of a new resizable
+computer is a copy of its image. The kernel first loads the image, which checks
+the tree. It copies the bytes, reads every file block back and compares its
+CRC32C, and refuses a file with bytes after its end. It then commits, in one
+transaction, the computer's identity and a capacity of at least 1 GiB, and
+creates an empty redo journal.
+
+The activation controls record the image's SHA-256 as the predecessor before
+any of this, and name the new pair of files only after both are flushed. An
+interrupted start therefore begins again with the same image. An existing
+computer keeps its own disk, whichever image it is started with. A fixed
+computer needs an image in the older format, because its journal records
+changes to one.
+
 ### Upgrading a saved computer
 
 The shared Node and browser boot protocol accepts an explicit upgrade

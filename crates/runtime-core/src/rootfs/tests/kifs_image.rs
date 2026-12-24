@@ -9,19 +9,19 @@ use wasm_posix_shared::mode::{S_IFDIR, S_IFLNK, S_IFREG};
 const CAPACITY_BLOCKS: u64 = 4096;
 const IDENTITY: [u8; 32] = [0; 32];
 
-fn memory() -> SharedJournalStorage {
+pub(super) fn memory() -> SharedJournalStorage {
     SharedJournalStorage(Arc::new(Mutex::new(Vec::new())))
 }
 
 /// The loaded tree as a v3 image.
-fn stage(source: impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>) -> Vec<u8> {
+pub(super) fn stage(source: impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>) -> Vec<u8> {
     let storage = memory();
     stage_kifs_v3(storage.clone(), CAPACITY_BLOCKS, IDENTITY, source).unwrap();
     let bytes = storage.0.lock().clone();
     bytes
 }
 
-fn load(image: &[u8]) -> Result<usize, Errno> {
+pub(super) fn load(image: &[u8]) -> Result<usize, Errno> {
     load_image_for_composition(image.len() as u64, image_host(image))
 }
 
@@ -35,7 +35,7 @@ fn assert_loaded_tree_matches(image: &[u8]) {
 
 /// Everything `stat` says but the allocation: a file still in memory reports
 /// its length there, and one in a volume its whole blocks.
-fn describe(path: &[u8]) -> String {
+pub(super) fn describe(path: &[u8]) -> String {
     let stat = lstat(path).unwrap();
     alloc::format!(
         "{:?}",
@@ -47,7 +47,7 @@ fn describe(path: &[u8]) -> String {
 }
 
 /// One of each thing an image can hold.
-fn build_every_kind_of_entry() -> Vec<u8> {
+pub(super) fn build_every_kind_of_entry() -> Vec<u8> {
     let older = sdef_only_image(b"https://example.invalid/big.bin", 777);
     load_image_for_composition(older.len() as u64, image_host(&older)).unwrap();
     mkdir(b"/dir", 0o1777, 7, 8).unwrap();
@@ -252,13 +252,13 @@ fn the_retired_overlay_journal_refuses_a_v3_image() {
 
 /// A volume built record by record, so that its checksums and its space
 /// accounting are right and only what the records say is wrong.
-struct Hostile {
+pub(super) struct Hostile {
     records: Vec<(Record, Vec<u8>)>,
     next_inode: u64,
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum Record {
+pub(super) enum Record {
     Inode(u64),
     Dirent(u64, &'static [u8]),
     Block(u64, u64),
@@ -269,12 +269,12 @@ enum Record {
 
 const ROOT: u64 = 1;
 const DIRECTORY: u64 = 2;
-const FILE: u64 = 3;
+pub(super) const FILE: u64 = 3;
 const LINK: u64 = 4;
 const DEFERRED: u64 = 5;
 const MEMBER: u64 = 6;
 
-fn inode(mode: u32, links: u32, size: u64, parent: u64, data_blocks: u64) -> Vec<u8> {
+pub(super) fn inode(mode: u32, links: u32, size: u64, parent: u64, data_blocks: u64) -> Vec<u8> {
     let time = Timestamp {
         seconds: 0,
         nanoseconds: 0,
@@ -308,7 +308,7 @@ fn descriptor(reference: u32, path: &[u8]) -> Vec<u8> {
 }
 
 /// The second block of a 5000-byte file, with nothing after its end.
-fn last_block() -> Vec<u8> {
+pub(super) fn last_block() -> Vec<u8> {
     let mut block = vec![7; 5000 - BLOCK_BYTES];
     block.resize(BLOCK_BYTES, 0);
     block
@@ -316,7 +316,7 @@ fn last_block() -> Vec<u8> {
 
 impl Hostile {
     /// `/dir/file`, `/link`, `/deferred` and `/member`: a good image.
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut image = Self {
             records: Vec::new(),
             next_inode: 100,
@@ -353,7 +353,7 @@ impl Hostile {
         image
     }
 
-    fn set(&mut self, record: Record, value: Vec<u8>) -> &mut Self {
+    pub(super) fn set(&mut self, record: Record, value: Vec<u8>) -> &mut Self {
         self.remove(record.clone());
         self.records.push((record, value));
         self
@@ -368,7 +368,7 @@ impl Hostile {
         self
     }
 
-    fn build(&self) -> Vec<u8> {
+    pub(super) fn build(&self) -> Vec<u8> {
         let storage = memory();
         let mut builder =
             KifsVolumeBuilder::new(storage.clone(), CAPACITY_BLOCKS, IDENTITY).unwrap();

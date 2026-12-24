@@ -1097,7 +1097,8 @@ export function validateSavedKifsProfile(profile: unknown, resizable: boolean): 
 }
 
 type SavedKifsBootKernel = BootPersistenceKernel & Pick<CentralizedKernelWorker,
-  "loadConfiguredRootfs" | "mountSavedKifsV3" | "stageSavedKifsV3" | "initializeSavedKifsJournal">;
+  "loadConfiguredRootfs" | "getRootfsFormatVersion" | "rootfsImageDigest" | "installRootfsImage"
+  | "mountSavedKifsV3" | "stageSavedKifsV3" | "initializeSavedKifsJournal">;
 
 class DeferredKifsUpgrade extends Error {
   constructor(limit: string, cause: unknown) {
@@ -1192,6 +1193,7 @@ export async function bootResizableComputer(
   } finally { controls.close(); }
 
   kernel.loadConfiguredRootfs();
+  if (kernel.getRootfsFormatVersion() === 3) return installSavedGeneration(kernel, files, requireExisting, report);
   afterLegacyMount();
   const legacy = await bootOverlayPersistence(kernel, files, true, requireExisting, report);
   if (profile === undefined || profile === "legacy") return legacy;
@@ -1212,6 +1214,41 @@ export async function bootResizableComputer(
   closeCandidateStorage(legacy.active);
   await retireVerifiedSource(next, report);
   return next;
+}
+
+/**
+ * Start a computer from a KIFS v3 image. The image is a disk already, so the
+ * first generation is a checked copy of it with an identity of its own.
+ *
+ * The controls first record the image as the predecessor, as an upgrade does.
+ * A start that is interrupted after that finds the record and no files that
+ * could hold anyone's work, and begins again.
+ */
+async function installSavedGeneration(
+  kernel: SavedKifsBootKernel, files: OverlayGenerationFiles, requireExisting: boolean | undefined,
+  report: PersistenceBootReport,
+): Promise<SavedKifsGeneration> {
+  const journal = await files.open("legacy", "journal", false);
+  journal?.close();
+  // The older journals describe changes to an image in the older format.
+  let earlier = requireExisting === true || journal !== null;
+  for await (const _slot of await files.listSlots()) earlier = true;
+  if (earlier) throw new NoValidOverlayGenerationError();
+  const controls = await openActivationControls(files);
+  const reportCleanup = (error: unknown) => report(`Filesystem installation cleanup failed (${error}).`);
+  try {
+    const source = nativeGenerationPolicy(() => controls.next({
+      slot: "legacy", generation: 0, baseDigest: kernel.rootfsImageDigest(), sealDigest: new Uint8Array(32),
+    }));
+    await controls.prepare();
+    controls.publish(source);
+    return await publishKifsGeneration(files, controls, source, {
+      stage: (target, identity) => kernel.installRootfsImage(target.volume, target.redo!, identity),
+      activate: (next, identity) =>
+        kernel.mountSavedKifsV3(next.volume, identity, next.authority.checksum, next.redo),
+      fail: error => kernel.failPersistenceWriter(error),
+    }, reportCleanup, undefined, true);
+  } finally { closeActivationControls(controls, files, reportCleanup); }
 }
 
 function closeCandidateStorage(source: SelectedOverlayGeneration) {

@@ -123,9 +123,9 @@
 
 ### Task 2.4: Rebuild, check and open PR 2
 
-- [ ] Rebuild the images, compare each with its old build by description, record sizes.
-- [ ] Update package cache inputs, `docs/architecture.md`, `docs-site/guide/vfs-images.md`, changelog.
-- [ ] Push and open the PR against PR 1's branch.
+- [x] Build a partial shell image, compare it with its old build by description, record sizes. (The maintainer chose partial builds and targeted tests for this stack, so no full rebuild.)
+- [x] Update package cache inputs, `docs/architecture.md`, `docs-site/guide/vfs-images.md`, changelog.
+- [x] Push and open the PR against PR 1's branch.
 
 ---
 
@@ -135,11 +135,11 @@
 
 Done in PR 2, because a new saved computer on Node starts from the image it is given and would otherwise refuse a v3 one.
 
-**Produces:**
-- `KifsVolume::adopt(storage, identity: [u8; 32], capacity_blocks: u64) -> Result<Self, Errno>`: rewrites both superblocks.
-- Seal version 6, `INSTALLED_FROM_IMAGE`: generation 1, slot 0, journal required, binds the source image's SHA-256. No predecessor.
-- `kifs_image::install(target, journal, source_digest, nonce) -> Result<ActivationRecord, Errno>`: full check, ABI check, adopt, create journal.
-- `kifs_image::convert(source, target)`: old image to v3.
+- `rootfs::copy_image(target, byte_source)` and `rootfs::install_image(volume, journal, identity)`: full check, `KifsVolume::adopt` (both superblocks, in one transaction) and an empty journal.
+- `kernel_rootfs_install_image`, and `installSavedGeneration` in `overlay-generation-selection.ts` for Node and browsers.
+- No new seal version. The controls first record the image as the predecessor, as an upgrade does, so an interrupted start begins again.
+
+Left for PR 3: the same install in the image module, where the target file already holds the download, and conversion of an old image there.
 
 - [ ] Module operation and tests.
 - [ ] Commit.

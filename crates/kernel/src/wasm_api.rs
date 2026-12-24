@@ -2571,6 +2571,25 @@ fn read_physical_persistent_image(offset: u64, destination: &mut [u8]) -> Result
     WasmHostIO.image_read(destination, offset)
 }
 
+/// Make a new computer's disk of the loaded image, which is a KIFS v3 volume.
+/// The volume slot gets the copy and the compaction slot its journal. Both
+/// must be empty. The host mounts the pair once its controls name it.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_rootfs_install_image(
+    id0: u32, id1: u32, id2: u32, id3: u32,
+    id4: u32, id5: u32, id6: u32, id7: u32,
+) -> i32 {
+    let identity = volume_identity([id0, id1, id2, id3, id4, id5, id6, id7]);
+    let result = crate::rootfs::copy_image(HostOverlayStorage, |request, bytes| match request {
+        crate::rootfs::ByteReq::Image { offset } => WasmHostIO.image_read(bytes, offset),
+        _ => Err(Errno::ENOTSUP),
+    })
+    .and_then(|()| {
+        crate::rootfs::install_image(HostOverlayStorage, HostOverlayCompactionStorage, identity)
+    });
+    match result { Ok(()) => 0, Err(error) => -(error as i32) }
+}
+
 /// Flush the initial log without replacing the mounted legacy source.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_rootfs_initialize_saved_kifs_journal(

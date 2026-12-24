@@ -3331,6 +3331,7 @@ pub mod abi {
         HostAdapterKernelExport::optional("kernel_rootfs_format_version"),
         HostAdapterKernelExport::optional("kernel_rootfs_initialize_saved_kifs_journal"),
         HostAdapterKernelExport::optional("kernel_rootfs_inspect_file_version"),
+        HostAdapterKernelExport::optional("kernel_rootfs_install_image"),
         HostAdapterKernelExport::optional("kernel_rootfs_kifs_compaction_needed"),
         HostAdapterKernelExport::optional("kernel_rootfs_mount_kifs_v3"),
         HostAdapterKernelExport::optional("kernel_rootfs_mount_kifs_v3_journaled"),

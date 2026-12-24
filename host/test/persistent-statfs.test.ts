@@ -454,8 +454,7 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
       const script = [
         "set -eu",
         "read -r filesystem total used_before free_before percent mount < <(df -P -k / | tail -n 1)",
-        "test \"$total\" -gt 0",
-        "test \"$total\" -lt 1048576",
+        "test \"$total\" -eq 1048576",
         "printf 'statfs probe\\n' > /home/projects/node-statfs-probe",
         "sync",
         "read -r filesystem total_after used_after free_after percent mount < <(df -P -k / | tail -n 1)",
