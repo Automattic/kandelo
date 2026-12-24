@@ -1,0 +1,48 @@
+# The index of the fallback icon theme, where programs install their own icons.
+
+kind = "program"
+
+name = "hicolor-icon-theme"
+version = "0.18"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = []
+[[host_tools]]
+name = "meson"
+version_constraint = ">=1.4.0"
+install_hints = { darwin = "provided by flake.nix (pkgs.meson); enter scripts/dev-shell.sh", linux = "provided by flake.nix (pkgs.meson); enter scripts/dev-shell.sh" }
+
+[[host_tools]]
+name = "ninja"
+version_constraint = ">=1.8"
+install_hints = { darwin = "provided by flake.nix (pkgs.ninja); enter scripts/dev-shell.sh", linux = "provided by flake.nix (pkgs.ninja); enter scripts/dev-shell.sh" }
+
+[[host_tools]]
+name = "python3"
+version_constraint = ">=3.11"
+probe = { args = ["--version"], version_regex = "Python (\\d+\\.\\d+(?:\\.\\d+)?)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+[[host_tools]]
+name = "patch"
+version_constraint = ">=2.7"
+probe = { args = ["--version"], version_regex = "patch (\\d+\\.\\d+(?:\\.\\d+)?)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+[source]
+url = "https://icon-theme.freedesktop.org/releases/hicolor-icon-theme-0.18.tar.xz"
+sha256 = "db0e50a80aa3bf64bb45cbca5cf9f75efd9348cf2ac690b907435238c3cf81d7"
+provider = "archive"
+
+[license]
+spdx = "GPL-2.0-only"
+url = "https://gitlab.freedesktop.org/xdg/default-icon-theme/-/blob/v0.18/COPYING"
+
+[build]
+script_path = "packages/registry/hicolor-icon-theme/build-hicolor-icon-theme.sh"
+
+# An image installs it at /.
+[[outputs]]
+name = "hicolor-icon-theme"
+wasm = "hicolor-icon-theme.zip"
+fork_instrumentation = "disabled"

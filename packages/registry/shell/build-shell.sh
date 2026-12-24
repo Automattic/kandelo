@@ -166,7 +166,9 @@ require_regular_file "bash dependency output" "$BASH"
 require_regular_file "source-rootfs shell audit" "$AUDIT"
 require_regular_file "locked tsx loader" "$TSX_LOADER"
 
-export SOURCE_DATE_EPOCH=0
+# Every file gets Kandelo's reference date, which the composer uses when no
+# date is given (docs/architecture.md, "Kandelo's reference instant").
+unset SOURCE_DATE_EPOCH
 export TZ=UTC
 export LC_ALL=C
 export LANG=C

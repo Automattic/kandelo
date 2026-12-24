@@ -1,0 +1,31 @@
+# nuoveXT2, the icon theme LXDE uses.
+
+kind = "program"
+
+name = "lxde-icon-theme"
+version = "0.5.2"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+  "gtk-update-icon-cache@3.24.34",
+  "kernel@0.1.0",
+  "rootfs@0.1.0",
+]
+
+[source]
+url = "https://github.com/lxde/lxde-icon-theme/archive/refs/tags/0.5.2.tar.gz"
+sha256 = "5b71da247ba25ddcd991a3a184ca5ac92f40b7676766e1e59437067a20f7ecf7"
+provider = "archive"
+
+[license]
+spdx = "LGPL-3.0-or-later"
+url = "https://github.com/lxde/lxde-icon-theme/blob/0.5.2/COPYING"
+
+[build]
+script_path = "packages/registry/lxde-icon-theme/build-lxde-icon-theme.sh"
+
+# An image installs it at /.
+[[outputs]]
+name = "lxde-icon-theme"
+wasm = "lxde-icon-theme.zip"
+fork_instrumentation = "disabled"

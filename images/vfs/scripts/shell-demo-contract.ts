@@ -47,6 +47,14 @@ const SOURCE_ROOTFS_DEMO_COMMANDS = {
     command: "LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/run/user/1000 FONTCONFIG_FILE=/usr/share/kandelo/fonts/fonts.conf /usr/bin/cage -- /usr/bin/foot --config=/usr/share/kandelo/sway/foot.ini",
     memoryGroup: true,
   },
+  // startx starts Xorg in the display group (/etc/X11/xinit/xserverrc); the
+  // desktop's other programs have no grouped build and run as ordinary
+  // processes.
+  "lxde": {
+    executable: "/usr/bin/startx",
+    command: "startx",
+    memoryGroup: true,
+  },
   "sway": {
     executable: "/usr/bin/sway",
     command: "LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/run/user/1000 XDG_CONFIG_HOME=/usr/share/kandelo FONTCONFIG_FILE=/usr/share/kandelo/fonts/fonts.conf /usr/bin/sway -c /usr/share/kandelo/sway/config",
@@ -227,7 +235,7 @@ export const SOURCE_ROOTFS_DISPLAY_MEMORY_GROUP = { name: "display", memory: "51
  * ordinary machine.
  */
 export const SOURCE_ROOTFS_KMS_PROFILES = [
-  "freeciv", "modeset", "scummvm", "sdl2", "love", "raylib", "ffplay", "ffmpeg-video", "cage", "sway", "sway-sfwbar",
+  "freeciv", "modeset", "scummvm", "sdl2", "love", "raylib", "ffplay", "ffmpeg-video", "cage", "lxde", "sway", "sway-sfwbar",
 ] as const;
 
 export function requireOwnedDemoCommands(

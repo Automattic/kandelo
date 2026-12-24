@@ -152,7 +152,8 @@ pub enum CallTypesPlugin {
 /// through -Xclang because the driver would demand -flto for them; the
 /// plugin's first pass deletes every test it recorded, so the optimizer and
 /// code generator see none of them. The plugin changes code only for the
-/// `unprototyped-call` and `envp-main` workarounds (docs/sdk-workarounds.md).
+/// `unprototyped-call`, `callback-casts` and `envp-main` workarounds
+/// (docs/sdk-workarounds.md).
 /// The same library is a Clang AST plugin (kandelo-fncasts) and an LLVM pass
 /// plugin.
 pub fn calltypes_plugin_flags(plugin: &CallTypesPlugin) -> Vec<String> {
@@ -182,6 +183,22 @@ pub fn calltypes_plugin_flags(plugin: &CallTypesPlugin) -> Vec<String> {
         }
     }
     flags
+}
+
+/// Makes calls through prototyped function pointers drop the arguments the
+/// function does not take (docs/sdk-workarounds.md, `callback-casts`).
+pub const CALLBACK_CASTS_FLAG: &str = "--kandelo-callback-casts";
+
+/// The plugin's form of [`CALLBACK_CASTS_FLAG`].
+pub fn callback_casts_plugin_flags() -> Vec<String> {
+    [
+        "-Xclang",
+        "-plugin-arg-kandelo-fncasts",
+        "-Xclang",
+        "callback-casts",
+    ]
+    .map(String::from)
+    .to_vec()
 }
 
 /// Does this invocation's own sanitizer request include CFI? The plugin
@@ -821,6 +838,8 @@ pub struct ParsedArgs {
     pub thread_slots: Option<i64>,
     /// `--kandelo-fiction` selections, unvalidated (`crate::fictions`).
     pub fictions: Vec<String>,
+    /// [`CALLBACK_CASTS_FLAG`] was given.
+    pub callback_casts: bool,
     pub output_file: Option<String>,
     pub source_files: Vec<String>,
     pub object_files: Vec<String>,
@@ -896,6 +915,8 @@ pub fn parse_args(args: &[String]) -> Result<ParsedArgs> {
                 Some(value),
                 "--wasm-posix-thread-slots",
             )?);
+        } else if arg == CALLBACK_CASTS_FLAG {
+            result.callback_casts = true;
         } else if arg == crate::fictions::FLAG {
             i += 1;
             match args.get(i) {

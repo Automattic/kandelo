@@ -1,0 +1,36 @@
+# Chooses the GTK theme, icons, cursor and font.
+
+kind = "program"
+
+name = "lxappearance"
+version = "0.6.4"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+  "glib@2.84.4",
+  "gtk3@3.24.34",
+  "libx11@1.8.14",
+]
+
+[source]
+url = "https://github.com/lxde/lxappearance/archive/refs/tags/0.6.4.tar.gz"
+sha256 = "9f067a8a126b9779ba12648c76136d9ba3e7ec7920c568df7819d128fdf39e03"
+provider = "archive"
+
+[license]
+spdx = "GPL-2.0-or-later"
+url = "https://github.com/lxde/lxappearance/blob/0.6.4/COPYING"
+
+[build]
+script_path = "packages/registry/lxappearance/build-lxappearance.sh"
+
+[[outputs]]
+name = "lxappearance"
+wasm = "lxappearance.wasm"
+fork_instrumentation = "auto"
+
+# An image installs it at /.
+[[outputs]]
+name = "lxappearance-data"
+wasm = "lxappearance-data.zip"
+fork_instrumentation = "disabled"

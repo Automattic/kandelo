@@ -180,12 +180,13 @@ The next unbuilt batch compiles the complete upstream Linux source under guards
 that select its portable CPU/load procfs readers only, alongside the existing
 Kandelo loop. It does not define `__linux__` or add a second event loop. The CPU
 reader's single allocation is paired with its original matching free policy.
-The CPU reader returns the real file/query error when `/proc/stat` is absent;
-unchanged Node maps missing CPU information to an empty array. The load reader
+Kandelo's `/proc/stat` has the machine's total but no line for each
+processor, which is what the CPU reader reports; unchanged Node maps missing
+CPU information to an empty array. The load reader
 uses `/proc/loadavg` and preserves the upstream leave-output-unchanged behavior
 when no measurement can be obtained. The simulated `sysinfo` fallback is not a
 measurement source. An unchanged, initially zero Node load-average buffer does
-not prove a measured idle machine. Kandelo currently supplies neither procfs
-statistics file: genuine guest CPU/load accounting remains implementation work
+not prove a measured idle machine. Kandelo supplies no `/proc/loadavg`:
+genuine per-processor CPU/load accounting remains implementation work
 for the full port. This defines real queries and their failure paths; it does
 not qualify statistics, startup, or module conformance.

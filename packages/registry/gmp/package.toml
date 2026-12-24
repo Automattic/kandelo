@@ -1,0 +1,32 @@
+# Arithmetic on integers of any size. nettle computes public keys with it.
+
+kind = "library"
+
+name = "gmp"
+version = "6.3.0"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = []
+
+[[host_tools]]
+name = "m4"
+version_constraint = ">=1.4"
+probe = { args = ["--version"], version_regex = "m4 .* (\\d+\\.\\d+(?:\\.\\d+)?)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+[source]
+url = "https://ftp.gnu.org/gnu/gmp/gmp-6.3.0.tar.xz"
+sha256 = "a3c2b80201b89e68616f4ad30bc66aee4927c3ce50e33929ca819d5c43538898"
+provider = "archive"
+
+[license]
+spdx = "LGPL-3.0-or-later OR GPL-2.0-or-later"
+url = "https://gmplib.org/"
+
+[build]
+script_path = "packages/registry/gmp/build-gmp.sh"
+
+[outputs]
+libs = ["lib/libgmp.a"]
+headers = ["include/gmp.h"]
+pkgconfig = ["lib/pkgconfig/gmp.pc"]

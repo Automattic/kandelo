@@ -51,6 +51,7 @@
 #include "clang/AST/Mangle.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/Basic/DiagnosticCategories.h"
+#include "clang/Basic/DiagnosticDriver.h"
 #include "clang/CodeGen/CGFunctionInfo.h"
 #include "clang/CodeGen/CodeGenABITypes.h"
 #include "clang/CodeGen/ModuleBuilder.h"
@@ -97,12 +98,22 @@ bool &kandeloOtherSanitizers() {
   return b;
 }
 
-// Type ids of the unprototyped function types this unit calls through a
-// pointer. C mangles `int ()` differently from `int (void)`, so clang's CFI
-// type id on a call says which it is (UnprototypedCallPass).
-std::set<std::string> &kandeloUnprototypedCalls() {
+// Type ids of the function types whose calls through a pointer may pass more
+// than the function takes: the unprototyped ones, and with the
+// `callback-casts` plugin argument the prototyped ones too. C mangles
+// `int ()` differently from `int (void)`, so clang's CFI type id on a call
+// says which it is (ExtraArgumentsPass).
+std::set<std::string> &kandeloExtraArgumentCalls() {
   static std::set<std::string> s;
   return s;
+}
+
+// [SDK-WORKAROUND: callback-casts] (docs/sdk-workarounds.md)
+// Set by --kandelo-callback-casts. WHY opt-in: every indirect call gains a
+// type test, and most programs never cast a function to a longer type.
+static bool &callbackCasts() {
+  static bool b = false;
+  return b;
 }
 
 // Shared with the LLVM pass, which receives Clang's printed IR names after
@@ -335,8 +346,10 @@ public:
     // Arguments of calls that never move a function between types.
     const FunctionDecl *FD = E->getDirectCallee();
     if (!FD)
-      if (const FunctionType *T = fnType(E->getCallee()->getType()); T && isa<FunctionNoProtoType>(T))
-        kandeloUnprototypedCalls().insert(mangleType(QualType(T, 0)));
+      if (const FunctionType *T = fnType(E->getCallee()->getType());
+          T && (isa<FunctionNoProtoType>(T) ||
+                (callbackCasts() && !cast<FunctionProtoType>(T)->isVariadic() && !T->isDependentType())))
+        kandeloExtraArgumentCalls().insert(mangleType(QualType(T, 0)));
     if (!FD || !FD->getIdentifier()) return true;
     llvm::StringRef n = FD->getName();
     static const std::set<std::string> kNoMove = {
@@ -1020,7 +1033,7 @@ public:
     // An unprototyped call passes every argument directly, and printf's Wasm
     // type, (i32, i32) -> i32, is also that of a function with two such
     // parameters. The call therefore cannot tell at run time either
-    // (UnprototypedCallPass). Clang rejects this conversion without a cast.
+    // (ExtraArgumentsPass). Clang rejects this conversion without a cast.
     if (const auto *P = E->getType().getCanonicalType()->getAs<PointerType>();
         P && isa<FunctionNoProtoType>(P->getPointeeType().getCanonicalType()))
       if (const FunctionDecl *FD = designated(E->getSubExpr()); FD && FD->isVariadic())
@@ -1034,7 +1047,7 @@ public:
       // The function itself: its declared type is the one it is called by.
       const auto *Own = FD->getType()->getAs<FunctionProtoType>();
       std::optional<std::string> Has = Own ? signature(Own) : std::nullopt;
-      if (Has && *Has != *Call) Diags.Report(E->getBeginLoc(), NamedFn) << E->getType() << FD << *Has << *Call;
+      if (Has && traps(*Has, *Call)) Diags.Report(E->getBeginLoc(), NamedFn) << E->getType() << FD << *Has << *Call;
       return true;
     }
     const FunctionProtoType *From = callable(Sub->getType());
@@ -1045,7 +1058,7 @@ public:
       return true;
     }
     std::optional<std::string> Has = signature(From);
-    if (Has && *Has != *Call) Diags.Report(E->getBeginLoc(), Converted) << Sub->getType() << E->getType() << *Has << *Call;
+    if (Has && traps(*Has, *Call)) Diags.Report(E->getBeginLoc(), Converted) << Sub->getType() << E->getType() << *Has << *Call;
     return true;
   }
 
@@ -1079,7 +1092,7 @@ public:
       for (const auto &[Arg, FD] : It->second) {
         const auto *Own = FD->getType()->getAs<FunctionProtoType>();
         std::optional<std::string> Has = Own ? signature(Own) : std::nullopt;
-        if (!Has || *Has == *Call) continue;
+        if (!Has || !traps(*Has, *Call)) continue;
         Diags.Report(Arg->getBeginLoc(), PassedFn) << FD << Fn << Casts.front()->getType() << *Has << *Call;
         Diags.Report(Casts.front()->getBeginLoc(), CastHere) << Casts.front()->getType();
       }
@@ -1153,6 +1166,20 @@ private:
     return "(" + llvm::join(Params, ", ") + ") -> " + (Results.empty() ? "()" : llvm::join(Results, ", "));
   }
 
+  // Does calling a function of signature Has as Call trap? With
+  // --kandelo-callback-casts, extra arguments are dropped, and a call that
+  // expects no result takes a function with any (ExtraArgumentsPass). A call
+  // may also ignore a result it expects, but the cast cannot tell.
+  static bool traps(llvm::StringRef Has, llvm::StringRef Call) {
+    if (Has == Call) return false;
+    if (!callbackCasts()) return true;
+    auto [HasParams, HasResult] = Has.split(") -> ");
+    auto [CallParams, CallResult] = Call.split(") -> ");
+    if (CallResult != "()" && CallResult != HasResult) return true;
+    if (!CallParams.consume_front(HasParams)) return true;
+    return !(CallParams.empty() || HasParams == "(" || CallParams.starts_with(","));
+  }
+
   bool lowerable(QualType T, bool Result) const {
     if (T->isDependentType()) return false;
     if (T->isVoidType()) return Result;
@@ -1214,7 +1241,7 @@ public:
     // runs cc1 in-process per file): start from nothing, so a unit whose
     // code generation never ran (-fsyntax-only, an error) leaks nothing.
     kandeloAstFacts().clear();
-    kandeloUnprototypedCalls().clear();
+    kandeloExtraArgumentCalls().clear();
     kandeloModuleId() = remappedMainFile(CI, C.getSourceManager());
     kandeloRecordPathOptions().MacroPrefixMap = C.getLangOpts().MacroPrefixMap;
     kandeloOtherSanitizers() = static_cast<bool>(CI.getLangOpts().Sanitize.Mask & ~SanitizerKind::CFIICall);
@@ -1254,7 +1281,17 @@ protected:
     return std::make_unique<Consumer>(static_cast<bool>(CI.getCodeGenOpts().RelaxedAliasing), CI,
                                       WasmCastDiags::create(CI));
   }
-  bool ParseArgs(const CompilerInstance &, const std::vector<std::string> &) override { return true; }
+  bool ParseArgs(const CompilerInstance &CI, const std::vector<std::string> &Args) override {
+    callbackCasts() = false;
+    for (const std::string &A : Args) {
+      if (A != "callback-casts") {
+        CI.getDiagnostics().Report(diag::err_drv_unsupported_option_argument) << "-plugin-arg-kandelo-fncasts" << A;
+        return false;
+      }
+      callbackCasts() = true;
+    }
+    return true;
+  }
   // Before the main action, so the facts exist when code generation runs the
   // LLVM pass that writes the section.
   ActionType getActionType() override { return AddBeforeMainAction; }

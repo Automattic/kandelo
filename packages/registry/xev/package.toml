@@ -1,0 +1,29 @@
+# Prints the events an X window receives.
+
+kind = "program"
+
+name = "xev"
+version = "1.2.6"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+  "libx11@1.8.14",
+  "libxrandr@1.5.5",
+]
+
+[source]
+url = "https://www.x.org/releases/individual/app/xev-1.2.6.tar.xz"
+sha256 = "61e1c5e008ac9973aca7cdddf36e9df7410e77083b030eb04f4dc737c51807d7"
+provider = "archive"
+
+[license]
+spdx = "MIT"
+url = "https://gitlab.freedesktop.org/xorg/app/xev/-/blob/xev-1.2.6/COPYING"
+
+[build]
+script_path = "packages/registry/xev/build-xev.sh"
+
+[[outputs]]
+name = "xev"
+wasm = "xev.wasm"
+fork_instrumentation = "auto"

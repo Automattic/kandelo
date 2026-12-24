@@ -1143,7 +1143,7 @@ function validateProfileFields(
   }
 }
 
-const MAX_PROFILE_REQUIRES = 32;
+const MAX_PROFILE_REQUIRES = 64;
 const PACKAGE_NAME = /^[a-z0-9][a-z0-9._-]*$/;
 
 function normalizeRequires(value: unknown, field: string): string[] {

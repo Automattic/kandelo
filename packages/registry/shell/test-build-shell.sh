@@ -101,6 +101,12 @@ grep -Fq 'name = "node"' "$PACKAGE_TOML" ||
 FAKE_BIN="$TMP_ROOT/fake-bin"
 FAKE_LOG="$TMP_ROOT/composer.log"
 REAL_NODE="$(type -P node)"
+REAL_XTASK="${WASM_POSIX_XTASK_BIN:-}"
+if [ -z "$REAL_XTASK" ]; then
+    host_target="$(rustc -vV | sed -n 's/^host: //p')"
+    (cd "$REPO_ROOT" && cargo build --locked --quiet -p xtask --target "$host_target")
+    REAL_XTASK="$REPO_ROOT/target/$host_target/debug/xtask"
+fi
 mkdir "$FAKE_BIN"
 
 cat >"$FAKE_BIN/node" <<'FAKE_NODE'
@@ -120,6 +126,10 @@ chmod 0755 "$FAKE_BIN/node"
 cat >"$FAKE_BIN/xtask" <<'FAKE_XTASK'
 #!/bin/bash
 set -euo pipefail
+# The dependency contract reads the image MANIFEST through the real tool.
+if [ "${1:-} ${2:-}" = "vfs-image entries" ]; then
+    exec "$REAL_XTASK" "$@"
+fi
 for name in \
     GH_TOKEN GITHUB_TOKEN \
     NPM_TOKEN NODE_AUTH_TOKEN NODE_OPTIONS NODE_PATH \
@@ -133,8 +143,8 @@ do
         exit 81
     }
 done
-[ "${SOURCE_DATE_EPOCH:-}" = 0 ] || {
-    echo "shell wrapper did not pin SOURCE_DATE_EPOCH" >&2
+[ -z "${SOURCE_DATE_EPOCH+x}" ] || {
+    echo "shell wrapper passed on the ambient SOURCE_DATE_EPOCH" >&2
     exit 82
 }
 [ "$#" -eq 4 ] && [ "$1" = vfs-image ] && [ "$2" = build-shell ] && [ "$3" = -o ]
@@ -179,6 +189,7 @@ run_fixture() {
     local dependency dependency_key
     local env_args=(
         "REAL_NODE=$REAL_NODE"
+        "REAL_XTASK=$REAL_XTASK"
         "FAKE_LOG=$FAKE_LOG"
         "WASM_POSIX_XTASK_BIN=$FAKE_BIN/xtask"
         "FAKE_COMPOSER_FAILURE=$fail_composer"

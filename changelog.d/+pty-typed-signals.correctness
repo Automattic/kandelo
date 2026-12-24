@@ -1,0 +1,1 @@
+**Stop a program with Ctrl+C in a terminal window you opened yourself.** Terminal programs that run inside Kandelo, such as LXTerminal, Foot and tmux, type into a pseudo-terminal. Ctrl+C, Ctrl+\ and Ctrl+Z typed there now signal the program in the foreground, as they already did in the page's own terminal.

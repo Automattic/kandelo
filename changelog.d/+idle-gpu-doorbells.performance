@@ -1,0 +1,1 @@
+**An idle graphical machine stops using a processor core.** After any program had drawn with the GPU, two parts of Kandelo kept waking each other tens of thousands of times a second, even with nothing on screen changing. They now wake each other only when there is work. An idle LXDE desktop in Chromium went from about 110% of one core to about 6%.

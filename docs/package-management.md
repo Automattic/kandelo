@@ -1768,6 +1768,7 @@ cargo xtask build-deps sha     zlib   # → e33c5e9a4383afdd…
 cargo xtask build-deps path    zlib   # → ~/.cache/kandelo/libs/zlib-1.3.1-rev1-wasm32-abi46-e33c5e9a4383afdd…
 cargo xtask build-deps parse   zlib   # → normalized dump of package.toml
 cargo xtask build-deps resolve zlib   # → build-if-needed, then print the path
+cargo xtask build-deps pkg-config-path gtk3   # → PKG_CONFIG_PATH for gtk3 and all it depends on
 ```
 
 `sha` and `path` use the active resolution policy. With
@@ -3499,7 +3500,7 @@ not Kandelo defects. They stay until the engine or the upstream code changes.
 
 | Package | Patch | Boundary |
 |---|---|---|
-| `glib`, `atk`, `cairo`, `pango`, `gtk3`, `mako` | `glib/src/wasm-callback-signatures.patch`, `wasm-callback-arity.patch` in `atk`, `cairo`, `pango` and `gtk3`, `mako/patches/0003-typed-listener-noops.patch`: give every callback the exact signature it is called with. | `call_indirect` checks the function's type, so C code that calls a function through a pointer of a different type (a `GFunc` cast from a one-argument function, a shared zero-argument no-op) traps instead of working by accident. |
+| `mako` | `mako/patches/0003-typed-listener-noops.patch`: give each listener the exact signature it is called with. | `call_indirect` checks the function's type, so C code that calls a function through a pointer of a different type (here, a shared zero-argument no-op) traps instead of working by accident. GLib's own casts need no patch: the libraries are compiled with [`callback-casts`](sdk-workarounds.md#callback-casts). |
 | `mako`, `quickshell` | `mako/patches/0002-rename-parse-boolean.patch`, `quickshell/src/no-wl-proxy-interpose-on-wasm.patch`. | A fully static link has one symbol namespace and no `dlsym(RTLD_NEXT)`: mako's `parse_boolean` collides with basu's, and Quickshell cannot interpose on libwayland. |
 | `qtbase`, `quickshell` | `qtbase/src/wayland-fd-notifier-on-wasm.patch`, `qtbase/src/dbus-manager-on-thread-on-wasm.patch`, `quickshell/src/on-thread-logger-on-wasm.patch`, `quickshell/src/one-generation-reload-on-wasm.patch`: do on the main thread what upstream does on helper threads (the Wayland reader threads, QtDBus's connection-manager thread, Quickshell's logger), and free the old QML engine before building its replacement. | Each guest thread is a Web Worker: Chromium compiles the whole program module again per worker, and Firefox's fixed per-process code region cannot hold a second copy of a Qt client at all (see [browser-support.md](browser-support.md#quickshell-qml-limits)). |
 

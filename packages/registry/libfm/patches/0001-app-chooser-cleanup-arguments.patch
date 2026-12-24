@@ -1,0 +1,19 @@
+# Purpose: Let a program go on after the "Choose an application" dialog.
+# Reason: GLib calls the clean-up function of an object's data with one
+#   argument. The dialog's function declares a second one that it doesn't
+#   use, and WebAssembly ends the program when a call passes too few.
+# Justification: A bug of libfm's own on every system; C leaves such a call
+#   undefined.
+# Exit condition: Drop when upstream removes the unused argument.
+# @suggest-upstream
+--- a/src/gtk/fm-app-chooser-dlg.c
++++ b/src/gtk/fm-app-chooser-dlg.c
+@@ -178,7 +178,7 @@
+     return app;
+ }
+ 
+-static void on_dlg_destroy(AppChooserData* data, GObject* dlg)
++static void on_dlg_destroy(AppChooserData* data)
+ {
+     if(data->mime_type)
+         fm_mime_type_unref(data->mime_type);

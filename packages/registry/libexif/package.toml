@@ -1,0 +1,26 @@
+# Reads EXIF data. libfm takes the thumbnail a camera embeds in a photo.
+
+kind = "library"
+
+name = "libexif"
+version = "0.6.25"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = []
+
+[source]
+url = "https://github.com/libexif/libexif/releases/download/v0.6.25/libexif-0.6.25.tar.xz"
+sha256 = "62f74cf3bf673a6e24d2de68f6741643718541f83aca5947e76e3978c25dce83"
+provider = "archive"
+
+[license]
+spdx = "LGPL-2.1-or-later"
+url = "https://github.com/libexif/libexif/blob/v0.6.25/COPYING"
+
+[build]
+script_path = "packages/registry/libexif/build-libexif.sh"
+
+[outputs]
+libs = ["lib/libexif.a"]
+headers = ["include/libexif"]
+pkgconfig = ["lib/pkgconfig/libexif.pc"]

@@ -13,14 +13,16 @@ size, is not a workaround; the [SDK guide](sdk-guide.md) covers it.
 | [`elf-link-flags`](#elf-link-flags) | Accepts linker flags that mean nothing on WebAssembly | Automatically, every link |
 | [`gnu-config`](#gnu-config) | Teaches a package's old `config.sub` and `config.guess` about Kandelo | Automatically in package builds |
 | [`psm-stack-switch`](#psm-stack-switch) | Makes the Rust `psm` crate's stack switching work | Automatically, Rust |
+| [`callback-casts`](#callback-casts) | Drops arguments a callback doesn't take, when the call has a prototype | Only if you ask |
 | [`ucontext-stand-in`](#ucontext-stand-in) | Lets a program that never uses `ucontext` link | Only if you ask |
 | [`mprotect-stand-in`](#mprotect-stand-in) | Provides an `mprotect()` that grants access and refuses to remove it | Only if you ask |
 | [`mprotect-fiction`](#mprotect-fiction) | Lets `mprotect()` report success without protecting anything | Only if you ask |
 
 Workarounds for compiler and engine bugs are [listed separately](#compiler-and-engine-bugs).
 
-The opt-in ones never apply by default, because each lets a program build
-that refers to something Kandelo doesn't have.
+`callback-casts` is opt-in because it adds code to every call through a
+function pointer. The other opt-in ones never apply by default because each
+lets a program build that refers to something Kandelo doesn't have.
 
 ## Applied automatically
 
@@ -62,7 +64,8 @@ still works.
 - A call through a prototyped pointer type is unchanged, even when a cast
   gave the function that type. There the caller stated the parameters, and
   the SDK [warns about the cast](sdk-guide.md#function-pointer-casts-that-trap).
-  GLib's callback casts are of this kind.
+  GLib's callback casts are of this kind; see
+  [`callback-casts`](#callback-casts).
 - Only calls through pointers are covered. A direct call to a function that
   was declared with empty parentheses and defined in another file with other
   parameters still traps.
@@ -147,7 +150,40 @@ build until that version is ported. See the
 
 ## Applied only if you ask
 
-Each of these makes a program build although Kandelo lacks something it
+### `callback-casts`
+
+GLib's API stores callbacks under one pointer type and expects programs to
+cast shorter functions to it: `g_list_foreach (list, (GFunc) g_free, NULL)`,
+or `g_signal_connect (window, "destroy", G_CALLBACK (gtk_main_quit), NULL)`.
+The library then passes every callback the full list of arguments.
+
+**Elsewhere:** as for [`unprototyped-call`](#unprototyped-call), C leaves it
+undefined, and macOS, Linux and the BSDs ignore the extra arguments.
+
+**Without the workaround:** the program dies with SIGILL at the call.
+
+**To ask:** compile with `--kandelo-callback-casts`. It changes the calls in
+the files compiled with it, so set it on the library that calls the
+callbacks. A program that only passes callbacks to such a library works
+without it, but passing the flag there too stops the
+[cast warnings](sdk-guide.md#function-pointer-casts-that-trap) and covers the
+program's own calls.
+
+**What you get:** calls through every non-variadic function pointer type
+follow the `unprototyped-call` rules. The same mismatches still trap: too few
+arguments, a parameter of another Wasm type, and a `void` function whose
+result is used.
+
+**Limits:** it can't be combined with Clang's CFI sanitizers; the compile
+fails.
+
+**Cost:** a type test before each call through a function pointer that passes
+an argument or ignores the result, and a shared function per call shape. That
+is why it isn't the default.
+
+**To avoid it:** give each callback the parameters its caller passes.
+
+The rest of these make a program build although Kandelo lacks something it
 refers to. Use one only when you know how the program uses the missing part.
 
 ### `ucontext-stand-in`
@@ -197,7 +233,7 @@ whether the bug is confirmed and when the workaround can go.
 |---|---|
 | [`BINARYEN-133-CONSTRAINT-ANALYSIS`](../tests/runtime-workarounds/BINARYEN-133-CONSTRAINT-ANALYSIS/entry.md) | Skips a `wasm-opt` pass that crashes on some programs |
 | [`WASM-LD-LAZY-SIGNATURE-MISMATCH`](../tests/runtime-workarounds/WASM-LD-LAZY-SIGNATURE-MISMATCH/entry.md) | Links the `dlopen` loader after the program's own files, so `wasm-ld` doesn't write an invalid module |
-| [`LLVM-WASM64-REF-TEST-NARROWS-INDEX`](../tests/runtime-workarounds/LLVM-WASM64-REF-TEST-NARROWS-INDEX/entry.md) | Writes the type test of `unprototyped-call` as inline assembly on wasm64 |
+| [`LLVM-WASM64-REF-TEST-NARROWS-INDEX`](../tests/runtime-workarounds/LLVM-WASM64-REF-TEST-NARROWS-INDEX/entry.md) | Writes the type test of `unprototyped-call` and `callback-casts` as inline assembly on wasm64 |
 | [`JSC-TERMINATE-ATOMICS-WAIT-LEAK`](../tests/runtime-workarounds/JSC-TERMINATE-ATOMICS-WAIT-LEAK/entry.md) | Gives every program a way to exit when the host stops it while it waits, instead of being terminated |
 | [`JSC-BLOCKED-WAIT-GC-STARVATION`](../tests/runtime-workarounds/JSC-BLOCKED-WAIT-GC-STARVATION/entry.md) | Makes long waits in Go programs wake up at intervals |
 

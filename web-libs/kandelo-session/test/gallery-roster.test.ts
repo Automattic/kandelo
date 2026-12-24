@@ -138,6 +138,7 @@ describe("parseGalleryRoster", () => {
       "love",
       "raylib",
       "cage",
+      "lxde",
       "sway",
       "sway-sfwbar",
       "redis",

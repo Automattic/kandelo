@@ -1,0 +1,28 @@
+# The DejaVu fonts: the sans serif the desktop draws its text with, and a
+# monospaced one. The serif, condensed and oblique faces are left out.
+
+kind = "program"
+
+name = "dejavu-fonts"
+version = "2.37"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = []
+
+[source]
+url = "https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.tar.bz2"
+sha256 = "fa9ca4d13871dd122f61258a80d01751d603b4d3ee14095d65453b4e846e17d7"
+provider = "archive"
+
+[license]
+spdx = "Bitstream-Vera AND LicenseRef-Arev AND LicenseRef-Public-Domain"
+url = "https://github.com/dejavu-fonts/dejavu-fonts/blob/version_2_37/LICENSE"
+
+[build]
+script_path = "packages/registry/dejavu-fonts/build-dejavu-fonts.sh"
+
+# An image installs it at /.
+[[outputs]]
+name = "dejavu-fonts"
+wasm = "dejavu-fonts.zip"
+fork_instrumentation = "disabled"

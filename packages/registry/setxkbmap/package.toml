@@ -1,0 +1,31 @@
+# Selects the keyboard layout. LXSession and the panel run it.
+
+kind = "program"
+
+name = "setxkbmap"
+version = "1.3.5"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+  "xorgproto@2026.1",
+  "libx11@1.8.14",
+  "libxkbfile@1.2.0",
+  "libxrandr@1.5.5",
+]
+
+[source]
+url = "https://www.x.org/releases/individual/app/setxkbmap-1.3.5.tar.xz"
+sha256 = "360193cecc93f906d8383a8fb5c1f3a7eed35e6ced0e118a64ee56ae13c88cac"
+provider = "archive"
+
+[license]
+spdx = "MIT"
+url = "https://gitlab.freedesktop.org/xorg/app/setxkbmap/-/blob/setxkbmap-1.3.5/COPYING"
+
+[build]
+script_path = "packages/registry/setxkbmap/build-setxkbmap.sh"
+
+[[outputs]]
+name = "setxkbmap"
+wasm = "setxkbmap.wasm"
+fork_instrumentation = "auto"

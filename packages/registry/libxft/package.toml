@@ -1,0 +1,32 @@
+# Draws FreeType fonts through X Render. Pango and Openbox use it.
+
+kind = "library"
+
+name = "libxft"
+version = "2.3.9"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+  "xorgproto@2026.1",
+  "libx11@1.8.14",
+  "libxrender@0.9.13",
+  "freetype@2.13.3",
+  "fontconfig@2.15.0",
+]
+
+[source]
+url = "https://www.x.org/releases/individual/lib/libXft-2.3.9.tar.xz"
+sha256 = "60a25b78945ed6932635b3bb1899a517d31df7456e69867ffba27f89ff3976f5"
+provider = "archive"
+
+[license]
+spdx = "HPND-sell-variant"
+url = "https://gitlab.freedesktop.org/xorg/lib/libxft/-/blob/libXft-2.3.9/COPYING"
+
+[build]
+script_path = "packages/registry/libxft/build-libxft.sh"
+
+[outputs]
+libs = ["lib/libXft.a"]
+headers = ["include/X11/Xft/Xft.h"]
+pkgconfig = ["lib/pkgconfig/xft.pc"]

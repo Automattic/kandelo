@@ -1,0 +1,54 @@
+# Purpose: Tell GTK to go on with the panel's enter and focus events.
+# Reason: GTK reads a gboolean from the handlers of "enter-notify-event",
+#   "focus-in-event" and "focus-out-event", but these return nothing. C
+#   leaves that undefined: elsewhere GTK acts on whatever a register holds,
+#   and WebAssembly ends the program, here when the pointer moves over a
+#   task button.
+# Justification: A bug of lxpanel's own on every system; the panel's other
+#   event handlers return FALSE for this.
+# Exit condition: Drop when upstream's handlers return a gboolean.
+# @suggest-upstream
+--- a/plugins/launchtaskbar.c
++++ b/plugins/launchtaskbar.c
+@@ -2134,9 +2134,10 @@
+ }
+ 
+ /* Handler for "enter" event from taskbar button.  This indicates that the cursor position has entered the button. */
+-static void taskbar_button_enter(GtkWidget * widget, GdkEvent *event, LaunchTaskBarPlugin * tb)
++static gboolean taskbar_button_enter(GtkWidget * widget, GdkEvent *event, LaunchTaskBarPlugin * tb)
+ {
+     tb->dnd_task_moving = FALSE;
++    return FALSE;
+ }
+ 
+ /* Handler for "button-release-event" event from taskbar button. */
+--- a/src/input-button.c
++++ b/src/input-button.c
+@@ -107,7 +107,7 @@
+ 
+ /* ---- Events on test button ---- */
+ 
+-static void on_focus_in_event(GtkButton *test, GdkEvent *event,
++static gboolean on_focus_in_event(GtkButton *test, GdkEvent *event,
+                               PanelCfgInputButton *btn)
+ {
+     /* toggle radiobuttons */
+@@ -116,15 +116,17 @@
+     if (btn->do_key)
+         gdk_keyboard_grab(gtk_widget_get_window(GTK_WIDGET(test)),
+                           TRUE, GDK_CURRENT_TIME);
++    return FALSE;
+ }
+ 
+-static void on_focus_out_event(GtkButton *test, GdkEvent *event,
++static gboolean on_focus_out_event(GtkButton *test, GdkEvent *event,
+                                PanelCfgInputButton *btn)
+ {
+     /* stop accepting mouse clicks */
+     btn->has_focus = FALSE;
+     if (btn->do_key)
+         gdk_keyboard_ungrab(GDK_CURRENT_TIME);
++    return FALSE;
+ }
+ 
+ static void _button_set_click_label(GtkButton *btn, guint keyval, GdkModifierType state)

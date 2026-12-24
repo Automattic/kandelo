@@ -1,0 +1,31 @@
+# Client side of the resize and rotate extension.
+
+kind = "library"
+
+name = "libxrandr"
+version = "1.5.5"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+  "xorgproto@2026.1",
+  "libx11@1.8.14",
+  "libxext@1.3.7",
+  "libxrender@0.9.13",
+]
+
+[source]
+url = "https://www.x.org/releases/individual/lib/libXrandr-1.5.5.tar.xz"
+sha256 = "72b922c2e765434e9e9f0960148070bd4504b288263e2868a4ccce1b7cf2767a"
+provider = "archive"
+
+[license]
+spdx = "MIT"
+url = "https://gitlab.freedesktop.org/xorg/lib/libxrandr/-/blob/libXrandr-1.5.5/COPYING"
+
+[build]
+script_path = "packages/registry/libxrandr/build-libxrandr.sh"
+
+[outputs]
+libs = ["lib/libXrandr.a"]
+headers = ["include/X11/extensions/Xrandr.h"]
+pkgconfig = ["lib/pkgconfig/xrandr.pc"]

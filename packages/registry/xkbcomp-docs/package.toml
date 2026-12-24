@@ -1,0 +1,27 @@
+kind = "program"
+name = "xkbcomp-docs"
+version = "1.5.0"
+kernel_abi = 56
+depends_on = []
+
+# Upstream manual pages for the `xkbcomp` package (xkbcomp).
+# The source, SHA-256 and version are the `xkbcomp` package's own, so the
+# pages describe the release that built the installed program;
+# tests/package-system/package-docs-source-parity.test.ts keeps them equal.
+[source]
+url = "https://www.x.org/releases/individual/app/xkbcomp-1.5.0.tar.xz"
+sha256 = "2ac31f26600776db6d9cd79b3fcd272263faebac7eb85fb2f33c7141b8486060"
+provider = "archive"
+
+[license]
+spdx = "MIT"
+url = "https://gitlab.freedesktop.org/xorg/app/xkbcomp/-/blob/xkbcomp-1.5.0/COPYING"
+
+[build]
+toolchain = "none"
+script_path = "packages/registry/xkbcomp-docs/build-xkbcomp-docs.sh"
+
+[[outputs]]
+name = "xkbcomp-docs"
+wasm = "xkbcomp-docs.zip"
+fork_instrumentation = "disabled"

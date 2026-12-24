@@ -1,0 +1,147 @@
+# Purpose: Tell GTK whether l3afpad handled an event or a shortcut.
+# Reason: GTK reads a gboolean from the handlers of "focus-in-event",
+#   "focus-out-event", "delete-event", key events and accelerators, but
+#   these return nothing. C leaves that undefined: elsewhere GTK acts on
+#   whatever a register holds, and WebAssembly ends the program, here as
+#   soon as the window gets the focus.
+# Justification: A bug of l3afpad's own on every system. The result decides
+#   what happens next: after Cancel in "Save changes?", only TRUE keeps the
+#   window from being hidden. Focus events go on to other handlers, the
+#   Emacs key sequence keeps its keys to itself, shortcuts count as handled.
+# Exit condition: Drop when upstream's handlers return a gboolean.
+# @suggest-upstream
+--- a/src/callback.c
++++ b/src/callback.c
+@@ -169,7 +169,7 @@
+ 		get_file_basename(pub->fi->filename, FALSE));
+ }
+ #endif
+-void on_file_close(void)
++gboolean on_file_close(void)
+ {
+ 	if (!check_text_modification()) {
+ 		force_block_cb_modified_changed(pub->mw->view);
+@@ -191,14 +191,17 @@
+ //		undo_unblock_signal(textbuffer);
+ //		undo_init(sd->mainwin->textview, textbuffer, sd->mainwin->menubar);
+ 	}
++	return TRUE;
+ }
+ 
+-void on_file_quit(void)
++/* TRUE keeps the window: the user chose not to quit. */
++gboolean on_file_quit(void)
+ {
+-	if (!check_text_modification()) {
+-		save_config_file();
+-		gtk_main_quit();
+-	}
++	if (check_text_modification())
++		return TRUE;
++	save_config_file();
++	gtk_main_quit();
++	return FALSE;
+ }
+ 
+ void on_edit_undo(void)
+@@ -307,12 +310,13 @@
+ 	show_line_numbers(pub->mw->view, state);
+ }
+ 
+-void on_option_always_on_top(void)
++gboolean on_option_always_on_top(void)
+ {
+ 	static gboolean flag = FALSE;
+ 
+ 	flag =! flag;
+ 	gtk_window_set_keep_above(GTK_WINDOW(pub->mw->window), flag);
++	return TRUE;
+ }
+ 
+ void on_option_auto_indent(void)
+--- a/src/callback.h
++++ b/src/callback.h
+@@ -27,8 +27,8 @@
+ void on_file_print_preview(void);
+ void on_file_stats(void);
+ void on_file_print(void);
+-void on_file_close(void);
+-void on_file_quit(void);
++gboolean on_file_close(void);
++gboolean on_file_quit(void);
+ void on_edit_undo(void);
+ void on_edit_redo(void);
+ void on_edit_cut(void);
+@@ -44,7 +44,7 @@
+ void on_option_font(void);
+ void on_option_word_wrap(void);
+ void on_option_line_numbers(void);
+-void on_option_always_on_top(void);
++gboolean on_option_always_on_top(void);
+ void on_option_auto_indent(void);
+ void on_help_about(void);
+ 
+--- a/src/emacs.c
++++ b/src/emacs.c
+@@ -22,7 +22,7 @@
+ 
+ #if ENABLE_EMACS
+ 
+-static void cb_key_release_event(GtkWidget *view, GdkEventKey *event)
++static gboolean cb_key_release_event(GtkWidget *view, GdkEventKey *event)
+ {
+ //g_print("key-release-event: 0x%X\n", event->keyval);
+ 	switch (event->keyval) {
+@@ -30,9 +30,10 @@
+ 	case GDK_X:
+ 		gtk_main_quit();
+ 	}
++	return FALSE;
+ }
+ 
+-static void cb_key_press_event(GtkWidget *view, GdkEventKey *event)
++static gboolean cb_key_press_event(GtkWidget *view, GdkEventKey *event)
+ {
+ //g_print("key-release-event: 0x%X\n", event->keyval);
+ 	if (event->keyval < 0x1000 || event->keyval == GDK_Escape) {
+@@ -99,10 +100,12 @@
+ 			gdk_beep();
+ 		}
+ 		gtk_main_quit();
++		return TRUE;
+ 	}
++	return FALSE;
+ }
+ 
+-static void emacs_key_prefix(void)
++static gboolean emacs_key_prefix(void)
+ {
+ 	gulong id;
+ 
+@@ -124,6 +127,7 @@
+ 	gtk_text_view_set_editable(GTK_TEXT_VIEW(pub->mw->view), TRUE);
+ //	gtk_text_view_set_cursor_visible(GTK_TEXT_VIEW(pub->mw->view), TRUE);
+ 	gtk_widget_set_sensitive(GTK_WIDGET(pub->mw->menubar), TRUE);
++	return TRUE;
+ }
+ 
+ gboolean check_emacs_key_theme(GtkWindow *window, GtkUIManager *ifactory)
+--- a/src/view.c
++++ b/src/view.c
+@@ -288,7 +288,7 @@
+ 		gtk_text_buffer_get_selection_bounds(buffer, NULL, NULL));
+ }
+ 
+-static void cb_focus_event(GtkWidget *view, GdkEventFocus *event)
++static gboolean cb_focus_event(GtkWidget *view, GdkEventFocus *event)
+ {
+ 	if (!gtk_text_buffer_get_selection_bounds(gtk_text_view_get_buffer(GTK_TEXT_VIEW(view)), NULL, NULL))
+ 		gtk_text_mark_set_visible(
+@@ -296,6 +296,7 @@
+ 				gtk_text_view_get_buffer(GTK_TEXT_VIEW(view))), !event->in);
+ 	if (event->in)
+ 		menu_sensitivity_from_clipboard();
++	return FALSE;
+ }
+ /*
+ static void cb_begin_user_action(GtkTextBuffer *buffer, GtkWidget *view)

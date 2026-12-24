@@ -249,8 +249,9 @@ replacement.
 
 ### Serve system-wide process and memory figures
 
-`sysinfo()` fails with `ENOSYS`, and procfs serves no `/proc/stat`,
+`sysinfo()` fails with `ENOSYS` in browsers, and procfs serves no
 `/proc/meminfo`, `/proc/uptime`, `/proc/loadavg` or `/proc/sys`.
+`/proc/stat` has no line for each processor.
 `/proc/<pid>/maps` lists only part of a process's mappings, and the user
 and system times `wait4()` reports for a child can exceed its wall time.
 So the toybox package does not ship `top`, `uptime`, `free`, `vmstat`,

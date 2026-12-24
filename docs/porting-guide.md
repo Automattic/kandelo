@@ -78,6 +78,18 @@ cmake --build build
 make CC=wasm32posix-cc AR=wasm32posix-ar RANLIB=wasm32posix-ranlib [flags]
 ```
 
+**Upstream Autotools and Meson releases** (the X11 and LXDE packages) share
+`scripts/upstream-package.sh`, which configures for the guest's `/usr`,
+`/etc` and `/var` and installs into a staging directory, so compiled-in paths
+are the ones the image has. Programs add `scripts/upstream-program.sh`: it
+publishes each program, links Libtool plugins as side modules, and puts the
+rest of the install (icons, menus, translations, manual pages) into one
+`<package>-data.zip` that an image installs at `/` as a lazy archive. The ZIP
+comes from `cargo xtask pack-tree <directory> <out.zip>`, which gives the same
+bytes for the same files, keeps symbolic links and execute bits, and refuses
+Wasm files, because those must be declared outputs.
+`packages/registry/lxpanel/` is the reference: programs, plugins and data.
+
 ### Step 2: Handle common issues
 
 **Missing features**: Check [wasm-limitations.md](wasm-limitations.md) for what cannot be implemented (mprotect, raw server sockets in browser, `PTHREAD_CANCEL_ASYNCHRONOUS`). Most software has graceful fallbacks for these.
@@ -1327,21 +1339,21 @@ All build scripts are in `packages/registry/`. They serve as reference implement
 | fcft | `packages/registry/fcft/build-fcft.sh` | meson bypass | Two TUs + three generated headers, no harfbuzz/SVG |
 | foot | `packages/registry/foot/build-foot.sh` | meson bypass | Stock upstream Wayland client with ordinary shared-memory pools; the remaining patch serializes font loading while its concurrency defect is investigated |
 | libffi | `packages/registry/libffi/build-libffi.sh` | in-tree | Kandelo implementation, not the upstream library: gen-dispatch.sh emits a finite set of ffi_call signatures and static closure trampolines. Coverage and admission remain incomplete; see the callback section below. |
-| glib | `packages/registry/glib/build-glib.sh` | meson bypass | 2.84.4: glib/gmodule/gobject/gio incl. the gdbus client core and the GApplication/GAction/GMenu family (GtkApplication's parent types), hand-curated config.h + glibconfig.h, three patches (no dbus built-ins, wasm callback signatures, wasm credentials backend); GRegex is in, compiled against the pcre2 package — glibmm's `Glib::Error::register_init()` calls `g_regex_error_quark` at startup, so every glibmm consumer needs it |
+| glib | `packages/registry/glib/build-glib.sh` | meson bypass | 2.84.4: glib/gmodule/gobject/gio incl. the gdbus client core and the GApplication/GAction/GMenu family (GtkApplication's parent types), hand-curated config.h + glibconfig.h, built with `--kandelo-callback-casts` ([callback casts](sdk-workarounds.md#callback-casts)); patches for the missing dbus built-ins, the credentials backend and closures that return 64-bit integers; GRegex is in, compiled against the pcre2 package — glibmm's `Glib::Error::register_init()` calls `g_regex_error_quark` at startup, so every glibmm consumer needs it |
 | pcre2 | `packages/registry/pcre2/build-pcre2.sh` | cmake | 10.44, 8-bit code unit width only, static, no JIT (wasm cannot generate code at runtime), no pcre2grep/pcre2test; backs glib's GRegex. Separate from the `pcre2-source` package, which stages the unbuilt tree MariaDB configures itself |
 | expat | `packages/registry/expat/build-expat.sh` | autoconf | dbus config-parser dependency; entropy from kernel getrandom() |
-| dbus | `packages/registry/dbus/build-dbus.sh` | autoconf | 1.14.10 (last autotools series): dbus-daemon/dbus-send/dbus-monitor, session bus only, EXTERNAL auth over SO_PEERCRED, package-specific cross-probe cache answers |
+| dbus | `packages/registry/dbus/build-dbus.sh` | autoconf | 1.14.10 (last autotools series): dbus-daemon/dbus-run-session/dbus-send/dbus-monitor, session bus only, EXTERNAL auth over SO_PEERCRED, package-specific cross-probe cache answers |
 | harfbuzz | `packages/registry/harfbuzz/build-harfbuzz.sh` | meson bypass | Single-TU amalgam (src/harfbuzz.cc) with the freetype + glib backends; hand-installed headers and .pc; C++, so harfbuzz.pc carries `-lc++ -lc++abi` from the resolved libcxx (a C consumer's link driver does not add them) |
 | fribidi | `packages/registry/fribidi/build-fribidi.sh` | autoconf | pango's bidi dependency, plain cross-compile |
-| cairo | `packages/registry/cairo/build-cairo.sh` | meson | 1.18.6 via upstream meson and `sdk/meson/wasm32posix.ini`: image surfaces + ft/fc fonts + png, pdf/ps/svg (GTK3 needs cairo-pdf.h; meson ties them and the script surface to zlib), cairo-gobject; upstream 1.18 already passes typed spline callbacks, so no arity patch; the `LD_PRELOAD`-based cairo-trace tool is not published (Kandelo programs are static) |
-| pango | `packages/registry/pango/build-pango.sh` | meson | 1.56.4 via upstream meson and `sdk/meson/wasm32posix.ini` (newest series whose glib/harfbuzz/fontconfig floors the registry meets): pango/pangoft2/pangocairo, no Xft/libthai/introspection; upstream's pango-view/pango-list/pango-segmentation tools are not published from this library package; `src/wasm-callback-arity.patch` wraps 1-argument free/copy functions cast to `GFunc` (`g_list_foreach` / `g_slist_foreach`) or `GCopyFunc` (`g_ptr_array_copy`) (see the arity section below) |
+| cairo | `packages/registry/cairo/build-cairo.sh` | meson | 1.18.6 via upstream meson and `sdk/meson/wasm32posix.ini`: image, xlib and xcb surfaces + ft/fc fonts + png, pdf/ps/svg (GTK3 needs cairo-pdf.h; meson ties them and the script surface to zlib), cairo-gobject; upstream 1.18 already passes typed spline callbacks, so no arity patch; the `LD_PRELOAD`-based cairo-trace tool is not published (Kandelo programs are static) |
+| pango | `packages/registry/pango/build-pango.sh` | meson | 1.56.4 via upstream meson and `sdk/meson/wasm32posix.ini` (newest series whose glib/harfbuzz/fontconfig floors the registry meets): pango/pangoft2/pangocairo, with Xft, no libthai/introspection; upstream's pango-view/pango-list/pango-segmentation tools are not published from this library package; built with `--kandelo-callback-casts` |
 | librsvg | `packages/registry/librsvg/build-librsvg.sh` | meson + cargo-c | 2.63.2, the first package with a Rust core: upstream meson builds the C side and runs `cargo cbuild` for `wasm32-unknown-kandelo-std` against a private Rust sysroot the script assembles in its work root; `libc` is pinned to the Kandelo fork, crates are vendored from the tarball's `Cargo.lock` (checksum-verified), and two crates are patched at the custom-target boundary (`patches/`, see docs/package-management.md "Patches"); pixbuf API on, no pixbuf loader/introspection/avif; the converter is the separate rsvg-convert package |
 | rsvg-convert | `packages/registry/rsvg-convert/build-rsvg-convert.sh` | cargo | 2.63.2, librsvg's converter (a Rust program): same source and Rust setup as librsvg (`packages/registry/librsvg/rust-build-env.sh`), built with `cargo build -p rsvg_convert` because upstream's meson rule copies an unsuffixed `rsvg-convert` from the cargo target dir and a Kandelo executable is `rsvg-convert.wasm` |
 | Harper | `packages/registry/harper/build-harper.sh` | cargo + cc | 3.0.0: builds `harper-cli.wasm` and `harper-ls.wasm` from the upstream workspace with its fat LTO release profile and complete parser dependencies. `harper-browser-bundle` ships both under `/usr/bin` in one lazy ZIP. Uses the shared private Rust environment and the SDK for native Tree-sitter C sources. Dependency target-recognition patches and one scoped LLVM compiler-pass workaround are documented in `docs/package-management.md` under "Patches". |
-| gdk-pixbuf | `packages/registry/gdk-pixbuf/build-gdk-pixbuf.sh` | autoconf | 2.36.12 (last autotools release): png loader compiled in statically, no dynamic loader modules; `gio_can_sniff=no` forces builtin signature sniffing — the default `GDK_PIXBUF_USE_GIO_MIME` path selects loaders via `g_content_type_guess`, which returns `application/octet-stream` without a shared-mime-info database and rejects every image as "Unrecognized image file format" |
-| atk | `packages/registry/atk/build-atk.sh` | meson bypass | 2.36.0 (final release; GTK 3.24.34 needs >= 2.32, last autotools 2.28 is too old): hand config.h, glib-mkenums + glib-genmarshal generation, upstream TU list; `src/wasm-callback-arity.patch` adds `gpointer class_data` to 1-argument `class_init` functions and routes atkhyperlink's action interface through `g_wasm_iface_init_thunk` |
-| libepoxy | `packages/registry/libepoxy/build-libepoxy.sh` | autoconf | 1.5.4 via autoreconf (tarball ships no configure; xorg-macros from flake.nix): EGL dispatch only, vendored EGL/KHR platform headers + headers-only egl.pc stub; GL symbols resolve by dlopen at first call, so no GL library exists until a context is created |
-| gtk3 | `packages/registry/gtk3/build-gtk3.sh` | autoconf | 3.24.34 (last GTK 3): Wayland backend only, no X11/cups/cloudprint; host `glib-compile-resources` via env override (the wasm gio-2.0.pc carries no `glib_compile_resources` variable); libffi/zlib LDFLAGS for the build's own executables (glib's pc files say bare `-lffi`/`-lz`); `src/wasm-callback-arity.patch` fixes arity-changing callback casts (see the arity section below); upstream shared-memory pool allocation |
+| gdk-pixbuf | `packages/registry/gdk-pixbuf/build-gdk-pixbuf.sh` | autoconf | 2.36.12 (last autotools release): PNG, JPEG, GIF, BMP, ICO, XPM and the other loaders that need no further library, compiled in; no TIFF or JPEG 2000; `gio_can_sniff=no` forces builtin signature sniffing — the default `GDK_PIXBUF_USE_GIO_MIME` path selects loaders via `g_content_type_guess`, which returns `application/octet-stream` without a shared-mime-info database and rejects every image as "Unrecognized image file format" |
+| atk | `packages/registry/atk/build-atk.sh` | meson bypass | 2.36.0 (final release; GTK 3.24.34 needs >= 2.32, last autotools 2.28 is too old): hand config.h, glib-mkenums + glib-genmarshal generation, upstream TU list; built with `--kandelo-callback-casts` |
+| libepoxy | `packages/registry/libepoxy/build-libepoxy.sh` | meson | 1.5.10 with EGL and GLX dispatch. One patch finds the GL driver when it is linked into the program instead of installed as a shared library; a program without a driver looks nothing up until its first GL call |
+| gtk3 | `packages/registry/gtk3/build-gtk3.sh` | autoconf | 3.24.34 (last GTK 3): Wayland and X11 backends, no cups/cloudprint; a program picks one from `GDK_BACKEND`, `WAYLAND_DISPLAY` and `DISPLAY` as elsewhere; host `glib-compile-resources` via env override (the wasm gio-2.0.pc carries no `glib_compile_resources` variable); libffi/zlib LDFLAGS for the build's own executables (glib's pc files say bare `-lffi`/`-lz`); built with `--kandelo-callback-casts`; upstream shared-memory pool allocation |
 | basu | `packages/registry/basu/build-basu.sh` | meson bypass | 0.2.1 (standalone sd-bus, extracted from systemd by mako's author): hand config.h, errno gperf tables generated with the wasm cpp, no libcap/audit; built with `-D__linux__` — the kernel emulates the Linux ABI (SO_PEERCRED, SCM_CREDENTIALS) and without it bus-socket.c hits "#error auth not implemented for this OS" |
 | mako | `packages/registry/mako/build-mako.sh` | meson bypass | 1.10.0: mako + makoctl on basu's sd-bus; upstream shared-memory pools. The remaining patches rename `parse_boolean` to avoid basu's incompatible static-link symbol and give no-op listeners exact callback types; no icons (add gdk-pixbuf + `HAVE_ICONS` when a demo needs images) |
 | libsigcxx | `packages/registry/libsigcxx/build-libsigcxx.sh` | autoconf | 2.10.3 (last release shipping configure): the gtkmm stack's signal library. Package name avoids `+` — the resolver's per-dep env var (`WASM_POSIX_DEP_<NAME>_DIR`) must be a valid shell identifier |
@@ -1367,133 +1379,35 @@ function takes: the SDK drops the extra ones. Don't add wrappers for it, and
 don't cast such a call to a prototyped type, which turns the rule off. See
 [`unprototyped-call`](sdk-workarounds.md#unprototyped-call), one of the
 [SDK workarounds](sdk-workarounds.md).
-The casts below name a prototype, so they still need adapting.
 
-GLib and GTK contain callback casts that need explicit adaptation for
-this target. The port carries
-`packages/registry/glib/src/wasm-callback-signatures.patch`, which
-repairs the following dispatch paths. This list is not evidence that
-every callback boundary in the dependency stack is correct:
+A call through a pointer *with* a prototype traps on the same mismatch, and
+GLib's API is full of them: `(GFunc) g_free`, `(GClassInitFunc)` casts in
+`G_DEFINE_TYPE`, `G_CALLBACK (gtk_main_quit)`. Compile the libraries that
+make such calls with `--kandelo-callback-casts`, which applies the same rule
+to them ([`callback-casts`](sdk-workarounds.md#callback-casts)). `glib`,
+`atk`, `pango`, `gdk-pixbuf`, `gtk3` and `libffi` are built this way, so
+programs that use GLib need neither the flag nor a patch for the callbacks
+they hand to these libraries. A library or program that calls callbacks
+itself, through its own GLib-style casts, needs the flag for its own calls.
 
-- `g_list_free_full` / `g_slist_free_full` / `g_queue_free_full` call
-  the `GDestroyNotify` (1 argument) through `GFunc` (2 arguments).
-- `g_list_sort` / `g_slist_sort` / `g_array_sort` / `g_tree_new` store
-  a `GCompareFunc` (2 arguments) and invoke it as `GCompareDataFunc`
-  (3 arguments).
-- The `G_DEFINE_TYPE` / `G_DEFINE_INTERFACE` /
-  `G_DEFINE_DYNAMIC_TYPE_EXTENDED` macros in `gtype.h` /
-  `gtypemodule.h` register 1-argument `class_init` / `instance_init` /
-  `iface_init` functions through 2-argument `GTypeInfo` slots. The
-  patched macros generate matching `*_intern_*` wrappers, so code that
-  uses the macros (all of gio, GTK later) is fixed at compile time.
-- `G_IMPLEMENT_INTERFACE` and `G_IMPLEMENT_INTERFACE_DYNAMIC` retain
-  their public `GInterfaceInitFunc` contract: two pointer arguments,
-  with NULL interface data. Typed two-argument callbacks keep that
-  arity, including callbacks whose first pointer names an interface
-  structure. Conventional one-argument callbacks explicitly use
-  Kandelo's `G_IMPLEMENT_INTERFACE_UNARY` or
-  `G_IMPLEMENT_INTERFACE_DYNAMIC_UNARY` adapter. Those macros route
-  through `g_wasm_iface_init_thunk`, carrying the unary function in
-  `GInterfaceInfo.interface_data`. NULL callbacks are valid in both
-  forms. Do not infer arity with `_Generic` against only the exact
-  typedef: a typed two-argument callback has a distinct C function
-  type and would be misclassified as unary. The GLib/GIO, GTK, ATK,
-  Pango and GdkPixbuf patches migrate their actual unary registrations
-  to the explicit adapter; GLibmm's upstream interface test does too.
-  A new consumer must choose its real signature. The focused control
-  in `packages/registry/glib/tests/check-interface-init-contract.sh`
-  exercises the actual patched macros and thunk in separate Wasm
-  translation units; it supplements normal rebuilt consumer tests.
-- `g_object_add_weak_pointer` / `g_object_remove_weak_pointer` cast
-  the 1-argument `g_nullify_pointer` to `GWeakNotify` (2 arguments) —
-  routed through a matching 2-argument wrapper. Every
-  `GtkEventController` registers a weak pointer on its widget, so any
-  widget with a gesture trapped on dispose.
-- Class and interface vtable handlers: for an n-parameter signal the
-  per-type marshal calls `callback (instance, p1..pn, user_data)`, but
-  a class closure's callback is the vtable slot,
-  `handler (instance, p1..pn)` — one argument short on every
-  class-closure emission (GTK's `display::opened`, `widget::destroy`,
-  every default handler). The patched
-  `g_type_class_meta_marshal{,v}` / `g_type_iface_meta_marshal{,v}` in
-  `gobject/gclosure.c` skip the per-type marshal and invoke the vtable
-  slot through libffi at exact arity
-  (`g_wasm_vtable_meta_marshal{,_va}`, modeled on
-  `g_cclosure_marshal_generic` minus the trailing data argument).
-  Still unpatched by design: user handlers connected with fewer
-  arguments than the signal (`g_signal_connect (win, "destroy",
-  G_CALLBACK (gtk_main_quit), NULL)`) ride the per-type c-closure
-  marshal and still trap — connect with a wrapper of exact arity.
-- GTest: `g_test_add_func` / `g_test_add_data_func{,_full}` store the
-  0- or 1-argument test function (and the `GDestroyNotify`) cast to
-  the 2-argument `GTestFixtureFunc` and call it through that type, so
-  every GTest case trapped before it ran. The patched `gtestutils.c`
-  keeps the typed callbacks on the test case and calls each through
-  its own type, with upstream's teardown/free ordering unchanged.
-- Source closure lifetime callbacks use matching `void(gpointer)`
-  adapters. `g_closure_ref` returns a pointer, so it cannot be invoked
-  directly through the source table's void-returning callback type.
-- Native child-watch dispatch uses the public void
-  `GChildWatchFunc(GPid, gint, gpointer)` callback. An explicit adapter
-  discards the separate inner GClosure boolean result, retaining its
-  existing Unix ULONG PID representation. Do not change one boundary's
-  return or argument types to resemble the other.
-- Generic signal return conversion reads `G_TYPE_INT64` and
-  `G_TYPE_UINT64` at their full width. `ffi_arg` is only 32 bits on
-  wasm32; reading a 64-bit result through it discards the upper bits.
+The rule drops extra arguments and ignores unused results. It does not cover
+these, which remain defects to fix in the source:
 
-GTK 3 carries the same idiom in its own code. The port's
-`packages/registry/gtk3/src/wasm-callback-arity.patch` fixes the
-following seven shapes. Other registrations and virtual methods still
-need their own contract checks:
+- a call that passes *fewer* arguments than the function takes;
+- a parameter of another Wasm type, such as a 64-bit integer passed to a
+  32-bit parameter;
+- a `void` function whose result the caller uses.
 
-- Handlers connected with fewer arguments than the signal
-  (`default_display_notify_cb`, `display_opened_cb`,
-  `display_closed_cb`) get the full marshal arity.
-- Hand-written `get_type` functions that cast a 1-argument
-  `class_init` to `GClassInitFunc` (2 arguments) or a 1-argument
-  instance init to `GInstanceInitFunc` (2 arguments) — the
-  `G_DEFINE_TYPE` macro thunks from the glib patch do not cover
-  `g_type_register_static` call sites (GtkWidget, GtkContainer,
-  GtkCellRenderer, GtkToolButton, GtkStyleProvider,
-  GtkFileChooserEmbed).
-- Hand-written `GInterfaceInfo` literals that cast a 1-argument
-  interface init to `GInterfaceInitFunc` — rerouted through glib's
-  `g_wasm_iface_init_thunk` with the init function in
-  `interface_data`.
-- `g_signal_connect_swapped` of a 1-argument function to a signal
-  whose swapped closure calls at 2 arguments
-  (`_gtk_style_provider_private_changed` in `gtkstylecascade.c`) —
-  replaced by a 2-argument wrapper at connect and disconnect.
-- `(GtkCallback)` casts of 1-argument functions
-  (`gtk_widget_destroy`, `gtk_widget_show_all`, and static helpers)
-  passed to `gtk_container_foreach` / `forall`, which call at
-  2 arguments — each cast site gets a `*_wasm_cb` wrapper of exact
-  arity.
-- `(GWeakNotify)` casts of 1-argument functions
-  (`gail_focus_object_destroyed` in `gtk/a11y/gtkaccessibility.c`) —
-  the function gains the `GObject *where_the_object_was` argument.
-  The atk patch fixes the same shape in `atkgobjectaccessible.c`.
-- Function-pointer registration casts: `gtk_main_do_event` (1
-  argument) cast to `GdkEventFunc` (2 arguments) at
-  `gdk_event_handler_set` in `gtkmain.c` — every event dispatch goes
-  through `_gdk_event_emit`, so this traps on the first event.
-  Replaced by a 2-argument `gtk_main_do_event_wasm_cb` wrapper.
+Code that reads a result at the wrong width is a different defect and is not
+caught by any type check. `glib/src/closure-int64-return.patch` fixes one:
+GLib read 64-bit signal results through `ffi_arg`, which has 32 bits on
+wasm32 and on other 32-bit targets.
 
-The separate `wasm-application-default-vfuncs.patch` supplies correctly
-typed defaults for all fourteen `GtkApplicationImplClass` virtual
-methods. It preserves the original no-op, zero and false behavior;
-parent chaining still invokes the actual declared method signature.
-
-Audit each registration together with its eventual invocation. Record
-the callback's real type, the dispatcher's argument and return types,
-and any metadata that controls signal or libffi marshalling. An erased
-storage type such as `GCallback` does not by itself prove a defect;
-the eventual call must match the function. Conversely, a cast can hide
-a mismatched default virtual method even without a registration macro.
-Use explicitly typed adapters where signatures differ, preserving the
-public callback contract, return value and callback lifetime. Do not
-replace a public binary callback contract with a universal unary thunk.
+Audit each remaining registration together with its eventual invocation:
+the callback's real type, the dispatcher's argument and return types, and
+any metadata that controls signal or libffi marshalling. An erased storage
+type such as `GCallback` does not by itself prove a defect; the eventual
+call decides.
 
 Validate shared dispatch with separate translation units and actual
 library execution. Cover static and dynamic type/interface construction,

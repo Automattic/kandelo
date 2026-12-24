@@ -5,3 +5,5 @@ Comment=Open a terminal in this desktop
 Exec=/usr/bin/kandelo-terminal
 Terminal=false
 Categories=System;TerminalEmulator;
+# Runs only under a Wayland compositor.
+NotShowIn=LXDE;

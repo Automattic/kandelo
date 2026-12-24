@@ -1,0 +1,36 @@
+# Keyboard and mouse settings.
+
+kind = "program"
+
+name = "lxinput"
+version = "0.3.6"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+  "glib@2.84.4",
+  "gtk3@3.24.34",
+  "libx11@1.8.14",
+]
+
+[source]
+url = "https://github.com/lxde/lxinput/archive/refs/tags/0.3.6.tar.gz"
+sha256 = "2f15c2a17f970afb152cbd024503da26c1e15135e76e9f516e0ca97e909d6c37"
+provider = "archive"
+
+[license]
+spdx = "GPL-2.0-or-later"
+url = "https://github.com/lxde/lxinput/blob/0.3.6/COPYING"
+
+[build]
+script_path = "packages/registry/lxinput/build-lxinput.sh"
+
+[[outputs]]
+name = "lxinput"
+wasm = "lxinput.wasm"
+fork_instrumentation = "auto"
+
+# An image installs it at /.
+[[outputs]]
+name = "lxinput-data"
+wasm = "lxinput-data.zip"
+fork_instrumentation = "disabled"

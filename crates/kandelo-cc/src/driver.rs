@@ -790,6 +790,15 @@ fn build_clang_args_internal(
     {
         args.extend(crate::flags::no_red_zone_flags());
     }
+    // WHY an error: the program would build and then trap where the caller
+    // asked for the call to work.
+    if parsed.callback_casts && (toolchain.calltypes_plugin.is_none() || requests_cfi(&filtered)) {
+        return Err(format!(
+            "{} needs the SDK's compiler plugin, which this compile does not load \
+             (a -fsanitize=cfi compile never does)",
+            crate::flags::CALLBACK_CASTS_FLAG
+        ));
+    }
     if let Some(plugin) = &toolchain.calltypes_plugin {
         if !requests_cfi(&filtered)
             && !parsed.preprocess_only
@@ -797,6 +806,9 @@ fn build_clang_args_internal(
             && (has_source_files || parsed.compile_only || parsed.assembly_only || no_link)
         {
             args.extend(calltypes_plugin_flags(plugin));
+            if parsed.callback_casts {
+                args.extend(crate::flags::callback_casts_plugin_flags());
+            }
         }
     }
     // Target is always needed (even for link-only, clang needs to know the target).

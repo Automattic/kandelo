@@ -415,6 +415,10 @@ export class KgpuHost {
     if (this.#isLive(session)) {
       // Served: the kernel watches no restart now.
       this.#disarmRestartWatch();
+      // The kernel kicks only when its outbox turns non-empty, and `onKick`
+      // ignores a kick while the device is down. Records queued since then
+      // are waiting for this worker, and nothing else announces them.
+      this.#schedulePump();
       this.#options.onUp?.();
       if (this.#reportedState !== "up") this.#reportDeviceState({ state: "up", resets: this.#stats.resets });
     }

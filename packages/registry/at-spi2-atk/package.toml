@@ -1,0 +1,41 @@
+# Bridges ATK to AT-SPI. GTK 3's X11 backend requires it.
+
+kind = "library"
+
+name = "at-spi2-atk"
+version = "2.38.0"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+  "glib@2.84.4",
+  "atk@2.36.0",
+  "libdbus@1.14.10",
+  "at-spi2-core@2.44.1",
+]
+
+[[host_tools]]
+name = "meson"
+version_constraint = ">=1.4.0"
+install_hints = { darwin = "provided by flake.nix (pkgs.meson); enter scripts/dev-shell.sh", linux = "provided by flake.nix (pkgs.meson); enter scripts/dev-shell.sh" }
+
+[[host_tools]]
+name = "ninja"
+version_constraint = ">=1.8"
+install_hints = { darwin = "provided by flake.nix (pkgs.ninja); enter scripts/dev-shell.sh", linux = "provided by flake.nix (pkgs.ninja); enter scripts/dev-shell.sh" }
+
+[source]
+url = "https://download.gnome.org/sources/at-spi2-atk/2.38/at-spi2-atk-2.38.0.tar.xz"
+sha256 = "cfa008a5af822b36ae6287f18182c40c91dd699c55faa38605881ed175ca464f"
+provider = "archive"
+
+[license]
+spdx = "LGPL-2.1-or-later"
+url = "https://gitlab.gnome.org/GNOME/at-spi2-atk/-/blob/AT_SPI2_ATK_2_38_0/COPYING"
+
+[build]
+script_path = "packages/registry/at-spi2-atk/build-at-spi2-atk.sh"
+
+[outputs]
+libs = ["lib/libatk-bridge-2.0.a"]
+headers = ["include/at-spi2-atk"]
+pkgconfig = ["lib/pkgconfig/atk-bridge-2.0.pc"]

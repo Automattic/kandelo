@@ -1,0 +1,29 @@
+# The XML reader that menu-cache takes from libfm. libfm itself needs
+# menu-cache, so upstream's --with-extra-only builds this part first.
+
+kind = "library"
+
+name = "libfm-extra"
+version = "1.4.1"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+  "glib@2.84.4",
+]
+
+[source]
+url = "https://github.com/lxde/libfm/archive/refs/tags/1.4.1.tar.gz"
+sha256 = "1dff59162eb1ca5d1a6b945de4d0bdf2256a5264f54c9225b8599adce45dcb05"
+provider = "archive"
+
+[license]
+spdx = "LGPL-2.1-or-later"
+url = "https://github.com/lxde/libfm/blob/1.4.1/COPYING"
+
+[build]
+script_path = "packages/registry/libfm-extra/build-libfm-extra.sh"
+
+[outputs]
+libs = ["lib/libfm-extra.a"]
+headers = ["include/libfm-1.0"]
+pkgconfig = ["lib/pkgconfig/libfm-extra.pc"]

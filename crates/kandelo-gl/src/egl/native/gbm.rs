@@ -1,4 +1,4 @@
-//! libgbm's private window hooks, as `extern_weak` imports (Rust GPU slice
+//! libgbm's private window hooks and its public `gbm_bo` accessors, as `extern_weak` imports (Rust GPU slice
 //! 5 ruling G12; the probe of Task 0 showed rustc and wasm-ld lower such a
 //! declaration to an undefined weak function symbol, which a program that
 //! links no libgbm leaves null).
@@ -102,6 +102,20 @@ mod hooks {
         pub static _wpk_gbm_window_finish: Option<unsafe extern "C" fn(*mut c_void, c_int)>;
         #[linkage = "extern_weak"]
         pub static _wpk_gbm_window_release_pending: Option<unsafe extern "C" fn(*mut GbmRetirement)>;
+        #[linkage = "extern_weak"]
+        pub static gbm_bo_get_fd: Option<unsafe extern "C" fn(*mut c_void) -> c_int>;
+        #[linkage = "extern_weak"]
+        pub static gbm_bo_get_width: Option<unsafe extern "C" fn(*mut c_void) -> u32>;
+        #[linkage = "extern_weak"]
+        pub static gbm_bo_get_height: Option<unsafe extern "C" fn(*mut c_void) -> u32>;
+        #[linkage = "extern_weak"]
+        pub static gbm_bo_get_format: Option<unsafe extern "C" fn(*mut c_void) -> u32>;
+        #[linkage = "extern_weak"]
+        pub static gbm_bo_get_stride: Option<unsafe extern "C" fn(*mut c_void) -> u32>;
+        #[linkage = "extern_weak"]
+        pub static gbm_bo_get_offset: Option<unsafe extern "C" fn(*mut c_void, c_int) -> u32>;
+        #[linkage = "extern_weak"]
+        pub static gbm_bo_get_modifier: Option<unsafe extern "C" fn(*mut c_void) -> u64>;
     }
 
     unsafe extern "C" {
@@ -152,6 +166,27 @@ impl super::Native for crate::kgpu::KgpuDevice {
         // SAFETY: the hook looks `window` up among libgbm's live surfaces.
         let found = unsafe { hook(window as *const c_void, &mut width, &mut height, &mut format, &mut flags) };
         (found != 0).then_some(super::SurfaceMetadata { width, height, format, flags })
+    }
+
+    fn gbm_bo_export(&mut self, bo: usize) -> Result<super::GbmBo, i32> {
+        let bo = bo as *mut c_void;
+        // SAFETY: the program passed a live `gbm_bo`, as
+        // EGL_NATIVE_PIXMAP_KHR requires on a GBM display; each accessor
+        // only reads it.
+        unsafe {
+            let export = hooks::gbm_bo_get_fd.ok_or(super::ENOSYS)?;
+            let mut out = super::GbmBo {
+                fd: -1,
+                width: hooks::gbm_bo_get_width.ok_or(super::ENOSYS)?(bo),
+                height: hooks::gbm_bo_get_height.ok_or(super::ENOSYS)?(bo),
+                format: hooks::gbm_bo_get_format.ok_or(super::ENOSYS)?(bo),
+                offset: hooks::gbm_bo_get_offset.ok_or(super::ENOSYS)?(bo, 0),
+                stride: hooks::gbm_bo_get_stride.ok_or(super::ENOSYS)?(bo),
+                modifier: hooks::gbm_bo_get_modifier.ok_or(super::ENOSYS)?(bo),
+            };
+            out.fd = export(bo);
+            if out.fd < 0 { Err(hooks::errno()) } else { Ok(out) }
+        }
     }
 
     fn gbm_window_acquire(&mut self, window: usize) -> Result<(usize, GbmFrame), i32> {

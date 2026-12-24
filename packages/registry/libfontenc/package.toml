@@ -1,0 +1,29 @@
+# X font encodings.
+
+kind = "library"
+
+name = "libfontenc"
+version = "1.1.10"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+  "xorgproto@2026.1",
+  "zlib@1.3.1",
+]
+
+[source]
+url = "https://www.x.org/releases/individual/lib/libfontenc-1.1.10.tar.xz"
+sha256 = "daa186a49e3cc2b6fc585ca09971351e6f010f618abc6a164eda82e42e4aa4d6"
+provider = "archive"
+
+[license]
+spdx = "MIT"
+url = "https://gitlab.freedesktop.org/xorg/lib/libfontenc/-/blob/libfontenc-1.1.10/COPYING"
+
+[build]
+script_path = "packages/registry/libfontenc/build-libfontenc.sh"
+
+[outputs]
+libs = ["lib/libfontenc.a"]
+headers = ["include/X11/fonts/fontenc.h"]
+pkgconfig = ["lib/pkgconfig/fontenc.pc"]

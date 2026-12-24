@@ -1,0 +1,40 @@
+# The LXDE file manager. It also draws the desktop: wallpaper and icons.
+
+kind = "program"
+
+name = "pcmanfm"
+version = "1.4.0"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+  "glib@2.84.4",
+  "gtk3@3.24.34",
+  "libfm@1.4.1",
+  "libx11@1.8.14",
+]
+runtime_libraries = [
+  "libfm@1.4.1",
+]
+
+[source]
+url = "https://github.com/lxde/pcmanfm/archive/refs/tags/1.4.0.tar.gz"
+sha256 = "cda4f5ad7e049dcdf3b051b9de4c779adcd55bd720e9c96c45275389aa84264e"
+provider = "archive"
+
+[license]
+spdx = "GPL-2.0-or-later"
+url = "https://github.com/lxde/pcmanfm/blob/1.4.0/COPYING"
+
+[build]
+script_path = "packages/registry/pcmanfm/build-pcmanfm.sh"
+
+[[outputs]]
+name = "pcmanfm"
+wasm = "pcmanfm.wasm"
+fork_instrumentation = "auto"
+
+# An image installs it at /.
+[[outputs]]
+name = "pcmanfm-data"
+wasm = "pcmanfm-data.zip"
+fork_instrumentation = "disabled"

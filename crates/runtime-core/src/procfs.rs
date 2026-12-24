@@ -61,7 +61,9 @@ pub enum ProcfsEntry {
     FdLink(u32, i32),     // /proc/<pid>/fd/<N> (symlink)
     FdInfoDir(u32),       // /proc/<pid>/fdinfo
     FdInfo(u32, i32),     // /proc/<pid>/fdinfo/<N>
+    MachineStat,          // /proc/stat
     Stat(u32),            // /proc/<pid>/stat
+    Statm(u32),           // /proc/<pid>/statm
     Status(u32),          // /proc/<pid>/status
     Cmdline(u32),         // /proc/<pid>/cmdline
     Comm(u32),            // /proc/<pid>/comm
@@ -171,6 +173,7 @@ pub fn entry_pid(entry: &ProcfsEntry) -> Option<u32> {
         | ProcfsEntry::FdDir(pid)
         | ProcfsEntry::FdInfoDir(pid)
         | ProcfsEntry::Stat(pid)
+        | ProcfsEntry::Statm(pid)
         | ProcfsEntry::Status(pid)
         | ProcfsEntry::Cmdline(pid)
         | ProcfsEntry::Comm(pid)
@@ -197,7 +200,8 @@ pub fn entry_pid(entry: &ProcfsEntry) -> Option<u32> {
         | ProcfsEntry::KandeloMemgroupsMachine
         | ProcfsEntry::KandeloMemgroupDir(_)
         | ProcfsEntry::KandeloMemgroupStatus(_)
-        | ProcfsEntry::KandeloMemgroupProcs(_) => None,
+        | ProcfsEntry::KandeloMemgroupProcs(_)
+        | ProcfsEntry::MachineStat => None,
     }
 }
 
@@ -256,6 +260,9 @@ pub fn match_procfs(path: &[u8], current_pid: u32) -> Option<ProcfsEntry> {
 
     if rest == b"mounts" {
         return Some(ProcfsEntry::Mounts);
+    }
+    if rest == b"stat" {
+        return Some(ProcfsEntry::MachineStat);
     }
 
     if rest == b"kandelo" || rest == b"kandelo/" {
@@ -362,6 +369,7 @@ fn match_pid_subpath(pid: u32, remainder: &[u8]) -> Option<ProcfsEntry> {
 
     match rem {
         b"stat" => Some(ProcfsEntry::Stat(pid)),
+        b"statm" => Some(ProcfsEntry::Statm(pid)),
         b"status" => Some(ProcfsEntry::Status(pid)),
         b"cmdline" => Some(ProcfsEntry::Cmdline(pid)),
         b"comm" => Some(ProcfsEntry::Comm(pid)),
@@ -410,12 +418,20 @@ fn match_net_path(rest: &[u8], pid: Option<u32>) -> Option<ProcfsEntry> {
 // ── Content generators ──────────────────────────────────────────────────────
 
 /// Generate /proc/<pid>/stat content.
-pub fn generate_stat(proc: &Process) -> Result<crate::IoBuffer<u8>, Errno> {
+pub fn generate_stat(
+    proc: &Process,
+    host: Option<&mut dyn crate::process::HostIO>,
+) -> Result<crate::IoBuffer<u8>, Errno> {
     let name = process_name(proc);
     let state = match proc.state {
         crate::process::ProcessState::Running => 'R',
         crate::process::ProcessState::Stopped => 'T',
         crate::process::ProcessState::Exited | crate::process::ProcessState::Limbo => 'Z',
+    };
+    // Without a host to measure the live threads, only the finished ones count.
+    let cpu = match host {
+        Some(host) => crate::cpu_time::process_cpu(proc, host)?,
+        None => proc.cpu.gone,
     };
 
     // Linux /proc/pid/stat format (simplified):
@@ -429,12 +445,16 @@ pub fn generate_stat(proc: &Process) -> Result<crate::IoBuffer<u8>, Errno> {
     // not have a host CPU scheduler, but exposing the stored POSIX nice value
     // in the Linux-compatible procfs slot is observable process metadata.
     //
-    // vsize and rss stay zero. Those slots are not the /proc/<pid>/status
-    // VmRSS measurement, and this fixed record cannot report a missing quantity.
+    // vsize and rss stay zero: this file must be readable while a grouped
+    // image cannot be measured, and the record cannot report a missing
+    // quantity. /proc/<pid>/statm and status report them, or an error.
     let priority = 20 + proc.nice;
     crate::IoBuffer::formatted(format_args!(
-        "{} ({}) {} {} {} {} 0 0 0 0 0 0 0 0 0 0 0 {} {} 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
-        proc.pid, name, state, proc.ppid, proc.pgid, proc.sid, priority, proc.nice,
+        "{} ({}) {} {} {} {} 0 0 0 0 0 0 0 {} {} {} {} {} {} {} 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
+        proc.pid, name, state, proc.ppid, proc.pgid, proc.sid,
+        cpu.user_ns / TICK_NS, cpu.system_ns / TICK_NS,
+        proc.cpu.children.user_ns / TICK_NS, proc.cpu.children.system_ns / TICK_NS,
+        priority, proc.nice, 1 + proc.threads.len(),
     ))
 }
 
@@ -453,59 +473,63 @@ impl core::fmt::Display for SupplementaryGroups<'_> {
 /// One address-space measurement shared by every procfs view.
 ///
 /// Grouped memory reports the published linear extent and the resident PTE
-/// count, both converted from 65536-byte pages to 1024-byte kB. Ordinary
-/// linear memory has no guest page table, so a live process has no resident
-/// guest frames and reports `0 kB`. That zero is not the linear reservation.
-/// A zombie whose grouped image is already gone also reports `0 kB`.
+/// count, in 65536-byte pages. Ordinary linear memory has no guest page
+/// table, so a live process has no resident guest frames and reports none;
+/// its size is what the kernel's own records cover (`ordinary_pages`), not
+/// the linear reservation. A zombie reports neither.
 /// A snapshot `EAGAIN` or `EIO` stays an error and is not a zero.
-enum ResidentReport {
-    Ordinary,
-    Absent,
-    Measured { virtual_pages: u32, resident_pages: u32 },
-}
+struct ResidentReport { virtual_pages: u32, resident_pages: u32 }
 
 fn pages_kib(pages: u32) -> Result<u32, Errno> {
     // PAGE_BYTES / 1024. Both factors are constants and the product fits.
     pages.checked_mul(64).ok_or(Errno::EOVERFLOW)
 }
 
-fn report_without_group(state: crate::process::ProcessState) -> ResidentReport {
-    match state {
-        crate::process::ProcessState::Exited | crate::process::ProcessState::Limbo => ResidentReport::Absent,
-        crate::process::ProcessState::Running | crate::process::ProcessState::Stopped => ResidentReport::Ordinary,
-    }
+/// The pages of an ordinary process's linear memory in use: everything below
+/// the program break (static data, stacks and heap), and its mappings above.
+fn ordinary_pages(proc: &Process) -> u32 {
+    let page = u64::from(wasm_posix_shared::process_memory::WASM_PAGE_SIZE);
+    let brk = proc.memory.get_brk() as u64;
+    let mapped = proc.memory.mappings().iter().filter(|region| region.addr as u64 >= brk)
+        .fold(0u64, |total, region| total.saturating_add(region.len as u64));
+    u32::try_from(brk.saturating_add(mapped).div_ceil(page)).unwrap_or(u32::MAX)
+}
+
+fn report_without_group(proc: &Process) -> ResidentReport {
+    let virtual_pages = match proc.state {
+        crate::process::ProcessState::Running | crate::process::ProcessState::Stopped => ordinary_pages(proc),
+        crate::process::ProcessState::Exited | crate::process::ProcessState::Limbo => 0,
+    };
+    ResidentReport { virtual_pages, resident_pages: 0 }
 }
 
 fn resident_report(
-    pid: u32,
-    generation: u64,
-    state: crate::process::ProcessState,
+    proc: &Process,
     host: Option<&mut dyn crate::process::HostIO>,
 ) -> Result<ResidentReport, Errno> {
     #[cfg(not(any(target_arch = "wasm32", target_arch = "wasm64")))]
     {
-        let _ = (pid, generation, host);
-        Ok(report_without_group(state))
+        let _ = host;
+        Ok(report_without_group(proc))
     }
     #[cfg(any(target_arch = "wasm32", target_arch = "wasm64"))]
     {
-        wasm_resident_report(pid, generation, state, host)
+        wasm_resident_report(proc, host)
     }
 }
 
 #[cfg(any(target_arch = "wasm32", target_arch = "wasm64"))]
 fn wasm_resident_report(
-    pid: u32,
-    generation: u64,
-    state: crate::process::ProcessState,
+    proc: &Process,
     host: Option<&mut dyn crate::process::HostIO>,
 ) -> Result<ResidentReport, Errno> {
+    let (pid, generation) = (proc.pid, proc.exec_generation);
     // SAFETY: status text is generated on the serialized kernel entry, the
     // same reborrow procfs already uses for the process table.
     let table = unsafe { &*crate::process_table::GLOBAL_PROCESS_TABLE.0.get() };
     let groups = table.memory_groups_ref();
     let Some(group) = groups.image_group(pid, generation) else {
-        return Ok(report_without_group(state));
+        return Ok(report_without_group(proc));
     };
     let storage = match groups.storage(group) {
         Ok(storage) => storage,
@@ -519,7 +543,7 @@ fn wasm_resident_report(
         pid,
         generation,
     ) {
-        Ok(pages) => Ok(ResidentReport::Measured {
+        Ok(pages) => Ok(ResidentReport {
             virtual_pages: pages.virtual_pages,
             resident_pages: pages.resident_pages,
         }),
@@ -529,28 +553,49 @@ fn wasm_resident_report(
     }
 }
 
-fn status_quantities(report: ResidentReport) -> Result<(u32, u32), Errno> {
-    Ok(match report {
-        // Ordinary VmSize remains the historical placeholder. It is not a
-        // measured extent, and rewriting it would change every process.
-        // VmRSS is zero because this process has no resident guest frames.
-        // It is not the linear reservation.
-        ResidentReport::Ordinary | ResidentReport::Absent => (0, 0),
-        ResidentReport::Measured { virtual_pages, resident_pages } => {
-            (pages_kib(virtual_pages)?, pages_kib(resident_pages)?)
-        }
-    })
+/// Generate /proc/<pid>/statm content: size, resident, shared, text, lib,
+/// data and dirty, in pages. Only the first two are measured.
+fn generate_statm(report: Result<ResidentReport, Errno>) -> Result<crate::IoBuffer<u8>, Errno> {
+    let report = report?;
+    crate::IoBuffer::formatted(format_args!(
+        "{} {} 0 0 0 0 0\n", report.virtual_pages, report.resident_pages,
+    ))
+}
+
+/// Nanoseconds in one tick of `sysconf(_SC_CLK_TCK)`, the unit of the CPU
+/// times in `/proc/stat` and `/proc/<pid>/stat`.
+const TICK_NS: u64 = 1_000_000_000 / 100;
+
+/// Generate /proc/stat content: the processes' CPU time since boot, and as
+/// idle the rest of the time the machine's processors had. The kernel does
+/// not schedule tasks onto processors, so there are no per-processor lines.
+fn generate_machine_stat(
+    table: &crate::process_table::ProcessTable,
+    host: &mut dyn crate::process::HostIO,
+) -> Result<crate::IoBuffer<u8>, Errno> {
+    let busy = table.machine_cpu(host)?;
+    let uptime = crate::kmsg::machine_uptime_nsec(host).ok_or(Errno::EIO)?;
+    let available = uptime.saturating_mul(u64::from(crate::syscalls::online_cpus()));
+    let (now, _) = host.host_clock_gettime(wasm_posix_shared::clock::CLOCK_REALTIME)?;
+    crate::IoBuffer::formatted(format_args!(
+        "cpu  {} 0 {} {} 0 0 0 0 0 0\nbtime {}\n",
+        busy.user_ns / TICK_NS,
+        busy.system_ns / TICK_NS,
+        available.saturating_sub(busy.total_ns()) / TICK_NS,
+        now.saturating_sub((uptime / 1_000_000_000) as i64),
+    ))
 }
 
 /// Generate /proc/<pid>/status content.
 pub fn generate_status(proc: &Process) -> Result<crate::IoBuffer<u8>, Errno> {
-    generate_status_with(proc, resident_report(proc.pid, proc.exec_generation, proc.state, None))
+    generate_status_with(proc, resident_report(proc, None))
 }
 
 fn generate_status_with(proc: &Process, report: Result<ResidentReport, Errno>) -> Result<crate::IoBuffer<u8>, Errno> {
     let name = process_name(proc);
     let groups = SupplementaryGroups(proc.supplementary_groups());
-    let (vm_size, vm_rss) = status_quantities(report?)?;
+    let report = report?;
+    let (vm_size, vm_rss) = (pages_kib(report.virtual_pages)?, pages_kib(report.resident_pages)?);
 
     let state_str = match proc.state {
         crate::process::ProcessState::Running => "R (running)",
@@ -869,9 +914,34 @@ fn procfs_ino(pid: u32, entry_type: u8) -> u64 {
     0x50_00_0000u64 | ((pid as u64) << 8) | (entry_type as u64)
 }
 
-/// Build a synthetic WasmStat for a procfs entry.
+/// The user and group a procfs entry belongs to: the effective IDs of the
+/// process it describes, as on Linux. Process lists that run without
+/// privileges (`ps`, task managers) read a process's owner from here.
+/// Machine-wide entries, and those of a process that is gone, are root's.
+fn procfs_owner(proc: &Process, entry: &ProcfsEntry) -> (u32, u32) {
+    let owner = |of: &Process| (of.effective_uid(), of.effective_gid());
+    match entry_pid(entry) {
+        None => (0, 0),
+        Some(pid) if pid == proc.pid => owner(proc),
+        #[cfg(any(target_arch = "wasm32", target_arch = "wasm64"))]
+        Some(pid) => {
+            let table = unsafe { &*crate::process_table::GLOBAL_PROCESS_TABLE.0.get() };
+            table.get(pid).map_or((0, 0), owner)
+        }
+        #[cfg(not(any(target_arch = "wasm32", target_arch = "wasm64")))]
+        Some(_) => (0, 0),
+    }
+}
+
+/// Build a synthetic WasmStat for a procfs entry that `proc` looks at.
 /// `content_size` is used for regular file st_size (pass 0 for dirs/symlinks).
-pub fn procfs_stat(entry: &ProcfsEntry, content_size: u64, follow_symlinks: bool) -> WasmStat {
+pub fn procfs_stat(
+    proc: &Process,
+    entry: &ProcfsEntry,
+    content_size: u64,
+    follow_symlinks: bool,
+) -> WasmStat {
+    let (st_uid, st_gid) = procfs_owner(proc, entry);
     if entry.is_symlink() && !follow_symlinks {
         let (pid, etype) = entry_ids(entry);
         return WasmStat {
@@ -879,8 +949,8 @@ pub fn procfs_stat(entry: &ProcfsEntry, content_size: u64, follow_symlinks: bool
             st_ino: procfs_ino(pid, etype),
             st_mode: S_IFLNK | 0o777,
             st_nlink: 1,
-            st_uid: 0,
-            st_gid: 0,
+            st_uid,
+            st_gid,
             st_size: 0,
             st_atime_sec: 0,
             st_atime_nsec: 0,
@@ -902,8 +972,8 @@ pub fn procfs_stat(entry: &ProcfsEntry, content_size: u64, follow_symlinks: bool
             st_ino: procfs_ino(pid, etype),
             st_mode: S_IFDIR | 0o555,
             st_nlink: 2,
-            st_uid: 0,
-            st_gid: 0,
+            st_uid,
+            st_gid,
             st_size: 0,
             st_atime_sec: 0,
             st_atime_nsec: 0,
@@ -925,8 +995,8 @@ pub fn procfs_stat(entry: &ProcfsEntry, content_size: u64, follow_symlinks: bool
         st_ino: procfs_ino(pid, etype),
         st_mode: S_IFREG | 0o444,
         st_nlink: 1,
-        st_uid: 0,
-        st_gid: 0,
+        st_uid,
+        st_gid,
         st_size: content_size,
         st_atime_sec: 0,
         st_atime_nsec: 0,
@@ -979,6 +1049,8 @@ fn entry_ids(entry: &ProcfsEntry) -> (u32, u8) {
         ProcfsEntry::KandeloMemgroupStatus(group) => (*group, 31),
         ProcfsEntry::KandeloMemgroupProcs(group) => (*group, 32),
         ProcfsEntry::MemGroup(pid) => (*pid, 33),
+        ProcfsEntry::MachineStat => (0, 34),
+        ProcfsEntry::Statm(pid) => (*pid, 35),
     }
 }
 
@@ -1075,6 +1147,7 @@ pub(crate) fn generate_content(
 ) -> Result<crate::IoBuffer<u8>, Errno> {
     match entry {
         ProcfsEntry::Stat(pid)
+        | ProcfsEntry::Statm(pid)
         | ProcfsEntry::Status(pid)
         | ProcfsEntry::Cmdline(pid)
         | ProcfsEntry::Comm(pid)
@@ -1083,8 +1156,9 @@ pub(crate) fn generate_content(
             validate_pid(proc, *pid)?;
             if *pid == proc.pid {
                 match entry {
-                    ProcfsEntry::Stat(_) => generate_stat(proc),
-                    ProcfsEntry::Status(_) => generate_status_with(proc, resident_report(proc.pid, proc.exec_generation, proc.state, host)),
+                    ProcfsEntry::Stat(_) => generate_stat(proc, host),
+                    ProcfsEntry::Statm(_) => generate_statm(resident_report(proc, host)),
+                    ProcfsEntry::Status(_) => generate_status_with(proc, resident_report(proc, host)),
                     ProcfsEntry::Cmdline(_) => generate_cmdline(proc),
                     ProcfsEntry::Comm(_) => generate_comm(proc),
                     ProcfsEntry::Environ(_) => generate_environ(proc),
@@ -1119,6 +1193,9 @@ pub(crate) fn generate_content(
             }
         }
         ProcfsEntry::Mounts => generate_mounts(false),
+        ProcfsEntry::MachineStat => {
+            generate_machine_stat(crate::process_table::global_table(), host.ok_or(Errno::EIO)?)
+        }
         // Kernel-wide state, not process-scoped: a shared-mapping writeback
         // loss is data corruption in one process that any operator or program
         // may need to see, so there is no pid to validate here.
@@ -1468,6 +1545,7 @@ pub(crate) fn dir_entries(
         ProcfsEntry::Root => {
             // /proc: self (symlink), numeric PIDs (dirs), mounts (file), net (dir)
             entries.try_push((crate::IoBuffer::copy_from(b"mounts")?, DT_REG, procfs_ino(0, 1)))?;
+            entries.try_push((crate::IoBuffer::copy_from(b"stat")?, DT_REG, procfs_ino(0, 34)))?;
             entries.try_push((crate::IoBuffer::copy_from(b"self")?, DT_LNK, procfs_ino(0, 2)))?;
             entries.try_push((crate::IoBuffer::copy_from(b"thread-self")?, DT_LNK, procfs_ino(0, 3)))?;
             for &pid in pids {
@@ -1503,6 +1581,7 @@ pub(crate) fn dir_entries(
             entries.try_push((crate::IoBuffer::copy_from(b"fd")?, DT_DIR, procfs_ino(pid, 7)))?;
             entries.try_push((crate::IoBuffer::copy_from(b"fdinfo")?, DT_DIR, procfs_ino(pid, 9)))?;
             entries.try_push((crate::IoBuffer::copy_from(b"stat")?, DT_REG, procfs_ino(pid, 11)))?;
+            entries.try_push((crate::IoBuffer::copy_from(b"statm")?, DT_REG, procfs_ino(pid, 35)))?;
             entries.try_push((crate::IoBuffer::copy_from(b"status")?, DT_REG, procfs_ino(pid, 12)))?;
             entries.try_push((crate::IoBuffer::copy_from(b"cmdline")?, DT_REG, procfs_ino(pid, 13)))?;
             entries.try_push((crate::IoBuffer::copy_from(b"comm")?, DT_REG, procfs_ino(pid, 26)))?;
@@ -1640,8 +1719,9 @@ pub fn procfs_generate_for_pid(
     let table = unsafe { &*crate::process_table::GLOBAL_PROCESS_TABLE.0.get() };
     let proc = table.get(pid).ok_or(Errno::ENOENT)?;
     match entry {
-        ProcfsEntry::Stat(_) => generate_stat(proc),
-        ProcfsEntry::Status(_) => generate_status_with(proc, resident_report(proc.pid, proc.exec_generation, proc.state, host)),
+        ProcfsEntry::Stat(_) => generate_stat(proc, host),
+        ProcfsEntry::Statm(_) => generate_statm(resident_report(proc, host)),
+        ProcfsEntry::Status(_) => generate_status_with(proc, resident_report(proc, host)),
         ProcfsEntry::Cmdline(_) => generate_cmdline(proc),
         ProcfsEntry::Comm(_) => generate_comm(proc),
         ProcfsEntry::Environ(_) => generate_environ(proc),
@@ -1904,13 +1984,55 @@ mod tests {
         proc.nice = 5;
         proc.argv.try_push(&b"test_program".to_vec()).unwrap();
 
-        let stat = generate_stat(&proc).unwrap();
+        let stat = generate_stat(&proc, None).unwrap();
         let stat_str = core::str::from_utf8(&stat).unwrap();
         assert!(stat_str.starts_with("42 (test_program) R 1 42 1"));
         let after_comm = stat_str.split(") ").nth(1).unwrap();
         let mut fields = after_comm.split_whitespace();
         assert_eq!(fields.nth(15).unwrap(), "25"); // field 18: scheduler priority
         assert_eq!(fields.next().unwrap(), "5"); // field 19: nice value
+    }
+
+    #[test]
+    fn stat_reports_cpu_time_and_thread_count() {
+        let mut host = crate::syscalls::tests::MockHostIO::new();
+        host.task_cpu.insert((42, 42), (1_500_000_000, 500_000_000));
+        let mut proc = Process::new(42);
+        proc.argv.try_push(&b"busy".to_vec()).unwrap();
+        proc.cpu.gone = crate::cpu_time::CpuTime::new(1_000_000_000, 0);
+        proc.cpu.children = crate::cpu_time::CpuTime::new(30_000_000, 40_000_000);
+        let stat = generate_stat(&proc, Some(&mut host)).unwrap();
+        let text = core::str::from_utf8(&stat).unwrap();
+        let fields: Vec<&str> = text.split_whitespace().collect();
+        assert_eq!(fields.len(), 52);
+        assert_eq!(fields[13..17], ["250", "50", "3", "4"]);
+        assert_eq!(fields[19], "1");
+    }
+
+    #[test]
+    fn statm_reports_the_measured_sizes_in_pages() {
+        let report = ResidentReport { virtual_pages: 5, resident_pages: 3 };
+        assert_eq!(&generate_statm(Ok(report)).unwrap()[..], b"5 3 0 0 0 0 0\n");
+        assert_eq!(generate_statm(Err(Errno::EAGAIN)).unwrap_err(), Errno::EAGAIN);
+    }
+
+    /// The idle time is what the processors had and no process used, and a
+    /// process that leaves the table keeps its share of the total.
+    #[test]
+    fn machine_stat_adds_up_live_and_removed_processes() {
+        let mut host = crate::syscalls::tests::MockHostIO::new();
+        let mut table = crate::process_table::ProcessTable::new();
+        let pid = table.create_process().unwrap();
+        host.task_cpu.insert((pid, pid), (2_000_000_000, 1_000_000_000));
+        assert_eq!(table.machine_cpu(&mut host).unwrap(), crate::cpu_time::CpuTime::new(2_000_000_000, 1_000_000_000));
+        let stat = generate_machine_stat(&table, &mut host).unwrap();
+        let text = core::str::from_utf8(&stat).unwrap();
+        assert!(text.starts_with("cpu  200 0 100 "), "{text}");
+        assert!(text.contains("\nbtime "), "{text}");
+        crate::cpu_time::fold_all_threads(table.get_mut(pid).unwrap(), &mut host);
+        host.task_cpu.clear();
+        table.remove_process(pid);
+        assert_eq!(table.machine_cpu(&mut host).unwrap(), crate::cpu_time::CpuTime::new(2_000_000_000, 1_000_000_000));
     }
 
     // Each listed /proc entry has its own inode, and readdir reports the
@@ -1926,7 +2048,7 @@ mod tests {
                 path.push(b'/');
                 path.extend_from_slice(name.as_slice());
                 let entry = match_procfs(&path, 1).unwrap();
-                assert_eq!(procfs_stat(&entry, 0, false).st_ino, *d_ino, "{:?}", entry);
+                assert_eq!(procfs_stat(&proc, &entry, 0, false).st_ino, *d_ino, "{:?}", entry);
                 if let Some(previous) = seen.insert(*d_ino, path.clone()) {
                     panic!(
                         "{} and {} share inode {:#x}",
@@ -1976,7 +2098,11 @@ mod tests {
         assert!(status_str.contains("Pid:\t1\n"));
         assert!(status_str.contains("Umask:\t0022\n"));
         assert!(status_str.contains("SigPnd:\t0000000001000002\n"));
-        assert!(status_str.contains("VmSize:\t0 kB\n"));
+        // An ordinary process has no guest page table, so no resident frames;
+        // its size is what lies below the break, and its mappings above.
+        let size = ordinary_pages(&proc) * 64;
+        assert!(size > 0);
+        assert!(status_str.contains(&alloc::format!("VmSize:\t{size} kB\n")));
         assert!(status_str.contains("VmRSS:\t0 kB\n"));
         assert!(!status_str.contains("unavailable"));
 
@@ -1986,7 +2112,7 @@ mod tests {
         assert!(zombie.contains("VmRSS:\t0 kB\n"));
         assert!(zombie.contains("VmSize:\t0 kB\n"));
 
-        let measured = generate_status_with(&proc, Ok(ResidentReport::Measured { virtual_pages: 5, resident_pages: 3 })).unwrap();
+        let measured = generate_status_with(&proc, Ok(ResidentReport { virtual_pages: 5, resident_pages: 3 })).unwrap();
         let measured = core::str::from_utf8(&measured).unwrap();
         assert!(measured.contains("VmSize:\t320 kB\n"));
         assert!(measured.contains("VmRSS:\t192 kB\n"));
@@ -2020,7 +2146,7 @@ mod tests {
         proc.argv.try_push(&b"sleeping".to_vec()).unwrap();
         proc.state = crate::process::ProcessState::Stopped;
 
-        let stat = generate_stat(&proc).unwrap();
+        let stat = generate_stat(&proc, None).unwrap();
         let stat = core::str::from_utf8(&stat).unwrap();
         assert!(stat.starts_with("44 (sleeping) T "));
 
@@ -2095,25 +2221,46 @@ mod tests {
 
     #[test]
     fn test_procfs_stat_dir() {
+        let proc = Process::new(1);
         let entry = ProcfsEntry::Root;
-        let st = procfs_stat(&entry, 0, true);
+        let st = procfs_stat(&proc, &entry, 0, true);
         assert_eq!(st.st_mode, S_IFDIR | 0o555);
         assert_eq!(st.st_dev, 0x50);
     }
 
     #[test]
     fn test_procfs_stat_symlink_nofollow() {
+        let proc = Process::new(1);
         let entry = ProcfsEntry::SelfLink;
-        let st = procfs_stat(&entry, 0, false);
+        let st = procfs_stat(&proc, &entry, 0, false);
         assert_eq!(st.st_mode, S_IFLNK | 0o777);
     }
 
     #[test]
     fn test_procfs_stat_regular() {
+        let proc = Process::new(1);
         let entry = ProcfsEntry::Stat(1);
-        let st = procfs_stat(&entry, 100, true);
+        let st = procfs_stat(&proc, &entry, 100, true);
         assert_eq!(st.st_mode, S_IFREG | 0o444);
         assert_eq!(st.st_size, 100);
+    }
+
+    #[test]
+    fn process_entries_belong_to_the_process_and_machine_entries_to_root() {
+        let mut proc = Process::new(7);
+        proc.install_credentials(Credentials::from_ids(1000, 100));
+        for entry in [
+            ProcfsEntry::PidDir(7),
+            ProcfsEntry::Stat(7),
+            ProcfsEntry::Exe(7),
+        ] {
+            let st = procfs_stat(&proc, &entry, 0, false);
+            assert_eq!((st.st_uid, st.st_gid), (1000, 100), "{entry:?}");
+        }
+        for entry in [ProcfsEntry::Root, ProcfsEntry::SelfLink, ProcfsEntry::MachineStat] {
+            let st = procfs_stat(&proc, &entry, 0, false);
+            assert_eq!((st.st_uid, st.st_gid), (0, 0), "{entry:?}");
+        }
     }
 
     #[test]
@@ -2269,7 +2416,7 @@ mod tests {
         proc.argv.try_push(&b"argument".to_vec()).unwrap();
         proc.environ.try_push(&b"ENV=value".to_vec()).unwrap();
         let generators: [fn(&Process) -> Result<crate::IoBuffer<u8>, Errno>; 4] =
-            [generate_stat, generate_status, generate_cmdline, generate_environ];
+            [|proc| generate_stat(proc, None), generate_status, generate_cmdline, generate_environ];
         let baseline = crate::io_buffer::IO_MEMORY.usage().0;
         for generator in generators {
             {
@@ -2345,9 +2492,9 @@ mod tests {
             procfs_getdents64(&proc, b"/proc", &mut buf, 0, &pids).unwrap();
         assert!(bytes > 0);
         assert!(exhausted);
-        // Should have: . , .. , mounts, self, thread-self, 1, net, kandelo
-        // = 8 entries
-        assert_eq!(offset, 8);
+        // Should have: . , .. , mounts, stat, self, thread-self, 1, net,
+        // kandelo = 9 entries
+        assert_eq!(offset, 9);
     }
 
     #[test]
@@ -2358,9 +2505,9 @@ mod tests {
             procfs_getdents64(&proc, b"/proc/1", &mut buf, 0, &[1]).unwrap();
         assert!(bytes > 0);
         assert!(exhausted);
-        // . , .. , fd, fdinfo, stat, status, cmdline, comm, environ, maps,
-        // memgroup, mounts, mountinfo, cwd, exe, root, net = 17
-        assert_eq!(offset, 17);
+        // . , .. , fd, fdinfo, stat, statm, status, cmdline, comm, environ,
+        // maps, memgroup, mounts, mountinfo, cwd, exe, root, net = 18
+        assert_eq!(offset, 18);
     }
 
     #[test]

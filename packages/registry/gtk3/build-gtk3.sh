@@ -4,8 +4,8 @@
 #
 # 3.24.34 is the last autotools release (3.24.35 moved to meson), so
 # the port rides the standard configure cross-compile pattern. Wayland
-# backend only: no X11, no broadway, no win32/quartz, no cups/papi
-# print backends, no dynamic modules.
+# and X11 backends: GDK picks one at run time from the display it finds. No
+# broadway, no win32/quartz, no cups/papi print backends, no dynamic modules.
 #
 # The wayland protocol glue is generated at build time by the host
 # wayland-scanner (flake.nix) from two places: XML bundled in the GTK
@@ -78,10 +78,6 @@ PIXMAN_PREFIX="${WASM_POSIX_DEP_PIXMAN_DIR:?WASM_POSIX_DEP_PIXMAN_DIR not set}"
 LIBPNG_PREFIX="${WASM_POSIX_DEP_LIBPNG_DIR:?WASM_POSIX_DEP_LIBPNG_DIR not set}"
 LIBWAYLAND_PREFIX="${WASM_POSIX_DEP_LIBWAYLAND_DIR:?WASM_POSIX_DEP_LIBWAYLAND_DIR not set}"
 LIBXKBCOMMON_PREFIX="${WASM_POSIX_DEP_LIBXKBCOMMON_DIR:?WASM_POSIX_DEP_LIBXKBCOMMON_DIR not set}"
-LIBFFI_PREFIX="${WASM_POSIX_DEP_LIBFFI_DIR:?WASM_POSIX_DEP_LIBFFI_DIR not set}"
-ZLIB_PREFIX="${WASM_POSIX_DEP_ZLIB_DIR:?WASM_POSIX_DEP_ZLIB_DIR not set}"
-LIBCXX_PREFIX="${WASM_POSIX_DEP_LIBCXX_DIR:?WASM_POSIX_DEP_LIBCXX_DIR not set}"
-LIBICONV_PREFIX="${WASM_POSIX_DEP_LIBICONV_DIR:?WASM_POSIX_DEP_LIBICONV_DIR not set}"
 WAYLAND_PROTOCOLS_PREFIX="${WASM_POSIX_DEP_WAYLAND_PROTOCOLS_DIR:?WASM_POSIX_DEP_WAYLAND_PROTOCOLS_DIR not set}"
 
 # --- Stage verified source ---
@@ -90,29 +86,15 @@ if [ ! -d "$SRC_DIR" ]; then
     kandelo_package_stage_verified_source gtk3 "$SRC_DIR" \
         "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
         "$KANDELO_PACKAGE_WORK_DIR"
-    # Signal handlers connected with fewer arguments than the signal
-    # (default_display_notify_cb, display_opened_cb, display_closed_cb)
-    # get their full marshal arity. Native ABIs tolerate the extra
-    # arguments; wasm's typed call_indirect traps on them. See
-    # docs/porting-guide.md "Callback casts that change arity".
-    patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/src/wasm-callback-arity.patch"
     # Match the getter definition and declaration: wasm calls have exact arity.
     # Upstream fix: GNOME/gtk 022c36a1379d82b4212a298ed6eaec02bc0ed7f1.
     patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/src/fix-slowdown-prototype.patch"
-    patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/src/wasm-interface-init-contract.patch"
-    # Base application virtuals must preserve their exact function signatures.
-    patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/src/wasm-application-default-vfuncs.patch"
-    # Connected GTK widget signals preserve the closure userdata argument.
-    patch --fuzz=0 -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/src/wasm-widget-signal-contracts.patch"
-    # Closure/weak cleanup retains the public two-argument notifier contract.
-    patch --fuzz=0 -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/src/wasm-closure-notifier-contract.patch"
-    # Accessibility handlers connected to void signals take the closure-data
-    # argument and return nothing, as GLib's marshallers call them.
-    patch --fuzz=0 -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/src/wasm-a11y-signal-contracts.patch"
     # Backport of GTK's GtkWidget argument fix in gtk_label_style_updated;
     # clang 23 makes -Wincompatible-pointer-types an error by default.
     # Upstream fix: GNOME/gtk a3e82f20a1a1 (3.24.36).
     patch --fuzz=0 -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/src/gtklabel-queue-resize-widget.patch"
+    # Handlers of "draw" and event signals that return nothing; see the patch.
+    patch --fuzz=0 -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/src/return-event-results.patch"
 fi
 
 # Fresh build dir each run — autoconf bakes --prefix into Makefiles.
@@ -166,31 +148,28 @@ PC_PATH="$PC_PATH:$WAYLAND_PROTOCOLS_PREFIX/share/pkgconfig"
 # which the resolver composes.
 PC_PATH="$PC_PATH:${WASM_POSIX_DEP_PKG_CONFIG_PATH:?WASM_POSIX_DEP_PKG_CONFIG_PATH not set}"
 
+# Some of configure's X11 probes name only one library or header (-lXi,
+# XInput2.h) and rely on every other being in the same directory, which is so
+# on systems that install packages into one prefix.
+DEP_CPPFLAGS=""
+DEP_LDFLAGS=""
+while IFS= read -r pc_dir; do
+    prefix="${pc_dir%/*/pkgconfig}"
+    [ ! -d "$prefix/include" ] || DEP_CPPFLAGS+=" -I$prefix/include"
+    [ ! -d "$prefix/lib" ] || DEP_LDFLAGS+=" -L$prefix/lib"
+done < <(tr ':' '\n' <<<"$WASM_POSIX_DEP_PKG_CONFIG_PATH")
+
 echo "==> Configuring gtk+ for wasm32..."
 (
     cd "$BUILD_DIR"
     # The wasm gio-2.0.pc has no glib_compile_resources variable — the
     # tool is a compiled host binary (flake.nix pkgs.glib.dev), so the
     # env override supplies it. glib's pc files reference -lffi / -lz
-    # by bare name; the build's own executables need the search paths.
-    #
-    # LIBS completes the static link of the executables gtk builds
-    # (gtk-launch, gtk-builder-tool, gtk-query-settings); no .pc file this
-    # configure reads lists these, and a link without them fails on the
-    # undefined symbols:
-    #   - libEGL, libGLESv2, libgbm, libdrm (base sysroot):
-    #     libwayland-egl calls the sysroot graphics libraries;
-    #   - libiconv: fontconfig parses its configuration with libxml2, and
-    #     this libxml2 converts encodings through GNU libiconv;
-    #   - libc++, libc++abi: pango shapes through harfbuzz, which is C++.
-    # They are named as -l flags with their directories in LDFLAGS, never
-    # as archive paths: libtool unpacks an archive path it finds among a
-    # static library's dependencies and merges its members into that
-    # library, which corrupts libgdk-3.a.
-    CFLAGS="-O2" \
-    LDFLAGS="-L$LIBFFI_PREFIX/lib -L$ZLIB_PREFIX/lib -L$LIBICONV_PREFIX/lib -L$LIBCXX_PREFIX/lib" \
-    LIBS="-lEGL -lGLESv2 -lgbm -ldrm -liconv -lc++ -lc++abi" \
-    PKG_CONFIG_PATH="$PC_PATH" \
+    # by bare name; DEP_LDFLAGS has the search paths.
+    CFLAGS="-O2 --kandelo-callback-casts" \
+    CPPFLAGS="$DEP_CPPFLAGS" \
+    LDFLAGS="$DEP_LDFLAGS" \
+    PKG_CONFIG=wasm32posix-pkg-config PKG_CONFIG_PATH="$PC_PATH" \
     GLIB_COMPILE_RESOURCES="$(command -v glib-compile-resources)" \
     "$SRC_DIR/configure" \
         --host="$(wasm32posix-configure --print-host)" \
@@ -198,7 +177,7 @@ echo "==> Configuring gtk+ for wasm32..."
         --enable-static \
         --disable-shared \
         --enable-wayland-backend \
-        --disable-x11-backend \
+        --enable-x11-backend \
         --disable-win32-backend \
         --disable-quartz-backend \
         --disable-broadway-backend \
@@ -218,11 +197,12 @@ echo "==> Configuring gtk+ for wasm32..."
     echo "==> Building gdk..."
     make -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)" -C gdk
     echo "==> Building gtk..."
-    make -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)" -C gtk
+    # Only the library is published, so GTK's command-line tools are not built.
+    make -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)" -C gtk bin_PROGRAMS=
 
     echo "==> Installing to $INSTALL_DIR..."
     make -C gdk install
-    make -C gtk install
+    make -C gtk install bin_PROGRAMS=
     make install-pkgconfigDATA
 )
 

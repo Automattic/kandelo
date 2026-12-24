@@ -1,0 +1,15 @@
+# The X server's libinput input driver. It is a module of the server, so
+# xorg-server builds it and nothing is published from this source tree on its
+# own.
+kind = "source"
+name = "xf86-input-libinput-source"
+version = "1.5.0"
+
+[source]
+url = "https://www.x.org/releases/individual/driver/xf86-input-libinput-1.5.0.tar.xz"
+sha256 = "2524c35f196554ea11aef3bba1cf324759454e1d49f98ac026ace2f6003580e6"
+provider = "archive"
+
+[license]
+spdx = "MIT"
+url = "https://gitlab.freedesktop.org/xorg/driver/xf86-input-libinput/-/blob/xf86-input-libinput-1.5.0/COPYING"

@@ -1,0 +1,32 @@
+# Tells the desktop that a program is starting, so it can show progress and
+# give the new window focus. Openbox and LXPanel use it.
+
+kind = "library"
+
+name = "startup-notification"
+version = "0.12"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+  "xorgproto@2026.1",
+  "libx11@1.8.14",
+  "libxcb@1.17.0",
+  "xcb-util@0.4.1",
+]
+
+[source]
+url = "https://www.freedesktop.org/software/startup-notification/releases/startup-notification-0.12.tar.gz"
+sha256 = "3c391f7e930c583095045cd2d10eb73a64f085c7fde9d260f2652c7cb3cfbe4a"
+provider = "archive"
+
+[license]
+spdx = "LGPL-2.0-or-later AND MIT"
+url = "https://gitlab.freedesktop.org/xdg/startup-notification/-/blob/master/COPYING"
+
+[build]
+script_path = "packages/registry/startup-notification/build-startup-notification.sh"
+
+[outputs]
+libs = ["lib/libstartup-notification-1.a"]
+headers = ["include/startup-notification-1.0/libsn/sn.h"]
+pkgconfig = ["lib/pkgconfig/libstartup-notification-1.0.pc"]

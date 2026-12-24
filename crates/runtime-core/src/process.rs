@@ -503,8 +503,12 @@ pub trait HostIO {
     /// copy into. Geometry/format come from a prior `bind_framebuffer`
     /// call with `addr=0, len=0` (the sentinel "write-based binding").
     fn fb_write(&mut self, pid: i32, offset: usize, bytes: &[u8]);
+    /// Tell the host which open file holds DRM master. An error means the
+    /// host does not know, so the caller must take the grant back.
     #[allow(unused_variables)]
-    fn kms_set_master(&mut self, pid: i32, file_id: u64, lease_id: u64) {}
+    fn kms_set_master(&mut self, pid: i32, file_id: u64, lease_id: u64) -> Result<(), Errno> {
+        Ok(())
+    }
 
     /// Retire the host's copy of a DRM master grant. A grant the host has
     /// already replaced with a newer lease is retired too, so that answer is

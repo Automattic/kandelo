@@ -1,0 +1,32 @@
+#!/bin/sh
+# What startx runs when the user has no ~/.xinitrc: the LXDE desktop, with a
+# message bus of its own. The X server stops when this ends.
+
+# Match the desktop to the display's pixel density. The server passes on the
+# monitor's size in millimeters but leaves the scale to the session, and LXDE
+# has no setting for it. These are the usual ones: Xft.dpi for text, GTK's
+# whole-number scale for everything else, and the pointer's size. Xft.dpi
+# already covers GTK's text, so GDK_DPI_SCALE takes GTK's scale out of it.
+eval "$(xrandr | awk '/ connected/ && match($0, /[0-9]+x[0-9]+\+/) {
+    pixels = substr($0, RSTART) + 0
+    if (!match($0, /[0-9]+mm x /)) exit
+    mm = substr($0, RSTART) + 0
+    dpi = mm > 0 ? int(pixels * 25.4 / mm + 0.5) : 96
+    if (dpi < 96) dpi = 96
+    scale = int(dpi / 96)
+    printf "dpi=%d scale=%d text_scale=%.4f", dpi, scale, 1 / scale
+    exit
+}')"
+echo "Xft.dpi: ${dpi:=96}" | xrdb -merge
+export XCURSOR_SIZE="${XCURSOR_SIZE:-$((dpi / 4))}"
+if [ "${scale:-1}" -gt 1 ] && [ -z "$GDK_SCALE" ]; then
+    export GDK_SCALE="$scale" GDK_DPI_SCALE="$text_scale"
+fi
+
+if [ -r "$HOME/.Xresources" ]; then
+    xrdb -merge "$HOME/.Xresources"
+fi
+# There is no accessibility bus here; without this every GTK program looks for
+# one and warns.
+export NO_AT_BRIDGE=1
+exec dbus-run-session -- startlxde

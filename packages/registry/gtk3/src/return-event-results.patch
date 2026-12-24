@@ -1,0 +1,102 @@
+# Purpose: Return a result from the handlers whose result GTK reads.
+# Reason: The handlers that draw a drag icon, highlight an emoji, wait for a
+#   window to be mapped and follow the pointer while picking a color return
+#   nothing, but their signals ("draw" and events) collect a gboolean. C
+#   leaves that undefined: elsewhere GTK acts on whatever a register holds,
+#   and WebAssembly ends the program.
+# Justification: A bug of GTK's own on every system, still present in the
+#   gtk-3-24 branch in December 2026. The other handlers of these signals
+#   run in either case, so these pass the event on.
+# Exit condition: Drop when upstream's handlers return a gboolean.
+# @suggest-upstream
+--- a/gtk/gtkdnd.c
++++ b/gtk/gtkdnd.c
+@@ -2153,16 +2153,18 @@
+   gtk_drag_set_icon_widget_internal (context, widget, hot_x, hot_y, FALSE);
+ }
+ 
+-static void
++static gboolean
+ gtk_drag_draw_icon_pattern (GtkWidget *window,
+                             cairo_t   *cr,
+                             gpointer   pattern)
+ {
+   cairo_set_source (cr, pattern);
+   cairo_paint (cr);
++
++  return FALSE;
+ }
+ 
+-static void
++static gboolean
+ gtk_drag_draw_icon_pattern_and_background (GtkWidget *window,
+                                            cairo_t   *cr,
+                                            gpointer   pattern)
+@@ -2179,6 +2181,8 @@
+ 
+   cairo_set_source (cr, pattern);
+   cairo_paint (cr);
++
++  return FALSE;
+ }
+ 
+ static void
+--- a/gtk/gtkemojichooser.c
++++ b/gtk/gtkemojichooser.c
+@@ -372,7 +372,7 @@
+   gtk_popover_popup (GTK_POPOVER (popover));
+ }
+ 
+-static void
++static gboolean
+ update_hover (GtkWidget *widget,
+               GdkEvent  *event,
+               gpointer   data)
+@@ -381,6 +381,8 @@
+     gtk_widget_set_state_flags (widget, GTK_STATE_FLAG_PRELIGHT, FALSE);
+   else
+     gtk_widget_unset_state_flags (widget, GTK_STATE_FLAG_PRELIGHT);
++
++  return GDK_EVENT_PROPAGATE;
+ }
+ 
+ static void
+--- a/gtk/gtkwidget.c
++++ b/gtk/gtkwidget.c
+@@ -4874,13 +4874,15 @@
+     }
+ }
+ 
+-static void
++static gboolean
+ gtk_widget_show_map_callback (GtkWidget *widget, GdkEvent *event, gint *flag)
+ {
+   *flag = TRUE;
+   g_signal_handlers_disconnect_by_func (widget,
+ 					gtk_widget_show_map_callback,
+ 					flag);
++
++  return GDK_EVENT_PROPAGATE;
+ }
+ 
+ /**
+--- a/gtk/deprecated/gtkcolorsel.c
++++ b/gtk/deprecated/gtkcolorsel.c
+@@ -1770,7 +1770,7 @@
+     }
+ }
+ 
+-static void
++static gboolean
+ mouse_motion (GtkWidget      *invisible,
+               GdkEventMotion *event,
+               gpointer        data)
+@@ -1778,6 +1778,8 @@
+   grab_color_at_pointer (gdk_event_get_screen ((GdkEvent *) event),
+                          gdk_event_get_device ((GdkEvent *) event),
+                          event->x_root, event->y_root, data);
++
++  return GDK_EVENT_PROPAGATE;
+ }
+ 
+ static gboolean

@@ -39,3 +39,12 @@ wasm = "dbus-send.wasm"
 [[outputs]]
 name = "dbus-monitor"
 wasm = "dbus-monitor.wasm"
+
+# Starts a bus for one session: `dbus-run-session -- startlxde`.
+[[outputs]]
+name = "dbus-run-session"
+wasm = "dbus-run-session.wasm"
+
+[[runtime_files]]
+artifact = "session.conf"
+guest_path = "/usr/share/dbus-1/session.conf"

@@ -1,0 +1,18 @@
+# Purpose: Build a static libxcvt when Meson's default_library option asks
+#   for one.
+# Reason: lib/meson.build calls shared_library() by name, so
+#   `meson setup -Ddefault_library=static` still links a shared library.
+#   Kandelo's programs are static: the SDK's cross file sets that option.
+# Justification: library() is Meson's own call for "the kind the builder
+#   chose". Its default is shared, so no other build changes.
+# Exit condition: Drop when upstream uses library().
+# @suggest-upstream
+--- a/lib/meson.build
++++ b/lib/meson.build
+@@ -1,5 +1,5 @@
+ libxcvt_sources = ['libxcvt.c']
+-libxcvt = shared_library('xcvt',
++libxcvt = library('xcvt',
+                          libxcvt_sources,
+                          include_directories : inc,
+                          version: meson.project_version(),

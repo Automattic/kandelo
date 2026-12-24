@@ -1822,6 +1822,7 @@ impl State {
         type_: GL_UNSIGNED_BYTE,
         bits: [8; 4],
         class: super::framebuffer::ColorClass::Fixed,
+        bgra: false,
         srgb: false,
         es2: true,
     };
@@ -2242,7 +2243,7 @@ impl State {
                     color: [8, 8, 8, s.alpha_bits],
                     depth: s.depth_bits,
                     stencil: s.stencil_bits,
-                    read: self.read_color().map(|c| (c.format, c.type_)),
+                    read: self.read_color().map(|c| c.read_pair()),
                 },
                 None => none,
             };
@@ -2252,7 +2253,7 @@ impl State {
         let color = sizes(images[0]);
         // The read pair is the read framebuffer's read buffer's (ES 3.0.6
         // §4.3.2), the same buffer in an OpenGL ES 2.0 context.
-        let read = self.read_color().map(|c| (c.format, c.type_));
+        let read = self.read_color().map(|c| c.read_pair());
         FramebufferSnapshot {
             color: [color[0], color[1], color[2], color[3]],
             depth: sizes(images[super::framebuffer::DEPTH_POINT])[4],

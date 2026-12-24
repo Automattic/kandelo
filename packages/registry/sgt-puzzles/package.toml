@@ -1,0 +1,49 @@
+# Simon Tatham's Portable Puzzle Collection: 40 single-player logic games.
+
+kind = "program"
+
+name = "sgt-puzzles"
+version = "20261129.8291b01"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+  "glib@2.84.4",
+  "gtk3@3.24.34",
+]
+
+[[host_tools]]
+name = "patch"
+version_constraint = ">=2.7"
+probe = { args = ["--version"], version_regex = "patch (\\d+\\.\\d+(?:\\.\\d+)?)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+[[host_tools]]
+name = "cmake"
+version_constraint = ">=3.20"
+probe = { args = ["--version"], version_regex = "cmake version (\\d+\\.\\d+(?:\\.\\d+)?)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+# Upstream serves only its newest release, so this is the Internet Archive's
+# copy, which has the bytes upstream served.
+[source]
+url = "https://web.archive.org/web/20261220174627id_/https://www.chiark.greenend.org.uk/~sgtatham/puzzles/puzzles-20261129.8291b01.tar.gz"
+sha256 = "6692bd2f089c92a7fa912c5c6de32a595d20eafe422cc130f027c0349192b7e1"
+provider = "archive"
+
+[license]
+spdx = "MIT"
+url = "https://www.chiark.greenend.org.uk/~sgtatham/puzzles/doc/licence.html"
+
+[build]
+script_path = "packages/registry/sgt-puzzles/build-sgt-puzzles.sh"
+
+[[outputs]]
+name = "sgt-puzzles"
+wasm = "sgt-puzzles.wasm"
+fork_instrumentation = "auto"
+
+# An image installs it at /. It has a symbolic link in /usr/bin for each game.
+[[outputs]]
+name = "sgt-puzzles-data"
+wasm = "sgt-puzzles-data.zip"
+fork_instrumentation = "disabled"

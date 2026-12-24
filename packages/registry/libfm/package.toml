@@ -1,0 +1,86 @@
+# File management library and widgets: the base of pcmanfm, and of lxpanel's
+# launchers and menus.
+#
+# Its modules add the applications folder, file search, the trash menu, custom
+# actions, and property pages for launchers. Programs load them from
+# /usr/lib/libfm/modules, so a program that uses libfm lists it in
+# `runtime_libraries`. libfm-tools has its settings, data and dialogs.
+
+kind = "library"
+
+name = "libfm"
+version = "1.4.1"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+  "glib@2.84.4",
+  "gtk3@3.24.34",
+  "libexif@0.6.25",
+  "libmenu-cache@1.1.1",
+  "libx11@1.8.14",
+]
+
+[[host_tools]]
+name = "patch"
+version_constraint = ">=2.7"
+probe = { args = ["--version"], version_regex = "patch (\\d+\\.\\d+(?:\\.\\d+)?)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+[source]
+url = "https://github.com/lxde/libfm/archive/refs/tags/1.4.1.tar.gz"
+sha256 = "1dff59162eb1ca5d1a6b945de4d0bdf2256a5264f54c9225b8599adce45dcb05"
+provider = "archive"
+
+[license]
+spdx = "LGPL-2.1-or-later AND GPL-2.0-or-later"
+url = "https://github.com/lxde/libfm/blob/1.4.1/COPYING"
+
+[build]
+script_path = "packages/registry/libfm/build-libfm.sh"
+
+[outputs]
+libs = [
+  "lib/libfm.a",
+  "lib/libfm-gtk3.a",
+  "lib/libfm/modules/vfs-menu.so",
+  "lib/libfm/modules/vfs-search.so",
+  "lib/libfm/modules/gtk-fileprop-x-desktop.so",
+  "lib/libfm/modules/gtk-fileprop-x-shortcut.so",
+  "lib/libfm/modules/gtk-menu-actions.so",
+  "lib/libfm/modules/gtk-menu-trash.so",
+]
+headers = ["include/libfm-1.0"]
+pkgconfig = ["lib/pkgconfig/libfm.pc", "lib/pkgconfig/libfm-gtk3.pc"]
+# What a program must export to load each module.
+files = [
+  "lib/libfm/modules/vfs-menu-imports.txt",
+  "lib/libfm/modules/vfs-search-imports.txt",
+  "lib/libfm/modules/gtk-fileprop-x-desktop-imports.txt",
+  "lib/libfm/modules/gtk-fileprop-x-shortcut-imports.txt",
+  "lib/libfm/modules/gtk-menu-actions-imports.txt",
+  "lib/libfm/modules/gtk-menu-trash-imports.txt",
+]
+
+[[side_modules]]
+artifact = "lib/libfm/modules/vfs-menu.so"
+guest_path = "/usr/lib/libfm/modules/vfs-menu.so"
+
+[[side_modules]]
+artifact = "lib/libfm/modules/vfs-search.so"
+guest_path = "/usr/lib/libfm/modules/vfs-search.so"
+
+[[side_modules]]
+artifact = "lib/libfm/modules/gtk-fileprop-x-desktop.so"
+guest_path = "/usr/lib/libfm/modules/gtk-fileprop-x-desktop.so"
+
+[[side_modules]]
+artifact = "lib/libfm/modules/gtk-fileprop-x-shortcut.so"
+guest_path = "/usr/lib/libfm/modules/gtk-fileprop-x-shortcut.so"
+
+[[side_modules]]
+artifact = "lib/libfm/modules/gtk-menu-actions.so"
+guest_path = "/usr/lib/libfm/modules/gtk-menu-actions.so"
+
+[[side_modules]]
+artifact = "lib/libfm/modules/gtk-menu-trash.so"
+guest_path = "/usr/lib/libfm/modules/gtk-menu-trash.so"

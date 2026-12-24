@@ -1,0 +1,13 @@
+script_path = "packages/registry/vte/build-vte.sh"
+repo_url = "https://github.com/Automattic/kandelo.git"
+commit = "UNPUBLISHED"
+revision = 1
+
+inputs = [
+  "packages/registry/vte/build-vte.sh",
+  "packages/registry/vte/include",
+  "packages/registry/vte/patches/0001-build-follow-default-library.patch",
+  "packages/registry/vte/patches/0002-widget-define-w-exitcode.patch",
+  "scripts/upstream-package.sh",
+  "scripts/package-build-roots.sh",
+]

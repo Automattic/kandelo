@@ -1,0 +1,1 @@
+**See a real date on the files that come with your computer.** `ls -l` showed every file of the shell image as written in 1970. The files now carry Kandelo's reference date, as in the other images, so programs that compare dates, such as GTK with its icon index, accept them.

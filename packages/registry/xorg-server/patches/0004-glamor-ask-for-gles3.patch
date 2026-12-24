@@ -1,0 +1,55 @@
+# @suggest-upstream
+# Purpose: glamor asks for an OpenGL ES 3 context before an ES 2 one, and
+# accepts ES 3's own vertex array objects.
+#
+# Reason: glamor asks for version 2 and expects a newer context back. EGL
+# lets a driver return any version compatible with the request, so one that
+# returns exactly what was asked, as Kandelo's does, gives glamor ES 2.0,
+# where it stops: "GL_{ARB,OES}_vertex_array_object required". On ES 3.0 the
+# same test looks only for the extension, which is part of that version and
+# need not be listed.
+#
+# Justification: upstream portability. glamor already has the ES 3 paths
+# (GLSL ES 3.00, instanced rectangles, swizzles, red-green textures); it only
+# never asks for the version that has them. A driver without ES 3 gets the
+# same request as before.
+#
+# Exit: drop it when a release asks for ES 3 itself.
+--- a/glamor/glamor.c	2026-12-23 09:41:38
++++ b/glamor/glamor.c	2026-12-23 09:41:38
+@@ -723,7 +723,8 @@
+ 
+     }
+ 
+-    if (!epoxy_has_gl_extension("GL_ARB_vertex_array_object") &&
++    if (!(glamor_priv->is_gles && gl_version >= 30) &&
++        !epoxy_has_gl_extension("GL_ARB_vertex_array_object") &&
+         !epoxy_has_gl_extension("GL_OES_vertex_array_object")) {
+         ErrorF("GL_{ARB,OES}_vertex_array_object required\n");
+         goto fail;
+--- a/glamor/glamor_egl.c	2026-12-23 09:41:38
++++ b/glamor/glamor_egl.c	2026-12-23 09:41:38
+@@ -1087,6 +1087,10 @@
+     struct glamor_egl_screen_private *glamor_egl =
+         glamor_egl_get_screen_private(scrn);
+ 
++    static const EGLint config_attribs_es3[] = {
++        EGL_CONTEXT_CLIENT_VERSION, 3,
++        EGL_NONE
++    };
+     static const EGLint config_attribs[] = {
+         EGL_CONTEXT_CLIENT_VERSION, 2,
+         EGL_NONE
+@@ -1099,7 +1103,11 @@
+ 
+     glamor_egl->context = eglCreateContext(glamor_egl->display,
+                                             EGL_NO_CONFIG_KHR, EGL_NO_CONTEXT,
+-                                            config_attribs);
++                                            config_attribs_es3);
++    if (glamor_egl->context == EGL_NO_CONTEXT)
++        glamor_egl->context = eglCreateContext(glamor_egl->display,
++                                                EGL_NO_CONFIG_KHR, EGL_NO_CONTEXT,
++                                                config_attribs);
+ 
+     if (glamor_egl->context != EGL_NO_CONTEXT) {
+         if (!eglMakeCurrent(glamor_egl->display,

@@ -1,0 +1,77 @@
+# The LXDE session manager, and the settings daemon and dialogs that go with it.
+
+kind = "program"
+
+name = "lxsession"
+version = "0.5.7"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+  "glib@2.84.4",
+  "gtk3@3.24.34",
+  "libx11@1.8.14",
+]
+
+[[host_tools]]
+name = "patch"
+version_constraint = ">=2.7"
+probe = { args = ["--version"], version_regex = "patch (\\d+\\.\\d+(?:\\.\\d+)?)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+[source]
+url = "https://github.com/lxde/lxsession/archive/refs/tags/0.5.7.tar.gz"
+sha256 = "150dd1b78bb663775cd499a452817f8de9ae79b154c5c765d457d6f54daa608b"
+provider = "archive"
+
+[license]
+spdx = "GPL-2.0-or-later"
+url = "https://github.com/lxde/lxsession/blob/0.5.7/COPYING"
+
+[build]
+script_path = "packages/registry/lxsession/build-lxsession.sh"
+
+[[outputs]]
+name = "lxsession"
+wasm = "lxsession.wasm"
+fork_instrumentation = "auto"
+
+[[outputs]]
+name = "lxsettings-daemon"
+wasm = "lxsettings-daemon.wasm"
+fork_instrumentation = "auto"
+
+[[outputs]]
+name = "lxsession-xdg-autostart"
+wasm = "lxsession-xdg-autostart.wasm"
+fork_instrumentation = "auto"
+
+[[outputs]]
+name = "lxsession-logout"
+wasm = "lxsession-logout.wasm"
+fork_instrumentation = "auto"
+
+[[outputs]]
+name = "lxsession-default-apps"
+wasm = "lxsession-default-apps.wasm"
+fork_instrumentation = "auto"
+
+[[outputs]]
+name = "lxsession-edit"
+wasm = "lxsession-edit.wasm"
+fork_instrumentation = "auto"
+
+[[outputs]]
+name = "lxsession-db"
+wasm = "lxsession-db.wasm"
+fork_instrumentation = "auto"
+
+[[outputs]]
+name = "lxclipboard"
+wasm = "lxclipboard.wasm"
+fork_instrumentation = "auto"
+
+# An image installs it at /.
+[[outputs]]
+name = "lxsession-data"
+wasm = "lxsession-data.zip"
+fork_instrumentation = "disabled"

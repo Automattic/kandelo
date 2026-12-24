@@ -588,34 +588,16 @@ if ls "$REPO_ROOT"/programs/pango_*.c >/dev/null 2>&1; then
     stage_sysroot_tree "$CAIRO_PREFIX/include/cairo"            "$SYSROOT/include/cairo"
 fi
 
-# Resolve GTK3 (the PR24 stack: gdk-pixbuf + atk + libepoxy over the
-# PR23 render stack and the wayland client libs) when a gtk3 smoke is
-# present. Same cached-resolve contract. The render-stack copies come
-# from the pango block above; this block adds the GTK-only layers. See
-# docs/plans/2026-07-14-build-hyprland-class-compositor-plan.md §4 (PR24).
+# Resolve GTK 3 when a gtk3 smoke is present. Its .pc files name the whole
+# closure, X11 backend included, so nothing needs staging into the sysroot.
+GTK3_CFLAGS=() GTK3_LIBS=()
 if ls "$REPO_ROOT"/programs/gtk3_*.c >/dev/null 2>&1; then
     echo "==> Resolving gtk3 (and deps) for gtk3 programs..."
     HOST_TRIPLE="$(rustc -vV | awk '/^host/ {print $2}')"
     (cd "$REPO_ROOT" && cargo run -p xtask --target "$HOST_TRIPLE" --quiet -- build-deps resolve gtk3 >/dev/null)
-    GTK3_PREFIX="$(cd "$REPO_ROOT" && cargo run -p xtask --target "$HOST_TRIPLE" --quiet -- build-deps path gtk3)"
-    ATK_PREFIX="$(cd "$REPO_ROOT" && cargo run -p xtask --target "$HOST_TRIPLE" --quiet -- build-deps path atk)"
-    GDK_PIXBUF_PREFIX="$(cd "$REPO_ROOT" && cargo run -p xtask --target "$HOST_TRIPLE" --quiet -- build-deps path gdk-pixbuf)"
-    LIBEPOXY_PREFIX="$(cd "$REPO_ROOT" && cargo run -p xtask --target "$HOST_TRIPLE" --quiet -- build-deps path libepoxy)"
-    CAIRO_PREFIX="$(cd "$REPO_ROOT" && cargo run -p xtask --target "$HOST_TRIPLE" --quiet -- build-deps path cairo)"
-    LIBWL_PREFIX="$(cd "$REPO_ROOT" && cargo run -p xtask --target "$HOST_TRIPLE" --quiet -- build-deps path libwayland)"
-
-    stage_sysroot_file "$GTK3_PREFIX/lib/libgtk-3.a"                "$SYSROOT/lib/libgtk-3.a"
-    stage_sysroot_file "$GTK3_PREFIX/lib/libgdk-3.a"                "$SYSROOT/lib/libgdk-3.a"
-    stage_sysroot_file "$ATK_PREFIX/lib/libatk-1.0.a"               "$SYSROOT/lib/libatk-1.0.a"
-    stage_sysroot_file "$GDK_PIXBUF_PREFIX/lib/libgdk_pixbuf-2.0.a" "$SYSROOT/lib/libgdk_pixbuf-2.0.a"
-    stage_sysroot_file "$LIBEPOXY_PREFIX/lib/libepoxy.a"            "$SYSROOT/lib/libepoxy.a"
-    stage_sysroot_file "$CAIRO_PREFIX/lib/libcairo-gobject.a"       "$SYSROOT/lib/libcairo-gobject.a"
-    stage_sysroot_file "$LIBWL_PREFIX/lib/libwayland-cursor.a"      "$SYSROOT/lib/libwayland-cursor.a"
-    stage_sysroot_file "$LIBWL_PREFIX/lib/libwayland-egl.a"         "$SYSROOT/lib/libwayland-egl.a"
-    stage_sysroot_tree "$GTK3_PREFIX/include/gtk-3.0"               "$SYSROOT/include/gtk-3.0"
-    stage_sysroot_tree "$ATK_PREFIX/include/atk-1.0"                "$SYSROOT/include/atk-1.0"
-    stage_sysroot_tree "$GDK_PIXBUF_PREFIX/include/gdk-pixbuf-2.0"  "$SYSROOT/include/gdk-pixbuf-2.0"
-    stage_sysroot_tree "$LIBEPOXY_PREFIX/include/epoxy"             "$SYSROOT/include/epoxy"
+    GTK3_PC_PATH="$(cd "$REPO_ROOT" && cargo run -p xtask --target "$HOST_TRIPLE" --quiet -- build-deps pkg-config-path gtk3)"
+    read -ra GTK3_CFLAGS <<<"$(PKG_CONFIG_PATH="$GTK3_PC_PATH" wasm32posix-pkg-config --cflags gtk+-3.0)"
+    read -ra GTK3_LIBS <<<"$(PKG_CONFIG_PATH="$GTK3_PC_PATH" wasm32posix-pkg-config --static --libs gtk+-3.0)"
 fi
 
 # Resolve libevdev and copy its archive + public header into the sysroot
@@ -864,53 +846,11 @@ for src in "$REPO_ROOT/programs/"*.c; do
         gtk3_smoke.c)
             # PR24: unmodified GTK3 wayland client — window + label
             # through gdk-wayland, pango shaping, cairo wl_shm render.
-            # Link order: gtk pulls gdk/atk/gdk-pixbuf/epoxy, gdk pulls
-            # the wayland client libs + xkbcommon + cairo-gobject, then
-            # the PR23 render closure, glib stack, and font stack.
-            # libgbm/libdrm back gdk's wl_shm pools (see the gtk3
-            # package's wayland-shm-gbm-pool.patch); libEGL and libGLESv2
-            # back libwayland-egl.
+            # pkg-config orders the libraries from gtk3's own closure, X11
+            # backend included.
             build_program "$src" "$OUT_DIR_32" \
-                "-I$SYSROOT/include/gtk-3.0" \
-                "-I$SYSROOT/include/atk-1.0" \
-                "-I$SYSROOT/include/gdk-pixbuf-2.0" \
-                "-I$SYSROOT/include/pango-1.0" \
-                "-I$SYSROOT/include/harfbuzz" \
-                "-I$SYSROOT/include/glib-2.0" \
-                "-I$SYSROOT/include/cairo" \
-                "$SYSROOT/lib/libgtk-3.a" \
-                "$SYSROOT/lib/libgdk-3.a" \
-                "$SYSROOT/lib/libatk-1.0.a" \
-                "$SYSROOT/lib/libgdk_pixbuf-2.0.a" \
-                "$SYSROOT/lib/libepoxy.a" \
-                "$SYSROOT/lib/libwayland-client.a" \
-                "$SYSROOT/lib/libwayland-cursor.a" \
-                "$SYSROOT/lib/libwayland-egl.a" \
-                "$SYSROOT/lib/libxkbcommon.a" \
-                "$SYSROOT/lib/libpangocairo-1.0.a" \
-                "$SYSROOT/lib/libpangoft2-1.0.a" \
-                "$SYSROOT/lib/libpango-1.0.a" \
-                "$SYSROOT/lib/libcairo-gobject.a" \
-                "$SYSROOT/lib/libcairo.a" \
-                "$SYSROOT/lib/libharfbuzz.a" \
-                "$SYSROOT/lib/libfribidi.a" \
-                "$SYSROOT/lib/libgio-2.0.a" \
-                "$SYSROOT/lib/libgobject-2.0.a" \
-                "$SYSROOT/lib/libgmodule-2.0.a" \
-                "$SYSROOT/lib/libglib-2.0.a" \
-                "$SYSROOT/lib/libpcre2-8.a" \
-                "$SYSROOT/lib/libffi.a" \
-                "$SYSROOT/lib/libpixman-1.a" \
-                "$SYSROOT/lib/libfontconfig.a" \
-                "$SYSROOT/lib/libfreetype.a" \
-                "$SYSROOT/lib/libxml2.a" \
+                "${GTK3_CFLAGS[@]}" "${GTK3_LIBS[@]}" \
                 "$LIBICONV_PREFIX/lib/libiconv.a" \
-                "$SYSROOT/lib/libpng.a" \
-                "$SYSROOT/lib/libz.a" \
-                "$SYSROOT/lib/libgbm.a" \
-                "$SYSROOT/lib/libdrm.a" \
-                "$SYSROOT/lib/libEGL.a" \
-                "$SYSROOT/lib/libGLESv2.a" \
                 "$LIBCXX_PREFIX_32/lib/libc++.a" \
                 "$LIBCXX_PREFIX_32/lib/libc++abi.a"
             ;;

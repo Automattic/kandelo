@@ -1,5 +1,5 @@
 /**
- * PR24 gate (GTK3 leg): packaged GTK 3.24.34, wayland backend only,
+ * PR24 gate (GTK3 leg): packaged GTK 3.24.34, on its Wayland backend,
  * runs as the session client of cage, the wlroots kiosk compositor.
  *
  * The flow, and what each step proves:

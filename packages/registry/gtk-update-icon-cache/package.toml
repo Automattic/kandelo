@@ -1,0 +1,31 @@
+# Writes a theme's icon-theme.cache, the index that saves GTK programs from
+# reading every directory of the theme when they start. Icon theme packages
+# run it, inside Kandelo, when they are built.
+
+kind = "program"
+
+name = "gtk-update-icon-cache"
+version = "3.24.34"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+  "gdk-pixbuf@2.36.12",
+  "glib@2.84.4",
+]
+
+[source]
+url = "https://download.gnome.org/sources/gtk+/3.24/gtk+-3.24.34.tar.xz"
+sha256 = "dbc69f90ddc821b8d1441f00374dc1da4323a2eafa9078e61edbe5eeefa852ec"
+provider = "archive"
+
+[license]
+spdx = "LGPL-2.0-or-later"
+url = "https://gitlab.gnome.org/GNOME/gtk/-/blob/3.24.34/COPYING"
+
+[build]
+script_path = "packages/registry/gtk-update-icon-cache/build-gtk-update-icon-cache.sh"
+
+[[outputs]]
+name = "gtk-update-icon-cache"
+wasm = "gtk-update-icon-cache.wasm"
+fork_instrumentation = "auto"

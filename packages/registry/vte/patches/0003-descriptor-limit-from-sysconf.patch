@@ -1,0 +1,21 @@
+# Purpose: Let the terminal start its shell.
+# Reason: Between fork and exec, VTE marks every descriptor close-on-exec.
+#   Without close_range() or fdwalk() it needs the highest possible
+#   descriptor, and asks sysconf() only on systems it lists as having one
+#   that is async-signal-safe. On any other system the limit counts as
+#   infinite, and the child exits with ENFILE instead of running the shell.
+# Justification: Kandelo's sysconf(_SC_OPEN_MAX) is a getrlimit system call
+#   without locks or allocation, so it belongs in that list.
+# Exit condition: Drop when upstream lists Kandelo, or when Kandelo's libc
+#   has close_range() or fdwalk().
+--- a/src/missing.cc
++++ b/src/missing.cc
+@@ -125,7 +125,7 @@
+ 
+ #endif /* HAVE_SYS_RESOURCE_H */
+ 
+-#if defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__APPLE__)
++#if defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__APPLE__) || defined(__kandelo__)
+         /* Use sysconf() function provided by the system if it is known to be
+          * async-signal safe.
+          */

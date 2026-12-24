@@ -1,0 +1,27 @@
+kind = "program"
+name = "xprop-docs"
+version = "1.2.8"
+kernel_abi = 56
+depends_on = []
+
+# Upstream manual pages for the `xprop` package (xprop).
+# The source, SHA-256 and version are the `xprop` package's own, so the
+# pages describe the release that built the installed program;
+# tests/package-system/package-docs-source-parity.test.ts keeps them equal.
+[source]
+url = "https://www.x.org/releases/individual/app/xprop-1.2.8.tar.xz"
+sha256 = "d689e2adb7ef7b439f6469b51cda8a7daefc83243854c2a3b8f84d0f029d67ee"
+provider = "archive"
+
+[license]
+spdx = "MIT"
+url = "https://gitlab.freedesktop.org/xorg/app/xprop/-/blob/xprop-1.2.8/COPYING"
+
+[build]
+toolchain = "none"
+script_path = "packages/registry/xprop-docs/build-xprop-docs.sh"
+
+[[outputs]]
+name = "xprop-docs"
+wasm = "xprop-docs.zip"
+fork_instrumentation = "disabled"

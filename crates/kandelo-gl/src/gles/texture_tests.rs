@@ -806,7 +806,8 @@ fn bgra_texture_is_color_renderable() {
     // ES 2.0's Table 4.5 as color-renderable; wlroots reads a BGRA
     // texture back through a framebuffer it attaches it to
     // (render/gles2/texture.c `gles2_texture_bind`). The storage is RGBA8,
-    // so reads and copies see RGBA bytes.
+    // so copies see RGBA bytes; the pair the driver prefers for reads is
+    // the image's own, BGRA (glamor refuses a driver that answers another).
     let (mut g, _) = Gl::current_pbuffer(4, 4);
     let name = gen_one(&mut g);
     bind(&mut g, GL_TEXTURE_2D, name);
@@ -816,7 +817,7 @@ fn bgra_texture_is_color_renderable() {
     state(&mut g, |s| s.bind_framebuffer(GL_FRAMEBUFFER, fbo)).unwrap();
     framebuffer_texture_2d(&mut g, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, name, 0);
     assert_eq!(check_framebuffer_status(&mut g, GL_FRAMEBUFFER), GL_FRAMEBUFFER_COMPLETE);
-    assert_eq!(ints(&mut g, GL_IMPLEMENTATION_COLOR_READ_FORMAT), [GL_RGBA as i32]);
+    assert_eq!(ints(&mut g, GL_IMPLEMENTATION_COLOR_READ_FORMAT), [GL_BGRA_EXT as i32]);
     assert_eq!(ints(&mut g, GL_IMPLEMENTATION_COLOR_READ_TYPE), [GL_UNSIGNED_BYTE as i32]);
     assert_eq!(ints(&mut g, GL_ALPHA_BITS), [8]);
     // So are its renderbuffers, stored as RGBA8.

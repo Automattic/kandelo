@@ -14,7 +14,8 @@
 // formats), the four sampling parameters, UNPACK_ALIGNMENT, copies from the
 // bound framebuffer and generateMipmap's level sizes. Framebuffer objects
 // take renderbuffers of the ES 2 formats (stored as RGBA8 quantized to the
-// format's bits, or depth and stencil values) and texture images at level 0,
+// format's bits, or depth and stencil values) and texture images at level 0
+// (of the ES 2 pairs, and R8 and RG8),
 // with WebGL 2's completeness: renderable formats, equal sizes, and depth
 // and stencil as different images unsupported. It keeps WebGL 2's separate
 // read and draw framebuffer bindings, refuses a sub-copy between component
@@ -161,9 +162,9 @@ const PIXEL_FORMATS: Record<string, number> = {
  * in (host/src/kgpu/webgl2-backend.ts `ownTexture`: a CPU scanout plane,
  * the cursor, the gamma table; crates/gpu-executor `scanout::Upload`),
  * each with its one (format, type) pair, bytes per pixel and the typed
- * array WebGL 2 takes for that type. They are stored, never sampled or
- * rendered here: the double has no presenter (Node has nothing to show
- * on), so it only accepts the uploads as WebGL 2 does. */
+ * array WebGL 2 takes for that type. The double has no presenter (Node has
+ * nothing to show on), so it only accepts the uploads as WebGL 2 does; a
+ * guest can also render into its own R8 and RG8 textures. */
 const PRESENTER_FORMATS: Record<number, [format: number, type: number, bpp: number]> = {
   0x8d7c: [0x8d99, UNSIGNED_BYTE, 4], // RGBA8UI, RGBA_INTEGER
   0x8d76: [0x8d99, 0x1403, 8], // RGBA16UI, RGBA_INTEGER, UNSIGNED_SHORT
@@ -483,7 +484,8 @@ function packPixel(rgba: number[], format: number, type: number): number[] {
   if (!fields) {
     if (format === RGBA) return rgba;
     if (format === RGB) return rgba.slice(0, 3);
-    if (format === LUMINANCE) return [rgba[0]!];
+    if (format === LUMINANCE || format === R) return [rgba[0]!];
+    if (format === RG_) return [rgba[0]!, rgba[1]!];
     if (format === LUMINANCE_ALPHA) return [rgba[0]!, rgba[3]!];
     return [rgba[3]!];
   }
@@ -503,6 +505,8 @@ function unpackPixel(bytes: Uint8Array, format: number, type: number): number[] 
   }
   if (format === RGBA) return Array.from(bytes.subarray(0, 4));
   if (format === RGB) return [...bytes.subarray(0, 3), 255];
+  if (format === R) return [bytes[0]!, 0, 0, 255];
+  if (format === RG_) return [bytes[0]!, bytes[1]!, 0, 255];
   if (format === LUMINANCE) return [bytes[0]!, bytes[0]!, bytes[0]!, 255];
   if (format === LUMINANCE_ALPHA) return [bytes[0]!, bytes[0]!, bytes[0]!, bytes[1]!];
   return [0, 0, 0, bytes[0]!];
@@ -518,10 +522,13 @@ const COPY_BITS: Record<string, number[]> = {
   [`${RGBA}/${US_4444}`]: [4, 4, 4, 4], [`${RGBA}/${US_5551}`]: [5, 5, 5, 1], [`${RGB}/${US_565}`]: [5, 6, 5, 0],
   [`${LUMINANCE_ALPHA}/${UNSIGNED_BYTE}`]: [8, 0, 0, 8], [`${LUMINANCE}/${UNSIGNED_BYTE}`]: [8, 0, 0, 0],
   [`${ALPHA}/${UNSIGNED_BYTE}`]: [0, 0, 0, 8],
+  [`${R}/${UNSIGNED_BYTE}`]: [8, 0, 0, 0], [`${RG_}/${UNSIGNED_BYTE}`]: [8, 8, 0, 0],
 };
 
 const RENDERABLE_TEXTURE = new Set([`${RGBA}/${UNSIGNED_BYTE}`, `${RGB}/${UNSIGNED_BYTE}`, `${RGBA}/${US_4444}`,
-  `${RGBA}/${US_5551}`, `${RGB}/${US_565}`]);
+  `${RGBA}/${US_5551}`, `${RGB}/${US_565}`,
+  // R8 and RG8 (ES 3.0.6 Table 3.13), which have no unsized pair.
+  `${R}/${UNSIGNED_BYTE}`, `${RG_}/${UNSIGNED_BYTE}`]);
 
 const params = new URL(import.meta.url).searchParams;
 // `?lose=first-clear` on this module's URL loses the context during its
@@ -898,7 +905,7 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       if (isImageRef(color)) {
         const image = color.texture.images.get(`${color.face}:${color.level}`);
         if (!image) return null;
-        const bpp = PIXEL_FORMATS[`${image.format}/${image.type}`]!;
+        const bpp = uploadPixelSize(image.format, image.type)!;
         if (image.type === HALF_FLOAT) {
           // Floating point: values in and out, as floats.
           const at = (x: number, y: number) => (y * image.width + x) * bpp;

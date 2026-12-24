@@ -1,0 +1,29 @@
+# Shows window properties.
+
+kind = "program"
+
+name = "xprop"
+version = "1.2.8"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+  "xorgproto@2026.1",
+  "libx11@1.8.14",
+]
+
+[source]
+url = "https://www.x.org/releases/individual/app/xprop-1.2.8.tar.xz"
+sha256 = "d689e2adb7ef7b439f6469b51cda8a7daefc83243854c2a3b8f84d0f029d67ee"
+provider = "archive"
+
+[license]
+spdx = "MIT"
+url = "https://gitlab.freedesktop.org/xorg/app/xprop/-/blob/xprop-1.2.8/COPYING"
+
+[build]
+script_path = "packages/registry/xprop/build-xprop.sh"
+
+[[outputs]]
+name = "xprop"
+wasm = "xprop.wasm"
+fork_instrumentation = "auto"

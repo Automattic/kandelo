@@ -826,3 +826,42 @@ fn multisampled_window_blits_resolve_out_and_refuse_in() {
     let ds = kgpu_stream::tex::DEPTH24_STENCIL8;
     assert_eq!(blit.resolve, kgpu_stream::BlitResolve { width: 4, height: 2, color: 0, depth: ds, stencil: ds });
 }
+
+#[test]
+fn a_gbm_bo_is_a_native_pixmap_of_its_display() {
+    use super::image::{EGL_IMAGE_PRESERVED_KHR, EGL_LINUX_DMA_BUF_EXT, EGL_NATIVE_PIXMAP_KHR};
+    use super::native::GbmBo;
+    const BO: usize = 0x9000;
+    const CPU_BO: usize = 0x9100;
+    let mut w = W::new();
+    let dpy = w.display();
+    let bo = |fd| GbmBo { fd, width: 64, height: 64, format: XRGB, offset: 0, stride: 256, modifier: 0 };
+    let (fd, cpu_fd) = (w.dev.add_dmabuf(7, false, true), w.dev.add_dmabuf(8, true, true));
+    w.dev.gbm.bos.insert(BO, bo(fd));
+    w.dev.gbm.bos.insert(CPU_BO, bo(cpu_fd));
+    let pixmap = EGL_NATIVE_PIXMAP_KHR as EGLenum;
+    let preserved = [EGL_IMAGE_PRESERVED_KHR as EGLAttrib, 1, EGL_NONE as EGLAttrib];
+
+    let image = w.drv.create_image(&mut w.dev, dpy, NO_HANDLE, pixmap, BO, &preserved);
+    assert_ne!(image, NO_HANDLE, "error {:#x}", thread::get_error());
+    let i = w.drv.image(image).unwrap();
+    assert_eq!((i.width, i.height, i.fourcc, i.rgb_only), (64, 64, XRGB, true));
+    // The exported fd was the driver's to close.
+    assert!(w.dev.log().contains(&Call::FdClose { fd }));
+
+    let mut refused = |w: &mut W, dpy, ctx, target, bo, attribs: &[EGLAttrib]| {
+        assert_eq!(w.drv.create_image(&mut w.dev, dpy, ctx, target, bo, attribs), NO_HANDLE);
+        thread::get_error()
+    };
+    assert_eq!(refused(&mut w, dpy, NO_HANDLE, pixmap, 0, &[]), EGL_BAD_PARAMETER);
+    assert_eq!(refused(&mut w, dpy, NO_HANDLE, pixmap, BO, &[EGL_WIDTH as EGLAttrib, 64]), EGL_BAD_PARAMETER);
+    let context = w.context(dpy, window::window_config(4));
+    assert_eq!(refused(&mut w, dpy, context, pixmap, BO, &[]), EGL_BAD_CONTEXT);
+    // G10 holds for a pixmap too, and its fd is still closed.
+    assert_eq!(refused(&mut w, dpy, NO_HANDLE, pixmap, CPU_BO, &[]), EGL_BAD_MATCH);
+    assert!(w.dev.log().contains(&Call::FdClose { fd: cpu_fd }));
+    assert_eq!(refused(&mut w, dpy, NO_HANDLE, EGL_LINUX_DMA_BUF_EXT as EGLenum, BO, &[]), EGL_BAD_PARAMETER);
+    // The surfaceless display has no native pixmaps.
+    assert_eq!(w.drv.initialize(&mut w.dev, DISPLAY, None, None), T);
+    assert_eq!(refused(&mut w, DISPLAY, NO_HANDLE, pixmap, BO, &[]), EGL_BAD_PARAMETER);
+}

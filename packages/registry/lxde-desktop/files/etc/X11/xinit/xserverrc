@@ -1,0 +1,6 @@
+#!/bin/sh
+# How this system runs its X server. The server draws with the GPU, and a
+# program that uses the GPU runs in a memory group that has it. Its clients
+# are ordinary processes.
+exec kandelo-memgroup -n display --create --memory 512M --gpu -- \
+    /usr/bin/Xorg "$@"

@@ -1,0 +1,27 @@
+kind = "program"
+name = "xset-docs"
+version = "1.2.6"
+kernel_abi = 56
+depends_on = []
+
+# Upstream manual pages for the `xset` package (xset).
+# The source, SHA-256 and version are the `xset` package's own, so the
+# pages describe the release that built the installed program;
+# tests/package-system/package-docs-source-parity.test.ts keeps them equal.
+[source]
+url = "https://www.x.org/releases/individual/app/xset-1.2.6.tar.xz"
+sha256 = "623837349ea887bc003f01ee2e4b6b8ddd9c2774f632c6d70eead1b56306b695"
+provider = "archive"
+
+[license]
+spdx = "MIT"
+url = "https://gitlab.freedesktop.org/xorg/app/xset/-/blob/xset-1.2.6/COPYING"
+
+[build]
+toolchain = "none"
+script_path = "packages/registry/xset-docs/build-xset-docs.sh"
+
+[[outputs]]
+name = "xset-docs"
+wasm = "xset-docs.zip"
+fork_instrumentation = "disabled"

@@ -1,0 +1,147 @@
+# Purpose: Let CMake build all the puzzles into one GTK program, which plays
+#   the puzzle it is run under the name of (-DCOMBINED=ON).
+# Reason: The Unix build makes one program per puzzle. Each has GTK linked in
+#   on Kandelo, which has no shared GTK, so 40 programs of about 35 MB would
+#   be built, stored and downloaded for games of a few dozen KB.
+# Justification: Upstream builds this way for Windows and macOS with the same
+#   COMBINED definition; this gives its GTK front end that option, off by
+#   default. Any system that links GTK statically can use it.
+# Exit condition: Drop when upstream's Unix build has such an option.
+# @suggest-upstream
+--- a/cmake/platforms/unix.cmake
++++ b/cmake/platforms/unix.cmake
+@@ -10,6 +10,15 @@
+   CACHE STRING "Prefix to prepend to puzzle binary names to avoid clashes \
+ in a crowded bin directory, e.g. \"sgt-\"")
+ 
++set(COMBINED OFF
++  CACHE BOOL "Build all the puzzles into one program, which plays the \
++puzzle it is run under the name of, instead of one program each")
++if(COMBINED)
++  set(build_individual_puzzles FALSE)
++  set(build_cli_programs FALSE)
++  set(build_gui_programs FALSE)
++endif()
++
+ find_package(PkgConfig REQUIRED)
+ 
+ find_program(HALIBUT halibut)
+@@ -122,7 +131,46 @@
+   endif()
+ endfunction()
+ 
++function(build_combined_program)
++  write_generated_games_header()
++
++  set(program ${NAME_PREFIX}puzzles)
++  set(icon_files)
++  foreach(NAME ${puzzle_names})
++    get_platform_puzzle_extra_source_files(icon_file ${NAME} FALSE)
++    # Each icon file defines the same names.
++    add_library(${NAME}-icon OBJECT ${icon_file})
++    target_compile_definitions(${NAME}-icon PRIVATE
++      xpm_icons=${NAME}_xpm_icons n_xpm_icons=${NAME}_n_xpm_icons)
++    list(APPEND icon_files $<TARGET_OBJECTS:${NAME}-icon>)
++
++    set(binary_name ${NAME_PREFIX}${NAME})
++    set(displayname ${displayname_${NAME}})
++    set(description ${description_${NAME}})
++    configure_file(${PUZZLES_ROOT_DIR}/puzzle.desktop.in ${binary_name}.desktop)
++    install(FILES ${CMAKE_CURRENT_BINARY_DIR}/${binary_name}.desktop
++      DESTINATION share/applications)
++  endforeach()
++
++  add_executable(${program} gtk.c ${puzzle_sources} ${icon_files})
++  target_compile_definitions(${program} PRIVATE
++    COMBINED NAME_PREFIX="${NAME_PREFIX}")
++  target_include_directories(${program} PRIVATE ${generated_include_dir})
++  target_link_libraries(${program}
++    common ${platform_gui_libs} ${platform_libs})
++  install(TARGETS ${program} RUNTIME DESTINATION bin)
++  foreach(NAME ${puzzle_names})
++    install(CODE "file(CREATE_LINK ${program}
++      \"\$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/bin/${NAME_PREFIX}${NAME}\"
++      SYMBOLIC)")
++  endforeach()
++endfunction()
++
+ function(build_platform_extras)
++  if(COMBINED)
++    build_combined_program()
++  endif()
++
+   if(HALIBUT)
+     set(help_dir ${CMAKE_CURRENT_BINARY_DIR}/help)
+     add_custom_command(OUTPUT ${help_dir}/en
+--- a/gtk.c
++++ b/gtk.c
+@@ -34,6 +34,57 @@
+ #include "puzzles.h"
+ #include "gtk.h"
+ 
++#ifdef COMBINED
++/*
++ * One program with every puzzle in it. The name it is run under says
++ * which one to play.
++ */
++#define GAME(x) \
++    extern const char *const *const x##_xpm_icons[]; \
++    extern const int x##_n_xpm_icons;
++#include "generated-games.h"
++#undef GAME
++
++static const struct combined_game {
++    const char *name;
++    const game *game;
++    const char *const *const *icons;
++    const int *n_icons;
++} combined_games[] = {
++#define GAME(x) { #x, &x, x##_xpm_icons, &x##_n_xpm_icons },
++#include "generated-games.h"
++#undef GAME
++};
++static const struct combined_game *combined_game;
++
++#define thegame (*combined_game->game)
++#define xpm_icons (combined_game->icons)
++#define n_xpm_icons (*combined_game->n_icons)
++
++static bool select_combined_game(const char *pname)
++{
++    const char *base = strrchr(pname, '/');
++    size_t prefix_len = strlen(NAME_PREFIX);
++    int i;
++
++    base = base ? base + 1 : pname;
++    if (!strncmp(base, NAME_PREFIX, prefix_len))
++        base += prefix_len;
++    for (i = 0; i < lenof(combined_games); i++) {
++        if (!strcmp(base, combined_games[i].name)) {
++            combined_game = &combined_games[i];
++            return true;
++        }
++    }
++
++    fprintf(stderr, "%s: run this program under the name of a puzzle:\n",
++            pname);
++    for (i = 0; i < lenof(combined_games); i++)
++        fprintf(stderr, "  %s%s\n", NAME_PREFIX, combined_games[i].name);
++    return false;
++}
++#endif
++
+ #if GTK_CHECK_VERSION(2,0,0)
+ # define USE_PANGO
+ # ifdef PANGO_VERSION_CHECK
+@@ -4361,6 +4412,11 @@
+      * 	  success.
+      *  - otherwise, we go straight to gtk_init().
+      */
++
++#ifdef COMBINED
++    if (!select_combined_game(pname))
++        return 1;
++#endif
+ 
+     errbuf[0] = '\0';
+     while (--ac > 0) {

@@ -14,6 +14,10 @@
 //! the executor cannot sample guest memory without a re-upload in every
 //! submission that lists it).
 //!
+//! A GBM display's native pixmap is a `gbm_bo` (`EGL_KHR_image_pixmap`
+//! with `EGL_KHR_platform_gbm`, as Mesa takes it): the image is that of
+//! the dma-buf libgbm exports for it, with the same rules.
+//!
 //! Images of GL objects (EGL 1.5 §3.9, `EGL_KHR_gl_texture_2D_image`,
 //! `_cubemap_image`, `_renderbuffer_image`; Rust GPU slice 5 Task 12) alias
 //! the GPU worker's object: a 2D texture's level, a cube map's face, or a
@@ -59,6 +63,7 @@ use super::{
 };
 use crate::kgpu::Device;
 
+pub const EGL_NATIVE_PIXMAP_KHR: EGLint = 0x30B0;
 pub const EGL_LINUX_DMA_BUF_EXT: EGLint = 0x3270;
 pub const EGL_LINUX_DRM_FOURCC_EXT: EGLint = 0x3271;
 pub const EGL_DMA_BUF_PLANE0_FD_EXT: EGLint = 0x3272;
@@ -114,6 +119,16 @@ pub struct Image {
     pub rgb_only: bool,
 }
 
+/// The one plane of a dma-buf, as the program or libgbm describes it.
+struct Plane {
+    width: EGLAttrib,
+    height: EGLAttrib,
+    fourcc: u32,
+    offset: EGLAttrib,
+    pitch: EGLAttrib,
+    modifier: u64,
+}
+
 impl Driver {
     /// `eglCreateImage` / `eglCreateImageKHR` (EGL 1.5 §3.9,
     /// EGL_EXT_image_dma_buf_import).
@@ -144,6 +159,9 @@ impl Driver {
             || (EGL_GL_TEXTURE_CUBE_MAP_POSITIVE_X..=EGL_GL_TEXTURE_CUBE_MAP_NEGATIVE_Z).contains(&(target as EGLint))
         {
             return self.create_gl_image(dev, dpy, ctx, target as EGLint, buffer, attribs);
+        }
+        if target as EGLint == EGL_NATIVE_PIXMAP_KHR {
+            return self.create_pixmap_image(dev, dpy, ctx, buffer, attribs);
         }
         if target as EGLint != EGL_LINUX_DMA_BUF_EXT {
             return Err(EGL_BAD_PARAMETER);
@@ -186,14 +204,59 @@ impl Driver {
         else {
             return Err(EGL_BAD_PARAMETER);
         };
-        let max = kgpu_stream::limits::MAX_TEXTURE_SIZE as EGLAttrib;
-        if !(1..=max).contains(&width) || !(1..=max).contains(&height) {
-            return Err(EGL_BAD_PARAMETER);
-        }
         let modifier = match (lo, hi) {
             (None, None) => DRM_FORMAT_MOD_LINEAR,
             (lo, hi) => u64::from(lo.unwrap_or(0)) | u64::from(hi.unwrap_or(0)) << 32,
         };
+        self.import_dmabuf(dev, dpy, fd, Plane { width, height, fourcc, offset, pitch, modifier })
+    }
+
+    /// `eglCreateImage(EGL_NATIVE_PIXMAP_KHR)` of a `gbm_bo`
+    /// (`EGL_KHR_image_pixmap`): only a GBM display has native pixmaps.
+    fn create_pixmap_image(
+        &mut self,
+        dev: &mut impl Device,
+        dpy: usize,
+        ctx: usize,
+        buffer: usize,
+        attribs: &[EGLAttrib],
+    ) -> Result<usize> {
+        if ctx != NO_HANDLE {
+            return Err(super::EGL_BAD_CONTEXT);
+        }
+        let gbm = dpy
+            .checked_sub(super::GBM_DISPLAY_BASE)
+            .and_then(|i| self.native_displays.get(i))
+            .is_some_and(|d| d.kind == super::NativeKind::Gbm);
+        if !gbm || buffer == 0 {
+            return Err(EGL_BAD_PARAMETER);
+        }
+        let mut pairs = attribs.split(|&a| a == EGL_NONE as EGLAttrib).next().unwrap_or(&[]).chunks(2);
+        if pairs.any(|pair| pair[0] as EGLint != EGL_IMAGE_PRESERVED_KHR) {
+            return Err(EGL_BAD_PARAMETER);
+        }
+        let bo = dev.gbm_bo_export(buffer).map_err(|_| EGL_BAD_PARAMETER)?;
+        let plane = Plane {
+            width: bo.width as EGLAttrib,
+            height: bo.height as EGLAttrib,
+            fourcc: bo.format,
+            offset: bo.offset as EGLAttrib,
+            pitch: bo.stride as EGLAttrib,
+            modifier: bo.modifier,
+        };
+        let image = self.import_dmabuf(dev, dpy, bo.fd, plane);
+        dev.fd_close(bo.fd);
+        image
+    }
+
+    /// The image of dma-buf `fd`, whose one plane is `plane`. The caller
+    /// keeps `fd`.
+    fn import_dmabuf(&mut self, dev: &mut impl Device, dpy: usize, fd: i32, plane: Plane) -> Result<usize> {
+        let Plane { width, height, fourcc, offset, pitch, modifier } = plane;
+        let max = kgpu_stream::limits::MAX_TEXTURE_SIZE as EGLAttrib;
+        if !(1..=max).contains(&width) || !(1..=max).contains(&height) {
+            return Err(EGL_BAD_PARAMETER);
+        }
         let rgb_only = match wasm_posix_shared::kgpu::kgpu_bo_rgb_only(fourcc) {
             Some(rgb) if DMABUF_FORMATS.contains(&fourcc) => rgb,
             _ => return Err(EGL_BAD_MATCH),

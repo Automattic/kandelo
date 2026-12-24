@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Build libxkbfile 1.2.0 for Kandelo through the package resolver.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+source "$REPO_ROOT/scripts/upstream-package.sh"
+
+kandelo_upstream_begin
+kandelo_upstream_meson
+kandelo_upstream_ninja
+kandelo_upstream_install_library

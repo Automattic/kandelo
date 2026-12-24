@@ -1,0 +1,29 @@
+# The X display manager control protocol. libxcb and the X server use its
+# XDM-AUTHORIZATION-1 key wrapping.
+
+kind = "library"
+
+name = "libxdmcp"
+version = "1.1.5"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+  "xorgproto@2026.1",
+]
+
+[source]
+url = "https://www.x.org/releases/individual/lib/libXdmcp-1.1.5.tar.xz"
+sha256 = "d8a5222828c3adab70adf69a5583f1d32eb5ece04304f7f8392b6a353aa2228c"
+provider = "archive"
+
+[license]
+spdx = "MIT"
+url = "https://gitlab.freedesktop.org/xorg/lib/libxdmcp/-/blob/libXdmcp-1.1.5/COPYING"
+
+[build]
+script_path = "packages/registry/libxdmcp/build-libxdmcp.sh"
+
+[outputs]
+libs = ["lib/libXdmcp.a"]
+headers = ["include/X11/Xdmcp.h"]
+pkgconfig = ["lib/pkgconfig/xdmcp.pc"]

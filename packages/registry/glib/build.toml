@@ -1,7 +1,7 @@
 script_path = "packages/registry/glib/build-glib.sh"
 repo_url    = "https://github.com/Automattic/kandelo.git"
 commit      = "7709111db"
-revision    = 10
+revision    = 12
 
 # The hand-curated config.h + glibconfig.h are part of the cache key:
 # editing them (e.g. flipping a HAVE_* to track a sysroot change) must
@@ -15,12 +15,7 @@ inputs = [
   "packages/registry/glib/src/glibconfig.h",
   "packages/registry/glib/src/gportalstubs.c",
   "packages/registry/glib/src/giomodule-no-dbus-builtins.patch",
-  "packages/registry/glib/src/wasm-callback-signatures.patch",
   "packages/registry/glib/src/wasm-credentials.patch",
-  "packages/registry/glib/src/wasm-interface-init-contract.patch",
-  "packages/registry/glib/src/wasm-closure-dispatch-contract.patch",
-  "packages/registry/glib/src/wasm-closure-notifier-contract.patch",
-  "packages/registry/glib/src/wasm-class-handler-contract.patch",
-  "packages/registry/glib/src/wasm-child-watch-contract.patch",
+  "packages/registry/glib/src/closure-int64-return.patch",
   "packages/registry/glib/src/gtype-unused-parent-class.patch",
 ]

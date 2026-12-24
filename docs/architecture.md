@@ -6952,7 +6952,7 @@ nodes report char devices 226:0 and 226:128 and are described by sysfs.
 A memory-group process maps a CPU BO's PRIME fd at offset zero. A kgpu
 BO has no CPU bytes, and an ordinary process maps no BO (`EOPNOTSUPP`). PRIME fstat reports the BO size and anonymous-inode mode.
 
-The connector's first mode is flagged PREFERRED so KMSDRM's mode-selection loop picks it up. The kernel derives it (`preferred_mode_size` in `crates/runtime-core/src/dri/modes.rs`) from the display the embedder reports through the `kernel_kms_report_display` export (`setKmsDisplaySize`, fed by the pane's ResizeObserver): device pixels, or a reference grid with the image's maximum. The mode follows the reported dimensions, even-aligned and scaled uniformly into [640, 3840] × [480, 2160] (or the image's maximum) so it keeps the pane's aspect; an aspect the range cannot hold is clamped per axis without scaling, and the maximum always wins. So a mode-picking client (wlcompositor, SDL2 KMSDRM) fills the pane with no letterbox; without a reported size (Node hosts, headless) it stays the historical 1920×1080@60. The preferred mode is sampled per GETCONNECTOR call and clients generally cache it at startup; resizing the pane afterwards changes presentation rather than switching the guest mode. The kernel also advertises 17 standard 60 Hz modes from 640×480 through 3840×2160, deduplicating the preferred size. Only the derived first mode is preferred. Both hosts expose this same catalog through the existing DRM ioctl. A count query reports the full list length; an undersized modes buffer is left untouched so libdrm can retry. The guest can switch modes using ordinary SDL or libdrm APIs, and the browser fits the selected scanout with letterboxing. The connector-id parameter is plumbed through but v1 advertises a single connector. `libc/glue/libgbm_stub.c` implements a 2-BO scanout ring (lock_front_buffer / release_buffer / has_free_buffers / destroy) on top of the dumb-buffer surface so KMSDRM's swap chain has somewhere to hand off frames. The SDK's `libEGL.a` / `libGLESv2.a` are the Rust driver, which submits GLES work to the kgpu GPU worker ([Kernel GPU execution](#kernel-gpu-execution-kgpu)).
+The connector's first mode is flagged PREFERRED so KMSDRM's mode-selection loop picks it up. The kernel derives it (`preferred_mode_size` in `crates/runtime-core/src/dri/modes.rs`) from the display the embedder reports through the `kernel_kms_report_display` export (`setKmsDisplaySize`, fed by the pane's ResizeObserver): device pixels, or a reference grid with the image's maximum. The mode follows the reported dimensions, even-aligned and scaled uniformly into [640, 3840] × [480, 2160] (or the image's maximum) so it keeps the pane's aspect; an aspect the range cannot hold is clamped per axis without scaling, and the maximum always wins. So a mode-picking client (wlcompositor, SDL2 KMSDRM) fills the pane with no letterbox; without a reported size (Node hosts, headless) it stays the historical 1920×1080@60. The preferred mode is sampled per GETCONNECTOR call and clients generally cache it at startup; resizing the pane afterwards changes presentation rather than switching the guest mode. The kernel also advertises 17 standard 60 Hz modes from 640×480 through 3840×2160, deduplicating the preferred size. Only the derived first mode is preferred. Both hosts expose this same catalog through the existing DRM ioctl. A count query reports the full list length; an undersized modes buffer is left untouched so libdrm can retry. The guest can switch modes using ordinary SDL or libdrm APIs, and the browser fits the selected scanout with letterboxing. The connector-id parameter is plumbed through but v1 advertises a single connector. `libc/glue/libgbm_stub.c` implements a 2-BO scanout ring (lock_front_buffer / release_buffer / has_free_buffers / destroy) so KMSDRM's swap chain has somewhere to hand off frames. The SDK's `libEGL.a` / `libGLESv2.a` are the Rust driver, which submits GLES work to the kgpu GPU worker ([Kernel GPU execution](#kernel-gpu-execution-kgpu)).
 
 
 The EGL and GLES libraries are the Rust driver. Its dma-buf EGLImages,
@@ -7780,6 +7780,8 @@ the bytes through a 64 KiB shared byte ring
 (`host/src/device-worker/ring.ts`). It feeds 32-byte completion records back
 through a second ring to `kernel_kgpu_complete`. Payload-free
 `MessagePort` messages are the doorbells in both directions.
+An end rings only when records are waiting for a consumer that has gone
+idle, so an idle GPU costs no messages.
 
 Neither worker blocks on the other, and the GPU worker never calls
 `Atomics.wait`. A full ring leaves the bytes in the kernel outbox. A submit
@@ -8366,7 +8368,7 @@ driver meets each in Rust, with no stream op and no version change:
   BGRA renderbuffers are color-renderable, as revision 1.3 makes them on
   ES 2.0. WebGL 2 has no BGRA, so each is RGBA8 in the executor, and an
   upload's texels are swizzled in the driver's staging copy. The model
-  keeps the BGRA format for its own rules; reads and copies see RGBA8.
+  keeps the BGRA format for its own rules; copies see RGBA8.
 - `GL_UNPACK_ROW_LENGTH_EXT`, `GL_UNPACK_SKIP_ROWS_EXT` and
   `GL_UNPACK_SKIP_PIXELS_EXT` are model state applied in the same staging
   copy, so the stream still carries tight rows.
@@ -8374,7 +8376,10 @@ driver meets each in Rust, with no stream op and no version change:
   `UNSIGNED_SHORT_4_4_4_4_REV_EXT` and `UNSIGNED_SHORT_1_5_5_5_REV_EXT`
   from any fixed-point color buffer, converted from the RGBA8 readback.
   As in Mesa, these pairs are accepted whatever
-  `GL_IMPLEMENTATION_COLOR_READ_*` answers (still RGBA bytes).
+  `GL_IMPLEMENTATION_COLOR_READ_*` answers, which is BGRA bytes for a BGRA
+  image and RGBA for the others. glamor (the X server's renderer) needs
+  that answer: it uses a pixel format only if the driver's own read pair
+  returns it unchanged.
 - `GL_OES_EGL_image_external`: the `GL_TEXTURE_EXTERNAL_OES` target and
   GLSL's `samplerExternalOES`. WebGL 2 has no external textures, and
   every image the driver makes is one RGBA plane, so an external texture
@@ -8919,7 +8924,10 @@ into and samples.
   offset 0, LINEAR or no modifier, and `ARGB8888`, `ABGR8888`, `XRGB8888`
   or `XBGR8888` (checked with `WPK_CHECK_BO_FORMAT`); a dma-buf of a
   CPU-tier BO (one `MODE_MAP_DUMB` accepts) is `EGL_BAD_MATCH` with one
-  diagnostic (G10). `EGL_GL_TEXTURE_2D`, the six cube faces and
+  diagnostic (G10). On a GBM display `EGL_NATIVE_PIXMAP_KHR` takes a
+  `gbm_bo` (`EGL_KHR_image_pixmap`), as Mesa does, and makes the image of
+  the dma-buf libgbm exports for it; glamor wraps the X server's screen
+  this way. `EGL_GL_TEXTURE_2D`, the six cube faces and
   `EGL_GL_RENDERBUFFER` (EGL 1.5 core; `EGL_KHR_gl_texture_2D_image`,
   `_cubemap_image` and `_renderbuffer_image` listed) take a GL context of
   the display and `EGL_GL_TEXTURE_LEVEL`, with EGL 1.5 §3.9.1's errors
@@ -11308,8 +11316,11 @@ process resources and existing signal state. Legacy delivery calls and the
 host-free default signal consumer fail closed if they bypass that ordering.
 
 PTY input follows the same completion path as other signal ingress on both
-Node and browser hosts. After the line discipline queues an ISIG signal to
-the foreground process group, the host drains kernel wakeup events and
+Node and browser hosts, whether the host or a guest terminal emulator writes
+to the master. The line discipline queues an ISIG signal
+(`PtyPair::master_write`), and the kernel raises it for the foreground
+process group at the end of its outermost scope, when no process is
+borrowed. The host then drains kernel wakeup events and
 retires signal-killed workers before notifying terminal observers. This also
 collects interrupted kernel-owned sleeps immediately; a nanosleep parked on
 the channel has no host retry callback that keyboard input could otherwise

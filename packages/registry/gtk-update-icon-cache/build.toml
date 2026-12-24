@@ -1,0 +1,11 @@
+script_path = "packages/registry/gtk-update-icon-cache/build-gtk-update-icon-cache.sh"
+repo_url = "https://github.com/Automattic/kandelo.git"
+commit = "UNPUBLISHED"
+revision = 1
+
+inputs = [
+  "packages/registry/gtk-update-icon-cache/build-gtk-update-icon-cache.sh",
+  "scripts/upstream-package.sh",
+  "scripts/package-build-roots.sh",
+  "scripts/install-local-binary.sh",
+]

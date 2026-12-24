@@ -1,0 +1,29 @@
+# The X transport layer. A set of C files that libX11, libICE and the X
+# server each compile into themselves; there is no library to link.
+
+kind = "library"
+
+name = "xtrans"
+version = "1.6.0"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+  "xorgproto@2026.1",
+]
+
+[source]
+url = "https://www.x.org/releases/individual/lib/xtrans-1.6.0.tar.xz"
+sha256 = "faafea166bf2451a173d9d593352940ec6404145c5d1da5c213423ce4d359e92"
+provider = "archive"
+
+[license]
+spdx = "MIT"
+url = "https://gitlab.freedesktop.org/xorg/lib/xtrans/-/blob/xtrans-1.6.0/COPYING"
+
+[build]
+script_path = "packages/registry/xtrans/build-xtrans.sh"
+
+[outputs]
+libs = []
+headers = ["include/X11/Xtrans/Xtrans.h"]
+pkgconfig = ["share/pkgconfig/xtrans.pc"]

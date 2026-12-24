@@ -1,0 +1,11 @@
+script_path = "packages/registry/libxcvt/build-libxcvt.sh"
+repo_url = "https://github.com/Automattic/kandelo.git"
+commit = "UNPUBLISHED"
+revision = 1
+
+inputs = [
+  "packages/registry/libxcvt/build-libxcvt.sh",
+  "packages/registry/libxcvt/patches",
+  "scripts/upstream-package.sh",
+  "scripts/package-build-roots.sh",
+]

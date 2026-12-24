@@ -1,0 +1,32 @@
+# Purpose: Show the panel's tooltips next to the panel.
+# Reason: The panel passes its place on the screen to GTK as the allocation
+#   of its window. GTK takes a toplevel's allocation to start at 0,0, and
+#   subtracts it when it turns a widget's position into a position in the
+#   window. For a panel at the bottom of the screen that moves the tooltips
+#   up by the height of the screen.
+# Justification: A bug of lxpanel's own on every system; the window is moved
+#   separately, with gtk_window_move().
+# Exit condition: Drop when upstream passes an allocation that starts at 0,0.
+# @suggest-upstream
+--- a/src/panel.c
++++ b/src/panel.c
+@@ -352,6 +352,7 @@
+     LXPanel *panel = LXPANEL(widget);
+     Panel *p = panel->priv;
+     GdkRectangle rect;
++    GtkAllocation alloc;
+     gint x, y;
+ 
+     /* some WM like mwm are too generous giving us space more than requested
+@@ -362,7 +363,10 @@
+     rect.height = MAX(8, MIN(p->ch, a->height));
+     _calculate_position(panel, &rect);
+ 
+-    GTK_WIDGET_CLASS(lxpanel_parent_class)->size_allocate(widget, &rect);
++    /* rect is a place on the screen, a toplevel's allocation starts at 0,0 */
++    alloc = rect;
++    alloc.x = alloc.y = 0;
++    GTK_WIDGET_CLASS(lxpanel_parent_class)->size_allocate(widget, &alloc);
+ 
+     if (p->widthtype == WIDTH_REQUEST)
+         p->width = (p->orientation == GTK_ORIENTATION_HORIZONTAL) ? rect.width : rect.height;

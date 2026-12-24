@@ -1,0 +1,29 @@
+# @suggest-upstream
+# Purpose: let a server built without libpciaccess and without the platform
+# bus (-Dpciaccess=false -Dudev_kms=false) start on a display device it opens
+# by path.
+#
+# Reason: xf86PostProbe refuses a driver that claimed the "fb slot" when a
+# driver for another bus also claimed a device, because the two could be the
+# same card. Without libpciaccess the PCI part of that test is the constant
+# TRUE, so the server always stops: "Cannot run in framebuffer mode. Please
+# specify busIDs for all framebuffer devices".
+#
+# Justification: upstream portability. With no bus code there is no other
+# claim to conflict with, so the constant should be FALSE. The modesetting
+# driver takes the fb slot when it opens /dev/dri/card0 itself, which is its
+# documented way to work without bus information.
+#
+# Exit: drop it when a release starts in this configuration, or when Kandelo
+# reports display hotplug and the recipe turns on -Dudev_kms.
+--- a/hw/xfree86/common/xf86Bus.c
++++ b/hw/xfree86/common/xf86Bus.c
+@@ -566,7 +566,7 @@ xf86PostProbe(void)
+ #ifdef XSERVER_LIBPCIACCESS
+                              pciSlotClaimed
+ #else
+-                             TRUE
++                             FALSE
+ #endif
+         ))
+         FatalError("Cannot run in framebuffer mode. Please specify busIDs "

@@ -2660,30 +2660,6 @@ const auditAllowances: AuditAllowance[] = [
     why: "This closed import-free helper has no memory and exposes only the unconditional trap used for Worker exception semantics.",
   },
   {
-    key: "packages/registry/glib/tests/interface-init/run.mjs::<module>::wasm-instance-authority::WebAssembly.instantiate(readFileSync(process.argv[2]), {})",
-    disposition: "non-kernel",
-    authorityOwner: "process-memory",
-    why: "This standalone Node source-control runner instantiates only its private interface-init fixture with an empty import object, so it receives no kernel or process Memory. check-interface-init-contract.sh links the callback, registration, invocation and source-extracted thunk translation units freestanding with --no-entry and only run_case/calls exports; it admits no unresolved imports. The instance owns only fixture-local storage and is never published to the host runtime.",
-  },
-  {
-    key: "packages/registry/glib/tests/class-handler/run.mjs::<module>::wasm-instance-authority::new WebAssembly.Instance(module,{})",
-    disposition: "non-kernel",
-    authorityOwner: "process-memory",
-    why: "This standalone source-isolated callback control accepts only private import-free fixture modules, explicitly checks WebAssembly.Module.imports is empty, and instantiates each with an empty import object. The separate-TU freestanding build exports only run_case and provides no host, kernel or process Memory. Every instance and its fixture-local storage stay inside this Node control; normal real-library guest execution is tested separately.",
-  },
-  {
-    key: "packages/registry/gtk3/tests/run-application-default-vfuncs.mjs::<module>::wasm-instance-authority::WebAssembly.instantiate(bytes, {})",
-    disposition: "non-kernel",
-    authorityOwner: "process-memory",
-    why: "This standalone Node source-control runner instantiates the before/after GtkApplicationImpl default-vfunc fixture with an empty import object, so it receives no kernel or process Memory. check-application-default-vfuncs.sh extracts the pinned class/default definitions and links them with a separate sentinel-checking caller freestanding, with --no-entry and only run_case exported; it admits no unresolved imports. Each instance owns only private fixture storage and remains local to this runner.",
-  },
-  {
-    key: "packages/registry/gtk3/tests/run-a11y-signal-contracts.mjs::<module>::wasm-instance-authority::WebAssembly.instantiate(bytes, {})",
-    disposition: "non-kernel",
-    authorityOwner: "process-memory",
-    why: "This standalone Node source-control runner instantiates the before/after GTK accessibility handler fixture with an empty import object, so it receives no kernel or process Memory. check-a11y-signal-contracts.sh links the extracted handler-definition recorders with a separate marshaller-type caller freestanding, with --no-entry and only run_case/recorded_arg exported; it admits no unresolved imports. Each instance owns only private fixture storage and remains local to this runner.",
-  },
-  {
     key: 'host/src/kernel.ts::WasmPosixKernel.#createKernelMemory::wasm-memory-authority::new IntrinsicWasmMemory({ initial: intrinsicBigInt(initialPages), maximum: intrinsicBigInt(maximumPages), shared: true, address: "i64", } as unknown as WebAssembly.MemoryDescriptor)',
     disposition: "kernel-control",
     authorityOwner: "kernel",

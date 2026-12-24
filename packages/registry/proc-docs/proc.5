@@ -1,4 +1,4 @@
-.TH PROC 5 "November 30, 2026" "Kandelo" "File Formats Manual"
+.TH PROC 5 "December 23, 2026" "Kandelo" "File Formats Manual"
 .SH NAME
 proc \- process information files
 .SH DESCRIPTION
@@ -13,7 +13,11 @@ Opening a process that is not visible fails.
 The text of a file is fixed at open.
 Open it again for a newer snapshot.
 .PP
-This page describes the files a person reads to learn what a process is
+A process's entries belong to the user and group it runs as.
+Entries that describe the whole machine belong to root.
+.PP
+This page describes the files a person reads to learn what a process is,
+how much processor time it used
 and how much of its address space is resident.
 It is not a copy of the Linux
 .I proc
@@ -23,10 +27,22 @@ Fields this kernel does not measure are the constant
 rather than an invented number.
 .SH FILES
 .TP
+.I /proc/stat
+The processor time of the whole machine.
+See
+.B /proc/stat
+below.
+.TP
 .I /proc/<pid>/stat
 One line of space-separated fields.
 See
 .B /proc/<pid>/stat
+below.
+.TP
+.I /proc/<pid>/statm
+The size of the process in pages.
+See
+.B /proc/<pid>/statm
 below.
 .TP
 .I /proc/<pid>/status
@@ -34,8 +50,24 @@ Labeled lines, including the resident-memory measurement.
 See
 .B /proc/<pid>/status
 below.
+.SH /proc/stat
+Processor times are in ticks of 1/100 second.
+.TP
+.B cpu
+User, nice, system and idle time, then six fields that are the constant
+.BR 0 .
+The user and system times add up every process since the machine started,
+including those that have ended.
+Idle is the rest of the time the machine's processors had.
+Time used at a raised nice value counts as user time.
+.TP
+.B btime
+When the machine started, in seconds since the Epoch.
+.PP
+There are no lines for single processors, because the kernel does not
+decide which processor runs a thread.
 .SH /proc/<pid>/stat
-The line has 49 fields.
+The line has 52 fields.
 Field 2, the command name, is wrapped in parentheses.
 The command name is the process name set with
 .BR prctl ,
@@ -70,6 +102,13 @@ Process group id.
 .B 6 session
 Session id.
 .TP
+.B 14 utime , 15 stime
+Time the process spent in its own code and in the kernel, in ticks of
+1/100 second.
+.TP
+.B 16 cutime , 17 cstime
+The same for its ended children that it has waited for.
+.TP
 .B 18 priority
 Twenty plus the stored nice value.
 There is no host CPU scheduler behind this number.
@@ -83,24 +122,36 @@ The default is
 .BR 0 ,
 which makes field 18
 .BR 20 .
+.TP
+.B 20 num_threads
+The number of threads.
 .PP
-Fields 7 through 17 and fields 20 through 49 are the constant
+Fields 7 through 13 and fields 21 through 52 are the constant
 .BR 0 .
 That includes
-.B num_threads
-(field 20),
 .B starttime
 (field 22),
 .B vsize
 (field 23), and
 .B rss
 (field 24).
-Those zeros are not measurements of time, threads, or memory.
+Those zeros are not measurements of time or memory.
 The fixed record cannot say that a quantity is unavailable.
-Resident memory is
-.B VmRSS
-in
+The sizes are in
+.I /proc/<pid>/statm
+and
 .IR /proc/<pid>/status .
+.SH /proc/<pid>/statm
+Seven numbers.
+The first is the size of the process and the second is its resident size,
+both in pages of 65536 bytes.
+They are the same measurement as
+.B VmSize
+and
+.B VmRSS
+below.
+The other five are the constant
+.BR 0 .
 .SH /proc/<pid>/status
 Each line is a label, a tab, and a value.
 .TP
@@ -168,18 +219,15 @@ still names a frame, so it stays resident.
 Discarding advice does not remove an entry.
 Unmap removes the entry and does not shrink the extent.
 .PP
-A live process whose memory is ordinary Wasm linear memory has no such
-page table, so it has no resident guest frames.
+A process outside a memory group has ordinary Wasm linear memory and no
+such page table.
 Its
+.B VmSize
+is the memory below its program break plus its mappings.
+The engine does not say which of those pages are in use, so its
 .B VmRSS
 line is
 .BR "0 kB" .
-That zero is not the linear reservation.
-Its
-.B VmSize
-line is
-.BR "0 kB" ,
-and that zero is not an extent.
 An exited process whose grouped image is already gone reports both as
 .BR "0 kB" .
 While the image still exists, the report is that table.

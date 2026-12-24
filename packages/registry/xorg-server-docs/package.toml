@@ -1,0 +1,27 @@
+kind = "program"
+name = "xorg-server-docs"
+version = "26.1.0"
+kernel_abi = 56
+depends_on = []
+
+# Upstream manual pages for the `xorg-server` package (Xorg, Xserver, xorg.conf, xorg.conf.d, modesetting).
+# The source, SHA-256 and version are the `xorg-server` package's own, so the
+# pages describe the release that built the installed program;
+# tests/package-system/package-docs-source-parity.test.ts keeps them equal.
+[source]
+url = "https://www.x.org/releases/individual/xserver/xorg-server-26.1.0.tar.xz"
+sha256 = "c6733ccc95bef576112c8df23ad76284352e339fefbdf60758376522db835f1c"
+provider = "archive"
+
+[license]
+spdx = "MIT"
+url = "https://gitlab.freedesktop.org/xorg/xserver/-/blob/xorg-server-26.1.0/COPYING"
+
+[build]
+toolchain = "none"
+script_path = "packages/registry/xorg-server-docs/build-xorg-server-docs.sh"
+
+[[outputs]]
+name = "xorg-server-docs"
+wasm = "xorg-server-docs.zip"
+fork_instrumentation = "disabled"

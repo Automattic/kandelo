@@ -590,6 +590,8 @@ such check: there a call that passes an unused extra argument usually
 works, so ports carry mismatches that only Kandelo exposes. The SDK makes
 one of these mismatches work: an extra argument at a call through a pointer
 without a prototype ([`unprototyped-call`](sdk-workarounds.md#unprototyped-call)).
+`--kandelo-callback-casts` extends that to pointers with a prototype, for
+libraries such as GLib ([`callback-casts`](sdk-workarounds.md#callback-casts)).
 
 The SDK's compiler plugin (see below) warns where a function-pointer cast
 makes such a call possible. The warning is in Clang's

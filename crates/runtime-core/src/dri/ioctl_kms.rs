@@ -233,17 +233,19 @@ pub(crate) fn handle_dri_card_ioctl_target(
                 }
                 kms.master_identity = Some(ofd_id);
             }
-            let changed = crate::dri::master::try_set_master(pid, ofd_id)?;
+            if crate::dri::master::try_set_master(pid, ofd_id)? {
+                let grant = crate::dri::master::current().expect("admitted DRM master grant");
+                if let Err(error) = host.kms_set_master(pid, grant.ofd_id.0, grant.lease_id) {
+                    crate::dri::master::drop_master(ofd_id);
+                    return Err(error);
+                }
+            }
             if let Ok(mut kms) = kms_state_mut(proc, ofd_idx) {
                 kms.holds_master = true;
                 kms.was_master = true;
                 // drm_new_set_master: a file that did not create its master
                 // object gets a fresh one, whose magic map is empty.
                 kms.master_object = Some(ofd_id);
-            }
-            if changed {
-                let grant = crate::dri::master::current().expect("admitted DRM master grant");
-                host.kms_set_master(pid, grant.ofd_id.0, grant.lease_id);
             }
             Ok(())
         }

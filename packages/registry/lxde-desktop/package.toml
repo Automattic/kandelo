@@ -1,0 +1,44 @@
+# The parts of an LXDE system that a distribution adds: `startx` starting the
+# desktop, font rules, and the databases generated from the installed
+# packages (MIME types, the programs that open them, GTK's settings).
+
+kind = "program"
+
+name = "lxde-desktop"
+version = "0.1.0"
+kernel_abi = 56
+arches = ["wasm32"]
+# Every package whose data the databases describe.
+depends_on = [
+  "gpicview@0.3.1",
+  "gtk3@3.24.34",
+  "l3afpad@0.8.18.1.11",
+  "libfm-tools@1.4.1",
+  "lxappearance@0.6.4",
+  "lxinput@0.3.6",
+  "lxrandr@0.3.3",
+  "lxsession@0.5.7",
+  "lxtask@0.1.12",
+  "lxterminal@0.4.1",
+  "pcmanfm@1.4.0",
+  "shared-mime-info@2.4",
+]
+
+[source]
+provider = "repository"
+url = "https://github.com/Automattic/kandelo"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+
+[license]
+spdx = "GPL-2.0-or-later"
+url = "https://github.com/Automattic/kandelo/blob/main/COPYING"
+
+[build]
+script_path = "packages/registry/lxde-desktop/build-lxde-desktop.sh"
+toolchain = "none"
+
+# An image installs it at /.
+[[outputs]]
+name = "lxde-desktop"
+wasm = "lxde-desktop.zip"
+fork_instrumentation = "disabled"

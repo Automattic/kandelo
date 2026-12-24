@@ -1,0 +1,31 @@
+# Lists and sets display modes. LXRandR runs it.
+
+kind = "program"
+
+name = "xrandr"
+version = "1.5.4"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+  "xorgproto@2026.1",
+  "libx11@1.8.14",
+  "libxrandr@1.5.5",
+  "libxrender@0.9.13",
+]
+
+[source]
+url = "https://www.x.org/releases/individual/app/xrandr-1.5.4.tar.xz"
+sha256 = "2cafccb2aaf2491a4068676117a0d4f90ab307724b96fffc54cd1da953779400"
+provider = "archive"
+
+[license]
+spdx = "MIT"
+url = "https://gitlab.freedesktop.org/xorg/app/xrandr/-/blob/xrandr-1.5.4/COPYING"
+
+[build]
+script_path = "packages/registry/xrandr/build-xrandr.sh"
+
+[[outputs]]
+name = "xrandr"
+wasm = "xrandr.wasm"
+fork_instrumentation = "auto"

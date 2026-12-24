@@ -1,0 +1,13 @@
+script_path = "packages/registry/lxpanel/build-lxpanel.sh"
+repo_url = "https://github.com/Automattic/kandelo.git"
+commit = "UNPUBLISHED"
+revision = 1
+
+inputs = [
+  "packages/registry/lxpanel/build-lxpanel.sh",
+  "packages/registry/lxpanel/patches",
+  "scripts/upstream-package.sh",
+  "scripts/package-build-roots.sh",
+  "scripts/upstream-program.sh",
+  "scripts/install-local-binary.sh",
+]
