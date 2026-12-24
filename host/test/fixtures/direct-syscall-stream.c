@@ -222,6 +222,7 @@ struct sleeper {
     int fd, ready[2], how;
     ssize_t n;
     int error;
+    double took;
     char buf[8];
 };
 
@@ -312,19 +313,108 @@ static void killed_while_asleep(void)
     CHECK(close(fds[0]) == 0 && close(fds[1]) == 0);
 }
 
+static void limit(int fd, int option, long ms)
+{
+    struct timeval time = { ms / 1000, ms % 1000 * 1000 };
+    CHECK(setsockopt(fd, SOL_SOCKET, option, &time, sizeof time) == 0);
+}
+
+static void *wait_out(void *arg)
+{
+    struct sleeper *s = arg;
+    double start = now_ms();
+    sleep_in_get(s);
+    s->took = now_ms() - start;
+    return NULL;
+}
+
+/* SO_RCVTIMEO and SO_SNDTIMEO. */
 static void timeout(void)
 {
-    int fds[2];
+    static char block[1 << 16];
+    struct sleeper s;
+    int fds[2], status;
     char c;
-    struct timeval limit = { 0, 100 * 1000 };
     pair(fds);
-    CHECK(setsockopt(fds[0], SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit) == 0);
+    limit(fds[0], SO_RCVTIMEO, 100);
     double start = now_ms();
     CHECK(recv(fds[0], &c, 1, 0) == -1 && errno == EAGAIN);
-    CHECK(now_ms() - start >= 95);
+    CHECK(now_ms() - start >= 99);
     CHECK(send(fds[1], "t", 1, 0) == 1);
     CHECK(recv(fds[0], &c, 1, 0) == 1 && c == 't');
+
+    /* A full socket, for each form of send. */
+    limit(fds[0], SO_SNDTIMEO, 60);
+    for (int how = 0; how < 5; how++) {
+        while (send(fds[0], block, sizeof block, MSG_DONTWAIT) > 0) {}
+        CHECK(errno == EAGAIN);
+        start = now_ms();
+        CHECK(put(fds[0], block, 2, how) == -1 && errno == EAGAIN);
+        CHECK(now_ms() - start >= 59);
+    }
+
+    /* Data ends the wait early, for each form of receive. */
+    limit(fds[0], SO_RCVTIMEO, 60000);
+    for (int how = 0; how < 5; how++) {
+        begin_sleep(&s, fds[0], how);
+        CHECK(put(fds[1], "data", 4, how) == 4);
+        end_sleep(&s);
+        CHECK(s.n == 4 && memcmp(s.buf, "data", 4) == 0);
+    }
+
+    /* Any signal in the machine wakes every sleeper: the wait keeps its
+     * deadline, and one ignored does not interrupt it. */
+    limit(fds[0], SO_RCVTIMEO, 400);
+    CHECK(signal(SIGURG, SIG_IGN) != SIG_ERR);
+    memset(&s, 0, sizeof s);
+    s.fd = fds[0];
+    s.how = 1;
+    CHECK(pipe(s.ready) == 0 && pthread_create(&s.thread, NULL, wait_out, &s) == 0);
+    CHECK(read(s.ready[0], &c, 1) == 1);
+    for (int i = 0; i < 10; i++) {
+        CHECK(kill(getpid(), SIGURG) == 0);
+        sleep_ms(20);
+    }
+    end_sleep(&s);
+    if (s.took < 399 || s.took >= 800) fprintf(stderr, "waited %.3f ms\n", s.took);
+    CHECK(s.n == -1 && s.error == EAGAIN && s.took >= 399 && s.took < 800);
+
+    /* A caught signal ends it even with SA_RESTART: restarted, it would wait
+     * its whole timeout again. */
+    limit(fds[0], SO_RCVTIMEO, 60000);
+    catch(SIGUSR1, SA_RESTART);
+    begin_sleep(&s, fds[0], 1);
+    CHECK(pthread_kill(s.thread, SIGUSR1) == 0);
+    end_sleep(&s);
+    CHECK(s.n == -1 && s.error == EINTR && handled == 1);
+
+    /* A process stopped past the timeout reports it once continued. */
+    limit(fds[0], SO_RCVTIMEO, 400);
+    pid_t pid = fork();
+    CHECK(pid >= 0);
+    if (pid == 0) {
+        start = now_ms();
+        ssize_t n = recv(fds[0], &c, 1, 0);
+        int error = errno;
+        double took = now_ms() - start;
+        _exit(n == -1 && error == EAGAIN && took >= 599 && took < 950 ? 0 : 3);
+    }
+    sleep_ms(100);
+    CHECK(kill(pid, SIGSTOP) == 0);
+    CHECK(waitpid(pid, &status, WUNTRACED) == pid && WIFSTOPPED(status));
+    sleep_ms(550);
+    CHECK(kill(pid, SIGCONT) == 0);
+    reap(pid);
     CHECK(close(fds[0]) == 0 && close(fds[1]) == 0);
+
+    /* A listener's receive timeout bounds accept. */
+    struct sockaddr_in name = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    int listener = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(listener >= 0 && bind(listener, (struct sockaddr *)&name, sizeof name) == 0 && listen(listener, 1) == 0);
+    limit(listener, SO_RCVTIMEO, 100);
+    start = now_ms();
+    CHECK(accept(listener, NULL, NULL) == -1 && errno == EAGAIN);
+    CHECK(now_ms() - start >= 99 && close(listener) == 0);
 }
 
 static void cancel(void)
