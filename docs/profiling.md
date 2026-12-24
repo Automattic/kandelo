@@ -364,18 +364,27 @@ capacity tests.
 | `poll_ready_us_per_op`, `epoll_ready_us_per_op` | microseconds/operation | A timed wait whose descriptor is already ready |
 | `poll_timeout_us_per_op`, `select_timeout_us_per_op` | microseconds/operation | A 1 ms timed wait that runs to expiry, the millisecond included |
 | `nanosleep_100us_us`, `nanosleep_1ms_us` | microseconds | How long a `nanosleep()` of 100 µs or 1 ms takes, the requested time included |
-| `lock_many_files_acquire_us_per_op` | microseconds/operation | Acquire separated write locks across 64 files with one to three records each |
-| `lock_many_files_conflict_us_per_op` | microseconds/operation | Find each many-file lock from an independently opened OFD |
-| `lock_many_files_replace_us_per_op` | microseconds/operation | Replace each many-file write lock with a read lock under the same OFD owner |
-| `lock_many_files_unlock_us_per_op` | microseconds/operation | Unlock each many-file record |
-| `lock_dense_file_acquire_us_per_op` | microseconds/operation | Acquire 256 separated write ranges on one file |
-| `lock_dense_file_conflict_us_per_op` | microseconds/operation | Find each dense-file lock from an independently opened OFD |
-| `lock_dense_file_replace_us_per_op` | microseconds/operation | Replace each dense-file write range with a read range under the same OFD owner |
-| `lock_dense_file_unlock_us_per_op` | microseconds/operation | Unlock each dense-file range |
+| `lock_first_use_us` | microseconds | A process's first lock calls: one write lock, one conflict query, one replacement and one unlock together |
+| `lock_many_files_acquire_warm_us_per_op` | microseconds/operation | Acquire separated write locks across 64 files with one to three records each |
+| `lock_many_files_conflict_warm_us_per_op` | microseconds/operation | Find each many-file lock from an independently opened OFD |
+| `lock_many_files_replace_warm_us_per_op` | microseconds/operation | Replace each many-file write lock with a read lock under the same OFD owner |
+| `lock_many_files_unlock_warm_us_per_op` | microseconds/operation | Unlock each many-file record |
+| `lock_dense_file_acquire_warm_us_per_op` | microseconds/operation | Acquire 256 separated write ranges on one file |
+| `lock_dense_file_conflict_warm_us_per_op` | microseconds/operation | Find each dense-file lock from an independently opened OFD |
+| `lock_dense_file_replace_warm_us_per_op` | microseconds/operation | Replace each dense-file write range with a read range under the same OFD owner |
+| `lock_dense_file_unlock_warm_us_per_op` | microseconds/operation | Unlock each dense-file range |
 
-On the Node host, all but the timed-wait metrics measure warm-up, not
-steady-state cost. Each program gets a fresh kernel worker and times 127 to
-1000 operations, often under 50 ms, which has two consequences:
+The `_warm_` lock metrics exclude first use. Lock calls run in the process
+Worker ([in-thread kernel](in-thread-kernel.md#first-use)), whose engine
+compiles each kernel function on its first call. Each case therefore runs 16
+times untimed, then its times are averaged over 16 more. The first calls are
+reported alone, as `lock_first_use_us`. Results from before this split call
+the metrics `lock_many_files_acquire_us_per_op` and so on; those include first
+use and cannot be compared with the warmed ones.
+
+On the Node host, all but the timed-wait and warmed lock metrics measure
+warm-up, not steady-state cost. Each program gets a fresh kernel worker and
+times 1000 operations or fewer, often under 50 ms, which has two consequences:
 
 - The kernel worker's JavaScript is still being compiled while it is timed.
   On one binary the 1000-call `getpid()` window ranged from about 300,000 to
@@ -383,11 +392,11 @@ steady-state cost. Each program gets a fresh kernel worker and times 127 to
   threads got CPU, against about 200,000 once warm. Background load moves
   this suite far more than the long-running ones, and `--rounds` does not
   remove that: it takes a median inside one parent process.
-- A single garbage collection can outweigh a phase. The kernel worker's
-  collection during the lock workload takes about 7 ms, and the 127-operation
-  `lock_many_files_conflict` phase about 5 to 10 ms. A small change in
-  startup allocation moves that collection into or out of the phase and
-  changes that metric two to three times. The move from Node.js 24.17 to
+- A single garbage collection can outweigh a phase. When lock calls still
+  went to the kernel worker, its collection during the lock workload took
+  about 7 ms and a 127-operation phase about 5 to 10 ms, so a small change
+  in startup allocation moved that collection into or out of the phase and
+  changed its metric two to three times. The move from Node.js 24.17 to
   24.18 did this with no measurable change in the cost of a syscall.
 
 Before attributing a difference in this suite to a runtime, toolchain or

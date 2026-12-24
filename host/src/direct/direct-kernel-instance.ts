@@ -497,11 +497,10 @@ function instantiateAndAttach(
   unsupportedImports: Map<string, number>,
 ): Record<string, unknown> {
   const { kernelId, module, memory, imports, growGate, pid, tid, owner } = attachment;
-  // `module` is the kernel Worker's compiled module, so engines can share
-  // its code, but they compile each function on its first call: the first
-  // in-thread calls of a kind pay that compile (about 2.7 us more per call
-  // over the first 128 lock calls on Node). Compiling the in-thread path's
-  // functions ahead of the first call would remove that cost.
+  // `module` is the kernel Worker's compiled module, so engines share its
+  // code: each function is compiled on its first call, mostly once per host
+  // process or page rather than per Worker. docs/in-thread-kernel.md, "First
+  // use", has the cost and why nothing compiles the path ahead of time.
   // A Node realm that serves another process prepares for it from this.
   preparation = { kernelId, module, memory, imports, growGate };
   const bound = takePrepared(kernelId) ?? instantiateKernel(preparation);
