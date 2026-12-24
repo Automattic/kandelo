@@ -119,7 +119,7 @@ echo "==> Configuring gtkmm for wasm32..."
     # build-cairomm.sh), so pass the freetype/fontconfig includes.
     CPPFLAGS="-I$FONTCONFIG_PREFIX/include -I$FREETYPE_PREFIX/include/freetype2" \
     CXXFLAGS="-O2 -fwasm-exceptions" \
-    PKG_CONFIG_PATH="$PC_PATH" \
+    PKG_CONFIG=wasm32posix-pkg-config PKG_CONFIG_PATH="$PC_PATH" \
     "$SRC_DIR/configure" \
         --host="$(wasm32posix-configure --print-host)" \
         --prefix="$INSTALL_DIR" \

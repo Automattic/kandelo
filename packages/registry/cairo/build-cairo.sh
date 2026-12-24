@@ -3,9 +3,9 @@
 # Build cairo (libcairo.a + libcairo-gobject.a) for wasm32-posix-kernel.
 #
 # cairo is meson-only since 1.18, so the port builds through upstream's
-# meson build with the SDK cross file (sdk/meson/wasm32posix.ini). Image
-# surfaces per plan §4 (PR23): freetype/fontconfig fonts and png I/O;
-# no X, no quartz/win32/dwrite. The pdf/ps/svg vector surfaces are on
+# meson build with the SDK cross file (sdk/meson/wasm32posix.ini). Image,
+# Xlib and XCB surfaces, freetype/fontconfig fonts and png I/O; no
+# quartz/win32/dwrite. The pdf/ps/svg vector surfaces are on
 # because GTK3 hard-requires cairo-pdf.h (print-to-file paths compile
 # unconditionally); meson ties them, and the script surface, to the zlib
 # feature.
@@ -86,8 +86,8 @@ PKG_CONFIG_PATH="$DEP_PKG_CONFIG_PATH" meson setup "$BUILD_DIR" "$SRC_DIR" \
     -Dpng=enabled \
     -Dzlib=enabled \
     -Dglib=enabled \
-    -Dxlib=disabled \
-    -Dxcb=disabled \
+    -Dxlib=enabled \
+    -Dxcb=enabled \
     -Dxlib-xcb=disabled \
     -Dquartz=disabled \
     -Ddwrite=disabled \

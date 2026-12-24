@@ -5,8 +5,8 @@
 #
 # pango is meson-only since 1.43, so the port builds through upstream's
 # meson build with the SDK cross file (sdk/meson/wasm32posix.ini).
-# Backends: fontconfig/freetype fonts, cairo rendering; no Xft, no
-# libthai, no introspection.
+# Backends: fontconfig/freetype fonts, cairo and Xft rendering (Openbox draws
+# with Xft); no libthai, no introspection.
 #
 # Honors the dep-resolver build-script contract (see
 # docs/package-management.md). When invoked via
@@ -58,11 +58,6 @@ if [ ! -d "$SRC_DIR" ]; then
     kandelo_package_stage_verified_source pango "$SRC_DIR" \
         "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
         "$KANDELO_PACKAGE_WORK_DIR"
-    # Route arity-changing casts (one-argument free/copy functions passed
-    # as GFunc/GCopyFunc) through correctly typed wrappers. Native ABIs
-    # tolerate the extra argument; wasm's typed call_indirect traps on it.
-    patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/src/wasm-callback-arity.patch"
-    patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/src/wasm-interface-init-contract.patch"
 fi
 
 # Fresh build dir each run — meson bakes --prefix into the build tree.
@@ -78,6 +73,10 @@ else
     rm -rf "$INSTALL_DIR"
 fi
 
+# GLib-style code casts callbacks to types with more arguments; see
+# docs/sdk-workarounds.md#callback-casts.
+CALLBACK_CASTS=--kandelo-callback-casts
+
 echo "==> Configuring pango $PANGO_VERSION for wasm32..."
 PKG_CONFIG_PATH="$DEP_PKG_CONFIG_PATH" meson setup "$BUILD_DIR" "$SRC_DIR" \
     --cross-file "$CROSS_FILE" \
@@ -85,10 +84,11 @@ PKG_CONFIG_PATH="$DEP_PKG_CONFIG_PATH" meson setup "$BUILD_DIR" "$SRC_DIR" \
     --libdir lib \
     -Dbuildtype=plain \
     -Doptimization=2 \
+    -Dc_args="$CALLBACK_CASTS" \
     -Dfontconfig=enabled \
     -Dfreetype=enabled \
     -Dcairo=enabled \
-    -Dxft=disabled \
+    -Dxft=enabled \
     -Dlibthai=disabled \
     -Dsysprof=disabled \
     -Dintrospection=disabled \
@@ -110,7 +110,7 @@ meson install -C "$BUILD_DIR" --no-rebuild
 # package (VFS outputs, ABI stamp), so the tools are not published here.
 rm -rf "$INSTALL_DIR/bin"
 
-for lib in libpango-1.0.a libpangoft2-1.0.a libpangocairo-1.0.a; do
+for lib in libpango-1.0.a libpangoft2-1.0.a libpangocairo-1.0.a libpangoxft-1.0.a; do
     if [ ! -f "$INSTALL_DIR/lib/$lib" ]; then
         echo "ERROR: Build failed — library not found at $INSTALL_DIR/lib/$lib" >&2
         exit 1

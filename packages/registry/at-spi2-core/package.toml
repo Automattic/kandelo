@@ -1,0 +1,42 @@
+# The AT-SPI client library. GTK 3's X11 backend links at-spi2-atk, which links
+# this. Only the library is built: Kandelo has no assistive technology for the
+# registry daemon to serve. 2.44 is the last release that works with the
+# separate atk and at-spi2-atk packages; 2.46 absorbed both.
+
+kind = "library"
+
+name = "at-spi2-core"
+version = "2.44.1"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = [
+  "glib@2.84.4",
+  "libdbus@1.14.10",
+]
+
+[[host_tools]]
+name = "meson"
+version_constraint = ">=1.4.0"
+install_hints = { darwin = "provided by flake.nix (pkgs.meson); enter scripts/dev-shell.sh", linux = "provided by flake.nix (pkgs.meson); enter scripts/dev-shell.sh" }
+
+[[host_tools]]
+name = "ninja"
+version_constraint = ">=1.8"
+install_hints = { darwin = "provided by flake.nix (pkgs.ninja); enter scripts/dev-shell.sh", linux = "provided by flake.nix (pkgs.ninja); enter scripts/dev-shell.sh" }
+
+[source]
+url = "https://download.gnome.org/sources/at-spi2-core/2.44/at-spi2-core-2.44.1.tar.xz"
+sha256 = "4beb23270ba6cf7caf20b597354d75194d89afb69d2efcf15f4271688ba6f746"
+provider = "archive"
+
+[license]
+spdx = "LGPL-2.1-or-later"
+url = "https://gitlab.gnome.org/GNOME/at-spi2-core/-/blob/AT_SPI2_CORE_2_44_1/COPYING"
+
+[build]
+script_path = "packages/registry/at-spi2-core/build-at-spi2-core.sh"
+
+[outputs]
+libs = ["lib/libatspi.a"]
+headers = ["include/at-spi-2.0"]
+pkgconfig = ["lib/pkgconfig/atspi-2.pc"]

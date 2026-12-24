@@ -51,10 +51,13 @@ echo "==> Generating dispatch + closure pool..."
 bash "$SCRIPT_DIR/gen-dispatch.sh" "$BUILD_DIR"
 
 echo "==> Compiling libffi..."
+# Elsewhere ffi_call() reaches a function that takes fewer arguments than the
+# call passes, and GObject signals depend on it.
+# docs/sdk-workarounds.md#callback-casts.
 for tu in ffi_core ffi_dispatch ffi_closure_pool; do
     src="$SCRIPT_DIR/src/$tu.c"
     [ -f "$src" ] || src="$BUILD_DIR/$tu.c"
-    wasm32posix-cc -c -O2 -fPIC \
+    wasm32posix-cc -c -O2 -fPIC --kandelo-callback-casts \
         -I"$SCRIPT_DIR/include" \
         -I"$SCRIPT_DIR/src" \
         "$src" -o "$BUILD_DIR/$tu.o"

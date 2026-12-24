@@ -54,13 +54,6 @@ if [ ! -d "$SRC_DIR" ]; then
     kandelo_package_stage_verified_source atk "$SRC_DIR" \
         "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
         "$KANDELO_PACKAGE_WORK_DIR"
-    # Hand-written get_type functions cast 1-argument class/iface init
-    # functions to the 2-argument GClassInitFunc / GInterfaceInitFunc.
-    # Native ABIs tolerate the extra arguments; wasm's typed
-    # call_indirect traps on them. See docs/porting-guide.md
-    # "Callback casts that change arity".
-    patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/src/wasm-callback-arity.patch"
-    patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/src/wasm-interface-init-contract.patch"
 fi
 
 rm -rf "$BUILD_DIR"
@@ -129,6 +122,9 @@ python3 "$GLIB_PREFIX/bin/glib-genmarshal" --prefix atk_marshal \
     --body "$SRC_DIR/atk/atkmarshal.list" >> "$BUILD_DIR/atkmarshal.c"
 
 CFLAGS=(
+    # GLib-style code casts callbacks to types with more arguments; see
+    # docs/sdk-workarounds.md#callback-casts.
+    --kandelo-callback-casts
     -O2 -std=gnu99
     -DHAVE_CONFIG_H
     '-DG_LOG_DOMAIN="Atk"'

@@ -19,10 +19,9 @@ SRC_DIR="$WORK_DIR/source"
 kandelo_package_stage_primary_source gobject-callback-tests "$SRC_DIR" "$WORK_DIR"
 # Compile tests from the same patched source contract as the installed library.
 # Do not rebuild GLib or alter any assertions, skip list or test selection.
-for patch_name in giomodule-no-dbus-builtins wasm-callback-signatures wasm-credentials wasm-interface-init-contract wasm-closure-dispatch-contract wasm-closure-notifier-contract wasm-class-handler-contract wasm-child-watch-contract; do
+for patch_name in giomodule-no-dbus-builtins wasm-credentials closure-int64-return; do
     patch --fuzz=0 --batch -d "$SRC_DIR" -p1 < "$REPO_ROOT/packages/registry/glib/src/$patch_name.patch"
 done
-patch --fuzz=0 --batch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/wasm-upstream-callback-contract.patch"
 TEST_DIR="$SRC_DIR/gobject/tests"
 GEN_DIR="$WORK_DIR/generated"
 mkdir -p "$GEN_DIR"
@@ -30,7 +29,9 @@ python3 "$SRC_DIR/gobject/glib-genmarshal.in" --prefix=test --valist-marshallers
     --output="$GEN_DIR/marshalers.h" --quiet --header "$TEST_DIR/marshalers.list"
 python3 "$SRC_DIR/gobject/glib-genmarshal.in" --prefix=test --valist-marshallers \
     --output="$GEN_DIR/marshalers.c" --quiet --body --include-header=marshalers.h "$TEST_DIR/marshalers.list"
-cc_flags=(-O2 -g -pthread -I"$WASM_POSIX_DEP_GLIB_DIR/include/glib-2.0" \
+# The tests generate marshallers of their own, which call callbacks the way
+# GLib does. docs/sdk-workarounds.md#callback-casts.
+cc_flags=(-O2 -g -pthread --kandelo-callback-casts -I"$WASM_POSIX_DEP_GLIB_DIR/include/glib-2.0" \
     -I"$WASM_POSIX_DEP_LIBFFI_DIR/include" -I"$TEST_DIR" -I"$GEN_DIR")
 libs=(-Wl,--start-group "$WASM_POSIX_DEP_GLIB_DIR/lib/libgobject-2.0.a" \
     "$WASM_POSIX_DEP_GLIB_DIR/lib/libgmodule-2.0.a" "$WASM_POSIX_DEP_GLIB_DIR/lib/libglib-2.0.a" \
@@ -57,7 +58,7 @@ install_local_binary gobject-callback-tests "$WORK_DIR/gobject-binding-lifecycle
 # The same reference case also runs against Kandelo's real installed GLib:
 # direct class handlers, chained overrides, ordinary userdata and cleanup.
 "${ARCH}posix-cc" "${cc_flags[@]}" \
-    "$REPO_ROOT/packages/registry/glib/tests/class-handler/native-gobject.c" \
+    "$SCRIPT_DIR/class-handler-contract.c" \
     "${libs[@]}" -o "$WORK_DIR/gobject-class-handler-contract.wasm"
 install_local_binary gobject-callback-tests "$WORK_DIR/gobject-class-handler-contract.wasm" gobject-class-handler-contract.wasm
 "${ARCH}posix-cc" "${cc_flags[@]}" "$SCRIPT_DIR/child-watch-contract.c" \

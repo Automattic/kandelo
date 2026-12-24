@@ -21,6 +21,7 @@ depends_on = [
   "cairo@1.18.6",
   "fontconfig@2.15.0",
   "freetype@2.13.3",
+  "libxft@2.3.9",
 ]
 
 [[host_tools]]
@@ -50,10 +51,12 @@ libs = [
   "lib/libpango-1.0.a",
   "lib/libpangoft2-1.0.a",
   "lib/libpangocairo-1.0.a",
+  "lib/libpangoxft-1.0.a",
 ]
 headers = ["include/pango-1.0"]
 pkgconfig = [
   "lib/pkgconfig/pango.pc",
   "lib/pkgconfig/pangoft2.pc",
   "lib/pkgconfig/pangocairo.pc",
+  "lib/pkgconfig/pangoxft.pc",
 ]

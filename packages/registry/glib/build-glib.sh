@@ -63,25 +63,11 @@ if [ ! -d "$SRC_DIR" ]; then
     # compiled. GIO_DBUS_BUILTIN_MODULES gates them back in if a port
     # ever needs one.
     patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/src/giomodule-no-dbus-builtins.patch"
-    # Route arity-changing callback casts (GDestroyNotify-as-GFunc,
-    # GCompareFunc-as-GCompareDataFunc, GClosureNotify casts, GTest
-    # test functions stored as GTestFixtureFunc) through typed thunks. Native ABIs tolerate the extra arguments; wasm's
-    # typed call_indirect traps on them.
-    patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/src/wasm-callback-signatures.patch"
     # GCredentials backend selection keys off platform macros;
     # wasm32-posix-kernel follows the Linux ucred contract.
     patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/src/wasm-credentials.patch"
-    # Keep the public two-argument interface contract; known unary callbacks
-    # opt into its explicit adapter instead of changing every consumer's arity.
-    patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/src/wasm-interface-init-contract.patch"
-    # Preserve exact GSource ref/unref types and full-width ffi return values.
-    patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/src/wasm-closure-dispatch-contract.patch"
-    # Closure/weak cleanup retains the public two-argument notifier contract.
-    patch --fuzz=0 -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/src/wasm-closure-notifier-contract.patch"
-    # Direct class handlers have signal parameters but no connected-userdata.
-    patch --fuzz=0 -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/src/wasm-class-handler-contract.patch"
-    # Child-watch dispatch is void; only the inner GClosure returns gboolean.
-    patch --fuzz=0 -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/src/wasm-child-watch-contract.patch"
+    # GLib reads 64-bit signal results through a 32-bit ffi_arg.
+    patch --fuzz=0 -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/src/closure-int64-return.patch"
     # Backport of GLib's G_GNUC_UNUSED on the G_DEFINE_*TYPE parent_class
     # static; clang 23's -Wunused-but-set-global otherwise breaks -Werror
     # consumers such as pango.
@@ -207,6 +193,9 @@ python3 "$MKENUMS" --template "$SRC_DIR/gio/gioenumtypes.c.template" \
 
 # --- Compile ------------------------------------------------------------
 CFLAGS=(
+    # GLib-style code casts callbacks to types with more arguments; see
+    # docs/sdk-workarounds.md#callback-casts.
+    --kandelo-callback-casts
     -O2 -fPIC -fvisibility=hidden -std=gnu11
     "-I$SRC_DIR"          # config.h at source root, "glib/..." includes
     "-I$SRC_DIR/glib"     # glibconfig.h + internal headers
@@ -400,10 +389,13 @@ done
 cp "$SCRIPT_DIR/src/gportalstubs.c" "$SRC_DIR/gio/gportalstubs.c"
 GIO_OBJS+=("$(compile gio/gportalstubs.c "${GIO_CFLAGS[@]}")")
 GIO_OBJS+=("$(compile subprojects/gvdb/gvdb/gvdb-reader.c "${GIO_CFLAGS[@]}")")
+# HAVE_CONFIG_H, as upstream's gio/xdgmime/meson.build passes it: these files
+# include config.h only with it, and without HAVE_MMAP from there they ignore
+# the compiled MIME database (mime.cache), so every file is of unknown type.
 for tu in xdgmime/xdgmime.c xdgmime/xdgmimealias.c xdgmime/xdgmimecache.c \
           xdgmime/xdgmimeglob.c xdgmime/xdgmimeicon.c xdgmime/xdgmimeint.c \
           xdgmime/xdgmimemagic.c xdgmime/xdgmimeparent.c; do
-    GIO_OBJS+=("$(compile "gio/$tu" -DXDG_PREFIX=_gio_xdg)")
+    GIO_OBJS+=("$(compile "gio/$tu" -DHAVE_CONFIG_H -DXDG_PREFIX=_gio_xdg)")
 done
 
 echo "==> Archiving..."
@@ -446,12 +438,13 @@ chmod +x "$INSTALL_DIR/bin/glib-genmarshal"
 echo "==> Writing pkg-config files..."
 PC_DIR="$INSTALL_DIR/lib/pkgconfig"
 mkdir -p "$PC_DIR"
-for lib in glib gmodule gmodule-no-export gobject gio gio-unix gthread; do
+for lib in glib gmodule gmodule-export gmodule-no-export gobject gio gio-unix gthread; do
     case "$lib" in
         glib)    libs="-lglib-2.0" ;;
-        # Static build — gmodule and gmodule-no-export are the same
-        # archive; gdk-pixbuf and GTK3 probe the no-export variant.
-        gmodule | gmodule-no-export) libs="-lgmodule-2.0 -lglib-2.0" ;;
+        # Static build — the three gmodule names are the same archive;
+        # gdk-pixbuf and GTK3 probe the no-export variant, and LXAppearance
+        # the export one.
+        gmodule | gmodule-export | gmodule-no-export) libs="-lgmodule-2.0 -lglib-2.0" ;;
         gobject) libs="-lgobject-2.0 -lglib-2.0 -L$LIBFFI_PREFIX/lib -lffi" ;;
         # The unix symbols (gunixfdlist, gunixsocketaddress, …) are
         # compiled into libgio; gio-unix-2.0 is a probe-name shim for

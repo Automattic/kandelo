@@ -107,7 +107,7 @@ echo "==> Configuring dbus for wasm32 (expat at $EXPAT_PREFIX)..."
     make -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)"
 )
 
-for bin in bus/dbus-daemon tools/dbus-send tools/dbus-monitor; do
+for bin in bus/dbus-daemon tools/dbus-send tools/dbus-monitor tools/dbus-run-session; do
     if [ ! -f "$BUILD_DIR/$bin" ]; then
         echo "ERROR: $bin not found after build" >&2
         exit 1
@@ -127,7 +127,7 @@ source "$REPO_ROOT/scripts/install-local-binary.sh"
 # instruments them in place.
 BIN_DIR="$WORK_DIR/bin"
 mkdir -p "$BIN_DIR"
-for out in dbus-daemon dbus-send dbus-monitor; do
+for out in dbus-daemon dbus-send dbus-monitor dbus-run-session; do
     case "$out" in
         dbus-daemon) src="$BUILD_DIR/bus/$out" ;;
         *)           src="$BUILD_DIR/tools/$out" ;;
@@ -135,6 +135,9 @@ for out in dbus-daemon dbus-send dbus-monitor; do
     cp "$src" "$BIN_DIR/$out.wasm"
     install_local_binary dbus "$BIN_DIR/$out.wasm"
 done
+
+# What `dbus-daemon --session` reads. dbus-run-session starts it that way.
+install_local_runtime_file dbus "$BUILD_DIR/bus/session.conf" session.conf
 
 echo "==> dbus $DBUS_VERSION built successfully!"
 ls -lh "$BIN_DIR/"*.wasm

@@ -64,22 +64,15 @@ PANGO_PREFIX="${WASM_POSIX_DEP_PANGO_DIR:?WASM_POSIX_DEP_PANGO_DIR not set}"
 CAIRO_PREFIX="${WASM_POSIX_DEP_CAIRO_DIR:?WASM_POSIX_DEP_CAIRO_DIR not set}"
 GDK_PIXBUF_PREFIX="${WASM_POSIX_DEP_GDK_PIXBUF_DIR:?WASM_POSIX_DEP_GDK_PIXBUF_DIR not set}"
 HARFBUZZ_PREFIX="${WASM_POSIX_DEP_HARFBUZZ_DIR:?WASM_POSIX_DEP_HARFBUZZ_DIR not set}"
-FRIBIDI_PREFIX="${WASM_POSIX_DEP_FRIBIDI_DIR:?WASM_POSIX_DEP_FRIBIDI_DIR not set}"
 LIBEPOXY_PREFIX="${WASM_POSIX_DEP_LIBEPOXY_DIR:?WASM_POSIX_DEP_LIBEPOXY_DIR not set}"
-PIXMAN_PREFIX="${WASM_POSIX_DEP_PIXMAN_DIR:?WASM_POSIX_DEP_PIXMAN_DIR not set}"
 FONTCONFIG_PREFIX="${WASM_POSIX_DEP_FONTCONFIG_DIR:?WASM_POSIX_DEP_FONTCONFIG_DIR not set}"
 FREETYPE_PREFIX="${WASM_POSIX_DEP_FREETYPE_DIR:?WASM_POSIX_DEP_FREETYPE_DIR not set}"
-LIBPNG_PREFIX="${WASM_POSIX_DEP_LIBPNG_DIR:?WASM_POSIX_DEP_LIBPNG_DIR not set}"
-LIBXML2_PREFIX="${WASM_POSIX_DEP_LIBXML2_DIR:?WASM_POSIX_DEP_LIBXML2_DIR not set}"
 # libxml2 converts encodings through GNU libiconv, so every link that
 # names libxml2.a (fontconfig parses its configuration with it) needs it.
 LIBICONV_PREFIX="${WASM_POSIX_DEP_LIBICONV_DIR:?WASM_POSIX_DEP_LIBICONV_DIR not set}"
-ZLIB_PREFIX="${WASM_POSIX_DEP_ZLIB_DIR:?WASM_POSIX_DEP_ZLIB_DIR not set}"
 LIBWAYLAND_PREFIX="${WASM_POSIX_DEP_LIBWAYLAND_DIR:?WASM_POSIX_DEP_LIBWAYLAND_DIR not set}"
 LIBXKBCOMMON_PREFIX="${WASM_POSIX_DEP_LIBXKBCOMMON_DIR:?WASM_POSIX_DEP_LIBXKBCOMMON_DIR not set}"
 PROTOCOLS_XML="${WASM_POSIX_DEP_WAYLAND_PROTOCOLS_DIR:?WASM_POSIX_DEP_WAYLAND_PROTOCOLS_DIR not set}/share/wayland-protocols"
-LIBFFI_PREFIX="${WASM_POSIX_DEP_LIBFFI_DIR:?WASM_POSIX_DEP_LIBFFI_DIR not set}"
-PCRE2_PREFIX="${WASM_POSIX_DEP_PCRE2_DIR:?WASM_POSIX_DEP_PCRE2_DIR not set}"
 # wasm32posix-c++ resolves libc++ headers through the sysroot. Project a
 # private sysroot with the resolved libcxx overlaid: the worktree SDK seed
 # is an input tree for every package build and must hold no symlink
@@ -277,10 +270,12 @@ for tu in "${TUS[@]}"; do
 done
 
 # Link order is semantic on wasm-ld (dependents before dependencies,
-# libffi after glib, libc++ last) — the gtk3_smoke closure in
-# scripts/build-programs.sh is the model. gdk-wayland's EGL/dmabuf path
+# libffi after glib, libc++ last). gdk-wayland's EGL/dmabuf path
 # reaches the sysroot GL driver and gbm/drm stubs (built by build-musl.sh
 # and build-dri-stubs.sh), the same archives every DRI program links.
+# GTK and everything below it, X11 backend included, from its .pc files.
+read -ra GTK_LIBS <<<"$(PKG_CONFIG_PATH="$WASM_POSIX_DEP_PKG_CONFIG_PATH" \
+    wasm32posix-pkg-config --static --libs gtk+-3.0 wayland-egl)"
 echo "==> Linking waybar.wasm..."
 wasm32posix-c++ "${OBJS[@]}" "${PROTO_OBJS[@]}" \
     "$BUILD_DIR/glib-static-init.o" \
@@ -297,35 +292,7 @@ wasm32posix-c++ "${OBJS[@]}" "${PROTO_OBJS[@]}" \
     "$SPDLOG_PREFIX/lib/libspdlog.a" \
     "$FMT_PREFIX/lib/libfmt.a" \
     "$LIBXKBREGISTRY_PREFIX/lib/libxkbregistry.a" \
-    "$GTK3_PREFIX/lib/libgtk-3.a" \
-    "$GTK3_PREFIX/lib/libgdk-3.a" \
-    "$ATK_PREFIX/lib/libatk-1.0.a" \
-    "$GDK_PIXBUF_PREFIX/lib/libgdk_pixbuf-2.0.a" \
-    "$LIBEPOXY_PREFIX/lib/libepoxy.a" \
-    "$LIBWAYLAND_PREFIX/lib/libwayland-client.a" \
-    "$LIBWAYLAND_PREFIX/lib/libwayland-cursor.a" \
-    "$LIBWAYLAND_PREFIX/lib/libwayland-egl.a" \
-    "$LIBXKBCOMMON_PREFIX/lib/libxkbcommon.a" \
-    "$PANGO_PREFIX/lib/libpangocairo-1.0.a" \
-    "$PANGO_PREFIX/lib/libpangoft2-1.0.a" \
-    "$PANGO_PREFIX/lib/libpango-1.0.a" \
-    "$CAIRO_PREFIX/lib/libcairo-gobject.a" \
-    "$CAIRO_PREFIX/lib/libcairo.a" \
-    "$HARFBUZZ_PREFIX/lib/libharfbuzz.a" \
-    "$FRIBIDI_PREFIX/lib/libfribidi.a" \
-    "$GLIB_PREFIX/lib/libgio-2.0.a" \
-    "$GLIB_PREFIX/lib/libgobject-2.0.a" \
-    "$GLIB_PREFIX/lib/libgmodule-2.0.a" \
-    "$GLIB_PREFIX/lib/libglib-2.0.a" \
-    "$PCRE2_PREFIX/lib/libpcre2-8.a" \
-    "$LIBFFI_PREFIX/lib/libffi.a" \
-    "$PIXMAN_PREFIX/lib/libpixman-1.a" \
-    "$FONTCONFIG_PREFIX/lib/libfontconfig.a" \
-    "$FREETYPE_PREFIX/lib/libfreetype.a" \
-    "$LIBXML2_PREFIX/lib/libxml2.a" \
-    "$LIBICONV_PREFIX/lib/libiconv.a" \
-    "$LIBPNG_PREFIX/lib/libpng.a" \
-    "$ZLIB_PREFIX/lib/libz.a" \
+    "${GTK_LIBS[@]}" "$LIBICONV_PREFIX/lib/libiconv.a" \
     "$SYSROOT/lib/libEGL.a" "$SYSROOT/lib/libGLESv2.a" \
     "$SYSROOT/lib/libgbm.a" "$SYSROOT/lib/libdrm.a" \
     "$SYSROOT/lib/libc++.a" \

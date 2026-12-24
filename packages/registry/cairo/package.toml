@@ -20,6 +20,10 @@ depends_on = [
   "libpng@1.6.43",
   "glib@2.84.4",
   "zlib@1.3.1",
+  "libx11@1.8.14",
+  "libxext@1.3.7",
+  "libxrender@0.9.13",
+  "libxcb@1.17.0",
 ]
 
 [[host_tools]]
@@ -47,4 +51,4 @@ script_path = "packages/registry/cairo/build-cairo.sh"
 [outputs]
 libs = ["lib/libcairo.a", "lib/libcairo-gobject.a"]
 headers = ["include/cairo"]
-pkgconfig = ["lib/pkgconfig/cairo.pc", "lib/pkgconfig/cairo-gobject.pc"]
+pkgconfig = ["lib/pkgconfig/cairo.pc", "lib/pkgconfig/cairo-gobject.pc", "lib/pkgconfig/cairo-xlib.pc", "lib/pkgconfig/cairo-xcb.pc"]
