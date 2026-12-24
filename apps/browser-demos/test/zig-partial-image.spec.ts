@@ -7,13 +7,13 @@ import { gotoMachineOrSkip } from "./support/kandelo-machine";
 import { extendedShellImage } from "../../../host/test/fixtures/optional-shell-compilers";
 
 // The worktree's partial shell with the optional Zig compiler
-// (`./run.sh partial shell zig-browser-bundle kandelo-sdk-browser-bundle
-// wasm-fork-instrument`). Zig is never in the canonical shell.
+// (`./run.sh partial shell zig-browser-bundle kandelo-sdk-browser-bundle`).
+// Zig is never in the canonical shell.
 const repo = resolve(import.meta.dirname, "../../..");
 const manifestPath = resolve(repo, "local-binaries/partial/partial.json");
 const manifest: { selection: string[] } | null = existsSync(manifestPath)
   ? JSON.parse(readFileSync(manifestPath, "utf8")) : null;
-const tools = ["zig-browser-bundle", "kandelo-sdk-browser-bundle", "wasm-fork-instrument"];
+const tools = ["zig-browser-bundle", "kandelo-sdk-browser-bundle"];
 // KANDELO_EXTENDED_SHELL=1 runs it on the standard shell machine instead,
 // built with the compiler (`./run.sh local-build --with-package-group
 // compilers-extra`, docs/package-management.md "Optional shell packages").
