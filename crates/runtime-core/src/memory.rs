@@ -561,26 +561,7 @@ impl MemoryManager {
             self.munmap_prepared(hint, aligned_len);
             hint
         } else {
-            // A non-null address without MAP_FIXED is a placement hint. Wasm
-            // mappings use 64 KiB pages, so mirror mmap's page-boundary
-            // behavior by rounding the hint down and using it only when the
-            // complete range is available. An unusable hint falls back to
-            // the ordinary first-fit search without replacing anything.
-            let rounded_hint = hint & !0xFFFF;
-            let hinted_addr = if rounded_hint >= self.mmap_base.max(self.program_break)
-                && self.can_grow_at(rounded_hint, aligned_len)
-            {
-                Some(rounded_hint)
-            } else {
-                None
-            };
-
-            // Find the first gap in [mmap_base, max_addr) when the hint is
-            // absent or unusable. Mappings are kept sorted by address.
-            let addr = match hinted_addr.or_else(|| self.find_gap(aligned_len)) {
-                Some(a) => a,
-                None => return Err(MmapRefusal::AddressSpaceExhausted),
-            };
+            let addr = self.placement(hint, aligned_len).ok_or(MmapRefusal::AddressSpaceExhausted)?;
             if self.mappings.try_reserve(1).is_err() {
                 return Err(MmapRefusal::KernelMemoryExhausted);
             }
@@ -703,6 +684,34 @@ impl MemoryManager {
         mapping.file_offset = original.file_offset;
         mapping.file = original.file;
         mapping.anonymous_backing = original.anonymous_backing;
+    }
+
+    /// Where a mapping of `aligned_len` bytes without MAP_FIXED goes.
+    pub fn placement(&self, hint: usize, aligned_len: usize) -> Option<usize> {
+        // A non-null address without MAP_FIXED is a placement hint. Wasm
+        // mappings use 64 KiB pages, so mirror mmap's page-boundary
+        // behavior by rounding the hint down and using it only when the
+        // complete range is available. An unusable hint falls back to
+        // the ordinary first-fit search without replacing anything.
+        let rounded_hint = hint & !0xFFFF;
+        if rounded_hint >= self.mmap_base.max(self.program_break) && self.can_grow_at(rounded_hint, aligned_len) {
+            return Some(rounded_hint);
+        }
+        // Find the first gap in [mmap_base, max_addr) when the hint is
+        // absent or unusable. Mappings are kept sorted by address.
+        self.find_gap(aligned_len)
+    }
+
+    /// Whether every mapping in the range is private anonymous memory, so
+    /// that unmapping it releases no file, device or shared memory.
+    pub fn unmaps_private_memory(&self, addr: usize, len: usize) -> bool {
+        use wasm_posix_shared::mmap::{MAP_ANONYMOUS, MAP_SHARED};
+        let end = addr.saturating_add(len);
+        self.mappings.iter().filter(|m| m.addr < end && m.addr.saturating_add(m.len) > addr).all(|m| {
+            m.file.is_none()
+                && m.exact_mapping.is_none()
+                && m.flags & (MAP_SHARED | MAP_ANONYMOUS) == MAP_ANONYMOUS
+        })
     }
 
     /// Find the first gap in [mmap_base, max_addr) that can fit `needed` bytes.

@@ -772,6 +772,10 @@ const SYS_PPOLL: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_PPOLL;
 const SYS_EPOLL_PWAIT: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_EPOLL_PWAIT;
 const SYS_SELECT: u32 = Syscall::Select as u32;
 const SYS_GETDENTS64: u32 = Syscall::Getdents64 as u32;
+const SYS_MMAP: u32 = Syscall::Mmap as u32;
+const SYS_MUNMAP: u32 = Syscall::Munmap as u32;
+const SYS_MPROTECT: u32 = Syscall::Mprotect as u32;
+const SYS_BRK: u32 = Syscall::Brk as u32;
 const SYS_DUP: u32 = Syscall::Dup as u32;
 const SYS_DUP2: u32 = Syscall::Dup2 as u32;
 const SYS_DUP3: u32 = Syscall::Dup3 as u32;
@@ -1467,6 +1471,9 @@ fn eligible(t: &DirectThread, nr: u32, args: &[i64; 6], retry_token: i64) -> Opt
     if awaits_readiness(nr) {
         return readiness_eligible(proc, tid, nr, args);
     }
+    if matches!(nr, SYS_MMAP | SYS_MUNMAP | SYS_MPROTECT | SYS_BRK) {
+        return memory_eligible(pid, proc, grouped, nr, args).then_some(false);
+    }
     match nr {
         // A path may name a host-backed mount, whose operations need the
         // kernel Worker's host handles. Until those move behind a host-service
@@ -1575,6 +1582,47 @@ fn eligible(t: &DirectThread, nr: u32, args: &[i64; 6], retry_token: i64) -> Opt
         SYS_SIGPROCMASK | SYS_SIGACTION => (proc.pending_for(tid) == 0).then_some(false),
         _ => Some(false),
     }
+}
+
+/// Whether a memory call runs here: it changes only which of the process's
+/// own private memory is mapped, and all of that lies in the memory the
+/// process already has. Growing it takes the channel, since the kernel Worker
+/// keeps views of it, as do files, devices, shared memory and grouped
+/// processes, whose memory other processes see.
+fn memory_eligible(pid: u32, proc: &Process, grouped: bool, nr: u32, args: &[i64; 6]) -> bool {
+    use wasm_posix_shared::mmap::{MAP_ANONYMOUS, MAP_FIXED, MAP_SHARED, PROT_READ, PROT_WRITE};
+    let has = |addr: usize, len: usize| {
+        // SAFETY: the bridge only compares the range with the memory's size.
+        u32::try_from(len).is_ok_and(|len| unsafe { host_proc_validate_range(pid as i32, addr as u64, len, 0) } == 0)
+    };
+    let pages = |len: usize| len.checked_add(0xFFFF).map(|len| len & !0xFFFF).filter(|&len| len != 0);
+    let (addr, len) = (args[0] as u32 as usize, args[1] as u32 as usize);
+    if grouped
+        || proc.memory.needs_shared_mapping_step(None)
+        || !args[..2].iter().all(|&arg| guest_address_canonical(arg, proc.pointer_width))
+    {
+        return false;
+    }
+    match nr {
+        SYS_BRK => addr == 0 || has(0, addr),
+        SYS_MMAP => {
+            args[3] as u32 & (MAP_ANONYMOUS | MAP_SHARED | MAP_FIXED) == MAP_ANONYMOUS
+                && args[5] == 0
+                && pages(len).is_some_and(|len| proc.memory.placement(addr, len).is_some_and(|addr| has(addr, len)))
+        }
+        SYS_MUNMAP => pages(len).is_some_and(|len| proc.memory.unmaps_private_memory(addr, len)),
+        // Taking an access away is not enforced, which the kernel logs.
+        _ => args[2] as u32 & (PROT_READ | PROT_WRITE) == PROT_READ | PROT_WRITE,
+    }
+}
+
+/// Clear a new mapping, which may reuse addresses. The range is the calling
+/// thread's until the call returns, so this needs no lock.
+fn clear_mapping(pid: u32, addr: i64, len: i64) -> bool {
+    static ZEROES: [u8; 4096] = [0; 4096];
+    let start = addr as u32 as u64;
+    let end = (start + len as u32 as u64).next_multiple_of(65536);
+    (start..end).step_by(ZEROES.len()).all(|addr| write_proc(pid, addr, ZEROES.as_ptr() as usize, ZEROES.len()))
 }
 
 fn read_proc(pid: u32, addr: u64, dst: usize, len: usize) -> bool {
@@ -1989,6 +2037,7 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
             | SYS_SENDMSG | SYS_RECVMSG | SYS_EPOLL_PWAIT | SYS_EPOLL_CREATE | SYS_EPOLL_CREATE1 | SYS_SHUTDOWN
             | SYS_DUP | SYS_DUP2 | SYS_DUP3 | SYS_SET_TID_ADDRESS | SYS_GETTID | SYS_GETPGID | SYS_GETPGRP
             | SYS_GETSID | SYS_GETUID | SYS_GETEUID | SYS_GETGID | SYS_GETEGID | SYS_UMASK
+            | SYS_MMAP | SYS_MUNMAP | SYS_MPROTECT | SYS_BRK
     ) {
         // A pointer-bearing syscall libc did not marshal as a record.
         return fallback();
@@ -2063,6 +2112,9 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
 
     // 6. Publish the result into the guest's channel (no lock: scratch and
     //    the guest channel belong to this thread).
+    if nr == SYS_MMAP && errno == 0 && !clear_mapping(t.pid.get(), ret, args[1]) {
+        return -(Errno::EFAULT as i32);
+    }
     unsafe {
         ((t.scratch + channel::RETURN_OFFSET) as *mut i64).write_unaligned(ret);
         ((t.scratch + channel::ERRNO_OFFSET) as *mut u32).write_unaligned(errno);

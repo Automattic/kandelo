@@ -523,7 +523,7 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
 
   // What a program does as it starts, and a shell before each command.
   for (const directSyscalls of [true, false]) {
-    it(`sets up descriptors, signals and names ${directSyscalls ? "in the Worker" : "on the channel"}`, async () => {
+    it(`sets up descriptors, signals, names and memory ${directSyscalls ? "in the Worker" : "on the channel"}`, async () => {
       const result = await runCentralizedProgram({
         programPath: setups.programPath,
         argv: ["direct-syscall-setup"],
@@ -542,7 +542,8 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
       }
       for (const [name, least] of Object.entries({ Dup: 100, Dup2: 100, Dup3: 100, Fcntl: 800, Close: 300, Sigaction: 300,
         Statx: 100, Fstat: 100, Pipe: 4, Pipe2: 1, Prctl: 3, Gettid: 1, Getpgid: 1, Getsid: 1, Umask: 3, Uname: 1, Getcwd: 2,
-        SetTidAddress: 1, Getuid: 1, Geteuid: 1, Getgid: 1, Getegid: 1 })) {
+        SetTidAddress: 1, Getuid: 1, Geteuid: 1, Getgid: 1, Getegid: 1,
+        Mmap: 400, Munmap: 500, Brk: 3, Mprotect: 1 })) {
         expect(counted(counts, ABI_SYSCALLS[name as keyof typeof ABI_SYSCALLS]).direct, `${name}: ${context}`).toBeGreaterThanOrEqual(least);
       }
       expectFallbacks(counts, ABI_SYSCALLS.Dup2, 0, context);

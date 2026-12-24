@@ -1,7 +1,7 @@
 /*
  * The calls a program makes as it starts, and a shell before each command:
- * duplicating descriptors, pipes, signal actions, identity, names and
- * metadata, through the in-thread kernel (docs/in-thread-kernel.md).
+ * duplicating descriptors, pipes, signal actions, identity, names, metadata
+ * and memory, through the in-thread kernel (docs/in-thread-kernel.md).
  *
  * Prints "ok" when every check passes. "bench" prints latencies instead.
  *
@@ -12,11 +12,13 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/eventfd.h>
+#include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -249,6 +251,99 @@ static void metadata(void)
     CHECK(close(file) == 0 && unlinkat(dir, "sized", 0) == 0 && close(dir) == 0);
 }
 
+/* ---- Memory. ---- */
+
+#define PAGE 65536
+#define MAP(length, flags) mmap(NULL, length, PROT_READ | PROT_WRITE, MAP_ANONYMOUS | (flags), -1, 0)
+
+static int all(const char *bytes, char value, size_t length)
+{
+    for (size_t i = 0; i < length; i++) if (bytes[i] != value) return 0;
+    return 1;
+}
+
+static void *map_and_unmap(void *arg)
+{
+    char mark = (char)(1 + *(int *)arg);
+    for (int i = 0; i < ROUNDS; i++) {
+        size_t length = (size_t)(1 + (i + mark) % 3) * PAGE;
+        char *map = MAP(length, MAP_PRIVATE);
+        CHECK(map != MAP_FAILED && all(map, 0, length));
+        memset(map, mark, length);
+        sched_yield();
+        CHECK(all(map, mark, length) && munmap(map, length) == 0);
+    }
+    return NULL;
+}
+
+static void memory(void)
+{
+    /* Reused addresses read as zeroes, to the end of the last page. */
+    char *room = MAP(16 * PAGE, MAP_PRIVATE), *map;
+    CHECK(room != MAP_FAILED);
+    memset(room, 1, 16 * PAGE);
+    CHECK(munmap(room, 16 * PAGE) == 0);
+    for (int i = 0; i < ROUNDS; i++) {
+        map = MAP(PAGE + 1, MAP_PRIVATE);
+        CHECK(map != MAP_FAILED && all(map, 0, 2 * PAGE));
+        memset(map, 2, 2 * PAGE);
+        CHECK(munmap(map, PAGE + 1) == 0);
+    }
+
+    /* Unmapping the middle keeps the ends, and its place is given out again. */
+    map = MAP(3 * PAGE, MAP_PRIVATE);
+    CHECK(map != MAP_FAILED);
+    memset(map, 3, 3 * PAGE);
+    CHECK(munmap(map + PAGE, PAGE) == 0);
+    char *middle = mmap(map + PAGE, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(middle == map + PAGE && all(middle, 0, PAGE) && all(map, 3, PAGE) && all(map + 2 * PAGE, 3, PAGE));
+    /* A fixed mapping replaces what is there. */
+    CHECK(mmap(map, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == map && all(map, 0, PAGE));
+    CHECK(syscall(SYS_mprotect, map, PAGE, PROT_READ | PROT_WRITE) == 0);
+    CHECK(munmap(map, 3 * PAGE) == 0 && munmap(map, 3 * PAGE) == 0);
+    FAILS(munmap(map + 1, PAGE), EINVAL);
+    FAILS(munmap(map, 0), EINVAL);
+    CHECK(MAP(0, MAP_PRIVATE) == MAP_FAILED);
+    CHECK((errno = 0, MAP((size_t)3 << 30, MAP_PRIVATE) == MAP_FAILED) && errno == ENOMEM);
+
+    /* More than the process has yet. */
+    map = MAP(32u << 20, MAP_PRIVATE);
+    CHECK(map != MAP_FAILED && all(map, 0, 32u << 20));
+    memset(map, 4, 32u << 20);
+    CHECK(munmap(map, 32u << 20) == 0);
+    map = MAP(8u << 20, MAP_PRIVATE);
+    CHECK(map != MAP_FAILED && all(map, 0, 8u << 20) && munmap(map, 8u << 20) == 0);
+
+    /* The break, by the raw call: its number, or the old break if refused. */
+    long old = syscall(SYS_brk, 0);
+    CHECK(old > 0 && syscall(SYS_brk, old) == old && syscall(SYS_brk, 1) == old);
+
+    /* Threads map at once and never share a page. */
+    pthread_t threads[4];
+    int marks[4];
+    for (int i = 0; i < 4; i++) { marks[i] = i; CHECK(pthread_create(&threads[i], NULL, map_and_unmap, &marks[i]) == 0); }
+    for (int i = 0; i < 4; i++) CHECK(pthread_join(threads[i], NULL) == 0);
+
+    /* A child has its own copy, and shared memory stays shared. */
+    char *shared = MAP(PAGE, MAP_SHARED);
+    map = MAP(PAGE, MAP_PRIVATE);
+    CHECK(shared != MAP_FAILED && map != MAP_FAILED);
+    memset(map, 5, PAGE);
+    pid_t pid = fork();
+    CHECK(pid >= 0);
+    if (pid == 0) {
+        char *more = MAP(PAGE, MAP_PRIVATE);
+        CHECK(more != MAP_FAILED && more != map && all(more, 0, PAGE) && all(map, 5, PAGE));
+        memset(map, 6, PAGE);
+        shared[0] = 7;
+        CHECK(munmap(map, PAGE) == 0 && munmap(more, PAGE) == 0 && munmap(shared, PAGE) == 0);
+        _exit(0);
+    }
+    int status;
+    CHECK(waitpid(pid, &status, 0) == pid && status == 0);
+    CHECK(shared[0] == 7 && all(map, 5, PAGE) && munmap(shared, PAGE) == 0 && munmap(map, PAGE) == 0);
+}
+
 /* ---- Latency. ---- */
 
 static double now_us(void)
@@ -281,6 +376,9 @@ static void bench(void)
     MEASURE("fstat_directory", fstat(dir, &st));
     MEASURE("statx", statx(AT_FDCWD, "/tmp", 0, STATX_BASIC_STATS, &x));
     MEASURE("getuid", getuid());
+    MEASURE("mmap_munmap_64k", { char *map = MAP(PAGE, MAP_PRIVATE); munmap(map, PAGE); });
+    MEASURE("mmap_munmap_1m", { char *map = MAP(16 * PAGE, MAP_PRIVATE); munmap(map, 16 * PAGE); });
+    MEASURE("brk", syscall(SYS_brk, 0));
 }
 
 int main(int argc, char **argv)
@@ -291,6 +389,7 @@ int main(int argc, char **argv)
     actions();
     identity();
     metadata();
+    memory();
     printf("ok\n");
     return 0;
 }

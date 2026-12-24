@@ -191,7 +191,7 @@ for (const kind of ["on", "off"] as const) {
             expect(counted(counts, nr).direct, `syscall ${nr}: ${JSON.stringify(counts)}`).toBeGreaterThanOrEqual(least);
           }
         } else if (program === "setup") {
-          for (const [nr, least] of [[ABI_SYSCALLS.Dup, 100], [ABI_SYSCALLS.Dup2, 100], [ABI_SYSCALLS.Sigaction, 300], [ABI_SYSCALLS.Statx, 100], [ABI_SYSCALLS.Prctl, 3]] as const) {
+          for (const [nr, least] of [[ABI_SYSCALLS.Dup, 100], [ABI_SYSCALLS.Dup2, 100], [ABI_SYSCALLS.Sigaction, 300], [ABI_SYSCALLS.Statx, 100], [ABI_SYSCALLS.Prctl, 3], [ABI_SYSCALLS.Mmap, 400], [ABI_SYSCALLS.Munmap, 500]] as const) {
             expect(counted(counts, nr).direct, `syscall ${nr}: ${JSON.stringify(counts)}`).toBeGreaterThanOrEqual(least);
           }
         } else if (program === "cputime") {
