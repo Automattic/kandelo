@@ -1,0 +1,27 @@
+kind = "program"
+name = "xrandr-docs"
+version = "1.5.4"
+kernel_abi = 56
+depends_on = []
+
+# Upstream manual pages for the `xrandr` package (xrandr).
+# The source, SHA-256 and version are the `xrandr` package's own, so the
+# pages describe the release that built the installed program;
+# tests/package-system/package-docs-source-parity.test.ts keeps them equal.
+[source]
+url = "https://www.x.org/releases/individual/app/xrandr-1.5.4.tar.xz"
+sha256 = "2cafccb2aaf2491a4068676117a0d4f90ab307724b96fffc54cd1da953779400"
+provider = "archive"
+
+[license]
+spdx = "MIT"
+url = "https://gitlab.freedesktop.org/xorg/app/xrandr/-/blob/xrandr-1.5.4/COPYING"
+
+[build]
+toolchain = "none"
+script_path = "packages/registry/xrandr-docs/build-xrandr-docs.sh"
+
+[[outputs]]
+name = "xrandr-docs"
+wasm = "xrandr-docs.zip"
+fork_instrumentation = "disabled"

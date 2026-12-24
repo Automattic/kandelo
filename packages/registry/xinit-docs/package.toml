@@ -1,0 +1,27 @@
+kind = "program"
+name = "xinit-docs"
+version = "1.4.4"
+kernel_abi = 56
+depends_on = []
+
+# Upstream manual pages for the `xinit` package (xinit, startx).
+# The source, SHA-256 and version are the `xinit` package's own, so the
+# pages describe the release that built the installed program;
+# tests/package-system/package-docs-source-parity.test.ts keeps them equal.
+[source]
+url = "https://www.x.org/releases/individual/app/xinit-1.4.4.tar.xz"
+sha256 = "40a47c7a164c7f981ce3787b4b37f7e411fb43231dcde543d70094075dacfef9"
+provider = "archive"
+
+[license]
+spdx = "MIT"
+url = "https://gitlab.freedesktop.org/xorg/app/xinit/-/blob/xinit-1.4.4/COPYING"
+
+[build]
+toolchain = "none"
+script_path = "packages/registry/xinit-docs/build-xinit-docs.sh"
+
+[[outputs]]
+name = "xinit-docs"
+wasm = "xinit-docs.zip"
+fork_instrumentation = "disabled"

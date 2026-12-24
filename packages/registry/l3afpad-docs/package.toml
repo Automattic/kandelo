@@ -1,0 +1,26 @@
+kind = "program"
+name = "l3afpad-docs"
+version = "0.8.18.1.11"
+kernel_abi = 56
+depends_on = ["l3afpad@0.8.18.1.11", "kernel@0.1.0", "rootfs@0.1.0"]
+
+# Manual page for l3afpad, generated from what the program
+# prints for --help and --version while running inside Kandelo: the
+# program has no upstream manual page. The recipe is this repository's,
+# so the source is the in-repository sentinel, as for coreutils-docs.
+[source]
+url = "https://github.com/Automattic/kandelo"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+provider = "repository"
+
+[license]
+spdx = "GPL-2.0-or-later"
+url = "https://github.com/stevenhoneyman/l3afpad/blob/v0.8.18.1.11/COPYING"
+
+[build]
+script_path = "packages/registry/l3afpad-docs/build-l3afpad-docs.sh"
+
+[[outputs]]
+name = "l3afpad-docs"
+wasm = "l3afpad-docs.zip"
+fork_instrumentation = "disabled"

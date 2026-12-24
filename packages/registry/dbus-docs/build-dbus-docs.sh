@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
-# Ship the `dbus` package's manual page for dbus-daemon, the one dbus
-# command the image installs, as dbus-docs.zip, a lazy archive mounted at
-# /usr/.
+# Ship the `dbus` package's manual pages for the commands the image
+# installs as dbus-docs.zip, a lazy archive mounted at /usr/.
 #
-# Upstream writes its pages in DocBook. configure fills in the template
-# (doc/dbus-daemon.1.xml.in) and doc/Makefile.am runs `xmlto man` over
-# the result. This does the same, with the directories build-dbus.sh
+# Upstream writes its pages in DocBook. configure fills in the templates
+# (doc/dbus-daemon.1.xml.in and the others) and doc/Makefile.am runs
+# `xmlto man` over the results. This does the same, with the directories build-dbus.sh
 # configures dbus with and the dev shell's xmlto, DocBook XSL and DocBook
-# DTD (the page uses the DTD's entities). The page has no date of its own,
-# so the release-date.xsl layer dates it with the release date instead of
+# DTD (the pages use the DTD's entities). The pages have no date of their
+# own, so the release-date.xsl layer dates them with the release date instead of
 # the build clock.
 set -euo pipefail
 
@@ -22,7 +21,7 @@ WORK="$KANDELO_PACKAGE_WORK_DIR"
 VERSION="$WASM_POSIX_DEP_VERSION"
 DATE="$(kandelo_man_pages_release_date "$VERSION" 1.14.10=2023-09-01)"
 
-# The page states these directories; fail if dbus stops being configured
+# The pages state these directories; fail if dbus stops being configured
 # with them.
 DBUS_BUILD="$REPO_ROOT/packages/registry/dbus/build-dbus.sh"
 for flag in --prefix=/usr --sysconfdir=/etc; do
@@ -39,10 +38,17 @@ kandelo_man_pages_substitute "$SRC/doc/dbus-daemon.1.xml.in" "$OUT/dbus-daemon.1
     "@DBUS_VERSION@=$VERSION" \
     @EXPANDED_DATADIR@=/usr/share \
     @EXPANDED_SYSCONFDIR@=/etc
+for page in dbus-send dbus-monitor dbus-run-session; do
+    kandelo_man_pages_substitute "$SRC/doc/$page.1.xml.in" "$OUT/$page.1.xml" \
+        "@DBUS_VERSION@=$VERSION"
+done
 (
     cd "$OUT"
-    xmlto -m "$HERE/release-date.xsl" \
-        --stringparam "kandelo.release.date=$DATE" man dbus-daemon.1.xml
+    for page in *.1.xml; do
+        xmlto -m "$HERE/release-date.xsl" \
+            --stringparam "kandelo.release.date=$DATE" man "$page"
+    done
 )
 
-install_package_man_pages dbus-docs "$SRC" kandelo-man/dbus-daemon.1
+install_package_man_pages dbus-docs "$SRC" kandelo-man/dbus-daemon.1 \
+    kandelo-man/dbus-send.1 kandelo-man/dbus-monitor.1 kandelo-man/dbus-run-session.1

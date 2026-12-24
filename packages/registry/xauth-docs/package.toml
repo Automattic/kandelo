@@ -1,0 +1,27 @@
+kind = "program"
+name = "xauth-docs"
+version = "1.1.5"
+kernel_abi = 56
+depends_on = []
+
+# Upstream manual pages for the `xauth` package (xauth).
+# The source, SHA-256 and version are the `xauth` package's own, so the
+# pages describe the release that built the installed program;
+# tests/package-system/package-docs-source-parity.test.ts keeps them equal.
+[source]
+url = "https://www.x.org/releases/individual/app/xauth-1.1.5.tar.xz"
+sha256 = "a4000e2f441facebf569026bedecc23ba262cc6927be52070abe0002625cfbe0"
+provider = "archive"
+
+[license]
+spdx = "MIT"
+url = "https://gitlab.freedesktop.org/xorg/app/xauth/-/blob/xauth-1.1.5/COPYING"
+
+[build]
+toolchain = "none"
+script_path = "packages/registry/xauth-docs/build-xauth-docs.sh"
+
+[[outputs]]
+name = "xauth-docs"
+wasm = "xauth-docs.zip"
+fork_instrumentation = "disabled"

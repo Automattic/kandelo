@@ -1,0 +1,14 @@
+script_path = "packages/registry/l3afpad-docs/build-l3afpad-docs.sh"
+inputs = [
+  "packages/registry/l3afpad-docs/build-l3afpad-docs.sh",
+  "images/vfs/scripts/create-deterministic-zip.sh",
+  "scripts/install-package-man-pages.sh",
+  "scripts/package-build-roots.sh",
+  "scripts/install-local-binary.sh",
+  "scripts/wasm-artifact-guards.sh",
+  "cargo:host-native",
+  "cargo:xtask",
+]
+repo_url    = "https://github.com/Automattic/kandelo.git"
+commit      = "UNPUBLISHED"
+revision    = 1
