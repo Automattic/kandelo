@@ -2120,16 +2120,17 @@ pass):
 | python | 7,903 → 9,743 | +2.9% | −1.0% | −2.6% |
 | bash | 1,447 → 1,932 | +3.6% | +0.4% | −2.3% |
 | vim | 3,514 → 4,410 | +2.0% | −0.6% | −2.0% |
+| SpiderMonkey's `js` | 16,904 → 27,731 | +8.9% | −0.1% | −1.6% |
 | find | 1 → 3 | +7.1% | +4.6% | −1.0% |
-| SpiderMonkey's `js` | 16,904 → 27,731 | +9.0% | −0.1% | −0.7% |
 | php | 21,233 → 23,345 | +1.9% | −0.7% | +0.6% |
 | git-remote-http | 2 → 4 | +8.8% | +4.5% | +1.1% |
 
 Run time is the geometric mean over Node.js, Chromium, Firefox and WebKit of
 one workload per program that does not measure forking (git-remote-http
-without WebKit). Treat differences of about 1% as noise. Fork speed was
-measured for three programs: without the pass, CPython's first fork is 9%
-faster, Vim's forks do not change, and PHP's repeated forks are 5% slower.
+without WebKit). Treat differences of about 1% as noise. SpiderMonkey's `js`
+was measured again on 2026-12-24. Fork speed was measured for three programs:
+without the pass, CPython's first fork is 9% faster, Vim's forks do not
+change, and PHP's repeated forks are 5% slower.
 
 **Why the pass makes programs slower is not known.** The times are
 measurements, not an effect we can explain, so measure again after a Binaryen
@@ -2139,7 +2140,6 @@ These package outputs ask for the pass:
 
 - Git's `git-remote-http`, which needs almost no instrumentation either way
   and is 8% smaller with it.
-- The SpiderMonkey shell, which is 8% smaller at no clear cost in speed.
 - PHP's CLI and FPM, which are 2% smaller, with faster repeated forks in the
   CLI. FPM's speed was not measured.
 

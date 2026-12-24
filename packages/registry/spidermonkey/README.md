@@ -10,8 +10,8 @@ Current scope:
 - ECMAScript `Intl` support through Mozilla's in-tree ICU/ICU4X
 - JS shared memory and shell worker support
 - JIT disabled and C++ exceptions enabled
-- normal Kandelo fork instrumentation, after a `wasm-opt -O2` pass that the
-  package setting `pre = "O2"` asks for
+- normal Kandelo fork instrumentation of the linked program, without a
+  `wasm-opt` pass, which made the shell slower
 - JS `worker_threads` support through clone/pthreads
 
 Out of scope for this package:

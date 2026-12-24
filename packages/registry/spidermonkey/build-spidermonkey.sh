@@ -469,9 +469,10 @@ fi
 
 cp "$JS_BIN" "$BIN_DIR/js.wasm"
 
-# Do not optimize or instrument here. The shared installer below takes the
-# link as wasm-ld wrote it and applies the package's fork profile
-# (`pre = "O2"` in package.toml) to it in place.
+# Do not optimize or instrument here. The shared installer below instruments
+# the link in place, as wasm-ld wrote it. Running wasm-opt first made the shell
+# slower (docs/fork-instrumentation.md, "Optimization around
+# instrumentation").
 
 # shellcheck source=/dev/null
 source "$REPO_ROOT/scripts/install-local-binary.sh"
