@@ -2342,6 +2342,14 @@ fn io_memory_half_used() -> bool {
     used >= limit.div_ceil(2)
 }
 
+/// Whether the I/O budget is down to the eighth a persistent journal's
+/// checkpoint needs for its own staging. Dirty pages must not take that: only
+/// the checkpoint can make a full log accept them.
+fn io_memory_nearly_used() -> bool {
+    let (used, limit) = crate::io_buffer::IO_MEMORY.usage();
+    used >= limit - limit / 8
+}
+
 /// `st_mode` file-type mask and the regular-file type.
 const S_IFMT: u32 = 0o170000;
 const S_IFREG: u32 = 0o100000;
@@ -4995,6 +5003,12 @@ impl SharedMappingTable {
                             backing.settle();
                             backing.merge_changed_runs(src, snap, mapping.file_offset + offset as u64, io)
                         }
+                        // A full journal awaiting its checkpoint: nothing is
+                        // lost, and the memory comes back once the log is
+                        // empty. EAGAIN makes the caller wait for that and
+                        // run again, resuming at the unaccepted tail. ENOMEM
+                        // here would fail a mapping too large to keep dirty.
+                        Err(Errno::EAGAIN) => Err(Errno::EAGAIN),
                         Err(_) => {
                             // The unaccepted tail still lacks admission. Keep
                             // ENOMEM, retain dirty custody, and report the real
@@ -5016,13 +5030,20 @@ impl SharedMappingTable {
                     // for the refusal below leaves no room to flush. Once the
                     // budget is half used, persist each journal-sized batch as
                     // it fills, as Linux starts writeback at its dirty limit.
-                    // A refused flush keeps its pages dirty for that path.
+                    // A refused flush keeps its pages dirty for that path,
+                    // except when a full journal refused it and memory is
+                    // nearly gone: then stop here with EAGAIN, so the
+                    // checkpoint the caller waits for still has room to run.
                     if backing.writes_through()
                         && backing.dirty_page_count() >= PUBLICATION_WRITEBACK_PAGES
                         && io_memory_half_used()
                     {
-                        let _ = backing.flush_all(io);
+                        let flushed = backing.flush_all(io);
                         backing.settle();
+                        if flushed == Err(Errno::EAGAIN) && io_memory_nearly_used() {
+                            failure = Some(Errno::EAGAIN);
+                            break;
+                        }
                     }
                 }
                 Ok(false) => {}
@@ -5037,6 +5058,14 @@ impl SharedMappingTable {
         // freshly read range here would hide unmerged bytes after a refusal.
         mapping.snapshot = Some(snapshot);
         mapping.clean = if failure.is_none() { observed } else { None };
+        // Only this mapping's own runs advanced the backing, and the snapshot
+        // holds each accepted one, so a mapping that was current still is,
+        // even after a partial publication. Leaving it stale would make the
+        // next boundary refresh it, which stages a second whole copy of a
+        // mapping that has just run the budget out.
+        if was_current {
+            mapping.seen_version = backing.version;
+        }
         if let Some(err) = failure {
             if pressure_writeback_failed {
                 self.report_writeback_loss(pid, map_addr, &key, "write failed", io);
@@ -5046,9 +5075,6 @@ impl SharedMappingTable {
         #[cfg(feature = "shared-mapping-proof-verify")]
         if proved { PROOFS_VERIFIED.fetch_add(1, core::sync::atomic::Ordering::Relaxed); }
         if !changed { return Ok(PullOutcome::Unchanged); }
-        if was_current {
-            mapping.seen_version = backing.version;
-        }
         // A write-through backing persists the publication now, so a
         // descriptor `read` sees it.
         if backing.writes_through() {
@@ -7300,7 +7326,7 @@ mod shared_mapping_tests {
         assert_eq!(&snapshot[..accepted], &alloc::vec![b'A'; accepted]);
         assert_eq!(&snapshot[accepted..], &alloc::vec![b'.'; len - accepted]);
         assert!(table.file_backing(&key).unwrap().version > 0);
-        assert_eq!(table.mapping(1, 0).unwrap().seen_version, 0);
+        assert_eq!(table.mapping(1, 0).unwrap().seen_version, table.file_backing(&key).unwrap().version);
         assert!(table.mapping(1, 0).unwrap().clean.is_none());
         assert_eq!(&io.files[&10][offset..offset + 3], b"AAA");
         assert_eq!(&io.files[&10][offset + 3..], &alloc::vec![b'.'; len - 3]);
@@ -7315,6 +7341,51 @@ mod shared_mapping_tests {
         table.pull_backing(&key, None, &mut io).unwrap();
         assert_eq!(io.files[&10][offset], b'B');
         assert_eq!(&io.files[&10][offset + 1..], &alloc::vec![b'A'; len - 1]);
+        assert_eq!(table.file_backing(&key).unwrap().dirty_page_count(), 0);
+    }
+
+    #[test]
+    fn pull_pressure_on_a_full_journal_waits_for_its_checkpoint_and_resumes() {
+        // A mapping larger than the I/O budget has room to keep dirty, on a
+        // journaled root whose log fills partway: the publication must ask
+        // its caller to wait (EAGAIN), not report ENOMEM or a lost write.
+        let len = 4 * FILE_PAGE_SIZE;
+        let (mut io, mut table, key, held, one_page) = pull_pressure_fixture(0, len);
+        io.poke(1, 0, &alloc::vec![b'A'; len]);
+        // Room for some dirty pages and the call's own lists, not for all four.
+        let _limit = crate::io_buffer::test_budget(held + 2 * one_page);
+        io.pwrite_error = Some(Errno::EAGAIN);
+        assert_eq!(table.flush_mappings(1, 0, len as u64, &mut io), Err(Errno::EAGAIN));
+        assert!(io.losses.is_empty());
+        assert!(!table.take_writeback_error(1, 0, len as u64));
+        // The accepted prefix is this mapping's own, so it is still current
+        // and the next boundary has nothing to refresh.
+        assert_eq!(table.mapping(1, 0).unwrap().seen_version, table.file_backing(&key).unwrap().version);
+        // The checkpoint emptied the log: the same call finishes the rest.
+        io.pwrite_error = None;
+        table.flush_mappings(1, 0, len as u64, &mut io).unwrap();
+        assert_eq!(io.files[&10], alloc::vec![b'A'; len]);
+        assert_eq!(table.file_backing(&key).unwrap().dirty_page_count(), 0);
+        assert!(io.losses.is_empty());
+    }
+
+    #[test]
+    fn pull_on_a_full_journal_leaves_memory_for_its_checkpoint() {
+        let len = 4 * PUBLICATION_WRITEBACK_PAGES * FILE_PAGE_SIZE;
+        let (mut io, mut table, key, held, one_page) = pull_pressure_fixture(0, len);
+        io.poke(1, 0, &alloc::vec![b'A'; len]);
+        // Room for more than one batch of dirty pages, but an eighth of the
+        // budget is gone once the first batch is dirty.
+        let limit = held + (PUBLICATION_WRITEBACK_PAGES + 32) * one_page;
+        let _limit = crate::io_buffer::test_budget(limit);
+        io.pwrite_error = Some(Errno::EAGAIN);
+        assert_eq!(table.flush_mappings(1, 0, len as u64, &mut io), Err(Errno::EAGAIN));
+        assert_eq!(table.file_backing(&key).unwrap().dirty_page_count(), PUBLICATION_WRITEBACK_PAGES);
+        assert!(limit - crate::io_buffer::IO_MEMORY.usage().0 >= 31 * one_page);
+        assert!(io.losses.is_empty());
+        io.pwrite_error = None;
+        table.flush_mappings(1, 0, len as u64, &mut io).unwrap();
+        assert_eq!(io.files[&10], alloc::vec![b'A'; len]);
         assert_eq!(table.file_backing(&key).unwrap().dirty_page_count(), 0);
     }
 

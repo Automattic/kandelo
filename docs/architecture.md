@@ -2972,7 +2972,16 @@ is half used, publication to a write-through backing also persists each
 persistent-journal batch of dirty pages (64 pages) as it fills, as Linux
 starts writeback at its dirty limit; a refused early flush keeps its pages
 dirty for the refusal path. Below that, publication adds no per-page
-flush. A failed pressure
+flush. When a full persistent journal refuses the flush and memory is nearly
+used up, publication stops, returns `EAGAIN` and records no loss: the caller
+(`munmap`, `msync`, `MAP_FIXED`) waits for the journal's checkpoint and runs
+again from the unaccepted tail, so a mapping larger than the memory left for
+dirty pages still completes. It stops while an eighth of the budget is free,
+because the checkpoint needs I/O memory itself. The journal's in-memory pages
+follow the same rule: once they hold 1 MiB, memory that refuses their growth
+asks for a checkpoint, which releases them, instead of failing with `ENOMEM`.
+A mapping that was current stays current after such a
+partial publication. Any other failed pressure
 writeback retains dirty custody and records the writeback loss; the
 unaccepted tail still returns its original admission failure. A retry
 cannot replay an accepted prefix over a later descriptor write. Failure invalidation walks resident cache entries without
