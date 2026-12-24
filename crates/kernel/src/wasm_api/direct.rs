@@ -749,6 +749,14 @@ const SYS_PWRITE: u32 = Syscall::Pwrite as u32;
 const SYS_FCNTL: u32 = Syscall::Fcntl as u32;
 const SYS_FLOCK: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_FLOCK;
 const SYS_SIGPROCMASK: u32 = Syscall::Sigprocmask as u32;
+const SYS_READV: u32 = Syscall::Readv as u32;
+const SYS_WRITEV: u32 = Syscall::Writev as u32;
+const SYS_SEND: u32 = Syscall::Send as u32;
+const SYS_RECV: u32 = Syscall::Recv as u32;
+const SYS_SENDTO: u32 = Syscall::Sendto as u32;
+const SYS_RECVFROM: u32 = Syscall::Recvfrom as u32;
+const SYS_SENDMSG: u32 = Syscall::Sendmsg as u32;
+const SYS_RECVMSG: u32 = Syscall::Recvmsg as u32;
 
 const CLOCK_REALTIME: i64 = wasm_posix_shared::clock::CLOCK_REALTIME as i64;
 const CLOCK_MONOTONIC: i64 = wasm_posix_shared::clock::CLOCK_MONOTONIC as i64;
@@ -834,11 +842,17 @@ enum FdKind {
     RootfsFile,
     /// A kernel pipe (also FIFOs); carries the pipe index.
     Pipe(u32),
+    /// A connected `AF_UNIX` stream socket. Its two directions are kernel
+    /// pipes (`None` once that direction is shut down). Unix datagram
+    /// sockets are `Other`: a datagram's arrival pushes no wake record that
+    /// names its reader, so a reader parked on the channel would not learn
+    /// of an in-thread send.
+    UnixStream { recv: Option<u32>, send: Option<u32> },
     Other,
 }
 
 fn fd_kind(proc: &Process, fd: i32) -> FdKind {
-    fd_ofd(proc, fd).map_or(FdKind::Other, ofd_kind)
+    fd_ofd(proc, fd).map_or(FdKind::Other, |ofd| ofd_kind(proc, ofd))
 }
 
 // Engines compile each Wasm function on its first call, so a separate
@@ -853,7 +867,7 @@ fn fd_ofd(proc: &Process, fd: i32) -> Option<&crate::ofd::OpenFileDesc> {
 // function here adds a compile to the first syscall that reaches it.
 // Inlined, it compiles with `fd_kind` and `lock_kind`.
 #[inline(always)]
-fn ofd_kind(ofd: &crate::ofd::OpenFileDesc) -> FdKind {
+fn ofd_kind(proc: &Process, ofd: &crate::ofd::OpenFileDesc) -> FdKind {
     match ofd.file_type {
         FileType::Pipe if ofd.host_handle < 0 => FdKind::Pipe((-(ofd.host_handle + 1)) as u32),
         // Only a tmpfs file whose bytes are in kernel memory: a host-backed
@@ -861,16 +875,162 @@ fn ofd_kind(ofd: &crate::ofd::OpenFileDesc) -> FdKind {
         // the kernel Worker's host imports.
         FileType::Regular if crate::tmpfs::is_kernel_data_file_handle(ofd.host_handle) => FdKind::KernelFile,
         FileType::Regular if crate::rootfs::is_rootfs_file_handle(ofd.host_handle) => FdKind::RootfsFile,
+        FileType::Socket => unix_stream_kind(proc, ofd),
         _ => FdKind::Other,
     }
 }
 
+fn unix_stream_kind(proc: &Process, ofd: &crate::ofd::OpenFileDesc) -> FdKind {
+    use crate::socket::{SocketDomain, SocketState, SocketType};
+    match proc.sockets.get((-(ofd.host_handle + 1)) as usize) {
+        Some(sock)
+            if sock.domain == SocketDomain::Unix
+                && sock.sock_type == SocketType::Stream
+                && sock.state == SocketState::Connected =>
+        {
+            FdKind::UnixStream {
+                recv: sock.recv_buf_idx.map(|idx| idx as u32),
+                send: sock.send_buf_idx.map(|idx| idx as u32),
+            }
+        }
+        _ => FdKind::Other,
+    }
+}
+
+/// Whether kernel pipe `idx`, one direction of a Unix stream socket, holds
+/// descriptors in flight (`SCM_RIGHTS`).
+///
+/// Passing descriptors stays on the channel. Sending or installing them is
+/// kernel state, but a receive that cannot return them (`read`, `recv`, a
+/// short control buffer) and a close that discards them release each one,
+/// and that can be the last close of a file or device whose storage only the
+/// kernel Worker's host side reaches. Which of these happens is known only
+/// once the bytes and descriptors are gone from the queue, too late to fall
+/// back. So a receive or close that could meet descriptors goes to the
+/// channel before it touches the queue.
+fn carries_rights(idx: Option<u32>) -> bool {
+    idx.and_then(|idx| unsafe { crate::pipe::global_pipe_table() }.get(idx as usize))
+        .is_some_and(|pipe| pipe.has_ancillary())
+}
+
+/// Which way a call that transfers data moves it.
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum Transfer {
+    Receive,
+    Send,
+}
+
+/// The direction of a call that may wait for a pipe or socket, or `None` for
+/// every other call.
+fn transfer(nr: u32) -> Option<Transfer> {
+    match nr {
+        SYS_READ | SYS_READV | SYS_RECV | SYS_RECVFROM | SYS_RECVMSG => Some(Transfer::Receive),
+        SYS_WRITE | SYS_WRITEV | SYS_SEND | SYS_SENDTO | SYS_SENDMSG => Some(Transfer::Send),
+        _ => None,
+    }
+}
+
+/// The `MSG_*` flags of a socket call.
+fn message_flags(nr: u32, args: &[i64; 6]) -> u32 {
+    match nr {
+        SYS_SEND | SYS_RECV | SYS_SENDTO | SYS_RECVFROM => args[3] as u32,
+        SYS_SENDMSG | SYS_RECVMSG => args[2] as u32,
+        _ => 0,
+    }
+}
+
+/// The description a transfer acts on: the one its first attempt pinned
+/// (`retry_token`), as a parked channel request keeps it, or the one its
+/// descriptor names. Another thread may close the descriptor, and reuse its
+/// number, while the call sleeps.
+fn transfer_ofd(proc: &Process, fd: i32, retry_token: i64) -> Option<&crate::ofd::OpenFileDesc> {
+    if retry_token <= 0 {
+        return fd_ofd(proc, fd);
+    }
+    let target = proc.blocked_retries.binding_for_token(retry_token)?.target.single_ofd()?;
+    proc.ofd_table.get(target.ofd_idx).filter(|ofd| ofd.ofd_id == target.ofd_id)
+}
+
+/// Whether descriptor `fd` still names the description `retry_token` pins.
+fn names_pinned(proc: &Process, fd: i32, retry_token: i64) -> bool {
+    match (fd_ofd(proc, fd), transfer_ofd(proc, fd, retry_token)) {
+        (Some(named), Some(pinned)) => named.ofd_id == pinned.ofd_id,
+        _ => false,
+    }
+}
+
+/// Per-call eligibility of a data transfer, returning the transport as
+/// [`eligible`] does. Files take `read`, `write` and their vector forms
+/// here; the socket calls need a connected Unix stream.
+fn transfer_eligible(
+    pid: u32,
+    proc: &Process,
+    nr: u32,
+    direction: Transfer,
+    args: &[i64; 6],
+    retry_token: i64,
+) -> Option<bool> {
+    // The vector and message calls read their own tables from the program.
+    let guest_io = !matches!(nr, SYS_READV | SYS_WRITEV | SYS_SENDMSG | SYS_RECVMSG);
+    match ofd_kind(proc, transfer_ofd(proc, args[0] as i32, retry_token)?) {
+        FdKind::KernelFile | FdKind::Pipe(_) => {
+            matches!(nr, SYS_READ | SYS_WRITE | SYS_READV | SYS_WRITEV).then_some(guest_io)
+        }
+        FdKind::UnixStream { recv, .. } => {
+            let here = match nr {
+                // An address goes to the channel, which reports the errors
+                // a stream socket gives for one.
+                SYS_SENDTO => args[4] == 0,
+                SYS_RECVFROM => args[4] == 0 && args[5] == 0,
+                // Any control message: descriptors to pass, or credentials.
+                SYS_SENDMSG => crate::msghdr::read_msghdr(&mut WasmHostIO, pid as i32, args[1] as u64, proc.pointer_width)
+                    .is_ok_and(|header| header.control_len == 0),
+                _ => true,
+            };
+            (here && !(direction == Transfer::Receive && carries_rights(recv))).then_some(guest_io)
+        }
+        FdKind::RootfsFile | FdKind::Other => None,
+    }
+}
+
+/// How a transfer that would block waits.
+struct TransferWait {
+    /// The pipe whose readiness can change the answer.
+    pipe: u32,
+    /// Neither the description nor the call is non-blocking.
+    blocking: bool,
+    /// The socket has a receive or send timeout for this direction.
+    timed: bool,
+}
+
+fn transfer_wait(proc: &Process, nr: u32, args: &[i64; 6], retry_token: i64) -> Option<TransferWait> {
+    let direction = transfer(nr)?;
+    let ofd = transfer_ofd(proc, args[0] as i32, retry_token)?;
+    let pipe = match ofd_kind(proc, ofd) {
+        FdKind::Pipe(idx) => idx,
+        FdKind::UnixStream { recv, send } => if direction == Transfer::Receive { recv } else { send }?,
+        _ => return None,
+    };
+    let timed = ofd.file_type == FileType::Socket
+        && proc.sockets.get((-(ofd.host_handle + 1)) as usize).is_some_and(|sock| match direction {
+            Transfer::Receive => sock.recv_timeout_us > 0,
+            Transfer::Send => sock.send_timeout_us > 0,
+        });
+    let blocking = ofd.status_flags() & wasm_posix_shared::flags::O_NONBLOCK == 0
+        && message_flags(nr, args) & wasm_posix_shared::socket::MSG_DONTWAIT == 0;
+    Some(TransferWait { pipe, blocking, timed })
+}
+
 /// Whether `close` of a descriptor of `kind` runs here: its last close, if it
 /// is one, needs no host import. True for a tmpfs file in kernel memory, a
-/// kernel pipe, and a rootfs file while no path needs host I/O.
+/// kernel pipe, a connected Unix stream socket with no descriptors in flight
+/// in either direction, and a rootfs file while no path needs host I/O.
 fn closes_here(kind: FdKind) -> bool {
     match kind {
         FdKind::KernelFile | FdKind::Pipe(_) => true,
+        // Closing one end can also discard what the other direction holds,
+        // when the peer is already gone.
+        FdKind::UnixStream { recv, send } => !carries_rights(recv) && !carries_rights(send),
         FdKind::RootfsFile => crate::rootfs::namespace_needs_no_host_io(),
         FdKind::Other => false,
     }
@@ -884,7 +1044,7 @@ fn fstats_here(kind: FdKind) -> bool {
     match kind {
         FdKind::KernelFile => true,
         FdKind::RootfsFile => crate::rootfs::namespace_needs_no_host_io(),
-        FdKind::Pipe(_) | FdKind::Other => false,
+        FdKind::Pipe(_) | FdKind::UnixStream { .. } | FdKind::Other => false,
     }
 }
 
@@ -912,7 +1072,7 @@ fn lock_kind(proc: &Process, fd: i32) -> Option<FdKind> {
         FileType::Directory => ofd.file_id.is_some(),
         _ => false,
     };
-    lockable.then(|| ofd_kind(ofd))
+    lockable.then(|| ofd_kind(proc, ofd))
 }
 
 /// Per-call eligibility of an advisory lock on a lockable descriptor. Two
@@ -977,9 +1137,19 @@ fn read_flock(pid: u32, pointer_width: u8, raw: i64) -> Option<wasm_posix_shared
     (addr != 0 && read_proc(pid, addr, flock.as_mut_ptr() as usize, size)).then(|| unsafe { flock.assume_init() })
 }
 
-/// Per-call eligibility, checked with the lock held and before dispatch.
-/// Returns the transport the dispatch uses (`GUEST_IO` for read/write).
-fn eligible(nr: u32, args: &[i64; 6], pid: u32, tid: u32, image: u64, grouped: bool) -> Option<bool> {
+/// Per-call eligibility, checked with the lock held and before dispatch, and
+/// again after a sleep (`retry_token` then names the description a blocked
+/// transfer pinned; 0 before). Returns the transport the dispatch uses
+/// (`GUEST_IO` for a transfer with one buffer).
+fn eligible(
+    nr: u32,
+    args: &[i64; 6],
+    pid: u32,
+    tid: u32,
+    image: u64,
+    grouped: bool,
+    retry_token: i64,
+) -> Option<bool> {
     let table = unsafe { &*PROCESS_TABLE.0.get() };
     // A thread of an image exec replaced runs nothing here: the channel path
     // answers it with the exec retirement marker, which ends the thread.
@@ -1015,6 +1185,9 @@ fn eligible(nr: u32, args: &[i64; 6], pid: u32, tid: u32, image: u64, grouped: b
         return None;
     }
     use crate::syscalls::AdvisoryLockCall;
+    if let Some(direction) = transfer(nr) {
+        return transfer_eligible(pid, proc, nr, direction, args, retry_token);
+    }
     match nr {
         // A path may name a host-backed mount, whose operations need the
         // kernel Worker's host handles. Until those move behind a host-service
@@ -1026,10 +1199,6 @@ fn eligible(nr: u32, args: &[i64; 6], pid: u32, tid: u32, image: u64, grouped: b
             None
         }
         SYS_CLOCK_GETTIME => matches!(args[0], CLOCK_REALTIME | CLOCK_MONOTONIC).then_some(false),
-        SYS_READ | SYS_WRITE => match fd_kind(proc, args[0] as i32) {
-            FdKind::KernelFile | FdKind::Pipe(_) => Some(true),
-            FdKind::RootfsFile | FdKind::Other => None,
-        },
         SYS_CLOSE => closes_here(fd_kind(proc, args[0] as i32)).then_some(false),
         SYS_PREAD | SYS_PWRITE => (fd_kind(proc, args[0] as i32) == FdKind::KernelFile).then_some(true),
         SYS_FCNTL if fcntl_lock_command(args[1] as u32) => lock_eligible(table, proc, args[0] as i32, grouped, || {
@@ -1260,7 +1429,8 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
         nr,
         SYS_GETPID | SYS_GETPPID | SYS_CLOSE | SYS_READ | SYS_WRITE | SYS_PREAD | SYS_PWRITE | SYS_LSEEK
             | SYS_FUTEX | SYS_SCHED_YIELD | SYS_FCNTL | SYS_FLOCK | SYS_NANOSLEEP
-            | SYS_CLOCK_NANOSLEEP
+            | SYS_CLOCK_NANOSLEEP | SYS_READV | SYS_WRITEV | SYS_SEND | SYS_RECV | SYS_SENDTO | SYS_RECVFROM
+            | SYS_SENDMSG | SYS_RECVMSG
     ) {
         // A pointer-bearing syscall libc did not marshal as a record.
         return fallback();
@@ -1268,7 +1438,7 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
     let transport = if record { ChannelTransport::Record } else { ChannelTransport::Raw };
 
     // 2. Run it under the kernel lock, sleeping and retrying while a
-    //    blocking read or write on a pipe would block. Everything that runs
+    //    blocking transfer on a pipe or Unix stream socket would block. Everything that runs
     //    with the lock held runs on the shared kernel stack; this thread's
     //    own small stack carries only the lock, the sleep and the copies.
     let mut bkl = Bkl::acquire();
@@ -1282,6 +1452,8 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
         first: true,
         woke: false,
         retry_token: 0,
+        blocking: None,
+        slept: false,
         park: 0,
         sleep: None,
         timeout: None,
@@ -1377,6 +1549,13 @@ struct LockedStep<'a> {
     /// retry token the first EAGAIN created, exactly as the host retries a
     /// parked channel request; the token is released at the terminal result.
     retry_token: i64,
+    /// Whether a transfer that would block may wait, decided when it first
+    /// would: another thread may change `O_NONBLOCK` while it sleeps.
+    blocking: Option<bool>,
+    /// The transfer has slept here. Its descriptor may be closed since, so
+    /// it finishes here even if the socket gains a timeout, which applies to
+    /// calls that start after it is set.
+    slept: bool,
     /// The `wait_park` generation this thread sleeps on (a futex wait), or 0.
     park: u64,
     /// The sleep this thread is in (nanosleep, clock_nanosleep).
@@ -1410,7 +1589,7 @@ fn locked_step(s: &mut LockedStep) {
     let (pid, tid, nr) = (t.pid.get(), t.tid.get(), s.nr);
     if s.first {
         s.first = false;
-        match eligible(nr, &s.args, pid, tid, t.image.get(), t.grouped) {
+        match eligible(nr, &s.args, pid, tid, t.image.get(), t.grouped, 0) {
             Some(guest_io) => {
                 s.guest_io = guest_io;
                 // Noted once it will run here, as the kernel Worker notes a
@@ -1443,13 +1622,30 @@ fn locked_step(s: &mut LockedStep) {
             s.release_token();
             return finish(s, -1, Errno::EINTR as u32);
         }
-        if eligible(nr, &s.args, pid, tid, t.image.get(), t.grouped).is_none() {
-            // The process stopped, or acquired shared memory, while
-            // asleep. Nothing was transferred, so the channel path can take
-            // the call over.
-            s.release_token();
-            s.outcome = Outcome::Fallback;
-            return;
+        if eligible(nr, &s.args, pid, tid, t.image.get(), t.grouped, s.retry_token).is_none() {
+            // The process stopped or acquired shared memory while asleep,
+            // or the next receive meets passed descriptors. Nothing was
+            // transferred, so the channel path can take the call over,
+            // unless another thread closed the descriptor meanwhile: a new
+            // request would then fail, or name another file, where a request
+            // parked on the channel keeps its description. Such a call is
+            // finished here instead, once the process runs.
+            let table = unsafe { &*PROCESS_TABLE.0.get() };
+            let current = table.image_request(pid, t.image.get()) == Ok(crate::process_table::ImageRequest::Current);
+            let proc = table.get(pid).filter(|_| current);
+            match proc.filter(|proc| !names_pinned(proc, s.args[0] as i32, s.retry_token)) {
+                Some(proc) if proc.state == crate::process::ProcessState::Running => {}
+                Some(proc) => {
+                    if let Some(wait) = transfer_wait(proc, nr, &s.args, s.retry_token) {
+                        return transfer_sleep(s, wait.pipe);
+                    }
+                }
+                None => {
+                    s.release_token();
+                    s.outcome = Outcome::Fallback;
+                    return;
+                }
+            }
         }
     }
     if matches!(nr, SYS_NANOSLEEP | SYS_CLOCK_NANOSLEEP) {
@@ -1479,13 +1675,10 @@ fn locked_step(s: &mut LockedStep) {
         s.outcome = Outcome::Fallback;
         return;
     }
-    if errno == Errno::EAGAIN as u32 && matches!(nr, SYS_READ | SYS_WRITE) {
+    if errno == Errno::EAGAIN as u32 && transfer(nr).is_some() {
         let table = unsafe { &*PROCESS_TABLE.0.get() };
-        let pipe = table.get(pid).and_then(|p| match fd_kind(p, s.args[0] as i32) {
-            FdKind::Pipe(idx) => Some(idx),
-            _ => None,
-        });
-        if let Some(idx) = pipe {
+        let wait = table.get(pid).and_then(|proc| transfer_wait(proc, nr, &s.args, s.retry_token));
+        if let Some(wait) = wait {
             if s.retry_token == 0 {
                 let token = kernel_blocking_retry_token(pid, tid, nr);
                 if token < 0 {
@@ -1497,9 +1690,11 @@ fn locked_step(s: &mut LockedStep) {
                 s.release_token();
                 return finish(s, -1, Errno::EINTR as u32);
             }
-            let blocking = kernel_is_fd_nonblock(pid, s.args[0] as i32) == 0;
-            if blocking && t.grouped {
-                // A group task never sleeps here (`eligible`). Nothing was
+            let blocking = *s.blocking.get_or_insert(wait.blocking);
+            if blocking && (t.grouped || wait.timed) && !s.slept {
+                // A group task never sleeps here (`eligible`), and a socket
+                // timeout is timed on the channel, which also keeps its
+                // interrupted calls from restarting. Nothing was
                 // transferred, so the channel can take the call over and
                 // wait for it.
                 s.release_token();
@@ -1514,14 +1709,7 @@ fn locked_step(s: &mut LockedStep) {
                 return finish(s, -1, Errno::EINTR as u32);
             }
             if blocking {
-                // SAFETY: the descriptor outlives the registration; the
-                // caller unregisters it after the sleep, before the
-                // descriptor can be destroyed.
-                unsafe { sleepq::register(pid, tid, WaitChannel::Pipe(idx), &t.wake) };
-                t.sleeps.fetch_add(1, Ordering::Relaxed);
-                note_direct_sleep(pid, tid, true);
-                s.outcome = Outcome::Sleep;
-                return;
+                return transfer_sleep(s, wait.pipe);
             }
         }
     }
@@ -1555,7 +1743,10 @@ fn locked_step(s: &mut LockedStep) {
             ring_doorbell();
         }
         s.park = generation;
-        return park_sleep(s);
+        // As one just woken: a signal that arrived while the program was
+        // computing is pending now, and interrupts the wait before it
+        // sleeps, as the channel path's sweep of a new park does.
+        return park_woke(s);
     }
     s.release_token();
     finish(s, ret, errno)
@@ -1642,6 +1833,12 @@ fn sleep_step(s: &mut LockedStep, now: Option<i64>) {
     }
 }
 
+/// Sleep on this thread's wake word until `pipe` changes.
+fn transfer_sleep(s: &mut LockedStep, pipe: u32) {
+    s.slept = true;
+    sleep_on_channel(s, WaitChannel::Pipe(pipe));
+}
+
 /// Sleep on this thread's wake word until its claimed park is decided.
 fn park_sleep(s: &mut LockedStep) {
     let park = WaitChannel::Park(s.park);
@@ -1650,7 +1847,9 @@ fn park_sleep(s: &mut LockedStep) {
 
 /// Register this thread on `chan`; the caller sleeps after this step.
 fn sleep_on_channel(s: &mut LockedStep, chan: WaitChannel) {
-    // SAFETY: as for a pipe sleep; the caller unregisters after the sleep.
+    // SAFETY: the descriptor outlives the registration; the caller
+    // unregisters it after the sleep, before the descriptor can be
+    // destroyed.
     unsafe { sleepq::register(s.t.pid.get(), s.t.tid.get(), chan, &s.t.wake) };
     s.t.sleeps.fetch_add(1, Ordering::Relaxed);
     note_direct_sleep(s.t.pid.get(), s.t.tid.get(), true);
@@ -1675,7 +1874,7 @@ fn note_direct_sleep(pid: u32, tid: u32, begin: bool) {
     }
 }
 
-/// A thread asleep on a claimed park woke: take the decided result, or end
+/// A thread claimed a park, or woke asleep on one: take the decided result, or end
 /// the wait itself for a signal or a cancellation (EINTR) or when the call
 /// is no longer eligible (the channel restarts the wait), or sleep again.
 fn park_woke(s: &mut LockedStep) {
@@ -1693,7 +1892,7 @@ fn park_woke(s: &mut LockedStep) {
     }
     let interrupted = signal_pending(t)
         || (s.cancel_wake && t.cancel_requested.swap(0, Ordering::Relaxed) != 0);
-    if interrupted || eligible(s.nr, &s.args, t.pid.get(), t.tid.get(), t.image.get(), t.grouped).is_none() {
+    if interrupted || eligible(s.nr, &s.args, t.pid.get(), t.tid.get(), t.image.get(), t.grouped, 0).is_none() {
         // A parked lock request pins its descriptor until it ends. Ending it
         // here (no result was decided) releases the pin, as a completion
         // does, before the call returns or the channel starts it again.
@@ -1754,11 +1953,12 @@ fn finish(s: &mut LockedStep, ret: i64, errno: u32) {
         }
     }
     // Leave the kernel Worker anything it must settle: wake records for its
-    // parked requests, kernel-owned parks, pending exits. With nothing parked
-    // there, pipe readiness and advisory-lock records have no consumer
-    // (direct sleepers and kernel parks were woken when the record was
-    // pushed), so drop them instead of waking that Worker for every pipe
-    // write or lock release.
+    // parked requests, kernel parks one of them concerns, pending exits. With
+    // no such park or request, pipe readiness and advisory-lock records have
+    // no consumer (direct sleepers were woken when the record was pushed), so
+    // drop them instead of waking that Worker for every transfer or lock
+    // release. Parks nothing has touched, such as the futex waits of a
+    // program's idle threads, are no reason to wake it.
     // A FUTEX_WAKE completes kernel-owned parks: the kernel Worker publishes
     // each completion to its waiter's channel.
     let completions = crate::wait_park::with(|parks| parks.pending_completions()) != 0;
@@ -1767,7 +1967,7 @@ fn finish(s: &mut LockedStep, ret: i64, errno: u32) {
     }
     if crate::wakeup::pending() != 0 || crate::process_table::has_pending_exits() {
         let host_waits = HOST_INTEREST.load(Ordering::Relaxed) != 0
-            || !crate::wait_park::with(|parks| parks.is_empty());
+            || crate::wait_park::with(|parks| parks.awaits_settle());
         if !host_waits {
             crate::wakeup::discard_unconsumed_wait_events();
         }

@@ -10,13 +10,15 @@
  * thread keeps creating threads, so exec usually commits while its clone
  * waits for the new thread to start; the clone's answer must end it too.
  * In the last rounds the thread waits on a condition variable nobody
- * signals, so exec commits while it is asleep in the kernel and exec must
- * wake it to end it, whichever path its futex wait took.
+ * signals, or for bytes on a socket nobody writes, so exec commits while it
+ * is asleep in the kernel and exec must wake it to end it, whichever path
+ * its wait took.
  * Prints the slowest round so the test can check that exec does not wait
  * out the host's retirement limit for that thread.
  */
 #include <pthread.h>
 #include <stdio.h>
+#include <sys/socket.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -55,6 +57,14 @@ static void *park(void *arg) {
     return arg;
 }
 
+static void *receive(void *arg) {
+    int fds[2];
+    char byte;
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) _exit(4);
+    for (;;) recv(fds[0], &byte, 1, 0);
+    return arg;
+}
+
 static double now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -73,7 +83,8 @@ int main(void) {
         if (pid == 0) {
             pthread_t thread;
             void *(*body)(void *) = round < ROUNDS / 3 ? compute
-                : round < 2 * ROUNDS / 3 ? spawn : park;
+                : round < 2 * ROUNDS / 3 ? spawn
+                : round % 2 ? receive : park;
             if (pthread_create(&thread, NULL, body, NULL) != 0) _exit(2);
             struct timespec pause = { 0, 20 * 1000 * 1000 };
             nanosleep(&pause, NULL);

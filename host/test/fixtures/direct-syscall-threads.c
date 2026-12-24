@@ -15,7 +15,10 @@
  *   its predecessor's barrier onto the mutex (FUTEX_REQUEUE), so the
  *   requeues run directly too;
  * - a condition-variable wait with a 100 ms deadline times out;
- * - a thread blocked in pthread_cond_wait is cancelled.
+ * - a thread blocked in pthread_cond_wait is cancelled;
+ * - a signal sent to a thread that is computing, not in a call, runs its
+ *   handler when the thread next waits on a futex. The main thread learns of
+ *   it from a direct pipe read, so nothing else wakes the kernel Worker.
  *
  * Exits non-zero at the first wrong result. Used by
  * host/test/direct-syscall-glue.test.ts and
@@ -23,6 +26,8 @@
  */
 #include <errno.h>
 #include <pthread.h>
+#include <signal.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -116,6 +121,28 @@ static void *waits_forever(void *arg)
     for (;;) pthread_cond_wait(&never, &forever_lock);
     pthread_cleanup_pop(1);
     return (void *)11;
+}
+
+static atomic_int computing, signal_sent;
+static int handled_pipe[2];
+
+static void on_usr1(int sig)
+{
+    (void)sig;
+    (void)!write(handled_pipe[1], "h", 1);
+}
+
+/* Take the signal while computing, then wait on a condition nobody signals. */
+static void *computes_then_waits(void *arg)
+{
+    (void)arg;
+    pthread_mutex_lock(&forever_lock);
+    pthread_cleanup_push(unlock_forever, NULL);
+    atomic_store(&computing, 1);
+    while (!atomic_load(&signal_sent)) {}
+    for (;;) pthread_cond_wait(&never, &forever_lock);
+    pthread_cleanup_pop(1);
+    return (void *)12;
 }
 
 static double now_ms(clockid_t clock)
@@ -215,6 +242,17 @@ int main(void)
     nanosleep(&pause, NULL);
     if (pthread_cancel(forever)) return 29;
     if (pthread_join(forever, &result) || result != PTHREAD_CANCELED) return 30;
+
+    /* A signal pending when a futex wait begins interrupts it. */
+    struct sigaction action = { .sa_handler = on_usr1 };
+    if (pipe(handled_pipe) || sigaction(SIGUSR1, &action, NULL)) return 42;
+    if (pthread_create(&forever, NULL, computes_then_waits, NULL)) return 43;
+    while (!atomic_load(&computing)) {}
+    if (pthread_kill(forever, SIGUSR1)) return 44;
+    atomic_store(&signal_sent, 1);
+    if (read(handled_pipe[0], &c, 1) != 1) return 45;
+    if (pthread_cancel(forever)) return 46;
+    if (pthread_join(forever, &result) || result != PTHREAD_CANCELED) return 47;
 
     printf("ok\n");
     return 0;

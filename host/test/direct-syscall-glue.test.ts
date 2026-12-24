@@ -29,6 +29,7 @@ const yieldProbe = new URL("./fixtures/direct-syscall-yield.c", import.meta.url)
 const sysvProbe = new URL("./fixtures/direct-syscall-sysv.c", import.meta.url);
 const locksProbe = new URL("./fixtures/direct-syscall-locks.c", import.meta.url);
 const sleepProbe = new URL("./fixtures/direct-syscall-sleep.c", import.meta.url);
+const unixProbe = new URL("./fixtures/direct-syscall-unix.c", import.meta.url);
 
 let direct: ReturnType<typeof compileSdkFixture>;
 let threads: ReturnType<typeof compileSdkFixture>;
@@ -37,6 +38,7 @@ let yields: ReturnType<typeof compileSdkFixture>;
 let locks: ReturnType<typeof compileSdkFixture>;
 let sleeps: ReturnType<typeof compileSdkFixture>;
 let sysv: ReturnType<typeof compileSdkFixture>;
+let unix: ReturnType<typeof compileSdkFixture>;
 let execWhileThreadRuns: ReturnType<typeof compileSdkFixture>;
 let execChild: ReturnType<typeof compileSdkFixture>;
 
@@ -52,6 +54,7 @@ beforeAll(() => {
   locks = compileSdkFixture(locksProbe, ["-pthread"]);
   sleeps = compileSdkFixture(sleepProbe, ["-pthread"], { forkInstrument: true });
   sysv = compileSdkFixture(sysvProbe, [], { forkInstrument: true });
+  unix = compileSdkFixture(unixProbe, ["-pthread"], { forkInstrument: true });
   const program = (name: string) => compileSdkFixture(
     new URL(`../../programs/${name}.c`, import.meta.url),
     ["-pthread"],
@@ -69,6 +72,7 @@ afterAll(() => {
   locks?.cleanup();
   sleeps?.cleanup();
   sysv?.cleanup();
+  unix?.cleanup();
   execWhileThreadRuns?.cleanup();
   execChild?.cleanup();
 });
@@ -394,6 +398,62 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
       expect(result.exitCode, context).toBe(how === "exit" ? 0 : 42);
       expect(performance.now() - started, context).toBeLessThan(30_000);
     }, 90_000);
+  }
+
+  // Transfers on connected Unix stream sockets. In "mixed" the second
+  // process of every exchange is on the channel, so each wakeup crosses from
+  // one path to the other; the exchanges are lockstep, so a lost one hangs
+  // the program. The probe also covers signals, SO_RCVTIMEO, cancellation,
+  // another thread closing or shutting down the socket, and SCM_RIGHTS.
+  for (const [mode, directSyscalls] of [["direct", true], ["mixed", true], ["direct", false]] as const) {
+    const where = !directSyscalls ? "on the channel" : mode === "mixed" ? "in the Worker and on the channel" : "in the Worker";
+    it(`transfers data on Unix stream sockets ${where}`, async () => {
+      const result = await runCentralizedProgram({
+        programPath: unix.programPath,
+        argv: ["direct-syscall-unix", mode],
+        directSyscalls,
+        captureDirectSyscallCounts: true,
+        timeout: 120_000,
+      });
+      const context = JSON.stringify({ exitCode: result.exitCode, stderr: result.stderr, diagnostics: result.hostDiagnostics, counts: result.directSyscallCounts });
+      expect(result.stderr, context).toBe("");
+      expect(result.stdout, context).toBe("ok\n");
+      expect(result.exitCode).toBe(0);
+      const counts = result.directSyscallCounts;
+      if (!directSyscalls) {
+        expect((counts ?? []).filter(count => count.direct > 0)).toEqual([]);
+        return;
+      }
+      const transfers = [
+        ABI_SYSCALLS.Read, ABI_SYSCALLS.Write, ABI_SYSCALLS.Readv, ABI_SYSCALLS.Writev,
+        ABI_SYSCALLS.Sendto, ABI_SYSCALLS.Recvfrom, ABI_SYSCALLS.Sendmsg, ABI_SYSCALLS.Recvmsg,
+      ];
+      for (const nr of transfers) {
+        // 1000 lockstep rounds use five call forms on each side.
+        expect(counted(counts, nr).direct, `syscall ${nr}: ${context}`).toBeGreaterThanOrEqual(200);
+      }
+      if (mode === "mixed") {
+        for (const nr of transfers) {
+          expect(counted(counts, nr).fallback, `syscall ${nr}: ${context}`).toBeGreaterThanOrEqual(200);
+        }
+      } else {
+        // What the direct path leaves to the channel: a receive with an
+        // address and one with a socket timeout that has to wait; the four
+        // sends that pass a descriptor; the receives and the last close of
+        // a socket that would meet one.
+        const fellBack = (nr: number) => counted(counts, nr).fallback;
+        expect(fellBack(ABI_SYSCALLS.Recvfrom), context).toBe(2);
+        expect(fellBack(ABI_SYSCALLS.Sendmsg), context).toBe(4);
+        expect(fellBack(ABI_SYSCALLS.Recvmsg), context).toBe(3);
+        expect(fellBack(ABI_SYSCALLS.Read), context).toBe(1);
+        expect(fellBack(ABI_SYSCALLS.Close), context).toBe(1);
+        // printf writes "ok" with writev to standard output, a host descriptor.
+        expect(fellBack(ABI_SYSCALLS.Writev), context).toBe(1);
+        for (const nr of [ABI_SYSCALLS.Write, ABI_SYSCALLS.Readv, ABI_SYSCALLS.Sendto]) {
+          expect(fellBack(nr), `syscall ${nr}: ${context}`).toBe(0);
+        }
+      }
+    }, 150_000);
   }
 
   // exec-while-thread-runs.test.ts with every thread making direct calls: a

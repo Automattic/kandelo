@@ -19,6 +19,7 @@ const yieldProbe = new URL("../../../host/test/fixtures/direct-syscall-yield.c",
 const sysvProbe = new URL("../../../host/test/fixtures/direct-syscall-sysv.c", import.meta.url);
 const locksProbe = new URL("../../../host/test/fixtures/direct-syscall-locks.c", import.meta.url);
 const sleepProbe = new URL("../../../host/test/fixtures/direct-syscall-sleep.c", import.meta.url);
+const unixProbe = new URL("../../../host/test/fixtures/direct-syscall-unix.c", import.meta.url);
 
 let fixture: ReturnType<typeof compileSdkFixture>;
 let threads: ReturnType<typeof compileSdkFixture>;
@@ -27,6 +28,7 @@ let yields: ReturnType<typeof compileSdkFixture>;
 let locks: ReturnType<typeof compileSdkFixture>;
 let sleeps: ReturnType<typeof compileSdkFixture>;
 let sysv: ReturnType<typeof compileSdkFixture>;
+let unix: ReturnType<typeof compileSdkFixture>;
 test.use({ serviceWorkers: "block" });
 test.beforeAll(() => {
   test.setTimeout(600_000);
@@ -37,6 +39,7 @@ test.beforeAll(() => {
   locks = compileSdkFixture(locksProbe, ["-pthread"]);
   sleeps = compileSdkFixture(sleepProbe, ["-pthread"], { forkInstrument: true });
   sysv = compileSdkFixture(sysvProbe, [], { forkInstrument: true });
+  unix = compileSdkFixture(unixProbe, ["-pthread"], { forkInstrument: true });
 });
 test.afterAll(() => {
   fixture?.cleanup();
@@ -46,13 +49,14 @@ test.afterAll(() => {
   locks?.cleanup();
   sleeps?.cleanup();
   sysv?.cleanup();
+  unix?.cleanup();
 });
 
 function counted(counts: DirectSyscallCount[] | null, nr: number): DirectSyscallCount {
   return counts?.find(count => count.nr === nr) ?? { nr, direct: 0, fallback: 0 };
 }
 
-for (const program of ["single-threaded", "threaded", "cputime", "yield", "locks", "sleep", "sysv"] as const)
+for (const program of ["single-threaded", "threaded", "cputime", "yield", "locks", "sleep", "sysv", "unix", "unix mixed"] as const)
 for (const kind of ["on", "off"] as const) {
   test(`a ${program} program with direct syscalls ${kind}`, async ({ page, baseURL }) => {
     test.setTimeout(120_000);
@@ -60,7 +64,7 @@ for (const kind of ["on", "off"] as const) {
     const image = KandeloImageFs.create();
     image.mkdir("/bin", 0o755);
     image.mkdir("/tmp", 0o1777);
-    const programPath = { "single-threaded": fixture, threaded: threads, cputime, yield: yields, locks, sleep: sleeps, sysv }[program].programPath;
+    const programPath = { "single-threaded": fixture, threaded: threads, cputime, yield: yields, locks, sleep: sleeps, sysv, unix, "unix mixed": unix }[program].programPath;
     image.writeFile("/bin/probe", readFileSync(programPath), 0o755);
     const imageBytes = await image.saveImage();
     await page.route("**/__direct_kernel", route => route.fulfill({ body: Buffer.from(kernelBytes) }));
@@ -71,7 +75,7 @@ for (const kind of ["on", "off"] as const) {
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
     try {
-      const result = await page.evaluate(async ({ url, exitGroup, directSyscalls }) => {
+      const result = await page.evaluate(async ({ url, exitGroup, directSyscalls, argv }) => {
         const { BrowserKernel } = await import(/* @vite-ignore */ url);
         const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
         const kernel = new BrowserKernel({ kernelOwnedFs: true, directSyscalls,
@@ -88,7 +92,7 @@ for (const kind of ["on", "off"] as const) {
         const unsubscribe = kernel.subscribeSyscalls((event: { pid: number; nr: number; decoded?: string }) => {
           trace.push({ pid: event.pid, nr: event.nr, decoded: event.decoded });
         });
-        const child = await kernel.spawnFromVfs("/bin/probe", ["probe"], { uid: 1000, gid: 1000 });
+        const child = await kernel.spawnFromVfs("/bin/probe", argv, { uid: 1000, gid: 1000 });
         const status = await child.exit;
         const counts = await kernel.getDirectSyscallCounts();
         // The trace is FIFO and exit_group is the probe's last call: once it
@@ -101,7 +105,8 @@ for (const kind of ["on", "off"] as const) {
         unsubscribe();
         await kernel.terminateProcess(child.pid, 0);
         return { ...state, status, counts, trace: trace.filter(event => event.pid === child.pid) };
-      }, { url: new URL(`/@fs${module}`, baseURL).href, exitGroup: ABI_SYSCALLS.ExitGroup, directSyscalls: kind === "on" });
+      }, { url: new URL(`/@fs${module}`, baseURL).href, exitGroup: ABI_SYSCALLS.ExitGroup, directSyscalls: kind === "on",
+        argv: program === "unix mixed" ? ["probe", "mixed"] : ["probe"] });
       expect(result.status, JSON.stringify(result)).toBe(0);
       if (program === "cputime") {
         // A thread asleep in a blocking read, direct or on the channel, uses
@@ -130,14 +135,24 @@ for (const kind of ["on", "off"] as const) {
         const counts = result.counts as DirectSyscallCount[] | null;
         expect(counts, "the kernel reports its counters").not.toBeNull();
         // The sleep program forks and maps shared memory, so its later calls
-        // rightly take the channel. libc's fork calls getpid, and the sysv
-        // probe forks while attached.
-        if (program !== "sleep" && program !== "sysv") expect(counted(counts, ABI_SYSCALLS.Getpid)).toMatchObject({ fallback: 0 });
+        // rightly take the channel, as do all calls of the "unix mixed" child.
+        // libc's fork calls getpid, and the sysv probe forks while attached.
+        if (program !== "sleep" && program !== "sysv" && program !== "unix mixed") expect(counted(counts, ABI_SYSCALLS.Getpid)).toMatchObject({ fallback: 0 });
         if (program === "sysv") {
           // While attached, the pipe turns took the channel, where the
           // kernel Worker makes the two copies of the segment agree.
           expect(counted(counts, ABI_SYSCALLS.Read).direct, JSON.stringify(counts)).toBe(0);
           expect(counted(counts, ABI_SYSCALLS.Getpid).direct).toBeGreaterThanOrEqual(100);
+        } else if (program === "unix" || program === "unix mixed") {
+          // Lockstep exchanges on Unix stream sockets, both processes in
+          // their Workers or one of them on the channel.
+          for (const nr of [ABI_SYSCALLS.Read, ABI_SYSCALLS.Write, ABI_SYSCALLS.Readv, ABI_SYSCALLS.Writev,
+            ABI_SYSCALLS.Sendto, ABI_SYSCALLS.Recvfrom, ABI_SYSCALLS.Sendmsg, ABI_SYSCALLS.Recvmsg]) {
+            expect(counted(counts, nr).direct, `syscall ${nr}: ${JSON.stringify(counts)}`).toBeGreaterThanOrEqual(200);
+            if (program === "unix mixed") {
+              expect(counted(counts, nr).fallback, `syscall ${nr}: ${JSON.stringify(counts)}`).toBeGreaterThanOrEqual(200);
+            }
+          }
         } else if (program === "cputime") {
           expect(counted(counts, ABI_SYSCALLS.Read).direct, "the blocking read ran directly").toBeGreaterThanOrEqual(1);
         } else if (program === "yield") {

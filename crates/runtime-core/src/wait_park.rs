@@ -930,9 +930,29 @@ impl Parks {
 
     /// Record that `source` fired, if anything is parked to care.
     pub fn note_source_ready(&mut self, source: WakeSource) {
-        if !self.queue.is_empty() && !self.dirty_sources.contains(&source) {
+        // A source no park waits for is dropped, so it leaves nothing to
+        // settle. A kgpu source can concern a park registered on another
+        // one (`KgpuPark::concerned_by`), so it is kept for any park.
+        let concerns = |sleeper: &crate::wait_queue::Sleeper| {
+            crate::dri::kgpu::is_kgpu_source(source) || sleeper.sources.contains(&source)
+        };
+        if !self.dirty_sources.contains(&source) && self.queue.iter().any(concerns) {
             self.dirty_sources.push(source);
         }
+    }
+
+    /// Whether something happened that the next settle must act on for a
+    /// parked call: a source fired, a signal was generated or a child
+    /// changed. A park that nothing has touched is no work, however many
+    /// there are. Nor is the sweep a new park asks for (`sweep_pids`): the
+    /// host settles right after a channel call parks, and an in-thread call
+    /// looks for its own pending signal before it sleeps.
+    pub fn awaits_settle(&self) -> bool {
+        !self.queue.is_empty()
+            && (!self.dirty_sources.is_empty()
+                || self.epoll_dirty
+                || self.signals_dirty
+                || self.children_dirty)
     }
 
     /// Decide the re-executed call `id` of `(pid, tid)`.
