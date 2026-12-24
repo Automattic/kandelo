@@ -1599,9 +1599,11 @@ export legacy `asyncify_*` symbols.
 
 **Inside Kandelo,** the SDK instruments a fork-capable executable as it
 links it, so a build can link a program that forks and run it straight
-away, as `make` does with its test and helper programs. The result is the
-same bytes `wasm-fork-instrument program.wasm -o program.wasm` writes with
-its default options: the driver and that command run one library pipeline
+away, as `make` does with its test and helper programs. It does the same
+for a program that uses [guest-local continuations](../sdk/kandelo/continuation/README.md)
+but cannot fork, because they suspend through the same code. The result is
+the same bytes `wasm-fork-instrument program.wasm -o program.wasm` writes
+with its default options: the driver and that command run one library pipeline
 (`fork_instrument::pipeline::prepare_executable`). A link the build
 machine runs for the guest ([Running SDK tools natively](#running-sdk-tools-natively))
 does the same in the native driver, to the same bytes. Shared modules, and
@@ -1644,10 +1646,10 @@ Do not run `wasm-opt` on the result: the code that resumes a fork is
 generated from exact offsets the tool recorded
 ([on-demand resume](fork-instrumentation.md#on-demand-resume)).
 
-The tool emits seven `wpk_fork_*` exports that the host runtime drives during
-fork. Programs that don't use fork can skip this step entirely, but a program
-that reaches `kernel_fork` without complete `wpk_fork_*` instrumentation is
-invalid.
+In a program that can fork, the tool emits seven `wpk_fork_*` exports that
+the host runtime drives during fork. Programs that use neither fork nor guest-local continuations can skip
+this step entirely, but a program that reaches `kernel_fork` without
+complete `wpk_fork_*` instrumentation is invalid.
 
 See [`docs/fork-instrumentation.md`](fork-instrumentation.md) for the
 exported ABI, save-buffer format, and the dispatch-scheme decisions.

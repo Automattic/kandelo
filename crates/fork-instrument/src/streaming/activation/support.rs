@@ -91,6 +91,10 @@ pub struct ActivationSupportCatalog {
     budget: usize,
 }
 impl ActivationSupportCatalog {
+    /// The continuations' suspend function, by final index.
+    pub(super) fn suspend(&self) -> Option<u32> {
+        self.runtime.combined.map(|combined| combined.suspend)
+    }
     pub fn new(
         environment: FrameEnvironment,
         runtime: NativeRuntimeIndices,
@@ -450,6 +454,10 @@ pub struct FrozenActivationSupport {
 }
 
 impl FrozenActivationSupport {
+    /// The continuations' suspend function, by final index.
+    pub(super) fn suspend(&self) -> Option<u32> {
+        self.runtime.combined.map(|combined| combined.suspend)
+    }
     pub fn frame_select(&self) -> u32 {
         self.select_function
     }

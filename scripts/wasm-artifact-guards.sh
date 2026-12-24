@@ -941,6 +941,28 @@ wasm_imports_module_mapper() {
     grep -a -q -E '__kandelo_map_module_v[12]' "$path" 2>/dev/null
 }
 
+# Return 0 when a linked program carries the SDK's guest-local continuations
+# (sdk/kandelo/continuation) and has not been instrumented yet. Their link
+# symbols trap until wasm-fork-instrument replaces and removes them, so such a
+# program must be instrumented even if it cannot fork.
+wasm_links_local_continuations() {
+    local path="${1:-}"
+    wasm_is_binary "$path" || return 1
+    # Export names are plain bytes. Most programs have none of these, so look
+    # for the bytes before decoding.
+    grep -a -q '__kandelo_local_continuation_dispatch' "$path" 2>/dev/null || return 1
+    if command -v wasm-objdump >/dev/null 2>&1; then
+        _wasm_stream_awk '
+            /-> "__kandelo_local_continuation_/ { found = 1 }
+            END { exit(found ? 0 : 1) }
+        ' wasm-objdump -x -j Export "$path"
+        return
+    fi
+    # Without a decoder a program that only names the symbol can match.
+    # Instrumenting a program with nothing to instrument leaves it unchanged.
+    return 0
+}
+
 # Return 0 only for the `env.fork` import used by a dynamically linked Wasm
 # side module. Main process modules use `kernel.kernel_fork` instead.
 wasm_imports_side_module_fork() {

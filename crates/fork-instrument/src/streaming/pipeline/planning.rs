@@ -26,14 +26,7 @@ pub(super) fn plan<'a>(
     };
     let combined_source = options.combined.clone();
     if let Some(source) = &combined_source {
-        // Slot zero means "no saved frame"; activation ordinals start at 1.
-        let resume_slots = u32::try_from(reaching.activations.len())?
-            .checked_add(1)
-            .context("local continuation resume table overflow")?;
-        inputs.combined = Some(super::super::combined::CombinedInputs {
-            source: source.clone(),
-            resume_slots,
-        });
+        inputs.combined = Some(super::continuations::inputs(source, &reaching)?);
     }
     let controls = helper_count(combined_source.is_some(), options.on_demand);
     if let Some(memory) = options.staging_memory {
@@ -139,10 +132,11 @@ pub(super) fn plan<'a>(
         &mut cursor,
         limits,
         options.side_module,
-        reaching
-            .activations
-            .iter()
-            .any(|&function| function >= scan.imported_functions),
+        !options.continuations_only
+            && reaching
+                .activations
+                .iter()
+                .any(|&function| function >= scan.imported_functions),
     )?;
     let boundary = boundary
         .map(|ordinal| {
@@ -184,38 +178,7 @@ pub(super) fn plan<'a>(
         limits.activations,
     )?;
     cursor.advance(activations.declarations())?;
-    // On demand, generated functions fill the site table instead.
-    if let Some(combined) = runtime.indices().combined.filter(|c| c.on_demand.is_none()) {
-        // Local resume slots are activation ordinal + 1, as the SDK
-        // provider's `resume_peek` reports them from a frame's first word.
-        let mut resumes = vec![None; activations.entries().count()];
-        for (_, entry) in activations.entries() {
-            let slot = resumes
-                .get_mut(entry.ordinal as usize)
-                .context("activation ordinal outside the local resume table")?;
-            ensure!(slot.is_none(), "duplicate activation ordinal");
-            *slot = Some(
-                entry
-                    .resume
-                    .context("a local continuation activation has no resume thunk")?,
-            );
-        }
-        let resumes = resumes
-            .into_iter()
-            .collect::<Option<Vec<_>>>()
-            .context("activation ordinals are not dense")?;
-        ensure!(
-            u32::try_from(resumes.len())? < combined.local_resume_slots,
-            "local continuation resume table is too small"
-        );
-        module.element(
-            ElementMode::Active {
-                table: combined.local_resume_table,
-                offset: wasm_encoder::ConstExpr::i32_const(1),
-            },
-            ElementValues::Functions(resumes),
-        )?;
-    }
+    super::continuations::fill_resume_table(&runtime, &activations, &mut module)?;
     let environment = runtime.frame_environment(scan, limits.metadata_bytes)?;
     let loader_activation = loader.plan_activation(
         &runtime,
@@ -290,18 +253,21 @@ pub(super) fn plan<'a>(
     let declarations = FrozenDeclarations::concatenate(&parts, limits.metadata_bytes)?;
     Ok(Components {
         runtime,
-        loader,
-        loader_activation,
-        entries,
-        abi_marker,
-        sinks,
-        gc_plan,
-        constructors,
-        gc,
-        exception,
-        state,
         activations,
-        catalogs,
+        nullary_type: None,
+        fork: Some(ForkComponents {
+            loader,
+            loader_activation,
+            entries,
+            abi_marker,
+            sinks,
+            gc_plan,
+            constructors,
+            gc,
+            exception,
+            state,
+            catalogs,
+        }),
         declarations,
         module: module.freeze(),
     })

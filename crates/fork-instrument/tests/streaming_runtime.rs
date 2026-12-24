@@ -65,9 +65,9 @@ fn native_runtime_scalar_layout_and_import_abi_preserve_layout_for_both_widths()
         assert_eq!(native(&input).0, bytes);
         let scan = scan(&bytes).unwrap();
         for function in [
-            runtime.indices().unwind_end,
-            runtime.indices().rewind_end,
-            runtime.indices().abort_end,
+            runtime.imports_plan().helper_function_base() + 1, // unwind_end
+            runtime.imports_plan().helper_function_base() + 3, // rewind_end
+            runtime.imports_plan().helper_function_base() + 5, // abort_end
         ] {
             let body = scan
                 .body_provider(Default::default())

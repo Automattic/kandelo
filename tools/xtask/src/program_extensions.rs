@@ -5,6 +5,7 @@ use wasm_posix_shared::program_extensions::{
     stack_v2 as stack2,
     stat_cache_v1 as stat_cache, memory_group_v3 as group, memory_group_growth_v1 as growth,
     fork_tables_v1 as fork_tables, fork_resume_v1 as fork_resume,
+    continuation_resume_v1 as continuation_resume,
 };
 use wasm_posix_shared::program_extensions::{
     memgroup_v1 as memgroup, psync_v1 as psync, stack_fault_v1 as stack_fault,
@@ -82,6 +83,8 @@ fn outputs() -> Vec<(&'static str, String)> {
         ("FORK_RESUME_IN_PLACE_TABLE", fork_resume::IN_PLACE_TABLE),
         ("FORK_RESUME_CONTINUATION_SITES", fork_resume::CONTINUATION_SITES),
         ("FORK_RESUME_CONTINUATION_SITES_TABLE", fork_resume::CONTINUATION_SITES_TABLE),
+        ("CONTINUATION_RESUME_MODULE", continuation_resume::MODULE),
+        ("CONTINUATION_RESUME_SITES", continuation_resume::SITES),
     ] {
         ts.push_str(&format!("export const {name} = {value:?} as const;\n"));
     }
@@ -107,7 +110,7 @@ fn outputs() -> Vec<(&'static str, String)> {
         rust.push_str(&format!("pub const {name}: i32 = {value};\n"));
     }
     // The code that stands for the process memory's pointer type in
-    // FORK_RESUME_FUNCTIONS.
+    // FORK_RESUME_FUNCTIONS and CONTINUATION_RESUME_FUNCTIONS.
     ts.push_str(&format!("export const FORK_RESUME_POINTER = {} as const;\n", fork_resume::POINTER));
     ts.push_str(&format!("export const CLOCK_TIMESPEC_BYTES = {} as const;\n", clock::TIMESPEC_BYTES));
     for (name, value) in clock::ERRORS {
@@ -120,13 +123,18 @@ fn outputs() -> Vec<(&'static str, String)> {
         ));
     }
     ts.push_str("] as const;\n");
-    ts.push_str("export const FORK_RESUME_FUNCTIONS = [\n");
-    for (name, params, results) in fork_resume::FUNCTIONS {
-        ts.push_str(&format!(
-            "  {{ name: {name:?}, params: {params:?}, results: {results:?} }},\n"
-        ));
+    for (constant, functions) in [
+        ("FORK_RESUME_FUNCTIONS", fork_resume::FUNCTIONS),
+        ("CONTINUATION_RESUME_FUNCTIONS", continuation_resume::FUNCTIONS),
+    ] {
+        ts.push_str(&format!("export const {constant} = [\n"));
+        for (name, params, results) in functions {
+            ts.push_str(&format!(
+                "  {{ name: {name:?}, params: {params:?}, results: {results:?} }},\n"
+            ));
+        }
+        ts.push_str("] as const;\n");
     }
-    ts.push_str("] as const;\n");
     ts.push_str(&format!(
         "export const ABI56_LOADER_IMPORTS = {:?} as const;\n",
         program_extensions::ABI56_LOADER_IMPORTS,
@@ -359,6 +367,34 @@ fn outputs() -> Vec<(&'static str, String)> {
                 },{
                     "name":abi::WPK_FORK_CAPABILITIES_SECTION,
                     "flags":abi::WPK_FORK_CAP_ON_DEMAND_RESUME,
+                }],
+                "memory64":false,
+            })
+        }));
+    extensions.extend(continuation_resume::FUNCTIONS.iter().map(|(name, params, results)| {
+            use wasm_posix_shared::abi;
+            let value = |code: &u8| match *code {
+                fork_resume::I32 => "i32",
+                fork_resume::POINTER => "pointer",
+                _ => unreachable!("undeclared continuation-resume value type"),
+            };
+            serde_json::json!({
+                "module":continuation_resume::MODULE,"name":name,"kind":"function",
+                "params":params.iter().map(value).collect::<Vec<_>>(),
+                "results":results.iter().map(value).collect::<Vec<_>>(),
+                "required_exports":[{
+                    "name":abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT,"kind":"table",
+                    "element":"funcref","table64":false,
+                },{
+                    "name":continuation_resume::SITES_TABLE,"kind":"table",
+                    "element":"funcref","table64":false,"minimum":1,
+                }],
+                "required_sections":[{
+                    "name":abi::WPK_FORK_RESUME_HEADER_SECTION,
+                    "version":abi::WPK_FORK_RESUME_HEADER_VERSION,
+                },{
+                    "name":abi::WPK_FORK_RESUME_MAP_SECTION,
+                    "version":abi::WPK_FORK_RESUME_MAP_VERSION,
                 }],
                 "memory64":false,
             })

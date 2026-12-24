@@ -150,7 +150,11 @@ class GeneratorInstance {
 
   /** Index `program`, whose resume map is `map`. */
   index(program: ForkResumeGeneratorProgram, map: Uint8Array, label: string): void {
-    const capabilities = customSection(program.module, WPK_FORK_CAPABILITIES_SECTION, label);
+    // A program that cannot fork has no fork capabilities. The generator
+    // then requires its map to name guest-local continuations.
+    const capabilities = WebAssembly.Module.customSections(program.module, WPK_FORK_CAPABILITIES_SECTION).length === 0
+      ? new Uint8Array()
+      : customSection(program.module, WPK_FORK_CAPABILITIES_SECTION, label);
     const header = customSection(program.module, WPK_FORK_RESUME_HEADER_SECTION, label);
     const at = this.exports[WPK_FORK_RESUME_MODULE_EXPORT_SECTIONS](
       capabilities.byteLength,

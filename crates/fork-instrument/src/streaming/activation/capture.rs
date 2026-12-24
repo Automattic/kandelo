@@ -415,10 +415,12 @@ where
             emission.boundary.is_none() || emission.boundary == runtime.resume_in_place,
             "an on-demand sink ends the capture through the in-place resume import"
         );
+        // Only a fork capture can run out of storage or end at a sink.
+        let forks = runtime.combined.is_none_or(|combined| combined.forks);
         ensure!(
             emission.in_place_type.is_some()
-                && runtime.resume_in_place.is_some()
-                && runtime.in_place_global.is_some(),
+                && runtime.resume_in_place.is_some() == forks
+                && runtime.in_place_global.is_some() == forks,
             "on-demand activations need the in-place resume entities"
         );
         ensure!(
@@ -534,7 +536,11 @@ where
     }
     output.instruction(&Instruction::End);
     save_frame(plan, emission, &mut output, limits.output_bytes)?;
-    if let (true, Some(ty)) = (emission.on_demand, emission.in_place_type) {
+    if let (true, Some(ty), Some(resume_in_place)) = (
+        emission.on_demand,
+        emission.in_place_type,
+        runtime.resume_in_place,
+    ) {
         // The capture ends at this frame when storage ran out here, or always
         // at a sink, whose callers never unwind. Resume this frame and the
         // frames below it in place, where the fork returns its result (the
@@ -548,7 +554,7 @@ where
             output.instruction(&Instruction::GlobalGet(runtime.in_place_global.unwrap()));
             output.instruction(&Instruction::If(BlockType::Empty));
         }
-        output.instruction(&Instruction::Call(runtime.resume_in_place.unwrap()));
+        output.instruction(&Instruction::Call(resume_in_place));
         output.instruction(&Instruction::I32Const(0));
         output.instruction(&Instruction::CallIndirect {
             type_index: ty,
@@ -621,10 +627,6 @@ fn emit_scratch_cleanup_outside_local_capture(
     if let Some(combined) = runtime.combined {
         output.instruction(&Instruction::GlobalGet(combined.kind_global));
         output.instruction(&Instruction::I32Eqz);
-    } else if runtime.sdk_local_only {
-        output.instruction(&Instruction::GlobalGet(runtime.state_global));
-        output.instruction(&Instruction::I32Const(crate::runtime::STATE_UNWINDING));
-        output.instruction(&Instruction::I32Ne);
     } else {
         return emit_cleanup(output);
     }

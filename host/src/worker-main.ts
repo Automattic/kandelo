@@ -8,6 +8,7 @@ import {
   GROUPED_WORKER_EXTENSIONS,
   isProvidedImportModule,
   programLoaderVersion,
+  resumesContinuationsAlone,
 } from './program-extensions';
 /**
  * Kernel worker entry points.
@@ -180,6 +181,7 @@ import { ForkResumeServiceClient } from "./fork-resume-service";
 import {
   ForkResumeCode,
   ForkResumePrograms,
+  type ForkResumeProgram,
   type ForkResumeSavedFrame,
   forkResumeLargestPayload,
   forkResumeProgramKey,
@@ -201,6 +203,7 @@ import {
   CLOCK_IMPORT, CLOCK_MODULE, CLOCK_TIMESPEC_BYTES,
   CLOCK_INVALID_ADDRESS, CLOCK_INVALID_ARGUMENT, CLOCK_UNAVAILABLE,
   FORK_RESUME_IN_PLACE_TABLE,
+  CONTINUATION_RESUME_MODULE, CONTINUATION_RESUME_SITES,
 } from "./generated/program-extensions";
 import {
   KGPU2_IMPORT,
@@ -505,6 +508,58 @@ function forkResumeServiceClient(
       [generator],
     );
   }, status);
+}
+
+/** Give a resume module this Worker compiled to the kernel worker's cache. */
+function reportResumeModule(
+  port: MessagePort,
+  pid: number,
+): (shape: string, module: WebAssembly.Module) => void {
+  return (shape, module) => {
+    port.postMessage({ type: "fork_resume_module", pid, shape, module } satisfies WorkerToHostMessage);
+  };
+}
+
+/** What a Worker supplies to a program that suspends continuations but cannot fork. */
+interface ContinuationResume {
+  /** The program's `kandelo.continuation-resume.v1` imports. */
+  readonly imports: WebAssembly.Imports;
+  /** Name the instance whose site table the import fills. */
+  bind(instance: WebAssembly.Instance): void;
+}
+
+/**
+ * The generated resume code of a program that suspends guest-local
+ * continuations but cannot fork, for one Worker of its process, or
+ * undefined for any other program. A program that can fork gets the same
+ * code through its `kandelo.fork-resume.v1` imports.
+ */
+async function continuationResumeAlone(options: {
+  readonly label: string;
+  readonly module: WebAssembly.Module;
+  /** The original program, not a thread variant, whose code offsets move. */
+  readonly programBytes: ProgramBytes;
+  readonly templateId: Uint8Array | undefined;
+  readonly memory: ProcessMemorySource;
+  readonly code: ForkResumeCode;
+}): Promise<ContinuationResume | undefined> {
+  const { label, module, programBytes, memory, code } = options;
+  if (!resumesContinuationsAlone(module)) return undefined;
+  const key = forkResumeProgramKey(
+    options.templateId ?? await computeForkModuleTemplateId(privateProgramBytes(programBytes)),
+  );
+  let program: ForkResumeProgram | undefined;
+  return {
+    imports: {
+      [CONTINUATION_RESUME_MODULE]: {
+        [CONTINUATION_RESUME_SITES]: (sites: number, count: number) =>
+          resolveContinuationSites({ label, code, program, memory, sites, count }),
+      },
+    },
+    bind(instance) {
+      program = { key, module, bytes: new Uint8Array(programBytes), instance };
+    },
+  };
 }
 
 /**
@@ -5288,14 +5343,7 @@ export async function centralizedWorkerMain(
           const code = new ForkResumeCode(
             forkResumeClient,
             initData.forkResumeModules,
-            (shape, compiled) => {
-              port.postMessage({
-                type: "fork_resume_module",
-                pid,
-                shape,
-                module: compiled,
-              } satisfies WorkerToHostMessage);
-            },
+            reportResumeModule(port, pid),
           );
           onDemandResumeCode = code;
           replayEntry = () => {
@@ -5434,6 +5482,18 @@ export async function centralizedWorkerMain(
         initData.realtimeClock,
         programLoaderVersion(module),
       );
+      const continuationResume = await continuationResumeAlone({
+        label: `pid=${pid}: continuation resume`,
+        module,
+        programBytes,
+        templateId: initData.programTemplateId,
+        memory,
+        code: new ForkResumeCode(
+          forkResumeServiceClient(port, pid, initData.forkResumeStatus),
+          initData.forkResumeModules,
+          reportResumeModule(port, pid),
+        ),
+      });
       const importObject = buildImportObject(
         importFailures,
         module,
@@ -5455,12 +5515,13 @@ export async function centralizedWorkerMain(
           } satisfies WorkerToHostMessage);
         },
         undefined,
-        { ...dlopenSupport.extensionImports, ...submitImports },
+        { ...dlopenSupport.extensionImports, ...continuationResume?.imports, ...submitImports },
       );
       if (!beginProcessWorkerExecution(startupPermit)) return;
       const instance = await WebAssembly.instantiate(module, grouped ? grouped.imports(importObject, channelOffset, importFailures) : importObject);
       noteProcessMemoryInstance(instance);
       processInstance = instance;
+      continuationResume?.bind(instance);
       grouped?.bind(instance, initData.isForkChild ? 0 : 1);
       warnMissingProgramAbiMarker(pid, artifactPolicy.abiMarkerMissing);
 
@@ -7061,6 +7122,16 @@ export async function centralizedThreadWorkerMain(
             }),
           }
         : undefined;
+    const threadContinuationResume = hasForkInstrumentation
+      ? undefined
+      : await continuationResumeAlone({
+          label: `pid=${pid} tid=${tid}: continuation resume`,
+          module,
+          programBytes: initData.programBytes,
+          templateId: initData.programTemplateId,
+          memory,
+          code: new ForkResumeCode(forkResumeServiceClient(port, pid, initData.forkResumeStatus)),
+        });
     const importObject = buildImportObject(
       importFailures,
       module,
@@ -7100,6 +7171,7 @@ export async function centralizedThreadWorkerMain(
             count,
           }),
         ),
+        ...threadContinuationResume?.imports,
         ...threadSubmitImports,
       },
     );
@@ -7121,6 +7193,7 @@ export async function centralizedThreadWorkerMain(
     const instance = new WebAssembly.Instance(module, threadInstanceImports);
     noteProcessMemoryInstance(instance);
     threadInstance = instance;
+    threadContinuationResume?.bind(instance);
     grouped?.bind(instance, 2);
     threadMainImportedState?.complete(instance);
     if (

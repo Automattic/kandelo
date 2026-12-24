@@ -155,6 +155,33 @@ fn a_guest_link_instruments_an_unoptimized_fork_capable_program() {
     assert_guest_link_is_the_instrumented_cross_link(false);
 }
 
+/// The provider's link symbols trap until the instrumenter replaces them, so
+/// a program that uses it must be instrumented even though it cannot fork.
+/// This one has only the first symbol: the instrumenter's refusal shows that
+/// the link handed it over.
+#[test]
+fn a_guest_link_instruments_a_program_with_continuations_that_cannot_fork() {
+    let module = r#"(module
+      (memory 1)
+      (func (export "__kandelo_local_continuation_dispatch_v2")
+        (param i32 i32 i32 i32 i32 i32) (result i32) unreachable)
+      (func (export "_start")))"#;
+    let fixture = Fixture::new(module, true);
+    fixture.link(LinkTarget::Cross);
+    assert_eq!(fixture.wasm_opt_runs(), 0, "the placeholders stay out of Binaryen's reach");
+    let output = fixture.path("out.wasm");
+    let error = run_compiler_driver(
+        fixture.path("clang").to_str().unwrap(),
+        &["main.o".to_string(), "-o".into(), output.to_str().unwrap().into()],
+        true,
+        Some(&ABI_CONTRACT),
+        GUEST,
+    )
+    .unwrap_err();
+    assert!(error.contains("missing local continuation link symbol"), "{error}");
+    assert!(!output.exists(), "a program that would trap is not left behind");
+}
+
 #[test]
 fn a_cross_link_leaves_a_fork_capable_program_for_the_package_installer() {
     let fixture = Fixture::new(FORK_WAT, true);

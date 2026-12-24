@@ -4291,6 +4291,18 @@ before instantiation. Every program-surface section, the program digest and
 program built before on-demand resume became the default, run as before. Programs built with `--resume on-demand` before the extension
 carry the bit without the declaration and are refused; reinstrument them.
 
+### The `kandelo.continuation-resume.v1` extension
+
+A program that suspends guest-local continuations but cannot fork declares
+the [program extension](program-extensions.md#continuation-resume-version-1)
+`kandelo.continuation-resume.v1` when it resumes them on demand, the
+default. It carries no fork surface, so the fork capability bit does not
+apply to it. A host without the extension refuses it before instantiation.
+The generator now indexes a program without a capabilities section when its
+map names continuations; its interface, the program digest, the base
+snapshot and `HOST_ADAPTER_VERSION` are unchanged. Programs instrumented
+earlier carry their replay code and run as before.
+
 ### Host adapter 68
 
 The `kernel_rootfs_mkdir_parents` export is removed. The browser host writes

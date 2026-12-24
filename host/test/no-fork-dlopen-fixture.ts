@@ -2,6 +2,10 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  buildContinuationArchive,
+  CONTINUATION_INCLUDE,
+} from "./support/local-continuation-fixtures";
 import { stampFixtureAbiContract } from "./support/stamp-abi-contract";
 
 /**
@@ -20,6 +24,8 @@ export interface NoForkDlopenFixture {
    * never fork.
    */
   readonly declaredPath: string;
+  /** Threaded, with guest-local continuations: no-fork-dlopen-continuation.c. */
+  readonly continuationPath: string;
   /** no-fork-dlopen-threads.c left uninstrumented. */
   readonly threadsRawPath: string;
   /** Guest path -> host path of each side module. */
@@ -83,7 +89,7 @@ export function buildNoForkDlopenFixture(): NoForkDlopenFixture {
       instrumented = true,
     ): { path: string; report: string } => {
       const path = join(buildDir, `${name}.wasm`);
-      execFileSync(cc, ["-O2", ...flags, join(testDir, "fixtures", `${source}.c`), "-o", path], {
+      execFileSync(cc, ["-O2", join(testDir, "fixtures", `${source}.c`), ...flags, "-o", path], {
         stdio: "pipe",
       });
       const report = execFileSync(instrument, [path, "--sink-report"], {
@@ -105,10 +111,16 @@ export function buildNoForkDlopenFixture(): NoForkDlopenFixture {
       "no-fork-dlopen-declared",
     );
     const threadsRaw = main("no-fork-dlopen-threads", ["-pthread"], "no-fork-dlopen-threads-raw", false);
+    const continuationArchive = join(buildDir, "libkandelo-continuation.a");
+    buildContinuationArchive(continuationArchive);
+    const continuation = main("no-fork-dlopen-continuation", [
+      "-pthread", `-I${CONTINUATION_INCLUDE}`, continuationArchive,
+    ]);
     return {
       programPath: program.path,
       threadsPath: threads.path,
       declaredPath: declared.path,
+      continuationPath: continuation.path,
       threadsRawPath: threadsRaw.path,
       libraries,
       sinkReports: {

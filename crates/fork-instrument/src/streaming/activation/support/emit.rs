@@ -116,7 +116,12 @@ impl FrozenActivationSupport {
         output.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
         output.instruction(&Instruction::GlobalGet(runtime.buf_global));
         output.instruction(&Instruction::GlobalGet(runtime.buf_global));
-        if let Some(combined) = runtime.combined {
+        if let Some(combined) = runtime.combined.filter(|combined| !combined.forks) {
+            output.instruction(&ptr_const(
+                pointer_type,
+                i64::from(combined.local_frames_start),
+            ));
+        } else if let Some(combined) = runtime.combined {
             output.instruction(&Instruction::GlobalGet(combined.kind_global));
             output.instruction(&Instruction::If(BlockType::Result(pointer_type)));
             output.instruction(&ptr_const(
@@ -161,6 +166,7 @@ impl FrozenActivationSupport {
         let runtime = self.runtime;
         if let (Some(combined), ActivationCallTarget::Direct(function)) =
             (runtime.combined, operation.target)
+            && combined.forks
             && function == combined.enter
         {
             ensure!(

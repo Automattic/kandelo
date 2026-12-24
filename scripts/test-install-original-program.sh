@@ -77,6 +77,21 @@ cmp "$work/expected-plain" "$work/output/originals/plain.wasm"
 "$REPO_ROOT/scripts/run-wasm-fork-instrument.sh" "$work/output/plain.wasm" \
     --verify-original "$work/output/originals/plain.wasm"
 
+# A program that cannot fork is still instrumented when it carries guest-local
+# continuations: their link symbols trap until the instrumenter replaces them.
+# (Its fixture uses GC types, which wat2wasm cannot parse.)
+wasm-as -g --all-features --disable-compact-imports \
+    "$REPO_ROOT/crates/fork-instrument/tests/fixtures/sdk_continuation.wat" \
+    -o "$work/sources/continuations"
+"$REPO_ROOT/scripts/run-wasm-fork-instrument.sh" "$work/sources/continuations" \
+    -o "$work/expected-continuations"
+declare_output continuations
+install_local_binary fixture "$work/sources/continuations" continuations.wasm
+cmp "$work/expected-continuations" "$work/output/continuations.wasm"
+if wasm_links_local_continuations "$work/output/continuations.wasm"; then
+    fail "installed a program with unreplaced continuation link symbols"
+fi
+
 declare_output missing
 mkdir "$work/empty-store"
 printf 'keep previous executable\n' >"$work/output/missing.wasm"

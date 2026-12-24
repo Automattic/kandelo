@@ -9,6 +9,8 @@ import {
   WPK_FORK_CAPABILITIES_VERSION,
 } from "../src/generated/abi";
 import {
+  CONTINUATION_RESUME_FUNCTIONS,
+  CONTINUATION_RESUME_MODULE,
   FORK_RESUME_FRAME_COMMIT,
   FORK_RESUME_FRAME_RESERVE,
   FORK_RESUME_MODULE,
@@ -108,5 +110,30 @@ describe("kandelo.fork-resume.v1", () => {
     expect(() => claim(frameStorage(), WPK_FORK_CAP_ACTIVATION_STATE_SAFE))
       .toThrow(`${FORK_RESUME_MODULE} requires the on-demand resume capability bit`);
     expect(claim([], WPK_FORK_CAP_ACTIVATION_STATE_SAFE).flags).toBe(WPK_FORK_CAP_ACTIVATION_STATE_SAFE);
+  });
+});
+
+describe("kandelo.continuation-resume.v1", () => {
+  const sites = (pointer = I32): FunctionImport[] => CONTINUATION_RESUME_FUNCTIONS.map((entry) => ({
+    module: CONTINUATION_RESUME_MODULE,
+    name: entry.name,
+    params: [pointer, I32],
+    results: [I32],
+  }));
+
+  it("admits the site resolver alone and refuses it on a host without the interface", () => {
+    expect(failures(sites())).toEqual([]);
+    expect(failures(sites(), false, new Set())).toEqual(
+      expect.arrayContaining([expect.stringContaining("unsupported required program extension")]),
+    );
+  });
+
+  it("takes the process memory's pointer type", () => {
+    expect(failures(sites(I64), true)).toEqual([]);
+    expect(failures(sites(I64)).join("\n")).toContain("incompatible function signature");
+  });
+
+  it("refuses a program that also declares the fork interface", () => {
+    expect(failures([...frameStorage(), ...sites()]).join("\n")).toContain("mixes");
   });
 });

@@ -1,8 +1,13 @@
-// Drives fixtures/sdk_continuation.wat after instrumentation. The body holds
-// an externref, an exnref, a funcref, an i31 and a GC struct across two
-// suspends, then rethrows the exception it caught.
+// Drives fixtures/sdk_continuation.wat after instrumentation. Its argument
+// is the scenario.
 //
-// With `fork`, the process forks while the continuation is suspended: the
+// `interleaved` keeps two continuations suspended at once and resumes them
+// in turn. `tail` runs one whose last suspend is a tail call. In the others
+// one body holds an externref, an exnref, a funcref,
+// an i31 and a GC struct across two suspends, then rethrows the exception it
+// caught.
+//
+// In `fork`, the process forks while the continuation is suspended: the
 // parent saves its scalar globals and module state as a fork does with no
 // activation running, and a fresh child instance restores them from a copy
 // of memory. Both processes then resume the continuation.
@@ -13,10 +18,15 @@ import createTableJournal from './table_record_host.cjs';
 
 const load = name => new WebAssembly.Module(readFileSync(new URL(name, import.meta.url)));
 const program = load('./program.wasm');
-const fork = process.argv[2] === '1';
+const scenario = process.argv[2];
+const fork = scenario === 'fork';
 const caller = [0x60000, 0x58000, 0x60000];
 const FORK_BUFFER = 0x70000;
 const ACTIVATION = 7;
+// Indices in the program's function table.
+const BODY = 1;
+const INTERLEAVED = 2;
+const TAIL = 3;
 
 function process_(object) {
   const state = { object, same: 0 };
@@ -27,41 +37,38 @@ function process_(object) {
   return state;
 }
 
-let instantiate;
+// Only a program that can fork needs a host for its frames and references.
+const forks = WebAssembly.Module.imports(program).some(({ name }) => name === 'kernel_fork');
+let current;
 let store;
-if (fork) {
+if (forks) {
   const transit = new WebAssembly.Instance(load('./transit.wasm')).exports.transit;
   const journal = createTableJournal(false, false);
-  let current;
   store = createGcStore(program, transit, false, {
     memory: () => new WebAssembly.Memory({ initial: 8 }),
     bind: (getInstance, memory) => ({ ...journal.bind(getInstance, memory), h: current.h }),
   });
-  instantiate = state => {
-    current = state;
-    const { instance, memory } = store.instantiate();
-    return { exports: instance.exports, memory };
-  };
-} else {
-  instantiate = state => {
+}
+function instantiate(state) {
+  if (!forks) {
     const memory = new WebAssembly.Memory({ initial: 8 });
-    const imports = { env: { memory }, h: state.h };
-    for (const entry of WebAssembly.Module.imports(program)) {
-      assert(entry.module in imports && entry.name in imports[entry.module], JSON.stringify(entry));
-    }
-    return { exports: new WebAssembly.Instance(program, imports).exports, memory };
-  };
+    const instance = new WebAssembly.Instance(program, { h: state.h, env: { memory } });
+    return { exports: instance.exports, memory };
+  }
+  current = state;
+  const { instance, memory } = store.instantiate();
+  return { exports: instance.exports, memory };
 }
 
 const window = guest => [guest.sp.value, guest.__stack_limit.value, guest.__stack_base.value];
 
 function finish(guest, state, tracked) {
-  assert.equal(guest.enter(1), 1);
+  assert.equal(guest.enter(BODY, 0, 1), 1);
   assert.deepEqual(window(guest), caller);
   assert.equal(state.same, 1);
   assert.equal(guest.cleared.value, tracked);
   let thrown;
-  try { guest.enter(1); } catch (error) { thrown = error; }
+  try { guest.enter(BODY, 0, 1); } catch (error) { thrown = error; }
   assert(thrown instanceof WebAssembly.Exception, String(thrown));
   assert(thrown.is(guest.thrown));
   assert.equal(thrown.getArg(guest.thrown, 0), 7);
@@ -75,10 +82,46 @@ const parentState = process_({ owner: 'parent' });
 const parent = instantiate(parentState);
 const names = Object.keys(parent.exports);
 assert(!names.some(name => name.startsWith('__kandelo_local_continuation_')), names.join());
-assert.equal(names.includes('wpk_fork_state'), fork);
-if (fork) parent.exports.wpk_fork_module_bootstrap();
+assert.equal(names.some(name => name.startsWith('wpk_fork_')), forks);
+if (forks) parent.exports.wpk_fork_module_bootstrap();
 
-assert.equal(parent.exports.enter(0), 1);
+if (scenario === 'interleaved') {
+  const guest = parent.exports;
+  const enter = (continuation, argument, resume, suspended, counter) => {
+    guest.select(continuation);
+    assert.equal(guest.enter(INTERLEAVED, argument, resume), suspended);
+    assert.equal(guest.counter.value, counter);
+    assert.deepEqual(window(guest), caller);
+  };
+  enter(0, 3, 0, 1, 1);
+  enter(1, 0, 0, 1, 2);
+  enter(1, 0, 1, 1, 3);
+  enter(0, 3, 1, 1, 4);
+  enter(1, 0, 1, 0, 4);
+  assert.equal(guest.result.value, 26);
+  enter(0, 3, 1, 0, 4);
+  assert.equal(guest.result.value, 28);
+  process.exit(0);
+}
+
+if (scenario === 'tail') {
+  const guest = parent.exports;
+  const enter = (argument, resume, suspended) => {
+    assert.equal(guest.enter(TAIL, argument, resume), suspended);
+    assert.deepEqual(window(guest), caller);
+  };
+  enter(0, 0, 1);
+  enter(0, 1, 0);
+  guest.select(1);
+  enter(1, 0, 1);
+  enter(1, 1, 1);
+  assert.equal(guest.counter.value, 1);
+  enter(1, 1, 0);
+  assert.equal(guest.counter.value, 1);
+  process.exit(0);
+}
+
+assert.equal(parent.exports.enter(BODY, 0, 0), 1);
 assert.deepEqual(window(parent.exports), caller);
 assert.equal(parent.exports.phase.value, 3);
 const tracked = parent.exports.tracked.value;

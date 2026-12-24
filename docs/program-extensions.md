@@ -1190,6 +1190,39 @@ imports are part of this version: packages are built before the kernel that
 resumes them, so an incompatible change to either needs a new module
 version. The generated code itself is internal to the host and its kernel.
 
+## Continuation resume version 1
+
+Module `kandelo.continuation-resume.v1` declares a program that suspends the
+SDK's [guest-local continuations](../sdk/kandelo/continuation), cannot fork,
+and leaves the code that resumes them to the host
+(`wasm-fork-instrument --resume on-demand`, the default). A program that can
+fork declares its continuations through `kandelo.fork-resume.v1` instead.
+
+| Import | Signature | Meaning |
+|---|---|---|
+| `__kandelo_continuation_resume_sites_v1` | `(sites: pointer, count: i32) -> i32` | The same request as `kandelo.fork-resume.v1`'s `__kandelo_continuation_sites_v1` |
+
+A module importing this interface must also:
+
+- carry exactly one `kandelo.wpk_fork.resume_header` and one
+  `kandelo.wpk_fork.resume_map` section, in the formats
+  `kandelo.fork-resume.v1` uses. The map names what the continuations resume
+  through;
+- export the 32-bit funcref tables `__wpk_fork_resume_functions` and
+  `__kandelo_continuation_sites`, as a `kandelo.fork-resume.v1` program
+  does;
+- have one process memory, memory32 or memory64. The provider supports
+  memory32 only.
+
+It must not import `kandelo.fork-resume.v1`, and needs none of the fork
+exports, imports or sections. A separate module declares this because
+`kandelo.fork-resume.v1` requires the on-demand capability bit, which only a
+program with the whole fork interface may claim. Admission refuses a module
+that breaks these rules, and a host without the interface refuses the module
+before instantiation. As in `kandelo.fork-resume.v1`, an incompatible change
+to the header, the map or the exports that generated code imports needs a
+new module version.
+
 ## Shared-memory execution and private growth
 
 A grouped executable requires the shared memory import
