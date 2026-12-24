@@ -10,53 +10,12 @@
 //! damaged on the way. So nothing here trusts one record to agree with another.
 use super::*;
 use crate::IoBuffer;
+use crate::image_reader::{ImageStorage, open_volume};
 use crate::kandelo_image_fs::BlockSource;
 use crate::kifs_v3::{
     BLOCK_BYTES, DEFERRED_FILE, IMAGE_METADATA, InodeRecord, Key, KifsNamespace, KifsVolume,
     KifsVolumeRoot, ROOT_INODE, SYMLINK_TARGET, deferred::AssembledDescriptor,
 };
-use crate::positioned_storage::PositionedStorage;
-
-/// The identity of a volume that belongs to no computer. A saved computer's
-/// volume has its own, and is not complete without its journal, so it is not
-/// an image.
-pub(super) const IMAGE_IDENTITY: [u8; 32] = [0; 32];
-
-/// A read-only view of the image for the volume reader.
-struct ImageStorage<'a, S>(&'a S);
-
-impl<S: BlockSource> PositionedStorage for ImageStorage<'_, S> {
-    fn len(&mut self) -> Result<u64, Errno> {
-        Ok(self.0.len())
-    }
-
-    fn read_exact_at(&mut self, offset: u64, dst: &mut [u8]) -> Result<(), Errno> {
-        self.0.read_exact_at(offset, dst)
-    }
-
-    fn write_all_at(&mut self, _: u64, _: &[u8]) -> Result<(), Errno> {
-        Err(Errno::EROFS)
-    }
-
-    fn flush(&mut self) -> Result<(), Errno> {
-        Err(Errno::EROFS)
-    }
-
-    fn truncate(&mut self, _: u64) -> Result<(), Errno> {
-        Err(Errno::EROFS)
-    }
-}
-
-pub(super) fn is_volume(source: &impl BlockSource) -> Result<bool, Errno> {
-    let mut header = [0; 8];
-    if source.len() < header.len() as u64 {
-        return Ok(false);
-    }
-    source
-        .read_exact_at(0, &mut header)
-        .map_err(crate::kandelo_image_fs::container_errno)?;
-    Ok(crate::kifs_v3::is_volume_header(header))
-}
 
 pub(super) fn read_file(
     source: &impl BlockSource,
@@ -137,12 +96,7 @@ pub(super) fn load(
     source: &impl BlockSource,
     pages: crate::page_cache::Source,
 ) -> Result<usize, Errno> {
-    let mut volume = KifsVolume::open(ImageStorage(source), IMAGE_IDENTITY)?;
-    // An image ends where its volume does. More bytes mean this is not the
-    // file that was built, and fewer were refused by `open`.
-    if volume.committed_bytes()? != source.len() {
-        return Err(Errno::EIO);
-    }
+    let mut volume = open_volume(source)?;
     let capacity_bytes = volume
         .usage()
         .capacity_blocks

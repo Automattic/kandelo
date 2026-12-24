@@ -3926,10 +3926,10 @@ where
 /// The VFSI container wraps the KIFS filesystem at a non-zero offset, and
 /// `KandeloImageFs::mount` addresses blocks from the filesystem's own byte 0. Rebasing
 /// here keeps that offset out of every `KandeloImageFs` call site.
-struct SubSource<'a, S> {
-    inner: &'a S,
-    offset: u64,
-    len: u64,
+pub(crate) struct SubSource<'a, S> {
+    pub inner: &'a S,
+    pub offset: u64,
+    pub len: u64,
 }
 
 impl<S: crate::kandelo_image_fs::BlockSource> crate::kandelo_image_fs::BlockSource for SubSource<'_, S> {
@@ -4400,7 +4400,7 @@ where
         export_cache: None,
     };
 
-    if kifs_image::is_volume(&source)? {
+    if crate::image_reader::is_volume(&source)? {
         return kifs_image::load(&source, crate::page_cache::Source::new());
     }
 

@@ -3713,13 +3713,15 @@ paths use the configured snapshot and writeback capabilities.
 
 On the image-backed path, the worker entry hands the kernel worker the decoded image bytes
 (`configureRootfsOverlay`), and `init` calls `kernel_rootfs_load_image`. The
-kernel parses the image itself: it mounts the image's KIFS filesystem
-(`crates/runtime-core/src/kandelo_image_fs.rs`), walks it, and reads the
-image's own description of its deferred files (the in-body `SDEF` section,
-`sdef.rs`). An image without that description, one that still carries the
-retired `KLZY` section, or one whose metadata declares a different
-`kernelAbi`, is refused (`EINVAL` / `EPROTO`), and the boot fails at that
-cause; there is no host-side fallback.
+kernel parses the image itself. For a VFSI container it mounts the image's
+KIFS filesystem (`crates/runtime-core/src/kandelo_image_fs.rs`), walks it, and
+reads the image's own description of its deferred files (the in-body `SDEF`
+section, `sdef.rs`). For a KIFS v3 volume it checks the whole volume and takes
+the same facts from its records in one pass
+(`crates/runtime-core/src/rootfs/kifs_image.rs`). An image whose metadata
+declares a different `kernelAbi`, a container without that description, and one
+that still carries the retired `KLZY` section are refused (`EINVAL` /
+`EPROTO`), and the boot fails at that cause; there is no host-side fallback.
 
 On the in-memory overlay path, the kernel keeps the tree's metadata, every guest change, and
 every file the guest creates in its own memory. Unmodified file content stays
@@ -5801,9 +5803,20 @@ images: they write transient runtime configuration into a private copy of the
 image, give it to `NodeKernelHost`, and start `/sbin/dinit` with
 `spawnFromVfs()`.
 
-**Binary format.** A `.kandelo-disk` file carries a VFSI container
-(`crates/runtime-core/src/vfsi_container.rs`) as raw bytes or wrapped in zstd.
-Readers detect compression from the file header. The decoded layout is:
+**Binary format.** A `.kandelo-disk` file is raw bytes or one zstd frame.
+Readers detect compression from the file header, and the decoded format from
+its first four bytes: a KIFS v3 volume starts with `KIFS`, a VFSI container
+with `VFSI`. Every reader accepts both. Image builders write VFSI.
+
+A KIFS v3 image is the volume format a saved computer uses
+(`crates/runtime-core/src/kifs_v3.rs`), with an all-zero identity because no
+computer owns it. Deferred files, archives and image metadata are records in
+the volume's tree. Loading verifies every page and file-block checksum before
+any path is visible. A volume with a computer's identity is refused as an image
+(`EINVAL`): it is one computer's disk, and its journal may hold newer writes.
+`xtask vfs-image convert <in> <out>` rewrites a VFSI image as a KIFS v3 one.
+
+A VFSI container (`crates/runtime-core/src/vfsi_container.rs`) has this layout:
 
 ```
 Offset   Size   Field

@@ -2503,6 +2503,79 @@ mod tests {
         unsafe { sm_load_image(ptr, image.len()) }
     }
 
+    /// The working tree as a KIFS v3 image.
+    fn stage_volume() -> alloc::vec::Vec<u8> {
+        struct Target(alloc::rc::Rc<core::cell::RefCell<alloc::vec::Vec<u8>>>);
+        impl runtime_core::positioned_storage::PositionedStorage for Target {
+            fn len(&mut self) -> Result<u64, Errno> {
+                Ok(self.0.borrow().len() as u64)
+            }
+            fn read_exact_at(&mut self, offset: u64, bytes: &mut [u8]) -> Result<(), Errno> {
+                let start = offset as usize;
+                bytes.copy_from_slice(&self.0.borrow()[start..start + bytes.len()]);
+                Ok(())
+            }
+            fn write_all_at(&mut self, offset: u64, bytes: &[u8]) -> Result<(), Errno> {
+                let mut image = self.0.borrow_mut();
+                let (start, end) = (offset as usize, offset as usize + bytes.len());
+                if end > image.len() {
+                    image.resize(end, 0);
+                }
+                image[start..end].copy_from_slice(bytes);
+                Ok(())
+            }
+            fn flush(&mut self) -> Result<(), Errno> {
+                Ok(())
+            }
+            fn truncate(&mut self, length: u64) -> Result<(), Errno> {
+                self.0.borrow_mut().resize(length as usize, 0);
+                Ok(())
+            }
+        }
+        let image = alloc::rc::Rc::new(core::cell::RefCell::new(alloc::vec::Vec::new()));
+        rootfs::stage_kifs_v3(
+            Target(image.clone()),
+            1024,
+            runtime_core::image_reader::IMAGE_IDENTITY,
+            |_, _| Err(Errno::ENOSYS),
+        )
+        .expect("stage");
+        let bytes = image.borrow().clone();
+        bytes
+    }
+
+    #[test]
+    fn a_v3_image_can_be_loaded_edited_and_saved() {
+        let write = |path: &[u8], content: &[u8]| {
+            with_two(path, content, |pp, pl, cp, cl| unsafe {
+                sm_write_file(pp, pl, 0o644, cp, cl)
+            })
+        };
+        assert_eq!(sm_reset(0o755, 0, 0), 0);
+        assert_eq!(write(b"/kept", b"from the image"), 0);
+        assert_eq!(write(b"/changed", b"before"), 0);
+        let volume = stage_volume();
+
+        assert_eq!(load_image_bytes(&volume), 3);
+        assert_eq!(sm_loaded_image_capacity(), 1024 * 4096);
+        assert_eq!(write(b"/changed", b"after"), 0);
+        assert_eq!(write(b"/added", b"new"), 0);
+
+        let saved = drain_export();
+        let saved = saved.as_slice();
+        let image = runtime_core::image_reader::ImageReader::open(&saved).expect("open");
+        for (path, content) in [
+            (&b"/kept"[..], &b"from the image"[..]),
+            (b"/changed", b"after"),
+            (b"/added", b"new"),
+        ] {
+            let inode = image.resolve(path, true).expect("resolve");
+            let mut bytes = [0; 32];
+            let length = image.read_at(inode, 0, &mut bytes).expect("read");
+            assert_eq!(&bytes[..length], content);
+        }
+    }
+
     #[test]
     fn image_loading_does_not_add_or_restrict_kernel_runtime_mount_paths() {
         assert_eq!(sm_reset(0o755, 0, 0), 0);

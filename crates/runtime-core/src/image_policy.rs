@@ -30,7 +30,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use wasm_posix_shared::Errno;
 
-use crate::kandelo_image_fs::{file_type, BlockSource, KandeloImageFs, ROOT_INO};
+use crate::image_reader::ImageReader;
+use crate::kandelo_image_fs::{file_type, BlockSource, KandeloImageFs};
+use crate::kifs_v3::ROOT_INODE;
 
 /// What a product image must still have free when it ships.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,11 +155,11 @@ pub fn check_headroom<S: BlockSource>(
 /// as wrong as one built smaller: the profile is the size the product was
 /// tested against, and a quietly roomier image is a difference nobody reviewed.
 pub fn check_capacity<S: BlockSource>(
-    fs: &KandeloImageFs<S>,
+    fs: &ImageReader<'_, S>,
     expected_bytes: u64,
 ) -> Result<(), PolicyViolation> {
     let actual_bytes = fs
-        .growth_ceiling_bytes()
+        .capacity_bytes()
         .map_err(|_| PolicyViolation::Capacity { actual_bytes: 0, expected_bytes })?;
     if actual_bytes != expected_bytes {
         return Err(PolicyViolation::Capacity { actual_bytes, expected_bytes });
@@ -190,34 +192,18 @@ const WASM_MAGIC: [u8; 4] = [0x00, 0x61, 0x73, 0x6d];
 /// validated at registration and materialization instead. Reading one here
 /// would either fail or, worse, inspect a zero-length stub and pronounce it
 /// fine. The TypeScript original skips them for the same reason.
-///
-/// Deferral is read from the in-body SDEF section, which is what `KandeloImageWriter`
-/// produces. An image whose deferred files are recorded only in the trailing
-/// KLZY JSON is a TypeScript-written image, and this path does not produce
-/// one.
 pub fn check_wasm_artifacts<S: BlockSource>(
-    fs: &KandeloImageFs<S>,
+    fs: &ImageReader<'_, S>,
     kernel_abi: u32,
     declarations: &[WasmArtifactDeclaration<'_>],
 ) -> Result<(), PolicyViolation> {
     let mut failures: Vec<String> = Vec::new();
 
-    let deferred: Vec<u32> = match fs.deferred_section() {
-        Ok(Some(section)) => section.records.iter().map(|r| r.ino).collect(),
-        Ok(None) => Vec::new(),
-        Err(_) => {
-            failures.push(String::from(
-                "image declares a deferred-file section that cannot be decoded",
-            ));
-            Vec::new()
-        }
-    };
-
     let mut unused: Vec<usize> = (0..declarations.len()).collect();
     // Explicit stack rather than recursion: image trees are deep and this runs
     // in the kernel's Wasm stack, where a recursive walk is a crash waiting for
     // a sufficiently nested image.
-    let mut stack = alloc::vec![(ROOT_INO, Vec::<u8>::new())];
+    let mut stack = alloc::vec![(ROOT_INODE, Vec::<u8>::new())];
     while let Some((dir_ino, prefix)) = stack.pop() {
         let entries = match fs.read_dir(dir_ino) {
             Ok(entries) => entries,
@@ -230,14 +216,11 @@ pub fn check_wasm_artifacts<S: BlockSource>(
             }
         };
         for entry in entries {
-            if entry.name == b"." || entry.name == b".." {
-                continue;
-            }
             let mut path = prefix.clone();
             path.push(b'/');
             path.extend_from_slice(&entry.name);
 
-            let st = match fs.stat_ino(entry.ino) {
+            let st = match fs.stat(entry.inode) {
                 Ok(st) => st,
                 Err(_) => {
                     failures.push(format!(
@@ -248,7 +231,7 @@ pub fn check_wasm_artifacts<S: BlockSource>(
                 }
             };
             if file_type(st.mode) == 0x4000 {
-                stack.push((entry.ino, path));
+                stack.push((entry.inode, path));
                 continue;
             }
             if file_type(st.mode) != 0x8000 {
@@ -259,7 +242,7 @@ pub fn check_wasm_artifacts<S: BlockSource>(
             if let Some(index) = declared {
                 unused.retain(|&i| i != index);
             }
-            if deferred.contains(&entry.ino) {
+            if fs.deferred_file(entry.inode).is_some() {
                 continue;
             }
 
@@ -272,7 +255,7 @@ pub fn check_wasm_artifacts<S: BlockSource>(
                 continue;
             }
             bytes.resize(st.size as usize, 0u8);
-            if fs.read_at(entry.ino, 0, &mut bytes).is_err() {
+            if fs.read_at(entry.inode, 0, &mut bytes).is_err() {
                 failures.push(format!(
                     "{}: cannot read while inspecting artifacts",
                     String::from_utf8_lossy(&path)
@@ -516,7 +499,7 @@ pub struct LayoutMetadata {
 /// The names and metadata a layout audit reads. It never reads file
 /// contents, so a deferred file is judged without being fetched.
 ///
-/// Two trees implement it: a mounted [`KandeloImageFs`] (the build tools
+/// Two trees implement it: an [`ImageReader`] (the build tools
 /// auditing a finished image) and the image module's working tree (Node and
 /// browser code auditing an image they composed). One rule serves both.
 pub trait LayoutTree {
@@ -527,9 +510,9 @@ pub trait LayoutTree {
     fn names(&self, path: &[u8]) -> Result<Vec<Vec<u8>>, Errno>;
 }
 
-impl<S: BlockSource> LayoutTree for KandeloImageFs<S> {
+impl<S: BlockSource> LayoutTree for ImageReader<'_, S> {
     fn metadata(&self, path: &[u8], follow: bool) -> Result<Option<LayoutMetadata>, Errno> {
-        match self.resolve(path, follow).and_then(|ino| self.stat_ino(ino)) {
+        match self.resolve(path, follow).and_then(|inode| self.stat(inode)) {
             Ok(stat) => Ok(Some(LayoutMetadata { mode: stat.mode, uid: stat.uid, gid: stat.gid })),
             Err(Errno::ENOENT) => Ok(None),
             Err(error) => Err(error),
@@ -537,8 +520,8 @@ impl<S: BlockSource> LayoutTree for KandeloImageFs<S> {
     }
 
     fn names(&self, path: &[u8]) -> Result<Vec<Vec<u8>>, Errno> {
-        let ino = self.resolve(path, true)?;
-        Ok(self.read_dir(ino)?.into_iter().map(|entry| entry.name).collect())
+        let inode = self.resolve(path, true)?;
+        Ok(self.read_dir(inode)?.into_iter().map(|entry| entry.name).collect())
     }
 }
 
@@ -687,6 +670,19 @@ mod tests {
         crate::test_fixtures::tiny_vfs()
     }
 
+    /// A finished image around a filesystem body.
+    fn open_body(body: &[u8]) -> ImageReader<'static, &'static [u8]> {
+        let sections = crate::vfsi_container::ContainerSections {
+            lazy_json: b"",
+            archive_json: None,
+            metadata_json: None,
+            kernel_lazy: None,
+        };
+        let image: &'static [u8] =
+            crate::vfsi_container::wrap(body, &sections).expect("wrap").leak();
+        ImageReader::open(alloc::boxed::Box::leak(alloc::boxed::Box::new(image))).expect("open")
+    }
+
     fn mount() -> KandeloImageFs<Vec<u8>> {
         KandeloImageFs::mount(unwrap_vfsi(tiny_vfs()).expect("unwrap").to_vec()).expect("mount")
     }
@@ -755,8 +751,8 @@ mod tests {
 
     #[test]
     fn the_encoded_growth_ceiling_is_accepted_when_it_matches() {
-        let fs = mount();
-        let ceiling = fs.growth_ceiling_bytes().expect("ceiling");
+        let fs = open_body(unwrap_vfsi(tiny_vfs()).expect("unwrap"));
+        let ceiling = fs.capacity_bytes().expect("ceiling");
         assert_eq!(check_capacity(&fs, ceiling), Ok(()));
     }
 
@@ -764,8 +760,8 @@ mod tests {
     /// pass the roomier image silently.
     #[test]
     fn a_ceiling_that_differs_either_way_is_refused() {
-        let fs = mount();
-        let ceiling = fs.growth_ceiling_bytes().expect("ceiling");
+        let fs = open_body(unwrap_vfsi(tiny_vfs()).expect("unwrap"));
+        let ceiling = fs.capacity_bytes().expect("ceiling");
         for wrong in [ceiling - 1, ceiling + 1] {
             let err = check_capacity(&fs, wrong).expect_err("mismatch must fail");
             assert_eq!(err.breached(), alloc::vec!["growth ceiling"]);
@@ -779,11 +775,11 @@ mod tests {
 
     // The ceiling's own VALUE is pinned in `image.rs` against literals, not
     // here: a test in this module that derives its expectation from
-    // `growth_ceiling_bytes` can only show the function equals itself, which
+    // `capacity_bytes` can only show the function equals itself, which
     // is exactly how two mutants of it survived the first time round.
 
     /// Build a small image containing the given (path, bytes) regular files.
-    fn image_with(files: &[(&[u8], &[u8])]) -> KandeloImageFs<Vec<u8>> {
+    fn image_with(files: &[(&[u8], &[u8])]) -> ImageReader<'static, &'static [u8]> {
         use crate::kandelo_image_write::{Content, NoContent, KandeloImageConfig, KandeloImageWriter};
         let mut w = KandeloImageWriter::mkfs(KandeloImageConfig {
             size_bytes: 256 * 1024,
@@ -798,7 +794,7 @@ mod tests {
             w.create_file(root, leaf, 0o644, Content::Bytes(bytes)).expect("create");
         }
         let body = w.finish().expect("finish").to_vec(&NoContent).expect("to_vec");
-        KandeloImageFs::mount(body).expect("mount")
+        open_body(&body)
     }
 
     fn failures_of(err: &PolicyViolation) -> &[String] {
@@ -886,7 +882,7 @@ mod tests {
         w.create_file(bin, b"prog.wasm", 0o755, Content::Bytes(b"\0asm\x01\x00\x00\x00garbage"))
             .expect("create");
         let body = w.finish().expect("finish").to_vec(&NoContent).expect("to_vec");
-        let fs = KandeloImageFs::mount(body).expect("mount");
+        let fs = open_body(&body);
 
         let err = check_wasm_artifacts(&fs, 44, &[]).expect_err("a stale nested artifact must fail");
         assert!(
@@ -1032,7 +1028,7 @@ mod tests {
     }
 
     /// Build an image from directories (mode given) and regular files.
-    fn layout_image(dirs: &[(&str, u32)], files: &[&str], links: &[(&str, &str)]) -> KandeloImageFs<Vec<u8>> {
+    fn layout_image(dirs: &[(&str, u32)], files: &[&str], links: &[(&str, &str)]) -> ImageReader<'static, &'static [u8]> {
         use crate::kandelo_image_write::{Content, NoContent, KandeloImageConfig, KandeloImageWriter};
         let mut w = KandeloImageWriter::mkfs(KandeloImageConfig {
             size_bytes: 512 * 1024,
@@ -1061,7 +1057,7 @@ mod tests {
             w.symlink(inos[&parent], leaf.as_bytes(), target.as_bytes()).expect("symlink");
         }
         let body = w.finish().expect("finish").to_vec(&NoContent).expect("to_vec");
-        KandeloImageFs::mount(body).expect("mount")
+        open_body(&body)
     }
 
     const STANDARD_DIRS: &[(&str, u32)] = &[
