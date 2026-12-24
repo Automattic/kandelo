@@ -6,9 +6,9 @@ import { parseZipCentralDirectory } from "../../../host/src/vfs/zip";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { ZIG_BUNDLE_ADDRESS } from "./bundle-address";
 
-const [baseImage, install, instrumenter, output, sdkDriver, ...extra] = process.argv.slice(2);
-if (!baseImage || !install || !instrumenter || !output || extra.length) {
-  throw new Error("usage: prepare-smoke-image.ts BUILD_IMAGE ZIG_INSTALL|zig.zip GUEST_INSTRUMENTER OUT_VFS [GUEST_SDK_DRIVER]");
+const [baseImage, install, output, sdkDriver, ...extra] = process.argv.slice(2);
+if (!baseImage || !install || !output || extra.length) {
+  throw new Error("usage: prepare-smoke-image.ts BUILD_IMAGE ZIG_INSTALL|zig.zip OUT_VFS [GUEST_SDK_DRIVER]");
 }
 
 const fs = KandeloImageFs.create(await readFile(resolveBinary("kandelo_image_module32.wasm")));
@@ -50,7 +50,6 @@ try {
       await copy(join(lib, name), `/zig-tools/lib/zig/${name}`);
     }
   }
-  await copy(instrumenter, "/zig-tools/bin/wasm-fork-instrument", 0o755);
   if (sdkDriver) await copy(sdkDriver, "/zig-tools/bin/wasm32posix-cc", 0o755);
   await copyTree(join(import.meta.dirname, "smoke"), "/guest-zig-smoke");
   await writeFile(output, await fs.saveImage());

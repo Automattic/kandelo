@@ -1,4 +1,24 @@
+# Zig 0.17.1 inside Kandelo: hand object files, archives and links to the SDK.
+#
+# Purpose: a compiler built without LLVM emits LLVM bitcode for a Kandelo
+# target (Compilation/Config.zig, codegen/llvm.zig, Zcu.zig), asks the guest's
+# wasm32posix-cc to lower it to Wasm objects, and archives and links with
+# wasm32posix-ar and wasm32posix-cc (Compilation.zig, link/Lld.zig). The SDK
+# identity is part of Zig's cache key, so a new SDK invalidates old objects.
+#
+# Reason: the guest compiler does not bundle LLVM, and without it upstream
+# Zig cannot write a relocatable Wasm object that the SDK can link with libc.
+#
+# Justification: the SDK's driver owns Kandelo's link contract: CRT and libc,
+# Wasm features, the ABI stamp and preparing the program for fork. Zig runs
+# the driver and adds no step of its own after it. Preparing a program for
+# fork a second time is an error. sdk/zig/guest/guest.spec.ts and
+# apps/browser-demos/test/zig-partial-image.spec.ts cover it.
+#
+# Exit: drop this when the guest compiler carries its own LLVM backend, or
+# when upstream Zig can delegate object emission and linking to a driver.
 diff --git a/src/Compilation.zig b/src/Compilation.zig
+index ca3c70b3..9a343773 100644
 --- a/src/Compilation.zig
 +++ b/src/Compilation.zig
 @@ -1782,8 +1782,12 @@ pub fn create(gpa: Allocator, arena: Allocator, io: Io, diag: *CreateDiagnostic,
@@ -15,25 +35,26 @@ diff --git a/src/Compilation.zig b/src/Compilation.zig
          sdk: {
              const result = std.process.run(arena, io, .{
                  .argv = &.{ "wasm32posix-cc", "--print-kandelo-sdk" },
-
 diff --git a/src/Compilation/Config.zig b/src/Compilation/Config.zig
+index f67324b2..486af5e9 100644
 --- a/src/Compilation/Config.zig
 +++ b/src/Compilation/Config.zig
-@@ -365,10 +365,10 @@
+@@ -365,11 +365,11 @@ pub fn resolve(options: Options) ResolveError!Config {
          // If we cannot use LLVM libraries, then our own backends will be a
          // better default since the LLVM backend can only produce bitcode
          // and not an object file or executable.
-+        // With no bundled LLVM, Kandelo lowers Zig's bitcode through its SDK.
-+        if (target.os.tag == .kandelo) break :b true;
-+
-         if (!use_lib_llvm and options.emit_bin) break :b false;
+-        if (!use_lib_llvm and options.emit_bin) break :b false;
 -
 -        // The SDK consumes relocatable LLVM Wasm objects.
--        if (target.os.tag == .kandelo) break :b true;
++        // With no bundled LLVM, Kandelo lowers Zig's bitcode through its SDK.
+         if (target.os.tag == .kandelo) break :b true;
 
++        if (!use_lib_llvm and options.emit_bin) break :b false;
++
          // Prefer LLVM for release builds.
          if (root_optimize_mode != .debug) break :b true;
-@@ -385,7 +385,7 @@
+
+@@ -385,7 +385,7 @@ pub fn resolve(options: Options) ResolveError!Config {
      const backend = target_util.zigBackend(target, use_llvm);
 
      if (options.emit_bin and options.have_zcu) {
@@ -42,7 +63,7 @@ diff --git a/src/Compilation/Config.zig b/src/Compilation/Config.zig
              // Explicit request to use LLVM to produce an object file, but without
              // using LLVM libraries. Impossible.
              return error.EmittingBinaryRequiresLlvmLibrary;
-@@ -404,6 +404,9 @@
+@@ -404,6 +404,9 @@ pub fn resolve(options: Options) ResolveError!Config {
              break :b false;
          }
 
@@ -52,16 +73,17 @@ diff --git a/src/Compilation/Config.zig b/src/Compilation/Config.zig
          if (!build_options.have_llvm) {
              if (options.use_lld == true) return error.LldUnavailable;
              break :b false;
-@@ -422,8 +425,6 @@
-         }
+@@ -423,8 +426,6 @@ pub fn resolve(options: Options) ResolveError!Config {
 
          if (options.use_lld) |x| break :b x;
--
--        if (target.os.tag == .kandelo) break :b true;
 
+-        if (target.os.tag == .kandelo) break :b true;
+-
          // If the user didn't specify whether to use LLD but did specify to use the new linker,
          // assume no LLD.
+         if (options.use_new_linker == true) break :b false;
 diff --git a/src/codegen/llvm.zig b/src/codegen/llvm.zig
+index 69fc2e30..c39be93e 100644
 --- a/src/codegen/llvm.zig
 +++ b/src/codegen/llvm.zig
 @@ -1,3 +1,40 @@
@@ -105,7 +127,7 @@ diff --git a/src/codegen/llvm.zig b/src/codegen/llvm.zig
  const std = @import("std");
  const Io = std.Io;
  const assert = std.debug.assert;
-@@ -551,6 +588,13 @@
+@@ -551,6 +588,13 @@ pub const Object = struct {
                  options.post_ir_path == null and options.post_bc_path == null) return;
 
              if (!build_options.have_llvm or !comp.config.use_lib_llvm) {
@@ -120,9 +142,10 @@ diff --git a/src/codegen/llvm.zig b/src/codegen/llvm.zig
              }
 
 diff --git a/src/link/Lld.zig b/src/link/Lld.zig
+index f53228b7..ac8ff799 100644
 --- a/src/link/Lld.zig
 +++ b/src/link/Lld.zig
-@@ -268,8 +268,10 @@
+@@ -268,8 +268,10 @@ pub fn flush(
 
      const comp = lld.base.comp;
      const result = if (comp.config.output_mode == .Lib and comp.config.link_mode == .static) r: {
@@ -135,7 +158,7 @@ diff --git a/src/link/Lld.zig b/src/link/Lld.zig
          }
          break :r linkAsArchive(lld, arena);
      } else switch (lld.ofmt) {
-@@ -339,9 +341,21 @@
+@@ -339,9 +341,21 @@ fn linkAsArchive(lld: *Lld, arena: Allocator) link.Error!void {
          std.debug.print("\n", .{});
      }
 
@@ -158,7 +181,7 @@ diff --git a/src/link/Lld.zig b/src/link/Lld.zig
      llvm.initializeLLVMTarget(comp.io, target.cpu.arch);
      var err_file_index: usize = undefined;
      var err_msg: [*:0]u8 = undefined;
-@@ -1659,7 +1673,6 @@
+@@ -1659,7 +1673,6 @@ fn kandeloLink(
      ubsan_rt_path: ?Cache.Path,
  ) !void {
      const comp = lld.base.comp;
@@ -166,19 +189,15 @@ diff --git a/src/link/Lld.zig b/src/link/Lld.zig
      const wasm = &lld.ofmt.wasm;
      var argv: std.ArrayList([]const u8) = .empty;
      try argv.appendSlice(arena, &.{ "wasm32posix-cc", "-o", full_out_path });
-@@ -1682,14 +1695,25 @@
+@@ -1682,14 +1695,21 @@ fn kandeloLink(
          if (path) |p| try argv.append(arena, try p.toString(arena));
      }
 
 -    if (comp.verbose_link) try Compilation.dumpArgv(io, argv.items);
 -    const result = std.process.run(arena, io, .{ .argv = argv.items }) catch |err| switch (err) {
++    // The guest SDK also prepares the executable for fork, so zig build can
++    // run the build runner it links here.
 +    try runKandeloTool(comp, arena, argv.items);
-+    // zig build executes its generated build runner inside the guest.
-+    if (builtin.os.tag == .kandelo and comp.config.output_mode == .Exe) {
-+        try runKandeloTool(comp, arena, &.{
-+            "wasm-fork-instrument", full_out_path, "-o", full_out_path,
-+        });
-+    }
 +}
 +
 +fn runKandeloTool(comp: *Compilation, arena: Allocator, argv: []const []const u8) link.Error!void {

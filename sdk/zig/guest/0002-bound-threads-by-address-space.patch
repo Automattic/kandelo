@@ -1,0 +1,67 @@
+# Zig 0.17.1 inside Kandelo: use only as many threads as memory can hold.
+#
+# Purpose: without -j, the compiler gives at most a quarter of its address
+# space to thread stacks (src/main.zig).
+#
+# Reason: Zig gives each compile thread a 60 MiB stack and starts one per
+# CPU. A Kandelo process keeps its stacks and its heap in one Wasm memory,
+# 1 GiB by default, and a mapped stack uses that memory in full. On an 18-CPU
+# machine every compile failed with "error: OutOfMemory"; 12 threads worked
+# and 14 did not. Half of the memory, 8 threads, was enough for Zig but not
+# for WebKit: its page process grew about 1 GB larger than with 4 threads and
+# sometimes ran out of memory when Zig started the linker. The sample program
+# compiled no faster with 8 threads than with 1, 2 or 4.
+#
+# Justification: Kandelo reports the host's CPUs truthfully, and
+# getrlimit(RLIMIT_AS) reports the size of the memory, so Zig sizes itself
+# from both. A larger memory would only move the limit to a machine with more
+# CPUs, and WebKit charges a memory's maximum when it is created. An explicit
+# -j is used as given. host/test/extended-shell-image.test.ts and
+# apps/browser-demos/test/zig-partial-image.spec.ts compile without -j.
+#
+# Exit: drop this when upstream Zig bounds its threads by address space on
+# 32-bit hosts.
+#
+# @suggest-upstream
+diff --git a/src/main.zig b/src/main.zig
+index 4c69edba..25da6f17 100644
+--- a/src/main.zig
++++ b/src/main.zig
+@@ -3552,7 +3552,7 @@ fn buildOutputType(
+     };
+
+     const thread_limit = @min(
+-        @max(n_jobs orelse std.Thread.getCpuCount() catch 1, 1),
++        @max(n_jobs orelse defaultThreadCount(), 1),
+         std.math.maxInt(Zcu.PerThread.IdBacking),
+     );
+     try setThreadLimit(arena, thread_limit);
+@@ -5023,7 +5023,7 @@ fn jitCmd(
+     defer root_prog_node.end();
+
+     const thread_limit = @min(
+-        @max(std.Thread.getCpuCount() catch 1, 1),
++        defaultThreadCount(),
+         std.math.maxInt(Zcu.PerThread.IdBacking),
+     );
+     try setThreadLimit(arena, thread_limit);
+@@ -6233,6 +6233,19 @@ const IoImpl = switch (build_options.io_mode) {
+     .evented => Io.Evented,
+ };
+ var io_impl_ptr: *IoImpl = undefined;
++/// Threads to compile with when the command line names no count.
++fn defaultThreadCount() usize {
++    const cpus = @max(std.Thread.getCpuCount() catch 1, 1);
++    if (builtin.os.tag != .kandelo) return cpus;
++    // A Kandelo process keeps its thread stacks and its heap in one Wasm
++    // memory, 1 GiB by default, and every stack is mapped in full. Seventeen
++    // workers' stacks fill it on an 18-CPU machine, and compiling then fails
++    // with OutOfMemory. Give stacks at most a quarter of the memory.
++    const limits = std.posix.getrlimit(.AS) catch return 1;
++    const stacks = std.math.lossyCast(usize, limits.cur / 4 / thread_stack_size);
++    return @min(cpus, @max(stacks, 1));
++}
++
+ fn setThreadLimit(arena: std.mem.Allocator, n: usize) Allocator.Error!void {
+     switch (build_options.io_mode) {
+         .threaded => {

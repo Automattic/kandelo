@@ -5,6 +5,7 @@ inputs = [
   "sdk/zig/0002-delegate-executable-link.patch",
   "sdk/zig/0003-stdlib-musl.patch",
   "sdk/zig/guest/0001-delegate-llvm-object-emission.patch",
+  "sdk/zig/guest/0002-bound-threads-by-address-space.patch",
   "scripts/install-local-binary.sh",
   "scripts/package-build-roots.sh",
   "scripts/run-wasm-fork-instrument.sh",
@@ -13,4 +14,4 @@ inputs = [
 ]
 repo_url = "https://github.com/Automattic/kandelo.git"
 commit = "UNPUBLISHED"
-revision = 1
+revision = 2
