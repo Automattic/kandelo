@@ -11,7 +11,7 @@
 //! translation of its own: it goes through the program's memory accessors,
 //! which this translator rewrites like any other source function.
 use anyhow::{Context, Result, ensure};
-use fork_resume::map;
+use fork_resume::map::{self, ContinuationResume};
 use std::borrow::Cow;
 use wasm_encoder as enc;
 use wasm_posix_program_abi::abi;
@@ -115,7 +115,16 @@ pub(crate) fn attach(
     let continuations = named.continuations.map(|named| map::Continuations {
         enter: function(named.enter),
         run: function(named.run),
-        suspend: function(named.suspend),
+        resume: match named.resume {
+            ContinuationResume::Stack { suspend } => ContinuationResume::Stack {
+                suspend: function(suspend),
+            },
+            ContinuationResume::Frame { restored, leave, unwind } => ContinuationResume::Frame {
+                restored: function(restored),
+                leave: function(leave),
+                unwind,
+            },
+        },
         ..named
     });
     let functions = map::Functions {

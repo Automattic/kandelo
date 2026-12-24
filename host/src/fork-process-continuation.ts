@@ -9,6 +9,8 @@ import {
 } from "./fork-activation-registry";
 import {
   FORK_RESUME_FRAME_COMMIT,
+  CONTINUATION_RESUME2_MODULE,
+  CONTINUATION_RESUME2_SITES,
   FORK_RESUME_CONTINUATION_SITES,
   FORK_RESUME_IN_PLACE,
   FORK_RESUME_FRAME_RESERVE,
@@ -334,7 +336,9 @@ export class ForkProcessContinuationCoordinator {
   /**
    * The `kandelo.fork-resume.v1` namespace for one activation: the same
    * frame storage as the `env` imports, for an on-demand program, whose
-   * frames generated code resumes. It has no replay imports.
+   * frames generated code resumes. It has no replay imports. With it, the
+   * `kandelo.continuation-resume.v2` namespace, which such a program declares
+   * beside it for its guest-local continuations.
    */
   forkResumeImports(
     activationId: number,
@@ -350,6 +354,9 @@ export class ForkProcessContinuationCoordinator {
         ...(resumeInPlace ? { [FORK_RESUME_IN_PLACE]: resumeInPlace } : {}),
         ...(continuationSites ? { [FORK_RESUME_CONTINUATION_SITES]: continuationSites } : {}),
       },
+      ...(continuationSites
+        ? { [CONTINUATION_RESUME2_MODULE]: { [CONTINUATION_RESUME2_SITES]: continuationSites } }
+        : {}),
     };
   }
 

@@ -5,7 +5,7 @@ use wasm_posix_shared::program_extensions::{
     stack_v2 as stack2,
     stat_cache_v1 as stat_cache, memory_group_v3 as group, memory_group_growth_v1 as growth,
     fork_tables_v1 as fork_tables, fork_resume_v1 as fork_resume,
-    continuation_resume_v1 as continuation_resume,
+    continuation_resume_v1 as continuation_resume, continuation_resume_v2 as continuation_resume2,
 };
 use wasm_posix_shared::program_extensions::{
     memgroup_v1 as memgroup, psync_v1 as psync, stack_fault_v1 as stack_fault,
@@ -85,6 +85,8 @@ fn outputs() -> Vec<(&'static str, String)> {
         ("FORK_RESUME_CONTINUATION_SITES_TABLE", fork_resume::CONTINUATION_SITES_TABLE),
         ("CONTINUATION_RESUME_MODULE", continuation_resume::MODULE),
         ("CONTINUATION_RESUME_SITES", continuation_resume::SITES),
+        ("CONTINUATION_RESUME2_MODULE", continuation_resume2::MODULE),
+        ("CONTINUATION_RESUME2_SITES", continuation_resume2::SITES),
     ] {
         ts.push_str(&format!("export const {name} = {value:?} as const;\n"));
     }
@@ -110,7 +112,7 @@ fn outputs() -> Vec<(&'static str, String)> {
         rust.push_str(&format!("pub const {name}: i32 = {value};\n"));
     }
     // The code that stands for the process memory's pointer type in
-    // FORK_RESUME_FUNCTIONS and CONTINUATION_RESUME_FUNCTIONS.
+    // FORK_RESUME_FUNCTIONS and both CONTINUATION_RESUME function lists.
     ts.push_str(&format!("export const FORK_RESUME_POINTER = {} as const;\n", fork_resume::POINTER));
     ts.push_str(&format!("export const CLOCK_TIMESPEC_BYTES = {} as const;\n", clock::TIMESPEC_BYTES));
     for (name, value) in clock::ERRORS {
@@ -126,6 +128,7 @@ fn outputs() -> Vec<(&'static str, String)> {
     for (constant, functions) in [
         ("FORK_RESUME_FUNCTIONS", fork_resume::FUNCTIONS),
         ("CONTINUATION_RESUME_FUNCTIONS", continuation_resume::FUNCTIONS),
+        ("CONTINUATION_RESUME2_FUNCTIONS", continuation_resume2::FUNCTIONS),
     ] {
         ts.push_str(&format!("export const {constant} = [\n"));
         for (name, params, results) in functions {
@@ -371,7 +374,11 @@ fn outputs() -> Vec<(&'static str, String)> {
                 "memory64":false,
             })
         }));
-    extensions.extend(continuation_resume::FUNCTIONS.iter().map(|(name, params, results)| {
+    for (module, functions) in [
+        (continuation_resume::MODULE, continuation_resume::FUNCTIONS),
+        (continuation_resume2::MODULE, continuation_resume2::FUNCTIONS),
+    ] {
+        extensions.extend(functions.iter().map(|(name, params, results)| {
             use wasm_posix_shared::abi;
             let value = |code: &u8| match *code {
                 fork_resume::I32 => "i32",
@@ -379,7 +386,7 @@ fn outputs() -> Vec<(&'static str, String)> {
                 _ => unreachable!("undeclared continuation-resume value type"),
             };
             serde_json::json!({
-                "module":continuation_resume::MODULE,"name":name,"kind":"function",
+                "module":module,"name":name,"kind":"function",
                 "params":params.iter().map(value).collect::<Vec<_>>(),
                 "results":results.iter().map(value).collect::<Vec<_>>(),
                 "required_exports":[{
@@ -399,6 +406,7 @@ fn outputs() -> Vec<(&'static str, String)> {
                 "memory64":false,
             })
         }));
+    }
     extensions.push(serde_json::json!({
             "module":group::MODULE,"name":group::IMPORT,"kind":"memory",
             "status":"explicit opt-in for compatible, mutually trusting participants",

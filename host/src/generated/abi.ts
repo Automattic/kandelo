@@ -318,6 +318,7 @@ export const WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT = "depth" as const;
 export const WPK_FORK_RESUME_GENERATED_LEAF_IMPORT = "leaf" as const;
 export const WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT = "resume" as const;
 export const WPK_FORK_RESUME_GENERATED_BASE_IMPORT = "base" as const;
+export const WPK_FORK_RESUME_GENERATED_HOST_TAG_IMPORT = "host_exception" as const;
 export const WPK_FORK_RESUME_MODULE_MEMORY_MODULE = "env" as const;
 export const WPK_FORK_RESUME_MODULE_MEMORY_NAME = "memory" as const;
 export const WPK_FORK_RESUME_MODULE_IMPORT_READ = "fr_read" as const;
@@ -331,7 +332,7 @@ export const WPK_FORK_RESUME_MODULE_EXPORT_GENERATE_SITES = "fr_generate_sites" 
 export const WPK_FORK_RESUME_MODULE_EXPORT_OUTPUT = "fr_output" as const;
 export const WPK_FORK_RESUME_MODULE_EXPORT_ERROR = "fr_error" as const;
 export const WPK_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH = "fr_error_length" as const;
-export const WPK_FORK_RESUME_MODULE_VERSION = 5 as const;
+export const WPK_FORK_RESUME_MODULE_VERSION = 6 as const;
 export const WPK_FORK_RESUME_MODULE_INITIAL_PAGES = 32 as const;
 export const WPK_FORK_RESUME_MODULE_MAX_PAGES = 8192 as const;
 export const WPK_FORK_RESUME_MAP_VERSION = 6 as const;
@@ -863,7 +864,7 @@ export const SPAWN_MAX_ENVP_COUNT = 4096 as const;
 export const SPAWN_MAX_ACTION_COUNT = 1024 as const;
 export const SPAWN_WIRE_MAX_BYTES = 8417320 as const;
 
-export const HOST_ADAPTER_VERSION = 69 as const;
+export const HOST_ADAPTER_VERSION = 70 as const;
 export const WASM_INDIRECT_CALL_TRAPS = {"nullOrSignatureMismatch":2,"signatureMismatch":1} as const;
 /** Host-observed process failures: the cause the host reports to
  * kernel_mark_process_failed, and the signal the kernel decides it

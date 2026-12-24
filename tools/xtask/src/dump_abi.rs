@@ -2503,6 +2503,10 @@ fn render_ts_module() -> String {
             shared::abi::WPK_FORK_RESUME_GENERATED_BASE_IMPORT,
         ),
         (
+            "WPK_FORK_RESUME_GENERATED_HOST_TAG_IMPORT",
+            shared::abi::WPK_FORK_RESUME_GENERATED_HOST_TAG_IMPORT,
+        ),
+        (
             "WPK_FORK_RESUME_MODULE_MEMORY_MODULE",
             shared::abi::WPK_FORK_RESUME_MODULE_MEMORY_MODULE,
         ),

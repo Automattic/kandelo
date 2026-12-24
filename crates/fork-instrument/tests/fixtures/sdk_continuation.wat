@@ -180,6 +180,10 @@
     i32.const 0 global.set $cursor
     local.get $outermost)
 
+  ;; Only on-demand output calls these.
+  (func (export "__kandelo_local_continuation_restored") unreachable)
+  (func (export "__kandelo_local_continuation_leave") (result i32) unreachable)
+
   ;; Reference vector: size +0, used +4, then (kind +8, index +12) slots.
   (func (export "__kandelo_local_continuation_vector_begin") (param $size i32) (result i32)
     (local $vector i32)

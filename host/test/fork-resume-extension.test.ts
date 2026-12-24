@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readWasmFunctionImports, readWasmImportDescriptors } from "../src/constants";
 import { readForkInstrumentCapabilityClaim } from "../src/dylink";
-import { describeProgramExtensionFailures } from "../src/program-extensions";
+import { describeProgramExtensionFailures, resumesContinuationsAlone } from "../src/program-extensions";
 import {
   WPK_FORK_CAP_ACTIVATION_STATE_SAFE,
   WPK_FORK_CAP_ON_DEMAND_RESUME,
@@ -9,8 +9,11 @@ import {
   WPK_FORK_CAPABILITIES_VERSION,
 } from "../src/generated/abi";
 import {
+  CONTINUATION_RESUME2_FUNCTIONS,
+  CONTINUATION_RESUME2_MODULE,
   CONTINUATION_RESUME_FUNCTIONS,
   CONTINUATION_RESUME_MODULE,
+  FORK_RESUME_CONTINUATION_SITES,
   FORK_RESUME_FRAME_COMMIT,
   FORK_RESUME_FRAME_RESERVE,
   FORK_RESUME_MODULE,
@@ -113,13 +116,15 @@ describe("kandelo.fork-resume.v1", () => {
   });
 });
 
-describe("kandelo.continuation-resume.v1", () => {
-  const sites = (pointer = I32): FunctionImport[] => CONTINUATION_RESUME_FUNCTIONS.map((entry) => ({
-    module: CONTINUATION_RESUME_MODULE,
-    name: entry.name,
-    params: [pointer, I32],
-    results: [I32],
-  }));
+const continuationSites = (
+  module: typeof CONTINUATION_RESUME_MODULE | typeof CONTINUATION_RESUME2_MODULE,
+  pointer = I32,
+): FunctionImport[] =>
+  (module === CONTINUATION_RESUME_MODULE ? CONTINUATION_RESUME_FUNCTIONS : CONTINUATION_RESUME2_FUNCTIONS)
+    .map((entry) => ({ module, name: entry.name, params: [pointer, I32], results: [I32] }));
+
+describe.each([CONTINUATION_RESUME_MODULE, CONTINUATION_RESUME2_MODULE])("%s", (module) => {
+  const sites = (pointer = I32) => continuationSites(module, pointer);
 
   it("admits the site resolver alone and refuses it on a host without the interface", () => {
     expect(failures(sites())).toEqual([]);
@@ -132,8 +137,32 @@ describe("kandelo.continuation-resume.v1", () => {
     expect(failures(sites(I64), true)).toEqual([]);
     expect(failures(sites(I64)).join("\n")).toContain("incompatible function signature");
   });
+});
 
-  it("refuses a program that also declares the fork interface", () => {
-    expect(failures([...frameStorage(), ...sites()]).join("\n")).toContain("mixes");
+describe("continuation resume beside other resume interfaces", () => {
+  const [v1, v2] = [CONTINUATION_RESUME_MODULE, CONTINUATION_RESUME2_MODULE].map((module) =>
+    continuationSites(module as typeof CONTINUATION_RESUME_MODULE));
+
+  it("lets a program that can fork declare version 2, not version 1", () => {
+    expect(failures([...frameStorage(), ...v2!])).toEqual([]);
+    expect(failures([...frameStorage(), ...v1!]).join("\n")).toContain("mixes");
+  });
+
+  it("refuses two ways to resume one program's continuations", () => {
+    const inFork = {
+      module: FORK_RESUME_MODULE, name: FORK_RESUME_CONTINUATION_SITES, params: [I32, I32], results: [I32],
+    };
+    expect(failures([...frameStorage(), inFork])).toEqual([]);
+    expect(failures([...frameStorage(), inFork, ...v2!]).join("\n")).toContain("mixes");
+    expect(failures([...v1!, ...v2!]).join("\n")).toContain("mixes");
+  });
+
+  it("generates code for a program that cannot fork through either version", () => {
+    const alone = (functions: FunctionImport[]) =>
+      resumesContinuationsAlone(new WebAssembly.Module(encode(functions)));
+    expect(alone(v1!)).toBe(true);
+    expect(alone(v2!)).toBe(true);
+    expect(alone([...frameStorage(), ...v2!])).toBe(false);
+    expect(alone(frameStorage())).toBe(false);
   });
 });

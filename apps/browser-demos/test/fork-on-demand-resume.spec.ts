@@ -20,7 +20,9 @@ import {
 } from "../../../host/test/support/fork-side-module-fixtures";
 import {
   CONTINUATION_CASES,
+  FROZEN_CONTINUATION_PROGRAMS,
   buildContinuationProgram,
+  frozenContinuationProgram,
 } from "../../../host/test/support/local-continuation-fixtures";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
@@ -282,5 +284,18 @@ for (const { mode, args } of modes) {
         }
       });
     }
+  });
+}
+
+for (const frozen of FROZEN_CONTINUATION_PROGRAMS) {
+  test(`continuation: a ${frozen.name} program built earlier`, async ({ page, baseURL }) => {
+    const result = await runInBrowser(
+      page,
+      baseURL,
+      [{ path: "/bin/probe", host: frozenContinuationProgram(frozen) }],
+      ["probe"],
+    );
+    expect(result.status, describeRun(result)).toBe(0);
+    expect(result.stdout).toBe(frozen.stdout);
   });
 }

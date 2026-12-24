@@ -203,6 +203,7 @@ import {
   CLOCK_IMPORT, CLOCK_MODULE, CLOCK_TIMESPEC_BYTES,
   CLOCK_INVALID_ADDRESS, CLOCK_INVALID_ARGUMENT, CLOCK_UNAVAILABLE,
   FORK_RESUME_IN_PLACE_TABLE,
+  CONTINUATION_RESUME2_MODULE, CONTINUATION_RESUME2_SITES,
   CONTINUATION_RESUME_MODULE, CONTINUATION_RESUME_SITES,
 } from "./generated/program-extensions";
 import {
@@ -522,7 +523,7 @@ function reportResumeModule(
 
 /** What a Worker supplies to a program that suspends continuations but cannot fork. */
 interface ContinuationResume {
-  /** The program's `kandelo.continuation-resume.v1` imports. */
+  /** The program's `kandelo.continuation-resume` imports, of either version. */
   readonly imports: WebAssembly.Imports;
   /** Name the instance whose site table the import fills. */
   bind(instance: WebAssembly.Instance): void;
@@ -532,7 +533,7 @@ interface ContinuationResume {
  * The generated resume code of a program that suspends guest-local
  * continuations but cannot fork, for one Worker of its process, or
  * undefined for any other program. A program that can fork gets the same
- * code through its `kandelo.fork-resume.v1` imports.
+ * code through the imports of its fork coordinator.
  */
 async function continuationResumeAlone(options: {
   readonly label: string;
@@ -549,12 +550,12 @@ async function continuationResumeAlone(options: {
     options.templateId ?? await computeForkModuleTemplateId(privateProgramBytes(programBytes)),
   );
   let program: ForkResumeProgram | undefined;
+  const resolve = (sites: number, count: number) =>
+    resolveContinuationSites({ label, code, program, memory, sites, count });
   return {
     imports: {
-      [CONTINUATION_RESUME_MODULE]: {
-        [CONTINUATION_RESUME_SITES]: (sites: number, count: number) =>
-          resolveContinuationSites({ label, code, program, memory, sites, count }),
-      },
+      [CONTINUATION_RESUME_MODULE]: { [CONTINUATION_RESUME_SITES]: resolve },
+      [CONTINUATION_RESUME2_MODULE]: { [CONTINUATION_RESUME2_SITES]: resolve },
     },
     bind(instance) {
       program = { key, module, bytes: new Uint8Array(programBytes), instance };

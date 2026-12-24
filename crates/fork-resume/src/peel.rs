@@ -73,25 +73,78 @@ struct Peeler<'p, 'a, 'i> {
     exit_used: Vec<bool>,
     restart_used: Vec<bool>,
     out: Vec<Instruction<'a>>,
+    /// The function ends as [`Shape::detached`] ones do: its body is inside a
+    /// `try_table`, whose label stands for the function's.
+    detached: bool,
+    /// The source's tail calls, in a detached function, and which entry each
+    /// source instruction has.
+    tails: Vec<Tail<'a>>,
+    tail_of: BTreeMap<usize, usize>,
+    /// The local that says which tail call to make.
+    tail_selector: u32,
 }
 
 /// One generated continuation: the code of an activation stopped at a
 /// call, split where the in-flight call's results are needed. The module
 /// puts the call to the next frame's continuation, or the leaf, there.
 pub(crate) struct Continuation<'a> {
-    /// Type index of `() -> R_F`.
+    /// Type index of `() -> R_F`, or of a detached function's type.
     pub ty: u32,
     pub locals: Vec<(u32, wasm_encoder::ValType)>,
-    /// Frame restore and the wrappers, up to the in-flight call.
+    /// Frame restore and the wrappers, up to the in-flight call. For
+    /// [`Shape::Saved`] also the in-flight call's outcome, so nothing goes
+    /// between `before` and `after`.
     pub before: Vec<Instruction<'a>>,
     /// The rest of the function from the in-flight call.
     pub after: Vec<Instruction<'a>>,
-    /// `R_F`.
+    /// What the function returns: `R_F`, or `i32` for a detached function.
     pub results: Vec<ValType>,
     /// The results of the in-flight call, which the next frame returns.
     pub call_results: Vec<ValType>,
     /// The in-flight call is a continuation dispatcher's call to its entry.
     pub(crate) enters: bool,
+}
+
+/// Which frame a continuation is for, and how it connects to its neighbours.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(crate) enum Shape {
+    /// A frame of a stack resumed whole: `() -> R_F`, which calls the next
+    /// frame inward and returns to the next outward.
+    Stacked,
+    /// The outermost frame a fork saved on a guest-local continuation's
+    /// stack: `(exnref) -> i32`. It calls the next frame inward, but its
+    /// callers may still be saved in the continuation, so it ends as
+    /// [`Shape::Saved`] does. The parameter is unused.
+    Outermost,
+    /// A frame saved in a guest-local continuation, resumed on its own:
+    /// `(the in-flight call's results, exnref) -> i32`. A non-null exception
+    /// is what the in-flight call threw. When the function is done, it
+    /// tail-calls the resume function of its saved caller with its own
+    /// results or exception, or returns when no caller is saved.
+    Saved,
+}
+
+impl Shape {
+    /// Whether the function hands its outcome to a saved caller.
+    fn detached(self) -> bool {
+        self != Shape::Stacked
+    }
+}
+
+/// `ty` as a parameter that also has a default value.
+fn nullable(ty: ValType) -> ValType {
+    match ty {
+        ValType::Ref(ty) => ValType::Ref(ty.nullable()),
+        ty => ty,
+    }
+}
+
+/// Type index of the resume function of a saved frame whose in-flight call
+/// returns `results`.
+pub(crate) fn saved_type(imports: &mut Imports<'_>, results: &[ValType]) -> u32 {
+    let mut params: Vec<ValType> = results.iter().copied().map(nullable).collect();
+    params.push(ValType::EXNREF);
+    imports.function_type(&params, &[ValType::I32])
 }
 
 /// Build the continuation for `activation` stopped at call ordinal `call`,
@@ -102,6 +155,7 @@ pub(crate) fn continuation<'p, 'a>(
     body: &FunctionBody<'a>,
     activation: &Activation,
     call: u32,
+    shape: Shape,
 ) -> Result<Continuation<'a>> {
     let wide = program.memory64()?;
     let signature = program.function_type(activation.function)?.clone();
@@ -256,6 +310,33 @@ pub(crate) fn continuation<'p, 'a>(
         restart_used: vec![false; control],
         frames,
         out: Vec::new(),
+        detached: shape.detached(),
+        tails: Vec::new(),
+        tail_of: BTreeMap::new(),
+        tail_selector: 0,
+    };
+    if peeler.detached {
+        peeler.plan_tails(&mut locals)?;
+    }
+    let mut new_local = |ty: ValType| {
+        locals.push(ty);
+        locals.len() as u32 - 1
+    };
+    // The parameters, in the numbering of the source's locals.
+    let mut params: Vec<u32> = Vec::new();
+    if shape == Shape::Saved {
+        params.extend(callee.results().iter().map(|&ty| new_local(nullable(ty))));
+    }
+    let detached = if shape.detached() {
+        let exception = new_local(ValType::EXNREF);
+        params.push(exception);
+        Some(Detached {
+            exception,
+            slot: new_local(ValType::I32),
+            results: signature.results(),
+        })
+    } else {
+        None
     };
 
     // Open one wrapper per enclosing construct and rebuild its carryovers.
@@ -343,6 +424,7 @@ pub(crate) fn continuation<'p, 'a>(
         reachable = falls_through || peeler.exit_used[level] || copied;
     }
     let mut after = core::mem::take(&mut peeler.out);
+    let (tails, tail_selector) = (core::mem::take(&mut peeler.tails), peeler.tail_selector);
     let imports = peeler.imports;
 
     // Restore only what the peeled code reads. Capture saved each value
@@ -479,19 +561,26 @@ pub(crate) fn continuation<'p, 'a>(
             prologue.push(Instruction::LocalSet(local));
         }
     }
-    // The next frame of this program is the node this one links to. The
-    // cursor and depth globals are described in `module`.
     let (cursor, depth) = (imports.cursor()?, imports.depth());
-    frame_io.address(
-        &mut prologue,
-        &[Instruction::GlobalGet(cursor)],
-        abi::WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET,
-    );
-    // The link is a pointer: load it with the accessor of its width.
-    prologue.extend([
-        Instruction::Call(access[usize::from(wide)]),
-        Instruction::GlobalSet(cursor),
-    ]);
+    if shape == Shape::Saved {
+        // The program frees the frame, and leaves the state in which its
+        // helpers read references from the provider.
+        let restored = imports.detach()?.restored;
+        prologue.push(Instruction::Call(restored));
+    } else {
+        // The next frame of this program is the node this one links to. The
+        // cursor and depth globals are described in `module`.
+        frame_io.address(
+            &mut prologue,
+            &[Instruction::GlobalGet(cursor)],
+            abi::WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET,
+        );
+        // The link is a pointer: load it with the accessor of its width.
+        prologue.extend([
+            Instruction::Call(access[usize::from(wide)]),
+            Instruction::GlobalSet(cursor),
+        ]);
+    }
     if let Some(depth) = depth {
         prologue.extend([
             Instruction::GlobalGet(depth),
@@ -500,8 +589,30 @@ pub(crate) fn continuation<'p, 'a>(
             Instruction::GlobalSet(depth),
         ]);
     }
+    if let Some(detached) = &detached {
+        detached.open(imports, !tails.is_empty(), &mut prologue)?;
+    }
     prologue.extend(before);
     let mut before = prologue;
+    if let (Shape::Saved, Some(detached)) = (shape, &detached) {
+        // What the in-flight call did: it threw, or returned.
+        before.extend([
+            Instruction::Block(wasm_encoder::BlockType::Empty),
+            Instruction::LocalGet(detached.exception),
+            Instruction::BrOnNull(0),
+            Instruction::ThrowRef,
+            Instruction::End,
+        ]);
+        for (&param, &ty) in params.iter().zip(callee.results()) {
+            before.push(Instruction::LocalGet(param));
+            if matches!(ty, ValType::Ref(ty) if !ty.is_nullable()) {
+                before.push(Instruction::RefAsNonNull);
+            }
+        }
+    }
+    if let Some(detached) = &detached {
+        detached.close(imports, &tails, tail_selector, &mut after)?;
+    }
 
     // Declare only the locals the code uses, grouped by type.
     let mut used = BTreeSet::new();
@@ -515,6 +626,9 @@ pub(crate) fn continuation<'p, 'a>(
     }
     let mut groups: Vec<(wasm_encoder::ValType, Vec<u32>)> = Vec::new();
     for local in used {
+        if params.contains(&local) {
+            continue;
+        }
         let &ty = locals
             .get(local as usize)
             .context("continuation uses an undeclared local")?;
@@ -524,7 +638,8 @@ pub(crate) fn continuation<'p, 'a>(
             None => groups.push((ty, vec![local])),
         }
     }
-    let mut renumber = BTreeMap::new();
+    // The parameters come first.
+    let mut renumber: BTreeMap<u32, u32> = params.iter().copied().zip(0..).collect();
     let mut declared = Vec::with_capacity(groups.len());
     for (ty, members) in &groups {
         for &local in members {
@@ -541,16 +656,247 @@ pub(crate) fn continuation<'p, 'a>(
         }
     }
 
-    let ty = imports.function_type(&[], signature.results());
+    let (ty, results) = match shape {
+        Shape::Stacked => (
+            imports.function_type(&[], signature.results()),
+            signature.results().to_vec(),
+        ),
+        Shape::Outermost => (saved_type(imports, &[]), vec![ValType::I32]),
+        Shape::Saved => (saved_type(imports, callee.results()), vec![ValType::I32]),
+    };
     Ok(Continuation {
         ty,
         locals: declared,
         before,
         after,
-        results: signature.results().to_vec(),
+        results,
         call_results: callee.results().to_vec(),
         enters,
     })
+}
+
+/// A tail call in the source of a detached function. The function cannot make
+/// it as one, because it still has to hand the callee's results on.
+struct Tail<'a> {
+    /// Locals holding the operands, and the operands' types.
+    operands: Vec<(u32, ValType)>,
+    /// The same call, as an ordinary one.
+    call: Instruction<'a>,
+}
+
+/// The code around a detached function's body ([`Shape`]):
+///
+/// ```text
+/// block $threw (exnref)
+///   block $host (externref exnref)
+///     block $unwound (exnref)
+///       block $tail
+///         try_table (R_F) (unwind $unwound) (js $host) (all $threw)
+///           <body>
+///         end
+///         <hand on the results>
+///       end
+///       try_table (R_F) <the same catches> <the chosen tail call> end
+///       <hand on the results>
+///     end
+///     throw_ref
+///   end
+///   <throw the host's exception again>
+/// end
+/// <hand on the exception>
+/// ```
+///
+/// `$tail` is there only when the source has tail calls. A capture that
+/// unwinds passes: the callers still saved are not on the stack. So does an
+/// exception of the host's own, such as the one that ends a process: it is not
+/// the program's to catch, and bringing callers back for it would run them in
+/// a process that is over.
+struct Detached<'t> {
+    /// The parameter holding what the in-flight call threw, or null.
+    exception: u32,
+    /// A local for the saved caller's site table slot.
+    slot: u32,
+    /// `R_F`.
+    results: &'t [ValType],
+}
+
+impl Detached<'_> {
+    /// Everything before the body.
+    fn open(
+        &self,
+        imports: &mut Imports<'_>,
+        tails: bool,
+        out: &mut Vec<Instruction<'_>>,
+    ) -> Result<()> {
+        let threw = imports.block_type(&[ValType::EXNREF])?;
+        let host = imports.block_type(&[ValType::EXTERNREF, ValType::EXNREF])?;
+        out.extend([
+            Instruction::Block(threw),
+            Instruction::Block(host),
+            Instruction::Block(threw),
+        ]);
+        if tails {
+            out.push(Instruction::Block(wasm_encoder::BlockType::Empty));
+        }
+        self.guard(imports, u32::from(tails), out)
+    }
+
+    /// Open the `try_table`, `outer` labels inside `$unwound`.
+    fn guard(
+        &self,
+        imports: &mut Imports<'_>,
+        outer: u32,
+        out: &mut Vec<Instruction<'_>>,
+    ) -> Result<()> {
+        use wasm_encoder::Catch;
+        let results = imports.block_type(self.results)?;
+        let detach = imports.detach()?;
+        out.push(Instruction::TryTable(
+            results,
+            Cow::Owned(vec![
+                Catch::OneRef { tag: detach.unwind, label: outer },
+                Catch::OneRef { tag: detach.host, label: outer + 1 },
+                Catch::AllRef { label: outer + 2 },
+            ]),
+        ));
+        Ok(())
+    }
+
+    /// Everything after the body, whose last instruction closed the
+    /// `try_table`.
+    fn close<'a>(
+        &self,
+        imports: &mut Imports<'_>,
+        tails: &[Tail<'a>],
+        selector: u32,
+        out: &mut Vec<Instruction<'a>>,
+    ) -> Result<()> {
+        self.hand_on_results(imports, out)?;
+        if !tails.is_empty() {
+            out.push(Instruction::End);
+            self.guard(imports, 0, out)?;
+            let results = imports.block_type(self.results)?;
+            for (position, tail) in tails.iter().enumerate() {
+                let last = position + 1 == tails.len();
+                if !last {
+                    out.extend([
+                        Instruction::LocalGet(selector),
+                        Instruction::I32Const(i32::try_from(position)?),
+                        Instruction::I32Eq,
+                        Instruction::If(results),
+                    ]);
+                }
+                for &(local, ty) in &tail.operands {
+                    out.push(Instruction::LocalGet(local));
+                    if matches!(ty, ValType::Ref(ty) if !ty.is_nullable()) {
+                        out.push(Instruction::RefAsNonNull);
+                    }
+                }
+                out.push(tail.call.clone());
+                if !last {
+                    out.push(Instruction::Else);
+                }
+            }
+            for _ in 1..tails.len() {
+                out.push(Instruction::End);
+            }
+            out.push(Instruction::End);
+            self.hand_on_results(imports, out)?;
+        }
+        out.extend([
+            Instruction::End,
+            Instruction::ThrowRef,
+            Instruction::End,
+            Instruction::LocalSet(self.exception),
+            Instruction::Drop,
+            Instruction::LocalGet(self.exception),
+            Instruction::ThrowRef,
+            Instruction::End,
+        ]);
+        // Hand the exception to the caller, or throw it when there is none.
+        let detach = imports.detach()?;
+        out.extend([
+            Instruction::LocalSet(self.exception),
+            Instruction::Call(detach.leave),
+            Instruction::LocalTee(self.slot),
+            Instruction::I32Eqz,
+            Instruction::If(wasm_encoder::BlockType::Empty),
+            Instruction::LocalGet(self.exception),
+            Instruction::ThrowRef,
+            Instruction::End,
+        ]);
+        for &ty in self.results {
+            out.push(match ty {
+                ValType::I32 => Instruction::I32Const(0),
+                ValType::I64 => Instruction::I64Const(0),
+                ValType::F32 => Instruction::F32Const(0.0.into()),
+                ValType::F64 => Instruction::F64Const(0.0.into()),
+                ValType::V128 => Instruction::V128Const(0),
+                ValType::Ref(ty) => Instruction::RefNull(
+                    imports
+                        .heap_type(ty.heap_type())
+                        .map_err(|error| anyhow::anyhow!("{error:?}"))?,
+                ),
+            });
+        }
+        out.push(Instruction::LocalGet(self.exception));
+        self.call_caller(imports, out)?;
+        out.push(Instruction::End);
+        Ok(())
+    }
+
+    /// With `R_F` on the operand stack: tail-call the saved caller's resume
+    /// function with it, or return when no caller is saved. Only a
+    /// continuation's own outermost function has none: its entry, which
+    /// returns nothing, or the dispatcher's callee, which returns an `i32`.
+    fn hand_on_results(
+        &self,
+        imports: &mut Imports<'_>,
+        out: &mut Vec<Instruction<'_>>,
+    ) -> Result<()> {
+        let detach = imports.detach()?;
+        let through = if self.results.is_empty() {
+            wasm_encoder::BlockType::Empty
+        } else {
+            wasm_encoder::BlockType::FunctionType(
+                imports.function_type(self.results, self.results),
+            )
+        };
+        out.extend([
+            Instruction::Block(through),
+            Instruction::Call(detach.leave),
+            Instruction::LocalTee(self.slot),
+            Instruction::I32Eqz,
+            Instruction::BrIf(0),
+            Instruction::RefNull(wasm_encoder::HeapType::Abstract {
+                shared: false,
+                ty: wasm_encoder::AbstractHeapType::Exn,
+            }),
+        ]);
+        self.call_caller(imports, out)?;
+        out.push(Instruction::End);
+        out.push(match self.results {
+            [] => Instruction::I32Const(0),
+            [ValType::I32] => Instruction::Return,
+            _ => Instruction::Unreachable,
+        });
+        if self.results.is_empty() {
+            out.push(Instruction::Return);
+        }
+        Ok(())
+    }
+
+    fn call_caller(&self, imports: &mut Imports<'_>, out: &mut Vec<Instruction<'_>>) -> Result<()> {
+        let sites = imports.detach()?.sites;
+        out.extend([
+            Instruction::LocalGet(self.slot),
+            Instruction::ReturnCallIndirect {
+                type_index: saved_type(imports, self.results),
+                table_index: sites,
+            },
+        ]);
+        Ok(())
+    }
 }
 
 /// Code at the end of a landing whose values the continuation drops: the
@@ -842,6 +1188,62 @@ impl Restore<'_> {
 }
 
 impl<'a> Peeler<'_, 'a, '_> {
+    /// Give every tail call of the source its operand locals.
+    fn plan_tails(&mut self, locals: &mut Vec<ValType>) -> Result<()> {
+        for index in 0..self.ops.len() {
+            let (ty, callee, call) = match self.ops[index] {
+                Operator::ReturnCall { function_index } => (
+                    *self
+                        .program
+                        .functions
+                        .get(function_index as usize)
+                        .context("tail call target out of range")?,
+                    None,
+                    Operator::Call { function_index },
+                ),
+                Operator::ReturnCallIndirect { type_index, table_index } => (
+                    type_index,
+                    Some(match self.program.tables.get(table_index as usize) {
+                        Some(table) if table.table64 => ValType::I64,
+                        _ => ValType::I32,
+                    }),
+                    Operator::CallIndirect { type_index, table_index },
+                ),
+                Operator::ReturnCallRef { type_index } => (
+                    type_index,
+                    Some(ValType::Ref(
+                        wasmparser::RefType::new(
+                            true,
+                            wasmparser::HeapType::Concrete(
+                                wasmparser::UnpackedIndex::Module(type_index),
+                            ),
+                        )
+                        .context("tail call type out of range")?,
+                    )),
+                    Operator::CallRef { type_index },
+                ),
+                _ => continue,
+            };
+            let params = self.program.func_type(ty)?.params().to_vec();
+            let operands = params
+                .into_iter()
+                .chain(callee)
+                .map(|ty| {
+                    locals.push(nullable(ty));
+                    (locals.len() as u32 - 1, ty)
+                })
+                .collect();
+            let call = self.imports.op(call)?;
+            self.tail_of.insert(index, self.tails.len());
+            self.tails.push(Tail { operands, call });
+        }
+        if !self.tails.is_empty() {
+            locals.push(ValType::I32);
+            self.tail_selector = locals.len() as u32 - 1;
+        }
+        Ok(())
+    }
+
     fn open_wrapper(&mut self, level: usize) -> Result<()> {
         let frame = &self.frames[level];
         let (params, results) = self.block_signature(frame.block_type)?;
@@ -979,6 +1381,27 @@ impl<'a> Peeler<'_, 'a, '_> {
             if inner == 1 && matches!(op, Operator::End) {
                 // Conservatively, a nested construct's end is reachable.
                 dead = false;
+            }
+            if self.detached {
+                // The function's own label is the `try_table` around its
+                // body, and the one outside that starts the tail calls.
+                if let Some(&tail) = self.tail_of.get(&index) {
+                    let label = self.remap(level, inner, inner + level as u32, copy)? + 1;
+                    for &(local, _) in self.tails[tail].operands.iter().rev() {
+                        self.out.push(Instruction::LocalSet(local));
+                    }
+                    self.out.extend([
+                        Instruction::I32Const(i32::try_from(tail)?),
+                        Instruction::LocalSet(self.tail_selector),
+                        Instruction::Br(label),
+                    ]);
+                    continue;
+                }
+                if matches!(op, Operator::Return) {
+                    let label = self.remap(level, inner, inner + level as u32, copy)?;
+                    self.out.push(Instruction::Br(label));
+                    continue;
+                }
             }
             let instruction = match op {
                 Operator::LocalGet { local_index } => Instruction::LocalGet(local_index),

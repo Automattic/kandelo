@@ -1,6 +1,6 @@
 //! Decoder for `kandelo.wpk_fork.resume_map` (format next to
 //! `WPK_FORK_RESUME_MAP_SECTION` in `wasm-posix-program-abi`).
-use alloc::vec::Vec;
+use alloc::{vec, vec::Vec};
 use anyhow::{Context, Result, bail, ensure};
 use wasm_posix_program_abi::abi;
 use wasmparser::ValType;
@@ -186,10 +186,12 @@ fn value_type(byte: u8) -> Result<ValType> {
 pub fn encode(functions: &Functions, activations: &[Activation]) -> Result<Vec<u8>> {
     let mut out = abi::WPK_FORK_RESUME_MAP_MAGIC.to_vec();
     out.extend_from_slice(&abi::WPK_FORK_RESUME_MAP_VERSION.to_le_bytes());
-    let flags = if functions.continuations.is_some() {
-        abi::WPK_FORK_RESUME_MAP_FLAG_CONTINUATIONS
-    } else {
-        0
+    let flags = match functions.continuations.map(|c| c.resume) {
+        None => 0,
+        Some(ContinuationResume::Stack { .. }) => abi::WPK_FORK_RESUME_MAP_FLAG_CONTINUATIONS,
+        Some(ContinuationResume::Frame { .. }) => {
+            abi::WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS
+        }
     };
     out.extend_from_slice(&flags.to_le_bytes());
     let mut write = Writer(&mut out);
@@ -197,7 +199,15 @@ pub fn encode(functions: &Functions, activations: &[Activation]) -> Result<Vec<u
         write.u32(accessor);
     }
     if let Some(c) = &functions.continuations {
-        for index in [c.enter, c.run, c.suspend, c.sites, c.cursor] {
+        let indices = match c.resume {
+            ContinuationResume::Stack { suspend } => {
+                vec![c.enter, c.run, suspend, c.sites, c.cursor]
+            }
+            ContinuationResume::Frame { restored, leave, unwind } => {
+                vec![c.enter, c.run, c.sites, c.cursor, restored, leave, unwind]
+            }
+        };
+        for index in indices {
             write.u32(index);
         }
     }
@@ -369,19 +379,45 @@ pub struct Continuations {
     /// `(slot i32) -> i32`: call the function in that site table slot and
     /// end a local capture that unwinds out of it.
     pub run: u32,
-    /// `() -> ()`: what the innermost saved frame called. On a resume it
-    /// ends the resume and returns.
-    pub suspend: u32,
     /// The site table.
     pub sites: u32,
     /// The global holding the node of the next frame to resume.
     pub cursor: u32,
+    pub resume: ContinuationResume,
+}
+
+/// How much of a suspended continuation a resume brings back at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContinuationResume {
+    /// Every saved frame, each function calling the next inward. Programs of
+    /// `__kandelo_continuation_sites_v1` and
+    /// `kandelo.continuation-resume.v1`.
+    Stack {
+        /// `() -> ()`: what the innermost saved frame called. On a resume it
+        /// ends the resume and returns.
+        suspend: u32,
+    },
+    /// The innermost saved frame. Each caller follows when control returns
+    /// to it. Programs of `kandelo.continuation-resume.v2`.
+    Frame {
+        /// `() -> ()`: a saved frame's locals are restored, so free it.
+        restored: u32,
+        /// `() -> i32`: a resumed function is done. Point the cursor at the
+        /// saved frame of its caller and return that frame's site table slot,
+        /// or zero when no caller is saved.
+        leave: u32,
+        /// The tag that unwinds a capture.
+        unwind: u32,
+    },
 }
 
 impl Continuations {
     /// The functions generated code calls by name.
-    pub(crate) fn callable(&self) -> [u32; 2] {
-        [self.run, self.suspend]
+    pub(crate) fn callable(&self) -> Vec<u32> {
+        match self.resume {
+            ContinuationResume::Stack { suspend } => vec![self.run, suspend],
+            ContinuationResume::Frame { restored, leave, .. } => vec![self.run, restored, leave],
+        }
     }
 }
 
@@ -426,8 +462,14 @@ pub fn decode_each(
         abi::WPK_FORK_RESUME_MAP_VERSION
     );
     let flags = reader.u16()?;
+    let by_stack = flags & abi::WPK_FORK_RESUME_MAP_FLAG_CONTINUATIONS != 0;
+    let by_frame = flags & abi::WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS != 0;
     ensure!(
-        flags & !abi::WPK_FORK_RESUME_MAP_FLAG_CONTINUATIONS == 0,
+        flags
+            & !(abi::WPK_FORK_RESUME_MAP_FLAG_CONTINUATIONS
+                | abi::WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS)
+            == 0
+            && !(by_stack && by_frame),
         "resume map has unknown flags"
     );
     debug_assert_eq!(reader.at, abi::WPK_FORK_RESUME_MAP_HEADER_SIZE);
@@ -435,13 +477,26 @@ pub fn decode_each(
     for accessor in &mut accessors {
         *accessor = reader.u32()?;
     }
-    let continuations = if flags & abi::WPK_FORK_RESUME_MAP_FLAG_CONTINUATIONS != 0 {
+    let continuations = if by_stack {
+        let (enter, run, suspend) = (reader.u32()?, reader.u32()?, reader.u32()?);
+        Some(Continuations {
+            enter,
+            run,
+            sites: reader.u32()?,
+            cursor: reader.u32()?,
+            resume: ContinuationResume::Stack { suspend },
+        })
+    } else if by_frame {
         Some(Continuations {
             enter: reader.u32()?,
             run: reader.u32()?,
-            suspend: reader.u32()?,
             sites: reader.u32()?,
             cursor: reader.u32()?,
+            resume: ContinuationResume::Frame {
+                restored: reader.u32()?,
+                leave: reader.u32()?,
+                unwind: reader.u32()?,
+            },
         })
     } else {
         None
@@ -750,6 +805,56 @@ mod tests {
         .unwrap();
         assert_eq!(decoded_named, named);
         assert_eq!(decoded, [activation]);
+    }
+
+    /// Both ways a continuation resumes, each under its own flag, so that
+    /// programs built for the older one keep their meaning.
+    #[test]
+    fn names_what_each_kind_of_continuation_resume_uses() {
+        let with = |flags: u16, indices: &[u8]| {
+            let mut data = header(&[]);
+            data[6..8].copy_from_slice(&flags.to_le_bytes());
+            let callable = data.split_off(abi::WPK_FORK_RESUME_MAP_HEADER_SIZE + 3);
+            data.extend_from_slice(indices);
+            data.extend(callable);
+            data.push(0); // entries
+            data
+        };
+        let stack = abi::WPK_FORK_RESUME_MAP_FLAG_CONTINUATIONS;
+        let frame = abi::WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS;
+        for (data, expected) in [
+            (
+                with(stack, &[7, 2, 3, 4, 5]),
+                Continuations {
+                    enter: 7,
+                    run: 2,
+                    sites: 4,
+                    cursor: 5,
+                    resume: ContinuationResume::Stack { suspend: 3 },
+                },
+            ),
+            (
+                with(frame, &[7, 1, 4, 5, 2, 3, 6]),
+                Continuations {
+                    enter: 7,
+                    run: 1,
+                    sites: 4,
+                    cursor: 5,
+                    resume: ContinuationResume::Frame {
+                        restored: 2,
+                        leave: 3,
+                        unwind: 6,
+                    },
+                },
+            ),
+        ] {
+            let named = decode_each(&data, |_, _, _| Ok(())).unwrap();
+            assert_eq!(named.continuations, Some(expected));
+            assert_eq!(encode(&named, &[]).unwrap(), data);
+        }
+        for flags in [stack | frame, 1 << 2] {
+            assert!(error(&with(flags, &[7, 2, 3, 4, 5])).contains("unknown flags"));
+        }
     }
 
     #[test]

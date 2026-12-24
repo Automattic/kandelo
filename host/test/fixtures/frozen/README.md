@@ -39,3 +39,35 @@ program fails cleanly: no hang, no kernel fault, no fake success.
   reports it already current.
 - sha256: `19bd6c11c062ffd11ca00c3db31b1c2af8143c0aac69408bcf82484154ac7f91`
   (97,100 bytes). A second build at the same commit gave the same hash.
+
+## `whole-stack-continuations.wasm`, `whole-stack-continuations-without-fork.wasm`
+
+Program ABI 56 binaries that suspend the SDK's guest-local continuations and
+resume them on demand through the interfaces that came before
+`kandelo.continuation-resume.v2`: `__kandelo_continuation_sites_v1` of
+`kandelo.fork-resume.v1`, and `kandelo.continuation-resume.v1`. Their resume
+maps ask for code that brings back every saved function at once.
+`host/test/local-continuation.test.ts` and
+`apps/browser-demos/test/fork-on-demand-resume.spec.ts` run them to show that
+hosts still generate that code.
+
+- Sources: `host/test/fixtures/local-continuation-references.cpp` and
+  `host/test/fixtures/local-continuation-references-without-fork.cpp`, with
+  the provider in `sdk/kandelo/continuation`, at commit
+  `8ed0723528e4f7ed7e3eae86d967a6c1680f5828` (pull request #2204).
+- Commands, from the repository root at that commit, for each `SOURCE` and
+  `OUTPUT`:
+
+  ```sh
+  scripts/dev-shell.sh bash -c '
+    bash sdk/kandelo/continuation/build-archive.sh --out /tmp/continuation.a
+    sdk/bin/wasm32posix-c++ -nostdlib++ -fwasm-exceptions -O2 -pthread \
+      -Isdk/kandelo/continuation SOURCE /tmp/continuation.a -o /tmp/linked.wasm
+    bash scripts/run-wasm-fork-instrument.sh /tmp/linked.wasm -o OUTPUT
+    cargo xtask stamp-abi-contract OUTPUT'
+  ```
+
+- sha256: `55266fe8a98cf86eec7b26852b4f403067d094d13be7877a32fb482dd5e3130f`
+  (99,909 bytes) and
+  `28f6a084a4e1a5e6bfde2d721987304af58be030af6e77d11ac5acb7f35925fe`
+  (90,482 bytes). A second build at the same commit gave the same hashes.
