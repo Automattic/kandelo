@@ -105,7 +105,6 @@ pub(super) struct Inputs<'a> {
 
 pub(super) struct Export<'a> {
     pub(super) capacity: Option<u64>,
-    pub(super) inode_capacity: Option<u32>,
     pub(super) metadata: Metadata<'a>,
     pub(super) eager_budget: Option<(&'a Path, &'a Budget)>,
     pub(super) timestamp: u64,
@@ -542,10 +541,6 @@ fn compose(
     } else {
         None
     };
-    if let Some(inodes) = output.inode_capacity {
-        rootfs::set_export_inode_capacity(inodes)
-            .map_err(|error| format!("set image inode capacity: {error:?}"))?;
-    }
     let inherited_archives = rootfs::archive_payloads()
         .map_err(|error| format!("list base image archives: {error:?}"))?;
     let mut archive_id = inherited_archives
@@ -553,7 +548,6 @@ fn compose(
         .map(|(id, _)| *id)
         .max()
         .unwrap_or(0);
-    let mut lazy_inode = 0x7fff_0000;
     let mut installed = BTreeSet::new();
     let mut updated_members = BTreeSet::new();
     let mut reused_files = BTreeSet::new();
@@ -582,9 +576,8 @@ fn compose(
             inputs.source_tree,
             inputs.repo,
             Some(&reused),
-            &mut lazy_inode,
         )?;
-        archives::install(archives, &mut lazy_inode, &mut archive_id)?;
+        archives::install(archives, &mut archive_id)?;
         if inherited_lazy.is_some() {
             reused_files.extend(reused);
         }
@@ -609,7 +602,11 @@ fn compose(
     // profile explicitly, its capacity is also the upper bound.
     let grows = eager_product && output.capacity.is_none();
     let bytes = if grows {
-        super::export_image_bounded(capacity, MAX_IMAGE_BYTES, timestamp, &metadata, source)?
+        let bytes = super::export_growing_image(capacity, timestamp, &metadata, source)?;
+        if bytes.len() as u64 > MAX_IMAGE_BYTES {
+            return Err(format!("image exceeds its export limit of {MAX_IMAGE_BYTES} bytes"));
+        }
+        bytes
     } else {
         export_image(capacity, timestamp, &metadata, source)?
     };
@@ -1055,7 +1052,6 @@ mod tests {
     use super::*;
     use crate::vfs_image_build::{build, compress_image, read_manifest};
     use crate::vfs_image_describe::describe_container;
-    use runtime_core::kandelo_image_fs::{KandeloImageFs, kandelo_image_span};
     use sha2::{Digest, Sha256};
     use std::io::Write;
     use wasm_posix_shared::KANDELO_REFERENCE_EPOCH_MILLIS;
@@ -1113,7 +1109,6 @@ mod tests {
                 },
                 Export {
                     capacity: None,
-                    inode_capacity: None,
                     metadata: Metadata::Inherited,
                     eager_budget: None,
                     timestamp,
@@ -1164,7 +1159,7 @@ mod tests {
         let entries = read_manifest(&[manifest.to_str().unwrap()]).unwrap();
         rootfs::reset();
         rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        apply_entries(&entries, repo, repo, None, &mut 0x7fff_0000).unwrap();
+        apply_entries(&entries, repo, repo, None).unwrap();
         rootfs::link(b"/bin/program", b"/bin/hardlink").unwrap();
         let disk = export_image(4 << 20, timestamp, b"", |_, _| Err(Errno::EIO)).unwrap();
         rootfs::reset();
@@ -1188,7 +1183,6 @@ mod tests {
                 },
                 Export {
                     capacity: None,
-                    inode_capacity: None,
                     metadata: Metadata::Inherited,
                     eager_budget: None,
                     timestamp,
@@ -1246,7 +1240,7 @@ mod tests {
     }
 
     #[test]
-    fn exports_exact_product_metadata_and_inode_capacity() {
+    fn exports_exact_product_metadata() {
         let _image_state = super::super::lock_image_state_for_test();
         let workspace = tempfile::tempdir().unwrap();
         let repo = workspace.path();
@@ -1283,7 +1277,6 @@ mod tests {
                 },
                 Export {
                     capacity: None,
-                    inode_capacity: Some(65_536),
                     metadata: Metadata::Json(&file),
                     eager_budget: None,
                     timestamp,
@@ -1315,10 +1308,6 @@ mod tests {
         let image = apply().unwrap();
         let container = describe_container(&image, "product").unwrap().container;
         assert_eq!(container.metadata.as_deref(), Some(metadata.as_str()));
-        let (offset, length) = kandelo_image_span(&image).unwrap();
-        let fs =
-            KandeloImageFs::mount(&image[offset as usize..(offset + length) as usize]).unwrap();
-        assert_eq!(fs.statfs().unwrap().f_files, 65_536);
     }
 
     #[test]
@@ -1400,7 +1389,6 @@ mod tests {
                 },
                 Export {
                     capacity: None,
-                    inode_capacity: None,
                     metadata: Metadata::Inherited,
                     eager_budget: None,
                     timestamp: KANDELO_REFERENCE_EPOCH_MILLIS,
@@ -1498,7 +1486,6 @@ mod tests {
                 },
                 Export {
                     capacity: None,
-                    inode_capacity: None,
                     metadata: Metadata::Inherited,
                     eager_budget: None,
                     timestamp,
@@ -1614,7 +1601,6 @@ mod tests {
                 },
                 Export {
                     capacity: None,
-                    inode_capacity: None,
                     metadata: Metadata::Inherited,
                     eager_budget: None,
                     timestamp: KANDELO_REFERENCE_EPOCH_MILLIS,
@@ -1751,7 +1737,6 @@ mod tests {
                 },
                 Export {
                     capacity: Some(4 << 20),
-                    inode_capacity: None,
                     metadata: Metadata::Inherited,
                     eager_budget: None,
                     timestamp,
@@ -1831,7 +1816,6 @@ mod tests {
             },
             Export {
                 capacity: Some(2 << 20),
-                inode_capacity: None,
                 metadata: Metadata::ProductOverlay,
                 eager_budget: None,
                 timestamp: KANDELO_REFERENCE_EPOCH_MILLIS,
@@ -1925,7 +1909,6 @@ mod tests {
                 },
                 Export {
                     capacity,
-                    inode_capacity: None,
                     metadata: Metadata::EagerProduct(EagerMetadata::Json(&metadata)),
                     eager_budget: None,
                     timestamp: KANDELO_REFERENCE_EPOCH_MILLIS,
@@ -2019,7 +2002,6 @@ mod tests {
                 },
                 Export {
                     capacity: Some(4 << 20),
-                    inode_capacity: None,
                     metadata: Metadata::Standalone(b"{}"),
                     eager_budget: None,
                     timestamp: KANDELO_REFERENCE_EPOCH_MILLIS,
@@ -2116,7 +2098,6 @@ mod tests {
                 },
                 Export {
                     capacity: None,
-                    inode_capacity: None,
                     metadata: Metadata::Inherited,
                     eager_budget: None,
                     timestamp: KANDELO_REFERENCE_EPOCH_MILLIS,
@@ -2210,10 +2191,9 @@ mod tests {
             let entries = read_manifest(&[path.to_str().unwrap()]).unwrap();
             rootfs::reset();
             rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-            let mut inode = 0x7fff_0000;
             let archives = super::super::archives::plan(&entries, &repo).unwrap();
-            apply_entries(&entries, &repo, &repo, None, &mut inode).unwrap();
-            super::super::archives::install(archives, &mut inode, &mut 0).unwrap();
+            apply_entries(&entries, &repo, &repo, None).unwrap();
+            super::super::archives::install(archives, &mut 0).unwrap();
             rootfs::link(b"/bin/program", b"/bin/program-hardlink").unwrap();
             let disk = export_image(4 << 20, KANDELO_REFERENCE_EPOCH_MILLIS, b"", |_, _| {
                 Err(Errno::EIO)
@@ -2238,7 +2218,6 @@ mod tests {
                 },
                 Export {
                     capacity: None,
-                    inode_capacity: None,
                     metadata: Metadata::Inherited,
                     eager_budget: None,
                     timestamp: KANDELO_REFERENCE_EPOCH_MILLIS,

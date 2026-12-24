@@ -1,5 +1,4 @@
 export const MAIN_SHELL_VFS_PROFILE_MAX_BYTES = 512 * 1024 * 1024;
-export const MAIN_SHELL_VFS_INODE_CAPACITY = 64 * 1024;
 // The shell-derived byte profile also has to fit its bundled application data.
 export const SHELL_DERIVED_VFS_PROFILE_MAX_BYTES =
   768 * 1024 * 1024;

@@ -6,7 +6,7 @@ export function sparseComposerFileImage(length: number): Uint8Array {
   filesystem.setImageCapacity(128 * 1024 * 1024);
   filesystem.mkdir("/etc", 0o755);
   filesystem.writeFile("/etc/php.ini", new Uint8Array(0), 0o644);
-  return withSparseFileLength(filesystem.exportImage(), "/etc/php.ini", length);
+  return withSparseFileLength(filesystem.exportContainer(), "/etc/php.ini", length);
 }
 
 export function withSparseFileLength(source: Uint8Array, path: string, length: number): Uint8Array {

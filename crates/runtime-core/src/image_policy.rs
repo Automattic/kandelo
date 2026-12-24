@@ -543,6 +543,7 @@ pub struct LayoutInspectError {
 ///   both.
 /// * The retired nonstandard roots are absent.
 /// * Dinit has a root-owned private socket directory.
+/// * An image that people start has the home directories they start in.
 /// * General-purpose images contain the directory skeleton and essential commands.
 ///
 /// Every violation is collected and returned, so one build reports them all.
@@ -571,6 +572,18 @@ pub fn layout_violations(
             None => violations.push(format!("{directory}: Dinit needs a private runtime directory")),
             Some(stat) if stat.mode == (S_IFDIR | 0o700) && stat.uid == 0 && stat.gid == 0 => {}
             Some(_) => violations.push(format!("{directory}: expected a root-owned directory with mode 0700")),
+        }
+    }
+    // The demo configuration is what makes the browser app start an image.
+    if lstat_mode(tree, "/etc/kandelo/demo.json")?.is_some() {
+        for (path, mode, owner) in [("/home", 0o755, 0), ("/home/maker", 0o755, 1000), ("/root", 0o700, 0)] {
+            if !metadata(tree, path, false)?.is_some_and(|stat| {
+                (stat.mode, stat.uid, stat.gid) == (S_IFDIR | mode, owner, owner)
+            }) {
+                violations.push(format!(
+                    "{path}: expected a directory with mode {mode:04o} and owner {owner}:{owner}"
+                ));
+            }
         }
     }
     if scope == LayoutScope::GeneralPurpose {

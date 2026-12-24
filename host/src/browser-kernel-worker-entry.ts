@@ -1,5 +1,5 @@
 import { processMetadataText, type ProcessMetadataEntry } from "./process-metadata-entry";
-import { verifyStagedRootfsImageAsync, type StagedRootfsImageStorage, type StagedRootfsImageProgress } from "./vfs/staged-rootfs-image";
+import { hashStagedRootfsImageAsync, type StagedRootfsImageStorage, type StagedRootfsImageProgress } from "./vfs/staged-rootfs-image";
 import { ConnectedNamesFile } from "./networking/connected-names-file";
 import { byteLaunchMemoryGroup, relayMemoryGroupLaunch, type MemoryGroupRootKernel } from './memory-group-root-launch';
 import { MEMORY_GROUP_PLATFORM_PROVISION_AT_CONSTRUCTION } from './generated/abi';
@@ -4905,7 +4905,7 @@ async function handleExportRootfsImageToFile(
         ? (progress: StagedRootfsImageProgress) => post({ type: "rootfs_image_export_progress", requestId: msg.requestId, progress })
         : undefined;
       const integrity = msg.portable
-        ? await verifyStagedRootfsImageAsync(storage,
+        ? await hashStagedRootfsImageAsync(storage,
             await rootfsSnapshotGate.runSnapshot(() =>
               retryKernelEntryResult(() => kernelWorker.stageBootableRootfsImage(storage, progress))),
             progress)

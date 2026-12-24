@@ -590,7 +590,7 @@ describe("Rust persistent image writer through real Wasm and Node files", () => 
   it.each([false, true])("checks positioned import bytes with native SHA-256 before parsing (short reads: %s)", async shortReads => {
     await temporary(async (_directory, filesystem) => {
       filesystem.writeFile("/source", Uint8Array.from({ length: 256 * 1024 + 19 }, (_, index) => index % 251));
-      const source = filesystem.exportImage();
+      const source = filesystem.exportContainer();
       const digest = createHash("sha256").update(source).digest("hex");
       let largest = 0;
       const readAt = (offset: number, destination: Uint8Array) => {
@@ -810,7 +810,7 @@ describe("Rust persistent image writer through real Wasm and Node files", () => 
       await filesystem.exportPersistentImageTo(open("base.img"), {
         onProgress: progress => {
           if (progress.phase !== "verify" || progress.bytes !== 0) return;
-          observer = filesystem.exportImageChunks(4096);
+          observer = filesystem.exportContainerChunks(4096);
           expect(observer.next().done).toBe(false);
           observedCancellations = cancellations;
         },
@@ -848,16 +848,16 @@ describe("Rust persistent image writer through real Wasm and Node files", () => 
         sm_alloc: (length: number) => refuse ? 0 : native.sm_alloc(length),
         sm_export_image_cancel: () => { cancellations++; native.sm_export_image_cancel(); },
       });
-      const original = filesystem.exportImageChunks(4096);
+      const original = filesystem.exportContainerChunks(4096);
       expect(original.next().done).toBe(false);
       refuse = true;
-      const refused = filesystem.exportImageChunks(4096);
+      const refused = filesystem.exportContainerChunks(4096);
       expect(() => refused.next()).toThrow(/allocation failed/);
       expect(cancellations).toBe(1);
       original.return?.();
       expect(cancellations).toBe(1);
       refuse = false;
-      const retry = filesystem.exportImageChunks(4096);
+      const retry = filesystem.exportContainerChunks(4096);
       expect(retry.next().done).toBe(false);
       retry.return?.();
       expect(cancellations).toBe(2);
@@ -867,14 +867,14 @@ describe("Rust persistent image writer through real Wasm and Node files", () => 
   it("gets export geometry from Rust without leaving an ownerless native plan or cancelling a live iterator", async () => {
     await temporary(async (_directory, filesystem) => {
       filesystem.writeFile("/state", new Uint8Array([17, 23]));
-      const length = filesystem.exportImageLength();
-      expect(filesystem.exportImage().length).toBe(length);
-      const active = filesystem.exportImageChunks(4096);
+      const length = filesystem.exportContainerLength();
+      expect(filesystem.exportContainer().length).toBe(length);
+      const active = filesystem.exportContainerChunks(4096);
       expect(active.next().done).toBe(false);
-      expect(() => filesystem.exportImageLength()).toThrow(/busy/);
+      expect(() => filesystem.exportContainerLength()).toThrow(/busy/);
       expect(active.next().done).toBe(false);
       active.return?.();
-      expect(filesystem.exportImageLength()).toBe(length);
+      expect(filesystem.exportContainerLength()).toBe(length);
     });
   });
 });

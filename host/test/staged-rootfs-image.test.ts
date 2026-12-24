@@ -5,9 +5,14 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { NodeImageReader } from "../src/vfs/node-image-reader";
 import {
+  hashStagedRootfsImage,
   isStagedRootfsImageIntegrity,
-  writeAndVerifyRootfsImage,
+  materializeTemporaryImage,
+  memoryImageStorage,
+  reportImageWrites,
   type StagedRootfsImageProgress,
+  type StagedRootfsImageStorage,
+  type TemporaryImageStorage,
 } from "../src/vfs/staged-rootfs-image";
 
 const CHUNK_BYTES = 1024 * 1024;
@@ -53,27 +58,6 @@ describe("staged rootfs image verification", () => {
     } finally { rmSync(directory, { recursive: true, force: true }); }
   });
 
-  it("bounds progress notifications instead of queueing one for every image chunk", () => {
-    const chunk = new Uint8Array(CHUNK_BYTES);
-    const length = 129 * CHUNK_BYTES;
-    const progress: StagedRootfsImageProgress[] = [];
-    let size = 0;
-    const integrity = writeAndVerifyRootfsImage(visit => {
-      for (let offset = 0; offset < length; offset += chunk.length) visit(offset, chunk);
-      return length;
-    }, {
-      writeAllAt: () => { throw new Error("zero-filled snapshot should remain sparse"); },
-      readExactAt: (_offset, bytes) => bytes.fill(0),
-      setSize: length => { size = length; },
-      flush: () => {},
-      getSize: () => size,
-    }, event => progress.push(event));
-    expect(progress.length).toBeLessThan(100);
-    expect(progress.at(-1)).toEqual({ phase: "verifying", completed: length, total: length });
-    expect(Object.keys(integrity).sort()).toEqual(["chunkBytes", "imageSha256", "length"]);
-    expect(JSON.stringify(integrity).length).toBeLessThan(160);
-  });
-
   it("opens only regular positioned files and closes its reader", () => {
     const directory = mkdtempSync(join(tmpdir(), "kandelo-node-image-reader-"));
     const path = join(directory, "image.vfs");
@@ -100,152 +84,59 @@ describe("staged rootfs image verification", () => {
     }
   });
 
-  it("hashes the whole image independently of export writes", () => {
-    const source = new Uint8Array(CHUNK_BYTES + 19);
-    for (let index = 0; index < source.length; index++) source[index] = index % 251;
-    const staged = new Uint8Array(source.length);
-    let size = 0;
+  it("reports writes seldom enough to post each report", () => {
     const progress: StagedRootfsImageProgress[] = [];
-    const integrity = writeAndVerifyRootfsImage(
-      (visit) => {
-        const scratch = new Uint8Array(300_000);
-        for (let offset = 0; offset < source.length; offset += scratch.byteLength) {
-          const chunk = source.subarray(offset, offset + scratch.byteLength);
-          scratch.set(chunk);
-          visit(offset, scratch.subarray(0, chunk.byteLength));
-        }
-        return source.length;
-      },
-      {
-        writeAllAt: (offset, bytes) => {
-          staged.set(bytes, offset);
-          size = Math.max(size, offset + bytes.length);
-        },
-        readExactAt: (offset, bytes) => bytes.set(staged.subarray(offset, offset + bytes.length)),
-        setSize: (length) => { size = length; },
-        flush: () => {},
-        getSize: () => size,
-      },
-      event => progress.push(event),
-    );
+    const file = memoryImageStorage();
+    const storage = reportImageWrites(staging(file), event => progress.push(event));
+    const chunk = new Uint8Array(64 * 1024).fill(1);
+    const length = 129 * CHUNK_BYTES;
+    for (let offset = 0; offset < length; offset += chunk.length) storage.writeAllAt(offset, chunk);
+    storage.flush();
     expect(progress[0]).toEqual({ phase: "writing", completed: 0 });
-    expect(progress).toContainEqual({ phase: "writing", completed: source.length, total: source.length });
-    expect(progress).toContainEqual({ phase: "flushing", completed: 0 });
-    expect(progress.at(-1)).toEqual({ phase: "verifying", completed: source.length, total: source.length });
-    expect(progress.every(event => Object.values(event).every(value => typeof value === "string" || typeof value === "number"))).toBe(true);
+    expect(progress.length).toBeLessThan(40);
+    expect(progress.at(-1)).toEqual({ phase: "flushing", completed: 0 });
+    const integrity = hashStagedRootfsImage(storage, length, event => progress.push(event));
+    expect(progress.length).toBeLessThan(150);
+    expect(progress.at(-1)).toEqual({ phase: "verifying", completed: length, total: length });
+    expect(Object.keys(integrity).sort()).toEqual(["chunkBytes", "imageSha256", "length"]);
+  });
+
+  it("returns an image written out of order and names its bytes", async () => {
+    const image = new Uint8Array(CHUNK_BYTES * 2 + 19);
+    image.set([7, 8, 9], CHUNK_BYTES * 2);
+    image.fill(5, 10, 200_000);
+    let integrity: unknown;
+    const bytes = await materializeTemporaryImage(memoryImageStorage(), storage => {
+      storage.writeAllAt(CHUNK_BYTES * 2, image.subarray(CHUNK_BYTES * 2, CHUNK_BYTES * 2 + 3));
+      storage.writeAllAt(0, image.subarray(0, 200_000));
+      storage.setSize(image.length);
+      integrity = hashStagedRootfsImage(storage, image.length);
+      return storage.getSize();
+    });
+    expect(Buffer.compare(bytes, image)).toBe(0);
     expect(integrity).toEqual({
-      length: source.length,
+      length: image.length,
       chunkBytes: CHUNK_BYTES,
-      imageSha256: createHash("sha256").update(source).digest("hex"),
+      imageSha256: createHash("sha256").update(image).digest("hex"),
     });
     expect(isStagedRootfsImageIntegrity(integrity)).toBe(true);
-    expect(isStagedRootfsImageIntegrity({ ...integrity, chunkSha256: ["bad"] })).toBe(false);
+    expect(isStagedRootfsImageIntegrity({ ...(integrity as object), chunkSha256: ["bad"] })).toBe(false);
   });
 
-  it("rejects a staged byte changed before read-back verification", () => {
-    const staged = new Uint8Array(8);
-    let size = 0;
-    const progress: StagedRootfsImageProgress[] = [];
-    expect(() => writeAndVerifyRootfsImage(
-      (visit) => {
-        visit(0, Uint8Array.of(1, 2, 3, 4, 5, 6, 7, 8));
-        return 8;
-      },
-      {
-        writeAllAt: (offset, bytes) => {
-          staged.set(bytes, offset);
-          size = Math.max(size, offset + bytes.length);
-        },
-        readExactAt: (offset, bytes) => bytes.set(staged.subarray(offset, offset + bytes.length)),
-        setSize: (length) => { size = length; },
-        flush: () => { staged[3] = staged[3]! ^ 1; },
-        getSize: () => size,
-      },
-      event => progress.push(event),
-    )).toThrow("rootfs export staging file failed read-back verification");
-    expect(progress.at(-1)).toEqual({ phase: "verifying", completed: 0, total: 8 });
-  });
-
-  it("rejects gaps and truncated staged files", () => {
-    const bytes = Uint8Array.of(1, 2, 3);
-    let size = 0;
-    const storage = {
-      writeAllAt: () => {},
-      readExactAt: () => {},
-      setSize: () => { size = 2; },
-      flush: () => {},
-      getSize: () => size,
-    };
-    expect(() => writeAndVerifyRootfsImage((visit) => {
-      visit(1, bytes);
-      return 4;
-    }, storage)).toThrow("rootfs export has an invalid chunk boundary");
-    expect(() => writeAndVerifyRootfsImage((visit) => {
-      visit(0, bytes);
-      return 3;
-    }, storage)).toThrow("rootfs export staging file has an invalid length");
-  });
-
-  it("skips zero writes, extends the staged file, and verifies the holes", () => {
-    const source = new Uint8Array(CHUNK_BYTES * 2 + 5);
-    source[0] = 7;
-    source[source.length - 1] = 9;
-    const staged = new Uint8Array(source.length);
-    const writes: number[] = [];
-    let size = 0;
-    const integrity = writeAndVerifyRootfsImage(
-      (visit) => {
-        for (let offset = 0; offset < source.length; offset += 64 * 1024) {
-          visit(offset, source.subarray(offset, offset + 64 * 1024));
-        }
-        return source.length;
-      },
-      {
-        writeAllAt(offset, bytes) {
-          staged.set(bytes, offset);
-          writes.push(offset);
-          size = Math.max(size, offset + bytes.length);
-        },
-        readExactAt: (offset, bytes) => bytes.set(staged.subarray(offset, offset + bytes.length)),
-        setSize: (length) => { size = length; },
-        flush: () => {},
-        getSize: () => size,
-      },
-    );
-    expect(writes).toEqual([0, CHUNK_BYTES * 2]);
-    expect(size).toBe(source.length);
-    expect(integrity.imageSha256).toBe(createHash("sha256").update(source).digest("hex"));
-    expect(integrity.chunkSha256).toBeUndefined();
-  });
-
-  it("rejects a nonzero byte read back from an unwritten hole", () => {
-    const staged = new Uint8Array(CHUNK_BYTES + 1);
-    let size = 0;
-    expect(() => writeAndVerifyRootfsImage(
-      (visit) => {
-        visit(0, staged);
-        return staged.length;
-      },
-      {
-        writeAllAt: () => { throw new Error("zero bytes must not be written"); },
-        readExactAt: (offset, bytes) => bytes.set(staged.subarray(offset, offset + bytes.length)),
-        setSize: (length) => { size = length; },
-        flush: () => { staged[CHUNK_BYTES] = 1; },
-        getSize: () => size,
-      },
-    )).toThrow("rootfs export staging file failed read-back verification");
-  });
-
-  it("rejects a nonempty staging file before exporting over stale bytes", () => {
-    expect(() => writeAndVerifyRootfsImage(
-      () => { throw new Error("must not stream"); },
-      {
-        writeAllAt: () => {},
-        readExactAt: () => {},
-        setSize: () => {},
-        flush: () => {},
-        getSize: () => 1,
-      },
-    )).toThrow("rootfs export requires an empty staging file");
+  it("refuses to name a file of another length", () => {
+    const file = memoryImageStorage();
+    file.writeAt(0, Uint8Array.of(1, 2));
+    expect(() => hashStagedRootfsImage(staging(file), 3))
+      .toThrow("rootfs export staging file has an invalid length");
   });
 });
+
+function staging(file: TemporaryImageStorage): StagedRootfsImageStorage {
+  return {
+    writeAllAt: (offset, bytes) => { file.writeAt(offset, bytes); },
+    readExactAt: (offset, bytes) => { file.readAt(offset, bytes); },
+    setSize: length => file.setSize(length),
+    flush: () => file.flush(),
+    getSize: () => file.getSize(),
+  };
+}

@@ -342,7 +342,7 @@ mod tests {
             .collect();
         rootfs::reset();
         rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        super::super::apply_entries(&entries, work.path(), work.path(), None, &mut 0x7fff_0000)
+        super::super::apply_entries(&entries, work.path(), work.path(), None)
             .unwrap();
         let result = check(work.path());
         rootfs::reset();

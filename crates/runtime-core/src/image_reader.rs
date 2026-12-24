@@ -277,15 +277,6 @@ impl<'a, S: BlockSource> ImageReader<'a, S> {
         }
     }
 
-    /// Inodes left in the table the older formats reserve. A volume makes an
-    /// inode from free space, so it has no such count.
-    pub fn free_inodes(&self) -> Result<Option<u64>, Errno> {
-        match &self.format {
-            Format::Container { fs, .. } => fs.statfs().map(|statfs| Some(statfs.f_ffree)),
-            Format::Volume(_) => Ok(None),
-        }
-    }
-
     pub fn stat(&self, inode: u64) -> Result<ImageStat, Errno> {
         let mut stat = match &self.format {
             Format::Container { fs, .. } => {
@@ -328,7 +319,7 @@ impl<'a, S: BlockSource> ImageReader<'a, S> {
                 .collect()),
             Format::Volume(namespace) => {
                 let mut entries = Vec::new();
-                namespace.borrow_mut().export_directory(inode, |name, inode| {
+                namespace.borrow_mut().for_directory(inode, None, |name, inode| {
                     entries.push(ImageEntry { inode, name: name.to_vec() });
                     Ok(())
                 })?;

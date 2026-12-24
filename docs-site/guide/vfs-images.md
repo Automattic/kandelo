@@ -154,11 +154,12 @@ mode, UID, GID and file size. Without `--format table`, `describe` prints JSON
 for scripts, including content digests, hard-link groups and deferred files.
 Compare two images with `cargo xtask vfs-image diff <a> <b>`.
 
-An image is stored either as a VFSI container or as a KIFS v3 volume, the
-format saved computers use. Every command here reads both. The JSON from
-`describe` names the format in `container.format`: 3 is KIFS v3. Rewrite a
-VFSI image as KIFS v3 with `cargo xtask vfs-image convert <in> <out>`; `diff`
-then reports the two as equivalent.
+An image is a KIFS v3 volume, the format saved computers use. Images built
+before that are VFSI containers. Every command here reads both and writes
+KIFS v3. The JSON from `describe` names the format in `container.format`: 3 is
+KIFS v3. Rewrite an older image without other changes with
+`cargo xtask vfs-image convert <in> <out>`; `diff` then reports the two as
+equivalent.
 
 `describe`, `extract` and `add` load an image the way the kernel does. They
 refuse an image built for another kernel ABI, naming both ABI numbers, and an

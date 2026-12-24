@@ -70,6 +70,7 @@ use wasm_posix_shared::Errno;
 
 #[cfg(feature = "positioned-image")]
 mod persistent_writer;
+mod saved_image;
 
 /// Hand the caller a buffer in this module's memory to write into.
 ///
@@ -649,6 +650,7 @@ pub unsafe extern "C" fn sm_write_file_chunk(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sm_export_image_cancel() {
+    saved_image::release();
     rootfs::reset_image_export();
 }
 
@@ -1020,57 +1022,56 @@ fn seal_export_archives() -> Result<(), Errno> {
     Ok(())
 }
 
-/// Stream the built image's bytes at `offset` into `out`. Returns the byte
-/// count, 0 at end of image, or a negative errno.
+/// Write the tree as an image, compare the two, and return its length or a
+/// negative errno. The image stays here until [`sm_export_image_cancel`].
 ///
-/// Calling at offset 0 BUILDS the image from the current tree; later offsets
-/// stream from that build. So a caller reads from 0 upward and must not
-/// interleave mutations, or it will stream a plan describing a tree that has
-/// since changed.
-///
-/// # Why streaming rather than "give me the image"
-///
-/// `lamp.vfs` is 249 MiB. The writer never materializes file content -- a data
-/// block carrying file bytes is a reference resolved as it is read -- so an
-/// entry point returning one buffer would undo the property that lets a 249
-/// MiB image be emitted without holding 249 MiB. It is the same streamed,
-/// offset-addressed shape the kernel's own export uses, reused rather than
-/// re-solved.
+/// Archives are sealed here and not when a builder declares them: a set's
+/// digest covers every member, and the last one is known only now. This is the
+/// one way an image leaves the module, so no builder can forget it.
+#[unsafe(no_mangle)]
+pub extern "C" fn sm_export_image() -> i64 {
+    let length = saved_image::write()
+        .and_then(|length| i64::try_from(length).map_err(|_| Errno::EOVERFLOW));
+    length.unwrap_or_else(|error| i64::from(err(error)))
+}
+
+/// Read the image [`sm_export_image`] wrote. Returns the byte count, 0 at its
+/// end, or a negative errno.
 ///
 /// # Safety
 /// `out_ptr`/`out_len` must describe writable memory of the stated length.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sm_export_image_read(offset: i64, out_ptr: usize, out_len: usize) -> i32 {
+    let (Ok(offset), true) = (u64::try_from(offset), out_ptr != 0) else {
+        return err(Errno::EINVAL);
+    };
+    let out = unsafe { core::slice::from_raw_parts_mut(out_ptr as *mut u8, out_len) };
+    match saved_image::read(offset, out) {
+        Ok(count) => count as i32,
+        Err(error) => err(error),
+    }
+}
+
+/// Read the tree as an image in the format before KIFS v3, for the base of a
+/// saved computer's journal. Reading at 0 starts the export and later reads go
+/// on with it, so the tree must not change in between.
+///
+/// # Safety
+/// `out_ptr`/`out_len` must describe writable memory of the stated length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sm_export_container_read(
+    offset: i64, out_ptr: usize, out_len: usize,
+) -> i32 {
     if out_ptr == 0 {
         return err(Errno::EINVAL);
     }
     let out = unsafe { core::slice::from_raw_parts_mut(out_ptr as *mut u8, out_len) };
-    // A DERIVED build's base content comes from the image it was loaded from,
-    // which this module still holds -- so `BaseSource::Image` nodes resolve and
-    // a derived export carries its base files' real bytes. A fresh build has no
-    // base files and never consults this. Blob- and archive-backed content
-    // remain unreachable: those are host transports this module does not have.
-    // SEAL HERE, at the export door, because this is the only way bytes leave
-    // the module. A builder cannot compute a cohort digest as it registers --
-    // that digest covers every member and the last one is not known until the
-    // archive set is complete -- so sealing has to happen after registration
-    // and before emission. A `finalise` call would fit there too, and could be
-    // forgotten; this cannot.
-    //
-    // Only at offset 0, which is where the export plan is built. A later chunk
-    // is reading a plan whose payloads are already sealed.
     if offset == 0 {
         if let Err(error) = seal_export_archives() {
             return err(error);
         }
     }
-    let mut source = image_source;
-    // The whole VFSI CONTAINER, not the bare KIFS body. A body is not an image:
-    // nothing can find the filesystem inside it or the sections beside it. The
-    // builder saving these bytes should be saving something the kernel can load
-    // back, and assembling the container host-side would make the host a second
-    // author of a format that should have one.
-    match rootfs::export_container_read(offset, out, &mut source) {
+    match rootfs::export_container_read(offset, out, &mut image_source) {
         Ok(n) => n as i32,
         Err(e) => err(e),
     }
@@ -1078,9 +1079,9 @@ pub unsafe extern "C" fn sm_export_image_read(offset: i64, out_ptr: usize, out_l
 
 #[cfg(feature = "positioned-image")]
 #[unsafe(no_mangle)]
-pub extern "C" fn sm_export_image_length() -> i64 {
+pub extern "C" fn sm_export_container_length() -> i64 {
     let mut output = [0u8; 1];
-    let result = unsafe { sm_export_image_read(0, output.as_mut_ptr() as usize, 0) };
+    let result = unsafe { sm_export_container_read(0, output.as_mut_ptr() as usize, 0) };
     if result < 0 { return i64::from(result) }
     match rootfs::prepared_export_container_length().and_then(|length| i64::try_from(length).map_err(|_| Errno::EOVERFLOW)) {
         Ok(length) => length,
@@ -1256,7 +1257,6 @@ pub unsafe extern "C" fn sm_register_lazy_file(
     mode: u32,
     uid: u32,
     gid: u32,
-    ino: u64,
     archive_bytes: u64,
     archive_payload_ptr: usize,
     archive_payload_len: usize,
@@ -1418,7 +1418,7 @@ pub unsafe extern "C" fn sm_register_lazy_file(
         mode,
         uid,
         gid,
-        ino,
+        0,
         // A STANDALONE file is addressed by its own URI and covered by its own
         // digest. An archive MEMBER is addressed by its archive, and the
         // format refuses a second address on it, so both are withheld here and
@@ -1493,11 +1493,11 @@ pub unsafe extern "C" fn sm_check_headroom(
         minimum_free_bytes,
         minimum_free_inodes,
     };
-    let outcome = match rootfs::check_export_headroom(&headroom, &mut image_source) {
+    let outcome = match rootfs::check_export_headroom(&headroom, image_source) {
         Ok(outcome) => outcome,
         Err(e) => return err(e),
     };
-    let capacity = match rootfs::export_capacity_bytes(&mut image_source) {
+    let capacity = match rootfs::export_capacity_bytes(image_source) {
         Ok(bytes) => bytes,
         Err(e) => return err(e),
     };
@@ -1661,7 +1661,7 @@ mod tests {
         }), 0);
         let baseline = rootfs::io_budget_usage().0;
         let output = sm_alloc(4096);
-        assert!(unsafe { sm_export_image_read(0, output, 4096) } > 0);
+        assert!(unsafe { sm_export_container_read(0, output, 4096) } > 0);
         assert!(rootfs::io_budget_usage().0 > baseline);
         sm_export_image_cancel();
         sm_export_image_cancel();
@@ -1708,7 +1708,7 @@ mod tests {
     /// refuses to cache, so the image builds' opcache warm-up wrote nothing.
     #[test]
     fn staged_files_carry_the_reference_instant() {
-        use wasm_posix_shared::{KANDELO_REFERENCE_EPOCH_MILLIS, KANDELO_REFERENCE_EPOCH_SECONDS};
+        use wasm_posix_shared::KANDELO_REFERENCE_EPOCH_SECONDS;
 
         assert_eq!(sm_reset(0o755, 0, 0), 0);
         assert_eq!(with_path(b"/var", |p, l| unsafe { sm_mkdir(p, l, 0o755, 0, 0) }), 0);
@@ -1723,13 +1723,11 @@ mod tests {
         assert_eq!(live.st_atime_sec, KANDELO_REFERENCE_EPOCH_SECONDS as i64);
 
         let image = drain_export();
-        let body = runtime_core::kandelo_image_fs::unwrap_vfsi(&image).expect("a real container");
-        let fs = runtime_core::kandelo_image_fs::KandeloImageFs::mount(body).expect("mount");
+        assert!(load_image_bytes(&image) > 0);
         for path in [&b"/"[..], b"/var", b"/var/index.php"] {
-            let st = fs.stat_ino(fs.resolve(path, false).expect("path survives")).expect("stat");
             assert_eq!(
-                st.mtime_ms,
-                KANDELO_REFERENCE_EPOCH_MILLIS as i64,
+                rootfs::lstat(path).expect("path survives").st_mtime_sec,
+                KANDELO_REFERENCE_EPOCH_SECONDS as i64,
                 "{} must carry the reference instant, not 0",
                 core::str::from_utf8(path).unwrap(),
             );
@@ -1884,14 +1882,14 @@ mod tests {
         // A member of archive 3 ...
         assert_eq!(
             with_two(b"/usr/member", b"members/big.bin", |pp, pl, sp, sl| unsafe {
-                sm_register_lazy_file(pp, pl, 3, sp, sl, 99_999, 0o755, 0, 0, 40, 8_000_000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+                sm_register_lazy_file(pp, pl, 3, sp, sl, 99_999, 0o755, 0, 0, 8_000_000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
             }),
             0
         );
         // ... and a file fetched standalone, which has no archive behind it.
         assert_eq!(
             with_two(b"/usr/alone", b"", |pp, pl, sp, sl| unsafe {
-                sm_register_lazy_file(pp, pl, 0, sp, sl, 11, 0o644, 0, 0, 41, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+                sm_register_lazy_file(pp, pl, 0, sp, sl, 11, 0o644, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
             }),
             0
         );
@@ -2104,18 +2102,7 @@ mod tests {
         );
     }
 
-    /// What does the export emit -- the raw KIFS body, or the whole VFSI
-    /// container?
-    ///
-    /// It emitted a BODY, and this test pinned that, because the answer decided
-    /// whether the bridge had to wrap the bytes before writing a `.vfs` file.
-    /// The answer was "yes", which meant the host would have been assembling
-    /// the container: a second author for a format that should have one, the
-    /// same shape of defect as describing deferred files in two places.
-    ///
-    /// It emits a container now. The assertions are inverted rather than
-    /// deleted, so the question this test was written to answer stays answered.
-    /// Drain the whole exported container.
+    /// Drain the whole exported image.
     ///
     /// **Bounded on purpose.** These loops were written to stop when the export
     /// returns 0, which is correct until a defect stops it returning 0 — and a
@@ -2132,6 +2119,8 @@ mod tests {
         // These images are kilobytes. A megabyte means the export is not
         // advancing.
         const SANE_LIMIT: usize = 4 * 1024 * 1024;
+        let length = sm_export_image();
+        assert!(length > 0, "export failed: {length}");
         let buf = sm_alloc(CHUNK);
         let mut image: alloc::vec::Vec<u8> = alloc::vec::Vec::new();
         let mut offset = 0i64;
@@ -2152,11 +2141,19 @@ mod tests {
             );
         }
         unsafe { sm_free(buf, CHUNK) };
+        assert_eq!(image.len() as i64, length);
+        sm_export_image_cancel();
         image
     }
 
+    fn open_image<'a>(
+        image: &'a &'a [u8],
+    ) -> runtime_core::image_reader::ImageReader<'a, &'a [u8]> {
+        runtime_core::image_reader::ImageReader::open(image).expect("open the image")
+    }
+
     #[test]
-    fn the_export_emits_a_whole_container_not_a_bare_body() {
+    fn the_export_is_a_volume_with_the_tree_in_it() {
         assert_eq!(sm_reset(0o755, 0, 0), 0);
         assert_eq!(with_path(b"/usr", |p, l| unsafe { sm_mkdir(p, l, 0o755, 0, 0) }), 0);
         assert_eq!(
@@ -2169,36 +2166,24 @@ mod tests {
         let image = drain_export();
         assert!(!image.is_empty(), "the export must produce bytes");
 
-        // The decisive check: these bytes are a container, so a bare mount
-        // fails and unwrapping succeeds. Both directions, because "it mounts"
-        // alone would also pass for a body.
-        assert!(
-            runtime_core::kandelo_image_fs::KandeloImageFs::mount(image.clone()).is_err(),
-            "a container is not a bare body",
-        );
-        let body = runtime_core::kandelo_image_fs::unwrap_vfsi(&image)
-            .expect("the export emits a whole VFSI container");
-        let fs = runtime_core::kandelo_image_fs::KandeloImageFs::mount(body).expect("mount the body inside it");
+        let image = image.as_slice();
+        assert_eq!(runtime_core::image_reader::is_volume(&image), Ok(true));
+        let fs = open_image(&image);
 
         // And the tree that comes back is the tree that was built.
         let ino = fs.resolve(b"/usr/hello", true).expect("resolve /usr/hello");
-        let st = fs.stat_ino(ino).expect("stat");
+        let st = fs.stat(ino).expect("stat");
         assert_eq!(st.mode & 0o7777, 0o644);
         assert_eq!(st.size, 2);
         let mut back = [0u8; 2];
         fs.read_at(ino, 0, &mut back).expect("read");
         assert_eq!(&back, b"hi", "the exported image carries the content written through the ABI");
 
-        // No metadata was set, so the container declares none rather than
-        // carrying an empty section nothing claims.
-        assert!(
-            runtime_core::kandelo_image_fs::metadata_section(&image).expect("walk") .is_none(),
-            "no metadata in, no metadata section out",
-        );
+        assert_eq!(fs.metadata(), None, "no metadata in, none out");
     }
 
     #[test]
-    fn image_metadata_set_through_the_abi_reaches_the_exported_container() {
+    fn image_metadata_set_through_the_abi_reaches_the_exported_image() {
         assert_eq!(sm_reset(0o755, 0, 0), 0);
         let metadata = br#"{"version":1,"kernelAbi":44,"createdBy":"a test"}"#;
         assert_eq!(
@@ -2209,90 +2194,33 @@ mod tests {
         let image = drain_export();
 
         assert_eq!(
-            runtime_core::kandelo_image_fs::metadata_section(&image)
-                .expect("walk")
-                .expect("the container declares a metadata section"),
-            metadata,
+            open_image(&image.as_slice()).metadata(),
+            Some(&metadata[..]),
             "carried through byte for byte, never parsed",
         );
 
-        // Clearing it removes the section rather than leaving an empty one.
+        // Clearing it leaves none, not an empty one.
         assert_eq!(unsafe { sm_set_image_options(0, 0, 0, -1) }, 0);
         let cleared = drain_export();
-        assert!(runtime_core::kandelo_image_fs::metadata_section(&cleared).expect("walk").is_none());
+        assert_eq!(open_image(&cleared.as_slice()).metadata(), None);
     }
 
-    /// **Driving the export over base files DESTROYS them, and this test pins
-    /// that so nobody wires derived builds through it by accident.**
-    ///
-    /// Reached by trying to assert three different things and being wrong each
-    /// time: first that exporting unreachable base content would FAIL (it
-    /// completes), then that the exported file would carry its real size (the
-    /// body inode is a stub), then that a deferred record would carry the size
-    /// instead (there is no deferred section at all).
-    ///
-    /// What actually happens is the known hazard of exporting a tree whose base
-    /// files have no retained identity: routed through `export_image_read`,
-    /// every such lazy file (65 in the base image, 79 in a derived one) would
-    /// survive as a zero-byte regular file with no URL.
-    ///
-    /// So this module is correct for FRESH builds, which have no base files,
-    /// and is NOT yet usable for DERIVED builds. The identity contract has to
-    /// be supplied before it is, and a test asserting the damage is the only
-    /// honest way to hold that boundary: the failure is invisible otherwise,
-    /// because the image builds, mounts, and boots.
+    /// The bytes of a file the host walked are at no address an image could
+    /// name, so there is no image of this tree. An empty file would be a lie.
     #[test]
-    fn exporting_a_base_file_silently_empties_it_todo_derived_builds() {
+    fn a_file_only_the_host_can_find_cannot_be_exported() {
         assert_eq!(sm_reset(0o755, 0, 0), 0);
         rootfs::insert_base_file(b"/base.bin", 42, 4096, 0o644, 0, 0, 9).expect("insert base");
-
-        let image = drain_export();
-
-        let body = runtime_core::kandelo_image_fs::unwrap_vfsi(&image).expect("a real container");
-        let fs = runtime_core::kandelo_image_fs::KandeloImageFs::mount(body).expect("mount the exported image");
-        let ino = fs.resolve(b"/base.bin", false).expect("the path survives");
-        let st = fs.stat_ino(ino).expect("stat");
-
-        assert_eq!(st.size, 0, "THE DAMAGE: a 4096-byte file exports as zero-length");
-        // The image now always carries a deferred section, because an image
-        // that carries none is one the kernel refuses to load. So the
-        // damage is no longer "there is no section" but "the section does not
-        // mention this inode" — which is the same loss stated against a
-        // carrier that exists. A blob-backed base file has no identity the
-        // kernel could write down, and supplying one is still open.
-        let section = fs.deferred_section().expect("decodes").expect("a section");
-        assert!(
-            !section.records.iter().any(|r| r.ino == ino),
-            "THE DAMAGE: no deferred record, so nothing records where its bytes were",
-        );
+        assert_eq!(sm_export_image(), -i64::from(Errno::ENOTSUP as i32));
     }
 
-    /// **A registered lazy file exports as a deferred record carrying its real
-    /// size and its archive linkage.** This test was written the other way up:
-    /// it pinned the damage, because `build_export_image` mapped
-    /// `InodeKind::LazyMember` to an empty file and emitted no deferred record,
-    /// so a 99,999-byte member exported as a zero-length file with no trace of
-    /// where its bytes were. That made `export_image_read` unable to serialize
-    /// a production image at all -- not merely a derived one, since fresh
-    /// builds REGISTER lazy files and the shipped shell image carries 7,546
-    /// deferred entries.
-    ///
-    /// Retaining each lazy file's description closed it for this arm. The
-    /// assertions are inverted rather
-    /// than deleted, so the test still names the defect it was written for and
-    /// a regression reads as "the damage is back" rather than as an unfamiliar
-    /// failure.
-    ///
-    /// **The body inode is still zero-length, and that is the point**: the
-    /// image DESCRIBES bytes it does not contain. Materializing them here is
-    /// what would make a 249 MiB image impossible.
     #[test]
     fn a_registered_lazy_file_exports_as_deferred_with_its_real_size() {
         assert_eq!(sm_reset(0o755, 0, 0), 0);
         assert_eq!(with_path(b"/usr", |p, l| unsafe { sm_mkdir(p, l, 0o755, 0, 0) }), 0);
 
         let rc = with_two(b"/usr/big", b"members/big.bin", |pp, pl, sp, sl| unsafe {
-            sm_register_lazy_file(pp, pl, 3, sp, sl, 99_999, 0o755, 0, 0, 40, 8_000_000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+            sm_register_lazy_file(pp, pl, 3, sp, sl, 99_999, 0o755, 0, 0, 8_000_000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
         });
         assert_eq!(rc, 0);
 
@@ -2303,46 +2231,19 @@ mod tests {
 
         let image = drain_export();
 
-        let body = runtime_core::kandelo_image_fs::unwrap_vfsi(&image).expect("a real container");
-        let fs = runtime_core::kandelo_image_fs::KandeloImageFs::mount(body).expect("mount");
+        let image = image.as_slice();
+        let fs = open_image(&image);
         let ino = fs.resolve(b"/usr/big", false).expect("the path survives");
-        assert_eq!(
-            fs.stat_ino(ino).expect("stat").size,
-            0,
-            "the body inode is a stub -- the image describes bytes it does not carry",
-        );
+        let record = fs.deferred_file(ino).expect("the image says where its bytes are");
+        assert_eq!(record.size, 99_999);
+        assert_eq!(record.archive, 3, "which archive backs it");
+        assert_eq!(record.path, b"members/big.bin", "and which member of it");
+        assert_eq!(fs.deferred_files().len(), 1);
 
-        let section = fs
-            .deferred_section()
-            .expect("decodes")
-            .expect("the export emits a deferred section");
-        let record = section
-            .get(ino)
-            .expect("a record for the exported inode, keyed by its NEW number");
-        assert_eq!(
-            record.size, 99_999,
-            "the real size rides in the record, not in the body inode",
-        );
-        assert_eq!(record.archive_id, 3, "which archive backs it");
-        assert_eq!(
-            record.source_path, b"members/big.bin",
-            "and which member within that archive",
-        );
-        // The record is keyed on the inode the EXPORT assigned, which is the
-        // whole reason this linkage cannot be carried by inode number across a
-        // rewrite: nothing guarantees it matches the number it was registered
-        // under.
-        assert_eq!(section.len(), 1, "one deferred file, one record");
-
-        // And the archive's own length is carried forward, from the table this
-        // kernel loaded rather than invented. Without it a consumer of the
-        // exported image knows which archive to fetch but not how much of it to
-        // read, which is the same defect as losing the linkage entirely.
-        assert_eq!(
-            section.archive_bytes(3),
-            Some(8_000_000),
-            "the exported section declares the archive its record points into",
-        );
+        // Which archive to fetch is not enough without how much of it there is.
+        let archives: alloc::vec::Vec<_> =
+            fs.archives().iter().map(|archive| (archive.id, archive.size)).collect();
+        assert_eq!(archives, [(3, 8_000_000)]);
     }
 
     #[test]
@@ -2357,7 +2258,7 @@ mod tests {
         // refuses id 0.
         let url: &[u8] = b"https://example.invalid/sudo#sha256:feedface";
         let rc = with_two(b"/usr/sudo", url, |pp, pl, up, ul| unsafe {
-            sm_register_lazy_file(pp, pl, 0, 0, 0, 99_999, 0o4755, 0, 0, 40, 0, up, ul, 0, 0, 0, 0, 0, 0, 0, 0)
+            sm_register_lazy_file(pp, pl, 0, 0, 0, 99_999, 0o4755, 0, 0, 0, up, ul, 0, 0, 0, 0, 0, 0, 0, 0)
         });
         assert_eq!(rc, 0, "a standalone-fetch file registers");
 
@@ -2367,20 +2268,14 @@ mod tests {
         assert_eq!(st.st_mode & 0o7777, 0o4755);
 
         let image = drain_export();
-        let body = runtime_core::kandelo_image_fs::unwrap_vfsi(&image).expect("a container");
-        let fs = runtime_core::kandelo_image_fs::KandeloImageFs::mount(body).expect("mount");
+        let image = image.as_slice();
+        let fs = open_image(&image);
         let ino = fs.resolve(b"/usr/sudo", false).expect("the path survives");
-        let record = fs
-            .deferred_section()
-            .expect("decodes")
-            .expect("a deferred section")
-            .get(ino)
-            .cloned()
-            .expect("a record for it");
+        let record = fs.deferred_file(ino).expect("a record for it");
 
-        assert_eq!(record.size, 99_999, "the real size rides in the record");
-        assert_eq!(record.archive_id, 0, "fetched standalone");
-        assert!(record.source_path.is_empty(), "so with no member path");
+        assert_eq!(record.size, 99_999);
+        assert_eq!(record.archive, 0, "fetched standalone");
+        assert!(record.path.is_empty(), "so with no member path");
         assert_eq!(
             record.payload, url,
             "and the description carried through byte for byte — this is where a \
@@ -2392,31 +2287,32 @@ mod tests {
     fn an_archive_member_and_a_standalone_file_can_share_one_image() {
         assert_eq!(sm_reset(0o755, 0, 0), 0);
         let rc = with_two(b"/member", b"members/x", |pp, pl, sp, sl| unsafe {
-            sm_register_lazy_file(pp, pl, 3, sp, sl, 10, 0o644, 0, 0, 40, 8_000_000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+            sm_register_lazy_file(pp, pl, 3, sp, sl, 10, 0o644, 0, 0, 8_000_000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
         });
         assert_eq!(rc, 0);
         let url: &[u8] = b"https://example.invalid/solo";
         let rc = with_two(b"/solo", url, |pp, pl, up, ul| unsafe {
-            sm_register_lazy_file(pp, pl, 0, 0, 0, 20, 0o644, 0, 0, 41, 0, up, ul, 0, 0, 0, 0, 0, 0, 0, 0)
+            sm_register_lazy_file(pp, pl, 0, 0, 0, 20, 0o644, 0, 0, 0, up, ul, 0, 0, 0, 0, 0, 0, 0, 0)
         });
         assert_eq!(rc, 0);
 
         let image = drain_export();
-        let body = runtime_core::kandelo_image_fs::unwrap_vfsi(&image).expect("a container");
-        let fs = runtime_core::kandelo_image_fs::KandeloImageFs::mount(body).expect("mount");
-        let section = fs.deferred_section().expect("decodes").expect("section");
-        assert_eq!(section.len(), 2, "both are described");
+        let image = image.as_slice();
+        let fs = open_image(&image);
+        assert_eq!(fs.deferred_files().len(), 2, "both are described");
 
         // One archive declared, for the member that needs it — and not one for
         // the standalone file, which has no archive to declare.
-        assert_eq!(section.archives.len(), 1);
-        assert_eq!(section.archive_bytes(3), Some(8_000_000));
+        let archives: alloc::vec::Vec<_> =
+            fs.archives().iter().map(|archive| (archive.id, archive.size)).collect();
+        assert_eq!(archives, [(3, 8_000_000)]);
 
-        let member = fs.resolve(b"/member", false).expect("member");
-        let solo = fs.resolve(b"/solo", false).expect("solo");
-        assert_eq!(section.get(member).expect("member record").archive_id, 3);
-        assert_eq!(section.get(solo).expect("solo record").archive_id, 0);
-        assert_eq!(section.get(solo).expect("solo record").payload, url);
+        let record = |path: &[u8]| {
+            fs.deferred_file(fs.resolve(path, false).expect("resolve")).expect("record")
+        };
+        assert_eq!(record(b"/member").archive, 3);
+        assert_eq!(record(b"/solo").archive, 0);
+        assert_eq!(record(b"/solo").payload, url);
     }
 
     #[test]
@@ -2439,10 +2335,10 @@ mod tests {
         // checking it here is what makes asking the producer equivalent to
         // parsing the artifact.
         let image = drain_export();
-        let body = runtime_core::kandelo_image_fs::unwrap_vfsi(&image).expect("a container");
-        let fs = runtime_core::kandelo_image_fs::KandeloImageFs::mount(body).expect("mount");
+        let image = image.as_slice();
+        let fs = open_image(&image);
         assert_eq!(
-            fs.growth_ceiling_bytes().expect("ceiling"),
+            fs.capacity_bytes().expect("ceiling"),
             ceiling as u64,
             "the producer's answer and the artifact's own header agree",
         );
@@ -2455,14 +2351,8 @@ mod tests {
             sm_write_file(pp, pl, 0o644, cp, cl)
         }), 0);
 
-        let ceiling_of = || -> u64 {
-            let image = drain_export();
-            let body = runtime_core::kandelo_image_fs::unwrap_vfsi(&image).expect("a container");
-            runtime_core::kandelo_image_fs::KandeloImageFs::mount(body)
-                .expect("mount")
-                .growth_ceiling_bytes()
-                .expect("ceiling")
-        };
+        let ceiling_of =
+            || open_image(&drain_export().as_slice()).capacity_bytes().expect("ceiling");
 
         // Without a request the export sizes to its own tree, which is why a
         // declared capacity was unmeetable before it could be requested.
@@ -2995,17 +2885,14 @@ mod tests {
         assert_eq!(unsafe { sm_set_image_options(64 * 1024 * 1024, 0, 0, -1) }, 0);
 
         let image = drain_export();
-        let body = runtime_core::kandelo_image_fs::unwrap_vfsi(&image).expect("a container");
-        let fs = runtime_core::kandelo_image_fs::KandeloImageFs::mount(body).expect("mount");
+        let image = image.as_slice();
+        let fs = open_image(&image);
 
         assert!(
-            fs.growth_ceiling_bytes().expect("ceiling") >= 64 * 1024 * 1024,
+            fs.capacity_bytes().expect("ceiling") >= 64 * 1024 * 1024,
             "the room is declared",
         );
-        // And not taken. The one cost that IS proportional is the inode table,
-        // which grows as `max_blocks / 4` -- about 2 MiB for this declaration,
-        // which is why the bound is generous rather than zero. It is still two
-        // orders of magnitude below the declared room.
+        // And not taken.
         assert!(
             image.len() < 4 * 1024 * 1024,
             "a five-byte tree declaring 64 MiB exported {} bytes",
@@ -3041,20 +2928,14 @@ mod tests {
         assert_eq!(sm_loaded_image_capacity(), 64 * 1024 * 1024);
         let rewritten = drain_export();
 
-        let body = runtime_core::kandelo_image_fs::unwrap_vfsi(&rewritten).expect("a container");
-        let fs = runtime_core::kandelo_image_fs::KandeloImageFs::mount(body).expect("mount");
+        let rewritten = rewritten.as_slice();
+        let fs = open_image(&rewritten);
         assert!(
-            fs.growth_ceiling_bytes().expect("ceiling") >= 64 * 1024 * 1024,
+            fs.capacity_bytes().expect("ceiling") >= 64 * 1024 * 1024,
             "the declared capacity survived the load",
         );
         assert_eq!(
-            runtime_core::kandelo_image_fs::metadata_span(&rewritten.as_slice())
-                .expect("span")
-                .map(|(offset, len)| {
-                    let start = offset as usize;
-                    rewritten[start..start + len as usize].to_vec()
-                })
-                .as_deref(),
+            fs.metadata(),
             Some(&meta[..]),
             "and so did the metadata the image declared",
         );
@@ -3166,7 +3047,7 @@ mod tests {
         }
         let rc = unsafe {
             sm_register_lazy_file(
-                pp, pl, archive_id, sp, sl, 99, 0o644, 0, 0, 4_000_000, 4096, dp, descriptor.len(), 0, 0, 0,
+                pp, pl, archive_id, sp, sl, 99, 0o644, 0, 0, 4096, dp, descriptor.len(), 0, 0, 0,
                      0, 0, 0, 0, 0)
         };
         unsafe { sm_free(pp, pl) };
@@ -3194,7 +3075,7 @@ mod tests {
         let (mp, ml) = write_path(member);
         let rc = unsafe {
             sm_register_lazy_file(
-                pp, pl, archive_id, sp, sl, 99, 0o644, 0, 0, 4_000_000, 4096, dp, dl, 0, 0, 0,
+                pp, pl, archive_id, sp, sl, 99, 0o644, 0, 0, 4096, dp, dl, 0, 0, 0,
                 cp, cl, mp, ml, expected_count)
         };
         for (ptr, len) in [(pp, pl), (sp, sl), (dp, dl), (cp, cl), (mp, ml)] {
@@ -3257,13 +3138,11 @@ mod tests {
         }), 0);
         assert_eq!(unsafe { sm_set_image_options(0, 0, 0, FIXED) }, 0);
         let image = drain_export();
-        let body = runtime_core::kandelo_image_fs::unwrap_vfsi(&image).expect("unwrap");
-        let fs = runtime_core::kandelo_image_fs::KandeloImageFs::mount(body).expect("mount");
-        let node = fs.resolve(b"/opt/f", true).expect("/opt/f");
-        let stat = fs.stat_ino(node).expect("stat");
+        assert!(load_image_bytes(&image) > 0);
+        let stat = rootfs::lstat(b"/opt/f").expect("stat");
         assert_eq!(
-            (stat.mtime_ms, stat.ctime_ms, stat.atime_ms),
-            (FIXED, FIXED, FIXED),
+            [stat.st_mtime_sec, stat.st_ctime_sec, stat.st_atime_sec],
+            [FIXED / 1000; 3],
         );
 
         // And the negative half: NOT asking leaves the file's own times, so
@@ -3274,12 +3153,10 @@ mod tests {
             sm_write_file(pp, pl, 0o644, cp, cl)
         }), 0);
         let image = drain_export();
-        let body = runtime_core::kandelo_image_fs::unwrap_vfsi(&image).expect("unwrap");
-        let fs = runtime_core::kandelo_image_fs::KandeloImageFs::mount(body).expect("mount");
-        let node = fs.resolve(b"/opt/f", true).expect("/opt/f");
+        assert!(load_image_bytes(&image) > 0);
         assert_ne!(
-            fs.stat_ino(node).expect("stat").mtime_ms,
-            FIXED,
+            rootfs::lstat(b"/opt/f").expect("stat").st_mtime_sec,
+            FIXED / 1000,
             "an un-normalised export does not carry the request that was cleared",
         );
     }
@@ -3299,7 +3176,7 @@ mod tests {
         unsafe { core::ptr::copy_nonoverlapping(digest.as_ptr(), gp as *mut u8, digest.len()) };
         let rc = unsafe {
             sm_register_lazy_file(
-                pp, pl, archive_id, sp, sl, 99, 0o644, 0, 0, 4_000_000, 4096, 0, 0,
+                pp, pl, archive_id, sp, sl, 99, 0o644, 0, 0, 4096, 0, 0,
                 if ul == 0 { 0 } else { up }, ul, gp, 0, 0, 0, 0, 0)
         };
         unsafe { sm_free(pp, pl) };
@@ -3347,7 +3224,7 @@ mod tests {
         let (sp, sl) = write_path(b"");
         let rc = unsafe {
             sm_register_lazy_file(
-                pp, pl, 0, sp, sl, 99, 0o644, 0, 0, 4_000_000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+                pp, pl, 0, sp, sl, 99, 0o644, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
         };
         unsafe { sm_free(pp, pl) };
         unsafe { sm_free(sp, sl) };
@@ -3510,7 +3387,7 @@ mod tests {
     }
 
     #[test]
-    fn cohort_resource_refusal_preserves_registration_and_export_output_then_retries() {
+    fn cohort_resource_refusal_preserves_registration_then_retries() {
         fresh_tree();
         assert_eq!(register_cohort_member(b"/opt/a", 1, b"a", b"descriptor", b"group", b"member", 1), 0);
         let before = rootfs::archive_payload(1).unwrap().unwrap().to_vec();
@@ -3522,9 +3399,7 @@ mod tests {
         let restore = Restore(rootfs::io_budget_usage().1);
         rootfs::set_io_budget_bytes(2 * 1024 * 1024 + baseline + 1).unwrap();
         assert_eq!(register_cohort_member(b"/opt/b", 1, b"b", b"", b"group", b"member", 1), -(Errno::ENOMEM as i32));
-        let mut output = [0xCC; 16];
-        assert_eq!(unsafe { sm_export_image_read(0, output.as_mut_ptr() as usize, output.len()) }, -(Errno::ENOMEM as i32));
-        assert_eq!(output, [0xCC; 16]);
+        assert_eq!(sm_export_image(), -i64::from(Errno::ENOMEM as i32));
         assert_eq!(rootfs::io_budget_usage().0, baseline);
         drop(restore);
         assert_eq!(rootfs::archive_payload(1).unwrap().unwrap(), before);
@@ -3569,13 +3444,11 @@ mod tests {
                                    b"shell", b"tools", 2),
             0,
         );
-        let buf = sm_alloc(4096);
         assert_eq!(
-            unsafe { sm_export_image_read(0, buf, 4096) },
-            -(Errno::EINVAL as i32),
+            sm_export_image(),
+            -i64::from(Errno::EINVAL as i32),
             "the producer refuses to emit a cohort it cannot complete",
         );
-        unsafe { sm_free(buf, 4096) };
     }
 
     #[test]
@@ -3592,9 +3465,7 @@ mod tests {
                                    b"shell", b"docs", 3),
             0,
         );
-        let buf = sm_alloc(4096);
-        assert_eq!(unsafe { sm_export_image_read(0, buf, 4096) }, -(Errno::EINVAL as i32));
-        unsafe { sm_free(buf, 4096) };
+        assert_eq!(sm_export_image(), -i64::from(Errno::EINVAL as i32));
     }
 
     #[test]
@@ -3613,9 +3484,7 @@ mod tests {
                                    b"shell", b"tools", 2),
             0,
         );
-        let buf = sm_alloc(4096);
-        assert_eq!(unsafe { sm_export_image_read(0, buf, 4096) }, -(Errno::EINVAL as i32));
-        unsafe { sm_free(buf, 4096) };
+        assert_eq!(sm_export_image(), -i64::from(Errno::EINVAL as i32));
     }
 
     #[test]
@@ -3790,7 +3659,7 @@ mod tests {
         assert_eq!(
             unsafe {
                 sm_register_lazy_file(
-                    pp, pl, 1, sp, sl, 99, 0o644, 0, 0, 4_000_000, 4096, dp, descriptor.len(), 0, 0, 0,
+                    pp, pl, 1, sp, sl, 99, 0o644, 0, 0, 4096, dp, descriptor.len(), 0, 0, 0,
                      0, 0, 0, 0, 0)
             },
             0,
@@ -3854,7 +3723,7 @@ mod tests {
         assert_eq!(
             unsafe {
                 sm_register_lazy_file(
-                    pp, pl, 1, sp, sl, 99, 0o644, 0, 0, 4_000_000, 4096, dp, descriptor.len(), 0, 0, 0,
+                    pp, pl, 1, sp, sl, 99, 0o644, 0, 0, 4096, dp, descriptor.len(), 0, 0, 0,
                      0, 0, 0, 0, 0)
             },
             0,
@@ -3973,21 +3842,9 @@ mod tests {
     }
 
     #[test]
-    fn a_small_request_cannot_cost_a_tree_the_inodes_it_needs() {
-        // The convergence loop already re-raises the ceiling to whatever the
-        // DATA needs, so a tiny tree cannot tell a floor from a replacement.
-        // The inode requirement is the half that loop does not recompute: a
-        // hundred empty files need `(n + 2) * 4` blocks for their inodes and
-        // almost no blocks for their bytes. A request that REPLACED the
-        // requirement instead of flooring it would size this image by its
-        // bytes and leave it without room for its own inodes.
-        //
-        // In practice the writer refuses before that: the export returns
-        // ENOSPC partway through creating the hundredth file, and
-        // `drain_export` fails on the negative count. The ceiling assertion
-        // below is still the contract being stated — an image sized to hold
-        // its own inodes — and it is what would catch a future writer that
-        // grew quieter about running out.
+    fn a_small_request_still_leaves_room_for_the_tree() {
+        // Empty files take only records, so a size counted from their bytes
+        // would have no room for them.
         assert_eq!(sm_reset(0o755, 0, 0), 0);
         const FILES: u64 = 100;
         for i in 0..FILES {
@@ -4008,18 +3865,10 @@ mod tests {
         // One byte: as small a request as can be made without clearing it.
         assert_eq!(unsafe { sm_set_image_options(1, 0, 0, -1) }, 0);
         let image = drain_export();
-        let body = runtime_core::kandelo_image_fs::unwrap_vfsi(&image).expect("a container");
-        let fs = runtime_core::kandelo_image_fs::KandeloImageFs::mount(body).expect("mount");
-        let ceiling = fs.growth_ceiling_bytes().expect("ceiling");
-
-        // `total_inodes = max_blocks / 4` is the writer's rule, so the ceiling
-        // is where the inode count is observable from the artifact.
-        let inodes = ceiling / 4096 / 4;
-        assert!(
-            inodes >= FILES + 2,
-            "{FILES} files plus root and its spare need {} inodes; the image              allows {inodes}",
-            FILES + 2,
-        );
+        let image = image.as_slice();
+        let fs = open_image(&image);
+        assert!(fs.capacity_bytes().expect("ceiling") > image.len() as u64);
+        assert_eq!(fs.read_dir(1).expect("list").len() as u64, FILES);
     }
 
     #[test]
@@ -4089,23 +3938,14 @@ mod tests {
         // demonstrated. A build script PRINTS this, and a confident wrong
         // number is worse than none.
         let image = drain_export();
-        let body = runtime_core::kandelo_image_fs::unwrap_vfsi(&image).expect("a container");
-        let fs = runtime_core::kandelo_image_fs::KandeloImageFs::mount(body).expect("mount");
-        let st = fs.statfs().expect("statfs");
-        let occupied = (st.f_blocks - st.f_bfree) * u64::from(st.f_frsize);
-        assert_eq!(
-            free_bytes,
-            fs.growth_ceiling_bytes().expect("ceiling") - occupied,
-            "the reported headroom is the exported image's own ceiling minus \
-             what it occupies",
-        );
+        assert_eq!(open_image(&image.as_slice()).capacity_bytes(), Ok(capacity));
+        // The volume packs its records tighter than the budget it is held to.
+        let unwritten = capacity - image.len() as u64;
+        assert!((free_bytes..free_bytes + 16 * 4096).contains(&unwritten));
 
         // With no requested capacity the export sizes to its tree, so this is
-        // the fixed slack — which is what made the check meaningless before a
-        // capacity could be asked for. SIXTY-THREE blocks, not sixty-four: one
-        // block of that slack holds the deferred section every image carries
-        // so the kernel can load it back.
-        assert_eq!(free_bytes, 63 * 4096, "the fixed slack, with nothing requested");
+        // the fixed slack.
+        assert_eq!(free_bytes, 64 * 4096, "the fixed slack, with nothing requested");
 
         // Ask for a capacity and the headroom becomes a real measurement: it
         // reflects the room the product declared, and it FALLS as the tree
@@ -4145,7 +3985,7 @@ mod tests {
             0
         );
         let rc = with_two(b"/usr/there", b"members/big.bin", |pp, pl, sp, sl| unsafe {
-            sm_register_lazy_file(pp, pl, 3, sp, sl, 99_999, 0o755, 0, 0, 40, 8_000_000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+            sm_register_lazy_file(pp, pl, 3, sp, sl, 99_999, 0o755, 0, 0, 8_000_000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
         });
         assert_eq!(rc, 0);
 
@@ -4171,7 +4011,8 @@ mod tests {
 
         let there = read(b"/usr/there");
         assert_eq!(there[6], 1, "registered lazy, so its bytes are not");
-        assert_eq!(there[0], 40, "the inode it was registered under");
+        assert_ne!(there[0], 0, "a number of its own");
+        assert_ne!(there[0], here[0], "and not another file's");
         assert_eq!(
             there[5], 99_999,
             "the REAL size, not the zero-length stub -- a recipe asking how big \

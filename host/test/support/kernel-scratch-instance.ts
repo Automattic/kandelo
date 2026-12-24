@@ -205,13 +205,6 @@ function signatures(
       parameters: [i32, pointer, i32],
       result: i32,
     },
-    kernel_rootfs_export_container_read: {
-      parameters: [i32, i32, pointer, i32],
-      result: i32,
-    },
-    kernel_rootfs_export_container_cancel: {
-      parameters: [],
-    },
     kernel_get_memory_pages: {
       parameters: [],
       result: i32,

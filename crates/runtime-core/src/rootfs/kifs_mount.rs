@@ -221,6 +221,18 @@ impl MountedKifs {
         self.namespace.compact_into(target)
     }
 
+    pub(super) fn copy_as_image(
+        &mut self,
+        target: impl PositionedStorage,
+        free_blocks: u64,
+        resolve: &ExportLazyUrlResolver,
+        metadata: &[u8],
+    ) -> Result<u64, Errno> {
+        self.admit_journal_mutation()?;
+        let identity = crate::image_reader::IMAGE_IDENTITY;
+        self.namespace.copy_as_image(target, identity, free_blocks, resolve, metadata)
+    }
+
     fn request_journal_rotation(&mut self, can_retry: bool) {
         self.rotation_requested = true;
         // 2026-11-30: Hand backpressure to the existing compaction wait

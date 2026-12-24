@@ -62,7 +62,7 @@ it("runs MariaDB mixed writes and source-free live recovery through the Node hos
       } finally { target.close(); }
       const configuredDescriptor = openSync(configuredPath, "wx");
       try {
-        for (const chunk of filesystem.exportImageChunks(65536)) {
+        for (const chunk of filesystem.exportContainerChunks(65536)) {
           let written = 0;
           while (written < chunk.length) {
             const count = writeSync(configuredDescriptor, chunk, written, chunk.length - written);

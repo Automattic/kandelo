@@ -282,9 +282,8 @@ The optional rootfs stat lease is gated by
 can certify an ordinary stat result through `kernel_rootfs_stat_lease()`.
 Grouped-memory programs use the ordinary stat syscall.
 
-`kernel_rootfs_compact_kifs_v3()` writes a verified compact snapshot of
-the quiescent volume through the positioned target storage imports. It
-returns zero or a negative errno.
+Host adapter 75 replaced `kernel_rootfs_compact_kifs_v3()`, which wrote a
+compact snapshot of a quiescent volume, with `kernel_rootfs_export_image`.
 
 ## Kernel-owned SysV detach
 
@@ -2216,7 +2215,7 @@ Structural changes (recorded in the snapshot):
     before retaining them. Rust remains responsible for content validation.
   - `kernel_rootfs_export_container_read(off_lo, off_hi, buf, len)`: stream
     the finished image of the live `/`, which replaces the host rebuilding
-    one (`export_rootfs_image`).
+    one (`export_rootfs_image`). Host adapter 75 removed it.
   - `kernel_rootfs_load_manifest` and `kernel_rootfs_export_tree`: an
     alternative loader for a pre-walked tree and a metadata dump of the live
     tree, kept as entry points for tests and tools.
@@ -2572,6 +2571,7 @@ unreleased ABI 55 snapshot; it does not alter guest syscall marshalling.
 New hosts require it before starting an export and return `ENOSYS` when an
 older kernel lacks it, rather than retaining a failed export plan or inventing
 an EOF read to discard one. Existing hosts can still use the new kernel.
+Host adapter 75 removed it together with the streamed export.
 
 Within ABI 55, `sync()` and `syncfs(fd)` no longer acknowledge a persistent
 rootfs journal without flushing it. `syncfs` also validates its descriptor and

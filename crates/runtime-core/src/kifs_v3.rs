@@ -15,6 +15,8 @@ pub mod redo_journal;
 pub(crate) mod stat_invalidation;
 mod record_cache;
 mod stream_cursor;
+pub(crate) mod image_copy;
+use image_copy::ImageEdits;
 use page_cache::PageCache;
 use record_cache::RecordCache;
 use stream_cursor::StreamCursor;
@@ -50,7 +52,7 @@ fn record_cache_budget() -> usize {
     (metadata_cache_budget() / 4).min(8 * 1024)
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Usage {
     pub capacity_blocks: u64,
     pub data_blocks: u64,
@@ -58,9 +60,19 @@ pub struct Usage {
 }
 
 impl Usage {
+    pub(crate) fn add_blocks(&mut self, count: u64) {
+        self.data_blocks += count;
+        self.metadata_bytes +=
+            count * record_bytes(&[0; 17], crate::filesystem_tree::CHILD_BYTES);
+    }
+
+    pub(crate) fn add_metadata(&mut self, key: Key<'_>, value: &[u8]) -> Result<(), Errno> {
+        self.metadata_bytes += record_bytes(EncodedKey::new(key)?.bytes(), value.len());
+        Ok(())
+    }
+
     fn with_buffered_blocks(mut self, count: usize) -> Self {
-        self.data_blocks += count as u64;
-        self.metadata_bytes += count as u64 * record_bytes(&[0; 17], crate::filesystem_tree::CHILD_BYTES);
+        self.add_blocks(count as u64);
         self
     }
 
@@ -413,12 +425,12 @@ impl<S: PositionedStorage> KifsVolume<S> {
     }
 
     fn visit_export_range(
-        &mut self, after: &[u8], end: &[u8], mut visit: impl FnMut(Key<'_>) -> Result<(), Errno>,
+        &mut self, after: &[u8], end: &[u8], mut visit: impl FnMut(Key<'_>, &[u8]) -> Result<(), Errno>,
     ) -> Result<(), Errno> {
         let root = self.live;
         self.tree().visit(root.root, root.level, None, Bounds { after: Some(after), end: Some(end) },
-            &mut |_, _, key, _| {
-                visit(decode_key(key)?)?;
+            &mut |_, _, key, value| {
+                visit(decode_key(key)?, value)?;
                 Ok(true)
             })?;
         Ok(())
@@ -605,7 +617,7 @@ impl<S: PositionedStorage> KifsVolume<S> {
         identity: [u8; 32],
     ) -> Result<KifsVolume<T>, Errno> {
         self.publish_pending()?;
-        self.build_checkpoint(target, identity, None)
+        self.build_checkpoint(target, identity, None, None)
     }
 
     fn build_checkpoint<T: PositionedStorage>(
@@ -613,6 +625,7 @@ impl<S: PositionedStorage> KifsVolume<S> {
         target: T,
         identity: [u8; 32],
         buffered: Option<&namespace::WriteBuffer>,
+        mut edits: Option<&mut ImageEdits<'_>>,
     ) -> Result<KifsVolume<T>, Errno> {
         if let Some(error) = self.publication_error {
             return Err(error);
@@ -620,8 +633,14 @@ impl<S: PositionedStorage> KifsVolume<S> {
         let root = self.live;
         let journal_tail_start = self.journal_tail_start;
         let expected_usage = buffered.map_or(root.usage, |buffer| buffer.usage(root.usage));
-        let mut ranges = buffered.into_iter().flat_map(|buffer| buffer.ranges()).peekable();
-        let mut builder = KifsVolumeBuilder::new(target, root.usage.capacity_blocks, identity)?;
+        let orphans = edits.as_deref().map_or(&[][..], |edits| edits.orphans);
+        let mut ranges = buffered
+            .into_iter()
+            .flat_map(|buffer| buffer.ranges())
+            .filter(|range| orphans.binary_search(&range.location().0).is_err())
+            .peekable();
+        let capacity = edits.as_deref().map_or(root.usage.capacity_blocks, |edits| edits.capacity_blocks);
+        let mut builder = KifsVolumeBuilder::new(target, capacity, identity)?;
         if buffered.is_some() {
             // 2026-12-02: Checkpoint writes form one contiguous stream.
             // Group more blocks per positioned call while the target is
@@ -669,6 +688,9 @@ impl<S: PositionedStorage> KifsVolume<S> {
             Bounds::ALL,
             &mut |storage, leaf, key, value| {
                 let key = decode_key(key)?;
+                if edits.is_some() && image_copy::belongs_to_orphan(orphans, key) {
+                    return Ok(true);
+                }
                 if let Key::Block { inode, block } = key {
                     let location = PageRef::decode(value, leaf)?;
                     check_block_extent(location, leaf)?;
@@ -693,13 +715,21 @@ impl<S: PositionedStorage> KifsVolume<S> {
                         return Ok(true);
                     }
                 }
-                builder.push_metadata(key, value)?;
+                match &mut edits {
+                    Some(edits) => edits.record(key, value, &mut |key, value| {
+                        builder.push_metadata(key, value)
+                    })?,
+                    None => builder.push_metadata(key, value)?,
+                }
                 Ok(true)
             },
         )?;
         emit_batch(scan.storage, &mut payload_reads, batch_start, &mut builder, true)?;
+        if let Some(edits) = &mut edits {
+            edits.finish(&mut |key, value| builder.push_metadata(key, value))?;
+        }
         drop(payload_reads);
-        if builder.usage != expected_usage {
+        if edits.is_none() && builder.usage != expected_usage {
             return Err(Errno::EIO);
         }
         let mut candidate = builder.finish(root.next_inode)?;

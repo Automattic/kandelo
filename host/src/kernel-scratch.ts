@@ -225,8 +225,6 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = intrinsicObjectFreeze([
   "kernel_read_proc_maps",
   "kernel_recv",
   "kernel_resolve_data",
-  "kernel_rootfs_export_container_read",
-  "kernel_rootfs_export_portable_read",
   "kernel_rootfs_read_file",
   "kernel_rootfs_rename_file",
   "kernel_rootfs_set_foreign_mount_roots",
@@ -449,8 +447,6 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_pipe_write":
     case "kernel_pick_tcp_listener_target":
     case "kernel_process_attach_exe_handle":
-    case "kernel_rootfs_export_container_read":
-    case "kernel_rootfs_export_portable_read":
     case "kernel_spawn_exec_target_prepare":
     case "kernel_tcsetattr":
       return REQUIRED_POINTER_2;
@@ -588,8 +584,6 @@ function isKernelScratchExportName(
     case "kernel_read_proc_maps":
     case "kernel_recv":
     case "kernel_resolve_data":
-    case "kernel_rootfs_export_container_read":
-    case "kernel_rootfs_export_portable_read":
     case "kernel_rootfs_read_file":
     case "kernel_rootfs_rename_file":
     case "kernel_rootfs_set_foreign_mount_roots":
@@ -1394,45 +1388,6 @@ export type KernelScratchReserver = (
   minimumCapacity: number,
 ) => KernelScratchReservation;
 
-declare const ownedHostByteDestinationBrand: unique symbol;
-
-export interface OwnedHostByteDestination {
-  readonly [ownedHostByteDestinationBrand]: never;
-}
-
-interface OwnedHostByteDestinationRecord {
-  readonly bytes: Uint8Array;
-  readonly capacity: number;
-}
-
-const ownedHostByteDestinations = new WeakMap<object, OwnedHostByteDestinationRecord>();
-
-export function allocateOwnedHostByteDestination(capacity: number): OwnedHostByteDestination {
-  const checkedCapacity = exactNonNegativeInteger(capacity, "host byte destination capacity");
-  if (checkedCapacity === 0) throw new KernelScratchError("host byte destination is empty");
-  const destination = intrinsicObjectFreeze({}) as OwnedHostByteDestination;
-  intrinsicApply(intrinsicWeakMapSet, ownedHostByteDestinations, [destination, {
-    bytes: new IntrinsicUint8Array(checkedCapacity), capacity: checkedCapacity,
-  }]);
-  return destination;
-}
-
-function ownedHostByteDestinationRecord(destination: OwnedHostByteDestination): OwnedHostByteDestinationRecord {
-  const record = intrinsicApply(intrinsicWeakMapGet, ownedHostByteDestinations, [destination]) as OwnedHostByteDestinationRecord | undefined;
-  if (record === undefined) throw new KernelScratchError("host byte destination was not allocated by its factory");
-  const span = intrinsicUint8ArraySpan(record.bytes, "host byte destination");
-  if (span.byteLength !== record.capacity) throw new KernelScratchError("host byte destination is detached");
-  return record;
-}
-
-export function ownedHostByteDestinationPrefix(destination: OwnedHostByteDestination, length: number): Uint8Array {
-  const record = ownedHostByteDestinationRecord(destination);
-  const checkedLength = exactNonNegativeInteger(length, "host byte destination prefix");
-  checkedRange(0, checkedLength, record.capacity, "host byte destination prefix");
-  const span = intrinsicUint8ArraySpan(record.bytes, "host byte destination");
-  return new IntrinsicUint8Array(span.buffer, span.byteOffset, checkedLength);
-}
-
 export interface KernelScratchLease {
   /**
    * Prove that one range belongs to this allocation without exposing its
@@ -1502,7 +1457,6 @@ export interface KernelScratchLease {
     length?: number,
   ): void;
   copyOut(sourceOffset: number, length: number): Uint8Array;
-  copyToOwnedHostDestination(destination: OwnedHostByteDestination, sourceOffset: number, length: number): void;
   fill(value: number, offset: number, length: number): void;
 }
 
@@ -2290,15 +2244,6 @@ class ActiveKernelScratchLease implements KernelScratchLease {
       [kernelSource],
     );
     return detached;
-  }
-
-  copyToOwnedHostDestination(destination: OwnedHostByteDestination, sourceOffset: number, length: number): void {
-    const record = ownedHostByteDestinationRecord(destination);
-    const checkedLength = exactNonNegativeInteger(length, `${this.#label} host copy length`);
-    checkedRange(0, checkedLength, record.capacity, `${this.#label} host copy destination`);
-    const source = this.#readableRange(sourceOffset, checkedLength);
-    const kernelSource = new IntrinsicUint8Array(this.#currentMemoryBuffer(), source.pointer, source.length);
-    intrinsicApply(intrinsicUint8ArraySet, record.bytes, [kernelSource]);
   }
 
   fill(value: number, offset: number, length: number): void {

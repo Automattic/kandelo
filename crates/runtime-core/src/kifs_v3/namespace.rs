@@ -139,7 +139,7 @@ pub struct KifsNamespace<S> {
     pub(super) volume: KifsVolume<S>,
     prepared: Option<KifsVolume<S>>,
     lookup_cache: LookupCache,
-    write_buffer: WriteBuffer,
+    pub(super) write_buffer: WriteBuffer,
 }
 
 impl<S: PositionedStorage> KifsNamespace<S> {
@@ -200,7 +200,7 @@ impl<S: PositionedStorage> KifsNamespace<S> {
             // Stream buffered edits directly to the copy without growing
             // the source tail or committing its journal.
             let identity = self.volume.live.identity;
-            self.volume.build_checkpoint(target, identity, Some(&self.write_buffer))?;
+            self.volume.build_checkpoint(target, identity, Some(&self.write_buffer), None)?;
         } else {
             self.volume.compact_into(target)?;
         }
@@ -218,7 +218,7 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         // 2026-11-30: Rotation can start because the live tail is full.
         // Stream the admitted tree and buffered ranges into the successor
         // without allocating index or payload pages in the predecessor.
-        self.volume.build_checkpoint(target, identity, Some(&self.write_buffer))
+        self.volume.build_checkpoint(target, identity, Some(&self.write_buffer), None)
     }
 
     /// Physical COW history can grow even at constant logical usage. Keep
@@ -266,45 +266,6 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         apply: impl FnOnce(&mut Transaction<'_, S>) -> Result<R, Errno>,
     ) -> Result<R, Errno> {
         self.volume.transaction_with_buffered_blocks(self.write_buffer.reserved_blocks(), apply)
-    }
-
-    pub(crate) fn export_inode_count(&mut self) -> Result<u64, Errno> {
-        let mut count = 0;
-        self.volume.visit_export_range(&[1], &[2], |key| {
-            if !matches!(key, Key::Inode(_)) { return Err(Errno::EIO); }
-            count += 1;
-            Ok(())
-        })?;
-        Ok(count)
-    }
-
-    pub(crate) fn export_file_allocations(
-        &mut self, inode: u64, mut visit: impl FnMut(u64) -> Result<(), Errno>,
-    ) -> Result<(), Errno> {
-        self.volume.visit_export_range(&super::key_prefix(3, inode), &super::prefix_end(3, inode), |key| {
-            match key {
-                Key::Block { inode: actual, block } if actual == inode => visit(block),
-                _ => Err(Errno::EIO),
-            }
-        })
-    }
-
-    pub(crate) fn export_directory(
-        &mut self, inode: u64, mut visit: impl FnMut(&[u8], u64) -> Result<(), Errno>,
-    ) -> Result<(), Errno> {
-        self.volume.for_directory(inode, None, |name, value| {
-            let child = u64::from_le_bytes(value.try_into().map_err(|_| Errno::EIO)?);
-            visit(name, child)
-        })
-    }
-
-    pub(crate) fn export_archive_ids(&mut self) -> Result<crate::IoBuffer<u32>, Errno> {
-        let mut ids = crate::IoBuffer::new();
-        self.volume.visit_export_range(&[5], &[6], |key| {
-            if let Key::Archive { id, chunk: 0 } = key { ids.try_push(id)?; }
-            Ok(())
-        })?;
-        Ok(ids)
     }
 
     pub(crate) fn sync(&mut self) -> Result<(), Errno> {

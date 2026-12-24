@@ -3052,7 +3052,7 @@ pub mod abi {
     /// 74: the host ends a thread's sleep in an in-thread call when it ends the
     ///     process (`kernel_direct_teardown_task`), in place of the unused
     ///     `kernel_direct_wake_process`.
-    pub const HOST_ADAPTER_VERSION: u32 = 74;
+    pub const HOST_ADAPTER_VERSION: u32 = 75;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -3327,8 +3327,7 @@ pub mod abi {
         HostAdapterKernelExport::optional("kernel_rootfs_activate_kifs_journal_handoff"),
         HostAdapterKernelExport::optional("kernel_rootfs_cancel_kifs_handoff"),
         HostAdapterKernelExport::optional("kernel_rootfs_cancel_kifs_journal_handoff"),
-        HostAdapterKernelExport::optional("kernel_rootfs_compact_kifs_v3"),
-        HostAdapterKernelExport::optional("kernel_rootfs_export_portable_read"),
+        HostAdapterKernelExport::required("kernel_rootfs_export_image"),
         HostAdapterKernelExport::optional("kernel_rootfs_format_version"),
         HostAdapterKernelExport::optional("kernel_rootfs_initialize_saved_kifs_journal"),
         HostAdapterKernelExport::optional("kernel_rootfs_inspect_file_version"),

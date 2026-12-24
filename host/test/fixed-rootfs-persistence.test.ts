@@ -90,7 +90,7 @@ async function makeImage(state: string, includeLargeFile = false, largeFileBytes
   filesystem.writeFile("/state", encoder.encode(state), 0o644);
   if (includeLargeFile) filesystem.writeFile("/large", new Uint8Array(largeFileBytes), 0o644);
   if (includeDenseSnapshotFile) filesystem.writeFile("/snapshot-dense-base", encoder.encode("original"), 0o644);
-  return filesystem.saveImage();
+  return filesystem.exportContainer();
 }
 
 async function boot(image: Uint8Array, path: string, resizable = false, requireExisting = false): Promise<NodeKernelHost> {
@@ -266,7 +266,7 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
             filesystem.writeFile(`/base-rename-${String(index).padStart(3, "0")}`, new Uint8Array(), 0o644);
           }
         }
-        writeFileSync(imagePath, await filesystem.saveImage());
+        writeFileSync(imagePath, await filesystem.exportContainer());
         mark("image-ready");
         const first = createHost(scenario.budget);
         let replayDenialBudget: number;
@@ -323,7 +323,7 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
     for (let index = 0; index < 32; index++) {
       filesystem.writeFile(`/image-entry-${index}`, new Uint8Array(), 0o644);
     }
-    const host = new NodeKernelHost({ rootfsImage: await filesystem.saveImage(), rootfsMetadataBytes: 4096,
+    const host = new NodeKernelHost({ rootfsImage: await filesystem.exportContainer(), rootfsMetadataBytes: 4096,
       onHostDiagnostic: (diagnostic) => diagnostics.push(diagnostic.message) });
     try {
       const failure = await host.init(new Uint8Array(readFileSync(kernelPath!)).buffer as ArrayBuffer)
@@ -1216,7 +1216,7 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
       filesystem.mkdir("/bin", 0o755);
       filesystem.writeFile(guestProgramName, new Uint8Array(readFileSync(guestProgramPath!)), 0o755);
       filesystem.writeFile("/state", encoder.encode("abcdefgh"), 0o644);
-      const image = await filesystem.saveImage();
+      const image = await filesystem.exportContainer();
       const first = await boot(image, path, true);
       try {
         const { exit } = await first.spawnFromVfs(guestProgramName, ["persistence-overwrite", "many-timestamps"]);

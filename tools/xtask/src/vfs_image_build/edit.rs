@@ -9,7 +9,7 @@
 //! `add` then edits the loaded tree with the same calls the builders use and
 //! exports it with the capacity and metadata the image already declared.
 
-use super::{compress_image, export_image_bounded, write_resident_file};
+use super::{compress_image, export_growing_image, write_resident_file};
 use crate::vfs_image_describe::load_container;
 use runtime_core::{image_policy, image_reader::ImageReader, rootfs};
 use std::collections::BTreeSet;
@@ -618,9 +618,8 @@ fn add(image_path: &Path, request: &AddRequest<'_>) -> Result<(), String> {
     // metadata. Inodes keep their own timestamps.
     let capacity = rootfs::loaded_image_capacity_bytes().unwrap_or(0);
     let metadata = image_metadata()?;
-    let exported = export_image_bounded(
+    let exported = export_growing_image(
         capacity,
-        u64::MAX,
         None,
         &metadata,
         super::compose::image_source(&image),
@@ -826,17 +825,20 @@ mod tests {
         );
         assert!(sidecar.contains("/home/maker  d  0700  1000  1000\n"));
 
-        // Rebuilding from the sidecar gives back the same image, byte for
-        // byte: the manifest carried what the host directory could not.
+        // Rebuilding from the sidecar gives back the same files: the manifest
+        // carried what the host directory could not. The bytes differ, because
+        // inode numbers follow the order a builder adds files in.
         let rebuilt_dir = tempfile::tempdir().unwrap();
         let manifest = rebuilt_dir.path().join("side.manifest");
         fs::rename(out.join(SIDECAR), &manifest).unwrap();
         let entries = read_manifest(&[manifest.to_str().unwrap()]).unwrap();
         let original = fs::read(&image_path).unwrap();
-        let metadata = runtime_core::kandelo_image_fs::metadata_section(&original)
+        let metadata = crate::vfs_image_describe::describe_container(&original, "original")
             .unwrap()
+            .container
+            .metadata
             .unwrap()
-            .to_vec();
+            .into_bytes();
         let rebuilt = {
             let _guard = super::super::lock_image_state_for_test();
             build(
@@ -849,10 +851,17 @@ mod tests {
             )
             .unwrap()
         };
-        assert!(
-            rebuilt == original,
-            "the sidecar did not rebuild the same image"
-        );
+        let without_numbers = |image: &[u8]| {
+            let mut description =
+                crate::vfs_image_describe::describe_container(image, "image").unwrap();
+            for entry in &mut description.entries {
+                entry.ino = 0;
+            }
+            let links: Vec<_> =
+                std::mem::take(&mut description.hardlink_groups).into_values().collect();
+            (serde_json::to_value(description).unwrap(), links)
+        };
+        assert_eq!(without_numbers(&rebuilt), without_numbers(&original));
     }
 
     #[test]
@@ -993,18 +1002,12 @@ mod tests {
             );
         }
         let after = fs::read(&image_path).unwrap();
-        assert_eq!(
-            runtime_core::kandelo_image_fs::metadata_section(&after).unwrap(),
-            runtime_core::kandelo_image_fs::metadata_section(&before).unwrap()
-        );
-        let ceiling = |bytes: &[u8]| {
-            let body = runtime_core::kandelo_image_fs::unwrap_vfsi(bytes).unwrap().to_vec();
-            runtime_core::kandelo_image_fs::KandeloImageFs::mount(body)
-                .unwrap()
-                .growth_ceiling_bytes()
-                .unwrap()
+        let kept = |bytes: &[u8]| {
+            let container =
+                crate::vfs_image_describe::describe_container(bytes, "image").unwrap().container;
+            (container.metadata, container.growth_ceiling_bytes)
         };
-        assert_eq!(ceiling(&after), ceiling(&before));
+        assert_eq!(kept(&after), kept(&before));
         let mut out = dir.path().join("out");
         run_extract(&args(&[image_arg, out.to_str().unwrap()])).unwrap();
         out.push("etc/motd");
@@ -1112,7 +1115,7 @@ mod tests {
     }
 
     /// Two archives in one sealed cohort, as the image module writes them.
-    fn sealed_cohort_image() -> Vec<u8> {
+    fn sealed_cohort_image(mut edit: impl FnMut(&mut [u8])) -> Vec<u8> {
         let _guard = super::super::lock_image_state_for_test();
         rootfs::reset();
         rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
@@ -1148,7 +1151,8 @@ mod tests {
             .unwrap();
         }
         let declared = rootfs::archive_payloads().unwrap();
-        for (archive_id, payload) in seal::seal_cohorts(&declared).unwrap() {
+        for (archive_id, mut payload) in seal::seal_cohorts(&declared).unwrap() {
+            edit(&mut payload);
             rootfs::set_archive_payload(archive_id, &payload).unwrap();
         }
         let image =
@@ -1160,22 +1164,19 @@ mod tests {
     #[test]
     fn verbs_refuse_a_tampered_cohort_seal_before_acting() {
         let dir = tempfile::tempdir().unwrap();
-        let intact = sealed_cohort_image();
-        let host = b"https://example.invalid/tools.zip";
-        let at = intact
-            .windows(host.len())
-            .position(|window| window == host)
-            .expect("descriptor in image");
-        assert!(
-            intact[at + 1..]
-                .windows(host.len())
-                .all(|window| window != host),
-            "descriptor appears once"
-        );
-        // One byte inside the sealed descriptor: every digest in the image
-        // stays self-consistent while the sealed claim becomes false.
-        let mut tampered = intact.clone();
-        tampered[at + "https://example.".len()] = b'x';
+        let intact = sealed_cohort_image(|_| {});
+        // One byte inside the sealed descriptor, changed before the image is
+        // written: every checksum in the image is right, and only the sealed
+        // claim is false.
+        let mut edited = 0;
+        let tampered = sealed_cohort_image(|payload| {
+            let host = b"https://example.invalid/tools.zip";
+            if let Some(at) = payload.windows(host.len()).position(|window| window == host) {
+                payload[at + "https://example.".len()] = b'x';
+                edited += 1;
+            }
+        });
+        assert_eq!(edited, 1, "the descriptor is in one archive's record");
         let image_path = dir.path().join("tampered.kandelo-disk");
         fs::write(&image_path, &tampered).unwrap();
         let image_arg = image_path.to_str().unwrap();

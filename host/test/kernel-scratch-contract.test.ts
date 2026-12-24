@@ -1087,9 +1087,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.rootfsIoMemory::kernel-export-direct-use::limit()",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#rootfsExportContainerVisit::kernel-export-direct-use::cancel()",
-  ),
-  reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#handleSyscallInner::kernel-export-direct-use::sync()",
   ),
   reviewedScalarKernelExportCall(
@@ -1521,10 +1518,10 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.rotateKifsJournal::kernel-export-direct-use::cancel()",
   ),
-  // The compact export takes no arguments. Its bytes cross only the active
-  // and target positioned-storage imports.
+  // The image export takes a storage slot and a flag. Its bytes cross only the
+  // positioned-storage imports.
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.writeRootfsImageTo::kernel-export-direct-use::compact()",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#writeRootfsImage::kernel-export-direct-use::write(slot, portable ? 1 : 0)",
   ),
   // Generation handoff uses scalar status, identity words and positioned I/O.
   reviewedScalarKernelExportCall(

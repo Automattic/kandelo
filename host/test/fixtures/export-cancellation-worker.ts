@@ -3,6 +3,7 @@ import { closeSync, openSync, writeFileSync, writeSync } from "node:fs";
 import { CentralizedKernelWorker } from "../../src/kernel-worker";
 import { NodePlatformIO } from "../../src/platform/node";
 import { configureRootfsOverlayFromImage } from "../../src/process-lifecycle";
+import type { StagedRootfsImageStorage } from "../../src/vfs/staged-rootfs-image";
 
 const { image, kernelWasm, destination } = workerData as { image: Uint8Array; kernelWasm: ArrayBuffer; destination: string };
 try {
@@ -19,15 +20,20 @@ try {
   const baseline = worker.rootfsIoMemory().used;
   writeFileSync(destination, new Uint8Array(0));
   const descriptor = openSync(destination, "r");
+  const refusing: StagedRootfsImageStorage = {
+    writeAllAt: (offset, bytes) => { writeSync(descriptor, bytes, 0, bytes.length, offset); },
+    readExactAt: () => { throw new Error("nothing was written"); },
+    getSize: () => 0, setSize: () => {}, flush: () => {},
+  };
   let code: string | undefined;
-  try { worker.rootfsExportContainerVisitBorrowed((_offset, bytes) => { writeSync(descriptor, bytes); }); }
+  try { worker.writeRootfsImageTo(refusing); }
   catch (error) { code = (error as { code?: string }).code; }
   finally { closeSync(descriptor); }
   const afterFailure = worker.rootfsIoMemory().used;
   worker.rootfsWriteFile("/after-export-error", new TextEncoder().encode("usable"), 0o644);
   const visible = new TextDecoder().decode(worker.rootfsReadFile("/after-export-error"));
   const beforeSuccess = worker.rootfsIoMemory().used;
-  const length = worker.rootfsExportContainerVisitBorrowed(() => {});
+  const { length } = await worker.exportRootfsImageBytes(() => { throw new Error("needs no file"); });
   const afterSuccess = worker.rootfsIoMemory().used;
   parentPort!.postMessage({ code, baseline, afterFailure, beforeSuccess, afterSuccess, length, visible });
 } catch (error) { parentPort!.postMessage({ unexpected: String(error) }); }

@@ -2655,16 +2655,6 @@ pub extern "C" fn kernel_rootfs_activate_kifs_journal_handoff() -> i32 {
     }
 }
 
-/// Copy the quiescent mounted KIFS v3 namespace to an empty, positioned target.
-/// The active volume stays attached to its original storage.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_compact_kifs_v3() -> i32 {
-    match fence_all_mapped_files().and_then(|()| crate::rootfs::compact_kifs_v3(HostOverlayTargetStorage)) {
-        Ok(()) => 0,
-        Err(error) => -(error as i32),
-    }
-}
-
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_rootfs_load_persistent_image(
     image_len_lo: u32,
@@ -3638,7 +3628,7 @@ pub extern "C" fn kernel_rootfs_lazy_resource_limits(
 /// `buf_ptr..buf_len`. Returns bytes copied (>=0, 0 at end of buffer) or a
 /// negative errno. A metadata-only view of the authoritative overlay tree; its
 /// caller is the host test suite (the image a host saves comes from
-/// `kernel_rootfs_export_container_read`). The caller reads the buffer in scratch-region-sized chunks; the kernel
+/// `kernel_rootfs_export_image`). The caller reads the buffer in scratch-region-sized chunks; the kernel
 /// starts a quiescent stream on the `offset == 0` chunk and serializes each
 /// range with admitted traversal scratch, without caching the whole namespace.
 #[unsafe(no_mangle)]
@@ -3673,61 +3663,18 @@ pub extern "C" fn kernel_rootfs_export_tree(
     }
 }
 
-/// Stream the FINISHED `/` image the overlay would export, CONTAINER AND ALL.
+/// Write the published `/` as a KIFS v3 volume that another computer can start
+/// from. `slot` names the storage, which the host leaves empty and unused by
+/// the mounted computer. A volume that does not open again and match is an
+/// error, so 0 means the image is good.
 ///
-/// # Why this exists, and what it deletes
-///
-/// The host used to build this image itself: take the frozen base the kernel
-/// booted from, clone it into a writable TypeScript filesystem, replay the
-/// overlay's tree onto that clone -- deletions, copy-on-writes, runtime
-/// creates, owners, modes and times -- and serialise the result. That was a
-/// second implementation of a reconciliation the kernel can do from the
-/// authoritative side, against a tree the host had to ask for in pieces, and
-/// it is deleted.
-///
-/// `rootfs::export_container_read` already did the whole job; only a way to
-/// call it was missing. It is that function and NOT `export_image_read`,
-/// which yields the bare KIFS body: a body is not an image, it has no
-/// container header, and nothing can find the filesystem inside it. Wiring
-/// this to the body first produced exactly that -- `Bad VFS image magic:
-/// 0x5346494b (expected 0x56465349)`, KIFS where VFSI belonged. `build_export_image` walks the overlay itself, so the
-/// deletions-before-parents ordering, the metadata replay and the capacity
-/// arithmetic all live where the tree does.
-///
-/// # Shape
-///
-/// Offset-addressable and streamed, exactly like [`kernel_rootfs_export_tree`]
-/// above and for the same reason: `lamp.vfs` is 249 MiB and neither side can
-/// hold it whole. An `offset` of 0 BUILDS the image and starts the stream; a
-/// later offset serves from the plan that build produced. A returned 0 is the
-/// end of the image, not an error.
-///
-/// Base-file content comes through the same `ByteReq` pair every other rootfs
-/// entry point uses, so a deferred file's bytes are fetched by URI and an
-/// image-backed file's are read out of the loaded container.
+/// `portable` is 0 for a copy for this deployment. No program may run then,
+/// and stores made through a shared mapping are part of the copy. Otherwise
+/// the copy starts elsewhere: a file whose bytes are not here gets an address
+/// that works there, which the host supplies. Programs may stay alive, and
+/// stores that no program published yet are left out.
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_export_container_read(
-    offset_lo: u32,
-    offset_hi: i32,
-    buf_ptr: usize,
-    buf_len: usize,
-) -> i32 {
-    // The exported tree carries stores already made through a mapping. Only
-    // the first chunk serializes the tree, so only it needs the fence.
-    if offset_lo == 0 && offset_hi == 0 {
-        if let Err(error) = fence_all_mapped_files() {
-            return -(error as i32);
-        }
-    }
-    rootfs_export_container_read(offset_lo, offset_hi, buf_ptr, buf_len, None)
-}
-
-/// Read the bootable image of the published rootfs. Process memory stays live
-/// and unpublished MAP_SHARED stores are outside the snapshot.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_export_portable_read(
-    offset_lo: u32, offset_hi: i32, buf_ptr: usize, buf_len: usize,
-) -> i32 {
+pub extern "C" fn kernel_rootfs_export_image(slot: u32, portable: u32) -> i32 {
     fn resolve(uri: &[u8]) -> Result<crate::IoBuffer<u8>, Errno> {
         let mut url = crate::IoBuffer::try_filled(crate::sdef::MAX_URI_LEN as usize, 0)?;
         let status = unsafe {
@@ -3738,42 +3685,26 @@ pub extern "C" fn kernel_rootfs_export_portable_read(
         if url.is_empty() { return Err(Errno::EINVAL); }
         Ok(url)
     }
-    rootfs_export_container_read(offset_lo, offset_hi, buf_ptr, buf_len, Some(&resolve))
-}
-
-fn rootfs_export_container_read(
-    offset_lo: u32, offset_hi: i32, buf_ptr: usize, buf_len: usize,
-    resolve: Option<&crate::rootfs::ExportLazyUrlResolver>,
-) -> i32 {
-    if buf_len > i32::MAX as usize {
-        return -(Errno::EOVERFLOW as i32);
-    }
-    if buf_len != 0 && (buf_ptr == 0 || buf_ptr.checked_add(buf_len).is_none()) {
-        return -(Errno::EFAULT as i32);
-    }
-    let buf: &mut [u8] = if buf_len == 0 {
-        &mut []
-    } else {
-        unsafe { core::slice::from_raw_parts_mut(buf_ptr as *mut u8, buf_len) }
-    };
-    let offset = ((offset_hi as i64) << 32) | i64::from(offset_lo);
     let mut host = WasmHostIO;
-    match crate::rootfs::export_container_read_with_urls(offset, buf, resolve, &mut |req, b| match req {
-        crate::rootfs::ByteReq::Deferred { uri, offset, size } => host.fetch_deferred(&uri, b, offset, size),
+    let source = |request, bytes: &mut [u8]| match request {
+        crate::rootfs::ByteReq::Deferred { uri, offset, size } => host.fetch_deferred(&uri, bytes, offset, size),
         crate::rootfs::ByteReq::DiscardDeferred { uri } => {
             host.discard_deferred(&uri);
             Ok(0)
         }
-        crate::rootfs::ByteReq::Image { offset } => host.image_read(b, offset),
-    }) {
-        Ok(read) => read as i32,
+        crate::rootfs::ByteReq::Image { offset } => host.image_read(bytes, offset),
+    };
+    let result = persistent_storage_slot(slot).and_then(|target| {
+        if portable != 0 {
+            return crate::rootfs::export_volume(target, Some(&resolve), source);
+        }
+        fence_all_mapped_files()?;
+        crate::rootfs::export_volume(target, None, source)
+    });
+    match result {
+        Ok(_) => 0,
         Err(error) => -(error as i32),
     }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_export_container_cancel() {
-    crate::rootfs::reset_image_export();
 }
 
 /// Register where the host placed process `pid`'s main-thread syscall

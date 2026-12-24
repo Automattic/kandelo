@@ -38,7 +38,7 @@ for (const mode of ["fixed", "resizable"] as const) {
       test.setTimeout(120_000);
       const filesystem = KandeloImageFs.create(new Uint8Array(readFileSync(imageModulePath!)));
       filesystem.writeFile("/state", new TextEncoder().encode("intact"), 0o644);
-      const image = await filesystem.saveImage();
+      const image = await filesystem.exportContainer();
       const kernelUrl = new URL("/failed-init-storage-kernel.wasm", baseURL).href;
       const imageUrl = new URL("/failed-init-storage-image.vfs", baseURL).href;
       const workerPath = resolve(testDirectory, "fixtures/opfs-overlay-provisional-close-worker.ts");
@@ -167,7 +167,7 @@ for (const mode of ["fixed", "resizable"] as const) {
       test.setTimeout(120_000);
       const filesystem = KandeloImageFs.create(new Uint8Array(readFileSync(imageModulePath!)));
       filesystem.writeFile("/state", new TextEncoder().encode("intact"), 0o644);
-      const image = await filesystem.saveImage();
+      const image = await filesystem.exportContainer();
       const kernelUrl = new URL("/snapshot-retirement-kernel.wasm", baseURL).href;
       const imageUrl = new URL("/snapshot-retirement-image.vfs", baseURL).href;
       const workerPath = resolve(testDirectory, "fixtures/opfs-overlay-provisional-close-worker.ts");
@@ -270,7 +270,7 @@ async function verifyMetadataQuotaRecovery(page: Page, baseURL: string, scenario
       filesystem.writeFile(`/base-rename-${String(index).padStart(3, "0")}`, new Uint8Array(), 0o644);
     }
   }
-  const image = await filesystem.saveImage();
+  const image = await filesystem.exportContainer();
   const kernelUrl = new URL("/metadata-quota-kernel.wasm", baseURL).href;
   const imageUrl = new URL("/metadata-quota-image.vfs", baseURL).href;
   await page.route(kernelUrl, (route) => route.fulfill({ body: readFileSync(kernelPath!) }));
@@ -554,7 +554,7 @@ test("browser boots an extended VFSI container from OPFS and reopens its journal
   filesystem.mkdir("/bin", 0o755);
   filesystem.writeFile("/bin/persistence-overwrite", new Uint8Array(readFileSync(guestProgramPath!)), 0o755);
   filesystem.writeFile("/state", new TextEncoder().encode("abcdefgh"), 0o644);
-  const original = await filesystem.saveImage();
+  const original = await filesystem.exportContainer();
   const bodyLength = new DataView(original.buffer, original.byteOffset, original.byteLength).getUint32(12, true);
   const extended = new Uint8Array(original.byteLength + 8);
   extended.set(original.subarray(0, 12));
@@ -637,7 +637,7 @@ test(`browser ${mode} commits the OPFS journal before shutdown`, async ({ playwr
   filesystem.mkdir("/bin", 0o755);
   filesystem.writeFile("/bin/persistence-overwrite", new Uint8Array(readFileSync(guestProgramPath!)), 0o755);
   filesystem.writeFile("/state", new TextEncoder().encode("abcdefgh"), 0o644);
-  const image = await filesystem.saveImage();
+  const image = await filesystem.exportContainer();
   const kernelUrl = new URL("/mmap-sync-kernel.wasm", baseURL).href;
   const imageUrl = new URL("/mmap-sync-image.vfs", baseURL).href;
   const projectUse = testInfo.project.use as {
@@ -708,7 +708,7 @@ test("browser retains a persistent journal lease after an unacknowledged destroy
   test.setTimeout(90_000);
   const filesystem = KandeloImageFs.create(new Uint8Array(readFileSync(imageModulePath!)));
   filesystem.writeFile("/state", new TextEncoder().encode("intact"), 0o644);
-  const image = await filesystem.saveImage();
+  const image = await filesystem.exportContainer();
   const kernelUrl = new URL("/destroy-timeout-kernel.wasm", baseURL).href;
   const imageUrl = new URL("/destroy-timeout-image.vfs", baseURL).href;
   const faultWorkerPath = resolve(testDirectory, "fixtures/opfs-overlay-destroy-timeout-worker.ts");
@@ -837,7 +837,7 @@ test("browser streams a composed resizable snapshot to OPFS and reboots without 
   filesystem.writeFile("/bin/persistence-overwrite", new Uint8Array(readFileSync(guestProgramPath!)), 0o755);
   filesystem.writeFile("/state", new TextEncoder().encode("abcdefgh"), 0o644);
   filesystem.writeFile("/snapshot-dense-base", new TextEncoder().encode("original"), 0o644);
-  const image = await filesystem.saveImage();
+  const image = await filesystem.exportContainer();
   const kernelUrl = new URL("/resizable-export-kernel.wasm", baseURL).href;
   const imageUrl = new URL("/resizable-export-image.vfs", baseURL).href;
   const projectUse = testInfo.project.use as {
@@ -994,7 +994,7 @@ test("browser reopens sparse image and created files after namespace changes", a
   filesystem.mkdir("/bin", 0o755);
   filesystem.writeFile("/bin/persistence-overwrite", new Uint8Array(readFileSync(guestProgramPath!)), 0o755);
   filesystem.writeFile("/state", new TextEncoder().encode("abcdefgh"), 0o644);
-  const image = await filesystem.saveImage();
+  const image = await filesystem.exportContainer();
   const kernelUrl = new URL("/resizable-rootfs-kernel.wasm", baseURL).href;
   const imageUrl = new URL("/resizable-rootfs-image.vfs", baseURL).href;
   const projectUse = testInfo.project.use as {
@@ -1083,7 +1083,7 @@ test("browser bounds resizable timestamp writeback across guest-created files", 
   filesystem.mkdir("/bin", 0o755);
   filesystem.writeFile("/bin/persistence-overwrite", new Uint8Array(readFileSync(guestProgramPath!)), 0o755);
   filesystem.writeFile("/state", new TextEncoder().encode("abcdefgh"), 0o644);
-  const image = await filesystem.saveImage();
+  const image = await filesystem.exportContainer();
   const kernelUrl = new URL("/timestamp-writeback-kernel.wasm", baseURL).href;
   const imageUrl = new URL("/timestamp-writeback-image.vfs", baseURL).href;
   const projectUse = testInfo.project.use as {
@@ -1165,7 +1165,7 @@ test("browser kernel mounts a named OPFS journal and reopens it after destroy", 
   filesystem.writeFile("/state", new TextEncoder().encode("abcdefgh"), 0o644);
   const cacheProbe = Uint8Array.from({ length: 5 * 1024 * 1024 }, (_, index) => index % 251);
   filesystem.writeFile("/cache-probe", cacheProbe, 0o644);
-  const image = await filesystem.saveImage();
+  const image = await filesystem.exportContainer();
   const kernelUrl = new URL("/fixed-rootfs-kernel.wasm", baseURL).href;
   const imageUrl = new URL("/fixed-rootfs-image.vfs", baseURL).href;
   const projectUse = testInfo.project.use as {
@@ -1435,7 +1435,7 @@ test(`browser ${mode} mode refuses an invalid latest generation without silently
   filesystem.mkdir("/bin", 0o755);
   filesystem.writeFile("/bin/persistence-overwrite", new Uint8Array(readFileSync(guestProgramPath!)), 0o755);
   filesystem.writeFile("/state", new TextEncoder().encode("abcdefgh"), 0o644);
-  const image = await filesystem.saveImage();
+  const image = await filesystem.exportContainer();
   const kernelUrl = new URL("/fixed-index-kernel.wasm", baseURL).href;
   const imageUrl = new URL("/fixed-index-image.vfs", baseURL).href;
   const readFaultWorkerPath = resolve(testDirectory, "fixtures/opfs-overlay-boot-read-failure-worker.ts");
@@ -1613,7 +1613,7 @@ test("browser recovers a committed source write instead of a stale sealed target
   filesystem.writeFile("/bin/persistence-overwrite", new Uint8Array(readFileSync(guestProgramPath!)), 0o755);
   filesystem.writeFile("/state", new TextEncoder().encode("abcdefgh"), 0o644);
   filesystem.writeFile("/large", new Uint8Array(2 * 1024 * 1024 + 4096), 0o644);
-  const image = await filesystem.saveImage();
+  const image = await filesystem.exportContainer();
   const kernelUrl = new URL("/stale-slot-kernel.wasm", baseURL).href;
   const imageUrl = new URL("/stale-slot-image.vfs", baseURL).href;
   const projectUse = testInfo.project.use as {
@@ -1744,7 +1744,7 @@ test("browser converts an oversized unindexed fixed journal before mounting", as
   filesystem.writeFile("/bin/persistence-overwrite", new Uint8Array(readFileSync(guestProgramPath!)), 0o755);
   filesystem.writeFile("/state", new TextEncoder().encode("abcdefgh"), 0o644);
   filesystem.writeFile("/large", new Uint8Array(2 * 1024 * 1024 + 4096), 0o644);
-  const image = await filesystem.saveImage();
+  const image = await filesystem.exportContainer();
   const kernelUrl = new URL("/fixed-legacy-kernel.wasm", baseURL).href;
   const imageUrl = new URL("/fixed-legacy-image.vfs", baseURL).href;
   const projectUse = testInfo.project.use as {
@@ -2004,7 +2004,7 @@ for (const cut of ["journal", "index", "seal"] as const) {
     filesystem.writeFile("/bin/persistence-overwrite", new Uint8Array(readFileSync(guestProgramPath!)), 0o755);
     filesystem.writeFile("/state", new TextEncoder().encode("abcdefgh"), 0o644);
     filesystem.writeFile("/large", new Uint8Array(2 * 1024 * 1024 + 4096), 0o644);
-    const image = await filesystem.saveImage();
+    const image = await filesystem.exportContainer();
     const kernelUrl = new URL("/crash-cut-kernel.wasm", baseURL).href;
     const imageUrl = new URL("/crash-cut-image.vfs", baseURL).href;
     const moduleUrl = new URL(`/@fs/${browserKernelPath}`, baseURL).href;
@@ -2206,7 +2206,7 @@ for (const [persistenceMode, cut] of [
     filesystem.writeFile("/bin/persistence-overwrite", new Uint8Array(readFileSync(guestProgramPath!)), 0o755);
     filesystem.writeFile("/state", new TextEncoder().encode("abcdefgh"), 0o644);
     filesystem.writeFile("/large", new Uint8Array(2 * 1024 * 1024 + 4096), 0o644);
-    const image = await filesystem.saveImage();
+    const image = await filesystem.exportContainer();
     const kernelUrl = new URL("/live-cut-kernel.wasm", baseURL).href;
     const imageUrl = new URL("/live-cut-image.vfs", baseURL).href;
     const moduleUrl = new URL(`/@fs/${browserKernelPath}`, baseURL).href;
@@ -2398,7 +2398,7 @@ test("browser converts an oversized unindexed resizable journal before mounting"
   filesystem.writeFile("/bin/persistence-overwrite", new Uint8Array(readFileSync(guestProgramPath!)), 0o755);
   filesystem.writeFile("/state", new TextEncoder().encode("abcdefgh"), 0o644);
   filesystem.writeFile("/large", new Uint8Array(2 * 1024 * 1024 + 4096), 0o644);
-  const image = await filesystem.saveImage();
+  const image = await filesystem.exportContainer();
   const kernelUrl = new URL("/resizable-legacy-kernel.wasm", baseURL).href;
   const imageUrl = new URL("/resizable-legacy-image.vfs", baseURL).href;
   const projectUse = testInfo.project.use as {
@@ -2522,7 +2522,7 @@ for (const mode of ["fixed-v1", "fixed-v1-two-slots", "fixed-v1-three-slots", "f
   filesystem.writeFile("/bin/persistence-overwrite", new Uint8Array(readFileSync(guestProgramPath!)), 0o755);
   filesystem.writeFile("/state", new TextEncoder().encode("abcdefgh"), 0o644);
   if (!mode.startsWith("fixed-v1")) filesystem.writeFile("/large", new Uint8Array(2 * 1024 * 1024 + 4096), 0o644);
-  const image = await filesystem.saveImage();
+  const image = await filesystem.exportContainer();
   const kernelUrl = new URL("/v1-upgrade-kernel.wasm", baseURL).href;
   const imageUrl = new URL("/v1-upgrade-image.vfs", baseURL).href;
   const projectUse = testInfo.project.use as {
@@ -3034,7 +3034,7 @@ for (const { mode, tombstones, label } of [
         filesystem.mkdir("/bin", 0o755);
         filesystem.writeFile("/bin/persistence-overwrite", new Uint8Array(readFileSync(guestProgramPath!)), 0o755);
         filesystem.writeFile("/state", new TextEncoder().encode("abcdefgh"), 0o644);
-        const image = await filesystem.saveImage();
+        const image = await filesystem.exportContainer();
         const kernelUrl = new URL("/memory-recovery-kernel.wasm", baseURL).href;
         const imageUrl = new URL("/memory-recovery-image.vfs", baseURL).href;
         await page.route(kernelUrl, (route) => route.fulfill({ body: readFileSync(kernelPath!) }));
@@ -3184,7 +3184,7 @@ test("browser retires a legacy OPFS journal after two sealed generations", async
       filesystem.mkdir("/bin", 0o755);
       filesystem.writeFile("/bin/persistence-overwrite", new Uint8Array(readFileSync(guestProgramPath!)), 0o755);
       filesystem.writeFile("/large", new Uint8Array(32 * 1024 * 1024), 0o644);
-      const image = await filesystem.saveImage();
+      const image = await filesystem.exportContainer();
       const kernelUrl = new URL("/legacy-retirement-kernel.wasm", baseURL).href;
       const imageUrl = new URL("/legacy-retirement-image.vfs", baseURL).href;
       await page.route(kernelUrl, (route) => route.fulfill({ body: readFileSync(kernelPath!) }));
@@ -3327,7 +3327,7 @@ test("browser replays 8192 distinct blocks and refuses a forged activated index"
       filesystem.mkdir("/bin", 0o755);
       filesystem.writeFile("/bin/persistence-overwrite", new Uint8Array(readFileSync(guestProgramPath!)), 0o755);
       filesystem.writeFile("/large", new Uint8Array(largeWriteBytes), 0o644);
-      const image = await filesystem.saveImage();
+      const image = await filesystem.exportContainer();
       const kernelUrl = new URL("/fixed-large-kernel.wasm", baseURL).href;
       const imageUrl = new URL("/fixed-large-image.vfs", baseURL).href;
       await page.route(kernelUrl, (route) => route.fulfill({ body: readFileSync(kernelPath!) }));
@@ -3490,7 +3490,7 @@ for (const keepOpen of [false, true]) {
     filesystem.ensureDirRecursive(BROWSER_MITM_CA_BUNDLE_PATH);
     filesystem.writeFile("/bin/persistence-overwrite", new Uint8Array(readFileSync(guestProgramPath!)), 0o755);
     filesystem.writeFile("/large", new Uint8Array(32 * 1024 * 1024), 0o644);
-    const image = await filesystem.saveImage();
+    const image = await filesystem.exportContainer();
     const kernelUrl = new URL("/resizable-orphan-kernel.wasm", baseURL).href;
     const imageUrl = new URL("/resizable-orphan-image.vfs", baseURL).href;
     const projectUse = testInfo.project.use as {
@@ -3617,7 +3617,7 @@ test(`browser ${persistenceMode} termination recovers ${writeMode} writes`, asyn
   filesystem.mkdir("/bin", 0o755);
   filesystem.writeFile("/bin/persistence-overwrite", new Uint8Array(readFileSync(guestProgramPath!)), 0o755);
   filesystem.writeFile("/state", new TextEncoder().encode("abcdefgh"), 0o644);
-  const image = await filesystem.saveImage();
+  const image = await filesystem.exportContainer();
   const kernelUrl = new URL("/fixed-crash-kernel.wasm", baseURL).href;
   const imageUrl = new URL("/fixed-crash-image.vfs", baseURL).href;
   const projectUse = testInfo.project.use as {
@@ -3758,7 +3758,7 @@ for (const { mode, fault, cut, guestMode } of quotaScenarios) {
     if (guestMode === "snapshot-dense-reextend") {
       filesystem.writeFile("/snapshot-dense-base", new TextEncoder().encode("original"), 0o644);
     }
-    const image = await filesystem.saveImage();
+    const image = await filesystem.exportContainer();
     const kernelUrl = new URL(`/quota-${mode}-kernel.wasm`, baseURL).href;
     const imageUrl = new URL(`/quota-${mode}-image.vfs`, baseURL).href;
     const quotaWorkerPath = resolve(testDirectory, "fixtures/opfs-overlay-write-quota-worker.ts");

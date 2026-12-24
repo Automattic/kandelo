@@ -1,6 +1,6 @@
 import { Session as InspectorSession } from "node:inspector";
 import { processMetadataText, type ProcessMetadataEntry } from "./process-metadata-entry";
-import { verifyStagedRootfsImageAsync, type StagedRootfsImageStorage } from "./vfs/staged-rootfs-image";
+import { hashStagedRootfsImageAsync, type StagedRootfsImageStorage } from "./vfs/staged-rootfs-image";
 import { getHeapStatistics } from "node:v8";
 import { ConnectedNamesFile } from "./networking/connected-names-file";
 import { byteLaunchMemoryGroup, relayMemoryGroupLaunch, type MemoryGroupRootKernel } from './memory-group-root-launch';
@@ -4935,7 +4935,7 @@ async function handleExportRootfsImageToFile(
         getSize: () => fstatSync(fd).size,
       };
       const integrity = msg.portable
-        ? await verifyStagedRootfsImageAsync(storage,
+        ? await hashStagedRootfsImageAsync(storage,
             await rootfsSnapshotGate.runSnapshot(() =>
               retryKernelEntryResult(() => kernelWorker.stageBootableRootfsImage(storage))))
         : kernelWorker.writeRootfsImageTo(storage);

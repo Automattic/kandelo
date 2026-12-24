@@ -29,7 +29,7 @@ fn load(image: &[u8]) -> Result<usize, Errno> {
 fn assert_loaded_tree_matches(image: &[u8]) {
     let volume = SharedJournalStorage(Arc::new(Mutex::new(image.to_vec())));
     let volume = KifsVolume::open(volume, IDENTITY).unwrap();
-    super::super::kifs_import::trial_mount(volume, CAPACITY_BLOCKS, &mut image_host(image))
+    super::super::kifs_import::trial_mount(volume, CAPACITY_BLOCKS, &Default::default(), &mut image_host(image))
         .unwrap();
 }
 
@@ -639,4 +639,219 @@ fn a_saved_computers_volume_is_not_an_image() {
     .unwrap();
     let image = storage.0.lock().clone();
     assert_eq!(load(&image), Err(Errno::EIO));
+}
+
+const SEALED_TOGETHER: [&[u8]; 2] = [b"tools", b"docs"];
+
+/// Archives 11 and 12 are one sealed set; the image declares archive 3 too.
+fn declare_sealed_archives() {
+    let mut identity: Vec<_> = SEALED_TOGETHER
+        .iter()
+        .map(|member| (member.to_vec(), crate::seal::sha256(b"{}")))
+        .collect();
+    let cohort_digest = crate::seal::sha256(
+        &crate::seal::cohort_identity(b"shell", &mut identity).unwrap(),
+    );
+    for (id, member) in [11, 12].into_iter().zip(SEALED_TOGETHER) {
+        declare_archive(id, 4096).unwrap();
+        let payload = crate::seal::encode(&crate::seal::ArchivePayload {
+            descriptor: b"{}".to_vec(),
+            seal: crate::seal::SealState::Sealed(crate::seal::ArchiveSeal {
+                id: b"shell".to_vec(),
+                member: member.to_vec(),
+                expected_count: 2,
+                cohort_digest,
+                descriptor_digest: crate::seal::sha256(b"{}"),
+            }),
+        });
+        set_archive_payload(id, &payload.unwrap()).unwrap();
+        let name = [b"/", member].concat();
+        insert_lazy_file(&name, id, member, 7, 0o644, 0, 0, u64::from(id) + 100, b"", b"", b"")
+            .unwrap();
+    }
+}
+
+fn absolute(uri: &[u8]) -> Result<crate::IoBuffer<u8>, Errno> {
+    crate::IoBuffer::copy_from(&[b"https://here.invalid/", uri].concat())
+}
+
+fn export(
+    resolve: Option<&ExportLazyUrlResolver>,
+    source: impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
+) -> Vec<u8> {
+    let storage = memory();
+    export_volume(storage.clone(), resolve, source).unwrap();
+    let bytes = storage.0.lock().clone();
+    bytes
+}
+
+fn archive_ids() -> Vec<u32> {
+    ROOTFS.with(|state| state.archives.keys().copied().collect())
+}
+
+fn read_all(path: &[u8], image: &[u8]) -> Vec<u8> {
+    let handle = open(path, O_RDONLY, 0, 0, 0).unwrap();
+    let mut content = Vec::new();
+    let mut bytes = [1; 4096];
+    loop {
+        match read(handle, content.len() as i64, &mut bytes, image_host(image)).unwrap() {
+            0 => break,
+            count => content.extend_from_slice(&bytes[..count]),
+        }
+    }
+    release_handle(handle);
+    content
+}
+
+/// Edits a computer makes after it starts, some of them still in memory.
+fn change_live_files(image: &[u8]) {
+    let dense = open(b"/dir/dense", O_RDWR, 0, 0, 0).unwrap();
+    write(dense, 5000, b"later", image_host(image)).unwrap();
+    release_handle(dense);
+    let added = open(b"/added", O_CREAT | O_RDWR, 0o600, 0, 0).unwrap();
+    write(added, 0, b"new", image_host(image)).unwrap();
+    release_handle(added);
+}
+
+#[test]
+fn saving_an_image_again_gives_the_same_bytes() {
+    let _guard = TestGuard::acquire();
+    let older = build_every_kind_of_entry();
+    set_image_capacity(32 * 1024 * 1024).unwrap();
+    set_export_timestamp(Some(1_234)).unwrap();
+    declare_archive(9, 1).unwrap();
+    assert_eq!(export_capacity_bytes(image_host(&older)), Ok(32 * 1024 * 1024));
+    let image = export(None, image_host(&older));
+
+    load(&image).unwrap();
+    assert_eq!(archive_ids(), [3], "no file is in archive 9");
+    assert_eq!(loaded_image_capacity_bytes(), Some(32 * 1024 * 1024));
+    let stat = lstat(b"/dir/dense").unwrap();
+    assert_eq!((stat.st_mtime_sec, stat.st_mtime_nsec), (1, 234_000_000));
+    set_export_timestamp(Some(1_234)).unwrap();
+    assert!(export(None, image_host(&image)) == image);
+}
+
+#[test]
+fn an_image_has_room_for_its_files_when_less_was_asked_for() {
+    let _guard = TestGuard::acquire();
+    let older = build_every_kind_of_entry();
+    write_file_at(b"/large", 0, &[5; 1 << 20], 0o644, true, &mut no_bytes()).unwrap();
+    set_image_capacity(4096).unwrap();
+    let bounds = |bytes, inodes| crate::image_policy::Headroom {
+        minimum_free_bytes: bytes,
+        minimum_free_inodes: inodes,
+    };
+    let check = |bounds| check_export_headroom(&bounds, image_host(&older)).unwrap();
+    let found = check(bounds(64 * 4096, 1));
+    assert!(found.met);
+    assert_eq!(found.free_bytes, 64 * 4096);
+    assert!(!check(bounds(64 * 4096 + 1, 1)).met);
+    assert!(!check(bounds(1, found.free_inodes + 1)).met);
+
+    let image = export(None, image_host(&older));
+    load(&image).unwrap();
+    assert_eq!(read_all(b"/large", &image), [5; 1 << 20]);
+}
+
+#[test]
+fn a_computer_saved_before_v3_exports_what_it_wrote() {
+    let _guard = TestGuard::acquire();
+    let older = sdef_only_image(b"https://example.invalid/big.bin", 777);
+    load(&older).unwrap();
+    enable_resizable_persistence(Box::new(memory()), [4; 32], &mut image_host(&older)).unwrap();
+    mkdir(b"/dir", 0o755, 0, 0).unwrap();
+    write_file_at(b"/dir/dense", 0, &[6; 10_000], 0o644, true, &mut no_bytes()).unwrap();
+    sync_persistence().unwrap();
+    change_live_files(&older);
+    let unwritten = |mount: &PersistentMount| mount.journal.has_pending_writeback();
+    assert!(PERSISTENT_ROOTFS.lock().as_ref().is_some_and(unwritten));
+    for resolve in [None, Some(&absolute as &ExportLazyUrlResolver)] {
+        let exported = export(resolve, image_host(&older));
+        let volume = SharedJournalStorage(Arc::new(Mutex::new(exported)));
+        let volume = KifsVolume::open(volume, IDENTITY).unwrap();
+        let mut disk = crate::kifs_v3::KifsNamespace::open(volume).unwrap();
+        let mut read = |path: &[u8], offset, length| {
+            let (inode, _) = disk.lookup_path(path).unwrap();
+            let mut bytes = vec![0; length];
+            assert_eq!(disk.read_file(inode, offset, &mut bytes).unwrap(), length);
+            bytes
+        };
+        assert_eq!(read(b"/dir/dense", 4998, 9), b"\x06\x06later\x06\x06");
+        assert_eq!(read(b"/added", 0, 3), b"new");
+    }
+}
+
+#[test]
+fn a_live_computer_exports_an_image_that_starts_elsewhere() {
+    let _guard = TestGuard::acquire();
+    for saved in [None, Some(false), Some(true)] {
+        reset();
+        let older = build_every_kind_of_entry();
+        declare_sealed_archives();
+        unlink(b"/docs").unwrap();
+        declare_archive(9, 1).unwrap();
+        let exported = if let Some(journaled) = saved {
+            let identity = [21; 32];
+            let disk = memory();
+            stage_kifs_v3(disk.clone(), 1 << 18, identity, image_host(&older)).unwrap();
+            reset();
+            if journaled {
+                let redo = memory();
+                initialize_saved_kifs_journal(disk.clone(), redo.clone(), identity).unwrap();
+                mount_kifs_v3_journaled(Box::new(disk), Box::new(redo), identity, false).unwrap();
+            } else {
+                mount_kifs_v3(Box::new(disk), identity).unwrap();
+            }
+            change_live_files(&older);
+            let gone = open(b"/gone", O_CREAT | O_RDWR, 0o600, 0, 0).unwrap();
+            write(gone, 0, &[8; 9000], no_bytes()).unwrap();
+            unlink(b"/gone").unwrap();
+            write(gone, 9000, b"tail", no_bytes()).unwrap();
+            write(gone, 20_000, b"more", no_bytes()).unwrap();
+            let image = export(Some(&absolute), no_bytes());
+            assert_eq!(fstat(gone).unwrap().st_size, 20_004);
+            ROOTFS.with(|state| {
+                let disk = &mut state.kifs.as_mut().unwrap().namespace;
+                assert!(disk.archive_payload(9).is_ok(), "the disk keeps what it had");
+            });
+            release_handle(gone);
+            image
+        } else {
+            change_live_files(&older);
+            export(Some(&absolute), image_host(&older))
+        };
+
+        load(&exported).unwrap();
+        let mut dense: Vec<u8> = (0..10_000u32).map(|byte| byte as u8).collect();
+        dense[5000..5005].copy_from_slice(b"later");
+        assert_eq!(read_all(b"/dir/dense", &exported), dense);
+        assert_eq!(read_all(b"/dir/sub/alias", &exported), dense);
+        assert_eq!(read_all(b"/added", &exported), b"new");
+        assert_eq!(lstat(b"/docs").unwrap_err(), Errno::ENOENT);
+        assert_eq!(lstat(b"/long-link").unwrap().st_size, 1300);
+        assert_eq!(archive_ids(), [3, 11, 12]);
+        ROOTFS.with(|state| {
+            let uri = |id| state.archives[&id].uri.to_vec();
+            assert_eq!(uri(3), [b"https://here.invalid/", ARCHIVE_URI].concat());
+            assert!(state.image_metadata.as_ref().unwrap().ends_with(br#""Kandelo live export"}"#));
+        });
+        let asked = core::cell::RefCell::new(Vec::new());
+        let handle = open(b"/big.bin", O_RDONLY, 0, 0, 0).unwrap();
+        let _ = read(handle, 0, &mut [0; 8], |request: ByteReq, _: &mut [u8]| {
+            if let ByteReq::Deferred { uri, .. } = request {
+                asked.borrow_mut().push(uri);
+            }
+            Err(Errno::ENOSYS)
+        });
+        release_handle(handle);
+        let expected = b"https://here.invalid/https://example.invalid/big.bin";
+        assert_eq!(asked.borrow()[0], expected);
+        let usage = KifsVolume::open(
+            SharedJournalStorage(Arc::new(Mutex::new(exported.clone()))), IDENTITY,
+        ).unwrap().usage();
+        let free = usage.capacity_blocks - usage.allocated_blocks();
+        // The space of a deleted file is counted before the copy leaves it out.
+        assert!(free.abs_diff(PORTABLE_IMAGE_HEADROOM_BLOCKS) < 8, "{free} free blocks");
+    }
 }
