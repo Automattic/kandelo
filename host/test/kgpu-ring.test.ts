@@ -129,4 +129,29 @@ describe("ByteRing", () => {
     expect(producer.blocked(16)).toBe(false);
     expect(consumer.wakeProducer()).toBe(false);
   });
+
+  it("rings nobody when nothing was pushed, so two idle ends fall silent", () => {
+    // The kernel worker and the GPU worker each consume one ring and produce
+    // into the other, and each asks `wakeConsumer` after every pass, whether
+    // or not that pass pushed. If an empty ring's consumer counted as one to
+    // wake, each doorbell would make the other end send one back, forever.
+    const submissions = ByteRing.create(), completions = ByteRing.create();
+    const out = new Uint8Array(64);
+    const pass = (consumed: ByteRing, produced: ByteRing, answer: boolean): boolean => {
+      do {
+        while (consumed.pop(out) > 0) if (answer) expect(produced.push(record(8, 1))).toBe(true);
+      } while (!consumed.idle());
+      return produced.wakeConsumer();
+    };
+    expect(submissions.push(record(8, 0))).toBe(true);
+    // One request and its one answer: the kernel's pass wakes the GPU
+    // worker, whose pass wakes the kernel, whose next pass wakes nobody.
+    expect(pass(completions, submissions, false)).toBe(true);
+    expect(pass(submissions, completions, true)).toBe(true);
+    expect(pass(completions, submissions, false)).toBe(false);
+    expect(pass(submissions, completions, true)).toBe(false);
+    // Neither end lost its idle mark: the next push still wakes it.
+    expect(submissions.push(record(8, 2))).toBe(true);
+    expect(submissions.wakeConsumer()).toBe(true);
+  });
 });

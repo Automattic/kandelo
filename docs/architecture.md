@@ -7780,6 +7780,8 @@ the bytes through a 64 KiB shared byte ring
 (`host/src/device-worker/ring.ts`). It feeds 32-byte completion records back
 through a second ring to `kernel_kgpu_complete`. Payload-free
 `MessagePort` messages are the doorbells in both directions.
+An end rings only when records are waiting for a consumer that has gone
+idle, so an idle GPU costs no messages.
 
 Neither worker blocks on the other, and the GPU worker never calls
 `Atomics.wait`. A full ring leaves the bytes in the kernel outbox. A submit

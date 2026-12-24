@@ -297,7 +297,9 @@ describe("KgpuHost lifecycle", () => {
     expect(calls).not.toContain("renderer true");
     workers[1]!.simulateMessage({ type: "kandelo.kgpu.worker-ready.v1" });
     await settle();
-    expect(calls.at(-1)).toBe("renderer true");
+    // Then it takes the records queued while no worker was up: the kernel
+    // announced those once, to a host that had nothing to run them.
+    expect(calls.slice(-2)).toEqual(["renderer true", "drain"]);
     expect(host.status()).toMatchObject({ state: "running", workersStarted: 2, resets: 1 });
     expect(diagnostics.some(d => /stays down/.test(d))).toBe(false);
   });

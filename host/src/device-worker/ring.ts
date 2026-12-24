@@ -128,9 +128,13 @@ export class ByteRing {
     return false;
   }
 
-  /** Producer, after pushing: whether the consumer was idle, so this side
-   * must ring its doorbell. Takes the mark, so one doorbell answers it. */
+  /** Producer: whether the consumer is idle with records waiting, so this
+   * side must ring its doorbell. Takes the mark, so one doorbell answers it.
+   * With the ring empty the consumer keeps its mark: it has nothing to do,
+   * and only this side can change that. Two workers that each consume one
+   * ring and produce into the other would otherwise wake each other forever. */
   wakeConsumer(): boolean {
+    if (this.isEmpty()) return false;
     return Atomics.exchange(this.#words, CONSUMER_IDLE, 0) === 1;
   }
 
