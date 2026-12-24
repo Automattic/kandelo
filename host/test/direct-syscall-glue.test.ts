@@ -560,7 +560,7 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
     }, 150_000);
   }
 
-  // poll, ppoll and epoll_wait on pipes, eventfds, Unix sockets and TCP
+  // poll, ppoll, epoll_wait and select on pipes, eventfds, Unix sockets and TCP
   // within the machine, in the
   // same three arrangements, with timeouts, signals, cancellation, stopped
   // processes, descriptors closed by another thread, and sets that hold a
@@ -585,8 +585,8 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
         return;
       }
       const sides = mode === "mixed" ? 1 : 2;
-      for (const nr of [ABI_SYSCALLS.Poll, ABI_SYSCALLS.Ppoll, ABI_SYSCALLS.EpollPwait]) {
-        // A third of 900 lockstep waits on each side.
+      for (const nr of [ABI_SYSCALLS.Poll, ABI_SYSCALLS.Ppoll, ABI_SYSCALLS.EpollPwait, ABI_SYSCALLS.Pselect6]) {
+        // A quarter of 1200 lockstep waits on each side.
         expect(counted(counts, nr).direct, `syscall ${nr}: ${context}`).toBeGreaterThanOrEqual(300 * sides);
         if (mode === "mixed") expect(counted(counts, nr).fallback, `syscall ${nr}: ${context}`).toBeGreaterThanOrEqual(300);
       }
@@ -597,6 +597,9 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
         expectFallbacks(counts, ABI_SYSCALLS.Poll, 3, context);
         expectFallbacks(counts, ABI_SYSCALLS.Ppoll, 1, context);
         expectFallbacks(counts, ABI_SYSCALLS.EpollPwait, 4, context);
+        // One on the set with a UDP socket, one stopped, one with an invalid
+        // count, and one with sets larger than the thread's scratch.
+        expectFallbacks(counts, ABI_SYSCALLS.Pselect6, 4, context);
       }
     }, 150_000);
   }

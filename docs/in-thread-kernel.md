@@ -105,7 +105,7 @@ with and always use the channel.
 | `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg` | the descriptor is a stream socket connected within the machine (`AF_UNIX`, or TCP to a listener here), the call has no address, and it neither passes descriptors nor could receive one ([Passing descriptors](#passing-descriptors)). Datagram sockets use the channel: a datagram's arrival pushes no wake record that names its reader. So does TCP with a peer outside the machine, whose bytes the kernel Worker's host side moves |
 | `pread`, `pwrite` | the descriptor is such a tmpfs file; `pread` also for a rootfs file |
 | `fstat`, `lseek` | the descriptor is such a tmpfs file, or a rootfs file without a legacy persistent overlay |
-| `poll`, `ppoll`, `epoll_pwait` (musl's `epoll_wait` too) | the call has no signal mask and every descriptor it watches is kernel state ([Waiting for readiness](#waiting-for-readiness)). If one needs the host, the whole call uses the channel. `select`, `pselect`, `epoll_ctl` and `epoll_create` always use it |
+| `poll`, `ppoll`, `select`, `pselect`, `epoll_pwait` (musl's `epoll_wait` too) | the call has no signal mask and every descriptor it watches is kernel state ([Waiting for readiness](#waiting-for-readiness)). If one needs the host, the whole call uses the channel. `epoll_ctl` and `epoll_create` always use it |
 | `close` | the descriptor is such a tmpfs file, a kernel pipe, an eventfd, a stream socket connected within the machine with no passed descriptors queued in either direction, or a rootfs file without a legacy persistent overlay. The last close of an unlinked file on a KIFS root frees its blocks, so it uses the channel |
 | `futex` | `FUTEX_WAIT`, `FUTEX_WAKE`, `FUTEX_REQUEUE`, `FUTEX_CMP_REQUEUE`, `FUTEX_WAIT_BITSET` or `FUTEX_WAKE_BITSET`; wake-op, and a requeue whose second address the channel's host would reject, use the channel |
 | `fcntl` (`F_GETLK`, `F_SETLK`, `F_SETLKW` and their `F_OFD_` forms), `flock` | the descriptor is a regular file or directory of any backing whose lock identity open recorded, or a memfd. The lock table is kernel state, so only two cases use the channel: a `SEEK_END` range where `fstat` would (the size is in host storage), and a blocking request that conflicts on a descriptor whose `close` would (below). Other `fcntl` commands, and locks on devices, procfs and synthetic files, use the channel |
@@ -374,13 +374,17 @@ is what prevents lost wakeups.
 
 ### Waiting for readiness
 
-`poll`, `ppoll` and `epoll_wait` run here when a change to any descriptor
+`poll`, `ppoll`, `select`, `pselect` and `epoll_wait` run here when a change to any descriptor
 they watch is a kernel event that wakes its sleepers:
 
 - `poll` accepts kernel pipes, eventfds, connected and listening stream
   sockets (below), tmpfs and rootfs files (always ready), negative numbers
-  and unused numbers. An array larger than the thread's scratch (about 1000 entries)
-  uses the channel.
+  and unused numbers. An array larger than the thread's scratch (about 1000
+  entries) uses the channel.
+- `select` and `pselect` accept the same descriptors. The kernel replaces the
+  sets it is given even when nothing is ready, so the thread keeps the
+  originals in its scratch and gives each look a fresh copy. Sets for more
+  than about 10,000 descriptors use the channel.
 - An epoll instance qualifies while everything registered in it is a kernel
   pipe, an eventfd or such a stream socket. Each registration records that
   when it is made, and the instance counts the ones that do not qualify, so
@@ -397,12 +401,12 @@ they watch is a kernel event that wakes its sleepers:
 
 The first look runs under the kernel lock. If it finds nothing, the thread
 registers its one wake word on every source before it releases the lock: the
-pipes, eventfds and accept tokens a `poll` watches, or the epoll instance,
+pipes, eventfds and accept tokens a `poll` or `select` watches, or the epoll instance,
 which every registered description already notifies and which records that it
 has a waiter. A change made after the look therefore finds the word armed.
-Each wake looks again at everything. A `poll` also wakes when its process
-closes a descriptor, because it names descriptors by number and reports
-`POLLNVAL` for a closed one, as on the channel. An `epoll_wait` holds its
+Each wake looks again at everything. A `poll` or `select` also wakes when its
+process closes a descriptor, because it names descriptors by number and
+reports a closed one (`POLLNVAL`, or failure with `EBADF`), as on the channel. An `epoll_wait` holds its
 instance instead, so closing the epoll descriptor does not end it.
 
 A wait with a timeout is timed by the thread itself, which bounds its
@@ -930,7 +934,7 @@ twice. That cannot happen to `nanosleep`, which stays in the process Worker.
   passed descriptors and a TCP reset.
   `direct-syscall-eventfd.c` does the same for eventfd, with a writer waiting
   on a full counter and several threads on one semaphore, and
-  `direct-syscall-poll.c` for `poll`, `ppoll` and `epoll_wait`, with
+  `direct-syscall-poll.c` for `poll`, `ppoll`, `epoll_wait` and `select`, with
   timeouts, a process stopped in a timed wait, one-shot and edge-triggered
   registrations, and sets that need the host.
   `direct-syscall-outside.c` is a server whose peer is outside the machine:
@@ -972,8 +976,8 @@ the features. The `vitest` suite runs the glue test on the shipped kernel.
 ## Limits
 
 - wasm64 processes always use the channel.
-- `select` and `pselect`, and waits with a signal mask (`ppoll`,
-  `epoll_pwait`), use the channel.
+- Waits with a signal mask (`ppoll`, `pselect`, `epoll_pwait`) use the
+  channel.
 - A grouped process's calls that would sleep take the channel (above).
 - While any process has a shared mapping of a file, every process's calls take
   the channel.

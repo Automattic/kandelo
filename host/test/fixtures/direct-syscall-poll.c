@@ -1,5 +1,5 @@
 /*
- * poll, ppoll and epoll_wait through the in-thread kernel
+ * poll, ppoll, epoll_wait and select through the in-thread kernel
  * (docs/in-thread-kernel.md). argv[1] is "direct" (default) or "mixed", in
  * which the child of each exchange attaches a System V segment and so makes
  * every later call on the channel while its parent stays in its
@@ -27,6 +27,7 @@
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/ipc.h>
+#include <sys/select.h>
 #include <sys/shm.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -42,7 +43,7 @@
         }                                                                   \
     } while (0)
 
-enum { ROUNDS = 900 };
+enum { ROUNDS = 1200 };
 
 static int mixed;
 
@@ -101,7 +102,19 @@ static void tell(const struct side *me, int which)
 static int wait_for_one(const struct side *me, int ep, int how)
 {
     int ready = -1;
-    if (how % 3 == 2) {
+    if (how % 4 == 3) {
+        fd_set reads, writes;
+        int highest = 0;
+        FD_ZERO(&reads);
+        for (int i = 0; i < 3; i++) {
+            FD_SET(me->in[i], &reads);
+            if (me->in[i] > highest) highest = me->in[i];
+        }
+        FD_ZERO(&writes); /* an empty set comes back empty */
+        CHECK(select(highest + 1, &reads, &writes, NULL, NULL) == 1);
+        for (int i = 0; i < 3; i++) if (FD_ISSET(me->in[i], &reads)) ready = i;
+        for (int fd = 0; fd <= highest; fd++) CHECK(!FD_ISSET(fd, &writes));
+    } else if (how % 4 == 2) {
         struct epoll_event events[4];
         CHECK(epoll_wait(ep, events, 4, -1) == 1 && events[0].events == EPOLLIN);
         for (int i = 0; i < 3; i++) if (events[0].data.fd == me->in[i]) ready = i;
@@ -110,7 +123,7 @@ static int wait_for_one(const struct side *me, int ep, int how)
         struct pollfd fds[4] = {
             { me->in[0], POLLIN, 0 }, { -1, POLLIN, 0x7f }, { me->in[1], POLLIN, 0 }, { me->in[2], POLLIN, 0 },
         };
-        CHECK((how % 3 ? ppoll(fds, 4, NULL, NULL) : poll(fds, 4, -1)) == 1);
+        CHECK((how % 4 ? ppoll(fds, 4, NULL, NULL) : poll(fds, 4, -1)) == 1);
         CHECK(fds[1].revents == 0 && fds[1].fd == -1 && fds[1].events == POLLIN);
         for (int i = 0; i < 4; i++) if (fds[i].revents) {
             CHECK(fds[i].revents == POLLIN);
@@ -150,7 +163,7 @@ static void lockstep(void)
 
 /* ---- One thread asleep in a wait, and what ends it. ---- */
 
-enum how { POLL, PPOLL, EPOLL, HOWS };
+enum how { POLL, PPOLL, EPOLL, SELECT, HOWS };
 
 struct sleeper {
     pthread_t thread;
@@ -167,16 +180,28 @@ static void *sleep_in_wait(void *arg)
     struct pollfd entry = { s->fd, s->events, 0 };
     struct epoll_event event = { 0 };
     struct timespec limit = { s->timeout / 1000, s->timeout % 1000 * 1000000L };
+    fd_set reads, writes, excepts;
+    FD_ZERO(&reads);
+    FD_ZERO(&writes);
+    FD_ZERO(&excepts);
+    if (s->events & POLLIN) FD_SET(s->fd, &reads);
+    if (s->events & POLLOUT) FD_SET(s->fd, &writes);
+    FD_SET(s->fd, &excepts);
     CHECK(write(s->ready[1], "r", 1) == 1);
     double start = now_ms();
     switch (s->how) {
     case POLL: s->n = poll(&entry, 1, s->timeout); break;
     case PPOLL: s->n = ppoll(&entry, 1, s->timeout < 0 ? NULL : &limit, NULL); break;
+    case SELECT: s->n = pselect(s->fd + 1, &reads, &writes, &excepts, s->timeout < 0 ? NULL : &limit, NULL); break;
     default: s->n = epoll_wait(s->fd, &event, 1, s->timeout); break; /* fd is the epoll */
     }
     s->error = errno;
     s->took = now_ms() - start;
     s->revents = s->how == EPOLL ? (int)event.events : entry.revents;
+    if (s->how == SELECT && s->n >= 0) {
+        s->revents = (FD_ISSET(s->fd, &reads) ? POLLIN : 0) | (FD_ISSET(s->fd, &writes) ? POLLOUT : 0)
+            | (FD_ISSET(s->fd, &excepts) ? POLLPRI : 0);
+    }
     return NULL;
 }
 
@@ -225,7 +250,7 @@ static void signals_and_cancel(void)
         end_sleep(&s, NULL);
         CHECK(s.n == -1 && s.error == EINTR && handled == 1);
 
-        /* With SA_RESTART ppoll goes on waiting; poll and epoll_wait still
+        /* With SA_RESTART ppoll goes on waiting; the others still
          * return (crates/runtime-core/src/syscall_restart.rs). */
         catch(SA_RESTART);
         begin_sleep(&s, how, fd, POLLIN, -1);
@@ -434,6 +459,56 @@ static void what_wakes(void)
     end_sleep(&s, NULL);
     CHECK(s.n == 1 && s.revents == POLLNVAL);
     CHECK(close(fds[1]) == 0);
+
+    /* So does select, which fails. */
+    CHECK(pipe(fds) == 0);
+    begin_sleep(&s, SELECT, fds[0], POLLIN, -1);
+    CHECK(close(fds[0]) == 0);
+    end_sleep(&s, NULL);
+    CHECK(s.n == -1 && s.error == EBADF);
+    CHECK(close(fds[1]) == 0);
+}
+
+/* What only select does: it changes the caller's sets, and counts bits. */
+static void sets(void)
+{
+    int fds[2];
+    fd_set reads, writes, kept;
+    struct timeval none = { 0, 0 };
+    CHECK(pipe(fds) == 0);
+    FD_ZERO(&kept);
+    FD_SET(fds[0], &kept);
+    FD_SET(fds[1], &kept);
+    /* Nothing to read: the read set comes back empty. */
+    reads = writes = kept;
+    CHECK(select(fds[1] + 1, &reads, NULL, NULL, &none) == 0);
+    CHECK(!FD_ISSET(fds[0], &reads) && !FD_ISSET(fds[1], &reads));
+    /* Both ends count, each in its own set. */
+    CHECK(write(fds[1], "x", 1) == 1);
+    reads = kept;
+    CHECK(select(fds[1] + 1, &reads, &writes, NULL, &none) == 2);
+    CHECK(FD_ISSET(fds[0], &reads) && FD_ISSET(fds[1], &writes) && !FD_ISSET(fds[0], &writes));
+    /* Descriptors at or past the count are not looked at, nor changed. */
+    reads = kept;
+    FD_SET(700, &reads);
+    CHECK(select(fds[0] + 1, &reads, NULL, NULL, &none) == 1);
+    CHECK(FD_ISSET(fds[0], &reads) && FD_ISSET(700, &reads));
+    /* A closed descriptor is an error, which leaves the sets alone. */
+    reads = kept;
+    FD_SET(700, &reads);
+    CHECK(select(701, &reads, NULL, NULL, &none) == -1 && errno == EBADF);
+    CHECK(FD_ISSET(fds[0], &reads) && FD_ISSET(fds[1], &reads) && FD_ISSET(700, &reads));
+    /* No descriptors at all: a sleep. */
+    struct timeval limit = { 0, 60000 };
+    double start = now_ms();
+    CHECK(select(0, NULL, NULL, NULL, &limit) == 0 && now_ms() - start >= 59);
+    CHECK(select(-1, NULL, NULL, NULL, &none) == -1 && errno == EINVAL);
+    /* A set larger than fd_set, as programs with many descriptors build. */
+    static unsigned long wide[40000 / 32];
+    wide[fds[0] / 32] = 1ul << fds[0] % 32;
+    CHECK(select(9000, (fd_set *)wide, NULL, NULL, &none) == 1 && wide[fds[0] / 32] == 1ul << fds[0] % 32);
+    CHECK(select(40000, (fd_set *)wide, NULL, NULL, &none) == 1 && wide[fds[0] / 32] == 1ul << fds[0] % 32);
+    CHECK(close(fds[0]) == 0 && close(fds[1]) == 0);
 }
 
 /* One descriptor that needs the host sends the whole call to the channel. */
@@ -455,6 +530,11 @@ static void with_the_host(void)
     CHECK(client >= 0 && sendto(client, "d", 1, 0, (struct sockaddr *)&any, sizeof any) == 1);
     CHECK(poll(set, 2, -1) == 1 && set[0].revents == 0 && set[1].revents == POLLIN);
     CHECK(epoll_wait(ep, &event, 1, -1) == 1 && event.data.fd == network);
+    fd_set reads;
+    FD_ZERO(&reads);
+    FD_SET(fds[0], &reads);
+    FD_SET(network, &reads);
+    CHECK(select((network > fds[0] ? network : fds[0]) + 1, &reads, NULL, NULL, NULL) == 1 && FD_ISSET(network, &reads));
     CHECK(close(client) == 0 && close(network) == 0);
     CHECK(close(ep) == 0 && close(fds[0]) == 0 && close(fds[1]) == 0);
 }
@@ -467,6 +547,7 @@ int main(int argc, char **argv)
     killed_while_asleep();
     timeouts();
     what_wakes();
+    sets();
     with_the_host();
     printf("ok\n");
     return 0;

@@ -62,13 +62,15 @@ static int submit(int32_t nr, const int64_t args[6])
 
 int main(void)
 {
-    /* poll, ppoll and epoll_pwait: an array the kernel does not have. */
-    static const int32_t calls[] = { 60, 251, 241 };
+    /* poll, ppoll, epoll_pwait, select and pselect6: arrays and sets the
+     * kernel does not have. */
+    static const int32_t calls[] = { 60, 251, 241, 103, 252 };
     for (unsigned i = 0; i < sizeof calls / sizeof *calls; i++) {
         pid_t pid = fork();
         int status;
         if (pid == 0) {
-            const int64_t wild[6] = { 0xfffffff0, 0x10000000, 0, 0, 0, 0 };
+            int select = calls[i] == 103 || calls[i] == 252;
+            const int64_t wild[6] = { select ? 64 : 0xfffffff0, select ? 0xfffffff0 : 0x10000000, 0, 0, 0, 0 };
             _exit(submit(calls[i], wild) == EINVAL ? 0 : 1);
         }
         if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {

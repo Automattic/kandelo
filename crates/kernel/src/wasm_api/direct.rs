@@ -770,6 +770,8 @@ const SYS_RECVMSG: u32 = Syscall::Recvmsg as u32;
 const SYS_POLL: u32 = Syscall::Poll as u32;
 const SYS_PPOLL: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_PPOLL;
 const SYS_EPOLL_PWAIT: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_EPOLL_PWAIT;
+const SYS_SELECT: u32 = Syscall::Select as u32;
+const SYS_PSELECT6: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_PSELECT6;
 
 const CLOCK_REALTIME: i64 = wasm_posix_shared::clock::CLOCK_REALTIME as i64;
 const CLOCK_MONOTONIC: i64 = wasm_posix_shared::clock::CLOCK_MONOTONIC as i64;
@@ -1051,13 +1053,22 @@ fn transfer_wait(proc: &Process, nr: u32, args: &[i64; 6], retry_token: i64) -> 
 
 /// Whether `nr` waits for descriptors to become ready.
 fn awaits_readiness(nr: u32) -> bool {
-    matches!(nr, SYS_POLL | SYS_PPOLL | SYS_EPOLL_PWAIT)
+    matches!(nr, SYS_POLL | SYS_PPOLL | SYS_EPOLL_PWAIT) || selects(nr)
+}
+
+fn selects(nr: u32) -> bool {
+    matches!(nr, SYS_SELECT | SYS_PSELECT6)
 }
 
 /// The argument of a readiness wait that holds its timeout in milliseconds
-/// (for `ppoll`, once [`stage_poll`] has read its `timespec`).
+/// (for `ppoll` and the `select` calls, once staging has read their
+/// structure).
 fn timeout_arg(nr: u32) -> usize {
-    if nr == SYS_EPOLL_PWAIT { 3 } else { 2 }
+    match nr {
+        SYS_EPOLL_PWAIT => 3,
+        SYS_SELECT | SYS_PSELECT6 => 4,
+        _ => 2,
+    }
 }
 
 /// The `struct pollfd` array [`stage_poll`] copied into this thread's
@@ -1070,6 +1081,44 @@ fn staged_pollfds(args: &[i64; 6]) -> &'static [wasm_posix_shared::WasmPollFd] {
     unsafe {
         core::slice::from_raw_parts(args[0] as usize as *const wasm_posix_shared::WasmPollFd, args[1] as usize)
     }
+}
+
+/// The bytes from a staged `fd_set` ([`stage_select`]) to the program's own
+/// copy of it. The kernel replaces the sets it is given even when it finds
+/// nothing ready, so each attempt starts from the originals.
+fn original_sets_offset(args: &[i64; 6]) -> usize {
+    // `stage_select` accepted the count.
+    3 * wasm_posix_shared::select::slot_bytes(args[0]).unwrap_or(0)
+}
+
+/// Give the next attempt of a `select` the sets the program passed.
+fn restore_sets(args: &[i64; 6]) {
+    let offset = original_sets_offset(args);
+    for &set in args[1..4].iter().filter(|&&set| set != 0) {
+        // SAFETY: `stage_select` laid out both copies in this thread's
+        // scratch, `offset` apart, and each is `offset / 3` bytes long.
+        unsafe { core::ptr::copy_nonoverlapping((set as usize + offset) as *const u8, set as usize as *mut u8, offset / 3) };
+    }
+}
+
+/// Whether `accept` holds for every descriptor number a staged `poll` or
+/// `select` watches.
+fn every_watched(nr: u32, args: &[i64; 6], mut accept: impl FnMut(i32) -> bool) -> bool {
+    if !selects(nr) {
+        return staged_pollfds(args).iter().all(|entry| entry.fd < 0 || accept(entry.fd));
+    }
+    let (count, offset) = (args[0] as usize, original_sets_offset(args));
+    (0..count.div_ceil(8)).all(|byte| {
+        let mut bits = args[1..4]
+            .iter()
+            .filter(|&&set| set != 0)
+            // SAFETY: as in `restore_sets`; `count` bits fit one set.
+            .fold(0, |bits, &set| bits | unsafe { *((set as usize + offset + byte) as *const u8) });
+        if count - byte * 8 < 8 {
+            bits &= (1 << (count % 8)) - 1;
+        }
+        (0..8).all(|bit| bits & 1 << bit == 0 || accept((byte * 8 + bit) as i32))
+    })
 }
 
 /// The epoll instance an `epoll_wait` acts on: the one the task's wait in
@@ -1100,9 +1149,7 @@ fn readiness_eligible(proc: &Process, tid: u32, nr: u32, args: &[i64; 6]) -> Opt
         })
         .then_some(true);
     }
-    staged_pollfds(args)
-        .iter()
-        .all(|entry| entry.fd < 0 || fd_ofd(proc, entry.fd).is_none_or(|ofd| ofd_kind(proc, ofd) != FdKind::Other))
+    every_watched(nr, args, |fd| fd_ofd(proc, fd).is_none_or(|ofd| ofd_kind(proc, ofd) != FdKind::Other))
         .then_some(false)
 }
 
@@ -1120,8 +1167,8 @@ fn register_readiness(t: &DirectThread, proc: &Process, nr: u32, args: &[i64; 6]
         return;
     }
     register(WaitChannel::Descriptors(pid));
-    for entry in staged_pollfds(args).iter().filter(|entry| entry.fd >= 0) {
-        match fd_kind(proc, entry.fd) {
+    every_watched(nr, args, |fd| {
+        match fd_kind(proc, fd) {
             FdKind::Pipe(idx) => register(WaitChannel::Pipe(idx)),
             FdKind::Stream(StreamPipes { recv, send, .. }) => {
                 recv.into_iter().chain(send).for_each(|idx| register(WaitChannel::Pipe(idx)));
@@ -1131,7 +1178,8 @@ fn register_readiness(t: &DirectThread, proc: &Process, nr: u32, args: &[i64; 6]
             // Always ready, or never for the events asked for.
             FdKind::KernelFile | FdKind::RootfsFile | FdKind::Other => {}
         }
-    }
+        true
+    });
 }
 
 /// Whether the last close of a descriptor of `kind` needs no host import,
@@ -1467,19 +1515,36 @@ fn stage_path(t: &DirectThread, args: &mut [i64; 6], index: usize) -> bool {
     found
 }
 
-/// The program's `struct pollfd` array, staged in scratch.
-struct PollArray {
-    addr: u64,
-    len: usize,
+/// What a staged readiness wait writes back to the program when it succeeds:
+/// guest address, offset in the scratch data area, and length.
+type StagedOutputs = [(u64, usize, usize); 3];
+
+/// Read a `struct timespec` as the milliseconds the kernel's handlers take,
+/// as the channel's host does. `None` for one whose error the channel
+/// reports, or too long for them.
+fn read_timeout(pid: u32, addr: i64) -> Option<i64> {
+    let mut spec = [0i64; 2];
+    if !read_proc(pid, addr as u32 as u64, spec.as_mut_ptr() as usize, 16) {
+        return None;
+    }
+    timeout_ms(spec[0], spec[1], 1_000_000_000)
+}
+
+/// `sec` seconds and `part` of `whole` as milliseconds.
+fn timeout_ms(sec: i64, part: i64, whole: i64) -> Option<i64> {
+    if sec < 0 || !(0..whole).contains(&part) {
+        return None;
+    }
+    let ms = sec.checked_mul(1000)?.checked_add(part / (whole / 1000))?;
+    i32::try_from(ms).is_ok().then_some(ms)
 }
 
 /// Copy a `poll` or `ppoll` request into scratch: the descriptor array, and
-/// `ppoll`'s timeout as the milliseconds the kernel's handler takes, as the
-/// channel's host does. The array is read once, when the call starts, and
+/// `ppoll`'s timeout. The array is read once, when the call starts, and
 /// kept there while the call sleeps. `None` leaves the call to the channel:
 /// an array larger than the scratch, a signal mask, or an argument whose
 /// error the channel reports.
-fn stage_poll(t: &DirectThread, nr: u32, args: &mut [i64; 6]) -> Option<PollArray> {
+fn stage_poll(t: &DirectThread, nr: u32, args: &mut [i64; 6]) -> Option<StagedOutputs> {
     let data = t.scratch + channel::DATA_OFFSET;
     let count = args[1] as u32 as usize;
     let len = count.checked_mul(core::mem::size_of::<wasm_posix_shared::WasmPollFd>())?;
@@ -1491,48 +1556,93 @@ fn stage_poll(t: &DirectThread, nr: u32, args: &mut [i64; 6]) -> Option<PollArra
         if args[3] != 0 {
             return None;
         }
-        let mut timeout = -1i64;
-        if args[2] != 0 {
-            let mut spec = [0i64; 2];
-            if !read_proc(t.pid.get(), args[2] as u32 as u64, spec.as_mut_ptr() as usize, 16) {
-                return None;
-            }
-            let [sec, nsec] = spec;
-            if sec < 0 || !(0..1_000_000_000).contains(&nsec) {
-                return None;
-            }
-            timeout = sec.checked_mul(1000)?.checked_add(nsec / 1_000_000)?;
-            i32::try_from(timeout).ok()?;
-        }
-        args[2] = timeout;
+        args[2] = if args[2] == 0 { -1 } else { read_timeout(t.pid.get(), args[2])? };
         args[3..].fill(0);
     }
     args[0] = data as i64;
-    Some(PollArray { addr, len })
+    Some([(addr, 0, len), (0, 0, 0), (0, 0, 0)])
+}
+
+/// Copy a `select` or `pselect6` request into scratch: its sets at the
+/// offsets the kernel's handler requires, the originals after them
+/// ([`original_sets_offset`]), and the timeout. `None` as for
+/// [`stage_poll`].
+fn stage_select(t: &DirectThread, nr: u32, args: &mut [i64; 6]) -> Option<StagedOutputs> {
+    let (pid, data) = (t.pid.get(), t.scratch + channel::DATA_OFFSET);
+    args[0] = i64::from(args[0] as i32);
+    let slot = wasm_posix_shared::select::slot_bytes(args[0]).ok()?;
+    if 6 * slot > DIRECT_SCRATCH_BYTES - channel::DATA_OFFSET {
+        return None;
+    }
+    // A program's `fd_set` is an array of its words; only wasm32 programs
+    // run calls here.
+    let len = (args[0] as usize).div_ceil(32) * 4;
+    // SAFETY: within this thread's scratch, as just checked.
+    unsafe { core::ptr::write_bytes(data as *mut u8, 0, 6 * slot) };
+    let mut outputs = [(0, 0, 0); 3];
+    for index in 0..3 {
+        let addr = args[index + 1] as u32 as u64;
+        args[index + 1] = 0;
+        if addr == 0 || len == 0 {
+            continue;
+        }
+        if !read_proc(pid, addr, data + (3 + index) * slot, len) {
+            return None;
+        }
+        args[index + 1] = (data + index * slot) as i64;
+        outputs[index] = (addr, index * slot, len);
+    }
+    args[4] = if args[4] == 0 {
+        -1
+    } else if nr == SYS_PSELECT6 {
+        read_timeout(pid, args[4])?
+    } else {
+        // `struct timeval` with the program's 32-bit `long`s.
+        let mut time = [0i32; 2];
+        if !read_proc(pid, args[4] as u32 as u64, time.as_mut_ptr() as usize, 8) {
+            return None;
+        }
+        timeout_ms(i64::from(time[0]), i64::from(time[1]), 1_000_000)?
+    };
+    if nr == SYS_PSELECT6 && args[5] != 0 {
+        // The mask's address and size.
+        let mut mask = [0u32; 2];
+        if !read_proc(pid, args[5] as u32 as u64, mask.as_mut_ptr() as usize, 8) || mask[0] != 0 {
+            return None;
+        }
+    }
+    args[5] = 0;
+    Some(outputs)
 }
 
 /// Give the program's request the time its readiness wait has left, before
 /// the channel takes it over: the channel times the request as a new one.
 /// The request is in the program's own channel, which libc filled for this
-/// call and does not read back. `ppoll` takes a pointer, so its `timespec`
-/// goes in the channel's data area, which a request like this leaves unused.
+/// call and does not read back. `ppoll` and the `select` calls take a
+/// pointer, so its structure goes in the channel's data area, which a
+/// request like this leaves unused.
 fn hand_over_timeout(t: &DirectThread, chan: u64, nr: u32, left_ms: i64) {
     let pid = t.pid.get();
     let arg = chan + (channel::ARGS_OFFSET + timeout_arg(nr) * channel::ARG_SIZE) as u64;
     let mut value = left_ms;
-    if nr == SYS_PPOLL {
+    let data = chan + channel::DATA_OFFSET as u64;
+    if matches!(nr, SYS_PPOLL | SYS_PSELECT6) {
         let spec = [left_ms / 1000, left_ms % 1000 * 1_000_000];
-        let data = chan + channel::DATA_OFFSET as u64;
         write_proc(pid, data, spec.as_ptr() as usize, 16);
+        value = data as i64;
+    } else if nr == SYS_SELECT {
+        let time = [(left_ms / 1000) as i32, (left_ms % 1000 * 1000) as i32];
+        write_proc(pid, data, time.as_ptr() as usize, 8);
         value = data as i64;
     }
     write_proc(pid, arg, &value as *const i64 as usize, channel::ARG_SIZE);
 }
 
-/// Dispatch one request with the lock held: `args` as staged (a path or a
-/// `poll` array points into scratch), or the record in scratch. Returns
-/// `(result, errno)` as the channel encodes them; a record's outputs are
-/// back at their spans, and a `poll`'s in its staged array.
+/// Dispatch one request with the lock held: `args` as staged (a path, a
+/// `poll` array or a `select` set points into scratch), or the record in
+/// scratch. Returns `(result, errno)` as the channel encodes them; a
+/// record's outputs are back at their spans, and a readiness wait's where
+/// it was staged.
 fn dispatch_locked(
     t: &DirectThread,
     nr: u32,
@@ -1642,7 +1752,7 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
     // As the program passed them, before any path is staged: the trace.
     let program_args = args;
     let mut record_len = 0usize;
-    let mut poll_array = None;
+    let mut outputs: StagedOutputs = [(0, 0, 0); 3];
     if record {
         use wasm_posix_shared::channel_record::{RECORD_HEADER_BYTES, RECORD_INLINE_BUDGET, RECORD_LEN_OFFSET};
         let data = t.scratch + channel::DATA_OFFSET;
@@ -1669,10 +1779,11 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
         if !stage_path(t, &mut args, 1) {
             return fallback();
         }
-    } else if matches!(nr, SYS_POLL | SYS_PPOLL) {
-        poll_array = stage_poll(t, nr, &mut args);
-        if poll_array.is_none() {
-            return fallback();
+    } else if matches!(nr, SYS_POLL | SYS_PPOLL) || selects(nr) {
+        let staged = if selects(nr) { stage_select(t, nr, &mut args) } else { stage_poll(t, nr, &mut args) };
+        match staged {
+            Some(staged) => outputs = staged,
+            None => return fallback(),
         }
     } else if !matches!(
         nr,
@@ -1771,11 +1882,10 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
             t.scratch + channel::DATA_OFFSET,
             record_len,
         ))
-        && poll_array.is_none_or(|array| {
-            errno != 0
-                || array.len == 0
-                || write_proc(t.pid.get(), array.addr, t.scratch + channel::DATA_OFFSET, array.len)
-        })
+        && (errno != 0
+            || outputs.iter().all(|&(addr, offset, len)| {
+                len == 0 || write_proc(t.pid.get(), addr, t.scratch + channel::DATA_OFFSET + offset, len)
+            }))
         && write_proc(t.pid.get(), chan + channel::SIG_BASE as u64, sig, channel::SIG_DELIVERY_SIZE);
     if ok { 0 } else { -(Errno::EFAULT as i32) }
 }
@@ -1925,6 +2035,9 @@ fn locked_step(s: &mut LockedStep) {
     }
     if matches!(nr, SYS_NANOSLEEP | SYS_CLOCK_NANOSLEEP) {
         return start_sleep(s);
+    }
+    if selects(nr) {
+        restore_sets(&s.args);
     }
     WORKER_ONLY_IMPORT.store(false, Ordering::Relaxed);
     let (ret, errno) = dispatch_locked(t, nr, &s.args, s.guest_io, s.transport, s.retry_token);

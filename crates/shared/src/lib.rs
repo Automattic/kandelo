@@ -314,7 +314,7 @@ pub mod direct_entry {
 
     /// The syscall numbers the direct entry may run, before any per-call
     /// check.
-    pub const SYSCALLS: [u32; 37] = [
+    pub const SYSCALLS: [u32; 39] = [
         Syscall::Getpid as u32,
         Syscall::Getppid as u32,
         // Returns at once on either path; see docs/in-thread-kernel.md.
@@ -349,8 +349,8 @@ pub mod direct_entry {
         Syscall::Sigprocmask as u32,
         Syscall::Nanosleep as u32,
         Syscall::ClockNanosleep as u32,
-        // Transfers on kernel pipes, tmpfs files and connected Unix stream
-        // sockets; every other socket takes the channel.
+        // Transfers on kernel pipes, tmpfs files, and stream sockets
+        // connected within the machine; every other socket takes the channel.
         Syscall::Readv as u32,
         Syscall::Writev as u32,
         Syscall::Send as u32,
@@ -364,6 +364,9 @@ pub mod direct_entry {
         Syscall::Poll as u32,
         crate::abi::extended_syscalls::SYS_PPOLL,
         crate::abi::extended_syscalls::SYS_EPOLL_PWAIT,
+        // musl's select is pselect6.
+        Syscall::Select as u32,
+        crate::abi::extended_syscalls::SYS_PSELECT6,
     ];
 
     /// Whether `nr` is one of [`SYSCALLS`].
