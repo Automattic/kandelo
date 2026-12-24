@@ -782,7 +782,7 @@ where
                     blob_id,
                     size,
                     source: BaseSource::Image,
-                } if inode.mode & 0o6000 == 0 => Ok((inode.ino, Some(image_ino(blob_id)?), size)),
+                } if inode.mode & 0o6000 == 0 => Ok((inode.ino, Some(blob_id), size)),
                 InodeKind::PersistentRegular if resizable => Ok((inode.ino, None, 0)),
                 _ => Err(Errno::EROFS),
             }
@@ -868,7 +868,7 @@ where
                     source: BaseSource::Image,
                 } if inode.mode & 0o6000 == 0 => Ok((
                     inode.ino,
-                    Some(image_ino(blob_id)?),
+                    Some(blob_id),
                     size,
                     inode.persistent_size.unwrap_or(size),
                     inode.base_dense,

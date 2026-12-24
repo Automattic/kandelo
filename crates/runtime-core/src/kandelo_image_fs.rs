@@ -106,7 +106,7 @@ fn source_u32(source: &impl BlockSource, offset: u64) -> Result<u32, Errno> {
 /// tell the operator their image is corrupt when it is not, and would swallow
 /// the one errno the kernel must be able to act on. Only the out-of-range case
 /// becomes `EINVAL`; every other errno propagates as itself.
-fn container_errno(error: Errno) -> Errno {
+pub(crate) fn container_errno(error: Errno) -> Errno {
     match error {
         Errno::EIO => Errno::EINVAL,
         other => other,

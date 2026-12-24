@@ -7,7 +7,7 @@ use wasm_posix_shared::mode::{
     S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK, S_ISGID, S_ISUID,
 };
 
-mod deferred;
+pub(crate) mod deferred;
 mod lookup_cache;
 mod write_buffer;
 use lookup_cache::LookupCache;
@@ -167,13 +167,22 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         Self::open(builder.finish(ROOT_INODE + 1)?)
     }
 
-    pub fn open(volume: KifsVolume<S>) -> Result<Self, Errno> {
-        let mut namespace = Self {
+    fn new(volume: KifsVolume<S>) -> Self {
+        Self {
             volume,
             prepared: None,
             lookup_cache: LookupCache::new(),
             write_buffer: WriteBuffer::default(),
-        };
+        }
+    }
+
+    /// Read from a tree already checked. See [`KifsVolume::at_root`].
+    pub(crate) fn at_root(storage: S, root: super::KifsVolumeRoot) -> Self {
+        Self::new(KifsVolume::at_root(storage, root))
+    }
+
+    pub fn open(volume: KifsVolume<S>) -> Result<Self, Errno> {
+        let mut namespace = Self::new(volume);
         let root = namespace.inode(ROOT_INODE)?.ok_or(Errno::EIO)?;
         if root.mode & S_IFMT != S_IFDIR || root.parent != ROOT_INODE || root.links == 0 {
             return Err(Errno::EIO);

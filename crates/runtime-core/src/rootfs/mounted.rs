@@ -53,7 +53,7 @@ impl MountedFilesystem<'_> {
 
     pub(super) fn format_version(&self) -> Option<u32> {
         match self {
-            Self::Legacy(state) => state.image.map(|image| image.image.version),
+            Self::Legacy(state) => state.image.map(|image| image.format_version()),
             Self::Standalone(..) => Some(crate::kifs_v3::VERSION),
         }
     }

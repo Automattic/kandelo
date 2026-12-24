@@ -49,6 +49,7 @@ use wasm_posix_shared::WasmStat;
 use wasm_posix_shared::WasmStatfs;
 use wasm_posix_shared::mode::{S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK};
 
+mod kifs_image;
 mod kifs_import;
 mod kifs_export;
 mod kifs_mount;
@@ -497,22 +498,50 @@ struct RootfsState {
     decoded_member_limit: Option<usize>,
 }
 
-/// The `/` image's container-relative KIFS span plus its validated superblock
-/// geometry. Enough to re-address the image's filesystem on any later read
-/// without re-parsing the container header or the superblock.
+/// Where the loaded `/` image keeps its files. Enough to read any of them
+/// later without parsing the image's headers again.
 #[derive(Debug, Clone, Copy)]
 struct ImageGeometry {
-    /// Length of the whole VFSI container, as the host declared it at load.
+    /// Length of the whole image, as the host declared it at load.
     image_len: u64,
-    /// Byte offset of the KIFS filesystem within the container.
-    fs_offset: u64,
-    /// Byte length of the KIFS filesystem. NOT `image_len` above, which is the
-    /// whole container — the two differ by the header and every other section.
-    fs_len: u64,
     capacity_bytes: u64,
     /// This load of the image, in the page cache.
     pages: crate::page_cache::Source,
-    image: crate::kandelo_image_fs::KandeloImageGeometry,
+    body: ImageBody,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum ImageBody {
+    /// KIFS v1 or v2 inside a VFSI container.
+    Container {
+        /// Byte offset of the KIFS filesystem within the container.
+        fs_offset: u64,
+        /// Byte length of the KIFS filesystem. NOT `image_len` above, which is
+        /// the whole container: the two differ by the header and every other
+        /// section.
+        fs_len: u64,
+        geometry: crate::kandelo_image_fs::KandeloImageGeometry,
+    },
+    /// The image is a KIFS v3 volume.
+    Volume(crate::kifs_v3::KifsVolumeRoot),
+}
+
+impl ImageGeometry {
+    fn format_version(&self) -> u32 {
+        match self.body {
+            ImageBody::Container { geometry, .. } => geometry.version,
+            ImageBody::Volume(_) => crate::kifs_v3::VERSION,
+        }
+    }
+
+    /// The fixed number of inodes the format reserved. A v3 volume has no
+    /// such limit.
+    fn inode_capacity(&self) -> Option<u32> {
+        match self.body {
+            ImageBody::Container { geometry, .. } => Some(geometry.total_inodes),
+            ImageBody::Volume(_) => None,
+        }
+    }
 }
 
 /// Registry entry for one lazy archive: manifest-authoritative `size`, plus
@@ -808,8 +837,8 @@ impl RootfsState {
     }
 
     fn image_inode_counts(&self) -> Option<(u64, u64)> {
-        self.image.map(|image| {
-            let capacity = u64::from(image.image.total_inodes);
+        self.image.and_then(|image| image.inode_capacity()).map(|capacity| {
+            let capacity = u64::from(capacity);
             let allocated = (self.inodes.len() - self.free_inodes.len()) as u64
                 + RESERVED_IMAGE_INODES;
             (capacity, capacity.saturating_sub(allocated))
@@ -1762,6 +1791,12 @@ fn enable_persistence_internal(
 ) -> Result<(), Errno> {
     PERSISTENCE_RECOVERY_PRISTINE.store(false, Ordering::SeqCst);
     if PERSISTENT_ROOTFS.lock().is_some() { return Err(Errno::EBUSY); }
+    // The retired overlay journal accounts for blocks and inodes the way the
+    // older image formats lay them out. A computer made from a v3 image keeps
+    // its changes in a v3 volume.
+    if ROOTFS.with(|state| state.image.is_some_and(|image| matches!(image.body, ImageBody::Volume(_)))) {
+        return Err(Errno::EOPNOTSUPP);
+    }
     if persistent_image_binding().is_some_and(|binding| binding.digest != base_digest) {
         return Err(Errno::EIO);
     }
@@ -3925,7 +3960,7 @@ impl<S: crate::kandelo_image_fs::BlockSource> crate::kandelo_image_fs::BlockSour
 /// the first one, so reaching this without a geometry is a kernel bug, not a
 /// host or image condition.
 fn read_image_bytes<F>(
-    ino: u32,
+    ino: u64,
     offset: u64,
     dst: &mut [u8],
     byte_source: &mut F,
@@ -3944,7 +3979,7 @@ struct ImageReadCursor<'a> {
 impl ImageReadCursor<'_> {
     fn new() -> Self { Self { position: None, export_cache: None } }
 
-    fn read<F>(&mut self, ino: u32, offset: u64, destination: &mut [u8], byte_source: &mut F) -> Result<usize, Errno>
+    fn read<F>(&mut self, ino: u64, offset: u64, destination: &mut [u8], byte_source: &mut F) -> Result<usize, Errno>
     where
         F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
     {
@@ -3955,9 +3990,16 @@ impl ImageReadCursor<'_> {
             pages: Some(geometry.pages),
             export_cache: self.export_cache,
         };
+        let (fs_offset, fs_len, geometry) = match geometry.body {
+            ImageBody::Volume(root) => {
+                return kifs_image::read_file(&source, root, ino, offset, destination);
+            }
+            ImageBody::Container { fs_offset, fs_len, geometry } => (fs_offset, fs_len, geometry),
+        };
+        let ino = container_ino(ino)?;
         let filesystem = crate::kandelo_image_fs::KandeloImageFs::from_geometry(
-            SubSource { inner: &source, offset: geometry.fs_offset, len: geometry.fs_len },
-            geometry.image,
+            SubSource { inner: &source, offset: fs_offset, len: fs_len },
+            geometry,
         );
         if self.position.as_ref().is_none_or(|(cached_ino, _)| *cached_ino != ino) {
             self.position = None;
@@ -3967,17 +4009,15 @@ impl ImageReadCursor<'_> {
     }
 }
 
-/// The KIFS inode number behind a `BaseSource::Image` node. `blob_id` is that
-/// inode number by construction ([`insert_image_file`] passes one value for
-/// both), so a value that does not fit `u32` is a corrupt store rather than a
-/// large image.
-fn image_ino(blob_id: u64) -> Result<u32, Errno> {
-    u32::try_from(blob_id).map_err(|_| Errno::EIO)
+/// An inode number in an older image, whose format stores it in 32 bits. The
+/// loader placed it from such an image, so a larger one is a corrupt store.
+fn container_ino(ino: u64) -> Result<u32, Errno> {
+    u32::try_from(ino).map_err(|_| Errno::EIO)
 }
 
 fn with_image_file_allocations<F, Output>(
     geometry: ImageGeometry,
-    ino: u32,
+    ino: u64,
     range: core::ops::Range<u64>,
     byte_source: &mut F,
     query: impl FnOnce(&mut dyn FnMut() -> Result<Option<u32>, Errno>) -> Result<Output, Errno>,
@@ -3991,9 +4031,16 @@ where
         pages: Some(geometry.pages),
         export_cache: None,
     };
+    let (fs_offset, fs_len, geometry) = match geometry.body {
+        ImageBody::Volume(root) => {
+            return kifs_image::with_file_allocations(&source, root, ino, range, query);
+        }
+        ImageBody::Container { fs_offset, fs_len, geometry } => (fs_offset, fs_len, geometry),
+    };
+    let ino = container_ino(ino)?;
     let filesystem = crate::kandelo_image_fs::KandeloImageFs::from_geometry(
-        SubSource { inner: &source, offset: geometry.fs_offset, len: geometry.fs_len },
-        geometry.image,
+        SubSource { inner: &source, offset: fs_offset, len: fs_len },
+        geometry,
     );
     let mut cursor = None;
     query(&mut || {
@@ -4353,6 +4400,10 @@ where
         export_cache: None,
     };
 
+    if kifs_image::is_volume(&source)? {
+        return kifs_image::load(&source, crate::page_cache::Source::new());
+    }
+
     // An image carrying a `KLZY` (kernel lazy-linkage) section is refused.
     //
     // `KLZY` was the TypeScript image writer's description of deferred files.
@@ -4390,11 +4441,9 @@ where
     let declared_capacity = filesystem.growth_ceiling_bytes()?;
     let image_geometry = ImageGeometry {
         image_len,
-        fs_offset,
-        fs_len,
         capacity_bytes: declared_capacity,
         pages: crate::page_cache::Source::new(),
-        image: filesystem.geometry(),
+        body: ImageBody::Container { fs_offset, fs_len, geometry: filesystem.geometry() },
     };
     ROOTFS.with(|state| state.image = Some(image_geometry));
 
@@ -5203,7 +5252,7 @@ where
     enum Base {
         None,
         BaseRegular(u64),
-        ImageRegular(u32, u64),
+        ImageRegular(u64, u64),
         LazyMember(u32, Vec<u8>, u64),
     }
     // Read under the same lock as the kind, so the address and digest cannot
@@ -5222,7 +5271,7 @@ where
                 size,
                 source,
             } => match source {
-                BaseSource::Image => Ok(Base::ImageRegular(image_ino(*blob_id)?, *size)),
+                BaseSource::Image => Ok(Base::ImageRegular(*blob_id, *size)),
                 BaseSource::Host => Ok(Base::BaseRegular(*size)),
             },
             InodeKind::Regular(_) | InodeKind::PersistentRegular => Ok(Base::None),
@@ -5599,7 +5648,7 @@ where
     match inode.kind {
         InodeKind::BaseRegular { blob_id, source: BaseSource::Image, .. } if !inode.base_dense => {
             with_image_file_allocations(
-                geometry.ok_or(Errno::EIO)?, image_ino(blob_id)?, range.clone(), byte_source,
+                geometry.ok_or(Errno::EIO)?, blob_id, range.clone(), byte_source,
                 |next_base| journal.visit_composed_file_blocks_from(
                     inode.ino, base_size, size, range, next_base, visit,
                 ),
@@ -5725,7 +5774,7 @@ where
 fn write_persistent_file<F>(
     index: u32,
     ino: u64,
-    image_ino: Option<u32>,
+    image_ino: Option<u64>,
     base_size: u64,
     resizable: bool,
     offset: u64,
@@ -5880,7 +5929,7 @@ where
 }
 
 enum VerifiedSource {
-    Image(u32),
+    Image(u64),
     Deferred(Vec<u8>),
     Archive(u32, Vec<u8>),
 }
@@ -5908,7 +5957,7 @@ fn verified_file_read(index: u32) -> Result<Option<VerifiedFileRead>, Errno> {
         let inode = state.get(index).ok_or(Errno::EBADF)?;
         let source = match &inode.kind {
             InodeKind::BaseRegular { blob_id, source: BaseSource::Image, .. } => {
-                VerifiedSource::Image(image_ino(*blob_id)?)
+                VerifiedSource::Image(*blob_id)
             }
             InodeKind::BaseRegular { source: BaseSource::Host, .. } => {
                 VerifiedSource::Deferred(inode.deferred_uri.to_vec())
@@ -6214,7 +6263,7 @@ where
                     blob_id,
                     size,
                     source: BaseSource::Image,
-                } => Ok(Some((inode.ino, Some(image_ino(blob_id)?), size))),
+                } => Ok(Some((inode.ino, Some(blob_id), size))),
                 InodeKind::PersistentRegular => Ok(Some((inode.ino, None, 0))),
                 _ => Ok(None),
             }
@@ -6251,7 +6300,7 @@ where
         /// real size. No blob id, because the id was only ever a name the host
         /// had to translate back into this.
         Deferred(Vec<u8>, u64),
-        Image(u32, u64),
+        Image(u64, u64),
         Lazy(u32, Vec<u8>, u64),
     }
     let plan = ROOTFS.with(|state| {
@@ -6276,7 +6325,7 @@ where
                 size,
                 source,
             } => match source {
-                BaseSource::Image => Ok(Plan::Image(image_ino(*blob_id)?, *size)),
+                BaseSource::Image => Ok(Plan::Image(*blob_id, *size)),
                 BaseSource::Host => Ok(Plan::Deferred(inode.deferred_uri.to_vec(), *size)),
             },
             InodeKind::Dir(_) => Err(Errno::EISDIR),
@@ -7431,7 +7480,7 @@ fn persistent_statfs() -> Result<WasmStatfs, Errno> {
         let total = match state.persistent_allocated_blocks {
             Some(total) => total,
             None => {
-                let mut total = u64::from(planned_data_start_with_inodes(max_blocks, geometry.image.total_inodes));
+                let mut total = u64::from(planned_data_start_with_inodes(max_blocks, geometry.inode_capacity().ok_or(Errno::EIO)?));
                 for inode in state.inodes.iter().flatten() {
                     total = total.checked_add(persistent_inode_blocks(inode)?).ok_or(Errno::EIO)?;
                 }
@@ -7668,13 +7717,13 @@ pub fn export_tree_read(offset: i64, out: &mut [u8]) -> Result<usize, Errno> {
 /// [`ExportPlan::contents`] is the `id` handed to the writer.
 enum ImageContent {
     /// Bytes in the loaded `/` image at KIFS inode N. Streamed.
-    Image(u32),
+    Image(u64),
     /// Bytes the overlay owns, at arena index N. Already resident.
     Overlay(u32),
     Positioned(u64),
     Persistent {
         inode: u64,
-        image_inode: Option<u32>,
+        image_inode: Option<u64>,
         base_size: u64,
     },
 }
@@ -7780,11 +7829,11 @@ impl ExportDirectory {
 /// the writer is never driven while the store is borrowed.
 enum ExportNode {
     Dir,
-    ImageFile(u32, u64),
+    ImageFile(u64, u64),
     OverlayFile(u32, u64),
     PersistentFile {
         inode: u64,
-        image_inode: Option<u32>,
+        image_inode: Option<u64>,
         base_size: u64,
         size: u64,
     },
@@ -8049,6 +8098,9 @@ fn build_export_image_with_capacity(
         let mut inode_count = 0u64;
         let mut data_blocks = 0u64;
         let mut oversized_file = false;
+        let volume_image = state
+            .image
+            .is_some_and(|image| matches!(image.body, ImageBody::Volume(_)));
         let mut count_file = |size: u64| {
             if size > crate::kandelo_image_write::MAX_FILE_BYTES {
                 oversized_file = true;
@@ -8090,13 +8142,16 @@ fn build_export_image_with_capacity(
                         };
                         if export_size > crate::kandelo_image_write::MAX_FILE_BYTES {
                             let _ = count_file(export_size);
-                        } else if journal_backed || !persistent {
+                        } else if journal_backed || (!persistent && !volume_image) {
+                            // `allocated_blocks` counts pointer blocks as the
+                            // older formats and this export have them. A v3
+                            // volume's count does not.
                             data_blocks += inode.allocated_blocks;
                         } else if inode.base_dense {
                             data_blocks += count_file(export_size);
                         } else {
                             let mut counter = SparseFileBlockCounter::default();
-                            with_image_file_allocations(state.image.ok_or(Errno::EIO)?, image_ino(*blob_id)?,
+                            with_image_file_allocations(state.image.ok_or(Errno::EIO)?, *blob_id,
                                 0..export_size.div_ceil(4096), &mut byte_source, |next_base| {
                                     while let Some(block) = next_base()? { counter.push(block); }
                                     Ok(())
@@ -8132,13 +8187,12 @@ fn build_export_image_with_capacity(
         .map_err(|_| Errno::EFBIG)?;
     let (requested_blocks, requested_inodes) = ROOTFS.with(|state| (
         state.image_capacity_bytes.map_or(0, |bytes| bytes.div_ceil(4096)),
-        state.export_inode_capacity.or_else(|| state.image.map(|image| image.image.total_inodes)),
+        state.export_inode_capacity.or_else(|| state.image.and_then(|image| image.inode_capacity())),
     ));
     let mounted_capacity = if preserve_capacity {
-        ROOTFS.with(|state| state.image.map(|image| (
-            image.capacity_bytes.div_ceil(4096),
-            image.image.total_inodes,
-        )))
+        ROOTFS.with(|state| state.image.and_then(|image| {
+            Some((image.capacity_bytes.div_ceil(4096), image.inode_capacity()?))
+        }))
     } else {
         None
     };
@@ -8245,11 +8299,11 @@ fn build_export_image_with_capacity(
                         && inode.deferred_digest == crate::sdef::DIGEST_NONE
                         && inode.mode & 0o6000 == 0 => ExportNode::PersistentFile {
                             inode: inode.ino,
-                            image_inode: Some(image_ino(*blob_id)?),
+                            image_inode: Some(*blob_id),
                             base_size: *size,
                             size: inode.persistent_size.unwrap_or(*size),
                         },
-                    BaseSource::Image => ExportNode::ImageFile(image_ino(*blob_id)?, *size),
+                    BaseSource::Image => ExportNode::ImageFile(*blob_id, *size),
                     // The image does not carry these bytes; the host owns the
                     // transport. Keep the file lazy rather than force-fetching
                     // it, which is the behaviour the host reconciler documents.
@@ -16712,6 +16766,7 @@ mod tests {
         crate::test_fixtures::tiny_vfs_described()
     }
 
+    mod kifs_image;
     mod persistent_image;
 
     /// A host that owns `image` and serves only [`ByteReq::Image`]. Blob and

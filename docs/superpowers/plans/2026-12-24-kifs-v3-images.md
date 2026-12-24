@@ -48,23 +48,23 @@
 - `ImageGeometry.body: ImageBody`, `enum ImageBody { Container { fs_offset, fs_len, geometry }, Volume(KifsVolumeRoot) }`.
 - `KifsVolume::root(&self) -> KifsVolumeRoot` (`Copy`) and `KifsVolume::from_root(storage, root) -> Self`, so later reads skip the superblocks.
 
-- [ ] Test `a_v3_image_loads_the_tree_its_source_image_describes`: load the described tiny image and the lazy-archive image, stage each to v3 with identity 0, `reset()`, load the v3 bytes. Same entry count; `trial_mount` of the staged volume against the loaded tree succeeds.
-- [ ] Test `restaging_a_loaded_v3_image_is_byte_identical`.
-- [ ] Test `a_v3_image_serves_sparse_and_dense_file_reads`: holes read as zero, `st_blocks` matches the old image.
-- [ ] Test `a_v3_image_for_another_abi_is_refused` with `EPROTO`.
-- [ ] Run and see them fail: `scripts/dev-shell.sh cargo test -p runtime-core --target <host> --lib v3_image`
-- [ ] Implement. The loader keeps seconds and nanoseconds, the image's inode watermark, deferred files, archives, metadata and capacity. It applies `demote_unverifiable_setid` and `seal::verify_cohorts` as the old path does.
-- [ ] Run the four tests, then all of `cargo test -p runtime-core --lib`.
-- [ ] Commit `VFS: Load KIFS v3 images into the image tree`.
+- [x] Test `a_v3_image_loads_the_tree_its_source_image_describes`: load the described tiny image and the lazy-archive image, stage each to v3 with identity 0, `reset()`, load the v3 bytes. Same entry count; `trial_mount` of the staged volume against the loaded tree succeeds.
+- [x] Test `restaging_a_loaded_v3_image_is_byte_identical`.
+- [x] Test `a_v3_image_serves_sparse_and_dense_file_reads`: holes read as zero, `st_blocks` matches the old image.
+- [x] Test `a_v3_image_for_another_abi_is_refused` with `EPROTO`.
+- [x] Run and see them fail: `scripts/dev-shell.sh cargo test -p runtime-core --target <host> --lib v3_image`
+- [x] Implement. The loader keeps seconds and nanoseconds, the image's inode watermark, deferred files, archives, metadata and capacity. It applies `demote_unverifiable_setid` and `seal::verify_cohorts` as the old path does.
+- [x] Run the four tests, then all of `cargo test -p runtime-core --lib`.
+- [x] Commit `VFS: Load KIFS v3 images into the image tree`.
 
 ### Task 1.2: Refuse damaged and hostile v3 images
 
 **Files:** `kifs_image.rs`, tests in `rootfs.rs`.
 
-- [ ] Test `hostile_v3_images_are_refused`, one case each, all with valid checksums: directory reached by two names; directory cycle; entry naming a missing inode; link count too high and too low; unreachable inode; orphan marker; unknown attribute; file with more blocks than its size; deferred file that also has blocks; false space accounting. Each gives an error and leaves no tree loaded.
-- [ ] Test `damaged_v3_images_are_refused`: flip one byte in each kind of page and in file data; truncate. Each is an error.
-- [ ] Implement by calling `KifsVolume::verify` before the walk and checking the counts during it.
-- [ ] Commit `VFS: Refuse KIFS v3 images with inconsistent trees`.
+- [x] Test `hostile_v3_images_are_refused`, one case each, all with valid checksums: directory reached by two names; directory cycle; entry naming a missing inode; link count too high and too low; unreachable inode; orphan marker; unknown attribute; file with more blocks than its size; deferred file that also has blocks; false space accounting. Each gives an error and leaves no tree loaded.
+- [x] Test `damaged_v3_images_are_refused`: flip one byte in each kind of page and in file data; truncate. Each is an error.
+- [x] Implement by calling `KifsVolume::verify` before the walk and checking the counts during it.
+- [x] Commit `VFS: Refuse KIFS v3 images with inconsistent trees`.
 
 ### Task 1.3: Read v3 images on every host
 
