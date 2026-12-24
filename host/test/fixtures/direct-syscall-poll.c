@@ -1,8 +1,8 @@
 /*
  * poll, ppoll and epoll_wait through the in-thread kernel
  * (docs/in-thread-kernel.md). argv[1] is "direct" (default) or "mixed", in
- * which the child of each exchange maps an anonymous MAP_SHARED page and so
- * makes every later call on the channel while its parent stays in its
+ * which the child of each exchange attaches a System V segment and so makes
+ * every later call on the channel while its parent stays in its
  * Worker, as in direct-syscall-unix.c. The exchanges are lockstep and wait
  * without a timeout, so a lost wakeup hangs the program.
  *
@@ -26,7 +26,8 @@
 #include <string.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
-#include <sys/mman.h>
+#include <sys/ipc.h>
+#include <sys/shm.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -62,8 +63,11 @@ static pid_t start_peer(void)
 {
     pid_t pid = fork();
     CHECK(pid >= 0);
-    if (pid == 0 && mixed)
-        CHECK(mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0) != MAP_FAILED);
+    if (pid == 0 && mixed) {
+        int segment = shmget(IPC_PRIVATE, 4096, IPC_CREAT | 0600);
+        CHECK(segment >= 0 && shmat(segment, NULL, 0) != (void *)-1);
+        CHECK(shmctl(segment, IPC_RMID, NULL) == 0);
+    }
     return pid;
 }
 

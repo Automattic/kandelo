@@ -39,7 +39,6 @@ import { validateMemoryGroupLedgerUsage, type MemoryGroupLedgerUsage } from './m
 import { GroupMemoryTransport, GroupMemoryStorageRefusal, type GroupImageLayout, type GroupReplicaLaunch,
   type PreparedGroupReplica, type GroupOperationEffect, type GroupExecControlEffect, type GroupCompletionEffect } from "./group-memory-transport";
 import { MEMORY_GROUP_MAXIMUM_PAGES, MEMORY_GROUP_SECTION } from "./generated/program-extensions";
-import { mergeChangedByteRuns } from "./shared-byte-runs";
 import { hostFilePositionToSafeNumber } from "./file-offset";
 import { assertVfsWatchPrefix, MAX_VFS_WATCH_PREFIXES } from "./vfs/vfs";
 import type { VfsChangeEvent } from "./vfs/types";
@@ -1944,9 +1943,10 @@ interface ProcessRegistration {
 }
 
 /**
- * Host metadata for a MAP_SHARED interval. File mappings retain the existing
- * fd-backed writeback path. Anonymous mappings additionally point at a
- * host-owned backing and keep a snapshot of the bytes this process last saw.
+ * Host metadata for a MAP_SHARED mapping of a file on a host-mounted
+ * directory. The kernel keeps every other shared mapping: anonymous regions,
+ * SysV segments and files it owns (`SharedMappingTable` in
+ * `crates/runtime-core/src/memory.rs`).
  */
 interface SharedMmapMapping {
   fd: number;
@@ -1955,7 +1955,7 @@ interface SharedMmapMapping {
   writable: boolean;
   /** Whether the original fd permits a later PROT_WRITE upgrade. */
   writeAllowed?: boolean;
-  backingKind?: "anonymous" | "file";
+  backingKind?: "file";
   backingKey?: string;
   snapshot?: Uint8Array;
   seenVersion?: number;
@@ -2037,20 +2037,11 @@ type FileSharedMmapPreparationResult =
   | { kind: "unsupported" }
   | { kind: "error"; errno: number };
 
-interface AnonymousSharedMmapBacking {
-  key: string;
-  bytes: Uint8Array;
-  refCount: number;
-  version: number;
-}
-
-
 interface PreparedInheritedSharedMapping {
   readonly mapAddr: number;
   readonly source: SharedMmapMapping;
   readonly inherited: SharedMmapMapping;
-  readonly backing: AnonymousSharedMmapBacking | SharedMmapBacking;
-  readonly backingKind: "anonymous" | "file";
+  readonly backing: SharedMmapBacking;
   readonly backingVersion: number;
   readonly latest: Uint8Array;
 }
@@ -3817,14 +3808,8 @@ export class CentralizedKernelWorker {
       schedulePump: () => void;
     }>
   >();
-  /** Per-process MAP_SHARED mappings: pid → Map<addr, info>. */
+  /** Per-process MAP_SHARED mappings of host-mounted files: pid → Map<addr, info>. */
   private sharedMappings = new Map<number, Map<number, SharedMmapMapping>>();
-  /** Host-owned byte stores for anonymous MAP_SHARED mappings. */
-  private anonymousSharedBackings = new Map<
-    string,
-    AnonymousSharedMmapBacking
-  >();
-  private nextAnonymousSharedBackingId = 1;
   /** Stable host handles and page caches for file/POSIX MAP_SHARED objects. */
   private sharedMmapBackings = new Map<string, SharedMmapBacking>();
   /** Prevent nested signal cleanup from releasing the same address space twice. */
@@ -13922,7 +13907,6 @@ export class CentralizedKernelWorker {
     }
 
     try {
-      this.syncAnonymousSharedMappingsFromProcess(channel, { force: true });
       this.syncFileSharedMappingsFromProcess(
         channel,
         { force: true },
@@ -18344,15 +18328,13 @@ export class CentralizedKernelWorker {
       if (syscallNr === SYS_MMAP && retVal > 0) {
         const mmapFd = origArgs[4];
         const mmapFlags = origArgs[3] >>> 0;
-        if (
-          (mmapFlags & MAP_SHARED) !== 0 &&
-          (mmapFlags & MAP_ANONYMOUS) !== 0
-        ) {
-          this.trackAnonymousSharedMapping(channel, retVal, origArgs);
-        } else if (mmapFd >= 0 && (mmapFlags & MAP_ANONYMOUS) === 0) {
+        const anonymousShared =
+          (mmapFlags & MAP_SHARED) !== 0 && (mmapFlags & MAP_ANONYMOUS) !== 0;
+        if (anonymousShared || (mmapFd >= 0 && (mmapFlags & MAP_ANONYMOUS) === 0)) {
           if ((mmapFlags & MAP_SHARED) !== 0) {
-            const sharedResult =
-              fileSharedMmapPreparation?.kind === "prepared"
+            const sharedResult = anonymousShared
+              ? this.registerAnonymousSharedMmap(channel, retVal, origArgs, entry)
+              : fileSharedMmapPreparation?.kind === "prepared"
                 ? this.registerPreparedSharedMmap(
                     channel,
                     retVal,
@@ -18388,7 +18370,7 @@ export class CentralizedKernelWorker {
               if (this.hostReaped?.has(channel.pid)) return;
             } else if (sharedResult.kind === "error") {
               // The kernel has already reserved the interval. Undo that
-              // allocation and report the host-backing failure truthfully;
+              // allocation and report the backing's failure truthfully;
               // silently leaving an untracked MAP_SHARED mapping would lose
               // writes and violate fd-close/fork coherence.
               try {
@@ -25170,7 +25152,6 @@ export class CentralizedKernelWorker {
     // A backing refresh can fail; keeping this fallible work ahead of
     // kernel_fork_process avoids leaking a committed child/zombie or reserved
     // pthread slot when fork must report EIO.
-    this.syncAnonymousSharedMappingsFromProcess(channel, { force: true });
     this.syncFileSharedMappingsFromProcess(
       channel,
       { force: true },
@@ -28628,45 +28609,29 @@ export class CentralizedKernelWorker {
     }
   }
 
-  private trackAnonymousSharedMapping(
+  /** Have the kernel keep a new anonymous `MAP_SHARED` region coherent. */
+  private registerAnonymousSharedMmap(
     channel: ChannelInfo,
     mapAddr: number,
     origArgs: number[],
-  ): void {
-    const len = origArgs[1];
-    if (len === 0) return;
-    const processMem = new Uint8Array(channel.memory.buffer);
-    if (mapAddr + len > processMem.length) return;
-
-    const key = `anon:${channel.pid}:${mapAddr}:${this.nextAnonymousSharedBackingId++}`;
-    const initial = processMem.slice(mapAddr, mapAddr + len);
-    this.anonymousSharedBackings.set(key, {
-      key,
-      bytes: initial.slice(),
-      refCount: 1,
-      version: 0,
-    });
-
-    let pidMap = this.sharedMappings.get(channel.pid);
-    if (!pidMap) {
-      pidMap = new Map();
-      this.sharedMappings.set(channel.pid, pidMap);
-    }
-    pidMap.set(mapAddr, {
-      fd: -1,
-      fileOffset: 0,
-      len,
-      writable: (origArgs[2] & PROT_WRITE) !== 0,
-      backingKind: "anonymous",
-      backingKey: key,
-      snapshot: initial,
-      seenVersion: 0,
-    });
+    entry?: KernelWorkerEntryContext,
+  ): FileSharedMmapResult {
+    const result = this.#ksmAnonymousTrack(
+      channel.pid,
+      BigInt(mapAddr),
+      BigInt(origArgs[1]!),
+      (origArgs[2]! & PROT_WRITE) !== 0 ? 1 : 0,
+      BigInt(channel.memory.buffer.byteLength),
+      entry,
+    );
+    this.#refreshKernelSharedMappingPid(channel.pid, entry);
+    const errno = -this.#kernelSharedMappingResult("track", result);
+    return errno === 0 ? { kind: "mapped" } : { kind: "error", errno };
   }
 
   /**
-   * Whether a process holds kernel-owned shared mappings: SysV attachments,
-   * or `MAP_SHARED` mappings of files the kernel owns (rootfs, tmpfs including
+   * Whether a process holds kernel-owned shared mappings: anonymous regions,
+   * SysV attachments, or `MAP_SHARED` mappings of files the kernel owns (rootfs, tmpfs including
    * `/dev/shm`, memfd).
    *
    * Every host path into the kernel's `SharedMappingTable` is gated on this,
@@ -28820,6 +28785,23 @@ export class CentralizedKernelWorker {
       | undefined;
     if (!fileTrack) throw new Error(MISSING_SHARED_MAPPING_EXPORT);
     return fileTrack(pid, addr, fd, len, fileOffset, writable, memoryLen);
+  }
+
+  /** Call `kernel_shared_mapping_anonymous_track`. */
+  #ksmAnonymousTrack(
+    pid: number,
+    addr: bigint,
+    len: bigint,
+    writable: number,
+    memoryLen: bigint,
+    entry?: KernelWorkerEntryContext,
+  ): number {
+    const anonymousTrack = this.#kernelInstanceForEntry(entry).exports
+      .kernel_shared_mapping_anonymous_track as
+      | ((pid: number, addr: bigint, len: bigint, writable: number, memoryLen: bigint) => number)
+      | undefined;
+    if (!anonymousTrack) throw new Error(MISSING_SHARED_MAPPING_EXPORT);
+    return anonymousTrack(pid, addr, len, writable, memoryLen);
   }
 
   /** Call `kernel_shared_mapping_flush`. */
@@ -29014,11 +28996,12 @@ export class CentralizedKernelWorker {
   /**
    * Synchronize one process's shared mappings at a syscall boundary.
    *
-   * Host-owned mappings (anonymous `MAP_SHARED`, host-mounted files) publish
-   * and import at both boundaries. For kernel-owned files and SysV
-   * attachments the kernel is told which boundary this is: at a completion
-   * it pulls every other mapper of the process's files and refreshes the
-   * process before it resumes; at an entry it does no kernel-file work.
+   * Mappings of host-mounted files publish and import at both boundaries.
+   * For the kernel's own (anonymous regions, SysV attachments and files it
+   * owns) the kernel is told which boundary this is: anonymous regions and
+   * attachments synchronize at both; at a completion it also pulls every
+   * other mapper of the process's files and refreshes the process before it
+   * resumes; at an entry it does no kernel-file work.
    */
   private synchronizeSharedMemoryForBoundary(
     process: Pick<ChannelInfo, "pid" | "memory">,
@@ -29040,7 +29023,6 @@ export class CentralizedKernelWorker {
       (this.sharedMappings?.size ?? 0) === 0
       && !ownsKernelSharedMappings
     ) return;
-    this.syncAnonymousSharedMappingsFromProcess(process);
     this.syncFileSharedMappingsFromProcess(process, {}, entry);
     // Cross into the kernel only for a process that holds kernel-owned shared
     // mappings. The kernel returns immediately for one that holds none, but
@@ -29107,68 +29089,6 @@ export class CentralizedKernelWorker {
       }
     }
     return BigInt(this.#memoryRunEpochs.get(registration.source) ?? 0);
-  }
-
-  /**
-   * Merge this process's anonymous MAP_SHARED writes into host-owned backings,
-   * then import the complete authoritative result. `seenVersion` is advanced
-   * only after both steps, so a stale process that publishes a disjoint write
-   * cannot accidentally mark unseen peer bytes as observed.
-   */
-  private syncAnonymousSharedMappingsFromProcess(
-    process: Pick<ChannelInfo, "pid" | "memory">,
-    options: { force?: boolean } = {},
-  ): void {
-    const pidMap = this.sharedMappings?.get(process.pid);
-    if (!pidMap) return;
-    const processMem = new Uint8Array(process.memory.buffer);
-
-    for (const [mapAddr, mapping] of pidMap) {
-      if (!mapping.backingKey || !mapping.snapshot) continue;
-      const backing = this.anonymousSharedBackings?.get(mapping.backingKey);
-      if (!backing || mapAddr + mapping.len > processMem.length) continue;
-      const wasStale = (mapping.seenVersion ?? 0) !== backing.version;
-      // A sole current observer can defer scanning its private Wasm memory,
-      // but a sole *stale* observer must still import a publication made by a
-      // child or peer before that other mapping detached.
-      if (!options.force && backing.refCount <= 1 && !wasStale) continue;
-
-      let changed = false;
-      if (mapping.writable) {
-        for (let offset = 0; offset < mapping.len; offset += 4096) {
-          const len = Math.min(4096, mapping.len - offset);
-          if (!this.rangeDiffersFromSnapshot(
-            processMem,
-            mapAddr + offset,
-            mapping.snapshot,
-            offset,
-            len,
-          )) continue;
-          if (mergeChangedByteRuns(
-            processMem,
-            mapAddr + offset,
-            mapping.snapshot,
-            offset,
-            backing.bytes,
-            mapping.fileOffset + offset,
-            len,
-          )) changed = true;
-        }
-      }
-      if (changed) backing.version++;
-
-      // A publisher may itself have been stale. Always reconcile after a
-      // publication, rather than assigning the new version to a partial view.
-      if (changed || wasStale) {
-        const latest = backing.bytes.slice(
-          mapping.fileOffset,
-          mapping.fileOffset + mapping.len,
-        );
-        processMem.set(latest, mapAddr);
-        mapping.snapshot = latest;
-      }
-      mapping.seenVersion = backing.version;
-    }
   }
 
   private mapSharedMmapFromFile(
@@ -30837,14 +30757,6 @@ export class CentralizedKernelWorker {
     return false;
   }
 
-  private releaseAnonymousSharedMapping(mapping: SharedMmapMapping): void {
-    if (!mapping.backingKey) return;
-    const backing = this.anonymousSharedBackings?.get(mapping.backingKey);
-    if (!backing) return;
-    backing.refCount = Math.max(0, backing.refCount - 1);
-    if (backing.refCount === 0) this.anonymousSharedBackings.delete(backing.key);
-  }
-
   private releaseSharedMapping(
     mapping: SharedMmapMapping,
     entry?: KernelWorkerEntryContext,
@@ -30852,7 +30764,6 @@ export class CentralizedKernelWorker {
     if (mapping.backingKind === "file") {
       this.releaseFileSharedMapping(mapping, entry);
     }
-    else this.releaseAnonymousSharedMapping(mapping);
   }
 
   /**
@@ -30969,47 +30880,24 @@ export class CentralizedKernelWorker {
         );
       }
 
-      const backingKind = mapping.backingKind === "file"
-        ? "file"
-        : "anonymous";
-      const backing = backingKind === "file"
-        ? this.sharedMmapBackings.get(mapping.backingKey)
-        : this.anonymousSharedBackings.get(mapping.backingKey);
+      const backing = this.sharedMmapBackings.get(mapping.backingKey);
       if (!backing) {
         throw new Error(
           `Cannot inherit shared mapping at 0x${mapAddr.toString(16)}`,
         );
       }
-      if (
-        backingKind === "anonymous"
-        && (
-          !Number.isSafeInteger(mapping.fileOffset + mapping.len)
-          || mapping.fileOffset + mapping.len
-            > (backing as AnonymousSharedMmapBacking).bytes.byteLength
-        )
-      ) {
-        throw new Error(
-          `Cannot inherit shared mapping at 0x${mapAddr.toString(16)}`,
-        );
-      }
 
-      const latest = backingKind === "anonymous"
-        ? (backing as AnonymousSharedMmapBacking).bytes.slice(
-            mapping.fileOffset,
-            mapping.fileOffset + mapping.len,
-          )
-        : this.readSharedMmapBackingRange(
-            backing as SharedMmapBacking,
-            mapping.fileOffset,
-            mapping.len,
-            entry,
-          );
+      const latest = this.readSharedMmapBackingRange(
+        backing,
+        mapping.fileOffset,
+        mapping.len,
+        entry,
+      );
       sharedMappings.push({
         mapAddr,
         source: mapping,
         inherited: { ...mapping },
         backing,
-        backingKind,
         backingVersion: backing.version,
         latest,
       });
@@ -31059,9 +30947,7 @@ export class CentralizedKernelWorker {
       }
     }
     for (const mapping of prepared.sharedMappings) {
-      const currentBacking = mapping.backingKind === "file"
-        ? this.sharedMmapBackings.get(mapping.inherited.backingKey!)
-        : this.anonymousSharedBackings.get(mapping.inherited.backingKey!);
+      const currentBacking = this.sharedMmapBackings.get(mapping.inherited.backingKey!);
       if (
         currentBacking !== mapping.backing
         || mapping.backing.version !== mapping.backingVersion
@@ -31086,8 +30972,8 @@ export class CentralizedKernelWorker {
         );
       }
     }
-    // Kernel-owned shared mappings (SysV attachments and kernel-file
-    // MAP_SHARED) are not revalidated here: the kernel owns them, resolves the
+    // Kernel-owned shared mappings (anonymous regions, SysV attachments and
+    // kernel-file MAP_SHARED) are not revalidated here: the kernel owns them, resolves the
     // parent's set at call time rather than from a host snapshot, and bounds
     // every address against the child memory length it is handed. There is no
     // host-held state of theirs for a callback to invalidate between prepare
@@ -31218,10 +31104,7 @@ export class CentralizedKernelWorker {
      * since these mappings last reported one (Linux errseq). */
     reportPendingWritebackErrors = false,
   ): number {
-    // msync/munmap/MAP_FIXED are explicit publication points for anonymous
-    // mappings too, including the single-observer-before-fork case.
     try {
-      this.syncAnonymousSharedMappingsFromProcess(channel, { force: true });
       this.syncFileSharedMappingsFromProcess(channel, { force: true }, entry);
     } catch (error) {
       this.#rethrowKernelEntryFatal(error);
@@ -31238,8 +31121,8 @@ export class CentralizedKernelWorker {
       || !Number.isSafeInteger(syncAddr + syncLen)
     ) return -EINVAL;
     let failure = 0;
-    // Mappings of files the kernel owns are published and persisted by the
-    // kernel, at the same point as the host's own.
+    // The kernel publishes its own mappings, anonymous regions included, and
+    // persists those of files, at the same point as the host's.
     if (this.#processOwnsKernelSharedMappings(channel.pid)) {
       const result = this.#ksmFlush(
         channel.pid,
@@ -31459,9 +31342,7 @@ export class CentralizedKernelWorker {
       mapping.len = leftLen;
       if (mapping.snapshot) mapping.snapshot = mapping.snapshot.slice(0, leftLen);
       if (mapping.backingKey) {
-        const backing = mapping.backingKind === "file"
-          ? this.sharedMmapBackings.get(mapping.backingKey)
-          : this.anonymousSharedBackings.get(mapping.backingKey);
+        const backing = this.sharedMmapBackings.get(mapping.backingKey);
         if (backing) backing.refCount++;
       }
       pidMap.set(overlapEnd, rightMapping);
@@ -31529,12 +31410,7 @@ export class CentralizedKernelWorker {
     pidMap.delete(oldAddr);
     if (mapping.backingKey && mapping.snapshot) {
       const registration = this.processes.get(pid);
-      const fileBacking = mapping.backingKind === "file"
-        ? this.sharedMmapBackings.get(mapping.backingKey)
-        : undefined;
-      const anonymousBacking = mapping.backingKind !== "file"
-        ? this.anonymousSharedBackings.get(mapping.backingKey)
-        : undefined;
+      const fileBacking = this.sharedMmapBackings.get(mapping.backingKey);
       if (fileBacking && registration) {
         this.ensureSharedMmapBackingRangeLoaded(
           fileBacking,
@@ -31551,28 +31427,6 @@ export class CentralizedKernelWorker {
         new Uint8Array(registration.memory.buffer).set(latest, newAddr);
         mapping.snapshot = latest;
         mapping.seenVersion = fileBacking.version;
-      } else if (anonymousBacking && registration) {
-        const required = mapping.fileOffset + newLen;
-        if (required > anonymousBacking.bytes.length) {
-          const grown = new Uint8Array(required);
-          grown.set(anonymousBacking.bytes);
-          const processMem = new Uint8Array(registration.memory.buffer);
-          if (newAddr + newLen <= processMem.length && newLen > mapping.len) {
-            grown.set(
-              processMem.subarray(newAddr + mapping.len, newAddr + newLen),
-              mapping.fileOffset + mapping.len,
-            );
-          }
-          anonymousBacking.bytes = grown;
-          anonymousBacking.version++;
-        }
-        const latest = anonymousBacking.bytes.slice(
-          mapping.fileOffset,
-          mapping.fileOffset + newLen,
-        );
-        new Uint8Array(registration.memory.buffer).set(latest, newAddr);
-        mapping.snapshot = latest;
-        mapping.seenVersion = anonymousBacking.version;
       } else {
         mapping.snapshot = mapping.snapshot.slice(0, newLen);
       }
@@ -31763,8 +31617,7 @@ export class CentralizedKernelWorker {
         seenVersion: mapping.backingVersion,
       });
     }
-    const retainedBackings:
-      Array<AnonymousSharedMmapBacking | SharedMmapBacking> = [];
+    const retainedBackings: SharedMmapBacking[] = [];
     let sharedPublished = false;
     try {
       for (const mapping of prepared.sharedMappings) {
@@ -31817,11 +31670,8 @@ export class CentralizedKernelWorker {
       const channel = registration?.channels?.[0];
       if (publish && registration) {
         // Teardown must continue even if one backing is no longer readable or
-        // writable. File backings retain dirty pages on failed final writeback;
-        // SysV/anonymous cleanup must not be skipped because of that failure.
-        try {
-          this.syncAnonymousSharedMappingsFromProcess(registration, { force: true });
-        } catch {}
+        // writable. File backings retain dirty pages on failed final writeback,
+        // and the kernel's cleanup must not be skipped because of it.
         try {
           this.syncFileSharedMappingsFromProcess(
             registration,

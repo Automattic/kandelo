@@ -1434,6 +1434,10 @@ impl crate::memory::SharedMappingIo for WasmSharedMappingIo {
     ) -> Result<Option<bool>, Errno> {
         if len == 0 { return Ok(Some(false)); }
         if snapshot.len() != len { return Ok(None); }
+        // A process Worker's instance reaches its process through copies
+        // only (`host/src/direct/bridge32.wat`).
+        #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+        if direct::in_process_worker() { return Ok(None); }
         let host_len = checked_host_buffer_len(len)?;
         // Existing read-only comparator protocol: unavailable is not equality
         // and must choose bounded reads, never a full replacement allocation.
@@ -10495,7 +10499,7 @@ pub extern "C" fn kernel_shared_mapping_proofs_verified() -> i64 {
 /// - `ENTRY` (3): the entry of a syscall. Kernel-owned files need nothing
 ///   here: the descriptor fence publishes a file's mappings before the
 ///   syscall touches its content, and completions deliver peers' stores.
-///   SysV attachments still synchronize.
+///   SysV attachments and anonymous regions still synchronize.
 /// - `COMPLETION` (0), and the retired `LEGACY_UNCHANGED` (2): the
 ///   completion of a syscall. Every other mapper of the process's files is
 ///   pulled and the process's stale mappings are refreshed before it resumes
@@ -10509,15 +10513,58 @@ pub extern "C" fn kernel_shared_mapping_sync_process(pid: u32, force: i32) -> i3
     use crate::memory::sync_force;
     let _gkl = GklGuard::acquire();
     let table = unsafe { crate::memory::global_shared_mapping_table() };
-    let has_files = table.mappings_for(pid).next().is_some();
-    if table.sysv_mapping_count_for(pid) == 0 && !has_files { return 0; }
+    let has_mappings = table.mappings_for(pid).next().is_some();
+    if table.sysv_mapping_count_for(pid) == 0 && !has_mappings { return 0; }
     let mut io = WasmSharedMappingIo::for_table(table);
     let forced = !matches!(force, sync_force::ENTRY | sync_force::COMPLETION | sync_force::LEGACY_UNCHANGED);
-    let files = if !has_files || force == sync_force::ENTRY { Ok(()) }
+    // A forced flush publishes the anonymous regions too.
+    let files = if !has_mappings { Ok(()) }
         else if forced { table.flush_mappings(pid, 0, u64::MAX, &mut io) }
-        else { table.sync_file_at_completion(pid, &mut io) };
+        else {
+            let anonymous = table.sync_anonymous_from_process(pid, false, &mut io);
+            if force == sync_force::ENTRY { anonymous }
+            else { anonymous.and(table.sync_file_at_completion(pid, &mut io)) }
+        };
     let sysv = if table.sync_sysv_from_process(pid, forced, &mut io) { Ok(()) } else { Err(Errno::EIO) };
     shared_mapping_errno(files.and(sysv))
+}
+
+/// Reconcile the anonymous shared regions of `pid`, whose Worker this is, at
+/// the end of an in-thread call.
+#[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+fn sync_anonymous_in_thread(pid: u32) -> Result<(), Errno> {
+    let table = unsafe { crate::memory::global_shared_mapping_table() };
+    if table.mappings_for(pid).next().is_none() { return Ok(()); }
+    let mut io = WasmSharedMappingIo::for_table(table);
+    table.sync_anonymous_from_process(pid, false, &mut io)
+}
+
+/// Start keeping a fresh anonymous `MAP_SHARED` region coherent across the
+/// processes that will inherit it.
+///
+/// The host calls this after the kernel's `mmap` returned `addr` and after it
+/// grew the process's memory to `memory_len`. Returns 0 or a negative errno;
+/// `ENOMEM` when the region's bytes do not fit the kernel's I/O budget. The
+/// host then unmaps the region and fails the `mmap`.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_shared_mapping_anonymous_track(
+    pid: u32,
+    addr: u64,
+    len: u64,
+    writable: i32,
+    memory_len: u64,
+) -> i32 {
+    let _gkl = GklGuard::acquire();
+    let Ok(len) = usize::try_from(len) else {
+        return -(Errno::EINVAL as i32);
+    };
+    if len == 0 || addr.checked_add(len as u64).is_none_or(|end| end > memory_len) {
+        return -(Errno::EINVAL as i32);
+    }
+    let table = unsafe { crate::memory::global_shared_mapping_table() };
+    let mut io = WasmSharedMappingIo::for_table(table);
+    io.set_process_memory_len(pid, memory_len);
+    shared_mapping_errno(table.track_anonymous_mapping(pid, addr, len, writable != 0, &mut io))
 }
 
 /// Start keeping a fresh `MAP_SHARED` mapping of a kernel-owned regular file
