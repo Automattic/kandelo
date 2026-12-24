@@ -407,6 +407,22 @@ describe("WasmModuleCache", () => {
     expect(cache.sharedProgramImage(other)).not.toBe(image);
   });
 
+  it("finds the module of bytes the kernel identified, without compiling", async () => {
+    let compiles = 0;
+    const cache = new WasmModuleCache({ compile: (bytes) => { compiles++; return WebAssembly.compile(bytes); } });
+    const kernel = {} as WebAssembly.Instance;
+    const bytes = moduleBytes("known");
+    expect(cache.compiledProgramModule(copy(bytes), { kernel, version: 5n })).toBeUndefined();
+    expect(compiles).toBe(0);
+    const module = await cache.programModule(copy(bytes), { kernel, version: 5n });
+    expect(cache.compiledProgramModule(copy(bytes), { kernel, version: 5n })).toBe(module);
+    // Another version, another kernel and another length are other programs.
+    expect(cache.compiledProgramModule(copy(bytes), { kernel, version: 6n })).toBeUndefined();
+    expect(cache.compiledProgramModule(copy(bytes), { kernel: {} as WebAssembly.Instance, version: 5n })).toBeUndefined();
+    expect(cache.compiledProgramModule(moduleBytes("longer name"), { kernel, version: 5n })).toBeUndefined();
+    expect(compiles).toBe(1);
+  });
+
   it("drops a shared image once no holder keeps it", async () => {
     const gc = forceGc();
     const cache = new WasmModuleCache({ retention: noRetention });

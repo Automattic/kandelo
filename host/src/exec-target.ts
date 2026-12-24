@@ -340,6 +340,9 @@ export interface PreparedExecLaunchOptions {
   readonly prepareLibraries?: (
     module: WebAssembly.Module, bytes: ProgramBytes, grouped: boolean,
   ) => Promise<void>;
+  /** Whether bytes of this identity already passed the ordinary artifact
+   * policy in this kernel. Omitted, every launch checks them. */
+  readonly passedArtifactPolicy?: (bytes: ArrayBuffer, identity: KernelExecContentIdentity) => boolean;
   /** The one shared copy of the compiled image for every Worker that runs
    * it, after `compileModule` identified these bytes. */
   readonly shareProgramImage: (bytes: ArrayBuffer) => SharedArrayBuffer;
@@ -477,10 +480,19 @@ export async function launchPreparedExecTarget(
     if (admission.kind !== "refused" && options.prepareBackend && grouped) {
       backend = await retryKernelEntryResult(() => options.prepareBackend!(target, targetBytes));
     }
+    // All admission checks run on these bytes. The kernel can attest their
+    // verified archive extent or identify a file version it has seen before.
+    const identity = admission.kind !== "refused" && options.kernel.execTargetContentIdentity
+      ? await retryKernelEntryResult(() => options.kernel.execTargetContentIdentity!(options.ownerPid, target))
+      : undefined;
     // The kernel judged these exact bytes; the host adds only the fork
-    // contract, which the kernel cannot judge until the fork work lands.
+    // contract, which the kernel cannot judge until the fork work lands. It
+    // need not read bytes that passed the same check in an earlier launch.
     const refusal = admission.kind === "refused"
       ? admission.reason
+      : !backend && memoryGroup === 0 && identity !== undefined
+          && options.passedArtifactPolicy?.(targetBytes, identity) === true
+      ? ""
       : describeWasmArtifactPolicyFailures(targetBytes, {
           supportedProgramExtensions: backend?.supportedProgramExtensions
             ?? (memoryGroup > 0 ? options.groupedProgramExtensions : undefined),
@@ -492,13 +504,8 @@ export async function launchPreparedExecTarget(
       );
     }
 
-    // All admission checks still run on these bytes. The kernel can attest
-    // their verified archive extent or identify a previously hashed version.
     let targetModule: WebAssembly.Module;
     try {
-      const identity = options.kernel.execTargetContentIdentity
-        ? await retryKernelEntryResult(() => options.kernel.execTargetContentIdentity!(options.ownerPid, target))
-        : undefined;
       targetModule = await options.compileModule(targetBytes, identity);
     } catch (cause) {
       if (cause instanceof WebAssembly.CompileError) {

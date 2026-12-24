@@ -37,6 +37,45 @@ fn initial_exec_commits_the_retained_path_once_after_complete_observation() {
 }
 
 #[test]
+fn an_unchanged_program_is_checked_once_and_a_changed_one_again() {
+    use crate::exec_target::PASSED;
+    let _namespace = NamespaceGuard::enter();
+    let mut proc = Process::new(100);
+    let mut locks = AdvisoryLockManager::new();
+    let owner = PreparedExecOwner::Process { pid: 100, caller_tid: 100, generation: 0 };
+    let mut launch = |proc: &mut Process, expected_abi| {
+        let token = prepare(proc, &mut locks, &mut NoopHost, owner, AT_FDCWD, b"/source", 0).unwrap();
+        observe(proc, &mut NoopHost, token);
+        let Ok(Some(ExecContentIdentity::FileVersion(version))) = content_identity(proc, 100, token) else {
+            panic!("the file has no version");
+        };
+        let passed_before = PASSED.contains(version, false);
+        let admission = admit(proc, 100, token, expected_abi).unwrap();
+        let passed = PASSED.contains(version, false);
+        cancel(proc, &mut locks, &mut NoopHost, 100, token).unwrap();
+        (version, passed_before, matches!(admission, Admission::Program), passed)
+    };
+    let current = wasm_posix_shared::ABI_VERSION;
+    let descriptor = install(&mut proc, b"/source", ORIGINAL);
+    // Another ABI version is judged by itself and leaves nothing behind.
+    let (first, ..) = launch(&mut proc, current + 1);
+    assert_eq!(launch(&mut proc, current), (first, false, true, true));
+    assert_eq!(launch(&mut proc, current), (first, true, true, true));
+    // Only the ordinary answer is known, not the one for a memory group.
+    assert!(!PASSED.contains(first, true));
+    // A write gives the file another version, whose bytes are judged: here
+    // they are no program. A refusal is judged again each time.
+    crate::syscalls::sys_pwrite(&mut proc, &mut NoopHost, descriptor, b"no program", 0).unwrap();
+    let (second, ..) = launch(&mut proc, current);
+    assert_ne!(second, first);
+    assert_eq!(launch(&mut proc, current), (second, false, false, false));
+    // The first version's bytes under a new version are judged once more.
+    crate::syscalls::sys_pwrite(&mut proc, &mut NoopHost, descriptor, &ORIGINAL[..10], 0).unwrap();
+    let (third, passed_before, program, passed) = launch(&mut proc, current);
+    assert!(third != first && third != second && !passed_before && program && passed);
+}
+
+#[test]
 fn initial_exec_refuses_incomplete_stale_registered_spawn_or_wrong_thread_targets() {
     let _namespace = NamespaceGuard::enter();
     for case in 0..6 {
