@@ -1577,6 +1577,21 @@ fn refuse_bound(error: Errno) -> (i64, u32) {
     (-1, error as u32)
 }
 
+/// Which syscalls must never arrive as a marshalled record
+/// (`host_raw_syscalls`), as a table because every record is checked.
+static RAW_ONLY: [bool; COUNTED_SYSCALLS] = {
+    let raw = wasm_posix_shared::host_raw_syscalls::HOST_RAW_SYSCALLS;
+    let mut table = [false; COUNTED_SYSCALLS];
+    let mut i = 0;
+    while i < raw.len() {
+        if (raw[i] as usize) < COUNTED_SYSCALLS {
+            table[raw[i] as usize] = true;
+        }
+        i += 1;
+    }
+    table
+};
+
 /// Run one syscall from the guest channel at `chan` (a guest address) in
 /// this thread. Returns 0 when the result has been written to the guest's
 /// channel, [`DIRECT_FALLBACK`] when libc must use the channel path (no side
@@ -1610,10 +1625,17 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
     }
     let cancel_wake = flags & channel::REQUEST_FLAG_CANCELLATION_POINT != 0
         && flags & channel::REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED != 0;
+    let record = flags & channel::REQUEST_FLAG_OPAQUE_RECORD != 0;
+    // The program wrote the header, so it may mark any call as a record. For
+    // one that must be raw, the arguments below would not have been staged,
+    // and the kernel would follow the program's numbers as its own
+    // addresses. The channel refuses such a request with `EINVAL`.
+    if record && RAW_ONLY[nr as usize] {
+        return fallback();
+    }
     let mut args = header_args(t.scratch);
     // As the program passed them, before any path is staged: the trace.
     let program_args = args;
-    let record = flags & channel::REQUEST_FLAG_OPAQUE_RECORD != 0;
     let mut record_len = 0usize;
     let mut poll_array = None;
     if record {

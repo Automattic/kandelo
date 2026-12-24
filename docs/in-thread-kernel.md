@@ -33,6 +33,9 @@ the in-thread kernel may run, the host's submit module calls the
 
 1. The entry copies the 72-byte channel header (and a marshalled record, if
    the call has one) from process memory into the thread's kernel scratch.
+   A record for a call that must keep raw arguments
+   (`crates/shared/src/host_raw_syscalls.rs`) goes to the channel unread,
+   which answers it with `EINVAL`.
 2. It takes the kernel lock and switches to the shared kernel stack.
 3. It checks eligibility (below). An ineligible call returns
    `DIRECT_FALLBACK` before any side effect, and the submit module sends the
