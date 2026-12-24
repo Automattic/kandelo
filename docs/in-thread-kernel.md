@@ -945,11 +945,10 @@ the features. The `vitest` suite runs the glue test on the shipped kernel.
   other socket calls that transfer no data.
 - On JavaScriptCore builds without WebKit's fix for
   [`JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN`](../tests/runtime-workarounds/JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN/entry.md)
-  (every released Safari, as far as public sources show), two gaps remain
-  open; the entry's "Known gaps that remain" section describes them:
-  a new pthread or side-module instance can start with a stale process
-  memory size and trap, and a Worker that never returns to JavaScript
-  (spinning in guest code, or in a raw atomic wait outside a syscall) is
-  never drained and so keeps running until its machine is destroyed
-  ([#2126](https://github.com/Automattic/kandelo/issues/2126),
-  [#2127](https://github.com/Automattic/kandelo/issues/2127)).
+  (every released Safari, as far as public sources show), a Worker that never
+  returns to JavaScript (spinning in guest code, or in a raw atomic wait
+  outside a syscall) is never drained and so keeps running until its machine
+  is destroyed; see the entry's "Known gaps that remain" section and
+  [#2127](https://github.com/Automattic/kandelo/issues/2127).
+  Bun has the same defect and the Node host has no drain, so Bun itself can
+  crash when a thread ends while memory grows.

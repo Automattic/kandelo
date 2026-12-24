@@ -5389,6 +5389,24 @@ ended. The collection usually takes a few milliseconds, and the process's
 exit does not wait for it. Workers are never reused. Chromium, Firefox and
 Node.js terminate thread workers as soon as the thread exits.
 
+### WebKit threads that start with an old memory size
+
+This is a confirmed WebKit defect in Safari 27.3.1, fixed upstream but not in
+a released Safari, recorded in the runtime workaround registry as
+[`JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE`](../tests/runtime-workarounds/JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE/entry.md).
+When one thread grows a shared `WebAssembly.Memory` while another creates an
+instance on it, the new instance can keep the old size. Its loads and stores
+work, but `memory.size` is too small and optimized `memory.copy` and
+`memory.fill` trap on valid addresses. A program that started a thread while
+another thread mapped memory could therefore die with SIGSEGV.
+
+On WebKit only, the host compares the memory's size before and after it
+creates an instance for a pthread, a side module or a forked child, and
+creates the instance again if the memory grew meanwhile. A side module's
+start function runs once, in the instance that is kept. Programs need no
+rebuild. The Node host does the same under Bun, whose engine has the defect
+too.
+
 ### WebKit grid item shrinking after an absolutely positioned child
 
 This is a confirmed WebKit defect, recorded in the runtime workaround

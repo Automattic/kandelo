@@ -48,6 +48,7 @@ import type { DirectGroupMemory } from "./direct/direct-kernel-instance";
 import { trapProcessWorker } from "./fork-worker-import-exceptions";
 import type { GroupedWorkerWait32 } from "./worker-channel-ipc";
 import { wasmModuleImports } from "./wasm-module-reflection";
+import { instantiateOnProcessMemory } from "./instance-memory-size";
 import { noteProcessMemoryInstance } from "./wasm-instance-retention";
 
 type SubmitFunction = (channel: number | bigint, flags: number, reserved: number) => number;
@@ -177,10 +178,12 @@ function syscallSubmitFunction(options: SyscallSubmitOptions): WebAssembly.Impor
     // call stays Wasm-to-Wasm. Only the direct exports call it.
     [SYSCALL_SUBMIT_HOST_DIRECT]: direct ?? ((): number => DIRECT_FALLBACK),
   };
-  const instance = new WebAssembly.Instance(module, {
+  // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE]
+  // The program's other threads may grow the memory meanwhile.
+  const instance = instantiateOnProcessMemory(memory, ptrWidth, () => new WebAssembly.Instance(module, {
     env: { memory },
     [SYSCALL_SUBMIT_HOST_MODULE]: hostImports,
-  });
+  }));
   // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN] It
   // imports process memory like the program it serves.
   noteProcessMemoryInstance(instance);

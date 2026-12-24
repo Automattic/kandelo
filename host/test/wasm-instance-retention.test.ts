@@ -70,6 +70,7 @@ describe("drainRetainedInstances", () => {
 const NEEDS_NO_DRAIN: Record<string, string> = {
   "host/src/fork-worker-import-exceptions.ts": "the trap module imports no memory",
   "host/src/fork-anyref-transit.ts": "the transit table module imports no memory",
+  "host/src/fork-on-demand-resume.ts": "instantiateResumeCode checks and records each instance that imports a memory",
   "host/src/program-policy-worker.ts": "a private, non-shared memory in the policy Worker",
   "host/src/group-memory-resources.ts": "the kernel Worker's scanner; that Worker does not retain instances",
   "host/src/kgpu/gpu-worker.ts": "a private, non-shared memory in the GPU Worker",
@@ -78,6 +79,22 @@ const NEEDS_NO_DRAIN: Record<string, string> = {
   "host/src/direct/direct-kernel-instance.ts:procSlots()": "the slot module imports nothing",
   "host/src/syscall-submit.ts:groupSubmitModule()": "the grouped submit module imports only functions and constants",
 };
+
+// [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE] An
+// instance created while another thread grows its memory can start with an
+// old size, so every instantiation on process memory goes through
+// instantiateOnProcessMemory (host/src/instance-memory-size.ts) or is listed
+// here with why no other thread can grow that memory meanwhile.
+const NO_OTHER_THREAD_GROWS: Record<string, string> = {
+  "host/src/worker-main.ts:WebAssembly.instantiate(module, importObject)":
+    "a WASI program's first thread, on its new memory",
+  "host/src/worker-main.ts:WebAssembly.instantiate(module, grouped ? ":
+    "the first thread of a program that cannot fork, on its new memory (only a forking program has vfork children)",
+  "host/src/memory-group-notification.ts:":
+    "a group's memory has its whole extent from the start on JavaScriptCore",
+};
+/** Lines around a process-memory instantiation that must name the wrapper. */
+const WRAPPER_WITHIN_LINES = 22;
 
 /** Lines after an instantiation within which its record must follow. */
 const RECORD_WITHIN_LINES = 25;
@@ -94,7 +111,9 @@ describe("shared-memory instance records", () => {
   it("covers every instantiation in the host", () => {
     const root = join(__dirname, "..", "..");
     const unrecorded: string[] = [];
+    const unrepaired: string[] = [];
     const used = new Set<string>();
+    const usedSingleThread = new Set<string>();
     for (const path of sources(join(root, "host", "src"))) {
       const file = relative(root, path);
       const lines = readFileSync(path, "utf8").split("\n");
@@ -106,9 +125,18 @@ describe("shared-memory instance records", () => {
         if (exemption) { used.add(exemption); return; }
         const following = lines.slice(index, index + RECORD_WITHIN_LINES).join("\n");
         if (!/note(Process|Kernel)MemoryInstance\(/.test(following)) unrecorded.push(`${file}:${index + 1}: ${line.trim()}`);
+        if (!/noteProcessMemoryInstance\(/.test(following)) return;
+        const singleThread = Object.keys(NO_OTHER_THREAD_GROWS)
+          .find((key) => key.startsWith(`${file}:`) && line.includes(key.slice(file.length + 1)));
+        if (singleThread) { usedSingleThread.add(singleThread); return; }
+        const around = lines.slice(Math.max(0, index - WRAPPER_WITHIN_LINES), index + WRAPPER_WITHIN_LINES).join("\n");
+        if (!/instantiateOnProcessMemory(Async)?\(/.test(around)) unrepaired.push(`${file}:${index + 1}: ${line.trim()}`);
       });
     }
     expect(unrecorded).toEqual([]);
+    expect(unrepaired).toEqual([]);
+    expect([...usedSingleThread].sort(), "an exemption no longer matches a site")
+      .toEqual(Object.keys(NO_OTHER_THREAD_GROWS).sort());
     expect([...used].sort(), "an exemption no longer matches a site").toEqual(Object.keys(NEEDS_NO_DRAIN).sort());
   });
 });

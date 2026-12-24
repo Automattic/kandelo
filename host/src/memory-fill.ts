@@ -1,3 +1,4 @@
+import { instantiateOnProcessMemory } from "./instance-memory-size";
 import { noteProcessMemoryInstance } from "./wasm-instance-retention";
 
 /**
@@ -36,8 +37,11 @@ function fillerFor(memory: WebAssembly.Memory): Fill | null {
   if (cached !== undefined) return cached;
   let filler: Fill | null = null;
   try {
-    fill32Module ??= new WebAssembly.Module(MEMORY_FILL32_WASM);
-    const instance = new WebAssembly.Instance(fill32Module, { m: { m: memory } });
+    const module = fill32Module ??= new WebAssembly.Module(MEMORY_FILL32_WASM);
+    // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE]
+    // Its memory.fill would trap on pages the process mapped meanwhile.
+    const instance = instantiateOnProcessMemory(memory, 4,
+      () => new WebAssembly.Instance(module, { m: { m: memory } }));
     // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN] The
     // helper imports the memory like any other instance on it.
     noteProcessMemoryInstance(instance, () => fillers.delete(memory));

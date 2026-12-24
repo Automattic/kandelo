@@ -57,6 +57,7 @@ import {
   wasmModuleExports,
   wasmModuleImports,
 } from "./wasm-module-reflection";
+import { instancesCanMissGrows, instantiateOnProcessMemory } from "./instance-memory-size";
 import { noteProcessMemoryInstance } from "./wasm-instance-retention";
 
 // The SDK's stack guard shares the executable's Wasm globals and trampoline,
@@ -492,6 +493,96 @@ function withoutBorrowedReplayStart(
 }
 
 /**
+ * The same module without its start section, and the export that is its start
+ * function. Undefined when the module has no start section.
+ *
+ * WHY: an engine runs a start function while it creates the instance, so an
+ * instance could not be created again without running it twice. With the two
+ * steps apart, only the instance that is kept runs it. Function indices and
+ * every other section stay as they are. wasm-ld exports its start function
+ * (`__wasm_init_memory`); one that is not exported gets a name no other
+ * export has.
+ */
+export function withDeferredStart(
+  wasmBytes: Uint8Array,
+  name: string,
+): { bytes: Uint8Array; startExport: string; addedExport: boolean } | undefined {
+  const sections: Array<{ id: number; start: number; body: number; end: number }> = [];
+  const offset = { value: 8 };
+  while (offset.value < wasmBytes.length) {
+    const start = offset.value;
+    const id = wasmBytes[offset.value++]!;
+    const size = readVarUint(wasmBytes, offset);
+    sections.push({ id, start, body: offset.value, end: offset.value + size });
+    offset.value += size;
+  }
+  const startSection = sections.find((section) => section.id === 8);
+  if (!startSection) return undefined;
+  const startIndex = readVarUint(wasmBytes, { value: startSection.body });
+
+  const exportSection = sections.find((section) => section.id === 7);
+  const names = new Set<string>();
+  let startExport: string | undefined;
+  let count = 0;
+  let entries = wasmBytes.subarray(0, 0);
+  if (exportSection) {
+    const cursor = { value: exportSection.body };
+    count = readVarUint(wasmBytes, cursor);
+    entries = wasmBytes.subarray(cursor.value, exportSection.end);
+    for (let index = 0; index < count; index++) {
+      const exportName = readString(wasmBytes, cursor);
+      const kind = wasmBytes[cursor.value++]!;
+      const exportIndex = readVarUint(wasmBytes, cursor);
+      names.add(exportName);
+      if (kind === 0 && exportIndex === startIndex) startExport ??= exportName;
+    }
+    if (cursor.value !== exportSection.end) throw new Error(`${name}: malformed export section`);
+  }
+
+  const chunks: Uint8Array[] = [wasmBytes.subarray(0, 8)];
+  let exports: Uint8Array | undefined;
+  const addedExport = startExport === undefined;
+  if (startExport === undefined) {
+    startExport = "__kandelo_deferred_start";
+    while (names.has(startExport)) startExport += "_";
+    const encoded = new TextEncoder().encode(startExport);
+    const body = [
+      varUintBytes(count + 1), entries,
+      varUintBytes(encoded.length), encoded, Uint8Array.of(0), varUintBytes(startIndex),
+    ];
+    const size = body.reduce((total, chunk) => total + chunk.length, 0);
+    exports = concatBytes([Uint8Array.of(7), varUintBytes(size), ...body]);
+  }
+  for (const section of sections) {
+    // The export section directly precedes the start section, so a module
+    // without one gets it in the start section's place.
+    if (section === (exportSection ?? startSection) && exports) chunks.push(exports);
+    else if (section !== startSection) chunks.push(wasmBytes.subarray(section.start, section.end));
+  }
+  return { bytes: concatBytes(chunks), startExport, addedExport };
+}
+
+function varUintBytes(value: number): Uint8Array {
+  const bytes: number[] = [];
+  do {
+    const rest = value >>> 7;
+    bytes.push((value & 0x7f) | (rest === 0 ? 0 : 0x80));
+    value = rest;
+  } while (value !== 0);
+  return Uint8Array.from(bytes);
+}
+
+function concatBytes(chunks: readonly Uint8Array[]): Uint8Array {
+  const result = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.length, 0));
+  let offset = 0;
+  for (const chunk of chunks) {
+    result.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return result;
+}
+
+/**
  * Parse the dylink.0 custom section from a Wasm binary.
  * Returns null if the section is not found.
  */
@@ -886,7 +977,10 @@ export interface PreparedDylinkForkActivation {
   /**
    * Wrap the loader's final lazy import object immediately before
    * instantiation. Imported-global/table ownership observes the engine's exact
-   * property reads, including duplicate `(module, name)` declarations.
+   * property reads, including duplicate `(module, name)` declarations. Each
+   * result serves one instantiation; when the loader has to create the
+   * instance again (instance-memory-size.ts), it wraps the imports again,
+   * which abandons what the earlier result observed.
    */
   wrapImports(imports: WebAssembly.Imports): WebAssembly.Imports;
   register(instance: WebAssembly.Instance): void;
@@ -2388,17 +2482,44 @@ function* instantiateSharedLibrarySteps(
       };
     }
 
-    const instanceImports = preparedActivation
-      ? preparedActivation.wrapImports(imports)
-      : imports;
-    if (!instanceImports || typeof instanceImports !== "object") {
-      throw new TypeError(`${name}: activation owner returned invalid wrapped imports`);
-    }
-
     // Instantiate synchronously after validating the side-module fork contract.
+    const create = (created: WebAssembly.Module): WebAssembly.Instance => {
+      // Duplicate import declarations are told apart by the order they are read in.
+      functionImportReads.clear();
+      const instanceImports = preparedActivation
+        ? preparedActivation.wrapImports(imports)
+        : imports;
+      if (!instanceImports || typeof instanceImports !== "object") {
+        throw new TypeError(`${name}: activation owner returned invalid wrapped imports`);
+      }
+      return new WebAssembly.Instance(created, instanceImports);
+    };
+    // An export the loader added; it is not one of the module's symbols.
+    let hiddenExport: string | undefined;
+    const instantiate = (): WebAssembly.Instance => {
+      // A group's memory has its whole extent from the start on affected engines.
+      if (!(memory instanceof WebAssembly.Memory)) return create(module);
+      // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE]
+      // The process's other threads may grow its memory meanwhile, and the
+      // instance is then created again. That fills the module's own table
+      // slots again, now from the instance that is kept, and only that one
+      // runs the start function. Fork instrumentation and a borrowed replay
+      // leave no start section.
+      const deferred = instancesCanMissGrows
+        ? withDeferredStart(borrowedModuleBytes ?? wasmBytes, name)
+        : undefined;
+      const repeatable = deferred ? new WebAssembly.Module(deferred.bytes as unknown as BufferSource) : module;
+      const created = instantiateOnProcessMemory(memory, ptrWidth, () => create(repeatable));
+      if (deferred) {
+        noteProcessMemoryInstance(created);
+        if (deferred.addedExport) hiddenExport = deferred.startExport;
+        (created.exports[deferred.startExport] as () => void)();
+      }
+      return created;
+    };
     instance = options.withModuleInstantiation
-      ? options.withModuleInstantiation(() => new WebAssembly.Instance(module, instanceImports))
-      : new WebAssembly.Instance(module, instanceImports);
+      ? options.withModuleInstantiation(instantiate)
+      : instantiate();
     if (groupedBinding) bindGroupedSideModule(name, instance, groupedBinding, replay !== undefined);
     noteProcessMemoryInstance(instance);
     preparedActivation?.register(instance);
@@ -2633,6 +2754,7 @@ function* instantiateSharedLibrarySteps(
     // Relocate exports: data address globals need memoryBase added
     const relocatedExports: Record<string, WebAssembly.ExportValue> = {};
     for (const [exportName, exportValue] of Object.entries(instance.exports)) {
+      if (exportName === hiddenExport) continue;
       if (exportValue instanceof WebAssembly.Global) {
         try {
           (exportValue as any).value = (exportValue as any).value;

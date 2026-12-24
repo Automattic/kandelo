@@ -1,0 +1,70 @@
+id = "JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE"
+kind = "bug"
+status = "confirmed"
+runtimes = ["webkit", "safari", "bun"]
+summary = "An instance created while another thread grows its shared WebAssembly.Memory can keep the old size: memory.size is too small and optimized memory.copy and memory.fill trap on valid addresses (Safari 27.3.1, Bun 1.4.4)"
+reports = "human-only"
+
+[[repro]]
+kind = "browser-page"
+entry = "repro.html"
+targets = ["webkit"]
+self_judging = true
+timeout_seconds = 120
+
+[[repro]]
+kind = "script"
+entry = "repro.mjs"
+targets = ["bun"]
+self_judging = true
+timeout_seconds = 120
+
+# Playwright webkit-2359. webkit-2388 also reproduces, but reports the same
+# version (27.2) as the fixed webkit-2405, so it is recorded in entry.md.
+[[observed]]
+runtime = "webkit"
+version = "26.6"
+os = "macos"
+reproduced = true
+date = 2026-12-22
+source = "manual"
+released = false
+
+# Safari 27.3.1 (22626.1.17.11.7), macOS build 26C91, through safaridriver.
+[[observed]]
+runtime = "safari"
+version = "27.3.1"
+os = "macos"
+reproduced = true
+date = 2026-12-22
+source = "manual"
+released = true
+
+# Playwright webkit-2405, which has the upstream fix.
+[[observed]]
+runtime = "webkit"
+version = "27.2"
+os = "macos"
+reproduced = false
+date = 2026-12-22
+source = "suite"
+released = false
+
+[[observed]]
+runtime = "bun"
+version = "1.3.6"
+os = "macos"
+reproduced = false
+date = 2026-12-22
+source = "manual"
+released = true
+
+# The dev shell's Bun.
+[[observed]]
+runtime = "bun"
+version = "1.4.4"
+os = "macos"
+reproduced = true
+date = 2026-12-22
+source = "suite"
+released = true

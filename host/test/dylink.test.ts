@@ -3643,3 +3643,120 @@ describe("dylinkRefusesMapping", () => {
     }
   });
 });
+
+// [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE] The loader
+// creates an instance again when another thread grew the process's memory
+// meanwhile. Resolving the import `tick` is part of creating the instance, so
+// a grow there stands for the other thread's grow on any engine.
+describe("side modules loaded while another thread grows the memory", () => {
+  const PAGES = 4;
+  async function load(wasmBytes: Uint8Array, overlaps: number, extra: Partial<LoadSharedLibraryOptions> = {}) {
+    vi.stubGlobal("navigator", { userAgent: "AppleWebKit/605.1.15 Version/27.3 Safari/605.1.15" });
+    vi.resetModules();
+    try {
+      const loader = await import("../src/dylink.ts");
+      const options = createSideForkLoadOptions();
+      options.memory = new WebAssembly.Memory({ initial: 1, maximum: PAGES, shared: true });
+      Object.assign(options, extra);
+      const memory = options.memory;
+      let resolved = 0;
+      const symbols = new Map<string, WebAssembly.ExportValue>([["tick", () => 5]]);
+      const get = symbols.get.bind(symbols);
+      symbols.get = (name) => {
+        if (name === "tick" && resolved++ < overlaps) memory.grow(1);
+        return get(name);
+      };
+      options.globalSymbols = symbols as LoadSharedLibraryOptions["globalSymbols"];
+      const library = loader.loadSharedLibrarySync("libraced.so", wasmBytes, options);
+      return { library, options, resolved, pages: memory.buffer.byteLength / 65536 };
+    } finally {
+      vi.unstubAllGlobals();
+      vi.resetModules();
+    }
+  }
+
+  // The start adds to memory and to a global no export shows, so a second
+  // run, or a run in an instance that is not the kept one, would be seen.
+  const startModule = (name: string, start: string, more = "") => buildDylinkWat(`
+    (module
+      (import "env" "memory" (memory 1 100 shared))
+      (import "env" "tick" (func $tick (result i32)))
+      (import "env" "__memory_base" (global $base i32))
+      (import "env" "__indirect_function_table" (table 1 funcref))
+      (import "env" "__table_base" (global $table i32))
+      (global $private (mut i32) (i32.const 0))
+      (func ${start}
+        global.get $base global.get $base i32.load i32.const 1 i32.add i32.store
+        global.get $private i32.const 1 i32.add global.set $private)
+      (start $start)
+      (func $private_value ${more} (result i32) global.get $private)
+      (elem (global.get $table) $private_value))
+  `, name, undefined, 1, 4);
+
+  for (const [name, start] of [
+    ["wasm-ld's exported start", `$start (export "__wasm_init_memory")`],
+    ["a start that is not exported", "$start"],
+  ] as const) {
+    for (const overlaps of [0, 1, PAGES - 1]) {
+      it(`runs ${name} once, in the kept instance, after ${overlaps} overlapping grows`, async () => {
+        const bytes = startModule(`raced-${start.length}-${overlaps}`, start, `(export "private_value")`);
+        const { library, options, resolved, pages } = await load(bytes, overlaps);
+        expect(resolved).toBeGreaterThan(overlaps);
+        expect(pages).toBe(1 + overlaps);
+        expect(new DataView(options.memory.buffer).getInt32(library.memoryBase, true)).toBe(1);
+        expect((library.exports.private_value as () => number)()).toBe(1);
+        expect(options.table.get(library.tableBase)).toBe(library.exports.private_value);
+        expect(Object.keys(library.exports).sort()).toEqual(
+          name.startsWith("wasm-ld") ? ["__wasm_init_memory", "private_value"] : ["private_value"],
+        );
+      });
+    }
+  }
+
+  it("defers the start of a module that exports nothing", async () => {
+    const { library, options } = await load(startModule("raced-no-exports", "$start"), 1);
+    expect(new DataView(options.memory.buffer).getInt32(library.memoryBase, true)).toBe(1);
+    expect(Object.keys(library.exports)).toEqual([]);
+  });
+
+  it("still fails when the start function traps", async () => {
+    const bytes = buildDylinkWat(`
+      (module (import "env" "memory" (memory 1 100 shared))
+        (import "env" "tick" (func (result i32)))
+        (func $start unreachable) (start $start))
+    `, "raced-trapping-start");
+    await expect(load(bytes, 1)).rejects.toThrow(WebAssembly.RuntimeError);
+  });
+
+  it.skipIf(!hasCompiler())("initializes a compiled library's data and thread-local storage once", async () => {
+    const bytes = buildSharedLib(`
+      extern int tick(void);
+      static int counter = 41;
+      __thread int per_thread = 7;
+      int next(void) { return ++counter + tick(); }
+      int thread_value(void) { return ++per_thread; }
+    `, "raced-compiled-side");
+    const { library, resolved, pages } = await load(bytes, PAGES - 1);
+    expect(resolved).toBeGreaterThan(PAGES - 1);
+    expect(pages).toBe(PAGES);
+    expect((library.exports.next as () => number)()).toBe(47);
+    expect((library.exports.thread_value as () => number)()).toBe(8);
+  });
+
+  it("wraps a fork-instrumented module's imports again for each instance", async () => {
+    const bytes = buildInstrumentedDylinkWat(`
+      (module
+        (import "env" "memory" (memory 1 100 shared))
+        (import "env" "tick" (func $tick (result i32)))
+        (import "env" "fork" (func $fork (result i32)))
+        (func (export "ticked") (result i32) call $tick)
+        (func (export "side_fork") (result i32) call $fork))
+    `, "raced-instrumented-side");
+    const testOwner = createTestForkActivationOwner(41);
+    const { library, pages } = await load(bytes, 2, { forkActivationOwner: testOwner.owner });
+    expect(pages).toBe(3);
+    expect(testOwner.wrappedImports).toHaveLength(3);
+    expect(testOwner.registered.map(({ instance }) => instance)).toEqual([library.instance]);
+    expect((library.exports.ticked as () => number)()).toBe(5);
+  });
+});
