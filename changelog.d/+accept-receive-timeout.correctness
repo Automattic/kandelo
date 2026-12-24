@@ -1,0 +1,1 @@
+**`accept` now honors a receive timeout.** With `SO_RCVTIMEO` set on a listening socket, `accept` waited for a connection for ever. It now fails with `EAGAIN` when the timeout passes, as it does on macOS, Linux and the BSDs.

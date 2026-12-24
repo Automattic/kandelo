@@ -609,6 +609,7 @@ host/test/sigpending.test.ts	prepared-product
 host/test/sjlj-noexcept-boundary.test.ts	prepared-product
 host/test/sleep-kernel-wait.test.ts	prepared-product
 host/test/socket-timeout-options.test.ts	prepared-product
+host/test/socket-timeout.test.ts	prepared-product
 host/test/spare-worker-pool.test.ts	source-only
 host/test/spawn-credential-order.test.ts	source-only
 host/test/spawn-host-parity.test.ts	source-only

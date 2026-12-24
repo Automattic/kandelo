@@ -23007,10 +23007,11 @@ export class CentralizedKernelWorker {
     ) return;
 
     // Socket timeout check: if a read/write-like syscall blocks on a host
-    // socket with SO_RCVTIMEO or SO_SNDTIMEO set, schedule a timer that ends
-    // it with EAGAIN, as POSIX and Linux report an expired socket timeout
-    // (ETIMEDOUT means a connection timed out). A kernel pipe-backed socket
-    // parks in the kernel, which answers the same.
+    // socket with SO_RCVTIMEO or SO_SNDTIMEO set, or an accept on a listener
+    // with SO_RCVTIMEO set, schedule a timer that ends it with EAGAIN, as
+    // POSIX reports an expired socket timeout (ETIMEDOUT means a connection
+    // timed out). A transfer on a kernel pipe-backed socket parks in the
+    // kernel, which answers the same.
     if (persistenceBackpressure) {
       this.#waitForRootfsCompaction(channel, syscallNr, origArgs, entry);
       return;
@@ -23024,14 +23025,20 @@ export class CentralizedKernelWorker {
       && (
         READ_LIKE_SYSCALLS.has(syscallNr)
         || WRITE_LIKE_SYSCALLS.has(syscallNr)
+        || syscallNr === SYS_ACCEPT
+        || syscallNr === SYS_ACCEPT4
       )
       && !this.socketTimeoutTimers.has(channel)
     ) {
       const timer = this.#registerTimeout(() => {
         if (this.socketTimeoutTimers.get(channel) !== timer) return;
         this.socketTimeoutTimers.delete(channel);
-        // Remove from pending pipe readers if registered
+        // WHY: the call is over, so nothing may retry it. A registration left
+        // behind makes a later wake-up run whatever call this thread is
+        // making by then a second time. Completing the call below retires its
+        // readiness wait, inside a kernel entry.
         this.removePendingPipeReader(channel);
+        this.removePendingPipeWriter(channel);
         if (this.isRegisteredChannel(channel)) {
           this.#runOrDeferChannelKernelEntry(
             channel,
