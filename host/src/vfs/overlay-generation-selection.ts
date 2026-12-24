@@ -1243,7 +1243,15 @@ async function installSavedGeneration(
     await controls.prepare();
     controls.publish(source);
     return await publishKifsGeneration(files, controls, source, {
-      stage: (target, identity) => kernel.installRootfsImage(target.volume, target.redo!, identity),
+      stage: (target, identity) => {
+        try { kernel.installRootfsImage(target.volume, target.redo!, identity); }
+        catch (error) {
+          // An image can be too large for the space there is. Nothing names
+          // this copy yet, so give its space back.
+          for (const file of [target.volume, target.redo!]) { file.truncate(0); file.flush(); }
+          throw error;
+        }
+      },
       activate: (next, identity) =>
         kernel.mountSavedKifsV3(next.volume, identity, next.authority.checksum, next.redo),
       fail: error => kernel.failPersistenceWriter(error),

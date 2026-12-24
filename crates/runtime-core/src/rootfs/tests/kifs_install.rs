@@ -49,6 +49,31 @@ fn an_installed_image_is_a_disk_with_the_same_files() {
     assert_eq!(&read, b"changed");
 }
 
+/// The copy starts another computer on this deployment, so nothing in it may
+/// belong to this one.
+#[test]
+fn a_disk_saves_as_an_image() {
+    let _guard = TestGuard::acquire();
+    let image = stage(image_host(&build_every_kind_of_entry()));
+    let (volume, journal) = install(&image).unwrap();
+    mount(&volume, &journal).unwrap();
+    write_file_at(b"/dir/dense", 0, b"changed", 0o600, true, &mut no_bytes()).unwrap();
+    write_file_at(b"/deleted", 0, b"gone", 0o600, true, &mut no_bytes()).unwrap();
+    let deleted = open(b"/deleted", O_RDONLY, 0, 0, 0).unwrap();
+    unlink(b"/deleted").unwrap();
+    let paths = [&b"/"[..], b"/dir", b"/dir/dense", b"/link", b"/dir/fifo", b"/php", b"/big.bin"];
+    let before = paths.map(describe);
+
+    let copy = memory();
+    let size = export_volume(copy.clone(), None, no_bytes()).unwrap();
+    assert_eq!(size, DEFAULT_VOLUME_BLOCKS * BLOCK_BYTES as u64);
+    release_handle(deleted);
+    let copy = copy.0.lock().clone();
+    load(&copy).unwrap();
+    assert_eq!(paths.map(describe), before);
+    install(&copy).unwrap();
+}
+
 #[test]
 fn an_installed_image_keeps_a_larger_size_of_its_own() {
     let _guard = TestGuard::acquire();
@@ -160,7 +185,7 @@ fn an_interrupted_install_never_mounts_as_a_different_disk() {
     let _guard = TestGuard::acquire();
     let image = Hostile::new().build();
     install(&image).unwrap();
-    let mut finished = false;
+    let (mut finished, mut was_image, mut adopted, mut mounted) = (false, false, false, false);
     for allowed in 0..200 {
         let (volume, journal) = (memory(), memory());
         let left = Arc::new(Mutex::new(allowed));
@@ -179,11 +204,19 @@ fn an_interrupted_install_never_mounts_as_a_different_disk() {
         if mount(&volume, &journal).is_ok() {
             // Everything was written and only the last flush is missing.
             assert_eq!(lstat(b"/dir/file").unwrap().st_size, 5000);
+            mounted = true;
         }
-        // Either the whole volume belongs to this computer or none of it does.
-        assert!(KifsVolume::open(volume, [8; 32]).is_err());
+        // The volume is a cut copy, the image, or this computer's disk.
+        let image = KifsVolume::open(volume.clone(), [0; 32]).is_ok();
+        let disk = KifsVolume::open(volume, COMPUTER).is_ok();
+        assert!(!(image && disk), "after {allowed} steps");
+        // It becomes a disk once, and only a disk mounts.
+        assert!(!adopted || disk, "after {allowed} steps");
+        assert!(!mounted || disk, "after {allowed} steps");
+        adopted = disk;
+        was_image |= image;
     }
-    assert!(finished);
+    assert!(finished && was_image && adopted);
 }
 
 #[test]

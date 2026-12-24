@@ -194,19 +194,6 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         self.volume
     }
 
-    pub(crate) fn compact_into<T: PositionedStorage>(&mut self, target: T) -> Result<(), Errno> {
-        if self.volume.journal_tail_start.is_some() {
-            // 2026-12-02: A snapshot can be requested at live-tail pressure.
-            // Stream buffered edits directly to the copy without growing
-            // the source tail or committing its journal.
-            let identity = self.volume.live.identity;
-            self.volume.build_checkpoint(target, identity, Some(&self.write_buffer), None)?;
-        } else {
-            self.volume.compact_into(target)?;
-        }
-        Ok(())
-    }
-
     pub(crate) fn compact_journal_checkpoint<T: PositionedStorage>(
         &mut self,
         target: T,

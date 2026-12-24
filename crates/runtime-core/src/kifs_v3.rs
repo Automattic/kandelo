@@ -17,6 +17,7 @@ mod record_cache;
 mod stream_cursor;
 pub(crate) mod image_copy;
 use image_copy::ImageEdits;
+pub(crate) use image_copy::Portable;
 use page_cache::PageCache;
 use record_cache::RecordCache;
 use stream_cursor::StreamCursor;
@@ -557,8 +558,8 @@ impl<S: PositionedStorage> KifsVolume<S> {
 
     /// Make this volume a disk of its own, with at least the space it has now.
     /// `apply` runs in the same transaction. One published commit changes
-    /// everything, and until both of its copies are written, neither the old
-    /// nor the new identity opens the volume.
+    /// everything: before its first copy is written the volume opens under its
+    /// old identity, and afterwards only under the new one.
     pub(crate) fn adopt(
         &mut self,
         identity: [u8; 32],

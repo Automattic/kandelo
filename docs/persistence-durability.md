@@ -283,15 +283,15 @@ files. A mismatch returns `EIO`. Host adapter version 9 carries the
 resource length with the positioned read, so the first fetch can use bounded
 disk staging without enumerating the volume's deferred files at boot.
 
-A quiescent standalone v3 computer can export a compact KIFS snapshot
+A quiescent standalone v3 computer can export a compact KIFS image
 to an empty positioned file on Node or in OPFS. The Rust writer copies
 reachable records, verifies both new superblocks and reads back the
 authenticated tree and file blocks. The host returns the physical length
 and SHA-256 digest. A failed export leaves the mounted computer authoritative.
 A writer with an uncertain published root must reopen before exporting.
-The byte-returning API stages the same snapshot on temporary storage,
-allocates its result at the compact file length and checks the returned
-bytes against the digest. On Node the temporary file is unlinked after
+The byte-returning API stages the same image on temporary storage
+and allocates its result at the compact file length. The copy has no identity
+of its own, so another computer can start from it. On Node the temporary file is unlinked after
 opening. OPFS uses the existing scratch-file owner lock and orphan cleanup.
 Both export APIs leave the original generation active.
 

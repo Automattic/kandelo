@@ -41,9 +41,9 @@ export function memoryImageStorage(): TemporaryImageStorage {
     getSize: () => length,
     setSize(size) {
       if (size < length) throw new Error("An image in memory only grows");
-      length = size;
       // The store fills what nobody wrote with zeros, up to its end.
-      if (size > 0) store.writeAt(size - 1, Uint8Array.of(0));
+      if (size > length) store.writeAt(size - 1, Uint8Array.of(0));
+      length = size;
     },
     flush() {},
     close: () => store.close(),

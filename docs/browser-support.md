@@ -556,7 +556,7 @@ pipe pair.
   Browser tests cover aborting unresolved input/progress callbacks, and kernel restart against
   that output. The page wraps the worker's closed-output receipt in an atomic
   saved-computer publication; normal reopen checks only the small header
-  before the kernel performs demand verification. Low-level raw VFSI image exports retain whole-image transport checks.
+  before the kernel performs demand verification.
   Common image/journal/index/compaction reads
   reuse one cleared 64 KiB ordinary transport window. Larger requests still
   allocate temporary buffers and are not covered by that fixed-window claim.

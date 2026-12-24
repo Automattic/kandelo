@@ -3684,8 +3684,8 @@ pub extern "C" fn kernel_rootfs_export_tree(
 
 /// Write the published `/` as a KIFS v3 volume that another computer can start
 /// from. `slot` names the storage, which the host leaves empty and unused by
-/// the mounted computer. A volume that does not open again and match is an
-/// error, so 0 means the image is good.
+/// the mounted computer. The volume is opened again and every block of it is
+/// checked before this returns 0.
 ///
 /// `portable` is 0 for a copy for this deployment. No program may run then,
 /// and stores made through a shared mapping are part of the copy. Otherwise

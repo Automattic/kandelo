@@ -13,6 +13,12 @@ use wasm_posix_shared::{
 };
 
 const BASE: [u8; 32] = [57; 32];
+/// An exported disk is an image, which has no identity of its own.
+const IMAGE: [u8; 32] = [0; 32];
+
+fn export_image(target: Storage) -> Result<(), Errno> {
+    rootfs::export_volume(target, None, |_, _| Err(Errno::EIO)).map(drop)
+}
 const TARGET: [u8; 32] = [58; 32];
 const LOG: [u8; 32] = [83; 32];
 const TIME: Timestamp = Timestamp {
@@ -1254,8 +1260,8 @@ fn mounted_journal_replays_ordered_writes_namespace_and_orphans() {
     assert_eq!(journal.operations(), initial_io);
 
     let pending_export = Storage::default();
-    rootfs::compact_kifs_v3(pending_export.clone()).unwrap();
-    let mut copied = KifsNamespace::open(KifsVolume::open(pending_export, BASE).unwrap()).unwrap();
+    export_image(pending_export.clone()).unwrap();
+    let mut copied = KifsNamespace::open(KifsVolume::open(pending_export, IMAGE).unwrap()).unwrap();
     let (alias, record) = copied.lookup(ROOT_INODE, b"alias").unwrap().unwrap();
     assert_eq!((alias, record.links), (original, 3));
     assert_eq!(copied.read_file(alias, 0, &mut buffer), Ok(7));
@@ -1272,7 +1278,7 @@ fn mounted_journal_replays_ordered_writes_namespace_and_orphans() {
     let failed_checkpoint = Storage::default();
     failed_checkpoint.fail(0, Errno::ENOSPC);
     assert_eq!(
-        rootfs::compact_kifs_v3(failed_checkpoint),
+        export_image(failed_checkpoint),
         Err(Errno::ENOSPC)
     );
     assert_eq!(base.operations(), base_io);
@@ -1303,9 +1309,9 @@ fn mounted_journal_replays_ordered_writes_namespace_and_orphans() {
     assert_eq!(read(b"/watched/sym", &mut buffer), Ok(7));
     assert_eq!(&buffer[..7], b"bEDITed");
     let checkpoint = Storage::default();
-    rootfs::compact_kifs_v3(checkpoint.clone()).unwrap();
+    export_image(checkpoint.clone()).unwrap();
     let mut exported = KifsNamespace::open(
-        KifsVolume::open(Storage::from_image(checkpoint.image()), BASE).unwrap(),
+        KifsVolume::open(Storage::from_image(checkpoint.image()), IMAGE).unwrap(),
     )
     .unwrap();
     let (directory, _) = exported.lookup(ROOT_INODE, b"watched").unwrap().unwrap();
@@ -1617,7 +1623,7 @@ fn ambiguous_journal_activation_fences_writes_and_recovers_either_pair() {
         assert_eq!(write(b"/first", b"unsafe"), Err(Errno::EIO));
         assert_eq!(rootfs::sync_persistence(), Err(Errno::EIO));
         let export = Storage::default();
-        assert_eq!(rootfs::compact_kifs_v3(export.clone()), Err(Errno::EIO));
+        assert_eq!(export_image(export.clone()), Err(Errno::EIO));
         assert!(export.image().is_empty());
         rootfs::reset();
         let use_successor = authority.image() != previous_binding;
@@ -1852,7 +1858,7 @@ fn full_journal_reclaims_closed_orphan_during_rotation() {
         Box::new(probe.clone()), TARGET, Box::new(Storage::default()),
     ).unwrap();
     let export = Storage::default();
-    assert_eq!(rootfs::compact_kifs_v3(export.clone()), Err(Errno::EBUSY));
+    assert_eq!(export_image(export.clone()), Err(Errno::EBUSY));
     assert!(export.image().is_empty());
     rootfs::cancel_kifs_journal_handoff().unwrap();
     let reclaim_flush = probe.operations().iter().rposition(|edge| *edge == Edge::Flush).unwrap();
@@ -2278,8 +2284,8 @@ fn live_namespace_reads_accepted_bytes_through_links_and_retries_sync() {
     verify();
 
     let target = Storage::default();
-    rootfs::compact_kifs_v3(target.clone()).unwrap();
-    let usage = KifsVolume::open(target, BASE).unwrap().usage();
+    export_image(target.clone()).unwrap();
+    let usage = KifsVolume::open(target, IMAGE).unwrap().usage();
     let free = usage.capacity_blocks - usage.allocated_blocks();
     assert_eq!(
         (usage.capacity_blocks, free, free),
@@ -2569,9 +2575,9 @@ fn mounted_journal_can_checkpoint_under_live_tail_pressure() {
     let free = rootfs::statfs(b"/").unwrap().f_bfree;
     let predecessor = (base.image(), log.image());
     let export = Storage::default();
-    rootfs::compact_kifs_v3(export.clone()).unwrap();
+    export_image(export.clone()).unwrap();
     assert_eq!((base.image(), log.image()), predecessor);
-    let volume = KifsVolume::open(export, BASE).unwrap();
+    let volume = KifsVolume::open(export, IMAGE).unwrap();
     let usage = volume.usage();
     assert_eq!(usage.capacity_blocks - usage.allocated_blocks(), free as u64);
     let mut exported = KifsNamespace::open(volume).unwrap();

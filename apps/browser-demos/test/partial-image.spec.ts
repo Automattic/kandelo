@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { resolveBinary } from "../../../host/src/binary-resolver";
+import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { expect, type Page } from "../playwright-test";
 import { test } from "./support/persistent-page";
 import { runTerminalCommand } from "./support/terminal-command";
@@ -167,6 +168,14 @@ printf 'LOGIN %s %s %s\n' "$(id -u)" "$(id -g)" "$HOME"`);
   // separate legacy computer. First verify an ordinary boot keeps the saved
   // format, then request conversion of the same computer.
   await page.goto("/trap-signal-test.html");
+  // A computer saved in the older format starts from an image in that format.
+  await page.exposeFunction("toOlderFormat", (image: string) => {
+    const filesystem = KandeloImageFs.create();
+    try {
+      filesystem.loadImage(Uint8Array.from(Buffer.from(image, "base64")));
+      return Buffer.from(filesystem.exportContainer()).toString("base64");
+    } finally { filesystem.reset(); }
+  });
   const storageUrl = "/@fs/" + resolve(import.meta.dirname, "../../../host/src/browser-computer-storage.ts");
   const { identity, legacyId, legacyName } = await page.evaluate(async ({ newComputerId, uid, gid, home, hostUrl, imageUrl, lazyUrl, kernelBytes, storageUrl, storeUrl }) => {
     const { BrowserKernel } = await import(hostUrl);
@@ -201,7 +210,14 @@ printf 'LOGIN %s %s %s\n' "$(id -u)" "$(id -g)" "$HOME"`);
     let raw: Uint8Array;
     try {
       await reader.initFromOpfsImage({ kernelWasm, lazyAssetDirectory, vfsImageFile: installed.file, persistentImageBinding: installed.persistentImageBinding });
-      raw = await reader.exportRootfsImage();
+      const image = new Blob([await reader.exportRootfsImage()]);
+      const url = await new Promise<string>(done => {
+        const file = new FileReader();
+        file.onload = () => done(file.result as string);
+        file.readAsDataURL(image);
+      });
+      const older: string = await (window as any).toOlderFormat(url.slice(url.indexOf(",") + 1));
+      raw = Uint8Array.from(atob(older), char => char.charCodeAt(0));
     } finally { await reader.destroy(); }
     function* chunks() {
       for (let offset = 0; offset < raw.length; offset += 65536) yield raw.subarray(offset, offset + 65536);

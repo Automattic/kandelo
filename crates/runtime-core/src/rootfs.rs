@@ -4119,9 +4119,8 @@ pub fn stage_kifs_v3<S: crate::positioned_storage::PositionedStorage>(
 /// Save the tree as an image: a KIFS v3 volume without an identity of its own.
 /// The builders publish this. A running computer passes `resolve` to give the
 /// copy addresses that work elsewhere, room to work in, and its own origin.
-/// Without it, a computer that runs from a v3 disk gets a compact copy of that
-/// disk, which keeps the disk's identity. Nothing may change the tree
-/// meanwhile. Returns the size the image declares.
+/// Without it, the copy keeps the addresses and the size that the computer has.
+/// Nothing may change the tree meanwhile. Returns the size the image declares.
 pub fn export_volume(
     target: impl crate::positioned_storage::PositionedStorage,
     resolve: Option<&ExportLazyUrlResolver>,
@@ -4140,11 +4139,10 @@ pub fn export_volume(
     if ROOTFS.with(|state| state.kifs.is_some()) {
         return ROOTFS.with(|state| {
             let mount = state.kifs.as_mut().ok_or(Errno::EIO)?;
-            if let (Some(resolve), Some(metadata)) = (resolve, &portable) {
-                return mount.copy_as_image(target, PORTABLE_IMAGE_HEADROOM_BLOCKS, resolve, metadata);
-            }
-            mount.compact_into(target)?;
-            Ok(mount.namespace.usage().capacity_blocks * crate::kifs_v3::BLOCK_BYTES as u64)
+            let portable = resolve.zip(portable.as_deref()).map(|(resolve, metadata)| {
+                crate::kifs_v3::Portable { free_blocks: PORTABLE_IMAGE_HEADROOM_BLOCKS, resolve, metadata }
+            });
+            mount.copy_as_image(target, portable)
         });
     }
     let mut byte_source = byte_source;
@@ -4242,12 +4240,6 @@ pub fn initialize_saved_kifs_journal(
     let checkpoint = KifsVolume::open(checkpoint, identity)?;
     RedoJournal::create(journal, checkpoint_identity(&checkpoint))?;
     Ok(())
-}
-
-/// Copy and verify the reachable records while holding the mounted root stable.
-pub fn compact_kifs_v3(target: impl crate::positioned_storage::PositionedStorage) -> Result<(), Errno> {
-    let _no_fill = crate::page_cache::suspend_fill();
-    ROOTFS.with(|state| state.kifs.as_mut().ok_or(Errno::ENODEV)?.compact_into(target))
 }
 
 pub fn kifs_compaction_needed() -> Result<bool, Errno> {

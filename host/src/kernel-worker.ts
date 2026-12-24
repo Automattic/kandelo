@@ -6846,7 +6846,7 @@ export class CentralizedKernelWorker {
     if (observed.failure !== null) throw observed.failure.cause;
     if (status !== 0) {
       throw new KernelScratchError(portable && status === -ENOTSUP
-        ? "A deferred resource has no portable HTTP or HTTPS address on the source image"
+        ? "A file is not in the image and has no HTTP or HTTPS address that works elsewhere"
         : `rootfs export failed (errno ${-status})`, -status);
     }
     const length = storage.getSize();

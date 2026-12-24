@@ -4401,8 +4401,8 @@ kernel and host together.
 
 `kernel_rootfs_export_image(slot, portable) -> i32` writes the live `/` as a
 KIFS v3 volume through the positioned-storage imports and returns zero or a
-negative errno. The kernel opens the volume again and compares it with the
-tree first, so zero means the image is good. `slot` names the storage: 0 is
+negative errno. Zero means that the kernel opened the volume again and checked
+every block of it. `slot` names the storage: 0 is
 the active one, 1 the target and 2 the compaction one, and the host passes one
 that the mounted computer does not use. `portable` is 1 for an image that
 starts on another deployment. The kernel then asks

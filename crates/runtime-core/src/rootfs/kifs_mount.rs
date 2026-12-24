@@ -1,7 +1,7 @@
 //! The standalone KIFS volume behind the guest rootfs dispatch.
 
 use super::*;
-use crate::kifs_v3::{InodeRecord, KifsNamespace, KifsVolume, ROOT_INODE, Timestamp};
+use crate::kifs_v3::{InodeRecord, KifsNamespace, KifsVolume, Portable, ROOT_INODE, Timestamp};
 use crate::kifs_v3::redo_journal::{
     MAX_BATCH_WRITE_BYTES, Mutation, RedoJournal, apply_live_mutation, open_frozen_checkpoint,
     rebind_frozen_checkpoint,
@@ -214,23 +214,15 @@ impl MountedKifs {
         self.journal.is_some()
     }
 
-    pub(super) fn compact_into(&mut self, target: impl PositionedStorage) -> Result<(), Errno> {
-        // 2026-12-02: An exported image must come from a known generation.
-        // Reuse the handoff fence before touching the snapshot target.
-        self.admit_journal_mutation()?;
-        self.namespace.compact_into(target)
-    }
-
     pub(super) fn copy_as_image(
         &mut self,
         target: impl PositionedStorage,
-        free_blocks: u64,
-        resolve: &ExportLazyUrlResolver,
-        metadata: &[u8],
+        portable: Option<Portable<'_>>,
     ) -> Result<u64, Errno> {
+        // 2026-12-02: An exported image must come from a known generation.
+        // Reuse the handoff fence before touching the snapshot target.
         self.admit_journal_mutation()?;
-        let identity = crate::image_reader::IMAGE_IDENTITY;
-        self.namespace.copy_as_image(target, identity, free_blocks, resolve, metadata)
+        self.namespace.copy_as_image(target, crate::image_reader::IMAGE_IDENTITY, portable)
     }
 
     fn request_journal_rotation(&mut self, can_retry: bool) {

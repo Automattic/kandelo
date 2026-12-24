@@ -3052,6 +3052,9 @@ pub mod abi {
     /// 74: the host ends a thread's sleep in an in-thread call when it ends the
     ///     process (`kernel_direct_teardown_task`), in place of the unused
     ///     `kernel_direct_wake_process`.
+    /// 75: `kernel_rootfs_export_image` writes the root filesystem as a KIFS
+    ///     v3 volume and replaces the four exports that streamed or compacted
+    ///     it; `kernel_rootfs_install_image` makes a disk of a KIFS v3 image.
     pub const HOST_ADAPTER_VERSION: u32 = 75;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.

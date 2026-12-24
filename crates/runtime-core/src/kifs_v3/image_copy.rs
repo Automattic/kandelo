@@ -1,6 +1,7 @@
-//! Write a running computer's disk as an image that starts anywhere. The files
-//! are copied as they are. What belongs to this computer is not: its identity,
-//! its size, files that are deleted but still open, and relative addresses.
+//! Write a running computer's disk as an image. The files are copied as they
+//! are. What belongs to this computer is not: its identity and files that are
+//! deleted but still open. An image that starts anywhere also gets addresses
+//! that work anywhere, and a size of its own.
 use super::namespace::deferred::{AssembledDescriptor, visit_stream};
 use super::{DEFERRED_FILE, IMAGE_METADATA, Key, KifsNamespace, ROOT_INODE};
 use crate::IoBuffer;
@@ -8,13 +9,21 @@ use crate::positioned_storage::PositionedStorage;
 use crate::rootfs::{ExportLazyUrlResolver, UsedArchives};
 use wasm_posix_shared::Errno;
 
+/// What an image needs to start on another deployment.
+pub(crate) struct Portable<'a> {
+    pub free_blocks: u64,
+    pub resolve: &'a ExportLazyUrlResolver,
+    /// Replaces the description of the image that this computer started from.
+    pub metadata: &'a [u8],
+}
+
 /// How the records of an image differ from those of the disk it is copied from.
 pub(super) struct ImageEdits<'a> {
     pub capacity_blocks: u64,
     pub orphans: &'a [u64],
     archives: UsedArchives,
-    resolve: &'a ExportLazyUrlResolver,
-    metadata: Option<&'a [u8]>,
+    portable: Option<Portable<'a>>,
+    metadata_written: bool,
     stream: Option<Stream>,
 }
 
@@ -47,7 +56,8 @@ impl ImageEdits<'_> {
         push: &mut impl FnMut(Key<'_>, &[u8]) -> Result<(), Errno>,
     ) -> Result<(), Errno> {
         let owner = match key {
-            Key::Attribute { inode: ROOT_INODE, kind: IMAGE_METADATA, .. } => return Ok(()),
+            Key::Attribute { inode: ROOT_INODE, kind: IMAGE_METADATA, .. }
+                if self.portable.is_some() => return Ok(()),
             Key::Attribute { inode, kind: DEFERRED_FILE, .. } => Some(Err(inode)),
             Key::Archive { id, .. } => Some(Ok(id)),
             _ => None,
@@ -80,9 +90,12 @@ impl ImageEdits<'_> {
         &mut self,
         push: &mut impl FnMut(Key<'_>, &[u8]) -> Result<(), Errno>,
     ) -> Result<(), Errno> {
-        match self.metadata.take() {
-            Some(metadata) => visit_stream(push, metadata_key, &[metadata]),
-            None => Ok(()),
+        match &self.portable {
+            Some(portable) if !self.metadata_written => {
+                self.metadata_written = true;
+                visit_stream(push, metadata_key, &[portable.metadata])
+            }
+            _ => Ok(()),
         }
     }
 
@@ -95,8 +108,10 @@ impl ImageEdits<'_> {
         };
         let mut found = AssembledDescriptor::decode(&bytes, owner.is_ok())?;
         let resolved;
-        if owner.is_ok() || found.reference == 0 {
-            resolved = (self.resolve)(found.uri)?;
+        if let Some(portable) = &self.portable
+            && (owner.is_ok() || found.reference == 0)
+        {
+            resolved = (portable.resolve)(found.uri)?;
             found.uri = &resolved;
         }
         match owner {
@@ -119,9 +134,7 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         &mut self,
         target: impl PositionedStorage,
         identity: [u8; 32],
-        free_blocks: u64,
-        resolve: &ExportLazyUrlResolver,
-        metadata: &[u8],
+        portable: Option<Portable<'_>>,
     ) -> Result<u64, Errno> {
         if self.volume.journal_tail_start.is_none() {
             self.volume.publish_pending()?;
@@ -142,12 +155,15 @@ impl<S: PositionedStorage> KifsNamespace<S> {
             Ok(())
         })?;
         archives.record_cohorts(|id| self.archive_payload(id))?;
+        let usage = self.usage();
         let mut edits = ImageEdits {
-            capacity_blocks: self.usage().allocated_blocks() + free_blocks,
+            capacity_blocks: portable.as_ref().map_or(usage.capacity_blocks, |portable| {
+                usage.allocated_blocks() + portable.free_blocks
+            }),
             orphans: &orphans,
             archives,
-            resolve,
-            metadata: Some(metadata),
+            portable,
+            metadata_written: false,
             stream: None,
         };
         self.volume.build_checkpoint(target, identity, Some(&self.write_buffer), Some(&mut edits))?;

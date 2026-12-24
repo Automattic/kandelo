@@ -5734,8 +5734,9 @@ writes its live `/` as a KIFS v3 volume (`kernel_rootfs_export_image`): the
 base tree with every guest change reconciled into it, sized to its contents
 with the growth ceiling recorded as a number. The volume is written at
 positions, so the host gives it a file or, for an unsaved computer, memory.
-The kernel opens the volume and compares it with the tree before it reports
-success. Scratch mounts are
+Before it reports success, the kernel opens the volume again and checks every
+record and file block. A tree that was not in a KIFS v3 volume before is also
+compared with the new one. Scratch mounts are
 recreated on the next boot. Deferred files that were never read stay deferred
 after export, with their URIs and digests. Callers must await the export
 before destroying the host.
