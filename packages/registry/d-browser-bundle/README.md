@@ -16,8 +16,7 @@ one archive rooted for a lazy mount at `/usr`:
 
 `ldc2.conf` and `kandelo-d-link` use `/usr` paths, so the archive works only
 at that mount point. A guest also needs the Kandelo C/C++ SDK
-(`kandelo-sdk-browser-bundle`) and `wasm-fork-instrument` on `PATH`; the
-archive does not carry them.
+(`kandelo-sdk-browser-bundle`) on `PATH`; the archive does not carry it.
 
 It is not included in the standard shell or selected by automatic local
 builds, including `local-build --all`. Build it explicitly through the normal

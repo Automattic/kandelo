@@ -39,4 +39,4 @@ inputs = [
 ]
 repo_url = "https://github.com/Automattic/kandelo.git"
 commit = "6cb69d76fc8645e46239a18b6c4962b33b898912"
-revision = 1
+revision = 2

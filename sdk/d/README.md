@@ -157,10 +157,9 @@ scripts/dev-shell.sh sdk/d/build-dub.sh "$d_sdk" "$guest_usr/bin/dub" \
 ```
 
 Install the staged files under `/usr` in a guest with the Kandelo C/C++
-SDK and `wasm-fork-instrument` on `PATH`. LDC reads its target configuration
-beside the compiler. Its linker entry point calls `wasm32posix-cc`, links in
-the program ABI digest, and prepares the executable for Kandelo's process
-runtime. D and C++ use distinct WebAssembly exception personalities.
+SDK on `PATH`. LDC reads its target configuration beside the compiler. Its
+linker entry point adds the program ABI digest and calls `wasm32posix-cc`,
+which links the executable and prepares it for fork. D and C++ use distinct WebAssembly exception personalities.
 
 The [test project](test/dub-project) pins a public dependency. In its guest
 project directory with registry egress enabled, run the first three
@@ -176,13 +175,13 @@ dub run --skip-registry=all --force
 
 The Node acceptance runner creates a partial guest image with both SDKs. It
 checks binary128 at compile time, fetches the dependency into an empty
-cache, runs the project and its unit test, and verifies the ABI digest on
+cache, runs the project, which starts a child process, and its unit test, and verifies the ABI digest on
 both generated executables. It then boots the saved guest filesystem with
 network egress disabled and forces a rebuild from the cached source.
 
 ```sh
 scripts/dev-shell.sh ./node_modules/.bin/tsx sdk/d/test/guest-dub.ts \
-    "$kernel_wasm" "$kandelo_sdk_zip" "$fork_instrument_wasm" "$guest_usr"
+    "$kernel_wasm" "$kandelo_sdk_zip" "$guest_usr"
 ```
 
 Pass the package's `d.zip` in place of `$guest_usr` to test the packaged
@@ -194,7 +193,7 @@ set:
 ```sh
 cd apps/browser-demos
 KANDELO_D_GUEST_KERNEL="$kernel_wasm" KANDELO_D_GUEST_C_SDK="$kandelo_sdk_zip" \
-KANDELO_D_GUEST_FORK_INSTRUMENT="$fork_instrument_wasm" KANDELO_D_GUEST_BUNDLE="$d_zip" \
+KANDELO_D_GUEST_BUNDLE="$d_zip" \
     npx playwright test test/d-guest-dub.spec.ts \
     --project=chromium --project=firefox --project=webkit --workers=1
 ```

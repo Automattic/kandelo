@@ -15,13 +15,13 @@ import {
 } from "./guest-dub-image";
 
 const args = process.argv.slice(2);
-if (args.length !== 4) {
+if (args.length !== 3) {
   console.error(
-    "Usage: guest-dub.ts <kernel.wasm> <kandelo-sdk.zip> <wasm-fork-instrument.wasm> <guest D usr tree | d.zip>",
+    "Usage: guest-dub.ts <kernel.wasm> <kandelo-sdk.zip> <guest D usr tree | d.zip>",
   );
   process.exit(2);
 }
-const [kernelFile, cSdk, instrumenter, dSdk] = args;
+const [kernelFile, cSdk, dSdk] = args;
 const bytes = (path: string | URL) => Uint8Array.from(readFileSync(path));
 const kernel = bytes(kernelFile).buffer;
 const kernelAbi = readWasmCustomSectionPayload(kernel, ABI_CONTRACT_SECTION);
@@ -47,7 +47,7 @@ if (statSync(dSdk).isDirectory()) {
   const { port } = server.address() as AddressInfo;
   d = { archive, url: `http://127.0.0.1:${port}/d.zip` };
 }
-const image = await buildDubGuestImage({ cSdk: bytes(cSdk), instrumenter: bytes(instrumenter), d });
+const image = await buildDubGuestImage({ cSdk: bytes(cSdk), d });
 
 let commandNumber = 0;
 async function run(host: NodeKernelHost, argv: string[]) {

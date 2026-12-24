@@ -1,0 +1,1 @@
+**D programs built inside Kandelo can start other programs.** With the optional D compiler, linking any program that uses `std.process` failed with `input already contains wasm-fork-instrument imports`. Such programs now build and run with `ldc2` and `dub`.
