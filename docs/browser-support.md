@@ -1234,7 +1234,7 @@ The "Boot pattern" column reflects how the demo enters the kernel:
 
 Cage and Sway shared-memory desktops support Chromium and Firefox within the opt-in preview contract. WebKit is experimental: repeated live desktop replacement can time out during Worker retirement, leaving the computer locked because storage quiescence is unconfirmed. This failure reproduced on both the scanner candidate and the preceding qualified runtime; its cause is unresolved. The [current receipt](measurements/2026-11-25-shared-memory-scanner.md) supersedes the support claim in the earlier [WebKit qualification](measurements/2026-11-25-shared-memory-webkit-qualification.md), retaining those successful runs as historical evidence. Native Safari and iOS remain untested. WebKit retains its 512 MiB group preallocation workaround; no memory saving is implied.
 
-The public desktop selection is Cage with Foot, Sway with its native bar, and the Sway configuration using SFWBar. The supported build includes the custom Wayland compositor (`wayland-demo`) as a test fixture, whose suites are skipped until it has a grouped output (below). labwc's port source stays in the registry, but labwc is excluded from the supported build and its specs are skipped. Omarchy and its exclusive dependencies, including Quickshell/Qt, are available for explicit builds. The `desktop-data` package supplies shared fonts, keymaps, and Foot and Sway configuration.
+The public desktop selection is Cage with Foot, Sway with its native bar, the Sway configuration using SFWBar, and [LXDE](#lxde-desktop) on the X.Org server. The supported build includes the custom Wayland compositor (`wayland-demo`) as a test fixture, whose suites are skipped until it has a grouped output (below). labwc's port source stays in the registry, but labwc is excluded from the supported build and its specs are skipped. Omarchy and its exclusive dependencies, including Quickshell/Qt, are available for explicit builds. The `desktop-data` package supplies shared fonts, keymaps, and Foot and Sway configuration.
 
 The retained gallery profiles use `browser-main-shell`. Desktop Activities
 select the shared backend for their own process family in the same computer;
@@ -1448,8 +1448,14 @@ only after including upstream would leave earlier Mod4 bindings unchanged.
 
 **Labwc** uses Alt+Return for a terminal, Alt+J/K for next/previous window,
 Alt+Shift+Q to close and Alt+Shift+E to exit. Its root menu remains available
-by right-click. Hyprland-style and Omarchy shortcuts are described below.
-Advanced users can select their own ordinary guest compositor config.
+by right-click.
+
+**LXDE** keeps upstream's Openbox shortcuts, such as Alt+Tab, Alt+F4 and
+Win+E. Several belong to the host or the browser before the page sees them.
+Everything they do is also in the menu, the panel and the title bars, so the
+desktop is usable with the mouse alone.
+
+Hyprland-style and Omarchy shortcuts are described below. Advanced users can select their own ordinary guest compositor config.
 
 No modifier is guaranteed free under every OS, keyboard layout or user
 shortcut setting. Real Windows shortcut delivery still needs qualification;
@@ -1460,6 +1466,41 @@ presets do not implement or claim a fullscreen/keyboard-lock control.
 See [Chrome shortcuts](https://support.google.com/chrome/answer/157179?hl=en),
 [Windows shortcuts](https://support.microsoft.com/en-us/accessibility/windows/keyboard-shortcuts-in-windows)
 and [Keyboard Lock](https://developer.chrome.com/docs/capabilities/web-apis/keyboard-lock).
+
+### LXDE desktop
+
+The `lxde` profile, and the LXDE Activity in any shell computer, run
+`startx`: the X.Org server with upstream's modesetting driver, then
+`startlxde`, which starts `lxsession`, Openbox, LXPanel and PCManFM. The
+session has LXTerminal, L3afpad, GPicView, LXTask and LXDE's settings
+dialogs. The programs and their data are lazy, so a computer that never
+starts LXDE does not download them.
+
+Only the X server draws with the GPU. Its glamor acceleration uses the same
+driver as Sway's renderer, so it runs in the memory group that has the GPU;
+`/etc/X11/xinit/xserverrc` puts it there. Every client is an ordinary process
+that sends drawing requests over the X11 socket.
+
+- **Pointer.** A click captures the pointer, as in the Sway computers. Escape
+  releases it. The browser handles that key itself, so a program in the
+  session may not receive the Escape that ends the capture.
+- **HiDPI.** The desktop draws in device pixels and takes its scale from the
+  size that the page reports for the monitor, so text and icons are sharp and
+  as large as the page around them. GTK 3 scales icons by whole numbers only,
+  so between 1x and 2x just the text grows. The symbols on Openbox's title-bar
+  buttons are fixed bitmaps and stay small. The scale is set when the session
+  starts; log out and start it again after moving the page to another screen.
+- **OpenGL.** X clients have no OpenGL: the server is built without GLX, DRI2
+  and DRI3, which hand clients a Mesa driver. Start OpenGL programs from a
+  computer without a desktop, or from Sway.
+- **Memory.** LXTask lists processes, their CPU time and sizes, but reports
+  no machine memory, because browsers do not tell how much there is.
+- **Logout** in the menu ends the session and returns to the terminal.
+
+[`packages/registry/lxde-desktop/README.md`](../packages/registry/lxde-desktop/README.md)
+describes the configuration and how to replace it.
+`apps/browser-demos/test/kandelo-lxde.spec.ts` uses the desktop with real
+pointer and key events.
 
 ### Hyprland tiling demo
 
@@ -3499,7 +3540,7 @@ through the Library or their `?computer=` URL on the same browser profile.
 
 An image may declare several profiles — the shell image carries `shell`,
 `node`, `doom`, `quake`, `freeciv`, `modeset`, `sdl2`, `scummvm`, `love`,
-`cage`, `sway`, `sway-sfwbar`, `labwc`, `wayland`, and `omarchy` — so one channel selects one:
+`cage`, `sway`, `sway-sfwbar`, `lxde`, `labwc`, `wayland`, and `omarchy` — so one channel selects one:
 
 1. `&profile=<id>` on the page URL.
 2. else the image's own `defaultProfile`.

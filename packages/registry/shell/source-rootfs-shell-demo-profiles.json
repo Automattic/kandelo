@@ -698,6 +698,87 @@
         "category": "demos"
       }
     },
+    "lxde": {
+      "requires": [
+        "which",
+        "xorg-server",
+        "xinit",
+        "xauth",
+        "xkbcomp",
+        "setxkbmap",
+        "xrdb",
+        "xrandr",
+        "xprop",
+        "xset",
+        "gio-launch-desktop",
+        "dbus",
+        "shared-mime-info",
+        "menu-cache",
+        "libfm-tools",
+        "openbox",
+        "lxsession",
+        "lxpanel",
+        "pcmanfm",
+        "lxterminal",
+        "l3afpad",
+        "gpicview",
+        "lxtask",
+        "sgt-puzzles",
+        "lxappearance",
+        "lxinput",
+        "lxrandr",
+        "hicolor-icon-theme",
+        "lxde-icon-theme",
+        "lxmenu-data",
+        "lxde-common",
+        "dejavu-fonts",
+        "lxde-desktop",
+        "desktop-data",
+        "bibata-cursor-theme"
+      ],
+      "identity": {
+        "title": "LXDE",
+        "summary": "The LXDE desktop on the X.Org server: a menu, a task bar, a file manager, a terminal and a text editor. Windows are managed by Openbox and drawn through the computer's GPU driver.",
+        "accent": "#3a6ea5",
+        "glyph": "L",
+        "packages": [
+          "bash@local",
+          "coreutils@local"
+        ]
+      },
+      "runtime": {
+        "features": [
+          "kms",
+          "evdev-input"
+        ],
+        "memoryGroup": {
+          "name": "display",
+          "memory": "512M",
+          "gpu": true
+        }
+      },
+      "init": {
+        "shellCommand": "startx"
+      },
+      "presentation": {
+        "bootPrimary": "syslog",
+        "runningPrimary": [
+          "kms",
+          "terminal",
+          "syslog"
+        ],
+        "terminalAccess": "drawer",
+        "internalsAccess": "drawer"
+      },
+      "guide": {
+        "title": "LXDE",
+        "summary": "Open programs from the menu at the lower left, or click the desktop with the right button. The panel has a file manager, a terminal and a text editor. Drag a window by its title bar; Alt+Tab switches windows, Alt+F4 closes one and Ctrl+Alt+Left/Right changes the desktop. Alt is Option on Mac. Settings are under Preferences in the menu. Choose Logout to end the session and return to the shell; run startx there to start it again.",
+        "groups": []
+      },
+      "activity": {
+        "category": "demos"
+      }
+    },
     "sway": {
       "requires": [
         "sway",

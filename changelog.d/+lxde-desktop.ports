@@ -1,0 +1,5 @@
++++
+headline = "Use the LXDE desktop in your browser"
+highlight = """Start the LXDE activity and get a menu, a task bar, a file manager, a terminal, a text editor and an image viewer, on a real X.Org server that draws through your computer's GPU. [What works and what does not](https://github.com/Automattic/kandelo/blob/main/docs/browser-support.md#lxde-desktop)."""
++++
+**Use the LXDE desktop in your browser computer.** Choose the LXDE activity, or run `startx` in a computer with a display. You get the desktop as its developers wrote it: Openbox moves and resizes windows, PCManFM manages files, LXTerminal runs your shell, L3afpad edits text, and LXDE's own dialogs change the theme, the mouse and the keyboard. Its programs download when you first start it. Programs in the desktop cannot use OpenGL yet. See the [LXDE notes](https://github.com/Automattic/kandelo/blob/main/docs/browser-support.md#lxde-desktop).

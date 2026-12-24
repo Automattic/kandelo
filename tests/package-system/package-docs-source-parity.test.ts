@@ -81,7 +81,7 @@ describe("upstream man-page packages", () => {
     expect(indexed).toEqual(shellDocs);
   });
 
-  const retiredDesktopDocs = new Set(["dbus-docs", "labwc-docs"]);
+  const retiredDesktopDocs = new Set(["labwc-docs"]);
   it.each(upstreamDocsPackages)("%s has the expected shell archive policy", (docs) => {
     const spec = SHELL_LAZY_ARCHIVE_SPECS.find((s) => s.id === docs);
     if (retiredDesktopDocs.has(docs)) {

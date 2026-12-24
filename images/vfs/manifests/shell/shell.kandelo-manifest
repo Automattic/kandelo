@@ -165,6 +165,61 @@ archive url=programs/ncurses/terminfo.zip base=/usr fmode_policy=preserve packag
 /usr/share/applications/kandelo-terminal.desktop f 0644 artifact=programs/sfwbar/kandelo-terminal.desktop lazy_url=kandelo-lazy:programs/sfwbar/kandelo-terminal.desktop package=sfwbar id=sfwbar-terminal-desktop
 /usr/share/applications/scummvm.desktop f 0644 artifact=programs/sfwbar/scummvm.desktop lazy_url=kandelo-lazy:programs/sfwbar/scummvm.desktop package=sfwbar id=sfwbar-scummvm-desktop
 /etc/sway/config f 0644 artifact=programs/sway/sway.conf lazy_url=kandelo-lazy:programs/sway/sway.conf package=sway id=sway-config
+# X.Org and the LXDE desktop.
+/usr/bin/Xorg f 0755 artifact=programs/xorg-server/Xorg.wasm lazy_url=kandelo-lazy:programs/xorg-server/Xorg.wasm package=xorg-server id=Xorg
+/usr/lib/xorg/modules/drivers/modesetting_drv.so f 0644 artifact=programs/xorg-server/lib/xorg/modules/drivers/modesetting_drv.so lazy_url=kandelo-lazy:programs/xorg-server/lib/xorg/modules/drivers/modesetting_drv.so package=xorg-server id=xorg-server-modesetting_drv
+/usr/lib/xorg/modules/input/libinput_drv.so f 0644 artifact=programs/xorg-server/lib/xorg/modules/input/libinput_drv.so lazy_url=kandelo-lazy:programs/xorg-server/lib/xorg/modules/input/libinput_drv.so package=xorg-server id=xorg-server-libinput_drv
+/usr/lib/xorg/modules/libglamoregl.so f 0644 artifact=programs/xorg-server/lib/xorg/modules/libglamoregl.so lazy_url=kandelo-lazy:programs/xorg-server/lib/xorg/modules/libglamoregl.so package=xorg-server id=xorg-server-libglamoregl
+/usr/lib/xorg/modules/libshadow.so f 0644 artifact=programs/xorg-server/lib/xorg/modules/libshadow.so lazy_url=kandelo-lazy:programs/xorg-server/lib/xorg/modules/libshadow.so package=xorg-server id=xorg-server-libshadow
+/usr/share/X11/xorg.conf.d/40-libinput.conf f 0644 artifact=programs/xorg-server/share/X11/xorg.conf.d/40-libinput.conf lazy_url=kandelo-lazy:programs/xorg-server/share/X11/xorg.conf.d/40-libinput.conf package=xorg-server id=40-libinput-conf
+/usr/share/X11/xorg.conf.d/20-evdev-kbd.conf f 0644 artifact=programs/xorg-server/share/X11/xorg.conf.d/20-evdev-kbd.conf lazy_url=kandelo-lazy:programs/xorg-server/share/X11/xorg.conf.d/20-evdev-kbd.conf package=xorg-server id=20-evdev-kbd-conf
+/usr/bin/xinit f 0755 artifact=programs/xinit/xinit.wasm lazy_url=kandelo-lazy:programs/xinit/xinit.wasm package=xinit id=xinit
+/usr/bin/startx f 0755 artifact=programs/xinit/startx lazy_url=kandelo-lazy:programs/xinit/startx package=xinit id=startx
+/usr/bin/xauth f 0755 artifact=programs/xauth.wasm lazy_url=kandelo-lazy:programs/xauth.wasm package=xauth id=xauth
+/usr/bin/xkbcomp f 0755 artifact=programs/xkbcomp.wasm lazy_url=kandelo-lazy:programs/xkbcomp.wasm package=xkbcomp id=xkbcomp
+/usr/bin/setxkbmap f 0755 artifact=programs/setxkbmap.wasm lazy_url=kandelo-lazy:programs/setxkbmap.wasm package=setxkbmap id=setxkbmap
+/usr/bin/xrdb f 0755 artifact=programs/xrdb.wasm lazy_url=kandelo-lazy:programs/xrdb.wasm package=xrdb id=xrdb
+/usr/bin/xrandr f 0755 artifact=programs/xrandr.wasm lazy_url=kandelo-lazy:programs/xrandr.wasm package=xrandr id=xrandr
+/usr/bin/xprop f 0755 artifact=programs/xprop.wasm lazy_url=kandelo-lazy:programs/xprop.wasm package=xprop id=xprop
+/usr/bin/xset f 0755 artifact=programs/xset.wasm lazy_url=kandelo-lazy:programs/xset.wasm package=xset id=xset
+/usr/libexec/gio-launch-desktop f 0755 artifact=programs/gio-launch-desktop.wasm lazy_url=kandelo-lazy:programs/gio-launch-desktop.wasm package=gio-launch-desktop id=gio-launch-desktop
+/usr/bin/dbus-daemon f 0755 artifact=programs/dbus/dbus-daemon.wasm lazy_url=kandelo-lazy:programs/dbus/dbus-daemon.wasm package=dbus id=dbus-daemon
+/usr/bin/dbus-send f 0755 artifact=programs/dbus/dbus-send.wasm lazy_url=kandelo-lazy:programs/dbus/dbus-send.wasm package=dbus id=dbus-send
+/usr/bin/dbus-monitor f 0755 artifact=programs/dbus/dbus-monitor.wasm lazy_url=kandelo-lazy:programs/dbus/dbus-monitor.wasm package=dbus id=dbus-monitor
+/usr/bin/dbus-run-session f 0755 artifact=programs/dbus/dbus-run-session.wasm lazy_url=kandelo-lazy:programs/dbus/dbus-run-session.wasm package=dbus id=dbus-run-session
+/usr/share/dbus-1/session.conf f 0644 artifact=programs/dbus/session.conf lazy_url=kandelo-lazy:programs/dbus/session.conf package=dbus id=dbus-session-conf
+/usr/bin/update-mime-database f 0755 artifact=programs/shared-mime-info/update-mime-database.wasm lazy_url=kandelo-lazy:programs/shared-mime-info/update-mime-database.wasm package=shared-mime-info id=update-mime-database
+/usr/libexec/menu-cache/menu-cached f 0755 artifact=programs/menu-cache/menu-cached.wasm lazy_url=kandelo-lazy:programs/menu-cache/menu-cached.wasm package=menu-cache id=menu-cached
+/usr/libexec/menu-cache/menu-cache-gen f 0755 artifact=programs/menu-cache/menu-cache-gen.wasm lazy_url=kandelo-lazy:programs/menu-cache/menu-cache-gen.wasm package=menu-cache id=menu-cache-gen
+/usr/bin/libfm-pref-apps f 0755 artifact=programs/libfm-tools/libfm-pref-apps.wasm lazy_url=kandelo-lazy:programs/libfm-tools/libfm-pref-apps.wasm package=libfm-tools id=libfm-pref-apps
+/usr/bin/lxshortcut f 0755 artifact=programs/libfm-tools/lxshortcut.wasm lazy_url=kandelo-lazy:programs/libfm-tools/lxshortcut.wasm package=libfm-tools id=lxshortcut
+/usr/bin/openbox f 0755 artifact=programs/openbox/openbox.wasm lazy_url=kandelo-lazy:programs/openbox/openbox.wasm package=openbox id=openbox
+/usr/bin/obxprop f 0755 artifact=programs/openbox/obxprop.wasm lazy_url=kandelo-lazy:programs/openbox/obxprop.wasm package=openbox id=obxprop
+/usr/bin/lxsession f 0755 artifact=programs/lxsession/lxsession.wasm lazy_url=kandelo-lazy:programs/lxsession/lxsession.wasm package=lxsession id=lxsession
+/usr/bin/lxsettings-daemon f 0755 artifact=programs/lxsession/lxsettings-daemon.wasm lazy_url=kandelo-lazy:programs/lxsession/lxsettings-daemon.wasm package=lxsession id=lxsettings-daemon
+/usr/bin/lxsession-xdg-autostart f 0755 artifact=programs/lxsession/lxsession-xdg-autostart.wasm lazy_url=kandelo-lazy:programs/lxsession/lxsession-xdg-autostart.wasm package=lxsession id=lxsession-xdg-autostart
+/usr/bin/lxsession-logout f 0755 artifact=programs/lxsession/lxsession-logout.wasm lazy_url=kandelo-lazy:programs/lxsession/lxsession-logout.wasm package=lxsession id=lxsession-logout
+/usr/bin/lxsession-default-apps f 0755 artifact=programs/lxsession/lxsession-default-apps.wasm lazy_url=kandelo-lazy:programs/lxsession/lxsession-default-apps.wasm package=lxsession id=lxsession-default-apps
+/usr/bin/lxsession-edit f 0755 artifact=programs/lxsession/lxsession-edit.wasm lazy_url=kandelo-lazy:programs/lxsession/lxsession-edit.wasm package=lxsession id=lxsession-edit
+/usr/bin/lxsession-db f 0755 artifact=programs/lxsession/lxsession-db.wasm lazy_url=kandelo-lazy:programs/lxsession/lxsession-db.wasm package=lxsession id=lxsession-db
+/usr/bin/lxclipboard f 0755 artifact=programs/lxsession/lxclipboard.wasm lazy_url=kandelo-lazy:programs/lxsession/lxclipboard.wasm package=lxsession id=lxclipboard
+/usr/bin/lxpanel f 0755 artifact=programs/lxpanel/lxpanel.wasm lazy_url=kandelo-lazy:programs/lxpanel/lxpanel.wasm package=lxpanel id=lxpanel
+/usr/bin/lxpanelctl f 0755 artifact=programs/lxpanel/lxpanelctl.wasm lazy_url=kandelo-lazy:programs/lxpanel/lxpanelctl.wasm package=lxpanel id=lxpanelctl
+/usr/lib/lxpanel/plugins/cpu.so f 0644 artifact=programs/lxpanel/plugins/cpu.so lazy_url=kandelo-lazy:programs/lxpanel/plugins/cpu.so package=lxpanel id=lxpanel-cpu
+/usr/lib/lxpanel/plugins/deskno.so f 0644 artifact=programs/lxpanel/plugins/deskno.so lazy_url=kandelo-lazy:programs/lxpanel/plugins/deskno.so package=lxpanel id=lxpanel-deskno
+/usr/lib/lxpanel/plugins/kbled.so f 0644 artifact=programs/lxpanel/plugins/kbled.so lazy_url=kandelo-lazy:programs/lxpanel/plugins/kbled.so package=lxpanel id=lxpanel-kbled
+/usr/lib/lxpanel/plugins/monitors.so f 0644 artifact=programs/lxpanel/plugins/monitors.so lazy_url=kandelo-lazy:programs/lxpanel/plugins/monitors.so package=lxpanel id=lxpanel-monitors
+/usr/lib/lxpanel/plugins/netstatus.so f 0644 artifact=programs/lxpanel/plugins/netstatus.so lazy_url=kandelo-lazy:programs/lxpanel/plugins/netstatus.so package=lxpanel id=lxpanel-netstatus
+/usr/lib/lxpanel/plugins/xkb.so f 0644 artifact=programs/lxpanel/plugins/xkb.so lazy_url=kandelo-lazy:programs/lxpanel/plugins/xkb.so package=lxpanel id=lxpanel-xkb
+/usr/bin/pcmanfm f 0755 artifact=programs/pcmanfm/pcmanfm.wasm lazy_url=kandelo-lazy:programs/pcmanfm/pcmanfm.wasm package=pcmanfm id=pcmanfm
+/usr/bin/lxterminal f 0755 artifact=programs/lxterminal/lxterminal.wasm lazy_url=kandelo-lazy:programs/lxterminal/lxterminal.wasm package=lxterminal id=lxterminal
+/usr/bin/l3afpad f 0755 artifact=programs/l3afpad/l3afpad.wasm lazy_url=kandelo-lazy:programs/l3afpad/l3afpad.wasm package=l3afpad id=l3afpad
+/usr/bin/gpicview f 0755 artifact=programs/gpicview/gpicview.wasm lazy_url=kandelo-lazy:programs/gpicview/gpicview.wasm package=gpicview id=gpicview
+/usr/bin/sgt-puzzles f 0755 artifact=programs/sgt-puzzles/sgt-puzzles.wasm lazy_url=kandelo-lazy:programs/sgt-puzzles/sgt-puzzles.wasm package=sgt-puzzles id=sgt-puzzles
+/usr/bin/lxtask f 0755 artifact=programs/lxtask/lxtask.wasm lazy_url=kandelo-lazy:programs/lxtask/lxtask.wasm package=lxtask id=lxtask
+/usr/bin/lxappearance f 0755 artifact=programs/lxappearance/lxappearance.wasm lazy_url=kandelo-lazy:programs/lxappearance/lxappearance.wasm package=lxappearance id=lxappearance
+/usr/bin/lxinput f 0755 artifact=programs/lxinput/lxinput.wasm lazy_url=kandelo-lazy:programs/lxinput/lxinput.wasm package=lxinput id=lxinput
+/usr/bin/lxrandr f 0755 artifact=programs/lxrandr/lxrandr.wasm lazy_url=kandelo-lazy:programs/lxrandr/lxrandr.wasm package=lxrandr id=lxrandr
 /usr/bin/dosbox-pure f 0755 artifact=programs/dosbox-pure/dosbox-pure.wasm lazy_url=kandelo-lazy:programs/dosbox-pure/dosbox-pure.wasm package=dosbox-pure id=dosbox-pure
 /usr/bin/dos-play f 0755 artifact=programs/dosbox-pure/bin/dos-play lazy_url=kandelo-lazy:programs/dosbox-pure/bin/dos-play package=dosbox-pure id=dos-play
 /usr/share/dos-play/games.tsv f 0644 artifact=programs/dosbox-pure/share/dos-play/games.tsv lazy_url=kandelo-lazy:programs/dosbox-pure/share/dos-play/games.tsv package=dosbox-pure id=dos-play-games.tsv
@@ -357,6 +412,8 @@ lazy-archive url=kandelo-lazy:programs/wasm32/raylib-browser-bundle/shaders_mesh
 lazy-archive url=kandelo-lazy:programs/wasm32/raylib-browser-bundle/shaders_rounded_rectangle.wasm.zst base=/usr member=libexec/raylib/examples/shaders_rounded_rectangle package=raylib-browser-bundle id=raylib-shaders-rounded-rectangle format=zstd fmode=0755
 lazy-archive url=kandelo-lazy:programs/wasm32/raylib-browser-bundle/shaders_shadowmap_rendering.wasm.zst base=/usr member=libexec/raylib/examples/shaders_shadowmap_rendering package=raylib-browser-bundle id=raylib-shaders-shadowmap-rendering format=zstd fmode=0755
 lazy-archive url=kandelo-lazy:programs/wasm32/raylib-browser-bundle/shaders_vertex_displacement.wasm.zst base=/usr member=libexec/raylib/examples/shaders_vertex_displacement package=raylib-browser-bundle id=raylib-shaders-vertex-displacement format=zstd fmode=0755
+lazy-archive url=kandelo-lazy:programs/wasm32/dbus-docs.zip base=/usr package=dbus-docs id=dbus-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/l3afpad-docs.zip base=/usr package=l3afpad-docs id=l3afpad-docs
 lazy-archive url=kandelo-lazy:programs/wasm32/rust-docs.zip base=/usr package=rust-docs id=rust-docs
 lazy-archive url=kandelo-lazy:programs/wasm32/rust-profiler-runtime.zip base=/usr package=rust-profiler-runtime-bundle id=rust-profiler-runtime
 lazy-archive url=kandelo-lazy:programs/wasm32/rustc/rust-std.zip base=/usr package=rustc id=rust-std
@@ -451,6 +508,7 @@ lazy-archive url=kandelo-lazy:programs/wasm32/rust-tools-docs.zip base=/usr pack
 lazy-archive url=kandelo-lazy:programs/wasm32/scummvm-docs.zip base=/usr package=scummvm-docs id=scummvm-docs
 lazy-archive url=kandelo-lazy:programs/wasm32/sdl2-demo-docs.zip base=/usr package=sdl2-demo-docs id=sdl2-demo-docs
 lazy-archive url=kandelo-lazy:programs/wasm32/sed-docs.zip base=/usr package=sed-docs id=sed-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/setxkbmap-docs.zip base=/usr package=setxkbmap-docs id=setxkbmap-docs
 lazy-archive url=kandelo-lazy:programs/wasm32/sfwbar-docs.zip base=/usr package=sfwbar-docs id=sfwbar-docs
 lazy-archive url=kandelo-lazy:programs/wasm32/sqlite-cli-docs.zip base=/usr package=sqlite-cli-docs id=sqlite-cli-docs
 lazy-archive url=kandelo-lazy:programs/wasm32/sudo-docs.zip base=/usr package=sudo-docs id=sudo-docs
@@ -470,6 +528,14 @@ lazy-archive url=kandelo-lazy:programs/wasm32/vim-docs.zip base=/usr package=vim
 lazy-archive url=kandelo-lazy:programs/wasm32/wasm-fork-instrument-docs.zip base=/usr package=wasm-fork-instrument-docs id=wasm-fork-instrument-docs
 lazy-archive url=kandelo-lazy:programs/wasm32/wasm-tools-docs.zip base=/usr package=wasm-tools-docs id=wasm-tools-docs
 lazy-archive url=kandelo-lazy:programs/wasm32/wget-docs.zip base=/usr package=wget-docs id=wget-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/xauth-docs.zip base=/usr package=xauth-docs id=xauth-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/xinit-docs.zip base=/usr package=xinit-docs id=xinit-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/xkbcomp-docs.zip base=/usr package=xkbcomp-docs id=xkbcomp-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/xorg-server-docs.zip base=/usr package=xorg-server-docs id=xorg-server-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/xprop-docs.zip base=/usr package=xprop-docs id=xprop-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/xrandr-docs.zip base=/usr package=xrandr-docs id=xrandr-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/xrdb-docs.zip base=/usr package=xrdb-docs id=xrdb-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/xset-docs.zip base=/usr package=xset-docs id=xset-docs
 lazy-archive url=kandelo-lazy:programs/wasm32/xz-docs.zip base=/usr package=xz-docs id=xz-docs
 lazy-archive url=kandelo-lazy:programs/wasm32/zigcli-docs.zip base=/usr package=zigcli-docs id=zigcli-docs
 lazy-archive url=kandelo-lazy:programs/wasm32/zip-docs.zip base=/usr package=zip-docs id=zip-docs
@@ -527,6 +593,27 @@ lazy-archive url=kandelo-lazy:programs/ca-certificates.zip base=/ package=ca-cer
 lazy-archive url=kandelo-lazy:programs/espeak-ng/espeak-ng-data.zip base=/usr/share/espeak-ng-data package=espeak-ng id=espeak-ng-data
 lazy-archive url=kandelo-lazy:programs/desktop-data/desktop-data.zip src=programs/desktop-data/kandelo-desktop-data.zip base=/usr/share/kandelo package=desktop-data id=desktop-data
 lazy-archive url=kandelo-lazy:programs/desktop-data/xkeyboard-config.zip base=/usr/share/X11/xkb package=desktop-data id=xkeyboard-config
+# X.Org and the LXDE desktop: configuration, menus, icons, fonts, manuals.
+lazy-archive url=kandelo-lazy:programs/shared-mime-info/shared-mime-info-data.zip base=/ package=shared-mime-info id=shared-mime-info-data
+lazy-archive url=kandelo-lazy:programs/libfm-tools/libfm-data.zip base=/ package=libfm-tools id=libfm-data
+lazy-archive url=kandelo-lazy:programs/openbox/openbox-data.zip base=/ package=openbox id=openbox-data
+lazy-archive url=kandelo-lazy:programs/lxsession/lxsession-data.zip base=/ package=lxsession id=lxsession-data
+lazy-archive url=kandelo-lazy:programs/lxpanel/lxpanel-data.zip base=/ package=lxpanel id=lxpanel-data
+lazy-archive url=kandelo-lazy:programs/pcmanfm/pcmanfm-data.zip base=/ package=pcmanfm id=pcmanfm-data
+lazy-archive url=kandelo-lazy:programs/lxterminal/lxterminal-data.zip base=/ package=lxterminal id=lxterminal-data
+lazy-archive url=kandelo-lazy:programs/l3afpad/l3afpad-data.zip base=/ package=l3afpad id=l3afpad-data
+lazy-archive url=kandelo-lazy:programs/gpicview/gpicview-data.zip base=/ package=gpicview id=gpicview-data
+lazy-archive url=kandelo-lazy:programs/sgt-puzzles/sgt-puzzles-data.zip base=/ package=sgt-puzzles id=sgt-puzzles-data
+lazy-archive url=kandelo-lazy:programs/lxtask/lxtask-data.zip base=/ package=lxtask id=lxtask-data
+lazy-archive url=kandelo-lazy:programs/lxappearance/lxappearance-data.zip base=/ package=lxappearance id=lxappearance-data
+lazy-archive url=kandelo-lazy:programs/lxinput/lxinput-data.zip base=/ package=lxinput id=lxinput-data
+lazy-archive url=kandelo-lazy:programs/lxrandr/lxrandr-data.zip base=/ package=lxrandr id=lxrandr-data
+lazy-archive url=kandelo-lazy:programs/hicolor-icon-theme.zip base=/ package=hicolor-icon-theme id=hicolor-icon-theme
+lazy-archive url=kandelo-lazy:programs/lxde-icon-theme.zip base=/ package=lxde-icon-theme id=lxde-icon-theme
+lazy-archive url=kandelo-lazy:programs/lxmenu-data.zip base=/ package=lxmenu-data id=lxmenu-data
+lazy-archive url=kandelo-lazy:programs/lxde-common.zip base=/ package=lxde-common id=lxde-common
+lazy-archive url=kandelo-lazy:programs/dejavu-fonts.zip base=/ package=dejavu-fonts id=dejavu-fonts
+lazy-archive url=kandelo-lazy:programs/lxde-desktop.zip base=/ package=lxde-desktop id=lxde-desktop
 
 # @section late-eager-archives
 # The compositor reads libinput's small device-quirk database at startup.

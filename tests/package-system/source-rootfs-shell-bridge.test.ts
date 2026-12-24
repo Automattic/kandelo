@@ -436,6 +436,15 @@ function fixturePaths(root: string) {
           }),
     );
   }
+  // Data archives mounted at / carry guest paths. The others have a fixture of
+  // their own above.
+  for (const spec of SHELL_LAZY_DATA_ARCHIVE_SPECS) {
+    if (spec.mountPrefix !== "/" || spec.dependency === "ca-certificates") continue;
+    writeFileSync(join(dependencyRoots.get(spec.dependency)!, basename(spec.resolverPath)), zipSync({
+      [`usr/share/${spec.id}/primary`]: new TextEncoder().encode(`${spec.id} data`),
+      ...namedMembers(spec),
+    }));
+  }
   const freeciv = SHELL_LAZY_ARCHIVE_SPECS.find(spec => spec.id === "freeciv")!;
   writeFileSync(join(dependencyRoots.get(freeciv.dependency)!, basename(freeciv.resolverPath)), zipSync({
     "bin/freeciv-play": [new TextEncoder().encode("freeciv executable"), { os: 3, attrs: 0o100755 << 16 }],
@@ -1065,8 +1074,9 @@ describe("canonical source-rootfs shell", () => {
     for (const spec of SHELL_LAZY_DATA_ARCHIVE_SPECS) {
       const source = spec.id === "ca-certificates" ? paths.caBundlePath
         : spec.id === "desktop-data" ? paths.desktopDataPath
-        : spec.id === "cursor-theme" ? paths.resolveArtifact(spec.resolverPath, spec.dependency)
-        : spec.id === "xkeyboard-config" ? paths.xkeyboardConfigPath : paths.espeakNgDataPath;
+        : spec.id === "xkeyboard-config" ? paths.xkeyboardConfigPath
+        : spec.id === "espeak-ng-data" ? paths.espeakNgDataPath
+        : paths.resolveArtifact(spec.resolverPath, spec.dependency);
       const bytes = readFileSync(source);
       const archive = composed.archives.find(({ uri }) => uri === spec.archiveUrl);
       expect(composed.files.some(file => file.archiveId === archive?.archiveId), spec.id).toBe(true);
@@ -1173,7 +1183,7 @@ describe("canonical source-rootfs shell", () => {
     }
     // Retired desktop programs and launchers are absent, not hidden entries
     // that retain their build dependencies.
-    for (const name of ["wldesktop", "omarchydesktop", "wlcompositor", "wlterm", "wlclock", "wlpaint", "klauncher", "notify-send", "kclipd", "labwc", "quickshell", "qtgallery", "dbus-daemon"]) {
+    for (const name of ["wldesktop", "omarchydesktop", "wlcompositor", "wlterm", "wlclock", "wlpaint", "klauncher", "notify-send", "kclipd", "labwc", "quickshell", "qtgallery"]) {
       expect(() => fs.lstat("/usr/bin/"+name),name).toThrow(/ENOENT/);
     }
     // Desktop paths exist at boot; their contents wait for the first read.
@@ -1380,11 +1390,11 @@ describe("canonical source-rootfs shell", () => {
       "packages/registry/shell/source-rootfs-shell-demo-profiles.json"), "utf8"));
     const ordinary = JSON.parse(readFileSync(join(repoRoot,
       "packages/registry/shell/source-rootfs-shell-demo.json"), "utf8"));
-    for (const id of ["cage", "sway", "sway-sfwbar", "wayland", "labwc", "omarchy"]) {
+    for (const id of ["cage", "lxde", "sway", "sway-sfwbar", "wayland", "labwc", "omarchy"]) {
       expect(ordinary.profiles[id]).toBeUndefined();
     }
-    expect(Object.keys(source.profiles)).toEqual(expect.arrayContaining(["cage", "sway", "sway-sfwbar"]));
-    for (const id of ["cage", "sway", "sway-sfwbar"]) expect(source.profiles[id].runtime.memoryGroup).toEqual({ name: "display", memory: "512M", gpu: true });
+    expect(Object.keys(source.profiles)).toEqual(expect.arrayContaining(["cage", "lxde", "sway", "sway-sfwbar"]));
+    for (const id of ["cage", "lxde", "sway", "sway-sfwbar"]) expect(source.profiles[id].runtime.memoryGroup).toEqual({ name: "display", memory: "512M", gpu: true });
     const sway = source.profiles.sway.init.shellCommand;
     expect(sway).toContain("/usr/bin/sway -c /usr/share/kandelo/sway/config");
     expect(sway).not.toContain("sfwbar");
@@ -1750,7 +1760,7 @@ set -euo pipefail
 for name in GH_TOKEN GITHUB_TOKEN NODE_OPTIONS NODE_PATH HTTP_PROXY HTTPS_PROXY; do
   [ "\${!name+x}" != x ] || { echo "ambient variable leaked: $name" >&2; exit 81; }
 done
-[ "\${SOURCE_DATE_EPOCH:-}" = 0 ]
+[ "\${SOURCE_DATE_EPOCH+x}" != x ]
 [ "$#" -eq 4 ] && [ "$1" = vfs-image ] && [ "$2" = build-shell ] && [ "$3" = -o ]
 [ -f "$WASM_POSIX_DEP_ROOTFS_DIR/rootfs.kandelo-disk" ]
 [ -f "$WASM_POSIX_DEP_BASH_DIR/bash.wasm" ]
@@ -1780,6 +1790,7 @@ printf '%s\\n' "source-rootfs-shell" >"$4"
         NODE_PATH: "/forbidden",
         HTTP_PROXY: "https://proxy.invalid",
         HTTPS_PROXY: "https://proxy.invalid",
+        SOURCE_DATE_EPOCH: "1",
         KANDELO_DEV_SHELL_TOOL_PATH: toolDir,
         WASM_POSIX_DEP_TARGET_ARCH: "wasm32",
         WASM_POSIX_DEP_OUT_DIR: outDir,

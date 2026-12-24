@@ -1232,10 +1232,6 @@ name = "lz4"
 class = "platform"
 
 [[packages]]
-name = "polkit"
-class = "platform"
-
-[[packages]]
 name = "libexif"
 class = "platform"
 
@@ -1265,6 +1261,22 @@ class = "platform"
 
 [[packages]]
 name = "keybinder"
+class = "platform"
+
+[[packages]]
+name = "gmp"
+class = "platform"
+
+[[packages]]
+name = "nettle"
+class = "platform"
+
+[[packages]]
+name = "libtasn1"
+class = "platform"
+
+[[packages]]
+name = "gnutls"
 class = "platform"
 
 [[packages]]
@@ -1301,6 +1313,10 @@ class = "user-software"
 
 [[packages]]
 name = "lxmenu-data"
+class = "user-software"
+
+[[packages]]
+name = "gtk-update-icon-cache"
 class = "user-software"
 
 [[packages]]
@@ -1341,6 +1357,10 @@ class = "user-software"
 
 [[packages]]
 name = "lxrandr"
+class = "user-software"
+
+[[packages]]
+name = "sgt-puzzles"
 class = "user-software"
 
 [[packages]]
@@ -1385,6 +1405,10 @@ class = "user-software"
 
 [[packages]]
 name = "xset"
+class = "user-software"
+
+[[packages]]
+name = "gio-launch-desktop"
 class = "user-software"
 
 [[packages]]
@@ -1596,6 +1620,50 @@ name = "xz"
 class = "user-software"
 
 [[packages]]
+name = "l3afpad-docs"
+class = "browser-product"
+
+[[packages]]
+name = "setxkbmap-docs"
+class = "browser-product"
+
+[[packages]]
+name = "xauth-docs"
+class = "browser-product"
+
+[[packages]]
+name = "xinit-docs"
+class = "browser-product"
+
+[[packages]]
+name = "xkbcomp-docs"
+class = "browser-product"
+
+[[packages]]
+name = "xorg-server-docs"
+class = "browser-product"
+
+[[packages]]
+name = "xprop-docs"
+class = "browser-product"
+
+[[packages]]
+name = "xrandr-docs"
+class = "browser-product"
+
+[[packages]]
+name = "xrdb-docs"
+class = "browser-product"
+
+[[packages]]
+name = "xset-docs"
+class = "browser-product"
+
+[[packages]]
+name = "dbus-docs"
+class = "browser-product"
+
+[[packages]]
 name = "xz-docs"
 class = "browser-product"
 
@@ -1775,10 +1843,6 @@ class = "test-support"
 
 [[exclusions]]
 name = "cli11"
-reason = "retired desktop demo or its exclusive dependency; Cage and Sway remain supported"
-
-[[exclusions]]
-name = "dbus-docs"
 reason = "retired desktop demo or its exclusive dependency; Cage and Sway remain supported"
 
 [[exclusions]]
