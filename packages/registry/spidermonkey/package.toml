@@ -73,8 +73,3 @@ install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run thro
 name = "js"
 wasm = "js.wasm"
 fork_instrumentation = "auto"
-
-# Optimizing the link first makes the program 8% smaller at no clear cost in
-# speed (docs/fork-instrumentation.md, "Optimization around instrumentation").
-[outputs.fork_optimization]
-pre = "O2"
