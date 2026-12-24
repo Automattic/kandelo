@@ -24,7 +24,14 @@ export class BrowserWorkerAdapter implements WorkerAdapter {
   }
 
   createWorker(workerData: unknown, transfer: Transferable[] = []): WorkerHandle {
-    return initializeBrowserWorker(this.spares.take() ?? this.constructWorker(), workerData, transfer);
+    return initializeBrowserWorker(
+      this.spares.take() ?? this.constructWorker(),
+      workerData,
+      transfer,
+      // A realm whose process ended idle goes back to the spares. The next
+      // launch's handle replaces this listener.
+      (idle) => this.spares.give(idle, (failed) => { idle.onerror = failed; }),
+    );
   }
 
   setSparePreparation(preparation: () => DirectKernelPreparation | undefined): void {
@@ -78,7 +85,10 @@ function retireSpare(worker: Worker): Promise<void> {
 }
 
 export function initializeBrowserWorker(
-  worker: Worker, workerData: unknown, transfer: Transferable[] = [],
+  worker: Worker,
+  workerData: unknown,
+  transfer: Transferable[] = [],
+  recycle?: (worker: Worker) => boolean,
 ): WorkerHandle {
   // Web Workers don't have workerData — send init data via postMessage
   try {
@@ -96,7 +106,7 @@ export function initializeBrowserWorker(
   }
   // Install callbacks only after the initial post succeeds. A failed clone
   // therefore leaves neither a Worker realm nor unreachable callbacks.
-  return new BrowserWorkerHandle(worker);
+  return new BrowserWorkerHandle(worker, recycle);
 }
 
 /** A handle for a Worker whose first message the caller sends itself, as
@@ -112,9 +122,18 @@ class BrowserWorkerHandle implements WorkerHandle {
   private terminated = false;
   private terminationPromise: Promise<number> | null = null;
 
-  constructor(worker: Worker) {
+  /** The Worker's process ended idle and its realm waits for another. */
+  private idle = false;
+  /** The Worker went back to the spare pool; this handle no longer owns it. */
+  private released = false;
+
+  /** `recycle` takes back an idle Worker; it returns false to refuse it. */
+  constructor(worker: Worker, private readonly recycle?: (worker: Worker) => boolean) {
     this.worker = worker;
     worker.onmessage = (e: MessageEvent) => {
+      // worker-entry-browser.ts marks the fence reusable when the process's
+      // activation returned and left the realm idle.
+      if (e.data?.type === "memory_quiescent" && e.data.reusable === true) this.idle = true;
       for (const h of this.handlers.get("message") ?? []) h(e.data);
     };
     worker.onerror = (e: ErrorEvent) => {
@@ -128,6 +147,7 @@ class BrowserWorkerHandle implements WorkerHandle {
   }
 
   postMessage(message: unknown, transfer?: Transferable[]): void {
+    if (this.released) return;
     this.worker.postMessage(message, transfer ?? []);
   }
 
@@ -167,7 +187,19 @@ class BrowserWorkerHandle implements WorkerHandle {
     // authoritative process state (kernel worker + shared memory), so hard
     // termination loses nothing. Matches the Node host, whose
     // NodeWorkerHandle.terminate() has always terminated immediately.
-    this.worker.terminate();
+    //
+    // The exception is a realm whose process ended idle: it is back in its
+    // event loop and holds no process state, so it returns to the spare pool.
+    // Starting a Worker and evaluating the entry costs a launch more than its
+    // init does.
+    if (this.idle && !this.terminated && this.recycle !== undefined) {
+      this.released = true;
+      this.worker.onmessage = null;
+      this.worker.onerror = null;
+      if (!this.recycle(this.worker)) this.worker.terminate();
+    } else {
+      this.worker.terminate();
+    }
     if (!this.terminated) {
       this.terminated = true;
       for (const h of this.handlers.get("exit") ?? []) h(0);

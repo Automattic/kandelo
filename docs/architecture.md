@@ -408,19 +408,26 @@ built-in entry, which reads its init as a message; an unused spare is
 start before a launch takes it is terminated, and the launch takes the next
 spare or constructs its own Worker.
 
-On Node, a process Worker whose process ends idle becomes a spare again.
-When worker-main returns, after the process exits or execs, the built-in
-entry checks that the realm holds nothing but its parent port: no timer,
-handle, request or other port, and no listener on the parent port. Its
-`memory_quiescent` fence then says `reusable`, the realm keeps the port open
-and waits for another init message, and the handle `unref()`s it. When the
-kernel retires the process, `NodeWorkerHandle.terminate()` detaches the
-owner's listeners, gives the Worker to the pool (first in line, at most
-twice the pool's size), and reports the exit `terminate()` would have
-caused. An exec replacement therefore usually starts on the Worker its
-process just left. A failed activation, a grouped-memory realm, or a Worker
-from a custom entry is terminated as before; the browser adapter does not
-reuse Workers.
+A process or thread Worker whose program ends idle becomes a spare again, on
+Node, Chromium and Firefox. When worker-main returns, after the process exits
+or execs, the built-in entry checks that nothing in the realm can still call
+into the finished process. On Node the realm must hold nothing but its parent
+port: no timer, handle, request or other port, and no listener on the parent
+port. A browser cannot list those, so its entry counts the realm's timers from
+the start (`browser-realm-idle.ts`) and requires that none is pending and that
+the global scope has no message handler. The `memory_quiescent` fence then
+says `reusable`, and the realm waits for another init message (Node also
+`unref()`s the idle Worker). When the kernel retires the process, the handle's
+`terminate()` detaches the owner's listeners, gives the Worker to the pool
+(first in line, at most twice the pool's size), and reports the exit that
+ending it would have caused. An exec replacement therefore usually starts on
+the Worker its process just left. A program that was killed, a failed
+activation, a grouped-memory realm, or a Worker from a custom entry ends its
+Worker as before. So does every program on JavaScriptCore, whose Workers keep
+each instance and its process memory until a final drain
+([ending Workers there](in-thread-kernel.md#ending-workers-on-javascriptcore)).
+An idle realm can hold its last process's memory until the engine collects
+it.
 
 When the parent's `process.execArgv` loads `tsx` (the `tsx` CLI, or `node
 --import tsx`), the kernel worker and the process workers that start from a

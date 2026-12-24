@@ -210,6 +210,58 @@ describe("BrowserWorkerAdapter", () => {
       ]);
     });
 
+    it("gives a Worker whose process ended idle to the next launch", async () => {
+      const adapter = new BrowserWorkerAdapter("worker.js");
+      const first = adapter.createWorker({ pid: 1 });
+      const worker = constructed[0];
+      const messages: unknown[] = [];
+      const exits: number[] = [];
+      first.on("message", (message) => messages.push(message));
+      first.on("exit", (code) => exits.push(code));
+      const fence = { type: "memory_quiescent", pid: 1, reusable: true };
+      worker.simulateMessage(fence);
+      expect(messages).toEqual([fence]);
+
+      await expect(first.terminate()).resolves.toBe(0);
+      expect(worker.terminated).toBe(false);
+      expect(exits).toEqual([0]);
+
+      const second = adapter.createWorker({ pid: 2 });
+      expect(worker.sentMessages).toEqual([{ pid: 1 }, { pid: 2 }]);
+      const later: unknown[] = [];
+      second.on("message", (message) => later.push(message));
+      worker.simulateMessage({ type: "ready", pid: 2 });
+      expect(later).toEqual([{ type: "ready", pid: 2 }]);
+      // The first owner no longer hears from the Worker, writes to it or ends it.
+      expect(messages).toEqual([fence]);
+      first.postMessage({ type: "late" });
+      await first.terminate();
+      expect(worker.sentMessages).toHaveLength(2);
+      expect(worker.terminated).toBe(false);
+      expect(exits).toEqual([0]);
+
+      // The second process did not end idle, so its Worker ends with it.
+      worker.simulateMessage({ type: "memory_quiescent", pid: 2 });
+      await second.terminate();
+      expect(worker.terminated).toBe(true);
+    });
+
+    it("ends an idle Worker the pool has no room for, or that failed while it waited", async () => {
+      const adapter = new BrowserWorkerAdapter("worker.js");
+      const handles = [1, 2, 3, 4, 5].map((pid) => adapter.createWorker({ pid }));
+      const launched = constructed.slice(0, 5);
+      launched.forEach((worker, index) =>
+        worker.simulateMessage({ type: "memory_quiescent", pid: index + 1, reusable: true }));
+      for (const handle of handles) await handle.terminate();
+      expect(launched.map((worker) => worker.terminated)).toEqual([false, false, false, false, true]);
+
+      // The pool hands out the last Worker it got back first.
+      launched[3].simulateError("the realm failed while idle");
+      adapter.createWorker({ pid: 6 });
+      expect(launched[3].terminated).toBe(true);
+      expect(launched[2].sentMessages).toEqual([{ pid: 3 }, { pid: 6 }]);
+    });
+
     it("skips and terminates a spare that failed before a launch took it", () => {
       const adapter = new BrowserWorkerAdapter("worker.js");
       adapter.createWorker({ pid: 1 });

@@ -1,0 +1,1 @@
+**Chromium and Firefox start programs faster.** Each program in a browser got a new Web Worker, and starting one was most of the cost of a launch. A Worker whose program has ended now runs a later one, as on Node. In our tests a shell command took 5.6–6.5 ms instead of 9 ms in Chromium and 9–10 ms instead of 17–21 ms in Firefox. Safari still starts a Worker for each program.

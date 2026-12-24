@@ -19,6 +19,7 @@ import { readKernelPort } from "./kernel-port-reader";
 import { runWorkerSupervisor } from "./worker-supervisor";
 import { BrowserWorkerAdapter } from "./worker-adapter-browser";
 import { workerEventLoopTurns } from "./worker-event-loop-turns";
+import { trackRealmIdle, type TimerScope } from "./browser-realm-idle";
 
 // Web Worker global scope
 const sw = globalThis as unknown as {
@@ -41,11 +42,17 @@ workerEventLoopTurns();
 const drainBeforeEnding = isJavaScriptCoreUserAgent(navigator.userAgent);
 if (drainBeforeEnding) retainWasmInstancesUntilWorkerEnds();
 
+// Where the engine frees a finished process's instances without a drain, the
+// realm can run another process (docs/architecture.md, "Worker adapters").
+// WHY not on JavaScriptCore: its Worker keeps every instance, and the process
+// memory each one holds, until the drain that ends the Worker.
+const realmIsIdle = drainBeforeEnding ? undefined : trackRealmIdle(globalThis as unknown as TimerScope);
+
 // Process exit is cooperative through the existing syscall channel: the kernel
 // completes the exit syscall, worker-main returns, and this entry publishes an
 // exact memory-quiescence fence. There is no separate shutdown postMessage
 // handler because a running guest can remain parked inside Wasm Atomics.wait.
-sw.onmessage = (e: MessageEvent) => {
+const receive = (e: MessageEvent): void => {
   // A spare's first message may be its direct-kernel preparation; the init
   // follows.
   if (isDirectPrepareMessage(e.data)) {
@@ -120,6 +127,9 @@ sw.onmessage = (e: MessageEvent) => {
           `[worker-entry-browser] ${remaining} Wasm instance(s) still reachable after ${Math.round(waitedMs / 1000)} s; this Worker cannot end until they are released`));
     }
     : undefined;
+  // WHY: a grouped-memory realm stays attached to its group.
+  const reusable = grouped ? undefined : realmIsIdle;
+  let reuse = false;
   if (stopped) {
     // A spare's prepared kernel instance is still registered here.
     await runWithProcessWorkerQuiescence(sw, { pid: stopped.pid,
@@ -141,7 +151,7 @@ sw.onmessage = (e: MessageEvent) => {
   };
   if (data.type === "centralized_init") {
     const init = initData as CentralizedWorkerInitMessage;
-    await runWithProcessWorkerQuiescence(
+    reuse = await runWithProcessWorkerQuiescence(
       port,
       { pid: init.pid, ...(grouped ? { memoryGroup: grouped.descriptor.receipt } : {}) },
       async () => {
@@ -153,12 +163,12 @@ sw.onmessage = (e: MessageEvent) => {
           `[worker-entry-browser] worker main error pid=${init.pid}`,
           error instanceof Error ? `${error.message}\n${error.stack}` : String(error),
         ),
-      undefined,
+      reusable,
       drainFor(() => [init.memory, init.direct?.memory, preparedKernelMemory()]),
     );
   } else if (data.type === "centralized_thread_init") {
     const init = initData as CentralizedThreadInitMessage;
-    await runWithProcessWorkerQuiescence(
+    reuse = await runWithProcessWorkerQuiescence(
       port,
       { pid: init.pid, tid: init.tid, ...(grouped ? { memoryGroup: grouped.descriptor.receipt } : {}) },
       async () => {
@@ -171,11 +181,18 @@ sw.onmessage = (e: MessageEvent) => {
             + ` pid=${init.pid} tid=${init.tid}`,
           error instanceof Error ? `${error.message}\n${error.stack}` : String(error),
         ),
-      undefined,
+      reusable,
       drainFor(() => [init.memory, init.direct?.memory, preparedKernelMemory()]),
     );
   } else {
     throw new Error(`Unknown worker init type: ${data.type}`);
+  }
+  if (reuse) {
+    // The idle realm waits for the adapter's next init message, with a kernel
+    // instance prepared again if it had one. The adapter may have posted that
+    // message already: it is delivered once this task ends.
+    sw.onmessage = receive;
+    prepareDirectKernel();
   }
   }).catch(error => {
     // Surface failed initialization through the normal Worker error route.
@@ -183,3 +200,4 @@ sw.onmessage = (e: MessageEvent) => {
     setTimeout(() => { throw error; }, 0);
   });
 };
+sw.onmessage = receive;

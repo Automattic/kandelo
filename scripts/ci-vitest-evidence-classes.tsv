@@ -37,6 +37,7 @@ host/test/browser-pcm-driver.test.ts	source-only
 host/test/browser-persistent-image-codec-worker.test.ts	source-only
 host/test/browser-persistent-image-codec.test.ts	source-only
 host/test/browser-process-memory-factory.test.ts	source-only
+host/test/browser-realm-idle.test.ts	source-only
 host/test/browser-source-staging.test.ts	source-only
 host/test/browser-wasm-fetch.test.ts	source-only
 host/test/browser-worker-adapter.test.ts	source-only
@@ -737,6 +738,7 @@ host/test/worker-exit-trap.test.ts	source-only
 host/test/worker-kernel-import-contract.test.ts	source-only
 host/test/worker-quiescence.test.ts	source-only
 host/test/worker-realtime-clock.test.ts	source-only
+host/test/worker-reuse.test.ts	prepared-product
 host/test/worker-supervisor-dead-holder.test.ts	prepared-product
 host/test/worker-supervisor-lifecycle.test.ts	source-only
 host/test/wpkdraw-smoke.test.ts	prepared-product
