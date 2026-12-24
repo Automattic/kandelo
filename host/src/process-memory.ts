@@ -1,3 +1,4 @@
+import { keepReachable } from "./keep-reachable";
 import { recordComparisonMemoryShape } from "./process-snapshot-comparator";
 import type { ProgramBytes } from "./program-bytes";
 import {
@@ -599,7 +600,6 @@ export function createProcessMemoryRetirementPressureHook(
     );
   }
   let pending = false;
-  let pressure: ArrayBuffer | undefined;
   return (_retirement) => {
     if (pressureBytes === 0 || pending) return;
     pending = true;
@@ -609,9 +609,8 @@ export function createProcessMemoryRetirementPressureHook(
       // correctness, and admission never depend on collection timing. The
       // cross-engine size evidence is recorded in
       // docs/measurements/2026-07-28-process-memory-retirement-rss.md.
-      pressure = new ArrayBuffer(pressureBytes);
       // Keep the newest bounded allocation rooted until the next retirement.
-      void pressure;
+      keepReachable("process-memory-retirement-pressure", new ArrayBuffer(pressureBytes));
       pending = false;
     }, 0);
   };

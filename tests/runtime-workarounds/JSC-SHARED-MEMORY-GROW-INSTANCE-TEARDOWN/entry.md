@@ -282,6 +282,18 @@ memory too rarely. The probes above are the safety evidence.
 | The workaround on webkit-2388 (`mariadb-aria`) | passes; 130 drains, mean 3.8 ms, slowest 48 ms |
 | develop, no in-thread kernel | mean RSS 3.18 GiB, peak 6.3-6.5 GiB (two runs) |
 
+The drain depends on its `FinalizationRegistry` staying reachable: one that
+is collected reports nothing. Until 2026-12-24 a module variable that nothing
+read held it, and production bundles (Vite 8.4.4) dropped that variable. Many
+drains then never finished: when `fork` failed with `ENOMEM`, after 20-60
+programs on webkit-2405, 31 of 35 process Workers were still alive in one run
+and 29 of 50 in another, each keeping its process's 1 GiB reservation. The
+development server, which the browser suites use, keeps the variable and did
+not show it.
+`keepReachable` (`host/src/keep-reachable.ts`) holds the registry now;
+`apps/browser-demos/test/bundled-process-churn.spec.ts` runs a production
+build.
+
 No JavaScript-observable signal is ordered after a terminated Worker's VM
 destructor (WebCore source at 8ee68a3a15d3: Web Locks, OPFS handles and
 BroadcastChannel are released in `prepareForDestruction`, before

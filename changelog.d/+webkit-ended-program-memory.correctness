@@ -1,0 +1,1 @@
+Shell scripts that start many programs no longer fail with `fork: Out of memory` in Safari and other WebKit browsers. In a production build, programs that had ended could keep their memory reserved, so a terminal failed after 20 to 40 commands; the fixed build ran 400 in a row on macOS WebKit.

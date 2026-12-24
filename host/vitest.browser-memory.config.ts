@@ -56,6 +56,7 @@ const include = [
   "test/fork-replay-gate.test.ts",
   "test/grouped-worker-objects.test.ts",
   "test/grouped-session-exit-publication.test.ts",
+  "test/keep-reachable.test.ts",
   "test/thread-allocator.test.ts",
   "test/fork-replay-host-parity.test.ts",
   "test/process-generation-detach.test.ts",

@@ -1,3 +1,5 @@
+import { keepReachable } from "./keep-reachable";
+
 /**
  * Keep process-memory Wasm instances alive for the life of their Worker.
  *
@@ -89,7 +91,8 @@ const STALLED_DRAIN_TURN_MS = 1000;
 /** How long a drain waits between reports that it has not finished. */
 const SLOW_DRAIN_REPORT_MS = 30_000;
 
-let drainRoots: { registry: FinalizationRegistry<number>; keepAlive: readonly WebAssembly.Memory[] } | undefined;
+/** Keeps a running drain's registry reachable; see `drainRetainedInstances`. */
+const DRAIN_SLOT = "wasm-instance-drain";
 
 /**
  * End this Worker's retention so it can be terminated without the crash.
@@ -132,7 +135,13 @@ export async function drainRetainedInstances(
   let remaining = retainedInstances.size;
   if (remaining === 0) return;
   const registry = new FinalizationRegistry<number>(() => { remaining--; });
-  drainRoots = { registry, keepAlive };
+  // WHY: nothing below reads the registry again, and one that is itself
+  // collected reports nothing: the drain would never end, and its Worker
+  // would hold the process's memory for the life of the machine.
+  keepReachable(DRAIN_SLOT, registry);
+  // Every turn uses each of these, which keeps them alive until the last
+  // instance is gone.
+  const memories = [...keepAlive, ...retainedKernelMemories];
   for (const instance of retainedInstances) registry.register(instance, 0);
   retainedInstances.clear();
   retaining = false;
@@ -142,7 +151,7 @@ export async function drainRetainedInstances(
   let seen = remaining;
   let turnsWithoutProgress = 0;
   while (remaining > 0) {
-    for (let i = 0; i < clones; i++) for (const memory of keepAlive) structuredClone(memory.buffer);
+    for (let i = 0; i < clones; i++) for (const memory of memories) structuredClone(memory.buffer);
     if (turnsWithoutProgress < DRAIN_TURNS_WITHOUT_PROGRESS) await yieldTask();
     else await new Promise<void>((resolve) => setTimeout(resolve, STALLED_DRAIN_TURN_MS));
     if (remaining < seen) {
@@ -158,7 +167,6 @@ export async function drainRetainedInstances(
       nextReport += SLOW_DRAIN_REPORT_MS;
     }
   }
-  // The memories stay referenced until here, after every instance is gone.
-  drainRoots = undefined;
+  keepReachable(DRAIN_SLOT, undefined);
   retainedKernelMemories.clear();
 }

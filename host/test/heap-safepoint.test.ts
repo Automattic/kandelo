@@ -18,11 +18,12 @@ import { fileURLToPath } from "node:url";
 import { HEAP_SAFEPOINT_PROCESS_IMPORT } from "../src/generated/abi";
 import {
   HEAP_SAFEPOINT_INTERVAL_NS,
+  HEAP_SAFEPOINT_SLOT,
   HEAP_SAFEPOINT_UNBOUNDED,
   createHeapSafepointImport,
   engineHoldsHeapAccessWhileWaiting,
-  lastHeapSafepointAllocationForTest,
 } from "../src/heap-safepoint";
+import { keptReachable } from "../src/keep-reachable";
 import { buildKernelImportsForTest } from "../src/worker-main";
 import { runCentralizedProgram } from "./centralized-test-helper";
 
@@ -64,10 +65,10 @@ describe("process heap safepoints", () => {
   it("allocates from JavaScript at every safepoint and returns the next bound", () => {
     const webkit = createHeapSafepointImport(USER_AGENTS.safariMac);
     expect(webkit()).toBe(HEAP_SAFEPOINT_INTERVAL_NS);
-    const first = lastHeapSafepointAllocationForTest();
+    const first = keptReachable(HEAP_SAFEPOINT_SLOT);
     expect(webkit()).toBe(HEAP_SAFEPOINT_INTERVAL_NS);
-    expect(lastHeapSafepointAllocationForTest()).toBeInstanceOf(ArrayBuffer);
-    expect(lastHeapSafepointAllocationForTest()).not.toBe(first);
+    expect(keptReachable(HEAP_SAFEPOINT_SLOT)).toBeInstanceOf(ArrayBuffer);
+    expect(keptReachable(HEAP_SAFEPOINT_SLOT)).not.toBe(first);
 
     const v8 = createHeapSafepointImport(USER_AGENTS.chrome);
     expect(v8()).toBe(HEAP_SAFEPOINT_UNBOUNDED);

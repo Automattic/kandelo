@@ -69,6 +69,13 @@ calls the kernel import `host_heap_safepoint`, which the kernel Worker
 (`host/src/direct/direct-kernel-instance.ts`) serve with the same safepoint.
 No such wait holds the kernel lock.
 
+Until 2026-12-24 production bundles (seen with Vite 8.4.4) did not allocate
+at a safepoint: the allocation was stored in a variable only a test read, so
+the bundler removed both, which leaves mode D of the table below. The
+development server, which the browser suites use, kept it. `keepReachable`
+(`host/src/keep-reachable.ts`) now holds the allocation;
+`host/test/keep-reachable.test.ts` checks a bundle.
+
 Cost: one wakeup per blocked thread per 100 ms on JSC; a new required
 process import, so an ABI bump (51) and a rebuild of every program; the
 waits are more complex, and the submit module has bounded and unbounded

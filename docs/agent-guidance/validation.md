@@ -41,6 +41,12 @@ finish later under full-suite load; a spawn assertion should observe the
 channel completion before checking its result. Keep a timeout so a missing
 completion remains a visible failure.
 
+The browser suites load Kandelo from Vite's development server, which serves
+each module unbundled. They cannot show what a production bundle changes,
+such as code the bundler removes. Test behavior that depends on object
+lifetime or on a side effect nothing reads against a production build, as
+`bundled-process-churn.spec.ts` does.
+
 Select the intended terminal and observe its visible repaint before reading
 rendered output. A hidden xterm can parse new output while its DOM still
 shows old rows. For graphical Quit checks, verify automatic terminal

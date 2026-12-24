@@ -286,6 +286,7 @@ host/test/jq-smoke.test.ts	prepared-product
 host/test/kandelo-image-fs.test.ts	prepared-product
 host/test/kandelo-image-module-bytes.test.ts	prepared-product
 host/test/kclipd-smoke.test.ts	prepared-product
+host/test/keep-reachable.test.ts	source-only
 host/test/kernel-allocator-churn.test.ts	prepared-product
 host/test/kernel-artifact-policy.test.ts	source-only
 host/test/kernel-authority-boundary.test.ts	prepared-product
