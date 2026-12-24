@@ -314,7 +314,7 @@ pub mod direct_entry {
 
     /// The syscall numbers the direct entry may run, before any per-call
     /// check.
-    pub const SYSCALLS: [u32; 49] = [
+    pub const SYSCALLS: [u32; 50] = [
         Syscall::Getpid as u32,
         Syscall::Getppid as u32,
         // Returns at once on either path; see docs/in-thread-kernel.md.
@@ -379,6 +379,8 @@ pub mod direct_entry {
         Syscall::Getsockname as u32,
         Syscall::Getpeername as u32,
         Syscall::Shutdown as u32,
+        // Of tmpfs and rootfs directories.
+        Syscall::Getdents64 as u32,
     ];
 
     /// Whether `nr` is one of [`SYSCALLS`].

@@ -11,7 +11,8 @@
  *   lazy    a file the image names but does not hold
  *   churn   reads by one thread while another writes enough to make a saved
  *           computer compact its journal several times
- *   warm    WARM_CALLS reads of cached pages, for the per-syscall counters
+ *   warm    WARM_CALLS reads of cached pages and directories, for the
+ *           per-syscall counters
  *   bench   latency of repeated and of first reads
  */
 #define _GNU_SOURCE
@@ -304,6 +305,12 @@ static void warm(void)
         CHECK(again >= 0 && close(again) == 0);
     }
     CHECK(close(fd) == 0);
+    for (int i = 0; i < WARM_CALLS; i++) {
+        DIR *dir = opendir("/data");
+        CHECK(dir);
+        while (readdir(dir)) {}
+        CHECK(closedir(dir) == 0);
+    }
 }
 
 static void lazy(void)
@@ -422,6 +429,19 @@ static void bench(void)
     MEASURE("fstat", 200, CHECK(fstat(fd, &st) == 0));
     MEASURE("open_close", 100, { int again = open("/data/big", O_RDONLY); CHECK(again >= 0); close(again); });
     CHECK(close(fd) == 0);
+    double started = 0;
+    for (int i = -20; i < 200; i++) {
+        if (i == 0) started = now_us();
+        DIR *dir = opendir("/data/many");
+        int entries = 0;
+        CHECK(dir);
+        while (readdir(dir)) entries++;
+        CHECK(entries == MANY + 4 && closedir(dir) == 0);
+    }
+    printf("list_%d_entries %.2f\n", MANY, (now_us() - started) / 200);
+    started = now_us();
+    for (int i = 0; i < 200; i++) CHECK(closedir(opendir("/data")) == 0);
+    printf("open_close_directory %.2f\n", (now_us() - started) / 200);
 }
 
 int main(int argc, char **argv)

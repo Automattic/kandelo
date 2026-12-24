@@ -106,7 +106,7 @@ for (const directSyscalls of mode === "warm" || mode === "churn" ? [true] : [tru
     expect(counts.some(count => count.direct > 0)).toBe(directSyscalls);
     if (mode !== "warm") return;
     // The probe makes 200 of each; only first touches may miss the cache.
-    for (const call of ["Read", "Pread", "Fstat", "Llseek", "Open", "Stat", "Access"] as const) {
+    for (const call of ["Read", "Pread", "Fstat", "Llseek", "Open", "Stat", "Access", "Getdents64"] as const) {
       const count = counts.find(count => count.nr === ABI_SYSCALLS[call]);
       expect(count?.direct ?? 0, `${call}: ${JSON.stringify(count)}`).toBeGreaterThanOrEqual(188);
       expect(count!.fallback, `${call}: ${JSON.stringify(count)}`).toBeLessThanOrEqual(12);
