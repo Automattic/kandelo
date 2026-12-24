@@ -30,6 +30,7 @@ const sysvProbe = new URL("./fixtures/direct-syscall-sysv.c", import.meta.url);
 const locksProbe = new URL("./fixtures/direct-syscall-locks.c", import.meta.url);
 const sleepProbe = new URL("./fixtures/direct-syscall-sleep.c", import.meta.url);
 const unixProbe = new URL("./fixtures/direct-syscall-unix.c", import.meta.url);
+const eventfdProbe = new URL("./fixtures/direct-syscall-eventfd.c", import.meta.url);
 
 let direct: ReturnType<typeof compileSdkFixture>;
 let threads: ReturnType<typeof compileSdkFixture>;
@@ -39,6 +40,7 @@ let locks: ReturnType<typeof compileSdkFixture>;
 let sleeps: ReturnType<typeof compileSdkFixture>;
 let sysv: ReturnType<typeof compileSdkFixture>;
 let unix: ReturnType<typeof compileSdkFixture>;
+let eventfds: ReturnType<typeof compileSdkFixture>;
 let execWhileThreadRuns: ReturnType<typeof compileSdkFixture>;
 let execChild: ReturnType<typeof compileSdkFixture>;
 
@@ -55,6 +57,7 @@ beforeAll(() => {
   sleeps = compileSdkFixture(sleepProbe, ["-pthread"], { forkInstrument: true });
   sysv = compileSdkFixture(sysvProbe, [], { forkInstrument: true });
   unix = compileSdkFixture(unixProbe, ["-pthread"], { forkInstrument: true });
+  eventfds = compileSdkFixture(eventfdProbe, ["-pthread"], { forkInstrument: true });
   const program = (name: string) => compileSdkFixture(
     new URL(`../../programs/${name}.c`, import.meta.url),
     ["-pthread"],
@@ -73,6 +76,7 @@ afterAll(() => {
   sleeps?.cleanup();
   sysv?.cleanup();
   unix?.cleanup();
+  eventfds?.cleanup();
   execWhileThreadRuns?.cleanup();
   execChild?.cleanup();
 });
@@ -452,6 +456,43 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
         for (const nr of [ABI_SYSCALLS.Write, ABI_SYSCALLS.Readv, ABI_SYSCALLS.Sendto]) {
           expect(fellBack(nr), `syscall ${nr}: ${context}`).toBe(0);
         }
+      }
+    }, 150_000);
+  }
+
+  // eventfd reads and writes, in the same three arrangements: lockstep
+  // exchanges, a writer waiting on a full counter, several threads on one
+  // semaphore, and what ends a waiting read.
+  for (const [mode, directSyscalls] of [["direct", true], ["mixed", true], ["direct", false]] as const) {
+    const where = !directSyscalls ? "on the channel" : mode === "mixed" ? "in the Worker and on the channel" : "in the Worker";
+    it(`reads and writes eventfds ${where}`, async () => {
+      const result = await runCentralizedProgram({
+        programPath: eventfds.programPath,
+        argv: ["direct-syscall-eventfd", mode],
+        directSyscalls,
+        captureDirectSyscallCounts: true,
+        timeout: 120_000,
+      });
+      const context = JSON.stringify({ exitCode: result.exitCode, stderr: result.stderr, diagnostics: result.hostDiagnostics, counts: result.directSyscallCounts });
+      expect(result.stderr, context).toBe("");
+      expect(result.stdout, context).toBe("ok\n");
+      expect(result.exitCode).toBe(0);
+      const counts = result.directSyscallCounts;
+      if (!directSyscalls) {
+        expect((counts ?? []).filter(count => count.direct > 0)).toEqual([]);
+        return;
+      }
+      // Both processes make about 3000 reads or writes, and four threads of
+      // the first another 1000 of each.
+      for (const nr of [ABI_SYSCALLS.Read, ABI_SYSCALLS.Write]) {
+        expect(counted(counts, nr).direct, `syscall ${nr}: ${context}`).toBeGreaterThanOrEqual(mode === "mixed" ? 3000 : 4000);
+        if (mode === "mixed") expect(counted(counts, nr).fallback, `syscall ${nr}: ${context}`).toBeGreaterThanOrEqual(2000);
+      }
+      if (mode === "direct") {
+        // The last read names a closed descriptor, which the channel refuses.
+        expect(counted(counts, ABI_SYSCALLS.Read).fallback, context).toBe(1);
+        expect(counted(counts, ABI_SYSCALLS.Write).fallback, context).toBe(0);
+        expect(counted(counts, ABI_SYSCALLS.Close).fallback, context).toBe(0);
       }
     }, 150_000);
   }

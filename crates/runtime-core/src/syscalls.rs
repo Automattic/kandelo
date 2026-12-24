@@ -5669,7 +5669,7 @@ pub fn sys_read(
             // GLib-style consumer makes after each wakeup would otherwise
             // double the broad retries the write already caused.
             if writer_waiting {
-                crate::wakeup::push_eventfd_changed();
+                crate::wakeup::push_eventfd_changed(efd_idx);
             }
             buf[..8].copy_from_slice(&value.to_le_bytes());
             Ok(8)
@@ -6210,7 +6210,7 @@ pub fn sys_write(
             // this record it slept until that retry's fallback timer (10 ms
             // for epoll and read, up to 50 ms for poll and select). GLib's
             // cross-thread main-loop wakeup is exactly this write.
-            crate::wakeup::push_eventfd_changed();
+            crate::wakeup::push_eventfd_changed(efd_idx);
             Ok(8)
         }
         FileType::PtyMaster => {
@@ -43212,6 +43212,47 @@ pub(crate) mod tests {
                 let _ = sys_close(&mut proc, &mut host, peer);
             }
         }
+    }
+
+    /// As `every_unix_stream_change_wakes_its_in_thread_sleepers`, for an
+    /// eventfd: a write wakes readers, and the read that makes room wakes a
+    /// writer that was refused. A read nobody waits behind wakes no one.
+    #[cfg(feature = "direct-entry")]
+    #[test]
+    fn eventfd_changes_wake_their_in_thread_sleepers() {
+        use crate::kernel_sync::WakeWord;
+        use crate::sleepq::{self, WaitChannel};
+        let mut proc = Process::new(81_158);
+        let mut host = MockHostIO::new();
+        let fd = sys_eventfd2(&mut proc, 0, 0).unwrap();
+        let other = sys_eventfd2(&mut proc, 0, 0).unwrap();
+        let index = |proc: &Process, fd: i32| {
+            (-(proc.ofd_table.get(proc.fd_table.get(fd).unwrap().ofd_ref.0).unwrap().host_handle + 1)) as u32
+        };
+        let (word, unrelated) = (WakeWord::new(), WakeWord::new());
+        let channel = WaitChannel::EventFd(index(&proc, fd));
+        let mut woke_by = |proc: &mut Process, change: &mut dyn FnMut(&mut Process, &mut MockHostIO)| {
+            unsafe {
+                sleepq::register(proc.pid, proc.pid, channel, &word);
+                sleepq::register(proc.pid, proc.pid + 1, WaitChannel::EventFd(index(proc, other)), &unrelated);
+            }
+            change(proc, &mut host);
+            let woke = !word.is_armed();
+            assert!(unrelated.is_armed(), "another eventfd's sleeper sleeps on");
+            sleepq::unregister(&word);
+            sleepq::unregister(&unrelated);
+            woke
+        };
+        let full = (u64::MAX - 1).to_le_bytes();
+        let one = 1u64.to_le_bytes();
+        let mut value = [0u8; 8];
+        assert!(woke_by(&mut proc, &mut |p, h| { sys_write(p, h, fd, &one).unwrap(); }), "a write wakes a reader");
+        assert!(!woke_by(&mut proc, &mut |p, h| { sys_read(p, h, fd, &mut value).unwrap(); }), "no writer waits");
+        assert!(woke_by(&mut proc, &mut |p, h| {
+            sys_write(p, h, fd, &one).unwrap();
+            assert_eq!(sys_write(p, h, fd, &full), Err(Errno::EAGAIN));
+        }));
+        assert!(woke_by(&mut proc, &mut |p, h| { sys_read(p, h, fd, &mut value).unwrap(); }), "a refused writer wakes");
     }
 
     #[test]

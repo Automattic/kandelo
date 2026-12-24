@@ -20,6 +20,7 @@ const sysvProbe = new URL("../../../host/test/fixtures/direct-syscall-sysv.c", i
 const locksProbe = new URL("../../../host/test/fixtures/direct-syscall-locks.c", import.meta.url);
 const sleepProbe = new URL("../../../host/test/fixtures/direct-syscall-sleep.c", import.meta.url);
 const unixProbe = new URL("../../../host/test/fixtures/direct-syscall-unix.c", import.meta.url);
+const eventfdProbe = new URL("../../../host/test/fixtures/direct-syscall-eventfd.c", import.meta.url);
 
 let fixture: ReturnType<typeof compileSdkFixture>;
 let threads: ReturnType<typeof compileSdkFixture>;
@@ -29,6 +30,7 @@ let locks: ReturnType<typeof compileSdkFixture>;
 let sleeps: ReturnType<typeof compileSdkFixture>;
 let sysv: ReturnType<typeof compileSdkFixture>;
 let unix: ReturnType<typeof compileSdkFixture>;
+let eventfds: ReturnType<typeof compileSdkFixture>;
 test.use({ serviceWorkers: "block" });
 test.beforeAll(() => {
   test.setTimeout(600_000);
@@ -40,6 +42,7 @@ test.beforeAll(() => {
   sleeps = compileSdkFixture(sleepProbe, ["-pthread"], { forkInstrument: true });
   sysv = compileSdkFixture(sysvProbe, [], { forkInstrument: true });
   unix = compileSdkFixture(unixProbe, ["-pthread"], { forkInstrument: true });
+  eventfds = compileSdkFixture(eventfdProbe, ["-pthread"], { forkInstrument: true });
 });
 test.afterAll(() => {
   fixture?.cleanup();
@@ -50,13 +53,14 @@ test.afterAll(() => {
   sleeps?.cleanup();
   sysv?.cleanup();
   unix?.cleanup();
+  eventfds?.cleanup();
 });
 
 function counted(counts: DirectSyscallCount[] | null, nr: number): DirectSyscallCount {
   return counts?.find(count => count.nr === nr) ?? { nr, direct: 0, fallback: 0 };
 }
 
-for (const program of ["single-threaded", "threaded", "cputime", "yield", "locks", "sleep", "sysv", "unix", "unix mixed"] as const)
+for (const program of ["single-threaded", "threaded", "cputime", "yield", "locks", "sleep", "sysv", "unix", "unix mixed", "eventfd", "eventfd mixed"] as const)
 for (const kind of ["on", "off"] as const) {
   test(`a ${program} program with direct syscalls ${kind}`, async ({ page, baseURL }) => {
     test.setTimeout(120_000);
@@ -64,7 +68,8 @@ for (const kind of ["on", "off"] as const) {
     const image = KandeloImageFs.create();
     image.mkdir("/bin", 0o755);
     image.mkdir("/tmp", 0o1777);
-    const programPath = { "single-threaded": fixture, threaded: threads, cputime, yield: yields, locks, sleep: sleeps, sysv, unix, "unix mixed": unix }[program].programPath;
+    const programPath = { "single-threaded": fixture, threaded: threads, cputime, yield: yields, locks, sleep: sleeps, sysv, unix, "unix mixed": unix,
+      eventfd: eventfds, "eventfd mixed": eventfds }[program].programPath;
     image.writeFile("/bin/probe", readFileSync(programPath), 0o755);
     const imageBytes = await image.saveImage();
     await page.route("**/__direct_kernel", route => route.fulfill({ body: Buffer.from(kernelBytes) }));
@@ -106,7 +111,7 @@ for (const kind of ["on", "off"] as const) {
         await kernel.terminateProcess(child.pid, 0);
         return { ...state, status, counts, trace: trace.filter(event => event.pid === child.pid) };
       }, { url: new URL(`/@fs${module}`, baseURL).href, exitGroup: ABI_SYSCALLS.ExitGroup, directSyscalls: kind === "on",
-        argv: program === "unix mixed" ? ["probe", "mixed"] : ["probe"] });
+        argv: program.endsWith(" mixed") ? ["probe", "mixed"] : ["probe"] });
       expect(result.status, JSON.stringify(result)).toBe(0);
       if (program === "cputime") {
         // A thread asleep in a blocking read, direct or on the channel, uses
@@ -135,9 +140,10 @@ for (const kind of ["on", "off"] as const) {
         const counts = result.counts as DirectSyscallCount[] | null;
         expect(counts, "the kernel reports its counters").not.toBeNull();
         // The sleep program forks and maps shared memory, so its later calls
-        // rightly take the channel, as do all calls of the "unix mixed" child.
-        // libc's fork calls getpid, and the sysv probe forks while attached.
-        if (program !== "sleep" && program !== "sysv" && program !== "unix mixed") expect(counted(counts, ABI_SYSCALLS.Getpid)).toMatchObject({ fallback: 0 });
+        // rightly take the channel, as do all calls of the "mixed" programs'
+        // children. libc's fork calls getpid, and the sysv probe forks while
+        // attached.
+        if (program !== "sleep" && program !== "sysv" && !program.endsWith(" mixed")) expect(counted(counts, ABI_SYSCALLS.Getpid)).toMatchObject({ fallback: 0 });
         if (program === "sysv") {
           // While attached, the pipe turns took the channel, where the
           // kernel Worker makes the two copies of the segment agree.
@@ -151,6 +157,13 @@ for (const kind of ["on", "off"] as const) {
             expect(counted(counts, nr).direct, `syscall ${nr}: ${JSON.stringify(counts)}`).toBeGreaterThanOrEqual(200);
             if (program === "unix mixed") {
               expect(counted(counts, nr).fallback, `syscall ${nr}: ${JSON.stringify(counts)}`).toBeGreaterThanOrEqual(200);
+            }
+          }
+        } else if (program === "eventfd" || program === "eventfd mixed") {
+          for (const nr of [ABI_SYSCALLS.Read, ABI_SYSCALLS.Write]) {
+            expect(counted(counts, nr).direct, `syscall ${nr}: ${JSON.stringify(counts)}`).toBeGreaterThanOrEqual(3000);
+            if (program === "eventfd mixed") {
+              expect(counted(counts, nr).fallback, `syscall ${nr}: ${JSON.stringify(counts)}`).toBeGreaterThanOrEqual(2000);
             }
           }
         } else if (program === "cputime") {

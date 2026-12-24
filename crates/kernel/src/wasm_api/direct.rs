@@ -848,6 +848,8 @@ enum FdKind {
     /// names its reader, so a reader parked on the channel would not learn
     /// of an in-thread send.
     UnixStream { recv: Option<u32>, send: Option<u32> },
+    /// An eventfd; carries its backing's index.
+    EventFd(u32),
     Other,
 }
 
@@ -876,6 +878,7 @@ fn ofd_kind(proc: &Process, ofd: &crate::ofd::OpenFileDesc) -> FdKind {
         FileType::Regular if crate::tmpfs::is_kernel_data_file_handle(ofd.host_handle) => FdKind::KernelFile,
         FileType::Regular if crate::rootfs::is_rootfs_file_handle(ofd.host_handle) => FdKind::RootfsFile,
         FileType::Socket => unix_stream_kind(proc, ofd),
+        FileType::EventFd => FdKind::EventFd((-(ofd.host_handle + 1)) as u32),
         _ => FdKind::Other,
     }
 }
@@ -920,7 +923,7 @@ enum Transfer {
     Send,
 }
 
-/// The direction of a call that may wait for a pipe or socket, or `None` for
+/// The direction of a call that may wait for a pipe, socket or eventfd, or `None` for
 /// every other call.
 fn transfer(nr: u32) -> Option<Transfer> {
     match nr {
@@ -973,7 +976,7 @@ fn transfer_eligible(
     // The vector and message calls read their own tables from the program.
     let guest_io = !matches!(nr, SYS_READV | SYS_WRITEV | SYS_SENDMSG | SYS_RECVMSG);
     match ofd_kind(proc, transfer_ofd(proc, args[0] as i32, retry_token)?) {
-        FdKind::KernelFile | FdKind::Pipe(_) => {
+        FdKind::KernelFile | FdKind::Pipe(_) | FdKind::EventFd(_) => {
             matches!(nr, SYS_READ | SYS_WRITE | SYS_READV | SYS_WRITEV).then_some(guest_io)
         }
         FdKind::UnixStream { recv, .. } => {
@@ -995,8 +998,8 @@ fn transfer_eligible(
 
 /// How a transfer that would block waits.
 struct TransferWait {
-    /// The pipe whose readiness can change the answer.
-    pipe: u32,
+    /// What can change the answer.
+    channel: WaitChannel,
     /// Neither the description nor the call is non-blocking.
     blocking: bool,
     /// The socket has a receive or send timeout for this direction.
@@ -1006,9 +1009,12 @@ struct TransferWait {
 fn transfer_wait(proc: &Process, nr: u32, args: &[i64; 6], retry_token: i64) -> Option<TransferWait> {
     let direction = transfer(nr)?;
     let ofd = transfer_ofd(proc, args[0] as i32, retry_token)?;
-    let pipe = match ofd_kind(proc, ofd) {
-        FdKind::Pipe(idx) => idx,
-        FdKind::UnixStream { recv, send } => if direction == Transfer::Receive { recv } else { send }?,
+    let channel = match ofd_kind(proc, ofd) {
+        FdKind::Pipe(idx) => WaitChannel::Pipe(idx),
+        FdKind::UnixStream { recv, send } => {
+            WaitChannel::Pipe(if direction == Transfer::Receive { recv } else { send }?)
+        }
+        FdKind::EventFd(idx) => WaitChannel::EventFd(idx),
         _ => return None,
     };
     let timed = ofd.file_type == FileType::Socket
@@ -1018,16 +1024,16 @@ fn transfer_wait(proc: &Process, nr: u32, args: &[i64; 6], retry_token: i64) -> 
         });
     let blocking = ofd.status_flags() & wasm_posix_shared::flags::O_NONBLOCK == 0
         && message_flags(nr, args) & wasm_posix_shared::socket::MSG_DONTWAIT == 0;
-    Some(TransferWait { pipe, blocking, timed })
+    Some(TransferWait { channel, blocking, timed })
 }
 
 /// Whether `close` of a descriptor of `kind` runs here: its last close, if it
 /// is one, needs no host import. True for a tmpfs file in kernel memory, a
-/// kernel pipe, a connected Unix stream socket with no descriptors in flight
+/// kernel pipe, an eventfd, a connected Unix stream socket with no descriptors in flight
 /// in either direction, and a rootfs file while no path needs host I/O.
 fn closes_here(kind: FdKind) -> bool {
     match kind {
-        FdKind::KernelFile | FdKind::Pipe(_) => true,
+        FdKind::KernelFile | FdKind::Pipe(_) | FdKind::EventFd(_) => true,
         // Closing one end can also discard what the other direction holds,
         // when the peer is already gone.
         FdKind::UnixStream { recv, send } => !carries_rights(recv) && !carries_rights(send),
@@ -1044,7 +1050,7 @@ fn fstats_here(kind: FdKind) -> bool {
     match kind {
         FdKind::KernelFile => true,
         FdKind::RootfsFile => crate::rootfs::namespace_needs_no_host_io(),
-        FdKind::Pipe(_) | FdKind::UnixStream { .. } | FdKind::Other => false,
+        FdKind::Pipe(_) | FdKind::UnixStream { .. } | FdKind::EventFd(_) | FdKind::Other => false,
     }
 }
 
@@ -1438,7 +1444,7 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
     let transport = if record { ChannelTransport::Record } else { ChannelTransport::Raw };
 
     // 2. Run it under the kernel lock, sleeping and retrying while a
-    //    blocking transfer on a pipe or Unix stream socket would block. Everything that runs
+    //    blocking transfer on a pipe, eventfd or Unix stream socket would block. Everything that runs
     //    with the lock held runs on the shared kernel stack; this thread's
     //    own small stack carries only the lock, the sleep and the copies.
     let mut bkl = Bkl::acquire();
@@ -1637,7 +1643,7 @@ fn locked_step(s: &mut LockedStep) {
                 Some(proc) if proc.state == crate::process::ProcessState::Running => {}
                 Some(proc) => {
                     if let Some(wait) = transfer_wait(proc, nr, &s.args, s.retry_token) {
-                        return transfer_sleep(s, wait.pipe);
+                        return transfer_sleep(s, wait.channel);
                     }
                 }
                 None => {
@@ -1709,7 +1715,7 @@ fn locked_step(s: &mut LockedStep) {
                 return finish(s, -1, Errno::EINTR as u32);
             }
             if blocking {
-                return transfer_sleep(s, wait.pipe);
+                return transfer_sleep(s, wait.channel);
             }
         }
     }
@@ -1833,10 +1839,10 @@ fn sleep_step(s: &mut LockedStep, now: Option<i64>) {
     }
 }
 
-/// Sleep on this thread's wake word until `pipe` changes.
-fn transfer_sleep(s: &mut LockedStep, pipe: u32) {
+/// Sleep on this thread's wake word until `channel` is woken.
+fn transfer_sleep(s: &mut LockedStep, channel: WaitChannel) {
     s.slept = true;
-    sleep_on_channel(s, WaitChannel::Pipe(pipe));
+    sleep_on_channel(s, channel);
 }
 
 /// Sleep on this thread's wake word until its claimed park is decided.

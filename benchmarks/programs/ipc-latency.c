@@ -6,10 +6,16 @@
  *   unix_round_trip_us        — a message to another process and back, both
  *                               sides in blocking recv
  *   unix_mbps                 — 16 MiB from another process, 16 KiB a call
+ *
+ * eventfd counters:
+ *   eventfd_write_read_us_per_op — write then read in one thread
+ *   eventfd_round_trip_us        — wake another process and wait for its
+ *                                  answer, both sides in blocking read
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
@@ -116,9 +122,39 @@ static void bulk(void) {
     reap(pid);
 }
 
+static void counters(void) {
+    eventfd_t value;
+    int ping = eventfd(0, 0), pong = eventfd(0, 0);
+    must(ping >= 0 && pong >= 0, "eventfd");
+    double start = now_us();
+    for (int i = 0; i < PAIRS; i++) {
+        must(eventfd_write(ping, 1) == 0, "eventfd_write");
+        must(eventfd_read(ping, &value) == 0, "eventfd_read");
+    }
+    printf("eventfd_write_read_us_per_op=%f\n", (now_us() - start) / (2 * PAIRS));
+
+    fflush(stdout);
+    pid_t pid = fork();
+    must(pid >= 0, "fork");
+    if (pid == 0) {
+        for (int i = -200; i < ROUND_TRIPS; i++)
+            must(eventfd_read(ping, &value) == 0 && eventfd_write(pong, 1) == 0, "answer");
+        _exit(0);
+    }
+    for (int i = -200; i < ROUND_TRIPS; i++) {
+        if (i == 0) start = now_us();
+        must(eventfd_write(ping, 1) == 0 && eventfd_read(pong, &value) == 0, "round trip");
+    }
+    printf("eventfd_round_trip_us=%f\n", (now_us() - start) / ROUND_TRIPS);
+    reap(pid);
+    close(ping);
+    close(pong);
+}
+
 int main(void) {
     one_thread();
     round_trips();
     bulk();
+    counters();
     return 0;
 }

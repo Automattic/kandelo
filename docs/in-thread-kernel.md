@@ -98,11 +98,11 @@ with and always use the channel.
 | `getpid`, `getppid`, `sched_yield` | always |
 | `clock_gettime` | `CLOCK_REALTIME` or `CLOCK_MONOTONIC`; CPU clocks are host-accounted |
 | `open`, `openat`, `stat`, `lstat`, `fstatat` | no path needs host I/O: no host directory serves `/`, no host-backed mount, no persistent overlay, and `/` is not a KIFS volume (its blocks are in host storage). The kernel owns every path either way; these lookups and reads go through the kernel Worker's host side. An open that must wait (a FIFO with no peer yet) goes to the kernel Worker, which parks it |
-| `read`, `write`, `readv`, `writev` | the descriptor is a tmpfs file whose bytes are in kernel memory (not a host-backed exchange file or group storage), a kernel pipe, or a connected Unix stream socket (next row) |
+| `read`, `write`, `readv`, `writev` | the descriptor is a tmpfs file whose bytes are in kernel memory (not a host-backed exchange file or group storage), a kernel pipe, an eventfd, or a connected Unix stream socket (next row) |
 | `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg` | the descriptor is a connected `AF_UNIX` stream socket, the call has no address, and it neither passes descriptors nor could receive one ([Passing descriptors](#passing-descriptors)). Datagram sockets use the channel: a datagram's arrival pushes no wake record that names its reader. So do `AF_INET` and `AF_INET6` sockets, loopback ones included |
 | `pread`, `pwrite` | the descriptor is such a tmpfs file |
 | `fstat`, `lseek` | the descriptor is such a tmpfs file, or a rootfs file while no path needs host I/O |
-| `close` | the descriptor is such a tmpfs file, a kernel pipe, a connected Unix stream socket with no passed descriptors queued in either direction, or a rootfs file while no path needs host I/O |
+| `close` | the descriptor is such a tmpfs file, a kernel pipe, an eventfd, a connected Unix stream socket with no passed descriptors queued in either direction, or a rootfs file while no path needs host I/O |
 | `futex` | `FUTEX_WAIT`, `FUTEX_WAKE`, `FUTEX_REQUEUE`, `FUTEX_CMP_REQUEUE`, `FUTEX_WAIT_BITSET` or `FUTEX_WAKE_BITSET`; wake-op, and a requeue whose second address the channel's host would reject, use the channel |
 | `fcntl` (`F_GETLK`, `F_SETLK`, `F_SETLKW` and their `F_OFD_` forms), `flock` | the descriptor is a regular file or directory of any backing whose lock identity open recorded, or a memfd. The lock table is kernel state, so only two cases use the channel: a `SEEK_END` range where `fstat` would (the size is in host storage), and a blocking request that conflicts on a descriptor whose `close` would (below). Other `fcntl` commands, and locks on devices, procfs and synthetic files, use the channel |
 | `sigprocmask` | no signal is pending for the thread or its process, blocked or not, so no mask makes one deliverable and the call takes no signal action |
@@ -264,17 +264,17 @@ host has retired that Worker.
 
 ## Sleeping and wakeups
 
-A transfer on a kernel pipe or a connected Unix stream socket that would
-block, on a blocking descriptor and without `MSG_DONTWAIT`, sleeps in the
-kernel rather than falling back. A Unix stream socket's two directions are
+A transfer on a kernel pipe, an eventfd or a connected Unix stream socket
+that would block, on a blocking descriptor and without `MSG_DONTWAIT`, sleeps
+in the kernel rather than falling back. A Unix stream socket's two directions are
 kernel pipes, so its sleepers wait on the pipe of their direction. A transfer
 on a socket with a timeout for its direction (`SO_RCVTIMEO`, `SO_SNDTIMEO`)
 that would block uses the channel, which times it.
 
 1. The first attempt returns the kernel's internal `EAGAIN`. The entry takes
    the blocking-retry token (the authority the host takes for a parked channel
-   request), registers the thread on the pipe's wait channel in `sleepq`, arms
-   its wake word, and releases the lock.
+   request), registers the thread on the wait channel of the pipe or eventfd
+   in `sleepq`, arms its wake word, and releases the lock.
 2. It sleeps on the wake word with `memory.atomic.wait32`. Every wait on the
    wake word or the lock word goes through `KernelFutex`, which bounds it as
    the submit module bounds a channel wait: on JavaScriptCore a thread
@@ -283,10 +283,12 @@ that would block uses the channel, which times it.
    ([`JSC-BLOCKED-WAIT-GC-STARVATION`](../tests/runtime-workarounds/JSC-BLOCKED-WAIT-GC-STARVATION/entry.md),
    suspected). Other engines answer the first timeout with an unbounded wait.
 3. Every pipe readiness change already pushes a wake record through
-   `wakeup::push`; that now also wakes matching sleepers. Generating any
-   signal wakes every sleeper in the machine, and each re-checks its own
-   state; signals are rare enough that this is cheaper than finding the
-   target's sleepers.
+   `wakeup::push`; that now also wakes matching sleepers. Every change to an
+   eventfd's counter that a reader or writer can observe, a DRM sync object's
+   signal included, goes through `wakeup::push_eventfd_changed`, which wakes
+   that eventfd's sleepers. Generating any signal wakes every sleeper in the
+   machine, and each re-checks its own state; signals are rare enough that
+   this is cheaper than finding the target's sleepers.
 4. The sleeper takes the lock again and replays the request with its retry
    token. A pending signal returns `EINTR`, and libc runs the handler, whose
    `rt_sigreturn` lets the kernel apply `SA_RESTART` as after a channel
@@ -781,10 +783,15 @@ twice. That cannot happen to `nanosleep`, which stays in the process Worker.
   Workers and once with one of them on the channel, so a wakeup lost in
   either direction hangs it; it also covers signals, `SO_RCVTIMEO`,
   cancellation, another thread closing the socket, and passed descriptors.
+  `direct-syscall-eventfd.c` does the same for eventfd, with a writer waiting
+  on a full counter and several threads on one semaphore.
   `apps/browser-demos/test/direct-syscall-glue.spec.ts` runs these probes in
   Chromium, Firefox and WebKit.
-- `crates/runtime-core` test `every_unix_stream_change_wakes_its_in_thread_sleepers`:
-  each change that can end a wait on a Unix stream socket wakes a sleeper
+- `crates/runtime-core` tests
+  `every_unix_stream_change_wakes_its_in_thread_sleepers`,
+  `eventfd_changes_wake_their_in_thread_sleepers` and
+  `a_syncobj_signal_wakes_an_eventfd_reader_asleep_in_thread`: each change
+  that can end a wait on a Unix stream socket or an eventfd wakes a sleeper
   registered for it.
 - `apps/browser-demos/test/launch-after-idle.spec.ts`: `fork`, `exec`,
   `posix_spawn` and `pthread_create` on a machine that has been idle, with
