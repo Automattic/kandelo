@@ -23,6 +23,58 @@ pub struct Request {
 }
 
 impl Request {
+    fn new(
+        host: &mut dyn HostIO,
+        task: GuestTask,
+        fd: i32,
+        events: u64,
+        capacity: i32,
+        timeout_ms: i32,
+    ) -> Result<Self, Errno> {
+        if !(1..=MAX_EVENTS).contains(&capacity) {
+            return Err(Errno::EINVAL);
+        }
+        let size = (capacity as u32) * (size_of::<WasmEpollEvent>() as u32);
+        if events == 0 || host.proc_validate_range(
+            task.pid as i32, events, size as usize,
+            wasm_posix_shared::ProcessMemoryAccess::Write,
+        ) < 0 {
+            return Err(Errno::EFAULT);
+        }
+        Ok(Self {
+            fd,
+            events,
+            capacity,
+            started: 0,
+            token: 0,
+            timeout_ns: (timeout_ms > 0).then(|| timeout_ms as u64 * 1_000_000),
+        })
+    }
+
+    /// One attempt of an in-thread `epoll_wait`, which sleeps in its own
+    /// Worker instead of parking here. `EAGAIN` means it would wait; the
+    /// task's lease on the instance then stays, so the instance notes its
+    /// waiter, and the caller tries again or ends the wait with
+    /// `epoll::finish_wait`. Any other answer ends it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn attempt_unparked(
+        proc: &mut Process,
+        peers: &mut [&mut Process],
+        host: &mut dyn HostIO,
+        task: GuestTask,
+        fd: i32,
+        events: u64,
+        capacity: i32,
+        timeout_ms: i32,
+    ) -> Result<i32, Errno> {
+        let result = Self::new(host, task, fd, events, capacity, timeout_ms)
+            .and_then(|request| request.attempt(proc, peers, host, timeout_ms, None));
+        if !matches!(result, Err(Errno::EAGAIN)) {
+            crate::epoll::finish_wait(proc, task.tid);
+        }
+        result
+    }
+
     pub fn start(
         proc: &mut Process,
         peers: &mut [&mut Process],
@@ -35,16 +87,10 @@ impl Request {
         mask_address: u64,
         mask_size: u64,
     ) -> Result<ParkOutcome, Errno> {
-        if !(1..=MAX_EVENTS).contains(&capacity) || (mask_address != 0 && mask_size != 8) {
+        if mask_address != 0 && mask_size != 8 {
             return Err(Errno::EINVAL);
         }
-        let size = (capacity as u32) * (size_of::<WasmEpollEvent>() as u32);
-        if events == 0 || host.proc_validate_range(
-            task.pid as i32, events, size as usize,
-            wasm_posix_shared::ProcessMemoryAccess::Write,
-        ) < 0 {
-            return Err(Errno::EFAULT);
-        }
+        let mut request = Self::new(host, task, fd, events, capacity, timeout_ms)?;
         let mask = if mask_address != 0 {
             let mut bytes = [0; size_of::<u64>()];
             if host.proc_read_bytes(task.pid as i32, mask_address, &mut bytes) < 0 {
@@ -53,14 +99,6 @@ impl Request {
             Some(u64::from_le_bytes(bytes))
         } else {
             None
-        };
-        let mut request = Self {
-            fd,
-            events,
-            capacity,
-            started: 0,
-            token: 0,
-            timeout_ns: (timeout_ms > 0).then(|| timeout_ms as u64 * 1_000_000),
         };
         match request.attempt(proc, peers, host, timeout_ms, mask) {
             Ok(count) => Ok(ParkOutcome::Done(count)),

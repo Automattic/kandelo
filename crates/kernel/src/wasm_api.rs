@@ -6870,6 +6870,10 @@ fn guest_io_result(result: Result<syscalls::GuestIoOutcome, Errno>) -> ChannelDi
 }
 
 fn channel_guest_io(syscall: u32, args: &[i64; 6]) -> ChannelDispatchOutcome {
+    #[cfg(feature = "direct-entry")]
+    if syscall == wasm_posix_shared::abi::extended_syscalls::SYS_EPOLL_PWAIT {
+        return ChannelDispatchOutcome::narrow(direct_epoll_wait(args));
+    }
     let (_gkl, tid, proc, locks) = unsafe { get_process_tid_and_advisory_locks() };
     let random = syscall == wasm_posix_shared::abi::extended_syscalls::SYS_GETRANDOM;
     // Normalize C unsigned values to the caller's width, independently of the
@@ -11471,6 +11475,22 @@ pub fn kernel_epoll_ctl(epfd: i32, op: i32, fd: i32, event_ptr: *const u8) -> i3
     let mut host = WasmHostIO;
     deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
     result
+}
+
+/// One attempt of an in-thread `epoll_wait` (`wasm_api/direct.rs`), which has
+/// no signal mask and sleeps in its own Worker. Only the direct entry sends
+/// this call as guest I/O.
+#[cfg(feature = "direct-entry")]
+fn direct_epoll_wait(args: &[i64; 6]) -> i32 {
+    let (_gkl, proc, mut peers, locks) = unsafe { get_process_peers_and_locks() };
+    let task = channel_guest_task(proc);
+    let mut host = WasmHostIO;
+    let result = crate::wait_epoll::Request::attempt_unparked(
+        proc, &mut peers, &mut host, task,
+        args[0] as i32, args[1] as u32 as u64, args[2] as i32, args[3] as i32,
+    );
+    deliver_pending_signals_with_locks(proc, locks, &mut host);
+    result.unwrap_or_else(|error| -(error as i32))
 }
 
 /// Dispatch epoll with caller addresses, so a park retains no scratch memory.

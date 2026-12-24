@@ -220,8 +220,10 @@ impl Table {
                     registration: old.registration,
                 });
             }
+            ep.host_interests -= usize::from(!old.kernel_owned);
             ep.sampled.retain(|s| *s != slot);
         }
+        ep.host_interests += usize::from(!interest.kernel_owned);
         interest.registration = registration;
         interest.ready_prev = None;
         interest.ready_next = None;
@@ -236,7 +238,7 @@ impl Table {
         }
         ep.enqueue(slot);
         if ep.waiters != 0 {
-            crate::wakeup::push_epoll_ready();
+            crate::wakeup::push_epoll_ready(idx);
         }
         self.last_registration = registration;
         for entry in prepared {
@@ -256,6 +258,7 @@ impl Table {
             });
         }
         ep.sampled.retain(|s| *s != slot);
+        ep.host_interests -= usize::from(!ep.interests[slot].kernel_owned);
         ep.interests.swap_remove(slot);
         if slot < ep.interests.len() {
             let old_slot = ep.interests.len();
@@ -439,7 +442,7 @@ impl Table {
             i.pending = true;
             ep.enqueue(target.slot);
             if ep.waiters != 0 {
-                crate::wakeup::push_epoll_ready();
+                crate::wakeup::push_epoll_ready(target.instance);
             }
             if depth < 4 && ep.notification_epoch != epoch {
                 ep.notification_epoch = epoch;
@@ -560,6 +563,13 @@ impl EpollInterest {
 }
 
 impl EpollInstance {
+    /// Whether every registered description's readiness is kernel state whose
+    /// changes notify this instance, so a wait on it needs neither the host
+    /// nor a periodic probe.
+    pub fn kernel_owned(&self) -> bool {
+        self.host_interests == 0 && self.sampled.is_empty()
+    }
+
     pub fn enqueue(&mut self, slot: usize) {
         let i = &mut self.interests[slot];
         if i.queued || i.disabled {

@@ -866,6 +866,10 @@ pub struct EpollInterest {
     pub sources: Vec<crate::epoll::Source>,
     pub network_generations: [Option<u64>; 2],
     pub device_generation: Option<(u64, u32)>,
+    /// The description is a kernel pipe, an eventfd or a Unix stream socket,
+    /// whose readiness never needs the host. It holds for the description's
+    /// life, so it is decided at registration.
+    pub kernel_owned: bool,
 }
 
 /// An epoll instance: a set of monitored open file descriptions.
@@ -886,6 +890,8 @@ pub struct EpollInstance {
     pub notification_epoch: u64,
     pub sampled: Vec<usize>,
     pub waiters: u32,
+    /// Interests that are not `kernel_owned`.
+    pub host_interests: usize,
 }
 
 impl EpollInstance {
@@ -899,6 +905,7 @@ impl EpollInstance {
             notification_epoch: 0,
             sampled: Vec::new(),
             waiters: 0,
+            host_interests: 0,
         }
     }
 }

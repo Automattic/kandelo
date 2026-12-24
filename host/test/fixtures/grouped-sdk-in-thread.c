@@ -2,17 +2,20 @@
  * through musl and the grouped SDK's translation, in a grouped process.
  *
  * Calls the in-thread kernel runs (getpid, pipe read and write, /tmp
- * locks, transfers on a Unix stream socket), a caught SIGPIPE that must
- * reach its handler before write returns, and a blocking read on a pipe, a
- * blocking recv on a socket and a nanosleep that must wait, which a grouped
- * thread leaves to the channel. The test checks which calls ran in-thread. */
+ * locks, transfers on a Unix stream socket, poll and epoll_wait on a ready
+ * one), a caught SIGPIPE that must reach its handler before write returns,
+ * and a blocking read, recv, poll and epoll_wait and a nanosleep that must
+ * wait, which a grouped thread leaves to the channel. The test checks which calls ran
+ * in-thread. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/epoll.h>
 #include <sys/file.h>
 #include <sys/socket.h>
 #include <time.h>
@@ -41,6 +44,9 @@ int main(void) {
     CHECK(memcmp(in, out, sizeof in) == 0);
     int sockets[2];
     CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
+    int ep = epoll_create1(0);
+    struct epoll_event event = { .events = EPOLLIN, .data.u64 = 77 };
+    CHECK(ep >= 0 && epoll_ctl(ep, EPOLL_CTL_ADD, sockets[1], &event) == 0);
     struct iovec to = { out, sizeof out }, from = { in, sizeof in };
     struct msghdr sent = { .msg_iov = &to, .msg_iovlen = 1 };
     struct msghdr received = { .msg_iov = &from, .msg_iovlen = 1 };
@@ -50,6 +56,9 @@ int main(void) {
         CHECK(recv(sockets[0], in, sizeof in, 0) == (ssize_t)sizeof in);
         CHECK(memcmp(in, out, sizeof in) == 0);
         CHECK(sendmsg(sockets[0], &sent, 0) == (ssize_t)sizeof out);
+        struct pollfd readable = { sockets[1], POLLIN, 0 };
+        CHECK(poll(&readable, 1, -1) == 1 && readable.revents == POLLIN);
+        CHECK(epoll_wait(ep, &event, 1, 1000) == 1 && event.events == EPOLLIN && event.data.u64 == 77);
         CHECK(recvmsg(sockets[1], &received, 0) == (ssize_t)sizeof in);
         CHECK(memcmp(in, out, sizeof in) == 0);
     }
@@ -82,6 +91,14 @@ int main(void) {
     byte = 0;
     CHECK(recv(sockets[0], &byte, 1, 0) == 1 && byte == 'z');
     CHECK(pthread_join(writer, NULL) == 0);
+    for (int how = 0; how < 2; how++) {
+        struct pollfd readable = { sockets[1], POLLIN, 0 };
+        CHECK(pthread_create(&writer, NULL, write_late, &sockets[0]) == 0);
+        CHECK((how ? epoll_wait(ep, &event, 1, -1) : poll(&readable, 1, -1)) == 1);
+        CHECK(pthread_join(writer, NULL) == 0);
+        CHECK(recv(sockets[1], &byte, 1, 0) == 1);
+    }
+    CHECK(close(ep) == 0);
     CHECK(close(sockets[0]) == 0 && close(sockets[1]) == 0);
     CHECK(close(file) == 0 && unlink("/tmp/grouped-in-thread-lock") == 0);
     printf("grouped-sdk-in-thread PASS\n");

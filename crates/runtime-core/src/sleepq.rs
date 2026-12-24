@@ -6,7 +6,8 @@
 //! makes the wait condition change wakes the matching sleepers. This is the
 //! classic Unix `sleep(chan)` / `wakeup(chan)` pair: the wait channel is a
 //! [`WaitChannel`] value, and a woken sleeper re-runs its syscall from the
-//! top, so a spurious wakeup only costs one more attempt.
+//! top, so a spurious wakeup only costs one more attempt. A thread that waits
+//! for any of several things (`poll`) registers its one word on each.
 //!
 //! Every function here requires the caller to hold the big kernel lock; the
 //! table is plain data protected by it. Waking does not need the sleeper's
@@ -26,6 +27,15 @@ pub enum WaitChannel {
     /// The counter of eventfd backing `idx` (readers and writers share one
     /// channel).
     EventFd(u32),
+    /// A connection queued on the listening socket with this accept token
+    /// (`wakeup::alloc_accept_wake_idx`).
+    Accept(u32),
+    /// A candidate for the epoll instance with this backing index, which has
+    /// a waiter (`epoll::WaitLease`).
+    Epoll(u32),
+    /// Process `pid` closed a descriptor. A `poll` names its descriptors by
+    /// number, so it looks at them again, as the channel's retries do.
+    Descriptors(u32),
     /// The kernel-owned park of this generation (`wait_park`) was decided.
     Park(u64),
     /// Only the thread's own deadline, a signal or a lifecycle change
@@ -79,6 +89,10 @@ impl SleepQueue {
 
     pub fn wake_eventfd(&self, idx: u32) {
         self.wake_where(|s| s.chan == WaitChannel::EventFd(idx));
+    }
+
+    pub fn wake_channel(&self, chan: WaitChannel) {
+        self.wake_where(|s| s.chan == chan);
     }
 
     pub fn wake_park(&self, generation: u64) {
@@ -167,6 +181,11 @@ pub fn wake_eventfd(idx: u32) {
     table().wake_eventfd(idx);
 }
 
+/// Wake every sleeper on `chan`.
+pub fn wake_channel(chan: WaitChannel) {
+    table().wake_channel(chan);
+}
+
 /// Wake the direct sleeper of park `generation` (see `wait_park`).
 pub fn wake_park(generation: u64) {
     table().wake_park(generation);
@@ -224,6 +243,25 @@ mod tests {
 
         queue.wake_all();
         assert!(!a.is_armed(), "wake_all reaches every sleeper");
+    }
+
+    #[test]
+    fn a_word_registered_on_several_channels_wakes_on_any_and_leaves_all() {
+        let mut queue = SleepQueue::new();
+        let word = WakeWord::new();
+        let channels = [WaitChannel::Pipe(3), WaitChannel::EventFd(3), WaitChannel::Accept(3),
+            WaitChannel::Epoll(3), WaitChannel::Descriptors(3)];
+        for woken in channels {
+            for chan in channels {
+                unsafe { queue.register(1, 1, chan, &word) };
+            }
+            queue.wake_channel(WaitChannel::Pipe(4));
+            assert!(word.is_armed(), "another pipe");
+            queue.wake_channel(woken);
+            assert!(!word.is_armed(), "{woken:?}");
+            queue.unregister(&word);
+            assert_eq!(queue.len(), 0, "one unregister removes every registration");
+        }
     }
 
     #[test]

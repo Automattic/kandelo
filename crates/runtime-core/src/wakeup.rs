@@ -141,6 +141,10 @@ pub fn push(idx: u32, wake_type: u8) {
         #[cfg(feature = "direct-entry")]
         crate::sleepq::wake_pipe(idx);
     }
+    #[cfg(feature = "direct-entry")]
+    if wake_type == WAKE_ACCEPT {
+        crate::sleepq::wake_channel(crate::sleepq::WaitChannel::Accept(idx));
+    }
     let (source, events) = match wake_type {
         WAKE_READABLE => (
             crate::epoll::Source::Pipe(idx, wake_type),
@@ -192,11 +196,17 @@ pub fn push_timer_expired() {
     set_timer_expiry_unreported(true);
 }
 
-/// An indexed candidate reached an epoll with a parked waiter, including
-/// nested/sibling-only targets or a concurrent ADD to an empty set. Reuse the
-/// existing coalesced broad-readiness record: the host need not mirror or
-/// enumerate registrations to arrange a retry. This does not notify epoll again.
-pub fn push_epoll_ready() {
+/// An indexed candidate reached the epoll with backing index `instance`,
+/// which has a waiter, including nested/sibling-only targets or a concurrent
+/// ADD to an empty set. Reuse the existing coalesced broad-readiness record:
+/// the host need not mirror or enumerate registrations to arrange a retry.
+/// This does not notify epoll again. Threads asleep in an in-thread
+/// `epoll_wait` on this instance wake here.
+pub fn push_epoll_ready(instance: usize) {
+    #[cfg(feature = "direct-entry")]
+    crate::sleepq::wake_channel(crate::sleepq::WaitChannel::Epoll(instance as u32));
+    #[cfg(not(feature = "direct-entry"))]
+    let _ = instance;
     crate::wait_park::with(|parks| parks.note_epoll_ready());
     append_coalesced(wakeup_event_wire::IDX_FENCE_READY, WAKE_READABLE);
 }
@@ -298,6 +308,8 @@ fn append_coalesced(idx: u32, wake_type: u8) {
 /// Urgent input schedules receive-side waits and reports priority to epoll.
 pub(crate) fn push_urgent(pipe_idx: u32) {
     crate::wait_park::note_pipe_ready(pipe_idx);
+    #[cfg(feature = "direct-entry")]
+    crate::sleepq::wake_pipe(pipe_idx);
     crate::epoll::notify(
         crate::epoll::Source::Pipe(pipe_idx, WAKE_READABLE),
         wasm_posix_shared::epoll::EPOLLPRI,
