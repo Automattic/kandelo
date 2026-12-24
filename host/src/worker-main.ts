@@ -9,6 +9,7 @@ import {
   isProvidedImportModule,
   programLoaderVersion,
   resumesContinuationsAlone,
+  suspendsContinuations,
 } from './program-extensions';
 /**
  * Kernel worker entry points.
@@ -120,6 +121,7 @@ import {
   PROCESS_MEMORY_DLOPEN_LOCK_OFFSET_WASM64,
   PROCESS_MEMORY_DLOPEN_OWNER_OFFSET_WASM32,
   PROCESS_MEMORY_DLOPEN_OWNER_OFFSET_WASM64,
+  WPK_FORK_FRAME_IMPORT_RESERVE,
 } from "./generated/abi";
 import { assertDeclaredEnvImports } from "./env-imports";
 import {
@@ -208,6 +210,8 @@ import { readRealtimeClock, type RealtimeClockBinding } from "./vfs/time";
 import {
   CLOCK_IMPORT, CLOCK_MODULE, CLOCK_TIMESPEC_BYTES,
   CLOCK_INVALID_ADDRESS, CLOCK_INVALID_ARGUMENT, CLOCK_UNAVAILABLE,
+  FORK_RESUME_FRAME_RESERVE,
+  FORK_RESUME_IN_PLACE,
   FORK_RESUME_IN_PLACE_TABLE,
   CONTINUATION_RESUME2_MODULE, CONTINUATION_RESUME2_SITES,
   CONTINUATION_RESUME_MODULE, CONTINUATION_RESUME_SITES,
@@ -1109,6 +1113,8 @@ interface ProcessDylinkActivationOwnerOptions {
   readonly isForkChild: boolean;
   /** See `DylinkForkActivationOwner.processForks`. */
   readonly processForks: boolean;
+  /** See `DylinkForkActivationOwner.suspendsContinuations`. */
+  readonly suspendsContinuations: boolean;
   readonly invokeProcessFork: () => number;
   /** How side modules built with `--resume on-demand` resume. */
   readonly onDemand: ProcessDylinkOnDemandResume;
@@ -1135,6 +1141,35 @@ interface ProcessReferenceReplayImports
   extends
     ForkActivationReferenceReplayImports,
     ForkExceptionReferenceReplayImports {}
+
+/**
+ * A side module's frame storage, refusing a frame no fork is saving.
+ *
+ * WHY: a side module's functions unwind like the program's when a
+ * guest-local continuation suspends, but only a fork can save them. The
+ * refusal must end the process with its reason: a plain exception would reach
+ * the continuation's dispatcher, which catches it and aborts without one.
+ */
+function forkOnlyFrameStorage<T extends Record<string, WebAssembly.ImportValue>>(
+  imports: T,
+  reserveName: string,
+  library: string,
+  coordinator: ForkProcessContinuationCoordinator,
+): T {
+  const reserve = imports[reserveName] as (size: number | bigint) => number | bigint;
+  return {
+    ...imports,
+    [reserveName]: (size: number | bigint) => {
+      if (coordinator.phaseName() === "idle") {
+        throw new Error(
+          `${library}: a fiber (guest-local continuation) was suspended while a function `
+          + "of this library was running on it. Kandelo cannot suspend a library's functions yet",
+        );
+      }
+      return reserve(size);
+    },
+  };
+}
 
 /**
  * Bind every instrumented side-module instance to the one process
@@ -1181,6 +1216,7 @@ function createProcessDylinkActivationOwner(
 
   return {
     processForks: options.processForks,
+    suspendsContinuations: options.suspendsContinuations,
     programExtensionImports: options.coordinator.forkTablesImports(),
     activationExtensions: [FORK_RESUME_MODULE],
     prepare(request) {
@@ -1275,8 +1311,13 @@ function createProcessDylinkActivationOwner(
           `${request.name}: fork activation`,
         ) as unknown as WebAssembly.ImportValue,
         ...options.importFailures.wrapModule({
-          ...options.coordinator.continuationImports(activationId, (errno) =>
-            options.coordinator.beginCaptureAbort(errno),
+          ...forkOnlyFrameStorage(
+            options.coordinator.continuationImports(activationId, (errno) =>
+              options.coordinator.beginCaptureAbort(errno),
+            ),
+            WPK_FORK_FRAME_IMPORT_RESERVE,
+            request.displayName,
+            options.coordinator,
           ),
           ...buildForkActivationStateImports(
             activationId,
@@ -1307,11 +1348,23 @@ function createProcessDylinkActivationOwner(
         activationId,
         env,
         extensionImports: resumesOnDemand
-          ? options.coordinator.forkResumeImports(
-              activationId,
-              (errno) => options.coordinator.beginCaptureAbort(errno),
-              options.onDemand.resumeInPlace(() => resumeInstance),
-            )
+          ? {
+              // The in-place resume runs guest code, whose exceptions must
+              // stay catchable; frame storage throws only on a failure.
+              [FORK_RESUME_MODULE]: options.importFailures.wrapModule(
+                forkOnlyFrameStorage(
+                  options.coordinator.forkResumeImports(
+                    activationId,
+                    (errno) => options.coordinator.beginCaptureAbort(errno),
+                    options.onDemand.resumeInPlace(() => resumeInstance),
+                  )[FORK_RESUME_MODULE]!,
+                  FORK_RESUME_FRAME_RESERVE,
+                  request.displayName,
+                  options.coordinator,
+                ),
+                (name) => name === FORK_RESUME_IN_PLACE,
+              ),
+            }
           : undefined,
         // Only a fork child has a capture-time snapshot. Every other Worker
         // shares the live process and rebuilds GOT cells deterministically.
@@ -4805,6 +4858,7 @@ export async function centralizedWorkerMain(
       const dylinkForkActivationOwner = dylinkOwnerRole
         ? createProcessDylinkActivationOwner({
             processForks: dylinkOwnerRole === "forking",
+            suspendsContinuations: suspendsContinuations(module),
             memory,
             groupedWait32: grouped?.wait32,
             ptrWidth,
@@ -7076,6 +7130,7 @@ export async function centralizedThreadWorkerMain(
       threadExceptionBroker
         ? createProcessDylinkActivationOwner({
             processForks: dylinkOwnerRole === "forking",
+            suspendsContinuations: suspendsContinuations(module),
             memory,
             groupedWait32: grouped?.wait32,
             ptrWidth,

@@ -15,6 +15,8 @@ import {
 // and let each pthread Worker call a module another thread mapped.
 const refused = (library: string): string =>
   `refused: ${library}: this program cannot fork, so it cannot load a library that imports env.fork`;
+// A process its host stops with a Wasm trap: 128 + SIGILL.
+const SIGILL_STATUS = 132;
 let fixture: NoForkDlopenFixture | undefined;
 
 test.beforeAll(() => {
@@ -26,11 +28,18 @@ test.afterAll(() => {
   fixture?.cleanup();
 });
 
+interface RunResult {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  hostDiagnostics: { message: string }[];
+}
+
 async function run(
   page: import("@playwright/test").Page,
   programPath: string,
   argv: string[],
-): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+): Promise<RunResult> {
   await page.goto("/pages/test-runner/?minimal=1");
   await page.waitForFunction(
     () => (window as typeof window & { __testRunnerReady?: boolean }).__testRunnerReady === true,
@@ -49,7 +58,7 @@ async function run(
         argv: string[],
         timeoutMs: number,
         options: { dataFiles: { path: string; data: number[] }[] },
-      ) => Promise<{ exitCode: number; stdout: string; stderr: string }>;
+      ) => Promise<RunResult>;
     }).__runTest(new Uint8Array(program).buffer, argv, 30_000, { dataFiles: libraries });
   }, { program, libraries, argv });
 }
@@ -85,12 +94,40 @@ for (const [mode, library, expected] of [
   });
 }
 
-for (const library of [NO_FORK_DLOPEN_PLAIN, NO_FORK_DLOPEN_INSTRUMENTED]) {
-  test(`continuations on two threads call a side module around a suspend (${library})`, async ({ page }) => {
-    const result = await run(page, fixture!.continuationPath, ["no-fork-dlopen-continuation", library]);
-    expect(result.exitCode, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`).toBe(0);
-    expect(result.stdout).toBe("main 42 106\nthread 42 106\n");
-  });
+test("continuations on two threads call a side module around a suspend", async ({ page }) => {
+  const result = await run(page, fixture!.continuationPath, [
+    "no-fork-dlopen-continuation", NO_FORK_DLOPEN_INSTRUMENTED,
+  ]);
+  expect(result.exitCode, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`).toBe(0);
+  expect(result.stdout).toBe("main 42 106\nthread 42 106\n");
+});
+
+test("a program that uses continuations refuses an uninstrumented side module", async ({ page }) => {
+  const result = await run(page, fixture!.continuationPath, [
+    "no-fork-dlopen-continuation", NO_FORK_DLOPEN_PLAIN,
+  ]);
+  expect(result.exitCode, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`).toBe(3);
+  expect(result.stdout).toContain(
+    `${NO_FORK_DLOPEN_PLAIN}: this program uses fibers (guest-local continuations)`,
+  );
+});
+
+for (const [kind, path] of [
+  ["without fork", () => fixture!.continuationPath],
+  ["with fork", () => fixture!.forkingContinuationPath],
+] as const) {
+  for (const [who, before] of [["main", ""], ["thread", "main 42 106\n"]] as const) {
+    test(`the side module a continuation suspends in is named (${kind}, ${who})`, async ({ page }) => {
+      const result = await run(page, path(), [
+        "no-fork-dlopen-continuation", NO_FORK_DLOPEN_INSTRUMENTED, who,
+      ]);
+      expect(result.stdout).toBe(before);
+      expect(result.exitCode).toBe(SIGILL_STATUS);
+      expect(result.hostDiagnostics.map((diagnostic) => diagnostic.message).join("\n")).toContain(
+        `${NO_FORK_DLOPEN_INSTRUMENTED}: a fiber (guest-local continuation) was suspended`,
+      );
+    });
+  }
 }
 
 test("an uninstrumented threaded program refuses to map modules", async ({ page }) => {

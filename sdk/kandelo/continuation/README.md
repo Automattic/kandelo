@@ -33,6 +33,14 @@ control returns to it, so a switch costs the same at any call depth. With
 `--resume replay`, every switch runs through all of them.
 The same archive serves both.
 
+A program may call functions of a library it loaded with `dlopen` inside a
+continuation, but it cannot suspend while one of them is running, as when
+the library calls back into code that suspends. Kandelo then ends the process
+with an error naming the library. Prepare every such library with
+`wasm-fork-instrument` too; `dlopen` refuses one that is not, unless the
+program was built with `--resume replay`
+([details](../../../docs/fork-instrumentation.md#on-demand-resume)).
+
 `test.c` is the C fixture for the public API: nested continuations,
 resumption from another pthread (refused), `fork` inside and around a
 continuation, and saved-root visits.

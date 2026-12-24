@@ -929,6 +929,8 @@ export interface LoadedSharedLibrary {
 
 export interface DylinkForkActivationRequest {
   readonly name: string;
+  /** The path to name the module by in a message for the user. */
+  readonly displayName: string;
   readonly module: WebAssembly.Module;
   readonly moduleBytes: Uint8Array;
   /** Exact coordinate of a replica restored from the process archive. */
@@ -995,6 +997,12 @@ export interface DylinkForkActivationOwner {
    * but none may import `env.fork`.
    */
   readonly processForks: boolean;
+  /**
+   * Whether the main program suspends guest-local continuations
+   * (`suspendsContinuations`), so a side module's functions can be on the
+   * stack of one that suspends.
+   */
+  readonly suspendsContinuations?: boolean;
   /**
    * Required program extensions the owner serves to every activation, such
    * as `kandelo.fork-tables.v1`. Merged into the loader's extension imports.
@@ -1784,6 +1792,15 @@ function* instantiateSharedLibrarySteps(
       + "instrumentation; rebuild the side module with wasm-fork-instrument",
     );
   }
+  // WHY refused here and not when one suspends: an uninstrumented function
+  // has no handler for the unwind, so it would vanish from the continuation's
+  // stack unseen and the program would go on with a wrong result.
+  if (options.forkActivationOwner?.suspendsContinuations && !hasCompleteForkInstrumentation) {
+    throw new Error(
+      `${name}: this program uses fibers (guest-local continuations), so it can `
+      + "only load libraries prepared with wasm-fork-instrument; rebuild the library with it",
+    );
+  }
   if (
     hasCompleteForkInstrumentation &&
     (
@@ -1934,6 +1951,7 @@ function* instantiateSharedLibrarySteps(
     if (hasCompleteForkInstrumentation) {
       preparedActivation = options.forkActivationOwner!.prepare({
         name,
+        displayName: options.guestModulePath?.(name) ?? name,
         module,
         moduleBytes: wasmBytes,
         replayActivationId,
