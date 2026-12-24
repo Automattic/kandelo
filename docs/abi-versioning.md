@@ -4365,3 +4365,24 @@ programs it loads through the rewriter, whose checks read the word
 ([Ending Workers on JavaScriptCore](in-thread-kernel.md#ending-workers-on-javascriptcore)).
 Programs neither read nor write the word and are not built differently, so
 they keep ABI 56 and need no rebuild. Rebuild the kernel and host together.
+
+### Continuations through side modules and host adapter 73
+
+A guest-local continuation can suspend while functions of `dlopen`ed side
+modules are on its stack. Two new
+[program extensions](program-extensions.md#continuation-resume-version-3)
+declare what that needs. `kandelo.continuation-resume.v3` replaces version 2
+in programs instrumented now: a request for resume functions names the module
+instance they belong to. `kandelo.continuation-library.v1` is what every
+wasm32 side module that resumes on demand imports from the program. A side
+module's resume map sets a new flag,
+`WPK_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS`. The map's version is
+unchanged, and main programs without continuations are byte for byte what they
+were.
+
+Programs and side modules built earlier run as before, in any combination, and
+a continuation that suspends in a side module when either was built earlier
+ends the process with an error naming the module. A host without the
+extensions refuses a new program or side module before instantiation. The
+generator in the kernel reads the new flag, so `HOST_ADAPTER_VERSION` advances
+from 72 to 73. Programs keep ABI 56. Rebuild the kernel and host together.

@@ -5,7 +5,8 @@ use wasm_posix_shared::program_extensions::{
     stack_v2 as stack2,
     stat_cache_v1 as stat_cache, memory_group_v3 as group, memory_group_growth_v1 as growth,
     fork_tables_v1 as fork_tables, fork_resume_v1 as fork_resume,
-    continuation_resume_v1 as continuation_resume, continuation_resume_v2 as continuation_resume2,
+    continuation_library_v1 as continuation_library, continuation_resume_v1 as continuation_resume,
+    continuation_resume_v2 as continuation_resume2, continuation_resume_v3 as continuation_resume3,
 };
 use wasm_posix_shared::program_extensions::{
     memgroup_v1 as memgroup, psync_v1 as psync, stack_fault_v1 as stack_fault,
@@ -87,6 +88,11 @@ fn outputs() -> Vec<(&'static str, String)> {
         ("CONTINUATION_RESUME_SITES", continuation_resume::SITES),
         ("CONTINUATION_RESUME2_MODULE", continuation_resume2::MODULE),
         ("CONTINUATION_RESUME2_SITES", continuation_resume2::SITES),
+        ("CONTINUATION_RESUME3_MODULE", continuation_resume3::MODULE),
+        ("CONTINUATION_RESUME3_SITES", continuation_resume3::SITES),
+        ("CONTINUATION_LIBRARY_MODULE", continuation_library::MODULE),
+        ("CONTINUATION_LIBRARY_ACTIVATION", continuation_library::ACTIVATION),
+        ("CONTINUATION_LIBRARY_KIND", continuation_library::KIND),
     ] {
         ts.push_str(&format!("export const {name} = {value:?} as const;\n"));
     }
@@ -129,6 +135,8 @@ fn outputs() -> Vec<(&'static str, String)> {
         ("FORK_RESUME_FUNCTIONS", fork_resume::FUNCTIONS),
         ("CONTINUATION_RESUME_FUNCTIONS", continuation_resume::FUNCTIONS),
         ("CONTINUATION_RESUME2_FUNCTIONS", continuation_resume2::FUNCTIONS),
+        ("CONTINUATION_RESUME3_FUNCTIONS", continuation_resume3::FUNCTIONS),
+        ("CONTINUATION_LIBRARY_FUNCTIONS", continuation_library::FUNCTIONS),
     ] {
         ts.push_str(&format!("export const {constant} = [\n"));
         for (name, params, results) in functions {
@@ -138,6 +146,11 @@ fn outputs() -> Vec<(&'static str, String)> {
         }
         ts.push_str("] as const;\n");
     }
+    ts.push_str("export const CONTINUATION_LIBRARY_GLOBALS = [\n");
+    for (name, mutable) in continuation_library::GLOBALS {
+        ts.push_str(&format!("  {{ name: {name:?}, mutable: {mutable} }},\n"));
+    }
+    ts.push_str("] as const;\n");
     ts.push_str(&format!(
         "export const ABI56_LOADER_IMPORTS = {:?} as const;\n",
         program_extensions::ABI56_LOADER_IMPORTS,
@@ -377,6 +390,7 @@ fn outputs() -> Vec<(&'static str, String)> {
     for (module, functions) in [
         (continuation_resume::MODULE, continuation_resume::FUNCTIONS),
         (continuation_resume2::MODULE, continuation_resume2::FUNCTIONS),
+        (continuation_resume3::MODULE, continuation_resume3::FUNCTIONS),
     ] {
         extensions.extend(functions.iter().map(|(name, params, results)| {
             use wasm_posix_shared::abi;
@@ -407,6 +421,34 @@ fn outputs() -> Vec<(&'static str, String)> {
             })
         }));
     }
+    // A side module's imports of the program's guest-local continuations. The
+    // program exports each under the same name; the host defines the ID.
+    extensions.extend(continuation_library::GLOBALS.iter().map(|(name, mutable)| {
+        serde_json::json!({
+            "module":continuation_library::MODULE,"name":name,"kind":"global",
+            "value":"i32","mutable":mutable,"memory64":false,
+        })
+    }));
+    extensions.push(serde_json::json!({
+        "module":continuation_library::MODULE,"name":continuation_library::SITES_TABLE,
+        "kind":"table","element":"funcref","table64":false,"minimum":1,"memory64":false,
+    }));
+    extensions.extend(continuation_library::FUNCTIONS.iter().map(|(name, params, results)| {
+        let value = |code: &u8| match *code {
+            fork_resume::I32 => "i32",
+            0x70 => "funcref",
+            0x6f => "externref",
+            0x69 => "exnref",
+            0x6e => "anyref",
+            _ => unreachable!("undeclared continuation-library value type"),
+        };
+        serde_json::json!({
+            "module":continuation_library::MODULE,"name":name,"kind":"function",
+            "params":params.iter().map(value).collect::<Vec<_>>(),
+            "results":results.iter().map(value).collect::<Vec<_>>(),
+            "memory64":false,
+        })
+    }));
     extensions.push(serde_json::json!({
             "module":group::MODULE,"name":group::IMPORT,"kind":"memory",
             "status":"explicit opt-in for compatible, mutually trusting participants",

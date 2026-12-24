@@ -528,29 +528,36 @@ export function prepareOnDemandResume(options: OnDemandResumeOptions): () => unk
 export interface ContinuationSitesOptions {
   readonly label: string;
   readonly code: ForkResumeCode | undefined;
-  /** The main program: only it links the SDK's guest-local continuations. */
-  readonly program: ForkResumeProgram | undefined;
+  /** The process's main program and side modules. */
+  readonly programs: ForkResumePrograms;
   readonly memory: ProcessMemorySource;
   readonly ptrWidth: 4 | 8;
   /** The import's arguments. */
+  readonly activation: number;
   readonly sites: number;
   readonly count: number;
 }
 
 /**
- * The continuation sites import of `kandelo.continuation-resume.v2`, and of
- * its predecessors `kandelo.continuation-resume.v1` and
- * `kandelo.fork-resume.v1`: put resume code for `count` saved call sites of
- * `program` in new slots of its site table, and return the first. The
- * program's resume map says which kind of code it expects. The program keeps the slots, so it asks once per site and
- * instance; resuming then runs no host code.
+ * The continuation sites import of `kandelo.continuation-resume.v3`, and of
+ * its predecessors v2, v1 and `kandelo.fork-resume.v1`: put resume code for
+ * `count` saved call sites of one module instance in new slots of the main
+ * program's site table, and return the first. The module's resume map says
+ * which kind of code it expects. The program keeps the slots, so it asks once
+ * per site and instance; resuming then runs no host code.
  */
 export function resolveContinuationSites(options: ContinuationSitesOptions): number {
-  const { label, code, program } = options;
-  if (!code || !program) {
+  const { label, code } = options;
+  const main = options.programs.get(0);
+  if (!code || !main) {
     throw new Error(`${label}: continuation sites requested before the program started`);
   }
-  const table = program.instance.exports[FORK_RESUME_CONTINUATION_SITES_TABLE];
+  const program = options.programs.get(options.activation >>> 0);
+  if (!program) {
+    throw new Error(`${label}: a fiber (guest-local continuation) resumed in a library that was closed`);
+  }
+  // Only the main program links the continuations, so it has the table.
+  const table = main.instance.exports[FORK_RESUME_CONTINUATION_SITES_TABLE];
   if (!(table instanceof WebAssembly.Table)) {
     throw new Error(`${label}: on-demand program exports no ${FORK_RESUME_CONTINUATION_SITES_TABLE} table`);
   }

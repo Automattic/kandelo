@@ -28,7 +28,6 @@ pub(super) fn plan<'a>(
     if let Some(source) = &combined_source {
         inputs.combined = Some(super::continuations::inputs(source, &reaching)?);
     }
-    let controls = helper_count(combined_source.is_some(), options.on_demand);
     if let Some(memory) = options.staging_memory {
         ensure!(
             scan.types.as_ref().memory_count() == 0,
@@ -41,6 +40,12 @@ pub(super) fn plan<'a>(
             ty: EntityType::Memory(memory),
         });
     }
+    inputs.library = options.side_module
+        && options.on_demand
+        && inputs
+            .process_memory_binding(scan)?
+            .is_some_and(|memory| memory.pointer == wasm_encoder::ValType::I32);
+    let controls = helper_count(combined_source.is_some(), inputs.library, options.on_demand);
     let loader_plan = LegacyLoaderPlan::reserve(scan, &mut inputs, controls, limits.loader)?;
     for source in loader_plan.source_functions() {
         ensure!(

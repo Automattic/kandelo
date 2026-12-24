@@ -739,8 +739,7 @@ pub mod abi {
     /// Where generated resume code re-enters each on-demand activation.
     ///
     /// Header: magic `KFRM`, version u16 LE and flags u16 LE
-    /// (`WPK_FORK_RESUME_MAP_FLAG_CONTINUATIONS`,
-    /// `WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS` or zero). Every
+    /// (one of the `WPK_FORK_RESUME_MAP_FLAG_*CONTINUATIONS` or zero). Every
     /// integer after the header is an unsigned LEB128 u32. Then the function indices
     /// of the program's three memory accessors, in this order: load i32
     /// `(address i32) -> i32`, load i64 `(address i32) -> i64` and copy
@@ -754,7 +753,9 @@ pub mod abi {
     /// cursor global. With `WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS`
     /// instead, they are the enter transport, the site runner, the site
     /// table, the cursor global, the functions that free a restored frame and
-    /// find the next caller, and the tag that unwinds a capture.
+    /// find the next caller, and the tag that unwinds a capture. With
+    /// `WPK_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS` they are the same
+    /// without the enter transport and the site runner.
     /// Then the count of functions
     /// generated code may call and their indices in increasing order, each
     /// as its gap from the previous index plus one (from zero for the
@@ -789,8 +790,13 @@ pub mod abi {
     pub const WPK_FORK_RESUME_MAP_HEADER_SIZE: usize = 8;
     /// The program links the SDK's guest-local continuations.
     pub const WPK_FORK_RESUME_MAP_FLAG_CONTINUATIONS: u16 = 1 << 0;
-    /// The same, resumed one frame at a time (`kandelo.continuation-resume.v2`).
+    /// The same, resumed one frame at a time (`kandelo.continuation-resume.v2`
+    /// and later).
     pub const WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS: u16 = 1 << 1;
+    /// A side module whose functions can be saved in the program's
+    /// continuations (`kandelo.continuation-library.v1`). The map names the
+    /// module's imports of the program's entities, and no dispatcher.
+    pub const WPK_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS: u16 = 1 << 2;
     /// How many memory accessors follow the resume map's header.
     pub const WPK_FORK_RESUME_MAP_ACCESSORS: usize = 3;
     pub const WPK_FORK_RESUME_SLOT_LOCAL: u8 = 0;

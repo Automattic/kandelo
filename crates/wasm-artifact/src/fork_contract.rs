@@ -30,7 +30,9 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use wasm_posix_program_abi::abi::{self, ProgramArtifactValueType as P};
-use wasm_posix_program_abi::program_extensions::fork_tables_v1 as fork_tables;
+use wasm_posix_program_abi::program_extensions::{
+    continuation_library_v1 as continuation_library, fork_tables_v1 as fork_tables,
+};
 use wasmparser::ExternalKind;
 
 use crate::facts::{
@@ -867,15 +869,19 @@ fn malformed_catalog_exports(
     failures
 }
 
-/// The exception-codec globals each host Worker rebuilds itself. They are not
-/// guest module state and have no imported-global recipe.
+/// The globals each host Worker supplies to every instance itself: the
+/// exception codec's, and the main program's that a side module shares. They
+/// are not the module's state and have no imported-global recipe.
 fn imported_global_needs_recipe(global: &GlobalImport) -> bool {
-    !(global.module == abi::WPK_FORK_EXCEPTION_CODEC_IMPORT_MODULE
+    let shared = global.module == continuation_library::MODULE
+        && continuation_library::is_global(&global.name);
+    let codec = global.module == abi::WPK_FORK_EXCEPTION_CODEC_IMPORT_MODULE
         && (global.name == abi::WPK_FORK_EXCEPTION_IMPORT_ACTIVATION
             || global.name == "__channel_base"
             // This immutable control address is reconstructed by each host
             // Worker from the ABI-defined process channel layout.
-            || global.name == "__wpk_fork_module_state_table_generation_addr"))
+            || global.name == "__wpk_fork_module_state_table_generation_addr");
+    !shared && !codec
 }
 
 const IMPORTED_GLOBAL_TYPE_CODES: &[u8] = &[
@@ -972,9 +978,11 @@ fn imported_globals_failures(facts: &ArtifactFacts) -> Vec<String> {
 }
 
 fn imported_table_needs_recipe(table: &TableImport) -> bool {
-    !abi::WPK_FORK_REQUIRED_TABLE_IMPORTS
-        .iter()
-        .any(|required| table.module == required.module && table.name == required.name)
+    !(table.module == continuation_library::MODULE
+        && table.name == continuation_library::SITES_TABLE)
+        && !abi::WPK_FORK_REQUIRED_TABLE_IMPORTS
+            .iter()
+            .any(|required| table.module == required.module && table.name == required.name)
 }
 
 const IMPORTED_TABLE_TYPE_CODES: &[u8] = &[

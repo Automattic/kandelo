@@ -1,5 +1,5 @@
 /** Import namespaces are required interfaces, not optional metadata to ignore. */
-import { wasmModuleImports } from "./wasm-module-reflection";
+import { wasmModuleExports, wasmModuleImports } from "./wasm-module-reflection";
 import {
   CLOCK_IMPORT,
   CLOCK_MODULE,
@@ -44,6 +44,13 @@ import {
   FORK_RESUME_MODULE,
   CONTINUATION_RESUME2_FUNCTIONS,
   CONTINUATION_RESUME2_MODULE,
+  CONTINUATION_RESUME3_FUNCTIONS,
+  CONTINUATION_RESUME3_MODULE,
+  CONTINUATION_LIBRARY_FUNCTIONS,
+  CONTINUATION_LIBRARY_GLOBALS,
+  CONTINUATION_LIBRARY_KIND,
+  CONTINUATION_LIBRARY_MODULE,
+  FORK_RESUME_CONTINUATION_SITES_TABLE,
   CONTINUATION_RESUME_FUNCTIONS,
   CONTINUATION_RESUME_MODULE,
 } from "./generated/program-extensions";
@@ -84,12 +91,23 @@ const CONTINUATION_RESUME_SIGNATURES: ReadonlyMap<string, TypedExtensionFunction
   new Map(CONTINUATION_RESUME_FUNCTIONS.map((entry) => [entry.name, entry]));
 const CONTINUATION_RESUME2_SIGNATURES: ReadonlyMap<string, TypedExtensionFunction> =
   new Map(CONTINUATION_RESUME2_FUNCTIONS.map((entry) => [entry.name, entry]));
+const CONTINUATION_RESUME3_SIGNATURES: ReadonlyMap<string, TypedExtensionFunction> =
+  new Map(CONTINUATION_RESUME3_FUNCTIONS.map((entry) => [entry.name, entry]));
+const CONTINUATION_LIBRARY_SIGNATURES: ReadonlyMap<string, TypedExtensionFunction> =
+  new Map(CONTINUATION_LIBRARY_FUNCTIONS.map((entry) => [entry.name, entry]));
+/** `kandelo.continuation-library.v1`'s imports that are not functions, by kind. */
+const CONTINUATION_LIBRARY_ENTITIES: ReadonlyMap<string, WebAssembly.ImportExportKind> = new Map([
+  ...CONTINUATION_LIBRARY_GLOBALS.map(({ name }) => [name, "global"] as const),
+  [FORK_RESUME_CONTINUATION_SITES_TABLE, "table"],
+]);
 /** Extension modules whose functions each have their own fixed signature. */
 const TYPED_EXTENSIONS: ReadonlyMap<string, ReadonlyMap<string, TypedExtensionFunction>> = new Map([
   [FORK_TABLES_MODULE, FORK_TABLES_SIGNATURES],
   [FORK_RESUME_MODULE, FORK_RESUME_SIGNATURES],
   [CONTINUATION_RESUME_MODULE, CONTINUATION_RESUME_SIGNATURES],
   [CONTINUATION_RESUME2_MODULE, CONTINUATION_RESUME2_SIGNATURES],
+  [CONTINUATION_RESUME3_MODULE, CONTINUATION_RESUME3_SIGNATURES],
+  [CONTINUATION_LIBRARY_MODULE, CONTINUATION_LIBRARY_SIGNATURES],
 ]);
 /**
  * The replay imports a `kandelo.fork-resume.v1` program does not import: its
@@ -109,7 +127,8 @@ const ABI56_FORK_TABLE_IMPORTS: ReadonlySet<string> = new Set([
 const EXTENSION_IMPORT_NAMES: ReadonlySet<string> = new Set([
   ...EXTENSION_IMPORTS.values(), MEMORY_GROUP_GROWTH_IMPORT, ...FORK_TABLES_SIGNATURES.keys(),
   ...FORK_RESUME_SIGNATURES.keys(), ...CONTINUATION_RESUME_SIGNATURES.keys(),
-  ...CONTINUATION_RESUME2_SIGNATURES.keys(),
+  ...CONTINUATION_RESUME2_SIGNATURES.keys(), ...CONTINUATION_RESUME3_SIGNATURES.keys(),
+  ...CONTINUATION_LIBRARY_SIGNATURES.keys(), ...CONTINUATION_LIBRARY_GLOBALS.map(({ name }) => name),
 ]);
 const implemented = new Set<string>([...EXTENSION_IMPORTS.keys(), ...TYPED_EXTENSIONS.keys()]);
 
@@ -177,27 +196,37 @@ export function programLoaderVersion(module: WebAssembly.Module): 1 | 2 | undefi
   return undefined;
 }
 
+/** The versions that resume one saved function at a time. */
+const CONTINUATION_RESUME_BY_FUNCTION = [
+  CONTINUATION_RESUME2_MODULE, CONTINUATION_RESUME3_MODULE,
+] as const;
+
 /**
  * Whether the host generates the code that resumes the module's guest-local
  * continuations, and the module has no part in a fork
- * (`kandelo.continuation-resume.v1`, or v2 without `kandelo.fork-resume.v1`).
+ * (`kandelo.continuation-resume.v1`, or a later version without
+ * `kandelo.fork-resume.v1`).
  */
 export function resumesContinuationsAlone(module: WebAssembly.Module): boolean {
   const modules = new Set(wasmModuleImports(module).map((entry) => entry.module));
   return modules.has(CONTINUATION_RESUME_MODULE)
-    || (modules.has(CONTINUATION_RESUME2_MODULE) && !modules.has(FORK_RESUME_MODULE));
+    || (CONTINUATION_RESUME_BY_FUNCTION.some((version) => modules.has(version))
+      && !modules.has(FORK_RESUME_MODULE));
 }
 
 /**
- * Whether a program suspends guest-local continuations (the SDK's fibers) and
- * resumes them through generated code, with or without a fork path. A program
- * built with `--resume replay` declares nothing that tells it apart.
+ * Whether a program that loads side modules suspends guest-local continuations
+ * (the SDK's fibers), with or without a fork path.
+ *
+ * A program built with `--resume replay` says so only by the capture kind it
+ * exports, and one built before `kandelo.continuation-library.v1` not at all.
  */
 export function suspendsContinuations(module: WebAssembly.Module): boolean {
   return wasmModuleImports(module).some((entry) =>
     entry.module === CONTINUATION_RESUME_MODULE
-    || entry.module === CONTINUATION_RESUME2_MODULE
-    || (entry.module === FORK_RESUME_MODULE && entry.name === FORK_RESUME_CONTINUATION_SITES));
+    || CONTINUATION_RESUME_BY_FUNCTION.some((version) => entry.module === version)
+    || (entry.module === FORK_RESUME_MODULE && entry.name === FORK_RESUME_CONTINUATION_SITES))
+    || wasmModuleExports(module).some((entry) => entry.name === CONTINUATION_LIBRARY_KIND);
 }
 
 /** Inspect the exact compiled module after the normal signature policy. */
@@ -242,17 +271,21 @@ export function describeProgramExtensionFailures(
     }
   }
   // One resume map describes one way of resuming, so a program declares one.
-  if (supported.has(CONTINUATION_RESUME2_MODULE)
-      && imports.some((entry) => entry.module === CONTINUATION_RESUME2_MODULE)) {
+  const byFunction = CONTINUATION_RESUME_BY_FUNCTION.filter((module) =>
+    supported.has(module) && imports.some((entry) => entry.module === module));
+  if (byFunction.length > 1) failures.push(`artifact mixes ${byFunction[0]} with ${byFunction[1]}`);
+  for (const module of byFunction) {
     if (imports.some((entry) => entry.module === CONTINUATION_RESUME_MODULE)) {
-      failures.push(`artifact mixes ${CONTINUATION_RESUME_MODULE} with ${CONTINUATION_RESUME2_MODULE}`);
+      failures.push(`artifact mixes ${CONTINUATION_RESUME_MODULE} with ${module}`);
     }
     if (imports.some((entry) =>
       entry.module === FORK_RESUME_MODULE && entry.name === FORK_RESUME_CONTINUATION_SITES)) {
-      failures.push(`artifact mixes ${CONTINUATION_RESUME2_MODULE} with ${FORK_RESUME_CONTINUATION_SITES}`);
+      failures.push(`artifact mixes ${module} with ${FORK_RESUME_CONTINUATION_SITES}`);
     }
   }
-  for (const module of [FORK_RESUME_MODULE, CONTINUATION_RESUME_MODULE, CONTINUATION_RESUME2_MODULE]) {
+  for (const module of [
+    FORK_RESUME_MODULE, CONTINUATION_RESUME_MODULE, ...CONTINUATION_RESUME_BY_FUNCTION,
+  ]) {
     if (supported.has(module) && imports.some((entry) => entry.module === module)
         && (memoryPointerWidths.length !== 1 || (memoryPointerWidths[0] !== 4 && memoryPointerWidths[0] !== 8))) {
       failures.push(`${module} requires one 32- or 64-bit process memory`);
@@ -266,6 +299,9 @@ export function describeProgramExtensionFailures(
     const typed = TYPED_EXTENSIONS.get(entry.module);
     if (typed !== undefined && supported.has(entry.module)) {
       const identity = `${entry.module}.${entry.name}`;
+      // The engine checks the types of these when it links the module.
+      if (entry.module === CONTINUATION_LIBRARY_MODULE && entry.kind !== "function"
+          && CONTINUATION_LIBRARY_ENTITIES.get(entry.name) === entry.kind) continue;
       const expected = typed.get(entry.name);
       if (expected === undefined || entry.kind !== "function") {
         failures.push(`unsupported import in program extension ${identity} (${entry.kind})`);

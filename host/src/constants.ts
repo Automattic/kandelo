@@ -1,6 +1,9 @@
 import { describeProgramExtensionFailures, isProgramExtensionImportName } from "./program-extensions";
 import { decodeProgramText, type ProgramBytes } from "./program-bytes";
 import {
+  CONTINUATION_LIBRARY_GLOBALS,
+  CONTINUATION_LIBRARY_MODULE,
+  FORK_RESUME_CONTINUATION_SITES_TABLE,
   FORK_RESUME_MODULE,
   FORK_TABLES_MODULE,
   FORK_TABLES_RESUME_PEEK,
@@ -1406,6 +1409,11 @@ interface ForkImportedGlobalRecord {
 }
 
 function importedGlobalNeedsRecipe(global: WasmGlobalImportType): boolean {
+  // The main program's, which the host hands every instance of a side module.
+  if (
+    global.module === CONTINUATION_LIBRARY_MODULE
+    && CONTINUATION_LIBRARY_GLOBALS.some(({ name }) => name === global.name)
+  ) return false;
   return !(
     global.module === WPK_FORK_EXCEPTION_CODEC_IMPORT_MODULE
     && (
@@ -1633,6 +1641,10 @@ interface ForkImportedTableRecord {
 }
 
 function importedTableNeedsRecipe(table: WasmTableImportType): boolean {
+  if (
+    table.module === CONTINUATION_LIBRARY_MODULE
+    && table.name === FORK_RESUME_CONTINUATION_SITES_TABLE
+  ) return false;
   return !WPK_FORK_REQUIRED_TABLE_IMPORTS.some(
     ({ module, name }) => table.module === module && table.name === name,
   );

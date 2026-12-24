@@ -209,8 +209,8 @@ pub(crate) fn continuation<'p, 'a>(
     };
     let callee = program.func_type(callee_type)?.clone();
     let enters = matches!(
-        (&ops[call_at], &program.named.continuations),
-        (Operator::Call { function_index }, Some(named)) if *function_index == named.enter
+        (&ops[call_at], program.named.continuations.and_then(|named| named.dispatcher)),
+        (Operator::Call { function_index }, Some(dispatcher)) if *function_index == dispatcher.enter
     );
     let callee_operand = usize::from(!matches!(ops[call_at], Operator::Call { .. }));
     let mut regions = BTreeMap::new();

@@ -134,8 +134,22 @@ impl<'a> NativePipeline<'a> {
         self.debug.take()
     }
     /// What generated code resumes the SDK's guest-local continuations
-    /// through, in on-demand output that links them.
+    /// through, in on-demand output that links them
+    /// and in a side module that takes part in the program's.
     pub(crate) fn resume_continuations(&self) -> Result<Option<fork_resume::map::Continuations>> {
+        let indices = self.runtime().indices();
+        if let Some(library) = indices.library {
+            return Ok(Some(fork_resume::map::Continuations {
+                dispatcher: None,
+                resume: fork_resume::map::ContinuationResume::Frame {
+                    restored: library.restored,
+                    leave: library.leave,
+                    unwind: indices.unwind_tag,
+                },
+                sites: library.sites,
+                cursor: library.cursor_global,
+            }));
+        }
         let Some((combined, on_demand)) = self
             .runtime()
             .indices()
@@ -145,13 +159,15 @@ impl<'a> NativePipeline<'a> {
             return Ok(None);
         };
         Ok(Some(fork_resume::map::Continuations {
-            enter: if combined.forks {
-                self.components.activations.enter_transport(combined.enter)?
-            } else {
-                // No saved frame calls it.
-                combined.enter
-            },
-            run: on_demand.run,
+            dispatcher: Some(fork_resume::map::Dispatcher {
+                enter: if combined.forks {
+                    self.components.activations.enter_transport(combined.enter)?
+                } else {
+                    // No saved frame calls it.
+                    combined.enter
+                },
+                run: on_demand.run,
+            }),
             resume: fork_resume::map::ContinuationResume::Frame {
                 restored: on_demand.restored,
                 leave: on_demand.leave,

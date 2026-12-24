@@ -46,6 +46,11 @@ export const CONTINUATION_RESUME_MODULE = "kandelo.continuation-resume.v1" as co
 export const CONTINUATION_RESUME_SITES = "__kandelo_continuation_resume_sites_v1" as const;
 export const CONTINUATION_RESUME2_MODULE = "kandelo.continuation-resume.v2" as const;
 export const CONTINUATION_RESUME2_SITES = "__kandelo_continuation_resume_sites_v2" as const;
+export const CONTINUATION_RESUME3_MODULE = "kandelo.continuation-resume.v3" as const;
+export const CONTINUATION_RESUME3_SITES = "__kandelo_continuation_resume_sites_v3" as const;
+export const CONTINUATION_LIBRARY_MODULE = "kandelo.continuation-library.v1" as const;
+export const CONTINUATION_LIBRARY_ACTIVATION = "__kandelo_continuation_library_activation_v1" as const;
+export const CONTINUATION_LIBRARY_KIND = "__kandelo_continuation_library_kind_v1" as const;
 export const STACK_MAX_PACKET_BYTES = 65536 as const;
 export const STACK_MAX_FRAMES = 128 as const;
 export const STACK_MAX_NAME_BYTES = 4096 as const;
@@ -126,6 +131,33 @@ export const CONTINUATION_RESUME_FUNCTIONS = [
 ] as const;
 export const CONTINUATION_RESUME2_FUNCTIONS = [
   { name: "__kandelo_continuation_resume_sites_v2", params: [0, 127], results: [127] },
+] as const;
+export const CONTINUATION_RESUME3_FUNCTIONS = [
+  { name: "__kandelo_continuation_resume_sites_v3", params: [127, 0, 127], results: [127] },
+] as const;
+export const CONTINUATION_LIBRARY_FUNCTIONS = [
+  { name: "__kandelo_continuation_library_reserve_v1", params: [127, 127], results: [127] },
+  { name: "__kandelo_continuation_library_commit_v1", params: [127], results: [] },
+  { name: "__kandelo_continuation_library_vector_begin_v1", params: [127], results: [127] },
+  { name: "__kandelo_continuation_library_vector_append_v1", params: [127, 127], results: [] },
+  { name: "__kandelo_continuation_library_vector_finish_v1", params: [127], results: [127] },
+  { name: "__kandelo_continuation_library_vector_get_v1", params: [127, 127], results: [127] },
+  { name: "__kandelo_continuation_library_restored_v1", params: [], results: [] },
+  { name: "__kandelo_continuation_library_leave_v1", params: [], results: [127] },
+  { name: "__kandelo_continuation_library_encode_funcref_v1", params: [112], results: [127] },
+  { name: "__kandelo_continuation_library_decode_funcref_v1", params: [127], results: [112] },
+  { name: "__kandelo_continuation_library_encode_externref_v1", params: [111], results: [127] },
+  { name: "__kandelo_continuation_library_decode_externref_v1", params: [127], results: [111] },
+  { name: "__kandelo_continuation_library_encode_exnref_v1", params: [105], results: [127] },
+  { name: "__kandelo_continuation_library_decode_exnref_v1", params: [127], results: [105] },
+  { name: "__kandelo_continuation_library_encode_anyref_v1", params: [110], results: [127] },
+  { name: "__kandelo_continuation_library_decode_anyref_v1", params: [127], results: [110] },
+] as const;
+export const CONTINUATION_LIBRARY_GLOBALS = [
+  { name: "__kandelo_continuation_library_activation_v1", mutable: false },
+  { name: "__kandelo_continuation_library_kind_v1", mutable: true },
+  { name: "__kandelo_continuation_library_record_v1", mutable: true },
+  { name: "__kandelo_continuation_library_cursor_v1", mutable: true },
 ] as const;
 export const ABI56_LOADER_IMPORTS = ["__wasm_dlclose", "__wasm_dlerror", "__wasm_dlopen", "__wasm_dlopen_commit", "__wasm_dlopen_main", "__wasm_dlopen_next", "__wasm_dlopen_prepare", "__wasm_dlsym"] as const;
 export const LOADER_ACTIVATION_FUNCTIONS = ["fork"] as const;

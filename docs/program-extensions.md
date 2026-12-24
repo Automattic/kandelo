@@ -1144,7 +1144,7 @@ into the node instead of 24.
 | `__kandelo_fork_frame_reserve_v1` | `(size: pointer) -> pointer` | Reserve a frame payload of the given size in the current fork capture; 0 means frame storage is exhausted. Bit 0 set means the payload took the room the host keeps for the last frame, and the frame must resume in place |
 | `__kandelo_fork_frame_commit_v1` | `(payload: pointer) -> ()` | Commit the frame reserved at the payload address |
 | `__kandelo_fork_resume_in_place_v1` | `() -> ()` | After committing a frame whose reservation had bit 0 set, or a fork sink's frame: end the capture (as a failed fork when storage ran out, by forking at a sink) and store the entry of the continuation that resumes the committed frames, this one outermost, in slot 0 of `__kandelo_fork_resume_in_place` |
-| `__kandelo_continuation_sites_v1` | `(sites: pointer, count: i32) -> i32` | Only in a program that links the SDK's guest-local continuations and was built before [`kandelo.continuation-resume.v2`](#continuation-resume-version-2), which replaces it. `sites` holds `count` pairs of little-endian u32, the activation and call ordinals of saved frames. Append one resume function per pair, in order, to the table `__kandelo_continuation_sites` and return the first slot |
+| `__kandelo_continuation_sites_v1` | `(sites: pointer, count: i32) -> i32` | Only in a program that links the SDK's guest-local continuations and was built before [`kandelo.continuation-resume.v2`](#continuation-resume-version-2), which replaced it. `sites` holds `count` pairs of little-endian u32, the activation and call ordinals of saved frames. Append one resume function per pair, in order, to the table `__kandelo_continuation_sites` and return the first slot |
 
 The reserve and commit functions mean what `env.__wpk_fork_frame_reserve`
 and `env.__wpk_fork_frame_commit` mean for a replay program, except for
@@ -1198,7 +1198,7 @@ and leaves the code that resumes them to the host
 (`wasm-fork-instrument --resume on-demand`). A program that can
 fork declares its continuations through `kandelo.fork-resume.v1` instead.
 The instrumenter now produces
-[version 2](#continuation-resume-version-2); hosts keep running programs
+[version 3](#continuation-resume-version-3); hosts keep running programs
 built for this one.
 
 | Import | Signature | Meaning |
@@ -1231,7 +1231,9 @@ new module version.
 Module `kandelo.continuation-resume.v2` declares a program that suspends the
 SDK's [guest-local continuations](../sdk/kandelo/continuation) and leaves the
 code that resumes them to the host (`wasm-fork-instrument --resume on-demand`,
-the default). Its resume code brings back one saved function at a time: the
+the default). The instrumenter now produces
+[version 3](#continuation-resume-version-3); hosts keep running programs built
+for this one. Its resume code brings back one saved function at a time: the
 innermost one first, and each caller when control returns to it
 ([on-demand resume](fork-instrumentation.md#on-demand-resume)). In version 1
 and in `kandelo.fork-resume.v1`'s `__kandelo_continuation_sites_v1`, a resume
@@ -1263,6 +1265,64 @@ for one kind of resume code. Admission refuses a module that breaks these
 rules, and a host without the interface refuses the module before
 instantiation. An incompatible change to the formats or to what the map names
 needs a new module version.
+
+## Continuation resume version 3
+
+Module `kandelo.continuation-resume.v3` replaces
+[version 2](#continuation-resume-version-2) for programs instrumented now. Its
+continuations can suspend while functions of `dlopen`ed side modules are on
+their stacks, so a request says which module instance its sites belong to.
+
+| Import | Signature | Meaning |
+|---|---|---|
+| `__kandelo_continuation_resume_sites_v3` | `(activation: i32, sites: pointer, count: i32) -> i32` | Version 2's request for functions of one module instance. Activation 0 is the program; any other value is one the host gave a side module as `__kandelo_continuation_library_activation_v1`. The slots are always in the program's `__kandelo_continuation_sites` table |
+
+Everything version 2 requires holds here too, and a program imports only one of
+the versions. A program that can load side modules also exports what
+[continuation library version 1](#continuation-library-version-1) lets them
+import.
+
+## Continuation library version 1
+
+Module `kandelo.continuation-library.v1` declares a wasm32 side module whose
+functions a guest-local continuation of the program can suspend. Every side
+module instrumented to resume on demand declares it. The module saves its
+frames in the program's continuation storage or, for a fork, in the host's,
+and `__kandelo_continuation_library_kind_v1` says which.
+
+The program that
+declares [continuation resume version 3](#continuation-resume-version-3) and
+can load side modules exports each of these under the same name, except the
+activation, which the host defines. The host binds the imports to those
+exports as they are: some take or return an `exnref`, which JavaScript cannot
+pass on.
+
+| Import | Type | Meaning |
+|---|---|---|
+| `__kandelo_continuation_library_activation_v1` | `i32` | This instance's process-unique, non-zero ID |
+| `__kandelo_continuation_library_kind_v1` | `mut i32` | Non-zero while a continuation's frames, not a fork's, are being saved or read |
+| `__kandelo_continuation_library_record_v1` | `mut i32` | The address of the suspending continuation's record, whose first word is the address of the frame being saved |
+| `__kandelo_continuation_library_cursor_v1` | `mut i32` | The node of the saved frame that resumed code restores |
+| `__kandelo_continuation_sites` | funcref table | The program's resume functions |
+| `__kandelo_continuation_library_reserve_v1` | `(activation: i32, size: i32) -> i32` | Reserve a frame payload |
+| `__kandelo_continuation_library_commit_v1` | `(payload: i32) -> ()` | Commit it |
+| `__kandelo_continuation_library_vector_{begin,append,finish,get}_v1` | see `FUNCTIONS` in `continuation_library_v1` | The frame's vector of saved references |
+| `__kandelo_continuation_library_{encode,decode}_{funcref,externref,exnref,anyref}_v1` | `(T) -> i32`, `(i32) -> T` | Save and restore one reference |
+| `__kandelo_continuation_library_restored_v1` | `() -> ()` | A resumed function has read its frame |
+| `__kandelo_continuation_library_leave_v1` | `() -> i32` | A resumed function is done; returns its caller's slot, or 0 |
+
+The module's resume map sets `WPK_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS`,
+and names these imports where a program's map names its own functions. The
+constants are in `crates/program-abi/src/program_extensions.rs`.
+
+A program without continuations, one built for version 1 or 2, and one built
+with `--resume replay` do not export the functions. The host then binds a
+kind that stays zero and functions that nothing calls, so the module still
+loads, and forks as before. If a continuation of such a program does suspend
+in the module, the module asks for the host's fork storage outside a fork,
+and the host ends the process with an error naming it. A program built with
+`--resume replay` exports only the kind, which tells `dlopen` that the
+program has continuations and must not load an uninstrumented module.
 
 ## Shared-memory execution and private growth
 

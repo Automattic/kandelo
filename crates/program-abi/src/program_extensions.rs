@@ -957,7 +957,8 @@ pub mod continuation_resume_v1 {
 /// Resume code for guest-local continuations that brings back one saved
 /// function at a time: a resume runs only the innermost one, and each of its
 /// callers when it returns or throws. A program that can fork declares this
-/// beside `fork_resume_v1`; one that cannot declares it alone.
+/// beside `fork_resume_v1`; one that cannot declares it alone. The instrumenter
+/// now produces `continuation_resume_v3`.
 ///
 /// WHY a new version: what a program does for its resume code to work (its
 /// resume map's layout and the functions the map names) is part of the
@@ -985,6 +986,133 @@ pub mod continuation_resume_v2 {
             .iter()
             .find(|(candidate, _, _)| *candidate == name)
             .map(|(_, params, results)| (*params, *results))
+    }
+}
+
+/// Resume code for guest-local continuations, one saved function at a time as
+/// in `continuation_resume_v2`, whose stacks may hold functions of side
+/// modules. A request therefore names the module instance its sites belong to.
+pub mod continuation_resume_v3 {
+    use super::fork_resume_v1::{I32, POINTER};
+
+    pub const MODULE: &str = "kandelo.continuation-resume.v3";
+    /// `(activation: i32, sites: P, count: i32) -> i32`:
+    /// `continuation_resume_v2::SITES` for functions of one module instance.
+    /// Activation 0 is the program; any other is the side module that
+    /// imported it as `continuation_library_v1::ACTIVATION`.
+    pub const SITES: &str = "__kandelo_continuation_resume_sites_v3";
+    /// A growable funcref table. Slot 0 is the program's own.
+    pub const SITES_TABLE: &str = super::fork_resume_v1::CONTINUATION_SITES_TABLE;
+    /// Value types as in `fork_resume_v1::FUNCTIONS`.
+    pub const FUNCTIONS: &[(&str, &[u8], &[u8])] = &[(SITES, &[I32, POINTER, I32], &[I32])];
+
+    /// The declared signature of one function of this interface.
+    pub fn function(name: &str) -> Option<(&'static [u8], &'static [u8])> {
+        FUNCTIONS
+            .iter()
+            .find(|(candidate, _, _)| *candidate == name)
+            .map(|(_, params, results)| (*params, *results))
+    }
+}
+
+/// What a side module's functions need to be on the stack of a guest-local
+/// continuation that suspends: the frame storage of the program's
+/// continuation provider, and what resumed code continues through.
+///
+/// A program that imports `continuation_resume_v3` and can load side modules
+/// exports each of these under the same name, except `ACTIVATION`, which the
+/// host defines, and `SITES_TABLE`, which every such program exports. The host
+/// binds a side module's imports to those exports. In a program that does not
+/// export the functions, `KIND` is a global that stays zero, and they are never
+/// called. A program whose continuations resume by replay exports only `KIND`,
+/// which tells the host that it has them.
+pub mod continuation_library_v1 {
+    use super::fork_resume_v1::I32;
+
+    pub const MODULE: &str = "kandelo.continuation-library.v1";
+    /// Immutable i32: the process-unique, non-zero ID of this instance.
+    pub const ACTIVATION: &str = "__kandelo_continuation_library_activation_v1";
+    /// Mutable i32: non-zero while a continuation's frames, not a fork's, are
+    /// being saved or read.
+    pub const KIND: &str = "__kandelo_continuation_library_kind_v1";
+    /// Mutable i32: the address of the record of the suspending
+    /// continuation. Its first word is the address of the frame being saved.
+    pub const RECORD: &str = "__kandelo_continuation_library_record_v1";
+    /// Mutable i32: the node of the saved frame that resumed code restores.
+    pub const CURSOR: &str = "__kandelo_continuation_library_cursor_v1";
+    pub const SITES_TABLE: &str = super::fork_resume_v1::CONTINUATION_SITES_TABLE;
+    pub const RESERVE: &str = "__kandelo_continuation_library_reserve_v1";
+    pub const COMMIT: &str = "__kandelo_continuation_library_commit_v1";
+    pub const VECTOR_BEGIN: &str = "__kandelo_continuation_library_vector_begin_v1";
+    pub const VECTOR_APPEND: &str = "__kandelo_continuation_library_vector_append_v1";
+    pub const VECTOR_FINISH: &str = "__kandelo_continuation_library_vector_finish_v1";
+    pub const VECTOR_GET: &str = "__kandelo_continuation_library_vector_get_v1";
+    pub const RESTORED: &str = "__kandelo_continuation_library_restored_v1";
+    pub const LEAVE: &str = "__kandelo_continuation_library_leave_v1";
+    /// The encode and decode functions of each reference type.
+    pub const CODECS: [(&str, &str); 4] = [
+        (
+            "__kandelo_continuation_library_encode_funcref_v1",
+            "__kandelo_continuation_library_decode_funcref_v1",
+        ),
+        (
+            "__kandelo_continuation_library_encode_externref_v1",
+            "__kandelo_continuation_library_decode_externref_v1",
+        ),
+        (
+            "__kandelo_continuation_library_encode_exnref_v1",
+            "__kandelo_continuation_library_decode_exnref_v1",
+        ),
+        (
+            "__kandelo_continuation_library_encode_anyref_v1",
+            "__kandelo_continuation_library_decode_anyref_v1",
+        ),
+    ];
+    /// The i32 globals, and whether each is mutable.
+    pub const GLOBALS: &[(&str, bool)] = &[
+        (ACTIVATION, false),
+        (KIND, true),
+        (RECORD, true),
+        (CURSOR, true),
+    ];
+    const FUNCREF: u8 = 0x70;
+    const EXTERNREF: u8 = 0x6f;
+    const EXNREF: u8 = 0x69;
+    const ANYREF: u8 = 0x6e;
+    /// Name, parameter types and result types, as in
+    /// `fork_resume_v1::FUNCTIONS`. The interface is wasm32 only, as the
+    /// continuation provider is.
+    pub const FUNCTIONS: &[(&str, &[u8], &[u8])] = &[
+        // (activation, payload size) -> payload address
+        (RESERVE, &[I32, I32], &[I32]),
+        (COMMIT, &[I32], &[]),
+        (VECTOR_BEGIN, &[I32], &[I32]),
+        (VECTOR_APPEND, &[I32, I32], &[]),
+        (VECTOR_FINISH, &[I32], &[I32]),
+        (VECTOR_GET, &[I32, I32], &[I32]),
+        (RESTORED, &[], &[]),
+        (LEAVE, &[], &[I32]),
+        (CODECS[0].0, &[FUNCREF], &[I32]),
+        (CODECS[0].1, &[I32], &[FUNCREF]),
+        (CODECS[1].0, &[EXTERNREF], &[I32]),
+        (CODECS[1].1, &[I32], &[EXTERNREF]),
+        (CODECS[2].0, &[EXNREF], &[I32]),
+        (CODECS[2].1, &[I32], &[EXNREF]),
+        (CODECS[3].0, &[ANYREF], &[I32]),
+        (CODECS[3].1, &[I32], &[ANYREF]),
+    ];
+
+    /// The declared signature of one function of this interface.
+    pub fn function(name: &str) -> Option<(&'static [u8], &'static [u8])> {
+        FUNCTIONS
+            .iter()
+            .find(|(candidate, _, _)| *candidate == name)
+            .map(|(_, params, results)| (*params, *results))
+    }
+
+    /// Whether `name` is a global of this interface.
+    pub fn is_global(name: &str) -> bool {
+        GLOBALS.iter().any(|(candidate, _)| *candidate == name)
     }
 }
 
@@ -1034,6 +1162,9 @@ pub fn is_extension_import_name(name: &str) -> bool {
         || fork_resume_v1::function(name).is_some()
         || continuation_resume_v1::function(name).is_some()
         || continuation_resume_v2::function(name).is_some()
+        || continuation_resume_v3::function(name).is_some()
+        || continuation_library_v1::function(name).is_some()
+        || continuation_library_v1::is_global(name)
         || EXTENSIONS.iter().any(|(_, import)| *import == name)
 }
 

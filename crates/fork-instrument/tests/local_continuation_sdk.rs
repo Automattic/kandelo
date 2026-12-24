@@ -157,7 +157,7 @@ fn added(source: &[u8], options: &fork_instrument::Options) -> [Vec<String>; 3] 
 /// imports, module state or reference recipes.
 #[test]
 fn program_without_fork_has_no_fork_surface() {
-    use wasm_posix_program_abi::{abi, program_extensions::continuation_resume_v2 as resume};
+    use wasm_posix_program_abi::{abi, program_extensions::continuation_resume_v3 as resume};
     let source = wat::parse_str(fixture(false)).unwrap();
     assert_eq!(
         added(&source, &fork_instrument::Options::replay()),
@@ -182,6 +182,83 @@ fn program_without_fork_has_no_fork_surface() {
         sections,
         [abi::WPK_FORK_RESUME_HEADER_SECTION, abi::WPK_FORK_RESUME_MAP_SECTION]
     );
+}
+
+/// The names of `continuation_library_v1`, in the order of its imports.
+fn library_names() -> Vec<String> {
+    use wasm_posix_program_abi::program_extensions::continuation_library_v1 as library;
+    let functions = library::FUNCTIONS.iter().map(|(name, _, _)| *name);
+    let globals = library::GLOBALS.iter().map(|(name, _)| *name);
+    let mut names: Vec<String> =
+        globals.chain([library::SITES_TABLE]).chain(functions).map(str::to_owned).collect();
+    names.sort();
+    names
+}
+
+/// A program that loads side modules exports what their functions need on a
+/// continuation's stack. The host defines the module's ID.
+#[test]
+fn a_program_with_a_loader_exports_its_continuations_to_side_modules() {
+    use wasm_posix_program_abi::program_extensions::continuation_library_v1 as library;
+    let source = fixture(true).replacen(
+        "(module",
+        "(module (import \"env\" \"__wasm_dlopen\" (func (param i32 i32 i32 i32 i32) (result i32)))",
+        1,
+    );
+    let expected: Vec<String> =
+        library_names().into_iter().filter(|name| name != library::ACTIVATION).collect();
+    let exported = |source: &str, options: &fork_instrument::Options| {
+        let [_, mut exports, _] = added(&wat::parse_str(source).unwrap(), options);
+        exports.retain(|name| expected.contains(name));
+        exports.sort();
+        exports
+    };
+    assert_eq!(exported(&source, &Default::default()), expected);
+    // Resuming by replay cannot continue a side module's function, but the
+    // host must still learn that the program has continuations.
+    assert_eq!(exported(&source, &fork_instrument::Options::replay()), [library::KIND]);
+    // Every on-demand program exports the site table for its own resume code.
+    assert_eq!(exported(&fixture(true), &Default::default()), [library::SITES_TABLE]);
+}
+
+/// A side module's functions can be on a continuation's stack, so it imports
+/// the program's continuations whether or not that program has any.
+#[test]
+fn a_side_module_imports_the_programs_continuations() {
+    use wasm_posix_program_abi::program_extensions::continuation_library_v1 as library;
+    let source = |pointer: &str| {
+        format!(
+            r#"(module (@custom "dylink.0" (before first) "")
+              (import "env" "memory" (memory {pointer} 1))
+              (import "env" "__stack_pointer" (global (mut {pointer})))
+              (import "env" "callback" (func $callback (result i32)))
+              (func (export "entry") (result i32) (i32.add (i32.const 1) (call $callback))))"#
+        )
+    };
+    let imported = |source: &str, options: &fork_instrument::Options| {
+        let output =
+            fork_instrument::instrument(&wat::parse_str(source).unwrap(), options).unwrap();
+        wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
+            .validate_all(&output)
+            .unwrap();
+        let mut names = Vec::new();
+        for payload in wasmparser::Parser::new(0).parse_all(&output) {
+            if let wasmparser::Payload::ImportSection(section) = payload.unwrap() {
+                for import in section.into_imports() {
+                    let import = import.unwrap();
+                    if import.module == library::MODULE {
+                        names.push(import.name.to_owned());
+                    }
+                }
+            }
+        }
+        names.sort();
+        names
+    };
+    assert_eq!(imported(&source("i32"), &Default::default()), library_names());
+    // The continuation provider is wasm32 only.
+    assert!(imported(&source("i64"), &Default::default()).is_empty());
+    assert!(imported(&source("i32"), &fork_instrument::Options::replay()).is_empty());
 }
 
 /// Its fork-free output still says that it was instrumented.

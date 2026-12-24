@@ -85,6 +85,15 @@ impl FrozenActivationSupport {
         });
         output.instruction(&Instruction::LocalGet(0));
         output.instruction(&Instruction::GlobalSet(runtime.call_index_global));
+        if let Some(library) = runtime.library {
+            // A continuation's capture starts in the program, which has no
+            // way to tell this module where the frame's address goes.
+            output.instruction(&Instruction::GlobalGet(library.kind_global));
+            output.instruction(&Instruction::If(BlockType::Empty));
+            output.instruction(&Instruction::GlobalGet(library.record_global));
+            output.instruction(&Instruction::GlobalSet(runtime.buf_global));
+            output.instruction(&Instruction::End);
+        }
         output.instruction(&Instruction::GlobalGet(runtime.buf_global));
         output.instruction(&Instruction::LocalGet(1));
         output.instruction(&Instruction::Call(runtime.frame_reserve));
@@ -238,6 +247,12 @@ impl FrozenActivationSupport {
         output.instruction(&Instruction::GlobalGet(runtime.state_global));
         output.instruction(&Instruction::I32Const(crate::runtime::STATE_UNWINDING));
         output.instruction(&Instruction::I32Eq);
+        if let Some(library) = runtime.library {
+            // The program's suspend function returns to start an unwind, which
+            // sets the program's state and not this module's.
+            output.instruction(&Instruction::GlobalGet(library.kind_global));
+            output.instruction(&Instruction::I32Or);
+        }
         output.instruction(&Instruction::If(BlockType::Empty));
         output.instruction(&Instruction::Throw(runtime.unwind_tag));
         output.instruction(&Instruction::End);

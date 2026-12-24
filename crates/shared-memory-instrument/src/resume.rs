@@ -113,8 +113,10 @@ pub(crate) fn attach(
     }
     let accessors = named.accessors.map(&function);
     let continuations = named.continuations.map(|named| map::Continuations {
-        enter: function(named.enter),
-        run: function(named.run),
+        dispatcher: named.dispatcher.map(|dispatcher| map::Dispatcher {
+            enter: function(dispatcher.enter),
+            run: function(dispatcher.run),
+        }),
         resume: match named.resume {
             ContinuationResume::Stack { suspend } => ContinuationResume::Stack {
                 suspend: function(suspend),

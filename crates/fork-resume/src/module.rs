@@ -533,9 +533,10 @@ fn assemble<S: Source + ?Sized>(
                 runners.push(if continuation.enters {
                     ensure!(!linked, "a continuation saved its dispatcher's frame");
                     let named = imports.continuations()?;
+                    let dispatcher = named.dispatcher.context("a side module has no dispatcher")?;
                     Some(Runner {
                         sites: imports.table_index(named.sites).map_err(error)?,
-                        run: imports.function_index(named.run).map_err(error)?,
+                        run: imports.function_index(dispatcher.run).map_err(error)?,
                     })
                 } else {
                     None

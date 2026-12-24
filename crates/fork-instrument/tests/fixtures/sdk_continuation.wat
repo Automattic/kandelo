@@ -70,7 +70,7 @@
     (param i32 i32 i32 i32 i32 i32) (result i32) unreachable)
   (func $clear (export "__kandelo_local_continuation_clear_reference") (param i32 i32) unreachable)
   (func $resolve_sites (export "__kandelo_local_continuation_resolve_sites")
-    (param i32 i32) (result i32) unreachable)
+    (param i32 i32 i32) (result i32) unreachable)
   (func $sites_map (export "__kandelo_local_continuation_sites_map") (result i32) unreachable)
   (func $set_sites_map (export "__kandelo_local_continuation_set_sites_map") (param i32) unreachable)
 
@@ -133,6 +133,10 @@
     local.get $node global.set $pending
     local.get $node i32.const 24 i32.add)
 
+  ;; This program loads no side module.
+  (func (export "__kandelo_local_continuation_reserve_library") (param i32 i32) (result i32)
+    unreachable)
+
   (func (export "__kandelo_local_continuation_commit") (param $payload i32)
     (local $node i32)
     local.get $payload i32.const 24 i32.sub local.tee $node
@@ -170,7 +174,7 @@
       local.get $count i32.const 1 i32.add local.set $count
       local.get $frame i32.load offset=8 local.tee $frame br_if $collect
     end
-    i32.const 0x40800 local.get $count call $resolve_sites local.set $slot
+    i32.const 0 i32.const 0x40800 local.get $count call $resolve_sites local.set $slot
     local.get $outermost local.set $frame
     loop $assign
       local.get $frame local.get $slot i32.store

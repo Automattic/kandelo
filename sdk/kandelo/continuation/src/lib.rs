@@ -95,7 +95,7 @@ placeholder!(
 );
 placeholder!("__kandelo_continuation_clear_reference", "clear_reference", "(i32, i32) -> ()");
 // Only a program instrumented to resume on demand reaches these three.
-placeholder!("__kandelo_continuation_resolve_sites", "resolve_sites", "(i32, i32) -> (i32)");
+placeholder!("__kandelo_continuation_resolve_sites", "resolve_sites", "(i32, i32, i32) -> (i32)");
 placeholder!("__kandelo_continuation_sites_map", "sites_map", "() -> (i32)");
 placeholder!("__kandelo_continuation_set_sites_map", "set_sites_map", "(i32) -> ()");
 
@@ -112,9 +112,10 @@ unsafe extern "C" {
         resume: c_int,
     ) -> c_int;
     fn __kandelo_continuation_clear_reference(kind: u32, index: u32);
-    /// Put the resume functions of `count` sites in new consecutive slots of
-    /// this instance's site table; returns the first.
-    fn __kandelo_continuation_resolve_sites(sites: *const Site, count: usize) -> u32;
+    /// Put the resume functions of `count` sites of one module instance in
+    /// new consecutive slots of this program instance's site table; returns
+    /// the first.
+    fn __kandelo_continuation_resolve_sites(module: u32, sites: *const Site, count: usize) -> u32;
     /// This instance's site map, null until `set_sites_map`. The instance
     /// keeps it in a wasm global.
     fn __kandelo_continuation_sites_map() -> *mut Sites;
@@ -138,6 +139,7 @@ macro_rules! export_name {
 export_name!("__kandelo_continuation_dispatch_finish", "dispatch_finish");
 export_name!("kandelo_continuation_suspend", "suspend");
 export_name!("__kandelo_continuation_reserve", "reserve");
+export_name!("__kandelo_continuation_reserve_library", "reserve_library");
 export_name!("__kandelo_continuation_commit", "commit");
 export_name!("__kandelo_continuation_peek", "peek");
 export_name!("__kandelo_continuation_next", "next");
@@ -228,9 +230,40 @@ const _: () = assert!(
     "continuation frames must match the generated resume code"
 );
 
+/// The block of a saved frame.
+///
+/// WHY the module comes before the frame: every word of `Frame` is in use, and
+/// generated code fixes where its payload starts.
+#[repr(C)]
+struct FrameBlock {
+    /// The module instance the frame's function belongs to: 0 for the program,
+    /// or the ID a side module passes to `reserve_library`. A forked child and
+    /// a new thread load the same side modules under the same IDs.
+    module: u32,
+    reserved: u32,
+    frame: Frame,
+}
+
+const FRAME_BLOCK_PREFIX: usize = offset_of!(FrameBlock, frame);
+const _: () = assert!(size_of::<FrameBlock>() == FRAME_BLOCK_PREFIX + size_of::<Frame>());
+
 impl Frame {
     unsafe fn payload(frame: *mut Frame) -> *mut c_void {
         unsafe { frame.add(1).cast() }
+    }
+
+    unsafe fn block(frame: *mut Frame) -> *mut FrameBlock {
+        unsafe { frame.byte_sub(FRAME_BLOCK_PREFIX).cast() }
+    }
+
+    /// Which call of which function `frame` stopped at.
+    unsafe fn site(frame: *mut Frame) -> ModuleSite {
+        unsafe {
+            ModuleSite {
+                module: (*Frame::block(frame)).module,
+                site: ptr::read_unaligned(Frame::payload(frame).cast::<Site>()),
+            }
+        }
     }
 }
 
@@ -305,7 +338,7 @@ unsafe fn free_innermost(ctx: *mut Continuation) {
             }
             free(vector.cast());
         }
-        free(frame.cast());
+        free(Frame::block(frame).cast());
     }
 }
 
@@ -452,12 +485,20 @@ pub extern "C" fn kandelo_continuation_suspend() {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn __kandelo_continuation_reserve(size: usize) -> *mut c_void {
+    __kandelo_continuation_reserve_library(0, size)
+}
+
+/// Storage for a frame of module instance `module`.
+#[unsafe(no_mangle)]
+pub extern "C" fn __kandelo_continuation_reserve_library(module: u32, size: usize) -> *mut c_void {
     let ctx = active();
     unsafe {
         require((*ctx).phase == Phase::Capturing && (*ctx).pending.is_null());
-        require(size >= size_of::<u32>() && size <= usize::MAX - size_of::<Frame>());
-        let frame = calloc(1, size_of::<Frame>() + size).cast::<Frame>();
-        require(!frame.is_null());
+        require(size >= size_of::<u32>() && size <= usize::MAX - size_of::<FrameBlock>());
+        let block = calloc(1, size_of::<FrameBlock>() + size).cast::<FrameBlock>();
+        require(!block.is_null());
+        (*block).module = module;
+        let frame = &raw mut (*block).frame;
         (*frame).size = size;
         (*frame).previous = (*ctx).outermost;
         if (*ctx).outermost.is_null() {
@@ -525,14 +566,23 @@ pub extern "C" fn __kandelo_continuation_resume_peek(_signature: u32) -> u32 {
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Site {
+    /// The ordinal of the function's activation in its module.
     activation: u32,
     call: u32,
+}
+
+/// A site of one of the process's module instances.
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ModuleSite {
+    module: u32,
+    site: Site,
 }
 
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct SiteEntry {
-    site: Site,
+    site: ModuleSite,
     /// The site's slot in this instance's site table; zero is a free entry,
     /// because slot zero never holds a site.
     slot: u32,
@@ -594,8 +644,10 @@ impl Sites {
     }
 
     /// The entry holding `site`, or the free one where it belongs.
-    unsafe fn find(entries: *mut SiteEntry, capacity: usize, site: Site) -> *mut SiteEntry {
-        let hash = (site.activation.wrapping_mul(0x9e37_79b1) ^ site.call).wrapping_mul(0x85eb_ca6b);
+    unsafe fn find(entries: *mut SiteEntry, capacity: usize, site: ModuleSite) -> *mut SiteEntry {
+        let Site { activation, call } = site.site;
+        let hash = (activation.wrapping_mul(0x9e37_79b1) ^ call ^ site.module.rotate_left(16))
+            .wrapping_mul(0x85eb_ca6b);
         let mut at = (hash >> 7) as usize;
         loop {
             let entry = unsafe { entries.add(at & (capacity - 1)) };
@@ -606,14 +658,14 @@ impl Sites {
         }
     }
 
-    fn slot(&self, site: Site) -> u32 {
+    fn slot(&self, site: ModuleSite) -> u32 {
         if self.capacity.get() == 0 {
             return 0;
         }
         unsafe { (*Self::find(self.entries.get(), self.capacity.get(), site)).slot }
     }
 
-    unsafe fn insert(&self, site: Site, slot: u32) {
+    unsafe fn insert(&self, site: ModuleSite, slot: u32) {
         unsafe {
             if (self.used.get() + 1) * 2 > self.capacity.get() {
                 let capacity = if self.capacity.get() == 0 { 64 } else { self.capacity.get() * 2 };
@@ -635,12 +687,53 @@ impl Sites {
     }
 }
 
+/// Ask the host for every site without a slot that belongs to the module of
+/// `first`, among it and its callers while `unknown`, and fill in the slots.
+unsafe fn resolve(map: &Sites, first: *mut Frame, unknown: impl Fn(*mut Frame) -> bool) {
+    unsafe {
+        let module = Frame::site(first).module;
+        let missing =
+            |frame: *mut Frame| (*frame).slot == 0 && Frame::site(frame).module == module;
+        let mut most = 0;
+        let mut frame = first;
+        while unknown(frame) {
+            most += usize::from(missing(frame));
+            frame = (*frame).caller;
+        }
+        let sites = calloc(most, size_of::<Site>()).cast::<Site>();
+        require(!sites.is_null());
+        let mut count = 0;
+        frame = first;
+        while unknown(frame) {
+            let wanted = Frame::site(frame).site;
+            if missing(frame) && !(0..count).any(|index| *sites.add(index) == wanted) {
+                *sites.add(count) = wanted;
+                count += 1;
+            }
+            frame = (*frame).caller;
+        }
+        let slot = __kandelo_continuation_resolve_sites(module, sites, count);
+        require(slot != 0);
+        for index in 0..count {
+            map.insert(ModuleSite { module, site: *sites.add(index) }, slot + index as u32);
+        }
+        free(sites.cast());
+        frame = first;
+        while unknown(frame) {
+            if missing(frame) {
+                (*frame).slot = map.slot(Frame::site(frame));
+            }
+            frame = (*frame).caller;
+        }
+    }
+}
+
 /// The innermost saved frame, with the slot of the function that resumes it,
 /// or null when no frame is saved.
 ///
 /// The first call that finds a frame without one looks every frame up, so
-/// one request to the host covers them all. A frame that has its slot is above
-/// callers that have theirs, so later calls look at new frames only.
+/// one request to the host covers all of a module's. A frame that has its slot
+/// is above callers that have theirs, so later calls look at new frames only.
 unsafe fn innermost_with_slot(ctx: *mut Continuation) -> *mut Frame {
     unsafe {
         let innermost = (*ctx).saved;
@@ -648,41 +741,27 @@ unsafe fn innermost_with_slot(ctx: *mut Continuation) -> *mut Frame {
             return innermost;
         }
         let map = Sites::of_instance();
-        let site = |frame: *mut Frame| ptr::read_unaligned(Frame::payload(frame).cast::<Site>());
         // Whether `frame` is one this call looks up.
         let unknown = |frame: *mut Frame| !frame.is_null() && !ptr::eq((*frame).sites, map);
-        let mut missing = 0;
         let mut frame = innermost;
         while unknown(frame) {
-            (*frame).slot = map.slot(site(frame));
-            missing += usize::from((*frame).slot == 0);
+            (*frame).slot = map.slot(Frame::site(frame));
             frame = (*frame).caller;
         }
-        if missing != 0 {
-            let sites = calloc(missing, size_of::<Site>()).cast::<Site>();
-            require(!sites.is_null());
-            let mut count = 0;
-            frame = innermost;
-            while unknown(frame) {
-                let wanted = site(frame);
-                if (*frame).slot == 0 && !(0..count).any(|index| *sites.add(index) == wanted) {
-                    *sites.add(count) = wanted;
-                    count += 1;
-                }
-                frame = (*frame).caller;
+        // A request names one module's sites, so each pass takes the module
+        // of the first frame that still has no slot.
+        let mut first_missing = innermost;
+        loop {
+            while unknown(first_missing) && (*first_missing).slot != 0 {
+                first_missing = (*first_missing).caller;
             }
-            let first = __kandelo_continuation_resolve_sites(sites, count);
-            require(first != 0);
-            for index in 0..count {
-                map.insert(*sites.add(index), first + index as u32);
+            if !unknown(first_missing) {
+                break;
             }
-            free(sites.cast());
+            resolve(map, first_missing, unknown);
         }
         frame = innermost;
         while unknown(frame) {
-            if (*frame).slot == 0 {
-                (*frame).slot = map.slot(site(frame));
-            }
             (*frame).sites = map;
             frame = (*frame).caller;
         }

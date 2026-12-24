@@ -116,9 +116,9 @@ export const CONTINUATION_CASES: readonly ContinuationCase[] = [
 ];
 
 /**
- * Programs built before `kandelo.continuation-resume.v2`, kept byte for byte
- * (fixtures/frozen/README.md): every saved function comes back at once. Hosts
- * keep running them.
+ * Programs built before `kandelo.continuation-resume.v3`, kept byte for byte
+ * (fixtures/frozen/README.md). In those built before version 2, every saved
+ * function comes back at once. Hosts keep running them all.
  */
 export const FROZEN_CONTINUATION_PROGRAMS = [
   {
@@ -132,6 +132,12 @@ export const FROZEN_CONTINUATION_PROGRAMS = [
     file: "whole-stack-continuations-without-fork.wasm",
     sha256: "28f6a084a4e1a5e6bfde2d721987304af58be030af6e77d11ac5acb7f35925fe",
     stdout: "main steps 3 cleaned 30 result 3115\nthread steps 3 cleaned 30 result 3115\n",
+  },
+  {
+    name: "kandelo.continuation-resume.v2",
+    file: "frame-continuations.wasm",
+    sha256: "39161baf4c52291fbbb5b02dfd192bcdc10609614cbfeeb8ea1dcd43e3d18be3",
+    stdout: "child steps 3 cleaned 30 result 3115\nparent steps 3 cleaned 30 result 3115\n",
   },
 ] as const;
 

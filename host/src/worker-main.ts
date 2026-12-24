@@ -178,8 +178,11 @@ import {
   readForkGcCodecDescriptor,
   type ForkGcCodecProvider,
 } from "./fork-gc-codec";
+import { continuationLibraryImports } from "./continuation-library";
 import {
   ForkProcessContinuationCoordinator,
+  programContinuationSites,
+  type ContinuationSitesImport,
   type ForkBorrowedReplayWorkspaceRequirements,
 } from "./fork-process-continuation";
 import { forkResumeSourceFromInstance } from "./fork-resume-catalog";
@@ -187,7 +190,6 @@ import { ForkResumeServiceClient } from "./fork-resume-service";
 import {
   ForkResumeCode,
   ForkResumePrograms,
-  type ForkResumeProgram,
   type ForkResumeSavedFrame,
   forkResumeLargestPayload,
   forkResumeProgramKey,
@@ -213,7 +215,9 @@ import {
   FORK_RESUME_FRAME_RESERVE,
   FORK_RESUME_IN_PLACE,
   FORK_RESUME_IN_PLACE_TABLE,
+  CONTINUATION_LIBRARY_MODULE,
   CONTINUATION_RESUME2_MODULE, CONTINUATION_RESUME2_SITES,
+  CONTINUATION_RESUME3_MODULE, CONTINUATION_RESUME3_SITES,
   CONTINUATION_RESUME_MODULE, CONTINUATION_RESUME_SITES,
 } from "./generated/program-extensions";
 import {
@@ -573,7 +577,7 @@ function reportResumeModule(
 
 /** What a Worker supplies to a program that suspends continuations but cannot fork. */
 interface ContinuationResume {
-  /** The program's `kandelo.continuation-resume` imports, of either version. */
+  /** The program's `kandelo.continuation-resume` imports, of any version. */
   readonly imports: WebAssembly.Imports;
   /** Name the instance whose site table the import fills. */
   bind(instance: WebAssembly.Instance): void;
@@ -600,16 +604,18 @@ async function continuationResumeAlone(options: {
   const key = forkResumeProgramKey(
     options.templateId ?? await computeForkModuleTemplateId(privateProgramBytes(programBytes)),
   );
-  let program: ForkResumeProgram | undefined;
-  const resolve = (sites: number, count: number) =>
-    resolveContinuationSites({ label, code, program, memory, ptrWidth, sites, count });
+  const programs = new ForkResumePrograms();
+  const resolve: ContinuationSitesImport = (activation, sites, count) =>
+    resolveContinuationSites({ label, code, programs, memory, ptrWidth, activation, sites, count });
+  const resolveOwn = programContinuationSites(resolve);
   return {
     imports: {
-      [CONTINUATION_RESUME_MODULE]: { [CONTINUATION_RESUME_SITES]: resolve },
-      [CONTINUATION_RESUME2_MODULE]: { [CONTINUATION_RESUME2_SITES]: resolve },
+      [CONTINUATION_RESUME_MODULE]: { [CONTINUATION_RESUME_SITES]: resolveOwn },
+      [CONTINUATION_RESUME2_MODULE]: { [CONTINUATION_RESUME2_SITES]: resolveOwn },
+      [CONTINUATION_RESUME3_MODULE]: { [CONTINUATION_RESUME3_SITES]: resolve },
     },
     bind(instance) {
-      program = { key, module, bytes: new Uint8Array(programBytes), instance };
+      programs.add(0, { key, module, bytes: new Uint8Array(programBytes), instance }, label);
     },
   };
 }
@@ -1128,6 +1134,8 @@ interface ProcessDylinkActivationOwnerOptions {
  */
 interface ProcessDylinkOnDemandResume {
   readonly programs: ForkResumePrograms;
+  /** The main program, which exists before any side module does. */
+  mainInstance(): WebAssembly.Instance | null | undefined;
   /**
    * The `kandelo.fork-resume.v1` in-place resume import of one activation,
    * whose instance `program` returns once registered.
@@ -1143,12 +1151,14 @@ interface ProcessReferenceReplayImports
     ForkExceptionReferenceReplayImports {}
 
 /**
- * A side module's frame storage, refusing a frame no fork is saving.
+ * A side module's fork frame storage, refusing a frame no fork is saving.
  *
- * WHY: a side module's functions unwind like the program's when a
- * guest-local continuation suspends, but only a fork can save them. The
- * refusal must end the process with its reason: a plain exception would reach
- * the continuation's dispatcher, which catches it and aborts without one.
+ * WHY: a side module saves the frames of a guest-local continuation in the
+ * program's storage, but only if both were built for that
+ * (`continuation-library.ts`). Otherwise its functions unwind when one
+ * suspends and ask for fork storage. The refusal must end the process with
+ * its reason: a plain exception would reach the continuation's dispatcher,
+ * which catches it and aborts without one.
  */
 function forkOnlyFrameStorage<T extends Record<string, WebAssembly.ImportValue>>(
   imports: T,
@@ -1163,7 +1173,8 @@ function forkOnlyFrameStorage<T extends Record<string, WebAssembly.ImportValue>>
       if (coordinator.phaseName() === "idle") {
         throw new Error(
           `${library}: a fiber (guest-local continuation) was suspended while a function `
-          + "of this library was running on it. Kandelo cannot suspend a library's functions yet",
+          + "of this library was running on it, which the program or the library was not built for. "
+          + "Rebuild both with the current SDK, without wasm-fork-instrument's --resume=replay",
         );
       }
       return reserve(size);
@@ -1214,11 +1225,17 @@ function createProcessDylinkActivationOwner(
     return activationId;
   };
 
+  const requireMainInstance = (): WebAssembly.Instance => {
+    const main = options.onDemand.mainInstance();
+    if (!main) throw new Error(`${options.label}: a side module was loaded before the program started`);
+    return main;
+  };
+
   return {
     processForks: options.processForks,
     suspendsContinuations: options.suspendsContinuations,
     programExtensionImports: options.coordinator.forkTablesImports(),
-    activationExtensions: [FORK_RESUME_MODULE],
+    activationExtensions: [FORK_RESUME_MODULE, CONTINUATION_LIBRARY_MODULE],
     prepare(request) {
       const replaying = request.replayActivationId !== undefined;
       const childPlanner = options.isForkChild ? options.importedStatePlanner?.() ?? null : null;
@@ -1349,6 +1366,7 @@ function createProcessDylinkActivationOwner(
         env,
         extensionImports: resumesOnDemand
           ? {
+              ...continuationLibraryImports(requireMainInstance(), activationId),
               // The in-place resume runs guest code, whose exceptions must
               // stay catchable; frame storage throws only on a failure.
               [FORK_RESUME_MODULE]: options.importFailures.wrapModule(
@@ -4889,6 +4907,7 @@ export async function centralizedWorkerMain(
             },
             onDemand: {
               programs: resumePrograms,
+              mainInstance: () => processInstance,
               resumeInPlace: mainResumeInPlace,
               forget: (key) => onDemandResumeCode?.forget(key),
             },
@@ -5134,15 +5153,16 @@ export async function centralizedWorkerMain(
               processContinuation.beginCaptureAbort(errno);
             },
             mainResumeInPlace(() => processInstance),
-            (sites, count) => resolveContinuationSites({
+            importFailures.wrap((activation, sites, count) => resolveContinuationSites({
               label: `pid=${pid}: continuation resume`,
               code: onDemandResumeCode,
-              program: resumePrograms.get(0),
+              programs: resumePrograms,
               memory,
               ptrWidth,
+              activation,
               sites,
               count,
-            }),
+            })),
           ),
           ...submitImports,
         },
@@ -7155,6 +7175,7 @@ export async function centralizedThreadWorkerMain(
             },
             onDemand: {
               programs: threadResumePrograms,
+              mainInstance: () => threadInstance,
               resumeInPlace: threadResumeInPlace,
               forget: (key) => threadResumeCode?.forget(key),
             },
@@ -7292,15 +7313,16 @@ export async function centralizedThreadWorkerMain(
             threadCoordinator.beginCaptureAbort(errno);
           },
           threadResumeInPlace(() => threadInstance),
-          (sites, count) => resolveContinuationSites({
+          importFailures.wrap((activation, sites, count) => resolveContinuationSites({
             label: `pid=${pid} tid=${tid}: continuation resume`,
             code: threadResumeCode,
-            program: threadResumePrograms.get(0),
+            programs: threadResumePrograms,
             memory,
             ptrWidth,
+            activation,
             sites,
             count,
-          }),
+          })),
         ),
         ...threadContinuationResume?.imports,
         ...threadSubmitImports,

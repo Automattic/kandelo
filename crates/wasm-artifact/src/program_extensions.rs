@@ -10,7 +10,8 @@ use wasm_posix_program_abi::program_extensions::{
     fork_tables_v1 as fork_tables, memgroup_v1 as memgroup, syscall_submit_v1 as syscall_submit,
     syscall_submit_v2 as syscall_submit2,
     fork_resume_v1 as fork_resume, continuation_resume_v1 as continuation_resume,
-    continuation_resume_v2 as continuation_resume2,
+    continuation_resume_v2 as continuation_resume2, continuation_resume_v3 as continuation_resume3,
+    continuation_library_v1 as continuation_library,
     ABI56_LOADER_IMPORTS,
     RESERVED_MODULE_PREFIX,
 };
@@ -36,6 +37,8 @@ pub const IMPLEMENTED: &[&str] = &[
     fork_resume::MODULE,
     continuation_resume::MODULE,
     continuation_resume2::MODULE,
+    continuation_resume3::MODULE,
+    continuation_library::MODULE,
     memgroup::MODULE,
     syscall_submit::MODULE,
     syscall_submit2::MODULE,
@@ -260,31 +263,33 @@ fn describe_continuation_resume_failures(
                 .any(|import| import.module == module)
     };
     let whole_stack = declares(continuation_resume::MODULE);
-    let by_function = declares(continuation_resume2::MODULE);
+    let by_function: Vec<&str> = [continuation_resume2::MODULE, continuation_resume3::MODULE]
+        .into_iter()
+        .filter(|module| declares(module))
+        .collect();
     // One resume map describes one way of resuming, so a program declares one.
     let conflict = |module: &str, other: &str| format!("artifact mixes {module} with {other}");
     if whole_stack && declares_fork_resume(facts) {
         failures.push(conflict(continuation_resume::MODULE, fork_resume::MODULE));
     }
-    if whole_stack && by_function {
-        failures.push(conflict(
-            continuation_resume::MODULE,
-            continuation_resume2::MODULE,
-        ));
+    if let [first, second] = by_function[..] {
+        failures.push(conflict(first, second));
     }
-    if by_function
-        && facts.import_descriptors.iter().any(|import| {
-            import.module == fork_resume::MODULE && import.name == fork_resume::CONTINUATION_SITES
-        })
-    {
-        failures.push(conflict(
-            continuation_resume2::MODULE,
-            fork_resume::CONTINUATION_SITES,
-        ));
+    let by_fork_resume = facts.import_descriptors.iter().any(|import| {
+        import.module == fork_resume::MODULE && import.name == fork_resume::CONTINUATION_SITES
+    });
+    for module in by_function {
+        if whole_stack {
+            failures.push(conflict(continuation_resume::MODULE, module));
+        }
+        if by_fork_resume {
+            failures.push(conflict(module, fork_resume::CONTINUATION_SITES));
+        }
     }
     for (module, table) in [
         (continuation_resume::MODULE, continuation_resume::SITES_TABLE),
         (continuation_resume2::MODULE, continuation_resume2::SITES_TABLE),
+        (continuation_resume3::MODULE, continuation_resume3::SITES_TABLE),
     ] {
         if !declares(module) {
             continue;
@@ -391,9 +396,24 @@ pub fn describe_failures(facts: &ArtifactFacts, supported: &[&str]) -> Vec<Strin
             Some(continuation_resume::function)
         } else if import.module == continuation_resume2::MODULE {
             Some(continuation_resume2::function)
+        } else if import.module == continuation_resume3::MODULE {
+            Some(continuation_resume3::function)
+        } else if import.module == continuation_library::MODULE {
+            Some(continuation_library::function)
         } else {
             None
         };
+        // The engine checks the types of these when it links the module.
+        if import.module == continuation_library::MODULE
+            && supported.contains(&continuation_library::MODULE)
+            && match import.kind {
+                DescriptorKind::Global => continuation_library::is_global(&import.name),
+                DescriptorKind::Table => import.name == continuation_library::SITES_TABLE,
+                _ => false,
+            }
+        {
+            continue;
+        }
         if let Some(function) = typed.filter(|_| supported.contains(&import.module.as_str())) {
             let identity = format!("{}.{}", import.module, import.name);
             let Some((params, results)) = function(&import.name)
