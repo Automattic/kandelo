@@ -42,7 +42,7 @@ const kernelPath = tryResolveBinary("kernel.wasm") ?? [
 
 test.skip(imageModulePath === null || programPath === null, "image writer and guest fixture are required");
 
-async function imageWithState(state: string, largeFileBytes = 0): Promise<Uint8Array> {
+async function imageWithState(state: string, largeFileBytes = 0, older = false): Promise<Uint8Array> {
   const filesystem = KandeloImageFs.create(new Uint8Array(readFileSync(imageModulePath!)));
   filesystem.setImageCapacity(largeFileBytes > 0
     ? Math.max(96 * 1024 * 1024, largeFileBytes + 64 * 1024 * 1024)
@@ -63,7 +63,7 @@ async function imageWithState(state: string, largeFileBytes = 0): Promise<Uint8A
     version: 1,
     initial: { path: "/bin/persistence-overwrite", argv: ["persistence-overwrite"], uid: 0, gid: 0 },
   })), 0o644);
-  return filesystem.saveImage();
+  return older ? filesystem.exportContainer() : filesystem.saveImage();
 }
 
 async function withOpfsPage<Result>(
@@ -1239,7 +1239,8 @@ test("composer stages a persistent image in OPFS without returning its bytes", a
 test("strict native admission rejects a committed invalid namespace without modifying the journal", async ({ playwright, browserName, baseURL }, testInfo) => {
   test.setTimeout(90_000);
   test.skip(kernelPath === null, "kernel artifact is required");
-  const image = await imageWithState("native-admission");
+  // The fixed-size journal keeps changes to an image in the older format only.
+  const image = await imageWithState("native-admission", 0, true);
   await withOpfsPage(playwright, browserName, baseURL!, testInfo, async page => {
     const imageUrl = new URL("/native-admission.vfs", baseURL).href;
     const kernelUrl = new URL("/native-admission-kernel.wasm", baseURL).href;
