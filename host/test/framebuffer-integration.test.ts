@@ -151,7 +151,7 @@ describe.skipIf(!existsSync(fbtestBinary))("framebuffer integration", () => {
       syscallSubmit: kernel.syscallSubmitModules(),
       forkResumeStatus: kernel.forkResumeStatus(),
       pid,
-      programBytes,
+      programBytes: kernel.wasmModules.sharedProgramImage(programBytes),
       memory,
       channelOffset,
       secureExec: kernel.processSecureExec(pid),

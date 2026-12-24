@@ -12,7 +12,7 @@ export interface GroupedThreadWorkerOptions {
   readonly adapter: WorkerAdapter;
   readonly imports: ForkHostImportOwnerRuntime;
   readonly generation: ForkExternrefGeneration;
-  readonly programBytes: ArrayBuffer;
+  readonly programBytes: SharedArrayBuffer;
   readonly terminationProvesQuiescence: boolean;
   readonly isCurrent: (thread: GroupedWorkerObjects) => boolean;
   readonly retain: (thread: GroupedWorkerObjects) => void;

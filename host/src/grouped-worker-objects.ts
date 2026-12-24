@@ -60,7 +60,7 @@ export class GroupedWorkerObjects {
   /** `modules` is the kernel Worker's compile cache. When it already holds
    * the module for this program's bytes, the launch carries it so the new
    * Worker does not compile the same program again. */
-  deliverLaunch(init: GroupedWorkerInit, modules?: WasmModuleCache): void {
+  deliverLaunch(init: GroupedWorkerInit, modules: WasmModuleCache): void {
     const prepared = this.initialization;
     if (!prepared) throw Error('Grouped launch lost its exact Worker');
     const message = createGroupedWorkerLaunch(init, prepared.envelope, modules);

@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   decodeProgramText,
-  isProgramBytes,
   isSharedProgramBytes,
   privateProgramBytes,
 } from "../src/program-bytes";
@@ -18,8 +17,6 @@ describe("program bytes", () => {
     expect(privateProgramBytes(owned)).toBe(owned);
     expect(isSharedProgramBytes(shared)).toBe(true);
     expect(isSharedProgramBytes(owned)).toBe(false);
-    expect(isProgramBytes(shared) && isProgramBytes(owned)).toBe(true);
-    expect(isProgramBytes(new Uint8Array(1))).toBe(false);
   });
 
   it("decodes names that lie in a shared image", () => {

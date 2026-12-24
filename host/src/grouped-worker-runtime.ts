@@ -8,12 +8,13 @@ import type { DirectGroupMemory } from './direct/direct-kernel-instance';
 import type { ProcessImportFailures } from './process-import-failure';
 import { trapProcessWorker } from './fork-worker-import-exceptions';
 import { WorkerChannelIPC, type GroupedWorkerWait32 } from './worker-channel-ipc';
+import type { ProgramBytes } from './program-bytes';
 import { wasmModuleImports } from './wasm-module-reflection';
 
 function fail(message: string): never { throw new MemoryGroupProtocolFault(message); }
 
 /** Refuse implicit guest execution before thread patching can remove evidence. */
-export function assertDeferredGroupedStart(programBytes: ArrayBuffer): void {
+export function assertDeferredGroupedStart(programBytes: ProgramBytes): void {
     // Engines do not reflect the start section. Walk validated section lengths
     // so forged/stale metadata cannot run a start before replica binding.
     const bytes = new Uint8Array(programBytes);
@@ -45,7 +46,7 @@ export class GroupedWorkerRuntime {
   private validatedModule: WebAssembly.Module | undefined;
 
   constructor(envelope: unknown, expected: GroupReplicaMemoryExpectation,
-    private preparedProgram?: { bytes: ArrayBuffer; module: WebAssembly.Module }) {
+    private preparedProgram?: { bytes: ProgramBytes; module: WebAssembly.Module }) {
     // Refresh the received memory32 backing before the decoder creates views.
     const memoryField = envelope && typeof envelope === 'object'
       ? Object.getOwnPropertyDescriptor(envelope, 'memory') : undefined;
@@ -79,7 +80,7 @@ export class GroupedWorkerRuntime {
   }
   /** Consume the parent transport's compiled program or thread variant only
    * with its paired original bytes. */
-  takePreparedProgram(bytes: ArrayBuffer): WebAssembly.Module | undefined {
+  takePreparedProgram(bytes: ProgramBytes): WebAssembly.Module | undefined {
     const program = this.preparedProgram;
     this.preparedProgram = undefined;
     return program?.bytes === bytes ? program.module : undefined;
@@ -114,7 +115,7 @@ export class GroupedWorkerRuntime {
     return Atomics.load(new Int32Array(this.backing.buffer,
       this.descriptor.replica + G.MEMORY_GROUP_REPLICA_RUN, 1), 0) === 0;
   }
-  validate(module: WebAssembly.Module, programBytes: ArrayBuffer, pid: number, tid: number): void {
+  validate(module: WebAssembly.Module, programBytes: ProgramBytes, pid: number, tid: number): void {
     if (this.bound || this.validatedModule || !this.backing) return fail('Grouped Worker module cannot be rebound');
     const d = this.descriptor;
     if (d.receipt.pid !== pid || d.receipt.tid !== tid) return fail('Grouped Worker task identity disagrees with its receipt');

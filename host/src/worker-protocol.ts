@@ -1,6 +1,5 @@
 import type { WasmArtifactPolicyInspection } from "./constants";
 import type { ProcessMetadataEntry } from "./process-metadata-entry";
-import type { ProgramBytes } from "./program-bytes";
 import type { StatLeaseBinding } from "./stat-lease";
 import type { SyscallSubmitModules } from "./syscall-submit";
 import type { ForkResumeModuleEntry } from "./fork-on-demand-resume";
@@ -98,7 +97,7 @@ export interface CentralizedWorkerInitMessage {
   startupPermit?: Int32Array;
   /** User program bytes (compiled with channel_syscall.c — no kernel imports).
    * Shared, not copied, for kernel-admitted images; see program-bytes.ts. */
-  programBytes: ProgramBytes;
+  programBytes: SharedArrayBuffer;
   /** Template key for the original program from the owning kernel worker's cache. */
   programTemplateId?: Uint8Array;
   /** Pre-compiled WebAssembly module (avoids recompilation in web workers) */
@@ -228,7 +227,7 @@ export interface CentralizedThreadInitMessage {
   forkResumeStatus: SharedArrayBuffer;
   /** Per-thread startup arbitration when its process exits during loading. */
   startupPermit?: Int32Array;
-  programBytes: ProgramBytes;
+  programBytes: SharedArrayBuffer;
   /** Template key for the original program before any thread-specific patch. */
   programTemplateId?: Uint8Array;
   programModule?: WebAssembly.Module;

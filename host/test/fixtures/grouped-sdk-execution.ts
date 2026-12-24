@@ -577,7 +577,7 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
           if (!processGeneration || !processLayout) throw Error('Missing exact grouped pthread process image');
           const before = await memoryEvidence();
           try { await launchGroupedThreadWorker({ kernel, attachment, adapter: threadAdapter, imports, generation: processGeneration,
-            programBytes: options.programBytes, terminationProvesQuiescence: options.joinOnExit,
+            programBytes: kernel.wasmModules.sharedProgramImage(options.programBytes), terminationProvesQuiescence: options.joinOnExit,
             isCurrent: thread => threads.get(thread.tid) === thread,
             retain: thread => {
               threads.set(thread.tid, thread); retainedThreadLaunches++;
@@ -644,7 +644,7 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
           // A test-owned facade routes normal operations to the real kernel.
           // Its refusal happens after publication, before registration or replay commit;
           // no production method/prototype or source is replaced.
-          const forkKernel = options.rejectForkLaunchCount ? Object.fromEntries([
+          const forkKernel = options.rejectForkLaunchCount ? Object.assign(Object.fromEntries([
             'runMemoryGroupForkLaunch', 'observeMemoryGroupReplicaWorker', 'sealMemoryGroupReplicaWorkerAbsence', 'registerMemoryGroupProcess',
             'processSecureExec', 'getKernelAbiVersion', 'getKernelAbiContractDigest', 'syscallSubmitModules',
             'forkResumeStatus', 'forkResumeModules', 'connectForkResume',
@@ -669,12 +669,12 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
               injectedForkRefusals++; refused = Error('fixture grouped fork registration refusal'); throw refused;
             }
             return Reflect.apply((kernel as any)[name], kernel, args);
-          }])) as unknown as CentralizedKernelWorker : kernel;
+          }])), { wasmModules: kernel.wasmModules }) as unknown as CentralizedKernelWorker : kernel;
           try {
             const parentGeneration = request.parentPid === rootPid ? generation : children.get(request.parentPid)?.generation;
             if (!parentGeneration || !processLayout) throw Error('Missing exact grouped fork parent');
             await launchGroupedForkWorker({ kernel: forkKernel, request, adapter: { createWorker: init => { forkWorkerConstructionAttempts++; return adapter.createWorker(init); } }, externrefs: owner, imports, parentGeneration,
-              programBytes: options.programBytes,
+              programBytes: kernel.wasmModules.sharedProgramImage(options.programBytes),
               maximumVirtualPages: processLayout.maximumPages, terminationProvesQuiescence: options.joinOnExit,
               isCurrent: child => children.get(child.pid) === child,
               retain: child => { children.set(child.pid, child); if (!childStates.has(child.pid)) childStates.set(child.pid, {}); },
@@ -875,7 +875,7 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
             authorizeSender: () => {
               if (!processWorker || generation !== currentGeneration) throw new Error("stale fixture sender");
             }, onDiagnostic: error => diagnostics.push(String(error)) });
-          init = { type: "centralized_init", pid, programBytes, channelOffset: layout.channelOffset,
+          init = { type: "centralized_init", pid, programBytes: kernel.wasmModules.sharedProgramImage(programBytes), channelOffset: layout.channelOffset,
             syscallSubmit: kernel.syscallSubmitModules(),
             forkResumeStatus: kernel.forkResumeStatus(),
             // A direct-entry kernel gives the ordinary process its own kernel
@@ -945,7 +945,7 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
             deliverLaunch: () => {
               if (!launch) throw Error('Root fixture lost kernel publication');
               native.postMessage(createGroupedWorkerLaunch(
-                { ...init, direct: kernel.directAttachmentForGroupedTask(pid, pid) }, launch.envelope));
+                { ...init, direct: kernel.directAttachmentForGroupedTask(pid, pid) }, launch.envelope, kernel.wasmModules));
             },
             sealAbsence: () => kernel.sealMemoryGroupReplicaWorkerAbsence(rootHandle!, worker),
             retireImage: async () => { status(await retryKernelEntryResult(() => kernel.retireMemoryGroupImage(rootHandle!)), 'retire fixture root'); },

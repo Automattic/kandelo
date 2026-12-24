@@ -654,7 +654,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
     rejectExit = reject;
   });
 
-  const processProgramBytes = new Map<number, ArrayBuffer>();
+  const processProgramBytes = new Map<number, SharedArrayBuffer>();
   const processMemories = new Map<number, WebAssembly.Memory>();
   const processLayouts = new Map<number, ProcessMemoryLayout>();
   const threadAllocators = new Map<number, ThreadPageAllocator>();
@@ -851,7 +851,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
           `centralized test fork child pid=${childPid}`,
         );
 
-        const parentProgram = processProgramBytes.get(parentPid) ?? programBytes;
+        const parentProgram = processProgramBytes.get(parentPid)!;
         const parentGeneration = externrefGenerations.get(parentPid);
         if (!parentGeneration) {
           throw new Error(
@@ -1234,7 +1234,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
           forkResumeStatus: kernelWorker.forkResumeStatus(),
           pid: clonePid,
           tid,
-          programBytes: processProgramBytes.get(clonePid) ?? programBytes,
+          programBytes: processProgramBytes.get(clonePid)!,
           memory,
           processChannelOffset,
           channelOffset: alloc.channelOffset,
@@ -1395,7 +1395,8 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
   // do: delivering stdin wakes blocked readers through a deferred effect, and
   // a synchronous kernel query must not run while that effect is queued.
   const secureExec = kernelWorker.processSecureExec(pid);
-  processProgramBytes.set(pid, programBytes);
+  const programImage = kernelWorker.wasmModules.sharedProgramImage(programBytes);
+  processProgramBytes.set(pid, programImage);
   processMemories.set(pid, memory);
   processLayouts.set(pid, layout);
   threadAllocators.set(pid, threadAllocator);
@@ -1434,7 +1435,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
     syscallSubmit: kernelWorker.syscallSubmitModules(),
     forkResumeStatus: kernelWorker.forkResumeStatus(),
     pid,
-    programBytes,
+    programBytes: programImage,
     memory,
     channelOffset,
     secureExec,

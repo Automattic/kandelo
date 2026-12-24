@@ -1,5 +1,4 @@
 import { Session as InspectorSession } from "node:inspector";
-import { privateProgramBytes, type ProgramBytes } from "./program-bytes";
 import { processMetadataText, type ProcessMetadataEntry } from "./process-metadata-entry";
 import { verifyStagedRootfsImageAsync, type StagedRootfsImageStorage } from "./vfs/staged-rootfs-image";
 import { getHeapStatistics } from "node:v8";
@@ -325,7 +324,7 @@ interface ProcessInfo extends ProcessGenerationOwnership {
   workerAbsence?: WorkerAbsence;
   workerQuiescence: WorkerQuiescence;
   execRetirement: WorkerQuiescence;
-  programBytes: ProgramBytes;
+  programBytes: SharedArrayBuffer;
   /**
    * Compiled from `programBytes` by the kernel worker's shared module cache
    * when the image was launched. Fork children inherit it, so a fork never
@@ -930,7 +929,7 @@ function respondTransferredBytes(requestId: number, result: Uint8Array) {
 
 async function createFreshProcessMemory(
   pid: number,
-  programBytes: ProgramBytes,
+  programBytes: SharedArrayBuffer,
   ptrWidth: 4 | 8,
 ): Promise<{
   memory: WebAssembly.Memory;
@@ -1685,7 +1684,7 @@ async function handleInit(msg: InitMessage) {
  */
 async function compileTopLevelProgram(
   requestId: number,
-  programBytes: ProgramBytes,
+  programBytes: ArrayBuffer,
 ): Promise<WebAssembly.Module | null> {
   try {
     return await kernelWorker.wasmModules.programModule(programBytes);
@@ -1720,7 +1719,7 @@ async function handleSpawn(msg: SpawnMessage) {
       );
       return;
     }
-    let suppliedProgram: { bytes: ArrayBuffer; module: WebAssembly.Module } | undefined;
+    let suppliedProgram: { bytes: SharedArrayBuffer; module: WebAssembly.Module } | undefined;
     if (msg.programBytes !== undefined) {
       if (!isWasmModuleBytes(msg.programBytes)) {
         respondError(msg.requestId, "ENOEXEC: program is not a WebAssembly module");
@@ -1728,7 +1727,7 @@ async function handleSpawn(msg: SpawnMessage) {
       }
       const module = await compileTopLevelProgram(msg.requestId, msg.programBytes);
       if (!module) return;
-      suppliedProgram = { bytes: msg.programBytes, module };
+      suppliedProgram = { bytes: kernelWorker.wasmModules.sharedProgramImage(msg.programBytes), module };
     }
 
     const pid = await retryKernelEntryResult(() => kernelWorker.createProcess(
@@ -1743,7 +1742,7 @@ async function handleSpawn(msg: SpawnMessage) {
     await relayMemoryGroupLaunch(memoryGroupRootKernel, pid, msg.memoryGroup, groupedSession !== undefined);
 
     const startProgram = async (
-      programBytes: ProgramBytes,
+      programBytes: SharedArrayBuffer,
       programModule: WebAssembly.Module,
       argv: ProcessMetadataEntry[],
       committedSecureExec?: boolean,
@@ -1757,7 +1756,7 @@ async function handleSpawn(msg: SpawnMessage) {
           await retryKernelEntryResult(() => kernelWorker.installHostStdinPipe(pid));
           if (msg.stdin) kernelWorker.setStdinData(pid, msg.stdin instanceof Uint8Array ? msg.stdin : new Uint8Array(msg.stdin));
         }
-        await groupedSession.launch(pid, memoryGroup, privateProgramBytes(programBytes), programModule, argv, msg.env ?? [], maxPages, defaultThreadSlots, secureExec, committedSecureExec !== undefined);
+        await groupedSession.launch(pid, memoryGroup, programBytes, programModule, argv, msg.env ?? [], maxPages, defaultThreadSlots, secureExec, committedSecureExec !== undefined);
         respond(msg.requestId, pid); return 0;
       }
       const ptrWidth = detectPtrWidth(programBytes);
@@ -3405,7 +3404,7 @@ async function handleJoinExec(
 
       // The group admits this exact committed image, constructs its backing
       // if this is its first launch, and starts the root Worker.
-      await session.launch(pid, memoryGroup, privateProgramBytes(programBytes), programModule, launchArgv, envp,
+      await session.launch(pid, memoryGroup, programBytes, programModule, launchArgv, envp,
         maxPages, defaultThreadSlots, secureExec, true, true);
       kernelWorker.finishProcessExecHandoff(pid);
       await retireInitiatingGeneration();
@@ -3698,7 +3697,7 @@ async function handlePosixSpawn(
   if (program.memoryGroup !== undefined && groupedSession) {
     // The grouped session owns this child's launch and its exit.
     unlaunchedChildren.delete(childPid);
-    await groupedSession.launch(childPid, program.memoryGroup, privateProgramBytes(programBytes), programModule, argv, envp, maxPages, defaultThreadSlots, secureExec, true);
+    await groupedSession.launch(childPid, program.memoryGroup, programBytes, programModule, argv, envp, maxPages, defaultThreadSlots, secureExec, true);
     return 0;
   }
   const ptrWidth = detectPtrWidth(programBytes);

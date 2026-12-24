@@ -90,11 +90,8 @@ address or a function-table index. Missing offsets, names and source locations
 remain missing; consumers must not invent substitute addresses or paths.
 
 The worker builds that metadata from the program bytes on the first capture.
-A process worker therefore keeps its program bytes for the process's
-lifetime when the main module imports `kandelo.stack.v1` or
-[`kandelo.stack.v2`](#stack-capture-version-2); every other process releases
-them before it reports ready. Rust's standard library imports v2, so every
-Rust process keeps them.
+Every worker that runs the program reads them from the kernel's one shared
+copy, so keeping them for the process's lifetime takes no extra memory.
 
 The worker captures actual VM frames, excluding JavaScript frames. Native
 stack formats and depth limits differ across engines. If an engine supplies

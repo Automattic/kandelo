@@ -66,12 +66,14 @@ function guestBytes(
 export type WorkerGuest = "loader-range" | "wasi-stub" | "wasi-range" | "wasi-exit";
 
 export async function runWorkerImportGuest(mode: WorkerGuest, exitMarker = false) {
-  const programBytes = {
+  const source = {
     "loader-range": () => guestBytes("env", "__wasm_dlopen_prepare", [-1, 1, 0, 0, 0], { result: true }),
     "wasi-stub": () => guestBytes("env", "missing_wasi_service", [0], { wasi: true }),
     "wasi-range": () => guestBytes(WASI, "fd_read", [0, 0, 0, 0], { result: true }),
     "wasi-exit": () => guestBytes(WASI, "proc_exit", [23], { exit: true }),
   }[mode]();
+  const programBytes = new SharedArrayBuffer(source.byteLength);
+  new Uint8Array(programBytes).set(new Uint8Array(source));
   const pid = 71;
   const memory = new WebAssembly.Memory({ initial: 4, maximum: 4, shared: true });
   const channelOffset = 2 * 65_536;
