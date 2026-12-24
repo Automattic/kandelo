@@ -1,0 +1,66 @@
+id = "JSC-OMG-REUSES-MEMORY-SIZE-ACROSS-ATOMICS"
+kind = "bug"
+status = "confirmed"
+runtimes = ["webkit", "safari", "bun"]
+summary = "Optimized code that reads memory.size and then sees another thread's grow through an atomic load keeps the old size: a second memory.size is too small and memory.copy and memory.fill trap on valid addresses (Safari 27.3.1, Bun 1.5.0)"
+reports = "human-only"
+
+[[repro]]
+kind = "browser-page"
+entry = "repro.html"
+targets = ["webkit"]
+self_judging = true
+timeout_seconds = 120
+
+[[repro]]
+kind = "script"
+entry = "repro.mjs"
+targets = ["bun"]
+self_judging = true
+timeout_seconds = 120
+
+# No product workaround exists; this prose site discloses the defect.
+[[sites_without_tags]]
+path = "docs/browser-support.md"
+note = "Prose: the WebKit known-limitation section for this defect; links this entry. No workaround is implemented."
+
+# Playwright webkit-2405, which has the fix for the two grow defects
+# JSC-SHARED-MEMORY-GROW-*. Older builds are in entry.md.
+[[observed]]
+runtime = "webkit"
+version = "27.2"
+os = "macos"
+reproduced = true
+date = 2026-12-24
+source = "suite"
+released = false
+
+# Safari 27.3.1 (macOS build 26C91), with an earlier version of the page; see
+# entry.md.
+[[observed]]
+runtime = "safari"
+version = "27.3.1"
+os = "macos"
+reproduced = true
+date = 2026-12-22
+source = "manual"
+released = true
+
+# The dev shell's Bun.
+[[observed]]
+runtime = "bun"
+version = "1.4.4"
+os = "macos"
+reproduced = true
+date = 2026-12-24
+source = "suite"
+released = true
+
+[[observed]]
+runtime = "bun"
+version = "1.5.0"
+os = "macos"
+reproduced = true
+date = 2026-12-24
+source = "manual"
+released = true

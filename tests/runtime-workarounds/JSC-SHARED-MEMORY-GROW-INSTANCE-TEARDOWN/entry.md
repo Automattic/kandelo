@@ -2,7 +2,8 @@
 
 Status: confirmed on Playwright WebKit builds webkit-2359 (reported as
 26.6) and webkit-2388 on macOS. `repro.html` does not crash Safari 27.3.1.
-Its script crashes Bun 1.4.4, where Kandelo has no workaround. Not filed.
+Its script crashes Bun 1.4.4, where Kandelo has no workaround, and not Bun
+1.5.0, which has WebKit's fix. Not filed.
 
 ## Defect
 
@@ -306,12 +307,19 @@ handled); only the Worker remains. A Worker whose instances stay
 reachable by mistake shows the same symptom, with a console warning from
 the drain.
 
-**Bun is affected and has no workaround.** The page's script in terminate
-mode ends Bun 1.4.4 with a segmentation fault within seconds, 2 / 2
-(2026-12-22); in gc mode it survived 2 / 2. The Node host, which Bun uses,
+**Bun before 1.5.0 is affected and has no workaround.** The page's script in
+terminate mode ends Bun 1.4.4 with a segmentation fault at `0x10` within
+seconds, 2 / 2 (2026-12-22) and 3 / 3 (2026-12-24); in gc mode it survived
+2 / 2. The Node host, which Bun uses,
 ends each Worker with `terminate()` and has no drain. Kandelo under Bun, with
 a program that starts 300 threads while another maps memory, ended Bun itself
 in 3 of about 160 runs. Node.js is not affected.
+
+Bun 1.5.0 (2026-12-18) is built from a WebKit that contains 2bde8cfd8ecd. The
+same script survived 3 / 3 runs of 45 s there, about 296,000 Workers ended and
+4.7 million grows. Moving the dev shell to it closes this gap without a
+workaround; nixpkgs had 1.4.5 on 2026-12-24. Kandelo itself has not been run
+on Bun 1.5.0.
 
 ## Why this is not a Kandelo defect
 

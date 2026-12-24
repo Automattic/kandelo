@@ -1,0 +1,101 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Optimized code reuses the size of a shared WebAssembly.Memory across an atomic load</title>
+<pre id="out"></pre>
+<script>
+// Standalone reproduction; nothing here comes from Kandelo. Serve this
+// directory cross-origin isolated:
+//   Cross-Origin-Opener-Policy: same-origin
+//   Cross-Origin-Embedder-Policy: require-corp
+// and open repro.html. The verdict is written to window.__reproVerdict and
+// printed on the page.
+//
+// Question: after a function has seen, through an atomic load, that another
+// thread grew its shared memory, does it still use the old size?
+//
+// A worker calls a function that reads memory.size, says that it is waiting,
+// and repeats an atomic load until it returns an address. Only then does this
+// page grow the memory by one page and atomically store the new page's
+// address. The function next fills or copies 4096 bytes there, or runs
+// memory.size again. The grow happened before the store it observed, so the
+// address is valid and the size must include the new page. The order is fixed
+// by the atomics; nothing depends on timing.
+//
+// Before each such call the worker calls the functions many times with a
+// valid address already stored, so that the engine's top tier compiles them.
+//
+// Sanity check: "fillOnly" is "fill" without the first memory.size. If it
+// fails too, something else is wrong and the verdict is inconclusive.
+const ROUNDS = 20;
+
+// probe.wat in this directory, assembled.
+const wasmBytes = Uint8Array.from(atob(
+  'AGFzbQEAAAABCAJgAABgAAF/AhIBA2VudgZtZW1vcnkCAwGAgAQDBQQAAAEAByEEBGZpbGwAAARjb3B5AAEEc2l6ZQACCGZpbGxP'
+  + 'bmx5AAMKoQEEKwEBf0EIPwA2AgBBBEEB/hcCAANAQQD+EAIAIgBFDQALIABBAUGAIPwLAAsuAQF/QQg/ADYCAEEEQQH+FwIAA0BB'
+  + 'AP4QAgAiAEUNAAsgAEGAgAFBgCD8CgAACx8AQQg/ADYCAEEEQQH+FwIAA0BBAP4QAgBFDQALPwALJAEBf0EEQQH+FwIAA0BBAP4Q'
+  + 'AgAiAEUNAAsgAEEBQYAg/AsACw==',
+), (c) => c.charCodeAt(0));
+
+const out = document.getElementById('out');
+const log = (line) => { out.textContent += line + '\n'; };
+
+// Words 0 and 1 of the memory, as in probe.wat.
+const ADDRESS = 0, WAITING = 1;
+
+function workerMain() {
+  onmessage = ({ data: { memory, module } }) => {
+    const words = new Int32Array(memory.buffer);
+    const functions = new WebAssembly.Instance(module, { env: { memory } }).exports;
+    onmessage = ({ data: name }) => {
+      Atomics.store(words, 0, 8192);
+      for (let i = 0; i < 50000; i++) functions[name]();
+      Atomics.store(words, 1, 0);
+      Atomics.store(words, 0, 0);
+      let result;
+      try { result = { value: functions[name]() }; } catch (error) { result = { error: String(error.message) }; }
+      postMessage(result);
+    };
+    postMessage('ready');
+  };
+}
+
+async function main() {
+  if (typeof SharedArrayBuffer === 'undefined' || !crossOriginIsolated) {
+    return { verdict: 'inconclusive', details: 'page is not cross-origin isolated; shared memory unavailable' };
+  }
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 1024, shared: true });
+  const words = new Int32Array(memory.buffer);
+  const module = await WebAssembly.compile(wasmBytes);
+  const worker = new Worker(URL.createObjectURL(new Blob([`(${workerMain})();`], { type: 'text/javascript' })));
+  const ask = (message) => new Promise((resolve, reject) => {
+    worker.onmessage = ({ data }) => resolve(data);
+    worker.onerror = (event) => reject(new Error(`worker error: ${event.message}`));
+    worker.postMessage(message);
+  });
+  await ask({ memory, module });
+
+  const wrong = {};
+  for (const name of ['fill', 'copy', 'size', 'fillOnly']) {
+    wrong[name] = 0;
+    for (let round = 0; round < ROUNDS; round++) {
+      // The worker clears WAITING and then ADDRESS before the measured call,
+      // so once ADDRESS reads 0, WAITING was set by the measured call.
+      Atomics.store(words, ADDRESS, 8192);
+      const answer = ask(name);
+      while (Atomics.load(words, ADDRESS) !== 0 || Atomics.load(words, WAITING) === 0);
+      const pages = memory.grow(1);
+      Atomics.store(words, ADDRESS, pages * 65536);
+      const { value, error } = await answer;
+      if (error !== undefined || (name === 'size' && value <= pages)) wrong[name]++;
+    }
+  }
+  const details = JSON.stringify({ wrongOf: ROUNDS, ...wrong });
+  if (wrong.fillOnly > 0) return { verdict: 'inconclusive', details: `the control failed: ${details}` };
+  return { verdict: wrong.fill + wrong.copy + wrong.size > 0 ? 'reproduced' : 'not-reproduced', details };
+}
+
+main().then(
+  (verdict) => { window.__reproVerdict = verdict; log(`${verdict.verdict}: ${verdict.details}`); },
+  (error) => { window.__reproVerdict = { verdict: 'inconclusive', details: `repro failed: ${error}` }; log(String(error)); },
+);
+</script>

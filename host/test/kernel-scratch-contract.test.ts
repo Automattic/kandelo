@@ -2436,6 +2436,11 @@ const auditAllowances: AuditAllowance[] = [
     why: "The standalone Bun reproduction runs the script of the page next to it, so that both are one reproduction. It contains no Kandelo code and has no kernel memory.",
   },
   {
+    key: "tests/runtime-workarounds/JSC-OMG-REUSES-MEMORY-SIZE-ACROSS-ATOMICS/repro/repro.mjs::<module>::dynamic-code-contract::(0, eval)(script)",
+    disposition: "non-kernel",
+    why: "The standalone Bun reproduction runs the script of the page next to it, so that both are one reproduction. It contains no Kandelo code and has no kernel memory.",
+  },
+  {
     key: "scripts/node-core-survey/supplemental/test-kandelo-dynamic-parser-formats.js::<module>::dynamic-code-contract::eval(source)",
     disposition: "non-kernel",
     why: "The survey compiles only the parser inputs declared in this fixture using direct eval. The fixture runs in a test Node process with no kernel memory authority.",

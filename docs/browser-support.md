@@ -5407,6 +5407,21 @@ start function runs once, in the instance that is kept. Programs need no
 rebuild. The Node host does the same under Bun, whose engine has the defect
 too.
 
+### WebKit code that keeps an old memory size across an atomic load
+
+This is a confirmed WebKit defect in Safari 27.3.1 and Bun 1.5.0, not fixed
+upstream, recorded in the runtime workaround registry as
+[`JSC-OMG-REUSES-MEMORY-SIZE-ACROSS-ATOMICS`](../tests/runtime-workarounds/JSC-OMG-REUSES-MEMORY-SIZE-ACROSS-ATOMICS/entry.md).
+A function that reads the memory size itself
+(`__builtin_wasm_memory_size`) and then spins on an atomic until another
+thread has mapped memory can trap when it fills or copies into that memory,
+or read the old size again. The program then dies with SIGSEGV. Loads and
+stores work, and an old size never lets an invalid access through. Programs
+that use `malloc` and `mmap` and never read the memory size are not affected,
+and no package built for Kandelo is known to be. There is no workaround in
+Kandelo. A program can read the size with `__builtin_wasm_memory_grow(0, 0)`
+or wait on a condition variable instead of spinning.
+
 ### WebKit grid item shrinking after an absolutely positioned child
 
 This is a confirmed WebKit defect, recorded in the runtime workaround
