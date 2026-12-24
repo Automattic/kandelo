@@ -864,7 +864,7 @@ export const SPAWN_MAX_ENVP_COUNT = 4096 as const;
 export const SPAWN_MAX_ACTION_COUNT = 1024 as const;
 export const SPAWN_WIRE_MAX_BYTES = 8417320 as const;
 
-export const HOST_ADAPTER_VERSION = 71 as const;
+export const HOST_ADAPTER_VERSION = 72 as const;
 export const WASM_INDIRECT_CALL_TRAPS = {"nullOrSignatureMismatch":2,"signatureMismatch":1} as const;
 /** Host-observed process failures: the cause the host reports to
  * kernel_mark_process_failed, and the signal the kernel decides it
@@ -996,6 +996,8 @@ export const HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS = [
   "kernel_resolve_data",
   "kernel_resolve_end",
   "kernel_resolve_restart",
+  "kernel_retirement_checks_module32_len",
+  "kernel_retirement_checks_module32_ptr",
   "kernel_rootfs_take_compaction_request",
   "kernel_set_current_tid",
   "kernel_set_cwd",
@@ -1397,6 +1399,25 @@ export const CH_DATA = 72 as const;
 export const CH_DATA_SIZE = 65536 as const;
 export const CH_HEADER_SIZE = 72 as const;
 export const CH_TOTAL_SIZE = 65608 as const;
+
+/** The retirement word and its rewriter (wasm_posix_shared::retirement). */
+export const RETIREMENT_WORD_OFFSET = 65608 as const;
+export const RETIREMENT_REASON_OFFSET = 65616 as const;
+export const CH_REGION_SIZE = 65620 as const;
+export const RETIREMENT_PROCESS_ENDED = 1 as const;
+export const RETIREMENT_IMAGE_REPLACED = 2 as const;
+export const RETIREMENT_CHECKS_VERSION = 1 as const;
+export const RETIREMENT_CHECKS_INITIAL_PAGES = 32 as const;
+export const RETIREMENT_CHECKS_MAX_PAGES = 1024 as const;
+export const RETIREMENT_CHECKS_BASE_CHANNEL_GLOBAL = 0 as const;
+export const RETIREMENT_CHECKS_BASE_ADDRESS = 1 as const;
+export const RETIREMENT_CHECKS_BASE_IMPORT = 2 as const;
+export const RETIREMENT_CHECKS_BASE_MEMORY64 = 256 as const;
+export const RETIREMENT_CHECKS_PLAN_REWRITE = 0 as const;
+export const RETIREMENT_CHECKS_PLAN_NO_CHANNEL_BASE = 1 as const;
+export const RETIREMENT_IMPORT_MODULE = "kandelo.retirement" as const;
+export const RETIREMENT_IMPORT_CHANNEL = "channel" as const;
+export const RETIREMENT_IMPORT_MEMORY = "memory" as const;
 
 export const PROCESS_MEMORY_WASM_PAGE_SIZE = 65536 as const;
 export const PROCESS_MEMORY_DEFAULT_MAX_PAGES = 16384 as const;

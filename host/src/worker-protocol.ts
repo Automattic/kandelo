@@ -84,6 +84,13 @@ export interface CentralizedWorkerInitMessage {
    */
   forkResumeStatus: SharedArrayBuffer;
   /**
+   * [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP]
+   * The retirement checks rewriter, on an engine that needs it
+   * (`CentralizedKernelWorker.retirementChecksModule`): the Worker adds
+   * checks to the modules it compiles itself (`retirement-checks.ts`).
+   */
+  retirementChecks?: WebAssembly.Module;
+  /**
    * Resume modules other Workers running this program compiled, by stack
    * shape, from the kernel worker's cache (`CentralizedKernelWorker
    * #forkResumeModules`). A fork child resuming its parent's stack finds the
@@ -225,6 +232,9 @@ export interface CentralizedThreadInitMessage {
    * unused.
    */
   forkResumeStatus: SharedArrayBuffer;
+  /** [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] As in
+   * {@link CentralizedWorkerInitMessage}. */
+  retirementChecks?: WebAssembly.Module;
   /** Per-thread startup arbitration when its process exits during loading. */
   startupPermit?: Int32Array;
   programBytes: SharedArrayBuffer;

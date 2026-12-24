@@ -291,21 +291,18 @@ collectable from `terminate()` on; `MessagePort` has no close event).
 ## Known gaps that remain
 
 **A Worker that never returns to JavaScript never drains, so it is never
-ended** (https://github.com/Automattic/kandelo/issues/2127). The drain runs
-when the Worker leaves Wasm: at a syscall on a retired channel, a trap, or
-the end of its program. A Worker spinning in
-guest code that makes no further syscall, or waiting with a raw
-`memory.atomic.wait` outside a syscall, never gets there. Kandelo then
-keeps it running rather than terminate it, because terminating it could
-destroy its instances while the memory grows. It keeps its CPU time and
-memory until its machine is destroyed. Calling `terminate()` would not
-stop it anyway: WebKit does not interrupt a Wasm loop on `terminate()`
-(see Evidence), so this is the same cost Kandelo already pays on WebKit
-for a killed compute-bound process, now explicit. The process itself is
-dead in the kernel (its exit status, `waitpid` and resources are
-handled); only the Worker remains. A Worker whose instances stay
-reachable by mistake shows the same symptom, with a console warning from
-the drain.
+ended.** Closed for ordinary programs
+(https://github.com/Automattic/kandelo/issues/2127). The drain runs when
+the Worker leaves Wasm. A thread that computes, or sleeps in its own
+`memory.atomic.wait`, makes no system call at which to leave, and
+`terminate()` would not stop it
+([`JSC-TERMINATE-WASM-LOOP`](../JSC-TERMINATE-WASM-LOOP/entry.md)). On
+JavaScriptCore the host now adds checks to the programs it loads, so such
+a thread leaves Wasm once it is retired and then drains as above. The
+drain is unchanged. What remains:
+- a program the host could not add checks to, which the console reports;
+- a Worker whose instances stay reachable by mistake, which the drain
+  reports.
 
 **Bun before 1.5.0 is affected and has no workaround.** The page's script in
 terminate mode ends Bun 1.4.4 with a segmentation fault at `0x10` within

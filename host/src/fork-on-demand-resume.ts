@@ -16,6 +16,7 @@
  * only when its own cache of compiled modules misses. This file only moves
  * frames and bytes, compiles and instantiates.
  */
+import { retirementImports } from "./retirement-checks";
 import {
   WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX,
   WPK_FORK_RESUME_FUNCTIONS_EXPORT,
@@ -460,8 +461,12 @@ export function prepareOnDemandResume(options: OnDemandResumeOptions): () => unk
   const module = options.code.module(frames, label);
   const programs = forkResumeStackPrograms(frames);
   const known = new Set(programs.map((_, index) => programModuleName(index)));
+  // [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] Checked code
+  // also imports its channel.
+  const retirement = retirementImports();
   for (const entry of wasmModuleImports(module)) {
-    if (entry.module !== WPK_FORK_RESUME_GENERATED_RESUME_MODULE && !known.has(entry.module)) {
+    if (entry.module !== WPK_FORK_RESUME_GENERATED_RESUME_MODULE && !known.has(entry.module)
+      && !Object.hasOwn(retirement, entry.module)) {
       throw new Error(`${label}: generated resume code imports ${entry.module}.${entry.name}`);
     }
   }
@@ -477,7 +482,10 @@ export function prepareOnDemandResume(options: OnDemandResumeOptions): () => unk
     return Number(value);
   };
   const resume: Record<string, WebAssembly.ImportValue> = {};
-  const imports: WebAssembly.Imports = { [WPK_FORK_RESUME_GENERATED_RESUME_MODULE]: resume };
+  const imports: WebAssembly.Imports = {
+    ...retirement,
+    [WPK_FORK_RESUME_GENERATED_RESUME_MODULE]: resume,
+  };
   programs.forEach((program, index) => {
     const name = programModuleName(index);
     imports[name] = programImports(program, module, name, label);
@@ -554,13 +562,18 @@ export function resolveContinuationSites(options: ContinuationSitesOptions): num
   }));
   const module = code.continuationSites(program, sites, label);
   const name = programModuleName(0);
+  // [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] Checked code
+  // also imports its channel.
+  const retirement = retirementImports();
   for (const entry of wasmModuleImports(module)) {
-    if (entry.module !== WPK_FORK_RESUME_GENERATED_RESUME_MODULE && entry.module !== name) {
+    if (entry.module !== WPK_FORK_RESUME_GENERATED_RESUME_MODULE && entry.module !== name
+      && !Object.hasOwn(retirement, entry.module)) {
       throw new Error(`${label}: generated resume code imports ${entry.module}.${entry.name}`);
     }
   }
   const base = table.grow(sites.length);
   const imports: WebAssembly.Imports = {
+    ...retirement,
     [name]: programImports(program, module, name, label),
     [WPK_FORK_RESUME_GENERATED_RESUME_MODULE]: {
       [WPK_FORK_RESUME_GENERATED_BASE_IMPORT]: new WebAssembly.Global({ value: "i32" }, base),

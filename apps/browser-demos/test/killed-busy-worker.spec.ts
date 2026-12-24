@@ -1,0 +1,108 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { expect, test } from "../playwright-test";
+import { resolveBinary } from "../../../host/src/binary-resolver";
+import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
+import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
+
+// Issue #2127: a killed thread that makes no further system call must still
+// give its Worker back. WebKit's `terminate()` does not stop a Wasm loop, and
+// Kandelo ends a WebKit Worker only after its instances are drained
+// (docs/in-thread-kernel.md, "Ending Workers on JavaScriptCore"), so the
+// thread itself has to leave Wasm.
+//
+// Every process and pthread Worker holds a `kandelo-worker-life:` Web Lock
+// until its program has returned to JavaScript (host/src/worker-life-lock.ts),
+// or its Worker has ended. Once every process is gone, one still held names a
+// Worker that is still running guest code.
+const source = new URL("../../../host/test/fixtures/killed-busy-worker.c", import.meta.url);
+
+type Fixture = ReturnType<typeof compileSdkFixture>;
+let built: { threads: Fixture; forks: Fixture; loads: Fixture; library: Fixture } | undefined;
+const cleanups: (() => void)[] = [];
+test.use({ serviceWorkers: "block" });
+test.beforeAll(() => {
+  test.setTimeout(600_000);
+  const build = (...args: Parameters<typeof compileSdkFixture> extends [URL, ...infer Rest] ? Rest : never) => {
+    const fixture = compileSdkFixture(source, ...args);
+    cleanups.push(fixture.cleanup);
+    return fixture;
+  };
+  built = {
+    threads: build(["-pthread"]),
+    forks: build(["-DFORKS"], { forkInstrument: true }),
+    loads: build(["-DLOADS", "-ldl", "-Wl,--no-kandelo-fork-for-plugins"], {
+      forkInstrument: true,
+    }),
+    library: build(["-DLIBRARY", "-shared", "-fPIC"]),
+  };
+});
+test.afterAll(() => { for (const cleanup of cleanups) cleanup(); });
+
+/** Each mode and how many Workers it has at once, the parent's included. */
+const modes = {
+  loop: 2, recursion: 2, "thread-loop": 3, wait: 2, fork: 3, "side-module": 2,
+  exec: 3, "thread-exec": 3, "thread-exit": 3,
+} as const;
+
+for (const mode of Object.keys(modes) as (keyof typeof modes)[]) {
+  test(`a retired busy thread gives its Worker back: ${mode}`, async ({ page, baseURL }) => {
+    test.setTimeout(120_000);
+    const kernelBytes = readFileSync(resolveBinary("kernel.wasm"));
+    const image = KandeloImageFs.create();
+    image.mkdir("/bin", 0o755);
+    image.mkdir("/tmp", 0o1777);
+    const { threads, forks, loads, library } = built!;
+    const program = mode === "fork" ? forks : mode === "side-module" ? loads : threads;
+    image.writeFile("/bin/probe", readFileSync(program.programPath), 0o755);
+    image.mkdir("/lib", 0o755);
+    image.writeFile("/lib/libcompute.so", readFileSync(library.programPath), 0o755);
+    const imageBytes = await image.saveImage();
+    await page.route("**/__kill_kernel", route => route.fulfill({ body: Buffer.from(kernelBytes) }));
+    await page.route("**/__kill_image", route => route.fulfill({ body: Buffer.from(imageBytes) }));
+    const warnings: string[] = [];
+    page.on("console", message => { if (message.type() === "warning") warnings.push(message.text()); });
+    await page.goto(new URL("/trap-signal-test.html", baseURL).href);
+    const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+    const result = await page.evaluate(async ({ url, mode }) => {
+      const { BrowserKernel } = await import(/* @vite-ignore */ url);
+      const state = { stdout: "", stderr: "" };
+      const kernel = new BrowserKernel({ kernelOwnedFs: true,
+        onStdout: (data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
+        onStderr: (data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
+      });
+      const running = async (): Promise<number> => ((await navigator.locks.query()).held ?? [])
+        .filter(lock => lock.name?.startsWith("kandelo-worker-life:")).length;
+      try {
+        await kernel.initFromImage({
+          kernelWasm: await (await fetch("/__kill_kernel")).arrayBuffer(),
+          vfsImage: new Uint8Array(await (await fetch("/__kill_image")).arrayBuffer()),
+        });
+        const parent = await kernel.spawnFromVfs("/bin/probe", ["probe", mode]);
+        let most = 0;
+        let exited = false;
+        const exit = parent.exit.then((status: number) => { exited = true; return status; });
+        while (!exited) {
+          most = Math.max(most, await running());
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        const status = await exit;
+        // Bounds the failure only: a Worker that leaves Wasm does so within
+        // milliseconds, and one that does not never will.
+        const deadline = performance.now() + 10_000;
+        let left = await running();
+        while (left > 0 && performance.now() < deadline) {
+          await new Promise(resolve => setTimeout(resolve, 20));
+          left = await running();
+        }
+        return { ...state, status, most, left };
+      } finally {
+        await kernel.destroy();
+      }
+    }, { url: new URL(`/@fs${module}`, baseURL).href, mode });
+    expect(result, warnings.join("\n")).toMatchObject({ status: 0, stdout: "gone\n", stderr: "" });
+    expect(result.most).toBeGreaterThanOrEqual(modes[mode]);
+    expect(result.left, "Workers still running guest code after every process ended").toBe(0);
+    expect(warnings.filter(text => text.includes("still reachable"))).toEqual([]);
+  });
+}

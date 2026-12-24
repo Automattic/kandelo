@@ -1597,13 +1597,25 @@ const auditAllowances: AuditAllowance[] = [
     key: "host/src/fork-on-demand-resume.ts::resolveContinuationSites::wasm-instance-authority::new WebAssembly.Instance(module, imports)",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
-    why: "Generated resume code for the main program's own saved call sites. It imports only entities that program exports (its memory, globals, tables, tags and function catalog) and the first new slot of the program's site table. Imports from any other module are refused before instantiation, so it receives exactly the program's own memory, never kernel memory.",
+    why: "Generated resume code for the main program's own saved call sites. It imports only entities that program exports (its memory, globals, tables, tags and function catalog) and the first new slot of the program's site table. On JavaScriptCore it also imports this thread's channel address and the process memory for its retirement checks. Imports from any other module are refused before instantiation, so it receives exactly the program's own memory, never kernel memory.",
+  },
+  {
+    key: "host/src/retirement-checks.ts::RetirementChecksRewriter.#start::wasm-memory-authority::new WebAssembly.Memory({ initial: RETIREMENT_CHECKS_INITIAL_PAGES, maximum: maximumPages, })",
+    disposition: "non-kernel",
+    authorityOwner: "process-memory",
+    why: "The retirement checks rewriter's own memory: unshared, private to the one rewriter object that creates it and bounded by RETIREMENT_CHECKS_MAX_PAGES and the size of the program being rewritten. Only the rewriter instance below imports it; requested ranges of program bytes are copied in and the rewritten module's bytes out. No kernel or program memory is involved.",
+  },
+  {
+    key: "host/src/retirement-checks.ts::RetirementChecksRewriter.#start::wasm-instance-authority::new WebAssembly.Instance(this.#module, { env: { memory, rc_read: (offset: number, length: number, destination: number): number => { offset >>>= 0; length >>>= 0; if (offset + length > this.#input.byteLength) return 1; new Uint8Array(memory.buffer, destination >>> 0, length) .set(this.#input.subarray(offset, offset + length)); return 0; }, rc_write: (source: number, length: number): number => { length >>>= 0; if (this.#written + length > this.#output.byteLength) return 1; this.#output.set(new Uint8Array(memory.buffer, source >>> 0, length), this.#written); this.#written += length; return 0; }, }, })",
+    disposition: "non-kernel",
+    authorityOwner: "process-memory",
+    why: "The retirement checks rewriter (crates/retirement-checks, embedded in the kernel) imports only its private memory above and two functions over the program's immutable module bytes and the rewritten copy; the kernel build check forbids any other import. It never sees kernel or program memory.",
   },
   {
     key: "host/src/fork-on-demand-resume.ts::prepareOnDemandResume::wasm-instance-authority::new WebAssembly.Instance(module, imports)",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
-    why: "Generated resume code is a continuation of the programs' own functions: from each program on the stack (the main program and any loaded on-demand side module) under program.<k>, it imports only entities that program exports (its memory, globals, tables, tags and function catalog), plus this Worker's cursors, depth and leaf under resume. Imports from any other module are refused before instantiation, so it receives exactly the programs' own memory, never kernel memory.",
+    why: "Generated resume code is a continuation of the programs' own functions: from each program on the stack (the main program and any loaded on-demand side module) under program.<k>, it imports only entities that program exports (its memory, globals, tables, tags and function catalog), plus this Worker's cursors, depth and leaf under resume, and on JavaScriptCore this thread's channel address and the process memory for its retirement checks. Imports from any other module are refused before instantiation, so it receives exactly the programs' own memory, never kernel memory.",
   },
   {
     key: "host/src/direct/direct-kernel-instance.ts::instantiateGuestBridge::kernel-memory-escape::new WebAssembly.Instance(bridge32(), { k: { memory }, p: { memory: guest }, b: { pid: immutable(\"i32\", pid) }, })",

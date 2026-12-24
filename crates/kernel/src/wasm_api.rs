@@ -1973,6 +1973,26 @@ pub extern "C" fn kernel_fork_resume_module32_len() -> u32 {
     FORK_RESUME_MODULE32.len() as u32
 }
 
+/// The wasm32 retirement checks rewriter (`crates/retirement-checks`), built
+/// and checked by this crate's build script. A JavaScript host on
+/// JavaScriptCore runs the programs it loads through it
+/// (`wasm_posix_shared::retirement`).
+///
+/// [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP]
+static RETIREMENT_CHECKS_MODULE32: &[u8] = include_bytes!(env!("KANDELO_RETIREMENT_CHECKS32_WASM"));
+
+/// Offset in kernel Wasm memory of the embedded retirement checks rewriter.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_retirement_checks_module32_ptr() -> usize {
+    RETIREMENT_CHECKS_MODULE32.as_ptr() as usize
+}
+
+/// Size in bytes of the embedded retirement checks rewriter.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_retirement_checks_module32_len() -> u32 {
+    RETIREMENT_CHECKS_MODULE32.len() as u32
+}
+
 /// Allocate a scratch buffer from the kernel's own heap allocator.
 /// Returns the offset in kernel Wasm memory. The caller must ensure
 /// the buffer is not freed (it lives for the lifetime of the kernel).

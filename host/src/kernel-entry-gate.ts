@@ -1366,7 +1366,10 @@ export type KernelHostAdapterManifestScalarExport =
   | "kernel_syscall_submit_module64_ptr"
   | "kernel_syscall_submit_module64_len"
   | "kernel_fork_resume_module32_ptr"
-  | "kernel_fork_resume_module32_len";
+  | "kernel_fork_resume_module32_len"
+  // [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] And below.
+  | "kernel_retirement_checks_module32_ptr"
+  | "kernel_retirement_checks_module32_len";
 
 /**
  * Read one exact host-adapter manifest scalar without returning a callable or
@@ -1393,6 +1396,8 @@ export function readValidatedKernelHostAdapterManifestScalar(
     && exportName !== "kernel_syscall_submit_module64_len"
     && exportName !== "kernel_fork_resume_module32_ptr"
     && exportName !== "kernel_fork_resume_module32_len"
+    && exportName !== "kernel_retirement_checks_module32_ptr"
+    && exportName !== "kernel_retirement_checks_module32_len"
   ) {
     throw new IntrinsicError(
       "kernel export is not a host-adapter manifest scalar",

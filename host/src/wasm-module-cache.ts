@@ -39,7 +39,7 @@
  */
 
 import { registerWasmModuleReflection } from "./wasm-module-reflection";
-import { privateProgramBytes, type ProgramBytes } from "./program-bytes";
+import { isSharedProgramBytes, privateProgramBytes, type ProgramBytes } from "./program-bytes";
 
 /** Which instantiation shape of a program's bytes a module was compiled for. */
 export type WasmModuleVariant = "program" | "thread";
@@ -118,6 +118,14 @@ export interface WasmModuleCacheStats {
 
 export interface WasmModuleCacheOptions {
   readonly compile?: (bytes: ArrayBuffer) => Promise<WebAssembly.Module>;
+  /**
+   * [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP]
+   * What to compile in place of an image, or undefined to compile the image
+   * itself (`RetirementChecksService.rewrite`). Every other use of the
+   * program's bytes, module reflection and fork resume included, keeps the
+   * original.
+   */
+  readonly rewrite?: (image: ProgramBytes) => Promise<ArrayBuffer | undefined>;
   readonly retention?: WasmModuleRetentionPolicy;
   readonly now?: () => number;
 }
@@ -194,6 +202,7 @@ function remember(
 
 export class WasmModuleCache {
   readonly #compile: (bytes: ArrayBuffer) => Promise<WebAssembly.Module>;
+  readonly #rewrite: WasmModuleCacheOptions["rewrite"];
   readonly #retention: WasmModuleRetentionPolicy;
   readonly #now: () => number;
   readonly #entries = new Map<string, WeakEntry>();
@@ -250,6 +259,7 @@ export class WasmModuleCache {
 
   constructor(options: WasmModuleCacheOptions = {}) {
     this.#compile = options.compile ?? ((bytes) => WebAssembly.compile(bytes));
+    this.#rewrite = options.rewrite;
     this.#retention = options.retention ?? DEFAULT_WASM_MODULE_RETENTION;
     this.#now = options.now ?? (() => performance.now());
   }
@@ -265,7 +275,11 @@ export class WasmModuleCache {
     return this.#getOrCompile(
       "program",
       identity,
-      () => this.#compileBytes(privateProgramBytes(bytes)),
+      // The rewriter's Worker reads the image, and the launch shares it with
+      // its own Workers next: make the one shared copy now.
+      () => this.#compileBytes(
+        this.#rewrite && !isSharedProgramBytes(bytes) ? this.sharedProgramImage(bytes) : bytes,
+      ),
     );
   }
 
@@ -306,7 +320,7 @@ export class WasmModuleCache {
       return this.#getOrCompile(
         "program",
         identity,
-        () => this.#compileBytes(source),
+        () => this.#compileBytes(programBytes),
       );
     });
   }
@@ -452,12 +466,14 @@ export class WasmModuleCache {
     return compilation;
   }
 
-  async #compileBytes(bytes: ArrayBuffer): Promise<WebAssembly.Module> {
+  async #compileBytes(bytes: ProgramBytes): Promise<WebAssembly.Module> {
     const start = this.#now();
     this.#stats.compiles += 1;
     this.#stats.compiledBytes += bytes.byteLength;
     try {
-      const module = await this.#compile(bytes);
+      const module = await this.#compile(
+        await this.#rewrite?.(bytes) ?? privateProgramBytes(bytes),
+      );
       // WHY: [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] Safari's
       // JavaScriptCore compiles fork artifacts, which import an anyref
       // table, but throws from WebAssembly.Module.imports() on them.

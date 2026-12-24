@@ -20,18 +20,22 @@ import {
   type ForkResumeServiceWorker,
 } from "../src/fork-resume-service";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
-import { kernelForkResumeModule } from "./support/syscall-submit-module";
+import { kernelForkResumeModule, kernelRetirementChecksModule } from "./support/syscall-submit-module";
+import { RETIREMENT_IMPORT_MODULE } from "../src/generated/abi";
+import { useRetirementChecks } from "../src/retirement-checks";
 
 const ON_DEMAND = ["--resume", "on-demand", "--post-optimize", "none"];
 const BUILD_TIMEOUT_MS = 120_000;
 const EMPTY_MODULE = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
 
 let generator: WebAssembly.Module;
+let retirementChecks: WebAssembly.Module;
 let program: ForkResumeClientProgram;
 let cleanup: (() => void) | undefined;
 
 beforeAll(async () => {
   generator = await kernelForkResumeModule();
+  retirementChecks = await kernelRetirementChecksModule();
   const fixture = compileSdkFixture(
     new URL("../../programs/p_01_fork_main_thread.c", import.meta.url),
     [],
@@ -106,6 +110,31 @@ describe("fork resume generator Worker", () => {
       ahead.prepare(STACK(), "test");
       expect(WebAssembly.validate(ahead.generate(STACK(), "test"))).toBe(true);
     } finally {
+      service.terminate();
+    }
+  });
+
+  // [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP]
+  it("adds retirement checks only for a Worker that supplies their imports", () => {
+    // On JavaScriptCore the generator has the rewriter, and serves programs in
+    // memory groups too, whose Workers use no checks and supply no import.
+    const service = new ForkResumeServiceHost(
+      createNodeForkResumeServiceWorker, () => generator, () => retirementChecks,
+    );
+    const imported = (bytes: Uint8Array<ArrayBuffer>) =>
+      WebAssembly.Module.imports(new WebAssembly.Module(bytes)).map((entry) => entry.module);
+    const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
+    try {
+      const plain = client(service);
+      const unchecked = plain.generate(STACK(), "test");
+      expect(imported(unchecked)).not.toContain(RETIREMENT_IMPORT_MODULE);
+      useRetirementChecks(retirementChecks, 0, 4, memory);
+      const checked = client(service).generate(STACK(), "test");
+      expect(imported(checked)).toContain(RETIREMENT_IMPORT_MODULE);
+      useRetirementChecks(undefined, 0, 4, memory);
+      expect(plain.generate(STACK(), "test")).toEqual(unchecked);
+    } finally {
+      useRetirementChecks(undefined, 0, 4, memory);
       service.terminate();
     }
   });

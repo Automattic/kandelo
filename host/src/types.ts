@@ -13,6 +13,15 @@ export interface KernelConfig {
    * Absent, every on-demand fork resume that needs the generator fails.
    */
   forkResumeServiceWorker?: () => import("./fork-resume-service").ForkResumeServiceWorker;
+  /**
+   * [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP]
+   * Starts the kernel's retirement checks rewriter Worker
+   * (`retirement-checks-service.ts`). Set only on an engine whose
+   * `Worker.terminate()` does not stop a Wasm loop, which is
+   * JavaScriptCore; absent, programs run as they were built. No Node.js
+   * host sets it: V8 stops the loop.
+   */
+  retirementChecksWorker?: () => import("./retirement-checks-service").RetirementChecksWorker;
   maxWorkers: number;
   dataBufferSize: number;
   useSharedMemory: boolean;

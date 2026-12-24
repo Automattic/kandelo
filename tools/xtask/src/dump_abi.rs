@@ -3881,6 +3881,37 @@ fn render_ts_module() -> String {
         "export const CH_TOTAL_SIZE = {} as const;\n\n",
         channel::MIN_CHANNEL_SIZE
     ));
+    {
+        // [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP]
+        use shared::retirement::{self as r, module as m};
+        out.push_str("/** The retirement word and its rewriter (wasm_posix_shared::retirement). */\n");
+        for (name, value) in [
+            ("RETIREMENT_WORD_OFFSET", r::WORD_OFFSET as i64),
+            ("RETIREMENT_REASON_OFFSET", r::REASON_OFFSET as i64),
+            ("CH_REGION_SIZE", r::CHANNEL_REGION_SIZE as i64),
+            ("RETIREMENT_PROCESS_ENDED", r::PROCESS_ENDED.into()),
+            ("RETIREMENT_IMAGE_REPLACED", r::IMAGE_REPLACED.into()),
+            ("RETIREMENT_CHECKS_VERSION", m::VERSION.into()),
+            ("RETIREMENT_CHECKS_INITIAL_PAGES", m::INITIAL_PAGES as i64),
+            ("RETIREMENT_CHECKS_MAX_PAGES", m::MAX_PAGES as i64),
+            ("RETIREMENT_CHECKS_BASE_CHANNEL_GLOBAL", m::BASE_CHANNEL_GLOBAL.into()),
+            ("RETIREMENT_CHECKS_BASE_ADDRESS", m::BASE_ADDRESS.into()),
+            ("RETIREMENT_CHECKS_BASE_IMPORT", m::BASE_IMPORT.into()),
+            ("RETIREMENT_CHECKS_BASE_MEMORY64", m::BASE_MEMORY64.into()),
+            ("RETIREMENT_CHECKS_PLAN_REWRITE", m::PLAN_REWRITE.into()),
+            ("RETIREMENT_CHECKS_PLAN_NO_CHANNEL_BASE", m::PLAN_NO_CHANNEL_BASE.into()),
+        ] {
+            out.push_str(&format!("export const {name} = {value} as const;\n"));
+        }
+        for (name, value) in [
+            ("RETIREMENT_IMPORT_MODULE", r::IMPORT_MODULE),
+            ("RETIREMENT_IMPORT_CHANNEL", r::IMPORT_CHANNEL),
+            ("RETIREMENT_IMPORT_MEMORY", r::IMPORT_MEMORY),
+        ] {
+            out.push_str(&format!("export const {name} = \"{value}\" as const;\n"));
+        }
+        out.push('\n');
+    }
 
     out.push_str(&format!(
         "export const PROCESS_MEMORY_WASM_PAGE_SIZE = {} as const;\n",
@@ -8418,6 +8449,18 @@ fn host_adapter() -> Value {
     m.insert(
         "kernel_export_lifecycles".into(),
         host_adapter_kernel_export_lifecycles(),
+    );
+    // [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] The word the host
+    // writes and the kernel's embedded rewriter reads.
+    m.insert(
+        "retirement_word".into(),
+        json!({
+            "offset": shared::retirement::WORD_OFFSET,
+            "reason_offset": shared::retirement::REASON_OFFSET,
+            "process_ended": shared::retirement::PROCESS_ENDED,
+            "image_replaced": shared::retirement::IMAGE_REPLACED,
+            "rewriter_version": shared::retirement::module::VERSION,
+        }),
     );
     Value::Object(m.into_iter().collect())
 }

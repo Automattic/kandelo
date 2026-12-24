@@ -917,6 +917,8 @@ function actualCloneRetirementControl(
     getKernelAbiContractDigest: () => null,
     syscallSubmitModules: () => syscallSubmit,
     forkResumeStatus: () => forkResumeStatus,
+    // Only a JavaScriptCore host has a rewriter.
+    retirementChecksModule: () => undefined,
     // Direct syscalls are off in these launches, as on the default backend.
     directAttachment: () => undefined,
     // With direct syscalls off no thread holds an in-thread kernel instance.
@@ -942,7 +944,7 @@ function actualCloneRetirementControl(
     failDeferredCloneLaunch: () => true,
   } satisfies Pick<CentralizedKernelWorker,
     "wasmModules" | "isExecHandoffActive" | "isProcessExecutionActive" | "attachThreadChannel" |
-    "getKernelAbiVersion" | "getKernelAbiContractDigest" | "getWorkerRealtimeClock" | "syscallSubmitModules" | "forkResumeStatus" |
+    "getKernelAbiVersion" | "getKernelAbiContractDigest" | "getWorkerRealtimeClock" | "syscallSubmitModules" | "forkResumeStatus" | "retirementChecksModule" |
     "directAttachment" | "releaseDirectThread" |
     "startProcessWorkerWhenRunnable" | "settleRetiredChannelListeners" | "finalizeThreadExit" |
     "failDeferredCloneLaunch"

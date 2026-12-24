@@ -189,12 +189,19 @@ const KERNEL_EMBEDDED_MODULES = {
     length: "kernel_fork_resume_module32_len",
     label: "fork resume module",
   },
+  /** [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP]
+   * crates/retirement-checks: adds checks to programs on JavaScriptCore. */
+  retirementChecks: {
+    pointer: "kernel_retirement_checks_module32_ptr",
+    length: "kernel_retirement_checks_module32_len",
+    label: "retirement checks module",
+  },
 } as const;
 
 /**
  * Copy a Wasm module the kernel embeds out of kernel memory: a syscall
- * submit module, for memory32 or memory64 programs, or the fork resume
- * generator.
+ * submit module, for memory32 or memory64 programs, the fork resume
+ * generator or the retirement checks rewriter.
  *
  * WHY here: this is the same read as the manifest above (two scalar exports
  * naming a range of kernel data), so it shares the ownership check, the

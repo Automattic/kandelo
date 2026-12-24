@@ -790,12 +790,39 @@ progress.
 
 If the Worker's activation has returned (its life lock was released), its
 fence follows at once and the supervisor answers the kernel after it, so
-the kernel sees an exact retirement. Otherwise the Worker may be running
-guest code that never returns (a killed compute loop): the supervisor
-answers at once, the kernel retires the process as forced, and the Worker
-keeps running until it reaches the kernel again, finds its channel retired
-and fences, or until the machine ends. WebKit's `terminate()` would not
-stop that loop either.
+the kernel sees an exact retirement. Otherwise the Worker is still running
+guest code: the supervisor answers at once, the kernel retires the process
+as forced, and the Worker fences and drains when its thread leaves Wasm.
+
+A thread leaves Wasm at its next system call, which finds its channel
+retired. One that computes, or sleeps in its own `memory.atomic.wait`, may
+make none. `terminate()` may not be called before the drain, and WebKit's does
+not stop a Wasm loop
+([`JSC-TERMINATE-WASM-LOOP`](../tests/runtime-workarounds/JSC-TERMINATE-WASM-LOOP/entry.md)).
+So the kernel worker also clears the thread's **retirement word**, which
+follows its channel (`wasm_posix_shared::retirement`), after storing beside it
+whether the process ended or exec replaced the image. On JavaScriptCore the
+host adds **retirement checks** to the programs it loads
+(`crates/retirement-checks`). They read the word at every loop header, before
+calls outside loops that branching recursion or tail calls could repeat, and
+before each 100 ms slice of a program's own atomic wait, and trap when it is
+clear. The Worker then fences and drains as above.
+
+- Every new channel's word holds the channel's own address (`prepareChannel`,
+  `host/src/process-memory-views.ts`), and each check in a loop loads from the
+  address the one before it loaded. JavaScriptCore then cannot move the
+  load out of the loop, and no costlier atomic load is needed. A program whose
+  channel was not prepared traps at its first check.
+- The kernel worker clears the word only for a thread that is not waiting for
+  a system call. One that is waiting is answered, as before.
+- Main programs are rewritten once per compilation, in a Worker of the kernel
+  (`host/src/retirement-checks-service.ts`), so other processes' system calls
+  do not wait. The process Worker rewrites its side modules, and the fork
+  resume generator's Worker rewrites the code it generates.
+- Everything else that uses a program's bytes, fork resume included, keeps
+  the original. Function indices do not change.
+- Programs in memory groups have safe points of their own and get no checks.
+- Other engines run programs as built. They stop a terminated Worker's loop.
 
 Machine destroy asks the supervisor to end its spares (`dispose`) and waits
 for its `disposed` answer, so no spare outlives the machine. On
@@ -943,12 +970,15 @@ the features. The `vitest` suite runs the glue test on the shipped kernel.
   sockets, devices, host files), apart from advisory locks on host files and
   directories (above), and Unix datagram sockets, `connect`, `accept` and the
   other socket calls that transfer no data.
-- On JavaScriptCore builds without WebKit's fix for
-  [`JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN`](../tests/runtime-workarounds/JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN/entry.md)
-  (every released Safari, as far as public sources show), a Worker that never
-  returns to JavaScript (spinning in guest code, or in a raw atomic wait
-  outside a syscall) is never drained and so keeps running until its machine
-  is destroyed; see the entry's "Known gaps that remain" section and
-  [#2127](https://github.com/Automattic/kandelo/issues/2127).
-  Bun has the same defect and the Node host has no drain, so Bun itself can
-  crash when a thread ends while memory grows.
+- Bun has the JavaScriptCore defect of
+  [`JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN`](../tests/runtime-workarounds/JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN/entry.md),
+  and the Node host has no drain, so Bun itself can crash when a thread ends
+  while memory grows; see the entry's "Known gaps that remain" section.
+- On JavaScriptCore, retirement checks slow programs down for as long as they
+  compute: by 2 to 3% on average over eight programs, up to 10% for perl, and
+  28% for a tiny recursive function. They also add up to about
+  0.2 seconds, by the program's size, to each launch that compiles it
+  ([measurements](../tests/runtime-workarounds/JSC-TERMINATE-WASM-LOOP/entry.md#workaround-and-its-cost)).
+  A program the host cannot add them to
+  still runs, with a console warning; if it is killed while it computes, its
+  Worker runs until the machine is destroyed.

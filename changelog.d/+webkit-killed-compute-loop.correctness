@@ -1,0 +1,7 @@
+**Killing a busy program in Safari frees its CPU.** Stopping a program that was
+computing, or that ended while one of its threads was, left a Worker running
+at full speed until you closed the machine. It now stops at once and gives
+back its CPU and memory. Programs need no rebuild. This costs
+speed in Safari only: programs run 2 to 3% slower on average, Perl up to 10%, and
+tiny functions called constantly up to about 28%. Large programs take
+up to about 0.2 seconds longer to start when they are not already loaded.
