@@ -425,13 +425,22 @@ main: error while loading shared libraries: symbol not found: greet
   functions the libraries need and fails if one does not exist. A library
   updated later to need another libc function stops the program at start until
   the program is linked again.
-- A library always uses its own definitions. A program or a preloaded library
+- A library always calls its own functions. A program or a preloaded library
   cannot replace a function that the library calls internally.
 - A program cannot name a library's thread-local variable. The library must
   offer a function for it. `errno` works.
 - Libraries cannot depend on each other in a cycle.
 - `-Wl,--version-script` hides no symbols.
 - Programs in a memory group cannot be linked against libraries yet.
+
+**C++ libraries** take the C++ runtime from the program, so exceptions,
+`dynamic_cast` and `typeid` work across the boundary, and a type or an inline
+variable that several modules define is one object. Link C++ programs with
+`wasm32posix-c++` as usual. A C program that uses a C++ library adds
+`-lc++ -lc++abi`. Two limits remain. The SDK inside Kandelo cannot build C++
+libraries for this yet, because it does not carry `libunwind-module.a`. And a
+C++ library that is opened with `dlopen` and shares template types with its
+own dependency has its own copy of them.
 
 #### Plugin modules and the programs that load them
 

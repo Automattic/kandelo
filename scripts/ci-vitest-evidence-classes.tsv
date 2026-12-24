@@ -586,6 +586,7 @@ host/test/select-signal-guest.test.ts	prepared-product
 host/test/select-signal-outcome.test.ts	source-only
 host/test/sendmsg-iovec-gather.test.ts	prepared-product
 host/test/setpgid-group.test.ts	prepared-product
+host/test/shared-cxx.test.ts	prepared-product
 host/test/shared-desktop-image.test.ts	prepared-product
 host/test/shared-libraries.test.ts	prepared-product
 host/test/shared-memory-coherence.test.ts	source-only

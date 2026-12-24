@@ -494,8 +494,18 @@ fi
 cp "$LIBCXX_PIC_A" "$INSTALL_DIR/lib/libc++-pic.a"
 cp "$LIBCXXABI_PIC_A" "$INSTALL_DIR/lib/libc++abi-pic.a"
 
+# The one part of the runtime every C++ library needs its own copy of, when it
+# takes the rest from the program (-fkandelo-shared-libraries): compiled
+# landing pads address the unwinder's per-thread context as a thread-local of
+# their own module.
+echo "==> Extracting the per-module unwinder object..."
+UNWIND_MODULE_DIR="$WORK_DIR/unwind-module"
+mkdir "$UNWIND_MODULE_DIR"
+(cd "$UNWIND_MODULE_DIR" && "$LLVM_AR" x "$LIBCXXABI_PIC_A" Unwind-wasm.c.o)
+"$LLVM_AR" rcs "$INSTALL_DIR/lib/libunwind-module.a" "$UNWIND_MODULE_DIR/Unwind-wasm.c.o"
+
 echo "==> Verifying every libc++ archive member targets ${ARCH}..."
-for archive in libc++.a libc++abi.a libc++-pic.a libc++abi-pic.a; do
+for archive in libc++.a libc++abi.a libc++-pic.a libc++abi-pic.a libunwind-module.a; do
     check_libcxx_archive "$INSTALL_DIR/lib/$archive" "$ARCH" "$WORK_DIR/$archive.headers.log"
 done
 echo "==> Verifying libc++abi defines __cxa_thread_atexit..."

@@ -49,7 +49,9 @@ script_path = "packages/registry/libcxx/build-libcxx.sh"
 # MODULES (`-shared --experimental-pic`), e.g. PHP's intl.so, which statically
 # absorbs libc++ and would otherwise hit a wasm-ld "recompile with -fPIC" error.
 # Additive: existing consumers keep using the non-PIC pair unchanged.
-libs = ["lib/libc++.a", "lib/libc++abi.a", "lib/libc++-pic.a", "lib/libc++abi-pic.a"]
+# libunwind-module.a holds the unwinder's per-module context for C++ libraries
+# that programs are linked against; the SDK links it into each one.
+libs = ["lib/libc++.a", "lib/libc++abi.a", "lib/libc++-pic.a", "lib/libc++abi-pic.a", "lib/libunwind-module.a"]
 headers = ["include/c++/v1"]
 
 [[host_tools]]

@@ -891,6 +891,12 @@ fn build_clang_args_internal(
                             || (flag != "-Wl,--export-all" && flag != "-Wl,--export-dynamic")
                     }),
             );
+            // A C++ library takes the runtime from its program, except the
+            // unwinder's context, which landing pads address as a thread-local
+            // of their own module.
+            if parsed.shared_libraries && links_cxx_stdlib(language, &filtered) {
+                args.push("-lunwind-module".into());
+            }
         } else {
             let Some(lld_major) = toolchain.lld_major else {
                 return Err("wasm-ld version is unresolved; call prepare_executable_linker() before building \
