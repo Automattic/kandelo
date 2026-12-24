@@ -6,7 +6,9 @@
  *   unix_round_trip_us        — a message to another process and back, both
  *                               sides in blocking recv
  *   unix_mbps                 — 16 MiB from another process, 16 KiB a call
- * tcp_*: the same over TCP to a listener in the same machine.
+ * tcp_*: the same over TCP to a listener in the same machine, and
+ *   tcp_connection_us         — connect, wait in epoll, accept with the
+ *                               peer's address, set options, close both ends
  *
  * eventfd counters:
  *   eventfd_write_read_us_per_op — write then read in one thread
@@ -19,7 +21,9 @@
  *                                  waits in that call, with a timeout,
  *                                  before a recv that never blocks
  */
+#include <fcntl.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,6 +39,7 @@
 
 #define PAIRS 5000
 #define ROUND_TRIPS 3000
+#define CONNECTIONS 1000
 #define MESSAGE 64
 #define CHUNK (16 * 1024)
 #define BULK (16 * 1024 * 1024)
@@ -65,6 +70,33 @@ static void stream_pair(int tcp, int fds[2]) {
     must(fds[0] >= 0 && connect(fds[0], (struct sockaddr *)&name, sizeof name) == 0, "connect");
     must((fds[1] = accept(listener, NULL, NULL)) >= 0, "accept");
     close(listener);
+}
+
+/* One server's work for a connection, with the client in the same thread. */
+static void connections(void) {
+    struct sockaddr_in name = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) }, peer;
+    socklen_t len = sizeof name;
+    int listener = socket(AF_INET, SOCK_STREAM, 0), ep = epoll_create1(0), on = 1;
+    struct epoll_event event = { .events = EPOLLIN };
+    must(listener >= 0 && bind(listener, (struct sockaddr *)&name, len) == 0 && listen(listener, 8) == 0
+        && getsockname(listener, (struct sockaddr *)&name, &len) == 0
+        && epoll_ctl(ep, EPOLL_CTL_ADD, listener, &event) == 0, "listen");
+    double start = 0;
+    for (int i = -50; i < CONNECTIONS; i++) {
+        if (i == 0) start = now_us();
+        int client = socket(AF_INET, SOCK_STREAM, 0);
+        must(client >= 0 && connect(client, (struct sockaddr *)&name, sizeof name) == 0, "connect");
+        must(epoll_wait(ep, &event, 1, -1) == 1, "epoll_wait");
+        len = sizeof peer;
+        int fd = accept(listener, (struct sockaddr *)&peer, &len);
+        must(fd >= 0 && fcntl(fd, F_SETFL, O_NONBLOCK) == 0
+            && setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on) == 0, "accept");
+        event.events = EPOLLIN;
+        must(epoll_ctl(ep, EPOLL_CTL_ADD, fd, &event) == 0 && close(fd) == 0 && close(client) == 0, "close");
+    }
+    printf("tcp_connection_us=%f\n", (now_us() - start) / CONNECTIONS);
+    close(listener);
+    close(ep);
 }
 
 static const char *family(int tcp) { return tcp ? "tcp" : "unix"; }
@@ -232,6 +264,7 @@ int main(void) {
         round_trips(tcp);
         bulk(tcp);
     }
+    connections();
     counters();
     readiness(POLL);
     readiness(EPOLL);

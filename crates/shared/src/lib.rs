@@ -314,7 +314,7 @@ pub mod direct_entry {
 
     /// The syscall numbers the direct entry may run, before any per-call
     /// check.
-    pub const SYSCALLS: [u32; 39] = [
+    pub const SYSCALLS: [u32; 49] = [
         Syscall::Getpid as u32,
         Syscall::Getppid as u32,
         // Returns at once on either path; see docs/in-thread-kernel.md.
@@ -341,7 +341,8 @@ pub mod direct_entry {
         // Waits, wakes and requeues; the kernel checks the command.
         crate::abi::extended_syscalls::SYS_FUTEX,
         // Record and OFD lock commands, and flock(2), on files, directories
-        // and memfds; other fcntl commands take the channel.
+        // and memfds, and the descriptor and status flag commands; other
+        // fcntl commands take the channel.
         Syscall::Fcntl as u32,
         crate::abi::extended_syscalls::SYS_FLOCK,
         // Only while no signal is pending, so a mask change makes nothing
@@ -367,6 +368,17 @@ pub mod direct_entry {
         // musl's select is pselect6.
         Syscall::Select as u32,
         crate::abi::extended_syscalls::SYS_PSELECT6,
+        // Setting up connections and epoll sets.
+        Syscall::Accept as u32,
+        crate::abi::extended_syscalls::SYS_ACCEPT4,
+        crate::abi::extended_syscalls::SYS_EPOLL_CREATE,
+        crate::abi::extended_syscalls::SYS_EPOLL_CREATE1,
+        crate::abi::extended_syscalls::SYS_EPOLL_CTL,
+        Syscall::Setsockopt as u32,
+        Syscall::Getsockopt as u32,
+        Syscall::Getsockname as u32,
+        Syscall::Getpeername as u32,
+        Syscall::Shutdown as u32,
     ];
 
     /// Whether `nr` is one of [`SYSCALLS`].
