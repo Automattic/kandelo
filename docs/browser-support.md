@@ -220,8 +220,9 @@ Native Safari has not been checked for this reproduction.
 - **The kernel owns the filesystem** (`kernel.boot()`): the page hands `BrowserKernel` a pre-built VFS image, the main thread zstd-decodes it and transfers the bytes to the kernel worker, and the kernel parses it and serves `/` itself (`docs/architecture.md`, "Filesystem"); the scratch mounts and `/dev/shm` are an in-kernel tmpfs. The worker then exec()s `argv[0]` as the first user process. The main thread holds no filesystem and is not in the FS hot path. Service-supervised demos run dinit under the first kernel-allocated user PID (100); PID 1 remains the kernel's synthetic init reservation. Single-program demos exec the language interpreter directly.
   Browser harnesses that must stage a transient file between process spawns use
   `BrowserKernel`'s worker RPC methods (`readFileSnapshotFromVfs`,
-  `writeFileToVfs`, and `unlinkFileFromVfs`). The owning worker performs those
-  through kernel exports (`kernel_rootfs_read_file`, `kernel_rootfs_write_file`,
+  `writeFileToVfs`, `prepareVfsDirectory`, and `unlinkFileFromVfs`). The owning
+  worker performs those through kernel exports (`kernel_rootfs_read_file`,
+  `kernel_rootfs_write_file`, `kernel_rootfs_prepare_directory`,
   `kernel_rootfs_unlink_file`), so live guests see the change and the main
   thread never touches filesystem state. On both hosts, `writeFileToVfs` also
   asks Rust to sync rootfs persistence after the final positioned chunk and
@@ -470,7 +471,10 @@ pipe pair.
   see it locally regardless: that also writes it to standard error.
 - The Kandelo page creates temporary, resizable, OPFS-backed computers with
   the KIFS v3 transaction journal by default. A new computer starts with at
-  least 1 GiB of logical capacity.
+  least 1 GiB of logical capacity. A downloaded KIFS v3 image becomes the disk
+  itself, so the filesystem is written to browser storage once
+  ([files](persistence-durability.md#a-library-computers-files)). An image in
+  the older format is converted, which writes it a second time.
   Existing computers reopen their saved filesystem format.
   **Release compatibility warning:** saved computers from this release will not
   work in the next release. Export important files before updating Kandelo.
@@ -2780,7 +2784,7 @@ kandelo/computers/<UUID>/
   computer.json          # versioned name, storage format, descriptor, retention, timestamps
   retained/             # empty retention marker, removed to begin deletion
   provisioning/         # removed before the initialized filesystem runs guests
-  filesystem/           # immutable base, journal, generations, control files
+  filesystem/           # disk, redo journal, control files, <name>.disk.json
   scratch/              # disposable deferred-download spools
 ```
 
@@ -2788,7 +2792,9 @@ Managed persistence names and their underlying files use the `computer-<UUID>`
 prefix; replacement journals retain that prefix. This prototype starts fresh
 in `kandelo/computers/`. Earlier `kandelo/machines/` directories and their
 `machine.json` records are not read, migrated, or deleted, including by
-temporary-computer cleanup. Open the app root to create a new computer; an old
+temporary-computer cleanup. A computer made before its disk was
+[the image itself](persistence-durability.md#a-library-computers-files) also
+has an immutable base in `filesystem/`. Open the app root to create a new computer; an old
 saved-computer URL does not silently substitute a new computer.
 
 Source staging files stay in the owning computer's filesystem directory.
@@ -3341,6 +3347,12 @@ for a later pass. A failed source deletion retains its ownership lock;
 neither case authorizes another boot to remove a busy source file.
 Reopening a saved computer reports an OPFS restore rather than a download.
 
+The kernel's workers start loading their code while the image downloads
+(`PreparedKernelWorkers`). A new Library computer's staged source then becomes
+its disk: the composer reads the machine from it and returns the page's changes
+as a list instead of writing another image, the page renames the file, and the
+kernel checks it, mounts it and makes those changes.
+
 1. **Build time**: A TypeScript build script creates a `KandeloImageFs`
    (`images/vfs/lib/kandelo-image-fs.ts`), writes files/dirs/symlinks into
    it, and calls `saveImage()` (the `vfs-image-helpers.ts` wrapper) to
@@ -3442,12 +3454,12 @@ product outside the supported set is skipped as optional content.
 
 Kandelo opens saved OPFS computers in their activated filesystem format.
 Internals → Config shows the KIFS version reported by the mounted root.
-The upgraded development shell gets at least 1 GiB of sparse logical space.
+A new Library computer gets at least 1 GiB of sparse logical space.
 Custom volumes retain their declared capacity when an explicit host
 upgrade is requested. Subsequent boots inspect the checked-image header and the small
 activation records, then open the selected volume directly. Staging requires
 origin storage for the live data and metadata while the old generation
-is still present. See [saved-computer upgrades](persistence-durability.md#upgrading-a-saved-computer).
+is still present. A new Library computer has no older generation. See [saved-computer upgrades](persistence-durability.md#upgrading-a-saved-computer).
 
 The legacy image used to distribute the canonical shell has a 512 MiB filesystem ceiling. Products that
 copy that shell and add their own application tree use a separate 768 MiB

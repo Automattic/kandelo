@@ -7,12 +7,14 @@ const asset = { path: "/game.data", url: "https://example.com/game.data", sha256
 function fixture() {
   const writes: { path: string; bytes: Uint8Array; mode: number }[] = [];
   const removals: string[] = [];
+  const directories: string[] = [];
   const kernel: Parameters<typeof ensurePersistentProfileAssets>[0] = {
     statVfsPath: async () => null,
+    prepareVfsDirectory: async path => { directories.push(path); },
     writeFileToVfs: async (path, bytes, mode = 0o644) => { writes.push({ path, bytes, mode }); },
     unlinkFileFromVfs: async path => { removals.push(path); return true; },
   };
-  return { kernel, writes, removals };
+  return { kernel, writes, removals, directories };
 }
 
 test("profile assets verify before publication; existing user files are preserved", async context => {
@@ -25,6 +27,22 @@ test("profile assets verify before publication; existing user files are preserve
   await ensurePersistentProfileAssets(kernel, [asset], () => {}, () => {});
   assert.equal(fetch.mock.callCount(), 1);
   assert.equal(writes.length, 1);
+});
+
+test("a new disk takes an asset over a file that its image has there", async context => {
+  const { kernel, writes } = fixture();
+  context.mock.method(globalThis, "fetch", async () => new Response("abc"));
+  kernel.statVfsPath = async () => ({ mode: 0o100644 } as Awaited<ReturnType<typeof kernel.statVfsPath>>);
+  await ensurePersistentProfileAssets(kernel, [asset], () => {}, () => {}, undefined, "replace");
+  assert.equal(new TextDecoder().decode(writes[0]?.bytes), "abc");
+});
+
+test("an asset gets the directory that it belongs in", async context => {
+  const { kernel, writes, directories } = fixture();
+  context.mock.method(globalThis, "fetch", async () => new Response("abc"));
+  await ensurePersistentProfileAssets(kernel, [{ ...asset, path: "/usr/share/games/game.data" }], () => {}, () => {});
+  assert.deepEqual(directories, ["/usr/share/games"]);
+  assert.equal(writes[0].path, "/usr/share/games/game.data");
 });
 
 test("bad digests and HTTP failures publish no asset", async context => {

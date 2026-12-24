@@ -173,19 +173,10 @@ test("Config shows the mounted filesystem and refreshes kernel memory counters a
   await expect(configuration.getByRole("rowheader", { name: "OPFS directory", exact: true }).locator("..")).toContainText(`kandelo/computers/${computer.id}/filesystem`);
   await expect(configuration.getByRole("rowheader", { name: "Base checking", exact: true }).locator("..")).toContainText("CRC32C");
   await expect(configuration.getByRole("rowheader", { name: "Retention", exact: true }).locator("..")).toContainText("Temporary");
-  const base = await page.evaluate(async id => {
-    const root = await navigator.storage.getDirectory();
-    const kandelo = await root.getDirectoryHandle("kandelo");
-    const computers = await kandelo.getDirectoryHandle("computers");
-    const computer = await computers.getDirectoryHandle(id);
-    const filesystem = await computer.getDirectoryHandle("filesystem");
-    const metadata = JSON.parse(await (await (await filesystem.getFileHandle(`computer-${id}.base.json`)).getFile()).text());
-    const file = await (await filesystem.getFileHandle(metadata.imageFileName ?? `computer-${id}.base`)).getFile();
-    return { generation: metadata.generation ?? 0, file: file.name, size: file.size };
-  }, computer.id);
   await expect(configuration.getByRole("rowheader", { name: "Filesystem version", exact: true }).locator("..")).toContainText("KIFS v3");
-  for (const [label, value] of [["Base generation", String(base.generation)], ["Source image file", base.file], ["Base file size", `${base.size.toLocaleString()} bytes`]]) {
-    await expect(configuration.getByRole("rowheader", { name: label, exact: true }).locator("..")).toContainText(value);
+  // The computer runs from one disk, so there is no image file beside it.
+  for (const label of ["Base generation", "Source image file", "Base file size"]) {
+    await expect(configuration.getByRole("rowheader", { name: label, exact: true })).toHaveCount(0);
   }
   await expect(internals.getByText("kandelo.image_hash", { exact: true })).toHaveCount(0);
   const memory = internals.getByRole("table", { name: "Filesystem memory admission", exact: true });

@@ -139,32 +139,42 @@ Done in PR 2, because a new saved computer on Node starts from the image it is g
 - `kernel_rootfs_install_image`, and `installSavedGeneration` in `overlay-generation-selection.ts` for Node and browsers.
 - No new seal version. The controls first record the image as the predecessor, as an upgrade does, so an interrupted start begins again.
 
-Left for PR 3: the same install in the image module, where the target file already holds the download, and conversion of an old image there.
+PR 3 replaced the pair with one `rootfs::install_image(volume, journal, identity, byte_source)`. The volume may already hold the image's bytes, and an older image is converted into an empty one. It stays in the kernel, not in the image module.
 
-- [ ] Module operation and tests.
-- [ ] Commit.
+- [x] Kernel operation and tests.
+- [x] Commit.
 
 ### Task 3.2: Install worker
 
 **Files:** `host/src/vfs/overlay-generation-selection.ts`, browser install worker under `kernel-host/`, Node equivalent.
 
-- [ ] Download, unpack and write in one worker. Hash while writing. Convert old formats in the same worker.
-- [ ] Tests on Node and in three browsers: v3 image, old image, wrong digest, wrong ABI, no space.
-- [ ] Commit.
+- [x] The existing source worker already downloads, unpacks, writes and hashes in one pass, so there is no new worker. A KIFS v3 file is then moved into place, not copied, and the kernel makes a disk of it (`BrowserKernel.initFromSavedDisk`). The kernel converts an older image, because it can already read one.
+- [x] Tests in three browsers: v3 image, older image, another image's digest, a damaged image, an absent disk, no space (`kifs-v3-image.spec.ts`, `saved-disk.spec.ts`, `first-start.spec.ts`). Node keeps copying from its file, as in PR 2. The composer's existing ABI check runs first and has its own tests.
+- [x] Commit.
 
 ### Task 3.3: New computers use it
 
 **Files:** `live-setup.ts`, `fixed-persistence-image.ts`, `image-composer.ts`, `persistent-profile-assets.ts`.
 
-- [ ] Apply WordPress, MariaDB, PHP-FPM and profile-asset edits through the mounted filesystem before init. Applying them twice gives the same files.
-- [ ] Start the kernel worker while the image downloads.
-- [ ] Interruption test: stop at every write and flush, then reopen; the computer installs again or opens complete.
-- [ ] Delete the staged source, checked-base writer and first-boot upgrade from this path. Keep the readers that existing computers need.
-- [ ] Commit.
+- [x] Apply WordPress, MariaDB, PHP-FPM and profile-asset edits through the mounted filesystem before init. Applying them twice gives the same files. The composer records its edits (`disk-edits.ts`) and the page replays them.
+- [x] Start the kernel worker while the image downloads.
+- [x] Interruption tests: the kernel's install stopped at every write and flush (PR 2), and the app stopped after the move, before the record and after it (`first-start.spec.ts`). The computer installs again or opens complete, from a reload or from the Library.
+- [x] Delete the staged source, checked-base writer and first-boot upgrade from this path. Keep the readers that existing computers need.
+- [x] Commit.
 
 ### Task 3.4: Measure, check and open PR 3
 
-- [ ] First boot and reopen, before and after, on Chromium, Firefox and WebKit. Target for the shell: under 1 s from a cached download to a mounted filesystem.
-- [ ] `./run.sh test browser-memory`, existing persistence specs, WordPress and LAMP first boot.
-- [ ] Update `docs/persistence-durability.md`, `docs/browser-support.md`, changelog.
-- [ ] Push and open the PR against PR 2's branch.
+- [x] First boot and reopen, before and after, on Chromium, Firefox and WebKit. Target for the shell: under 1 s from a cached download to a mounted filesystem. Medians of five runs on the dev server, `develop` 986e1976c3 → PR 3:
+
+  | | Chromium | Firefox | WebKit |
+  |---|---|---|---|
+  | Partial shell, unpacked → mounted | 0.51 → 0.13 s | 0.87 → 0.23 s | 0.59 → 0.15 s |
+  | Partial shell, first start ready | 0.82 → 0.46 s | 1.20 → 0.66 s | 0.84 → 0.41 s |
+  | Partial shell, reopened | 0.26 → 0.19 s | 0.50 → 0.38 s | 0.25 → 0.20 s |
+  | LAMP, first page of WordPress | 11.4 → 7.9 s | 23.0 → 11.3 s | 12.6 → 8.0 s |
+  | LAMP, reopened | 2.3 → 2.3 s | 4.3 → 4.4 s | 2.8 → 2.8 s |
+
+  The partial shell is a 2.3 MB image. The full shell was not measured, because this stack used partial builds only.
+- [x] The parts of `./run.sh test browser-memory` that need no full build, 24 switches between computers in each engine, existing persistence specs, and first boots of a LAMP image (three engines) and a WordPress SQLite image (Chromium).
+- [x] Update `docs/persistence-durability.md`, `docs/browser-support.md`, changelog.
+- [x] Push and open the PR against PR 2's branch.

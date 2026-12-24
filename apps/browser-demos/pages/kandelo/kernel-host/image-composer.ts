@@ -9,7 +9,8 @@
  * so every boot's staging memory accumulates until Safari throws
  * `Out of memory`. Running composition inside
  * a disposable worker makes the staging filesystem die with its realm, and
- * hands the main thread only plain transferable bytes or bounded chunks. (This replaced
+ * hands the main thread only plain transferable bytes, bounded chunks or, for
+ * a new Library computer, the list of files that the page changes. (This replaced
  * the `trackTransientImageBuffer`/`settleWebKitReclaim` GC nudge, which was
  * best-effort with a deadline; terminating a realm is not.)
  *
@@ -91,6 +92,7 @@ import { MAX_STAGED_VFS_IMAGE_BYTES } from "./opfs-source-image";
 import { openOpfsFileReference, type OpfsFileReference } from "../../../../../host/src/vfs/opfs-file-reference";
 import { ABI_VERSION, ERRNO } from "../../../../../host/src/generated/abi";
 import { stageConfiguredAssets } from "./configured-assets";
+import { recordDiskEdits, type DiskEdit } from "./disk-edits";
 import { prepareMariadbWritableDirectories } from "../../../lib/init/mariadb-image-layout";
 
 const ROOT_UID = 0;
@@ -156,6 +158,11 @@ export interface ComposeImageJob {
     lazyAssets?: ImageOwnedRuntimeLazyAssets;
     lazyUrlBase?: string;
   };
+  /**
+   * Read the machine and list the changes that this page makes to its files,
+   * but write no image. The page makes them on the new computer's own disk.
+   */
+  listDiskEdits?: boolean;
   /** Host filesystem budget; the image's own capacity still governs. */
   maxVfsByteLength: number;
   /** Human-readable image name for error messages. */
@@ -184,6 +191,8 @@ export interface ComposeImageResult {
   /** Serialized image for nonpersistent boots; persistent boots return no bytes. */
   imageBytes: Uint8Array;
   imageFile?: FixedPersistenceImageHandle;
+  /** With `listDiskEdits`: the changes, in the order to make them. */
+  diskEdits?: DiskEdit[];
   /** Image-declared demo config; composition fails when the image has none. */
   imageConfig: KandeloDemoConfig;
   /** The profile actually selected (requested, or the image's default). */
@@ -249,11 +258,11 @@ export async function composeKandeloImage(
   const sourceImage = job.frozenImageBytes ?? job.imageBytes;
   const positionedSource = job.positionedSource;
   if (positionedSource !== undefined && (
-    job.persistentImage === undefined ||
+    (job.persistentImage !== undefined) === (job.listDiskEdits === true) ||
     job.frozenImageBytes !== undefined ||
     sourceImage.byteLength !== 0
   )) {
-    throw new Error("positioned composition requires an empty source byte buffer and persistent output");
+    throw new Error("positioned composition requires an empty source byte buffer and one persistent output");
   }
   let vfsMetadata: ReturnType<typeof KandeloImageFs.readImageMetadata>;
   let buildFs: KandeloImageFs;
@@ -333,6 +342,8 @@ export async function composeKandeloImage(
       ? job.maxVfsByteLength
       : Math.max(job.maxVfsByteLength, buildFs.loadedImageCapacityBytes()));
   }
+  const recorder = job.listDiskEdits ? recordDiskEdits(buildFs) : null;
+  if (recorder !== null) buildFs = recorder.image;
   const terminalSession = readImageExperimentalTerminalSession(buildFs);
   if (!job.hasCandidateEvidence && job.frozenImageBytes === undefined) {
     // Keyed on what the image ACTUALLY CONTAINS, never on a machine id: an
@@ -396,7 +407,8 @@ export async function composeKandeloImage(
       ...dinitServiceClosure(buildFs, machine.init.target),
     );
   }
-  if (!job.hasCandidateEvidence && job.frozenImageBytes === undefined) {
+  // The page installs a new disk's assets on the disk itself.
+  if (!job.hasCandidateEvidence && job.frozenImageBytes === undefined && recorder === null) {
     const assets = resolveDemoAssets(imageConfig, profileId);
     // Supersession is enforced by terminating this worker, so the per-await
     // ownership check the main-thread path needed is a no-op here.
@@ -435,7 +447,7 @@ export async function composeKandeloImage(
   // The image's lazy URLs are NOT rewritten here: the image keeps its
   // canonical addresses and the page hands the deployment's lazy-asset directory to the
   // kernel worker beside the image (see `imageOwnedLazyAssetDirectory`).
-  tick("assembling kernel-owned VFS image...");
+  if (recorder === null) tick("assembling kernel-owned VFS image...");
   // Nonpersistent boots emit plain bytes; persistent boots stream bounded
   // chunks to the page, which verifies and publishes the OPFS generation.
   // buildFs and its module memory die with this realm.
@@ -449,9 +461,10 @@ export async function composeKandeloImage(
     );
   }
   const imageBytes = job.frozenImageBytes
-    ?? (job.persistentImage === undefined ? await buildFs.saveImage() : new Uint8Array());
+    ?? (job.persistentImage === undefined && recorder === null ? await buildFs.saveImage() : new Uint8Array());
   return {
     imageBytes,
+    ...(recorder === null ? {} : { diskEdits: recorder.edits() }),
     memoryUsage: { wasmPages: buildFs.getMemoryPages(), sourceBytes: job.imageBytes.byteLength,
       frozenSourceBytes: job.frozenImageBytes?.byteLength ?? 0, returnedBytes: imageBytes.byteLength },
     imageConfig,

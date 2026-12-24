@@ -39,17 +39,17 @@ function manifestScope(name: string): ImageManifestMemoryScope {
   return scope;
 }
 
-function encodeManifestValue(name: string, value: unknown): string {
+export function encodeManifestValue(name: string, value: unknown): string {
   return manifestScope(name).encode(value);
 }
 
-async function readManifestText(file: FileSystemFileHandle, name: string): Promise<string> {
+export async function readManifestText(file: FileSystemFileHandle, name: string): Promise<string> {
   const snapshot = await file.getFile();
   manifestScope(name).retain(snapshot.size);
   return snapshot.text();
 }
 
-type StoredComposition = Pick<
+export type StoredComposition = Pick<
   ComposeImageResult,
   "imageConfig" | "profileId" | "terminalSession" | "requiredServices"
 > & { lazyUrlBase?: string };
@@ -494,7 +494,7 @@ async function verifySavedBinding(
   return manifest.imageIdentitySha256!;
 }
 
-function parseComposition(value: unknown, name: string): StoredComposition {
+export function parseComposition(value: unknown, name: string): StoredComposition {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new Error("experimental persistence base image composition is invalid");
   }
@@ -534,7 +534,7 @@ function parseComposition(value: unknown, name: string): StoredComposition {
   }
 }
 
-function parseLazyAssets(value: unknown): ImageOwnedRuntimeLazyAssets | undefined {
+export function parseLazyAssets(value: unknown): ImageOwnedRuntimeLazyAssets | undefined {
   if (value === null || value === undefined) return undefined;
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new Error("experimental persistence base image manifest is invalid");
@@ -556,7 +556,8 @@ function parseLazyAssets(value: unknown): ImageOwnedRuntimeLazyAssets | undefine
   };
 }
 
-async function locked<T>(name: string, operation: () => Promise<T>): Promise<T> {
+/** Run `operation` as the only one on this computer's manifests, in bounded memory. */
+export async function withManifestScope<T>(name: string, operation: () => Promise<T>): Promise<T> {
   if (!navigator.locks) throw new Error("experimental persistence requires Web Locks");
   return navigator.locks.request(`kandelo-fixed-rootfs-${name}`, { mode: "exclusive" }, async () => {
     const scope = new ImageManifestMemoryScope(manifestMemory);
@@ -577,7 +578,7 @@ export async function loadFixedPersistenceImageHandle(
   identity: string,
 ): Promise<FixedPersistenceImageHandle | null> {
   fileNames(name);
-  return locked(name, async () => {
+  return withManifestScope(name, async () => {
     const parent = await directory(name);
     const selected = await selectSavedImage(parent, name, identity);
     if (selected === null) return null;
@@ -600,7 +601,7 @@ export async function loadPreviousFixedPersistenceImageHandle(
   failed: FixedPersistenceImageHandle,
 ): Promise<FixedPersistenceImageHandle | null> {
   fileNames(name);
-  return locked(name, async () => {
+  return withManifestScope(name, async () => {
     const parent = await directory(name);
     const active = await readActiveBinding(parent, name, identity);
     if (active?.state.phase !== "prepared" || active.source === null
@@ -680,7 +681,7 @@ export async function promoteFixedPersistenceRecovery(
   const recovery = recovered.recovery;
   if (recovery === undefined) return;
   fileNames(name);
-  await locked(name, async () => {
+  await withManifestScope(name, async () => {
     assertCurrent?.();
     const parent = await directory(name);
     const names = fileNames(name);
@@ -743,7 +744,7 @@ export async function markFixedPersistenceJournalInitialized(
   installed: FixedPersistenceImageHandle,
 ): Promise<void> {
   fileNames(name);
-  return locked(name, async () => {
+  return withManifestScope(name, async () => {
     // Each step is named for a browser storage failure report; see
     // browserStorageStepFailure.
     let step = "Opening the computer's filesystem directory";
@@ -808,7 +809,7 @@ async function writeFixedPersistenceImageStream(
     throw new Error("experimental persistence journal namespace is invalid");
   }
   onProgress?.("persistent image requesting lock");
-  return locked(name, async () => {
+  return withManifestScope(name, async () => {
     onProgress?.("persistent image lock acquired");
     assertCurrent?.();
     const parent = await directory(name);

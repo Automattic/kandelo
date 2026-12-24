@@ -226,6 +226,11 @@ export interface StagedSourceImage {
   reference: OpfsFileReference;
   integrity: OpfsImageIntegrity;
   remove(): Promise<void>;
+  /**
+   * Give the file a place and a name of its own, without copying it, and end
+   * this source. False means that this browser cannot, and changes nothing.
+   */
+  moveTo(directory: FileSystemDirectoryHandle, name: string): Promise<boolean>;
   retain(): void;
 }
 
@@ -329,11 +334,26 @@ export async function stageRawVfsSourceImage(
     }
     let retained = false;
     let stagingDispatched = false;
+    let gone = false;
     const remove = async () => {
+      if (gone) return;
       if (retained) throw sourceQuarantineError();
       // Failed deletion does not retire this source's ownership.
       await directory.removeEntry(name);
+      gone = true;
       await release();
+    };
+    const moveTo = async (target: FileSystemDirectoryHandle, targetName: string) => {
+      if (retained) throw sourceQuarantineError();
+      // Not in TypeScript's DOM types; every supported engine has it for OPFS.
+      const movable = file as FileSystemFileHandle & {
+        move?(directory: FileSystemDirectoryHandle, name: string): Promise<void>;
+      };
+      if (typeof movable.move !== "function") return false;
+      await movable.move(target, targetName);
+      gone = true;
+      await release();
+      return true;
     };
     try {
       assertSourceStagingAvailable();
@@ -376,7 +396,7 @@ export async function stageRawVfsSourceImage(
       if (staged.length !== length) throw new Error("Source staging worker returned a different byte length");
       onProgress(sourceLength, sourceLength);
       if (compressed) onDecompressionProgress?.({ completed: length, total: length, status: "complete" });
-      return { file, reference: await referenceOpfsFile(file), integrity: { length, chunkBytes: CHUNK_BYTES, imageSha256: staged.imageSha256 }, remove,
+      return { file, reference: await referenceOpfsFile(file), integrity: { length, chunkBytes: CHUNK_BYTES, imageSha256: staged.imageSha256 }, remove, moveTo,
         retain: () => { retained = true; sourceStagingQuarantined = true; } };
     } catch (error) {
       if (stagingDispatched && error instanceof UnprovenImageCodecCleanupError) { retained = true; sourceStagingQuarantined = true; }

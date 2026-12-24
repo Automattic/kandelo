@@ -98,7 +98,9 @@ parent lookup, file creation and module loading, before creating another
 directory or dispatching a writer. A refusal before dispatch removes that
 healthy file without retiring another source's uncertain ownership.
 
-The source saved-computer envelope is version 6. Its immutable base is a
+A new Library computer has [no envelope or immutable base](#a-library-computers-files).
+For computers made before that, and for ones named in the URL, the source
+saved-computer envelope is version 6. Its immutable base is a
 Rust checked image containing a Kandelo disk. The manifest records
 the checking policy, expected header identity, physical and logical lengths,
 journal identity and generation. Product Kandelo disks remain valid
@@ -300,14 +302,25 @@ visible journaled writes, to produce a portable `.kandelo-disk` file.
 The exported computer boots from its own disk. The original checkpoint
 and redo log continue to back the saved Library computer.
 
-### Starting a computer from a KIFS v3 image
+### Starting a computer from an image
 
-An image and a disk have the same format, so the disk of a new resizable
-computer is a copy of its image. The kernel first loads the image, which checks
-the tree. It copies the bytes, reads every file block back and compares its
-CRC32C, and refuses a file with bytes after its end. It then commits, in one
-transaction, the computer's identity and a capacity of at least 1 GiB, and
-creates an empty redo journal.
+A KIFS v3 image and a disk have the same format, so the disk of a new
+resizable computer is its image. The kernel first loads the image, which checks
+the tree. It reads every file block and compares its CRC32C, and refuses a file
+with bytes after its end. It then commits, in one transaction, the computer's
+identity and a capacity of at least 1 GiB, and creates an empty redo journal.
+
+Where the bytes come from depends on who owns them:
+
+| Image | Disk |
+|---|---|
+| KIFS v3, in the browser's own storage | The downloaded file itself, renamed |
+| KIFS v3, from memory or a file that the user owns | A copy |
+| Older format | One conversion, checked against the image |
+
+The kernel converts an older image for a new computer with the development
+profile and a journal. A computer that already keeps its changes in an older
+journal is [upgraded](#upgrading-a-saved-computer) instead.
 
 The activation controls record the image's SHA-256 as the predecessor before
 any of this, and name the new pair of files only after both are flushed. An
@@ -316,17 +329,32 @@ computer keeps its own disk, whichever image it is started with. A fixed
 computer needs an image in the older format, because its journal records
 changes to one.
 
+### A Library computer's files
+
+A new Library computer keeps its disk, `<name>.g<N>.volume` with its redo
+journal, and one small record, `<name>.disk.json`. The record holds what the
+page must know before it can mount the disk: the image's SHA-256, where files
+that load on demand come from, and the machine that the image describes. It has
+a SHA-256 of its own.
+
+The page's own changes to an image, such as the WordPress address and the
+number of PHP workers, are made to the mounted disk before anything runs. The
+record is written last. A disk without a record was never finished, so the next
+start removes it and begins again. When the Library knows that a computer has
+started before, a missing or damaged record is an error and nothing is removed.
+
+Computers made before this keep a checked copy of their image beside the disk
+and open as they did.
+
 ### Upgrading a saved computer
 
 The shared Node and browser boot protocol accepts an explicit upgrade
 profile for checked resizable computers. The development profile selects
 at least 1 GiB. The custom profile keeps a computer's declared capacity.
-The Kandelo app enables the CRC32C journal on the first initialization of
-a new Library computer. The host's positive `journalEnabled` option
-selects the journal for a development-profile first boot. The app marks
-the filesystem initialized after checking that the journal is mounted.
-An interrupted initialization can retry with the same checked base.
-Existing computers reopen their saved format. The app
+The host's positive `journalEnabled` option selects the CRC32C journal for a
+development-profile first boot. The app uses both for a Library computer that
+an older Kandelo began and did not finish; an interrupted initialization can
+retry with the same checked base. Existing computers reopen their saved format. The app
 shows the mounted version in Internals → Config. An activated KIFS volume takes
 precedence over every profile. Raw images without a checked binding retain
 their existing default. Fixed computers keep their declared geometry. On v3,
