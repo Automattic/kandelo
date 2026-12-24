@@ -1,0 +1,52 @@
+# Purpose: Draw the logout dialog's dimmed background where the desktop is.
+# Reason: With GTK 3 the code offsets the screen picture by x and y, which
+#   nothing sets, so its place depends on what the stack holds. It also draws
+#   the picture's device pixels as GTK's logical ones, so on a display with
+#   scale 2 the background is twice as large as the desktop.
+# Justification: A bug of lxsession's own on every system. The window covers
+#   the whole screen, so the offset is 0, and GTK has a function that takes
+#   the scale.
+# Exit condition: Drop when upstream draws the background this way.
+# @suggest-upstream
+--- a/lxsession-logout/lxsession-logout.c
++++ b/lxsession-logout/lxsession-logout.c
+@@ -440,14 +440,24 @@
+ gboolean expose_event(GtkWidget * widget, GdkEventExpose * event, GdkPixbuf * pixbuf)
+ #endif
+ {
++#ifdef USE_GTK3
++    if (pixbuf != NULL)
++    {
++        /* The window covers the screen, and the pixbuf has its device pixels. */
++        cairo_surface_t * surface = gdk_cairo_surface_create_from_pixbuf(
++            pixbuf, gtk_widget_get_scale_factor(widget), NULL);
++        cairo_set_source_surface(cr, surface, 0, 0);
++        cairo_paint(cr);
++        cairo_surface_destroy(surface);
++    }
++#else
+     gint x, y;
+ 
+     if (pixbuf != NULL)
+     {
+         /* Copy the appropriate rectangle of the root window pixmap to the drawing area.
+          * All drawing areas are immediate children of the toplevel window, so the allocation yields the source coordinates directly. */
+-#ifdef USE_GTK3
+-#elif GTK_CHECK_VERSION(2,14,0)
++#if GTK_CHECK_VERSION(2,14,0)
+        cairo_t * cr = gdk_cairo_create (gtk_widget_get_window(widget));
+        gdk_window_get_origin(gtk_widget_get_window(widget), &x, &y);
+ #else
+@@ -461,10 +471,9 @@
+            -y);
+ 
+        cairo_paint (cr);
+-#ifndef USE_GTK3
+        cairo_destroy(cr);
+-#endif
+-    }
++    }
++#endif
+     return FALSE;
+ }
+ 

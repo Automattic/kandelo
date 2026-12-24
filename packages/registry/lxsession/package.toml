@@ -12,6 +12,12 @@ depends_on = [
   "libx11@1.8.14",
 ]
 
+[[host_tools]]
+name = "patch"
+version_constraint = ">=2.7"
+probe = { args = ["--version"], version_regex = "patch (\\d+\\.\\d+(?:\\.\\d+)?)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
 [source]
 url = "https://github.com/lxde/lxsession/archive/refs/tags/0.5.7.tar.gz"
 sha256 = "150dd1b78bb663775cd499a452817f8de9ae79b154c5c765d457d6f54daa608b"

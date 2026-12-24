@@ -5,6 +5,7 @@ revision = 1
 
 inputs = [
   "packages/registry/lxsession/build-lxsession.sh",
+  "packages/registry/lxsession/patches",
   "scripts/upstream-package.sh",
   "scripts/package-build-roots.sh",
   "scripts/upstream-program.sh",

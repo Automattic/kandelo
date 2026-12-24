@@ -7,6 +7,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$REPO_ROOT/scripts/upstream-package.sh"
 
 kandelo_upstream_begin
+patch --fuzz=0 -p1 -d "$PKG_SRC" < "$SCRIPT_DIR/patches/0001-logout-background-place-and-scale.patch"
 # Upstream's Makefiles write generated files where only the source tree has
 # directories for them.
 PKG_BUILD="$PKG_SRC"
