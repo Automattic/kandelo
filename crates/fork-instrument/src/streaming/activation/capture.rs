@@ -624,8 +624,8 @@ fn emit_scratch_cleanup_outside_local_capture(
     // The SDK's local frame transport runs guest code on the suspended
     // stack. Keep its pointer below all live source frames until the
     // continuation dispatcher switches back to the caller's stack.
-    if let Some(combined) = runtime.combined {
-        output.instruction(&Instruction::GlobalGet(combined.kind_global));
+    if let Some(kind) = runtime.local_kind() {
+        output.instruction(&Instruction::GlobalGet(kind));
         output.instruction(&Instruction::I32Eqz);
     } else {
         return emit_cleanup(output);

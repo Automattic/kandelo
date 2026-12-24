@@ -9,8 +9,13 @@ import {
   WPK_FORK_CAPABILITIES_VERSION,
 } from "../src/generated/abi";
 import {
+  CONTINUATION_LIBRARY_FUNCTIONS,
+  CONTINUATION_LIBRARY_KIND,
+  CONTINUATION_LIBRARY_MODULE,
   CONTINUATION_RESUME2_FUNCTIONS,
   CONTINUATION_RESUME2_MODULE,
+  CONTINUATION_RESUME3_FUNCTIONS,
+  CONTINUATION_RESUME3_MODULE,
   CONTINUATION_RESUME_FUNCTIONS,
   CONTINUATION_RESUME_MODULE,
   FORK_RESUME_CONTINUATION_SITES,
@@ -116,14 +121,24 @@ describe("kandelo.fork-resume.v1", () => {
   });
 });
 
-const continuationSites = (
-  module: typeof CONTINUATION_RESUME_MODULE | typeof CONTINUATION_RESUME2_MODULE,
-  pointer = I32,
-): FunctionImport[] =>
-  (module === CONTINUATION_RESUME_MODULE ? CONTINUATION_RESUME_FUNCTIONS : CONTINUATION_RESUME2_FUNCTIONS)
-    .map((entry) => ({ module, name: entry.name, params: [pointer, I32], results: [I32] }));
+const CONTINUATION_FUNCTIONS = {
+  [CONTINUATION_RESUME_MODULE]: CONTINUATION_RESUME_FUNCTIONS,
+  [CONTINUATION_RESUME2_MODULE]: CONTINUATION_RESUME2_FUNCTIONS,
+  [CONTINUATION_RESUME3_MODULE]: CONTINUATION_RESUME3_FUNCTIONS,
+};
+type ContinuationModule = keyof typeof CONTINUATION_FUNCTIONS;
+const CONTINUATION_MODULES = Object.keys(CONTINUATION_FUNCTIONS) as ContinuationModule[];
 
-describe.each([CONTINUATION_RESUME_MODULE, CONTINUATION_RESUME2_MODULE])("%s", (module) => {
+const continuationSites = (module: ContinuationModule, pointer = I32): FunctionImport[] =>
+  CONTINUATION_FUNCTIONS[module].map((entry) => ({
+    module,
+    name: entry.name,
+    // Version 3 names the module instance first.
+    params: [...(module === CONTINUATION_RESUME3_MODULE ? [I32] : []), pointer, I32],
+    results: [I32],
+  }));
+
+describe.each(CONTINUATION_MODULES)("%s", (module) => {
   const sites = (pointer = I32) => continuationSites(module, pointer);
 
   it("admits the site resolver alone and refuses it on a host without the interface", () => {
@@ -140,11 +155,11 @@ describe.each([CONTINUATION_RESUME_MODULE, CONTINUATION_RESUME2_MODULE])("%s", (
 });
 
 describe("continuation resume beside other resume interfaces", () => {
-  const [v1, v2] = [CONTINUATION_RESUME_MODULE, CONTINUATION_RESUME2_MODULE].map((module) =>
-    continuationSites(module as typeof CONTINUATION_RESUME_MODULE));
+  const [v1, v2, v3] = CONTINUATION_MODULES.map((module) => continuationSites(module));
 
-  it("lets a program that can fork declare version 2, not version 1", () => {
+  it("lets a program that can fork declare version 2 or 3, not version 1", () => {
     expect(failures([...frameStorage(), ...v2!])).toEqual([]);
+    expect(failures([...frameStorage(), ...v3!])).toEqual([]);
     expect(failures([...frameStorage(), ...v1!]).join("\n")).toContain("mixes");
   });
 
@@ -154,15 +169,43 @@ describe("continuation resume beside other resume interfaces", () => {
     };
     expect(failures([...frameStorage(), inFork])).toEqual([]);
     expect(failures([...frameStorage(), inFork, ...v2!]).join("\n")).toContain("mixes");
+    expect(failures([...frameStorage(), inFork, ...v3!]).join("\n")).toContain("mixes");
     expect(failures([...v1!, ...v2!]).join("\n")).toContain("mixes");
+    expect(failures([...v1!, ...v3!]).join("\n")).toContain("mixes");
+    expect(failures([...v2!, ...v3!]).join("\n")).toContain("mixes");
   });
 
-  it("generates code for a program that cannot fork through either version", () => {
+  it("generates code for a program that cannot fork through any version", () => {
     const alone = (functions: FunctionImport[]) =>
       resumesContinuationsAlone(new WebAssembly.Module(encode(functions)));
     expect(alone(v1!)).toBe(true);
     expect(alone(v2!)).toBe(true);
+    expect(alone(v3!)).toBe(true);
     expect(alone([...frameStorage(), ...v2!])).toBe(false);
+    expect(alone([...frameStorage(), ...v3!])).toBe(false);
     expect(alone(frameStorage())).toBe(false);
+  });
+});
+
+describe(CONTINUATION_LIBRARY_MODULE, () => {
+  const storage: FunctionImport[] = CONTINUATION_LIBRARY_FUNCTIONS.map((entry) => ({
+    module: CONTINUATION_LIBRARY_MODULE,
+    name: entry.name,
+    params: [...entry.params],
+    results: [...entry.results],
+  }));
+
+  it("is admitted beside fork storage and refused on a host without the interface", () => {
+    expect(failures([...frameStorage(), ...storage])).toEqual([]);
+    expect(failures(storage, false, new Set())).toEqual(
+      expect.arrayContaining([expect.stringContaining("unsupported required program extension")]),
+    );
+  });
+
+  it("refuses unknown names and wrong signatures", () => {
+    const [first, ...rest] = storage;
+    expect(failures([{ ...first!, params: [] }, ...rest]).join("\n")).toContain("incompatible function signature");
+    expect(failures([{ ...first!, name: CONTINUATION_LIBRARY_KIND }]).join("\n"))
+      .toContain("unsupported import in program extension");
   });
 });

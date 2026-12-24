@@ -69,6 +69,9 @@ pub struct RuntimeInputs {
     /// On-demand resume: frame storage comes from `kandelo.fork-resume.v1`
     /// and the replay imports are not planned.
     pub on_demand: bool,
+    /// A side module whose frames the program's continuations may save too
+    /// (`library.rs`).
+    pub library: bool,
     /// The program has no fork path, so only the continuations of `combined`
     /// save frames: no fork import, control or codec is planned, and the
     /// unwind tag is the module's own.
@@ -109,6 +112,18 @@ pub struct NativeRuntimeIndices {
     pub reference_vector_get: u32,
     pub codecs: NativeReferenceCodecs,
     pub combined: Option<super::combined::CombinedIndices>,
+    /// A side module's imports of the program's continuations.
+    pub library: Option<super::library::LibraryIndices>,
+}
+
+impl NativeRuntimeIndices {
+    /// The global that is non-zero while a guest-local continuation's frames
+    /// are saved or read, and not a fork's.
+    pub fn local_kind(&self) -> Option<u32> {
+        self.combined
+            .map(|combined| combined.kind_global)
+            .or(self.library.map(|library| library.kind_global))
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -130,6 +145,7 @@ pub struct NativeRuntime {
     fixed_prefix: u32,
     cleanup: Option<u32>,
     combined: Option<super::combined::CombinedRuntime>,
+    library: Option<super::library::LibraryRuntime>,
     /// On-demand output: the final indices of the memory accessors.
     accessors: Option<[u32; RESUME_ACCESSORS as usize]>,
     /// How many fork controls come before the other helpers.
@@ -137,11 +153,15 @@ pub struct NativeRuntime {
 }
 
 /// How many helpers the runtime declares: the controls, then those of the
-/// SDK's guest-local continuations, then on-demand output's accessors.
-pub fn helper_count(combined: bool, on_demand: bool) -> u32 {
+/// SDK's guest-local continuations or a side module's part in them, then
+/// on-demand output's accessors.
+pub fn helper_count(combined: bool, library: bool, on_demand: bool) -> u32 {
     let mut count = CONTROLS;
     if combined {
         count += super::combined::helpers(on_demand);
+    }
+    if library {
+        count += super::library::HELPERS;
     }
     if on_demand {
         count += RESUME_ACCESSORS;
@@ -247,7 +267,7 @@ impl NativeRuntime {
         let vv = add_type(&mut inputs.types, base, &[], &[], budget)?;
         let sites_type = (inputs.on_demand && inputs.combined.is_some())
             .then(|| {
-                let params = [pointer, ValType::I32];
+                let params = [ValType::I32, pointer, ValType::I32];
                 add_type(&mut inputs.types, base, &params, &[ValType::I32], budget)
             })
             .transpose()?;
@@ -261,6 +281,15 @@ impl NativeRuntime {
         ensure!(
             forks || inputs.combined.is_some(),
             "a runtime without fork needs guest-local continuations"
+        );
+        ensure!(
+            !inputs.library
+                || on_demand
+                    && forks
+                    && inputs.combined.is_none()
+                    && pointer == ValType::I32
+                    && process_memory.is_some(),
+            "only an on-demand wasm32 side module joins the program's continuations"
         );
         // WHY: an on-demand program declares `kandelo.fork-resume.v1` through
         // the frame storage it calls. Its frames are resumed by generated
@@ -296,7 +325,7 @@ impl NativeRuntime {
         // surface, which a program that cannot fork does not have.
         let continuation_sites = sites_type
             .map(|ty| {
-                use wasm_posix_program_abi::program_extensions::continuation_resume_v2 as resume;
+                use wasm_posix_program_abi::program_extensions::continuation_resume_v3 as resume;
                 function(resume::MODULE, resume::SITES, ty)
             })
             .transpose()?;
@@ -418,6 +447,16 @@ impl NativeRuntime {
             )?;
             codecs[i] = Some(CodecLocation::Import(CodecPair { encode, decode }));
         }
+        let library_imports = inputs
+            .library
+            .then(|| {
+                let (types, imports) = (&mut inputs.types, &mut inputs.imports);
+                super::library::LibraryImports::plan(
+                    &mut |params, results| add_type(types, base, params, results, budget),
+                    &mut |module, name, ty| add_import(imports, module, name, ty, budget),
+                )
+            })
+            .transpose()?;
         let mut imports = FrozenImports::with_function_adapters(
             scan,
             inputs.imports,
@@ -484,6 +523,11 @@ impl NativeRuntime {
             runtime_functions.extend(super::combined::CombinedRuntime::plan_types(
                 &mut add, pointer, on_demand,
             )?);
+        }
+        if inputs.library {
+            runtime_functions.extend(super::library::plan_types(&mut |params, results| {
+                add_type(&mut inputs.types, base, params, results, budget)
+            })?);
         }
         let accessor_base = runtime_functions.len() as u32;
         // The memory accessors generated resume code calls, in the order of
@@ -623,6 +667,7 @@ impl NativeRuntime {
                 anyref: unplanned,
             }),
             combined: None,
+            library: None,
         };
         let mut indices = indices;
         let mut excluded = std::collections::BTreeSet::new();
@@ -701,6 +746,7 @@ impl NativeRuntime {
             }
             let enter = f(source.enter)?;
             let suspend = f(source.suspend)?;
+            let reserve_library = f(source.reserve_library)?;
             // Matched against source bodies during emission.
             let mut aliases = vec![
                 Alias::control(source.aliases[0], h(LOCAL_UNWIND_BEGIN), 1),
@@ -708,29 +754,7 @@ impl NativeRuntime {
                 Alias::control(source.aliases[2], h(LOCAL_REWIND_BEGIN), 1),
                 Alias::control(source.aliases[3], h(LOCAL_REWIND_END), 0),
             ];
-            let fork = fork_codecs.map(|c| ForkTransport {
-                frames: [
-                    Some(indices.frame_reserve),
-                    Some(indices.frame_commit),
-                    indices.frame_next,
-                    indices.frame_peek,
-                    indices.resume_peek,
-                    Some(indices.reference_vector_begin),
-                    Some(indices.reference_vector_append),
-                    Some(indices.reference_vector_finish),
-                    Some(indices.reference_vector_get),
-                ],
-                codecs: [
-                    c.funcref.encode,
-                    c.funcref.decode,
-                    c.externref.encode,
-                    c.externref.decode,
-                    c.exnref.encode,
-                    c.exnref.decode,
-                    c.anyref.encode,
-                    c.anyref.decode,
-                ],
-            });
+            let fork = fork_codecs.map(|_| ForkTransport::of(&indices));
             indices.frame_reserve = h(TRANSPORT);
             indices.frame_commit = h(TRANSPORT + 1);
             // On-demand output reads no frame back.
@@ -754,7 +778,7 @@ impl NativeRuntime {
             };
             let on_demand = if let Some(sites) = continuation_sites {
                 let import = map.index(sites).context("unfrozen runtime provider")?;
-                aliases.push(Alias::control(source.resolve_sites, import, 2));
+                aliases.push(Alias::control(source.resolve_sites, import, 3));
                 aliases.push(Alias::control(source.sites_map, h(SITES_MAP), 0));
                 aliases.push(Alias::control(source.set_sites_map, h(SET_SITES_MAP), 1));
                 Some(OnDemandIndices {
@@ -792,11 +816,15 @@ impl NativeRuntime {
                     .transpose()?,
             };
             indices.combined = Some(combined_indices);
+            if source.loads_libraries {
+                super::library::export(&mut declarations, &indices, h(RESERVE_LIBRARY))?;
+            }
             Some(CombinedRuntime {
                 indices: combined_indices,
                 fork,
                 local,
                 local_codecs,
+                reserve_library,
                 stack_pointer,
                 memory: memory.context("combined continuations require linear memory")?,
                 unwind_tag: indices.unwind_tag,
@@ -805,6 +833,14 @@ impl NativeRuntime {
         } else {
             None
         };
+        let library = library_imports
+            .map(|library| -> Result<_> {
+                let fork = super::combined::ForkTransport::of(&indices);
+                let library = library.freeze(&imports, fork)?;
+                library.route(&mut indices, helper + controls);
+                Ok(library)
+            })
+            .transpose()?;
         Ok(Self {
             imports,
             functions,
@@ -817,6 +853,7 @@ impl NativeRuntime {
             fixed_prefix,
             cleanup,
             combined,
+            library,
             accessors,
             controls,
         })
@@ -829,7 +866,8 @@ impl NativeRuntime {
     /// (GC and exception codecs) that must not route through the mux.
     pub fn fork_indices(&self) -> NativeRuntimeIndices {
         let mut indices = self.indices;
-        if let Some(fork) = self.combined.as_ref().and_then(|c| c.fork.as_ref()) {
+        let combined = self.combined.as_ref().and_then(|c| c.fork.as_ref());
+        if let Some(fork) = combined.or(self.library.as_ref().map(|library| &library.fork)) {
             let [r, c, n, p, rp, vb, va, vf, vg] = fork.frames;
             let planned = |index: Option<u32>| index.expect("every program plans this import");
             indices.frame_reserve = planned(r);
@@ -853,6 +891,7 @@ impl NativeRuntime {
                 anyref: pair(3),
             };
             indices.combined = None;
+            indices.library = None;
         }
         indices
     }
@@ -909,15 +948,18 @@ impl NativeRuntime {
         }
         if helper >= self.controls {
             let helper = helper - self.controls;
-            let combined = self
-                .combined
-                .as_ref()
-                .context("unknown runtime control helper")?;
-            ensure!(
-                helper < super::combined::HELPERS,
-                "unknown runtime control helper"
-            );
-            let f = combined.emit(helper, self.indices.state_global, self.indices.buf_global);
+            let f = if let Some(library) =
+                self.library.as_ref().filter(|_| helper < super::library::HELPERS)
+            {
+                library.emit(helper)
+            } else {
+                let combined = self
+                    .combined
+                    .as_ref()
+                    .filter(|_| helper < super::combined::HELPERS)
+                    .context("unknown runtime control helper")?;
+                combined.emit(helper, self.indices.state_global, self.indices.buf_global)
+            };
             ensure!(
                 f.byte_len() <= limit,
                 "runtime helper exceeds output budget"

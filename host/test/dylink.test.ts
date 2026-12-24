@@ -34,7 +34,9 @@ import { LINKED_FRAME_FORMAT_SECTION } from "../src/fork-continuation";
 import { ABI_VERSION } from "../src/generated/abi";
 import { ForkAnyrefTransitTable } from "../src/fork-anyref-transit";
 import { registerWasmModuleReflection } from "../src/wasm-module-reflection";
+import { continuationLibraryImports } from "../src/continuation-library";
 import {
+  CONTINUATION_LIBRARY_MODULE,
   FORK_RESUME_FRAME_COMMIT,
   FORK_RESUME_FRAME_RESERVE,
   FORK_RESUME_IN_PLACE,
@@ -266,6 +268,9 @@ function createTestForkActivationOwner(
   const resumeTable = new WebAssembly.Table({ initial: 1, element: "anyfunc" });
   const unwindTag = createForkUnwindTag();
   const forkImport = () => -12;
+  const emptyProgram = new WebAssembly.Instance(
+    new WebAssembly.Module(Uint8Array.of(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0)),
+  );
   let nextActivationId = firstActivationId;
 
   const owner: DylinkForkActivationOwner = {
@@ -278,7 +283,7 @@ function createTestForkActivationOwner(
         ...gcTransit.accessors,
       },
     },
-    activationExtensions: [FORK_RESUME_MODULE],
+    activationExtensions: [FORK_RESUME_MODULE, CONTINUATION_LIBRARY_MODULE],
     prepare(request) {
       const activationId = request.replayActivationId ?? nextActivationId++;
       prepares.push(request);
@@ -336,6 +341,8 @@ function createTestForkActivationOwner(
               throw new Error("test fork owner never resumes a frame");
             },
           },
+          // As for a program without continuations.
+          ...continuationLibraryImports(emptyProgram, activationId),
         },
         savedMutableGlobalImport: () => undefined,
         wrapImports(imports) {

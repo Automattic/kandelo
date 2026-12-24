@@ -71,3 +71,17 @@ hosts still generate that code.
   (99,909 bytes) and
   `28f6a084a4e1a5e6bfde2d721987304af58be030af6e77d11ac5acb7f35925fe`
   (90,482 bytes). A second build at the same commit gave the same hashes.
+
+## `frame-continuations.wasm`
+
+A program ABI 56 binary that suspends the SDK's guest-local continuations and
+resumes them through `kandelo.continuation-resume.v2`, the interface before
+continuations could suspend inside side modules. The same tests run it.
+
+- Source: `host/test/fixtures/local-continuation-references.cpp`, with the
+  provider in `sdk/kandelo/continuation`, at commit
+  `fd804d4ba02bc656afa553034a3f0a393416175c`.
+- Commands: those of `whole-stack-continuations.wasm`, at that commit, with
+  `CARGO_TARGET_DIR` set to any directory for `build-archive.sh`.
+- sha256: `39161baf4c52291fbbb5b02dfd192bcdc10609614cbfeeb8ea1dcd43e3d18be3`
+  (100,351 bytes). A second build at the same commit gave the same hash.

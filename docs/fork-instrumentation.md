@@ -2313,7 +2313,7 @@ of them on the continuation's stack ends as in step 3.
 Before a resume the provider writes each saved frame's table slot into its
 node. It maps the sites it has seen to their slots, and asks the host only
 for new ones
-([`kandelo.continuation-resume.v2`](program-extensions.md#continuation-resume-version-2)),
+([`kandelo.continuation-resume.v3`](program-extensions.md#continuation-resume-version-3)),
 so once its sites are known a switch runs no host code, and engines optimize
 a site's function across every stack it appears in. The map is in memory,
 but its address is in a wasm global: it describes one instance's table. A
@@ -2326,16 +2326,30 @@ either mode the provider ends the child with `SIGABRT` when a continuation
 suspends in it holding a reference, and the parent finds that continuation
 finished.
 
-A continuation cannot suspend while a function of a dlopened side module is
-on its stack: the module's frames go to the host's fork storage, which only a
-fork opens, not to the provider. The host refuses the module's first frame
-and ends the process with an error naming the module
-(`forkOnlyFrameStorage`). A module's functions may run between suspends. An
-uninstrumented one would leave the suspended stack without a trace, so
-`dlopen` refuses such a module in a program that resumes continuations on
-demand. A program built with `--resume replay` declares nothing the host
-could recognize it by: if it cannot fork, `dlopen` accepts an uninstrumented
-module, and a suspend through it loses that module's calls.
+Functions of `dlopen`ed side modules can be on a continuation's stack when it
+suspends. A side module that resumes on demand imports the program's
+continuation storage beside the host's fork storage
+([`kandelo.continuation-library.v1`](program-extensions.md#continuation-library-version-1)),
+and one global that every module of the process shares, the capture kind, says
+which one a frame goes to. A saved site is therefore a (module instance, call)
+pair, and the host generates its function against that instance's exports. The
+functions of all modules sit in the program's one table, so the outermost
+frame, or any other, may be a module's. A continuation that holds a frame of a
+module that was since closed with `dlclose` must not resume, as a thread must
+not return into an unmapped library. The host ends the process with an error
+if it has yet to generate that frame's function; otherwise the function runs
+against memory the module no longer owns.
+
+This needs both modules to resume on demand. If the program or the side module
+was built with `--resume replay`, or the program was instrumented before
+`kandelo.continuation-resume.v3`, the module's frames can go only to the
+host's fork storage, which only a fork opens. The host refuses the first such
+frame and ends the process with an error naming the module
+(`forkOnlyFrameStorage`). The module's functions may still run between
+suspends. An uninstrumented module would leave the suspended stack without a
+trace, so `dlopen` refuses one in a program that has continuations. Only a
+program built with `--resume replay` before `kandelo.continuation-resume.v3`
+does not say that it has them.
 
 Programs built before `kandelo.continuation-resume.v2` carry a resume map
 that asks for the earlier code, in which every saved function comes back at

@@ -11,6 +11,8 @@ import {
   FORK_RESUME_FRAME_COMMIT,
   CONTINUATION_RESUME2_MODULE,
   CONTINUATION_RESUME2_SITES,
+  CONTINUATION_RESUME3_MODULE,
+  CONTINUATION_RESUME3_SITES,
   FORK_RESUME_CONTINUATION_SITES,
   FORK_RESUME_IN_PLACE,
   FORK_RESUME_FRAME_RESERVE,
@@ -55,6 +57,19 @@ const WPK_FORK_ABORT_UNWINDING = 3;
 const WPK_FORK_FRAME_IMPORT_RESERVE = "__wpk_fork_frame_reserve";
 const WPK_FORK_FRAME_IMPORT_COMMIT = "__wpk_fork_frame_commit";
 const WPK_FORK_FRAME_IMPORT_NEXT = "__wpk_fork_frame_next";
+
+/**
+ * `kandelo.continuation-resume.v3`'s import: resume code for `count` call
+ * sites, at `sites`, of module instance `activation` of the process.
+ */
+export type ContinuationSitesImport = (activation: number, sites: number, count: number) => number;
+
+/** The same import of the earlier versions, whose sites are the program's. */
+export function programContinuationSites(
+  resolve: ContinuationSitesImport,
+): (sites: number, count: number) => number {
+  return (sites, count) => resolve(0, sites, count);
+}
 
 type ProcessContinuationPhase =
   | "idle"
@@ -337,14 +352,14 @@ export class ForkProcessContinuationCoordinator {
    * The `kandelo.fork-resume.v1` namespace for one activation: the same
    * frame storage as the `env` imports, for an on-demand program, whose
    * frames generated code resumes. It has no replay imports. With it, the
-   * `kandelo.continuation-resume.v2` namespace, which such a program declares
+   * `kandelo.continuation-resume` namespaces, which such a program declares
    * beside it for its guest-local continuations.
    */
   forkResumeImports(
     activationId: number,
     onReservationAbort?: (errno: number) => void,
     resumeInPlace?: () => void,
-    continuationSites?: (sites: number, count: number) => number,
+    continuationSites?: ContinuationSitesImport,
   ): WebAssembly.Imports {
     const { reserve, commit } = this.frameStorage(activationId, onReservationAbort);
     return {
@@ -352,10 +367,17 @@ export class ForkProcessContinuationCoordinator {
         [FORK_RESUME_FRAME_RESERVE]: reserve,
         [FORK_RESUME_FRAME_COMMIT]: commit,
         ...(resumeInPlace ? { [FORK_RESUME_IN_PLACE]: resumeInPlace } : {}),
-        ...(continuationSites ? { [FORK_RESUME_CONTINUATION_SITES]: continuationSites } : {}),
+        ...(continuationSites
+          ? { [FORK_RESUME_CONTINUATION_SITES]: programContinuationSites(continuationSites) }
+          : {}),
       },
       ...(continuationSites
-        ? { [CONTINUATION_RESUME2_MODULE]: { [CONTINUATION_RESUME2_SITES]: continuationSites } }
+        ? {
+            [CONTINUATION_RESUME2_MODULE]: {
+              [CONTINUATION_RESUME2_SITES]: programContinuationSites(continuationSites),
+            },
+            [CONTINUATION_RESUME3_MODULE]: { [CONTINUATION_RESUME3_SITES]: continuationSites },
+          }
         : {}),
     };
   }

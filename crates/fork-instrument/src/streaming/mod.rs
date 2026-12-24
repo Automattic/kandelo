@@ -18,6 +18,7 @@ mod graph;
 mod imports;
 mod ir;
 mod legacy;
+mod library;
 mod loader;
 mod memory;
 mod module_state;

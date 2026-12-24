@@ -203,6 +203,7 @@ const SDK_PROVIDER: &[(&str, &[wasmparser::ValType], &[wasmparser::ValType])] = 
         ("dispatch_finish", &[I32], &[]),
         ("suspend", &[], &[]),
         ("reserve", &[I32], &[I32]),
+        ("reserve_library", &[I32, I32], &[I32]),
         ("commit", &[I32], &[]),
         ("next", &[I32], &[I32]),
         ("peek", &[I32], &[I32]),
@@ -220,7 +221,7 @@ const SDK_PROVIDER: &[(&str, &[wasmparser::ValType], &[wasmparser::ValType])] = 
         ("resume_sites", &[], &[I32]),
         ("restored", &[], &[]),
         ("leave", &[], &[I32]),
-        ("resolve_sites", &[I32, I32], &[I32]),
+        ("resolve_sites", &[I32; 3], &[I32]),
         ("sites_map", &[], &[I32]),
         ("set_sites_map", &[I32], &[]),
     ]
@@ -250,6 +251,7 @@ pub struct CombinedSource {
     pub dispatch: u32,
     pub enter: u32,
     pub reserve: u32,
+    pub reserve_library: u32,
     pub commit: u32,
     pub next: u32,
     pub peek: u32,
@@ -274,6 +276,8 @@ pub struct CombinedSource {
     pub set_sites_map: u32,
     /// `__stack_base`, when the program checks its shadow stack.
     pub stack_base: Option<u32>,
+    /// The program can load side modules.
+    pub loads_libraries: bool,
     /// Provider callbacks run outside a local capture: their call edges do
     /// not extend the suspend closure.
     pub boundaries: BTreeSet<u32>,
@@ -317,6 +321,7 @@ impl CombinedSource {
             dispatch: f("dispatch_v2")?,
             enter,
             reserve: f("reserve")?,
+            reserve_library: f("reserve_library")?,
             commit: f("commit")?,
             next: f("next")?,
             peek: f("peek")?,
@@ -339,13 +344,23 @@ impl CombinedSource {
             sites_map: f("sites_map")?,
             set_sites_map: f("set_sites_map")?,
             stack_base: global_export(scan, "__stack_base")?,
+            loads_libraries: scan.functions.iter().any(|function| {
+                function.import.as_ref().is_some_and(|(module, name)| {
+                    crate::call_graph::is_dynamic_linker_function_import(module, name)
+                })
+            }),
             boundaries,
         }))
     }
 
     /// The suspend closure, up to the provider callbacks and `dispatch_v2`.
+    ///
+    /// A side module's function can call back into the program and suspend,
+    /// so an indirect call the program's own functions cannot satisfy is in
+    /// the closure of a program that loads side modules.
     pub fn reaching(&self, scan: &Scan<'_>) -> Result<ReachingPlan> {
-        let mut reaching = scan.reaching_until([self.suspend], false, &self.boundaries)?;
+        let mut reaching =
+            scan.reaching_until([self.suspend], self.loads_libraries, &self.boundaries)?;
         // The suspend function starts or ends replay. It is the callee of
         // the innermost saved activation and must execute normally on replay.
         reaching.activations.remove(&self.suspend);
@@ -807,7 +822,9 @@ pub const RESTORED: u32 = 24;
 /// On demand: a resumed function is done. Returns the site table slot of its
 /// saved caller, with the cursor at that caller's frame, or zero.
 pub const LEAVE: u32 = 25;
-pub const HELPERS: u32 = 26;
+/// On demand: `reserve` for a frame of the side module whose ID comes first.
+pub const RESERVE_LIBRARY: u32 = 26;
+pub const HELPERS: u32 = 27;
 
 /// How many continuation helpers the runtime declares.
 pub(super) fn helpers(on_demand: bool) -> u32 {
@@ -902,6 +919,36 @@ pub(super) struct ForkTransport {
     pub codecs: [u32; 8],
 }
 
+impl ForkTransport {
+    /// The transport of `indices`, before a helper replaces any of it.
+    pub fn of(indices: &NativeRuntimeIndices) -> Self {
+        let c = indices.codecs;
+        Self {
+            frames: [
+                Some(indices.frame_reserve),
+                Some(indices.frame_commit),
+                indices.frame_next,
+                indices.frame_peek,
+                indices.resume_peek,
+                Some(indices.reference_vector_begin),
+                Some(indices.reference_vector_append),
+                Some(indices.reference_vector_finish),
+                Some(indices.reference_vector_get),
+            ],
+            codecs: [
+                c.funcref.encode,
+                c.funcref.decode,
+                c.externref.encode,
+                c.externref.decode,
+                c.exnref.encode,
+                c.exnref.decode,
+                c.anyref.encode,
+                c.anyref.decode,
+            ],
+        }
+    }
+}
+
 /// Final indices of the provider's transport and, in a program that can
 /// fork, of the fork transport `kind_global` selects instead.
 #[derive(Clone, Debug)]
@@ -910,6 +957,7 @@ pub struct CombinedRuntime {
     pub(super) fork: Option<ForkTransport>,
     pub(super) local: [u32; 9],
     pub(super) local_codecs: [u32; 8],
+    pub(super) reserve_library: u32,
     pub(super) unwind_tag: u32,
     pub(super) stack_pointer: u32,
     pub(super) memory: u32,
@@ -939,6 +987,7 @@ impl CombinedRuntime {
             functions.push(add_type(&[ValType::I32], &[])?);
             functions.push(vv);
             functions.push(add_type(&[], &[ValType::I32])?);
+            functions.push(iii);
         }
         debug_assert_eq!(functions.len() as u32, helpers(on_demand));
         Ok(functions)
@@ -1058,6 +1107,11 @@ impl CombinedRuntime {
                 let on_demand = self.indices.on_demand.expect("on-demand helper");
                 f.instruction(&Call(on_demand.provider_leave));
                 emit_next_slot(kind, &on_demand, &mut f);
+            }
+            RESERVE_LIBRARY => {
+                // Only a side module in a local capture calls it.
+                let result = Some(ValType::I32);
+                f = mux(kind, state_global, 2, result, self.reserve_library, None);
             }
             LOCAL_REWIND_BEGIN if self.indices.on_demand.is_some() => {
                 // Generated code restores the frames, so nothing rewinds:

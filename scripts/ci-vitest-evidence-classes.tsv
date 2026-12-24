@@ -71,6 +71,7 @@ host/test/concurrent-launch.test.ts	prepared-product
 host/test/connect-pending-retry.test.ts	source-only
 host/test/connected-names-file.test.ts	source-only
 host/test/connected-names-kernel.test.ts	prepared-product
+host/test/continuation-library.test.ts	prepared-product
 host/test/core-image-identity.test.ts	prepared-product
 host/test/cors-proxy-session.test.ts	source-only
 host/test/cpp-throw-test.test.ts	prepared-product

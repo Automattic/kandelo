@@ -186,9 +186,13 @@ fn value_type(byte: u8) -> Result<ValType> {
 pub fn encode(functions: &Functions, activations: &[Activation]) -> Result<Vec<u8>> {
     let mut out = abi::WPK_FORK_RESUME_MAP_MAGIC.to_vec();
     out.extend_from_slice(&abi::WPK_FORK_RESUME_MAP_VERSION.to_le_bytes());
+    let library = functions.continuations.is_some_and(|c| c.dispatcher.is_none());
     let flags = match functions.continuations.map(|c| c.resume) {
         None => 0,
         Some(ContinuationResume::Stack { .. }) => abi::WPK_FORK_RESUME_MAP_FLAG_CONTINUATIONS,
+        Some(ContinuationResume::Frame { .. }) if library => {
+            abi::WPK_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS
+        }
         Some(ContinuationResume::Frame { .. }) => {
             abi::WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS
         }
@@ -199,15 +203,18 @@ pub fn encode(functions: &Functions, activations: &[Activation]) -> Result<Vec<u
         write.u32(accessor);
     }
     if let Some(c) = &functions.continuations {
-        let indices = match c.resume {
-            ContinuationResume::Stack { suspend } => {
-                vec![c.enter, c.run, suspend, c.sites, c.cursor]
-            }
+        let dispatcher = c.dispatcher.map(|d| [d.enter, d.run]);
+        ensure!(
+            dispatcher.is_some() || library && matches!(c.resume, ContinuationResume::Frame { .. }),
+            "continuations that resume a whole stack need a dispatcher"
+        );
+        let rest = match c.resume {
+            ContinuationResume::Stack { suspend } => vec![suspend, c.sites, c.cursor],
             ContinuationResume::Frame { restored, leave, unwind } => {
-                vec![c.enter, c.run, c.sites, c.cursor, restored, leave, unwind]
+                vec![c.sites, c.cursor, restored, leave, unwind]
             }
         };
-        for index in indices {
+        for index in dispatcher.into_iter().flatten().chain(rest) {
             write.u32(index);
         }
     }
@@ -373,17 +380,23 @@ pub type Accessors = [u32; abi::WPK_FORK_RESUME_MAP_ACCESSORS];
 /// index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Continuations {
+    /// Absent in a side module: the program's dispatcher runs them.
+    pub dispatcher: Option<Dispatcher>,
+    /// The site table.
+    pub sites: u32,
+    /// The global holding the node of the next frame to resume.
+    pub cursor: u32,
+    pub resume: ContinuationResume,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Dispatcher {
     /// The transport of the dispatcher's one call. A fork that saved the
     /// dispatcher's frame resumes the frame below it through `run`.
     pub enter: u32,
     /// `(slot i32) -> i32`: call the function in that site table slot and
     /// end a local capture that unwinds out of it.
     pub run: u32,
-    /// The site table.
-    pub sites: u32,
-    /// The global holding the node of the next frame to resume.
-    pub cursor: u32,
-    pub resume: ContinuationResume,
 }
 
 /// How much of a suspended continuation a resume brings back at once.
@@ -398,7 +411,7 @@ pub enum ContinuationResume {
         suspend: u32,
     },
     /// The innermost saved frame. Each caller follows when control returns
-    /// to it. Programs of `kandelo.continuation-resume.v2`.
+    /// to it. Programs of `kandelo.continuation-resume.v2` and later.
     Frame {
         /// `() -> ()`: a saved frame's locals are restored, so free it.
         restored: u32,
@@ -414,10 +427,14 @@ pub enum ContinuationResume {
 impl Continuations {
     /// The functions generated code calls by name.
     pub(crate) fn callable(&self) -> Vec<u32> {
+        let mut functions: Vec<u32> = self.dispatcher.iter().map(|d| d.run).collect();
         match self.resume {
-            ContinuationResume::Stack { suspend } => vec![self.run, suspend],
-            ContinuationResume::Frame { restored, leave, .. } => vec![self.run, restored, leave],
+            ContinuationResume::Stack { suspend } => functions.push(suspend),
+            ContinuationResume::Frame { restored, leave, .. } => {
+                functions.extend([restored, leave]);
+            }
         }
+        functions
     }
 }
 
@@ -463,13 +480,16 @@ pub fn decode_each(
     );
     let flags = reader.u16()?;
     let by_stack = flags & abi::WPK_FORK_RESUME_MAP_FLAG_CONTINUATIONS != 0;
-    let by_frame = flags & abi::WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS != 0;
+    let in_library = flags & abi::WPK_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS != 0;
+    let by_frame = in_library || flags & abi::WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS != 0;
     ensure!(
-        flags
-            & !(abi::WPK_FORK_RESUME_MAP_FLAG_CONTINUATIONS
-                | abi::WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS)
-            == 0
-            && !(by_stack && by_frame),
+        [
+            0,
+            abi::WPK_FORK_RESUME_MAP_FLAG_CONTINUATIONS,
+            abi::WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS,
+            abi::WPK_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS,
+        ]
+        .contains(&flags),
         "resume map has unknown flags"
     );
     debug_assert_eq!(reader.at, abi::WPK_FORK_RESUME_MAP_HEADER_SIZE);
@@ -480,16 +500,17 @@ pub fn decode_each(
     let continuations = if by_stack {
         let (enter, run, suspend) = (reader.u32()?, reader.u32()?, reader.u32()?);
         Some(Continuations {
-            enter,
-            run,
+            dispatcher: Some(Dispatcher { enter, run }),
             sites: reader.u32()?,
             cursor: reader.u32()?,
             resume: ContinuationResume::Stack { suspend },
         })
     } else if by_frame {
+        let dispatcher = (!in_library)
+            .then(|| anyhow::Ok(Dispatcher { enter: reader.u32()?, run: reader.u32()? }))
+            .transpose()?;
         Some(Continuations {
-            enter: reader.u32()?,
-            run: reader.u32()?,
+            dispatcher,
             sites: reader.u32()?,
             cursor: reader.u32()?,
             resume: ContinuationResume::Frame {
@@ -822,12 +843,12 @@ mod tests {
         };
         let stack = abi::WPK_FORK_RESUME_MAP_FLAG_CONTINUATIONS;
         let frame = abi::WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS;
+        let library = abi::WPK_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS;
         for (data, expected) in [
             (
                 with(stack, &[7, 2, 3, 4, 5]),
                 Continuations {
-                    enter: 7,
-                    run: 2,
+                    dispatcher: Some(Dispatcher { enter: 7, run: 2 }),
                     sites: 4,
                     cursor: 5,
                     resume: ContinuationResume::Stack { suspend: 3 },
@@ -836,8 +857,20 @@ mod tests {
             (
                 with(frame, &[7, 1, 4, 5, 2, 3, 6]),
                 Continuations {
-                    enter: 7,
-                    run: 1,
+                    dispatcher: Some(Dispatcher { enter: 7, run: 1 }),
+                    sites: 4,
+                    cursor: 5,
+                    resume: ContinuationResume::Frame {
+                        restored: 2,
+                        leave: 3,
+                        unwind: 6,
+                    },
+                },
+            ),
+            (
+                with(library, &[4, 5, 2, 3, 6]),
+                Continuations {
+                    dispatcher: None,
                     sites: 4,
                     cursor: 5,
                     resume: ContinuationResume::Frame {
@@ -852,7 +885,7 @@ mod tests {
             assert_eq!(named.continuations, Some(expected));
             assert_eq!(encode(&named, &[]).unwrap(), data);
         }
-        for flags in [stack | frame, 1 << 2] {
+        for flags in [stack | frame, frame | library, 1 << 3] {
             assert!(error(&with(flags, &[7, 2, 3, 4, 5])).contains("unknown flags"));
         }
     }

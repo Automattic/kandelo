@@ -3043,7 +3043,10 @@ pub mod abi {
     ///     stores each channel's address in its retirement word
     ///     (`crate::retirement`), which the checks read, and clears it when
     ///     it retires the thread.
-    pub const HOST_ADAPTER_VERSION: u32 = 72;
+    /// 73: the generator reads the resume map flag that says a side module's
+    ///     continuations can suspend in the main program's storage
+    ///     (`WPK_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS`).
+    pub const HOST_ADAPTER_VERSION: u32 = 73;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;

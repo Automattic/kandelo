@@ -971,6 +971,271 @@
       ]
     },
     {
+      "kind": "function",
+      "memory64": false,
+      "module": "kandelo.continuation-resume.v3",
+      "name": "__kandelo_continuation_resume_sites_v3",
+      "params": [
+        "i32",
+        "pointer",
+        "i32"
+      ],
+      "required_exports": [
+        {
+          "element": "funcref",
+          "kind": "table",
+          "name": "__wpk_fork_resume_functions",
+          "table64": false
+        },
+        {
+          "element": "funcref",
+          "kind": "table",
+          "minimum": 1,
+          "name": "__kandelo_continuation_sites",
+          "table64": false
+        }
+      ],
+      "required_sections": [
+        {
+          "name": "kandelo.wpk_fork.resume_header",
+          "version": 1
+        },
+        {
+          "name": "kandelo.wpk_fork.resume_map",
+          "version": 6
+        }
+      ],
+      "results": [
+        "i32"
+      ]
+    },
+    {
+      "kind": "global",
+      "memory64": false,
+      "module": "kandelo.continuation-library.v1",
+      "mutable": false,
+      "name": "__kandelo_continuation_library_activation_v1",
+      "value": "i32"
+    },
+    {
+      "kind": "global",
+      "memory64": false,
+      "module": "kandelo.continuation-library.v1",
+      "mutable": true,
+      "name": "__kandelo_continuation_library_kind_v1",
+      "value": "i32"
+    },
+    {
+      "kind": "global",
+      "memory64": false,
+      "module": "kandelo.continuation-library.v1",
+      "mutable": true,
+      "name": "__kandelo_continuation_library_record_v1",
+      "value": "i32"
+    },
+    {
+      "kind": "global",
+      "memory64": false,
+      "module": "kandelo.continuation-library.v1",
+      "mutable": true,
+      "name": "__kandelo_continuation_library_cursor_v1",
+      "value": "i32"
+    },
+    {
+      "element": "funcref",
+      "kind": "table",
+      "memory64": false,
+      "minimum": 1,
+      "module": "kandelo.continuation-library.v1",
+      "name": "__kandelo_continuation_sites",
+      "table64": false
+    },
+    {
+      "kind": "function",
+      "memory64": false,
+      "module": "kandelo.continuation-library.v1",
+      "name": "__kandelo_continuation_library_reserve_v1",
+      "params": [
+        "i32",
+        "i32"
+      ],
+      "results": [
+        "i32"
+      ]
+    },
+    {
+      "kind": "function",
+      "memory64": false,
+      "module": "kandelo.continuation-library.v1",
+      "name": "__kandelo_continuation_library_commit_v1",
+      "params": [
+        "i32"
+      ],
+      "results": []
+    },
+    {
+      "kind": "function",
+      "memory64": false,
+      "module": "kandelo.continuation-library.v1",
+      "name": "__kandelo_continuation_library_vector_begin_v1",
+      "params": [
+        "i32"
+      ],
+      "results": [
+        "i32"
+      ]
+    },
+    {
+      "kind": "function",
+      "memory64": false,
+      "module": "kandelo.continuation-library.v1",
+      "name": "__kandelo_continuation_library_vector_append_v1",
+      "params": [
+        "i32",
+        "i32"
+      ],
+      "results": []
+    },
+    {
+      "kind": "function",
+      "memory64": false,
+      "module": "kandelo.continuation-library.v1",
+      "name": "__kandelo_continuation_library_vector_finish_v1",
+      "params": [
+        "i32"
+      ],
+      "results": [
+        "i32"
+      ]
+    },
+    {
+      "kind": "function",
+      "memory64": false,
+      "module": "kandelo.continuation-library.v1",
+      "name": "__kandelo_continuation_library_vector_get_v1",
+      "params": [
+        "i32",
+        "i32"
+      ],
+      "results": [
+        "i32"
+      ]
+    },
+    {
+      "kind": "function",
+      "memory64": false,
+      "module": "kandelo.continuation-library.v1",
+      "name": "__kandelo_continuation_library_restored_v1",
+      "params": [],
+      "results": []
+    },
+    {
+      "kind": "function",
+      "memory64": false,
+      "module": "kandelo.continuation-library.v1",
+      "name": "__kandelo_continuation_library_leave_v1",
+      "params": [],
+      "results": [
+        "i32"
+      ]
+    },
+    {
+      "kind": "function",
+      "memory64": false,
+      "module": "kandelo.continuation-library.v1",
+      "name": "__kandelo_continuation_library_encode_funcref_v1",
+      "params": [
+        "funcref"
+      ],
+      "results": [
+        "i32"
+      ]
+    },
+    {
+      "kind": "function",
+      "memory64": false,
+      "module": "kandelo.continuation-library.v1",
+      "name": "__kandelo_continuation_library_decode_funcref_v1",
+      "params": [
+        "i32"
+      ],
+      "results": [
+        "funcref"
+      ]
+    },
+    {
+      "kind": "function",
+      "memory64": false,
+      "module": "kandelo.continuation-library.v1",
+      "name": "__kandelo_continuation_library_encode_externref_v1",
+      "params": [
+        "externref"
+      ],
+      "results": [
+        "i32"
+      ]
+    },
+    {
+      "kind": "function",
+      "memory64": false,
+      "module": "kandelo.continuation-library.v1",
+      "name": "__kandelo_continuation_library_decode_externref_v1",
+      "params": [
+        "i32"
+      ],
+      "results": [
+        "externref"
+      ]
+    },
+    {
+      "kind": "function",
+      "memory64": false,
+      "module": "kandelo.continuation-library.v1",
+      "name": "__kandelo_continuation_library_encode_exnref_v1",
+      "params": [
+        "exnref"
+      ],
+      "results": [
+        "i32"
+      ]
+    },
+    {
+      "kind": "function",
+      "memory64": false,
+      "module": "kandelo.continuation-library.v1",
+      "name": "__kandelo_continuation_library_decode_exnref_v1",
+      "params": [
+        "i32"
+      ],
+      "results": [
+        "exnref"
+      ]
+    },
+    {
+      "kind": "function",
+      "memory64": false,
+      "module": "kandelo.continuation-library.v1",
+      "name": "__kandelo_continuation_library_encode_anyref_v1",
+      "params": [
+        "anyref"
+      ],
+      "results": [
+        "i32"
+      ]
+    },
+    {
+      "kind": "function",
+      "memory64": false,
+      "module": "kandelo.continuation-library.v1",
+      "name": "__kandelo_continuation_library_decode_anyref_v1",
+      "params": [
+        "i32"
+      ],
+      "results": [
+        "anyref"
+      ]
+    },
+    {
       "initialPages": 1,
       "kind": "memory",
       "maximumPages": 65536,
