@@ -14,9 +14,10 @@
  *                                  answer, both sides in blocking read
  *
  * Waiting for one Unix stream socket to become readable:
- *   poll_wait_us, epoll_wait_us  — as unix_round_trip_us, but each side
- *                                  waits in poll or epoll_wait, with a
- *                                  timeout, before a recv that never blocks
+ *   poll_wait_us, epoll_wait_us, select_wait_us
+ *                                — as unix_round_trip_us, but each side
+ *                                  waits in that call, with a timeout,
+ *                                  before a recv that never blocks
  */
 #include <netinet/in.h>
 #include <poll.h>
@@ -25,6 +26,7 @@
 #include <string.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
@@ -180,23 +182,33 @@ static void counters(void) {
     close(pong);
 }
 
-static void await_readable(int fd, int ep) {
+enum { POLL, EPOLL, SELECT };
+
+static void await_readable(int how, int fd, int ep) {
     struct epoll_event event;
+    if (how == SELECT) {
+        fd_set reads;
+        struct timeval limit = { 60, 0 };
+        FD_ZERO(&reads);
+        FD_SET(fd, &reads);
+        must(select(fd + 1, &reads, NULL, NULL, &limit) == 1, "select");
+        return;
+    }
     struct pollfd entry = { fd, POLLIN, 0 };
-    must((ep >= 0 ? epoll_wait(ep, &event, 1, 60000) : poll(&entry, 1, 60000)) == 1, "wait");
+    must((how == EPOLL ? epoll_wait(ep, &event, 1, 60000) : poll(&entry, 1, 60000)) == 1, "wait");
 }
 
-static void readiness(int use_epoll) {
+static void readiness(int how) {
     char buf[MESSAGE] = { 0 };
     int fd, ep = -1;
     pid_t pid = peer(0, &fd);
-    if (use_epoll) {
+    if (how == EPOLL) {
         struct epoll_event event = { .events = EPOLLIN };
         must((ep = epoll_create1(0)) >= 0 && epoll_ctl(ep, EPOLL_CTL_ADD, fd, &event) == 0, "epoll");
     }
     if (pid == 0) {
         for (;;) {
-            await_readable(fd, ep);
+            await_readable(how, fd, ep);
             if (recv(fd, buf, MESSAGE, MSG_DONTWAIT) != MESSAGE) _exit(0);
             must(send(fd, buf, MESSAGE, 0) == MESSAGE, "echo");
         }
@@ -205,13 +217,13 @@ static void readiness(int use_epoll) {
     for (int i = -200; i < ROUND_TRIPS; i++) {
         if (i == 0) start = now_us();
         must(send(fd, buf, MESSAGE, 0) == MESSAGE, "send");
-        await_readable(fd, ep);
+        await_readable(how, fd, ep);
         must(recv(fd, buf, MESSAGE, MSG_DONTWAIT) == MESSAGE, "recv");
     }
-    printf("%s_wait_us=%f\n", use_epoll ? "epoll" : "poll", (now_us() - start) / ROUND_TRIPS);
+    printf("%s_wait_us=%f\n", how == POLL ? "poll" : how == EPOLL ? "epoll" : "select", (now_us() - start) / ROUND_TRIPS);
     close(fd);
     reap(pid);
-    if (use_epoll) close(ep);
+    if (how == EPOLL) close(ep);
 }
 
 int main(void) {
@@ -221,7 +233,8 @@ int main(void) {
         bulk(tcp);
     }
     counters();
-    readiness(0);
-    readiness(1);
+    readiness(POLL);
+    readiness(EPOLL);
+    readiness(SELECT);
     return 0;
 }

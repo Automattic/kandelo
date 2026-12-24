@@ -172,7 +172,7 @@ for (const kind of ["on", "off"] as const) {
             }
           }
         } else if (program === "poll" || program === "poll mixed") {
-          for (const nr of [ABI_SYSCALLS.Poll, ABI_SYSCALLS.Ppoll, ABI_SYSCALLS.EpollPwait]) {
+          for (const nr of [ABI_SYSCALLS.Poll, ABI_SYSCALLS.Ppoll, ABI_SYSCALLS.EpollPwait, ABI_SYSCALLS.Pselect6]) {
             expect(counted(counts, nr).direct, `syscall ${nr}: ${JSON.stringify(counts)}`).toBeGreaterThanOrEqual(300);
             if (program === "poll mixed") {
               expect(counted(counts, nr).fallback, `syscall ${nr}: ${JSON.stringify(counts)}`).toBeGreaterThanOrEqual(300);
