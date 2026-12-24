@@ -299,7 +299,7 @@ export interface NodeKernelHostOptions {
    * See docs/sdk-guide.md, "Running SDK tools natively".
    */
   sdkToolDelegation?: SdkToolDelegationOptions;
-  /** Absolute path to a decoded, quiescent VFSI image read in bounded pages. */
+  /** Absolute path to a decoded, quiescent image read in bounded pages. */
   rootfsImageFile?: string;
   /** Identity of an explicitly selected disposable KIFS v3 volume at rootfsImageFile. */
   experimentalKifsV3Identity?: string;

@@ -4306,21 +4306,22 @@ fn install_mounted_kifs(mounted: kifs_mount::MountedKifs) -> Result<(), Errno> {
 /// Replace the base layer by parsing the `/` VFS image itself, pulling its bytes
 /// from the host through [`ByteReq::Image`].
 ///
-/// The kernel mounts the image's KIFS filesystem, walks it, and applies the
+/// A KIFS v3 volume is loaded by [`kifs_image`]. For a VFSI container, the
+/// kernel mounts the image's KIFS filesystem, walks it, and applies the
 /// image's own deferred-file section (`SDEF`, [`crate::sdef`]) to learn which
 /// inodes are deferred. The host does not resolve names; it is a positioned
-/// byte window over one container it already holds. (This replaced the RTFS
+/// byte window over one image it already holds. (This replaced the RTFS
 /// manifest the host used to walk and re-encode, whose loader was removed on
 /// 2026-10-02, as was the reader for the older `KLZY` section; an image that
 /// carries `KLZY` is refused.)
 ///
-/// `image_len` is the length of the whole VFSI container, which the host knows
-/// and the container header does not carry. Returns the number of entries
+/// `image_len` is the length of the whole image, which the host knows and a
+/// container header does not carry. Returns the number of entries
 /// inserted. A malformed image or a rejected insert yields `EINVAL`/`EIO` with
 /// the store reset to empty — a partial tree is never left behind.
 ///
-/// The walk visits the root first and then each directory's children in
-/// sorted name order, skipping `.`/`..` and anything that is not a directory,
+/// The walk of a container visits the root first and then each directory's
+/// children in sorted name order, skipping `.`/`..` and anything that is not a directory,
 /// regular file, or symlink.
 pub fn load_image<F>(image_len: u64, byte_source: F) -> Result<usize, Errno>
 where

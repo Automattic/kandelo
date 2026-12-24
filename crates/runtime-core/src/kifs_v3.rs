@@ -519,6 +519,23 @@ impl<S: PositionedStorage> KifsVolume<S> {
     /// discard what it built when this fails.
     pub(crate) fn visit_verified(
         &mut self,
+        visit: impl FnMut(Key<'_>, &[u8]) -> Result<(), Errno>,
+    ) -> Result<(), Errno> {
+        self.visit_records(true, visit)
+    }
+
+    /// [`Self::visit_verified`] without reading file contents. A damaged file
+    /// block is then found by the read that needs it, which checks it too.
+    pub(crate) fn visit_tree(
+        &mut self,
+        visit: impl FnMut(Key<'_>, &[u8]) -> Result<(), Errno>,
+    ) -> Result<(), Errno> {
+        self.visit_records(false, visit)
+    }
+
+    fn visit_records(
+        &mut self,
+        check_contents: bool,
         mut visit: impl FnMut(Key<'_>, &[u8]) -> Result<(), Errno>,
     ) -> Result<(), Errno> {
         let root = self.live;
@@ -551,10 +568,12 @@ impl<S: PositionedStorage> KifsVolume<S> {
                     Key::Block { .. } => {
                         let location = PageRef::decode(value, leaf)?;
                         check_block_extent(location, leaf)?;
-                        if !payload_reads.can_append(location) {
-                            payload_reads.drain(storage, journal_tail_start, |_, _| Ok(()))?;
+                        if check_contents {
+                            if !payload_reads.can_append(location) {
+                                payload_reads.drain(storage, journal_tail_start, |_, _| Ok(()))?;
+                            }
+                            payload_reads.append(location);
                         }
-                        payload_reads.append(location);
                         found.data_blocks += 1;
                     }
                     _ => {}

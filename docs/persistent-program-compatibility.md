@@ -23,6 +23,7 @@ does not permit deleting incompatible storage or claiming upgrades exist.
 | Checked image | `KDIIMG1`, version 1 | Rust `persistent_image` |
 | VFSI container | 1 or 2, with an explicit supported feature-bit mask | Rust `kandelo_image_fs` |
 | KIFS filesystem body | 1 or 2 | Rust image filesystem reader |
+| KIFS v3 volume, as an image or a saved computer | On-disk revision 4 | Rust `kifs_v3` |
 | Overlay journal | `KOVL`, version 1 | Rust `persistent_overlay` |
 | Overlay checkpoint index | 1–5 | Rust `persistent_overlay_index` |
 | Journal inode record | 1 | Rust rootfs replay |

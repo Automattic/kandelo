@@ -50,7 +50,7 @@
 
 - [x] Test `a_v3_image_loads_the_tree_its_source_image_describes`: load the described tiny image and the lazy-archive image, stage each to v3 with identity 0, `reset()`, load the v3 bytes. Same entry count; `trial_mount` of the staged volume against the loaded tree succeeds.
 - [x] Test `restaging_a_loaded_v3_image_is_byte_identical`.
-- [x] Test `a_v3_image_serves_sparse_and_dense_file_reads`: holes read as zero, `st_blocks` matches the old image.
+- [x] Test `a_v3_image_serves_sparse_and_dense_file_reads`: holes read as zero, `st_blocks` counts data blocks as a saved KIFS v3 computer does (the old image also counted its index blocks).
 - [x] Test `a_v3_image_for_another_abi_is_refused` with `EPROTO`.
 - [x] Run and see them fail: `scripts/dev-shell.sh cargo test -p runtime-core --target <host> --lib v3_image`
 - [x] Implement. The loader keeps seconds and nanoseconds, the image's inode watermark, deferred files, archives, metadata and capacity. It applies `demote_unverifiable_setid` and `seal::verify_cohorts` as the old path does.

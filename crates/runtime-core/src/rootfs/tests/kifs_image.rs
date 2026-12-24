@@ -254,6 +254,7 @@ fn the_retired_overlay_journal_refuses_a_v3_image() {
 /// accounting are right and only what the records say is wrong.
 struct Hostile {
     records: Vec<(Record, Vec<u8>)>,
+    next_inode: u64,
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -318,6 +319,7 @@ impl Hostile {
     fn new() -> Self {
         let mut image = Self {
             records: Vec::new(),
+            next_inode: 100,
         };
         image
             .set(Record::Inode(ROOT), inode(S_IFDIR | 0o755, 3, 4, ROOT, 0))
@@ -387,7 +389,7 @@ impl Hostile {
             };
             builder.push_metadata(key, value).unwrap();
         }
-        builder.finish(100).unwrap();
+        builder.finish(self.next_inode).unwrap();
         let bytes = storage.0.lock().clone();
         bytes
     }
@@ -403,7 +405,10 @@ fn hostile_v3_images_are_refused() {
     );
 
     type Break = fn(&mut Hostile);
-    let cases: [(&str, Break); 30] = [
+    let cases: [(&str, Break); 31] = [
+        ("no room to number a new file", |image| {
+            image.next_inode = u64::MAX;
+        }),
         ("a directory with two names", |image| {
             image
                 .set(Record::Inode(ROOT), inode(S_IFDIR, 4, 5, ROOT, 0))
@@ -588,6 +593,35 @@ fn damaged_v3_images_are_refused() {
     let mut image = good.clone();
     image.push(0);
     assert_eq!(load(&image), Err(Errno::EIO), "bytes after the end");
+}
+
+/// A boot may read an image in pages from a file or OPFS. Loading must not read
+/// the files' contents; each block is checked when something reads it.
+#[test]
+fn loading_a_v3_image_does_not_read_file_blocks() {
+    let _guard = TestGuard::acquire();
+    let mut image = Hostile::new().build();
+    let block = image
+        .windows(BLOCK_BYTES)
+        .position(|window| window == last_block())
+        .unwrap();
+    let mut fetched = image_host(&image);
+    let count = load_image(image.len() as u64, |request, output| {
+        if let ByteReq::Image { offset } = request {
+            let end = offset + output.len() as u64;
+            assert!(end <= block as u64 || offset >= (block + BLOCK_BYTES) as u64);
+        }
+        fetched(request, output)
+    });
+    drop(fetched);
+    assert_eq!(count, Ok(6));
+
+    image[block] ^= 1;
+    assert_eq!(load(&image), Ok(6));
+    let handle = open(b"/dir/file", O_RDONLY, 0, 0, 0).unwrap();
+    let read = read(handle, BLOCK_BYTES as i64, &mut [0; 16], image_host(&image));
+    assert_eq!(read, Err(Errno::EIO));
+    release_handle(handle);
 }
 
 /// A saved computer's volume may need its journal, and is somebody's disk.

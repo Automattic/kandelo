@@ -1,6 +1,7 @@
 //! Load a `/` image that is itself a KIFS v3 volume.
 //!
-//! One pass over the volume checks it and builds the tree. Records arrive in
+//! One pass over the tree checks it and loads it. File contents are left alone:
+//! a boot may read the image in pages, and each read checks its own blocks. Records arrive in
 //! key order: inodes, directory entries, file blocks, attributes, archives.
 //! Each kind therefore finds what it refers to already in place, and every
 //! promise an inode record makes (links, size, blocks) is counted down as the
@@ -109,7 +110,12 @@ pub(super) fn load(
         stream: None,
         archives: IoBuffer::new(),
     };
-    volume.visit_verified(|key, value| loader.record(key, value))?;
+    // New files are numbered from here. No real image comes near the end of
+    // the range, and past it the numbers would wrap onto the image's own files.
+    if volume.next_inode() > i64::MAX as u64 {
+        return Err(Errno::EIO);
+    }
+    volume.visit_tree(|key, value| loader.record(key, value))?;
     loader.finish()?;
     ROOTFS.with(|state| {
         // Set rather than raised: an image loaded and written again keeps the

@@ -72,7 +72,7 @@ describe("KIFS v3 images", () => {
     const saved = mkdtempSync(join(tmpdir(), "kandelo-kifs-v3-saved-"));
     const host = new NodeKernelHost({ rootfsImage: Uint8Array.from(buildKifsGuestFixture(saved).image) });
     try {
-      await expect(host.init(kernel)).rejects.toThrow();
+      await expect(host.init(kernel)).rejects.toThrow("errno 5");
     } finally {
       await host.destroy();
       rmSync(saved, { recursive: true, force: true });
