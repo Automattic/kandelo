@@ -18,8 +18,7 @@
       "resolverPath": "programs/wasm32/zig.zip",
       "mountPrefix": "/usr/",
       "requires": [
-        "kandelo-sdk-browser-bundle",
-        "wasm-fork-instrument"
+        "kandelo-sdk-browser-bundle"
       ]
     },
     {
@@ -40,8 +39,7 @@
       "resolverPath": "programs/wasm32/d.zip",
       "mountPrefix": "/usr/",
       "requires": [
-        "kandelo-sdk-browser-bundle",
-        "wasm-fork-instrument"
+        "kandelo-sdk-browser-bundle"
       ]
     }
   ],

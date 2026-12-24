@@ -5,7 +5,6 @@
 //
 //   KANDELO_D_GUEST_KERNEL            kernel.wasm
 //   KANDELO_D_GUEST_C_SDK             kandelo-sdk.zip (kandelo-sdk-browser-bundle)
-//   KANDELO_D_GUEST_FORK_INSTRUMENT   wasm-fork-instrument.wasm
 //   KANDELO_D_GUEST_BUNDLE            d.zip (d-browser-bundle)
 //
 // DUB fetches its dependency from code.dlang.org through the guest TLS
@@ -64,7 +63,6 @@ const extended = fullImage ? extendedShellImage(repo) : null;
 const inputs = {
   kernel: process.env.KANDELO_D_GUEST_KERNEL ?? (fullImage ? tryResolveBinary("kernel.wasm") ?? undefined : undefined),
   cSdk: process.env.KANDELO_D_GUEST_C_SDK,
-  instrumenter: process.env.KANDELO_D_GUEST_FORK_INSTRUMENT,
   bundle: process.env.KANDELO_D_GUEST_BUNDLE,
 };
 test.skip(
@@ -73,7 +71,7 @@ test.skip(
     : Object.values(inputs).some((value) => !value),
   fullImage
     ? "requires the shell built with the optional D compiler"
-    : "set KANDELO_D_GUEST_{KERNEL,C_SDK,FORK_INSTRUMENT,BUNDLE} to run the optional D toolchain",
+    : "set KANDELO_D_GUEST_{KERNEL,C_SDK,BUNDLE} to run the optional D toolchain",
 );
 
 // Same-origin fixture routes stay authoritative; guest HTTPS goes through
@@ -114,7 +112,6 @@ test("LDC and DUB fetch, build, test and run a project in the guest", async ({ p
     const bundle = bytes(inputs.bundle!);
     image = await buildDubGuestImage({
       cSdk: bytes(inputs.cSdk!),
-      instrumenter: bytes(inputs.instrumenter!),
       d: { archive: bundle, url: fixture("d.zip") },
     });
     await routeBytes(page, fixture("d.zip"), bundle, "application/zip");

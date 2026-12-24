@@ -39,7 +39,6 @@ const bytes = (path: string | URL) => Uint8Array.from(readFileSync(path));
 
 export async function buildDubGuestImage(options: {
   cSdk: Uint8Array;
-  instrumenter: Uint8Array;
   d: GuestDToolchain;
 }): Promise<Uint8Array> {
   const fs = KandeloImageFs.create();
@@ -50,7 +49,6 @@ export async function buildDubGuestImage(options: {
   fs.mkdir("/tmp", 0o1777);
   fs.mkdir(DUB_GUEST_CWD, 0o755);
   expandArchiveUnderUsr(fs, options.cSdk, "toolchain archive");
-  fs.writeFile("/usr/bin/wasm-fork-instrument", options.instrumenter, 0o755);
   if ("tree" in options.d) {
     walkAndWrite(fs, options.d.tree, "/usr", { preserveMode: true, preserveSymlinks: true });
   } else {

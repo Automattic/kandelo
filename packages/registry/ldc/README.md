@@ -34,10 +34,9 @@ The output is laid out as the `/usr` tree the toolchain runs from:
 | `share/licenses/{ldc,phobos,dub}/` | Upstream licenses; LLVM's license is `ldc/LLVM-LICENSE.TXT` |
 
 `ldc2.conf` and `kandelo-d-link` use `/usr` paths, so the toolchain works
-only at that mount point. `kandelo-d-link` runs `wasm32posix-cc` and
-`wasm-fork-instrument`, so a guest also needs the Kandelo C/C++ SDK
-(`kandelo-sdk-browser-bundle`) and `wasm-fork-instrument` on `PATH`. The
-package does not carry them. `kandelo-abi.o` records the program ABI the
+only at that mount point. `kandelo-d-link` runs `wasm32posix-cc`, so a guest
+also needs the Kandelo C/C++ SDK (`kandelo-sdk-browser-bundle`) on `PATH`.
+The package does not carry it. `kandelo-abi.o` records the program ABI the
 package was built for. Every program the guest compiler links carries it,
 so rebuild the package with the kernel it runs on.
 
