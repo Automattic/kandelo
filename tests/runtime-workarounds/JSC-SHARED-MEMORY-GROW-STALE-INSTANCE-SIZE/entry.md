@@ -1,8 +1,8 @@
 # JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE
 
 Status: confirmed on Safari 27.3.1, Bun 1.4.4 and Playwright WebKit builds
-webkit-2359 and webkit-2388, macOS. Fixed upstream; no released Safari has
-the fix. Not filed.
+webkit-2359 and webkit-2388, macOS. Fixed upstream; Bun 1.5.0 has the fix
+and no released Safari does. Not filed.
 
 ## Defect
 
@@ -159,6 +159,7 @@ Bun, `repro.mjs` (the page's script), macOS, 2026-12-22:
 |---|---|
 | Bun 1.4.4 (the dev shell's) | 1,495 of 12,791; 984 of 9,194; 859 of 9,453 |
 | Bun 1.4.4, no grows (`grow=0`) | 0 of 320,000 |
+| Bun 1.5.0 (has the fix) | 0 of 45,471 |
 | Bun 1.3.6 | 0 of 4,235; 0 of 5,241 |
 
 Probes for the workaround (pages kept with the investigation, not in the
@@ -185,23 +186,10 @@ process memory neither uses the wrapper nor says why it needs none.
 
 ### A separate defect with the same symptom
 
-Optimized code can also use an old size without any instantiation. When a
-function runs `memory.size`, waits for an atomic to change and then runs
-`memory.fill`, JavaScriptCore can check the fill against the size it read
-before the wait, and trap on memory grown meanwhile. A page with no Kandelo
-code reproduces it on webkit-2388, webkit-2405 (so the fix above does not
-cover it) and Safari 27.3.1, 19 of 20 times each. The function must read
-`memory.size` itself; without that read it does not reproduce.
-
-No program built for Kandelo so far can meet it. In the newest build of each
-cached package (201 modules, 2026-12-22), the only functions that combine the
-three are libc's system-call functions. They copy only to and from ranges
-they checked against the size they read. They are at least 1,796 bytes long,
-and JavaScriptCore inlines no function over 500 bytes
-(`wasmInliningMaximumWasmCalleeSize`), so no caller shares their old size. A
-program that calls `__builtin_wasm_memory_size` itself before it waits could
-still meet it. Kandelo does not work around it, so it has no entry of its
-own.
+Optimized code can also use an old size without any instantiation, when it
+reads `memory.size` and then sees a grow through an atomic load. That is
+[`JSC-OMG-REUSES-MEMORY-SIZE-ACROSS-ATOMICS`](../JSC-OMG-REUSES-MEMORY-SIZE-ACROSS-ATOMICS/entry.md).
+WebKit's fix for this defect does not cover it.
 
 ## Why this is not a Kandelo defect
 

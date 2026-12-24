@@ -68,3 +68,13 @@ reproduced = true
 date = 2026-12-22
 source = "suite"
 released = true
+
+# Contains the upstream fix.
+[[observed]]
+runtime = "bun"
+version = "1.5.0"
+os = "macos"
+reproduced = false
+date = 2026-12-24
+source = "manual"
+released = true
