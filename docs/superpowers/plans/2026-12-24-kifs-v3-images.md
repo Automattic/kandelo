@@ -72,11 +72,11 @@
 
 **Produces:** `cargo xtask vfs-image-convert <in> <out>`: writes any image as a zstd v3 image. PR 2 uses it to compare builds.
 
-- [ ] Module test: `sm_load_image` accepts a v3 image, edits it and saves it.
-- [ ] Add the xtask command and move the xtask inspectors to a reader that accepts both formats. Test: describing an image and its v3 conversion gives the same description.
-- [ ] Node test: boot a converted rootfs image, run a program, read an archive member, write a file, export the disk.
-- [ ] Browser spec: boot the same image in Chromium, Firefox and WebKit.
-- [ ] Commit `Images: Read KIFS v3 images in builders, Node and browsers`.
+- [x] Module test: `sm_load_image` accepts a v3 image, edits it and saves it.
+- [x] Add the xtask command and move the xtask inspectors to a reader that accepts both formats. Test: describing an image and its v3 conversion gives the same description.
+- [x] Node test: boot a converted rootfs image, run a program, read an archive member, write a file, export the disk.
+- [x] Browser spec: boot the same image in Chromium, Firefox and WebKit.
+- [x] Commit `Images: Read KIFS v3 images in builders, Node and browsers`.
 
 ### Task 1.4: One boot-log line per finished step
 
@@ -84,9 +84,9 @@
 
 **Produces:** `createImageProgressLog(push: (entry: DmesgEntry) => void, label: string): (report: VfsImageProgressReport) => void`.
 
-- [ ] Test: 400 download and decompression updates produce one entry when each stream starts, one when it completes or fails, and the machine progress bar still receives every update.
-- [ ] Implement and run the unit test.
-- [ ] Commit `Browser: Log each image step once at boot`.
+- [x] Test: 400 download and decompression updates produce one entry when each stream starts, one when it completes or fails, and the machine progress bar still receives every update.
+- [x] Implement and run the unit test.
+- [x] Commit `Browser: Log each image step once at boot`.
 
 ### Task 1.5: Check and open PR 1
 

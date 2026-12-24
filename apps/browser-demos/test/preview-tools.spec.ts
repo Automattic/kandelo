@@ -512,7 +512,7 @@ test("kandelo-preview selects Web and leaves the command and terminal usable", a
   await expect(page.frameLocator("iframe.kweb-frame").locator("body")).toContainText("arbitrary guest service /command?q=yes");
 });
 
-test("structured image progress coalesces while raw syslog retains every update", async ({ page }) => {
+test("the log keeps one row per image step and its raw view shows each start and end", async ({ page }) => {
   test.setTimeout(240_000);
   await shell(page); await clickDockTool(page, "Internals");
   const operations = page.locator(".ksys-line[data-progress-operation]");

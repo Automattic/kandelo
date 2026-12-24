@@ -29,6 +29,7 @@ import { setWebMcpSession, type WebMcpIdentity } from "../webmcp/runtime";
 import { detectRuntimeMemoryProfile } from "@host/runtime-memory-profile";
 import { ABSOLUTE_POINTER_EXTENT } from "@host/input/input-source";
 import { composeImageInWorker } from "./image-composer-client";
+import { logEachStepOnce } from "./boot-log";
 import { persistentImageProgress, type PersistentImageProgress } from "./persistent-image-progress";
 import { imageMachine, resolveImageProfileId, type ComposeImageResult, type ImageMachine } from "./image-composer";
 import {
@@ -1627,9 +1628,10 @@ async function bootProfile(
   host.setStatus("booting");
 
   const imageProgressId = crypto.randomUUID();
+  const log = logEachStepOnce((line) => host.pushDmesg(line));
   const tick = (msg: string, progress?: PersistentImageProgress) => {
     if (!isCurrent()) return;
-    host.pushDmesg({
+    log({
       t: bootElapsedMs(bootStartedAt),
       level: progress?.status === "error" ? "err" : "info",
       facility: progress ? "image" : "kandelo",
@@ -1730,13 +1732,13 @@ async function bootProfile(
     });
     const operation = report.operation ?? "download";
     const label = `${operation === "mount" ? "Opening" : operation === "import" ? "Importing" : "Downloading"} ${vfsImageLabel}`;
-    host.pushDmesg({ t: bootElapsedMs(bootStartedAt), facility: "image", level: report.status === "error" ? "err" : "info",
+    log({ t: bootElapsedMs(bootStartedAt), facility: "image", level: report.status === "error" ? "err" : "info",
       msg: `${label}: ${report.error ?? (operation === "mount" ? `filesystem metadata and journal recovery (${report.status})` : `${report.loadedBytes}${report.totalBytes === undefined ? "" : ` / ${report.totalBytes}`} bytes (${report.status})`)}`,
       progress: { id: `${imageProgressId}/${operation}`, label, completed: report.loadedBytes, total: report.totalBytes, unit: "bytes", status: report.status } });
     if (report.decompression) {
       const progress = report.decompression;
       const label = `Decompressing ${vfsImageLabel}`;
-      host.pushDmesg({ t: bootElapsedMs(bootStartedAt), facility: "image", level: progress.status === "error" ? "err" : "info",
+      log({ t: bootElapsedMs(bootStartedAt), facility: "image", level: progress.status === "error" ? "err" : "info",
         msg: `${label}: ${progress.error ?? `${progress.completed}${progress.total === undefined ? "" : ` / ${progress.total}`} bytes (${progress.status})`}`,
         progress: { id: `${imageProgressId}/decompression`, label, completed: progress.completed, total: progress.total, unit: "bytes", status: progress.status } });
     }
@@ -1975,14 +1977,14 @@ async function bootProfile(
       onStderr: (data) => recordProcessOutput(data, "stderr"),
       onHostDiagnostic: (diagnostic) => {
         if (!isCurrent()) return;
-        const upgrading = diagnostic.source === "Filesystem upgrade";
-        if (upgrading) {
+        if (diagnostic.source === "Filesystem upgrade") {
           filesystemUpgradeMessage = diagnostic.message;
           tick(diagnostic.message);
+          return;
         }
         host.pushDmesg({
           t: bootElapsedMs(bootStartedAt),
-          level: upgrading ? "info" : "warn",
+          level: "warn",
           facility: "kernel",
           msg: diagnostic.message,
         });
