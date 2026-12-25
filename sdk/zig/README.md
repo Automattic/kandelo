@@ -43,10 +43,11 @@ The 2026-11-23 rerun on the `5f5e3dd9e` develop base reproduced these counts.
 A rerun on 2026-12-24 covered Node, Chromium, Firefox and Playwright's WebKit,
 with the same result on each. The smoke, child-process, `std.Io.Threaded` and
 `std.posix` groups passed, and `std.Thread` had its one known failure. Two
-groups had regressed with earlier platform changes: `openExecutable` in
-`std.fs` fails (172 passed) because an `fstat` in the in-thread kernel answers
-`ENOSYS`, and `std.process` does not start because Kandelo no longer provides
-its `env.mprotect` import.
+groups had regressed with earlier platform changes. `openExecutable` in
+`std.fs` failed because opening `/proc/self/exe` answered `ENOSYS`; since that
+was fixed, a `std.fs` rerun on 2026-12-25 has no failures on any of the four
+hosts. `std.process` does not start because Kandelo no longer provides its
+`env.mprotect` import.
 
 In November the smoke and both child-process cases passed on each host. The upstream
 `sigaltstack` test also passed on each host, querying the alternate stack

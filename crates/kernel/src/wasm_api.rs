@@ -715,6 +715,9 @@ impl HostIO for WasmHostIO {
     }
 
     fn host_fstat(&mut self, handle: i64) -> Result<WasmStat, Errno> {
+        // An in-thread path call gets here through `/proc/self/exe` when the
+        // host launched the program from bytes it holds.
+        host_storage()?;
         let mut stat = host_stat_buffer();
         let stat_ptr = &mut stat as *mut WasmStat as *mut u8;
         let result = unsafe { host_fstat(handle, stat_ptr) };
@@ -2487,8 +2490,9 @@ pub extern "C" fn kernel_rootfs_load_image(image_len_lo: u32, image_len_hi: u32)
     }
 }
 
-/// Refuse host storage in a process Worker's in-thread call: only the kernel
-/// Worker has its handles. The call then runs on the channel.
+/// Refuse host storage and the host's open files in a process Worker's
+/// in-thread call: only the kernel Worker has their handles. The call then
+/// runs on the channel.
 fn host_storage() -> Result<(), Errno> {
     #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
     direct::refuse_worker_only_import()?;

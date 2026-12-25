@@ -165,8 +165,9 @@ static DIRECT_EXITS: DirectExits = DirectExits(core::cell::UnsafeCell::new(Vec::
 /// Set when the current in-thread call reached a host import only the
 /// kernel Worker serves: group storage (`host_group_memory_*`), which a
 /// Worker's kernel instance cannot reach, as when procfs measures a grouped
-/// process's resident pages; or the storage behind `/`, for a page the page
-/// cache lacks. Written and taken with the kernel lock held.
+/// process's resident pages; the storage behind `/`, for a page the page
+/// cache lacks; or a file the host holds open. Written and taken with the
+/// kernel lock held.
 static WORKER_ONLY_IMPORT: AtomicBool = AtomicBool::new(false);
 
 /// Refuse a kernel Worker's host import in an in-thread call, noting it so the
