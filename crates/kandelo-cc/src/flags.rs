@@ -763,6 +763,10 @@ const IGNORED_EXACT: &[&str] = &[
     // regardless of command-line order. Meson emits them.
     "-Wl,--start-group",
     "-Wl,--end-group",
+    // ncurses asks GNU ld for statistics. LLVM's ELF linker accepts the option
+    // and prints none; its WebAssembly linker rejects it.
+    "-Wl,-stats",
+    "-Wl,--stats",
     "-Wl,-Bsymbolic",
     "-Wl,-z,noexecstack",
     "-Wl,-z,text",
@@ -793,6 +797,11 @@ fn is_equivalent_wasm_target(value: &str, arch: WasmArch) -> bool {
         || value == format!("{}-kandelo-musl", arch.as_str())
 }
 
+/// Libraries a shared library leaves to the program: a copy of libc or the C++
+/// runtime inside the library would have its own heap, `errno` and exception
+/// state. ncurses names libc in the same argument as its soname.
+const PROGRAM_LIBRARIES: &[&str] = &["-lc", "-lc++", "-lc++abi", "-lstdc++"];
+
 /// What is left of one `-Wl,` argument of a program link, or of a library that
 /// programs link against. A library's name and a program's run path mean what
 /// they mean on other systems. A library's own run path does not count: its
@@ -809,6 +818,9 @@ fn shared_library_linker_options(arg: &str, library: bool) -> Option<String> {
         let (name, value) = name.split_once('=').map_or((name, None), |(n, v)| (n, Some(v)));
         let takes_value = matches!(name, "soname" | "h" | "rpath" | "rpath-link" | "version-script" | "z");
         if !option.starts_with('-') || !takes_value {
+            if library && PROGRAM_LIBRARIES.contains(&option) {
+                continue;
+            }
             if !IGNORED_EXACT.contains(&format!("-Wl,{option}").as_str()) {
                 kept.push(option);
             }
@@ -862,9 +874,7 @@ pub fn filter_args(args: &[String], arch: WasmArch) -> FilterResult {
             i += 1;
             continue;
         }
-        // libc and the C++ runtime are the program's. A copy inside the
-        // library would have its own heap, `errno` and exception state.
-        if library && matches!(arg.as_str(), "-lc" | "-lc++" | "-lc++abi" | "-lstdc++") {
+        if library && PROGRAM_LIBRARIES.contains(&arg.as_str()) {
             i += 1;
             continue;
         }
@@ -953,6 +963,13 @@ const FLAGS_WITH_VALUE: &[&str] = &[
 ];
 
 /// The text from the last `.` on, or the whole argument when it has none.
+/// `libz.so` or `libz.so.1.3`. Such a file is a link input whatever it holds:
+/// readline names the objects of its shared library `history.so`.
+fn is_shared_library_name(arg: &str) -> bool {
+    let name = arg.rsplit('/').next().unwrap_or(arg);
+    name.ends_with(".so") || name.contains(".so.")
+}
+
 fn extension(arg: &str) -> &str {
     match arg.rfind('.') {
         Some(index) => &arg[index..],
@@ -1046,7 +1063,7 @@ pub fn parse_args(args: &[String]) -> Result<ParsedArgs> {
             let ext = extension(arg);
             if SOURCE_EXTS.contains(&ext) {
                 result.source_files.push(arg.to_string());
-            } else if OBJECT_EXTS.contains(&ext) {
+            } else if OBJECT_EXTS.contains(&ext) || is_shared_library_name(arg) {
                 result.object_files.push(arg.to_string());
             } else if ARCHIVE_EXTS.contains(&ext) {
                 result.archive_files.push(arg.to_string());
@@ -1348,5 +1365,29 @@ mod tests {
         assert_eq!(parsed.archive_files, strings(&["lib.a"]));
         assert_eq!(parsed.object_files, strings(&["x.o"]));
         assert_eq!(parsed.other_args, strings(&["c", "dir.d/file"]));
+    }
+
+    #[test]
+    fn a_file_named_like_a_shared_library_is_a_link_input() {
+        for input in ["history.so", "../lib/libz.so.1.3"] {
+            let parsed = parse_args(&strings(&["-shared", "-o", "x", input])).unwrap();
+            assert_eq!(parsed.object_files, strings(&[input]));
+            assert!(needs_linking(&parsed));
+        }
+        let parsed = parse_args(&strings(&["sofa.some/thing"])).unwrap();
+        assert!(!needs_linking(&parsed));
+    }
+
+    #[test]
+    fn a_library_leaves_libc_and_statistics_out_of_a_grouped_linker_option() {
+        // ncurses' command for a shared library.
+        let link = |extra: &[&str]| {
+            let mut args = strings(extra);
+            args.push("-Wl,-soname,libncursesw.so.6,-stats,-lc".into());
+            filter_args(&args, WasmArch::Wasm32).filtered
+        };
+        assert!(link(&["-shared"]).contains(&"-Wl,-soname,libncursesw.so.6".to_string()));
+        // A program's own request for libc stays.
+        assert_eq!(link(&[]), strings(&["-Wl,-lc"]));
     }
 }
