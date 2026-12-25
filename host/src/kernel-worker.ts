@@ -143,13 +143,12 @@ import {
   type HostOwnedProcessReapResult,
 } from "./host-owned-process-reap";
 import {
-  decodeExecTargetAdmission,
   launchPreparedExecTarget,
   prepareSdkGroupImage,
   PreparedExecTargetError,
   type ExecLaunchCallback,
   type PreparedExecKernel,
-  type ExecTargetAdmission,
+  type ExecRequestArguments,
   type GroupedExecReservation,
   type PreparedExecBackend,
   type PreparedExecLaunchRequest,
@@ -167,8 +166,6 @@ import {
   encodeEntryRecord,
   EXCHANGE_ID_BYTES,
   ExchangeSourceCache,
-  EXCHANGE_AGENT_ENV,
-  EXCHANGE_AGENT_PATH,
   runExchangeRequest,
   type ExchangeActivation,
   type ExchangeConsumerState,
@@ -265,7 +262,7 @@ import {
   PROCESS_METADATA_KIND_ARGV,
   PROCESS_METADATA_KIND_ENVIRONMENT,
   PROCESS_METADATA_KIND_EXEC_NAME,
-  PROCESS_METADATA_KIND_EXEC_PATH,
+  PROCESS_METADATA_KIND_EXEC_REFUSAL,
   PROCESS_STARTUP_MAX_ARGV_COUNT,
   PROCESS_STARTUP_MAX_ENVP_COUNT,
   PROCESS_SNAPSHOT_CMDLINE_LEN_OFFSET,
@@ -1898,15 +1895,6 @@ function decodePieces(pieces: readonly Uint8Array[]): string {
   return pieces.map((piece) => decoder.decode(piece, { stream: true })).join("") + decoder.decode();
 }
 
-/** One exec request the kernel read and checked (`exec_request.rs`). */
-interface KernelExecRequest {
-  readonly path: string;
-  /** The full name, for a script's interpreter and for messages only. */
-  readonly name: string;
-  readonly argv: ProcessMetadataEntry[];
-  readonly envp: ProcessMetadataEntry[];
-}
-
 interface ExecCallerIdentity {
   readonly registration: ProcessRegistration;
   readonly channel: ChannelInfo;
@@ -2082,8 +2070,6 @@ interface RegisterProcessOptions {
   argv?: ProcessMetadataEntry[];
   env?: ProcessMetadataEntry[];
   ptrWidth?: 4 | 8;
-  /** Width of the exec caller's argv/envp pointer arrays for ARG_MAX accounting. */
-  metadataPtrWidth?: 4 | 8;
   /** Exec replaces an existing image without resetting process-level stop state. */
   preserveProcessState?: boolean;
   /** Initial program break after any host-owned low control pages. */
@@ -3137,22 +3123,15 @@ export class CentralizedKernelWorker {
     return true;
   }
 
-  /**
-   * Prepare an exec or spawn target, waiting for a requested persistent
-   * checkpoint when the target's mapped-file fence met a full journal.
-   */
-  #prepareTargetAfterCompaction(prepare: () => number): number | Promise<number> {
-    const result = prepare();
-    if (result !== -EAGAIN) return result;
+  /** The compaction an exec target waits for, when its mapped-file fence or
+   * its read met a full persistent journal. */
+  storageCompaction(): Promise<number> | null {
     let requested = false;
     this.#runImmediateKernelEntry("take KIFS compaction request", entry => {
       requested = this.#takeRootfsCompactionRequest(entry);
       return undefined;
     });
-    if (!requested) return result;
-    return this.#awaitRootfsCompaction().then(async errno => errno === 0
-      ? await retryKernelEntryResult(() => this.#prepareTargetAfterCompaction(prepare))
-      : -errno);
+    return requested ? this.#awaitRootfsCompaction() : null;
   }
 
   #waitForRootfsCompaction(channel: ChannelInfo, syscallNr: number, origArgs: number[], entry: KernelWorkerEntryContext): void {
@@ -3496,11 +3475,12 @@ export class CentralizedKernelWorker {
   #committedGroupExecs = new Map<number, GroupedExecPreparationState>();
   #preparedGroupExecReservations = new Set<GroupedExecPreparationState>();
   #memoryGroupSourceDigests = new MemoryGroupSourceDigests();
-  async #prepareMemoryGroupProgram(ownerPid: number, target: number, bytes: ArrayBuffer,
-    prepareImageTarget: (path: string) => number): Promise<Uint8Array<ArrayBuffer> | null> {
+  async #prepareMemoryGroupProgram(ownerPid: number, request: number, target: number,
+    bytes: ArrayBuffer): Promise<Uint8Array<ArrayBuffer> | null> {
     const identity = await retryKernelEntryResult(() => this.execTargetContentIdentity(ownerPid, target));
     const path = sharedMemoryProgramPath(await this.#memoryGroupSourceDigests.digest(bytes, identity));
-    return prepareSdkGroupImage(this as PreparedExecKernel, ownerPid, path, prepareImageTarget, image => {
+    return prepareSdkGroupImage(this as PreparedExecKernel, ownerPid,
+      () => this.#execRequestResolveImage(ownerPid, request, path), image => {
       let status = -EIO;
       this.#runImmediateKernelEntry('bind descriptor-backed SDK group image', entry => {
         const previousPid = this.currentHandlePid;
@@ -9636,7 +9616,7 @@ export class CentralizedKernelWorker {
     }
   }
 
-  #prepareGroupedExecBackend(caller: ExecCallerIdentity, target: number, _bytes: ArrayBuffer): PreparedExecBackend | Promise<PreparedExecBackend> {
+  #prepareGroupedExecBackend(caller: ExecCallerIdentity, target: number): PreparedExecBackend | Promise<PreparedExecBackend> {
     let state!: GroupedExecPreparationState, reply!: GroupExecControlEffect;
     let refusal: PreparedExecTargetError | undefined, backend: PreparedExecBackend | undefined;
     this.#runImmediateKernelEntry('prepare kernel-owned exec replacement', entry => {
@@ -9849,7 +9829,7 @@ export class CentralizedKernelWorker {
             launch = published;
             const layout = reservation!.layout;
             await retryKernelEntryResult(() => this.registerMemoryGroupProcess(state.handle!, [layout.channelOffset], {
-              ...layout, ptrWidth: 4, argv: request.argv, env: request.envp, preserveProcessState: true,
+              ...layout, ptrWidth: 4, preserveProcessState: true,
             }));
             break;
           }
@@ -10711,7 +10691,6 @@ export class CentralizedKernelWorker {
       );
     }
     const ptrWidth = options?.ptrWidth ?? 4;
-    const metadataPtrWidth = options?.metadataPtrWidth ?? ptrWidth;
     const preserveProcessState = options?.preserveProcessState === true;
     const brkBase = options?.brkBase;
     const mmapBase = options?.mmapBase;
@@ -10736,7 +10715,7 @@ export class CentralizedKernelWorker {
       const metadataResult = this.validateExecMetadata(
         argv ?? [],
         env ?? [],
-        metadataPtrWidth,
+        ptrWidth,
       );
       if (metadataResult < 0) {
         throw new Error(`Process argv/environment exceeds exec metadata limits: errno ${-metadataResult}`);
@@ -10745,7 +10724,7 @@ export class CentralizedKernelWorker {
 
     const source = grouped?.source ?? memory;
     if (grouped) {
-      if (ptrWidth !== 4 || metadataPtrWidth !== 4 || options?.borrowedAddressSpace === true) {
+      if (ptrWidth !== 4 || options?.borrowedAddressSpace === true) {
         throw new Error("Grouped registration requires wasm32 and an owned image");
       }
       const ceiling = grouped.maximumVirtualPages * 65536;
@@ -12705,106 +12684,119 @@ export class CentralizedKernelWorker {
     return true;
   }
 
-  /**
-   * Prepare one exact executable target through Rust's process-relative path
-   * resolver. The path bytes exist only inside this entry-scoped lease.
-   * Result-bearing target operations must run immediately or refuse without
-   * queueing: a rejected prepare/cancel must never consume a token later,
-   * and a rejected read must not retain its caller's destination.
-   */
-  execTargetPrepare(
+  /** Run one exec-request operation for `pid` in a kernel entry of its own.
+   * A busy gate refuses it without running it; the launch retries that. */
+  #execRequestEntry(
+    label: string,
     pid: number,
-    callerTid: number,
-    dirfd: number,
-    path: string,
-    flags: number,
+    operation: (entry: KernelWorkerEntryContext) => number,
   ): number {
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    const encodedPath = new TextEncoder().encode(path);
-    if (encodedPath.byteLength > POSIX_PATH_MAX_BYTES) return -ENAMETOOLONG;
-    const region = this.#requireMainScratchRegion();
-    if (encodedPath.byteLength > region.capacity) return -ENAMETOOLONG;
-    let result = -EIO;
-    let completed = false;
-    this.#runImmediateKernelEntry(
-      `kernel exec target prepare pid=${pid}`,
-      (entry) => {
-        const previousPid = this.currentHandlePid;
-        this.currentHandlePid = pid;
-        try {
-          result = region.withLease((lease) => {
-            lease.copyFrom(encodedPath);
-            return this.#invokeEntryScratchExport(
-              entry,
-              lease,
-              "kernel_exec_target_prepare",
-              [
-                pid,
-                callerTid,
-                dirfd,
-                lease.exportPointer(0, encodedPath.byteLength),
-                encodedPath.byteLength,
-                flags,
-              ],
-            );
-          });
-          completed = true;
-        } finally {
-          this.currentHandlePid = previousPid;
-        }
-        return undefined;
-      },
-    );
-    if (!completed) {
-      throw new KernelReentrantEntryError("kernel exec target prepare");
-    }
+    let result: number | undefined;
+    this.#runImmediateKernelEntry(`kernel exec request ${label} pid=${pid}`, (entry) => {
+      const previousPid = this.currentHandlePid;
+      this.currentHandlePid = pid;
+      try {
+        result = operation(entry);
+      } finally {
+        this.currentHandlePid = previousPid;
+      }
+      // Closing a file can wake a waiter.
+      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+      return undefined;
+    });
+    if (result === undefined) throw new KernelReentrantEntryError(`kernel exec request ${label}`);
     return result;
   }
 
-  /** Prepare one target through the pending spawn child's final namespace. */
-  spawnExecTargetPrepare(
-    parentPid: number,
-    childPid: number,
+  /** Ask for the first program of process `pid`, which gets `argv` and
+   * `envp`. Returns the request, or a negated errno. */
+  #execRequestFirst(
+    pid: number,
     path: string,
+    argv: readonly ProcessMetadataEntry[],
+    envp: readonly ProcessMetadataEntry[],
   ): number {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
     const encodedPath = new TextEncoder().encode(path);
-    if (encodedPath.byteLength > POSIX_PATH_MAX_BYTES) return -ENAMETOOLONG;
     const region = this.#requireMainScratchRegion();
-    if (encodedPath.byteLength > region.capacity) return -ENAMETOOLONG;
-    let result = -EIO;
-    let completed = false;
-    this.#runImmediateKernelEntry(
-      `kernel spawn exec target prepare child=${childPid}`,
-      (entry) => {
-        const previousPid = this.currentHandlePid;
-        this.currentHandlePid = childPid;
-        try {
-          result = region.withLease((lease) => {
-            lease.copyFrom(encodedPath);
-            return this.#invokeEntryScratchExport(
-              entry,
-              lease,
-              "kernel_spawn_exec_target_prepare",
-              [
-                parentPid,
-                childPid,
-                lease.exportPointer(0, encodedPath.byteLength),
-                encodedPath.byteLength,
-              ],
-            );
-          });
-          completed = true;
-        } finally {
-          this.currentHandlePid = previousPid;
-        }
-        return undefined;
-      },
-    );
-    if (!completed) {
-      throw new KernelReentrantEntryError("kernel spawn exec target prepare");
-    }
-    return result;
+    if (encodedPath.byteLength > POSIX_PATH_MAX_BYTES) return -ENAMETOOLONG;
+    const invalid = this.validateExecMetadata(argv, envp);
+    if (invalid < 0) return invalid;
+    return this.#execRequestEntry("first", pid, (entry) => {
+      const error = this.#replaceProcessMetadataWithinKernelEntry(pid, argv, envp, entry);
+      if (error !== null) throw error;
+      return region.withLease((lease) => {
+        lease.copyFrom(encodedPath);
+        return this.#invokeEntryScratchExport(entry, lease, "kernel_exec_request_first", [
+          pid, lease.exportPointer(0, encodedPath.byteLength), encodedPath.byteLength,
+        ]);
+      });
+    });
+  }
+
+  /** The request the kernel made for the program of a `posix_spawn` child. */
+  #execRequestOfSpawn(parentPid: number, childPid: number): number {
+    return this.#execRequestEntry("of spawn", childPid, (entry) => {
+      const find = this.#kernelInstanceForEntry(entry).exports
+        .kernel_exec_request_of_spawn as (parentPid: number, childPid: number) => number;
+      return find(parentPid, childPid);
+    });
+  }
+
+  execRequestResolve(pid: number, request: number): number {
+    const abi = this.getKernelAbiVersion();
+    return this.#execRequestEntry("resolve", pid, (entry) => {
+      const resolve = this.#kernelInstanceForEntry(entry).exports
+        .kernel_exec_request_resolve as (pid: number, request: number, abi: number) => number;
+      return resolve(pid, request, abi);
+    });
+  }
+
+  /** Find and read the installed file at `path`, a possible memory-group
+   * build of the program the request found. */
+  #execRequestResolveImage(pid: number, request: number, path: string): number {
+    const encodedPath = new TextEncoder().encode(path);
+    const region = this.#requireMainScratchRegion();
+    return this.#execRequestEntry("resolve image", pid, (entry) =>
+      region.withLease((lease) => {
+        lease.copyFrom(encodedPath);
+        return this.#invokeEntryScratchExport(entry, lease, "kernel_exec_request_resolve_image", [
+          pid, request, lease.exportPointer(0, encodedPath.byteLength), encodedPath.byteLength,
+        ]);
+      }));
+  }
+
+  execRequestArguments(pid: number, request: number): ExecRequestArguments {
+    let read: ExecRequestArguments | undefined;
+    this.#execRequestEntry("arguments", pid, (entry) => {
+      const name = this.#readMetadataEntriesWithinKernelEntry(
+        "kernel_exec_request_read", [pid, request, PROCESS_METADATA_KIND_EXEC_NAME], entry);
+      const argv = this.#readMetadataEntriesWithinKernelEntry(
+        "kernel_exec_request_read", [pid, request, PROCESS_METADATA_KIND_ARGV], entry);
+      const envp = this.#readMetadataEntriesWithinKernelEntry(
+        "kernel_exec_request_read", [pid, request, PROCESS_METADATA_KIND_ENVIRONMENT], entry);
+      read = { name: decodePieces(name), argv, envp };
+      return 0;
+    });
+    return read!;
+  }
+
+  execRequestRefusal(pid: number, request: number): string {
+    let refusal = "";
+    this.#execRequestEntry("refusal", pid, (entry) => {
+      refusal = decodePieces(this.#readMetadataEntriesWithinKernelEntry(
+        "kernel_exec_request_read", [pid, request, PROCESS_METADATA_KIND_EXEC_REFUSAL], entry));
+      return 0;
+    });
+    return refusal;
+  }
+
+  execRequestEnd(pid: number, request: number): number {
+    return this.#execRequestEntry("end", pid, (entry) => {
+      const end = this.#kernelInstanceForEntry(entry).exports
+        .kernel_exec_request_end as (pid: number, request: number) => number;
+      return end(pid, request);
+    });
   }
 
   /**
@@ -13027,8 +13019,7 @@ export class CentralizedKernelWorker {
               [
                 ownerPid,
                 target,
-                Number(offset & 0xffff_ffffn),
-                Number((offset >> 32n) & 0xffff_ffffn),
+                offset,
                 lease.exportPointer(0, exactDestination.byteLength),
                 exactDestination.byteLength,
               ],
@@ -13054,53 +13045,6 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("kernel exec target read");
     }
     return result;
-  }
-
-  /** What the kernel decides a retained exec target is. */
-  execTargetAdmit(
-    ownerPid: number,
-    target: number,
-    expectedAbi: number,
-  ): ExecTargetAdmission {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    const region = this.#requireMainScratchRegion();
-    let admission: ExecTargetAdmission | null = null;
-    let result = -EIO;
-    // Refuse a busy gate instead of queuing, like the other exec-target
-    // calls; the launch retries the refusal.
-    this.#runImmediateKernelEntry(
-      `kernel exec target admit pid=${ownerPid} target=${target}`,
-      (entry) => {
-        const previousPid = this.currentHandlePid;
-        this.currentHandlePid = ownerPid;
-        try {
-          region.withLease((lease) => {
-            result = this.#invokeEntryScratchExport(entry, lease, "kernel_exec_target_admit", [
-              ownerPid, target, expectedAbi,
-              lease.exportPointer(0, region.capacity), region.capacity,
-            ]);
-            if (result > 0) {
-              const length = this.#checkedScratchProducerByteLength(
-                result,
-                region.capacity,
-                "kernel_exec_target_admit",
-              );
-              admission = decodeExecTargetAdmission(lease.copyOut(0, length));
-            }
-          });
-        } finally {
-          this.currentHandlePid = previousPid;
-        }
-        return undefined;
-      },
-    );
-    if (admission === null) {
-      throw new PreparedExecTargetError(
-        "prepared exec target admission failed",
-        result < 0 && -result <= 4095 ? -result : EIO,
-      );
-    }
-    return admission;
   }
 
   execTargetCancel(ownerPid: number, target: number): number {
@@ -25615,57 +25559,19 @@ export class CentralizedKernelWorker {
       return;
     }
     const childPid = result >>> 0;
-    let path: string;
-    let metadata: { argv: ProcessMetadataEntry[]; envp: ProcessMetadataEntry[] };
-    try {
-      const start = this.checkedProcessRange(channel, pathPtr, pathLen, "spawn path").pointer;
-      path = new TextDecoder()
-        .decode(readProcessBytes(channel.source, start, pathLen))
-        .replace(/\0$/, "");
-      metadata = this.#readProcessMetadataWithinKernelEntry(childPid, entry);
-    } catch (error) {
-      this.#rethrowKernelEntryFatal(error);
-      this.#rollbackSpawnWithinKernelEntry(
-        channel,
-        origArgs,
-        parentPid,
-        childPid,
-        error instanceof KernelScratchError ? error.errno : EIO,
-        error,
-        entry,
-      );
-      return;
-    }
     this.#launchSpawnedChild(
       channel,
       origArgs,
       parentPid,
       childPid,
       checkedPidOutPtr,
-      path,
-      metadata.argv,
-      metadata.envp,
       entry,
     );
   }
 
-  /** The argv and environment the kernel holds for `pid`. */
-  #readProcessMetadataWithinKernelEntry(
-    pid: number,
-    entry: KernelWorkerEntryContext,
-  ): { argv: ProcessMetadataEntry[]; envp: ProcessMetadataEntry[] } {
-    const read = "kernel_process_metadata_read";
-    return {
-      argv: this.#readMetadataEntriesWithinKernelEntry(
-        read, [pid, PROCESS_METADATA_KIND_ARGV], entry),
-      envp: this.#readMetadataEntriesWithinKernelEntry(
-        read, [pid, PROCESS_METADATA_KIND_ENVIRONMENT], entry),
-    };
-  }
-
   /** Every entry that `exportName` has for `selector`, in order. */
   #readMetadataEntriesWithinKernelEntry(
-    exportName: "kernel_process_metadata_read" | "kernel_exec_request_read",
+    exportName: "kernel_exec_request_read",
     selector: number[],
     entry: KernelWorkerEntryContext,
   ): Uint8Array[] {
@@ -25910,30 +25816,8 @@ export class CentralizedKernelWorker {
     parentPid: number,
     childPid: number,
     pidOutPtr: number,
-    authorityPath: string,
-    argv: ProcessMetadataEntry[],
-    envp: ProcessMetadataEntry[],
     entry: KernelWorkerEntryContext,
   ): void {
-
-    // The preflight candidate is deliberately not pathname authority. Resolve
-    // diagnostics again from the resulting child CWD after RESETIDS, attrs,
-    // and the one file-action pass; Rust receives the original token below and
-    // performs the authoritative lookup in that same child state.
-    let finalDiagnosticPath = authorityPath;
-    if (finalDiagnosticPath && !finalDiagnosticPath.startsWith("/")) {
-      const cwd = this.#readKernelOwnedPath(childPid, null, entry);
-      if (cwd.kind === "error") {
-        this.#rollbackSpawnWithinKernelEntry(
-          channel, origArgs, parentPid, childPid, cwd.errno, undefined, entry,
-        );
-        return;
-      }
-      finalDiagnosticPath = this.normalizeSharedMmapPath(
-        `${new TextDecoder().decode(cwd.value)}/${finalDiagnosticPath}`,
-      );
-    }
-
     // posix_spawn clones listener sockets after applying fd actions. Install
     // those mirrors before async Worker launch so parent exec cannot close the
     // shared backend.
@@ -25964,10 +25848,6 @@ export class CentralizedKernelWorker {
           this.#launchPreparedSpawn(
             parentPid,
             childPid,
-            authorityPath,
-            finalDiagnosticPath,
-            argv,
-            envp,
           ),
         );
       } catch (cause) {
@@ -26125,39 +26005,40 @@ export class CentralizedKernelWorker {
     // The kernel names the group, if any, from the root's exec memory group.
     // This host looks for a grouped build only when the kernel names one.
     const group = await retryKernelEntryResult(() => this.memoryGroupLaunchTarget(pid));
+    const request = await retryKernelEntryResult(() => this.#execRequestFirst(pid, path, argv, envp));
+    if (request < 0) throw new PreparedExecTargetError("the kernel refused the program's arguments", -request);
     return launchPreparedExecTarget({
-      kernel: this as PreparedExecKernel,
-      prepareImage: group === undefined ? undefined
-        : (target, bytes, prepare) => this.#prepareMemoryGroupProgram(pid, target, bytes, prepare),
-      groupedProgramExtensions: GROUPED_WORKER_EXTENSIONS,
-      decideBackend: target => this.execTargetBackend(pid, target),
-      ownerPid: pid,
-      pid,
-      callerTid: pid,
-      diagnosticPath: path,
-      argv,
-      envp,
-      expectedAbi: this.getKernelAbiVersion(),
-      prepareInitialTarget: () => this.#prepareTargetAfterCompaction(() => this.execTargetPrepare(pid, pid, AT_FDCWD, path, 0)),
-      prepareInterpreterTarget: (interpreter) => this.execTargetPrepare(pid, pid, AT_FDCWD, interpreter, 0),
+      ...this.#execLaunchOptions(pid, request, group !== undefined),
       commitTarget: (target, size, consumed) => this.kernelInitialExecCommit(pid, target, size, consumed),
-      compileModule: (bytes, contentId) => this.wasmModules.programModule(bytes, contentId),
-      prepareLibraries: (module, bytes, grouped) => this.sharedLibraries.prepare(module, bytes, grouped),
-      passedArtifactPolicy: (bytes, contentId) => this.#passedArtifactPolicy(bytes, contentId),
-      shareProgramImage: bytes => this.wasmModules.sharedProgramImage(bytes),
-    }, async (request) => {
-      const metadata = this.validateExecMetadata(request.argv, request.envp, detectPtrWidth(request.targetBytes));
-      return metadata < 0 ? metadata : callback(request);
-    });
+    }, callback);
+  }
+
+  /** What every launch of a program needs from this host. */
+  #execLaunchOptions(pid: number, request: number, mayUseGroup: boolean) {
+    return {
+      kernel: this as PreparedExecKernel,
+      pid,
+      request,
+      prepareImage: mayUseGroup
+        ? (target: number, bytes: ArrayBuffer) => this.#prepareMemoryGroupProgram(pid, request, target, bytes)
+        : undefined,
+      groupedProgramExtensions: GROUPED_WORKER_EXTENSIONS,
+      decideBackend: (target: number) => this.execTargetBackend(pid, target),
+      compileModule: (bytes: ProgramBytes, contentId?: KernelExecContentIdentity) =>
+        this.wasmModules.programModule(bytes, contentId),
+      prepareLibraries: (module: WebAssembly.Module, bytes: ProgramBytes, grouped: boolean) =>
+        this.sharedLibraries.prepare(module, bytes, grouped),
+      passedArtifactPolicy: (bytes: ProgramBytes, contentId: KernelExecContentIdentity) =>
+        this.#passedArtifactPolicy(bytes, contentId),
+      shareProgramImage: (bytes: ProgramBytes) => this.wasmModules.sharedProgramImage(bytes),
+      sharedImageOf: (contentId: KernelExecContentIdentity, byteLength: number) =>
+        this.wasmModules.sharedImageOf(contentId, byteLength),
+    };
   }
 
   async #launchPreparedSpawn(
     parentPid: number,
     childPid: number,
-    authorityPath: string,
-    diagnosticPath: string,
-    argv: ProcessMetadataEntry[],
-    envp: ProcessMetadataEntry[],
   ): Promise<number> {
     const callback = this.callbacks.onSpawn;
     if (!callback) return -ENOSYS;
@@ -26165,23 +26046,10 @@ export class CentralizedKernelWorker {
       // The kernel names the child's group: its inherited exec memory group,
       // or its parent's group. This host reads no registration to choose one.
       const group = await retryKernelEntryResult(() => this.memoryGroupLaunchTarget(childPid));
+      const request = await retryKernelEntryResult(() => this.#execRequestOfSpawn(parentPid, childPid));
+      if (request < 0) return request;
       return await launchPreparedExecTarget({
-        kernel: this as PreparedExecKernel,
-        prepareImage: group === undefined ? undefined
-          : (target, bytes, prepare) => this.#prepareMemoryGroupProgram(childPid, target, bytes, prepare),
-        groupedProgramExtensions: GROUPED_WORKER_EXTENSIONS,
-        decideBackend: target => this.execTargetBackend(childPid, target),
-        ownerPid: childPid,
-        pid: childPid,
-        callerTid: childPid,
-        diagnosticPath,
-        argv,
-        envp,
-        expectedAbi: this.getKernelAbiVersion(),
-        prepareInitialTarget: () => this.#prepareTargetAfterCompaction(() =>
-          this.spawnExecTargetPrepare(parentPid, childPid, authorityPath)),
-        prepareInterpreterTarget: (interpreterPath) =>
-          this.spawnExecTargetPrepare(parentPid, childPid, interpreterPath),
+        ...this.#execLaunchOptions(childPid, request, group !== undefined),
         commitTarget: (target, expectedSize, markTargetConsumed) =>
           this.kernelSpawnExecCommit(
             parentPid,
@@ -26190,10 +26058,6 @@ export class CentralizedKernelWorker {
             expectedSize,
             markTargetConsumed,
           ),
-        compileModule: (bytes, contentId) => this.wasmModules.programModule(bytes, contentId),
-        prepareLibraries: (module, bytes, grouped) => this.sharedLibraries.prepare(module, bytes, grouped),
-        passedArtifactPolicy: (bytes, contentId) => this.#passedArtifactPolicy(bytes, contentId),
-        shareProgramImage: bytes => this.wasmModules.sharedProgramImage(bytes),
       }, async (request) => ({
         // onSpawn owns no replacement image before commit. If a future host
         // adds staged resources, they must remain bounded to this hook.
@@ -26219,12 +26083,7 @@ export class CentralizedKernelWorker {
   async #launchPreparedExec(
     pid: number,
     callerTid: number,
-    dirfd: number,
-    authorityPath: string,
-    flags: number,
-    diagnosticPath: string,
-    argv: ProcessMetadataEntry[],
-    envp: ProcessMetadataEntry[],
+    request: number,
     caller: ChannelInfo,
     expectedRequest: FrozenChannelRequest | undefined,
   ): Promise<number> {
@@ -26233,43 +26092,29 @@ export class CentralizedKernelWorker {
     // shape of an arbitrary virtual byte source used to decode metadata.
     const grouped = registration?.grouped !== undefined;
     const callback = grouped ? this.callbacks.onGroupedExec : this.callbacks.onExec;
-    if (!callback) return grouped ? -ERRNO.EOPNOTSUPP : -ENOSYS;
-    if (!registration || !this.isRegisteredChannel(caller)
-      || this.activeChannelRequests.get(caller) !== expectedRequest) return -ESRCH;
+    const refusal = !callback ? (grouped ? ERRNO.EOPNOTSUPP : ENOSYS)
+      : !registration || !this.isRegisteredChannel(caller)
+        || this.activeChannelRequests.get(caller) !== expectedRequest ? ESRCH : 0;
+    if (!callback || !registration || refusal !== 0) {
+      await retryKernelEntryResult(() => this.execRequestEnd(pid, request));
+      return -refusal;
+    }
     const expectedMemory = registration.memory;
     const expectedCaller: ExecCallerIdentity = { registration, channel: caller,
       source: caller.source, request: expectedRequest, tid: callerTid };
     try {
       // The kernel names the next image's group: the process's exec memory
       // group, or the group its current image is in.
-      const group = await retryKernelEntryResult(() => this.memoryGroupLaunchTarget(pid));
+      let group: ReturnType<CentralizedKernelWorker["memoryGroupLaunchTarget"]>;
+      try {
+        group = await retryKernelEntryResult(() => this.memoryGroupLaunchTarget(pid));
+      } catch (error) {
+        // No launch has taken the request over yet.
+        await retryKernelEntryResult(() => this.execRequestEnd(pid, request));
+        throw error;
+      }
       return await launchPreparedExecTarget({
-        kernel: this as PreparedExecKernel,
-        groupedProgramExtensions: GROUPED_WORKER_EXTENSIONS,
-        decideBackend: target => this.execTargetBackend(pid, target),
-        ownerPid: pid,
-        pid,
-        callerTid,
-        diagnosticPath,
-        argv,
-        envp,
-        expectedAbi: this.getKernelAbiVersion(),
-        prepareInitialTarget: () => this.#prepareTargetAfterCompaction(() =>
-          this.execTargetPrepare(
-            pid,
-            callerTid,
-            dirfd,
-            authorityPath,
-            flags,
-          )),
-        prepareInterpreterTarget: (interpreterPath) =>
-          this.execTargetPrepare(
-            pid,
-            callerTid,
-            AT_FDCWD,
-            interpreterPath,
-            0,
-          ),
+        ...this.#execLaunchOptions(pid, request, group !== undefined),
         commitTarget: (target, expectedSize, markTargetConsumed) =>
           this.kernelExecCommit(
             pid,
@@ -26280,13 +26125,7 @@ export class CentralizedKernelWorker {
             expectedMemory,
             expectedCaller,
           ),
-        compileModule: (bytes, contentId) => this.wasmModules.programModule(bytes, contentId),
-        prepareLibraries: (module, bytes, grouped) => this.sharedLibraries.prepare(module, bytes, grouped),
-        passedArtifactPolicy: (bytes, contentId) => this.#passedArtifactPolicy(bytes, contentId),
-        shareProgramImage: bytes => this.wasmModules.sharedProgramImage(bytes),
-        prepareImage: group === undefined ? undefined
-          : (target, bytes, prepare) => this.#prepareMemoryGroupProgram(pid, target, bytes, prepare),
-        prepareBackend: grouped ? (target, bytes) => this.#prepareGroupedExecBackend(expectedCaller, target, bytes) : undefined,
+        prepareBackend: grouped ? (target) => this.#prepareGroupedExecBackend(expectedCaller, target) : undefined,
       }, callback);
     } catch (error) {
       if (error instanceof PreparedExecTargetError) return -error.errno;
@@ -26297,7 +26136,7 @@ export class CentralizedKernelWorker {
   /**
    * Handle SYS_EXECVE (path, argv, envp) and SYS_EXECVEAT (dirfd, path, argv,
    * envp, flags). The kernel reads and checks the request; the host then
-   * launches the target it names. The old image goes on running, and gets the
+   * launches the program the kernel finds for it. The old image goes on running, and gets the
    * errno, unless that launch commits.
    */
   #handleExec(
@@ -26311,23 +26150,21 @@ export class CentralizedKernelWorker {
       : origArgs;
     const pid = channel.pid;
     const callerTid = this.guestTidForChannel(channel);
-    let request: KernelExecRequest;
-    try {
-      request = this.#readExecRequestWithinKernelEntry(
-        pid, callerTid, [dirfd, path, argv, envp, flags], entry,
-      );
-    } catch (error) {
-      this.#rethrowKernelEntryFatal(error);
-      const errno = error instanceof KernelScratchError ? error.errno : EIO;
-      this.completeChannel(channel, syscallNr, origArgs, undefined, -1, errno, [], undefined, entry);
+    const begin = this.#kernelInstanceForEntry(entry).exports.kernel_exec_request_begin as (
+      ...args: [number, number, number, bigint, bigint, bigint, number]
+    ) => number;
+    const request = begin(
+      pid, callerTid, dirfd, BigInt(path), BigInt(argv), BigInt(envp), flags,
+    );
+    if (request < 0) {
+      this.completeChannel(channel, syscallNr, origArgs, undefined, -1, -request, [], undefined, entry);
       return;
     }
 
     const expectedRequest = this.activeChannelRequests.get(channel);
     entry.deferProtocolTransactionStart(() => {
       const launch = this.#resolvePromise(this.#launchPreparedExec(
-        pid, callerTid, dirfd, request.path, flags, request.name,
-        request.argv, request.envp, channel, expectedRequest,
+        pid, callerTid, request, channel, expectedRequest,
       ));
       this.#continuePromise(launch, (result) => {
         if (result >= 0) return;
@@ -26351,40 +26188,6 @@ export class CentralizedKernelWorker {
       });
       return undefined;
     });
-  }
-
-  /** Have the kernel read and check one exec request, and copy out its answer. */
-  #readExecRequestWithinKernelEntry(
-    pid: number,
-    callerTid: number,
-    [dirfd, pathPtr, argvPtr, envpPtr, flags]: number[],
-    entry: KernelWorkerEntryContext,
-  ): KernelExecRequest {
-    const exports = this.#kernelInstanceForEntry(entry).exports;
-    const begin = exports.kernel_exec_request_begin as (
-      ...args: [number, number, number, bigint, bigint, bigint, number]
-    ) => number;
-    const end = exports.kernel_exec_request_end as (pid: number, token: number) => number;
-    const token = begin(
-      pid, callerTid, dirfd, BigInt(pathPtr), BigInt(argvPtr), BigInt(envpPtr), flags,
-    );
-    if (token <= 0) {
-      throw new KernelScratchError("kernel_exec_request_begin failed", token < 0 ? -token : EIO);
-    }
-    const read = "kernel_exec_request_read";
-    try {
-      const path = this.#readMetadataEntriesWithinKernelEntry(
-        read, [pid, token, PROCESS_METADATA_KIND_EXEC_PATH], entry);
-      const name = this.#readMetadataEntriesWithinKernelEntry(
-        read, [pid, token, PROCESS_METADATA_KIND_EXEC_NAME], entry);
-      const argv = this.#readMetadataEntriesWithinKernelEntry(
-        read, [pid, token, PROCESS_METADATA_KIND_ARGV], entry);
-      const envp = this.#readMetadataEntriesWithinKernelEntry(
-        read, [pid, token, PROCESS_METADATA_KIND_ENVIRONMENT], entry);
-      return { path: decodePieces(path), name: decodePieces(name), argv, envp };
-    } finally {
-      end(pid, token);
-    }
   }
 
   /**
@@ -32975,10 +32778,6 @@ export class CentralizedKernelWorker {
         launch = this.#resolvePromise(this.#launchPreparedSpawn(
           SYNTHETIC_INIT_PID,
           pid,
-          EXCHANGE_AGENT_PATH,
-          EXCHANGE_AGENT_PATH,
-          [EXCHANGE_AGENT_PATH],
-          [...EXCHANGE_AGENT_ENV],
         ));
       } catch (cause) {
         this.#runOrDeferPendingChildCompletionKernelEntry(pid, "exchange agent launch failure", (completion) => {
@@ -33556,7 +33355,7 @@ export class CentralizedKernelWorker {
    * content. The check above is the stricter one: it also compares the ABI
    * contract digest.
    */
-  #passedArtifactPolicy(bytes: ArrayBuffer, identity: KernelExecContentIdentity): boolean {
+  #passedArtifactPolicy(bytes: ProgramBytes, identity: KernelExecContentIdentity): boolean {
     const module = this.wasmModules.compiledProgramModule(bytes, identity);
     return module !== undefined && this.#programArtifactPolicies.get(module)?.failures.length === 0;
   }

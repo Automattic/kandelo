@@ -1007,9 +1007,6 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
           envp,
         } = request;
         const newPtrWidth = detectPtrWidth(newProgramBytes);
-        const sourcePtrWidth = processPtrWidths.get(execPid) ?? newPtrWidth;
-        const metadataResult = kernelWorker.validateExecMetadata(argv, envp, sourcePtrWidth);
-        if (metadataResult < 0) return metadataResult;
 
         const {
           memory: newMemory,
@@ -1086,12 +1083,9 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
               kernelWorker.registerProcess(execPid, newMemory, [newChannelOffset], {
                 preserveProcessState: true,
                 ptrWidth: newPtrWidth,
-                metadataPtrWidth: sourcePtrWidth,
                 brkBase: newLayout.brkBase,
                 mmapBase: newLayout.mmapBase,
                 maxAddr: newLayout.maxAddr,
-                argv,
-                env: envp,
               });
               processProgramBytes.set(execPid, newProgramBytes);
               processMemories.set(execPid, newMemory);

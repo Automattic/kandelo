@@ -14,7 +14,7 @@ import {
 } from "../src/vfs/rootfs-lazy-archives";
 import { StorageMemoryBudget } from "../src/vfs/storage-memory-budget";
 import { configureRootfsOverlayFromImage, readNamespaceFileRangeWithRetry, readRootfsFileWithRetry } from "../src/process-lifecycle";
-import { readPreparedExecTarget } from "../src/exec-target";
+import { resolveExecRequest, type PreparedExecKernel } from "../src/exec-target";
 
 /**
  * The host transport behind deferred-resource resolution: transfer deadlines,
@@ -222,23 +222,17 @@ describe("deferred resolution transport", () => {
         if (!available) throw Object.assign(new Error("pending"), { errno: 11 });
         return new Uint8Array([7]);
       }),
-      execTargetSize: () => 1n,
-      execTargetRead: (_owner: number, _target: number, _offset: bigint, destination: Uint8Array) => {
-        if (!available) return -11;
-        destination[0] = 7;
-        return 1;
-      },
-      execTargetCancel: vi.fn(() => 0),
+      execRequestResolve: () => available ? 31 : -11,
       // The transport bounds a fetch in flight, so the reader keeps no clock.
       deferredFetchSettled: () => pending,
     };
     let failure: unknown;
-    let bytes: Uint8Array | null | undefined;
+    let bytes: Uint8Array | number | null | undefined;
     const operation = kind === "inspection"
       ? readRootfsFileWithRetry(native as unknown as Parameters<typeof readRootfsFileWithRetry>[0], "/slow")
       : kind === "ranged inspection"
         ? readNamespaceFileRangeWithRetry(native as unknown as Parameters<typeof readNamespaceFileRangeWithRetry>[0], "/slow", 8, 1)
-        : readPreparedExecTarget(native, 1, 2);
+        : resolveExecRequest(native as unknown as PreparedExecKernel, 1, 2);
     const result = operation.then(value => { bytes = value; }, error => { failure = error; });
     await vi.advanceTimersByTimeAsync(20_000);
     vi.setSystemTime(Date.now() + 24 * 60 * 60 * 1000);
@@ -247,8 +241,7 @@ describe("deferred resolution transport", () => {
     available = true;
     finish();
     await result;
-    expect(bytes).toEqual(new Uint8Array([7]));
-    expect(native.execTargetCancel).not.toHaveBeenCalled();
+    expect(bytes).toEqual(kind === "prepared exec" ? 31 : new Uint8Array([7]));
     if (kind === "ranged inspection") expect(native.rootfsInspectFileRange).toHaveBeenCalledWith("/slow", 8, 1);
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -258,9 +251,9 @@ describe("deferred resolution transport", () => {
     const native = {
       rootfsReadFile: () => { throw Object.assign(new Error("pending"), { errno: 11 }); },
       rootfsInspectFileRange: () => { throw Object.assign(new Error("pending"), { errno: 11 }); },
-      execTargetSize: () => 1n,
-      execTargetRead: () => -11,
-      execTargetCancel: vi.fn(() => 0),
+      execRequestResolve: () => -11,
+      execRequestRefusal: () => "",
+      execRequestEnd: vi.fn(() => 0),
       deferredFetchSettled: () => null,
     };
     let failure: unknown;
@@ -268,14 +261,14 @@ describe("deferred resolution transport", () => {
       ? readRootfsFileWithRetry(native as unknown as Parameters<typeof readRootfsFileWithRetry>[0], "/stuck")
       : kind === "ranged inspection"
         ? readNamespaceFileRangeWithRetry(native as unknown as Parameters<typeof readNamespaceFileRangeWithRetry>[0], "/stuck", 0, 1)
-        : readPreparedExecTarget(native, 1, 2);
+        : resolveExecRequest(native as unknown as PreparedExecKernel, 1, 2);
     const result = operation.catch(error => { failure = error; });
     await vi.advanceTimersByTimeAsync(29_000);
     expect(failure).toBeUndefined();
     await vi.advanceTimersByTimeAsync(1_100);
     expect(failure).toMatchObject({ errno: 110 });
     await result;
-    expect(native.execTargetCancel).toHaveBeenCalledTimes(kind === "prepared exec" ? 1 : 0);
+    expect(native.execRequestEnd).toHaveBeenCalledTimes(kind === "prepared exec" ? 1 : 0);
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -303,16 +296,14 @@ describe("deferred resolution transport", () => {
         if (count < 0) throw Object.assign(new Error("deferred"), { errno: -count });
         return bytes.subarray(0, count);
       },
-      execTargetSize: () => 3n,
-      execTargetRead: (_owner: number, _target: number, _offset: bigint, destination: Uint8Array) => readThrough(destination),
-      execTargetCancel: vi.fn(() => 0),
+      execRequestResolve: () => readThrough(new Uint8Array(3)),
       deferredFetchSettled: () => settled(),
     };
     let failure: unknown;
-    let bytes: Uint8Array | null | undefined;
+    let bytes: Uint8Array | number | null | undefined;
     const operation = kind === "inspection"
       ? readRootfsFileWithRetry(kernel as unknown as Parameters<typeof readRootfsFileWithRetry>[0], "/usr/bin/slow")
-      : readPreparedExecTarget(kernel, 1, 2);
+      : resolveExecRequest(kernel as unknown as PreparedExecKernel, 1, 2);
     const result = operation.then(value => { bytes = value; }, error => { failure = error; });
     await vi.advanceTimersByTimeAsync(44_000);
     expect(failure).toBeUndefined();
@@ -320,7 +311,7 @@ describe("deferred resolution transport", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     await result;
     expect(failure).toBeUndefined();
-    expect(bytes).toEqual(new Uint8Array([4, 5, 6]));
+    expect(bytes).toEqual(kind === "prepared exec" ? 3 : new Uint8Array([4, 5, 6]));
     expect(prepare).toHaveBeenCalledWith("repo/programs/slow.wasm", expect.any(AbortSignal));
     expect(fetcher).toHaveBeenCalledTimes(1);
   });

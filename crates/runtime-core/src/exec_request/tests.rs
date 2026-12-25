@@ -13,6 +13,10 @@ const ARGV: u64 = 3 * PAGE;
 const ENVP: u64 = 13 * PAGE;
 const STRINGS: u64 = 23 * PAGE;
 
+fn strings(values: &ProcessStrings) -> Vec<&[u8]> {
+    values.iter().map(|value| &value[..]).collect()
+}
+
 /// A caller whose memory has pages only where the test says so.
 struct Caller {
     proc: Process,
@@ -54,7 +58,7 @@ impl Caller {
         &mut self, dirfd: i32, path: u64, argv: u64, envp: u64, flags: u32,
     ) -> Result<ExecRequest, Errno> {
         let arguments = ExecArguments { dirfd, path, argv, envp, flags };
-        ExecRequest::read(&self.proc, &mut self.guest, arguments)
+        ExecRequest::read(&self.proc, &mut self.guest, 7, arguments)
     }
 
     fn name_of(&mut self, dirfd: i32, path: &[u8], flags: u32) -> Result<Vec<u8>, Errno> {
@@ -87,10 +91,10 @@ fn reads_both_lists_with_either_pointer_width() {
         let request = caller.read(ARGV + PAGE - 7, ENVP + 1).unwrap();
         assert_eq!(request.path, b"/bin/next");
         assert_eq!(
-            request.argv,
+            strings(&request.argv),
             [&b"h\xc3\xa9llo\xf0\x9f\x99\x82"[..], b"", &[0xdf, 0xff], &long]
         );
-        assert_eq!(request.envp, [b"A=1"]);
+        assert_eq!(strings(&request.envp), [b"A=1"]);
     }
 }
 
@@ -108,26 +112,26 @@ fn strings_may_end_where_the_memory_ends() {
     assert_eq!(caller.read_at(AT_FDCWD, end - 3, 0, 0, 0).unwrap().path, b"/x");
     // Without its NUL the string runs into memory that is not there.
     caller.guest.poke(end - 1, b"y");
-    assert_eq!(caller.read_at(AT_FDCWD, end - 3, 0, 0, 0), Err(Errno::EFAULT));
+    assert_eq!(caller.read_at(AT_FDCWD, end - 3, 0, 0, 0).err(), Some(Errno::EFAULT));
     caller.list(ARGV, &[end - 1]);
-    assert_eq!(caller.read(ARGV, 0), Err(Errno::EFAULT));
+    assert_eq!(caller.read(ARGV, 0).err(), Some(Errno::EFAULT));
 }
 
 #[test]
 fn addresses_the_caller_does_not_have_are_refused() {
     let mut caller = Caller::new(8);
     let end = PAGE + caller.guest.memory.len() as u64;
-    assert_eq!(caller.read_at(AT_FDCWD, 0, 0, 0, 0), Err(Errno::EFAULT));
+    assert_eq!(caller.read_at(AT_FDCWD, 0, 0, 0, 0).err(), Some(Errno::EFAULT));
     for bad in [1, end, u64::MAX - 8, u64::MAX] {
-        assert_eq!(caller.read_at(AT_FDCWD, bad, 0, 0, 0), Err(Errno::EFAULT), "path {bad:#x}");
-        assert_eq!(caller.read(bad, 0), Err(Errno::EFAULT), "argv {bad:#x}");
-        assert_eq!(caller.read(0, bad), Err(Errno::EFAULT), "envp {bad:#x}");
+        assert_eq!(caller.read_at(AT_FDCWD, bad, 0, 0, 0).err(), Some(Errno::EFAULT), "path {bad:#x}");
+        assert_eq!(caller.read(bad, 0).err(), Some(Errno::EFAULT), "argv {bad:#x}");
+        assert_eq!(caller.read(0, bad).err(), Some(Errno::EFAULT), "envp {bad:#x}");
         caller.list(ARGV, &[bad]);
-        assert_eq!(caller.read(ARGV, 0), Err(Errno::EFAULT), "string {bad:#x}");
+        assert_eq!(caller.read(ARGV, 0).err(), Some(Errno::EFAULT), "string {bad:#x}");
     }
     // A list with no end.
     caller.guest.poke(end - 8, &STRINGS.to_le_bytes());
-    assert_eq!(caller.read(end - 8, 0), Err(Errno::EFAULT));
+    assert_eq!(caller.read(end - 8, 0).err(), Some(Errno::EFAULT));
 }
 
 #[test]
@@ -137,7 +141,7 @@ fn a_path_is_limited_with_its_nul() {
     let path = caller.string(&longest);
     assert_eq!(caller.read_at(AT_FDCWD, path, 0, 0, 0).unwrap().path, longest);
     let path = caller.string(&[&longest[..], b"b"].concat());
-    assert_eq!(caller.read_at(AT_FDCWD, path, 0, 0, 0), Err(Errno::ENAMETOOLONG));
+    assert_eq!(caller.read_at(AT_FDCWD, path, 0, 0, 0).err(), Some(Errno::ENAMETOOLONG));
 }
 
 #[test]
@@ -147,9 +151,9 @@ fn an_entry_is_limited() {
     let fits = caller.string(&longest);
     let over = caller.string(&[&longest[..], b"b"].concat());
     caller.list(ARGV, &[fits]);
-    assert_eq!(caller.read(ARGV, 0).unwrap().argv, [longest]);
+    assert_eq!(strings(&caller.read(ARGV, 0).unwrap().argv), [longest]);
     caller.list(ARGV, &[over]);
-    assert_eq!(caller.read(ARGV, 0), Err(Errno::E2BIG));
+    assert_eq!(caller.read(ARGV, 0).err(), Some(Errno::E2BIG));
 }
 
 #[test]
@@ -163,9 +167,9 @@ fn the_number_of_entries_is_limited() {
         assert_eq!(request.argv.len(), PROCESS_STARTUP_MAX_ARGV_COUNT);
         assert_eq!(request.envp.len(), PROCESS_STARTUP_MAX_ENVP_COUNT);
         caller.list(ENVP, &vec![empty; PROCESS_STARTUP_MAX_ENVP_COUNT + 1]);
-        assert_eq!(caller.read(ARGV, ENVP), Err(Errno::E2BIG));
+        assert_eq!(caller.read(ARGV, ENVP).err(), Some(Errno::E2BIG));
         caller.list(ARGV, &vec![empty; PROCESS_STARTUP_MAX_ARGV_COUNT + 1]);
-        assert_eq!(caller.read(ARGV, 0), Err(Errno::E2BIG));
+        assert_eq!(caller.read(ARGV, 0).err(), Some(Errno::E2BIG));
     }
 }
 
@@ -182,7 +186,7 @@ fn both_lists_share_arg_max_and_count_pointers() {
         assert!(rest < 2 * PROCESS_METADATA_ENTRY_MAX_BYTES);
         let more = caller.string(&vec![b'y'; rest.min(PROCESS_METADATA_ENTRY_MAX_BYTES)]);
         caller.list(ENVP, &[more]);
-        assert_eq!(caller.read(ARGV, ENVP), Err(Errno::E2BIG), "{width}");
+        assert_eq!(caller.read(ARGV, ENVP).err(), Some(Errno::E2BIG), "{width}");
     }
 }
 
@@ -208,23 +212,18 @@ fn the_name_follows_the_directory_the_path_starts_from() {
 }
 
 #[test]
-fn a_request_is_kept_until_it_ends() {
+fn a_request_hands_out_its_entries_in_order() {
     let mut caller = Caller::new(4);
     let program = caller.string(b"next");
     caller.list(ARGV, &[program]);
     let request = caller.read(ARGV, 0).unwrap();
-    let requests = &mut caller.proc.exec_requests;
-    let token = requests.insert(request).unwrap();
-    let kept = requests.get(token).unwrap();
-    assert_eq!(kept.entry(process_metadata_contract::KIND_ARGV, 0), Ok(Some(&b"next"[..])));
-    assert_eq!(kept.entry(process_metadata_contract::KIND_ARGV, 1), Ok(None));
-    assert_eq!(kept.entry(process_metadata_contract::KIND_ENVIRONMENT, 0), Ok(None));
-    assert_eq!(kept.entry(process_metadata_contract::KIND_EXEC_NAME, 0), Ok(Some(&b"/bin/next"[..])));
-    assert_eq!(kept.entry(process_metadata_contract::KIND_EXEC_NAME, 1), Ok(None));
-    assert_eq!(kept.entry(9, 0), Err(Errno::EINVAL));
-    assert_eq!(requests.remove(token), Ok(()));
-    assert_eq!(requests.remove(token), Err(Errno::EINVAL));
-    assert_eq!(requests.get(token).err(), Some(Errno::EINVAL));
+    assert_eq!(request.entry(process_metadata_contract::KIND_ARGV, 0), Ok(Some(&b"next"[..])));
+    assert_eq!(request.entry(process_metadata_contract::KIND_ARGV, 1), Ok(None));
+    assert_eq!(request.entry(process_metadata_contract::KIND_ENVIRONMENT, 0), Ok(None));
+    assert_eq!(request.entry(process_metadata_contract::KIND_EXEC_NAME, 0), Ok(Some(&b"/bin/next"[..])));
+    assert_eq!(request.entry(process_metadata_contract::KIND_EXEC_NAME, 1), Ok(None));
+    assert_eq!(request.entry(process_metadata_contract::KIND_EXEC_REFUSAL, 0), Ok(None));
+    assert_eq!(request.entry(9, 0), Err(Errno::EINVAL));
 }
 
 #[test]

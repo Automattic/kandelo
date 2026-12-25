@@ -268,11 +268,10 @@ into a filesystem of its own.
 The kernel decides what an exec or `posix_spawn` runs; the host instantiates
 it. `kernel_spawn_process` reads the spawn request from the caller's memory
 and refuses a target a launch could not run before any file action;
-`kernel_exec_request_begin` does the same for the arguments of `execve` and
-`execveat`;
-`kernel_exec_target_admit` says whether a retained target is a `#!` script or
-a program runnable under this ABI; `kernel_exec_commit` sets the new image's
-pointer width. Do not add host code that parses a spawn request or an exec
+`kernel_exec_request_begin` reads and checks the arguments of `execve` and
+`execveat`; `kernel_exec_request_resolve` finds and reads the program, follows
+a `#!` script to its interpreter, and says whether it can run under this ABI;
+`kernel_exec_commit` installs its arguments and pointer width. Do not add host code that parses a spawn request or an exec
 target to make one of those decisions. The one remaining host check is the
 fork-instrumentation contract in `describeWasmArtifactPolicyFailures`, which
 stays in TypeScript until the fork work brings its decoders into

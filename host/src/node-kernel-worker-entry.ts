@@ -2372,12 +2372,6 @@ async function handleExec(
   if (!initiatingInfo) return -3; // ESRCH
   const vforkBorrower = vforkLifetimes.isActiveBorrower(initiatingInfo);
   const newPtrWidth = detectPtrWidth(programBytes);
-  const metadataResult = kernelWorker.validateExecMetadata(
-    launchArgv,
-    envp,
-    initiatingInfo.ptrWidth,
-  );
-  if (metadataResult < 0) return metadataResult;
   let prepared: Awaited<ReturnType<typeof createFreshProcessMemory>>;
   try {
     prepared = await createFreshProcessMemory(
@@ -2502,14 +2496,9 @@ async function handleExec(
         kernelWorker.registerProcess(pid, newMemory, [newChannelOffset], {
           preserveProcessState: true,
           ptrWidth: newPtrWidth,
-          metadataPtrWidth: initiatingInfo.ptrWidth,
           brkBase: newLayout.brkBase,
           mmapBase: newLayout.mmapBase,
           maxAddr: newLayout.maxAddr,
-          // Refresh kernel-side Process.argv and environment so procfs and
-          // kernel APIs reflect the replacement image.
-          argv: launchArgv,
-          env: envp,
         });
         return 0;
       });
@@ -2784,8 +2773,6 @@ async function handleJoinExec(
   // A vfork child borrows its parent's address space; the kernel admits none
   // to a group. Refuse here too so no commit is attempted.
   if (vforkLifetimes.isActiveBorrower(initiatingInfo)) return -95; // EOPNOTSUPP
-  const metadataResult = kernelWorker.validateExecMetadata(launchArgv, envp, initiatingInfo.ptrWidth);
-  if (metadataResult < 0) return metadataResult;
 
   const isInitiatingExecGeneration = () =>
     processes.get(pid) === initiatingInfo
@@ -2921,8 +2908,6 @@ async function handleLeaveExec(
   const session = groupedSession;
   if (!session?.has(pid)) return -3; // ESRCH
   const ptrWidth = detectPtrWidth(programBytes);
-  const metadataResult = kernelWorker.validateExecMetadata(launchArgv, envp, 4);
-  if (metadataResult < 0) return metadataResult;
   let fresh: Awaited<ReturnType<typeof createFreshProcessMemory>>;
   try {
     fresh = await createFreshProcessMemory(pid, programBytes, ptrWidth);
@@ -2975,12 +2960,9 @@ async function handleLeaveExec(
         kernelWorker.registerProcess(pid, memory, [channelOffset], {
           preserveProcessState: true,
           ptrWidth,
-          metadataPtrWidth: 4,
           brkBase: layout.brkBase,
           mmapBase: layout.mmapBase,
           maxAddr: layout.maxAddr,
-          argv: launchArgv,
-          env: envp,
         }));
 
       externrefGeneration = externrefProcessOwner.startGeneration(pid);

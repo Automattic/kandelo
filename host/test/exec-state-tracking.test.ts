@@ -1,17 +1,16 @@
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 import { computeProcessMemoryLayout } from "../src/process-memory";
-import { memoryGroupSourceDigest, sharedMemoryProgramPath } from "../src/shared-memory-program";
+import { privateProgramBytes, type ProgramBytes } from "../src/program-bytes";
 import { groupMemoryLayout } from './support/group-memory-layout';
 import { processDataView } from "../src/process-memory-views";
 import type { ProcessMetadataEntry } from "../src/process-metadata-entry";
 import { readFileSync } from "node:fs";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import {
-  decodeExecTargetAdmission,
+  copyPreparedExecTarget,
   launchPreparedExecTarget,
   prepareSdkGroupImage,
-  readPreparedExecTarget,
-  type ExecTargetAdmission,
+  resolveExecRequest,
   type PreparedExecKernel,
   type PreparedExecBackend,
   type PreparedExecLaunchOptions,
@@ -40,7 +39,6 @@ import {
   CH_SYSCALL,
   HOST_INTERCEPTED_SYSCALLS,
   ABI_VERSION,
-  PROCESS_METADATA_KIND_EXEC_PATH,
   PROCESS_STARTUP_MAX_ARGV_COUNT,
   PROCESS_STARTUP_MAX_ENVP_COUNT,
   IMAGE_REQUEST_EXEC_RETIRED,
@@ -50,64 +48,11 @@ import { GROUPED_WORKER_EXTENSIONS } from "../src/program-extensions";
 import { KernelReentrantEntryError } from "../src/kernel-entry-gate";
 import { installKernelWorkerTestScratch } from "./kernel-worker-test-scratch";
 
+import { preparedExecExports } from "./support/prepared-exec-exports";
 import { createKernelSharedMappingStub } from "./support/kernel-shared-mapping-stub";
 const preparedExecProduct = compileSdkFixture(new URL("../../programs/exec-child.c", import.meta.url), [], { forkInstrument: true });
 const preparedExecFixture = new Uint8Array(readFileSync(preparedExecProduct.programPath));
 afterAll(() => preparedExecProduct.cleanup());
-
-function preparedExecExports(memory: WebAssembly.Memory) {
-  return {
-    ...execRequestExports(memory, "/bin/missing"),
-    kernel_exec_target_prepare: vi.fn(() => 31),
-    kernel_exec_target_size: vi.fn(() => BigInt(preparedExecFixture.byteLength)),
-    kernel_exec_target_read: vi.fn((
-      _ownerPid: number,
-      _target: number,
-      offsetLo: number,
-      offsetHi: number,
-      destination: number,
-      capacity: number,
-    ) => {
-      const offset = Number(
-        (BigInt(offsetHi >>> 0) << 32n) | BigInt(offsetLo >>> 0),
-      );
-      const count = Math.min(
-        capacity,
-        preparedExecFixture.byteLength - offset,
-      );
-      new Uint8Array(memory.buffer, destination, count).set(
-        preparedExecFixture.subarray(offset, offset + count),
-      );
-      return count;
-    }),
-    kernel_exec_target_cancel: vi.fn(() => 0),
-    kernel_exec_target_admit: admitProgram(memory),
-  };
-}
-
-/** A kernel double whose caller asked to exec `path` with no arguments. */
-function execRequestExports(memory: WebAssembly.Memory, path: string) {
-  const bytes = new TextEncoder().encode(path);
-  return {
-    kernel_exec_request_begin: vi.fn(() => 5),
-    kernel_exec_request_read: vi.fn((
-      _pid: number, _token: number, kind: number, index: number, out: number,
-    ) => {
-      if (kind < PROCESS_METADATA_KIND_EXEC_PATH || index > 0) return -22;
-      new Uint8Array(memory.buffer).set(bytes, out);
-      return bytes.byteLength;
-    }),
-    kernel_exec_request_end: vi.fn(() => 0),
-  };
-}
-
-/** A kernel double that decides every target is a runnable program. */
-function admitProgram(memory: WebAssembly.Memory) {
-  return vi.fn((_pid: number, _target: number, _abi: number, out: number) => {
-    new Uint8Array(memory.buffer)[out] = 0;
-    return 1;
-  });
-}
 
 function groupedExecInput() {
   const task = { group: 7, pid: 7, tid: 7, serial: 1n, generation: 0n };
@@ -120,7 +65,7 @@ function groupedExecInput() {
 }
 
 /** What the kernel's module cache does for a launch (`sharedProgramImage`). */
-function shareProgramImage(bytes: ArrayBuffer): SharedArrayBuffer {
+function shareProgramImage(bytes: ProgramBytes): SharedArrayBuffer {
   const image = new SharedArrayBuffer(bytes.byteLength);
   new Uint8Array(image).set(new Uint8Array(bytes));
   return image;
@@ -151,19 +96,15 @@ describe("exact virtual exec caller identity", () => {
   // These are unit checks of the prepared-target and native binding guards.
   // Synthetic virtual sources cannot dispatch: real SDK tests cover kernel
   // admission and completion publication through the actual ProcessTable.
-  function prepareVirtualTarget(worker: any, registration: any, channel: any,
-    path: string, argv: ProcessMetadataEntry[]) {
+  function prepareVirtualTarget(worker: any, registration: any, channel: any) {
     const request = Object.freeze({ syscallNr: HOST_INTERCEPTED_SYSCALLS.SYS_EXECVE });
     worker.activeChannelRequests.set(channel, request);
     const caller = { registration, channel, source: channel.source, request, tid: channel.pid };
     return launchPreparedExecTarget({
       kernel: worker,
       shareProgramImage,
-      compileModule: bytes => WebAssembly.compile(bytes),
-      ownerPid: channel.pid, pid: channel.pid, callerTid: channel.pid,
-      diagnosticPath: path, argv, envp: [], expectedAbi: ABI_VERSION,
-      prepareInitialTarget: () => worker.execTargetPrepare(channel.pid, channel.pid, -100, path, 0),
-      prepareInterpreterTarget: interpreter => worker.execTargetPrepare(channel.pid, channel.pid, -100, interpreter, 0),
+      compileModule: bytes => WebAssembly.compile(privateProgramBytes(bytes)),
+      pid: channel.pid, request: 5,
       commitTarget: (target, size, consumed) => worker.kernelExecCommit(
         channel.pid, channel.pid, target, size, consumed, channel.memory, caller),
     }, worker.callbacks.onExec);
@@ -173,7 +114,7 @@ describe("exact virtual exec caller identity", () => {
     const channel = { ...createChannel(7, memory, 6 * 65536), source };
     const registration = { pid: 7, channels: [channel], memory, source, ptrWidth: 4 };
     const kernelMemory = new WebAssembly.Memory({ initial: 4, maximum: 8 });
-    const exports = preparedExecExports(kernelMemory), commit = vi.fn(() => 0);
+    const exports = preparedExecExports(kernelMemory, preparedExecFixture), commit = vi.fn(() => 0);
     let finish!: (value: any) => void;
     const decision = new Promise<any>(resolve => { finish = resolve; });
     const onExec = vi.fn(() => decision), discard = vi.fn(), start = vi.fn(async () => 0);
@@ -186,7 +127,7 @@ describe("exact virtual exec caller identity", () => {
       view.setUint32(CH_STATUS, CHANNEL_STATUS_PENDING, true);
       view.setUint32(CH_SYSCALL, HOST_INTERCEPTED_SYSCALLS.SYS_EXECVE, true);
       view.setBigInt64(CH_ARGS, BigInt(path), true);
-      const pending = prepareVirtualTarget(worker, registration, channel, "/bin/next", []);
+      const pending = prepareVirtualTarget(worker, registration, channel);
       await flushMicrotasksUntil(() => onExec.mock.calls.length === 1, "exec preflight did not start");
       let replacementView = view;
       if (replacement === "image") {
@@ -221,12 +162,11 @@ describe("exact virtual exec caller identity", () => {
     const registration = { pid: 7, channels: [channel], memory, source };
     const worker = createWorker({ processes: new Map([[7, registration]]),
       callbacks: { onExec }, kernelMemory, kernelAbiVersion: ABI_VERSION,
-      kernelInstance: { exports: { ...preparedExecExports(kernelMemory), kernel_get_process_exit_signal: () => -1 } } });
+      kernelInstance: { exports: { ...preparedExecExports(kernelMemory, preparedExecFixture, [Uint8Array.of(0xdf)]), kernel_get_process_exit_signal: () => -1 } } });
     try {
       const view = processDataView(source, channel.channelOffset);
       view.setUint32(CH_STATUS, CHANNEL_STATUS_PENDING, true); view.setUint32(CH_SYSCALL, HOST_INTERCEPTED_SYSCALLS.SYS_EXECVE, true);
-      expect(await prepareVirtualTarget(worker, registration, channel,
-        "/bin/next", [Uint8Array.of(0xdf)])).toBe(-2);
+      expect(await prepareVirtualTarget(worker, registration, channel)).toBe(-2);
       expect(onExec).toHaveBeenCalledOnce(); expect(onExec.mock.calls[0][0].argv).toEqual([Uint8Array.of(0xdf)]);
       // A prepared-target refusal is not permission to publish an unowned
       // synthetic channel. The real SDK path checks errno publication.
@@ -236,12 +176,50 @@ describe("exact virtual exec caller identity", () => {
   });
 });
 
+/** A kernel double for one launch: request 5 finds a target that holds `bytes`. */
+function launchKernel(
+  bytes: Uint8Array,
+  overrides: Partial<PreparedExecKernel> = {},
+  target = 31,
+): PreparedExecKernel {
+  return {
+    execRequestResolve: vi.fn(() => target),
+    execRequestArguments: () => ({ name: "/bin/program", argv: ["program"], envp: ["A=B"] }),
+    execRequestRefusal: () => "",
+    execRequestEnd: vi.fn(() => 0),
+    execTargetSize: () => BigInt(bytes.byteLength),
+    execTargetRead: (_pid, _target, offset, destination) => {
+      const rest = bytes.subarray(Number(offset), Number(offset) + destination.byteLength);
+      destination.set(rest);
+      return rest.byteLength;
+    },
+    execTargetCancel: vi.fn(() => 0),
+    ...overrides,
+  };
+}
+
+function launchOptions(
+  kernel: PreparedExecKernel,
+  overrides: Partial<PreparedExecLaunchOptions> = {},
+): PreparedExecLaunchOptions {
+  return {
+    kernel,
+    pid: 7,
+    request: 5,
+    shareProgramImage,
+    compileModule: (bytes) => WebAssembly.compile(privateProgramBytes(bytes)),
+    commitTarget: () => {
+      throw new Error("this launch must never reach commit");
+    },
+    ...overrides,
+  };
+}
+
 describe("opaque prepared exec target launch", () => {
-  it.each(["prepare", "interpreter", "size", "read", "admit", "cancel", "commit"])(
+  it.each(["execRequestResolve", "execRequestArguments", "execTargetContentIdentity", "execTargetSize",
+    "execTargetRead", "commit"] as const)(
     "retries %s contention without lending or repeating consumed authority",
     async phase => {
-      const script = new TextEncoder().encode("#!/bin/exact\n");
-      const targets = new Map([[31, script], [32, preparedExecFixture]]);
       let refused = false;
       const attempt = (operation: string): void => {
         if (phase === operation && !refused) {
@@ -250,11 +228,11 @@ describe("opaque prepared exec target launch", () => {
         }
       };
       const events: string[] = [];
-      const cancel = vi.fn((_owner: number, target: number) => {
-        attempt("cancel");
-        expect(target).toBe(31);
-        return 0;
-      });
+      const kernel = launchKernel(preparedExecFixture, { execTargetContentIdentity: () => undefined });
+      if (phase !== "commit") {
+        const run = kernel[phase] as (...args: unknown[]) => unknown;
+        Object.assign(kernel, { [phase]: (...args: unknown[]) => { attempt(phase); return run(...args); } });
+      }
       const start = vi.fn(async () => { events.push("start"); return 0; });
       const discard = vi.fn();
       const commit = vi.fn((_target: number, _size: number, consumed: () => void) => {
@@ -264,148 +242,62 @@ describe("opaque prepared exec target launch", () => {
         queueMicrotask(() => events.push("after-commit microtask"));
         return 0;
       });
-      await expect(launchPreparedExecTarget({
-        kernel: {
-          execTargetSize: (_owner, target) => {
-            attempt("size");
-            return BigInt(targets.get(target)!.byteLength);
-          },
-          execTargetRead: (_owner, target, offset, destination) => {
-            attempt("read");
-            const bytes = targets.get(target)!;
-            const start = Number(offset);
-            const count = Math.min(destination.byteLength, bytes.byteLength - start);
-            destination.set(bytes.subarray(start, start + count));
-            return count;
-          },
-          execTargetCancel: cancel,
-          // The kernel decides target 31 is the script; 32 is its interpreter.
-          execTargetAdmit: (_owner, target) => {
-            attempt("admit");
-            return target === 31
-              ? { kind: "script", interpreter: "/bin/exact" }
-              : { kind: "program" };
-          },
-        },
-        ownerPid: 7, pid: 7, callerTid: 7,
-        diagnosticPath: "/bin/script", argv: ["script"], envp: [],
-        expectedAbi: ABI_VERSION,
-        prepareInitialTarget: () => { attempt("prepare"); return 31; },
-        prepareInterpreterTarget: () => { attempt("interpreter"); return 32; },
-        shareProgramImage,
-        compileModule: bytes => WebAssembly.compile(bytes),
-        commitTarget: commit,
-      }, async () => ({ onCommitFailure: discard, startAfterCommit: start }))).resolves.toBe(0);
+      await expect(launchPreparedExecTarget(launchOptions(kernel, { commitTarget: commit }),
+        async () => ({ onCommitFailure: discard, startAfterCommit: start }))).resolves.toBe(0);
       expect(refused).toBe(true);
       expect(discard).not.toHaveBeenCalled();
       expect(start).toHaveBeenCalledOnce();
       expect(commit).toHaveBeenCalledTimes(phase === "commit" ? 2 : 1);
-      expect(cancel).toHaveBeenCalledTimes(phase === "cancel" ? 2 : 1);
+      // The commit ended both the target and its request.
+      expect(kernel.execTargetCancel).not.toHaveBeenCalled();
+      expect(kernel.execRequestEnd).not.toHaveBeenCalled();
       expect(events).toEqual(["commit", "start", "after-commit microtask"]);
     },
   );
 
-  it("reads exact short chunks and rejects an unsafe signed size with one cancel", async () => {
+  it("copies a target in short chunks and reports what stops it", async () => {
     const expected = Uint8Array.from([1, 2, 3, 4, 5]);
-    const cancel = vi.fn(() => 0);
     const offsets: bigint[] = [];
-    const kernel: PreparedExecKernel = {
-      execTargetSize: () => BigInt(expected.byteLength),
-      execTargetRead: (_ownerPid, _target, offset, destination) => {
+    const kernel = launchKernel(expected, {
+      execTargetRead: (_pid, _target, offset, destination) => {
         offsets.push(offset);
         const start = Number(offset);
         const count = Math.min(2, expected.byteLength - start);
         destination.set(expected.subarray(start, start + count));
         return count;
       },
-      execTargetCancel: cancel,
-      execTargetAdmit: () => ({ kind: "program" }),
-    };
-
-    await expect(readPreparedExecTarget(kernel, 7, 11)).resolves.toEqual(
-      expected,
-    );
+    });
+    await expect(copyPreparedExecTarget(kernel, 7, 11)).resolves.toEqual(expected);
     expect(offsets).toEqual([0n, 2n, 4n]);
-    expect(cancel).not.toHaveBeenCalled();
 
-    kernel.execTargetSize = () => BigInt(Number.MAX_SAFE_INTEGER) + 1n;
-    await expect(readPreparedExecTarget(kernel, 7, 12)).rejects.toEqual(
-      expect.objectContaining({
-        name: "PreparedExecTargetError",
-        errno: 75,
-        targetCancelled: true,
-      }),
-    );
-    expect(cancel).toHaveBeenCalledExactlyOnceWith(7, 12);
+    for (const [overrides, errno] of [
+      [{ execTargetSize: () => BigInt(Number.MAX_SAFE_INTEGER) + 1n }, 27],
+      [{ execTargetSize: () => -3n }, 3],
+      [{ execTargetRead: () => -26 }, 26],
+      [{ execTargetRead: () => 0 }, 5],
+      [{ execTargetRead: () => 6 }, 5],
+    ] as const) {
+      await expect(copyPreparedExecTarget({ ...kernel, ...overrides }, 7, 11))
+        .rejects.toMatchObject({ name: "PreparedExecTargetError", errno });
+    }
   });
 
-  it("prepares only the shebang interpreter and keeps diagnosticPath display-only", async () => {
-    const interpreter = new Uint8Array(
-      preparedExecFixture,
-    );
-    const script = new TextEncoder().encode(
-      "#!/bin/exact-interpreter --flag\necho must-not-launch\n",
-    );
-    const targets = new Map<number, Uint8Array>([
-      [31, script],
-      [32, interpreter],
-    ]);
-    const cancelled: number[] = [];
-    const committed: number[] = [];
-    const kernel: PreparedExecKernel = {
-      execTargetSize: (_ownerPid, target) =>
-        BigInt(targets.get(target)!.byteLength),
-      execTargetRead: (_ownerPid, target, offset, destination) => {
-        const bytes = targets.get(target)!;
-        const start = Number(offset);
-        const count = Math.min(destination.byteLength, bytes.byteLength - start);
-        destination.set(bytes.subarray(start, start + count));
-        return count;
+  it("launches with the arguments the request ended up with", async () => {
+    const argv = ["/bin/exact-interpreter", "--flag", "/bin/script", "argument"];
+    const kernel = launchKernel(preparedExecFixture, {
+      execRequestArguments: (pid, request) => {
+        expect([pid, request]).toEqual([7, 5]);
+        return { name: "/bin/exact-interpreter", argv, envp: ["A=B"] };
       },
-      execTargetCancel: (_ownerPid, target) => {
-        cancelled.push(target);
-        return 0;
-      },
-      // The kernel decides target 31 is the script; 32 is its interpreter.
-      execTargetAdmit: (_ownerPid, target) =>
-        target === 31
-          ? { kind: "script", interpreter: "/bin/exact-interpreter", argument: "--flag" }
-          : { kind: "program" },
-    };
-
-    const result = await launchPreparedExecTarget({
-      kernel,
-      ownerPid: 7,
-      pid: 7,
-      callerTid: 9,
-      diagnosticPath: "/bin/script",
-      argv: ["script", "argument"],
-      envp: ["A=B"],
-      expectedAbi: ABI_VERSION,
-      shareProgramImage,
-      compileModule: (bytes: ArrayBuffer) => WebAssembly.compile(bytes),
-      prepareInitialTarget: () => 31,
-      prepareInterpreterTarget: (path) => {
-        expect(path).toBe("/bin/exact-interpreter");
-        return 32;
-      },
-      commitTarget: (target, expectedSize) => {
-        expect(expectedSize).toBe(interpreter.byteLength);
-        committed.push(target);
-        return 0;
-      },
-    }, async (request) => {
+    });
+    const commitTarget = vi.fn(() => 0);
+    const result = await launchPreparedExecTarget(launchOptions(kernel, { commitTarget }), async (request) => {
       expect(Reflect.has(request, "target")).toBe(false);
       expect(Reflect.has(request, "commit")).toBe(false);
-      expect(request.argv).toEqual([
-        "/bin/exact-interpreter",
-        "--flag",
-        "/bin/script",
-        "argument",
-      ]);
-      expect(new Uint8Array(request.targetBytes)).toEqual(interpreter);
+      expect(request).toMatchObject({ pid: 7, argv, envp: ["A=B"] });
+      expect(new Uint8Array(request.targetBytes)).toEqual(preparedExecFixture);
+      // A name is display text; changing it changes nothing.
       request.diagnosticPath = "/attacker/replaced-display-text";
-      expect(new Uint8Array(request.targetBytes)).toEqual(interpreter);
       return {
         onCommitFailure: () => {
           throw new Error("the successful commit was discarded");
@@ -413,95 +305,100 @@ describe("opaque prepared exec target launch", () => {
         startAfterCommit: async () => 0,
       };
     });
-
     expect(result).toBe(0);
-    expect(cancelled).toEqual([31]);
-    expect(committed).toEqual([32]);
+    expect(commitTarget).toHaveBeenCalledExactlyOnceWith(
+      31, preparedExecFixture.byteLength, expect.any(Function));
+  });
+
+  it("waits for a storage compaction the kernel asks for, and reports its errno", async () => {
+    for (const errno of [0, 28]) {
+      const resolve = vi.fn().mockReturnValueOnce(-11).mockReturnValue(31);
+      const storageCompaction = vi.fn(() => Promise.resolve(errno));
+      const kernel = launchKernel(preparedExecFixture, { execRequestResolve: resolve, storageCompaction });
+      const found = resolveExecRequest(kernel, 7, 5);
+      if (errno === 0) await expect(found).resolves.toBe(31);
+      else await expect(found).rejects.toMatchObject({ errno });
+      expect(storageCompaction).toHaveBeenCalledOnce();
+      expect(resolve).toHaveBeenCalledTimes(errno === 0 ? 2 : 1);
+      expect(kernel.execRequestEnd).toHaveBeenCalledTimes(errno === 0 ? 0 : 1);
+    }
+  });
+
+  it("copies no bytes of a program whose shared image is still in use", async () => {
+    const identity = { kernel: {} as WebAssembly.Instance, version: 5n };
+    const image = shareProgramImage(preparedExecFixture.slice().buffer);
+    const execTargetRead = vi.fn(() => -5);
+    const kernel = launchKernel(preparedExecFixture, {
+      execTargetRead, execTargetContentIdentity: () => identity,
+    });
+    const sharedImageOf = vi.fn(() => image);
+    const callback = vi.fn(async () => -5);
+    await expect(launchPreparedExecTarget(launchOptions(kernel, {
+      sharedImageOf, shareProgramImage: (bytes) => bytes as SharedArrayBuffer,
+    }), callback)).resolves.toBe(-5);
+    expect(sharedImageOf).toHaveBeenCalledExactlyOnceWith(identity, preparedExecFixture.byteLength);
+    expect(execTargetRead).not.toHaveBeenCalled();
+    expect(callback).toHaveBeenCalledWith(expect.objectContaining({ targetBytes: image }));
   });
 
   describe("SDK group image", () => {
     // Exec target 41 is the grouped program; 51 is its SDK group image.
-    function groupedLaunch(readImage: (destination: Uint8Array) => number, bindResult = 0) {
+    function groupedLaunch(image: number, bindResult = 0, resolveAgain = 41) {
       const cancelled: number[] = [];
-      const imagePaths: string[] = [];
       const bound: number[] = [];
-      const image = new Uint8Array(64);
-      const kernel: PreparedExecKernel = {
-        execTargetSize: (_pid, target) =>
-          BigInt(target === 51 ? image.byteLength : preparedExecFixture.byteLength),
-        execTargetRead: (_pid, target, offset, destination) => {
-          if (target === 51) return readImage(destination);
-          const bytes = preparedExecFixture.subarray(Number(offset));
-          const count = Math.min(destination.byteLength, bytes.byteLength);
-          destination.set(bytes.subarray(0, count));
-          return count;
-        },
+      const kernel = launchKernel(preparedExecFixture, {
+        execRequestResolve: vi.fn().mockReturnValueOnce(41).mockReturnValue(resolveAgain),
         execTargetCancel: (_pid, target) => {
           cancelled.push(target);
           return cancelled.filter(token => token === target).length === 1 ? 0 : -22;
         },
-        execTargetAdmit: () => ({ kind: "program" }),
-      };
+      });
       const callback = vi.fn(async () => -5);
-      const launch = launchPreparedExecTarget({
-        kernel,
-        ownerPid: 7,
-        pid: 7,
-        callerTid: 9,
-        diagnosticPath: "/usr/libexec/program",
-        argv: ["program"],
-        envp: [],
-        expectedAbi: ABI_VERSION,
-        shareProgramImage,
-        compileModule: bytes => WebAssembly.compile(bytes),
-        prepareInitialTarget: () => 41,
-        // The launcher prepares the image through this same entry.
-        prepareInterpreterTarget: () => 51,
-        prepareImage: async (_target, bytes, prepare) => prepareSdkGroupImage(kernel, 7,
-          sharedMemoryProgramPath(await memoryGroupSourceDigest(bytes)), path => {
-          imagePaths.push(path);
-          return prepare(path);
-        }, token => {
+      const launch = launchPreparedExecTarget(launchOptions(kernel, {
+        prepareImage: async () => prepareSdkGroupImage(kernel, 7, () => image, token => {
           bound.push(token);
           return bindResult;
         }),
-        commitTarget: () => {
-          throw new Error("this launch must never reach commit");
-        },
-      }, callback);
-      return { launch, cancelled, imagePaths, bound, callback };
+      }), callback);
+      return { kernel, launch, cancelled, bound, callback };
     }
 
-    it("surfaces the image read's ENOMEM and cancels each token once", async () => {
-      // The kernel answers ENOMEM when its heap cannot hold the image (D6-1).
-      // The read already cancels the image token, so a second cancel would
-      // fail with EINVAL; that EINVAL used to replace the ENOMEM.
-      const { launch, cancelled, imagePaths, bound, callback } = groupedLaunch(() => -12);
-      await expect(launch).rejects.toMatchObject({
-        name: "PreparedExecTargetError",
-        errno: 12,
-      });
-      expect(imagePaths).toEqual([expect.stringMatching(
-        /^\/usr\/libexec\/kandelo\/memory-group\/[0-9a-f]{64}\/program\.wasm$/,
-      )]);
+    it("surfaces the image read's ENOMEM and cancels only the program", async () => {
+      // The kernel answers ENOMEM when its heap cannot hold the image (D6-1),
+      // and has then given the image up itself.
+      const { launch, cancelled, bound, callback } = groupedLaunch(-12);
+      await expect(launch).rejects.toMatchObject({ name: "PreparedExecTargetError", errno: 12 });
       expect(bound).toEqual([]);
-      // The image once by its read, then the program by the launch.
-      expect(cancelled).toEqual([51, 41]);
+      expect(cancelled).toEqual([41]);
       expect(callback).not.toHaveBeenCalled();
     });
 
     it("surfaces a refused binding and still cancels each token once", async () => {
-      const { launch, cancelled, bound } = groupedLaunch(destination => {
-        destination.fill(0);
-        return destination.byteLength;
-      }, -8);
+      const { launch, cancelled, bound } = groupedLaunch(51, -8);
       await expect(launch).rejects.toMatchObject({ errno: 8 });
       expect(bound).toEqual([51]);
       expect(cancelled).toEqual([51, 41]);
     });
+
+    it("launches the source when no image is installed", async () => {
+      const { launch, cancelled, bound, callback } = groupedLaunch(-2);
+      await expect(launch).resolves.toBe(-5);
+      expect(bound).toEqual([]);
+      expect(cancelled).toEqual([41]);
+      expect(new Uint8Array((callback.mock.calls as unknown as [{ targetBytes: SharedArrayBuffer }][])[0][0].targetBytes))
+        .toEqual(preparedExecFixture);
+    });
+
+    it("cancels nothing when the kernel refuses the bound image", async () => {
+      // The refusal ends the request, and with it the program's target.
+      const { kernel, launch, cancelled } = groupedLaunch(51, 0, -8);
+      await expect(launch).rejects.toMatchObject({ errno: 8 });
+      expect(cancelled).toEqual([51]);
+      expect(kernel.execRequestEnd).toHaveBeenCalledOnce();
+    });
   });
 
-  describe("admission the kernel decides", () => {
+  describe("admission", () => {
     // Imports `kernel.kernel_fork` with none of the fork instrumentation, so
     // the fork-artifact contract (still a host check) rejects it.
     const uninstrumentedForkCaller = new Uint8Array([
@@ -514,88 +411,54 @@ describe("opaque prepared exec target launch", () => {
     ]);
 
     function admissionLaunch(
-      targets: Map<number, Uint8Array>,
-      admit: (target: number) => ExecTargetAdmission,
       options: Partial<PreparedExecLaunchOptions> = {},
       identity?: ReturnType<NonNullable<PreparedExecKernel["execTargetContentIdentity"]>>,
+      overrides: Partial<PreparedExecKernel> = {},
     ) {
-      const cancelled: number[] = [];
       const compiled: number[] = [];
       const callback = vi.fn(async () => -5);
-      const kernel: PreparedExecKernel = {
-        execTargetSize: (_pid, target) => BigInt(targets.get(target)!.byteLength),
-        execTargetRead: (_pid, target, offset, destination) => {
-          const bytes = targets.get(target)!.subarray(Number(offset));
-          const count = Math.min(destination.byteLength, bytes.byteLength);
-          destination.set(bytes.subarray(0, count));
-          return count;
-        },
-        execTargetCancel: (_pid, target) => {
-          cancelled.push(target);
-          return 0;
-        },
-        execTargetAdmit: (_pid, target, abi) => {
-          expect(abi).toBe(ABI_VERSION);
-          return admit(target);
-        },
-        execTargetContentIdentity: () => identity,
-      };
-      const launch = launchPreparedExecTarget({
-        kernel,
-        ownerPid: 7,
-        pid: 7,
-        callerTid: 9,
-        diagnosticPath: "/bin/program",
-        argv: ["program"],
-        envp: [],
-        expectedAbi: ABI_VERSION,
-        shareProgramImage,
-        compileModule: async (bytes: ArrayBuffer) => {
+      const kernel = launchKernel(uninstrumentedForkCaller, {
+        execTargetContentIdentity: () => identity, ...overrides,
+      });
+      const launch = launchPreparedExecTarget(launchOptions(kernel, {
+        compileModule: async (bytes) => {
           compiled.push(bytes.byteLength);
-          return WebAssembly.compile(bytes);
-        },
-        prepareInitialTarget: () => 41,
-        prepareInterpreterTarget: () => 42,
-        commitTarget: () => {
-          throw new Error("a refused target must never reach commit");
+          return WebAssembly.compile(privateProgramBytes(bytes));
         },
         ...options,
-      }, callback);
-      return { launch, cancelled, compiled, callback };
+      }), callback);
+      return { launch, kernel, compiled, callback };
     }
 
-    it("refuses a target the kernel refuses, with ENOEXEC and one cancel", async () => {
-      const { launch, cancelled, compiled, callback } = admissionLaunch(
-        new Map([[41, preparedExecFixture]]),
-        () => ({ kind: "refused", reason: "ABI 49, expected 50" }),
-      );
-      await expect(launch).rejects.toMatchObject({
-        errno: 8,
-        message: expect.stringContaining("ABI 49, expected 50"),
-      });
-      expect(cancelled).toEqual([41]);
-      expect(compiled).toEqual([]);
-      expect(callback).not.toHaveBeenCalled();
+    it("reports the errno and the reason of a request that finds no program", async () => {
+      for (const [refusal, message] of [
+        ["ABI 49, expected 50", "prepared exec target is not runnable: ABI 49, expected 50"],
+        ["", "the kernel could not prepare the exec target"],
+      ]) {
+        const { launch, kernel, compiled, callback } = admissionLaunch({}, undefined, {
+          execRequestResolve: () => -8, execRequestRefusal: () => refusal,
+        });
+        await expect(launch).rejects.toMatchObject({ errno: 8, message });
+        expect(kernel.execRequestEnd).toHaveBeenCalledExactlyOnceWith(7, 5);
+        expect(kernel.execTargetCancel).not.toHaveBeenCalled();
+        expect(compiled).toEqual([]);
+        expect(callback).not.toHaveBeenCalled();
+      }
     });
 
     it("still applies the host fork-artifact contract the kernel does not judge yet", async () => {
-      const { launch, cancelled, compiled, callback } = admissionLaunch(
-        new Map([[41, uninstrumentedForkCaller]]),
-        () => ({ kind: "program" }),
-      );
+      const { launch, kernel, compiled, callback } = admissionLaunch();
       await expect(launch).rejects.toMatchObject({ errno: 8 });
-      expect(cancelled).toEqual([41]);
+      expect(kernel.execTargetCancel).toHaveBeenCalledExactlyOnceWith(7, 31);
       expect(compiled).toEqual([]);
       expect(callback).not.toHaveBeenCalled();
     });
 
     it("skips the host contract only for identified bytes that passed it in an ordinary launch", async () => {
       // The bytes fail the contract, so a launch that goes on did not check them.
-      const targets = new Map([[41, uninstrumentedForkCaller]]);
-      const program = (): ExecTargetAdmission => ({ kind: "program" });
       const identity = { kernel: {} as WebAssembly.Instance, version: 5n };
       const passed = vi.fn(() => true);
-      const known = admissionLaunch(targets, program, { passedArtifactPolicy: passed }, identity);
+      const known = admissionLaunch({ passedArtifactPolicy: passed }, identity);
       await expect(known.launch).resolves.toBe(-5);
       expect(passed).toHaveBeenCalledExactlyOnceWith(expect.any(ArrayBuffer), identity);
       expect(known.compiled).toEqual([uninstrumentedForkCaller.byteLength]);
@@ -606,163 +469,31 @@ describe("opaque prepared exec target launch", () => {
         [{ passedArtifactPolicy: () => true, decideBackend: () => 3 }, identity],
         [{}, identity],
       ] as const) {
-        const { launch, callback } = admissionLaunch(targets, program, options, proof);
+        const { launch, callback } = admissionLaunch(options, proof);
         await expect(launch).rejects.toMatchObject({ errno: 8 });
         expect(callback).not.toHaveBeenCalled();
       }
-
-      const refused = admissionLaunch(targets, () => ({ kind: "refused", reason: "changed" }),
-        { passedArtifactPolicy: () => true }, identity);
-      await expect(refused.launch).rejects.toMatchObject({ errno: 8, message: expect.stringContaining("changed") });
-    });
-
-    it("refuses an interpreter the kernel decides is itself a script", async () => {
-      const { launch, cancelled, compiled, callback } = admissionLaunch(
-        new Map([
-          [41, new TextEncoder().encode("#!/bin/outer\n")],
-          [42, new TextEncoder().encode("#!/bin/inner\n")],
-        ]),
-        (target) => ({ kind: "script", interpreter: target === 41 ? "/bin/outer" : "/bin/inner" }),
-      );
-      await expect(launch).rejects.toMatchObject({
-        errno: 8,
-        message: expect.stringContaining("itself a script"),
-      });
-      expect(cancelled).toEqual([41, 42]);
-      expect(compiled).toEqual([]);
-      expect(callback).not.toHaveBeenCalled();
-    });
-
-    it("waits out a busy kernel gate at every launch call instead of failing the exec", async () => {
-      // Each call first finds the gate busy, which rejects without running it.
-      const busy = new Set<string>();
-      const contend = <T>(call: string, run: () => T): T => {
-        if (!busy.has(call)) {
-          busy.add(call);
-          throw new KernelReentrantEntryError(call);
-        }
-        return run();
-      };
-      const targets = new Map([
-        [41, new TextEncoder().encode("#!/bin/sh\n")],
-        [42, preparedExecFixture],
-      ]);
-      const cancelled: number[] = [];
-      const kernel: PreparedExecKernel = {
-        execTargetSize: (_pid, target) =>
-          contend(`size ${target}`, () => BigInt(targets.get(target)!.byteLength)),
-        execTargetRead: (_pid, target, offset, destination) =>
-          contend(`read ${target}@${offset}`, () => {
-            const bytes = targets.get(target)!.subarray(Number(offset));
-            const count = Math.min(destination.byteLength, bytes.byteLength);
-            destination.set(bytes.subarray(0, count));
-            return count;
-          }),
-        execTargetCancel: (_pid, target) =>
-          contend(`cancel ${target}`, () => {
-            cancelled.push(target);
-            return 0;
-          }),
-        execTargetAdmit: (_pid, target) =>
-          contend(`admit ${target}`, () =>
-            target === 41 ? { kind: "script", interpreter: "/bin/sh" } : { kind: "program" }),
-      };
-      const callback = vi.fn(async () => -5);
-      const launch = launchPreparedExecTarget({
-        kernel,
-        ownerPid: 7,
-        pid: 7,
-        callerTid: 9,
-        diagnosticPath: "/bin/script",
-        argv: ["script"],
-        envp: [],
-        expectedAbi: ABI_VERSION,
-        shareProgramImage,
-        compileModule: (bytes: ArrayBuffer) => WebAssembly.compile(bytes),
-        prepareInitialTarget: () => contend("prepare initial", () => 41),
-        prepareInterpreterTarget: () => contend("prepare interpreter", () => 42),
-        commitTarget: () => {
-          throw new Error("the callback refuses before commit");
-        },
-      }, callback);
-      // The launch reaches the callback, which refuses it; each target was
-      // released exactly once.
-      await expect(launch).resolves.toBe(-5);
-      expect(callback).toHaveBeenCalledWith(expect.objectContaining({
-        argv: ["/bin/sh", "/bin/script"],
-      }));
-      expect(cancelled).toEqual([41, 42]);
-      expect([...busy]).toEqual(expect.arrayContaining([
-        "prepare initial", "size 41", "admit 41", "cancel 41",
-        "prepare interpreter", "size 42", "admit 42", "cancel 42",
-      ]));
-    });
-
-    it("decodes the kernel's admission record and refuses a malformed one", () => {
-      const record = (bytes: number[]) => Uint8Array.from(bytes);
-      expect(decodeExecTargetAdmission(record([0]))).toEqual({ kind: "program" });
-      expect(decodeExecTargetAdmission(record([2, 0x61, 0x62]))).toEqual({
-        kind: "refused",
-        reason: "ab",
-      });
-      expect(decodeExecTargetAdmission(record([1, 1, 2, 0, 0, 0, 1, 0, 0, 0, 0x2f, 0x73, 0xdf])))
-        .toEqual({ kind: "script", interpreter: "/s", argument: Uint8Array.of(0xdf) });
-      expect(decodeExecTargetAdmission(record([1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0x2f, 0x73])))
-        .toEqual({ kind: "script", interpreter: "/s" });
-      expect(() => decodeExecTargetAdmission(record([1, 0, 9, 0, 0, 0, 0, 0, 0, 0])))
-        .toThrow(/malformed/);
     });
   });
 
   it("cancels one precommit callback failure but never cancels after commit", async () => {
-    const bytes = new Uint8Array(
-      preparedExecFixture,
-    );
     let nextTarget = 40;
-    const cancel = vi.fn(() => 0);
-    const kernel: PreparedExecKernel = {
-      execTargetSize: () => BigInt(bytes.byteLength),
-      execTargetRead: (_ownerPid, _target, offset, destination) => {
-        const start = Number(offset);
-        const count = Math.min(destination.byteLength, bytes.byteLength - start);
-        destination.set(bytes.subarray(start, start + count));
-        return count;
-      },
-      execTargetCancel: cancel,
-      execTargetAdmit: () => ({ kind: "program" }),
-    };
-    const options = () => ({
-      kernel,
-      ownerPid: 7,
-      pid: 7,
-      callerTid: 7,
-      diagnosticPath: "/bin/program",
-      argv: ["program"],
-      envp: [] as string[],
-      expectedAbi: ABI_VERSION,
-      shareProgramImage,
-      compileModule: (bytes: ArrayBuffer) => WebAssembly.compile(bytes),
-      prepareInitialTarget: () => nextTarget++,
-      prepareInterpreterTarget: () => {
-        throw new Error("not a script");
-      },
-      commitTarget: vi.fn(() => 0),
-    });
+    const kernel = launchKernel(preparedExecFixture, { execRequestResolve: () => nextTarget++ });
+    const { execTargetCancel: cancel } = kernel;
+    const options = launchOptions(kernel, { commitTarget: () => 0 });
 
-    await expect(
-      launchPreparedExecTarget(options(), async () => -12),
-    ).resolves.toBe(-12);
+    await expect(launchPreparedExecTarget(options, async () => -12)).resolves.toBe(-12);
     expect(cancel).toHaveBeenCalledExactlyOnceWith(7, 40);
 
     await expect(
-      launchPreparedExecTarget(options(), async () => {
+      launchPreparedExecTarget(options, async () => {
         throw new Error("replacement memory preflight failed");
       }),
     ).rejects.toThrow("replacement memory preflight failed");
     expect(cancel).toHaveBeenNthCalledWith(2, 7, 41);
 
     await expect(
-      launchPreparedExecTarget(options(), async () => ({
+      launchPreparedExecTarget(options, async () => ({
         onCommitFailure: () => {
           throw new Error("the successful commit was discarded");
         },
@@ -775,55 +506,20 @@ describe("opaque prepared exec target launch", () => {
   });
 
   it("cancels a target only when a thrown commit never consumed it", async () => {
-    const bytes = new Uint8Array(
-      preparedExecFixture,
-    );
-    const cancel = vi.fn(() => 0);
-    const kernel: PreparedExecKernel = {
-      execTargetSize: () => BigInt(bytes.byteLength),
-      execTargetRead: (_ownerPid, _target, offset, destination) => {
-        const start = Number(offset);
-        const count = Math.min(destination.byteLength, bytes.byteLength - start);
-        destination.set(bytes.subarray(start, start + count));
-        return count;
-      },
-      execTargetCancel: cancel,
-      execTargetAdmit: () => ({ kind: "program" }),
-    };
-    const launch = (
-      target: number,
-      commitTarget: (
-        target: number,
-        expectedSize: number,
-        markTargetConsumed: () => void,
-      ) => number,
-    ) => launchPreparedExecTarget({
-      kernel,
-      ownerPid: 7,
-      pid: 7,
-      callerTid: 7,
-      diagnosticPath: "/bin/program",
-      argv: ["program"],
-      envp: [],
-      expectedAbi: ABI_VERSION,
-      shareProgramImage,
-      compileModule: (bytes: ArrayBuffer) => WebAssembly.compile(bytes),
-      prepareInitialTarget: () => target,
-      prepareInterpreterTarget: () => {
-        throw new Error("not a script");
-      },
-      commitTarget,
-    }, async () => ({
-      onCommitFailure: vi.fn(),
-      startAfterCommit: vi.fn(async () => 0),
-    }));
+    const kernel = launchKernel(preparedExecFixture);
+    const { execTargetCancel: cancel } = kernel;
+    const launch = (commitTarget: PreparedExecLaunchOptions["commitTarget"]) =>
+      launchPreparedExecTarget(launchOptions(kernel, { commitTarget }), async () => ({
+        onCommitFailure: vi.fn(),
+        startAfterCommit: vi.fn(async () => 0),
+      }));
 
-    await expect(launch(42, () => {
+    await expect(launch(() => {
       throw new Error("kernel entry was busy");
     })).rejects.toThrow("kernel entry was busy");
-    expect(cancel).toHaveBeenCalledExactlyOnceWith(7, 42);
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(7, 31);
 
-    await expect(launch(43, (_target, _size, markTargetConsumed) => {
+    await expect(launch((_target, _size, markTargetConsumed) => {
       markTargetConsumed();
       throw new Error("host import threw after Rust consumed the target");
     })).rejects.toThrow("host import threw after Rust consumed the target");
@@ -833,15 +529,12 @@ describe("opaque prepared exec target launch", () => {
       markTargetConsumed();
       throw consumedFailure;
     });
-    await expect(launch(44, consumedCommit)).rejects.toBe(consumedFailure);
+    await expect(launch(consumedCommit)).rejects.toBe(consumedFailure);
     expect(consumedCommit).toHaveBeenCalledOnce();
     expect(cancel).toHaveBeenCalledTimes(1);
   });
 
   it("does not lend commit authority to a callback-queued microtask", async () => {
-    const bytes = new Uint8Array(
-      preparedExecFixture,
-    );
     const events: string[] = [];
     const cancel = vi.fn(() => {
       events.push("cancel");
@@ -852,48 +545,22 @@ describe("opaque prepared exec target launch", () => {
       return 0;
     });
     let escapedCommit: (() => number) | undefined;
-    const launch = launchPreparedExecTarget({
-      kernel: {
-        execTargetSize: () => BigInt(bytes.byteLength),
-        execTargetRead: (_ownerPid, _target, offset, destination) => {
-          const start = Number(offset);
-          const count = Math.min(
-            destination.byteLength,
-            bytes.byteLength - start,
+    const launch = launchPreparedExecTarget(
+      launchOptions(launchKernel(preparedExecFixture, { execTargetCancel: cancel }), { commitTarget }),
+      async (request) => {
+        escapedCommit = Reflect.get(request, "commit") as
+          | (() => number)
+          | undefined;
+        queueMicrotask(() => {
+          events.push(
+            escapedCommit
+              ? `queued-commit:${escapedCommit()}`
+              : "queued-commit:absent",
           );
-          destination.set(bytes.subarray(start, start + count));
-          return count;
-        },
-        execTargetCancel: cancel,
-        execTargetAdmit: () => ({ kind: "program" }),
+        });
+        return -12;
       },
-      ownerPid: 7,
-      pid: 7,
-      callerTid: 7,
-      diagnosticPath: "/bin/program",
-      argv: ["program"],
-      envp: [],
-      expectedAbi: ABI_VERSION,
-      shareProgramImage,
-      compileModule: (bytes: ArrayBuffer) => WebAssembly.compile(bytes),
-      prepareInitialTarget: () => 51,
-      prepareInterpreterTarget: () => {
-        throw new Error("not a script");
-      },
-      commitTarget,
-    }, async (request) => {
-      escapedCommit = Reflect.get(request, "commit") as
-        | (() => number)
-        | undefined;
-      queueMicrotask(() => {
-        events.push(
-          escapedCommit
-            ? `queued-commit:${escapedCommit()}`
-            : "queued-commit:absent",
-        );
-      });
-      return -12;
-    }).then((result) => {
+    ).then((result) => {
       events.push("settled");
       return result;
     });
@@ -901,116 +568,27 @@ describe("opaque prepared exec target launch", () => {
     await expect(launch).resolves.toBe(-12);
     expect(events).toEqual(["queued-commit:absent", "cancel", "settled"]);
     expect(escapedCommit).toBeUndefined();
-    expect(cancel).toHaveBeenCalledExactlyOnceWith(7, 51);
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(7, 31);
     expect(commitTarget).not.toHaveBeenCalled();
   });
 
-  it("allows only one kernel commit before one postcommit start", async () => {
-    const bytes = new Uint8Array(
-      preparedExecFixture,
-    );
-    const cancel = vi.fn(() => 0);
-    const events: string[] = [];
-    const commitTarget = vi.fn(() => {
-      events.push("commit");
-      return 0;
-    });
-    const onCommitFailure = vi.fn();
-    const startAfterCommit = vi.fn(async () => {
-      events.push("start");
-      return 0;
-    });
-
-    await expect(launchPreparedExecTarget({
-      kernel: {
-        execTargetSize: () => BigInt(bytes.byteLength),
-        execTargetRead: (_ownerPid, _target, offset, destination) => {
-          const start = Number(offset);
-          const count = Math.min(
-            destination.byteLength,
-            bytes.byteLength - start,
-          );
-          destination.set(bytes.subarray(start, start + count));
-          return count;
-        },
-        execTargetCancel: cancel,
-        execTargetAdmit: () => ({ kind: "program" }),
-      },
-      ownerPid: 7,
-      pid: 7,
-      callerTid: 7,
-      diagnosticPath: "/bin/program",
-      argv: ["program"],
-      envp: [],
-      expectedAbi: ABI_VERSION,
-      shareProgramImage,
-      compileModule: (bytes: ArrayBuffer) => WebAssembly.compile(bytes),
-      prepareInitialTarget: () => 52,
-      prepareInterpreterTarget: () => {
-        throw new Error("not a script");
-      },
-      commitTarget,
-    }, async () => ({ onCommitFailure, startAfterCommit }))).resolves.toBe(0);
-
-    expect(commitTarget).toHaveBeenCalledExactlyOnceWith(
-      52,
-      bytes.byteLength,
-      expect.any(Function),
-    );
-    expect(startAfterCommit).toHaveBeenCalledOnce();
-    expect(onCommitFailure).not.toHaveBeenCalled();
-    expect(cancel).not.toHaveBeenCalled();
-    expect(events).toEqual(["commit", "start"]);
-  });
-
   it("discards one replacement plan after one rejected kernel commit", async () => {
-    const bytes = new Uint8Array(
-      preparedExecFixture,
-    );
-    const cancel = vi.fn(() => 0);
+    const kernel = launchKernel(preparedExecFixture);
     const commitTarget = vi.fn(() => -3);
     const onCommitFailure = vi.fn();
     const startAfterCommit = vi.fn(async () => 0);
 
-    await expect(launchPreparedExecTarget({
-      kernel: {
-        execTargetSize: () => BigInt(bytes.byteLength),
-        execTargetRead: (_ownerPid, _target, offset, destination) => {
-          const start = Number(offset);
-          const count = Math.min(
-            destination.byteLength,
-            bytes.byteLength - start,
-          );
-          destination.set(bytes.subarray(start, start + count));
-          return count;
-        },
-        execTargetCancel: cancel,
-        execTargetAdmit: () => ({ kind: "program" }),
-      },
-      ownerPid: 7,
-      pid: 7,
-      callerTid: 7,
-      diagnosticPath: "/bin/program",
-      argv: ["program"],
-      envp: [],
-      expectedAbi: ABI_VERSION,
-      shareProgramImage,
-      compileModule: (bytes: ArrayBuffer) => WebAssembly.compile(bytes),
-      prepareInitialTarget: () => 53,
-      prepareInterpreterTarget: () => {
-        throw new Error("not a script");
-      },
-      commitTarget,
-    }, async () => ({ onCommitFailure, startAfterCommit }))).resolves.toBe(-3);
+    await expect(launchPreparedExecTarget(launchOptions(kernel, { commitTarget }),
+      async () => ({ onCommitFailure, startAfterCommit }))).resolves.toBe(-3);
 
     expect(commitTarget).toHaveBeenCalledExactlyOnceWith(
-      53,
-      bytes.byteLength,
+      31,
+      preparedExecFixture.byteLength,
       expect.any(Function),
     );
     expect(onCommitFailure).toHaveBeenCalledExactlyOnceWith(-3);
     expect(startAfterCommit).not.toHaveBeenCalled();
-    expect(cancel).not.toHaveBeenCalled();
+    expect(kernel.execTargetCancel).not.toHaveBeenCalled();
   });
 });
 
@@ -1255,7 +833,7 @@ describe("exec host-state transition", () => {
       kernelInstance: {
         exports: {
           kernel_get_process_exit_signal: getProcessExitSignal,
-          ...preparedExecExports(kernelMemory),
+          ...preparedExecExports(kernelMemory, preparedExecFixture),
         },
       },
       kernelMemory,
@@ -1309,7 +887,7 @@ describe("exec host-state transition", () => {
       kernelInstance: {
         exports: {
           kernel_get_process_exit_signal: getProcessExitSignal,
-          ...preparedExecExports(kernelMemory),
+          ...preparedExecExports(kernelMemory, preparedExecFixture),
         },
       },
       kernelMemory,
@@ -1457,8 +1035,8 @@ describe("exec host-state transition", () => {
     const channel = createChannel(7, memory, 0);
     const path = new TextEncoder().encode("/bin/child");
     new Uint8Array(memory.buffer).set(path, 0x100);
-    const kernelMemory = new WebAssembly.Memory({ initial: 2 });
-    const vectors = [
+    const kernelMemory = new WebAssembly.Memory({ initial: 4, maximum: 8 });
+    const vectors: [Uint8Array[], Uint8Array[]] = [
       [new TextEncoder().encode("child"), Uint8Array.of(0xdf, 0xff)],
       [Uint8Array.of(65, 61, 0x80)],
     ];
@@ -1468,21 +1046,7 @@ describe("exec host-state transition", () => {
       callbacks: { onSpawn },
       kernelMemory,
       kernelInstance: {
-        exports: {
-          kernel_spawn_process: () => 100,
-          kernel_process_metadata_read: (
-            pid: number,
-            kind: number,
-            index: number,
-            out: number,
-          ) => {
-            expect(pid).toBe(100);
-            const bytes = vectors[kind]?.[index];
-            if (bytes === undefined) return -22;
-            new Uint8Array(kernelMemory.buffer).set(bytes, out);
-            return bytes.byteLength;
-          },
-        },
+        exports: { ...preparedExecExports(kernelMemory, preparedExecFixture, ...vectors), kernel_spawn_process: () => 100 },
       },
     });
 
@@ -1501,17 +1065,13 @@ describe("exec host-state transition", () => {
     );
   });
 
-  it("launches a script's interpreter while another process's syscall waits for the gate", async () => {
+  it("launches a spawn child while another process's syscall waits for the gate", async () => {
     const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
     const channel = createChannel(7, memory, 0);
     const otherMemory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
     const otherChannel = createChannel(8, otherMemory, 0);
-    const path = new TextEncoder().encode("/bin/script");
-    new Uint8Array(memory.buffer).set(path, 0x100);
     const kernelMemory = new WebAssembly.Memory({ initial: 4, maximum: 8 });
-    const script = new TextEncoder().encode("#!/bin/sh\n");
-    const targets = new Map([[41, script], [42, preparedExecFixture]]);
-    const prepare = vi.fn().mockReturnValueOnce(41).mockReturnValueOnce(42);
+    const exports = preparedExecExports(kernelMemory, preparedExecFixture);
     const onSpawn = vi.fn(() => new Promise<number>(() => {}));
     let worker: any;
     worker = createWorker({
@@ -1523,38 +1083,15 @@ describe("exec host-state transition", () => {
       kernelMemory,
       kernelInstance: {
         exports: {
+          ...exports,
           kernel_spawn_process: () => 100,
           kernel_handle_channel: vi.fn(() => 0),
-          kernel_spawn_exec_target_prepare: prepare,
-          kernel_exec_target_size: (_pid: number, target: number) =>
-            BigInt(targets.get(target)!.byteLength),
-          kernel_exec_target_read: (
-            _pid: number,
-            target: number,
-            offsetLo: number,
-            _offsetHi: number,
-            destination: number,
-            capacity: number,
-          ) => {
-            const bytes = targets.get(target)!.subarray(offsetLo);
-            const count = Math.min(capacity, bytes.byteLength);
-            new Uint8Array(kernelMemory.buffer, destination, count).set(bytes.subarray(0, count));
-            return count;
-          },
-          kernel_exec_target_admit: (_pid: number, target: number, _abi: number, out: number) => {
-            const record = target === 41
-              ? [1, 0, 7, 0, 0, 0, 0, 0, 0, 0, ...new TextEncoder().encode("/bin/sh")]
-              : [0];
-            new Uint8Array(kernelMemory.buffer).set(record, out);
-            return record.length;
-          },
-          // Another process's syscall arrives while the script's token is
-          // being released, so the gate has queued work when the
-          // interpreter is prepared.
-          kernel_exec_target_cancel: vi.fn(() => {
+          // Another process's syscall arrives meanwhile, so the gate has
+          // queued work when the launch goes on.
+          kernel_exec_request_resolve: exports.kernel_exec_request_resolve.mockImplementation(() => {
             writeChannelSyscall(otherChannel, 20, [0, 0, 0, 0, 0, 0]);
             worker.handleSyscall(otherChannel);
-            return 0;
+            return 31;
           }),
         },
       },
@@ -1563,54 +1100,47 @@ describe("exec host-state transition", () => {
     writeChannelSyscall(
       channel,
       HOST_INTERCEPTED_SYSCALLS.SYS_SPAWN,
-      [0x100, path.length, 0x200, 40, 0, 0],
+      [0x100, 10, 0x200, 40, 0, 0],
     );
     worker.handleSyscall(channel);
     await flushMicrotasksUntil(
       () => onSpawn.mock.calls.length === 1 || readChannelStatus(channel) !== CHANNEL_STATUS_PENDING,
-      "script spawn neither launched nor completed",
+      "spawn neither launched nor completed",
       5_000,
     );
     expect(readChannelStatus(channel)).toBe(CHANNEL_STATUS_PENDING);
-    expect(onSpawn).toHaveBeenCalledWith(
-      7,
-      100,
-      expect.objectContaining({ argv: ["/bin/sh", "/bin/script"] }),
-      [],
-    );
-    // Each target was prepared once: contention never queued a second one.
+    expect(onSpawn).toHaveBeenCalledOnce();
+    // Contention never queued a second search.
     await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(prepare).toHaveBeenCalledTimes(2);
+    expect(exports.kernel_exec_request_resolve).toHaveBeenCalledOnce();
   });
 
-  it("rejects an exec-target call on a busy gate without queuing it for later", async () => {
-    const prepare = vi.fn(() => 41);
-    const cancel = vi.fn(() => 0);
-    const size = vi.fn(() => 8n);
-    const read = vi.fn(() => 0);
-    const admit = vi.fn(() => 1);
-    const execPrepare = vi.fn(() => 41);
+  it("rejects an exec call on a busy gate without queuing it for later", async () => {
+    const calls: Record<string, ReturnType<typeof vi.fn>> = {
+      kernel_exec_request_resolve: vi.fn(() => 41),
+      kernel_exec_request_read: vi.fn(() => -22),
+      kernel_exec_request_end: vi.fn(() => 0),
+      kernel_exec_target_cancel: vi.fn(() => 0),
+      kernel_exec_target_size: vi.fn(() => 8n),
+      kernel_exec_target_read: vi.fn(() => 0),
+    };
     let contended: unknown[] = [];
     let worker: any;
     worker = createWorker({
       kernelInstance: {
         exports: {
-          kernel_spawn_exec_target_prepare: prepare,
-          kernel_exec_target_cancel: cancel,
-          kernel_exec_target_size: size,
-          kernel_exec_target_read: read,
-          kernel_exec_target_admit: admit,
-          kernel_exec_target_prepare: execPrepare,
+          ...calls,
           // Any export holding the gate: the calls below arrive meanwhile.
           kernel_drain_wakeup_events: () => {
             if (contended.length > 0) return 0;
             contended = [
-              () => worker.spawnExecTargetPrepare(7, 100, "/bin/sh"),
+              () => worker.execRequestResolve(100, 5),
+              () => worker.execRequestArguments(100, 5),
+              () => worker.execRequestRefusal(100, 5),
+              () => worker.execRequestEnd(100, 5),
               () => worker.execTargetCancel(100, 41),
               () => worker.execTargetSize(100, 41),
               () => worker.execTargetRead(100, 41, 0n, new Uint8Array(8)),
-              () => worker.execTargetAdmit(100, 41, ABI_VERSION),
-              () => worker.execTargetPrepare(7, 7, -100, "/bin/sh", 0),
             ].map((call) => {
               try {
                 return call();
@@ -1626,14 +1156,12 @@ describe("exec host-state transition", () => {
 
     worker.testAuthority.drainWakeupEventsForTest();
     await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(contended).toEqual(Array(6).fill(expect.any(KernelReentrantEntryError)));
-    // A queued prepare would retain a token its caller already gave up on.
-    for (const call of [prepare, cancel, size, read, admit, execPrepare]) {
-      expect(call.mock.calls.length).toBe(0);
-    }
+    expect(contended).toEqual(Array(7).fill(expect.any(KernelReentrantEntryError)));
+    // A queued search would retain a file its caller already gave up on.
+    for (const call of Object.values(calls)) expect(call).not.toHaveBeenCalled();
   });
 
-  it("rolls back the spawn child when its argv cannot be read back", async () => {
+  it("rolls back the spawn child when its program cannot be found", async () => {
     const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
     const channel = createChannel(7, memory, 0);
     const path = new TextEncoder().encode("/bin/child");
@@ -1646,7 +1174,10 @@ describe("exec host-state transition", () => {
       kernelInstance: {
         exports: {
           kernel_spawn_process: () => 100,
-          kernel_process_metadata_read: () => -34,
+          kernel_exec_request_of_spawn: () => 5,
+          kernel_exec_request_resolve: () => -34,
+          kernel_exec_request_read: () => -22,
+          kernel_exec_request_end: () => 0,
           kernel_remove_process: removeProcess,
         },
       },
@@ -1687,7 +1218,6 @@ describe("exec host-state transition", () => {
     const publishSpawnChild = vi.fn(() => -10);
     const removeProcess = vi.fn();
     const onSpawn = vi.fn(() => spawned);
-    const program = resolvedProgram();
     const worker = createWorker({
       processes: new Map([[7, { channels: [channel], memory, source: memory }]]),
       callbacks: {
@@ -1722,11 +1252,12 @@ describe("exec host-state transition", () => {
     expect(onSpawn).toHaveBeenCalledOnce();
     // Spawn launches the kernel's one shared copy of the image (#2109).
     expect(onSpawn).toHaveBeenCalledWith(7, 100, {
-      ...program,
+      argv: [],
       programBytes: expect.any(SharedArrayBuffer),
+      programModule: expect.any(WebAssembly.Module),
     }, []);
     const launched = (onSpawn.mock.calls[0] as unknown[])[2] as { programBytes: SharedArrayBuffer };
-    expect(new Uint8Array(launched.programBytes)).toEqual(new Uint8Array(program.programBytes));
+    expect(new Uint8Array(launched.programBytes)).toEqual(preparedExecFixture);
     worker.processes.get(7).channels = [];
     finishSpawn(0);
     await flushMicrotasks();
@@ -1949,13 +1480,13 @@ describe("exec host-state transition", () => {
     const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
     const channel = createChannel(7, memory, 0);
     const onExec = vi.fn(async () => 0);
-    const begin = vi.fn(() => -7), prepare = vi.fn();
+    const begin = vi.fn(() => -7), resolve = vi.fn();
     const worker = createWorker({
       processes: new Map([[7, { channels: [channel], memory, source: memory }]]),
       callbacks: { onExec },
       kernelInstance: { exports: {
         kernel_exec_request_begin: begin,
-        kernel_exec_target_prepare: prepare,
+        kernel_exec_request_resolve: resolve,
       } },
     });
 
@@ -1963,13 +1494,37 @@ describe("exec host-state transition", () => {
     worker.handleSyscall(channel);
 
     expect(begin).toHaveBeenCalledExactlyOnceWith(7, 7, -100, 0x800n, 0x1000n, 0x2000n, 0);
-    expect(prepare).not.toHaveBeenCalled();
+    expect(resolve).not.toHaveBeenCalled();
     expect(onExec).not.toHaveBeenCalled();
     expect(readChannelCompletion(channel)).toEqual({
       status: CHANNEL_STATUS_COMPLETE,
       returnValue: -1,
       errno: 7,
     });
+  });
+
+  it("ends a request whose memory group the kernel refuses", async () => {
+    const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
+    const channel = createChannel(7, memory, 0);
+    const end = vi.fn(() => 0), resolve = vi.fn(() => 31);
+    const worker = createWorker({
+      processes: new Map([[7, { channels: [channel], memory, source: memory }]]),
+      callbacks: { onExec: vi.fn(async () => 0) },
+      kernelInstance: { exports: {
+        kernel_exec_request_end: end,
+        kernel_exec_request_resolve: resolve,
+        kernel_memory_group_launch_target: () => -1n,
+      } },
+    });
+
+    writeChannelSyscall(channel, HOST_INTERCEPTED_SYSCALLS.SYS_EXECVE, [0x800, 0, 0]);
+    worker.handleSyscall(channel);
+    await flushMicrotasksUntil(
+      () => readChannelStatus(channel) !== CHANNEL_STATUS_PENDING, "exec did not complete");
+
+    expect(readChannelCompletion(channel)).toMatchObject({ returnValue: -1, errno: 1 });
+    expect(end).toHaveBeenCalledExactlyOnceWith(7, 5);
+    expect(resolve).not.toHaveBeenCalled();
   });
 
   it("flushes file-backed mappings before commit and forgets them afterward", () => {
@@ -2477,57 +2032,11 @@ function createWorker(overrides: Record<string, unknown>): any {
   if (!Object.prototype.hasOwnProperty.call(suppliedExports, "kernel_image_request")) {
     exports.kernel_image_request = vi.fn(() => IMAGE_REQUEST_EXEC_RETIRED);
   }
-  // The kernel's launch decisions: no memory group, the ordinary backend.
-  if (!Object.prototype.hasOwnProperty.call(suppliedExports, "kernel_memory_group_launch_target")) {
-    exports.kernel_memory_group_launch_target = vi.fn(() => 0n);
-  }
-  if (!Object.prototype.hasOwnProperty.call(suppliedExports, "kernel_exec_target_backend")) {
-    exports.kernel_exec_target_backend = vi.fn(() => 0);
-  }
-
   const kernelMemory = overrides.kernelMemory instanceof WebAssembly.Memory
     ? overrides.kernelMemory
     : new WebAssembly.Memory({ initial: 4, maximum: 8 });
-  const spawnTargetBytes = new Uint8Array(resolvedProgram().programBytes);
-  if (!("kernel_spawn_exec_target_prepare" in exports)) {
-    exports.kernel_spawn_exec_target_prepare = vi.fn(() => 31);
-  }
-  if (!("kernel_exec_target_size" in exports)) {
-    exports.kernel_exec_target_size = vi.fn(() =>
-      BigInt(spawnTargetBytes.byteLength)
-    );
-  }
-  if (!("kernel_exec_target_read" in exports)) {
-    exports.kernel_exec_target_read = vi.fn((
-      _ownerPid: number,
-      _target: number,
-      offsetLo: number,
-      offsetHi: number,
-      destination: number,
-      capacity: number,
-    ) => {
-      const offset = Number(
-        (BigInt(offsetHi >>> 0) << 32n) | BigInt(offsetLo >>> 0),
-      );
-      const count = Math.min(
-        capacity,
-        spawnTargetBytes.byteLength - offset,
-      );
-      new Uint8Array(kernelMemory.buffer, destination, count).set(
-        spawnTargetBytes.subarray(offset, offset + count),
-      );
-      return count;
-    });
-  }
-  if (!("kernel_exec_target_cancel" in exports)) {
-    exports.kernel_exec_target_cancel = vi.fn(() => 0);
-  }
-  if (!("kernel_exec_target_admit" in exports)) {
-    exports.kernel_exec_target_admit = admitProgram(kernelMemory);
-  }
-  if (!("kernel_process_metadata_read" in exports)) {
-    // No argv or environment entries: index 0 is already past the end.
-    exports.kernel_process_metadata_read = vi.fn(() => -22);
+  for (const [name, implementation] of Object.entries(preparedExecExports(kernelMemory, preparedExecFixture))) {
+    if (!(name in exports)) exports[name] = implementation;
   }
   if (!("kernel_spawn_exec_commit" in exports)) {
     exports.kernel_spawn_exec_commit = vi.fn(() => 0);
@@ -2646,18 +2155,6 @@ async function issueThreadAttachment(
   return attachment;
 }
 
-function resolvedProgram() {
-  const programBytes = Uint8Array.from([
-    0x00, 0x61, 0x73, 0x6d,
-    0x01, 0x00, 0x00, 0x00,
-  ]).buffer;
-  return {
-    programBytes,
-    programModule: new WebAssembly.Module(programBytes),
-    argv: [],
-  };
-}
-
 function writeChannelSyscall(
   channel: ReturnType<typeof createChannel>,
   syscall: number,
@@ -2743,15 +2240,7 @@ describe("prepared exec backend ownership", () => {
     const prepareBackend = vi.fn(() => ({ reservation, supportedProgramExtensions: GROUPED_WORKER_EXTENSIONS, rollback, committed }));
     const cancel = vi.fn(() => { events.push("target-cancel"); return 0; });
     const options: PreparedExecLaunchOptions = {
-      kernel: { execTargetSize: () => BigInt(preparedExecFixture.byteLength),
-        execTargetRead: (_pid, _target, offset, output) => {
-          const count = Math.min(output.length, preparedExecFixture.length - Number(offset));
-          output.set(preparedExecFixture.subarray(Number(offset), Number(offset) + count)); return count;
-        }, execTargetAdmit: () => ({ kind: "program" }), execTargetCancel: cancel },
-      ownerPid: 7, pid: 7, callerTid: 7, diagnosticPath: "/bin/exact", argv: ["exact"], envp: [], expectedAbi: ABI_VERSION,
-      prepareInitialTarget: () => 31, prepareInterpreterTarget: () => { throw Error('not a script'); },
-      shareProgramImage,
-      compileModule: bytes => WebAssembly.compile(bytes), prepareBackend,
+      ...launchOptions(launchKernel(preparedExecFixture, { execTargetCancel: cancel })), prepareBackend,
       commitTarget: (_target, _size, consumed) => { consumed(); events.push('commit'); return 0; },
     };
     return { options, reservation, rollback, committed, prepareBackend, cancel };
@@ -2762,13 +2251,10 @@ describe("prepared exec backend ownership", () => {
     const { options } = setup(events);
     // An extra empty custom section distinguishes the replacement from the source.
     const image = new Uint8Array([...preparedExecFixture, 0, 1, 0]);
-    const execTargetSize = vi.fn(options.kernel.execTargetSize);
-    const execTargetAdmit = vi.fn(options.kernel.execTargetAdmit);
     const compileModule = vi.fn(options.compileModule);
     const commitTarget = vi.fn(options.commitTarget);
     const result = await launchPreparedExecTarget({
       ...options,
-      kernel: { ...options.kernel, execTargetSize, execTargetAdmit },
       prepareImage: async () => image,
       shareProgramImage,
       compileModule,
@@ -2778,8 +2264,8 @@ describe("prepared exec backend ownership", () => {
       return { startAfterCommit: async () => 0, onCommitFailure: () => {} };
     });
     expect(result).toBe(0);
-    expect(execTargetSize).toHaveBeenCalledOnce();
-    expect(execTargetAdmit).toHaveBeenCalledTimes(2);
+    // The kernel judged the source, and then the image bound in its place.
+    expect(options.kernel.execRequestResolve).toHaveBeenCalledTimes(2);
     // This kernel double attests no content identity for the bound image.
     expect(compileModule).toHaveBeenCalledExactlyOnceWith(image.buffer, undefined);
     expect(commitTarget).toHaveBeenCalledExactlyOnceWith(31, image.byteLength, expect.any(Function));

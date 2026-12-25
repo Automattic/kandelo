@@ -23,8 +23,8 @@ wat2wasm --debug-names "$work/abi.wat" -o "$work/abi.wasm"
 
 cat >"$work/target-aware-exec.wat" <<'WAT'
 (module
-  (func (export "kernel_exec_target_prepare"))
-  (func (export "kernel_spawn_exec_target_prepare"))
+  (func (export "kernel_exec_request_begin"))
+  (func (export "kernel_exec_request_resolve"))
   (func (export "kernel_spawn_exec_target_prepare_handle"))
   (func (export "kernel_exec_target_size"))
   (func (export "kernel_exec_target_read"))
@@ -38,8 +38,8 @@ wat2wasm "$work/target-aware-exec.wat" -o "$work/target-aware-exec.wasm"
 
 cat >"$work/hybrid-exec.wat" <<'WAT'
 (module
-  (func (export "kernel_exec_target_prepare"))
-  (func (export "kernel_spawn_exec_target_prepare"))
+  (func (export "kernel_exec_request_begin"))
+  (func (export "kernel_exec_request_resolve"))
   (func (export "kernel_spawn_exec_target_prepare_handle"))
   (func (export "kernel_exec_target_size"))
   (func (export "kernel_exec_target_read"))

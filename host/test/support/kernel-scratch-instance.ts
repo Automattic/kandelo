@@ -81,20 +81,8 @@ function signatures(
       parameters: [i32, i32, i32],
       result: i32,
     },
-    kernel_exec_target_admit: {
-      parameters: [i32, i32, i32, pointer, pointer],
-      result: i32,
-    },
     kernel_exec_target_cancel: {
       parameters: [i32, i32],
-      result: i32,
-    },
-    kernel_exec_target_prepare: {
-      parameters: [i32, i32, i32, pointer, pointer, i32],
-      result: i32,
-    },
-    kernel_exec_target_read: {
-      parameters: [i32, i32, i32, i32, pointer, pointer],
       result: i32,
     },
     kernel_exec_target_size: {
@@ -107,10 +95,6 @@ function signatures(
     },
     kernel_initial_exec_commit: {
       parameters: [i32, i32],
-      result: i32,
-    },
-    kernel_spawn_exec_target_prepare: {
-      parameters: [i32, i32, pointer, pointer],
       result: i32,
     },
     kernel_spawn_exec_target_prepare_handle: {
@@ -540,13 +524,14 @@ function signatures(
       parameters: [i32, i32, i32, i64, i64, i64, i32],
       result: i32,
     },
+    kernel_exec_request_first: { parameters: [i32, pointer, pointer], result: i32 },
+    kernel_exec_request_of_spawn: { parameters: [i32, i32], result: i32 },
+    kernel_exec_request_resolve: { parameters: [i32, i32, i32], result: i32 },
+    kernel_exec_request_resolve_image: { parameters: [i32, i32, pointer, pointer], result: i32 },
+    kernel_exec_target_read: { parameters: [i32, i32, i64, pointer, pointer], result: i32 },
     kernel_exec_request_end: { parameters: [i32, i32], result: i32 },
     kernel_exec_request_read: {
       parameters: [i32, i32, i32, i32, pointer, i32],
-      result: i32,
-    },
-    kernel_process_metadata_read: {
-      parameters: [i32, i32, i32, pointer, i32],
       result: i32,
     },
     kernel_process_metadata_stage: {

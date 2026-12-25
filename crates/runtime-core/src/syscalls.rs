@@ -25533,7 +25533,7 @@ pub(crate) mod tests {
         /// Per-handle owner mapping captured at host_open time so host_fstat
         /// returns the same owners host_stat would for the path.
         handle_owners: std::collections::HashMap<i64, (u32, u32)>,
-        handle_paths: std::collections::HashMap<i64, Vec<u8>>,
+        pub(crate) handle_paths: std::collections::HashMap<i64, Vec<u8>>,
         /// What `host_network_interface` reports; `None` is no address.
         network_interface: Option<crate::netif::InterfaceConfig>,
         freeze_exec_handles: bool,
@@ -25544,7 +25544,7 @@ pub(crate) mod tests {
         path_exec_bytes: std::collections::HashMap<Vec<u8>, Vec<u8>>,
         path_inodes: std::collections::HashMap<Vec<u8>, u64>,
         next_inode: u64,
-        missing_paths: std::collections::HashSet<Vec<u8>>,
+        pub(crate) missing_paths: std::collections::HashSet<Vec<u8>>,
         symlink_targets: std::collections::HashMap<Vec<u8>, Vec<u8>>,
         lstat_paths: Vec<Vec<u8>>,
         statfs_by_path: std::collections::HashMap<Vec<u8>, WasmStatfs>,
@@ -25578,7 +25578,7 @@ pub(crate) mod tests {
         chown_calls: Vec<(Vec<u8>, u32, u32)>,
         lchown_calls: Vec<(Vec<u8>, u32, u32)>,
         fchown_calls: Vec<(i64, u32, u32)>,
-        closed_handles: Vec<i64>,
+        pub(crate) closed_handles: Vec<i64>,
         closed_dir_handles: Vec<i64>,
         fstat_error: Option<Errno>,
         seek_end: i64,
@@ -25604,7 +25604,7 @@ pub(crate) mod tests {
         append_end: Option<u64>,
         pread_calls: Vec<(i64, i64, usize)>,
         pwrite_calls: Vec<(i64, i64, Vec<u8>)>,
-        pread_error: Option<Errno>,
+        pub(crate) pread_error: Option<Errno>,
         /// Scope `pread_error` to exactly this handle. `None` (the default)
         /// preserves every existing test's behavior: `pread_error` fires for
         /// any handle. Set this to make a test inject a read failure on one
@@ -25612,7 +25612,7 @@ pub(crate) mod tests {
         /// `host_pread` on a different handle in the same call.
         pread_error_handle: Option<i64>,
         pwrite_error: Option<Errno>,
-        pread_reported: Option<usize>,
+        pub(crate) pread_reported: Option<usize>,
         pwrite_reported: Option<usize>,
         prepared_exec_bytes: Option<Vec<u8>>,
         /// Rootfs overlay content byte-leaves keyed by blob id, served by
@@ -25777,6 +25777,17 @@ pub(crate) mod tests {
             self.file_modes.insert(path.to_vec(), full_mode);
         }
 
+        /// A file to exec. Any number of them may exist.
+        pub(crate) fn add_executable(&mut self, path: &[u8], mode: u32, bytes: &[u8]) {
+            self.set_file_with_owner(path, 0, 0, S_IFREG | mode, bytes);
+            self.path_exec_bytes.insert(path.to_vec(), bytes.to_vec());
+            self.freeze_exec_handles = true;
+            let name = path.iter().rposition(|byte| *byte == b'/').unwrap_or(0);
+            if name > 0 {
+                self.set_dir_with_owner(&path[..name], 0, 0, 0o755);
+            }
+        }
+
         fn set_dir_with_owner(&mut self, path: &[u8], uid: u32, gid: u32, mode: u32) {
             self.file_owners.insert(path.to_vec(), (uid, gid));
             self.file_modes
@@ -25834,7 +25845,10 @@ pub(crate) mod tests {
                     .unwrap_or_else(default_statfs),
             );
             if self.freeze_exec_handles {
-                let snapshot = self.host_fstat(handle)?;
+                let mut snapshot = self.host_fstat(handle)?;
+                if let Some(bytes) = self.path_exec_bytes.get(path) {
+                    snapshot.st_size = bytes.len() as u64;
+                }
                 self.frozen_handle_stats.insert(handle, snapshot);
                 if let Some(bytes) = self
                     .path_exec_bytes
@@ -62442,8 +62456,7 @@ impl HostIO for RelSymlinkMock {
     /// A host-mount file the spawn probe can open, executable unless `mode`
     /// says otherwise, holding `bytes`.
     fn probe_file(host: &mut MockHostIO, path: &[u8], mode: u32, bytes: &[u8]) {
-        host.set_file_with_owner(path, 0, 0, S_IFREG | mode, bytes);
-        host.path_exec_bytes.insert(path.to_vec(), bytes.to_vec());
+        host.add_executable(path, mode, bytes);
     }
 
     fn probe_host() -> MockHostIO {

@@ -4490,3 +4490,31 @@ The kernel reads and checks what `execve` and `execveat` ask for:
 - `kernel_exec_request_end(pid, token)` releases it.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 81
+
+The kernel finds the program an exec request asks for, reads it, follows a
+script to its interpreter and judges the result. The host waits when bytes are
+still arriving, compiles, and commits.
+
+- `kernel_exec_request_resolve(pid, token, expected_abi)` returns the retained
+  target, `-EAGAIN` while bytes are arriving, or the errno the caller gets.
+- `kernel_exec_request_first(pid, path, path_len)` makes the request for the
+  first program of a process the host created, with the arguments that process
+  has. `kernel_exec_request_of_spawn(parent_pid, child_pid)` returns the one
+  that `kernel_spawn_process` now makes for its child.
+- `kernel_exec_request_resolve_image(pid, token, path, path_len)` retains and
+  reads a possible memory-group build of the program.
+- `kernel_exec_request_end(pid, token)` also gives up the request's files. A
+  committed or cancelled target ends its request itself.
+- A commit gives the program the request's `argv` and environment, so the host
+  does not set them again.
+- `kernel_exec_request_read` has a kind for the reason of a refusal instead of
+  the pathname.
+- `kernel_exec_target_read(pid, target, offset, out, out_len)` takes one 64-bit
+  offset and copies bytes the kernel already holds.
+
+`kernel_exec_target_prepare`, `kernel_spawn_exec_target_prepare`,
+`kernel_exec_target_admit` and `kernel_process_metadata_read` are gone.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

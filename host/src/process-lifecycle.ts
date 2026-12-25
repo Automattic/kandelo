@@ -498,7 +498,7 @@ const ROOTFS_ETIMEDOUT_ERRNO = 110;
  * fetch runs on this worker's event loop, so a retry waits for it to settle
  * (`waitForDeferredFetch`) rather than spinning on microtasks. Only an EAGAIN
  * with no fetch in flight — which this pipe does not produce — falls back to
- * this plain timer between retries. Matches `readPreparedExecTarget` in
+ * this plain timer between retries. Matches `untilArrived` in
  * `host/src/exec-target.ts`.
  */
 const ROOTFS_RETRY_DELAY_MS = 10;

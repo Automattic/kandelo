@@ -2597,7 +2597,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 80,
+      "required_host_adapter_version": 81,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2835,10 +2835,12 @@
       "kernel_exec_commit",
       "kernel_exec_request_begin",
       "kernel_exec_request_end",
+      "kernel_exec_request_first",
+      "kernel_exec_request_of_spawn",
       "kernel_exec_request_read",
-      "kernel_exec_target_admit",
+      "kernel_exec_request_resolve",
+      "kernel_exec_request_resolve_image",
       "kernel_exec_target_cancel",
-      "kernel_exec_target_prepare",
       "kernel_exec_target_read",
       "kernel_exec_target_size",
       "kernel_fork_launch_errno",
@@ -2895,7 +2897,6 @@
       "kernel_process_metadata_begin",
       "kernel_process_metadata_cancel",
       "kernel_process_metadata_commit",
-      "kernel_process_metadata_read",
       "kernel_process_metadata_stage",
       "kernel_process_secure_exec",
       "kernel_program_report",
@@ -2918,7 +2919,6 @@
       "kernel_set_main_channel_addr",
       "kernel_signal_suppress_restart",
       "kernel_spawn_exec_commit",
-      "kernel_spawn_exec_target_prepare",
       "kernel_spawn_exec_target_prepare_handle",
       "kernel_spawn_process",
       "kernel_syscall_history",
@@ -2951,7 +2951,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 80,
+    "version": 81,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4650,13 +4650,28 @@
     },
     {
       "kind": "func",
+      "name": "kernel_exec_request_first",
+      "signature": "(i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_exec_request_of_spawn",
+      "signature": "(i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_exec_request_read",
       "signature": "(i32,i32,i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
-      "name": "kernel_exec_target_admit",
-      "signature": "(i32,i32,i32,i32,i32) -> (i32)"
+      "name": "kernel_exec_request_resolve",
+      "signature": "(i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_exec_request_resolve_image",
+      "signature": "(i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -4675,13 +4690,8 @@
     },
     {
       "kind": "func",
-      "name": "kernel_exec_target_prepare",
-      "signature": "(i32,i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_exec_target_read",
-      "signature": "(i32,i32,i32,i32,i32,i32) -> (i32)"
+      "signature": "(i32,i32,i64,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -5460,11 +5470,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_process_metadata_read",
-      "signature": "(i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_process_metadata_stage",
       "signature": "(i32,i32,i32,i32,i32) -> (i32)"
     },
@@ -6112,11 +6117,6 @@
       "kind": "func",
       "name": "kernel_spawn_exec_commit",
       "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_spawn_exec_target_prepare",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -9826,8 +9826,8 @@
   "process_metadata_contract": {
     "kind_argv": 0,
     "kind_environment": 1,
-    "kind_exec_name": 3,
-    "kind_exec_path": 2
+    "kind_exec_name": 2,
+    "kind_exec_refusal": 3
   },
   "process_native_layouts": {
     "cmsghdr": {
