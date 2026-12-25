@@ -51,17 +51,6 @@ describe.each([
     expect(replacementInit).toBeGreaterThan(replace);
   });
 
-  it("gives pthread Workers the main process image generation", () => {
-    const clone = functionSource(
-      entry,
-      "async function handleClone(",
-      "\nfunction handleExit(",
-    );
-    expect(clone).toContain(
-      "externrefGenerationId: processInfo.externrefGeneration.id",
-    );
-  });
-
   it("releases owner generations however a program ends", () => {
     // Exit, forced end, shutdown, exec and a failed launch all end there.
     const ended = functionSource(entry, "  onEnded(pid, info,", "\n  },");

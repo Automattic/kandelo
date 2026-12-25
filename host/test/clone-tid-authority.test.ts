@@ -722,7 +722,7 @@ describe("clone teardown ownership", () => {
     const creators = new ProcessMemoryCreatorGate();
     await creators.closeAndWait();
     const creator = vi.fn(async () => {});
-    // Both entry adapters use exactly this shared gate/handleClone wrapper.
+    // Both entries run the shared ThreadWorkers.launch inside exactly this gate.
     const h = makeCloneHarness(() => creators.run("a pthread Worker", creator), KERNEL_TID, false, undefined, width);
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
     try {

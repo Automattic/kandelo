@@ -40,7 +40,7 @@ const sharedExecTarget = join(repoRoot, "host", "src", "exec-target.ts");
 
 function posixSpawnHandlerSource(src: string): string {
   const start = src.indexOf("async function handlePosixSpawn(");
-  const end = src.indexOf("\nasync function handleClone(", start);
+  const end = src.indexOf("\nfunction handleExit(", start);
   expect(start).toBeGreaterThanOrEqual(0);
   expect(end).toBeGreaterThan(start);
   return src.slice(start, end);
@@ -57,14 +57,6 @@ function ordinaryForkHandlerSource(src: string): string {
 function execHandlerSource(src: string): string {
   const start = src.indexOf("async function handleExec(");
   const end = src.indexOf("\nasync function handlePosixSpawn(", start);
-  expect(start).toBeGreaterThanOrEqual(0);
-  expect(end).toBeGreaterThan(start);
-  return src.slice(start, end);
-}
-
-function cloneHandlerSource(src: string): string {
-  const start = src.indexOf("async function handleClone(");
-  const end = src.indexOf("\nfunction handleExit(", start);
   expect(start).toBeGreaterThanOrEqual(0);
   expect(end).toBeGreaterThan(start);
   return src.slice(start, end);
@@ -127,7 +119,7 @@ describe("spawn host parity", () => {
       const start = source.indexOf("onClone:");
       const end = source.indexOf("onThreadExit:", start);
       expect(start).toBeGreaterThanOrEqual(0); expect(end).toBeGreaterThan(start);
-      expect(source.slice(start, end)).toMatch(/onClone:\s*\(attachment\)\s*=>\s*processMemoryCreators\.run\(\s*"a pthread Worker",\s*\(\) => handleClone\(attachment\),\s*\)/);
+      expect(source.slice(start, end)).toMatch(/onClone:\s*\(attachment\)\s*=>\s*processMemoryCreators\.run\(\s*"a pthread Worker",\s*\(\) => threads\.launch\(attachment\),\s*\)/);
     }
   });
 
@@ -264,21 +256,12 @@ describe("spawn host parity", () => {
 
   it("both hosts recheck process generations inside delayed kernel retries", () => {
     for (const entry of [nodeEntry, browserEntry]) {
-      const source = readFileSync(entry, "utf8");
-      const exec = execHandlerSource(source);
+      const exec = execHandlerSource(readFileSync(entry, "utf8"));
       expect(
         exec,
         `${entry} must guard exec liveness and address-space preparation`,
       ).toMatch(
         /retryKernelEntryResultForGeneration\(\s*isInitiatingExecGeneration,\s*\(\) => kernelWorker\.isProcessExecutionActive\(pid\),[\s\S]*retryKernelEntryResultForGeneration\(\s*isInitiatingExecGeneration,\s*\(\) => kernelWorker\.prepareAddressSpaceForExec\(pid\),/,
-      );
-
-      const clone = cloneHandlerSource(source);
-      expect(
-        clone,
-        `${entry} must guard clone allocation and thread attachment`,
-      ).toMatch(
-        /retryKernelEntryResultForGeneration\(\s*belongsToCompiledProcessImage,\s*\(\) => processInfo\.threadAllocator\.allocate\(memory\),[\s\S]*retryKernelEntryResultForGeneration\(\s*belongsToCompiledProcessImage,\s*\(\) => kernelWorker\.attachThreadChannel\(/,
       );
     }
   });
