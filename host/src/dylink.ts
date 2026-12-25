@@ -211,13 +211,14 @@ const WASM_DYLINK_EXPORT_INFO = 3;
 const WASM_DYLINK_IMPORT_INFO = 4;
 
 // Export/import flags
-// The export-info flags are LLVM's symbol flags (BinaryFormat/Wasm.h):
-// WASM_SYMBOL_TLS is 0x100. 0x01 is WASM_SYMBOL_BINDING_WEAK, which this
-// constant used to name, so no TLS export was recognized and a dlsym of a
-// side module's thread-local object answered memoryBase + its TLS offset
-// (slice 7 round 5, found by the fork-child case).
+// These are LLVM's symbol flags (BinaryFormat/Wasm.h): the low two bits are
+// the binding, of which 0x01 is weak and 0x02 local, and WASM_SYMBOL_TLS is
+// 0x100. The TLS constant used to be 0x01, so no TLS export was recognized
+// and a dlsym of a side module's thread-local object answered memoryBase +
+// its TLS offset (slice 7 round 5, found by the fork-child case).
 const WASM_DYLINK_FLAG_TLS = 0x100;
-const WASM_DYLINK_FLAG_WEAK = 0x02;
+const WASM_DYLINK_BINDING_MASK = 0x03;
+const WASM_DYLINK_BINDING_WEAK = 0x01;
 
 export const SIDE_MODULE_FORK_EXPORTS = WPK_FORK_REQUIRED_EXPORTS.map(
   ({ name }) => name,
@@ -670,7 +671,7 @@ export function parseDylinkSection(wasmBytes: Uint8Array): DylinkMetadata | null
           const _module = readString(wasmBytes, offset);
           const field = readString(wasmBytes, offset);
           const flags = readVarUint(wasmBytes, offset);
-          if (flags & WASM_DYLINK_FLAG_WEAK) {
+          if ((flags & WASM_DYLINK_BINDING_MASK) === WASM_DYLINK_BINDING_WEAK) {
             metadata.weakImports.add(field);
           }
         }

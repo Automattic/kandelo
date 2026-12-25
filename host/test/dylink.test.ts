@@ -558,6 +558,19 @@ describe.skipIf(!hasCompiler())("dylink.0 parser", () => {
     expect(metadata!.memorySize).toBeGreaterThan(0); // Has static data
   });
 
+  it("tells a weak import from a required one", () => {
+    // The loader leaves a weak import unbound when nothing defines it.
+    const wasmBytes = buildSharedLib(
+      `
+      __attribute__((weak)) int optional(void);
+      int required(void);
+      int call(void) { return optional ? optional() : required(); }
+      `,
+      "weak-import",
+    );
+    expect(parseDylinkSection(wasmBytes)!.weakImports).toEqual(new Set(["optional"]));
+  });
+
   it("returns null for non-shared-library Wasm", () => {
     // A minimal valid Wasm module (magic + version + empty)
     const normalWasm = new Uint8Array([

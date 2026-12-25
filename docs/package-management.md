@@ -1185,8 +1185,9 @@ only the libc members it calls, so it must be linked with
   without it). The recipe derives it from the installed module with
   `cargo xtask side-module-imports <module> -o <list>`; it is never committed.
   The fork-instrumentation imports (`__wpk_*`, `fork`), which the loader's
-  activation provides, the loader's own globals, tables and memory, and the
-  module's own exports are left out. Fresh outputs, cache admission and receipt
+  activation provides, the loader's own globals, tables and memory, the
+  module's own exports, and its weak imports, which it can do without, are
+  left out. Fresh outputs, cache admission and receipt
   validation refuse a list that differs from the module.
 - **The flags.** The resolver hands every package whose dependency closure
   lists a library in `runtime_libraries` the union of those lists in
