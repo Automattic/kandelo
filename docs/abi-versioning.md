@@ -4531,7 +4531,19 @@ Programs keep ABI 56. Rebuild the kernel and host together.
 
 The kernel hands out the memory of each thread. The host passes a program's
 thread limit and TLS size to `kernel_configure_thread_slots`, gets a slot
-from `kernel_take_thread_slot` and returns it with
-`kernel_give_back_thread_slot`. `kernel_reserve_host_region` is gone.
+with each new thread and returns it with `kernel_give_back_thread_slot`.
+`kernel_reserve_host_region` is gone.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 84
+
+The kernel reads and checks what `clone` asks for. `kernel_thread_create`
+takes the request out of the caller's channel, makes the thread with its slot
+and tells the host how to start it. `kernel_thread_launch_failed` undoes a
+thread that could not be started. `kernel_take_vfork_slot` hands out the slot
+of a `vfork` child. `kernel_clone` and `kernel_take_thread_slot` are gone, and
+`SYS_CLONE` through `kernel_handle_channel` fails with `ENOSYS`, as `fork`
+does.
 
 Programs keep ABI 56. Rebuild the kernel and host together.

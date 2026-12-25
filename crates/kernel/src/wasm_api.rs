@@ -3897,42 +3897,79 @@ pub extern "C" fn kernel_configure_thread_slots(
     }
 }
 
-/// Hand out a slot of `pid`'s memory and write it to `out`
-/// (`thread_slot_contract`). The host grows the memory over the slot and
-/// clears it. `-EAGAIN`: no more threads allowed; `-ENOMEM`: no room.
+/// Write a slot as `thread_slot_contract` lays it out.
+fn put_thread_slot(slot: &crate::thread_slots::ThreadSlot, out: &mut [u8]) {
+    let fields = [slot.id as u64, slot.address as u64, slot.length as u64,
+        slot.tls_address as u64, slot.tls_length as u64];
+    for (field, bytes) in fields.iter().zip(out.chunks_exact_mut(8)) {
+        bytes.copy_from_slice(&field.to_le_bytes());
+    }
+}
+
+/// Hand out a slot of `pid`'s memory for its `vfork` child and write it to
+/// `out`. The host grows the memory over the slot and clears it. `-ENOMEM`:
+/// no room.
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_take_thread_slot(
-    pid: u32,
-    slot_for: u32,
-    out_ptr: *mut u8,
-    out_len: u32,
-) -> i32 {
-    use crate::thread_slots::SlotUse;
-    use wasm_posix_shared::thread_slot_contract as contract;
-    let slot_use = match slot_for {
-        contract::FOR_THREAD => SlotUse::Thread,
-        contract::FOR_VFORK_CHILD => SlotUse::VforkChild,
-        _ => return -(Errno::EINVAL as i32),
-    };
-    if out_ptr.is_null() || out_len < contract::RECORD_BYTES {
+pub extern "C" fn kernel_take_vfork_slot(pid: u32, out_ptr: *mut u8, out_len: u32) -> i32 {
+    const LENGTH: u32 = wasm_posix_shared::thread_slot_contract::RECORD_BYTES;
+    if out_ptr.is_null() || out_len < LENGTH {
         return -(Errno::EFAULT as i32);
     }
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     let Some(proc) = table.get_mut(pid) else {
         return -(Errno::ESRCH as i32);
     };
-    let threads = proc.threads.len();
-    let slot = match proc.thread_slots.take(&mut proc.memory, slot_use, threads) {
-        Ok(slot) => slot,
+    let slot_use = crate::thread_slots::SlotUse::VforkChild;
+    match proc.thread_slots.take(&mut proc.memory, slot_use, 0) {
+        Ok(slot) => {
+            put_thread_slot(&slot, unsafe { core::slice::from_raw_parts_mut(out_ptr, LENGTH as usize) });
+            0
+        }
+        Err(error) => -(error as i32),
+    }
+}
+
+/// Do what a `clone` asks for in the channel of task `caller_tid`, up to the
+/// thread's Worker (`thread_create`). Writes what the host needs to start
+/// that Worker to `out` (`thread_slot_contract`).
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_thread_create(
+    pid: u32,
+    caller_tid: u32,
+    channel: u64,
+    out_ptr: *mut u8,
+    out_len: u32,
+) -> i32 {
+    use wasm_posix_shared::thread_slot_contract as contract;
+    if out_ptr.is_null() || out_len < contract::LAUNCH_RECORD_BYTES {
+        return -(Errno::EFAULT as i32);
+    }
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let launch = match crate::thread_create::create(table, &mut WasmHostIO, pid, caller_tid, channel) {
+        Ok(launch) => launch,
         Err(error) => return -(error as i32),
     };
-    let fields = [slot.id as u64, slot.address as u64, slot.length as u64,
-        slot.tls_address as u64, slot.tls_length as u64];
-    let out = unsafe { core::slice::from_raw_parts_mut(out_ptr, contract::RECORD_BYTES as usize) };
-    for (field, bytes) in fields.iter().zip(out.chunks_exact_mut(8)) {
+    let out = unsafe { core::slice::from_raw_parts_mut(out_ptr, contract::LAUNCH_RECORD_BYTES as usize) };
+    let (slot, start) = out.split_at_mut(contract::RECORD_BYTES as usize);
+    put_thread_slot(&launch.slot, slot);
+    let fields = [launch.tid as u64, launch.function as u64, launch.argument as u64, launch.stack as u64,
+        launch.tls as u64, launch.clear_tid as u64, launch.parent_tid as u64];
+    for (field, bytes) in fields.iter().zip(start.chunks_exact_mut(8)) {
         bytes.copy_from_slice(&field.to_le_bytes());
     }
     0
+}
+
+/// Undo `kernel_thread_create`: no Worker runs the thread. When one was made
+/// for the slot all the same (`slot_in_use`), the host still has to give the
+/// slot back. `-ESRCH`: the thread is gone already, as after an exec.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_thread_launch_failed(pid: u32, tid: u32, slot_in_use: u32) -> i32 {
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    match crate::thread_create::launch_failed(table, &mut WasmHostIO, pid, tid, slot_in_use != 0) {
+        Ok(()) => 0,
+        Err(error) => -(error as i32),
+    }
 }
 
 /// Take back a slot that nothing can write to any more. `-EINVAL` when the
@@ -8347,15 +8384,8 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
         // allocate the child identity. A direct dispatch cannot create a
         // worker without bypassing that authority, so fail truthfully.
         212 | 213 => -(Errno::ENOSYS as i32), // SYS_FORK / SYS_VFORK
-        201 => kernel_clone(
-            0,
-            conditional_process_address!(1),
-            a1 as u32,
-            0,
-            conditional_process_address!(2),
-            conditional_process_address!(3),
-            conditional_process_address!(4),
-        ), // SYS_CLONE
+        // Likewise a thread needs a Worker: `kernel_thread_create`.
+        201 => -(Errno::ENOSYS as i32), // SYS_CLONE
 
         // Futex
         // All three pointers are guest addresses the kernel reads through the
@@ -16033,27 +16063,6 @@ pub fn kernel_realpath(
     result
 }
 
-/// clone — spawn a new thread. Returns child TID in parent, negative errno on error.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_clone(
-    fn_ptr: usize,
-    stack_ptr: usize,
-    flags: u32,
-    arg: usize,
-    ptid_ptr: usize,
-    tls_ptr: usize,
-    ctid_ptr: usize,
-) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    match syscalls::sys_clone(
-        table, fn_ptr, stack_ptr, flags, arg, ptid_ptr, tls_ptr, ctid_ptr,
-    ) {
-        Ok(tid) => tid,
-        Err(e) => -(e as i32),
-    }
-}
-
 /// Returns 1 if this process is a fork child (should exec on startup), 0 otherwise.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_is_fork_child() -> i32 {
@@ -17794,9 +17803,8 @@ fn park_blocked_transfer(syscall_nr: u32, staged: &[i64; 6]) -> Option<i32> {
     } else {
         transfer_send_pipe(proc, fd)
     }?;
-    // The park re-reads the caller's request from its channel; a task whose
-    // channel the kernel does not know (a pthread, whose channel the host
-    // places) stays on the host's retry path.
+    // The park re-reads the caller's request from its channel; a task without
+    // one here (a pthread) stays on the host's retry path.
     let channel = proc.task_channel_addr(tid)?;
 
     let mut host = WasmHostIO;

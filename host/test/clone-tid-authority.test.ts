@@ -23,7 +23,7 @@ import {
   CH_SYSCALL,
   HOST_PROCESS_FAILURES,
 } from "../src/generated/abi";
-import { installKernelWorkerTestScratch, emptyProcessTimerCleanup, threadSlotExports } from "./kernel-worker-test-scratch";
+import { installKernelWorkerTestScratch, emptyProcessTimerCleanup, registeredMemory, threadExports } from "./kernel-worker-test-scratch";
 import { ProcessMemoryCreatorGate } from "../src/process-memory-creator-gate";
 import { EXIT_RETIRE_SIGNAL_CODE } from "../src/worker-protocol";
 
@@ -88,16 +88,10 @@ function makeCloneHarness(
   };
 
   const kernelMemory = new WebAssembly.Memory({ initial: 2, maximum: 2 });
-  const kernelHandleChannel = vi.fn((offset: number | bigint) => {
-    const kernelView = new DataView(kernelMemory.buffer, Number(offset));
-    kernelView.setBigInt64(CH_RETURN, BigInt(kernelTid), true);
-    kernelView.setUint32(CH_ERRNO, 0, true);
-    return 0;
-  });
   const notifyThreadExit = vi.fn(() => 0);
-  const slots = threadSlotExports(kernelMemory);
   const onExit = vi.fn();
   const markProcessSignaled = vi.fn(() => 0);
+  let refusal = 0;
   let execGeneration = 0n;
   const getExecGeneration = vi.fn((_pid: number, pointer: number | bigint) => {
     new DataView(kernelMemory.buffer).setBigUint64(Number(pointer), execGeneration, true);
@@ -136,6 +130,11 @@ function makeCloneHarness(
     threadForkContexts: new Map<string, { fnPtr: number; argPtr: number }>(),
     usePolling: true,
   });
+  const threads = threadExports(
+    kernelMemory, (pid) => registeredMemory(worker, pid), () => kernelTid, notifyThreadExit,
+  );
+  const create = threads.kernel_thread_create.getMockImplementation()!;
+  threads.kernel_thread_create.mockImplementation((...request) => refusal ? -refusal : create(...request));
   installKernelWorkerTestScratch(
     worker as unknown as Record<string, unknown>,
     kernelMemory,
@@ -143,6 +142,7 @@ function makeCloneHarness(
     pointerWidth,
     {
       kernelExports: {
+        ...threads,
         kernel_drain_wakeup_events: vi.fn(() => 0),
         kernel_get_process_exit_signal: vi.fn(() => -1),
         kernel_get_process_state: vi.fn(() => 0),
@@ -151,10 +151,8 @@ function makeCloneHarness(
         kernel_mark_process_failed: markProcessSignaled,
         kernel_publish_process_exit: vi.fn(() => 0),
         kernel_take_process_timer_cleanup: emptyProcessTimerCleanup(kernelMemory),
-        kernel_handle_channel: kernelHandleChannel,
         kernel_set_current_tid: vi.fn(() => 0),
         kernel_thread_exit: notifyThreadExit,
-        ...slots,
         kernel_validate_task: vi.fn(() => 0),
       },
     },
@@ -168,9 +166,10 @@ function makeCloneHarness(
       writeCloneRequest(channel, args);
       (worker as any).handleSyscall(channel);
     },
-    kernelHandleChannel,
+    /** Let the kernel refuse every clone from now on. */
+    refuse(errno: number) { refusal = errno; },
     notifyThreadExit,
-    slots,
+    threads,
     onExit,
     markProcessSignaled,
     getExecGeneration,
@@ -246,12 +245,7 @@ function makeChannelOwnershipHarness() {
           new DataView(kernelMemory.buffer).setBigUint64(Number(pointer), execGeneration, true);
           return 8;
         },
-        kernel_handle_channel: vi.fn((offset: number | bigint) => {
-          const kernelView = new DataView(kernelMemory.buffer, Number(offset));
-          kernelView.setBigInt64(CH_RETURN, BigInt(nextKernelTid), true);
-          kernelView.setUint32(CH_ERRNO, 0, true);
-          return 0;
-        }),
+        ...threadExports(kernelMemory, (pid) => registeredMemory(worker, pid), () => nextKernelTid),
         kernel_set_current_tid: vi.fn(() => 0),
         kernel_thread_exit: vi.fn(() => 0),
         kernel_validate_task: validateTask,
@@ -314,40 +308,6 @@ function expectIngressFailureCause(
 }
 
 describe("kernel TID authority", () => {
-  it("rejects invalid parent/child TID pointers before Rust allocates a task", () => {
-    const onClone = vi.fn(async () => {});
-    const first = makeCloneHarness(onClone);
-    const invalidPtr = first.channel.memory.buffer.byteLength - 2;
-    const parentArgs = [
-      CLONE_ARGS[0] | 0x0010_0000,
-      CLONE_ARGS[1],
-      invalidPtr,
-      CLONE_ARGS[3],
-      CLONE_ARGS[4],
-      0,
-    ];
-
-    first.dispatch(parentArgs);
-    expect(first.kernelHandleChannel).not.toHaveBeenCalled();
-    expect(readCloneCompletion(first.channel)).toEqual({
-      status: CHANNEL_STATUS_COMPLETE,
-      retVal: -1,
-      errno: 14,
-    });
-
-    const second = makeCloneHarness(onClone);
-    const childArgs = [...CLONE_ARGS];
-    childArgs[4] = invalidPtr;
-    second.dispatch(childArgs);
-    expect(second.kernelHandleChannel).not.toHaveBeenCalled();
-    expect(readCloneCompletion(second.channel)).toEqual({
-      status: CHANNEL_STATUS_COMPLETE,
-      retVal: -1,
-      errno: 14,
-    });
-    expect(onClone).not.toHaveBeenCalled();
-  });
-
   it("rolls back the exact Rust TID when the clone callback throws synchronously", async () => {
     const launchError = new Error("synchronous worker construction failed");
     const onClone = vi.fn(() => {
@@ -375,19 +335,18 @@ describe("kernel TID authority", () => {
     }
   });
 
-  it.each([[11, "as many threads as it may"], [12, undefined]] as const)(
-    "a clone without a slot fails with errno %s and starts nothing", async (errno, warning) => {
+  it.each([[11, "as many threads as it may"], [12, undefined], [14, undefined]] as const)(
+    "a clone the kernel refuses with errno %s starts nothing", async (errno, warning) => {
       const onClone = vi.fn(async () => {});
       const harness = makeCloneHarness(onClone);
-      harness.slots.kernel_take_thread_slot.mockReturnValue(-errno);
+      harness.refuse(errno);
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
       try {
         harness.dispatch();
         await flushCloneContinuation();
         expect(readCloneCompletion(harness.channel)).toEqual({ status: CHANNEL_STATUS_COMPLETE, retVal: -1, errno });
         expect(onClone).not.toHaveBeenCalled();
-        expect(harness.notifyThreadExit).toHaveBeenCalledExactlyOnceWith(PID, KERNEL_TID, 0);
-        expect(harness.slots.kernel_give_back_thread_slot).not.toHaveBeenCalled();
+        expect(harness.threads.kernel_thread_launch_failed).not.toHaveBeenCalled();
         if (warning) expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(warning));
         else expect(warn).not.toHaveBeenCalled();
       } finally { warn.mockRestore(); }
@@ -400,7 +359,7 @@ describe("kernel TID authority", () => {
       harness.dispatch();
       await flushCloneContinuation();
       expect(readCloneCompletion(harness.channel).errno).toBe(12);
-      expect(harness.slots.kernel_give_back_thread_slot.mock.calls).toEqual(attach ? [] : [[PID, 1]]);
+      expect(harness.threads.kernel_give_back_thread_slot.mock.calls).toEqual(attach ? [] : [[PID, 1]]);
     } finally { consoleError.mockRestore(); }
   });
 
@@ -415,21 +374,6 @@ describe("kernel TID authority", () => {
 
     expect(onClone.mock.calls[0][0]).toMatchObject({ ctidPtr: 0 });
     expect(harness.notifyThreadExit).not.toHaveBeenCalled();
-  });
-
-  it("rejects zero before a host callback can attach an unallocated task", () => {
-    const onClone = vi.fn(async () => {});
-    const harness = makeCloneHarness(onClone, 0);
-
-    harness.dispatch();
-
-    expect(onClone).not.toHaveBeenCalled();
-    expect(harness.notifyThreadExit).not.toHaveBeenCalled();
-    expect(readCloneCompletion(harness.channel)).toEqual({
-      status: CHANNEL_STATUS_COMPLETE,
-      retVal: -1,
-      errno: 5,
-    });
   });
 
   it("ignores a host callback return value and completes with the Rust-assigned TID", async () => {
@@ -728,7 +672,7 @@ describe("clone transport with virtual images", () => {
         message: 'void kernel ingress syscall channel pid=47 failed',
         cause: { message: 'Grouped channel lost its exact platform binding' },
       });
-      expect(h.kernelHandleChannel).not.toHaveBeenCalled();
+      expect(h.threads.kernel_thread_create).not.toHaveBeenCalled();
       expect(grouped).not.toHaveBeenCalled();
       expect((h.worker as any).callbacks.onClone).not.toHaveBeenCalled();
       expect(processDataView(source).getInt32(parentTidPointer, true)).toBe(77);
@@ -974,12 +918,13 @@ describe("clone teardown ownership", () => {
       new DataView(memory.buffer).setInt32(parentTidPointer, KERNEL_TID + 1, true);
       const registration = {pid: PID, memory, source: memory, channels: [replacement], ptrWidth: width, explicitMaxAddr: true};
       w.processes.set(PID, registration); w.activeChannels = [replacement]; h.setGeneration(1n);
+      h.notifyThreadExit.mockReturnValue(-3); // The exec removed the thread.
       launch.reject(new Error("old image launch failed"));
       await vi.waitFor(() => expect(h.notifyThreadExit).toHaveBeenCalledOnce());
       expect(w.processes.get(PID)).toBe(registration); expect(w.activeChannels).toEqual([replacement]);
       expect(readCloneCompletion(replacement)).toEqual({status: CHANNEL_STATUS_PENDING, retVal: 987, errno: 77});
       expect(new DataView(memory.buffer).getInt32(parentTidPointer, true)).toBe(KERNEL_TID + 1);
-      expect(parentTid(h)).toBe(0);
+      expect(h.threads.kernel_give_back_thread_slot).not.toHaveBeenCalled();
       expect(consoleError).toHaveBeenCalledWith(expect.stringContaining("old image launch failed"));
     } finally { consoleError.mockRestore(); }
   });

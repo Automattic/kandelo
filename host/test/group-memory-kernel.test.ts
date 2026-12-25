@@ -3,7 +3,7 @@ import { expect, it } from 'vitest';
 import { WasmPosixKernel, getWasmPosixKernelRuntimeAccess } from '../src/kernel';
 import { createKernelEntryScopedInstance, type KernelVoidIngressScope } from '../src/kernel-entry-gate';
 import { allocateKernelScratchRegion } from '../src/kernel-scratch';
-import { ABI_SYSCALLS, HOST_INTERCEPTED_SYSCALLS, MEMORY_GROUP_PROTOCOL as P, ERRNO } from '../src/generated/abi';
+import { ABI_SYSCALLS, HOST_INTERCEPTED_SYSCALLS, MEMORY_GROUP_PROTOCOL as P, ERRNO, THREAD_SLOT_LAUNCH_RECORD_BYTES } from '../src/generated/abi';
 import { decodeMemoryGroupReceipt, encodeMemoryGroupReceipt, encodeGroupMemoryLayout, type MemoryGroupTaskReceipt } from '../src/memory-group-protocol';
 import { resolveBinary } from '../src/binary-resolver';
 import { VirtualPlatformIO } from '../src/vfs/vfs';
@@ -304,8 +304,9 @@ it('uses the real Rust kernel for storage preparation, exposure and exact pinned
     Atomics.store(virtualWord(0x4000), 0, 0x1234);
     Atomics.store(virtualWord(0x4004), 0, 0x5678);
     // Ordinary/direct clone cannot allocate a grouped task outside its owner.
-    expect(scalar('kernel_set_current_tid', pid, pid)).toBe(0);
-    expect(scalar('kernel_clone', 0, 0x17000, 0x390100, 0, 0x4000, 0x13000, 0x4004)).toBe(-ERRNO.EOPNOTSUPP);
+    const refused = enter(scope => scratch.withLease(lease => lease.invokeKernelExportScoped(scope, 'kernel_thread_create',
+      [pid, pid, 0n, lease.exportPointer(0, THREAD_SLOT_LAUNCH_RECORD_BYTES), THREAD_SLOT_LAUNCH_RECORD_BYTES])));
+    expect(refused).toBe(-ERRNO.EOPNOTSUPP);
     expect(Atomics.load(virtualWord(0x4000), 0)).toBe(0x1234);
     const cloneArgs = [0x390100n, 0x17000n, 0x4000n, 0x13000n, 0x4004n, 0n];
     const clone = driver(P.driver.commands.begin, 0n, ABI_SYSCALLS.Clone, cloneArgs, 0, receipt, P.driver.kinds.clone);

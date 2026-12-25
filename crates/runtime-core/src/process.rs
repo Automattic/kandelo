@@ -749,6 +749,10 @@ pub struct ThreadState {
     pub stack_ptr: usize,
     pub tls_ptr: usize,
     pub tidptr: usize, // set_tid_address pointer
+    /// The slot the thread runs in (`thread_slots`). A grouped thread has none.
+    pub slot: Option<u32>,
+    /// The caller's word that got the thread's id, or 0 (`thread_create`).
+    pub parent_tid_ptr: usize,
     /// This task's name (`PR_SET_NAME`/`PR_GET_NAME`), NUL-padded to Linux's
     /// `TASK_COMM_LEN`. A new thread starts with its creator's name, as
     /// Linux's clone copies the task's comm. The leader's name is
@@ -795,6 +799,8 @@ impl ThreadInfo {
                     stack_ptr,
                     tls_ptr,
                     tidptr: 0,
+                    slot: None,
+                    parent_tid_ptr: 0,
                     name: [0; wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize],
                     signals: PerThreadSignalState::new(),
                 },
@@ -2016,10 +2022,10 @@ impl Process {
     /// Byte address of task `tid`'s syscall channel, if the kernel knows it:
     /// the main thread's registered channel (`kernel_set_main_channel_addr`).
     ///
-    /// A pthread's channel is placed by the host, which does not tell the
-    /// kernel where, so this is `None` for any other task and a caller that
-    /// needs the channel (a parked transfer) leaves that task on the host's
-    /// path.
+    /// `None` for any other task: a caller that needs the channel (a parked
+    /// transfer) leaves it on the host's path. A pthread's channel is in the
+    /// slot the kernel gave it (`ThreadState::slot`), which this does not use
+    /// yet.
     pub fn task_channel_addr(&self, tid: u32) -> Option<u64> {
         (tid == self.pid && self.main_channel_addr != 0).then_some(self.main_channel_addr)
     }

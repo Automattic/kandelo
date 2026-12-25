@@ -45,7 +45,7 @@ import {
 } from "../src/generated/abi";
 import { EXEC_RETIRE_SIGNAL_CODE } from "../src/worker-protocol";
 import { KernelReentrantEntryError } from "../src/kernel-entry-gate";
-import { installKernelWorkerTestScratch } from "./kernel-worker-test-scratch";
+import { installKernelWorkerTestScratch, registeredMemory, threadExports } from "./kernel-worker-test-scratch";
 
 import { preparedExecExports } from "./support/prepared-exec-exports";
 import { createKernelSharedMappingStub } from "./support/kernel-shared-mapping-stub";
@@ -2002,8 +2002,8 @@ function createWorker(overrides: Record<string, unknown>): any {
       kernelExports: exports,
       kernelExportNames: [
         "kernel_take_process_timer_cleanup",
-        "kernel_take_thread_slot",
-        "kernel_give_back_thread_slot",
+        "kernel_thread_create",
+        "kernel_thread_launch_failed",
         // registerProcess reads the mandatory image generation under its
         // kernel entry. Listing the export without an implementation binds
         // the scratch fixture's neutral fresh-process generation; a test
@@ -2068,17 +2068,7 @@ async function issueThreadAttachment(
   if (!exports) throw new Error("test worker has no gated export resolver");
   const kernelMemory = workerKernelMemories.get(worker);
   if (!kernelMemory) throw new Error("test worker has no kernel Memory");
-  exports.kernel_handle_channel = vi.fn(
-    (offset: number | bigint) => {
-      const scratchPointer = workerScratchPointers.get(worker);
-      if (scratchPointer === undefined || Number(offset) !== scratchPointer) {
-        throw new Error("clone did not use the owned test scratch region");
-      }
-      const kernelView = new DataView(kernelMemory.buffer, Number(offset));
-      kernelView.setBigInt64(CH_RETURN, BigInt(tid), true);
-      return 0;
-    },
-  );
+  Object.assign(exports, threadExports(kernelMemory, (pid) => registeredMemory(worker, pid), () => tid));
   const processView = new DataView(
     channel.memory.buffer,
     channel.channelOffset,

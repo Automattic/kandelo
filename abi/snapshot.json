@@ -2598,7 +2598,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 83,
+      "required_host_adapter_version": 84,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2932,10 +2932,12 @@
       "kernel_syscall_trace_drain",
       "kernel_syscall_trace_set",
       "kernel_take_process_timer_cleanup",
-      "kernel_take_thread_slot",
+      "kernel_take_vfork_slot",
       "kernel_tcp_connection_id",
+      "kernel_thread_create",
       "kernel_thread_exit",
       "kernel_thread_has_deliverable",
+      "kernel_thread_launch_failed",
       "kernel_trace_syscall",
       "kernel_transfer_channel_execute",
       "kernel_transfer_io_execute",
@@ -2954,7 +2956,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 83,
+    "version": 84,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4330,11 +4332,6 @@
       "kind": "func",
       "name": "kernel_clipboard_stage",
       "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_clone",
-      "signature": "(i32,i32,i32,i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -6193,8 +6190,8 @@
     },
     {
       "kind": "func",
-      "name": "kernel_take_thread_slot",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
+      "name": "kernel_take_vfork_slot",
+      "signature": "(i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -6213,6 +6210,11 @@
     },
     {
       "kind": "func",
+      "name": "kernel_thread_create",
+      "signature": "(i32,i32,i64,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_thread_exit",
       "signature": "(i32,i32,i32) -> (i64)"
     },
@@ -6220,6 +6222,11 @@
       "kind": "func",
       "name": "kernel_thread_has_deliverable",
       "signature": "(i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_thread_launch_failed",
+      "signature": "(i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -14961,8 +14968,7 @@
     }
   ],
   "thread_slot_contract": {
-    "for_thread": 0,
-    "for_vfork_child": 1,
+    "launch_record_bytes": 96,
     "record_bytes": 40
   },
   "vfs_metadata": {

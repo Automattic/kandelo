@@ -372,17 +372,6 @@ mod wasm_api_source_guards {
                 1,
             ),
             (
-                r#"201 => kernel_clone(
-            0,
-            conditional_process_address!(1),
-            a1 as u32,
-            0,
-            conditional_process_address!(2),
-            conditional_process_address!(3),
-            conditional_process_address!(4),"#,
-                4,
-            ),
-            (
                 "203 => kernel_set_tid_address(process_address!(0)), // SYS_SET_TID_ADDRESS",
                 1,
             ),
