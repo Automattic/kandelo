@@ -2,6 +2,8 @@ import { DeferredWorkerHandle } from "../src/deferred-worker-handle";
 import { describe, expect, it, vi } from "vitest";
 import { deliverProcessGenerationEvent, ProcessGenerationObservations, type ProcessGenerationEventData as ProcessGenerationEvent } from "../src/process-generation-observation";
 import { ForkExternrefProcessOwner } from "../src/fork-externref-process-owner";
+import { programWorkerEvents } from "../src/program-worker-events";
+import { MockWorkerHandle } from "../src/worker-adapter";
 import { createWorkerQuiescence, runWithProcessWorkerQuiescence, prepareProcessWorkerAbsence, sealProcessWorkerAbsence } from "../src/worker-quiescence";
 
 function setup() {
@@ -180,39 +182,40 @@ function actualMessageListener(host: "node" | "browser", name: string,
   return new Function(...Object.keys(captures), `${code}\nreturn listener;`)(...Object.values(captures));
 }
 
+function mainListener(process: object, worker: MockWorkerHandle, observations: ProcessGenerationObservations): void {
+  programWorkerEvents<any>({
+    kernel: () => ({ sharedLibraries: { listen() {} } }) as never,
+    current: pid => pid === 41 ? process : undefined,
+    intentionallyTerminated: new WeakSet(), programs: { hasEnded: () => false, async failed() {} },
+    observations, vforkPhase: () => undefined, traceVfork() {}, handleVmInterruptTimer() {},
+    dispatchForkHostImport() {}, reportDiagnostic() {},
+  }).listen(worker, 41);
+}
+
+it("the main listener refuses a stale worker or wrong PID", () => {
+  const r = setup(), worker = new MockWorkerHandle(), wrong = new MockWorkerHandle();
+  const process = { ...r.generation, worker, workerQuiescence: createWorkerQuiescence() };
+  r.observations.admit(41, process, 2);
+  mainListener(process, wrong, r.observations); mainListener(process, worker, r.observations);
+  wrong.simulateMessage({ type: "memory_quiescent", pid: 41 });
+  expect(process.workerQuiescence.settled).toBe(false);
+  worker.simulateMessage({ type: "memory_quiescent", pid: 99 });
+  r.observations.retired(process, { leaseDisposition: "forced", detachDisposition: "removed-or-absent", postCommitFailed: false });
+  expect(retired(r.events)[0]).toMatchObject({ executionId: 2, mainFence: "missing" });
+});
+
+it("the main listener records the exact worker's terminal message", () => {
+  const r = setup(), worker = new MockWorkerHandle();
+  const process = { worker, workerQuiescence: createWorkerQuiescence() };
+  r.observations.admit(41, process, 2);
+  mainListener(process, worker, r.observations);
+  worker.simulateMessage({ type: "memory_quiescent", pid: 41 });
+  expect(process.workerQuiescence.settled).toBe(true);
+  r.observations.retired(process, { leaseDisposition: "quiescent", detachDisposition: "removed-or-absent", postCommitFailed: false });
+  expect(retired(r.events)[0]).toMatchObject({ executionId: 2, mainFence: "acknowledged" });
+});
+
 for (const host of ["node", "browser"] as const) {
-  it(`${host} actual main listener refuses a stale worker or wrong PID`, async () => {
-    const r = setup();
-    const worker = {}, wrong = {};
-    const process = { ...r.generation, worker, workerQuiescence: createWorkerQuiescence() };
-    // Use an authenticated observation on the exact ProcessInfo captured by the map.
-    r.observations.admit(41, process, 2);
-    const processes = new Map([[41, process]]);
-    const listen = (captured: object) => actualMessageListener(host, "installProcessWorkerListeners", {
-      processes, pid: 41, worker: captured, generationObservations: r.observations,
-      vforkLifetimes: { phaseForChild: () => undefined }, intentionallyTerminated: new WeakSet(),
-    });
-    listen(wrong)({ type: "memory_quiescent", pid: 41 });
-    expect(process.workerQuiescence.settled).toBe(false);
-    listen(worker)({ type: "memory_quiescent", pid: 99 });
-    r.observations.retired(process, { leaseDisposition: "forced", detachDisposition: "removed-or-absent", postCommitFailed: false });
-    expect(retired(r.events)[0]).toMatchObject({ executionId: 2, mainFence: "missing" });
-  });
-
-  it(`${host} actual main listener records the exact worker's terminal message`, () => {
-    const r = setup(), worker = {};
-    const process = { worker, workerQuiescence: createWorkerQuiescence() };
-    r.observations.admit(41, process, 2);
-    const listener = actualMessageListener(host, "installProcessWorkerListeners", {
-      processes: new Map([[41, process]]), pid: 41, worker, generationObservations: r.observations,
-      vforkLifetimes: { phaseForChild: () => undefined }, intentionallyTerminated: new WeakSet(),
-    });
-    listener({ type: "memory_quiescent", pid: 41 });
-    expect(process.workerQuiescence.settled).toBe(true);
-    r.observations.retired(process, { leaseDisposition: "quiescent", detachDisposition: "removed-or-absent", postCommitFailed: false });
-    expect(retired(r.events)[0]).toMatchObject({ executionId: 2, mainFence: "acknowledged" });
-  });
-
   it(`${host} actual thread listener retains ACK identity through registry removal`, () => {
     const r = setup();
     const threadEntry = { workerQuiescence: createWorkerQuiescence(), quiescent: false };
@@ -255,7 +258,6 @@ for (const host of ["node", "browser"] as const) {
     // Exits and retirements are observed once, by the shared driver.
     expect(source).toContain("observations: generationObservations,");
     expect(source).not.toMatch(/generationObservations\.(?:exited|retired)\(/);
-    expect(source.match(/generationObservations\.mainQuiescent\(/g)).toHaveLength(1);
     expect(source.match(/generationObservations\.threadQuiescent\(/g)).toHaveLength(1);
   });
 }

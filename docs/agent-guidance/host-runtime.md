@@ -170,6 +170,7 @@ concurrent launches with a requested working directory on both hosts.
 | Process-worker runtime | shared `host/src/worker-main.ts` | shared `host/src/worker-main.ts` |
 | Kernel worker | shared `host/src/kernel-worker.ts` | shared `host/src/kernel-worker.ts` |
 | Ending programs | shared `host/src/program-driver.ts` | shared `host/src/program-driver.ts` |
+| Events of a program's main Worker | shared `host/src/program-worker-events.ts` | shared `host/src/program-worker-events.ts` |
 | Kernel-worker lifecycle helpers | shared `host/src/process-lifecycle.ts` | shared `host/src/process-lifecycle.ts` |
 | Protocol types both entries declare | shared `host/src/kernel-protocol-shared.ts` | shared `host/src/kernel-protocol-shared.ts` |
 
