@@ -926,6 +926,7 @@ impl NativeRuntime {
     ) -> Result<super::FrameEnvironment> {
         self.imports.validate_source(scan)?;
         let mut environment = super::FrameEnvironment::discover(scan, self, budget)?;
+        environment.replays = self.indices.frame_next.is_some();
         if scan.types.as_ref().memory_count() == 0 {
             environment.pointer = self.pointer;
             environment.memory = self.memory;

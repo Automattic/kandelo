@@ -468,9 +468,14 @@ where
         }
         // Each label ends immediately BEFORE its child body. Consequently the
         // last child can yield the source region's results outside all buckets.
-        for (_, label) in children.iter().rev() {
-            self.instruction(Instruction::Block(BlockType::Empty))?;
-            self.labels.push(Label::Synthetic(*label));
+        // Only the replay gate branches to these labels, so on-demand output,
+        // which has no gate, goes without them.
+        let labelled = self.record.is_none();
+        if labelled {
+            for (_, label) in children.iter().rev() {
+                self.instruction(Instruction::Block(BlockType::Empty))?;
+                self.labels.push(Label::Synthetic(*label));
+            }
         }
         for (range, label) in children.iter().rev() {
             if span == 1 {
@@ -482,7 +487,9 @@ where
                     landings: range.clone(),
                 })?;
             }
-            self.push(Task::Close(*label))?;
+            if labelled {
+                self.push(Task::Close(*label))?;
+            }
         }
         if span == 1 && landings.start == 0 {
             self.push(Task::Chunk(sequence, 0))?;

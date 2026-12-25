@@ -46,6 +46,9 @@ pub struct FrameEnvironment {
     pub pointer: ValType,
     pub memory: Option<u32>,
     pub stack_pointer: Option<u32>,
+    /// Whether the program's own code re-enters saved frames. On-demand
+    /// output leaves that to generated code, so it needs no replay locals.
+    pub replays: bool,
 }
 impl FrameEnvironment {
     /// Discover once per original module, before loading functions. A named
@@ -115,6 +118,7 @@ impl FrameEnvironment {
             pointer,
             memory,
             stack_pointer,
+            replays: true,
         })
     }
 }

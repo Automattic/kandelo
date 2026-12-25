@@ -86,7 +86,7 @@ impl NativeLegacyLoader {
         }
         support.result_block(&[ValType::I32])?;
         let resume = if options.on_demand {
-            support.nullary_type(&[ValType::I32])?;
+            support.capture_end(&[ValType::I32])?;
             None
         } else {
             Some(support.resume_thunk(
@@ -213,9 +213,12 @@ impl NativeLoaderActivation {
                 scalar_codecs,
                 boundary: None,
                 on_demand,
-                in_place_type: on_demand
-                    .then(|| self.support.lookup_nullary_type(&[ValType::I32]))
-                    .transpose()?,
+                capture_end: if on_demand {
+                    self.support.lookup_capture_end(&[ValType::I32])?
+                } else {
+                    None
+                },
+                in_place_type: None,
             },
             &mut calls::Calls {
                 mapping,
