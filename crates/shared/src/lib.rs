@@ -263,7 +263,7 @@ pub mod platform_limits {
 pub mod process_metadata_contract {
     pub const KIND_ARGV: u32 = 0;
     pub const KIND_ENVIRONMENT: u32 = 1;
-    /// The full name of the program an exec request asks for, in pieces.
+    /// The name of the program an exec request asks for, in pieces.
     pub const KIND_EXEC_NAME: u32 = 2;
     /// Why an exec request's program cannot run, in pieces; empty when the
     /// errno says it all.

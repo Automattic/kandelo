@@ -35,7 +35,7 @@ it("refuses a bad request with its errno and passes a good one on unchanged", as
     await host.init(Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer);
     const program = await host.spawnFromVfs("/bin/probe", ["probe"]);
     const status = await program.exit;
-    expect(stdout).toBe("refusals ok\nfrom a directory\nfrom a descriptor\nfrom here\n");
+    expect(stdout).toBe("refusals ok\nfrom a directory\nfrom a descriptor\nfrom here\nfrom a script\n");
     expect(status).toBe(0);
   } finally {
     await host.destroy();

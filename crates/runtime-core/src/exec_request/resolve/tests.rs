@@ -256,10 +256,10 @@ fn a_spawned_child_starts_what_its_own_directory_names() {
     let token = requests.of_spawn(parent).unwrap();
     machine.pid = child;
     let target = machine.resolve(token).unwrap();
-    assert_eq!(machine.entries(token, kind::KIND_ARGV), ["/bin/program", "/there/run", "x"]);
+    assert_eq!(machine.entries(token, kind::KIND_ARGV), ["/bin/program", "run", "x"]);
     let (proc, locks) = machine.table.process_and_advisory_locks(child).unwrap();
     exec_target::commit_spawn(proc, locks, &mut machine.host, parent, child, target).unwrap();
-    assert_eq!(machine.argv(), ["/bin/program", "/there/run", "x"]);
+    assert_eq!(machine.argv(), ["/bin/program", "run", "x"]);
     machine.assert_nothing_left();
 }
 

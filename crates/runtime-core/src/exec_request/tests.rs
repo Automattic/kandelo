@@ -28,7 +28,6 @@ impl Caller {
     fn new(pointer_width: u8) -> Self {
         let mut proc = Process::new(7);
         proc.pointer_width = pointer_width;
-        proc.cwd = crate::ofd::OfdPath::copy_from(b"/work/here").unwrap();
         let mut caller =
             Self { proc, guest: GuestMemoryHost::new(PAGE, 0x20_0000), next_string: STRINGS };
         caller.guest.poke(PATH, b"/bin/next\0");
@@ -199,7 +198,7 @@ fn the_name_follows_the_directory_the_path_starts_from() {
     let name = |bytes: &[u8]| Ok(bytes.to_vec());
 
     assert_eq!(caller.name_of(AT_FDCWD, b"/a/../b", 0), name(b"/a/../b"));
-    assert_eq!(caller.name_of(AT_FDCWD, b"./x/../next", 0), name(b"/work/here/next"));
+    assert_eq!(caller.name_of(AT_FDCWD, b"./x/../next", 0), name(b"./x/../next"));
     assert_eq!(caller.name_of(directory, b"./next", 0), name(b"/opt/tools/next"));
     assert_eq!(caller.name_of(-1, b"/bin/next", 0), name(b"/bin/next"));
     assert_eq!(caller.name_of(file, b"next", 0), Err(Errno::ENOTDIR));
@@ -230,9 +229,9 @@ fn a_request_hands_out_its_entries_in_order() {
 fn a_name_longer_than_one_transfer_comes_in_pieces() {
     let mut caller = Caller::new(4);
     let deep = b"/deep".repeat(20_000);
-    caller.proc.cwd = crate::ofd::OfdPath::copy_from(&deep).unwrap();
+    let directory = caller.open(FileType::Directory, &deep);
     let path = caller.string(b"next");
-    let request = caller.read_at(AT_FDCWD, path, 0, 0, 0).unwrap();
+    let request = caller.read_at(directory, path, 0, 0, 0).unwrap();
     let pieces: Vec<&[u8]> = (0..)
         .map_while(|index| request.entry(process_metadata_contract::KIND_EXEC_NAME, index).unwrap())
         .collect();

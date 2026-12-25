@@ -1,0 +1,1 @@
+**A script sees the name it was started by.** A script started by a relative path, such as `./build.sh`, now finds that path in `$0`, as on other Unix systems. It used to find the full path.
