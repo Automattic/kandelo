@@ -22,6 +22,7 @@ import { createClosedLazyAssetFetcher } from '../../src/vfs/closed-lazy-assets';
 import { imageReadFromContainer } from '../../src/vfs/rootfs-lazy-archives';
 import { NodeWorkerAdapter, type WorkerHandle } from '../../src/worker-adapter';
 import { createNodeGpuWorker, nodeKgpuConfig } from '../../src/kgpu-node';
+import { createNodeForkResumeServiceWorker } from '../../src/fork-resume-service-node';
 
 const { scenario, renderer } = workerData as { scenario: string; renderer: 'webgl2' | 'null' };
 /** The image path the scenarios launch; `run` and `run-crash` launch
@@ -129,6 +130,8 @@ async function execute() {
       : workerData.testHooks ? { testHooks: workerData.testHooks } : {}) };
   const kernel = new CentralizedKernelWorker({
     maxWorkers: 16, dataBufferSize: 65536, useSharedMemory: true, kernelMaxPages: 1024, kgpu,
+    // The programs that fork resume on demand, as SDK programs do by default.
+    forkResumeServiceWorker: createNodeForkResumeServiceWorker,
   }, new NodePlatformIO(), {
     onExit: (pid, code) => { session.exit(pid, code); }, onGroupedFork: r => session.fork(r), onGroupedClone: r => session.clone(r),
     onGroupedExec: r => session.exec(r), onThreadExit: (pid, tid) => session.threadExit(pid, tid),
