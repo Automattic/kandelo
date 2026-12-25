@@ -1,8 +1,12 @@
 import type { DirectKernelPreparation } from "./kernel-worker";
 import type { DirectPrepareMessage } from "./worker-protocol";
 
-/** Spares each Worker adapter keeps: a fork child and its exec replacement. */
-export const SPARE_WORKERS = 2;
+/**
+ * Spares each Worker adapter keeps. A command takes one for its fork child
+ * and one for its exec replacement, and with two, launches in a row can find
+ * the pool empty. On Node, eight and sixteen gave no further gain.
+ */
+export const SPARE_WORKERS = 4;
 
 /**
  * Process and thread Workers started before a launch needs them.
@@ -38,24 +42,6 @@ export class SpareWorkerPool<W> {
     private readonly start: (failed: () => void) => W,
     private readonly discard: (worker: W, failed: boolean) => void | Promise<unknown>,
   ) {}
-
-  /**
-   * Keep a Worker whose process ended idle (see NodeWorkerHandle.terminate)
-   * as a spare. It goes first: its realm has evaluated the entry and run
-   * its code, which the engine has since optimized, so the next launch
-   * starts warmest on it.
-   * `watch` reports, through its callback, a Worker that failed while it
-   * waited. The pool keeps at most twice its size, so a burst of exits
-   * leaves a bounded number of idle realms; past that it returns false and
-   * the caller terminates the Worker.
-   */
-  give(worker: W, watch: (failed: () => void) => void): boolean {
-    if (this.disposed || this.spares.length >= this.size * 2) return false;
-    const spare = { worker, failed: false };
-    watch(() => { spare.failed = true; });
-    this.spares.unshift(spare);
-    return true;
-  }
 
   /** Take a started spare, or `undefined` when none is ready. */
   take(): W | undefined {

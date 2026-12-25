@@ -316,7 +316,7 @@ interface KernelInstance {
   bind(unsupportedImports: Map<string, number>, clock: DirectKernelAttachment["clock"]): void;
 }
 
-/** The last preparation this realm received, kept to prepare again after a process. */
+/** What this Worker's prepared instance was made from. */
 let preparation: DirectKernelPreparation | null = null;
 /** An instance prepared ahead of this realm's next attach. */
 let prepared: KernelInstance | null = null;
@@ -354,15 +354,14 @@ export function releaseDirectKernel(): void {
 /**
  * Instantiate the kernel module now, so this Worker's next attach does not.
  * A spare Worker receives its preparation from the kernel Worker while it
- * waits for a process (see SpareWorkerPool); a Node realm that serves
- * another process calls this again, without an argument, while it idles.
+ * waits for a process (see SpareWorkerPool).
  * Instantiation costs about 0.3 ms on Node, plus the garbage collection it
  * often triggers, and none of it then falls on a process's first syscall.
  * A failure leaves attach to instantiate, and report, as before.
  */
-export function prepareDirectKernel(next?: DirectKernelPreparation): void {
-  if (next !== undefined) preparation = next;
-  if (preparation === null || prepared !== null) return;
+export function prepareDirectKernel(next: DirectKernelPreparation): void {
+  preparation = next;
+  if (prepared !== null) return;
   try {
     prepared = instantiateKernel(preparation);
     bridge32();
@@ -554,9 +553,8 @@ function instantiateAndAttach(
   // code: each function is compiled on its first call, mostly once per host
   // process or page rather than per Worker. docs/in-thread-kernel.md, "First
   // use", has the cost and why nothing compiles the path ahead of time.
-  // A Node realm that serves another process prepares for it from this.
-  preparation = { kernelId, module, memory, imports, growGate };
-  const bound = takePrepared(kernelId) ?? instantiateKernel(preparation);
+  const bound = takePrepared(kernelId)
+    ?? instantiateKernel({ kernelId, module, memory, imports, growGate });
   bindGuestBridge(bound.slots, memory, growGate, pid, processMemory);
   bound.bind(unsupportedImports, attachment.clock);
   const kernel = bound.instance.exports as Record<string, unknown>;

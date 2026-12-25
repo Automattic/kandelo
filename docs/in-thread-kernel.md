@@ -654,8 +654,7 @@ A spare Worker (`SpareWorkerPool`, [architecture](architecture.md)) prepares
 its instance before a launch takes it: the Worker supervisor's adapter sends
 it the kernel module, memory and import list (`DirectKernelPreparation`,
 which the kernel Worker gives the supervisor before its first launch) as
-soon as it starts, and it instantiates while it waits. A Node realm that serves another
-process prepares again while it is idle. An instance prepared on another
+soon as it starts, and it instantiates while it waits. An instance prepared on another
 kernel memory is never used: each kernel memory has its own `kernelId`.
 Attaching from a prepared instance takes about 0.01 ms on Node, against
 0.4-0.6 ms to instantiate.

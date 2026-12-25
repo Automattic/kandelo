@@ -67,10 +67,6 @@ describe("Worker supervisor terminateAfterFence", () => {
     await settle();
     expect(terminated()).toBe(false);
     expect(worker.terminated).toBe(0);
-    // A reusable fence keeps the realm for another process: not terminal.
-    worker.emit("message", { type: "memory_quiescent", pid: 3, reusable: true });
-    await settle();
-    expect(worker.terminated).toBe(0);
     worker.emit("message", { type: "memory_quiescent", pid: 3 });
     await settle();
     expect(terminated()).toBe(true);

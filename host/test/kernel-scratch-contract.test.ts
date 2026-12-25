@@ -1793,11 +1793,6 @@ const auditAllowances: AuditAllowance[] = [
     why: "On JavaScriptCore only (the JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN workaround), the drain clones the buffer of each Memory the Worker already holds, the kernel Memory among them, and drops the clone at once: the engine charges each new wrapper of a shared buffer with its whole length, which prompts the full collection that collects the retained instances. The clone wraps the same bytes and stays in the Worker; nothing reads, writes, keeps or posts it.",
   },
   {
-    key: "host/src/wasm-instance-retention.ts::drainRetainedInstances::kernel-memory-escape::structuredClone(memory.buffer)",
-    disposition: "kernel-control",
-    why: "On JavaScriptCore only (the JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN workaround), the drain clones the buffer of each Memory the Worker already holds, the kernel Memory among them, and drops the clone at once: the engine charges each new wrapper of a shared buffer with its whole length, which prompts the full collection that collects the retained instances. The clone wraps the same bytes and stays in the Worker; nothing reads, writes, keeps or posts it.",
-  },
-  {
     key: "host/src/node-kernel-worker-entry.ts::handleInit::kernel-memory-return::kernelWorker?.directPreparation()",
     disposition: "kernel-control",
     why: "The Node adapter's spare-preparation provider: with direct syscalls enabled, it returns the shared kernel Memory and kernel Module, for a spare Worker to instantiate its own kernel instance before a launch takes it. The adapter only transports it by structured clone; in the Worker only prepareDirectKernel reads it, and the guest program receives the syscall trampoline, never the Memory (worker-entry.ts, worker-entry-browser.ts).",
@@ -1816,11 +1811,6 @@ const auditAllowances: AuditAllowance[] = [
     key: "host/src/direct/direct-kernel-instance.ts::prepareDirectKernel::kernel-memory-store::preparation = next",
     disposition: "kernel-control",
     why: "The Worker keeps the kernel Worker's preparation (kernel Memory, Module and import list) only to instantiate its own kernel instance, now and again after a process when the realm is reused. Nothing else reads it.",
-  },
-  {
-    key: "host/src/direct/direct-kernel-instance.ts::instantiateAndAttach::kernel-memory-store::preparation = { kernelId, module, memory, imports, growGate }",
-    disposition: "kernel-control",
-    why: "A Worker that attached keeps its attachment's kernel Memory, Module and import list as its preparation, only to instantiate its own kernel instance again if the realm serves another process. Nothing else reads it.",
   },
   {
     key: "host/src/direct/direct-kernel-instance.ts::instantiateKernel::wasm-instance-authority::new WebAssembly.Instance(procSlots())",

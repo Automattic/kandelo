@@ -57,28 +57,18 @@ export interface ProcessWorkerTerminalPort {
  * failure. Keeping the finally path shared prevents one host from closing its
  * realm without acknowledging that it can no longer access process Memory.
  *
- * `drain`, when given, runs after the fence of a realm that will not be
- * reused, which then posts `kandelo_instances_drained` (see the
- * JavaScriptCore note in the body).
- *
- * `reusable`, when given, says after a returned activation whether the realm
- * can run another process. The fence then says so, the port stays open for
- * the next init message, and this resolves true; the caller waits for that
- * message. A rejected activation never reuses its realm.
+ * `drain`, when given, runs after the fence, and the realm then posts
+ * `kandelo_instances_drained` (see the JavaScriptCore note in the body).
  */
 export async function runWithProcessWorkerQuiescence(
   port: ProcessWorkerTerminalPort,
   identity: ProcessWorkerIdentity,
   run: () => Promise<void>,
   reportError: (error: unknown) => void,
-  reusable?: () => boolean,
   drain?: () => Promise<void>,
-): Promise<boolean> {
-  let returned = false;
-  let reuse = false;
+): Promise<void> {
   try {
     await run();
-    returned = true;
   } catch (error) {
     try {
       reportError(error);
@@ -87,20 +77,12 @@ export async function runWithProcessWorkerQuiescence(
     }
   } finally {
     try {
-      reuse = returned && (reusable?.() ?? false);
-    } catch {
-      reuse = false;
-    }
-    let posted = false;
-    try {
       port.postMessage({
         type: "memory_quiescent",
         pid: identity.pid,
         ...(identity.tid === undefined ? {} : { tid: identity.tid }),
         ...(identity.memoryGroup === undefined ? {} : { memoryGroup: identity.memoryGroup }),
-        ...(reuse ? { reusable: true } : {}),
       });
-      posted = true;
       // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN] On
       // JavaScriptCore this Worker must not end while one of its instances
       // is still registered on a shared memory another thread grows. The
@@ -109,7 +91,7 @@ export async function runWithProcessWorkerQuiescence(
       // now, and a drain that takes longer than usual (an instance still
       // reachable) never holds up the exit. The drain's message then tells
       // the supervisor the Worker can be ended (wasm-instance-retention.ts).
-      if (!reuse && drain !== undefined) {
+      if (drain !== undefined) {
         try {
           await drain();
         } catch (error) {
@@ -119,12 +101,9 @@ export async function runWithProcessWorkerQuiescence(
       }
     } finally {
       // The message listener/port is otherwise a permanent event-loop root.
-      // A reusable realm keeps it open to receive its next init message.
-      reuse &&= posted;
-      if (!reuse) port.close();
+      port.close();
     }
   }
-  return reuse;
 }
 
 export function createWorkerQuiescence(): WorkerQuiescence {

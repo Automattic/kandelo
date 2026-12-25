@@ -11,11 +11,14 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
-import type { Worker } from "node:worker_threads";
+import { EventEmitter } from "node:events";
+import { Worker as NodeWorker, type Worker } from "node:worker_threads";
 import { describe, expect, it, vi } from "vitest";
 import { NodeWorkerAdapter, NodeWorkerHandle, type WorkerHandle } from "../src/worker-adapter";
-import { EventEmitter } from "node:events";
 import { hostBuildFingerprintBanner } from "../src/compiled-worker-entry";
+import {
+  createNodeWorkerCodeCache, NODE_WORKER_CODE_BOOTSTRAP, nodeWorkerCodeCopies, type NodeWorkerCode,
+} from "../src/node-worker-code-cache";
 
 function waitForMessage(handle: WorkerHandle): Promise<unknown> {
   return new Promise((resolve, reject) => {
@@ -297,66 +300,84 @@ describe("NodeWorkerAdapter", () => {
   });
 });
 
-/** The Worker surface NodeWorkerHandle uses, without a realm. */
-class FakeWorker extends EventEmitter {
-  refed = true;
-  terminated = 0;
-  posted: unknown[] = [];
-  unref(): void { this.refed = false; }
-  ref(): void { this.refed = true; }
-  postMessage(message: unknown): void { this.posted.push(message); }
-  async terminate(): Promise<number> {
-    this.terminated++;
-    this.emit("exit", 1);
-    return 1;
-  }
-}
+describe("Node Worker code cache", () => {
+  it("is filled by an ordinary program and then by a fork child", async () => {
+    const adapter = new NodeWorkerAdapter();
+    const handles: WorkerHandle[] = [];
+    // An init without a program fails in worker-main, which ends the
+    // activation as any other program's end does.
+    const launch = async (isForkChild: boolean) => {
+      const handle = adapter.createWorker({ type: "centralized_init", pid: 7, isForkChild });
+      handles.push(handle);
+      await expect(waitForMessage(handle)).resolves.toEqual({ type: "memory_quiescent", pid: 7 });
+    };
+    try {
+      await launch(false);
+      const { cache } = (adapter as unknown as { _programCode: NodeWorkerCode })._programCode;
+      expect(nodeWorkerCodeCopies(cache)).toBe(1);
+      for (let i = 0; i < 6; i++) await launch(false);
+      expect(nodeWorkerCodeCopies(cache), "the same kind adds nothing").toBe(1);
+      await launch(true);
+      expect(nodeWorkerCodeCopies(cache)).toBe(2);
+    } finally {
+      await adapter.dispose();
+      await Promise.all(handles.map((handle) => handle.terminate().catch(() => undefined)));
+    }
+  }, 60_000);
+
+  it("runs the entry with, without and despite a damaged cache", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "kandelo-worker-code-test-"));
+    const entry = join(dir, "entry.cjs");
+    writeFileSync(entry, [
+      'const { parentPort, workerData } = require("node:worker_threads");',
+      'const store = globalThis[Symbol.for("kandelo.node-worker.store-code")];',
+      "store?.(workerData.kind);",
+      "parentPort.postMessage({ file: __filename, mayStore: store !== undefined });",
+    ].join("\n"));
+    const run = (code: NodeWorkerCode, kind: number) => new Promise<unknown>((resolve, reject) => {
+      const worker = new NodeWorker(NODE_WORKER_CODE_BOOTSTRAP, { eval: true, workerData: { code, kind } });
+      worker.once("error", reject);
+      worker.once("message", (message) => { void worker.terminate().then(() => resolve(message)); });
+    });
+    const capacity = 64 * 1024;
+    try {
+      const code = { entry, cache: createNodeWorkerCodeCache(capacity) };
+      await expect(run(code, 1)).resolves.toEqual({ file: entry, mayStore: true });
+      expect(nodeWorkerCodeCopies(code.cache)).toBe(1);
+      await run(code, 1);
+      expect(nodeWorkerCodeCopies(code.cache)).toBe(1);
+      await run(code, 2);
+      expect(nodeWorkerCodeCopies(code.cache)).toBe(2);
+      await expect(run(code, 1)).resolves.toEqual({ file: entry, mayStore: false });
+      // V8 refuses a damaged copy and compiles the entry again.
+      const headerBytes = code.cache.byteLength - 2 * capacity;
+      new Uint8Array(code.cache, headerBytes).fill(0xff);
+      await expect(run(code, 1)).resolves.toEqual({ file: entry, mayStore: false });
+      // A copy that does not fit is never offered to a Worker.
+      const small = { entry, cache: createNodeWorkerCodeCache(16) };
+      await run(small, 1);
+      expect(nodeWorkerCodeCopies(small.cache)).toBe(0);
+      await expect(run(small, 1)).resolves.toEqual({ file: entry, mayStore: true });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+});
 
 describe("NodeWorkerHandle", () => {
-  it("returns a Worker whose process ended idle and reports its exit", async () => {
+  it("ends the Worker of a program that ended by itself", async () => {
+    // A Worker runs one program: it is stopped, never kept for another.
+    class FakeWorker extends EventEmitter {
+      terminated = 0;
+      async terminate(): Promise<number> { this.terminated++; this.emit("exit", 1); return 1; }
+    }
     const worker = new FakeWorker();
-    const recycled: unknown[] = [];
-    const handle = new NodeWorkerHandle(worker as unknown as Worker, (idle) => {
-      recycled.push(idle);
-      return true;
-    });
-    const messages: unknown[] = [];
+    const handle = new NodeWorkerHandle(worker as unknown as Worker);
     const exits: number[] = [];
-    handle.on("message", (message) => messages.push(message));
     handle.on("exit", (code) => exits.push(code));
-
-    const fence = { type: "memory_quiescent", pid: 7, reusable: true };
-    worker.emit("message", fence);
-    expect(messages).toEqual([fence]);
-    expect(worker.refed).toBe(false);
-
-    await expect(handle.terminate()).resolves.toBe(1);
-    expect(recycled).toEqual([worker]);
-    expect(worker.terminated).toBe(0);
-    expect(exits).toEqual([1]);
-    // The old owner no longer hears from or writes to the recycled Worker.
-    expect(worker.listenerCount("message")).toBe(0);
-    expect(worker.listenerCount("exit")).toBe(0);
-    handle.postMessage({ type: "late" });
-    expect(worker.posted).toEqual([]);
-    await expect(handle.terminate()).resolves.toBe(1);
-    expect(exits).toEqual([1]);
-  });
-
-  it("terminates a Worker that was not idle or that the pool refused", async () => {
-    const busy = new FakeWorker();
-    const busyHandle = new NodeWorkerHandle(busy as unknown as Worker, () => true);
-    busy.emit("message", { type: "memory_quiescent", pid: 7 });
-    await busyHandle.terminate();
-    expect(busy.terminated).toBe(1);
-
-    const refused = new FakeWorker();
-    const exits: number[] = [];
-    const refusedHandle = new NodeWorkerHandle(refused as unknown as Worker, () => false);
-    refusedHandle.on("exit", (code) => exits.push(code));
-    refused.emit("message", { type: "memory_quiescent", pid: 8, reusable: true });
-    await refusedHandle.terminate();
-    expect(refused.terminated).toBe(1);
+    worker.emit("message", { type: "memory_quiescent", pid: 7 });
+    await handle.terminate();
+    expect(worker.terminated).toBe(1);
     expect(exits).toEqual([1]);
   });
 });

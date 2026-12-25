@@ -188,8 +188,8 @@ export class ForkResumeServiceClient {
   #open(): Channel {
     if (this.#channel !== undefined) return this.#channel;
     const { port1, port2 } = new MessageChannel();
-    // Node: a port must not keep the Worker's realm from going idle and
-    // being reused (worker-entry.ts `realmIsIdle`); this end never listens.
+    // Node: this end never listens, so it must not keep the Worker running
+    // after its program has ended.
     (port1 as { unref?: () => void }).unref?.();
     const response = new SharedArrayBuffer(this.#responseBytes);
     const failures = Atomics.load(this.#status, STATUS_FAILURES);
