@@ -1,6 +1,6 @@
 id = "JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN"
 kind = "bug"
-status = "confirmed"
+status = "reported"
 runtimes = ["webkit", "bun"]
 summary = "Growing a shared WebAssembly.Memory while another thread destroys an instance that imports it crashes the web content process (SIGSEGV in updateMatchingCachedMemoriesConcurrently): reproduces on WebKit build 2359"
 reports = "human-only"
@@ -59,3 +59,10 @@ reproduced = false
 date = 2026-12-24
 source = "manual"
 released = true
+
+# Reported by another project, not by Kandelo. Fixed by 327337@main.
+[[upstream]]
+project = "WebKit"
+url = "https://bugs.webkit.org/show_bug.cgi?id=330591"
+filed = 2026-11-07
+filed_by = "another project (paludarium)"

@@ -3,7 +3,8 @@
 Status: confirmed on Playwright WebKit builds webkit-2359 (reported as
 26.6) and webkit-2388 on macOS. `repro.html` does not crash Safari 27.3.1.
 Its script crashes Bun 1.4.4, where Kandelo has no workaround, and not Bun
-1.5.0, which has WebKit's fix. Not filed.
+1.5.0, which has WebKit's fix. Another project reported the same crash as
+https://bugs.webkit.org/show_bug.cgi?id=330591, and it is fixed.
 
 ## Defect
 
@@ -62,6 +63,10 @@ instance keeps an old memory size. Safari 27.3.1 still has that one; it is
 recorded as
 [`JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE`](../JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE/entry.md).
 
+The reporter of bug 330591 runs an x86-64 emulator that hit this crash. It
+works around it in WebKit as Kandelo does for memory groups: it grows the
+memory to its maximum before any guest runs.
+
 ## Why Kandelo is affected
 
 Each guest pthread runs in its own nested Worker that binds one instance
@@ -107,7 +112,15 @@ charges and zeroes individual payload allocations and never raises the
 admitted maximum. This avoids shared `memory.grow` during participant teardown
 without retaining every retired process Worker until the group ends. An
 8192-page group has a 512 MiB backing buffer immediately; this is not proof of
-resident usage or a memory saving.
+resident usage or a memory saving. On other engines a group's backing starts
+at one granule and grows.
+
+Two costs meet here, and only one is this defect. WebKit reserves address space
+for a shared memory's declared maximum in any case. Its developers call that
+expected (https://bugs.webkit.org/show_bug.cgi?id=260017, closed as WONTFIX,
+about growable `SharedArrayBuffer`s), so it stays when this workaround goes.
+Creating the group's memory at its full size, instead of letting it grow, is
+the workaround.
 
 On WebKit, Sway and LÖVE computers booted from a partial shell image created
 their group's backing at its 8192-page maximum and made no group-memory grow
@@ -339,7 +352,8 @@ WebKit with the signature seen under Kandelo, and Chromium and Firefox run
 
 ## Draft upstream report
 
-Not filed.
+Not needed: bug 330591 reports the same crash and is fixed. The draft is kept
+as a record.
 
 Title: Crash in `JSWebAssemblyInstance::updateMatchingCachedMemoriesConcurrently`
 when growing a shared WebAssembly.Memory while another worker destroys an
@@ -361,5 +375,17 @@ A released Safari (and the WebKit builds Kandelo supports) that runs
 `repro.html` and `repro-faithful.html` without crashing. Then remove
 `host/src/wasm-instance-retention.ts` and its call sites, the
 `drainBeforeEnding` branches in `host/src/worker-entry-browser.ts` and
-`terminateAfterFence` in `host/src/worker-supervisor.ts`, and retire this
-entry.
+`terminateAfterFence` in `host/src/worker-supervisor.ts`.
+
+Also let memory groups grow on WebKit as they do elsewhere: drop
+`MEMORY_GROUP_PLATFORM_PROVISION_AT_CONSTRUCTION` from
+`host/src/browser-kernel-worker-entry.ts` and
+`host/test/support/fixture-memory-group.ts`, then the flag itself from
+`crates/runtime-core/src/memory_group.rs` and `tools/xtask/src/dump_abi.rs`.
+This also needs
+[`JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE`](../JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE/entry.md)
+fixed in every supported Safari, or its size check applied to the helpers that
+are instantiated on a group's backing. That entry leaves them out because the
+backing never grows on WebKit today, and Safari 27.3.1 still has that defect.
+
+Then retire this entry.
