@@ -12,7 +12,7 @@ libcxx="${WASM_POSIX_DEP_LIBCXX_DIR:?missing declared libcxx dependency}"
 source "$repo/sdk/activate.sh"
 # rustc's internal APIs and the standard-library metadata require the exact
 # compiler revision used to build this source tree, not merely its version.
-commit=ca9a134e0985765ded9cfdde4030a5df4db7e2bd
+commit=09a4ad6b65feb4e363c5625faf96a1e53db026b5
 test "$(rustc -vV | sed -n 's/^commit-hash: //p')" = "$commit" || {
   echo "rustc guest bootstrap requires the repository's pinned compiler ($commit)" >&2
   exit 1
@@ -45,10 +45,10 @@ WASM_POSIX_SYSROOT="$(kandelo_package_prepare_private_sysroot rustc "$repo/sysro
   # which would optimize them for little else, and they are large downloads.
   export CARGO_ENCODED_RUSTFLAGS=$'--cfg=kandelo_spawn_only\x1f-Clink-arg=-Os'
   kandelo_package_rust_build_env "$repo" "$src" "$work" "$here/patches"
-  export CFG_VERSION='1.97.0-nightly (ca9a134e0 2026-04-26)'
-  export CFG_RELEASE=1.97.0-nightly CFG_RELEASE_CHANNEL=nightly
+  export CFG_VERSION='1.102.0-nightly (09a4ad6b6 2026-12-16)'
+  export CFG_RELEASE=1.102.0-nightly CFG_RELEASE_CHANNEL=nightly
   export DOC_RUST_LANG_ORG_CHANNEL=nightly
-  export CFG_VER_HASH="$commit" CFG_VER_DATE=2026-04-26
+  export CFG_VER_HASH="$commit" CFG_VER_DATE=2026-12-16
   export CFG_COMPILER_HOST_TRIPLE=wasm32-unknown-kandelo-std
   export CFG_DEFAULT_CODEGEN_BACKEND=llvm CFG_LIBDIR_RELATIVE=lib RUSTC_INSTALL_BINDIR=bin
   export RUSTC_BOOTSTRAP=1
@@ -68,7 +68,7 @@ WASM_POSIX_SYSROOT="$(kandelo_package_prepare_private_sysroot rustc "$repo/sysro
   cargo build --locked --release -j 3 \
     -p rustc-main -p rustdoc-tool -p rustfmt-nightly -p clippy \
     --features rustc-main/llvm \
-    --bin rustc-main --bin rustdoc_tool_binary --bin rustfmt \
+    --bin rustc-main --bin rustdoc-tool-binary --bin rustfmt \
     --bin cargo-fmt --bin cargo-clippy --bin clippy-driver \
     --target wasm32-unknown-kandelo-std --target-dir "$work/target"
 )
@@ -80,7 +80,7 @@ for tool in rustc rustdoc rustfmt cargo-fmt cargo-clippy clippy-driver; do
   binary="$tool"
   case "$tool" in
     rustc) binary=rustc-main ;;
-    rustdoc) binary=rustdoc_tool_binary ;;
+    rustdoc) binary=rustdoc-tool-binary ;;
   esac
   output="$work/target/wasm32-unknown-kandelo-std/release/$binary.wasm"
   # The tools are built without fork (see above), so they install unchanged

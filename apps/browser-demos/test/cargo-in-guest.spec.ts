@@ -161,7 +161,7 @@ test("guest Cargo builds and runs a workspace with a build script on a persisten
       abiModuleUrl: new URL(`/@fs/${abiModulePath}`, baseURL).href, kernelUrl, imageUrl, lazyUrlMap,
       env: rustCompilerEnv, testArgs: cargoTestArgs, failingArgs: cargoFailingTestArgs,
       wrongPanicArgs: cargoWrongPanicArgs, diagnostics: process.env.KANDELO_CARGO_DIAGNOSTICS === "1" });
-    expect(results[0]!.stdout).toContain("cargo 1.97.0-nightly");
+    expect(results[0]!.stdout).toContain("cargo 1.102.0-nightly");
     expect(results[1]!.stdout).toContain('"name":"message"');
     expect(results[3]!.stdout).toContain(cargoProjectOutput);
     expect(results[4]!.stderr).not.toContain("Compiling");
