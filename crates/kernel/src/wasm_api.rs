@@ -2571,21 +2571,20 @@ fn read_physical_persistent_image(offset: u64, destination: &mut [u8]) -> Result
     WasmHostIO.image_read(destination, offset)
 }
 
-/// Make a new computer's disk of the loaded image, which is a KIFS v3 volume.
-/// The volume slot gets the copy and the compaction slot its journal. Both
-/// must be empty. The host mounts the pair once its controls name it.
+/// Make a new computer's disk of the loaded image. The volume slot gets it and
+/// the compaction slot its journal. Both are empty, but the volume may already
+/// hold the bytes of a KIFS v3 image: then nothing is copied. The host mounts
+/// the pair once its controls name it.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_rootfs_install_image(
     id0: u32, id1: u32, id2: u32, id3: u32,
     id4: u32, id5: u32, id6: u32, id7: u32,
 ) -> i32 {
     let identity = volume_identity([id0, id1, id2, id3, id4, id5, id6, id7]);
-    let result = crate::rootfs::copy_image(HostOverlayStorage, |request, bytes| match request {
+    let (volume, journal) = (HostOverlayStorage, HostOverlayCompactionStorage);
+    let result = crate::rootfs::install_image(volume, journal, identity, |request, bytes| match request {
         crate::rootfs::ByteReq::Image { offset } => WasmHostIO.image_read(bytes, offset),
         _ => Err(Errno::ENOTSUP),
-    })
-    .and_then(|()| {
-        crate::rootfs::install_image(HostOverlayStorage, HostOverlayCompactionStorage, identity)
     });
     match result { Ok(()) => 0, Err(error) => -(error as i32) }
 }
@@ -3379,6 +3378,26 @@ pub extern "C" fn kernel_rootfs_unlink_file(path_ptr: *const u8, path_len: u32) 
         crate::rootfs::unlink(path)
     };
     match removed {
+        Ok(()) => 0,
+        Err(error) => -(error as i32),
+    }
+}
+
+/// Give the rootfs directory named by `path_ptr..path_len` an owner and a mode,
+/// making it and the directories above it if they are missing. Returns 0 or a
+/// negative errno (`ENOTDIR` for an entry of another kind, `EROFS` for the
+/// kernel's scratch paths, whose layout the image declares). Host-facing so a
+/// host can finish a new computer's disk before anything runs on it. See
+/// `rootfs::prepare_directory`.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_rootfs_prepare_directory(
+    path_ptr: *const u8, path_len: u32, mode: u32, uid: u32, gid: u32,
+) -> i32 {
+    let path = unsafe { core::slice::from_raw_parts(path_ptr, path_len as usize) };
+    if crate::tmpfs::claims_path(path) {
+        return -(Errno::EROFS as i32);
+    }
+    match crate::rootfs::prepare_directory(path, mode, uid, gid) {
         Ok(()) => 0,
         Err(error) => -(error as i32),
     }

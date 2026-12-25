@@ -1,6 +1,6 @@
 import { createRetirementReceipt, stageRetirementReceipt, finishKifsRetirement } from "./kifs-generation-retirement";
 import { KIFS_GENERATION_SEAL_BYTES } from "./overlay-activation-codec";
-import { bytesToHex } from "@noble/hashes/utils.js";
+import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
 import type { CentralizedKernelWorker } from "../kernel-worker";
 import { ERRNO } from "../generated/abi";
 import { digestOverlayStoragePrefix, parseSealedGenerationSlot, verifyOverlayGenerationSeal, verifyOverlayGenerationSealSync, writeOverlayGenerationSealSync, type OverlaySealSource } from "./overlay-generation-seal";
@@ -1090,6 +1090,14 @@ export async function bootOverlayPersistence(
 export type SavedKifsProfile = "development" | "custom" | "legacy";
 export type PersistenceBootReport = (message: string, source?: "Filesystem upgrade") => void;
 
+/** A computer whose disk needs no image file beside it. */
+export interface SavedDiskSource {
+  /** The SHA-256 of the image that the disk is made from. */
+  imageSha256: string;
+  /** The first volume file holds that image's bytes. Make the disk of them. */
+  install: boolean;
+}
+
 export function validateSavedKifsProfile(profile: unknown, resizable: boolean): void {
   if (profile === undefined) return;
   if (profile !== "development" && profile !== "custom" && profile !== "legacy") throw new Error("Unknown KIFS upgrade profile");
@@ -1172,11 +1180,13 @@ async function mountSavedGeneration(
 export async function bootResizableComputer(
   kernel: SavedKifsBootKernel, files: OverlayGenerationFiles, requireExisting: boolean | undefined,
   profile: SavedKifsProfile | undefined, expectedBase: string | undefined, report: PersistenceBootReport,
-  afterLegacyMount: () => void, journalEnabled = false,
+  afterLegacyMount: () => void, journalEnabled = false, disk?: SavedDiskSource,
 ) {
   const controls = await openActivationControls(files);
   try {
     const current = controls.current;
+    // A disk that is to be made has nothing but the image in its first volume.
+    if (disk?.install && (current !== null || requireExisting === true)) throw new NoValidOverlayGenerationError();
     if (current !== null) {
       const active = await mountSavedGeneration(kernel, files, current, expectedBase, controls, report);
       if (active !== null) return active;
@@ -1185,6 +1195,7 @@ export async function bootResizableComputer(
       // Even a lone staging file without either control is ambiguous.
       for (const slot of ["g0", "g1"] as const) {
         for (const kind of ["volume-seal", "volume", "volume-redo", "retirement"] as const) {
+          if (disk?.install && slot === "g0" && kind === "volume") continue;
           const orphan = await files.open(slot, kind, false);
           if (orphan !== null) { orphan.close(); throw new NoValidOverlayGenerationError(); }
         }
@@ -1192,8 +1203,15 @@ export async function bootResizableComputer(
     }
   } finally { controls.close(); }
 
+  if (disk?.install === false) throw new NoValidOverlayGenerationError();
   kernel.loadConfiguredRootfs();
-  if (kernel.getRootfsFormatVersion() === 3) return installSavedGeneration(kernel, files, requireExisting, report);
+  // The kernel makes a new computer's disk of an image in either format. A
+  // computer that already keeps its changes in an older journal is upgraded
+  // below instead.
+  if (kernel.getRootfsFormatVersion() === 3 || (profile === "development" && journalEnabled
+    && requireExisting !== true && !await hasEarlierJournal(files))) {
+    return installSavedGeneration(kernel, files, requireExisting, report, disk);
+  }
   afterLegacyMount();
   const legacy = await bootOverlayPersistence(kernel, files, true, requireExisting, report);
   if (profile === undefined || profile === "legacy") return legacy;
@@ -1216,9 +1234,19 @@ export async function bootResizableComputer(
   return next;
 }
 
+/** The older journals describe changes to an image in the older format. */
+async function hasEarlierJournal(files: OverlayGenerationFiles): Promise<boolean> {
+  const journal = await files.open("legacy", "journal", false);
+  journal?.close();
+  let earlier = journal !== null;
+  for await (const _slot of await files.listSlots()) earlier = true;
+  return earlier;
+}
+
 /**
- * Start a computer from a KIFS v3 image. The image is a disk already, so the
- * first generation is a checked copy of it with an identity of its own.
+ * Make a new computer's disk of its image. A KIFS v3 image is a disk already,
+ * so the first generation is a checked copy of it with an identity of its own,
+ * or the downloaded file itself. The kernel converts an older image.
  *
  * The controls first record the image as the predecessor, as an upgrade does.
  * A start that is interrupted after that finds the record and no files that
@@ -1226,28 +1254,25 @@ export async function bootResizableComputer(
  */
 async function installSavedGeneration(
   kernel: SavedKifsBootKernel, files: OverlayGenerationFiles, requireExisting: boolean | undefined,
-  report: PersistenceBootReport,
+  report: PersistenceBootReport, disk: SavedDiskSource | undefined,
 ): Promise<SavedKifsGeneration> {
-  const journal = await files.open("legacy", "journal", false);
-  journal?.close();
-  // The older journals describe changes to an image in the older format.
-  let earlier = requireExisting === true || journal !== null;
-  for await (const _slot of await files.listSlots()) earlier = true;
-  if (earlier) throw new NoValidOverlayGenerationError();
+  if (requireExisting === true || await hasEarlierJournal(files)) throw new NoValidOverlayGenerationError();
   const controls = await openActivationControls(files);
   const reportCleanup = (error: unknown) => report(`Filesystem installation cleanup failed (${error}).`);
   try {
     const source = nativeGenerationPolicy(() => controls.next({
-      slot: "legacy", generation: 0, baseDigest: kernel.rootfsImageDigest(), sealDigest: new Uint8Array(32),
+      slot: "legacy", generation: 0, sealDigest: new Uint8Array(32),
+      baseDigest: disk === undefined ? kernel.rootfsImageDigest() : hexToBytes(disk.imageSha256),
     }));
     await controls.prepare();
     controls.publish(source);
     return await publishKifsGeneration(files, controls, source, {
+      volumeHoldsImage: disk?.install,
       stage: (target, identity) => {
         try { kernel.installRootfsImage(target.volume, target.redo!, identity); }
         catch (error) {
           // An image can be too large for the space there is. Nothing names
-          // this copy yet, so give its space back.
+          // this disk yet, so give its space back.
           for (const file of [target.volume, target.redo!]) { file.truncate(0); file.flush(); }
           throw error;
         }
@@ -1282,6 +1307,8 @@ async function retireVerifiedSource(active: SavedKifsGeneration, report: Persist
 }
 
 interface KifsGenerationHandoff {
+  /** Keep what the volume file holds, for `stage` to use. */
+  volumeHoldsImage?: boolean;
   stage(target: SavedKifsGeneration, identity: string): void;
   cancel?(): void;
   activate(next: SavedKifsGeneration, identity: string): void;
@@ -1335,7 +1362,7 @@ async function publishKifsGeneration(
     try {
       marker.truncate(0);
       marker.flush();
-      target.truncate(0);
+      if (!handoff.volumeHoldsImage) target.truncate(0);
       target.flush();
       const writeSeal = () => {
         marker.writeAllAt(0, seal);

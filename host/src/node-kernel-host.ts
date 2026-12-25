@@ -1566,6 +1566,18 @@ export class NodeKernelHost {
   }
 
   /**
+   * Give a directory in the worker-owned VFS an owner and a mode, making it and
+   * the directories above it if they are missing. Those above belong to root.
+   */
+  async prepareVfsDirectory(path: string, mode: number, uid = 0, gid = 0): Promise<void> {
+    if (!this.initialized) throw new Error("VFS directory requires an initialized kernel");
+    const requestId = this._nextRequestId++;
+    await this.request(requestId, {
+      type: "prepare_vfs_directory", requestId, path, mode: mode & FILE_MODES.S_MODE_BITS, uid, gid,
+    });
+  }
+
+  /**
    * Offer `text` as the host clipboard to the guest's clipboard agent
    * (`/dev/kandelo/clipboard`, read by kclipd on the Omarchy desktop).
    * Resolves once the agent has installed it as the desktop's selection, or

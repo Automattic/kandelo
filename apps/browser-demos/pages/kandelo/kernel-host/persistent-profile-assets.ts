@@ -4,16 +4,18 @@ import type { DemoAssetConfig } from "../../../../../web-libs/kandelo-session/sr
 export const MAX_PROFILE_ASSET_BYTES = 32 * 1024 * 1024;
 
 export async function ensurePersistentProfileAssets(
-  kernel: Pick<BrowserKernel, "statVfsPath" | "writeFileToVfs" | "unlinkFileFromVfs">,
+  kernel: Pick<BrowserKernel, "statVfsPath" | "prepareVfsDirectory" | "writeFileToVfs" | "unlinkFileFromVfs">,
   assets: DemoAssetConfig[],
   tick: (message: string) => void,
   assertCurrent: () => void,
   fetchUrl: (asset: DemoAssetConfig) => string = asset => asset.url,
+  /** A used disk keeps a file that is there. A new one takes the asset. */
+  existing: "keep" | "replace" = "keep",
 ): Promise<void> {
   let remaining = MAX_PROFILE_ASSET_BYTES;
   for (const asset of assets) {
     assertCurrent();
-    if (await kernel.statVfsPath(asset.path) !== null) continue;
+    if (existing === "keep" && await kernel.statVfsPath(asset.path) !== null) continue;
     assertCurrent();
     tick(`installing activity asset ${asset.path}...`);
     const response = await fetch(fetchUrl(asset));
@@ -48,6 +50,8 @@ export async function ensurePersistentProfileAssets(
       if (digest !== asset.sha256) throw new Error(`${asset.path} sha256 mismatch: expected ${asset.sha256}, got ${digest}`);
     }
     assertCurrent();
+    const parent = asset.path.slice(0, asset.path.lastIndexOf("/")) || "/";
+    if (await kernel.statVfsPath(parent) === null) await kernel.prepareVfsDirectory(parent, 0o755);
     try { await kernel.writeFileToVfs(asset.path, bytes, asset.mode ?? 0o644); }
     catch (error) {
       try { await kernel.unlinkFileFromVfs(asset.path); }

@@ -173,16 +173,19 @@ printf 'LOGIN %s %s %s\n' "$(id -u)" "$(id -g)" "$HOME"`);
     const filesystem = KandeloImageFs.create();
     try {
       filesystem.loadImage(Uint8Array.from(Buffer.from(image, "base64")));
+      // Smaller than a new computer's disk, so that an upgrade shows.
+      filesystem.setImageCapacity(512 * 1024 * 1024);
       return Buffer.from(filesystem.exportContainer()).toString("base64");
     } finally { filesystem.reset(); }
   });
   const storageUrl = "/@fs/" + resolve(import.meta.dirname, "../../../host/src/browser-computer-storage.ts");
-  const { identity, legacyId, legacyName } = await page.evaluate(async ({ newComputerId, uid, gid, home, hostUrl, imageUrl, lazyUrl, kernelBytes, storageUrl, storeUrl }) => {
+  const { identity, legacyId, legacyName } = await page.evaluate(async ({ newComputerId, uid, gid, home, hostUrl, imageUrl, diskUrl, lazyUrl, kernelBytes, storageUrl, storeUrl }) => {
     const { BrowserKernel } = await import(hostUrl);
     const api = await import(imageUrl);
     const { imageOwnedLazyAssetDirectory } = await import(lazyUrl);
     const { browserComputerStorageName, browserPersistenceDirectory } = await import(storageUrl);
     const { BrowserComputerStore } = await import(storeUrl);
+    const { loadSavedDisk } = await import(diskUrl);
     const store = new BrowserComputerStore();
     const source = await store.read(newComputerId);
     const legacyComputer = await store.create(source.descriptor, "temporary", source.profileId);
@@ -190,12 +193,13 @@ printf 'LOGIN %s %s %s\n' "$(id -u)" "$(id -g)" "$HOME"`);
     const name = browserComputerStorageName(source.id);
     const legacyName = browserComputerStorageName(legacyComputer.id);
     const parent = await browserPersistenceDirectory(name);
-    const manifest = JSON.parse(await (await (await parent.getFileHandle(name + ".base.json")).getFile()).text());
-    const installed = await api.loadFixedPersistenceImageHandle(name, manifest.identity);
-    if (!installed?.journalInitialized) throw new Error("app did not commit the new computer");
+    const manifest = JSON.parse(await (await (await parent.getFileHandle(name + ".disk.json")).getFile()).text());
+    const installed = await loadSavedDisk(name, manifest.identity);
+    if (installed === null) throw new Error("app did not commit the new computer");
     const redoFiles = [];
     for await (const [filename, handle] of parent.entries()) {
-      if (filename.startsWith(installed.journalName + ".") && filename.endsWith(".volume-redo") && handle.kind === "file") {
+      if (filename.includes(".base") || filename.endsWith(".journal")) throw new Error("the new computer keeps " + filename);
+      if (filename.startsWith(name + ".") && filename.endsWith(".volume-redo") && handle.kind === "file") {
         redoFiles.push(await handle.getFile());
       }
     }
@@ -209,7 +213,8 @@ printf 'LOGIN %s %s %s\n' "$(id -u)" "$(id -g)" "$HOME"`);
     const reader = new BrowserKernel();
     let raw: Uint8Array;
     try {
-      await reader.initFromOpfsImage({ kernelWasm, lazyAssetDirectory, vfsImageFile: installed.file, persistentImageBinding: installed.persistentImageBinding });
+      await reader.initFromSavedDisk({ kernelWasm, lazyAssetDirectory, diskName: name, imageSha256: installed.imageSha256,
+        install: false, persistentComputerName: name });
       const image = new Blob([await reader.exportRootfsImage()]);
       const url = await new Promise<string>(done => {
         const file = new FileReader();
@@ -249,7 +254,7 @@ df -Pk / | tail -n 1`, "bash", home], { uid, gid });
     if (!match) throw new Error("missing saved inode identity: " + output);
     return { identity: match[0].trim(), legacyId: legacyComputer.id, legacyName };
   }, { newComputerId, uid: Number(login![1]), gid: Number(login![2]), home: login![3]!,
-    storageUrl, storeUrl: "/@fs/" + resolve(import.meta.dirname, "../../../web-libs/kandelo-session/src/browser-computer-store.ts"),
+    diskUrl: "/@fs/" + resolve(import.meta.dirname, "../pages/kandelo/kernel-host/saved-disk.ts"), storageUrl, storeUrl: "/@fs/" + resolve(import.meta.dirname, "../../../web-libs/kandelo-session/src/browser-computer-store.ts"),
     kernelBytes, hostUrl: "/@fs/" + resolve(import.meta.dirname, "../../../host/src/browser-kernel-host.ts"),
     lazyUrl: "/@fs/" + resolve(import.meta.dirname, "../lib/init/image-owned-runtime-urls.ts"),
     imageUrl: "/@fs/" + resolve(import.meta.dirname, "../pages/kandelo/kernel-host/fixed-persistence-image.ts") });

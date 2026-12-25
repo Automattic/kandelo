@@ -3783,8 +3783,10 @@ The journal may describe inode and namespace changes, but this mode rejects
 them during recovery until rootfs can replay them accurately.
 
 Browser sessions can restore a saved OPFS image through positioned reads with
-a separate 4 MiB clean-page cache. First installation streams the composed
-image from the Rust writer to a generation file in OPFS in 1 MiB chunks,
+a separate 4 MiB clean-page cache. A new Library computer needs no such image:
+its download [becomes its disk](persistence-durability.md#a-library-computers-files).
+A computer named with `?experimentalPersistence=` still has one. Its first
+installation streams the composed image from the Rust writer to a generation file in OPFS in 1 MiB chunks,
 with one acknowledged chunk in flight between composer and page. The page
 checks each chunk from storage, then publishes a manifest only while that boot
 still owns the session, under the same exclusive Web Lock as the write. A
@@ -5289,8 +5291,8 @@ count and SHA-256 before boot.
 
 The host stages and reads kernel-owned files only through kernel exports
 (`kernel_rootfs_read_file`, `kernel_rootfs_write_file`,
-`kernel_rootfs_stat_mode`, `kernel_rootfs_unlink_file`,
-`kernel_rootfs_rename_file`). Writes, unlink and the browser's TLS root
+`kernel_rootfs_prepare_directory`, `kernel_rootfs_stat_mode`,
+`kernel_rootfs_unlink_file`, `kernel_rootfs_rename_file`). Writes, unlink and the browser's TLS root
 certificate use these methods. Worker inspection uses
 the namespace methods below, including foreign mounts and cross-mount links.
 
@@ -5800,11 +5802,11 @@ Readers detect compression from the file header, and the decoded format from
 its first four bytes: a KIFS v3 volume starts with `KIFS`, a VFSI container
 with `VFSI`. The kernel's root filesystem and the image tools load both, and
 every image they write is a KIFS v3 volume. The browser still writes a VFSI
-container when it composes a saved computer's first disk, because the older
-overlay journal it starts with refuses a KIFS v3 base (`EOPNOTSUPP`). A saved
-Node computer that starts from a KIFS v3 image needs no such journal: its disk
-is a checked copy of the image. See
-[Starting a computer from a KIFS v3 image](persistence-durability.md#starting-a-computer-from-a-kifs-v3-image).
+container for a computer named with `?experimentalPersistence=`, because the
+older overlay journal it starts with refuses a KIFS v3 base (`EOPNOTSUPP`).
+Every other new saved computer needs no such journal: its disk is made of the
+image itself. See
+[Starting a computer from an image](persistence-durability.md#starting-a-computer-from-an-image).
 
 A KIFS v3 image is the volume format a saved computer uses
 (`crates/runtime-core/src/kifs_v3.rs`), with an all-zero identity because no

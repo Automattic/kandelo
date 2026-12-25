@@ -75,7 +75,7 @@ import { isProcessMemoryCreatorAdmissionClosed } from "./process-memory-creator-
 import { selectRootfsHostMetadataBytes, selectRootfsIoBytes, selectRootfsJournalStateBytes, selectRootfsMetadataBytes, selectVfsFileReadBytes } from "./runtime-memory-profile";
 import { StorageMemoryBudget, type StorageMetadataMap } from "./vfs/storage-memory-budget";
 import { persistentImageIdentityWords, snapshotPersistentImageReadBinding, type PersistentImageReadBinding } from "./vfs/image-integrity";
-import { bootOverlayPersistence, bootResizableComputer, liveKifsCompactor, type SavedKifsGeneration, type PersistenceBootReport, RejectedOverlayGenerationError, type OverlayGenerationFiles, type SavedKifsProfile } from "./vfs/overlay-generation-selection";
+import { bootOverlayPersistence, bootResizableComputer, liveKifsCompactor, type SavedKifsGeneration, type PersistenceBootReport, RejectedOverlayGenerationError, type OverlayGenerationFiles, type SavedDiskSource, type SavedKifsProfile } from "./vfs/overlay-generation-selection";
 import { decodeInspectionDirectory, decodeInspectionStat, decodeInspectionResourceLimits } from "./vfs/rootfs-inspection";
 import {
   hashStagedRootfsImage, materializeTemporaryImage, memoryImageStorage, reportImageWrites,
@@ -5769,10 +5769,11 @@ export class CentralizedKernelWorker {
   bootComputerPersistence(
     files: OverlayGenerationFiles, resizable: boolean, requireExisting: boolean | undefined,
     report: PersistenceBootReport, profile: SavedKifsProfile | undefined, afterLegacyMount: () => void,
-    journalEnabled = false,
+    journalEnabled = false, disk?: SavedDiskSource,
   ) {
     if (resizable) return bootResizableComputer(this, files, requireExisting, profile,
-      this.#rootfsPersistentImageBinding?.identitySha256, report, afterLegacyMount, journalEnabled);
+      disk?.imageSha256 ?? this.#rootfsPersistentImageBinding?.identitySha256, report, afterLegacyMount,
+      journalEnabled, disk);
     if (profile !== undefined) throw new Error("KIFS upgrade requires a resizable computer");
     return bootOverlayPersistence(this, files, false, requireExisting, report);
   }
@@ -6086,7 +6087,10 @@ export class CentralizedKernelWorker {
     if (status !== 0) throw new KernelScratchError("KIFS journal initialization failed", -status);
   }
 
-  /** Make a computer's disk of the loaded KIFS v3 image, in two empty files. */
+  /**
+   * Make a computer's disk of the loaded image, in two empty files. The volume
+   * may already hold the bytes of a KIFS v3 image.
+   */
   installRootfsImage(volume: PersistentOverlayStorage, redo: PersistentOverlayStorage, identity: string): void {
     const words = persistentImageIdentityWords(identity);
     const observed = { failure: null as { cause: unknown } | null };
@@ -7037,6 +7041,36 @@ export class CentralizedKernelWorker {
       throw new KernelScratchError("rootfs unlink failed", failErrno);
     }
     return removed;
+  }
+
+  /**
+   * Give the rootfs directory at `path` an owner and a mode, making it and the
+   * directories above it if they are missing. Throws `KernelScratchError` with
+   * the POSIX errno.
+   */
+  rootfsPrepareDirectory(path: string, mode: number, uid: number, gid: number): void {
+    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
+    const encodedPath = new TextEncoder().encode(path);
+    if (encodedPath.byteLength > POSIX_PATH_MAX_BYTES) {
+      throw new KernelScratchError("rootfs directory path too long", ENAMETOOLONG);
+    }
+    let status = -EIO;
+    this.#runImmediateKernelEntry("kernel rootfs prepare directory", (entry) => {
+      if (typeof entry.instance.exports.kernel_rootfs_prepare_directory !== "function") {
+        status = -ENOSYS;
+        return undefined;
+      }
+      const result = this.#requireMainScratchRegion().withLease((lease) => {
+        lease.copyFrom(encodedPath, 0, 0, encodedPath.byteLength);
+        return this.#invokeEntryScratchExport(entry, lease, "kernel_rootfs_prepare_directory",
+          [lease.exportPointer(0, encodedPath.byteLength), encodedPath.byteLength, mode & 0o7777, uid, gid]);
+      });
+      if (Number.isSafeInteger(result)) status = result;
+      return undefined;
+    });
+    if (status !== 0) {
+      throw new KernelScratchError(`rootfs directory failed: ${path} (errno ${-status})`, -status);
+    }
   }
 
   /**

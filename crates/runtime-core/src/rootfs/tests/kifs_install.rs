@@ -8,12 +8,17 @@ use crate::positioned_storage::PositionedStorage;
 
 const COMPUTER: [u8; 32] = [9; 32];
 
+/// An image in the format before KIFS v3.
+fn older_image() -> Vec<u8> {
+    let base = build_every_kind_of_entry();
+    drain_container(1 << 16, &mut image_host(&base))
+}
+
 /// Load an image and make a disk of it, the way a kernel does.
 fn install(image: &[u8]) -> Result<(SharedJournalStorage, SharedJournalStorage), Errno> {
     let (volume, journal) = (memory(), memory());
     load(image)?;
-    copy_image(volume.clone(), image_host(image))?;
-    install_image(volume.clone(), journal.clone(), COMPUTER)?;
+    install_image(volume.clone(), journal.clone(), COMPUTER, image_host(image))?;
     Ok((volume, journal))
 }
 
@@ -127,10 +132,40 @@ fn a_disk_does_not_grant_setuid_to_bytes_its_image_cannot_name() {
 }
 
 #[test]
-fn an_image_that_was_not_built_as_a_volume_cannot_be_installed() {
+fn an_older_image_is_converted_into_the_disk() {
     let _guard = TestGuard::acquire();
-    let older = build_every_kind_of_entry();
-    assert_eq!(install(&older).err(), Some(Errno::EOPNOTSUPP));
+    let older = older_image();
+    load(&older).unwrap();
+    let paths = [&b"/"[..], b"/dir", b"/dir/dense", b"/link", b"/dir/fifo", b"/php", b"/big.bin"];
+    let before = paths.map(describe);
+    let (volume, journal) = install(&older).unwrap();
+    mount(&volume, &journal).unwrap();
+    assert_eq!(paths.map(describe), before);
+    assert_eq!(statfs(b"/").unwrap().f_blocks, DEFAULT_VOLUME_BLOCKS);
+}
+
+/// A download can be written where the disk will be. Nothing copies it again.
+#[test]
+fn a_volume_that_already_holds_the_image_becomes_the_disk() {
+    let _guard = TestGuard::acquire();
+    let image = stage(image_host(&build_every_kind_of_entry()));
+    load(&image).unwrap();
+    let (volume, journal) = (SharedJournalStorage(Arc::new(Mutex::new(image.clone()))), memory());
+    install_image(volume.clone(), journal.clone(), COMPUTER, no_bytes()).unwrap();
+    assert!(volume.0.lock()[2 * BLOCK_BYTES..] == image[2 * BLOCK_BYTES..]);
+    mount(&volume, &journal).unwrap();
+    assert_eq!(statfs(b"/").unwrap().f_blocks, DEFAULT_VOLUME_BLOCKS);
+}
+
+#[test]
+fn an_older_image_does_not_replace_what_the_volume_holds() {
+    let _guard = TestGuard::acquire();
+    let older = older_image();
+    load(&older).unwrap();
+    let volume = SharedJournalStorage(Arc::new(Mutex::new(older.clone())));
+    let result = install_image(volume.clone(), memory(), COMPUTER, image_host(&older));
+    assert_eq!(result, Err(Errno::EEXIST));
+    assert!(*volume.0.lock() == older);
 }
 
 #[test]
@@ -141,7 +176,7 @@ fn the_volume_must_be_the_loaded_image() {
     let image = Hostile::new().build();
     load(&image).unwrap();
     let volume = SharedJournalStorage(Arc::new(Mutex::new(other)));
-    assert_eq!(install_image(volume, memory(), COMPUTER), Err(Errno::EIO));
+    assert_eq!(install_image(volume, memory(), COMPUTER, no_bytes()), Err(Errno::EIO));
 }
 
 /// Storage that stops accepting writes and flushes after `left` of them.
@@ -183,19 +218,27 @@ impl PositionedStorage for Interrupted {
 #[test]
 fn an_interrupted_install_never_mounts_as_a_different_disk() {
     let _guard = TestGuard::acquire();
-    let image = Hostile::new().build();
-    install(&image).unwrap();
+    let older = older_image();
+    let file = &b"/dir/dense"[..];
+    load(&older).unwrap();
+    let size = lstat(file).unwrap().st_size;
+    interrupt_installing(&older, file, size);
+    interrupt_installing(&Hostile::new().build(), b"/dir/file", 5000);
+}
+
+fn interrupt_installing(image: &[u8], file: &[u8], size: u64) {
+    let converted = !image.starts_with(b"KIFS");
     let (mut finished, mut was_image, mut adopted, mut mounted) = (false, false, false, false);
-    for allowed in 0..200 {
+    for allowed in 0..2000 {
         let (volume, journal) = (memory(), memory());
         let left = Arc::new(Mutex::new(allowed));
         let interrupt = |storage: &SharedJournalStorage| Interrupted {
             storage: storage.clone(),
             left: left.clone(),
         };
-        load(&image).unwrap();
-        let result = copy_image(interrupt(&volume), image_host(&image))
-            .and_then(|()| install_image(interrupt(&volume), interrupt(&journal), COMPUTER));
+        load(image).unwrap();
+        let result =
+            install_image(interrupt(&volume), interrupt(&journal), COMPUTER, image_host(image));
         if result.is_ok() {
             mount(&volume, &journal).unwrap();
             finished = true;
@@ -203,10 +246,10 @@ fn an_interrupted_install_never_mounts_as_a_different_disk() {
         }
         if mount(&volume, &journal).is_ok() {
             // Everything was written and only the last flush is missing.
-            assert_eq!(lstat(b"/dir/file").unwrap().st_size, 5000);
+            assert_eq!(lstat(file).unwrap().st_size, size);
             mounted = true;
         }
-        // The volume is a cut copy, the image, or this computer's disk.
+        // The volume is unfinished, the image, or this computer's disk.
         let image = KifsVolume::open(volume.clone(), [0; 32]).is_ok();
         let disk = KifsVolume::open(volume, COMPUTER).is_ok();
         assert!(!(image && disk), "after {allowed} steps");
@@ -216,7 +259,8 @@ fn an_interrupted_install_never_mounts_as_a_different_disk() {
         adopted = disk;
         was_image |= image;
     }
-    assert!(finished && was_image && adopted);
+    // A converted disk is never anybody's image.
+    assert!(finished && adopted && was_image != converted);
 }
 
 #[test]
@@ -225,4 +269,31 @@ fn a_file_with_a_hole_at_its_end_installs() {
     let mut image = Hostile::new();
     image.set(Record::Inode(FILE), inode(S_IFREG | 0o644, 1, 3 * BLOCK_BYTES as u64 - 5, 0, 1));
     install(&image.build()).unwrap();
+}
+
+/// A host changes a new computer's disk before anything runs on it.
+#[test]
+fn a_host_can_give_a_directory_an_owner_and_a_mode() {
+    let _guard = TestGuard::acquire();
+    let (volume, journal) = install(&stage(image_host(&build_every_kind_of_entry()))).unwrap();
+    mount(&volume, &journal).unwrap();
+    let directory = |path: &[u8]| {
+        let stat = lstat(path).unwrap();
+        (stat.st_mode, stat.st_uid, stat.st_gid)
+    };
+    prepare_directory(b"/home/maker", 0o750, 1000, 1001).unwrap();
+    assert_eq!(directory(b"/home"), (S_IFDIR | 0o755, 0, 0));
+    assert_eq!(directory(b"/home/maker"), (S_IFDIR | 0o750, 1000, 1001));
+    // A directory that is there keeps what is in it.
+    prepare_directory(b"/dir", 0o1777, 7, 8).unwrap();
+    assert_eq!(directory(b"/dir"), (S_IFDIR | 0o1777, 7, 8));
+    assert!(lstat(b"/dir/dense").is_ok());
+    prepare_directory(b"/", 0o700, 0, 0).unwrap();
+    assert_eq!(directory(b"/"), (S_IFDIR | 0o700, 0, 0));
+    // A link to a directory stays a link.
+    symlink(b"/dir", b"/to-dir", 0, 0).unwrap();
+    prepare_directory(b"/to-dir", 0o755, 3, 4).unwrap();
+    assert_eq!(directory(b"/dir"), (S_IFDIR | 0o755, 3, 4));
+    assert_eq!(lstat(b"/to-dir").unwrap().st_mode & S_IFMT, S_IFLNK);
+    assert_eq!(prepare_directory(b"/dir/dense", 0o755, 0, 0), Err(Errno::ENOTDIR));
 }

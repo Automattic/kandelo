@@ -22,6 +22,7 @@ import { assertVfsWatchPrefix, MAX_VFS_WATCH_PREFIXES, vfsPathIsWithin } from ".
 import { assertVfsFileRange } from "./vfs/file-range";
 import { validateStorageMemoryUsage, type StorageMemoryUsage } from "./vfs/storage-memory-budget";
 import type { VfsChangeEvent } from "./vfs/types";
+import type { SavedDiskSource } from "./vfs/overlay-generation-selection";
 import { isStagedRootfsImageIntegrity } from "./vfs/staged-rootfs-image";
 import { referenceOpfsFile, type OpfsFileReference } from "./vfs/opfs-file-reference";
 import type { OwnedJobRead } from "./owned-jobs";
@@ -150,6 +151,8 @@ export interface BrowserKernelOptions {
    * timer vblanks, and GL answers ENODEV.
    */
   displayPort?: MessagePort;
+  /** Workers that the page made earlier for this kernel's first start. */
+  preparedWorkers?: PreparedKernelWorkers;
   /**
    * Kandelo exchange: whether the platform may start the image's agent
    * (`/usr/libexec/kandelo/exchange-agent`) when a batch needs a consumer.
@@ -364,6 +367,67 @@ export interface BrowserKernelOpfsImageInitOptions extends Omit<
   integrity?: OpfsImageIntegrity;
   persistentImageBinding?: PersistentImageReadBinding;
   lazyUrlMap?: Readonly<Record<string, string>>;
+}
+
+export interface BrowserKernelSavedDiskInitOptions extends Pick<
+  BrowserKernelOwnedImageInitOptions,
+  "persistentComputerName" | "persistenceComputerLease" | "kernelWasm" | "lazyUrlBase" | "lazyAssetDirectory"
+  | "closedLazyAssets"
+> {
+  /** The name that the disk's files have in this browser's storage. */
+  diskName: string;
+  /** The SHA-256 of the image that the disk is made from. */
+  imageSha256: string;
+  /** Make the disk: its first volume file holds the image's bytes and nothing else exists. */
+  install: boolean;
+}
+
+/**
+ * The two workers that every kernel starts with. They load their code when they
+ * are made, so a page that makes them while it downloads an image does not wait
+ * for that code afterwards. They hold no kernel until one takes them.
+ */
+export class PreparedKernelWorkers {
+  private state: "waiting" | "taken" | "disposed" = "waiting";
+  private failure: string | null = null;
+  private readonly kernel = new Worker(kernelWorkerEntryUrl, { type: "module" });
+  private readonly supervisor: Worker;
+  private readonly supervisorPort: MessagePort;
+
+  constructor() {
+    try { this.supervisor = new Worker(workerEntryUrl, { type: "module" }); }
+    catch (error) { this.kernel.terminate(); throw error; }
+    const channel = new MessageChannel();
+    this.supervisor.postMessage(
+      { type: "kandelo_worker_supervisor", workerEntryUrl, port: channel.port2 }, [channel.port2]);
+    this.supervisorPort = channel.port1;
+    // Nobody else listens yet, and a worker reports a failed load only once.
+    for (const worker of [this.kernel, this.supervisor]) {
+      worker.onerror = event => { this.failure ??= event.message || "its code did not load"; };
+    }
+  }
+
+  /** Hand the workers to the one kernel that uses them. */
+  take(): { kernel: Worker; supervisor: Worker; supervisorPort: MessagePort } {
+    if (this.state !== "waiting") throw new Error("These kernel workers were already used");
+    if (this.failure !== null) {
+      this.dispose();
+      throw new Error(`Kernel worker error: ${this.failure}`);
+    }
+    this.state = "taken";
+    this.kernel.onerror = null;
+    this.supervisor.onerror = null;
+    return { kernel: this.kernel, supervisor: this.supervisor, supervisorPort: this.supervisorPort };
+  }
+
+  /** Stop the workers, unless a kernel has them. */
+  dispose(): void {
+    if (this.state !== "waiting") return;
+    this.state = "disposed";
+    this.kernel.terminate();
+    this.supervisor.terminate();
+    this.supervisorPort.close();
+  }
 }
 
 async function fetchDefaultBrowserKernelArtifact(
@@ -757,6 +821,27 @@ export class BrowserKernel {
   }
 
   /**
+   * Boot a saved computer from its own disk, a KIFS v3 volume. With `install`,
+   * the disk is still a downloaded image, and this makes it the computer's own.
+   */
+  async initFromSavedDisk(options: BrowserKernelSavedDiskInitOptions): Promise<void> {
+    if (!/^[0-9a-f]{64}$/.test(options.imageSha256)) throw new Error("Invalid SHA-256 of the saved computer's image");
+    await this.bootWorker({
+      kernelWasmBytes: options.kernelWasm ?? await fetchDefaultBrowserKernelArtifact("kernelWasm"),
+      vfsImage: new Uint8Array(),
+      savedDisk: { imageSha256: options.imageSha256, install: options.install },
+      lazyUrlBase: options.lazyUrlBase ?? import.meta.env.BASE_URL,
+      lazyAssetDirectory: options.lazyAssetDirectory,
+      closedLazyAssets: options.closedLazyAssets,
+      experimentalResizablePersistenceName: options.diskName,
+      persistentComputerName: options.persistentComputerName,
+      persistenceComputerLease: options.persistenceComputerLease,
+      requireExistingRootfsPersistence: !options.install,
+      takeVfsImageOwnership: false,
+    });
+  }
+
+  /**
    * Internal: set up the kernel worker, attach handlers, send the init
    * message (with the demo's `vfsImage`), and await ready.
    */
@@ -773,6 +858,7 @@ export class BrowserKernel {
     opfsImage?: OpfsFileReference;
     experimentalKifsV3Identity?: string;
     opfsImageIntegrity?: OpfsImageIntegrity;
+    savedDisk?: SavedDiskSource;
     rootfsPersistentImageBinding?: PersistentImageReadBinding;
     lazyUrlBase?: string;
     lazyUrlMap?: Readonly<Record<string, string>>;
@@ -838,15 +924,11 @@ export class BrowserKernel {
       releaseJournalLease = journalName === undefined
         ? null
         : await acquireBrowserPersistenceJournalLease(journalName);
-      this.kernelWorkerHandle = new Worker(kernelWorkerEntryUrl, { type: "module" });
-      const supervisor = new Worker(workerEntryUrl, { type: "module" });
-      const supervisorChannel = new MessageChannel();
-      supervisor.postMessage(
-        { type: "kandelo_worker_supervisor", workerEntryUrl, port: supervisorChannel.port2 },
-        [supervisorChannel.port2],
-      );
-      this.supervisorHandle = supervisor;
-      this.supervisorPort = supervisorChannel.port1;
+      const workers = (this.options.preparedWorkers ?? new PreparedKernelWorkers()).take();
+      this.options.preparedWorkers = undefined;
+      this.kernelWorkerHandle = workers.kernel;
+      this.supervisorHandle = workers.supervisor;
+      this.supervisorPort = workers.supervisorPort;
     } catch (error) {
       this.workerStarting = false;
       try {
@@ -970,6 +1052,7 @@ export class BrowserKernel {
           opfsImage: opts.opfsImage,
           experimentalKifsV3Identity: opts.experimentalKifsV3Identity,
           opfsImageIntegrity: opts.opfsImageIntegrity,
+          savedDisk: opts.savedDisk,
           rootfsPersistentImageBinding: opts.rootfsPersistentImageBinding,
           lazyUrlBase: opts.lazyUrlBase,
           lazyUrlMap: opts.lazyUrlMap === undefined
@@ -2039,6 +2122,17 @@ export class BrowserKernel {
       data: owned,
       mode: mode & FILE_MODES.S_MODE_BITS,
     }, [owned.buffer]);
+  }
+
+  /**
+   * Give a directory in the worker-owned VFS an owner and a mode, making it and
+   * the directories above it if they are missing. Those above belong to root.
+   */
+  async prepareVfsDirectory(path: string, mode: number, uid = 0, gid = 0): Promise<void> {
+    const requestId = this.nextRequestId++;
+    await this.request(requestId, {
+      type: "prepare_vfs_directory", requestId, path, mode: mode & FILE_MODES.S_MODE_BITS, uid, gid,
+    });
   }
 
   /**

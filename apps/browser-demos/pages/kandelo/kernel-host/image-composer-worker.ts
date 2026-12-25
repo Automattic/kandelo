@@ -50,7 +50,8 @@ self.onmessage = (event: MessageEvent<MainToComposerMessage>) => {
         // Hand the bytes over rather than copying them: the main thread is
         // only a courier between this realm and the kernel worker.
         [result.imageBytes.buffer as ArrayBuffer,
-          ...(result.bootInputFiles ?? []).map(file => file.bytes.buffer as ArrayBuffer)],
+          ...(result.bootInputFiles ?? []).map(file => file.bytes.buffer as ArrayBuffer),
+          ...(result.diskEdits ?? []).flatMap(edit => edit.bytes === undefined ? [] : [edit.bytes.buffer as ArrayBuffer])],
       );
     })
     .catch((err: unknown) => {

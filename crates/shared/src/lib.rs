@@ -3055,7 +3055,10 @@ pub mod abi {
     /// 75: `kernel_rootfs_export_image` writes the root filesystem as a KIFS
     ///     v3 volume and replaces the four exports that streamed or compacted
     ///     it; `kernel_rootfs_install_image` makes a disk of a KIFS v3 image.
-    pub const HOST_ADAPTER_VERSION: u32 = 75;
+    /// 76: `kernel_rootfs_install_image` also converts an older image and
+    ///     accepts storage that already holds a KIFS v3 one;
+    ///     `kernel_rootfs_prepare_directory` gives a directory an owner.
+    pub const HOST_ADAPTER_VERSION: u32 = 76;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;

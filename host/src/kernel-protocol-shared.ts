@@ -321,6 +321,16 @@ export interface WriteVfsFileMessage {
   mode: number;
 }
 
+/** Give a directory an owner and a mode, making it if it is missing. */
+export interface PrepareVfsDirectoryMessage {
+  type: "prepare_vfs_directory";
+  requestId: number;
+  path: string;
+  mode: number;
+  uid: number;
+  gid: number;
+}
+
 /** Read a bounded positioned range from a regular file in the live VFS. */
 export interface ReadVfsFileRangeMessage {
   type: "read_vfs_file_range";

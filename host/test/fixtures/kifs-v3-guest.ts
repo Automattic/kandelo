@@ -1,7 +1,7 @@
 import { zipSync } from "fflate";
 import { parseZipCentralDirectory } from "../../src/vfs/zip";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { resolveBinary } from "../../src/binary-resolver";
@@ -35,6 +35,7 @@ export function buildKifsGuestFixture(directory: string, identityBytes: Uint8Arr
   const zip = asset("archive.zip", archive);
   const rejected = asset("rejected", Uint8Array.from(body, byte => byte ^ 1));
   const assets = [standalone, zip, rejected];
+  let older: Uint8Array;
   try {
     filesystem.ensureDirRecursive("/opt/kifs-guest/file");
     filesystem.writeFile("/opt/kifs-guest/file", new TextEncoder().encode("KIFS v3 guest fixture\n"), 0o644);
@@ -46,6 +47,7 @@ export function buildKifsGuestFixture(directory: string, identityBytes: Uint8Arr
     filesystem.ensureDirRecursive(kifsGuestPath);
     filesystem.writeFile(kifsGuestPath, readFileSync(kifsGuestProgram), 0o755);
     filesystem.stageKifsV3To(target, 256, identity);
+    older = filesystem.exportContainer();
   } finally {
     filesystem.reset();
     target.close();
@@ -55,5 +57,8 @@ export function buildKifsGuestFixture(directory: string, identityBytes: Uint8Arr
   if (image.subarray(0, 4).toString() !== "KIFS" || ![3, 4].includes(image.readUInt32LE(4))) {
     throw new Error("The guest fixture builder did not produce KIFS v3");
   }
-  return { path, image, assets, identity: identity.toString("hex"), sha256: createHash("sha256").update(image).digest("hex") };
+  // The same files as an image in the format before KIFS v3.
+  const olderPath = join(directory, "guest.older.vfs");
+  writeFileSync(olderPath, older);
+  return { path, image, olderPath, assets, identity: identity.toString("hex"), sha256: createHash("sha256").update(image).digest("hex") };
 }

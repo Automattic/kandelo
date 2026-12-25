@@ -71,11 +71,16 @@ describe("KIFS v3 images", () => {
     }
   }, 60_000);
 
-  describe("as the disk of a new saved computer", () => {
+  describe.each(["KIFS v3", "older"])("as the disk of a new saved computer (%s image)", format => {
     const text = (bytes: Uint8Array | null) => new TextDecoder().decode(bytes ?? undefined);
+    const older = format === "older";
+    const file = (path: string, suffix = "") => join(directory, `${older ? "older" : "v3"}-${path}${suffix}`);
+    const image = () => older ? fixture.olderPath : fixture.path;
     const computer = (path: string, options = {}) => new NodeKernelHost({
-      rootfsImageFile: fixture.path, rootfsLazyAssets: fixture.assets,
-      experimentalResizablePersistencePath: path, ...options,
+      rootfsImageFile: image(), rootfsLazyAssets: fixture.assets,
+      experimentalResizablePersistencePath: file(path),
+      // Without these, an older image starts a computer in the older format.
+      ...(older ? { kifsUpgradeProfile: "development" as const, journalEnabled: true } : {}), ...options,
     });
     const use = async (host: NodeKernelHost, run: () => Promise<void>) => {
       try {
@@ -85,7 +90,7 @@ describe("KIFS v3 images", () => {
     };
 
     it("keeps its files, and its changes after a restart", async () => {
-      const path = join(directory, "saved");
+      const path = "saved";
       let saved: Uint8Array | undefined;
       const first = computer(path);
       await use(first, async () => {
@@ -95,14 +100,18 @@ describe("KIFS v3 images", () => {
         expect(await exit).toBe(0);
         expect(text(await first.readFileFromVfs("/opt/deferred/member"))).toBe("deferred KIFS guest file\n");
         await first.writeFileToVfs("/opt/kept", new Uint8Array([7]));
+        await first.prepareVfsDirectory("/srv/data/private", 0o750, 1000, 1001);
       });
-      // A copy of the image, and no older journal.
-      expect(statSync(`${path}.g0.volume`).size).toBe(fixture.image.length);
-      expect(existsSync(path)).toBe(false);
+      // A copy of the image or a conversion of it, and no older journal.
+      if (!older) expect(statSync(file(path, ".g0.volume")).size).toBe(fixture.image.length);
+      expect(existsSync(file(path, ".g1.volume"))).toBe(false);
+      expect(existsSync(file(path))).toBe(false);
 
       const second = computer(path, { requireExistingRootfsPersistence: true });
       await use(second, async () => {
         expect(await second.readFileFromVfs("/opt/kept")).toEqual(new Uint8Array([7]));
+        expect(await second.statVfsPath("/srv/data/private")).toMatchObject({ mode: 0o40750, uid: 1000, gid: 1001 });
+        expect(await second.statVfsPath("/srv/data")).toMatchObject({ mode: 0o40755, uid: 0, gid: 0 });
         expect(text(await second.readFileFromVfs("/opt/deferred/file"))).toBe("deferred KIFS guest file\n");
         saved = await second.exportRootfsImage();
       });
@@ -115,19 +124,19 @@ describe("KIFS v3 images", () => {
     }, 60_000);
 
     it("starts again after an interrupted start", async () => {
-      const path = join(directory, "interrupted");
+      const path = "interrupted";
       const first = computer(path);
       await use(first, async () => {});
       // What is on disk when a start stops while it copies the image: controls
       // that name the image, and part of the copy.
       const started = createOverlayActivationCodec(nativeOverlayControlCall).encode({
         sequence: 1, generation: 0, slot: "legacy", sealDigest: new Uint8Array(32),
-        baseDigest: createHash("sha256").update(fixture.image).digest(),
+        baseDigest: createHash("sha256").update(readFileSync(image())).digest(),
       });
-      for (const copy of [0, 1]) writeFileSync(`${path}.activation${copy}`, started);
-      truncateSync(`${path}.g0.volume`, fixture.image.length / 2);
-      truncateSync(`${path}.g0.volume-redo`);
-      rmSync(`${path}.g0.volume-seal`);
+      for (const copy of [0, 1]) writeFileSync(file(path, `.activation${copy}`), started);
+      truncateSync(file(path, ".g0.volume"), 4096 * 9);
+      truncateSync(file(path, ".g0.volume-redo"));
+      rmSync(file(path, ".g0.volume-seal"));
       const expected = computer(path, { requireExistingRootfsPersistence: true });
       try { await expect(expected.init(kernel)).rejects.toThrow("no valid journal generation"); }
       finally { await expected.destroy(); }
@@ -138,27 +147,28 @@ describe("KIFS v3 images", () => {
       });
     }, 60_000);
 
-    it("gives back the space of a copy that failed", async () => {
+    // Only KIFS v3 has checksums that can tell.
+    it.skipIf(older)("gives back the space of a copy that failed", async () => {
       const program = readFileSync(kifsGuestProgram).subarray(0, 4096);
-      const damaged = Buffer.from(fixture.image);
+      const damaged = readFileSync(image());
       const at = damaged.indexOf(program);
       expect(at).toBeGreaterThan(0);
       damaged[at + 100]! ^= 1;
-      const image = join(directory, "damaged.vfs");
-      writeFileSync(image, damaged);
-      const path = join(directory, "failed");
-      const host = computer(path, { rootfsImageFile: image });
+      const damagedImage = file("damaged.vfs");
+      writeFileSync(damagedImage, damaged);
+      const path = "failed";
+      const host = computer(path, { rootfsImageFile: damagedImage });
       try { await expect(host.init(kernel)).rejects.toThrow("errno 5"); }
       finally { await host.destroy(); }
-      expect(statSync(`${path}.g0.volume`).size).toBe(0);
+      expect(statSync(file(path, ".g0.volume")).size).toBe(0);
     });
 
     it("is not made when an existing computer was asked for", async () => {
-      const path = join(directory, "absent");
+      const path = "absent";
       const host = computer(path, { requireExistingRootfsPersistence: true });
       try { await expect(host.init(kernel)).rejects.toThrow("no valid journal generation"); }
       finally { await host.destroy(); }
-      expect(existsSync(`${path}.g0.volume`)).toBe(false);
+      expect(existsSync(file(path, ".g0.volume"))).toBe(false);
     });
   });
 

@@ -151,6 +151,18 @@ export class OverlayStorageFile implements PersistentOverlayStorage {
   }
 }
 
+/** Reads like an image reader: what there is up to the end, then 0. */
+export function overlayStorageReader(
+  storage: Pick<PersistentOverlayStorage, "len" | "readExactAt">,
+): (offset: number, destination: Uint8Array) => number {
+  const length = storage.len();
+  return (offset, destination) => {
+    const bytes = destination.subarray(0, Math.max(0, Math.min(destination.byteLength, length - offset)));
+    if (bytes.byteLength > 0) storage.readExactAt(offset, bytes);
+    return bytes.byteLength;
+  };
+}
+
 export class OpfsOverlayStorageFile implements PersistentOverlayStorage {
   private constructor(
     private handle: FileSystemSyncAccessHandle | null,

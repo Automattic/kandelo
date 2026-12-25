@@ -2198,7 +2198,7 @@ Structural changes (recorded in the snapshot):
     directories beneath `/` that the rootfs must not claim, and the
     directory handle that anchors each one.
   - `kernel_rootfs_read_file`, `kernel_rootfs_write_file`,
-    `kernel_rootfs_stat_mode`, `kernel_rootfs_unlink_file`,
+    `kernel_rootfs_prepare_directory`, `kernel_rootfs_stat_mode`, `kernel_rootfs_unlink_file`,
     `kernel_rootfs_mkdir_parents`: the host's own access to kernel-owned
     files (the main thread's `read_vfs_file`/`write_vfs_file`/
     `unlink_vfs_file`, the spawn preflight's program reads, and the browser's
@@ -4419,5 +4419,20 @@ the loaded image, which must be a KIFS v3 volume (`EOPNOTSUPP` otherwise). The
 active storage receives a checked copy with the given identity and the
 compaction storage its empty redo journal. Both must be empty. The host mounts
 the pair afterwards with `kernel_rootfs_mount_kifs_v3_journaled`.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 76
+
+`kernel_rootfs_install_image` keeps its signature and accepts more. The loaded
+image may be in the older format, which it converts into empty active storage.
+The active storage may also already hold the bytes of the loaded KIFS v3 image,
+which it then checks and makes the disk without copying them (`EEXIST` for an
+older image, which cannot become a disk in place).
+
+`kernel_rootfs_prepare_directory(path, path_len, mode, uid, gid) -> i32` gives
+a directory of `/` an owner and a mode, and makes it and the directories above
+it if they are missing. It returns zero or a negative errno: `ENOTDIR` for an
+entry of another kind, `EROFS` for a scratch path.
 
 Programs keep ABI 56. Rebuild the kernel and host together.

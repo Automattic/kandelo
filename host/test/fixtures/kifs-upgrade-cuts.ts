@@ -499,9 +499,12 @@ export async function exerciseLibraryJournalBootLoss(
 ): Promise<void> {
   if ((await boot(`journal-${cut}`)).cut !== cut) throw new Error("worker did not reach " + cut);
   const published = cut === "first-control-flushed" || cut === "both-controls-flushed";
-  const recovered = await boot("journal-recover");
-  if (recovered.volume !== published || recovered.journaled !== published) {
-    throw new Error("incorrect Library journal authority after " + cut);
+  // The first start makes the disk directly, so before its publication there is
+  // no older generation to open, and nothing that opens in the disk's place.
+  const recovered = await boot("journal-recover").catch(error => String(error));
+  if (published ? typeof recovered === "string" || !recovered.volume || !recovered.journaled
+    : typeof recovered !== "string" || !recovered.includes("no valid journal generation")) {
+    throw new Error("incorrect Library journal authority after " + cut + ": " + JSON.stringify(recovered));
   }
   if (!(await boot("journal-init")).journaled) throw new Error("initialization retry did not mount the journal");
   for (let restart = 0; restart < 2; restart++) {
