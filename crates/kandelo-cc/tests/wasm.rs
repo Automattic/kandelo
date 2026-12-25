@@ -4,7 +4,7 @@
 use kandelo_cc::driver::{has_local_continuations, is_fork_capable};
 use kandelo_cc::wasm::{
     CALLTYPES_CODE_HASH_SECTION, CALLTYPES_SECTION, is_relocatable, with_abi_contract_section,
-    with_code_hash_section, without_custom_section,
+    with_code_hash_section, with_memory_init_export, without_custom_section,
 };
 
 fn module(wat: &str) -> Vec<u8> {
@@ -86,6 +86,49 @@ fn the_code_hash_is_the_one_the_instrumenter_checks() {
             .iter()
             .any(|(name, payload)| name == CALLTYPES_SECTION && payload == b"facts")
     );
+}
+
+/// A library with a start function of this body, after an imported function.
+fn library_with_start(exports: &str, start: &str) -> Vec<u8> {
+    module(&format!(
+        r#"(module
+          (import "env" "f" (func $f))
+          (import "env" "memory" (memory 1 1 shared))
+          (func $other)
+          (func $start {start})
+          {exports}
+          (start $start))"#
+    ))
+}
+
+#[test]
+fn a_librarys_memory_init_function_is_exported_without_its_name() {
+    let init = "i32.const 0 i32.const 1 i32.atomic.store";
+    for exports in ["", r#"(export "g" (func $other))"#] {
+        // As `-s` leaves it: no name section to tell the function by.
+        let linked = without_custom_section(&library_with_start(exports, init), "name")
+            .unwrap()
+            .unwrap();
+        let exported = with_memory_init_export(&linked).unwrap().expect("exports it");
+        let found: Vec<_> = wasmparser::Parser::new(0)
+            .parse_all(&exported)
+            .filter_map(|payload| match payload.unwrap() {
+                wasmparser::Payload::ExportSection(reader) => Some(reader),
+                _ => None,
+            })
+            .flatten()
+            .map(|export| export.unwrap())
+            .filter(|export| export.name == "__wasm_init_memory")
+            .map(|export| (export.kind, export.index))
+            .collect();
+        assert_eq!(found, [(wasmparser::ExternalKind::Func, 2)]);
+        wasmparser::Validator::new().validate_all(&exported).unwrap();
+        // It is exported once.
+        assert!(with_memory_init_export(&exported).unwrap().is_none());
+    }
+    // `__wasm_start` computes addresses too, so a child must not skip it.
+    assert!(with_memory_init_export(&library_with_start("", "call $other call $f")).unwrap().is_none());
+    assert!(with_memory_init_export(&module("(module (func))")).unwrap().is_none());
 }
 
 #[test]

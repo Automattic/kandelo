@@ -662,11 +662,10 @@ pub fn link_flags(
     flags
 }
 
-/// Build libraries that programs can be linked against (docs/sdk-guide.md,
-/// "Programs that share libraries"). A library's package gives it in `CC`,
-/// because the steps only work together: every compile is position-independent
-/// with Unix default visibility, and `-shared` links a library with a name and
-/// an interface.
+/// Compile position-independent code, as `-fPIC` does, and give `-shared`
+/// links the smaller form that only programs with loader version 3 can open
+/// (docs/sdk-guide.md, "Programs that share libraries"). Every `-shared`
+/// link builds a library that programs can be linked against.
 pub const SHARED_LIBRARIES_FLAG: &str = "-fkandelo-shared-libraries";
 
 /// `-fkandelo-link-default=shared`: programs link the library being built
@@ -678,33 +677,21 @@ pub const LINK_DEFAULT_PREFIX: &str = "-fkandelo-link-default=";
 /// The choice for one library wins.
 pub const LINK_PREFIX: &str = "-fkandelo-link=";
 
-/// The visibility a compile gets unless the caller chooses one.
+/// The visibility a compile gets unless the caller chooses one: Unix default
+/// visibility, as on macOS, Linux and the BSDs.
 ///
-/// Unix visibility for code that can only end up in an executable. Clang
-/// gives WebAssembly symbols hidden visibility unless told otherwise, so
-/// -rdynamic and -Wl,--export-dynamic, which export default-visibility
-/// symbols, exported nothing a plugin could call. An executable's code is
-/// the same either way: only its export set under --export-dynamic
-/// changes. A caller's own -fvisibility, later on the command line, wins.
-///
-/// Position-independent compiles (-fPIC, -fpic, -shared) keep Clang's
-/// hidden default, because such code may become a side module: wasm-ld
-/// imports a side module's own weak default-visibility definitions (inline
-/// functions, template instances, implicit virtual destructors) so another
-/// module's copy can win, and the loader resolves imports only against the
-/// program and other modules. Hidden, the module binds them to its own
-/// copies, as it always has. PIC code linked into an executable is
-/// therefore not exported unless it declares default visibility. A library
-/// that programs are linked against offers its default-visibility symbols, so
-/// [`SHARED_LIBRARIES_FLAG`] gives this code Unix visibility as well.
-pub fn default_visibility_flags(parsed: &ParsedArgs) -> Vec<String> {
-    let position_independent =
-        parsed.pic || parsed.shared || parsed.forwarded_args.iter().any(|arg| arg == "-fpic");
-    if position_independent && !parsed.shared_libraries {
-        Vec::new()
-    } else {
-        vec!["-fvisibility=default".to_string()]
-    }
+/// Clang gives WebAssembly symbols hidden visibility unless told otherwise.
+/// Hidden, -rdynamic and -Wl,--export-dynamic, which export
+/// default-visibility symbols, exported nothing a plugin could call, and a
+/// shared library offered nothing its default-visibility code defines. An
+/// executable's code is the same either way: only its export set under
+/// --export-dynamic changes. wasm-ld imports a library's own weak functions
+/// (C++ inline and template functions), so that a program can replace them;
+/// the loader binds each to the library's own when nothing before it in the
+/// search order has one. A caller's own -fvisibility, later on the command
+/// line, wins.
+pub fn default_visibility_flags() -> Vec<String> {
+    vec!["-fvisibility=default".to_string()]
 }
 
 /// Link flags for building shared Wasm libraries (.so side modules).
@@ -727,25 +714,28 @@ pub fn shared_link_flags(parsed: &ParsedArgs) -> Vec<String> {
         "-Wl,--export-if-defined=__tls_align",
     ]
     .to_vec();
-    flags.extend(if parsed.shared_libraries {
-        [
-            // The library's interface, not every symbol in it: a name found
-            // here must not hide another library's.
-            "-Wl,--export-dynamic",
-            // Calls inside the library stay direct. Each function that could
-            // be replaced becomes an import the loader binds in every process.
-            "-Wl,--Bsymbolic",
-            "-Wl,--kandelo-table-bound-dynsym",
-        ]
-        .as_slice()
-    } else {
-        ["-Wl,--export-all"].as_slice()
-    });
-    let mut flags: Vec<String> = flags.into_iter().map(String::from).collect();
+    // Every shared library can be opened with dlopen and linked against, as
+    // on other systems. Its interface is every symbol it does not hide.
+    flags.push("-Wl,--export-dynamic");
     if parsed.shared_libraries {
-        let default = parsed.link_default.as_deref().unwrap_or("static");
-        flags.push(format!("-Wl,--kandelo-link-default={default}"));
+        flags.extend([
+            // A library's own strong definitions bind inside it, which leaves
+            // the loader fewer symbols to bind in every process.
+            // WHY not for every library: no Unix linker does this unasked. A
+            // library with its own copy of the C++ runtime would no longer
+            // share type information with its program, which then could not
+            // catch the library's exceptions.
+            "-Wl,--Bsymbolic",
+            // No Wasm export for each function the symbol index already lists.
+            // WHY not for every library: programs that import loader version 1
+            // or 2 find a library's functions only by their exports
+            // (docs/program-extensions.md).
+            "-Wl,--kandelo-table-bound-dynsym",
+        ]);
     }
+    let mut flags: Vec<String> = flags.into_iter().map(String::from).collect();
+    let default = parsed.link_default.as_deref().unwrap_or("static");
+    flags.push(format!("-Wl,--kandelo-link-default={default}"));
     flags
 }
 
@@ -849,9 +839,7 @@ pub fn filter_args(args: &[String], arch: WasmArch) -> FilterResult {
     let mut filtered = Vec::new();
     let mut warnings = Vec::new();
     let prefix = tool_prefix(arch);
-    let shared = args.iter().any(|arg| arg == "-shared");
-    // A library that programs link against.
-    let library = shared && args.iter().any(|arg| arg == SHARED_LIBRARIES_FLAG);
+    let library = args.iter().any(|arg| arg == "-shared");
 
     let mut i = 0;
     while i < args.len() {
@@ -869,7 +857,7 @@ pub fn filter_args(args: &[String], arch: WasmArch) -> FilterResult {
             i += 2;
             continue;
         }
-        if (library || !shared) && arg.starts_with("-Wl,") {
+        if arg.starts_with("-Wl,") {
             filtered.extend(shared_library_linker_options(arg, library));
             i += 1;
             continue;

@@ -168,30 +168,47 @@ fn shared_library_can_limit_exports_to_its_explicit_abi() {
         &strings(&["-shared", "libentry.a"]), &toolchain(),
         WasmArch::Wasm32, Language::C, None, None,
     ).unwrap();
-    assert!(has(&ordinary, "-Wl,--export-all"));
+    assert!(has(&ordinary, "-Wl,--export-dynamic"));
 }
 
 #[test]
-fn one_option_builds_libraries_that_programs_link_against() {
-    let option = "-fkandelo-shared-libraries";
-    let library = build(&[option, "-shared", "a.c", "-Wl,-soname,liba.so.1", "-o", "liba.so.1"]);
-    for flag in ["-Wl,--export-dynamic", "-Wl,--Bsymbolic", "-Wl,--kandelo-table-bound-dynsym", "-Wl,-soname,liba.so.1", "-fPIC"] {
+fn every_shared_link_builds_a_library_that_programs_link_against() {
+    let library = build(&["-fPIC", "-shared", "a.c", "-Wl,-soname,liba.so.1", "-o", "liba.so.1"]);
+    for flag in ["-Wl,--export-dynamic", "-Wl,-soname,liba.so.1", "-fPIC", "-Wl,--kandelo-link-default=static"] {
         assert!(has(&library, flag), "{flag}");
     }
     assert!(!has(&library, "-Wl,--export-all"));
+    // It shares C++ type information with its program, as on other systems,
+    // and programs with loader version 1 or 2 find its functions by their
+    // exports.
+    for flag in ["-Wl,--Bsymbolic", "-Wl,--kandelo-table-bound-dynsym"] {
+        assert!(!has(&library, flag), "{flag}");
+        assert!(has(&build(&["-fkandelo-shared-libraries", "-shared", "a.c", "-o", "liba.so"]), flag), "{flag}");
+    }
     // zlib's name for position-independent objects.
-    assert!(has(&build(&[option, "-shared", "a.lo", "-o", "liba.so"]), "-nostdlib"));
-
-    assert!(!has(&library, "-lunwind-module"));
-    let cxx = build_clang_args(
-        &strings(&[option, "-shared", "a.cpp", "-lc++abi"]), &toolchain(),
-        WasmArch::Wasm32, Language::Cxx, None, None,
-    ).unwrap();
-    assert!(has(&cxx, "-lunwind-module") && !has(&cxx, "-lc++abi"));
-
-    assert!(has(&library, "-Wl,--kandelo-link-default=static") && !has(&library, option));
-    let shared = build(&[option, "-shared", "a.c", "-fkandelo-link-default=shared", "-o", "liba.so"]);
+    assert!(has(&build(&["-shared", "a.lo", "-o", "liba.so"]), "-nostdlib"));
+    let shared = build(&["-shared", "a.c", "-fkandelo-link-default=shared", "-o", "liba.so"]);
     assert!(has(&shared, "-Wl,--kandelo-link-default=shared"));
+
+    let option = "-fkandelo-shared-libraries";
+    let compact = build(&[option, "-shared", "a.c", "-o", "liba.so"]);
+    assert!(has(&compact, "-fPIC") && !has(&compact, option));
+    assert!(has(&compact, "-Wl,--kandelo-table-bound-dynsym"));
+}
+
+#[test]
+fn a_cxx_library_takes_its_runtime_from_the_program() {
+    let cxx = |args: &[&str]| {
+        build_clang_args(&strings(args), &toolchain(), WasmArch::Wasm32, Language::Cxx, None, None).unwrap()
+    };
+    let library = cxx(&["-fkandelo-shared-libraries", "-shared", "a.cpp", "-lc++abi"]);
+    assert!(has(&library, "-lunwind-module") && !has(&library, "-lc++abi"));
+    // Elsewhere the unwinder's object is linked when libcxx is installed.
+    assert!(!has(&cxx(&["-shared", "a.cpp"]), "-lunwind-module"));
+    let dir = TempDir::new("kandelo-cc-unwind-").unwrap();
+    std::fs::write(dir.path().join("libunwind-module.a"), "").unwrap();
+    let search = format!("-L{}", dir.path().display());
+    assert!(has(&cxx(&["-shared", "a.cpp", &search]), "-lunwind-module"));
 }
 
 #[test]
