@@ -27,7 +27,7 @@ import {
   PROCESS_STATE_EXITED,
 } from "../src/generated/abi";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
-import { emptyProcessTimerCleanup, threadSlotExports } from "./kernel-worker-test-scratch";
+import { emptyProcessTimerCleanup, registeredMemory, threadExports } from "./kernel-worker-test-scratch";
 
 const CLONE_PARENT_SETTID = 0x0010_0000;
 const ENOMEM = 12;
@@ -49,8 +49,9 @@ const KERNEL_EXPORT_NAMES = [
   "kernel_syscall_history",
   "kernel_syscall_history_forget",
   "kernel_take_process_timer_cleanup",
-  "kernel_take_thread_slot",
+  "kernel_thread_create",
   "kernel_thread_exit",
+  "kernel_thread_launch_failed",
   "kernel_trace_syscall",
 ] as const;
 
@@ -125,7 +126,8 @@ function makeHarness(
     kernel_syscall_history_forget: () => undefined,
     kernel_set_input_canvas_dims: () => 0,
     kernel_take_process_timer_cleanup: emptyProcessTimerCleanup(kernelMemory),
-    ...threadSlotExports(kernelMemory),
+    ...threadExports(kernelMemory, (pid) => registeredMemory(worker, pid), () => 73,
+      implementations.kernel_thread_exit as undefined | (() => number)),
     kernel_thread_exit: () => 0,
     ...implementations,
   };
@@ -243,12 +245,6 @@ describe("clone and exit entry authority", () => {
     const onExit = vi.fn();
     const harness = makeHarness(4, { onExit, onClone: () => launch }, {
       kernel_thread_exit: rollback,
-      kernel_handle_channel: (pointer: number | bigint) => {
-        const view = new DataView(harness.kernelMemory.buffer, Number(pointer));
-        view.setBigInt64(CH_RETURN, 73n, true);
-        view.setUint32(CH_ERRNO, 0, true);
-        return 0;
-      },
     });
     harness.worker.testAuthority.configureScratchBoundaryHooksForTest({ relistenChannel: vi.fn() });
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -367,12 +363,6 @@ describe("clone and exit entry authority", () => {
         order.push("Rust rollback");
         expect(pid).toBe(harness.channel.pid);
         expect(removedTid).toBe(tid);
-        expect(
-          new DataView(harness.channel.memory.buffer).getInt32(
-            parentTidPointer,
-            true,
-          ),
-        ).toBe(0);
         try {
           harness.worker.getKernelMemoryPages();
         } catch (error) {
@@ -401,16 +391,14 @@ describe("clone and exit entry authority", () => {
         { onClone },
         {
           kernel_get_memory_pages: getMemoryPages,
-          kernel_handle_channel: (pointer: number | bigint) => {
-            order.push("Rust clone allocation");
-            const view = new DataView(harness.kernelMemory.buffer);
-            view.setBigInt64(Number(pointer) + CH_RETURN, BigInt(tid), true);
-            view.setUint32(Number(pointer) + CH_ERRNO, 0, true);
-            return 0;
-          },
           kernel_thread_exit: threadExit,
         },
       );
+      const create = harness.implementations.kernel_thread_create as (...request: unknown[]) => number;
+      harness.implementations.kernel_thread_create = (...request: unknown[]) => {
+        order.push("Rust clone allocation");
+        return create(...request);
+      };
       const processView = new DataView(harness.channel.memory.buffer);
       processView.setUint32(CH_DATA, 11, true);
       processView.setUint32(CH_DATA + 4, 22, true);
@@ -443,6 +431,7 @@ describe("clone and exit entry authority", () => {
       );
       expect(getMemoryPages).toHaveBeenCalledOnce();
       expect(threadExit).toHaveBeenCalledOnce();
+      expect(processView.getInt32(parentTidPointer, true)).toBe(0);
       expect(channelResult(harness.channel)).toEqual({
         status: CHANNEL_STATUS_COMPLETE,
         result: -1,

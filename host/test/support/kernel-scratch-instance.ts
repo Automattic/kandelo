@@ -706,8 +706,16 @@ function signatures(
       parameters: [i32, pointer, i32],
       result: i32,
     },
-    kernel_take_thread_slot: {
-      parameters: [i32, i32, pointer, i32],
+    kernel_take_vfork_slot: {
+      parameters: [i32, pointer, i32],
+      result: i32,
+    },
+    kernel_thread_create: {
+      parameters: [i32, i32, i64, pointer, i32],
+      result: i32,
+    },
+    kernel_thread_launch_failed: {
+      parameters: [i32, i32, i32],
       result: i32,
     },
     kernel_transfer_scratch_begin: {

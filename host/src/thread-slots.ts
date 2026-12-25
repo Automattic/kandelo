@@ -10,6 +10,7 @@ import {
   PROCESS_MEMORY_THREAD_SLOT_CHANNEL_PRIMARY_PAGE,
   PROCESS_MEMORY_THREAD_SLOT_FORK_SAVE_PAGE,
   PROCESS_MEMORY_THREAD_SLOT_TLS_PAGE,
+  THREAD_SLOT_LAUNCH_RECORD_BYTES,
   THREAD_SLOT_RECORD_BYTES,
 } from "./generated/abi";
 import { growMemoryToCover } from "./process-memory";
@@ -77,18 +78,40 @@ export function threadSlotAt(address: number, byteLength: number, tls: ThreadTls
   };
 }
 
-/** Decode what `kernel_take_thread_slot` wrote. */
-export function decodeThreadSlot(record: Uint8Array): KernelThreadSlot {
-  const view = new DataView(record.buffer, record.byteOffset, THREAD_SLOT_RECORD_BYTES);
-  const field = (index: number): number => {
+/** What the kernel says about a thread that `clone` just made. */
+export interface KernelThreadLaunch {
+  readonly slot: KernelThreadSlot;
+  readonly tid: number;
+  readonly fnPtr: number;
+  readonly argPtr: number;
+  readonly stackPtr: number;
+  readonly tlsPtr: number;
+  /** The word the kernel clears when the thread ends, or 0. */
+  readonly ctidPtr: number;
+  /** The caller's word that has the thread's id, or 0. */
+  readonly parentTidPtr: number;
+}
+
+function fields(record: Uint8Array, count: number): number[] {
+  const view = new DataView(record.buffer, record.byteOffset, count * 8);
+  return Array.from({ length: count }, (_, index) => {
     const value = Number(view.getBigUint64(index * 8, true));
     if (!Number.isSafeInteger(value)) throw new RangeError("thread slot is outside the supported address range");
     return value;
-  };
-  return {
-    id: field(0),
-    ...threadSlotAt(field(1), field(2), { offset: field(3), byteLength: field(4) }),
-  };
+  });
+}
+
+/** Decode a slot as `thread_slot_contract` in crates/shared lays it out. */
+export function decodeThreadSlot(record: Uint8Array): KernelThreadSlot {
+  const [id, address, byteLength, tlsOffset, tlsLength] = fields(record, THREAD_SLOT_RECORD_BYTES / 8);
+  return { id, ...threadSlotAt(address, byteLength, { offset: tlsOffset, byteLength: tlsLength }) };
+}
+
+/** Decode what `kernel_thread_create` wrote. */
+export function decodeThreadLaunch(record: Uint8Array): KernelThreadLaunch {
+  const [tid, fnPtr, argPtr, stackPtr, tlsPtr, ctidPtr, parentTidPtr] =
+    fields(record, THREAD_SLOT_LAUNCH_RECORD_BYTES / 8).slice(THREAD_SLOT_RECORD_BYTES / 8);
+  return { slot: decodeThreadSlot(record), tid, fnPtr, argPtr, stackPtr, tlsPtr, ctidPtr, parentTidPtr };
 }
 
 /** Grow the memory over a new slot and clear what its last owner left. */

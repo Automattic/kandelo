@@ -19677,37 +19677,6 @@ pub(crate) fn thread_clone_settings(
     ))
 }
 
-/// clone — spawn a new thread.
-///
-/// Allocates a TID, stores thread state, and returns the TID. The host's
-/// handleClone then spawns the actual thread Worker.
-pub fn sys_clone(
-    table: &mut crate::process_table::ProcessTable,
-    _fn_ptr: usize,
-    stack_ptr: usize,
-    flags: u32,
-    _arg: usize,
-    _ptid_ptr: usize,
-    tls_ptr: usize,
-    ctid_ptr: usize,
-) -> Result<i32, Errno> {
-    let (effective_tls, effective_ctid) = thread_clone_settings(flags, tls_ptr, ctid_ptr)?;
-    // POSIX: new threads inherit the creator's signal mask. The creator is
-    // identified by current_tid because clone arrives through the caller's
-    // channel mailbox but the kernel stores masks by TID.
-    let caller_tid = table.current_tid();
-    let pid = table.current_pid();
-    // Grouped creation is retained by its canonical operation before identity
-    // allocation. Direct/synthetic ordinary clone dispatch cannot bypass it.
-    if table.memory_group_task(pid, caller_tid)?.is_some() { return Err(Errno::EOPNOTSUPP); }
-    if table.get(pid).is_some_and(|proc| proc.vfork_child) {
-        return Err(Errno::EAGAIN);
-    }
-    let tid = table.create_thread(pid, caller_tid, stack_ptr, effective_tls, effective_ctid)?;
-
-    Ok(tid as i32)
-}
-
 /// ppoll — poll with atomic signal mask swap.
 /// Wraps sys_poll: save old mask → set new mask → poll → restore old mask.
 pub fn sys_ppoll(
@@ -50933,66 +50902,6 @@ impl HostIO for NetMock {
         // Linux requires flags == 0 for QUERY; a nonzero value is the caller's
         // error, not a request for the (empty) mask.
         assert_eq!(sys_membarrier(MEMBARRIER_CMD_QUERY, 1), Err(Errno::EINVAL));
-    }
-
-    #[test]
-    fn test_clone_rejects_non_thread() {
-        let mut table = crate::process_table::ProcessTable::new();
-        let pid = table.create_process().unwrap();
-        table.bind_current_tid(pid, pid).unwrap();
-        // Without CLONE_VM | CLONE_THREAD, clone should return ENOSYS
-        let result = sys_clone(&mut table, 0, 0, 0, 0, 0, 0, 0);
-        assert_eq!(result, Err(Errno::ENOSYS));
-    }
-
-    #[test]
-    fn test_clone_rejects_clone_vm_only() {
-        let mut table = crate::process_table::ProcessTable::new();
-        let pid = table.create_process().unwrap();
-        table.bind_current_tid(pid, pid).unwrap();
-        const CLONE_VM: u32 = 0x00000100;
-        // CLONE_VM without CLONE_THREAD should fail
-        let result = sys_clone(&mut table, 0, 0x8000, CLONE_VM, 0, 0, 0, 0);
-        assert_eq!(result, Err(Errno::ENOSYS));
-    }
-
-    #[test]
-    fn test_clone_thread_allocates_kernel_thread() {
-        let mut table = crate::process_table::ProcessTable::new();
-        let pid = table.create_process().unwrap();
-        table.bind_current_tid(pid, pid).unwrap();
-        const CLONE_VM: u32 = 0x00000100;
-        const CLONE_THREAD: u32 = 0x00010000;
-        let flags = CLONE_VM | CLONE_THREAD;
-        let result = sys_clone(&mut table, 0, 0x8000, flags, 0, 0, 0, 0);
-        let tid = result.expect("thread-style clone should allocate a tid");
-        assert_eq!(tid, 101);
-        assert!(table.get(pid).unwrap().get_thread(tid as u32).is_some());
-    }
-
-    #[test]
-    fn test_vfork_child_rejects_thread_clone() {
-        let mut table = crate::process_table::ProcessTable::new();
-        let pid = table.create_process().unwrap();
-        table.get_mut(pid).unwrap().vfork_child = true;
-        table.bind_current_tid(pid, pid).unwrap();
-        const CLONE_VM: u32 = 0x00000100;
-        const CLONE_THREAD: u32 = 0x00010000;
-
-        assert_eq!(
-            sys_clone(
-                &mut table,
-                0,
-                0x8000,
-                CLONE_VM | CLONE_THREAD,
-                0,
-                0,
-                0,
-                0,
-            ),
-            Err(Errno::EAGAIN),
-        );
-        assert!(table.get(pid).unwrap().get_thread(pid + 1).is_none());
     }
 
     #[test]

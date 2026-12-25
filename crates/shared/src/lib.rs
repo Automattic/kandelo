@@ -256,13 +256,14 @@ pub mod platform_limits {
     pub const SOCKET_CONTROL_MAX_BYTES: usize = 64 * 1024;
 }
 
-/// What `kernel_take_thread_slot` hands out: five little-endian u64 values,
-/// which are the slot's id, address and length, and the address and length of
-/// its TLS block.
+/// How the kernel describes a thread's slot (`runtime_core::thread_slots`):
+/// five little-endian u64 values, id, address, length, TLS address and TLS
+/// length. `kernel_thread_create` adds seven that say how the thread starts:
+/// its id, the start routine and its argument, the stack, the thread pointer,
+/// the word cleared at its end and the caller's word that has its id.
 pub mod thread_slot_contract {
     pub const RECORD_BYTES: u32 = 40;
-    pub const FOR_THREAD: u32 = 0;
-    pub const FOR_VFORK_CHILD: u32 = 1;
+    pub const LAUNCH_RECORD_BYTES: u32 = 96;
 }
 
 /// Host/kernel selectors for one atomic argv/environment replacement.
@@ -3087,8 +3088,10 @@ pub mod abi {
     /// 82: `kernel_exec_request_resolve` also judges the fork-instrumentation
     ///     contract.
     /// 83: the kernel hands out the memory each thread gets
-    ///     (`kernel_take_thread_slot`).
-    pub const HOST_ADAPTER_VERSION: u32 = 83;
+    ///     (`kernel_configure_thread_slots`).
+    /// 84: the kernel reads and checks what `clone` asks for, and undoes a
+    ///     thread that could not be started (`kernel_thread_create`).
+    pub const HOST_ADAPTER_VERSION: u32 = 84;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -3407,10 +3410,12 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_syscall_trace_drain"),
         HostAdapterKernelExport::required("kernel_syscall_trace_set"),
         HostAdapterKernelExport::required("kernel_take_process_timer_cleanup"),
-        HostAdapterKernelExport::required("kernel_take_thread_slot"),
+        HostAdapterKernelExport::required("kernel_take_vfork_slot"),
         HostAdapterKernelExport::required("kernel_tcp_connection_id"),
+        HostAdapterKernelExport::required("kernel_thread_create"),
         HostAdapterKernelExport::required("kernel_thread_exit"),
         HostAdapterKernelExport::required("kernel_thread_has_deliverable"),
+        HostAdapterKernelExport::required("kernel_thread_launch_failed"),
         HostAdapterKernelExport::required("kernel_trace_syscall"),
         HostAdapterKernelExport::required("kernel_transfer_channel_execute"),
         HostAdapterKernelExport::required("kernel_transfer_io_execute"),

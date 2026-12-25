@@ -56,7 +56,8 @@ import {
   emptyProcessTimerCleanup,
   initialProcessExecGeneration,
   installKernelWorkerTestScratch,
-  threadSlotExports,
+  registeredMemory,
+  threadExports,
 } from "./kernel-worker-test-scratch";
 
 const MAX_PAGES = 1024; // 64 MiB: enough to prove initial < maximum.
@@ -145,11 +146,15 @@ function createGatedLifecycleHarness(options: {
   readonly callbacks?: CentralizedKernelCallbacks;
   readonly kernelExports?: Readonly<Record<string, unknown>>;
   readonly pointerWidth?: 4 | 8;
+  /** The id that the next `clone` of a process gives. */
+  readonly threadTid?: (pid: number) => number;
 } = {}): GatedLifecycleHarness {
   const kernelMemory = new WebAssembly.Memory({
     initial: 2,
     maximum: 2,
   });
+  const threadExit = options.kernelExports?.kernel_thread_exit as
+    | ((pid: number, tid: number, clearChildTid: number) => number | bigint) | undefined;
   const kernelExports: Record<string, unknown> = {
     kernel_clear_fork_child: vi.fn(() => 0),
     kernel_drain_wakeup_events: vi.fn(() => 0),
@@ -165,7 +170,12 @@ function createGatedLifecycleHarness(options: {
     kernel_set_process_pointer_width: vi.fn(() => 0),
     kernel_set_main_channel_addr: vi.fn(() => 0),
     kernel_take_process_timer_cleanup: emptyProcessTimerCleanup(kernelMemory),
-    ...threadSlotExports(kernelMemory),
+    ...threadExports(
+      kernelMemory,
+      (pid) => registeredMemory(worker, pid),
+      options.threadTid ?? (() => { throw new Error("this test starts no thread"); }),
+      threadExit,
+    ),
     kernel_thread_exit: vi.fn(() => 0),
     kernel_validate_task: vi.fn(() => 0),
     ...(options.kernelExports ?? {}),
@@ -519,22 +529,11 @@ describe("CentralizedKernelWorker Process Management", () => {
       );
       return Promise.resolve();
     });
-    const kernelHandleChannel = vi.fn((rawOffset: number | bigint) => {
-      const offset = Number(rawOffset);
-      const kernelView = new DataView(
-        harness.kernelMemory.buffer,
-        offset,
-        CH_TOTAL_SIZE,
-      );
-      kernelView.setBigInt64(CH_RETURN, BigInt(threadTid), true);
-      kernelView.setUint32(CH_ERRNO, 0, true);
-      return 0;
-    });
     harness = createGatedLifecycleHarness({
       callbacks: { onClone, onFork },
+      threadTid: () => threadTid,
       kernelExports: {
         kernel_fork_process: vi.fn(() => childPid),
-        kernel_handle_channel: kernelHandleChannel,
         kernel_reserve_host_region_at: reserveHostRegionAt,
       },
     });
@@ -1041,26 +1040,14 @@ describe("CentralizedKernelWorker Process Management", () => {
       harness.worker.attachThreadChannel(attachment, threadChannelOffset);
       return Promise.resolve();
     });
-    let kernelMemory!: WebAssembly.Memory;
-    const handleChannel = vi.fn((rawOffset: number | bigint) => {
-      const view = new DataView(
-        kernelMemory.buffer,
-        Number(rawOffset),
-        CH_TOTAL_SIZE,
-      );
-      view.setBigInt64(CH_RETURN, BigInt(tid), true);
-      view.setUint32(CH_ERRNO, 0, true);
-      return 0;
-    });
     const threadExit = vi.fn(() => 0n);
     harness = createGatedLifecycleHarness({
       callbacks: { onClone, onThreadExit },
+      threadTid: () => tid,
       kernelExports: {
-        kernel_handle_channel: handleChannel,
         kernel_thread_exit: threadExit,
       },
     });
-    kernelMemory = harness.kernelMemory;
     registerLifecycleProcess(
       harness,
       pid,
@@ -1113,26 +1100,14 @@ describe("CentralizedKernelWorker Process Management", () => {
       harness.worker.attachThreadChannel(attachment, threadChannelOffset);
       return Promise.resolve();
     });
-    let kernelMemory!: WebAssembly.Memory;
-    const handleChannel = vi.fn((rawOffset: number | bigint) => {
-      const view = new DataView(
-        kernelMemory.buffer,
-        Number(rawOffset),
-        CH_TOTAL_SIZE,
-      );
-      view.setBigInt64(CH_RETURN, BigInt(tid), true);
-      view.setUint32(CH_ERRNO, 0, true);
-      return 0;
-    });
     const threadExit = vi.fn(() => 0n);
     harness = createGatedLifecycleHarness({
       callbacks: { onClone },
+      threadTid: () => tid,
       kernelExports: {
-        kernel_handle_channel: handleChannel,
         kernel_thread_exit: threadExit,
       },
     });
-    kernelMemory = harness.kernelMemory;
     registerLifecycleProcess(
       harness,
       pid,
@@ -1328,33 +1303,17 @@ describe("CentralizedKernelWorker Process Management", () => {
       harness.worker.attachThreadChannel(attachment, threadChannelOffset);
       return Promise.resolve();
     });
-    let kernelMemory!: WebAssembly.Memory;
     let cloneCount = 0;
-    const handleChannel = vi.fn((rawOffset: number | bigint) => {
-      const view = new DataView(
-        kernelMemory.buffer,
-        Number(rawOffset),
-        CH_TOTAL_SIZE,
-      );
-      view.setBigInt64(
-        CH_RETURN,
-        BigInt(cloneCount++ === 0 ? tid : replacementTid),
-        true,
-      );
-      view.setUint32(CH_ERRNO, 0, true);
-      return 0;
-    });
     const threadExit = vi.fn()
       .mockReturnValueOnce(BigInt(ctidPtr))
       .mockReturnValueOnce(0n);
     harness = createGatedLifecycleHarness({
       callbacks: { onClone },
+      threadTid: () => cloneCount++ === 0 ? tid : replacementTid,
       kernelExports: {
-        kernel_handle_channel: handleChannel,
         kernel_thread_exit: threadExit,
       },
     });
-    kernelMemory = harness.kernelMemory;
     registerLifecycleProcess(
       harness,
       pid,
@@ -1421,26 +1380,14 @@ describe("CentralizedKernelWorker Process Management", () => {
         resolveClone = resolve;
       });
     });
-    let kernelMemory!: WebAssembly.Memory;
-    const handleChannel = vi.fn((rawOffset: number | bigint) => {
-      const view = new DataView(
-        kernelMemory.buffer,
-        Number(rawOffset),
-        CH_TOTAL_SIZE,
-      );
-      view.setBigInt64(CH_RETURN, BigInt(tid), true);
-      view.setUint32(CH_ERRNO, 0, true);
-      return 0;
-    });
     const threadExit = vi.fn(() => BigInt(ctidPtr));
     harness = createGatedLifecycleHarness({
       callbacks: { onClone },
+      threadTid: () => tid,
       kernelExports: {
-        kernel_handle_channel: handleChannel,
         kernel_thread_exit: threadExit,
       },
     });
-    kernelMemory = harness.kernelMemory;
     registerLifecycleProcess(
       harness,
       pid,
@@ -1511,23 +1458,7 @@ describe("CentralizedKernelWorker Process Management", () => {
       );
       return Promise.resolve();
     });
-    let kernelMemory!: WebAssembly.Memory;
     let cloneDispatches = 0;
-    const handleChannel = vi.fn((rawOffset: number | bigint) => {
-      const view = new DataView(
-        kernelMemory.buffer,
-        Number(rawOffset),
-        CH_TOTAL_SIZE,
-      );
-      cloneDispatches++;
-      view.setBigInt64(
-        CH_RETURN,
-        BigInt(cloneDispatches === 1 ? oldTid : tid),
-        true,
-      );
-      view.setUint32(CH_ERRNO, 0, true);
-      return 0;
-    });
     // Exec already removed the old image's unlaunched task (ESRCH); only the
     // replacement thread still owns clear-TID metadata.
     const threadExit = vi.fn(
@@ -1536,12 +1467,11 @@ describe("CentralizedKernelWorker Process Management", () => {
     );
     harness = createGatedLifecycleHarness({
       callbacks: { onClone },
+      threadTid: () => cloneDispatches++ === 0 ? oldTid : tid,
       kernelExports: {
-        kernel_handle_channel: handleChannel,
         kernel_thread_exit: threadExit,
       },
     });
-    kernelMemory = harness.kernelMemory;
     registerLifecycleProcess(
       harness,
       pid,
@@ -1628,12 +1558,7 @@ describe("CentralizedKernelWorker Process Management", () => {
           kernel_get_process_exit_signal: vi.fn(() => -1),
           kernel_get_process_state: vi.fn(() => PROCESS_STATE_RUNNING),
           kernel_get_process_exec_generation: initialProcessExecGeneration(kernelMemory),
-          kernel_handle_channel: vi.fn((offset: number) => {
-            const kernelView = new DataView(kernelMemory.buffer, offset);
-            kernelView.setBigInt64(CH_RETURN, BigInt(tid), true);
-            kernelView.setUint32(CH_ERRNO, 0, true);
-            return 0;
-          }),
+          ...threadExports(kernelMemory, (pid) => registeredMemory(kw, pid), () => tid),
           kernel_set_brk_base: vi.fn(() => 0),
           kernel_set_current_tid: vi.fn(() => 0),
           kernel_trace_syscall: () => undefined,
@@ -1644,7 +1569,7 @@ describe("CentralizedKernelWorker Process Management", () => {
           kernel_validate_task: vi.fn(() => 0),
         },
         kernelExportNames: [
-          "kernel_take_thread_slot",
+          "kernel_thread_create",
           "kernel_drain_wakeup_events",
           "kernel_get_process_exec_generation",
           "kernel_get_process_exit_signal",
@@ -1762,27 +1687,15 @@ describe("CentralizedKernelWorker Process Management", () => {
       }
       throw new Error("kernel-invalid TID was unexpectedly attached");
     });
-    let kernelMemory!: WebAssembly.Memory;
-    const handleChannel = vi.fn((rawOffset: number | bigint) => {
-      const view = new DataView(
-        kernelMemory.buffer,
-        Number(rawOffset),
-        CH_TOTAL_SIZE,
-      );
-      view.setBigInt64(CH_RETURN, BigInt(tid), true);
-      view.setUint32(CH_ERRNO, 0, true);
-      return 0;
-    });
     const threadExit = vi.fn(() => 0);
     harness = createGatedLifecycleHarness({
       callbacks: { onClone },
+      threadTid: () => tid,
       kernelExports: {
-        kernel_handle_channel: handleChannel,
         kernel_thread_exit: threadExit,
         kernel_validate_task: validateTask,
       },
     });
-    kernelMemory = harness.kernelMemory;
     registerLifecycleProcess(
       harness,
       pid,
@@ -1843,25 +1756,13 @@ describe("CentralizedKernelWorker Process Management", () => {
         }
         throw new Error("non-canonical TID was unexpectedly attached");
       });
-      let kernelMemory!: WebAssembly.Memory;
-      const handleChannel = vi.fn((rawOffset: number | bigint) => {
-        const view = new DataView(
-          kernelMemory.buffer,
-          Number(rawOffset),
-          CH_TOTAL_SIZE,
-        );
-        view.setBigInt64(CH_RETURN, BigInt(tid), true);
-        view.setUint32(CH_ERRNO, 0, true);
-        return 0;
-      });
       harness = createGatedLifecycleHarness({
         callbacks: { onClone },
+        threadTid: () => tid,
         kernelExports: {
-          kernel_handle_channel: handleChannel,
           kernel_validate_task: validateTask,
         },
       });
-      kernelMemory = harness.kernelMemory;
       registerLifecycleProcess(
         harness,
         pid,
@@ -1906,26 +1807,10 @@ describe("CentralizedKernelWorker Process Management", () => {
       threadTids.set(attachment.pid, attachment.tid);
       return Promise.resolve();
     });
-    let kernelMemory!: WebAssembly.Memory;
-    const handleChannel = vi.fn((
-      rawOffset: number | bigint,
-      _capacity: number,
-      pid: number,
-    ) => {
-      const view = new DataView(
-        kernelMemory.buffer,
-        Number(rawOffset),
-        CH_TOTAL_SIZE,
-      );
-      view.setBigInt64(CH_RETURN, BigInt(pid + 1000), true);
-      view.setUint32(CH_ERRNO, 0, true);
-      return 0;
-    });
     harness = createGatedLifecycleHarness({
       callbacks: { onClone },
-      kernelExports: { kernel_handle_channel: handleChannel },
+      threadTid: (pid) => pid + 1000,
     });
-    kernelMemory = harness.kernelMemory;
     const kw = harness.worker;
 
     const proc1 = createProcessMemory();

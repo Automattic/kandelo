@@ -195,7 +195,9 @@ kernel_wait_next_timeout_ns() → relative_ns | -1   (earliest park deadline or 
 kernel_pick_tcp_listener_target(port, exclude_pid, out_ptr, out_capacity) → 1 | 0 | -errno
 kernel_take_process_timer_cleanup(pid, out_ptr, out_capacity) → posix_count | -errno
 kernel_configure_thread_slots(pid, threads, tls_length, tls_alignment) → 0 | -errno
-kernel_take_thread_slot(pid, slot_for, out_ptr, out_len) → 0 | -errno
+kernel_thread_create(pid, caller_tid, channel, out_ptr, out_len) → 0 | -errno
+kernel_thread_launch_failed(pid, tid, slot_in_use) → 0 | -errno
+kernel_take_vfork_slot(pid, out_ptr, out_len) → 0 | -errno
 kernel_give_back_thread_slot(pid, slot) → 0 | -errno
 kernel_ipc_shmat_for_task(pid, tid, shmid, addr, flags) → segment_size | -errno
 kernel_ipc_shm_record_mapping_for_task(pid, tid, addr, shmid, size) → 0 | -errno
@@ -2613,8 +2615,8 @@ rather than simulated Ctrl+C input. No guest ABI or syscall changed.
 
 ### clone() (threads)
 
-1. User calls `clone(CLONE_VM | CLONE_THREAD, ...)` → kernel returns clone request
-2. Host asks the kernel to reserve one dynamic pthread control slot in the same process address space
+1. User calls `clone(CLONE_VM | CLONE_THREAD, ...)`. The host passes the caller's channel to `kernel_thread_create`
+2. The kernel reads and checks the request, makes the thread with a slot in the process's memory and writes its TID to the caller's word (`runtime_core::thread_create`). A request it refuses has changed nothing
 3. Host grows the process `WebAssembly.Memory` only far enough to cover that slot
 4. Host spawns a new worker that shares the parent's `WebAssembly.Memory`
 5. Thread worker runs `centralizedThreadWorkerMain`, calls `__wasm_thread_init` to set up TLS

@@ -4040,8 +4040,7 @@ fn render_ts_module() -> String {
     ));
     for (name, value) in [
         ("RECORD_BYTES", shared::thread_slot_contract::RECORD_BYTES),
-        ("FOR_THREAD", shared::thread_slot_contract::FOR_THREAD),
-        ("FOR_VFORK_CHILD", shared::thread_slot_contract::FOR_VFORK_CHILD),
+        ("LAUNCH_RECORD_BYTES", shared::thread_slot_contract::LAUNCH_RECORD_BYTES),
     ] {
         out.push_str(&format!("export const THREAD_SLOT_{name} = {value} as const;\n"));
     }
@@ -5559,8 +5558,7 @@ fn thread_slot_contract() -> Value {
 
     json!({
         "record_bytes": contract::RECORD_BYTES,
-        "for_thread": contract::FOR_THREAD,
-        "for_vfork_child": contract::FOR_VFORK_CHILD,
+        "launch_record_bytes": contract::LAUNCH_RECORD_BYTES,
     })
 }
 
