@@ -1,7 +1,7 @@
 # Program Control in Rust: Design and Plan
 
-Status: **proposal, for the maintainer's review.** Nothing here is
-implemented. It continues Frontier D of the
+Status: **approved by the maintainer on 2026-12-25; not implemented yet.**
+See [Decisions](#decisions). It continues Frontier D of the
 [Rust-first design](2026-08-25-rust-first-runtime-design.md), which left fork
 and exec for last.
 
@@ -208,8 +208,8 @@ also has.
 
 ## Second track: Rust inside each program's Worker
 
-This is the idea of a compiled module with specific host bindings. It can go
-ahead separately from the plan above.
+This is the idea of a compiled module with specific host bindings. It follows
+the plan above and does not hold it up.
 
 Each browser Worker parses about 612 KB of JavaScript before it can run a
 program. That costs 9 ms in Chromium, 27 in Firefox and 11 in WebKit, against
@@ -223,27 +223,30 @@ crashes must stay in JavaScript.
 
 | Step | What |
 |---|---|
-| A | Load WASI, library loading and other rare code only when a program needs it. No Rust yet; shows how much start time follows code size |
-| B | A `process-runtime` module, compiled once and sent to each Worker: reading a program's sections, layout, startup data |
-| C | The byte formats used by fork: frames, state, event log |
-| D | The library archive that a fork child reads |
+| A | A `process-runtime` module, compiled once and sent to each Worker: reading a program's sections, layout, startup data |
+| B | The byte formats used by fork: frames, state, event log |
+| C | The library archive that a fork child reads |
 
-System calls already run without JavaScript, so this track is about start
-time and shared code, not call speed. Stop after A or B if start time does
-not follow.
+System calls already run without JavaScript, so this track is about shared
+code and start time, not call speed. Each step is timed as in the plan above.
+
+Loading rarely used code (WASI, library loading) only when a program needs it
+is left out on purpose. We build what we need first, then measure what a
+Worker still loads and decide.
 
 Node no longer needs this as much: V8's code cache brings a Worker's start
 from 22 ms to 13, where an empty one takes 12. Browsers offer no such cache
 to a page.
 
-## Decisions for the maintainer
+## Decisions
 
-1. **Groups at the end, or first?** I recommend the end (step 7). Ordinary
-   programs define the shared vocabulary, and groups keep working meanwhile.
-2. **When is a parent told that its child ended?** Ordinary programs report
-   the exit before their Workers stop; groups report it after. I recommend
-   "before" for both: the parent continues sooner, and memory is still
-   counted until the Worker is gone.
-3. **Which track first?** I recommend step 1 of the plan and step A of the
-   second track together. They touch different files, and step A is the
-   direct gain in launch time.
+Made by the maintainer on 2026-12-25:
+
+1. **Memory groups move last** (step 7). Ordinary programs define the shared
+   vocabulary, and groups keep working meanwhile.
+2. **A parent is told that its child ended before the child's Workers have
+   stopped**, for ordinary programs and for groups. The parent continues
+   sooner, and the memory still counts as in use until the Worker is gone.
+   Groups report it after today, and change in step 7.
+3. **Step 1, how programs end, comes first.** Loading Worker code on demand is
+   a premature optimization and is decided later.
