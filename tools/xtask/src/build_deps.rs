@@ -15428,6 +15428,7 @@ fn build_into_cache(
     if let Err(e) = validate_result {
         return Err(e);
     }
+    runtime_side_modules::check_linked_libraries(target, registry, arch, &tmp)?;
 
     // autoconf / libtool bake `--prefix` (= $WASM_POSIX_DEP_OUT_DIR,
     // i.e. the temp dir) into generated `.pc` and `.la` files at

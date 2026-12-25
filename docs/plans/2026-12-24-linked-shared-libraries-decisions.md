@@ -184,6 +184,19 @@ separately, so the recommended answer was used for both.
 - **Plugins are never candidates.** Only a `.so` built with the option of D10
   records a default.
 
+### D24. Images take shared libraries from what the programs name (open)
+
+- **Chosen:** the resolver reads the library names that the linker records in the
+  built programs and libraries, and adds those libraries to the image. The
+  library's package only says where it is installed (`[[side_modules]]`).
+- **Why:** when a library's default changes, images follow without an edit.
+- **A build fails** when a program names a library that no package in its
+  dependency closure installs, instead of the program failing at start.
+- **Limit:** no real library uses this yet, so unit tests cover the discovery
+  and no image has been built with it.
+- **Alternative:** list such libraries in `runtime_libraries`, as for `dlopen`.
+  Every program's package would have to follow a library's default.
+
 ### D11. Run paths work for programs only (open)
 
 - **Chosen:** `-rpath` is honoured for programs linked against a shared library. A
@@ -259,10 +272,11 @@ separately, so the recommended answer was used for both.
   contains pointers.
 - **When to look again:** when GTK itself is shared and its data can be measured.
 
-### D16. Partial builds and spot tests here, full suites in CI (settled)
+### D16. Partial builds and spot tests before review (settled)
 
 - **From the maintainer (2026-12-24):** build only what the change needs and spot
-  test it. The pull requests' CI runs the rest.
+  test it. The pull requests' checks do not run guest, browser or conformance
+  tests either. Those belong to the daily validation of `develop`.
 - **Cost:** programs that ship today, such as Waybar or MariaDB, were not run
   with this change before the pull requests opened.
 
