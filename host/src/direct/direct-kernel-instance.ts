@@ -326,13 +326,29 @@ export function preparedKernelMemory(): WebAssembly.Memory | undefined {
   return preparation?.memory;
 }
 
+/** The table through which the attached kernel instance calls its bridge. */
+let attachedSlots: WebAssembly.Table | null = null;
+
 /**
  * [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN] Let go of
- * an instance prepared for an attach that will not come, so the Worker's
- * drain can collect it (wasm-instance-retention.ts).
+ * this Worker's in-thread kernel, so the Worker's drain can collect its
+ * instances (wasm-instance-retention.ts): one prepared for an attach that
+ * will not come, and the bridge of the one that attached. Call it only once
+ * the Worker runs no more guest code.
+ *
+ * WHY the slots are emptied, although the table is garbage too: a spare makes
+ * the table when it prepares, and the bridge only when it attaches. By then
+ * JavaScriptCore's young collections treat the table as old. They keep it,
+ * and with it the bridge, until a full collection. The drain forced about 100
+ * collections, 0.4 to 0.6 s of work for each ended program, before one freed
+ * the bridge. With the slots empty it takes two or three, about 3 ms.
  */
-export function releasePreparedDirectKernel(): void {
+export function releaseDirectKernel(): void {
   prepared = null;
+  if (attachedSlots !== null) {
+    for (let slot = 0; slot < attachedSlots.length; slot++) attachedSlots.set(slot, null);
+    attachedSlots = null;
+  }
 }
 
 /**
@@ -512,6 +528,22 @@ export function instantiateGuestBridge(
   return instance.exports as Record<string, WebAssembly.ExportValue>;
 }
 
+/** Let the kernel instance that `slots` belongs to reach process `pid`, until
+ * `releaseDirectKernel`. @internal Exported for tests. */
+export function bindGuestBridge(
+  slots: WebAssembly.Table,
+  memory: WebAssembly.Memory,
+  growGate: number,
+  pid: number,
+  guest: DirectGuestMemory,
+): void {
+  const bridge = instantiateGuestBridge(memory, growGate, pid, guest);
+  slots.set(0, bridge.host_proc_read_bytes);
+  slots.set(1, bridge.host_proc_write_bytes);
+  slots.set(2, bridge.host_proc_validate_range);
+  attachedSlots = slots;
+}
+
 function instantiateAndAttach(
   attachment: DirectKernelAttachment,
   processMemory: DirectGuestMemory,
@@ -525,10 +557,7 @@ function instantiateAndAttach(
   // A Node realm that serves another process prepares for it from this.
   preparation = { kernelId, module, memory, imports, growGate };
   const bound = takePrepared(kernelId) ?? instantiateKernel(preparation);
-  const bridge = instantiateGuestBridge(memory, growGate, pid, processMemory);
-  bound.slots.set(0, bridge.host_proc_read_bytes);
-  bound.slots.set(1, bridge.host_proc_write_bytes);
-  bound.slots.set(2, bridge.host_proc_validate_range);
+  bindGuestBridge(bound.slots, memory, growGate, pid, processMemory);
   bound.bind(unsupportedImports, attachment.clock);
   const kernel = bound.instance.exports as Record<string, unknown>;
   const stackPointer = kernel.__stack_pointer as WebAssembly.Global;

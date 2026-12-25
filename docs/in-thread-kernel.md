@@ -822,8 +822,11 @@ allocating, each turn of the drain clones the buffer of every memory it
 keeps alive and drops the clone: JavaScriptCore charges each new wrapper of
 a shared buffer with the buffer's whole length, so a few clones take the
 Worker past its collection budget, and the collection that follows is a
-full one. A drain takes 1-5 turns, typically under 40 ms (WebKit benchmark
-suite: about 600 drains per run, the slowest 280 ms). Allocating real
+full one. A drain takes 1-5 turns, typically 2 to 4 ms. It starts by emptying the
+table through which the kernel instance calls this process's bridge
+(`releaseDirectKernel`): a table made when the spare prepared is old by then, and
+kept the bridge alive for about 100 turns, half a second of collections for each
+ended program. Allocating real
 garbage instead costs in proportion to the Worker's memory, process memory
 included: up to 3 GiB per thread of MariaDB, and its threads ending
 together took the page past WebKit's memory limit. Waiting for the
