@@ -10,7 +10,7 @@ import {
 import { runWithProcessWorkerQuiescence } from "./worker-quiescence";
 import { isJavaScriptCoreUserAgent } from "./runtime-memory-profile";
 import { drainRetainedInstances, retainWasmInstancesUntilWorkerEnds } from "./wasm-instance-retention";
-import { prepareDirectKernel, preparedKernelMemory, releasePreparedDirectKernel } from "./direct/direct-kernel-instance";
+import { prepareDirectKernel, preparedKernelMemory, releaseDirectKernel } from "./direct/direct-kernel-instance";
 import { holdWorkerLifeLock } from "./worker-life-lock";
 import {
   isBrowserSupervisorInit, isKernelPortMessage, type KernelToSupervisorMessage, type LifeLockHeldMessage,
@@ -62,7 +62,7 @@ sw.onmessage = (e: MessageEvent) => {
     void (async () => {
       if (drainBeforeEnding) {
         const memory = preparedKernelMemory();
-        releasePreparedDirectKernel();
+        releaseDirectKernel();
         await drainRetainedInstances(memory === undefined ? [] : [memory]);
       }
       sw.postMessage(SPARE_WORKER_RETIRED);
@@ -114,7 +114,7 @@ sw.onmessage = (e: MessageEvent) => {
   // memory after the activation starts.
   const drainFor = (memories: () => (WebAssembly.Memory | undefined)[]) => drainBeforeEnding
     ? () => {
-      releasePreparedDirectKernel();
+      releaseDirectKernel();
       return drainRetainedInstances(memories().filter((m): m is WebAssembly.Memory => m !== undefined),
         (waitedMs, remaining) => console.warn(
           `[worker-entry-browser] ${remaining} Wasm instance(s) still reachable after ${Math.round(waitedMs / 1000)} s; this Worker cannot end until they are released`));
