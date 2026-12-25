@@ -29,6 +29,9 @@ import {
  * - On a machine whose files all come from an image, path calls run in the
  *   program's own Worker, which cannot reach the host's bytes. A call that
  *   needs them goes to the kernel Worker instead of failing.
+ * - Opening `/proc/self/fd/N` opens the file descriptor N refers to, not the
+ *   path the link reads as: the executable above, an unlinked file or a pipe
+ *   has none.
  * - A fork child runs the same image, so it inherits the same executable;
  *   every fork below reports it from the child.
  */
@@ -47,12 +50,17 @@ const artifactsMissing =
   !existsSync(join(repoRoot, "sysroot", "lib", "libc.a"))
   || tryResolveBinary("kernel.wasm") === null;
 
+const ENXIO = 6;
+
 const SOURCE = `
   #define _GNU_SOURCE
   #include <errno.h>
   #include <fcntl.h>
+  #include <dirent.h>
   #include <stdio.h>
   #include <string.h>
+  #include <sys/mman.h>
+  #include <sys/socket.h>
   #include <sys/stat.h>
   #include <sys/wait.h>
   #include <unistd.h>
@@ -102,13 +110,76 @@ const SOURCE = `
     metadata("empty path", fstatat(fd, "", &st, AT_EMPTY_PATH), &st);
     snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
     metadata("fd link", stat(link, &st), &st);
+    int linked = open(link, O_RDONLY);
+    if (linked < 0) printf("fd link open errno=%d\\n", errno);
+    else metadata("fd link open", fstat(linked, &st), &st);
+    close(linked);
     /* A handed-over call leaves nothing behind: the next descriptor is free. */
     int next = open("/proc/self/exe", O_RDONLY);
     printf("next descriptor %+d\\n", next - fd);
     return 0;
   }
 
+  /* Open the link of a descriptor and read from what it gives. */
+  static void reopen(const char *what, int fd, int flags) {
+    char link[64], bytes[4] = {0};
+    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+    int linked = open(link, flags);
+    if (linked < 0) { printf("%s errno=%d\\n", what, errno); return; }
+    ssize_t n = read(linked, bytes, 3);
+    /* A description of its own leaves the first one's position alone. */
+    printf("%s read=%.*s position=%d\\n", what, n > 0 ? (int)n : 0, bytes,
+           (int)lseek(fd, 0, SEEK_CUR));
+    close(linked);
+  }
+
+  /* Descriptors of objects that no path reaches, or never did. */
+  static int open_links(void) {
+    static const char *const files[] = {"/tmp/unlinked", "/work/unlinked"};
+    for (int i = 0; i < 2; i++) {
+      int fd = open(files[i], O_RDWR | O_CREAT, 0600);
+      if (fd < 0 || write(fd, "file", 4) != 4 || unlink(files[i]) != 0) return 20;
+      reopen(files[i], fd, O_RDONLY);
+      reopen("truncated", fd, O_RDWR | O_TRUNC);
+      struct stat st;
+      metadata("file", fstat(fd, &st), &st);
+      close(fd);
+    }
+    static const char *const dirs[] = {"/tmp/removed", "/work/removed"};
+    for (int i = 0; i < 2; i++) {
+      struct stat st, linked;
+      char link[64];
+      if (mkdir(dirs[i], 0700) != 0) return 21;
+      int fd = open(dirs[i], O_RDONLY | O_DIRECTORY);
+      if (fd < 0 || rmdir(dirs[i]) != 0) return 22;
+      snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+      int dir = open(link, O_RDONLY | O_DIRECTORY);
+      if (dir < 0) { printf("%s errno=%d\\n", dirs[i], errno); continue; }
+      if (fstat(fd, &st) != 0 || fstat(dir, &linked) != 0) return 23;
+      printf("%s same=%d\\n", dirs[i], st.st_dev == linked.st_dev && st.st_ino == linked.st_ino);
+      close(dir);
+      close(fd);
+    }
+    int memfd = memfd_create("links", 0);
+    if (memfd < 0 || write(memfd, "memory", 6) != 6) return 24;
+    reopen("memfd", memfd, O_RDONLY);
+    int ends[2];
+    if (pipe(ends) != 0 || write(ends[1], "pipe", 4) != 4) return 25;
+    reopen("pipe", ends[1], O_RDONLY);
+    int pair[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) return 26;
+    reopen("socket", pair[0], O_RDWR);
+    char link[64];
+    snprintf(link, sizeof link, "/dev/fd/%d", memfd);
+    int duplicate = open(link, O_RDONLY);
+    if (lseek(memfd, 1, SEEK_SET) != 1) return 27;
+    /* /dev/fd/N duplicates N, so the two share one position. */
+    printf("/dev/fd position=%d\\n", (int)lseek(duplicate, 0, SEEK_CUR));
+    return 0;
+  }
+
   int main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[1], "links") == 0) return open_links();
     if (argc > 1 && strcmp(argv[1], "names") == 0) return name_every_way();
     if (argc > 1 && strcmp(argv[1], "fork") == 0) {
       report("host-launched");
@@ -152,6 +223,34 @@ function padded(bytes: Uint8Array, size: number): Uint8Array {
   return out;
 }
 
+/** Run the probe, supplied as bytes, on a machine whose files all come from an image. */
+async function runOnImage(argv: string[], directSyscalls: boolean) {
+  const files = KandeloImageFs.create(readFileSync(resolveBinary("kandelo_image_module32.wasm")));
+  let rootfsImage: Uint8Array;
+  try {
+    files.mkdir("/tmp", 0o1777);
+    files.mkdir("/work", 0o755);
+    rootfsImage = await files.saveImage();
+  } finally {
+    files.reset();
+  }
+  let stdout = "";
+  let stderr = "";
+  const host = new NodeKernelHost({
+    rootfsImage,
+    directSyscalls,
+    onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
+    onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
+  });
+  await host.init();
+  try {
+    const status = await host.spawn(new Uint8Array(readFileSync(programPath)).buffer, argv);
+    return { status, stdout, stderr, counts: await host.getDirectSyscallCounts() };
+  } finally {
+    await host.destroy();
+  }
+}
+
 describe.skipIf(artifactsMissing)("/proc/self/exe", () => {
   beforeAll(() => {
     mkdirSync(buildDir, { recursive: true });
@@ -188,42 +287,37 @@ describe.skipIf(artifactsMissing)("/proc/self/exe", () => {
   }, 90_000);
 
   it.each([true, false])("names a host-supplied program on a machine booted from an image, with direct syscalls %s", async directSyscalls => {
-    const program = new Uint8Array(readFileSync(programPath));
-    const files = KandeloImageFs.create(readFileSync(resolveBinary("kandelo_image_module32.wasm")));
-    let rootfsImage: Uint8Array;
-    try {
-      files.mkdir("/tmp", 0o1777);
-      rootfsImage = await files.saveImage();
-    } finally {
-      files.reset();
-    }
-    let stdout = "";
-    let stderr = "";
-    const host = new NodeKernelHost({
-      rootfsImage,
-      directSyscalls,
-      onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
-      onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
+    const { status, stdout, stderr, counts } = await runOnImage(["proc-self-exe", "names"], directSyscalls);
+    const size = `size=${readFileSync(programPath).length}`;
+    expect({ status, stdout, stderr }).toEqual({
+      status: 0,
+      stdout: [
+        `stat ${size}`, `fstatat ${size}`, `statx ${size}`, "access errno=0",
+        `fstat ${size}`, `empty path ${size}`, `fd link ${size}`,
+        `fd link open ${size}`, "next descriptor +1", "",
+      ].join("\n"),
+      stderr: "",
     });
-    await host.init();
-    try {
-      const status = await host.spawn(program.slice().buffer, ["proc-self-exe", "names"]);
-      const size = `size=${program.length}`;
-      expect({ status, stdout, stderr }).toEqual({
-        status: 0,
-        stdout: [
-          `stat ${size}`, `fstatat ${size}`, `statx ${size}`, "access errno=0",
-          `fstat ${size}`, `empty path ${size}`, `fd link ${size}`,
-          "next descriptor +1", "",
-        ].join("\n"),
-        stderr: "",
-      });
-      // The calls did start in the program's Worker, or were never meant to.
-      const opens = (await host.getDirectSyscallCounts())?.find(({ nr }) => nr === ABI_SYSCALLS.Open);
-      if (directSyscalls) expect(opens?.fallback, JSON.stringify(opens)).toBeGreaterThan(0);
-    } finally {
-      await host.destroy();
-    }
+    // The calls did start in the program's Worker, or were never meant to.
+    const opens = counts?.find(({ nr }) => nr === ABI_SYSCALLS.Open);
+    if (directSyscalls) expect(opens?.fallback, JSON.stringify(opens)).toBeGreaterThan(0);
+  }, 60_000);
+
+  it.each([true, false])("opens /proc/self/fd/N of files no path reaches, with direct syscalls %s", async directSyscalls => {
+    const { status, stdout, stderr } = await runOnImage(["proc-self-exe", "links"], directSyscalls);
+    expect({ status, stdout, stderr }).toEqual({
+      status: 0,
+      stdout: [
+        "/tmp/unlinked read=fil position=4", "truncated read= position=4", "file size=0",
+        "/work/unlinked read=fil position=4", "truncated read= position=4", "file size=0",
+        "/tmp/removed same=1", "/work/removed same=1",
+        "memfd read=mem position=6",
+        "pipe read=pip position=-1",
+        `socket errno=${ENXIO}`,
+        "/dev/fd position=1", "",
+      ].join("\n"),
+      stderr: "",
+    });
   }, 60_000);
 
   it("holds a host-supplied program by reference: kernel memory does not grow by its size", async () => {

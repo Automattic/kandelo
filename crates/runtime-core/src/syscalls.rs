@@ -251,7 +251,7 @@ impl VirtualDevice {
     /// Whether the host provides what is behind this device: a display, sound,
     /// input, the clipboard or the console. The kernel Worker is the only one
     /// that talks to the host about these, so it runs every open of one
-    /// (`HostIO::begin_host_device_open`). The rest are kernel state alone,
+    /// (`HostIO::begin_host_open`). The rest are kernel state alone,
     /// and opening one is the same in any kernel instance.
     fn belongs_to_host(self) -> bool {
         match self {
@@ -3602,21 +3602,36 @@ fn try_open_fifo(proc: &mut Process, host: &mut dyn HostIO, resolved: &[u8], ofl
     let Some(pipe_idx) = unsafe { crate::fifo::global_fifo_table() }.lookup(resolved) else { return Ok(None); };
     if exclusive_create { return Err(Errno::EEXIST); }
     if oflags & O_DIRECTORY != 0 { return Err(Errno::ENOTDIR); }
+    refuse_exchange_input_write(resolved, oflags)?;
+    if oflags & O_PATH != 0 {
+        check_search_path(proc, host, resolved)?;
+    } else {
+        check_open_permissions(proc, host, resolved, oflags)?;
+    }
+    open_fifo(proc, pipe_idx, resolved, oflags).map(Some)
+}
+
+/// Only the host writes a FIFO that brings an exchange's input to a program.
+fn refuse_exchange_input_write(path: &[u8], oflags: u32) -> Result<(), Errno> {
     if oflags & O_PATH == 0 && oflags & O_ACCMODE != O_RDONLY
-        && crate::exchange::xattr::area(resolved) == crate::exchange::xattr::Area::Input {
+        && crate::exchange::xattr::area(path) == crate::exchange::xattr::Area::Input {
         return Err(Errno::EPERM);
     }
+    Ok(())
+}
+
+/// Open the FIFO `pipe_idx`, whose permissions the caller has checked. `path`
+/// is what the new description reports; the FIFO may have no name left.
+fn open_fifo(proc: &mut Process, pipe_idx: usize, path: &[u8], oflags: u32) -> Result<i32, Errno> {
     let status_flags = oflags & !CREATION_FLAGS;
     let fd_flags = oflags_to_fd_flags(oflags);
     if oflags & O_PATH != 0 {
-        check_search_path(proc, host, resolved)?;
-        return proc.open_descriptor(FileType::Pipe, status_flags, resolved, fd_flags, |_, _| {
+        return proc.open_descriptor(FileType::Pipe, status_flags, path, fd_flags, |_, _| {
             unsafe { crate::pipe::global_pipe_table() }.get_mut(pipe_idx).ok_or(Errno::EIO)?
                 .add_reference(crate::pipe::InFlightPipeRefKind::Path);
             Ok(-((pipe_idx as i64) + 1))
-        }).map(Some);
+        });
     }
-    check_open_permissions(proc, host, resolved, oflags)?;
     let access_mode = oflags & O_ACCMODE;
     if !matches!(access_mode, O_RDONLY | O_WRONLY | O_RDWR) { return Err(Errno::EINVAL); }
     let nonblocking = oflags & O_NONBLOCK != 0;
@@ -3632,12 +3647,12 @@ fn try_open_fifo(proc: &mut Process, host: &mut dyn HostIO, resolved: &[u8], ofl
         }
     };
     if !ready && has_caught_signal_for_current_thread(proc) { return Err(Errno::EINTR); }
-    let prepared = proc.prepare_descriptor(FileType::Pipe, status_flags, resolved)?;
+    let prepared = proc.prepare_descriptor(FileType::Pipe, status_flags, path)?;
     let pipe = unsafe { crate::pipe::global_pipe_table() }.get_mut(pipe_idx).expect("validated FIFO disappeared");
     if let Err(error) = pipe.prepare_fifo_io() { proc.cancel_descriptor(prepared); return Err(error); }
     if !ready {
         let side = if access_mode == O_RDONLY { crate::pipe::FifoOpenSide::Reader } else { crate::pipe::FifoOpenSide::Writer };
-        let waiting = pipe.prepare_fifo_open(owner, side, resolved, status_flags, fd_flags, prepared.fd());
+        let waiting = pipe.prepare_fifo_open(owner, side, path, status_flags, fd_flags, prepared.fd());
         let mut waiting = match waiting {
             Ok(waiting) => waiting,
             Err(error) => { proc.cancel_descriptor(prepared); pipe.release_fifo_buffer_if_idle(); return Err(error); }
@@ -3655,10 +3670,10 @@ fn try_open_fifo(proc: &mut Process, host: &mut dyn HostIO, resolved: &[u8], ofl
     if access_mode == O_RDWR {
         let fd = proc.publish_descriptor(prepared, -((pipe_idx as i64) + 1), fd_flags);
         pipe.publish_fifo_read_write_open();
-        return Ok(Some(fd));
+        return Ok(fd);
     }
     let side = if access_mode == O_RDONLY { crate::pipe::FifoOpenSide::Reader } else { crate::pipe::FifoOpenSide::Writer };
-    install_fifo_open(proc, pipe_idx, prepared, fd_flags, side).map(Some)
+    install_fifo_open(proc, pipe_idx, prepared, fd_flags, side)
 }
 
 /// Publish one new PTY endpoint OFD as an fd, undoing both ownership layers
@@ -3739,7 +3754,7 @@ pub fn sys_open(
     // Virtual device nodes — handle in-kernel, no host call
     if let Some(dev) = match_virtual_device(&resolved) {
         if dev.belongs_to_host() {
-            host.begin_host_device_open()?;
+            host.begin_host_open()?;
         }
         let status_flags = oflags & !CREATION_FLAGS;
         if dev == VirtualDevice::Dsp {
@@ -3825,16 +3840,13 @@ pub fn sys_open(
         return Ok(fd);
     }
 
-    // `/proc/<pid>/exe` opens the executable the image runs, not a path.
-    if let Some(crate::procfs::ProcfsEntry::Exe(pid)) =
-        crate::procfs::match_procfs(&resolved, proc.pid)
-    {
-        return open_process_exe(proc, host, pid, oflags);
-    }
-
     // Procfs (/proc/...) — in-kernel virtual filesystem
-    if let Some(entry) = crate::procfs::match_procfs(&resolved, proc.pid) {
-        return crate::procfs::procfs_open(proc, &entry, resolved, oflags, Some(host));
+    match crate::procfs::match_procfs(&resolved, proc.pid) {
+        // These two links open an object, not the path they read as.
+        Some(crate::procfs::ProcfsEntry::Exe(pid)) => return open_process_exe(proc, host, pid, oflags),
+        Some(crate::procfs::ProcfsEntry::FdLink(pid, fd)) => return open_descriptor_link(proc, host, pid, fd, oflags),
+        Some(entry) => return crate::procfs::procfs_open(proc, &entry, resolved, oflags, Some(host)),
+        None => {}
     }
     if crate::sysfs::is_namespace_path(&resolved) {
         return crate::sysfs::open(proc, resolved, oflags);
@@ -4713,6 +4725,8 @@ fn release_ofd_reference_with_preclosed(
             FileType::MemFd => {
                 if crate::descriptor_backing::release_for_ofd(file_type, host_handle) {
                     release_final_ofd_locks(locks.as_deref_mut(), ofd_id);
+                } else {
+                    crate::ofd::note_possibly_orphaned_ofd_locks();
                 }
             }
             FileType::PcmPlayback => {
@@ -4812,6 +4826,10 @@ fn release_ofd_reference_with_preclosed(
                     if preclosed.is_none() {
                         host.host_close(host_handle)?;
                     }
+                } else {
+                    // Another description, or another process's reference to
+                    // this one, still uses the handle.
+                    crate::ofd::note_possibly_orphaned_ofd_locks();
                 }
             }
         }
@@ -5990,13 +6008,14 @@ pub fn sys_read(
             // memfd: read from in-memory buffer
             if file_type == FileType::MemFd {
                 let memfd_idx = (-(host_handle + 1)) as usize;
+                let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?;
                 return crate::descriptor_backing::with_memfds(|table| {
                     let backing = table.get_mut(memfd_idx).ok_or(Errno::EBADF)?;
-                    let offset = usize::try_from(backing.offset).map_err(|_| Errno::EOVERFLOW)?;
+                    let offset = usize::try_from(ofd.offset()).map_err(|_| Errno::EOVERFLOW)?;
                     let n = buf.len().min(backing.len().saturating_sub(offset));
-                    let new_offset = checked_offset_advance(backing.offset, n)?;
+                    let new_offset = checked_offset_advance(ofd.offset(), n)?;
                     let n = backing.read_at(offset, &mut buf[..n], host)?;
-                    backing.offset = new_offset;
+                    ofd.set_offset(new_offset);
                     Ok(n)
                 });
             }
@@ -6465,17 +6484,18 @@ pub fn sys_write(
             // only at the actual non-empty mutation boundary.
             if file_type == FileType::MemFd {
                 let memfd_idx = (-(host_handle + 1)) as usize;
+                let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?;
                 return crate::descriptor_backing::with_memfds(|table| {
                     let backing = table.get_mut(memfd_idx).ok_or(Errno::EBADF)?;
                     if writable_len == 0 { return Ok(0); }
                     let offset = if status_flags & O_APPEND != 0 { backing.len() }
-                        else { usize::try_from(backing.offset).map_err(|_| Errno::EOVERFLOW)? };
+                        else { usize::try_from(ofd.offset()).map_err(|_| Errno::EOVERFLOW)? };
                     let end = offset.checked_add(writable_len).ok_or(Errno::EFBIG)?;
                     let next_offset = i64::try_from(end).map_err(|_| Errno::EFBIG)?;
                     let count = backing.write_at_with_host(offset, &buf[..writable_len], host)?;
-                    backing.offset = if count == writable_len { next_offset } else {
+                    ofd.set_offset(if count == writable_len { next_offset } else {
                         i64::try_from(offset.checked_add(count).ok_or(Errno::EFBIG)?).map_err(|_| Errno::EFBIG)?
-                    };
+                    });
                     Ok(count)
                 });
             }
@@ -6796,12 +6816,7 @@ pub fn sys_lseek(
                 .map(|backing| backing.len() as i64)
                 .ok_or(Errno::EBADF)
         })?;
-        let current =
-            crate::descriptor_backing::current_offset(
-                ofd.file_type,
-                ofd.host_handle,
-                ofd.offset(),
-            )?;
+        let current = ofd.offset();
         let new_pos = match whence {
             SEEK_SET => offset,
             SEEK_CUR => current.checked_add(offset).ok_or(Errno::EOVERFLOW)?,
@@ -6811,7 +6826,7 @@ pub fn sys_lseek(
         if new_pos < 0 {
             return Err(Errno::EINVAL);
         }
-        crate::descriptor_backing::set_current_offset(ofd.file_type, ofd.host_handle, new_pos)?;
+        ofd.set_offset(new_pos);
         return Ok(new_pos);
     }
 
@@ -7142,7 +7157,7 @@ fn write_operation_plan(
             if status_flags & O_APPEND != 0 {
                 u64::try_from(backing.len()).map_err(|_| Errno::EOVERFLOW)
             } else {
-                u64::try_from(backing.offset).map_err(|_| Errno::EINVAL)
+                u64::try_from(current_offset).map_err(|_| Errno::EINVAL)
             }
         })?
     } else {
@@ -8286,22 +8301,24 @@ fn reopen_process_exe(
     let stat = exe_backing_fstat(host, host_handle)?;
     let mut prepared = proc.ofd_table.prepare(file_type, status_flags, &path)?;
     prepared.value_mut().file_id = file_id;
-    // One more owner of the backing, exactly as an inherited description is.
-    let retained = (|| {
-        if !crate::descriptor_backing::add_ref_for_ofd(file_type, host_handle)? {
-            if host_handle < 0 {
-                return Err(Errno::EBADF);
-            }
-            crate::ofd::host_handle_fork_ref(host_handle)?;
-        }
-        Ok(())
-    })();
-    if let Err(error) = retained {
+    if let Err(error) = retain_description_backing(file_type, host_handle) {
         proc.ofd_table.cancel(prepared);
         return Err(error);
     }
     let index = proc.ofd_table.publish(prepared, host_handle);
     Ok((index, stat))
+}
+
+/// Add one more owner of an open description's backing, as a description
+/// inherited across `fork` has.
+fn retain_description_backing(file_type: FileType, host_handle: i64) -> Result<(), Errno> {
+    if crate::descriptor_backing::add_ref_for_ofd(file_type, host_handle)? {
+        return Ok(());
+    }
+    if host_handle < 0 {
+        return Err(Errno::EBADF);
+    }
+    crate::ofd::host_handle_fork_ref(host_handle)
 }
 
 /// `open("/proc/<pid>/exe")`: a descriptor for the running image's file.
@@ -8331,6 +8348,279 @@ fn open_process_exe(
             Err(error)
         }
     }
+}
+
+/// `open("/proc/<pid>/fd/<fd>")`: a NEW open file description, at offset 0
+/// and with the access `oflags` asks for, of the object `fd` refers to.
+///
+/// The object, not the path `readlink` reports: an unlinked file, a pipe or a
+/// program the host supplied has no path, and another file may have taken the
+/// name since. procfs is Linux's interface, so this is what Linux does. A
+/// `dup` is what `/dev/fd/<fd>` gives here, as on macOS, the BSDs and illumos.
+///
+/// Only the caller's own descriptors: another process's is `EACCES`, as its
+/// `exe` is (`reopen_process_exe`).
+fn open_descriptor_link(
+    proc: &mut Process,
+    host: &mut dyn HostIO,
+    pid: u32,
+    fd: i32,
+    oflags: u32,
+) -> Result<i32, Errno> {
+    if pid != proc.pid {
+        return Err(Errno::EACCES);
+    }
+    let ofd_idx = proc.fd_table.get(fd).map_err(|_| Errno::ENOENT)?.ofd_ref.0;
+    let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::ENOENT)?;
+    let (file_type, host_handle, path) = (ofd.file_type, ofd.host_handle, ofd.path.clone());
+    // The object exists, so these two have nothing left to say.
+    let oflags = oflags & !(O_CREAT | O_EXCL);
+    match file_type {
+        FileType::Regular if is_reopenable_file(host_handle) => {
+            open_linked_file(proc, host, ofd_idx, oflags)
+        }
+        FileType::Directory if is_reopenable_directory(host_handle) => {
+            open_linked_directory(proc, host, ofd_idx, oflags)
+        }
+        FileType::MemFd => {
+            let stat = fstat_ofd(proc, host, ofd_idx)?;
+            refuse_directory_open(oflags)?;
+            check_open_existing(proc, &stat, oflags)?;
+            proc.open_descriptor(file_type, oflags & !CREATION_FLAGS, &path, oflags_to_fd_flags(oflags), |_, _| {
+                if truncates(oflags) {
+                    truncate_memfd(host_handle, 0)?;
+                }
+                retain_description_backing(file_type, host_handle)?;
+                Ok(host_handle)
+            })
+        }
+        FileType::Pipe if host_handle < 0 => {
+            let stat = fstat_ofd(proc, host, ofd_idx)?;
+            refuse_directory_open(oflags)?;
+            refuse_exchange_input_write(&path, oflags)?;
+            check_open_existing(proc, &stat, oflags)?;
+            let pipe_idx = (-(host_handle + 1)) as usize;
+            let pipe = unsafe { crate::pipe::global_pipe_table() }.get(pipe_idx).ok_or(Errno::EIO)?;
+            if pipe.is_fifo() {
+                return open_fifo(proc, pipe_idx, &path, oflags);
+            }
+            // An anonymous pipe has both ends already: nothing to wait for.
+            let status_flags = oflags & !CREATION_FLAGS;
+            let kind = pipe.reference_kind(status_flags).ok_or(Errno::EOPNOTSUPP)?;
+            proc.open_descriptor(file_type, status_flags, &path, oflags_to_fd_flags(oflags), |_, _| {
+                unsafe { crate::pipe::global_pipe_table() }.get_mut(pipe_idx).ok_or(Errno::EIO)?.add_reference(kind);
+                Ok(host_handle)
+            })
+        }
+        // A stream the host gave the program, such as its standard output.
+        // The host opened it one way, and there is no opening its other end.
+        FileType::Pipe | FileType::CharDevice if host_handle >= 0 => {
+            refuse_directory_open(oflags)?;
+            if !description_gives_access(proc, ofd_idx, oflags)? {
+                return Err(Errno::EACCES);
+            }
+            proc.open_descriptor(file_type, oflags & !CREATION_FLAGS, &path, oflags_to_fd_flags(oflags), |_, _| {
+                retain_description_backing(file_type, host_handle)?;
+                Ok(host_handle)
+            })
+        }
+        // Not files at all, or files of the kernel's own that nothing opens.
+        FileType::Socket | FileType::EventFd | FileType::Epoll | FileType::TimerFd | FileType::SignalFd => {
+            refuse_directory_open(oflags)?;
+            Err(Errno::ENXIO)
+        }
+        FileType::CharDevice
+            if VirtualDevice::from_host_handle(host_handle).is_none()
+                && !crate::exchange::is_exchange_handle(host_handle) =>
+        {
+            refuse_directory_open(oflags)?;
+            Err(Errno::ENXIO)
+        }
+        // Devices, terminals and generated files always have their name, and
+        // an open of one makes what it opens.
+        _ => sys_open(proc, host, &path, oflags, 0),
+    }
+}
+
+fn refuse_directory_open(oflags: u32) -> Result<(), Errno> {
+    if oflags & O_DIRECTORY != 0 { Err(Errno::ENOTDIR) } else { Ok(()) }
+}
+
+/// Whether an open with `oflags` empties the file.
+fn truncates(oflags: u32) -> bool {
+    oflags & O_TRUNC != 0 && oflags & O_PATH == 0 && oflags & O_ACCMODE != O_RDONLY
+}
+
+/// A regular file with bytes of its own, as opposed to one the kernel
+/// generates when it is opened.
+fn is_reopenable_file(host_handle: i64) -> bool {
+    host_handle >= 0
+        || crate::rootfs::is_rootfs_file_handle(host_handle)
+        || crate::tmpfs::is_tmpfs_file_handle(host_handle)
+        || crate::executable_backing::is_executable_handle(host_handle)
+}
+
+fn is_reopenable_directory(host_handle: i64) -> bool {
+    host_handle >= 0
+        || crate::rootfs::is_rootfs_file_handle(host_handle)
+        || matches!(host_handle, crate::rootfs::ROOTFS_DIR_SENTINEL | crate::tmpfs::TMPFS_DIR_SENTINEL)
+}
+
+/// Whether what `oflags` asks for is something the description can do already.
+fn description_gives_access(proc: &Process, ofd_idx: usize, oflags: u32) -> Result<bool, Errno> {
+    let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?;
+    let access = ofd.status_flags() & O_ACCMODE;
+    Ok(oflags & O_PATH != 0
+        || (!ofd.is_path_only() && (access == O_RDWR || access == oflags & O_ACCMODE)))
+}
+
+/// `open_descriptor_link` for a regular file.
+fn open_linked_file(
+    proc: &mut Process,
+    host: &mut dyn HostIO,
+    ofd_idx: usize,
+    oflags: u32,
+) -> Result<i32, Errno> {
+    let (recorded_handle, path, recorded_id) = {
+        let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?;
+        (ofd.host_handle, ofd.path.clone(), ofd.file_id)
+    };
+    let handle = crate::executable_backing::visible_executable_handle(recorded_handle)?;
+    let executable = crate::executable_backing::is_executable_handle(handle);
+    let host_holds = handle >= 0;
+    if host_holds || executable {
+        host.begin_host_open()?;
+    }
+    let stat = exe_backing_fstat(host, handle)?;
+    refuse_directory_open(oflags)?;
+    check_open_existing(proc, &stat, oflags)?;
+    let writes = oflags & O_PATH == 0 && oflags & O_ACCMODE != O_RDONLY;
+    if writes && (executable || (host_holds && names_running_executable(proc, handle)?)) {
+        return Err(Errno::ETXTBSY);
+    }
+    if writes && crate::tmpfs::is_tmpfs_file_handle(handle) {
+        crate::tmpfs::check_writable(handle)?;
+    }
+    let by_name = host_holds && !description_gives_access(proc, ofd_idx, oflags)?;
+    let file_id = if handle != recorded_handle {
+        Some(FileId::Host { dev: stat.st_dev, ino: stat.st_ino })
+    } else {
+        recorded_id
+    };
+    proc.open_descriptor(FileType::Regular, oflags & !CREATION_FLAGS, &path, oflags_to_fd_flags(oflags), |_, description| {
+        description.file_id = file_id;
+        if by_name {
+            return reopen_host_file(host, &path, &stat, oflags);
+        }
+        if truncates(oflags) {
+            truncate_file(host, handle, 0)?;
+        }
+        retain_description_backing(FileType::Regular, handle)?;
+        Ok(handle)
+    })
+}
+
+/// Whether `host_handle` is the file this process is executing.
+fn names_running_executable(proc: &Process, host_handle: i64) -> Result<bool, Errno> {
+    let Some(exe) = proc.exe else { return Ok(false) };
+    let running = proc.ofd_table.get(exe.0).ok_or(Errno::EBADF)?.host_handle;
+    Ok(crate::executable_backing::visible_executable_handle(running)? == host_handle)
+}
+
+/// Open the file the host holds at `path` with other access than the handle
+/// the kernel has gives.
+///
+/// The host opens names, not handles, so this works only while `path` still
+/// names the file `held` describes; `EOPNOTSUPP` after that.
+fn reopen_host_file(
+    host: &mut dyn HostIO,
+    path: &[u8],
+    held: &WasmStat,
+    oflags: u32,
+) -> Result<i64, Errno> {
+    // Truncate only once the file is known to be the right one.
+    let handle = match crate::hostdir::open(host, path, (oflags & !O_TRUNC) | O_NOFOLLOW, 0) {
+        Ok(handle) => handle,
+        Err(Errno::ENOENT | Errno::ENOTDIR | Errno::ELOOP | Errno::ENOSYS) => return Err(Errno::EOPNOTSUPP),
+        Err(error) => return Err(error),
+    };
+    let opened = host.host_fstat(handle).and_then(|stat| {
+        if held.st_ino == 0 || (stat.st_dev, stat.st_ino) != (held.st_dev, held.st_ino) {
+            return Err(Errno::EOPNOTSUPP);
+        }
+        if truncates(oflags) { host.host_ftruncate(handle, 0) } else { Ok(()) }
+    });
+    if let Err(error) = opened {
+        let _ = host.host_close(handle);
+        return Err(error);
+    }
+    Ok(handle)
+}
+
+/// `open_descriptor_link` for a directory: a listing of its own.
+fn open_linked_directory(
+    proc: &mut Process,
+    host: &mut dyn HostIO,
+    ofd_idx: usize,
+    oflags: u32,
+) -> Result<i32, Errno> {
+    let (handle, inode, path, file_id) = {
+        let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?;
+        (ofd.host_handle, ofd.metadata_handle(), directory_description_path(ofd)?, ofd.file_id)
+    };
+    if handle >= 0 {
+        host.begin_host_open()?;
+    }
+    if oflags & O_PATH == 0 && oflags & O_ACCMODE != O_RDONLY {
+        return Err(Errno::EISDIR);
+    }
+    let stat = fstat_ofd(proc, host, ofd_idx)?;
+    check_open_existing(proc, &stat, oflags)?;
+    proc.open_descriptor(FileType::Directory, oflags & !CREATION_FLAGS, &path, oflags_to_fd_flags(oflags), |_, description| {
+        description.file_id = file_id;
+        if handle >= 0 || crate::rootfs::is_rootfs_file_handle(handle) {
+            retain_description_backing(FileType::Directory, handle)?;
+        } else if crate::tmpfs::add_ref_handle(inode) || crate::rootfs::add_ref_handle(inode) {
+            // The description's shared state gives this reference back.
+            description.set_directory_inode(inode);
+        }
+        if handle < 0 {
+            description.dir_host_handle = if crate::rootfs::is_rootfs_file_handle(handle) {
+                crate::rootfs::ROOTFS_DIR_SENTINEL
+            } else {
+                handle
+            };
+        }
+        Ok(handle)
+    })
+}
+
+/// Set the length of the regular file behind `handle`. The caller has checked
+/// that it may.
+fn truncate_file(host: &mut dyn HostIO, handle: i64, length: i64) -> Result<(), Errno> {
+    if crate::tmpfs::is_tmpfs_file_handle(handle) {
+        tmpfs_stamp_now(host)?;
+        return crate::tmpfs::truncate_handle(handle, length);
+    }
+    if crate::rootfs::is_rootfs_file_handle(handle) {
+        tmpfs_stamp_now(host)?;
+        return crate::rootfs::truncate_handle(handle, length, |req, b| match req {
+            crate::rootfs::ByteReq::Deferred { uri, offset, size } => host.fetch_deferred(&uri, b, offset, size),
+            crate::rootfs::ByteReq::DiscardDeferred { uri } => {
+                host.discard_deferred(&uri);
+                Ok(0)
+            }
+            crate::rootfs::ByteReq::Image { offset } => host.image_read(b, offset),
+        });
+    }
+    host.host_ftruncate(handle, length)
+}
+
+fn truncate_memfd(host_handle: i64, length: usize) -> Result<(), Errno> {
+    let index = (-(host_handle + 1)) as usize;
+    crate::descriptor_backing::with_memfds(|table| table.get_mut(index).ok_or(Errno::EBADF)?.resize(length))?;
+    crate::kernel_file_mapping::notify_truncated(FileType::MemFd, host_handle, length as u64);
+    Ok(())
 }
 
 pub fn procfs_fd_target_stat(
@@ -8543,9 +8833,11 @@ fn advisory_file_id(
                 ino: stat.st_ino,
             }
         }
+        // The memfd, which more than one description can have open. Its slot
+        // may be used again only after the last of them, and its locks, go.
         FileType::MemFd => FileId::Kernel {
             kind: KernelFileKind::MemFd,
-            object_id: ofd.ofd_id.0,
+            object_id: crate::descriptor_backing::memfd_inode((-(ofd.host_handle + 1)) as usize),
         },
         _ => return Err(Errno::EINVAL),
     };
@@ -17906,7 +18198,7 @@ pub fn sys_openat(
     // Virtual device nodes — handle in-kernel, no host call
     if let Some(dev) = match_virtual_device(&resolved) {
         if dev.belongs_to_host() {
-            host.begin_host_device_open()?;
+            host.begin_host_open()?;
         }
         let status_flags = oflags & !CREATION_FLAGS;
         if dev == VirtualDevice::Dsp {
@@ -17990,16 +18282,13 @@ pub fn sys_openat(
         return Ok(fd);
     }
 
-    // `/proc/<pid>/exe` opens the executable the image runs, not a path.
-    if let Some(crate::procfs::ProcfsEntry::Exe(pid)) =
-        crate::procfs::match_procfs(&resolved, proc.pid)
-    {
-        return open_process_exe(proc, host, pid, oflags);
-    }
-
     // Procfs (/proc/...) — in-kernel virtual filesystem
-    if let Some(entry) = crate::procfs::match_procfs(&resolved, proc.pid) {
-        return crate::procfs::procfs_open(proc, &entry, resolved, oflags, Some(host));
+    match crate::procfs::match_procfs(&resolved, proc.pid) {
+        // These two links open an object, not the path they read as.
+        Some(crate::procfs::ProcfsEntry::Exe(pid)) => return open_process_exe(proc, host, pid, oflags),
+        Some(crate::procfs::ProcfsEntry::FdLink(pid, fd)) => return open_descriptor_link(proc, host, pid, fd, oflags),
+        Some(entry) => return crate::procfs::procfs_open(proc, &entry, resolved, oflags, Some(host)),
+        None => {}
     }
     if crate::sysfs::is_namespace_path(&resolved) {
         return crate::sysfs::open(proc, resolved, oflags);
@@ -21651,8 +21940,7 @@ pub fn sys_ftruncate(
             raise_fsize_signal_for_caller(proc, current_tid_for_process(proc))?;
             return Err(Errno::EFBIG);
         }
-        tmpfs_stamp_now(host)?;
-        return crate::tmpfs::truncate_handle(host_handle, length);
+        return truncate_file(host, host_handle, length);
     }
 
     // In-kernel rootfs overlay: truncate Rust memory (a base file COWs first,
@@ -21667,15 +21955,7 @@ pub fn sys_ftruncate(
             raise_fsize_signal_for_caller(proc, current_tid_for_process(proc))?;
             return Err(Errno::EFBIG);
         }
-        tmpfs_stamp_now(host)?;
-        return crate::rootfs::truncate_handle(host_handle, length, |req, b| match req {
-            crate::rootfs::ByteReq::Deferred { uri, offset, size } => host.fetch_deferred(&uri, b, offset, size),
-            crate::rootfs::ByteReq::DiscardDeferred { uri } => {
-                host.discard_deferred(&uri);
-                Ok(0)
-            }
-            crate::rootfs::ByteReq::Image { offset } => host.image_read(b, offset),
-        });
+        return truncate_file(host, host_handle, length);
     }
 
     let current_size = if file_type == FileType::MemFd {
@@ -21701,14 +21981,7 @@ pub fn sys_ftruncate(
 
     // MemFd: truncate in-memory buffer
     if file_type == FileType::MemFd {
-        let memfd_idx = (-(host_handle + 1)) as usize;
-        let new_len = usize::try_from(length).map_err(|_| Errno::EFBIG)?;
-        crate::descriptor_backing::with_memfds(|table| {
-            let backing = table.get_mut(memfd_idx).ok_or(Errno::EBADF)?;
-            backing.resize(new_len)
-        })?;
-        crate::kernel_file_mapping::notify_truncated(FileType::MemFd, host_handle, length as u64);
-        return Ok(());
+        return truncate_memfd(host_handle, usize::try_from(length).map_err(|_| Errno::EFBIG)?);
     }
 
     host.host_ftruncate(host_handle, length)
@@ -25480,7 +25753,7 @@ pub(crate) mod tests {
     /// Mock host I/O for testing.
     pub(crate) struct MockHostIO {
         /// Refuse opens of the host's devices, as a process Worker's kernel does.
-        refuse_host_devices: bool,
+        refuse_host_opens: bool,
         /// Every directory this double was asked to open, in order.
         opendir_paths: Vec<Vec<u8>>,
         next_handle: i64,
@@ -25634,7 +25907,7 @@ pub(crate) mod tests {
             // exposes no directory capability, and would make this mock one.
             mock_publish_root_anchor();
             MockHostIO {
-                refuse_host_devices: false,
+                refuse_host_opens: false,
                 opendir_paths: Vec::new(),
                 next_handle: 100,
                 dir_entry_returned: false,
@@ -26512,8 +26785,8 @@ pub(crate) mod tests {
         fn unbind_framebuffer(&mut self, _pid: i32) {}
         fn fb_write(&mut self, _pid: i32, _offset: usize, _bytes: &[u8]) {}
 
-        fn begin_host_device_open(&mut self) -> Result<(), Errno> {
-            if self.refuse_host_devices { Err(Errno::ENOSYS) } else { Ok(()) }
+        fn begin_host_open(&mut self) -> Result<(), Errno> {
+            if self.refuse_host_opens { Err(Errno::ENOSYS) } else { Ok(()) }
         }
         fn kms_drop_master(&mut self, _pid: i32, _file_id: u64, _lease_id: u64) -> i32 {
             self.dri_cleanup_calls.push("drop_master");
@@ -54620,6 +54893,140 @@ impl HostIO for RelSymlinkMock {
     }
 
     #[test]
+    fn opening_a_descriptor_link_gives_a_new_description_of_the_same_memfd() {
+        let mut proc = Process::new(42);
+        let mut host = MockHostIO::new();
+        let mut locks = AdvisoryLockManager::new();
+        let fd = sys_memfd_create(&mut proc, b"reopened", 0).unwrap();
+        sys_write(&mut proc, &mut host, fd, b"abcdef").unwrap();
+        let link = alloc::format!("/proc/self/fd/{fd}").into_bytes();
+
+        let reader = sys_open(&mut proc, &mut host, &link, O_RDONLY | O_CLOEXEC, 0).unwrap();
+        assert_eq!(sys_fcntl(&mut proc, reader, F_GETFD, 0).unwrap() as u32, FD_CLOEXEC);
+        // Its own position, and only the access it asked for.
+        let mut two = [0u8; 2];
+        assert_eq!(sys_read(&mut proc, &mut host, reader, &mut two).unwrap(), 2);
+        assert_eq!(&two, b"ab");
+        assert_eq!(sys_lseek(&mut proc, &mut host, fd, 0, SEEK_CUR).unwrap(), 6);
+        assert_eq!(sys_write(&mut proc, &mut host, reader, b"x"), Err(Errno::EBADF));
+        // The same file: a write through one is read through the other.
+        sys_pwrite(&mut proc, &mut host, fd, b"CD", 2).unwrap();
+        assert_eq!(sys_read(&mut proc, &mut host, reader, &mut two).unwrap(), 2);
+        assert_eq!(&two, b"CD");
+        assert_eq!(
+            sys_fstat(&proc, &mut host, reader).unwrap().st_ino,
+            sys_fstat(&proc, &mut host, fd).unwrap().st_ino,
+        );
+        // Two descriptions of one file conflict over a lock on it.
+        sys_flock(&mut proc, &mut locks, fd, wasm_posix_shared::flock_op::LOCK_EX, &mut host).unwrap();
+        assert_eq!(
+            sys_flock(
+                &mut proc, &mut locks, reader,
+                wasm_posix_shared::flock_op::LOCK_EX | wasm_posix_shared::flock_op::LOCK_NB, &mut host,
+            ),
+            Err(Errno::EAGAIN),
+        );
+
+        let truncated = sys_openat(&mut proc, &mut host, AT_FDCWD, &link, O_WRONLY | O_CREAT | O_TRUNC, 0o600).unwrap();
+        assert_eq!(sys_fstat(&proc, &mut host, fd).unwrap().st_size, 0);
+        sys_close(&mut proc, &mut host, fd).unwrap();
+        sys_write(&mut proc, &mut host, truncated, b"new").unwrap();
+        assert_eq!(sys_fstat(&proc, &mut host, reader).unwrap().st_size, 3);
+    }
+
+    #[test]
+    fn opening_a_descriptor_link_opens_an_end_of_the_same_pipe() {
+        let mut proc = Process::new(42);
+        let mut host = MockHostIO::new();
+        let (read_end, write_end) = sys_pipe(&mut proc).unwrap();
+        // The access asked for picks the end, whichever descriptor is named.
+        let link = alloc::format!("/proc/self/fd/{read_end}").into_bytes();
+        let writer = sys_open(&mut proc, &mut host, &link, O_WRONLY, 0).unwrap();
+        sys_close(&mut proc, &mut host, write_end).unwrap();
+        assert_eq!(sys_write(&mut proc, &mut host, writer, b"hi").unwrap(), 2);
+        // O_NONBLOCK belongs to the new description alone.
+        let reader = sys_open(&mut proc, &mut host, &link, O_RDONLY | O_NONBLOCK, 0).unwrap();
+        assert_eq!(sys_fcntl(&mut proc, read_end, F_GETFL, 0).unwrap() as u32 & O_NONBLOCK, 0);
+        let mut buf = [0u8; 4];
+        assert_eq!(sys_read(&mut proc, &mut host, reader, &mut buf).unwrap(), 2);
+        // The new writer is what kept the pipe from end-of-file.
+        assert_eq!(sys_read(&mut proc, &mut host, read_end, &mut buf), Err(Errno::EAGAIN));
+        sys_close(&mut proc, &mut host, writer).unwrap();
+        assert_eq!(sys_read(&mut proc, &mut host, read_end, &mut buf).unwrap(), 0);
+    }
+
+    #[test]
+    fn opening_a_descriptor_link_refuses_what_has_no_open() {
+        let mut proc = Process::new(42);
+        let mut host = MockHostIO::new();
+        let (socket, _peer) = {
+            use wasm_posix_shared::socket::{AF_UNIX, SOCK_STREAM};
+            sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap()
+        };
+        let event = sys_eventfd2(&mut proc, 0, 0).unwrap();
+        let memfd = sys_memfd_create(&mut proc, b"m", 0).unwrap();
+        let mut open = |fd: i32, flags| {
+            sys_open(&mut proc, &mut host, alloc::format!("/proc/self/fd/{fd}").as_bytes(), flags, 0)
+        };
+        for fd in [socket, event] {
+            assert_eq!(open(fd, O_RDWR), Err(Errno::ENXIO));
+        }
+        assert_eq!(open(memfd, O_RDONLY | O_DIRECTORY), Err(Errno::ENOTDIR));
+        assert_eq!(open(memfd, O_RDONLY | O_NOFOLLOW), Err(Errno::ELOOP));
+        assert_eq!(open(memfd, O_RDWR | O_CREAT | O_EXCL), Err(Errno::EEXIST));
+        assert_eq!(open(999, O_RDONLY), Err(Errno::ENOENT));
+    }
+
+    #[test]
+    fn opening_a_descriptor_link_opens_its_device_stream_and_procfs_file() {
+        let mut proc = Process::new(42);
+        let mut host = MockHostIO::new();
+        let mut open = |proc: &mut Process, path: &[u8], flags| sys_open(proc, &mut host, path, flags, 0);
+        let null = open(&mut proc, b"/dev/null", O_RDONLY).unwrap();
+        let writable = open(&mut proc, alloc::format!("/proc/self/fd/{null}").as_bytes(), O_WRONLY).unwrap();
+        let status = open(&mut proc, b"/proc/self/stat", O_RDONLY).unwrap();
+        let again = open(&mut proc, alloc::format!("/proc/self/fd/{status}").as_bytes(), O_RDONLY).unwrap();
+        // The host gives each standard stream one direction.
+        let stdout = open(&mut proc, b"/proc/self/fd/1", O_WRONLY | O_CREAT | O_TRUNC).unwrap();
+        assert_eq!(open(&mut proc, b"/proc/self/fd/1", O_RDONLY), Err(Errno::EACCES));
+        assert_ne!(proc.fd_table.get(stdout).unwrap().ofd_ref.0, proc.fd_table.get(1).unwrap().ofd_ref.0);
+
+        assert_eq!(sys_write(&mut proc, &mut host, writable, b"gone").unwrap(), 4);
+        let mut first = [0u8; 2];
+        sys_read(&mut proc, &mut host, status, &mut [0u8; 5]).unwrap();
+        sys_read(&mut proc, &mut host, again, &mut first).unwrap();
+        assert_eq!(&first, b"42");
+    }
+
+    #[test]
+    fn opening_a_descriptor_link_shares_or_reopens_a_file_the_host_holds() {
+        let mut proc = Process::new(42);
+        let mut host = MockHostIO::new();
+        host.set_file_with_owner(b"/srv/file", 0, 0, 0o644, b"contents");
+        let fd = sys_open(&mut proc, &mut host, b"/srv/file", O_RDONLY, 0).unwrap();
+        let link = alloc::format!("/proc/self/fd/{fd}").into_bytes();
+        let handle = |proc: &Process, fd| fd_host_handle(proc, fd);
+
+        // The access the descriptor has needs nothing of the file's name.
+        let shared = sys_open(&mut proc, &mut host, &link, O_RDONLY, 0).unwrap();
+        assert_eq!(handle(&proc, shared), handle(&proc, fd));
+        // More access than that needs a new handle from the host.
+        let writable = sys_open(&mut proc, &mut host, &link, O_RDWR, 0).unwrap();
+        assert_ne!(handle(&proc, writable), handle(&proc, fd));
+        // A program's Worker hands both to the kernel Worker.
+        host.refuse_host_opens = true;
+        let before = proc.fd_table.iter().count();
+        assert_eq!(sys_open(&mut proc, &mut host, &link, O_RDONLY | O_CREAT, 0), Err(Errno::ENOSYS));
+        assert_eq!(proc.fd_table.iter().count(), before);
+        host.refuse_host_opens = false;
+        // The shared handle outlives the descriptor it came from.
+        let closed = handle(&proc, fd);
+        sys_close(&mut proc, &mut host, fd).unwrap();
+        assert_eq!(handle(&proc, shared), closed);
+        assert!(sys_fstat(&proc, &mut host, shared).is_ok());
+    }
+
+    #[test]
     fn test_procfs_fd_dir_getdents64() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -58767,7 +59174,7 @@ impl HostIO for RelSymlinkMock {
             .unwrap_or_else(|e| e.into_inner());
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        host.refuse_host_devices = true;
+        host.refuse_host_opens = true;
         let open_descriptors = proc.fd_table.iter().count();
         for path in [
             b"/dev/dri/card0".as_slice(),
@@ -58793,7 +59200,7 @@ impl HostIO for RelSymlinkMock {
             sys_close(&mut proc, &mut host, fd).unwrap();
         }
 
-        host.refuse_host_devices = false;
+        host.refuse_host_opens = false;
         let fd = sys_open(&mut proc, &mut host, b"/dev/dri/card0", O_RDWR, 0).unwrap();
         assert!(crate::dri::master::current().is_some());
         sys_close(&mut proc, &mut host, fd).unwrap();

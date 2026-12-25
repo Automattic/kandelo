@@ -182,8 +182,8 @@ pub(crate) fn refuse_worker_only_import() -> Result<(), Errno> {
 }
 
 /// Set when the current in-thread call turned out to be the kernel Worker's to
-/// run: an open whose path names one of the host's devices, which is known
-/// only once the path is resolved. Written and taken with the kernel lock held.
+/// run: an open whose path names one of the host's devices, or a file the host
+/// holds, which is known only once the path is resolved. Written and taken with the kernel lock held.
 static KERNEL_WORKERS_CALL: AtomicBool = AtomicBool::new(false);
 
 /// End an in-thread call that is the kernel Worker's to run, before it changes
@@ -1375,7 +1375,7 @@ fn reruns_on_channel(nr: u32, args: &[i64; 6]) -> bool {
 
 /// The kind of `fd` if it takes advisory locks here: a regular file or
 /// directory, of any backing, whose lock identity open recorded, or a memfd
-/// (its identity is its open description). The lock table, owners and
+/// (its identity is the memfd itself). The lock table, owners and
 /// conflicts are all kernel state, so these locks need no host import,
 /// except as `lock_eligible` describes. Device, procfs and synthetic files
 /// keep the channel.

@@ -1,0 +1,1 @@
+**Programs can open `/proc/self/fd/N`.** It failed with "too many levels of symbolic links" for every descriptor. It now opens the same file, pipe or memfd again with its own position, even when the file was deleted or never had a name. Sockets still can't be opened this way, and neither can another process's descriptors.
