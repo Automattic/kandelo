@@ -4934,10 +4934,13 @@ synchronously copies the parent's exact current byte length into another fresh
 backing so its observable `memory.size()` and accessible address-space boundary
 match the parent before any asynchronous Worker launch work can yield. Before
 constructing that backing, fork synchronously checks both live capacity and
-the retired-generation count and byte thresholds. Saturated retirement debt
-returns `EAGAIN` without allocating or copying another full address space; an
-asynchronous pre-copy wait would let another parent thread invalidate the
-fork-time snapshot.
+the retired-generation count and byte thresholds. When retired generations
+fill those thresholds, the forking thread stays parked in `fork` and waits
+for room, then checks its parent generation and copies with no yield in
+between; waiting between the check and the copy would let another parent
+thread invalidate the fork-time snapshot. Fork, exec and spawn reach `EAGAIN`
+only when admission cannot recover by a deadline; see
+[Process memory reclamation](#process-memory-reclamation).
 
 Browser `Worker.terminate()` is not treated as proof that a Worker stopped
 touching shared memory. Cooperative exit and exec publish an exact terminal
@@ -5007,11 +5010,66 @@ a disposable Worker and returns transferable bytes.
 `maxProcessMemoryBytes` is a sampled allocation-admission budget, not a hard
 aggregate growth cap: direct `WebAssembly.Memory.grow()` has no JavaScript
 callback, so the next process allocation is where the allocator observes and
-rejects an over-budget live set. A short retirement threshold similarly pauses
-new churn after it is crossed, but an already-grown generation or simultaneous
-exits can exceed it. JavaScript cannot hard-bound native backing that the
-browser engine has not reclaimed. Garbage-collection observations and bounded,
-coalesced ordinary-allocation pressure are diagnostic/reclamation aids only.
+rejects an over-budget live set.
+
+### Process memory reclamation
+
+No JavaScript API frees a `WebAssembly.Memory`. When a process exits or
+execs, Kandelo drops every reference to its memory at an exact retirement
+fence, but the engine releases the backing only when its garbage collector
+runs, and nothing can request that or learn promptly that it happened. A
+build that starts and ends hundreds of processes a second therefore leaves
+retired but uncollected memories behind, and each still holds resident
+pages, address space or, on WebKit, reservation pool. Kandelo compensates
+in three ways. All three depend on timing, which is a platform shortcoming,
+not a guarantee: no engine promises when it collects.
+
+- **A turnover pace.** Each retired memory counts against new process
+  memory for 50 ms, and new process memory waits while 16 retired memories
+  or 256 MiB are counted, so a burst of exits delays the next allocations
+  until the oldest retirements age out. It is not a limit on concurrent
+  processes. On Node, a
+  `make -j18` workload of about 9,000 short processes peaked at 3.4–3.8 GiB
+  of RSS with the pace and 4.6–5.6 GiB without it; the waits added up to
+  3–5% of the jobs' time, none longer than 50 ms.
+- **Collection pressure.** After a retirement, the kernel worker allocates
+  one 4 MiB `ArrayBuffer`, coalesced across bursts, which leads V8 and
+  SpiderMonkey to collect sooner. Without it the same Node workload was
+  OOM-killed in a 6 GiB container within 9 seconds, paced or not.
+- **Retrying engine refusals.** WebKit charges every memory's declared
+  maximum against a fixed pool (about 38 GiB on macOS, about 6 GiB on iOS)
+  and refuses construction with `RangeError: Out of memory` while live plus
+  uncollected memories fill it. Chromium refuses past about 125 memories per
+  renderer and Firefox past 999, though neither was seen refusing under
+  churn. On WebKit the browser host builds each memory in a disposable
+  Worker realm; when that is refused, it tries once more in the kernel
+  worker, where construction makes the engine collect what that realm has
+  dropped. That second try cannot free a memory that an ended process's
+  Worker still holds while it is destroyed. If construction is still refused
+  while retired memories await collection, Kandelo waits for the next
+  observed collection or 50 ms and tries again, for up to 5 seconds, on
+  every host. On macOS WebKit with 4 GiB of the pool free, a program that
+  starts 200 others in turn met such refusals, and each cleared within
+  0.4 seconds. Firefox's refusal is the thrown string `"out of memory"` and
+  is recognized the same way.
+
+These shape how a process-memory failure reaches the guest:
+
+| Condition | `fork`, `exec`, `posix_spawn` |
+|---|---|
+| Pace full | Waits, up to 250 ms |
+| Pace still full at its deadline | `EAGAIN` |
+| Engine refuses while retired memory awaits collection | Retries, up to 5 s |
+| Engine still refusing at that deadline | `EAGAIN` |
+| Engine refuses with no retired memory awaiting collection | `ENOMEM` at once: the live processes alone fill the engine's limit |
+| `maxProcessMemoryBytes` exhausted by live processes | `ENOMEM` |
+
+Ownership never depends on collection: every generation gets a fresh memory
+that is never reused, and timing decides only when a waiting allocation
+proceeds. FinalizationRegistry observations end a refusal wait early when
+they arrive, but nothing waits for them. Measurements:
+[process-memory retirement admission](measurements/2026-12-14-process-memory-retirement-admission.md)
+and [retirement RSS](measurements/2026-07-28-process-memory-retirement-rss.md).
 
 ### JavaScriptCore garbage collection and blocked workers
 

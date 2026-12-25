@@ -143,7 +143,6 @@ import {
   computeProcessMemoryLayout,
   createProcessMemoryRetirementPressureHook,
   DEFAULT_PROCESS_THREAD_SLOTS,
-  deriveProcessMemoryRetirementAdmissionThresholds,
   FORK_SAVE_BUFFER_SIZE,
   ProcessMemoryCapacityError,
   ProcessMemoryAllocator,
@@ -813,7 +812,6 @@ function configureProcessLimits(limits: ProcessLimits, forkCopy: ForkAddressSpac
     // historically unenforced maxWorkers value as a new process-count limit.
     maxMemories: Math.max(1, Math.floor(limits.maxProcessMemoryBytes / PAGE_SIZE)),
     maxTotalBytes: limits.maxProcessMemoryBytes,
-    ...deriveProcessMemoryRetirementAdmissionThresholds(limits.maxWorkers, limits.maxProcessMemoryBytes),
     retirementPressureHook: processMemoryRetirementPressureHook,
     forkCopy,
   });

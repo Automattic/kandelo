@@ -317,6 +317,12 @@ builds the host, and runs:
   WordPress must serve Hello world. Reloads,
   runtime errors, forced teardown, unreviewed shared worker messages, and main-thread
   shared Wasm allocations fail the test.
+- Process-memory churn in each engine: 600 short-lived constrained-profile
+  memories, 20 at a time, through the browser kernel's allocator. On WebKit,
+  ballast first leaves only an iOS-sized slice of the reservation pool free,
+  so the engine refuses while retired memories await collection; every
+  process must still get its memory, and the test fails if WebKit never
+  refused.
 - A check that each engine's answer to Playwright's `worker.evaluate()` in a
   Worker that has not yet yielded still matches the GPU-worker probe's
   `realmsInstrumented`. It fails when a Playwright upgrade's Firefox stops

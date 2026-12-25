@@ -50,6 +50,7 @@ trap 'rm -f -- "$report"' EXIT
         test/machine-audio-gesture.spec.ts \
         test/bundled-process-churn.spec.ts \
         test/kandelo-memory-switch.spec.ts \
+        test/browser-process-memory-churn.spec.ts \
         test/playwright-worker-evaluate.spec.ts \
         test/worker-exit-trap.spec.ts \
         --project=chromium --project=firefox --project=webkit --workers=1 \
@@ -58,7 +59,7 @@ trap 'rm -f -- "$report"' EXIT
 node --input-type=module - "$report" <<'NODE'
 import { readFileSync } from "node:fs";
 const { stats } = JSON.parse(readFileSync(process.argv[2], "utf8"));
-if (stats.expected < 24 || stats.skipped !== 0 || stats.flaky !== 0 || stats.unexpected !== 0) {
+if (stats.expected < 33 || stats.skipped !== 0 || stats.flaky !== 0 || stats.unexpected !== 0) {
     throw new Error(`Incomplete browser memory evidence: ${JSON.stringify(stats)}`);
 }
 NODE

@@ -7,10 +7,11 @@ import {
   copyIntoZeroedArrayBuffer,
   copyProcessAddressSpace,
   createProcessMemoryRetirementPressureHook,
-  deriveProcessMemoryRetirementAdmissionThresholds,
   ProcessMemoryAllocator,
   ProcessMemoryCapacityError,
+  ProcessMemoryEngineRefusalError,
   ProcessMemoryRetirementBacklogError,
+  RETIREMENT_ADMISSION_MEMORY_THRESHOLD,
   type ProcessMemoryAllocationRequest,
   type ProcessMemoryAllocatorOptions,
 } from "../src/process-memory";
@@ -427,6 +428,158 @@ describe("ProcessMemoryAllocator", () => {
     allocator.clear();
   });
 
+  it("treats a thrown string from the constructor as an engine refusal", () => {
+    // SpiderMonkey throws this string at its buffer limit.
+    const construction = vi.spyOn(WebAssembly, "Memory").mockImplementationOnce(function () {
+      throw "out of memory";
+    });
+    const allocator = new ProcessMemoryAllocator({
+      maxMemories: 1,
+      maxTotalBytes: 4 * WASM_PAGE_SIZE,
+    });
+    try {
+      let failure: unknown;
+      try {
+        allocator.acquire(request(1));
+      } catch (error) {
+        failure = error;
+      }
+      expect(failure).toBeInstanceOf(ProcessMemoryEngineRefusalError);
+      expect((failure as ProcessMemoryEngineRefusalError).errno).toBe(12);
+      expect((failure as Error).cause).toBe("out of memory");
+    } finally {
+      construction.mockRestore();
+    }
+  });
+
+  it("does not treat other constructor errors as refusals", () => {
+    const failure = new TypeError("bad descriptor");
+    const construction = vi.spyOn(WebAssembly, "Memory").mockImplementationOnce(function () {
+      throw failure;
+    });
+    const allocator = new ProcessMemoryAllocator({
+      maxMemories: 1,
+      maxTotalBytes: 4 * WASM_PAGE_SIZE,
+    });
+    try {
+      expect(() => allocator.acquire(request(1))).toThrow(failure);
+    } finally {
+      construction.mockRestore();
+    }
+  });
+
+  it("reports a refusal as ENOMEM at once when nothing awaits collection", async () => {
+    const construction = vi.spyOn(WebAssembly, "Memory").mockImplementation(function () {
+      throw new RangeError("Out of memory");
+    });
+    const allocator = new ProcessMemoryAllocator({
+      maxMemories: 4,
+      maxTotalBytes: 16 * WASM_PAGE_SIZE,
+    });
+    try {
+      await expect(allocator.acquireWhenAvailable(request(1)))
+        .rejects.toBeInstanceOf(ProcessMemoryEngineRefusalError);
+      expect(construction).toHaveBeenCalledOnce();
+    } finally {
+      construction.mockRestore();
+    }
+  });
+
+  it("retries a refusal while a retired memory awaits collection", async () => {
+    const allocator = new ProcessMemoryAllocator({
+      maxMemories: 4,
+      maxTotalBytes: 16 * WASM_PAGE_SIZE,
+    });
+    const retired = allocator.acquire(request(1));
+    // Holding the Memory keeps it uncollected for the whole test.
+    const retiredMemory = retired.memory;
+    retired.release();
+    const NativeMemory = WebAssembly.Memory;
+    let attempts = 0;
+    const construction = vi.spyOn(WebAssembly, "Memory").mockImplementation(function (descriptor) {
+      attempts += 1;
+      if (attempts === 1) throw new RangeError("Out of memory");
+      return new NativeMemory(descriptor);
+    });
+    try {
+      const lease = await allocator.acquireWhenAvailable(request(1));
+      expect(attempts).toBe(2);
+      expect(lease.memory).not.toBe(retiredMemory);
+      lease.release();
+    } finally {
+      construction.mockRestore();
+    }
+  });
+
+  it("retries a refused fork clone through admitWhenAvailable", async () => {
+    const allocator = new ProcessMemoryAllocator({
+      maxMemories: 4,
+      maxTotalBytes: 16 * WASM_PAGE_SIZE,
+    });
+    const parent = allocator.acquire(request(2));
+    new Uint8Array(parent.memory.buffer).fill(0x5a);
+    const retired = allocator.acquire(request(1));
+    const retiredMemory = retired.memory;
+    retired.release();
+    const NativeMemory = WebAssembly.Memory;
+    let refusals = 0;
+    const construction = vi.spyOn(WebAssembly, "Memory").mockImplementation(function (descriptor) {
+      if (refusals < 2) {
+        refusals += 1;
+        throw new RangeError("Out of memory");
+      }
+      return new NativeMemory(descriptor);
+    });
+    try {
+      let admissions = 0;
+      const child = await allocator.admitWhenAvailable(
+        parent.memory.buffer.byteLength,
+        () => {
+          admissions += 1;
+          return acquireForkMemoryClone(allocator, parent.memory, 4, 32);
+        },
+      );
+      expect(admissions).toBe(3);
+      expect(new Uint8Array(child.memory.buffer)[17]).toBe(0x5a);
+      expect(child.memory).not.toBe(retiredMemory);
+      child.release();
+      parent.release();
+    } finally {
+      construction.mockRestore();
+    }
+  });
+
+  it("reports EAGAIN when refusals outlast the deadline while memory awaits collection", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const allocator = new ProcessMemoryAllocator({
+      maxMemories: 4,
+      maxTotalBytes: 16 * WASM_PAGE_SIZE,
+    });
+    const retired = allocator.acquire(request(1));
+    const retiredMemory = retired.memory;
+    retired.release();
+    const construction = vi.spyOn(WebAssembly, "Memory").mockImplementation(function () {
+      throw new RangeError("Out of memory");
+    });
+    try {
+      const failure = allocator.acquireWhenAvailable(request(1))
+        .catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(4_900);
+      expect(construction.mock.calls.length).toBeGreaterThan(50);
+      await vi.advanceTimersByTimeAsync(200);
+      const error = await failure;
+      expect(error).toBeInstanceOf(ProcessMemoryRetirementBacklogError);
+      expect((error as ProcessMemoryRetirementBacklogError).errno).toBe(11);
+      expect((error as Error).cause).toBeInstanceOf(ProcessMemoryEngineRefusalError);
+      expect((error as ProcessMemoryRetirementBacklogError).pendingRetiredMemories)
+        .toBe(1);
+      expect(retiredMemory.buffer.byteLength).toBe(WASM_PAGE_SIZE);
+    } finally {
+      construction.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("accounts guest growth independently from pending retirements", async () => {
     const allocator = new ProcessMemoryAllocator({
       maxMemories: 4,
@@ -660,25 +813,20 @@ describe("ProcessMemoryAllocator", () => {
     expect(() => allocator.acquire(request(4, 0))).toThrow();
   });
 
-  it("derives retirement admission thresholds independently from live maximum bytes", () => {
-    expect(
-      deriveProcessMemoryRetirementAdmissionThresholds(
-        4,
-        4 * 1024 * 1024 * 1024,
-      ),
-    ).toEqual({
-      retirementAdmissionMemoryThreshold: 8,
-      retirementAdmissionByteThreshold: 256 * 1024 * 1024,
+  it("paces turnover at a fixed retired-memory count by default", () => {
+    expect(RETIREMENT_ADMISSION_MEMORY_THRESHOLD).toBe(16);
+    const allocator = new ProcessMemoryAllocator({
+      maxMemories: 64,
+      maxTotalBytes: 64 * WASM_PAGE_SIZE,
+      retirementBackpressureMs: 1_000,
     });
-    expect(
-      deriveProcessMemoryRetirementAdmissionThresholds(
-        100,
-        64 * 1024 * 1024,
-      ),
-    ).toEqual({
-      retirementAdmissionMemoryThreshold: 32,
-      retirementAdmissionByteThreshold: 64 * 1024 * 1024,
-    });
+    for (let i = 0; i < RETIREMENT_ADMISSION_MEMORY_THRESHOLD; i += 1) {
+      allocator.acquire(request(1)).release();
+    }
+    expect(() => allocator.acquire(request(1))).toThrow(
+      ProcessMemoryRetirementBacklogError,
+    );
+    allocator.clear();
   });
 
   it("copies across bounded view boundaries and zero chunks", () => {
