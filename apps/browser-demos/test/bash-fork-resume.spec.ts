@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect } from "@playwright/test";
 import { bashForkExpected, bashForkScript } from "../../../host/test/fixtures/bash-fork-resume";
@@ -10,9 +10,10 @@ import { runTerminalCommand } from "./support/terminal-command";
 // (docs/package-management.md); the cases hold for either. Runs against the
 // worktree's partial image (`./run.sh partial shell bash`).
 const manifestPath = resolve(import.meta.dirname, "../../../local-binaries/partial/partial.json");
+const manifest = existsSync(manifestPath) ? JSON.parse(readFileSync(manifestPath, "utf8")) as { image: string } : null;
 
 test("bash forks subshells and substitutions from its login terminal", async ({ page }) => {
-  test.skip(!existsSync(manifestPath), "requires a partial shell image");
+  test.skip(manifest?.image !== "shell", "requires a partial shell image (./run.sh partial shell bash)");
   test.setTimeout(300_000);
   await page.goto("/?vfs=%2F%40kandelo-partial%2Fimage.kandelo-disk&profile=shell");
   await expect(page.locator(".kdock-status-text")).toHaveAttribute("data-status", "running", { timeout: 180_000 });
