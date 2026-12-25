@@ -14,9 +14,9 @@ const showFrame = (width: number, height: number) => sinkFrames.onFrame!({
   sequence: 0, width, height, mode: [width, height], viewport: [0, 0, width, height],
   shown: true, drawUs: 0, relayMs: 0,
 });
+import type { InputSource } from "../src/input/input-source";
 import { NodeKernelHost } from "../src/node-kernel-host.js";
 import { BrowserKernel } from "../src/browser-kernel-host.js";
-import { NodeInputSource } from "../src/input/node-input-source.js";
 import type { MainToKernelMessage } from "../src/node-kernel-protocol.js";
 import { LiveKernelHost } from "../../web-libs/kandelo-session/src/kernel-host.js";
 import { createCentralizedKernelWorkerTestDouble } from "../src/kernel-worker.js";
@@ -44,7 +44,7 @@ describe("NodeKernelHost.attachInputSource", () => {
     (host as unknown as { sendToWorker: (m: MainToKernelMessage) => void })
       .sendToWorker = (m) => sent.push(m);
 
-    const source = new NodeInputSource();
+    const source: InputSource = { start() {}, stop() {} };
     const startSpy = vi.spyOn(source, "start");
 
     host.attachInputSource(source, { width: 1024, height: 768 });

@@ -298,9 +298,6 @@ export function createProcessLifecycle<Info extends ProcessLifecycleInfo>(
   };
 }
 
-export type ProcessLifecycle<Info extends ProcessLifecycleInfo> =
-  ReturnType<typeof createProcessLifecycle<Info>>;
-
 
 // ── Kernel-owned root filesystem ────────────────────────────────────────────
 //

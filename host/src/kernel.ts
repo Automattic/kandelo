@@ -72,11 +72,10 @@ import {
 } from "./generated/abi";
 import { DriCleanupFault } from "./dri/cleanup-fault.js";
 import { isKernelExportFailure } from "./kernel-entry-gate.js";
-import { DEFAULT_KERNEL_MAX_PAGES, readImportedMemoryLimits, WASM_PAGE_SIZE } from "./constants";
+import { DEFAULT_KERNEL_MAX_PAGES, readImportedMemoryLimits } from "./constants";
 import { createHeapSafepointImport } from "./heap-safepoint";
 import {
   allocateKernelScratchRegion,
-  checkedKernelExportPointer,
   checkedMemoryRange,
   checkedWasmImportMemoryRange,
   checkedWasmPointer,
@@ -206,21 +205,11 @@ const IntrinsicWasmMemory = WebAssembly.Memory;
 const intrinsicUint8ArraySet = Uint8Array.prototype.set;
 const intrinsicUint8ArraySlice = Uint8Array.prototype.slice;
 const intrinsicUint8ArraySubarray = Uint8Array.prototype.subarray;
-const intrinsicDataViewGetInt16 = DataView.prototype.getInt16;
-const intrinsicDataViewGetInt32 = DataView.prototype.getInt32;
-const intrinsicDataViewGetUint8 = DataView.prototype.getUint8;
-const intrinsicDataViewGetUint32 = DataView.prototype.getUint32;
 const intrinsicDataViewSetBigInt64 = DataView.prototype.setBigInt64;
 const intrinsicDataViewSetBigUint64 = DataView.prototype.setBigUint64;
-const intrinsicDataViewSetInt16 = DataView.prototype.setInt16;
 const intrinsicDataViewSetInt32 = DataView.prototype.setInt32;
-const intrinsicDataViewSetUint8 = DataView.prototype.setUint8;
-const intrinsicDataViewSetUint16 = DataView.prototype.setUint16;
 const intrinsicDataViewSetUint32 = DataView.prototype.setUint32;
-const intrinsicAtomicsCompareExchange = Atomics.compareExchange;
-const intrinsicAtomicsLoad = Atomics.load;
 const intrinsicAtomicsStore = Atomics.store;
-const intrinsicAtomicsWait = Atomics.wait;
 const intrinsicAtomicsNotify = Atomics.notify;
 const intrinsicReflectConstruct = Reflect.construct;
 const intrinsicObjectCreate = Object.create;
@@ -346,16 +335,6 @@ function wasmMemoryBuffer(memory: WebAssembly.Memory): ArrayBufferLike {
   ) as ArrayBufferLike;
 }
 
-function wasmInstanceExports(
-  instance: WebAssembly.Instance,
-): WebAssembly.Exports {
-  return intrinsicApply(
-    intrinsicWasmInstanceExports,
-    instance,
-    [],
-  ) as WebAssembly.Exports;
-}
-
 function bufferByteLength(buffer: ArrayBufferLike): number {
   try {
     return intrinsicApply(
@@ -383,13 +362,6 @@ function typedArrayBuffer(view: Uint8Array): ArrayBufferLike {
   ) as ArrayBufferLike;
 }
 
-function typedArrayByteOffset(view: Uint8Array): number {
-  return intrinsicApply(
-    intrinsicTypedArrayByteOffset,
-    view,
-    [],
-  ) as number;
-}
 
 function typedArrayByteLength(view: Uint8Array): number {
   return intrinsicApply(
@@ -425,50 +397,6 @@ function subarrayUint8Array(
   ) as Uint8Array;
 }
 
-function dataViewGetInt16(
-  view: DataView,
-  byteOffset: number,
-  littleEndian = false,
-): number {
-  return intrinsicApply(
-    intrinsicDataViewGetInt16,
-    view,
-    [byteOffset, littleEndian],
-  ) as number;
-}
-
-function dataViewGetInt32(
-  view: DataView,
-  byteOffset: number,
-  littleEndian = false,
-): number {
-  return intrinsicApply(
-    intrinsicDataViewGetInt32,
-    view,
-    [byteOffset, littleEndian],
-  ) as number;
-}
-
-function dataViewGetUint8(view: DataView, byteOffset: number): number {
-  return intrinsicApply(
-    intrinsicDataViewGetUint8,
-    view,
-    [byteOffset],
-  ) as number;
-}
-
-function dataViewGetUint32(
-  view: DataView,
-  byteOffset: number,
-  littleEndian = false,
-): number {
-  return intrinsicApply(
-    intrinsicDataViewGetUint32,
-    view,
-    [byteOffset, littleEndian],
-  ) as number;
-}
-
 function dataViewSetBigInt64(
   view: DataView,
   byteOffset: number,
@@ -495,19 +423,6 @@ function dataViewSetBigUint64(
   );
 }
 
-function dataViewSetInt16(
-  view: DataView,
-  byteOffset: number,
-  value: number,
-  littleEndian = false,
-): void {
-  intrinsicApply(
-    intrinsicDataViewSetInt16,
-    view,
-    [byteOffset, value, littleEndian],
-  );
-}
-
 function dataViewSetInt32(
   view: DataView,
   byteOffset: number,
@@ -516,27 +431,6 @@ function dataViewSetInt32(
 ): void {
   intrinsicApply(
     intrinsicDataViewSetInt32,
-    view,
-    [byteOffset, value, littleEndian],
-  );
-}
-
-function dataViewSetUint8(
-  view: DataView,
-  byteOffset: number,
-  value: number,
-): void {
-  intrinsicApply(intrinsicDataViewSetUint8, view, [byteOffset, value]);
-}
-
-function dataViewSetUint16(
-  view: DataView,
-  byteOffset: number,
-  value: number,
-  littleEndian = false,
-): void {
-  intrinsicApply(
-    intrinsicDataViewSetUint16,
     view,
     [byteOffset, value, littleEndian],
   );

@@ -201,7 +201,7 @@ describe("spawn host parity", () => {
       expect(handler, `${entry} must launch the supplied committed module`)
         .toContain("const { programBytes, programModule, argv } = program;");
       expect(handler, `${entry} must not repeat candidate resolution`).not.toMatch(
-        /resolveExecutableForLaunch|handlePosixSpawnResolve|execPrograms|readExecFromVfs/,
+        /resolveExecutableForLaunch|handlePosixSpawnResolve|execPrograms/,
       );
       expect(
         handler,

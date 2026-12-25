@@ -1266,7 +1266,6 @@ describe("exec host-state transition", () => {
         fd: 4,
         acceptWakeIdx: 41,
       }]]]),
-      tcpListenerRRIndex: new Map([[8080, 0]]),
       tcpListeners: new Map([["7:4", listener]]),
     });
 
@@ -1727,7 +1726,6 @@ describe("exec host-state transition", () => {
         },
       },
       tcpListenerTargets: new Map([[8080, [{ pid: 7, fd: 4 }]]]),
-      tcpListenerRRIndex: new Map([[8080, 0]]),
       tcpListeners: new Map([["7:4", listener]]),
     });
 
@@ -1763,7 +1761,6 @@ describe("exec host-state transition", () => {
         fd: 4,
         acceptWakeIdx: 41,
       }]]]),
-      tcpListenerRRIndex: new Map([[8080, 0]]),
       tcpListeners: new Map([["7:4", listener]]),
     });
 

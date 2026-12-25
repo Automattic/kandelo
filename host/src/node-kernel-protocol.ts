@@ -129,7 +129,6 @@ import type {
  */
 import type { HttpRequest, HttpResponse } from "./networking/in-kernel-http";
 import type { HostDiagnosticMessage } from "./host-diagnostic";
-import type { LazyDownloadEvent } from "./vfs/lazy-download-event";
 import type { ImageBuildDeterminism, MachineUsage } from "./types";
 import type {
   ClosedLazyAsset,
@@ -327,8 +326,7 @@ export interface KmsSetDisplaySizeMessage {
 /**
  * Main-thread → kernel-worker evdev injection. Mirrors the Browser-side
  * `InputEventInjectMessage`. Under Node there is no DOM, so production
- * traffic on this channel comes from tests / headless drivers; the
- * Node-side `NodeInputSource` is a null-source. Routes to
+ * traffic on this channel comes from tests / headless drivers. Routes to
  * `CentralizedKernelWorker.injectInputEvent`.
  */
 export interface InputEventInjectMessage {

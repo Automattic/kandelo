@@ -1,9 +1,8 @@
 /**
  * `InputSource` — host-side abstraction over an evdev-shaped event
- * producer. One implementation per host: `BrowserInputSource` captures
+ * producer. `BrowserInputSource` captures
  * DOM events (keyboard + pointer + wheel) and translates them to Linux
- * evdev codes; `NodeInputSource` is a null-source for headless test
- * runs. The host wires `dispatch` to `kernel.exports.kernel_input_event`
+ * evdev codes. Node has none. The host wires `dispatch` to `kernel.exports.kernel_input_event`
  * at boot, after `kernel.exports.kernel_set_input_canvas_dims`.
  */
 

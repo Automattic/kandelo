@@ -65,9 +65,7 @@ import {
   type PreparedExecLaunchRequest,
 } from "./exec-target";
 import {
-  readPreparedPlatformFile,
   VirtualPlatformIO,
-  vfsPathIsWithin,
 } from "./vfs/vfs";
 import { createClosedLazyAssetFetcherFromOwnedAssets } from "./vfs/closed-lazy-assets";
 import { createBrowserLazyFetcher } from "./vfs/browser-lazy-fetcher";
@@ -129,10 +127,8 @@ import { DEFAULT_MAX_PAGES } from "./constants";
 import { prepareChannel } from "./process-memory-views";
 import { KernelScratchError } from "./kernel-scratch";
 import {
-  DIRENT_TYPES,
   ERRNO,
   FILE_MODES,
-  OPEN_FLAGS,
   PROCESS_FORK_MODE_VFORK,
   type ProcessForkMode,
 } from "./generated/abi";
@@ -173,7 +169,6 @@ import {
   createProcessLifecycle,
   isMissingPathError,
   isRootfsMissingFileError,
-  readRootfsFileWithRetry,
   readNamespaceFileWithRetry,
   readNamespaceFileRangeWithRetry,
   prepareProcessPty,
@@ -182,8 +177,6 @@ import {
 } from "./process-lifecycle";
 
 const PAGE_SIZE = 65536;
-const O_WRONLY_CREAT_TRUNC =
-  OPEN_FLAGS.O_WRONLY | OPEN_FLAGS.O_CREAT | OPEN_FLAGS.O_TRUNC;
 // State
 let kernelWorker: CentralizedKernelWorker;
 /** The three kernel calls a root's memory-group launch needs, and no more
@@ -211,10 +204,8 @@ let processMemoryFactory: BrowserProcessMemoryFactory | undefined;
 const processMemoryRetirementPressureHook =
   createProcessMemoryRetirementPressureHook();
 let defaultEnv: string[] = [];
-const ENOEXEC = 8;
 
 let initReady = false;
-let initFailure: string | null = null;
 let kernelFatalReported = false;
 const rootfsSnapshotGate = new RootfsSnapshotGate();
 const processMemoryCreators = new ProcessMemoryCreatorGate();
@@ -671,13 +662,6 @@ function respondTransferredBytes(requestId: number, result: Uint8Array) {
   );
 }
 
-function reportWorkerProtocolError(message: string): void {
-  reportHostDiagnostic({
-    pid: 0,
-    source: "worker protocol",
-    message: `[kernel-worker] ${message}`,
-  });
-}
 
 interface ProcessMemoryAllocationContext {
   operation: "spawn" | "exec" | "posix_spawn";
@@ -770,7 +754,6 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   if (observeProcessGenerations) generationObservations.enable();
   processMemoryCreators.assertOpen("kernel initialization");
   initReady = false;
-  initFailure = null;
   validateSavedKifsProfile(msg.kifsUpgradeProfile, msg.experimentalResizablePersistenceName !== undefined);
   const v3Identity = msg.experimentalKifsV3Identity;
   if (v3Identity !== undefined) {
@@ -3889,7 +3872,6 @@ async function performDestroy() {
   }
   if (storageCleanupFailure !== null) throw storageCleanupFailure.error;
   initReady = false;
-  initFailure = "kernel worker destroyed";
   if (gracefulDetachComplete) {
     try {
       processMemoryAllocator?.clear();
@@ -4101,31 +4083,6 @@ function readFileFromFs(path: string): ArrayBuffer | null {
   }
 }
 
-async function readExecFileFromFs(path: string): Promise<ArrayBuffer | null> {
-  // The kernel owns `/`, so it is the source of exec bytes for every path it
-  // serves. A path it does not own (a host mount beneath `/`) falls through to
-  // the host mount table. Mirrors the Node entry.
-  if (rootImage.has()) {
-    const fromRootfs = await readRootfsFileWithRetry(kernelWorker, path);
-    if (fromRootfs) {
-      return fromRootfs.buffer.slice(
-        fromRootfs.byteOffset,
-        fromRootfs.byteOffset + fromRootfs.byteLength,
-      ) as ArrayBuffer;
-    }
-  }
-  try {
-    const { data } = await readPreparedPlatformFile(io, path);
-    return data.buffer.slice(
-      data.byteOffset,
-      data.byteOffset + data.byteLength,
-    ) as ArrayBuffer;
-  } catch (error) {
-    if (isMissingPathError(error)) return null;
-    throw error;
-  }
-}
-
 // ── Message dispatch ──
 
 const sw = globalThis as unknown as {
@@ -4145,7 +4102,6 @@ sw.onmessage = (e: MessageEvent) => {
         connectedNamesFile?.close(); connectedNamesFile = undefined;
         remoteSegmentRuntime.close();
         initReady = false;
-        initFailure = error;
         console.error("[kernel-worker] init failed:", err);
         post({
           type: "init_error",

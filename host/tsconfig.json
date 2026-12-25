@@ -5,6 +5,7 @@
     "moduleResolution": "bundler",
     "allowImportingTsExtensions": true,
     "strict": true,
+    "noUnusedLocals": true,
     "esModuleInterop": true,
     "ignoreDeprecations": "6.0",
     "skipLibCheck": true,

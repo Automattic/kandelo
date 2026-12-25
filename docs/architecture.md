@@ -6459,8 +6459,7 @@ device and agent (below).
   text, the agent's own errno, superseded, or a 2 s timeout. The worker polls
   `kernel_clipboard_ack` every 16 ms while an offer is pending and not
   otherwise, which keeps the syscall completion path untouched. Only the
-  paste gesture is browser-only: Node has no DOM `paste` event, the same
-  boundary `NodeInputSource` documents.
+  paste gesture is browser-only: Node has no DOM `paste` event.
 - **kclipd** (`programs/kclipd.c`, started by `omarchydesktop`) speaks
   `ext_data_control_v1` rather than reading the device inside the compositor,
   so it keeps working when a real Hyprland replaces `wlcompositor`. It serves

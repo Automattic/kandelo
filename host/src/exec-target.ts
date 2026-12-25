@@ -17,7 +17,6 @@ const EIO = 5;
 const ENOENT = 2;
 const ENOEXEC = 8;
 const ENOMEM = 12;
-const EOVERFLOW = 75;
 const ETIMEDOUT = 110;
 
 // An exec target the image only names (a lazy file, or a lazy-archive member)

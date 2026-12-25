@@ -177,7 +177,6 @@ host/test/fork-on-demand-resume.test.ts	prepared-product
 host/test/fork-on-demand-side-module.test.ts	prepared-product
 host/test/fork-process-continuation.test.ts	source-only
 host/test/fork-reference-broker.test.ts	source-only
-host/test/fork-reference-recipes.test.ts	source-only
 host/test/fork-reference-segments.test.ts	source-only
 host/test/fork-reference-transaction.test.ts	source-only
 host/test/fork-replay-events.test.ts	source-only
@@ -411,7 +410,6 @@ host/test/node-compat-builtin-exports.test.ts	prepared-product
 host/test/node-guest-build.test.ts	source-only
 host/test/node-host-mounts.test.ts	prepared-product
 host/test/node-host-vfs-only-metadata.test.ts	source-only
-host/test/node-input-source.test.ts	source-only
 host/test/node-kernel-fatal.test.ts	prepared-product
 host/test/node-kernel-host-diagnostic.test.ts	prepared-product
 host/test/node-kernel-init-refused-image.test.ts	prepared-product

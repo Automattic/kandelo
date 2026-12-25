@@ -20,7 +20,6 @@ import { readOpfsStatResult, writeOpfsStatResult } from "./opfs-stat";
 const STATUS_OFFSET = 0;
 const OPCODE_OFFSET = 4;
 const ARGS_OFFSET = 8;
-const ARGS_COUNT = 12;
 const RESULT_OFFSET = 56;
 const RESULT2_OFFSET = 60;
 const DATA_OFFSET = 64;

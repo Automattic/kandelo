@@ -12,7 +12,6 @@
 import {
   WPK_FORK_STATIC_ROOT_CATALOG_EXPORT,
   WPK_FORK_STATIC_ROOT_CATALOG_HEADER_SIZE,
-  WPK_FORK_STATIC_ROOT_CATALOG_MAGIC,
   WPK_FORK_STATIC_ROOT_CATALOG_SECTION,
   WPK_FORK_STATIC_ROOT_CATALOG_VERSION,
   WPK_FORK_STATIC_ROOT_HARVEST_EXPORT,
@@ -28,8 +27,6 @@ export const FORK_STATIC_ROOT_CATALOG_VERSION =
   WPK_FORK_STATIC_ROOT_CATALOG_VERSION;
 export const FORK_STATIC_ROOT_CATALOG_HEADER_SIZE =
   WPK_FORK_STATIC_ROOT_CATALOG_HEADER_SIZE;
-
-const FORMAT_MAGIC = Uint8Array.from(WPK_FORK_STATIC_ROOT_CATALOG_MAGIC);
 
 export interface ForkStaticRootRecipe {
   readonly moduleActivation: number;
@@ -55,56 +52,6 @@ function isObjectIdentity(value: unknown): value is object {
     (typeof value === "object" && value !== null)
     || typeof value === "function"
   );
-}
-
-export function readForkStaticRootCatalogCount(
-  module: WebAssembly.Module,
-): number {
-  const sections = WebAssembly.Module.customSections(
-    module,
-    FORK_STATIC_ROOT_CATALOG_SECTION,
-  );
-  if (sections.length !== 1) {
-    throw new Error(
-      `expected one ${FORK_STATIC_ROOT_CATALOG_SECTION} section, `
-      + `found ${sections.length}`,
-    );
-  }
-  const bytes = new Uint8Array(sections[0]!);
-  if (bytes.byteLength !== FORK_STATIC_ROOT_CATALOG_HEADER_SIZE) {
-    throw new Error("fork static-root catalog descriptor has an invalid size");
-  }
-  if (FORMAT_MAGIC.some((byte, index) => bytes[index] !== byte)) {
-    throw new Error("fork static-root catalog descriptor has invalid magic");
-  }
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const version = view.getUint16(4, true);
-  if (version !== FORK_STATIC_ROOT_CATALOG_VERSION) {
-    throw new Error(`unsupported fork static-root catalog version ${version}`);
-  }
-  if (view.getUint16(6, true) !== FORK_STATIC_ROOT_CATALOG_HEADER_SIZE) {
-    throw new Error("fork static-root catalog descriptor has an invalid header size");
-  }
-  return view.getUint32(8, true);
-}
-
-export function forkStaticRootTableFromInstance(
-  module: WebAssembly.Module,
-  instance: WebAssembly.Instance,
-): WebAssembly.Table {
-  const count = readForkStaticRootCatalogCount(module);
-  const table = instance.exports[FORK_STATIC_ROOT_CATALOG_EXPORT];
-  if (!(table instanceof WebAssembly.Table)) {
-    throw new Error(
-      `fork activation is missing table export ${FORK_STATIC_ROOT_CATALOG_EXPORT}`,
-    );
-  }
-  if (table.length !== count) {
-    throw new Error(
-      `fork static-root catalog has ${table.length} entries; descriptor declares ${count}`,
-    );
-  }
-  return table;
 }
 
 export function clearForkStaticRootTable(table: WebAssembly.Table): void {

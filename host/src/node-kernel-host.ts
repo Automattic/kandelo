@@ -1077,9 +1077,8 @@ export class NodeKernelHost {
    * `BrowserKernel.attachInputSource` — dual-host parity per
    * CLAUDE.md §"Two hosts".
    *
-   * On the Node host the source is typically a `NodeInputSource`
-   * (no-op) so the init path is symmetric with the browser; tests
-   * call `injectInputEvent` directly afterwards.
+   * Node has no source of its own; tests also call `injectInputEvent`
+   * directly.
    */
   private attachedInputSource: InputSource | null = null;
 
@@ -1088,9 +1087,7 @@ export class NodeKernelHost {
     dims: { width: number; height: number },
   ): void {
     // Stop and replace any previously attached source (dual-host parity with
-    // BrowserKernel); NodeInputSource.stop() is a no-op today, but keeping
-    // the lifecycle symmetric avoids a divergence when a real Node source
-    // (e.g. a TTY capture) is added.
+    // BrowserKernel).
     this.attachedInputSource?.stop();
     this.attachedInputSource = source;
     this.setInputCanvasDims(dims.width, dims.height);

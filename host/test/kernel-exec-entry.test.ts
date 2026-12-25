@@ -51,7 +51,6 @@ interface ExecWorkerState {
     number,
     Array<{ pid: number; fd: number; acceptWakeIdx?: number }>
   >;
-  tcpListenerRRIndex: Map<number, number>;
   tcpListeners: Map<string, TestTcpListener>;
   tcpVirtualListenerKeys: Map<number, string>;
 }
@@ -424,7 +423,6 @@ describe("kernel exec entry authority", () => {
     state.tcpListenerTargets = new Map([
       [8080, [{ pid: 7, fd: 4, acceptWakeIdx: 41 }]],
     ]);
-    state.tcpListenerRRIndex = new Map([[8080, 3]]);
     state.tcpListeners = new Map([
       ["7:4", {
         server: { close: closeServer },
@@ -469,7 +467,6 @@ describe("kernel exec entry authority", () => {
     ]);
     expect(closeVirtual).toHaveBeenCalledExactlyOnceWith("virtual:7:4");
     expect(closeServer).toHaveBeenCalledOnce();
-    expect(state.tcpListenerRRIndex.has(8080)).toBe(false);
   });
 
   it("keeps every host mirror intact when exec commit fails", () => {
