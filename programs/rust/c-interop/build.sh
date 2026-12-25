@@ -30,7 +30,6 @@ OUT="$(cd "$OUT" && pwd)"
 RUST_DIR="${KANDELO_RUST_DIR:-$HOME/.kandelo/rust}"
 KANDELO_RUST_DIR="$RUST_DIR" bash "$REPO_ROOT/scripts/build-rust-sysroot.sh" >&2
 export RUSTC="$RUST_DIR/rustc-kandelo"
-export RUST_LIBC_UNSTABLE_MUSL_V1_2_3=1
 # The fixtures have no crates.io dependencies.
 export CARGO_NET_OFFLINE=true
 

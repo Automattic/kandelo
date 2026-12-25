@@ -1,7 +1,7 @@
 # Rust crate-port acceptance sources
 
 This optional fixture-data package prepares an offline Cargo workspace whose
-committed `Cargo.lock` selects registry `libc` 0.2.191 and `psm` 0.1.21. The
+committed `Cargo.lock` selects registry `libc` 0.2.192 and `psm` 0.1.21. The
 recipe runs `cargo vendor --locked`; it compiles nothing on the build machine
 and writes only under the resolver's work and output roots. The declared
 output is `share/kandelo/rust-crate-port-fixtures.zip`; it contains sources

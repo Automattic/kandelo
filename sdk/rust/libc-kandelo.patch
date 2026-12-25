@@ -1,19 +1,24 @@
 # Purpose: add target_os = "kandelo" to the Rust libc crate at the
-#   version pinned by sdk/rust/libc-upstream (0.2.185, the version the
+#   version pinned by sdk/rust/libc-upstream (0.2.191, the version the
 #   toolchain's std locks).
 #   - src/unix/mod.rs, src/unix/linux_like/mod.rs, src/new/mod.rs and
 #     src/new/common/** (including the pthread modules): accept
 #     "kandelo" wherever a cfg selects Linux, so Kandelo reuses the
 #     Linux-like musl declarations, as Emscripten does upstream.
+#     src/types.rs and src/macros.rs give it the ioctl cast they use.
+#   - build.rs: treat Kandelo's musl as one that has only ever had 64-bit
+#     time_t. libc otherwise assumes a 32-bit musl target defaults to
+#     32-bit time_t and, once told it has 64-bit time_t, redirects calls
+#     such as clock_gettime to __clock_gettime64-style names, which
+#     Kandelo's libc does not define.
 #   - src/unix/linux_like/linux/musl/b64/wasm32/mod.rs: start from the
 #     WALI (wasm32-wali-linux-musl) module and change the types and
 #     layouts where Kandelo's musl differs, for example a 32-bit nlink_t
 #     and blksize_t (libc/musl-overlay/arch/wasm32posix/bits).
 # Reason: upstream libc chooses declarations by target_os and does not
-#   know "kandelo". Registry libc 0.2.185 fails with 179 missing
-#   definitions (pthread_mutex_t, off_t, dirent, fd_set, ...), and
-#   0.2.191 stops in build.rs when RUST_LIBC_UNSTABLE_MUSL_V1_2_3 selects
-#   64-bit time_t on a non-Linux OS.
+#   know "kandelo", so registry libc lacks most definitions
+#   (pthread_mutex_t, off_t, dirent, fd_set, ...). Asked for 64-bit
+#   time_t, it stops in build.rs because the OS is not Linux.
 # Justification: Kandelo is its own operating system, not Linux, so it
 #   cannot borrow target_os = "linux" (CLAUDE.md, "Kandelo is not
 #   Linux"), and WALI's x86_64-like layouts do not match Kandelo's musl.
@@ -25,9 +30,46 @@
 #   (wasm32-unknown-kandelo) and libc releases a Kandelo module. We
 #   intend to propose that target; see the Target Tier Policy at
 #   https://doc.rust-lang.org/rustc/target-tier-policy.html.
-diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/new/common/linux_like/mod.rs b/src/new/common/linux_like/mod.rs
---- a/src/new/common/linux_like/mod.rs	2006-07-23 21:21:28
-+++ b/src/new/common/linux_like/mod.rs	2026-09-07 17:36:57
+--- a/build.rs
++++ b/build.rs
+@@ -277,7 +277,10 @@ fn main() {
+         || target_arch == "hexagon"
+         || target_arch == "riscv32"
+         || target_env == "ohos"
+-        || target_abi == "pauthtest";
++        || target_abi == "pauthtest"
++        // Kandelo's musl is 1.2.5, and its ABI has only ever had 64-bit `time_t`: it
++        // defines no `_REDIR_TIME64`, so `__*_time64` names do not exist.
++        || target_os == "kandelo";
+ 
+     // Single entry-point to enable `time64` on supported platforms.
+     let time64 = env_flag("CARGO_CFG_LIBC_UNSTABLE_TIME64");
+@@ -510,7 +513,11 @@ fn validate_cfg(list: &[Cfg], target_env: &str, target_os: &str, target_ptr_widt
+                 )
+             }
+             Cfg::LinuxTimeBits64 => {
+-                assert_eq!(target_os, "linux", "{cfg:?} set on non-linux platform");
++                // Kandelo's evdev and other UAPI records use the same layout.
++                assert!(
++                    matches!(target_os, "linux" | "kandelo"),
++                    "{cfg:?} set on non-linux platform"
++                );
+             }
+             Cfg::MuslV1_2 => {
+                 assert!(
+--- a/src/macros.rs
++++ b/src/macros.rs
+@@ -121,7 +121,7 @@ macro_rules! prelude {
+             };
+ 
+             #[allow(unused_imports)]
+-            #[cfg(any(target_os = "linux", target_os = "android", target_os = "l4re"))]
++            #[cfg(any(target_os = "linux", target_os = "kandelo", target_os = "android", target_os = "l4re"))]
+             pub(crate) use crate::types::u32_cast_ioctl;
+             #[allow(unused_imports)]
+             pub(crate) use crate::types::{
+--- a/src/new/common/linux_like/mod.rs
++++ b/src/new/common/linux_like/mod.rs
 @@ -4,6 +4,6 @@
      target_os = "android",
      target_os = "emscripten",
@@ -36,9 +78,8 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/new
 +    any(target_os = "linux", target_os = "kandelo")
  ))]
  pub(crate) mod pthread;
-diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/new/common/linux_like/pthread.rs b/src/new/common/linux_like/pthread.rs
---- a/src/new/common/linux_like/pthread.rs	2006-07-23 21:21:28
-+++ b/src/new/common/linux_like/pthread.rs	2026-09-07 17:36:57
+--- a/src/new/common/linux_like/pthread.rs
++++ b/src/new/common/linux_like/pthread.rs
 @@ -1,7 +1,7 @@
  use crate::prelude::*;
  
@@ -48,7 +89,7 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/new
      pub fn pthread_getaffinity_np(
          thread: crate::pthread_t,
          cpusetsize: size_t,
-@@ -10,16 +10,16 @@
+@@ -10,19 +10,19 @@ extern "C" {
  
      pub fn pthread_getattr_np(native: crate::pthread_t, attr: *mut crate::pthread_attr_t) -> c_int;
  
@@ -56,8 +97,11 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/new
 +    #[cfg(any(target_os = "linux", target_os = "kandelo"))]
      pub fn pthread_getname_np(thread: crate::pthread_t, name: *mut c_char, len: size_t) -> c_int;
  
+     #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
+     pub fn pthread_gettid_np(thread: crate::pthread_t) -> crate::pid_t;
+ 
 -    #[cfg(any(target_os = "linux", target_os = "l4re"))]
-+    #[cfg(any(any(target_os = "linux", target_os = "kandelo"), target_os = "l4re"))]
++    #[cfg(any(target_os = "linux", target_os = "kandelo", target_os = "l4re"))]
      pub fn pthread_setaffinity_np(
          thread: crate::pthread_t,
          cpusetsize: size_t,
@@ -68,10 +112,9 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/new
 +    #[cfg(any(target_os = "android", any(target_os = "linux", target_os = "kandelo")))]
      pub fn pthread_setname_np(thread: crate::pthread_t, name: *const c_char) -> c_int;
  }
-diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/new/common/mod.rs b/src/new/common/mod.rs
---- a/src/new/common/mod.rs	2006-07-23 21:21:28
-+++ b/src/new/common/mod.rs	2026-09-07 17:34:29
-@@ -23,6 +23,7 @@
+--- a/src/new/common/mod.rs
++++ b/src/new/common/mod.rs
+@@ -23,6 +23,7 @@ pub(crate) mod bsd;
      target_os = "emscripten",
      target_os = "l4re",
      target_os = "linux",
@@ -79,9 +122,8 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/new
  ))]
  pub(crate) mod linux_like;
  
-diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/new/common/posix/mod.rs b/src/new/common/posix/mod.rs
---- a/src/new/common/posix/mod.rs	2006-07-23 21:21:28
-+++ b/src/new/common/posix/mod.rs	2026-09-07 17:34:34
+--- a/src/new/common/posix/mod.rs
++++ b/src/new/common/posix/mod.rs
 @@ -8,6 +8,7 @@
      target_os = "emscripten",
      target_os = "l4re",
@@ -90,9 +132,8 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/new
      target_os = "qurt",
      target_vendor = "apple",
  ))]
-diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/new/common/posix/pthread.rs b/src/new/common/posix/pthread.rs
---- a/src/new/common/posix/pthread.rs	2006-07-23 21:21:28
-+++ b/src/new/common/posix/pthread.rs	2026-09-07 17:36:57
+--- a/src/new/common/posix/pthread.rs
++++ b/src/new/common/posix/pthread.rs
 @@ -5,14 +5,14 @@
  use crate::prelude::*;
  
@@ -110,7 +151,7 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/new
      pub fn pthread_attr_getguardsize(
          attr: *const crate::pthread_attr_t,
          guardsize: *mut size_t,
-@@ -21,7 +21,7 @@
+@@ -21,7 +21,7 @@ extern "C" {
      #[cfg(any(
          target_os = "android",
          target_os = "l4re",
@@ -119,7 +160,7 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/new
          target_vendor = "apple",
      ))]
      pub fn pthread_attr_getinheritsched(
-@@ -29,13 +29,13 @@
+@@ -29,13 +29,13 @@ extern "C" {
          inheritsched: *mut c_int,
      ) -> c_int;
  
@@ -135,7 +176,7 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/new
      pub fn pthread_attr_getschedpolicy(
          attr: *const crate::pthread_attr_t,
          policy: *mut c_int,
-@@ -44,7 +44,7 @@
+@@ -44,7 +44,7 @@ extern "C" {
      #[cfg(any(
          target_os = "android",
          target_os = "emscripten",
@@ -144,7 +185,7 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/new
          target_os = "l4re"
      ))]
      pub fn pthread_attr_getstack(
-@@ -53,13 +53,13 @@
+@@ -53,13 +53,13 @@ extern "C" {
          stacksize: *mut size_t,
      ) -> c_int;
  
@@ -160,7 +201,7 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/new
          target_vendor = "apple"
      ))]
      pub fn pthread_attr_setinheritsched(
-@@ -67,19 +67,19 @@
+@@ -67,19 +67,19 @@ extern "C" {
          inheritsched: c_int,
      ) -> c_int;
  
@@ -183,7 +224,7 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/new
          target_os = "l4re"
      ))]
      pub fn pthread_attr_setstack(
-@@ -88,41 +88,41 @@
+@@ -88,41 +88,41 @@ extern "C" {
          stacksize: size_t,
      ) -> c_int;
  
@@ -234,7 +275,7 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/new
      pub fn pthread_condattr_getclock(
          attr: *const crate::pthread_condattr_t,
          clock_id: *mut crate::clockid_t,
-@@ -131,7 +131,7 @@
+@@ -131,7 +131,7 @@ extern "C" {
      #[cfg(any(
          target_os = "android",
          target_os = "l4re",
@@ -243,7 +284,7 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/new
          target_vendor = "apple",
      ))]
      pub fn pthread_condattr_getpshared(
-@@ -139,7 +139,7 @@
+@@ -139,7 +139,7 @@ extern "C" {
          pshared: *mut c_int,
      ) -> c_int;
  
@@ -252,7 +293,7 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/new
      pub fn pthread_condattr_setclock(
          attr: *mut crate::pthread_condattr_t,
          clock_id: crate::clockid_t,
-@@ -148,7 +148,7 @@
+@@ -148,7 +148,7 @@ extern "C" {
      #[cfg(any(
          target_os = "android",
          target_os = "emscripten",
@@ -261,7 +302,7 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/new
          target_os = "l4re",
          target_vendor = "apple",
      ))]
-@@ -161,7 +161,7 @@
+@@ -161,7 +161,7 @@ extern "C" {
          target_os = "android",
          target_os = "emscripten",
          target_os = "l4re",
@@ -270,7 +311,7 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/new
      ))]
      pub fn pthread_create(
          native: *mut crate::pthread_t,
-@@ -170,13 +170,13 @@
+@@ -170,13 +170,13 @@ extern "C" {
          value: *mut c_void,
      ) -> c_int;
  
@@ -286,12 +327,14 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/new
          target_vendor = "apple",
      ))]
      pub fn pthread_getschedparam(
-@@ -187,13 +187,13 @@
- 
-     // FIXME(reorg): In recent POSIX versions, this is a signal.h function and not required
-     // in pthread.
--    #[cfg(any(target_os = "android", target_os = "l4re", target_os = "linux"))]
-+    #[cfg(any(target_os = "android", target_os = "l4re", any(target_os = "linux", target_os = "kandelo")))]
+@@ -190,15 +190,16 @@ extern "C" {
+     #[cfg(any(
+         target_os = "android",
+         target_os = "emscripten",
++        target_os = "kandelo",
+         target_os = "l4re",
+         target_os = "linux"
+     ))]
      pub fn pthread_kill(thread: crate::pthread_t, sig: c_int) -> c_int;
  
 -    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
@@ -303,7 +346,7 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/new
      #[cfg_attr(gnu_time_bits64, link_name = "__pthread_mutex_timedlock64")]
      #[cfg_attr(musl_redir_time64, link_name = "__pthread_mutex_timedlock_time64")]
      pub fn pthread_mutex_timedlock(
-@@ -201,7 +201,7 @@
+@@ -206,7 +207,7 @@ extern "C" {
          abstime: *const crate::timespec,
      ) -> c_int;
  
@@ -312,7 +355,7 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/new
      pub fn pthread_mutexattr_getprotocol(
          attr: *const crate::pthread_mutexattr_t,
          protocol: *mut c_int,
-@@ -210,7 +210,7 @@
+@@ -215,7 +216,7 @@ extern "C" {
      #[cfg(any(
          target_os = "android",
          target_os = "l4re",
@@ -321,7 +364,7 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/new
          target_vendor = "apple",
      ))]
      pub fn pthread_mutexattr_getpshared(
-@@ -218,13 +218,13 @@
+@@ -223,13 +224,13 @@ extern "C" {
          pshared: *mut c_int,
      ) -> c_int;
  
@@ -337,7 +380,7 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/new
      pub fn pthread_mutexattr_setprotocol(
          attr: *mut crate::pthread_mutexattr_t,
          protocol: c_int,
-@@ -233,7 +233,7 @@
+@@ -238,7 +239,7 @@ extern "C" {
      #[cfg(any(
          target_os = "android",
          target_os = "emscripten",
@@ -346,7 +389,7 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/new
          target_os = "l4re",
          target_vendor = "apple",
      ))]
-@@ -242,7 +242,7 @@
+@@ -247,7 +248,7 @@ extern "C" {
          pshared: c_int,
      ) -> c_int;
  
@@ -355,7 +398,7 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/new
      pub fn pthread_mutexattr_setrobust(
          attr: *mut crate::pthread_mutexattr_t,
          robustness: c_int,
-@@ -251,7 +251,7 @@
+@@ -256,7 +257,7 @@ extern "C" {
      #[cfg(any(
          target_os = "android",
          target_os = "emscripten",
@@ -364,7 +407,7 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/new
          target_os = "l4re",
          target_vendor = "apple",
      ))]
-@@ -263,7 +263,7 @@
+@@ -268,7 +269,7 @@ extern "C" {
      #[cfg(any(
          target_os = "android",
          target_os = "emscripten",
@@ -373,7 +416,7 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/new
          target_os = "l4re",
          target_vendor = "apple",
      ))]
-@@ -273,7 +273,7 @@
+@@ -278,7 +279,7 @@ extern "C" {
      ) -> c_int;
  
      // FIXME(1.0): These shoul be combined to the version that takes an optional unsafe function.
@@ -382,7 +425,7 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/new
      pub fn pthread_once(control: *mut crate::pthread_once_t, routine: extern "C" fn()) -> c_int;
      #[cfg(target_vendor = "apple")]
      pub fn pthread_once(
-@@ -284,7 +284,7 @@
+@@ -289,7 +290,7 @@ extern "C" {
      #[cfg(any(
          target_os = "android",
          target_os = "l4re",
@@ -391,7 +434,7 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/new
          target_vendor = "apple",
      ))]
      pub fn pthread_setschedparam(
-@@ -293,30 +293,30 @@
+@@ -298,7 +299,7 @@ extern "C" {
          param: *const crate::sched_param,
      ) -> c_int;
  
@@ -400,12 +443,15 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/new
      pub fn pthread_setschedprio(native: crate::pthread_t, priority: c_int) -> c_int;
  
      // FIXME(reorg): In recent POSIX versions, this is a signal.h function and not required
-     // in pthread.
--    #[cfg(any(target_os = "android", target_os = "l4re", target_os = "linux"))]
-+    #[cfg(any(target_os = "android", target_os = "l4re", any(target_os = "linux", target_os = "kandelo")))]
-     pub fn pthread_sigmask(
-         how: c_int,
-         set: *const crate::sigset_t,
+@@ -306,6 +307,7 @@ extern "C" {
+     #[cfg(any(
+         target_os = "android",
+         target_os = "emscripten",
++        target_os = "kandelo",
+         target_os = "l4re",
+         target_os = "linux"
+     ))]
+@@ -315,18 +317,18 @@ extern "C" {
          oldset: *mut crate::sigset_t,
      ) -> c_int;
  
@@ -429,10 +475,9 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/new
 +    #[cfg(any(target_os = "android", target_os = "l4re", any(target_os = "linux", target_os = "kandelo")))]
      pub fn pthread_spin_unlock(lock: *mut crate::pthread_spinlock_t) -> c_int;
  }
-diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/new/mod.rs b/src/new/mod.rs
---- a/src/new/mod.rs	2006-07-23 21:21:28
-+++ b/src/new/mod.rs	2026-09-07 17:36:15
-@@ -87,7 +87,8 @@
+--- a/src/new/mod.rs
++++ b/src/new/mod.rs
+@@ -90,7 +90,8 @@ cfg_if! {
      } else if #[cfg(target_os = "l4re")] {
          mod l4re;
          // pub(crate) use l4re::*;
@@ -442,16 +487,16 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/new
          mod linux_uapi;
          pub(crate) use linux_uapi::*;
      } else if #[cfg(target_os = "netbsd")] {
-@@ -175,7 +176,7 @@
- cfg_if! {
-     if #[cfg(target_os = "android")] {
+@@ -179,7 +180,7 @@ cfg_if! {
+         use bionic_libc::kernel_uapi::linux;
+         pub use linux::types::*;
          pub use sys::socket::*;
 -    } else if #[cfg(target_os = "linux")] {
 +    } else if #[cfg(any(target_os = "linux", target_os = "kandelo"))] {
+         pub use asm::socket::*;
          pub use linux::can::bcm::*;
          pub use linux::can::error::*;
-         pub use linux::can::j1939::*;
-@@ -231,7 +232,8 @@
+@@ -284,7 +285,8 @@ cfg_if! {
              target_os = "android",
              target_os = "emscripten",
              target_os = "l4re",
@@ -461,10 +506,49 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/new
          ))]
          pub use pthread::*;
          pub use unistd::*;
-diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/unix/linux_like/linux/musl/b64/wasm32/mod.rs b/src/unix/linux_like/linux/musl/b64/wasm32/mod.rs
---- a/src/unix/linux_like/linux/musl/b64/wasm32/mod.rs	2006-07-23 21:21:28
-+++ b/src/unix/linux_like/linux/musl/b64/wasm32/mod.rs	2026-09-07 21:54:21
-@@ -4,33 +4,41 @@
+--- a/src/types.rs
++++ b/src/types.rs
+@@ -108,7 +108,7 @@ pub(crate) const fn ulong_cast_uint(x: c_ulong) -> c_uint {
+ /// Used to avoid `overflowing_literals` when the value is in-range for the unsigned number but
+ /// out-of-range for signed.
+ #[allow(unused)]
+-#[cfg(any(target_os = "linux", target_os = "android", target_os = "l4re"))]
++#[cfg(any(target_os = "linux", target_os = "kandelo", target_os = "android", target_os = "l4re"))]
+ pub(crate) const fn u32_cast_ioctl(x: u32) -> crate::Ioctl {
+     assert!(size_of::<u32>() <= size_of::<crate::Ioctl>()); // Should always be true
+     x as crate::Ioctl
+--- a/src/unix/linux_like/linux/musl/b64/mod.rs
++++ b/src/unix/linux_like/linux/musl/b64/mod.rs
+@@ -16,6 +16,10 @@ s! {
+     }
+ 
+     pub struct sigset_t {
++        // Kandelo uses musl's ILP32 sigset_t, not WALI's b64 layout.
++        #[cfg(all(target_os = "kandelo", target_arch = "wasm32"))]
++        __val: [c_ulong; 32],
++        #[cfg(not(all(target_os = "kandelo", target_arch = "wasm32")))]
+         __val: [c_ulong; 16],
+     }
+ 
+@@ -86,3 +90,15 @@ cfg_if! {
+         // Unknown target_arch
+     }
+ }
++
++// Match the SDK's musl signal.h. A shorter mask shifts sa_flags and makes
++// a three-argument SA_SIGINFO handler get invoked as a one-argument handler.
++#[cfg(all(target_os = "kandelo", target_arch = "wasm32"))]
++const _: () = {
++    core::assert!(core::mem::size_of::<crate::sigset_t>() == 128);
++    core::assert!(core::mem::align_of::<crate::sigset_t>() == 4);
++    core::assert!(core::mem::size_of::<crate::sigaction>() == 140);
++    core::assert!(core::mem::offset_of!(crate::sigaction, sa_mask) == 4);
++    core::assert!(core::mem::offset_of!(crate::sigaction, sa_flags) == 132);
++    core::assert!(core::mem::offset_of!(crate::sigaction, sa_restorer) == 136);
++};
+--- a/src/unix/linux_like/linux/musl/b64/wasm32/mod.rs
++++ b/src/unix/linux_like/linux/musl/b64/wasm32/mod.rs
+@@ -4,29 +4,37 @@ use crate::off_t;
  use crate::prelude::*;
  
  pub type wchar_t = i32;
@@ -475,10 +559,6 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/uni
 +// WALI ABI (which mirrors x86_64 Linux with a 64-bit `nlink_t`).
 +pub type nlink_t = c_uint;
 +pub type blksize_t = c_int;
- pub type __u64 = c_ulonglong;
- pub type __s64 = c_longlong;
- 
- pub type stat64 = stat;
  
  s! {
 +    // kandelo: This layout matches Kandelo's own musl, not the WALI ABI. See
@@ -514,7 +594,7 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/uni
      }
  
      pub struct ipc_perm {
-@@ -54,213 +62,235 @@
+@@ -50,213 +58,235 @@ s! {
      }
  }
  
@@ -882,13 +962,13 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/uni
 +pub const SYS_setdomainname: c_long = 321;
 +pub const SYS_iopl: c_long = 376;
 +pub const SYS_ioperm: c_long = 375;
- pub const SYS_create_module: c_long = 174;
+ // 174 was SYS_create_module
 -pub const SYS_init_module: c_long = 175;
 -pub const SYS_delete_module: c_long = 176;
 +pub const SYS_init_module: c_long = 318;
 +pub const SYS_delete_module: c_long = 317;
- pub const SYS_get_kernel_syms: c_long = 177;
- pub const SYS_query_module: c_long = 178;
+ // 177 was SYS_get_kernel_syms
+ // 178 was SYS_query_module
 -pub const SYS_quotactl: c_long = 179;
 +pub const SYS_quotactl: c_long = 319;
  pub const SYS_nfsservctl: c_long = 180;
@@ -940,7 +1020,7 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/uni
  pub const SYS_io_setup: c_long = 206;
  pub const SYS_io_destroy: c_long = 207;
  pub const SYS_io_getevents: c_long = 208;
-@@ -268,126 +298,126 @@
+@@ -264,126 +294,126 @@ pub const SYS_io_submit: c_long = 209;
  pub const SYS_io_cancel: c_long = 210;
  pub const SYS_get_thread_area: c_long = 211;
  pub const SYS_lookup_dcookie: c_long = 212;
@@ -1156,7 +1236,7 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/uni
  pub const SYS_io_pgetevents: c_long = 333;
  pub const SYS_rseq: c_long = 334;
  pub const SYS_pidfd_send_signal: c_long = 424;
-@@ -405,7 +435,7 @@
+@@ -401,7 +431,7 @@ pub const SYS_clone3: c_long = 435;
  pub const SYS_close_range: c_long = 436;
  pub const SYS_openat2: c_long = 437;
  pub const SYS_pidfd_getfd: c_long = 438;
@@ -1165,7 +1245,7 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/uni
  pub const SYS_process_madvise: c_long = 440;
  pub const SYS_epoll_pwait2: c_long = 441;
  pub const SYS_mount_setattr: c_long = 442;
-@@ -418,14 +448,18 @@
+@@ -414,14 +444,18 @@ pub const SYS_process_mrelease: c_long = 448;
  pub const SYS_futex_waitv: c_long = 449;
  pub const SYS_set_mempolicy_home_node: c_long = 450;
  
@@ -1186,7 +1266,7 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/uni
  pub const O_NOFOLLOW: c_int = 0x20000;
  pub const O_CREAT: c_int = 64;
  pub const O_EXCL: c_int = 128;
-@@ -554,10 +588,13 @@
+@@ -550,10 +584,13 @@ pub const SIG_SETMASK: c_int = 2;
  pub const SIG_BLOCK: c_int = 0x000000;
  pub const SIG_UNBLOCK: c_int = 0x01;
  
@@ -1203,10 +1283,9 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/uni
  pub const F_SETOWN: c_int = 8;
  
  pub const VEOF: usize = 4;
-diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/unix/linux_like/mod.rs b/src/unix/linux_like/mod.rs
---- a/src/unix/linux_like/mod.rs	2006-07-23 21:21:28
-+++ b/src/unix/linux_like/mod.rs	2026-09-07 17:34:24
-@@ -2192,7 +2192,9 @@
+--- a/src/unix/linux_like/mod.rs
++++ b/src/unix/linux_like/mod.rs
+@@ -2280,7 +2280,9 @@ cfg_if! {
      if #[cfg(target_os = "emscripten")] {
          mod emscripten;
          pub use self::emscripten::*;
@@ -1217,10 +1296,9 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/uni
          mod linux;
          pub use self::linux::*;
          mod linux_l4re_shared;
-diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/unix/mod.rs b/src/unix/mod.rs
---- a/src/unix/mod.rs	2006-07-23 21:21:28
-+++ b/src/unix/mod.rs	2026-09-07 17:34:27
-@@ -2453,7 +2453,8 @@
+--- a/src/unix/mod.rs
++++ b/src/unix/mod.rs
+@@ -2522,7 +2522,8 @@ cfg_if! {
          target_os = "linux",
          target_os = "l4re",
          target_os = "android",
@@ -1230,26 +1308,3 @@ diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/uni
      ))] {
          mod linux_like;
          pub use self::linux_like::*;
---- a/src/unix/linux_like/linux/musl/b64/mod.rs
-+++ b/src/unix/linux_like/linux/musl/b64/mod.rs
-@@ -18,2 +18,6 @@
-     pub struct sigset_t {
-+        // Kandelo uses musl's ILP32 sigset_t, not WALI's b64 layout.
-+        #[cfg(all(target_os = "kandelo", target_arch = "wasm32"))]
-+        __val: [c_ulong; 32],
-+        #[cfg(not(all(target_os = "kandelo", target_arch = "wasm32")))]
-         __val: [c_ulong; 16],
-@@ -88 +92,13 @@
- }
-+
-+// Match the SDK's musl signal.h. A shorter mask shifts sa_flags and makes
-+// a three-argument SA_SIGINFO handler get invoked as a one-argument handler.
-+#[cfg(all(target_os = "kandelo", target_arch = "wasm32"))]
-+const _: () = {
-+    core::assert!(core::mem::size_of::<crate::sigset_t>() == 128);
-+    core::assert!(core::mem::align_of::<crate::sigset_t>() == 4);
-+    core::assert!(core::mem::size_of::<crate::sigaction>() == 140);
-+    core::assert!(core::mem::offset_of!(crate::sigaction, sa_mask) == 4);
-+    core::assert!(core::mem::offset_of!(crate::sigaction, sa_flags) == 132);
-+    core::assert!(core::mem::offset_of!(crate::sigaction, sa_restorer) == 136);
-+};
