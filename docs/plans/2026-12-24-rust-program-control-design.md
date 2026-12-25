@@ -1,7 +1,7 @@
 # Program Control in Rust: Design and Plan
 
-Status: **approved by the maintainer on 2026-12-25; step 1 is implemented, and
-step 3 is under way.**
+Status: **approved by the maintainer on 2026-12-25; steps 1, 3 and 4 are
+implemented. Step 2 follows #2079.**
 See [Decisions](#decisions). It continues Frontier D of the
 [Rust-first design](2026-08-25-rust-first-runtime-design.md), which left fork
 and exec for last.
@@ -195,6 +195,13 @@ What step 1 settled for the later ones:
   as that allows. Order, repeats and late facts need no code of their own.
 - Browsers make a new launch wait until ended programs are fully gone, and Node
   does not. Step 5 has to decide which is right.
+
+What step 4 settled:
+
+- The kernel hands out a thread's memory and reads the `clone` request itself.
+  A thread is one kernel call to make, one to undo and one to end, so it needs
+  no operation of its own in the machine.
+- The Wasmtime host starts and ends threads with these calls.
 
 ### Checks for every step
 

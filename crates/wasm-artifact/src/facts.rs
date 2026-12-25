@@ -1231,13 +1231,18 @@ pub fn read_marker_body(body_reader: &wasmparser::FunctionBody<'_>) -> Option<Ma
 
 /// Decode a function body that must be `(local decls) i32.const N end`.
 
-/// Read the `__heap_base` global's address.
-///
-/// Returns the address as `u64` so one reader serves wasm32 and wasm64. A
-/// module without the export, or one whose initializer is not a single
-/// `i32.const`/`i64.const`, yields `None` — the caller then places the control
-/// region at the fixed fallback base rather than guessing.
+/// Read the `__heap_base` global's address. Without one the caller places the
+/// control region at the fixed fallback base rather than guessing.
 pub fn read_heap_base(bytes: &[u8]) -> Option<u64> {
+    read_const_global_export(bytes, "__heap_base")
+}
+
+/// Read the value of an exported global, such as `__tls_size`.
+///
+/// Returns it as `u64` so one reader serves wasm32 and wasm64. A module
+/// without the export, or one whose initializer is not a single
+/// `i32.const`/`i64.const`, yields `None`.
+pub fn read_const_global_export(bytes: &[u8], export_name: &str) -> Option<u64> {
     if !is_wasm_module(bytes) {
         return None;
     }
@@ -1256,7 +1261,7 @@ pub fn read_heap_base(bytes: &[u8]) -> Option<u64> {
             }
             Ok(Payload::ExportSection(reader)) => {
                 for export in reader.into_iter().flatten() {
-                    if export.kind == ExternalKind::Global && export.name == "__heap_base" {
+                    if export.kind == ExternalKind::Global && export.name == export_name {
                         global_index = Some(export.index);
                     }
                 }

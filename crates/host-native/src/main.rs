@@ -1,7 +1,9 @@
 //! Dedicated kernel and guest threads, using the same shared mailbox as the
 //! JavaScript hosts. This runner serves the capabilities exercised by the
-//! smoke fixture and short, single-process build commands. Reaching any
-//! unimplemented import fails the run.
+//! smoke fixture and short, single-process build commands, which may have
+//! threads (`tasks`). Reaching any unimplemented import fails the run.
+
+mod tasks;
 
 use anyhow::{Context, Result, bail, ensure};
 use runtime_core::cpu_time::CpuTime;
@@ -9,26 +11,31 @@ use runtime_core::kandelo_image_write::{
     Content, KandeloImageConfig, KandeloImageWriter, NoContent,
 };
 use runtime_core::vfsi_container::{self, ContainerSections};
+use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
-use std::thread;
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use wasm_posix_shared::{platform_limits, process_memory};
+use tasks::{Event, Launch, Parked, Tasks};
+use wasm_posix_shared::{platform_limits, process_memory, thread_slot_contract};
 
 use wasm_posix_shared::{
-    ABI_VERSION, ChannelStatus, Errno, ProcessMemoryAccess, Syscall,
+    ABI_VERSION, Errno, ProcessMemoryAccess, Syscall,
     abi::{
         HOST_ADAPTER_MANIFEST_MAGIC, HOST_ADAPTER_MANIFEST_SIZE, HOST_ADAPTER_VERSION,
         HostAdapterManifest, WPK_FORK_EXCEPTION_IMPORT_ACTIVATION,
         WPK_FORK_EXPORT_MODULE_BOOTSTRAP, WPK_FORK_MODULE_STATE_IMPORT_TABLE_GENERATION_ADDR,
         WPK_FORK_REFERENCE_IMPORT_GC_TRANSIT, WPK_FORK_RESUME_IMPORT_TABLE,
         WPK_FORK_UNWIND_TAG_IMPORT_MODULE, WPK_FORK_UNWIND_TAG_IMPORT_NAME,
+        extended_syscalls::SYS_CLONE,
     },
     channel::*,
-    clock, direct_entry, syscall_submit, wait_completion_wire as wait,
+    clock, direct_entry,
+    mmap::MAP_ANONYMOUS,
+    syscall_submit, wait_completion_wire as wait,
 };
 use wasmtime::{
     Caller, Config, Engine, Extern, ExternType, FuncType, Global, GlobalType, Linker, Module,
@@ -37,6 +44,8 @@ use wasmtime::{
 };
 
 const PAGE_BYTES: usize = process_memory::WASM_PAGE_SIZE as usize;
+/// 64 MiB. A thread takes its stack and its slot from it.
+const HEAP_PAGES: usize = 1024;
 const LIMIT: Duration = Duration::from_secs(10);
 const GUEST_WASM_STACK: usize = 32 << 20;
 const GUEST_THREAD_STACK: usize = GUEST_WASM_STACK + (4 << 20);
@@ -223,10 +232,11 @@ struct KernelHost {
     image: Vec<u8>,
     process: u32,
     clock_start: Instant,
-    task_cpu: TaskCpu,
+    /// By thread id.
+    task_cpu: BTreeMap<u32, TaskCpu>,
 }
 
-/// Estimate time for the runner's one guest channel using the same boundaries
+/// Estimate time for one guest thread using the same boundaries
 /// as the JavaScript hosts. A parked request owns neither running interval.
 #[derive(Default)]
 struct TaskCpu {
@@ -363,10 +373,10 @@ fn link_kernel(
             let Some(system) = memory_range(&host.memory, u64::from(system_ptr), 8) else {
                 return -(Errno::EFAULT as i32);
             };
-            if pid == 0 || pid != host.process || tid != pid {
+            let Some(cpu) = host.task_cpu.get(&tid).filter(|_| pid == host.process) else {
                 return -(Errno::ESRCH as i32);
-            }
-            let CpuTime { user_ns, system_ns } = host.task_cpu.sample(Instant::now());
+            };
+            let CpuTime { user_ns, system_ns } = cpu.sample(Instant::now());
             write_range(user, &user_ns.to_le_bytes());
             write_range(system, &system_ns.to_le_bytes());
             0
@@ -448,21 +458,24 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
             .async_stack_size(GUEST_THREAD_STACK)
             .max_wasm_stack(GUEST_WASM_STACK),
     )?;
-    let guest_module = Module::from_file(&guest_engine, guest_path)?;
+    let guest_bytes = std::fs::read(guest_path)?;
+    let guest_module = Module::new(&guest_engine, &guest_bytes)?;
     let guest_type = wasm_memory(&guest_module)?;
     ensure!(
         guest_type.is_shared() && !guest_type.is_64(),
         "native runner needs a wasm32 shared-memory guest"
     );
-    let guest_mem = SharedMemory::new(&guest_engine, guest_type)?;
+    let guest_mem = SharedMemory::new(&guest_engine, guest_type.clone())?;
     let initial = guest_mem.data().len();
     let control = initial.max(process_memory::FALLBACK_BRK_BASE as usize);
     let channel = control + process_memory::MAIN_CHANNEL_PRIMARY_PAGE as usize * PAGE_BYTES;
     let heap_base = channel + MIN_CHANNEL_SIZE.div_ceil(PAGE_BYTES) * PAGE_BYTES;
-    // The single smoke process can satisfy its tiny CRT allocation with an
-    // already backed heap. A host supporting arbitrary guests must implement
-    // memory growth and retirement for the whole engine address space.
-    guest_mem.grow(((heap_base - initial) / PAGE_BYTES + 16) as u64)?;
+    // One process with a few threads has enough in an already backed heap. A
+    // host supporting arbitrary guests must implement memory growth and
+    // retirement for the whole engine address space.
+    let pages = ((heap_base - initial) / PAGE_BYTES + HEAP_PAGES) as u64;
+    let room = guest_type.maximum().unwrap_or(u64::MAX) - guest_mem.size();
+    guest_mem.grow(pages.min(room))?;
     let channel = channel as u64;
     let mut store = Store::new(
         &engine,
@@ -472,7 +485,7 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
             image: image.to_vec(),
             process: 0,
             clock_start: Instant::now(),
-            task_cpu: TaskCpu::default(),
+            task_cpu: BTreeMap::new(),
         },
     );
     let kernel = link_kernel(&engine, &kernel_module, &mut store)?;
@@ -552,21 +565,34 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
         read(&kernel_mem, u64::from(submit_ptr), submit_len as usize)?,
     )?;
 
-    let guest_memory = guest_mem.clone();
-    let (guest_done, guest_result) = std::sync::mpsc::channel();
-    let guest_thread = thread::Builder::new()
-        .stack_size(GUEST_THREAD_STACK)
-        .spawn(move || {
-            let result = run_guest(
-                &guest_engine,
-                &guest_module,
-                &submit_module,
-                guest_memory,
-                channel,
-                startup,
-            );
-            let _ = guest_done.send(result);
-        })?;
+    let slots = wasm_artifact::read_thread_slot_declaration(&guest_bytes)
+        .and_then(|slots| u32::try_from(slots).ok())
+        .unwrap_or(process_memory::DEFAULT_THREAD_SLOTS as u32);
+    let constant = |name| wasm_artifact::facts::read_const_global_export(&guest_bytes, name);
+    let tls = (constant("__tls_size"), constant("__tls_align"));
+    let configure_slots = kernel
+        .get_typed_func::<(u32, u32, u64, u64), i32>(&mut store, "kernel_configure_thread_slots")?;
+    check(
+        "configure thread slots",
+        configure_slots.call(
+            &mut store,
+            (
+                pid,
+                slots,
+                tls.0.unwrap_or(PAGE_BYTES as u64),
+                tls.1.unwrap_or(1),
+            ),
+        )?,
+    )?;
+
+    let mut tasks = Tasks::new(Guest {
+        engine: guest_engine,
+        module: guest_module,
+        submit_module,
+        memory: guest_mem.clone(),
+    });
+    store.data_mut().task_cpu.insert(pid, TaskCpu::default());
+    tasks.start_main(pid, channel, startup)?;
     let bind = kernel.get_typed_func::<(u32, u32), i32>(&mut store, "kernel_set_current_tid")?;
     let raw =
         kernel.get_typed_func::<(u32, u32, u32, i64), i32>(&mut store, "kernel_handle_channel")?;
@@ -577,6 +603,14 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
     let drain = kernel
         .get_typed_func::<(u32, u32, u32), i32>(&mut store, "kernel_drain_wait_completions")?;
     let next = kernel.get_typed_func::<(), i64>(&mut store, "kernel_wait_next_timeout_ns")?;
+    let create_thread = kernel
+        .get_typed_func::<(u32, u32, u64, u32, u32), i32>(&mut store, "kernel_thread_create")?;
+    let launch_failed =
+        kernel.get_typed_func::<(u32, u32, u32), i32>(&mut store, "kernel_thread_launch_failed")?;
+    let thread_exit =
+        kernel.get_typed_func::<(u32, u32, u32), i64>(&mut store, "kernel_thread_exit")?;
+    let give_back =
+        kernel.get_typed_func::<(u32, u32), i32>(&mut store, "kernel_give_back_thread_slot")?;
     let get_exit_status =
         kernel.get_typed_func::<u32, i32>(&mut store, "kernel_get_process_exit_status")?;
     let deadline = Instant::now() + LIMIT;
@@ -589,21 +623,86 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
     ]
     .map(|call| call as u32);
     loop {
-        while atomic_status(&guest_mem, channel).load(Ordering::Acquire)
-            != ChannelStatus::Pending as u32
-        {
-            if let Ok(result) = guest_result.try_recv() {
-                result?;
-                bail!("guest returned before publishing exit_group");
-            }
-            ensure!(Instant::now() < deadline, "guest did not publish a syscall");
-            let _ = guest_mem.atomic_wait32(
-                channel,
-                ChannelStatus::Idle as u32,
-                Some(Duration::from_millis(10)),
+        // What the last kernel entry finished for any thread.
+        loop {
+            let found = check(
+                "drain wait",
+                drain.call(&mut store, (scratch, wait::RECORD_BYTES as u32, 1))?,
             )?;
+            if found == 0 {
+                break;
+            }
+            let completion = read(&kernel_mem, u64::from(scratch), wait::RECORD_BYTES)?;
+            ensure!(
+                u32_at(&completion, wait::PID_OFFSET) == pid
+                    && u32_at(&completion, wait::FLAGS_OFFSET) == 0,
+                "unsupported wait completion"
+            );
+            let tid = u32_at(&completion, wait::TID_OFFSET);
+            let request = tasks.unpark(tid, u64_at(&completion, wait::GENERATION_OFFSET))?;
+            let returned = i32::from_le_bytes(completion[wait::VALUE_OFFSET..][..4].try_into()?);
+            answer(
+                &guest_mem,
+                tasks.channel(tid)?,
+                returned,
+                request.data.as_deref(),
+            )?;
+            cpu(&mut store, tid).guest_started = Some(Instant::now());
+            tasks.answer(tid)?;
         }
-        store.data_mut().task_cpu.enter_kernel(Instant::now());
+
+        let status = get_exit_status.call(&mut store, pid)?;
+        if status >= 0 {
+            tasks.tear_down()?;
+            while !tasks.is_empty() {
+                let event = tasks.events().recv_timeout(LIMIT);
+                match event.context("a guest thread did not unwind after exit_group")? {
+                    Event::Request(_) => {}
+                    Event::Ended(tid, result) => {
+                        // It was made to trap where it waited.
+                        if let Err(error) = result
+                            && error.downcast_ref::<wasmtime::Trap>()
+                                != Some(&wasmtime::Trap::UnreachableCodeReached)
+                        {
+                            return Err(error);
+                        }
+                        tasks.ended(tid)?;
+                    }
+                }
+            }
+            return Ok(GuestExit { status, parked });
+        }
+
+        let left = deadline.saturating_duration_since(Instant::now());
+        ensure!(!left.is_zero(), "guest did not finish in time");
+        let timeout = match u64::try_from(next.call(&mut store, ())?) {
+            Ok(due) => left.min(Duration::from_nanos(due)),
+            Err(_) => left,
+        };
+        let event = tasks.events().recv_timeout(timeout);
+        let tid = match event {
+            Ok(Event::Request(tid)) => tid,
+            Ok(Event::Ended(tid, result)) => {
+                result.with_context(|| format!("guest thread {tid} failed"))?;
+                ensure!(tid != pid, "guest returned before publishing exit_group");
+                // The kernel clears the thread's word and wakes who joins it.
+                let word = thread_exit.call(&mut store, (pid, tid, 1))?;
+                ensure!(word >= 0, "thread {tid} exit returned {word}");
+                store.data_mut().task_cpu.remove(&tid);
+                if let Some(slot) = tasks.ended(tid)? {
+                    check(
+                        "give back thread slot",
+                        give_back.call(&mut store, (pid, slot))?,
+                    )?;
+                }
+                continue;
+            }
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => bail!("every guest thread is gone"),
+        };
+
+        let channel = tasks.channel(tid)?;
+        cpu(&mut store, tid).enter_kernel(Instant::now());
         let mut request = vec![0; MIN_CHANNEL_SIZE];
         request[SYSCALL_OFFSET..].copy_from_slice(&read(
             &guest_mem,
@@ -612,117 +711,128 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
         )?);
         let number = u32_at(&request, SYSCALL_OFFSET);
         let flags = u32_at(&request, REQUEST_FLAGS_OFFSET);
-        let via_guest_io = scalar_io.contains(&number);
-        if flags & REQUEST_FLAG_OPAQUE_RECORD == 0 && !via_guest_io {
-            stage_raw_request(&guest_mem, scratch, number, &mut request)?;
-        }
-        write(&kernel_mem, u64::from(scratch), &request)?;
-        check("bind task", bind.call(&mut store, (pid, pid))?)
+        check("bind task", bind.call(&mut store, (pid, tid))?)
             .with_context(|| format!("dispatch guest syscall {number}"))?;
-        if flags & REQUEST_FLAG_OPAQUE_RECORD != 0 {
-            record.call(&mut store, (scratch, MIN_CHANNEL_SIZE as u32, pid))?;
-        } else if via_guest_io {
-            guest_io.call(&mut store, (scratch, MIN_CHANNEL_SIZE as u32, pid, 0))?;
+        if number == SYS_CLONE {
+            const LENGTH: u32 = thread_slot_contract::LAUNCH_RECORD_BYTES;
+            let mut returned =
+                create_thread.call(&mut store, (pid, tid, channel, scratch, LENGTH))?;
+            if returned == 0 {
+                let launch = Launch::decode(&read(&kernel_mem, scratch.into(), LENGTH as usize)?)?;
+                returned = match tasks.start_thread(&launch) {
+                    Ok(()) => {
+                        let cpu = TaskCpu {
+                            guest_started: Some(Instant::now()),
+                            ..Default::default()
+                        };
+                        store.data_mut().task_cpu.insert(launch.tid, cpu);
+                        launch.tid as i32
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "host-native: thread {} did not start: {error:#}",
+                            launch.tid
+                        );
+                        check(
+                            "undo clone",
+                            launch_failed.call(&mut store, (pid, launch.tid, 0))?,
+                        )?;
+                        -(Errno::ENOMEM as i32)
+                    }
+                };
+            }
+            answer(&guest_mem, channel, returned, None)?;
         } else {
-            raw.call(&mut store, (scratch, MIN_CHANNEL_SIZE as u32, pid, 0))?;
-        }
-        store.data_mut().task_cpu.leave_kernel(Instant::now());
-        let result = read(&kernel_mem, u64::from(scratch), MIN_CHANNEL_SIZE)?;
-        let mut value = i64_at(&result, RETURN_OFFSET);
-        let mut errno = u32_at(&result, ERRNO_OFFSET);
-        if errno == wait::PARKED_ERRNO {
-            parked += 1;
-            let generation = value as u64;
-            loop {
-                store.data_mut().task_cpu.enter_kernel(Instant::now());
-                let found = check(
-                    "drain wait",
-                    drain.call(&mut store, (scratch, wait::RECORD_BYTES as u32, 1))?,
+            let via_guest_io = scalar_io.contains(&number);
+            let is_record = flags & REQUEST_FLAG_OPAQUE_RECORD != 0;
+            let mapping = (number == Syscall::Mmap as u32)
+                .then(|| mapping_length(&request))
+                .flatten();
+            if !is_record && !via_guest_io {
+                stage_raw_request(&guest_mem, scratch, number, &mut request)?;
+            }
+            write(&kernel_mem, u64::from(scratch), &request)?;
+            let length = MIN_CHANNEL_SIZE as u32;
+            if is_record {
+                record.call(&mut store, (scratch, length, pid))?;
+            } else if via_guest_io {
+                guest_io.call(&mut store, (scratch, length, pid, 0))?;
+            } else {
+                raw.call(&mut store, (scratch, length, pid, 0))?;
+            }
+            let result = read(&kernel_mem, u64::from(scratch), MIN_CHANNEL_SIZE)?;
+            let value = i64_at(&result, RETURN_OFFSET);
+            let errno = u32_at(&result, ERRNO_OFFSET);
+            let data = is_record.then(|| result[DATA_OFFSET..].to_vec());
+            if errno == wait::PARKED_ERRNO {
+                parked += 1;
+                cpu(&mut store, tid).leave_kernel(Instant::now());
+                tasks.park(
+                    tid,
+                    Parked {
+                        generation: value as u64,
+                        data,
+                    },
                 )?;
-                store.data_mut().task_cpu.leave_kernel(Instant::now());
-                if found != 0 {
-                    let completion = read(&kernel_mem, u64::from(scratch), wait::RECORD_BYTES)?;
-                    ensure!(
-                        i64_at(&completion, wait::GENERATION_OFFSET) as u64 == generation
-                            && u32_at(&completion, wait::PID_OFFSET) == pid
-                            && u32_at(&completion, wait::TID_OFFSET) == pid,
-                        "completion did not match the parked request"
-                    );
-                    ensure!(
-                        u32_at(&completion, wait::FLAGS_OFFSET) == 0,
-                        "unsupported wait completion flags"
-                    );
-                    let returned =
-                        i32::from_le_bytes(completion[wait::VALUE_OFFSET..][..4].try_into()?);
-                    (value, errno) = if returned < 0 {
-                        (-1, returned.unsigned_abs())
-                    } else {
-                        (i64::from(returned), 0)
-                    };
-                    break;
-                }
-                let remaining = next.call(&mut store, ())?;
-                ensure!(
-                    remaining >= 0 && Instant::now() < deadline,
-                    "guest wait has no reachable deadline"
-                );
-                thread::sleep(
-                    Duration::from_nanos(remaining as u64)
-                        .min(deadline.saturating_duration_since(Instant::now())),
-                );
+                continue;
             }
-        }
-        if flags & REQUEST_FLAG_OPAQUE_RECORD != 0 {
-            write(
-                &guest_mem,
-                channel + DATA_OFFSET as u64,
-                &result[DATA_OFFSET..],
-            )?;
-        }
-        write(
-            &guest_mem,
-            channel + RETURN_OFFSET as u64,
-            &value.to_le_bytes(),
-        )?;
-        write(
-            &guest_mem,
-            channel + ERRNO_OFFSET as u64,
-            &errno.to_le_bytes(),
-        )?;
-        let exit_status = get_exit_status.call(&mut store, pid)?;
-        let exiting = exit_status >= 0;
-        let status = if exiting {
-            ChannelStatus::Teardown
-        } else {
-            store.data_mut().task_cpu.guest_started = Some(Instant::now());
-            ChannelStatus::Complete
-        };
-        atomic_status(&guest_mem, channel).store(status as u32, Ordering::Release);
-        guest_mem.atomic_notify(channel, 1)?;
-        if exiting {
-            let result = guest_result
-                .recv_timeout(LIMIT)
-                .context("guest did not unwind after exit_group")?;
-            match result {
-                Err(error)
-                    if error.downcast_ref::<wasmtime::Trap>()
-                        == Some(&wasmtime::Trap::UnreachableCodeReached) => {}
-                Err(error) => return Err(error),
-                Ok(()) => bail!("guest returned after exit_group"),
+            // An address the guest used before still has its old bytes.
+            if let (Some(length), 0) = (mapping, errno) {
+                let range = memory_range(&guest_mem, value as u64, length)
+                    .context("the kernel mapped memory the guest does not have")?;
+                write_range(range, &vec![0; length]);
             }
-            guest_thread
-                .join()
-                .map_err(|_| anyhow::anyhow!("guest thread panicked"))?;
-            return Ok(GuestExit {
-                status: exit_status,
-                parked,
-            });
+            write_answer(&guest_mem, channel, value, errno, data.as_deref())?;
+        }
+        let cpu = cpu(&mut store, tid);
+        cpu.leave_kernel(Instant::now());
+        if get_exit_status.call(&mut store, pid)? < 0 {
+            self::cpu(&mut store, tid).guest_started = Some(Instant::now());
+            tasks.answer(tid)?;
         }
     }
 }
 
+fn cpu(store: &mut Store<KernelHost>, tid: u32) -> &mut TaskCpu {
+    store.data_mut().task_cpu.entry(tid).or_default()
+}
+
+/// The bytes an anonymous `mmap` asks for, in whole Wasm pages.
+fn mapping_length(request: &[u8]) -> Option<usize> {
+    let argument = |index: usize| i64_at(request, ARGS_OFFSET + index * ARG_SIZE);
+    (argument(3) as u32 & MAP_ANONYMOUS != 0)
+        .then(|| (argument(1) as u32 as usize).next_multiple_of(PAGE_BYTES))
+}
+
+/// Put a call's result, or its negated errno, in the guest's channel.
+fn answer(memory: &SharedMemory, channel: u64, returned: i32, data: Option<&[u8]>) -> Result<()> {
+    if returned < 0 {
+        write_answer(memory, channel, -1, returned.unsigned_abs(), data)
+    } else {
+        write_answer(memory, channel, i64::from(returned), 0, data)
+    }
+}
+
+fn write_answer(
+    memory: &SharedMemory,
+    channel: u64,
+    value: i64,
+    errno: u32,
+    data: Option<&[u8]>,
+) -> Result<()> {
+    if let Some(data) = data {
+        write(memory, channel + DATA_OFFSET as u64, data)?;
+    }
+    write(memory, channel + RETURN_OFFSET as u64, &value.to_le_bytes())?;
+    write(memory, channel + ERRNO_OFFSET as u64, &errno.to_le_bytes())
+}
+
 fn u32_at(bytes: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes(bytes[offset..][..4].try_into().unwrap())
+}
+
+fn u64_at(bytes: &[u8], offset: usize) -> u64 {
+    i64_at(bytes, offset) as u64
 }
 
 fn i64_at(bytes: &[u8], offset: usize) -> i64 {
@@ -756,9 +866,45 @@ fn stage_raw_request(
     Ok(())
 }
 
+/// Everything a thread of the guest needs to run its program.
+#[derive(Clone)]
+struct Guest {
+    engine: Engine,
+    module: Module,
+    submit_module: Module,
+    memory: SharedMemory,
+}
+
+enum Start {
+    Main(Startup),
+    Thread {
+        /// An index into the program's function table.
+        function: u32,
+        argument: u32,
+        stack: u32,
+        tls: u32,
+        thread_pointer: u32,
+    },
+}
+
+impl Guest {
+    fn run(&self, channel: u64, start: Start) -> Result<()> {
+        run_guest(
+            &self.engine,
+            &self.module,
+            &self.submit_module,
+            self.memory.clone(),
+            channel,
+            start,
+        )
+    }
+}
+
 struct GuestHost {
     memory: SharedMemory,
     startup: Startup,
+    /// Whether the thread left through `kernel_exit`.
+    exited: bool,
 }
 
 fn startup_entry(
@@ -793,13 +939,27 @@ fn run_guest(
     submit_module: &Module,
     memory: SharedMemory,
     channel: u64,
-    startup: Startup,
+    start: Start,
 ) -> Result<()> {
+    let (startup, thread) = match start {
+        Start::Main(startup) => (startup, None),
+        Start::Thread {
+            function,
+            argument,
+            stack,
+            tls,
+            thread_pointer,
+        } => (
+            Startup::default(),
+            Some((function, argument, stack, tls, thread_pointer)),
+        ),
+    };
     let mut store = Store::new(
         engine,
         GuestHost {
             memory: memory.clone(),
             startup,
+            exited: false,
         },
     );
     let mut linker = Linker::new(engine);
@@ -885,6 +1045,43 @@ fn run_guest(
         syscall_submit_v2::IMPORT,
         submit,
     )?;
+    let submit_request = submit.typed::<(i32, i32, i32), i32>(&store)?;
+    linker.func_wrap(
+        "kernel",
+        "kernel_clone",
+        move |mut caller: Caller<'_, GuestHost>,
+              function: u32,
+              stack: u32,
+              flags: u32,
+              argument: u32,
+              parent_tid: u32,
+              tls: u32,
+              child_tid: u32|
+              -> wasmtime::Result<i32> {
+            let memory = caller.data().memory.clone();
+            let request = [flags, stack, parent_tid, tls, child_tid, 0];
+            write_clone(&memory, channel, request, [function, argument])
+                .map_err(wasmtime::Error::from_anyhow)?;
+            submit_request.call(&mut caller, (channel as i32, 0, 0))?;
+            let result =
+                read(&memory, channel, DATA_OFFSET).map_err(wasmtime::Error::from_anyhow)?;
+            Ok(match u32_at(&result, ERRNO_OFFSET) {
+                0 => i64_at(&result, RETURN_OFFSET) as i32,
+                errno => -(errno as i32),
+            })
+        },
+    )?;
+    if thread.is_some() {
+        // Ends only the thread. The pump tells the kernel when it is gone.
+        linker.func_wrap(
+            "kernel",
+            "kernel_exit",
+            |mut caller: Caller<'_, GuestHost>, _status: i32| -> wasmtime::Result<()> {
+                caller.data_mut().exited = true;
+                Err(wasmtime::Error::msg("the thread has exited"))
+            },
+        )?;
+    }
     linker.func_wrap(
         clock_v1::MODULE,
         clock_v1::IMPORT,
@@ -902,6 +1099,32 @@ fn run_guest(
     )?;
     linker.define_unknown_imports_as_traps(module)?;
     let instance = linker.instantiate(&mut store, module)?;
+    if let Some((function, argument, stack, tls, thread_pointer)) = thread {
+        // The shared memory already holds the program's data, which the start
+        // function sees. The rest is this thread's own.
+        let set_up = |store: &mut Store<GuestHost>, name: &str, value: u32| -> Result<()> {
+            Ok(instance
+                .get_typed_func::<u32, ()>(&mut *store, name)?
+                .call(store, value)?)
+        };
+        set_up(&mut store, "__wasm_init_tls", tls)?;
+        instance
+            .get_global(&mut store, "__stack_pointer")
+            .context("a threaded program must export __stack_pointer")?
+            .set(&mut store, Val::I32((stack & !15) as i32))?;
+        set_up(&mut store, "__wasm_thread_init", thread_pointer)?;
+        let entry = instance
+            .get_table(&mut store, "__indirect_function_table")
+            .and_then(|table| table.get(&mut store, function.into()))
+            .and_then(|entry| entry.as_func().flatten().copied())
+            .context("the thread's start routine is not a function")?;
+        let returned = entry.typed::<u32, u32>(&store)?.call(&mut store, argument);
+        return if store.data().exited {
+            Ok(())
+        } else {
+            Ok(returned.map(|_| ())?)
+        };
+    }
     // Fork instrumentation moves the module's start function, which copies
     // its data segments into memory, into this export, and the JavaScript
     // hosts call it before the program runs
@@ -912,6 +1135,34 @@ fn run_guest(
     }
     let start = instance.get_typed_func::<(), ()>(&mut store, "_start")?;
     Ok(start.call(&mut store, ())?)
+}
+
+/// Put a `clone` in the channel, as `kernel_clone` in
+/// host/src/worker-main.ts does.
+fn write_clone(
+    memory: &SharedMemory,
+    channel: u64,
+    arguments: [u32; ARGS_COUNT],
+    start: [u32; 2],
+) -> Result<()> {
+    write(
+        memory,
+        channel + SYSCALL_OFFSET as u64,
+        &SYS_CLONE.to_le_bytes(),
+    )?;
+    write(memory, channel + REQUEST_FLAGS_OFFSET as u64, &[0; 4])?;
+    for (index, value) in arguments.into_iter().enumerate() {
+        let slot = channel + (ARGS_OFFSET + index * ARG_SIZE) as u64;
+        write(memory, slot, &u64::from(value).to_le_bytes())?;
+    }
+    for (index, value) in start.into_iter().enumerate() {
+        write(
+            memory,
+            channel + (DATA_OFFSET + index * 4) as u64,
+            &value.to_le_bytes(),
+        )?;
+    }
+    Ok(())
 }
 
 fn link_process_objects(
