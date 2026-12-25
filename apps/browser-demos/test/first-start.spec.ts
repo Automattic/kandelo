@@ -2,15 +2,17 @@
  * A Library computer's first start makes its disk. One that stops part-way
  * must leave nothing in the way of the next, and a finished one must be kept.
  */
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, type Page } from "../playwright-test";
 import { test } from "./support/persistent-page";
 import { imageActivationRecord } from "./support/image-activation-record";
 import { runTerminalCommand } from "./support/terminal-command";
 
-test.skip(!existsSync(resolve(import.meta.dirname, "../../../local-binaries/partial/partial.json")),
-  "no partial image is built in this worktree");
+const manifestPath = resolve(import.meta.dirname, "../../../local-binaries/partial/partial.json");
+const manifest = existsSync(manifestPath) ? JSON.parse(readFileSync(manifestPath, "utf8")) as { image: string } : null;
+
+test.skip(manifest?.image !== "shell", "requires a partial shell image (./run.sh partial shell)");
 test.use({ actionTimeout: 30_000 });
 
 const IMAGE = "/?vfs=%2F%40kandelo-partial%2Fimage.kandelo-disk&profile=shell";
