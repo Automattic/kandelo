@@ -216,18 +216,21 @@ impl<'a> NativeActivations<'a> {
         } else {
             None
         };
+        let boundary = self.options.boundaries.get(&body.function).copied();
         let emission = ActivationEmission {
             runtime: self.runtime,
             frame_select: self.support.frame_select(),
             function_ordinal: entry.ordinal,
             result_block: self.support.lookup_block_type(&[], &plan.results)?,
-            in_place_type: self
-                .options
-                .on_demand
+            capture_end: match boundary {
+                None if self.options.on_demand => self.support.lookup_capture_end(&plan.results)?,
+                _ => None,
+            },
+            in_place_type: (self.options.on_demand && boundary.is_some())
                 .then(|| self.support.lookup_nullary_type(&plan.results))
                 .transpose()?,
             scalar_codecs,
-            boundary: self.options.boundaries.get(&body.function).copied(),
+            boundary,
             on_demand: self.options.on_demand,
         };
         let mut record = self.options.on_demand.then(DispatchRecord::default);

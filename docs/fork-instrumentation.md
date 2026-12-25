@@ -2236,7 +2236,14 @@ On-demand output drops the name section too, unless `--keep-names` is given.
 
 `--resume on-demand`, the default, emits capture code only: no replay preamble, gates,
 landing dispatch, frame-restore helpers or resume thunks, and its call
-helpers make the call without a replay branch. The program imports its
+helpers make the call without a replay branch. Nothing re-enters a
+function, so the body keeps its own control flow inside one `block` and one
+`try_table`, its returns stay returns, and the save follows it. A saved
+frame leaves through a helper shared by every function with the same result
+types, which unwinds to the caller or, when frame storage ran out at this
+frame, resumes it in place (below). Only a function with shadow-stack
+scratch needs more, to release the scratch on every way out. The program
+imports its
 frame storage from the
 [`kandelo.fork-resume.v1`](program-extensions.md#fork-resume-version-1)
 extension and none of the replay frame imports. The output carries the
@@ -2365,7 +2372,7 @@ one-slot table `__kandelo_fork_resume_in_place`. The frame calls the entry
 through that table and returns what it returns. The table call keeps a
 JavaScript frame off the resumed stack and works for any result type. The
 leaf returns `-ENOMEM`, and the frames above the failing one never unwound,
-so they return normally. Each activation pays a few bytes for the check.
+so they return normally.
 
 [Fork sinks](#fork-sinks-and-compiler-facts) work the same way. The sink
 analysis runs in both modes. A sink saves and commits its frame, then calls

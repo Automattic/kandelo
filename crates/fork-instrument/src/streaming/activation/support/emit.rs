@@ -18,6 +18,7 @@ impl FrozenActivationSupport {
             .context("unknown activation support helper")?;
         let output = match recipe {
             Recipe::Select => self.emit_frame_select(limit)?,
+            Recipe::CaptureEnd { signature } => self.capture_end(*signature)?,
             Recipe::Transport {
                 operation,
                 resume_signature,
@@ -122,6 +123,16 @@ impl FrozenActivationSupport {
         } else {
             Instruction::I32Eqz
         });
+        if !self.environment.replays {
+            // On-demand frame storage keeps room for one more frame of any
+            // size and never refuses one; running out is signalled above.
+            output.instruction(&Instruction::If(BlockType::Empty));
+            output.instruction(&Instruction::Unreachable);
+            output.instruction(&Instruction::End);
+            self.emit_call_selector_store(&mut output);
+            output.instruction(&Instruction::End);
+            return Ok(output);
+        }
         output.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
         output.instruction(&Instruction::GlobalGet(runtime.buf_global));
         output.instruction(&Instruction::GlobalGet(runtime.buf_global));
@@ -162,6 +173,34 @@ impl FrozenActivationSupport {
         );
         Ok(output)
     }
+    /// How a saved on-demand activation leaves. The capture ends at the frame
+    /// at which storage ran out: resume that frame and those below it in
+    /// place, where the fork returns its result (the child's pid, or -ENOMEM),
+    /// and return what the activation returns. Otherwise unwind to the caller.
+    ///
+    /// The host ends the capture and puts the entry in the in-place table;
+    /// calling it from here keeps a JavaScript frame off the stack.
+    fn capture_end(&self, signature: u32) -> Result<Function> {
+        let runtime = self.runtime;
+        let mut output = Function::new([]);
+        output.instruction(&Instruction::GlobalGet(
+            runtime.in_place_global.context("a capture end needs the in-place signal")?,
+        ));
+        output.instruction(&Instruction::If(BlockType::Empty));
+        output.instruction(&Instruction::Call(
+            runtime.resume_in_place.context("a capture end needs the in-place resume import")?,
+        ));
+        output.instruction(&Instruction::I32Const(0));
+        output.instruction(&Instruction::CallIndirect {
+            type_index: signature,
+            table_index: runtime.resume_table,
+        });
+        output.instruction(&Instruction::Return);
+        output.instruction(&Instruction::End);
+        output.instruction(&Instruction::Throw(runtime.unwind_tag));
+        output.instruction(&Instruction::End);
+        Ok(output)
+    }
     fn transport(
         &self,
         operation: &Transport,
@@ -192,7 +231,9 @@ impl FrozenActivationSupport {
             );
             return Ok(output);
         }
-        let mut output = Function::new_with_locals_types([ValType::I32]);
+        // The local holds the replayed callee's resume slot.
+        let mut output =
+            Function::new_with_locals_types(runtime.resume_peek.map(|_| ValType::I32));
         if let ActivationCallTarget::Indirect { table, .. } = operation.target {
             if let Some(&guard) = self.table_guards.get(&table) {
                 output.instruction(&Instruction::Call(guard));

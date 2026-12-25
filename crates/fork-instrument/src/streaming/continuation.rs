@@ -554,7 +554,7 @@ where
             }
         }
     }
-    let condition = if sequences.iter().flat_map(|s| &s.landings).any(|l| matches!(l.kind,
+    let condition = if environment.replays && sequences.iter().flat_map(|s| &s.landings).any(|l| matches!(l.kind,
         ContinuationLandingKind::Region { region, .. } if body.regions[region.0].kind == RegionKind::If)) {
         Some(frame.temporary(ValType::I32)?)
     } else { None };

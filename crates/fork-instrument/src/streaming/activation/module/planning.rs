@@ -109,8 +109,13 @@ pub(super) fn plan<'a>(
         plan.catches.bind_types(&mut support)?;
         plan.legacy.bind_types(&mut support)?;
         support.result_block(&plan.results)?;
-        if options.on_demand {
-            support.nullary_type(&plan.results)?;
+        if options.boundaries.contains_key(&function) {
+            // A sink always resumes in place, so it does so itself.
+            if options.on_demand {
+                support.nullary_type(&plan.results)?;
+            }
+        } else if options.on_demand {
+            support.capture_end(&plan.results)?;
         }
         for call in &plan.continuation.calls {
             let (target, source_type) = target(scan, runtime, call.kind)?;

@@ -30,6 +30,10 @@ struct Transport {
 #[derive(Clone, Debug)]
 enum Recipe {
     Select,
+    /// The end of an on-demand capture: resume in place, or unwind on.
+    CaptureEnd {
+        signature: u32,
+    },
     Transport {
         operation: Transport,
         resume_signature: u32,
@@ -86,6 +90,7 @@ pub struct ActivationSupportCatalog {
     recipes: Vec<Recipe>,
     signatures: BTreeMap<(Vec<ValType>, Vec<ValType>), u32>,
     transports: BTreeMap<Transport, u32>,
+    capture_ends: BTreeMap<Vec<ValType>, u32>,
     table_guards: BTreeMap<u32, u32>,
     estimated: usize,
     budget: usize,
@@ -119,13 +124,15 @@ impl ActivationSupportCatalog {
             recipes: Vec::new(),
             signatures: BTreeMap::new(),
             transports: BTreeMap::new(),
+            capture_ends: BTreeMap::new(),
             table_guards: BTreeMap::new(),
             estimated: 0,
             budget,
         };
         catalog.charge(2048)?;
-        let signature =
-            catalog.intern_type(&[ValType::I32, environment.pointer], &[ValType::I32])?;
+        // On-demand storage never refuses a frame, so nothing is reported.
+        let selected: &[ValType] = if environment.replays { &[ValType::I32] } else { &[] };
+        let signature = catalog.intern_type(&[ValType::I32, environment.pointer], selected)?;
         catalog.functions.push(signature);
         catalog.recipes.push(Recipe::Select);
         first_function
@@ -331,6 +338,30 @@ impl ActivationSupportCatalog {
         }
         self.intern_type(&[], results)
     }
+    /// The `() -> results` helper an on-demand activation ends its capture
+    /// with once its frame is saved, shared by every activation with those
+    /// results. Without fork there is none: the activation only throws.
+    pub fn capture_end(&mut self, results: &[ValType]) -> Result<Option<u32>> {
+        if self.runtime.resume_in_place.is_none() {
+            return Ok(None);
+        }
+        if let Some(&function) = self.capture_ends.get(results) {
+            return Ok(Some(function));
+        }
+        self.charge(recipe_metadata_cost(results.len())?)?;
+        let signature = self.nullary_type(results)?;
+        let index = self
+            .first_function
+            .checked_add(u32::try_from(self.recipes.len())?)
+            .context("capture end function index overflow")?;
+        index
+            .checked_add(1)
+            .context("capture end function index overflow")?;
+        self.functions.push(signature);
+        self.recipes.push(Recipe::CaptureEnd { signature });
+        self.capture_ends.insert(results.to_vec(), index);
+        Ok(Some(index))
+    }
     /// Typed wrappers forward original block parameters without extra locals.
     pub fn block_type(&mut self, parameters: &[ValType], results: &[ValType]) -> Result<BlockType> {
         let values = parameters
@@ -433,6 +464,7 @@ impl ActivationSupportCatalog {
             frames_start: self.frames_start,
             recipes: self.recipes,
             transports: self.transports,
+            capture_ends: self.capture_ends,
             signatures: self.signatures,
             table_guards: self.table_guards,
             metadata_budget: self.budget,
@@ -448,6 +480,7 @@ pub struct FrozenActivationSupport {
     frames_start: u32,
     recipes: Vec<Recipe>,
     transports: BTreeMap<Transport, u32>,
+    capture_ends: BTreeMap<Vec<ValType>, u32>,
     signatures: BTreeMap<(Vec<ValType>, Vec<ValType>), u32>,
     metadata_budget: usize,
     table_guards: BTreeMap<u32, u32>,
@@ -486,8 +519,6 @@ impl FrozenActivationSupport {
             ),
         })
     }
-    /// Resolve a previously declared transport while rebuilding one local
-    /// emission plan. Unknown shapes fail; emission cannot add declarations.
     pub fn lookup_nullary_type(&self, results: &[ValType]) -> Result<u32> {
         ensure!(
             results.len() <= self.metadata_budget / 128,
@@ -498,6 +529,24 @@ impl FrozenActivationSupport {
             .copied()
             .context("in-place resume type was not declared before freezing")
     }
+    /// The helper [`ActivationSupportCatalog::capture_end`] declared, if the
+    /// program can fork.
+    pub fn lookup_capture_end(&self, results: &[ValType]) -> Result<Option<u32>> {
+        if self.runtime.resume_in_place.is_none() {
+            return Ok(None);
+        }
+        ensure!(
+            results.len() <= self.metadata_budget / 128,
+            "capture end lookup exceeds metadata budget"
+        );
+        self.capture_ends
+            .get(results)
+            .copied()
+            .map(Some)
+            .context("capture end was not declared before freezing")
+    }
+    /// Resolve a previously declared transport while rebuilding one local
+    /// emission plan. Unknown shapes fail; emission cannot add declarations.
     pub fn lookup_transport(
         &self,
         target: ActivationCallTarget,

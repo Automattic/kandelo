@@ -279,6 +279,7 @@ pub fn emit_catch_fixture(
         boundary: None,
         on_demand: false,
         in_place_type: None,
+        capture_end: None,
     };
     let mut transform = ActivationModule {
         runtime,
