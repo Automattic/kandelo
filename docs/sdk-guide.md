@@ -355,7 +355,8 @@ ordinary processes can load it.
 A program can be linked against `.so` files, as on macOS, Linux and the BSDs.
 All programs that use such a library share one copy of its file and of its
 compiled code. Each process still has its own copy of the library's writable
-data. A library is linked statically unless its package or the program says
+data. As with other systems' linkers, `-lgreet` takes `libgreet.so` over
+`libgreet.a` when a directory has both, unless the library or the program says
 otherwise.
 
 **Build the library** as on other systems: compile its objects with `-fPIC`
@@ -366,7 +367,7 @@ symbol its code does not mark hidden, and `-shared` records the library's
 the `.a` as well, so programs keep the choice.
 
 ```bash
-CC="wasm32posix-cc -fkandelo-link-default=shared"
+CC=wasm32posix-cc
 $CC -fPIC -shared -Wl,-soname,libgreet.so.1 greet.c -o libgreet.so.1.0
 ln -s libgreet.so.1.0 libgreet.so.1 && ln -s libgreet.so.1 libgreet.so
 ```
@@ -379,13 +380,15 @@ library that links its own copy of the C++ runtime: the program could not catch
 the library's exceptions. Programs that import loader version 1 or 2 cannot
 load a library built this way.
 
-**Set the library's default** with `-fkandelo-link-default=shared` or `static`
-(the default) on that `-shared` link. The `.so` file records it. Programs that
-use the library then follow it without changes:
+Programs then link against it without other options:
 
 ```bash
 wasm32posix-cc main.c -L. -lgreet -o main.wasm   # linked against libgreet.so.1
 ```
+
+**Make static the library's default** with `-fkandelo-link-default=static` on
+that `-shared` link, for a library that ships a `.so` only for `dlopen`. The
+`.so` file records it, and programs follow it without changes.
 
 **Override it in a program** for one library or for all of them:
 
@@ -401,12 +404,12 @@ libraries after them. All of this also applies when a build system passes a
 library as a path, such as `/usr/lib/libgreet.so` or
 `/usr/lib/libgreet.so.1.0`.
 
-A program file that reads a library's *variables*, or takes the address of one
-of its functions, needs `-fPIC`; calling functions does not. The linker names
-the symbol when it is missing. A library
-whose variables are part of its interface can add `-fPIC` to `Cflags` in its
-pkg-config file, so that programs get it without changes. Such a program also
-takes its run path from `-Wl,-rpath`.
+A program takes its run path from `-Wl,-rpath`. It needs no `-fPIC` to use a
+library's variables and the addresses of its functions, except the variables of
+a library built with `-fkandelo-shared-libraries`; the linker then names the
+symbol. As on ELF systems, a program without `-fPIC` holds its own copy of a
+library variable it uses, which the library uses too. If a later version of the
+library makes the variable larger, link the program again.
 
 Both programs and libraries need the fork instrumenter, like every program
 that loads modules. Package builds use `scripts/run-wasm-fork-instrument.sh`,

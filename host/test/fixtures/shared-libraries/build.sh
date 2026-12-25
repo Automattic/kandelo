@@ -9,7 +9,7 @@ OUT="$1"
 mkdir -p "$OUT/link" "$OUT/static" "$OUT/incompatible"
 STATIC_CC=${KANDELO_FIXTURE_ARCH:-wasm32}posix-cc
 # Not named CC: the dev shell exports that, and cargo below would use it.
-LIBRARY_CC="$STATIC_CC -fkandelo-shared-libraries -fkandelo-link-default=shared -O2"
+LIBRARY_CC="$STATIC_CC -fkandelo-shared-libraries -O2"
 # The programs read library variables, whose addresses are known at start.
 PROGRAM_CC="$STATIC_CC -O2 -fPIC"
 instrument() { "$REPO/scripts/run-wasm-fork-instrument.sh" "$@"; }
@@ -34,6 +34,15 @@ program "$OUT/program-b" $PROGRAM_CC "$SRC/program-b.c" -L"$OUT/link" -ltop -lba
 program "$OUT/program-b-runpath" $PROGRAM_CC "$SRC/program-b.c" -L"$OUT/link" -ltop -lbase -Wl,-rpath,/opt/fixture/lib
 program "$OUT/program-b-origin" $PROGRAM_CC "$SRC/program-b.c" -L"$OUT/link" -ltop -lbase \
     -Wl,-rpath,'/none:$ORIGIN/../lib:${ORIGIN}/none'
+# Libraries and a program built as on other systems, with no option of
+# Kandelo's. The program uses library variables and functions' addresses.
+for name in plain plain-user; do
+    $STATIC_CC -O2 -fPIC -shared "$SRC/$name.c" -L"$OUT/link" $([ $name = plain ] || echo -lplain) \
+        -Wl,-soname,"lib$name.so.1" -o "$OUT/link/lib$name.so"
+    instrument --entry env.fork "$OUT/link/lib$name.so" -o "$OUT/lib$name.so.1"
+done
+program "$OUT/program-plain" $STATIC_CC -O2 "$SRC/program-plain.c" -L"$OUT/link" -lplain-user -lplain
+program "$OUT/static/program-plain" $STATIC_CC -O2 "$SRC/program-plain.c" "$SRC/plain.c" "$SRC/plain-user.c"
 # A program that opens the libraries by name instead of linking them.
 program "$OUT/program-c" $STATIC_CC -O2 -ldl "$SRC/program-c.c" -Wl,--export-dynamic \
     $(printf -- "-Wl,-u,%s " puts fflush strcat strstr dlclose __cxa_atexit)

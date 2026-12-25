@@ -668,8 +668,9 @@ pub fn link_flags(
 /// link builds a library that programs can be linked against.
 pub const SHARED_LIBRARIES_FLAG: &str = "-fkandelo-shared-libraries";
 
-/// `-fkandelo-link-default=shared`: programs link the library being built
-/// shared unless they say otherwise. The default for a library is `static`.
+/// `-fkandelo-link-default=static`: programs link the library being built
+/// statically unless they say otherwise. Without it they take its shared form
+/// over its archive, as other systems' linkers do.
 pub const LINK_DEFAULT_PREFIX: &str = "-fkandelo-link-default=";
 
 /// `-fkandelo-link=[<library>:](shared|static)[,...]`: how a program links one
@@ -734,7 +735,7 @@ pub fn shared_link_flags(parsed: &ParsedArgs) -> Vec<String> {
         ]);
     }
     let mut flags: Vec<String> = flags.into_iter().map(String::from).collect();
-    let default = parsed.link_default.as_deref().unwrap_or("static");
+    let default = parsed.link_default.as_deref().unwrap_or("shared");
     flags.push(format!("-Wl,--kandelo-link-default={default}"));
     flags
 }

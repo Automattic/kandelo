@@ -95,6 +95,24 @@ describe.each([["wasm32", "sysroot"], ["wasm64", "sysroot64"]])("%s programs lin
       .toBe(127);
   });
 
+  it.skipIf(!ready)("gives an ordinary program a library's variables and function addresses", { timeout: 60_000 }, async () => {
+    await boot({
+      "/bin/program-plain": join(out, "program-plain.wasm"),
+      "/bin/program-static": join(out, "static/program-plain.wasm"),
+      "/usr/lib/libplain.so.1": join(out, "libplain.so.1"),
+      "/usr/lib/libplain-user.so.1": join(out, "libplain-user.so.1"),
+    });
+    const result = await machine.run("/bin/program-plain", ["program"]);
+    expect(result).toEqual({
+      exitCode: 0,
+      stderr: "",
+      stdout: "initial: 41 41 one\nshared: 50 50 50 51\none variable: 1 1 1 1\none function: 1 1, 8 10\n" +
+        "another library: 1\nthread: 304 152\nfork: 7 152\n",
+    });
+    expect(await machine.run("/bin/program-static", ["program"])).toEqual(result);
+    expect(machine.diagnostics).toEqual([]);
+  });
+
   it.skipIf(!ready).each([
     ["a missing library", { "/usr/lib/libtop.so.1": undefined }, "library not found in the library search path: libtop.so.1"],
     ["a missing dependency of a library", { "/usr/lib/libbase.so.1": undefined },

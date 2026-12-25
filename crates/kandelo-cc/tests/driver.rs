@@ -174,7 +174,7 @@ fn shared_library_can_limit_exports_to_its_explicit_abi() {
 #[test]
 fn every_shared_link_builds_a_library_that_programs_link_against() {
     let library = build(&["-fPIC", "-shared", "a.c", "-Wl,-soname,liba.so.1", "-o", "liba.so.1"]);
-    for flag in ["-Wl,--export-dynamic", "-Wl,-soname,liba.so.1", "-fPIC", "-Wl,--kandelo-link-default=static"] {
+    for flag in ["-Wl,--export-dynamic", "-Wl,-soname,liba.so.1", "-fPIC", "-Wl,--kandelo-link-default=shared"] {
         assert!(has(&library, flag), "{flag}");
     }
     assert!(!has(&library, "-Wl,--export-all"));
@@ -187,8 +187,8 @@ fn every_shared_link_builds_a_library_that_programs_link_against() {
     }
     // zlib's name for position-independent objects.
     assert!(has(&build(&["-shared", "a.lo", "-o", "liba.so"]), "-nostdlib"));
-    let shared = build(&["-shared", "a.c", "-fkandelo-link-default=shared", "-o", "liba.so"]);
-    assert!(has(&shared, "-Wl,--kandelo-link-default=shared"));
+    let fixed = build(&["-shared", "a.c", "-fkandelo-link-default=static", "-o", "liba.so"]);
+    assert!(has(&fixed, "-Wl,--kandelo-link-default=static"));
 
     let option = "-fkandelo-shared-libraries";
     let compact = build(&[option, "-shared", "a.c", "-o", "liba.so"]);
