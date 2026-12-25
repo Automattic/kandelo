@@ -1248,8 +1248,10 @@ A module importing this interface must also:
   with at least one slot;
 - carry the on-demand bit `WPK_FORK_CAP_ON_DEMAND_RESUME` in its
   `kandelo.wpk_fork.capabilities` section, which no other program may claim;
-- carry exactly one `kandelo.wpk_fork.resume_map` section, in the format
-  `WPK_FORK_RESUME_MAP_VERSION` describes in `crates/program-abi`. It names
+- carry exactly one `kandelo.wpk_fork.resume_map` section, in version 6 of
+  the format `WPK_FORK_RESUME_MAP_SECTION` describes in `crates/program-abi`,
+  or a later version that it
+  [declares](#resume-map-version-1). It names
   the program's three memory accessors, through which the generated code
   reaches program memory;
 - carry exactly one `kandelo.wpk_fork.resume_header` section, in the format
@@ -1270,7 +1272,29 @@ this interface. A host without the interface refuses the module before
 instantiation. The resume header and map formats and the exports the generated code
 imports are part of this version: packages are built before the kernel that
 resumes them, so an incompatible change to either needs a new module
-version. The generated code itself is internal to the host and its kernel.
+version, or a module of its own that declares the change. The generated code
+itself is internal to the host and its kernel.
+
+## Resume map version 1
+
+Module `kandelo.resume-map.v1` declares that the module's
+`kandelo.wpk_fork.resume_map` section has the format
+`WPK_FORK_RESUME_MAP_VERSION` names, version 7, instead of version 6. It
+applies to every interface whose modules carry a map:
+`kandelo.fork-resume.v1`, the `kandelo.continuation-resume` versions and
+`kandelo.continuation-library.v1`. The instrumenter now adds it to every
+program and side module it writes a map for. Hosts keep running modules
+with version 6 maps, which do not import it.
+
+| Import | Signature | Meaning |
+|---|---|---|
+| `__kandelo_resume_map_v1` | `() -> ()` | None. Nothing calls it; importing it is the declaration |
+
+The kernel's generator reads a map only when a frame resumes, so a host that
+did not know the format would otherwise run the program until its first fork.
+It refuses the unknown module before instantiation instead. The import is a
+module of its own because the format is all that changed: a new version of
+each of those interfaces would repeat all of their names.
 
 ## Continuation resume version 1
 

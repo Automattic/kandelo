@@ -2579,6 +2579,10 @@ fn render_ts_module() -> String {
             u64::from(shared::abi::WPK_FORK_RESUME_MAP_VERSION),
         ),
         (
+            "WPK_FORK_RESUME_MAP_VERSION_6",
+            u64::from(shared::abi::WPK_FORK_RESUME_MAP_VERSION_6),
+        ),
+        (
             "WPK_FORK_RESUME_HEADER_VERSION",
             u64::from(shared::abi::WPK_FORK_RESUME_HEADER_VERSION),
         ),

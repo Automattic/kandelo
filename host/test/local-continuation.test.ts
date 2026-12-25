@@ -52,7 +52,7 @@ describe("guest-local continuations of a program built before one-function resum
     FROZEN_CONTINUATION_PROGRAMS.flatMap((frozen) => [{ frozen, grouped: false }, { frozen, grouped: true }]),
   )("runs a $frozen.name program, in a memory group: $grouped", async ({ frozen, grouped }) => {
     const result = await runCentralizedProgram({
-      programPath: frozenContinuationProgram(frozen),
+      programPath: frozenContinuationProgram(frozen, grouped),
       argv: ["continuation"],
       useDefaultRootfs: false,
       grouped,

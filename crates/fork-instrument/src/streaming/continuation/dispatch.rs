@@ -117,11 +117,9 @@ pub trait ContinuationHooks: Reencode {
 /// `docs/plans/2026-12-18-on-demand-fork-resume-design.md`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DispatchRecord {
-    /// Indexed by call ordinal: `[restore_start, call_start, call_end]`. The
-    /// call instruction is the last one in `call_start..call_end`; code before
-    /// it in that range (the call selector store, a callee cast) belongs to
-    /// the call's restore.
-    pub calls: Vec<Option<[u32; 3]>>,
+    /// Indexed by call ordinal: `[restore_start, call_end]`. The call
+    /// instruction is the last one in that range.
+    pub calls: Vec<Option<[u32; 2]>>,
     /// Region landings, in emission order: `[restore_start, enter_start]`.
     /// `enter_start` is the first construct opener entered after the restore.
     pub regions: Vec<[u32; 2]>,
@@ -620,7 +618,6 @@ where
                     self.output,
                     self.limits.output_bytes,
                 )?;
-                let call_start = self.offset()?;
                 self.hooks.emit_continuation_call(
                     *ordinal,
                     call,
@@ -636,7 +633,7 @@ where
                         .get_mut(*ordinal as usize)
                         .context("on-demand call ordinal is outside the plan")?;
                     ensure!(slot.is_none(), "on-demand call landing emitted twice");
-                    *slot = Some([restore_start, call_start, call_end]);
+                    *slot = Some([restore_start, call_end]);
                 }
             }
             ContinuationLandingKind::Region {

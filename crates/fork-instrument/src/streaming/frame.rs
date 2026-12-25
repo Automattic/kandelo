@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use wasm_encoder::{Function, ValType, reencode::Reencode};
 use wasmparser::{ExternalKind, Name, NameSectionReader, Operator, Parser, Payload};
 
-pub const FRAME_HEADER_SIZE: u32 = 16;
+pub const FRAME_HEADER_SIZE: u32 = wasm_posix_program_abi::abi::WPK_FORK_RESUME_FIELDS_OFFSET;
 pub const FRAME_FUNCTION_OFFSET: u64 = 0;
 pub const FRAME_CALL_OFFSET: u64 = 4;
 pub const FRAME_CATCH_OFFSET: u64 = 8;
