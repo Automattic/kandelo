@@ -1898,6 +1898,10 @@ that doesn't respect them cannot be cached safely.
 `local-build` passes its current executable as `WASM_POSIX_XTASK_BIN` to
 recipes. Output and runtime-file metadata queries reuse that source-built driver rather
 than compiling another xtask inside every recipe's private Cargo roots.
+The sysroot check that runs before each package build computes the GL
+driver's key with it too. Parallel `cargo run` calls would replace the shared
+xtask binary while other packages are starting it, and macOS can kill a
+process whose binary is replaced at that moment.
 Standalone callers still prepare xtask through Cargo and use its reported
 artifact path.
 

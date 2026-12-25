@@ -57,15 +57,36 @@ fi
 #
 # A caller's Rust flags, target or compiler wrapper must not change which
 # key this computes, or fail it, so xtask runs in a clean Cargo environment.
+#
+# WHY a prepared xtask is preferred: local-build runs this script for many
+# packages at once and names its own xtask in WASM_POSIX_XTASK_BIN. On macOS
+# every `cargo run`, even with nothing to build, deletes and re-creates the
+# shared target/<host>/debug/xtask after taking Cargo's lock, while earlier
+# callers that released the lock may still be starting that file. macOS can
+# then kill the starting process with SIGKILL, which prints nothing.
 gl_input_hash() {
-    local host closure
-    host="$(rustc -vV | sed -n 's/^host: //p')"
+    local host closure ended status=0
+    local -a xtask
+    if [ -n "${WASM_POSIX_XTASK_BIN:-}" ]; then
+        xtask=("$WASM_POSIX_XTASK_BIN")
+    else
+        host="$(rustc -vV | sed -n 's/^host: //p')" || return
+        xtask=(cargo run -q --locked -p xtask --target "$host" --)
+    fi
+    # Bash does not apply `set -e` inside this function's $( ) callers, so
+    # check the status here: a failure must not pass for an empty key.
     closure="$(cd "$REPO_ROOT" && env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS \
         -u CARGO_BUILD_RUSTFLAGS -u CARGO_BUILD_TARGET -u CARGO_TARGET_DIR \
         -u CARGO_BUILD_TARGET_DIR -u RUSTC -u RUSTC_WRAPPER -u RUSTC_WORKSPACE_WRAPPER \
-        cargo run -q --locked -p xtask --target "$host" -- \
-        workspace-closure-sha --crates kandelo-gl --recipe "$RECIPE")"
-    [ -n "$closure" ] || { echo "Error: xtask printed no kandelo-gl closure key" >&2; return 1; }
+        "${xtask[@]}" \
+        workspace-closure-sha --crates kandelo-gl --recipe "$RECIPE")" || status=$?
+    if [ "$status" -ne 0 ]; then
+        ended="exit status $status"
+        [ "$status" -le 128 ] || ended="$ended (killed by signal $((status - 128)))"
+        echo "Error: computing the kandelo-gl closure key failed with $ended: ${xtask[*]}" >&2
+        return "$status"
+    fi
+    [ -n "$closure" ] || { echo "Error: xtask succeeded but printed no kandelo-gl closure key: ${xtask[*]}" >&2; return 1; }
     repo_input_hash "$REPO_ROOT" \
         scripts/build-gl-driver.sh \
         scripts/build-step-input-hash.sh \
@@ -134,7 +155,8 @@ cp "$STAGE/libEGL.a" "$STAGE/libGLESv2.a"
 bash "$REPO_ROOT/scripts/write-graphics-pkgconfig.sh" gles "$STAGE/pkgconfig"
 
 # Do not label the outputs current if their sources changed during the build.
-if [ "$INPUT_HASH" != "$(gl_input_hash)" ]; then
+FINAL_INPUT_HASH="$(gl_input_hash)"
+if [ "$INPUT_HASH" != "$FINAL_INPUT_HASH" ]; then
     echo "ERROR: GL driver inputs changed during the build; not installing" >&2
     exit 1
 fi

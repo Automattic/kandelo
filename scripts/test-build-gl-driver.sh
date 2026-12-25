@@ -44,11 +44,22 @@ cat > "$fake_bin/cargo" <<'EOF'
 [ -z "${RUSTFLAGS:-}" ] || { echo "fixture cargo: RUSTFLAGS leaked into the key" >&2; exit 1; }
 case " $* " in *" workspace-closure-sha --crates kandelo-gl --recipe crates/kandelo-gl/build-archive.sh "*) ;;
     *) echo "fixture cargo: unexpected arguments: $*" >&2; exit 1 ;; esac
+printf 'cargo\n' >> cargo-runs
+# Stand-ins for the ways xtask can end without a key. A process killed by a
+# signal prints nothing itself.
+case "${FIXTURE_XTASK:-}" in
+    error) echo "fixture xtask: the real reason" >&2; exit 7 ;;
+    killed) kill -KILL $$ ;;
+    silent) exit 0 ;;
+esac
 cat closure
 EOF
 printf '#!/bin/sh\necho "host: fixture-host"\n' > "$fake_bin/rustc"
 chmod +x "$fake_bin/cargo" "$fake_bin/rustc"
 
+# The ambient environment must not choose the xtask: a case that wants a
+# prepared one names it.
+unset WASM_POSIX_XTASK_BIN
 run() { env PATH="$fake_bin:$PATH" bash "$repo/scripts/build-gl-driver.sh" "$@"; }
 builds() { if [ -f "$repo/builds" ]; then wc -l < "$repo/builds" | tr -d ' '; else echo 0; fi; }
 expect_builds() { [ "$(builds)" = "$1" ] || fail "$2: expected $1 builds, saw $(builds)"; }
@@ -97,6 +108,43 @@ grep -q 'inputs changed during the build' "$test_root/race.log" || fail 'the mid
 [ "$(cat "$lib/libEGL.a")" = "$installed" ] || fail 'a stale build replaced libEGL.a'
 run >/dev/null
 cmp -s "$lib/libEGL.a" "$repo/archive" || fail 'the layer did not recover after failed builds'
+
+# A key step that fails reports how it ended, builds nothing, and leaves the
+# installed layer alone.
+before="$(builds)"
+expect_key_failure() {
+    local mode="$1" expected="$2" log="$test_root/key-$1.log"
+    if FIXTURE_XTASK="$mode" run >"$log" 2>&1; then fail "xtask $mode: the installer succeeded"; fi
+    grep -qF "$expected" "$log" || { cat "$log" >&2; fail "xtask $mode: expected '$expected'"; }
+    expect_builds "$before" "xtask $mode"
+}
+expect_key_failure error 'fixture xtask: the real reason'
+expect_key_failure error 'kandelo-gl closure key failed with exit status 7'
+expect_key_failure killed 'kandelo-gl closure key failed with exit status 137 (killed by signal 9)'
+expect_key_failure silent 'xtask succeeded but printed no kandelo-gl closure key'
+
+# A prepared xtask computes the key without running Cargo, which replaces the
+# shared xtask binary under every other caller that is starting it.
+cat > "$test_root/prepared-xtask" <<'EOF'
+#!/usr/bin/env bash
+[ -z "${RUSTFLAGS:-}" ] || { echo "prepared xtask: RUSTFLAGS leaked into the key" >&2; exit 1; }
+[ "$*" = "workspace-closure-sha --crates kandelo-gl --recipe crates/kandelo-gl/build-archive.sh" ] ||
+    { echo "prepared xtask: unexpected arguments: $*" >&2; exit 1; }
+cat closure
+EOF
+chmod +x "$test_root/prepared-xtask"
+rm "$repo/cargo-runs"
+RUSTFLAGS=-Cfixture WASM_POSIX_XTASK_BIN="$test_root/prepared-xtask" run | grep -q 'up to date' ||
+    fail 'a prepared xtask computed a different key'
+printf 'closure four\n' > "$repo/closure"
+WASM_POSIX_XTASK_BIN="$test_root/prepared-xtask" run >/dev/null
+expect_builds "$((before + 1))" 'a changed closure with a prepared xtask'
+[ ! -e "$repo/cargo-runs" ] || fail 'the key step ran Cargo although an xtask was prepared'
+if WASM_POSIX_XTASK_BIN="$test_root/absent" run >"$test_root/absent.log" 2>&1; then
+    fail 'a missing prepared xtask was ignored'
+fi
+grep -q 'exit status 127' "$test_root/absent.log" || fail 'a missing prepared xtask was not reported'
+[ ! -e "$repo/cargo-runs" ] || fail 'a missing prepared xtask fell back to Cargo'
 
 # The driver is wasm32 only.
 run --arch wasm64posix
