@@ -4096,7 +4096,8 @@ may answer. First-party shells use this for Doom's
 publisher. An `https://` address is an external one: it is not part of the
 image's group of files to deploy, and the browser fetches it through the CORS
 proxy. `test -f` is therefore true before the download, and opening the file
-without a network fails with `EIO`.
+without a network fails with `EIO`. Keeping the bytes across restarts is
+[future work](future-improvements.md#keep-downloaded-deferred-files-across-restarts).
 
 #### Values that the host passes at each boot
 

@@ -1207,6 +1207,37 @@ remove preview's intentional proxy support or equate a directory hash audit
 with an HTTP-response audit. This is test/deployment fidelity work, not a
 filesystem durability guarantee.
 
+### Keep downloaded deferred files across restarts
+
+A deferred file's bytes are downloaded when a program first opens the file, and
+are not kept on the computer's disk. In a production build the service worker
+usually keeps the files that come from Kandelo's own deployment, such as
+programs. It does not keep files with an `https://` address on another site. In
+the shell image these are Doom's `doom1.wad`, Quake's `quake106.zip` and the
+FFmpeg sample video. After a restart they are downloaded again unless the
+browser's HTTP cache has them, and offline the open fails with `EIO`. The page
+used to copy these three onto a new computer's disk, so they worked offline
+after a restart. The maintainer accepted that loss on 2026-12-25, to be
+followed up here.
+
+Solve it for all deferred files, not for these three, and not by having the
+page write to the disk again. Designs to compare:
+
+- The service worker also keeps files from other sites. This is the smallest
+  change and all computers share one copy, but the browser may evict it, and an
+  exported disk still needs the network. The image's SHA-256 can be the key.
+- The kernel stores the verified bytes in the computer's own disk after the
+  first complete download. The file is then an ordinary file: it is exported
+  with the disk, and uses the disk's free space.
+
+Either way, a full disk or a full browser quota must not fail the read that
+caused the download. The test is to open a file, restart the computer offline
+and open it again, in all three browsers.
+
+**Files:** `apps/browser-demos/public/service-worker.js`,
+`crates/runtime-core/src/kifs_v3/`, `host/src/vfs/lazy-fetch-bytes.ts`,
+`images/vfs/manifests/shell/shell.kandelo-manifest`
+
 ### Investigate the WebKit fbDOOM WAD-drop failure
 The test that is now `apps/browser-demos/test/kandelo-doom-exchange.spec.ts`
 "dropping a WAD on the framebuffer loads it" failed in WebKit in three of three local runs on
