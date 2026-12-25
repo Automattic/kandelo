@@ -4,6 +4,11 @@ import { describe, expect, it } from "vitest";
 import { tryResolveBinary } from "../../../../host/src/binary-resolver";
 import { readWasmCustomSectionPayload } from "../../../../host/src/constants";
 import { runCentralizedProgram } from "../../../../host/test/centralized-test-helper";
+import {
+  FIBER_STACK_OVERFLOW_ENV,
+  FIBER_STACK_OVERFLOW_OUTPUT,
+  FIBER_STACK_OVERFLOW_PROGRAM,
+} from "./fiber-overflow-contract";
 
 const rubyBinary = tryResolveBinary("programs/ruby/ruby.wasm");
 
@@ -174,5 +179,20 @@ describe.skipIf(!rubyBinary)("Ruby fibers on Kandelo", () => {
       "true",
       "",
     ].join("\n"));
+  }, 300_000);
+
+  // The guard page below a fiber's stack protects nothing on Kandelo, so the
+  // SDK's stack guard has to stop an overflow, at the end of the fiber's stack
+  // and not of the much larger main stack.
+  it("raises SystemStackError when C recursion overflows a fiber's stack", async () => {
+    const result = await runCentralizedProgram({
+      programPath: rubyBinary!,
+      argv: ["ruby", "--disable-gems", "-e", FIBER_STACK_OVERFLOW_PROGRAM],
+      env: ["HOME=/tmp", "TMPDIR=/tmp", ...FIBER_STACK_OVERFLOW_ENV],
+      useDefaultRootfs: false,
+      timeout: 120_000,
+    });
+    expect(result.stdout, result.stderr).toBe(FIBER_STACK_OVERFLOW_OUTPUT);
+    expect(result.exitCode).toBe(0);
   }, 300_000);
 });

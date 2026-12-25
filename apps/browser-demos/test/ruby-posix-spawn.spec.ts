@@ -23,6 +23,11 @@ import {
   RUBY_VFORK_FAILED_EXEC_MARKER,
   RUBY_VFORK_FAILED_EXEC_PROGRAM,
 } from "../../../packages/registry/ruby/test/posix-spawn-contract";
+import {
+  FIBER_STACK_OVERFLOW_ENV,
+  FIBER_STACK_OVERFLOW_OUTPUT,
+  FIBER_STACK_OVERFLOW_PROGRAM,
+} from "../../../packages/registry/ruby/test/fiber-overflow-contract";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "../../..");
@@ -51,6 +56,7 @@ function initialAddressSpaceBytes(programPath: string): number {
 interface RubyBrowserCase {
   marker: string;
   program: string;
+  env?: string[];
   uid: number;
   gid: number;
   maxProcessMemoryBytes?: number;
@@ -159,7 +165,7 @@ async function runRubyCases(
             rubyBytes.slice(0),
             ["ruby", "--disable-gems", "-e", rubyCase.program],
             {
-              env: ["HOME=/tmp", "TMPDIR=/tmp"],
+              env: ["HOME=/tmp", "TMPDIR=/tmp", ...(rubyCase.env ?? [])],
               uid: rubyCase.uid,
               gid: rubyCase.gid,
               onStarted: (pid: number) => {
@@ -280,4 +286,29 @@ test("Ruby execs through vfork and root retains ordinary fork", async ({
   );
   expect(expectedCapacityErrors).toHaveLength(2);
   expect(runtimeErrors).toEqual(expectedCapacityErrors);
+});
+
+test("Ruby raises SystemStackError when a fiber overflows its stack", async ({
+  page,
+  baseURL,
+  browserName,
+}) => {
+  // WHY: WebKit's own call stack runs out within 60 levels of such recursion,
+  // on Ruby's main stack too, so a fiber's stack never runs out first.
+  test.skip(browserName === "webkit", "WebKit's call stack runs out first");
+  test.skip(!artifactsAvailable, "The Ruby package artifacts are unavailable");
+  test.setTimeout(600_000);
+  if (!baseURL) throw new Error("browser fixture unavailable");
+
+  const [result] = await runRubyCases(page, baseURL, [{
+    marker: "fiber stack overflow",
+    program: FIBER_STACK_OVERFLOW_PROGRAM,
+    env: FIBER_STACK_OVERFLOW_ENV,
+    uid: 1000,
+    gid: 1000,
+  }]);
+
+  expect(result.stdout, JSON.stringify(result, null, 2)).toBe(FIBER_STACK_OVERFLOW_OUTPUT);
+  expect(result.exitCode).toBe(0);
+  expect(result.diagnostics).toEqual([]);
 });

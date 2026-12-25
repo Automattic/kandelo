@@ -22,6 +22,10 @@ to call-bearing functions:
 - restore `__stack_pointer` on fallthrough, `return`, branch-to-exit, and
   uncaught throw exits.
 
+It leaves `__kandelo_stack_overflow` alone. The SDK's stack guard calls that
+function when a frame does not fit on the stack, so a spill frame there would
+overflow again and call it without end.
+
 The pass is intentionally separate from `wasm-fork-instrument`. Packages that
 need both run local-root spill first, then fork instrumentation. Root spilling
 preserves ordinary execution semantics; fork instrumentation adds save/restore
