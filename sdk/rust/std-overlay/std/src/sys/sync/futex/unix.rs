@@ -1,16 +1,3 @@
-#![cfg(any(
-    target_os = "linux",
-    target_os = "android",
-    all(target_os = "emscripten", target_feature = "atomics"),
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "dragonfly",
-    target_os = "fuchsia",
-    // kandelo: Kandelo implements the Linux futex syscall (SYS_futex with
-    // FUTEX_WAIT_BITSET/FUTEX_WAKE), so it uses the Linux futex path below.
-    target_os = "kandelo",
-))]
-
 use crate::sync::atomic::Atomic;
 use crate::time::Duration;
 
@@ -24,6 +11,18 @@ pub type SmallFutex = Atomic<SmallPrimitive>;
 /// Must be the underlying type of SmallFutex
 pub type SmallPrimitive = u32;
 
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "kandelo"))]
+cfg_select! {
+    // riscv32 only exposes the `SYS_futex_time64` syscall,
+    // whereas other 32-bit targets also expose `SYS_futex`, which uses 32-bit time.
+    target_arch = "riscv32" => {
+        use libc::SYS_futex_time64 as SYS_futex;
+    }
+    _ => {
+        use libc::SYS_futex;
+    }
+}
+
 /// Waits for a `futex_wake` operation to wake us.
 ///
 /// Returns directly if the futex doesn't hold the expected value.
@@ -36,9 +35,9 @@ pub type SmallPrimitive = u32;
     target_os = "kandelo",
 ))]
 pub fn futex_wait(futex: &Atomic<u32>, expected: u32, timeout: Option<Duration>) -> bool {
-    use super::time::Timespec;
     use crate::ptr::null;
     use crate::sync::atomic::Ordering::Relaxed;
+    use crate::sys::pal::time::Timespec;
 
     // Calculate the timeout as an absolute timespec.
     //
@@ -79,13 +78,13 @@ pub fn futex_wait(futex: &Atomic<u32>, expected: u32, timeout: Option<Duration>)
                     // Use FUTEX_WAIT_BITSET rather than FUTEX_WAIT to be able to give an
                     // absolute time rather than a relative time.
                     libc::syscall(
-                        libc::SYS_futex,
-                        futex as *const Atomic<u32>,
+                        SYS_futex,
+                        futex as *const Atomic<u32> as *const u32,
                         libc::FUTEX_WAIT_BITSET | libc::FUTEX_PRIVATE_FLAG,
                         expected,
                         timespec.as_ref().map_or(null(), |t| t as *const libc::timespec),
                         null::<u32>(), // This argument is unused for FUTEX_WAIT_BITSET.
-                        !0u32,         // A full bitmask, to make it behave like a regular FUTEX_WAIT.
+                        !0u32, // A full bitmask, to make it behave like a regular FUTEX_WAIT.
                     )
                 }
                 _ => {
@@ -110,18 +109,18 @@ pub fn futex_wait(futex: &Atomic<u32>, expected: u32, timeout: Option<Duration>)
 /// On some platforms, this always returns false.
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "kandelo"))]
 pub fn futex_wake(futex: &Atomic<u32>) -> bool {
-    let ptr = futex as *const Atomic<u32>;
+    let ptr = futex as *const Atomic<u32> as *const u32;
     let op = libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG;
-    unsafe { libc::syscall(libc::SYS_futex, ptr, op, 1) > 0 }
+    unsafe { libc::syscall(SYS_futex, ptr, op, 1) > 0 }
 }
 
 /// Wakes up all threads that are waiting on `futex_wait` on this futex.
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "kandelo"))]
 pub fn futex_wake_all(futex: &Atomic<u32>) {
-    let ptr = futex as *const Atomic<u32>;
+    let ptr = futex as *const Atomic<u32> as *const u32;
     let op = libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG;
     unsafe {
-        libc::syscall(libc::SYS_futex, ptr, op, i32::MAX);
+        libc::syscall(SYS_futex, ptr, op, i32::MAX);
     }
 }
 
@@ -157,8 +156,8 @@ pub fn futex_wake_all(futex: &Atomic<u32>) {
 
 #[cfg(target_os = "openbsd")]
 pub fn futex_wait(futex: &Atomic<u32>, expected: u32, timeout: Option<Duration>) -> bool {
-    use super::time::Timespec;
     use crate::ptr::{null, null_mut};
+    use crate::sys::pal::time::Timespec;
 
     // Overflows are rounded up to an infinite timeout (None).
     let timespec = timeout
@@ -208,17 +207,44 @@ pub fn futex_wake_all(futex: &Atomic<u32>) {
 
 #[cfg(target_os = "dragonfly")]
 pub fn futex_wait(futex: &Atomic<u32>, expected: u32, timeout: Option<Duration>) -> bool {
-    // A timeout of 0 means infinite.
-    // We round smaller timeouts up to 1 millisecond.
-    // Overflows are rounded up to an infinite timeout.
-    let timeout_ms =
-        timeout.and_then(|d| Some(i32::try_from(d.as_millis()).ok()?.max(1))).unwrap_or(0);
+    use crate::sync::atomic::Ordering::Relaxed;
+    use crate::time::Instant;
 
-    let r = unsafe {
-        libc::umtx_sleep(futex as *const Atomic<u32> as *const i32, expected as i32, timeout_ms)
-    };
+    // umtx_sleep(2) can return EWOULDBLOCK before the requested timeout,
+    // even for an infinite wait. Track the deadline independently.
+    let deadline = timeout.and_then(|d| Instant::now().checked_add(d));
 
-    r == 0 || crate::sys::io::errno() != libc::ETIMEDOUT
+    loop {
+        if futex.load(Relaxed) != expected {
+            return true;
+        }
+
+        let timeout_us = match deadline {
+            Some(deadline) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return false;
+                }
+                // as_micros() truncates sub-microsecond waits to 0, which means
+                // an infinite wait to umtx_sleep. Round those waits up to 1 us.
+                // For waits longer than i32::MAX microseconds, wait in chunks
+                // and recompute the remaining time on each iteration.
+                i32::try_from(remaining.as_micros()).unwrap_or(i32::MAX).max(1)
+            }
+            None => 0,
+        };
+
+        let r = unsafe {
+            libc::umtx_sleep(futex as *const Atomic<u32> as *const i32, expected as i32, timeout_us)
+        };
+        if r == 0 {
+            return true;
+        }
+        match crate::sys::io::errno() {
+            libc::EWOULDBLOCK | libc::EINTR => continue,
+            _ => return true,
+        }
+    }
 }
 
 // DragonflyBSD doesn't tell us how many threads are woken up, so this always returns false.
@@ -266,7 +292,7 @@ pub fn futex_wake_all(futex: &Atomic<u32>) {
 
 #[cfg(target_os = "fuchsia")]
 pub fn futex_wait(futex: &Atomic<u32>, expected: u32, timeout: Option<Duration>) -> bool {
-    use super::fuchsia::*;
+    use crate::sys::pal::fuchsia::*;
 
     // Sleep forever if the timeout is longer than fits in a i64.
     let deadline = timeout
@@ -282,11 +308,11 @@ pub fn futex_wait(futex: &Atomic<u32>, expected: u32, timeout: Option<Duration>)
 // Fuchsia doesn't tell us how many threads are woken up, so this always returns false.
 #[cfg(target_os = "fuchsia")]
 pub fn futex_wake(futex: &Atomic<u32>) -> bool {
-    unsafe { super::fuchsia::zx_futex_wake(futex, 1) };
+    unsafe { crate::sys::pal::fuchsia::zx_futex_wake(futex, 1) };
     false
 }
 
 #[cfg(target_os = "fuchsia")]
 pub fn futex_wake_all(futex: &Atomic<u32>) {
-    unsafe { super::fuchsia::zx_futex_wake(futex, u32::MAX) };
+    unsafe { crate::sys::pal::fuchsia::zx_futex_wake(futex, u32::MAX) };
 }

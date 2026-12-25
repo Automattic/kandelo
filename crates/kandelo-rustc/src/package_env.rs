@@ -97,7 +97,6 @@ fn build_env(
     let fork = &layout.libc_port;
     let version = crate::sdk_crates::crate_version(&fork.join("Cargo.toml"))?;
     exports.set("RUSTC", layout.compiler.display().to_string());
-    exports.set("RUST_LIBC_UNSTABLE_MUSL_V1_2_3", "1".into());
     // install_local_binary prepares linked programs under the package's own
     // fork policy, which may need the raw executable; the SDK compiler must
     // not prepare them at link time first.

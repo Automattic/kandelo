@@ -419,12 +419,17 @@ fn assemble(inputs: &Inputs, layout: &Layout) -> crate::Result<()> {
     let mut cargo = Command::new(&layout.cargo);
     cargo
         .current_dir(&build)
-        .args(["build", "--release", "--quiet", "-Z"])
+        // Cargo names the libraries it built in these messages. The layout of
+        // its build directory is not an interface.
+        .args(["build", "--release", "--quiet", "--message-format=json-render-diagnostics", "-Z"])
         .arg(format!("build-std=std,test,{panic_crate}"))
+        // Cargo's nightly default leaves crate metadata out of rlibs, in
+        // .rmeta files beside them. Installed rlibs must be complete:
+        // rustc refuses one with "only metadata stub found".
+        .arg("-Zembed-metadata=yes")
         .args(["--target", TARGET, "--target-dir"])
         .arg(build.join("target"))
         .env("RUSTC", &layout.compiler)
-        .env("RUST_LIBC_UNSTABLE_MUSL_V1_2_3", "1")
         // An rlib build links nothing; say so for the record.
         .env(crate::PREPARE, "0");
     // Installed std rlibs must work with consumer profiles that enable LTO,
@@ -445,17 +450,17 @@ fn assemble(inputs: &Inputs, layout: &Layout) -> crate::Result<()> {
             cargo.env("RUSTFLAGS", flags);
         }
     }
-    let status = cargo.status().map_err(|error| format!("starting cargo: {error}"))?;
-    if !status.success() {
-        return Err(format!("building std for {TARGET} failed ({status})"));
+    let built = cargo
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .map_err(|error| format!("starting cargo: {error}"))?;
+    if !built.status.success() {
+        return Err(format!("building std for {TARGET} failed ({})", built.status));
     }
-    let deps = build.join("target").join(TARGET).join("release/deps");
-    for entry in std::fs::read_dir(&deps).map_err(|error| error.to_string())? {
-        let path = entry.map_err(|error| error.to_string())?.path();
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        if name.ends_with(".rlib") && !name.starts_with("libkandelo_std_build-") {
-            std::fs::copy(&path, target_lib.join(&name)).map_err(|error| error.to_string())?;
-        }
+    for path in target_rlibs(&built.stdout, &build.join("target").join(TARGET))? {
+        let name = path.file_name().unwrap();
+        std::fs::copy(&path, target_lib.join(name))
+            .map_err(|error| format!("copying {}: {error}", path.display()))?;
     }
     // Do not publish a fresh stamp if the test harness was omitted.
     if !has_libtest(&target_lib) {
@@ -463,6 +468,25 @@ fn assemble(inputs: &Inputs, layout: &Layout) -> crate::Result<()> {
     }
     remove(&build)?;
     Ok(())
+}
+
+/// The target rlibs a std build's Cargo messages report: those below the
+/// target's directory, without the empty crate that requested the build.
+/// (Host libraries, such as build scripts' dependencies, are elsewhere.)
+fn target_rlibs(messages: &[u8], target: &Path) -> crate::Result<Vec<PathBuf>> {
+    let mut rlibs = Vec::new();
+    for line in messages.split(|byte| *byte == b'\n').filter(|line| line.starts_with(b"{")) {
+        let message: serde_json::Value =
+            serde_json::from_slice(line).map_err(|error| format!("reading Cargo's messages: {error}"))?;
+        if message["reason"] != "compiler-artifact" || message["target"]["name"] == "kandelo_std_build" {
+            continue;
+        }
+        let files = message["filenames"].as_array().into_iter().flatten();
+        rlibs.extend(files.filter_map(|file| file.as_str()).map(PathBuf::from).filter(|file| {
+            file.starts_with(target) && file.extension().is_some_and(|extension| extension == "rlib")
+        }));
+    }
+    Ok(rlibs)
 }
 
 /// Insert `libc = { path = ... }` into library/Cargo.toml's existing

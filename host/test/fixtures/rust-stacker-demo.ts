@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 /**
  * programs/rust/stacker-demo built with wasm32posix-cargo. Its committed
- * Cargo.lock selects registry libc 0.2.191 and psm 0.1.32; the SDK builds
+ * Cargo.lock selects registry libc 0.2.192 and psm 0.1.32; the SDK builds
  * them as its Kandelo ports from a private lockfile. Shared by the Node
  * test and the browser spec so both hosts run the same bytes.
  */
