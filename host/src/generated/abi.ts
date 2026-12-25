@@ -866,7 +866,7 @@ export const SPAWN_MAX_ENVP_COUNT = 4096 as const;
 export const SPAWN_MAX_ACTION_COUNT = 1024 as const;
 export const SPAWN_WIRE_MAX_BYTES = 8417320 as const;
 
-export const HOST_ADAPTER_VERSION = 84 as const;
+export const HOST_ADAPTER_VERSION = 85 as const;
 export const WASM_INDIRECT_CALL_TRAPS = {"nullOrSignatureMismatch":2,"signatureMismatch":1} as const;
 /** Host-observed process failures: the cause the host reports to
  * kernel_mark_process_failed, and the signal the kernel decides it
@@ -904,7 +904,6 @@ export const HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS = [
   "kernel_blocking_retry_release",
   "kernel_blocking_retry_token",
   "kernel_commit_process_exit",
-  "kernel_configure_thread_slots",
   "kernel_create_process",
   "kernel_create_process_with_stdio",
   "kernel_dequeue_signal",
@@ -941,6 +940,7 @@ export const HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS = [
   "kernel_exec_request_resolve",
   "kernel_exec_request_resolve_image",
   "kernel_exec_target_cancel",
+  "kernel_exec_target_layout",
   "kernel_exec_target_read",
   "kernel_exec_target_size",
   "kernel_fork_launch_errno",
@@ -963,6 +963,7 @@ export const HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS = [
   "kernel_has_sa_nocldstop",
   "kernel_host_adapter_manifest_len",
   "kernel_host_adapter_manifest_ptr",
+  "kernel_host_program_layout",
   "kernel_image_request",
   "kernel_initial_exec_commit",
   "kernel_install_host_stdin_pipe",
@@ -1001,7 +1002,6 @@ export const HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS = [
   "kernel_process_metadata_stage",
   "kernel_process_secure_exec",
   "kernel_program_report",
-  "kernel_psync_admit_image",
   "kernel_publish_process_exit",
   "kernel_publish_spawn_child",
   "kernel_reap_exited_child",
@@ -1111,7 +1111,6 @@ export const HOST_ADAPTER_OPTIONAL_KERNEL_EXPORTS = [
   "kernel_set_cpu_count",
   "kernel_set_machine_usage",
   "kernel_set_max_addr",
-  "kernel_set_mmap_base",
   "kernel_settle_wakeup_events",
   "kernel_signal_dequeue_has_work",
   "kernel_wait_park_followup",
@@ -1467,6 +1466,7 @@ export const PROCESS_MEMORY_PAGES_PER_THREAD_SLOT = 4 as const;
 
 export const THREAD_SLOT_RECORD_BYTES = 40 as const;
 export const THREAD_SLOT_LAUNCH_RECORD_BYTES = 96 as const;
+export const PROCESS_LAYOUT_RECORD_BYTES = 32 as const;
 
 export const CH_SIG_BASE = 65552 as const;
 export const CH_SIG_AREA_SIZE = 56 as const;

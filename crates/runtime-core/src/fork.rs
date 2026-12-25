@@ -2296,9 +2296,8 @@ pub fn deserialize_exec_state(buf: &[u8], pid: u32) -> Result<Process, Errno> {
 
     // ── Program break ──
     // Read but discard: POSIX exec resets the program break (Linux does the
-    // same), and the host calls `kernel_set_brk_base` with the new program's
-    // `__heap_base` immediately after exec to install the correct value
-    // before `_start` runs. Preserving the previous program's brk here would
+    // same), and the commit installs the new program's own memory layout
+    // (`process_layout`). Preserving the previous program's brk here would
     // leave malloc allocating from inside the new program's stack region
     // when the new program has a larger data section than the old one
     // (e.g. /bin/sh exec'ing mariadbd).
@@ -3498,9 +3497,8 @@ mod tests {
 
     #[test]
     fn test_exec_resets_program_break() {
-        // POSIX/Linux: exec resets the program break. The host re-installs
-        // it via `kernel_set_brk_base(__heap_base)` immediately after, so
-        // the new program's malloc gets a value above its data + stack
+        // POSIX/Linux: exec resets the program break. The commit installs the
+        // new program's layout (`process_layout`), so its malloc gets a value above its data + stack
         // region instead of inheriting an arbitrary value from the prior
         // program (which could land inside the new program's stack region
         // when the new program has a larger data section).
@@ -3511,8 +3509,7 @@ mod tests {
         let written = serialize_exec_state(&proc, &mut buf).unwrap();
         let child = deserialize_exec_state(&buf[..written], 1).unwrap();
 
-        // Default fallback (no `set_brk_base` call yet); host overrides
-        // this with the new program's `__heap_base` before `_start` runs.
+        // The fallback of a new address space, until a layout is installed.
         let default_brk = {
             let m = crate::memory::MemoryManager::new();
             m.get_brk()

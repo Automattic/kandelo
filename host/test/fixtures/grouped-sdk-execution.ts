@@ -4,8 +4,8 @@ import { GroupedWorkerObjects } from '../../src/grouped-worker-objects';
 import { CAPTURED_STDIO, CentralizedKernelWorker, type CentralizedKernelCallbacks } from "../../src/kernel-worker";
 import type { WorkerAdapter, WorkerHandle } from "../../src/worker-adapter";
 import type { KernelConfig, PlatformIO } from "../../src/types";
-import { computeProcessMemoryLayout, createProcessMemory } from "../../src/process-memory";
-import { extractHeapBase } from "../../src/constants";
+import type { ProcessMemoryLayout } from "../../src/process-memory";
+import type { ProcessLayout } from "../../src/process-layout";
 import { ERRNO, ABI_SYSCALLS, MEMORY_GROUP_PROTOCOL } from "../../src/generated/abi";
 import { ForkExternrefProcessOwner } from "../../src/fork-externref-process-owner";
 import { ForkHostImportOwnerRuntime, type ForkHostImportOwnerWorker } from "../../src/fork-host-import-runtime";
@@ -103,7 +103,7 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
   let kernelExit: number | undefined, processExit: number | undefined;
   let quiescent = false, processReady = false;
   let rootPid: number | undefined, rootJoined = false;
-  let processLayout: ReturnType<typeof computeProcessMemoryLayout> | undefined;
+  let processLayout: ProcessMemoryLayout | undefined;
   let kernelForDiagnostics: CentralizedKernelWorker | undefined;
   let admittedGroup: number | undefined;
   let rootHandle: PreparedGroupReplica | undefined;
@@ -831,12 +831,12 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
           onStderr: bytes => { stderr += new TextDecoder().decode(bytes); },
         });
         const { programBytes, ordinaryBytes: ordinary } = options;
-        let layout!: ReturnType<typeof computeProcessMemoryLayout>;
+        let layout!: ProcessLayout | ProcessMemoryLayout;
         const pid = status(kernel.createProcess(CAPTURED_STDIO), "create process");
         rootPid = pid;
         const argv = ["grouped-sdk-mapping", grouped ? "grouped" : "ordinary",
           ...(options.execPrecommitFailure ? [options.execPrecommitFailure] : options.execSuccess ? ['success'] : [])], env = ["PATH=/bin"];
-        status(await retryKernelEntryResult(() => kernel.attachProgram(pid, { bytes: new Uint8Array(programBytes), name: argv[0] })), "attach executable");
+        status(await retryKernelEntryResult(() => kernel.attachProgram(pid, { bytes: new Uint8Array(grouped ? programBytes : ordinary), name: argv[0] })), "attach executable");
         const registration = () => ({ ...layout, ptrWidth: 4 as const, argv, env });
         let launch: GroupReplicaLaunch | undefined;
         let ordinaryMemory: WebAssembly.Memory | undefined;
@@ -857,12 +857,14 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
           imageHandles.set(pid, handle);
 
         } else {
-          layout = computeProcessMemoryLayout({ ptrWidth: 4, maxPages: options.maximumVirtualPages ?? 2048,
-            programBytes: ordinary, heapBase: extractHeapBase(ordinary) });
-          ordinaryMemory = createProcessMemory(4, layout);
-          kernel.registerProcess(pid, ordinaryMemory, [layout.channelOffset], registration());
+          const decided = await retryKernelEntryResult(() => kernel.hostProgramLayout(pid,
+            { maximumPages: options.maximumVirtualPages ?? 2048, threads: 1024 }));
+          if (typeof decided === "number") throw new Error(`lay out ordinary program: ${decided}`);
+          layout = decided;
+          ordinaryMemory = new WebAssembly.Memory({ initial: decided.initialPages, maximum: decided.maximumPages, shared: true });
+          kernel.registerProcess(pid, ordinaryMemory, [layout.channelOffset], { ptrWidth: 4, argv, env });
         }
-        processLayout = layout;
+        if (grouped) processLayout = layout as ProcessMemoryLayout;
         const secureExec = await retryKernelEntryResult(() => kernel.processSecureExec(pid));
         let init!: Omit<CentralizedWorkerInitMessage, "memory">;
         const connectImports = () => {

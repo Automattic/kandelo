@@ -3,6 +3,7 @@ import { processMetadataText, type ProcessMetadataEntry } from "./process-metada
 import { GroupedWorkerObjects } from './grouped-worker-objects';
 import { CentralizedKernelWorker, type CentralizedKernelCallbacks } from './kernel-worker';
 import type { ProcessMemoryLayout } from './process-memory';
+import type { ProcessMemoryLimits } from './process-layout';
 import * as G from './generated/program-extensions';
 import { ERRNO } from './generated/abi';
 import { ForkExternrefProcessOwner } from './fork-externref-process-owner';
@@ -131,9 +132,9 @@ export class GroupedSessionRuntime {
    * registration is the empty one exec leaves behind, and its process state
    * (descriptors, signals, credentials) is kept. */
   launch(pid: number, group: number, bytes: SharedArrayBuffer, module: WebAssembly.Module, argv: ProcessMetadataEntry[], env: ProcessMetadataEntry[],
-    maximumPages: number, defaultThreadSlots: number, secureExec: boolean, committedExecutable = false,
+    limits: ProcessMemoryLimits, secureExec: boolean, committedExecutable = false,
     replacesExecImage = false): Promise<void> {
-    const pending = this.launchRoot(pid, group, bytes, module, argv, env, maximumPages, defaultThreadSlots, secureExec,
+    const pending = this.launchRoot(pid, group, bytes, module, argv, env, limits, secureExec,
       committedExecutable, replacesExecImage);
     this.launches.add(pending);
     void pending.then(() => this.launches.delete(pending), () => this.launches.delete(pending));
@@ -141,7 +142,7 @@ export class GroupedSessionRuntime {
   }
 
   private async launchRoot(pid: number, group: number, bytes: SharedArrayBuffer, module: WebAssembly.Module, argv: ProcessMetadataEntry[], env: ProcessMetadataEntry[],
-    maximumPages: number, defaultThreadSlots: number, secureExec: boolean, committedExecutable: boolean,
+    limits: ProcessMemoryLimits, secureExec: boolean, committedExecutable: boolean,
     replacesExecImage: boolean): Promise<void> {
     if (this.closed || this.closing || this.processes.has(pid) || !this.accepts(module)
         || (replacesExecImage && !committedExecutable)) throw Error('Invalid grouped root launch');
@@ -153,7 +154,7 @@ export class GroupedSessionRuntime {
     }
     if (this.closing || this.closed) throw Error('Grouped root admission closed');
     await this.ensureBacking(group);
-    const prepared = await this.kernel.prepareMemoryGroupRoot(group, pid, maximumPages, defaultThreadSlots);
+    const prepared = await this.kernel.prepareMemoryGroupRoot(group, pid, limits.maximumPages, limits.threads);
     if (typeof prepared === 'number') throw new GroupedLaunchRefusal('grouped root preparation', -prepared);
     const { receipt, handle, layout } = prepared;
     const generation = this.externrefs.startGeneration(pid);
@@ -185,7 +186,7 @@ export class GroupedSessionRuntime {
       registerProcess: () => this.kernel.registerMemoryGroupProcess(handle, [layout.channelOffset], {
         ...layout, ptrWidth: 4,
         // A committed program already has its arguments.
-        ...(committedExecutable ? {} : { argv, env, directProgramModule: module }),
+        ...(committedExecutable ? {} : { argv, env }),
         ...(replacesExecImage ? { preserveProcessState: true } : {}) }),
       connectImports: () => {
         const endpoint = this.imports.createWorker({ pid, generationId: generation.id,

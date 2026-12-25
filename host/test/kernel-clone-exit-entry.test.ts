@@ -169,7 +169,6 @@ function makeHarness(
       execGeneration: 0n,
       channels: [channel],
       ptrWidth: pointerWidth,
-      explicitMaxAddr: true,
     }]]),
     relistenBatchSize: 64,
     relistenCount: 0,

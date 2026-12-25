@@ -14,6 +14,7 @@ use crate::fd::OpenFileDescRef;
 use crate::lock::{AdvisoryLockManager, FileId, OfdId};
 use crate::ofd::FileType;
 use crate::process::{HostIO, Process, ProcessStrings};
+use crate::process_layout::{Limits, ProcessLayout};
 
 mod prepared_image;
 pub(crate) use prepared_image::bind_memory_group_image;
@@ -109,6 +110,8 @@ pub struct PreparedExecTarget {
     observed_content_id: Option<NonZeroU64>,
     observed_archive: Option<crate::rootfs::VerifiedArchiveMember>,
     content_drifted: bool,
+    /// Where everything goes in the program's memory, once somebody asked.
+    layout: Option<ProcessLayout>,
     backing: PreparedExecBacking,
     retirement: TargetRetirement,
 }
@@ -182,6 +185,7 @@ impl PreparedExecTarget {
             observed_content_id: None,
             observed_archive: None,
             content_drifted: false,
+            layout: None,
             backing: PreparedExecBacking::Source,
             retirement: TargetRetirement::Live,
         })
@@ -1353,11 +1357,13 @@ fn finish_commit(
     proc.grouped_artifact = grouped_artifact;
     proc.psync_admitted = psync_head.is_some();
     proc.psync_main_head = psync_head;
-    // The incoming image's channel is placed by the host with its layout and
-    // registered before that image runs; the outgoing one's address means
-    // nothing to it.
+    // The host registers the incoming image's channel before that image runs;
+    // the outgoing one's address means nothing to it.
     proc.main_channel_addr = 0;
     proc.thread_slots = Default::default();
+    if let Some(layout) = target.layout {
+        layout.install(proc);
+    }
     proc.grouped_main_entry = None;
     proc.exec_generation = next_generation;
     proc.entropy_reads.clear();
@@ -1569,6 +1575,62 @@ pub fn attach_exe_host_handle(
     let index = proc.ofd_table.publish(prepared, handle);
     install_exe(proc, locks, host, OpenFileDescRef(index));
     Ok(())
+}
+
+/// Decide the memory layout of a target that has been read completely. Its
+/// commit installs it.
+pub fn lay_out(
+    proc: &mut Process,
+    owner_pid: u32,
+    token: u32,
+    limits: Limits,
+) -> Result<ProcessLayout, Errno> {
+    let target = proc.prepared_exec_targets.get_mut(token)?;
+    owner_matches_ledger_pid(target.owner(), owner_pid)?;
+    let layout = ProcessLayout::of(target.observed_bytes()?, limits)?;
+    target.layout = Some(layout);
+    Ok(layout)
+}
+
+/// Decide and install the memory layout of the program that
+/// [`attach_exe_host_handle`] gave a new process. Its bytes are read only for
+/// this; the host keeps the program.
+pub fn lay_out_host_program(
+    proc: &mut Process,
+    host: &mut dyn HostIO,
+    limits: Limits,
+) -> Result<ProcessLayout, Errno> {
+    if proc.exec_generation != 0 || proc.main_channel_addr != 0 {
+        return Err(Errno::EBUSY);
+    }
+    let program = attached_program(proc, host)?;
+    let layout = ProcessLayout::of(&program, limits)?;
+    if wasm_artifact::program_extensions::declares_psync(&program) {
+        proc.admit_psync()?;
+    }
+    proc.pointer_width = layout.pointer_width;
+    layout.install(proc);
+    Ok(layout)
+}
+
+/// Read all of a program that the host supplied as bytes.
+fn attached_program(proc: &Process, host: &mut dyn HostIO) -> Result<crate::IoBuffer<u8>, Errno> {
+    let exe = proc.exe.ok_or(Errno::ENOENT)?;
+    let handle = proc.ofd_table.get(exe.0).ok_or(Errno::EBADF)?.host_handle;
+    let size = usize::try_from(target_fstat(host, handle)?.st_size).map_err(|_| Errno::EFBIG)?;
+    if size > platform_limits::MAX_REPORTABLE_TRANSFER_BYTES {
+        return Err(Errno::EFBIG);
+    }
+    let mut program = crate::IoBuffer::try_filled(size, 0)?;
+    let mut read = 0;
+    while read < size {
+        let end = size.min(read + 32 * 1024);
+        match target_pread(host, handle, &mut program[read..end], read as i64, None)? {
+            count if count == 0 || count > end - read => return Err(Errno::EIO),
+            count => read += count,
+        }
+    }
+    Ok(program)
 }
 
 /// Release the executable the ending image ran (`Process::exe`). Process exit
@@ -1848,19 +1910,5 @@ mod tests {
 /// exec commit. Read their attached object without changing its file offset.
 pub(crate) fn attached_group_artifact(proc: &Process, host: &mut dyn HostIO) -> Result<crate::group_layout::Artifact, Errno> {
     if let Some(artifact) = proc.grouped_artifact { return Ok(artifact); }
-    let ofd = proc.ofd_table.get(proc.exe.ok_or(Errno::ENOENT)?.0).ok_or(Errno::EBADF)?;
-    let stat = target_fstat(host, ofd.host_handle)?;
-    let size = usize::try_from(stat.st_size).map_err(|_| Errno::EFBIG)?;
-    if size > platform_limits::MAX_REPORTABLE_TRANSFER_BYTES { return Err(Errno::EFBIG); }
-    let mut bytes = Vec::new();
-    bytes.try_reserve_exact(size).map_err(|_| Errno::ENOMEM)?;
-    bytes.resize(size, 0);
-    let mut offset = 0;
-    while offset < size {
-        let end = size.min(offset.saturating_add(32768));
-        let count = target_pread(host, ofd.host_handle, &mut bytes[offset..end], offset as i64, None)?;
-        if count == 0 || count > end - offset { return Err(Errno::EIO); }
-        offset += count;
-    }
-    crate::group_layout::Artifact::read(&bytes)
+    crate::group_layout::Artifact::read(&attached_program(proc, host)?)
 }

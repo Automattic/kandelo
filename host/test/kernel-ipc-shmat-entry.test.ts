@@ -127,7 +127,6 @@ function makeHarness(
       memory: channel.memory, source: channel.source,
       channels: [channel],
       ptrWidth: pointerWidth,
-      explicitMaxAddr: true,
     }]]),
     usePolling: true,
   });

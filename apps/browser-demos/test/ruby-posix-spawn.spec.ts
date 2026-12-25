@@ -8,12 +8,7 @@ import { fileURLToPath } from "node:url";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { ensureDirRecursive, writeVfsBinary } from "../../../host/src/vfs/image-helpers";
 import { tryResolveBinary } from "../../../host/src/binary-resolver";
-import {
-  detectPtrWidth,
-  extractHeapBase,
-  WASM_PAGE_SIZE,
-} from "../../../host/src/constants";
-import { computeProcessMemoryLayout } from "../../../host/src/process-memory";
+import { initialAddressSpaceBytes } from "../../../host/test/support/program-layout";
 import {
   RUBY_PRIVILEGED_FORK_MARKER,
   RUBY_PRIVILEGED_FORK_PROGRAM,
@@ -38,20 +33,6 @@ const browserKernelModulePath = resolve(
   repoRoot,
   "host/src/browser-kernel-host.ts",
 );
-
-function initialAddressSpaceBytes(programPath: string): number {
-  const file = readFileSync(programPath);
-  const bytes = file.buffer.slice(
-    file.byteOffset,
-    file.byteOffset + file.byteLength,
-  );
-  const ptrWidth = detectPtrWidth(bytes);
-  return computeProcessMemoryLayout({
-    ptrWidth,
-    programBytes: bytes,
-    heapBase: extractHeapBase(bytes),
-  }).initialPages * WASM_PAGE_SIZE;
-}
 
 interface RubyBrowserCase {
   marker: string;
@@ -221,7 +202,7 @@ test("Ruby uid 1000 selects upstream vfork in every browser engine", async ({
     program: RUBY_VFORK_FAILED_EXEC_PROGRAM,
     uid: 1000,
     gid: 1000,
-    maxProcessMemoryBytes: initialAddressSpaceBytes(rubyBinaryPath),
+    maxProcessMemoryBytes: await initialAddressSpaceBytes(rubyBinaryPath),
   }]);
 
   expect(result.exitCode, JSON.stringify(result, null, 2)).toBe(0);
@@ -260,7 +241,7 @@ test("Ruby execs through vfork and root retains ordinary fork", async ({
       program: RUBY_PRIVILEGED_FORK_PROGRAM,
       uid: 0,
       gid: 0,
-      maxProcessMemoryBytes: initialAddressSpaceBytes(rubyBinaryPath),
+      maxProcessMemoryBytes: await initialAddressSpaceBytes(rubyBinaryPath),
     },
   ]);
 

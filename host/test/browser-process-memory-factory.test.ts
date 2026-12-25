@@ -1,5 +1,5 @@
 import { ProcessMemoryCreatorGate, isProcessMemoryCreatorAdmissionClosed } from "../src/process-memory-creator-gate";
-import { ProcessMemoryAllocator } from "../src/process-memory";
+import { ProcessMemoryAllocator, createFreshProcessMemory } from "../src/process-memory";
 import { lookupComparisonMemoryShape } from "../src/process-snapshot-comparator";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BrowserProcessMemoryFactory } from "../src/browser-process-memory-factory";
@@ -341,20 +341,20 @@ function rejectedAllocation(error: unknown): () => Promise<unknown> {
   const path = new URL("../src/browser-kernel-worker-entry.ts", import.meta.url);
   const source = ts.createSourceFile(path.pathname, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true);
   const declaration = source.statements.find((node): node is ts.FunctionDeclaration =>
-    ts.isFunctionDeclaration(node) && node.name?.text === "createFreshProcessMemory");
+    ts.isFunctionDeclaration(node) && node.name?.text === "allocateProgramMemory");
   if (!declaration) throw new Error("missing production process allocation function");
   const code = ts.transpileModule(declaration.getText(source), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
   }).outputText;
-  const invoke = new Function("processMemoryAllocator", "extractHeapBase", "computeProcessMemoryLayout",
-    "maxPages", "defaultThreadSlots", "processMemoryAllocationDiagnostics", "isProcessMemoryCreatorAdmissionClosed", "formatError",
-    code + "\nreturn createFreshProcessMemory;")(
-      { acquireWhenAvailable: () => Promise.reject(error) },
-      () => 65536, () => ({ initialPages: 1, maximumPages: 4 }), 4, 1,
+  const layout = { ptrWidth: 4 as const, initialPages: 1, maximumPages: 4, channelOffset: 0 };
+  const invoke = new Function("processMemoryAllocator", "createFreshProcessMemory",
+    "processMemoryAllocationDiagnostics", "isProcessMemoryCreatorAdmissionClosed", "formatError",
+    code + "\nreturn allocateProgramMemory;")(
+      { acquireWhenAvailable: () => Promise.reject(error) }, createFreshProcessMemory,
       () => ({ operation: "controlled allocation" }), isProcessMemoryCreatorAdmissionClosed,
       (reason: unknown) => reason instanceof Error ? reason.message : String(reason),
     );
-  return () => invoke(100, new ArrayBuffer(0), 4, 4);
+  return () => invoke(100, layout, { operation: "spawn" });
 }
 
 describe("browser process allocation diagnostics", () => {

@@ -98,6 +98,55 @@ fn a_program_is_found_and_gets_its_arguments_when_it_is_committed() {
 }
 
 #[test]
+fn a_commit_installs_the_layout_the_host_made_the_memory_for() {
+    use crate::process_layout::Limits;
+    let limits = Limits { maximum_pages: 300, threads: 1 };
+    let mut machine = Machine::new();
+    let program = wat::parse_str(format!(
+        r#"(module
+            (import "env" "memory" (memory i64 20 16384 shared))
+            (global $heap i64 (i64.const 6553600))
+            (export "__heap_base" (global $heap))
+            (func (export "__abi_version") (result i32) i32.const {ABI_VERSION}))"#
+    ))
+    .unwrap();
+    machine.host.add_executable(b"/bin/wide", 0o755, &program);
+    let token = machine.ask("/bin/wide", &["wide"]);
+    let target = machine.resolve(token).unwrap();
+    let proc = machine.table.get_mut(machine.pid).unwrap();
+    let before = (proc.memory.get_brk(), proc.pointer_width);
+    let layout = exec_target::lay_out(proc, machine.pid, target, limits).unwrap();
+    assert_eq!((layout.pointer_width, layout.initial_pages, layout.maximum_pages), (8, 103, 300));
+    // The program that runs now keeps its own until the commit.
+    assert_eq!((proc.memory.get_brk(), proc.pointer_width), before);
+    let small = Limits { maximum_pages: 102, ..limits };
+    assert_eq!(exec_target::lay_out(proc, machine.pid, target, small), Err(Errno::ENOMEM));
+    machine.commit(target).unwrap();
+    let proc = machine.table.get_mut(machine.pid).unwrap();
+    assert_eq!((proc.memory.get_brk(), proc.pointer_width), (103 * 65536, 8));
+    assert_eq!(proc.memory.layout_metadata().max_addr, 300 * 65536);
+}
+
+#[test]
+fn a_program_the_host_holds_is_laid_out_when_it_is_attached() {
+    use crate::process_layout::Limits;
+    let limits = Limits { maximum_pages: 300, threads: 1 };
+    let mut machine = Machine::new();
+    let handle = machine.host.host_open(b"/bin/program", 0, 0).unwrap();
+    let pid = machine.pid;
+    let (proc, locks) = machine.table.process_and_advisory_locks(pid).unwrap();
+    let host = &mut machine.host;
+    assert_eq!(exec_target::lay_out_host_program(proc, host, limits), Err(Errno::ENOENT));
+    exec_target::attach_exe_host_handle(proc, locks, host, handle, b"program").unwrap();
+    let layout = exec_target::lay_out_host_program(proc, host, limits).unwrap();
+    // It exports no heap base, so its heap starts at the fallback of 16 MiB.
+    assert_eq!((layout.initial_pages, layout.channel), (259, 257 * 65536));
+    assert_eq!(proc.memory.get_brk(), 259 * 65536);
+    proc.main_channel_addr = layout.channel;
+    assert_eq!(exec_target::lay_out_host_program(proc, host, limits), Err(Errno::EBUSY));
+}
+
+#[test]
 fn a_script_runs_its_interpreter_with_its_own_name() {
     for (line, expected) in [
         ("/bin/program", &["/bin/program", "/bin/script", "one", "two"][..]),

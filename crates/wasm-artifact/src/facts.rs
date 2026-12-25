@@ -1059,8 +1059,7 @@ pub fn detect_pointer_width(bytes: &[u8]) -> u8 {
 /// program imports none.
 ///
 /// A host must give a program at least this many pages or instantiation
-/// fails, so it is a floor on the address space and an input to
-/// `wasm_posix_shared::process_memory::compute_layout`. Defined memories carry
+/// fails, so it is a floor on the address space. Defined memories carry
 /// a minimum too, but a program that defines its own memory is not asking a
 /// host for one.
 ///
@@ -1231,18 +1230,13 @@ pub fn read_marker_body(body_reader: &wasmparser::FunctionBody<'_>) -> Option<Ma
 
 /// Decode a function body that must be `(local decls) i32.const N end`.
 
-/// Read the `__heap_base` global's address. Without one the caller places the
-/// control region at the fixed fallback base rather than guessing.
-pub fn read_heap_base(bytes: &[u8]) -> Option<u64> {
-    read_const_global_export(bytes, "__heap_base")
-}
-
-/// Read the value of an exported global, such as `__tls_size`.
+/// Read the `__heap_base` global's address.
 ///
-/// Returns it as `u64` so one reader serves wasm32 and wasm64. A module
-/// without the export, or one whose initializer is not a single
-/// `i32.const`/`i64.const`, yields `None`.
-pub fn read_const_global_export(bytes: &[u8], export_name: &str) -> Option<u64> {
+/// Returns the address as `u64` so one reader serves wasm32 and wasm64. A
+/// module without the export, or one whose initializer is not a single
+/// `i32.const`/`i64.const`, yields `None` — the caller then places the control
+/// region at the fixed fallback base rather than guessing.
+pub fn read_heap_base(bytes: &[u8]) -> Option<u64> {
     if !is_wasm_module(bytes) {
         return None;
     }
@@ -1261,7 +1255,7 @@ pub fn read_const_global_export(bytes: &[u8], export_name: &str) -> Option<u64> 
             }
             Ok(Payload::ExportSection(reader)) => {
                 for export in reader.into_iter().flatten() {
-                    if export.kind == ExternalKind::Global && export.name == export_name {
+                    if export.kind == ExternalKind::Global && export.name == "__heap_base" {
                         global_index = Some(export.index);
                     }
                 }
@@ -1280,14 +1274,15 @@ pub fn read_const_global_export(bytes: &[u8], export_name: &str) -> Option<u64> 
     defined.get(defined_index).copied().flatten()
 }
 
-fn const_expr_address(global: &wasmparser::Global<'_>) -> Option<u64> {
+pub(crate) fn const_expr_address(global: &wasmparser::Global<'_>) -> Option<u64> {
     let mut ops = global.init_expr.get_operators_reader();
-    let first = ops.read().ok()?;
-    match first {
-        wasmparser::Operator::I32Const { value } => Some(value as u32 as u64),
-        wasmparser::Operator::I64Const { value } => Some(value as u64),
-        _ => None,
-    }
+    let value = match ops.read().ok()? {
+        wasmparser::Operator::I32Const { value } => u64::from(value as u32),
+        wasmparser::Operator::I64Const { value } => value as u64,
+        _ => return None,
+    };
+    // More of an expression would change the value.
+    matches!(ops.read(), Ok(wasmparser::Operator::End)).then_some(value)
 }
 
 #[cfg(test)]

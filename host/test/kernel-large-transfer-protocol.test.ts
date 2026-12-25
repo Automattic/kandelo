@@ -242,7 +242,6 @@ function makeTransferHarness(
       source: channel.source,
       channels: [channel],
       ptrWidth: pointerWidth,
-      explicitMaxAddr: true,
     }]]),
     hostReaped: new Set(),
     sharedMmapBackings: new Map(),

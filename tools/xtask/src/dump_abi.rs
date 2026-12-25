@@ -4044,6 +4044,10 @@ fn render_ts_module() -> String {
     ] {
         out.push_str(&format!("export const THREAD_SLOT_{name} = {value} as const;\n"));
     }
+    out.push_str(&format!(
+        "export const PROCESS_LAYOUT_RECORD_BYTES = {} as const;\n",
+        shared::process_layout_contract::RECORD_BYTES
+    ));
     out.push('\n');
 
     out.push_str(&format!(
@@ -4941,6 +4945,9 @@ fn declared_snapshot_sections() -> Sections {
     s.add(FrozenBaselineRecord, "program_legacy_requests", program_legacy_requests());
     // Argument kinds of the host's process-metadata export.
     s.add(KernelHost, "process_metadata_contract", process_metadata_contract());
+    s.add(KernelHost, "process_layout_contract", json!({
+        "record_bytes": shared::process_layout_contract::RECORD_BYTES,
+    }));
     s.add(KernelHost, "thread_slot_contract", thread_slot_contract());
     s.add(KernelHost, "memory_group_contract", memory_group_contract());
     // The process table the kernel hands the host (ps, the inspector).

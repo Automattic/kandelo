@@ -109,14 +109,12 @@ import {
   type PreparedExecLaunchPlan,
   type PreparedExecLaunchRequest,
 } from "./exec-target";
-import { readThreadSlotLimits, type ThreadSlotLimits } from "./thread-slots";
+import type { ProcessLayout } from "./process-layout";
 import { ThreadWorkers, type ThreadWorker } from "./thread-workers";
 import {
-  detectPtrWidth,
-  extractHeapBase,
   isWasmModuleBytes,
 } from "./constants";
-import { DEFAULT_MAX_PAGES, WASM_PAGE_SIZE } from "./constants";
+import { WASM_PAGE_SIZE } from "./constants";
 import { prepareChannel } from "./process-memory-views";
 import {
   DIRENT_TYPES,
@@ -152,14 +150,12 @@ import {
 } from "./fork-host-import-runtime";
 import {
   acquireForkMemoryClone,
-  computeProcessMemoryLayout,
   createProcessMemoryRetirementPressureHook,
-  DEFAULT_PROCESS_THREAD_SLOTS,
   FORK_SAVE_BUFFER_SIZE,
-  ProcessMemoryCapacityError,
   ProcessMemoryAllocator,
-  ProcessMemoryRetirementBacklogError,
-  type ProcessMemoryLayout,
+  createFreshProcessMemory,
+  processMemoryRefusal,
+  type FreshProcessMemory,
   type ProcessMemoryLease,
 } from "./process-memory";
 import {
@@ -224,8 +220,6 @@ let overlayGenerationMetadata: OverlayGenerationMetadata | null = null;
 let persistentOverlayLock: import("node:sqlite").DatabaseSync | null = null;
 let pcmDriver: NodePcmDriver | null = null;
 let workerAdapter: SupervisedWorkerAdapter;
-let maxPages: number = DEFAULT_MAX_PAGES;
-let defaultThreadSlots: number = DEFAULT_PROCESS_THREAD_SLOTS;
 let processMemoryAllocator: ProcessMemoryAllocator;
 const reclamationMeasurementPressure = (() => {
   const configured = process.env.KANDELO_RECLAIM_PRESSURE_BYTES;
@@ -303,8 +297,7 @@ interface ProcessInfo extends ProcessGenerationOwnership {
   ptrWidth: 4 | 8;
   /** Kernel-owned sticky secure-execution state for this exact image. */
   secureExec: boolean;
-  layout: ProcessMemoryLayout;
-  threadSlots: ThreadSlotLimits;
+  layout: ProcessLayout;
   /** Exact broker authority for this PID's current Wasm image. */
   externrefGeneration: ForkExternrefGeneration;
   /** Non-_start continuation root inherited from a pthread fork until exec. */
@@ -546,45 +539,6 @@ function respondTransferredBytes(requestId: number, result: Uint8Array) {
     { type: "response", requestId, result } satisfies KernelToMainMessage,
     [result.buffer as ArrayBuffer],
   );
-}
-
-async function createFreshProcessMemory(
-  programBytes: SharedArrayBuffer,
-  ptrWidth: 4 | 8,
-): Promise<{
-  memory: WebAssembly.Memory;
-  memoryLease: ProcessMemoryLease;
-  layout: ProcessMemoryLayout;
-  threadSlots: ThreadSlotLimits;
-}> {
-  const heapBase = extractHeapBase(programBytes);
-  const layout = computeProcessMemoryLayout({
-    maxPages,
-    defaultThreadSlots,
-    ptrWidth,
-    programBytes,
-    heapBase,
-  });
-  const memoryLease = await processMemoryAllocator.acquireWhenAvailable({
-    ptrWidth,
-    initialPages: layout.initialPages,
-    maximumPages: layout.maximumPages,
-  });
-  try {
-    const memory = memoryLease.memory;
-    prepareChannel(memory, layout.channelOffset);
-    return {
-      memory,
-      memoryLease,
-      layout,
-      threadSlots: readThreadSlotLimits(programBytes, layout.threadSlotCount),
-    };
-  } catch (error) {
-    // No Worker or kernel registration can exist yet, so the lease still has
-    // one owner and may be returned transactionally.
-    memoryLease.release();
-    throw error;
-  }
 }
 
 function bufferToArrayBuffer(bytes: Uint8Array): ArrayBuffer {
@@ -835,8 +789,6 @@ async function handleInit(msg: InitMessage) {
     throw new Error("persistent image binding requires a file source");
   }
   const hasRootfsImage = msg.rootfsImage !== undefined || nodeImageReader !== null || v3Identity !== undefined;
-  maxPages = msg.config.maxPages ?? DEFAULT_MAX_PAGES;
-  defaultThreadSlots = msg.config.defaultThreadSlots ?? DEFAULT_PROCESS_THREAD_SLOTS;
   processMemoryAllocator = new ProcessMemoryAllocator({
     maxMemories: Math.max(
       1,
@@ -980,7 +932,8 @@ async function handleInit(msg: InitMessage) {
       kernelMaxPages: msg.config.kernelMaxPages,
       rootfsMetadataBytes: msg.config.rootfsMetadataBytes,
       maxVfsFileReadBytes: msg.config.maxVfsFileReadBytes,
-      defaultThreadSlots,
+      maxProcessPages: msg.config.maxPages,
+      defaultThreadSlots: msg.config.defaultThreadSlots,
       enableSyscallLog: !!process.env.KERNEL_SYSCALL_LOG,
       directSyscalls: msg.config.directSyscalls,
       publishTcpListeners: msg.publishTcpListeners,
@@ -1360,6 +1313,7 @@ async function handleSpawn(msg: SpawnMessage) {
       argv: ProcessMetadataEntry[],
       committedSecureExec?: boolean,
       memoryGroup?: number,
+      committedLayout?: ProcessLayout,
     ): Promise<number> => {
       if (memoryGroup !== undefined && groupedSession) {
         const secureExec = committedSecureExec ?? await retryKernelEntryResult(() => kernelWorker.processSecureExec(pid));
@@ -1369,18 +1323,24 @@ async function handleSpawn(msg: SpawnMessage) {
           await retryKernelEntryResult(() => kernelWorker.installHostStdinPipe(pid));
           if (msg.stdin) kernelWorker.setStdinData(pid, msg.stdin instanceof Uint8Array ? msg.stdin : new Uint8Array(msg.stdin));
         }
-        await groupedSession.launch(pid, memoryGroup, programBytes, programModule, argv, msg.env ?? [], maxPages, defaultThreadSlots, secureExec, committedSecureExec !== undefined);
+        await groupedSession.launch(pid, memoryGroup, programBytes, programModule, argv, msg.env ?? [], kernelWorker.processLimits, secureExec, committedSecureExec !== undefined);
         respond(msg.requestId, pid); return 0;
       }
-      const ptrWidth = detectPtrWidth(programBytes);
-      const {
-        memory,
-        memoryLease,
-        layout,
-        threadSlots,
-      } = await createFreshProcessMemory(programBytes, ptrWidth);
+      // What the process runs, before it runs: the kernel keeps it open as the
+      // image's executable (`/proc/<pid>/exe`). A program the host holds as
+      // bytes is a handle onto those bytes, never a kernel copy.
+      let layout: ProcessLayout | number | undefined = committedLayout;
+      if (committedSecureExec === undefined) {
+        const attached = await retryKernelEntryResult(() => kernelWorker.attachProgram(
+          pid, { bytes: new Uint8Array(programBytes), name: processMetadataText(argv[0] ?? "") || "program" },
+        ));
+        if (attached < 0) throw new Error(`spawn: the kernel refused pid ${pid}'s executable (errno ${-attached})`);
+        layout = await retryKernelEntryResult(() => kernelWorker.hostProgramLayout(pid, kernelWorker.processLimits));
+      }
+      if (typeof layout === "number") throw new PreparedExecTargetError("the program does not fit in a process", -layout);
+      const { memory, memoryLease } = await createFreshProcessMemory(processMemoryAllocator, layout);
       createdMemoryLease = memoryLease;
-      const channelOffset = layout.channelOffset;
+      const { ptrWidth, channelOffset } = layout!;
 
       // Launch continuations resume on the host event loop, where an active
       // kernel export may legitimately own the entry gate. registerProcess
@@ -1388,14 +1348,9 @@ async function handleSpawn(msg: SpawnMessage) {
       // host turn instead of turning contention into a launch failure.
       await retryKernelEntryResult(() =>
         kernelWorker.registerProcess(pid, memory, [channelOffset], {
-          directProgramModule: committedSecureExec === undefined ? programModule : undefined,
           ptrWidth,
           argv,
           env: msg.env ?? [],
-          brkBase: layout.brkBase,
-          mmapBase: layout.mmapBase,
-          maxAddr: layout.maxAddr,
-          threadSlots,
         }));
       createdMemoryRegistered = true;
 
@@ -1407,16 +1362,6 @@ async function handleSpawn(msg: SpawnMessage) {
 
       if (msg.maxAddr != null) {
         kernelWorker.setMaxAddr(pid, msg.maxAddr);
-      }
-
-      // What the process runs, before it runs: the kernel keeps it open as the
-      // image's executable (`/proc/<pid>/exe`). A program the host holds as
-      // bytes is a handle onto those bytes, never a kernel copy.
-      if (committedSecureExec === undefined) {
-        const attached = await retryKernelEntryResult(() => kernelWorker.attachProgram(
-          pid, { bytes: new Uint8Array(programBytes), name: processMetadataText(argv[0] ?? "") || "program" },
-        ));
-        if (attached < 0) throw new Error(`spawn: the kernel refused pid ${pid}'s executable (errno ${-attached})`);
       }
 
       if (msg.pty) {
@@ -1492,8 +1437,7 @@ async function handleSpawn(msg: SpawnMessage) {
         channelOffset,
         ptrWidth,
         secureExec,
-        layout,
-        threadSlots,
+        layout: layout!,
         externrefGeneration,
       };
       registerObservedProcess(pid, createdGeneration);
@@ -1511,7 +1455,7 @@ async function handleSpawn(msg: SpawnMessage) {
       const result = await kernelWorker.launchInitialPath(pid, msg.programPath, msg.argv, msg.env ?? [], async (request) => ({
         onCommitFailure: () => {},
         startAfterCommit: () => startProgram(request.targetBytes, request.targetModule, request.argv,
-          kernelWorker.takeCommittedExecSecureExec(pid), request.memoryGroup),
+          kernelWorker.takeCommittedExecSecureExec(pid), request.memoryGroup, request.layout),
       }));
       if (result < 0) throw new PreparedExecTargetError("initial program commit failed", -result);
     } else {
@@ -1731,11 +1675,8 @@ async function handleVfork(
     await retryKernelEntryResult(() =>
       kernelWorker.registerProcess(childPid, parentMemory, [childChannelOffset], {
         ptrWidth,
-        maxAddr: childLayout.maxAddr,
-        mmapBase: childLayout.mmapBase,
         borrowedAddressSpace: true,
         inheritedThreadSlot: continuation.slot,
-        threadSlots: parentInfo.threadSlots,
       }));
     // Inheritance refuses to start while another kernel entry holds the gate
     // (it throws before touching any state), and the caller cannot start the
@@ -1840,7 +1781,6 @@ async function handleVfork(
       ptrWidth,
       secureExec: childInitData.secureExec,
       layout: childLayout,
-      threadSlots: parentInfo.threadSlots,
       forkReplayContext,
       externrefGeneration: externrefGrant.generation,
       vforkWorkspace: workspaceOwnership,
@@ -2090,10 +2030,7 @@ async function handleOrdinaryFork(
     await retryKernelEntryResult(() =>
       kernelWorker.registerProcess(childPid, childMemory, [childChannelOffset], {
         ptrWidth,
-        maxAddr: childLayout.maxAddr,
-        mmapBase: childLayout.mmapBase,
         inheritedThreadSlot: continuation.slot,
-        threadSlots: parentInfo.threadSlots,
       }));
     // Inheritance refuses to start while another kernel entry holds the gate
     // (it throws before touching any state), and the caller cannot start the
@@ -2194,7 +2131,6 @@ async function handleOrdinaryFork(
       ptrWidth,
       secureExec: childInitData.secureExec,
       layout: childLayout,
-      threadSlots: parentInfo.threadSlots,
       forkReplayContext,
       externrefGeneration: externrefGrant.generation,
     };
@@ -2314,14 +2250,11 @@ async function handleExec(
   const initiatingInfo = processes.get(pid);
   if (!initiatingInfo) return -3; // ESRCH
   const vforkBorrower = vforkLifetimes.isActiveBorrower(initiatingInfo);
-  const newPtrWidth = detectPtrWidth(programBytes);
-  let prepared: Awaited<ReturnType<typeof createFreshProcessMemory>>;
+  let prepared: FreshProcessMemory;
   try {
-    prepared = await createFreshProcessMemory(programBytes, newPtrWidth);
+    prepared = await createFreshProcessMemory(processMemoryAllocator, request.layout);
   } catch (error) {
-    if (error instanceof ProcessMemoryRetirementBacklogError) return -11;
-    if (error instanceof ProcessMemoryCapacityError) return -12;
-    throw error;
+    return processMemoryRefusal(error);
   }
   let preparedTransferred = false;
   let preparedLeaseConsumed = false;
@@ -2425,9 +2358,8 @@ async function handleExec(
         memory: newMemory,
         memoryLease: newMemoryLease,
         layout: newLayout,
-        threadSlots: newThreadSlots,
       } = prepared;
-      const newChannelOffset = newLayout.channelOffset;
+      const { ptrWidth: newPtrWidth, channelOffset: newChannelOffset } = newLayout;
       // See the launch-continuation retry note on the root spawn path.
       const handoffExitSignal = await retryKernelEntryResult(() => {
         const signal = kernelWorker.finalizeExecHandoffTermination(pid);
@@ -2435,10 +2367,6 @@ async function handleExec(
         kernelWorker.registerProcess(pid, newMemory, [newChannelOffset], {
           preserveProcessState: true,
           ptrWidth: newPtrWidth,
-          brkBase: newLayout.brkBase,
-          mmapBase: newLayout.mmapBase,
-          maxAddr: newLayout.maxAddr,
-          threadSlots: newThreadSlots,
         });
         return 0;
       });
@@ -2532,7 +2460,6 @@ async function handleExec(
         ptrWidth: newPtrWidth,
         secureExec,
         layout: newLayout,
-        threadSlots: newThreadSlots,
         externrefGeneration: replacementExternrefGeneration,
       };
       registerObservedProcess(pid, replacement);
@@ -2785,7 +2712,7 @@ async function handleJoinExec(
       // The group admits this exact committed image, constructs its backing
       // if this is its first launch, and starts the root Worker.
       await session.launch(pid, memoryGroup, programBytes, programModule, launchArgv, envp,
-        maxPages, defaultThreadSlots, secureExec, true, true);
+        kernelWorker.processLimits, secureExec, true, true);
       kernelWorker.finishProcessExecHandoff(pid);
       await retireInitiatingGeneration();
       return 0;
@@ -2847,16 +2774,14 @@ async function handleLeaveExec(
   } = request;
   const session = groupedSession;
   if (!session?.has(pid)) return -3; // ESRCH
-  const ptrWidth = detectPtrWidth(programBytes);
-  let fresh: Awaited<ReturnType<typeof createFreshProcessMemory>>;
+  let fresh: FreshProcessMemory;
   try {
-    fresh = await createFreshProcessMemory(programBytes, ptrWidth);
+    fresh = await createFreshProcessMemory(processMemoryAllocator, request.layout);
   } catch (error) {
-    if (error instanceof ProcessMemoryRetirementBacklogError) return -11; // EAGAIN
-    if (error instanceof ProcessMemoryCapacityError) return -12; // ENOMEM
-    throw error;
+    return processMemoryRefusal(error);
   }
-  const { memory, memoryLease, layout, threadSlots } = fresh;
+  const { memory, memoryLease, layout } = fresh;
+  const { ptrWidth } = layout;
   if (!session.has(pid)) {
     memoryLease.release();
     return -3; // ESRCH
@@ -2900,10 +2825,6 @@ async function handleLeaveExec(
         kernelWorker.registerProcess(pid, memory, [channelOffset], {
           preserveProcessState: true,
           ptrWidth,
-          brkBase: layout.brkBase,
-          mmapBase: layout.mmapBase,
-          maxAddr: layout.maxAddr,
-          threadSlots,
         }));
 
       externrefGeneration = externrefProcessOwner.startGeneration(pid);
@@ -2959,7 +2880,6 @@ async function handleLeaveExec(
         ptrWidth,
         secureExec,
         layout,
-        threadSlots,
         externrefGeneration: processExternrefGeneration,
       };
       registerObservedProcess(pid, generation);
@@ -3051,21 +2971,17 @@ async function handlePosixSpawn(
   if (program.memoryGroup !== undefined && groupedSession) {
     // The grouped session owns this child's launch and its exit.
     programs.launched(childPid);
-    await groupedSession.launch(childPid, program.memoryGroup, programBytes, programModule, argv, envp, maxPages, defaultThreadSlots, secureExec, true);
+    await groupedSession.launch(childPid, program.memoryGroup, programBytes, programModule, argv, envp, kernelWorker.processLimits, secureExec, true);
     return 0;
   }
-  const ptrWidth = detectPtrWidth(programBytes);
-  let fresh: Awaited<ReturnType<typeof createFreshProcessMemory>>;
+  let fresh: FreshProcessMemory;
   try {
-    fresh = await createFreshProcessMemory(programBytes, ptrWidth);
+    fresh = await createFreshProcessMemory(processMemoryAllocator, program.layout);
   } catch (error) {
-    if (error instanceof ProcessMemoryRetirementBacklogError) {
-      return -11; // EAGAIN
-    }
-    if (error instanceof ProcessMemoryCapacityError) return -12; // ENOMEM
-    throw error;
+    return processMemoryRefusal(error);
   }
-  const { memory, memoryLease, layout, threadSlots } = fresh;
+  const { memory, memoryLease, layout } = fresh;
+  const { ptrWidth } = layout;
   // Allocation admission yielded. Never attach a Worker to a child that
   // became a zombie while the short retirement admission gate drained.
   if (!await retryKernelEntryResult(
@@ -3086,10 +3002,6 @@ async function handlePosixSpawn(
     await retryKernelEntryResult(() =>
       kernelWorker.registerProcess(childPid, memory, [channelOffset], {
         ptrWidth,
-        brkBase: layout.brkBase,
-        mmapBase: layout.mmapBase,
-        maxAddr: layout.maxAddr,
-        threadSlots,
       }));
 
     externrefGeneration = externrefProcessOwner.startGeneration(childPid);
@@ -3163,7 +3075,6 @@ async function handlePosixSpawn(
       ptrWidth,
       secureExec,
       layout,
-      threadSlots,
       externrefGeneration: processExternrefGeneration,
     };
     registerObservedProcess(childPid, childGeneration);

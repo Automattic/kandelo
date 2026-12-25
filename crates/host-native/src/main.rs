@@ -15,15 +15,18 @@ use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsString;
 use std::io::{self, Write};
+use std::mem::offset_of;
 use std::path::Path;
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tasks::{Event, Launch, Parked, Tasks};
-use wasm_posix_shared::{platform_limits, process_memory, thread_slot_contract};
+use wasm_posix_shared::{
+    platform_limits, process_layout_contract, process_memory, thread_slot_contract,
+};
 
 use wasm_posix_shared::{
-    ABI_VERSION, Errno, ProcessMemoryAccess, Syscall,
+    ABI_VERSION, Errno, ProcessMemoryAccess, Syscall, WasmStat,
     abi::{
         HOST_ADAPTER_MANIFEST_MAGIC, HOST_ADAPTER_MANIFEST_SIZE, HOST_ADAPTER_VERSION,
         HostAdapterManifest, WPK_FORK_EXCEPTION_IMPORT_ACTIVATION,
@@ -35,17 +38,17 @@ use wasm_posix_shared::{
     channel::*,
     clock, direct_entry,
     mmap::MAP_ANONYMOUS,
-    syscall_submit, wait_completion_wire as wait,
+    mode, syscall_submit, wait_completion_wire as wait,
 };
 use wasmtime::{
-    Caller, Config, Engine, Extern, ExternType, FuncType, Global, GlobalType, Linker, Module,
-    Mutability, OptLevel, Ref, RefType, SharedMemory, Store, Table, TableType, Tag, TagType, Val,
-    ValType,
+    Caller, Config, Engine, Extern, ExternType, FuncType, Global, GlobalType, Linker, MemoryType,
+    Module, Mutability, OptLevel, Ref, RefType, SharedMemory, Store, Table, TableType, Tag,
+    TagType, Val, ValType,
 };
 
 const PAGE_BYTES: usize = process_memory::WASM_PAGE_SIZE as usize;
-/// 64 MiB. A thread takes its stack and its slot from it.
-const HEAP_PAGES: usize = 1024;
+/// The kernel opens the program this runner starts as this file.
+const PROGRAM_HANDLE: i64 = 1000;
 const LIMIT: Duration = Duration::from_secs(10);
 const GUEST_WASM_STACK: usize = 32 << 20;
 const GUEST_THREAD_STACK: usize = GUEST_WASM_STACK + (4 << 20);
@@ -228,7 +231,10 @@ fn atomic_status(memory: &SharedMemory, channel: u64) -> &AtomicU32 {
 
 struct KernelHost {
     memory: SharedMemory,
-    guest: SharedMemory,
+    /// The process's memory, which is made once the kernel knows its program.
+    guest: Option<SharedMemory>,
+    /// The file behind `PROGRAM_HANDLE`.
+    program: Vec<u8>,
     image: Vec<u8>,
     process: u32,
     clock_start: Instant,
@@ -326,6 +332,7 @@ fn link_kernel(
             }
         },
     )?;
+    link_program_file(&mut linker)?;
     linker.func_wrap(
         "env",
         "host_clock_gettime",
@@ -394,7 +401,8 @@ fn link_kernel(
             // The smoke guest uses linear Wasm memory with the same bounds
             // for reads and writes.
             let host = caller.data();
-            if pid != host.process || memory_range(&host.guest, addr, len as usize).is_none() {
+            let guest = host.guest.as_ref().filter(|_| pid == host.process);
+            if guest.is_none_or(|guest| memory_range(guest, addr, len as usize).is_none()) {
                 return -(Errno::EFAULT as i32);
             }
             0
@@ -409,13 +417,13 @@ fn link_kernel(
             name,
             move |caller: Caller<'_, KernelHost>, pid: u32, addr: u64, ptr: u32, len: u32| -> i32 {
                 let host = caller.data();
-                if pid != host.process {
+                let Some(guest) = host.guest.as_ref().filter(|_| pid == host.process) else {
                     return -(Errno::ESRCH as i32);
-                }
+                };
                 let (from, from_addr, to, to_addr) = if read_guest {
-                    (&host.guest, addr, &host.memory, u64::from(ptr))
+                    (guest, addr, &host.memory, u64::from(ptr))
                 } else {
-                    (&host.memory, u64::from(ptr), &host.guest, addr)
+                    (&host.memory, u64::from(ptr), guest, addr)
                 };
                 match read(from, from_addr, len as usize)
                     .and_then(|bytes| write(to, to_addr, &bytes))
@@ -428,6 +436,71 @@ fn link_kernel(
     }
     linker.define_unknown_imports_as_traps(module)?;
     Ok(linker.instantiate(store, module)?)
+}
+
+/// Let the kernel read the program this runner starts, which is a file here
+/// and in no file system of the guest.
+fn link_program_file(linker: &mut Linker<KernelHost>) -> Result<()> {
+    linker.func_wrap(
+        "env",
+        "host_fstat",
+        |caller: Caller<'_, KernelHost>, handle: i64, out: u32| -> i32 {
+            if handle != PROGRAM_HANDLE {
+                return -(Errno::EBADF as i32);
+            }
+            let host = caller.data();
+            let mut stat = [0u8; size_of::<WasmStat>()];
+            let mode = mode::S_IFREG | 0o555;
+            stat[offset_of!(WasmStat, st_mode)..][..4].copy_from_slice(&mode.to_le_bytes());
+            let size = host.program.len() as u64;
+            stat[offset_of!(WasmStat, st_size)..][..8].copy_from_slice(&size.to_le_bytes());
+            match write(&host.memory, out.into(), &stat) {
+                Ok(()) => 0,
+                Err(_) => -(Errno::EFAULT as i32),
+            }
+        },
+    )?;
+    linker.func_wrap(
+        "env",
+        "host_pread",
+        |caller: Caller<'_, KernelHost>,
+         handle: i64,
+         out: u32,
+         len: u32,
+         lo: u32,
+         hi: i32|
+         -> i32 {
+            if handle != PROGRAM_HANDLE {
+                return -(Errno::EBADF as i32);
+            }
+            let host = caller.data();
+            let start = (i64::from(hi) << 32 | i64::from(lo)) as usize;
+            let bytes = host.program.get(start..).unwrap_or_default();
+            let bytes = &bytes[..bytes.len().min(len as usize)];
+            match write(&host.memory, out.into(), bytes) {
+                Ok(()) => bytes.len() as i32,
+                Err(_) => -(Errno::EFAULT as i32),
+            }
+        },
+    )?;
+    linker.func_wrap("env", "host_close", |handle: i64| -> i32 {
+        if handle == PROGRAM_HANDLE {
+            0
+        } else {
+            -(Errno::EBADF as i32)
+        }
+    })?;
+    Ok(())
+}
+
+/// Grow the guest's memory to `end` if it is smaller.
+fn cover(memory: &SharedMemory, end: u64) -> Result<()> {
+    let pages = end.div_ceil(PAGE_BYTES as u64);
+    let size = memory.size();
+    if pages > size {
+        memory.grow(pages - size)?;
+    }
+    Ok(())
 }
 
 fn check(label: &str, result: i32) -> Result<i32> {
@@ -460,28 +533,12 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
     )?;
     let guest_bytes = std::fs::read(guest_path)?;
     let guest_module = Module::new(&guest_engine, &guest_bytes)?;
-    let guest_type = wasm_memory(&guest_module)?;
-    ensure!(
-        guest_type.is_shared() && !guest_type.is_64(),
-        "native runner needs a wasm32 shared-memory guest"
-    );
-    let guest_mem = SharedMemory::new(&guest_engine, guest_type.clone())?;
-    let initial = guest_mem.data().len();
-    let control = initial.max(process_memory::FALLBACK_BRK_BASE as usize);
-    let channel = control + process_memory::MAIN_CHANNEL_PRIMARY_PAGE as usize * PAGE_BYTES;
-    let heap_base = channel + MIN_CHANNEL_SIZE.div_ceil(PAGE_BYTES) * PAGE_BYTES;
-    // One process with a few threads has enough in an already backed heap. A
-    // host supporting arbitrary guests must implement memory growth and
-    // retirement for the whole engine address space.
-    let pages = ((heap_base - initial) / PAGE_BYTES + HEAP_PAGES) as u64;
-    let room = guest_type.maximum().unwrap_or(u64::MAX) - guest_mem.size();
-    guest_mem.grow(pages.min(room))?;
-    let channel = channel as u64;
     let mut store = Store::new(
         &engine,
         KernelHost {
             memory: kernel_mem.clone(),
-            guest: guest_mem.clone(),
+            guest: None,
+            program: guest_bytes,
             image: image.to_vec(),
             process: 0,
             clock_start: Instant::now(),
@@ -530,23 +587,6 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
     let create = kernel.get_typed_func::<(), i32>(&mut store, "kernel_create_process")?;
     let pid = check("create process", create.call(&mut store, ())?)? as u32;
     store.data_mut().process = pid;
-    let set_channel =
-        kernel.get_typed_func::<(u32, u64), i32>(&mut store, "kernel_set_main_channel_addr")?;
-    check(
-        "register channel",
-        set_channel.call(&mut store, (pid, channel))?,
-    )?;
-    for (label, address) in [
-        ("kernel_set_brk_base", heap_base),
-        ("kernel_set_mmap_base", heap_base),
-        ("kernel_set_max_addr", guest_mem.data().len()),
-    ] {
-        let configure = kernel.get_typed_func::<(u32, u32), i32>(&mut store, label)?;
-        check(
-            label,
-            configure.call(&mut store, (pid, address.try_into()?))?,
-        )?;
-    }
     let scratch = kernel
         .get_typed_func::<u32, u32>(&mut store, "kernel_alloc_scratch")?
         .call(&mut store, MIN_CHANNEL_SIZE as u32)?;
@@ -565,24 +605,45 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
         read(&kernel_mem, u64::from(submit_ptr), submit_len as usize)?,
     )?;
 
-    let slots = wasm_artifact::read_thread_slot_declaration(&guest_bytes)
-        .and_then(|slots| u32::try_from(slots).ok())
-        .unwrap_or(process_memory::DEFAULT_THREAD_SLOTS as u32);
-    let constant = |name| wasm_artifact::facts::read_const_global_export(&guest_bytes, name);
-    let tls = (constant("__tls_size"), constant("__tls_align"));
-    let configure_slots = kernel
-        .get_typed_func::<(u32, u32, u64, u64), i32>(&mut store, "kernel_configure_thread_slots")?;
+    // The kernel reads the program and says what memory it needs.
+    let name = b"program";
+    write(&kernel_mem, scratch.into(), name)?;
+    let attach = kernel.get_typed_func::<(u32, i64, u32, u32), i32>(
+        &mut store,
+        "kernel_process_attach_exe_handle",
+    )?;
     check(
-        "configure thread slots",
-        configure_slots.call(
+        "attach program",
+        attach.call(
             &mut store,
-            (
-                pid,
-                slots,
-                tls.0.unwrap_or(PAGE_BYTES as u64),
-                tls.1.unwrap_or(1),
-            ),
+            (pid, PROGRAM_HANDLE, scratch, name.len() as u32),
         )?,
+    )?;
+    const LAYOUT: u32 = process_layout_contract::RECORD_BYTES;
+    let lay_out = kernel.get_typed_func::<(u32, u32, u32, u32, u32), i32>(
+        &mut store,
+        "kernel_host_program_layout",
+    )?;
+    let limits = (
+        process_memory::DEFAULT_MAX_PAGES,
+        process_memory::DEFAULT_THREAD_SLOTS,
+    );
+    check(
+        "lay out program",
+        lay_out.call(&mut store, (pid, limits.0, limits.1, scratch, LAYOUT))?,
+    )?;
+    let layout = read(&kernel_mem, scratch.into(), LAYOUT as usize)?;
+    let field = |index: usize| u64_at(&layout, index * 8);
+    ensure!(field(0) == 4, "native runner needs a wasm32 guest");
+    let guest_type = MemoryType::shared(field(1).try_into()?, field(2).try_into()?);
+    let guest_mem = SharedMemory::new(&guest_engine, guest_type)?;
+    store.data_mut().guest = Some(guest_mem.clone());
+    let channel = field(3);
+    let set_channel =
+        kernel.get_typed_func::<(u32, u64), i32>(&mut store, "kernel_set_main_channel_addr")?;
+    check(
+        "register channel",
+        set_channel.call(&mut store, (pid, channel))?,
     )?;
 
     let mut tasks = Tasks::new(Guest {
@@ -776,8 +837,13 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
                 )?;
                 continue;
             }
-            // An address the guest used before still has its old bytes.
+            // The kernel gave out addresses. Those that the guest used before
+            // still have their old bytes.
+            if number == Syscall::Brk as u32 && errno == 0 {
+                cover(&guest_mem, value as u64)?;
+            }
             if let (Some(length), 0) = (mapping, errno) {
+                cover(&guest_mem, value as u64 + length as u64)?;
                 let range = memory_range(&guest_mem, value as u64, length)
                     .context("the kernel mapped memory the guest does not have")?;
                 write_range(range, &vec![0; length]);

@@ -1,6 +1,7 @@
 // host/test/multi-worker.test.ts
 //
 // Tests CentralizedKernelWorker process management and fork flow.
+import { registerTestProcess } from "./support/test-process";
 import { describe, it, expect, vi } from "vitest";
 import {
   readFileSync,
@@ -21,13 +22,7 @@ import { KernelReentrantEntryError } from "../src/kernel-entry-gate";
 import { resolveBinary } from "../src/binary-resolver";
 import { WAIT_ASYNC_DELIVERY_BOUND_MS, WAIT_ASYNC_DELIVERY_MAX_MS } from "../src/wait-async-delivery-bound";
 import { NodePlatformIO } from "../src/platform/node";
-import {
-  computeProcessMemoryLayout,
-  createProcessMemory as createLayoutMemory,
-  FORK_SAVE_BUFFER_SIZE,
-  ProcessMemoryRetirementBacklogError,
-  type ProcessMemoryLayout,
-} from "../src/process-memory";
+import { FORK_SAVE_BUFFER_SIZE, ProcessMemoryRetirementBacklogError } from "../src/process-memory";
 import { writeForkContinuationAnchor } from "../src/fork-continuation";
 import { CH_TOTAL_SIZE, DEFAULT_MAX_PAGES, WASM_PAGE_SIZE } from "../src/constants";
 import {
@@ -91,21 +86,13 @@ function loadKernelWasm(): ArrayBuffer {
   return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
 }
 
+/** Memory for a process that runs no program: the tests make its calls. */
 function createProcessMemory(): {
   memory: WebAssembly.Memory;
   channelOffset: number;
-  layout: ProcessMemoryLayout;
 } {
-  const layout = computeProcessMemoryLayout({
-    ptrWidth: 4,
-    heapBase: 0x00120000,
-    minPages: 18,
-    maxPages: MAX_PAGES,
-  });
-  const memory = createLayoutMemory(4, layout);
-  const channelOffset = layout.channelOffset;
-  new Uint8Array(memory.buffer, channelOffset, CH_TOTAL_SIZE).fill(0);
-  return { memory, channelOffset, layout };
+  const memory = new WebAssembly.Memory({ initial: 21, maximum: MAX_PAGES, shared: true });
+  return { memory, channelOffset: 19 * WASM_PAGE_SIZE };
 }
 
 function createRegistrationTestWorker(
@@ -167,7 +154,6 @@ function createGatedLifecycleHarness(options: {
     kernel_set_current_tid: vi.fn(() => 0),
     kernel_trace_syscall: () => undefined,
     kernel_set_max_addr: vi.fn(() => 0),
-    kernel_set_process_pointer_width: vi.fn(() => 0),
     kernel_set_main_channel_addr: vi.fn(() => 0),
     kernel_take_process_timer_cleanup: emptyProcessTimerCleanup(kernelMemory),
     ...threadExports(
@@ -205,7 +191,6 @@ function registerLifecycleProcess(
 ): void {
   harness.worker.registerProcess(pid, memory, [channelOffset], {
     ptrWidth: pointerWidth,
-    maxAddr: memory.buffer.byteLength,
   });
 }
 
@@ -317,11 +302,7 @@ function attachProcess(
   pid: number,
   entry: ReturnType<typeof createProcessMemory>,
 ): void {
-  kw.registerProcess(pid, entry.memory, [entry.channelOffset], {
-    brkBase: entry.layout.brkBase,
-    mmapBase: entry.layout.mmapBase,
-    maxAddr: entry.layout.maxAddr,
-  });
+  kw.registerProcess(pid, entry.memory, [entry.channelOffset]);
 }
 
 function createAndRegisterProcess(
@@ -1533,7 +1514,7 @@ describe("CentralizedKernelWorker Process Management", () => {
     ).toBe(CHANNEL_STATUS_PENDING);
   });
 
-  it("does not lower compact process max_addr when adding dynamic pthread channels", async () => {
+  it("leaves a process's address space alone when a thread gets a channel", async () => {
     const setMaxAddr = vi.fn(() => 0);
     const highThreadChannelOffset = 0x04000000 + 2 * WASM_PAGE_SIZE;
     const tid = 322;
@@ -1559,12 +1540,9 @@ describe("CentralizedKernelWorker Process Management", () => {
           kernel_get_process_state: vi.fn(() => PROCESS_STATE_RUNNING),
           kernel_get_process_exec_generation: initialProcessExecGeneration(kernelMemory),
           ...threadExports(kernelMemory, (pid) => registeredMemory(kw, pid), () => tid),
-          kernel_set_brk_base: vi.fn(() => 0),
           kernel_set_current_tid: vi.fn(() => 0),
           kernel_trace_syscall: () => undefined,
           kernel_set_max_addr: setMaxAddr,
-          kernel_set_mmap_base: vi.fn(() => 0),
-          kernel_set_process_pointer_width: vi.fn(() => 0),
           kernel_set_main_channel_addr: vi.fn(() => 0),
           kernel_validate_task: vi.fn(() => 0),
         },
@@ -1575,12 +1553,9 @@ describe("CentralizedKernelWorker Process Management", () => {
           "kernel_get_process_exit_signal",
           "kernel_get_process_state",
           "kernel_handle_channel",
-          "kernel_set_brk_base",
           "kernel_set_current_tid",
           "kernel_trace_syscall",
           "kernel_set_max_addr",
-          "kernel_set_mmap_base",
-          "kernel_set_process_pointer_width",
           "kernel_set_main_channel_addr",
           "kernel_validate_task",
         ],
@@ -1591,14 +1566,9 @@ describe("CentralizedKernelWorker Process Management", () => {
       maximum: DEFAULT_MAX_PAGES,
       shared: true,
     });
-    const maxAddr = 0x20000000;
     const mainChannelOffset = 4 * WASM_PAGE_SIZE;
 
-    kw.registerProcess(321, memory, [mainChannelOffset], {
-      brkBase: 4 * WASM_PAGE_SIZE,
-      mmapBase: 4 * WASM_PAGE_SIZE,
-      maxAddr,
-    });
+    kw.registerProcess(321, memory, [mainChannelOffset]);
     writePendingSyscall(
       memory,
       mainChannelOffset,
@@ -1608,8 +1578,7 @@ describe("CentralizedKernelWorker Process Management", () => {
     await waitForMailboxCompletion(memory, mainChannelOffset);
 
     expect(readMailboxResult(memory, mainChannelOffset)).toEqual({ value: tid, errno: 0 });
-    expect(setMaxAddr).toHaveBeenCalledTimes(1);
-    expect(setMaxAddr).toHaveBeenCalledWith(321, maxAddr);
+    expect(setMaxAddr).not.toHaveBeenCalled();
   });
 
   it("rejects attaching host state to an unknown kernel process", () => {
@@ -1973,8 +1942,8 @@ describe("CentralizedKernelWorker Process Management", () => {
     try {
       await kw.init(loadKernelWasm());
 
-      const procMemory = createProcessMemory();
-      pid = createAndRegisterProcess(kw, procMemory);
+      pid = kw.createProcess(CAPTURED_STDIO);
+      const procMemory = registerTestProcess(kw, pid);
       const opened = await issueDirectKernelOpen(
         kw,
         pid,

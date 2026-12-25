@@ -235,12 +235,6 @@ export function suspendsContinuations(module: WebAssembly.Module): boolean {
     || wasmModuleExports(module).some((entry) => entry.name === CONTINUATION_LIBRARY_KIND);
 }
 
-/** Inspect the exact compiled module after the normal signature policy. */
-export function moduleDeclaresPsync(module: WebAssembly.Module): boolean {
-  return wasmModuleImports(module).some((entry) =>
-    entry.module === PSYNC_MODULE && entry.name === PSYNC_IMPORT && entry.kind === "function");
-}
-
 export function describeProgramExtensionFailures(
   imports: readonly Import[],
   functions: readonly FunctionImport[],

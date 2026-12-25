@@ -90,6 +90,12 @@ impl ThreadSlots {
         Ok(())
     }
 
+    /// What a fork child starts with: the limits of its program, which it goes
+    /// on running, and no slots.
+    pub fn for_child(&self) -> Self {
+        Self { limits: self.limits, ..Self::default() }
+    }
+
     /// Hand out a slot. `threads` is how many the process has beside its main
     /// one, with the one this slot is for. `EAGAIN` when that is more than the
     /// program may have, `ENOMEM` when its memory has no room for another slot.

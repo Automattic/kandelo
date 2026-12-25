@@ -39,7 +39,6 @@ function harness(pointerWidth: 4 | 8 = 4) {
       return capacity;
     },
     kernel_set_max_addr: vi.fn(() => 0),
-    kernel_set_process_pointer_width: vi.fn(() => 0),
     kernel_set_main_channel_addr: vi.fn(() => 0),
     kernel_vblank: () => 0,
   };

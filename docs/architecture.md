@@ -194,7 +194,8 @@ kernel_drain_wait_completions(out_ptr, out_len, max_records) → record_count | 
 kernel_wait_next_timeout_ns() → relative_ns | -1   (earliest park deadline or armed timerfd expiry)
 kernel_pick_tcp_listener_target(port, exclude_pid, out_ptr, out_capacity) → 1 | 0 | -errno
 kernel_take_process_timer_cleanup(pid, out_ptr, out_capacity) → posix_count | -errno
-kernel_configure_thread_slots(pid, threads, tls_length, tls_alignment) → 0 | -errno
+kernel_exec_target_layout(owner_pid, target, maximum_pages, threads, out_ptr, out_len) → 0 | -errno
+kernel_host_program_layout(pid, maximum_pages, threads, out_ptr, out_len) → 0 | -errno
 kernel_thread_create(pid, caller_tid, channel, out_ptr, out_len) → 0 | -errno
 kernel_thread_launch_failed(pid, tid, slot_in_use) → 0 | -errno
 kernel_take_vfork_slot(pid, out_ptr, out_len) → 0 | -errno
@@ -225,9 +226,6 @@ kernel_process_metadata_stage(pid, transaction_token, kind, buf, len) → 0 | -e
 kernel_process_metadata_commit(pid, transaction_token) → 0 | -errno
 kernel_process_metadata_cancel(pid, transaction_token) → 0 | -errno
 kernel_set_max_addr(pid, addr) → 0
-kernel_set_brk_base(pid, addr) → 0
-kernel_set_mmap_base(pid, addr) → 0
-kernel_set_process_pointer_width(pid, width) → 0 | -errno
 kernel_is_fd_nonblock(pid, fd) → 1 | 0 | -1
 kernel_epoll_wake_indices(pid, epfd, kind, out_ptr, out_capacity) → count | -errno
 kernel_epoll_wait_retry_state(pid, tid, token, deadline_handle) → 1 still blocked | 0 replay | -errno (optional)
@@ -1427,9 +1425,8 @@ caller's data model.
 **The caller's data model is per-process kernel state.** One kernel instance
 serves wasm32 and wasm64 processes at once, so the kernel cannot use its own
 compilation target to size a caller-native structure. `Process` carries
-`pointer_width`. The host sets it with `kernel_set_process_pointer_width`
-whenever it registers an address space it instantiated (process creation and
-the image an `exec` installs), a `fork` child inherits it through the fork
+`pointer_width`. The kernel reads it from the program, at the commit of an
+`exec` or when a host attaches a program it holds as bytes. A `fork` child inherits it through the fork
 state record, and the dispatcher reads it once per syscall. No channel
 argument slot carries it: slot 5 belongs to the caller, which is what gives
 `preadv2`/`pwritev2` their `flags` argument (`RWF_NOWAIT` is implemented;
@@ -2256,9 +2253,9 @@ separate, unfinished work.
 7. After commit, the host retires the old process and sibling-thread workers,
    detaches old SysV mappings, installs the preflighted replacement memory, and
    starts the replacement Worker. Failure to construct or initialize that
-   Worker is fatal because the committed old image cannot return. The host
-   parses the replacement's `__heap_base` and registers it so `brk(0)` starts
-   above the new data and stack layout. `alarm()`/`ITIMER_REAL` survives, while
+   Worker is fatal because the committed old image cannot return. The
+   commit installed the new program's memory layout, so `brk(0)` starts
+   above its data and stack. `alarm()`/`ITIMER_REAL` survives, while
    `timer_create()` timers are deleted. The remaining descriptor, signal, and
    mapping gaps are tracked in [posix-status.md](posix-status.md).
 
@@ -2287,7 +2284,7 @@ separate, unfinished work.
    This is guest-process memory, not kernel scratch, and it avoids reserving a
    4 MiB worst-case static buffer in every program.
 
-The `__heap_base` registration in step 7 is required: without it,
+The layout has to follow `__heap_base`: without it,
 `MemoryManager` falls back to a hardcoded 16MB `INITIAL_BRK`, which can land
 *inside* the stack region of programs whose data section pushes `__heap_base`
 above 16MB (mariadbd's `__heap_base ≈ 16.32MB`). Heap allocations there collide
@@ -2912,14 +2909,13 @@ mmap_base         First automatic mmap address; normally equals brk_base
 MAX_PAGES         End of memory (1GB default)
 ```
 
-For current binaries, `control_base` is page-aligned from the larger of the imported-memory minimum and the program's `__heap_base`. The host installs only the main control pages before `_start` can run, then calls `kernel_set_brk_base(pid, control_end)` and `kernel_set_mmap_base(pid, control_end)`. `__heap_base` is therefore treated as "first byte available to the host layout" rather than the value returned by guest `brk(0)`.
+The kernel decides this layout (`runtime_core::process_layout`). It reads what a program needs in one pass over its file: the size of the memory it imports, its `__heap_base`, how many threads it may have, and the size and alignment of its TLS. `control_base` is page-aligned from the larger of the imported-memory minimum and `__heap_base`. `__heap_base` is therefore "first byte available to the kernel's layout" rather than the value that guest `brk(0)` returns. The host asks for the layout before it makes the memory (`kernel_exec_target_layout`), and learns four things: the pointer width, the memory's initial and maximum size, and the address of the main syscall channel. The kernel installs the layout itself when the program is committed. For a program that the host holds as bytes, `kernel_host_program_layout` does both. Memory groups place the control area with the same code.
 
 The Rust ABI declaration in `crates/shared/src/lib.rs` is the source of truth for this layout and is mirrored into `abi/snapshot.json` plus generated TypeScript constants. The main control area uses three Wasm pages: fork-save/scratch, syscall channel primary, and syscall channel spill. Each pthread slot is four Wasm pages addressed from the slot start: TLS/control, per-thread fork-save/scratch, syscall channel primary, and syscall channel spill. Pthread workers share the process `WebAssembly.Memory`; the kernel hands out a distinct slot with each new thread.
 
 The kernel keeps the slots of each process (`runtime_core::thread_slots`). It takes one when `clone` makes a thread, and `clone` fails with `EAGAIN` when the process has as many live threads as it may, or `ENOMEM` when its address space has no room. The host grows the memory over the slot and clears it, then gives the slot back once it has proof that the thread's Worker can no longer write there. A joined thread that still holds its slot does not count towards the limit. A `vfork` child runs in its parent's memory and gets a slot of the parent the same way; it does not count as a thread. Slot ids are never used twice, so a late return from an image that exec replaced cannot free a slot of the new one.
 
-On ABI 56 the host reads `__tls_size` and `__tls_align` from the executable
-and passes them to the kernel when it registers the process.
+On ABI 56 the kernel reads `__tls_size` and `__tls_align` from the executable.
 TLS that fits uses the first page. Larger or over-aligned TLS receives an
 aligned range after the four pages in the same reservation. The worker
 receives the explicit TLS address and length before `__wasm_init_tls` runs.
@@ -3337,8 +3333,8 @@ retirement protocol still requires the exact Worker fence or a supported
 native join before reusing that Worker's storage. Exit and exec retire the
 old image's parks, so later handoffs cannot complete retired channels.
 
-Every spawn or exec computes a fresh layout from the target binary's memory
-import and `__heap_base`; the brk, mmap, control-channel, allocator, and kernel
+For every spawn or exec the kernel makes a new layout from the target binary's
+memory import and `__heap_base`; the brk, mmap, control-channel, allocator, and kernel
 metadata state is per-process and is reset when ownership changes. Each
 generation receives a newly constructed, exactly sized
 `WebAssembly.Memory`. Retired process memories are never zeroed and handed to a
@@ -3554,9 +3550,9 @@ host callback or concurrent writer can be rolled back.
 
 ### Heap initialization (brk)
 
-The kernel's `MemoryManager` tracks `program_break` per process. On every `spawn` and `exec`, the host parses `__heap_base` from the new program's exports (`extractHeapBase` in `host/src/constants.ts`), computes the low control slab, and calls `kernel_set_brk_base(pid, control_end)` *before* the new worker can issue its first syscall. The new program's first `brk(0)` returns the first guest-managed byte after host control memory, so musl's malloc places the heap above the data, shadow-stack, and host control regions.
+The kernel's `MemoryManager` tracks `program_break` per process. When a program is committed, the kernel sets the break to the first byte after the control area, which follows the program's `__heap_base` ([memory layout](#memory-layout)). The new program's first `brk(0)` returns that address, so musl's malloc places the heap above the data, shadow stack and control area.
 
-The kernel's hardcoded `INITIAL_BRK` (16MB) is a fallback for binaries that don't export `__heap_base`. Programs built with our SDK always export it, so the fallback is rarely used in normal operation. `fork` correctly inherits the parent's brk, mmap base, max address, reserved prefix, and mappings via the kernel's process-state serialization; `exec` resets them (POSIX-correct) and the host installs the new program's computed layout.
+The kernel's hardcoded `INITIAL_BRK` (16MB) is a fallback for binaries that don't export `__heap_base`. Programs built with our SDK always export it, so the fallback is rarely used in normal operation. `fork` correctly inherits the parent's brk, mmap base, max address, reserved prefix, and mappings via the kernel's process-state serialization; `exec` resets them (POSIX-correct) and its commit installs the new program's layout.
 
 ### Prepared address-space metadata
 

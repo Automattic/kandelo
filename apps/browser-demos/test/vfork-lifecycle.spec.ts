@@ -3,12 +3,7 @@ import { buildProgramsFixture, requireBuiltFixtures } from "./support/program-fi
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  detectPtrWidth,
-  extractHeapBase,
-  WASM_PAGE_SIZE,
-} from "../../../host/src/constants";
-import { computeProcessMemoryLayout } from "../../../host/src/process-memory";
+import { initialAddressSpaceBytes } from "../../../host/test/support/program-layout";
 import { buildVforkSideModuleFixture } from "../../../host/test/vfork-side-module-fixture";
 import {
   parseMechanismTraceLine,
@@ -42,20 +37,6 @@ const externalSignalProgramPath = buildProgramsFixture("programs/wasm32/vfork-ex
 const stateProgramPath = buildProgramsFixture("programs/wasm32/vfork-posix-state.wasm");
 const execChildPath = buildProgramsFixture("programs/wasm32/exec-child.wasm");
 const ordinaryForkProgramPath = buildProgramsFixture("test-fixtures/wasm32/fork-memory-clone.wasm");
-
-function initialAddressSpaceBytes(programPath: string): number {
-  const file = readFileSync(programPath);
-  const bytes = file.buffer.slice(
-    file.byteOffset,
-    file.byteOffset + file.byteLength,
-  );
-  const ptrWidth = detectPtrWidth(bytes);
-  return computeProcessMemoryLayout({
-    ptrWidth,
-    programBytes: bytes,
-    heapBase: extractHeapBase(bytes),
-  }).initialPages * WASM_PAGE_SIZE;
-}
 
 interface BrowserVforkResult {
   exitCode: number;
@@ -313,7 +294,7 @@ test("observes real browser mode 1 quiescence and mode 0 copy dispatch", async (
     baseURL!,
     lifecycleProgramPath,
     undefined,
-    initialAddressSpaceBytes(lifecycleProgramPath),
+    await initialAddressSpaceBytes(lifecycleProgramPath),
     ["vfork-browser-trace", "no-successful-exec"],
     undefined,
     true,
@@ -382,7 +363,7 @@ test("contains a browser Worker factory failure after the borrow boundary", asyn
     baseURL!,
     lifecycleProgramPath,
     undefined,
-    initialAddressSpaceBytes(lifecycleProgramPath),
+    await initialAddressSpaceBytes(lifecycleProgramPath),
     ["vfork-browser-start-failure", "no-successful-exec"],
     undefined,
     true,
@@ -430,7 +411,7 @@ test("vfork replays an actual side module through browser mode 1", async ({
       baseURL!,
       fixture.programPath,
       undefined,
-      initialAddressSpaceBytes(fixture.programPath),
+      await initialAddressSpaceBytes(fixture.programPath),
       ["vfork-side-main", "/lib/libvfork-side.so"],
       fixture.libraryPath,
       true,
@@ -515,7 +496,7 @@ test("vfork repeats on the browser main thread without a second full Memory", as
     baseURL!,
     lifecycleProgramPath,
     undefined,
-    initialAddressSpaceBytes(lifecycleProgramPath),
+    await initialAddressSpaceBytes(lifecycleProgramPath),
     ["vfork-browser-fixture", "no-successful-exec"],
   );
 
@@ -554,7 +535,7 @@ test("vfork parks only its calling browser pthread", async ({
     // WHY: pthread creation grows this one admitted address space before
     // vfork. Any full child allocation would then fail the sampled budget;
     // passing proves the browser host retained the existing Memory instead.
-    initialAddressSpaceBytes(threadProgramPath),
+    await initialAddressSpaceBytes(threadProgramPath),
   );
 
   expect(result.exitCode, JSON.stringify(result, null, 2)).toBe(0);
@@ -597,7 +578,7 @@ test("vfork releases its browser parent after trap and signal", async ({
     baseURL!,
     fatalProgramPath,
     undefined,
-    initialAddressSpaceBytes(fatalProgramPath),
+    await initialAddressSpaceBytes(fatalProgramPath),
   );
 
   expect(result.exitCode, JSON.stringify(result, null, 2)).toBe(0);
@@ -639,7 +620,7 @@ test("vfork contains a compute-running browser borrower", async ({
     baseURL!,
     externalSignalProgramPath,
     undefined,
-    initialAddressSpaceBytes(externalSignalProgramPath),
+    await initialAddressSpaceBytes(externalSignalProgramPath),
   );
 
   expect(result.exitCode, JSON.stringify(result, null, 2)).toBe(139);
@@ -676,7 +657,7 @@ test("vfork preserves browser-visible POSIX process state", async ({
     baseURL!,
     stateProgramPath,
     undefined,
-    initialAddressSpaceBytes(stateProgramPath),
+    await initialAddressSpaceBytes(stateProgramPath),
   );
 
   expect(result.exitCode, JSON.stringify(result, null, 2)).toBe(0);

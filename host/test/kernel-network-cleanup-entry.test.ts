@@ -174,14 +174,12 @@ describe("network cleanup entry authority", () => {
             memory: memory41,
             channels: [],
             ptrWidth: pointerWidth,
-            explicitMaxAddr: true,
           }],
           [42, {
             pid: 42,
             memory: memory42,
             channels: [],
             ptrWidth: pointerWidth,
-            explicitMaxAddr: true,
           }],
         ]),
         udpBindings: new Set(["41:7", "42:9"]),
@@ -313,7 +311,6 @@ describe("network cleanup entry authority", () => {
         memory,
         channels: [],
         ptrWidth: pointerWidth,
-        explicitMaxAddr: true,
       });
       harness.worker.pendingPipeReaders.set(7, new Set());
 

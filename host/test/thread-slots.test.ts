@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CH_TOTAL_SIZE, PAGES_PER_THREAD, WASM_PAGE_SIZE as PAGE } from "../src/constants";
-import { decodeThreadSlot, prepareThreadSlot, readThreadSlotLimits, threadSlotAt } from "../src/thread-slots";
+import { decodeThreadSlot, prepareThreadSlot, threadSlotAt } from "../src/thread-slots";
 
 // Which slot a thread gets is decided and tested in
 // crates/runtime-core/src/thread_slots.rs.
@@ -50,10 +50,5 @@ describe("thread slots", () => {
     expect(cleared(tls.offset, tls.byteLength)).toBe(true);
     expect(bytes[slot.address - 1]).toBe(0xab);
     expect(bytes[slot.address + slot.byteLength]).toBe(0xab);
-  });
-
-  it("gives a program built without TLS exports one page", () => {
-    const empty = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]).buffer;
-    expect(readThreadSlotLimits(empty, 3)).toEqual({ threads: 3, tlsByteLength: PAGE, tlsAlignment: 1 });
   });
 });
