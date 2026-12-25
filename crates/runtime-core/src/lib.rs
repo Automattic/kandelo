@@ -43,6 +43,7 @@ mod retained_dirents;
 pub mod dri;
 pub mod epoll;
 pub mod entropy_read;
+pub mod exec_request;
 pub mod exec_target;
 pub mod exec_control;
 mod group_layout;

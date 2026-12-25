@@ -2597,7 +2597,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 79,
+      "required_host_adapter_version": 80,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2833,6 +2833,9 @@
       "kernel_exchange_stream_start",
       "kernel_exchange_take_pending",
       "kernel_exec_commit",
+      "kernel_exec_request_begin",
+      "kernel_exec_request_end",
+      "kernel_exec_request_read",
       "kernel_exec_target_admit",
       "kernel_exec_target_cancel",
       "kernel_exec_target_prepare",
@@ -2948,7 +2951,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 79,
+    "version": 80,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4634,6 +4637,21 @@
       "kind": "func",
       "name": "kernel_exec_commit",
       "signature": "(i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_exec_request_begin",
+      "signature": "(i32,i32,i32,i64,i64,i64,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_exec_request_end",
+      "signature": "(i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_exec_request_read",
+      "signature": "(i32,i32,i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -9807,7 +9825,9 @@
   },
   "process_metadata_contract": {
     "kind_argv": 0,
-    "kind_environment": 1
+    "kind_environment": 1,
+    "kind_exec_name": 3,
+    "kind_exec_path": 2
   },
   "process_native_layouts": {
     "cmsghdr": {

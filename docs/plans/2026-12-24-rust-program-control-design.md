@@ -1,6 +1,7 @@
 # Program Control in Rust: Design and Plan
 
-Status: **approved by the maintainer on 2026-12-25; step 1 is implemented.**
+Status: **approved by the maintainer on 2026-12-25; step 1 is implemented, and
+step 3 is under way.**
 See [Decisions](#decisions). It continues Frontier D of the
 [Rust-first design](2026-08-25-rust-first-runtime-design.md), which left fork
 and exec for last.

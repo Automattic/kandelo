@@ -4475,3 +4475,18 @@ lists of 32-byte records, whose kinds and fields are in
 returns the rest.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 80
+
+The kernel reads and checks what `execve` and `execveat` ask for:
+
+- `kernel_exec_request_begin(pid, caller_tid, dirfd, path, argv, envp, flags)`
+  takes addresses in the caller's memory and returns a token, or the errno the
+  caller gets.
+- `kernel_exec_request_read(pid, token, kind, index, out, out_len)` copies one
+  entry of the checked request. The kinds are those of
+  `kernel_process_metadata_read` and two more: the pathname as given, and the
+  program's full name. Those two come in pieces of up to 64 KiB.
+- `kernel_exec_request_end(pid, token)` releases it.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

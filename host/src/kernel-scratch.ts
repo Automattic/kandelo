@@ -164,6 +164,7 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = intrinsicObjectFreeze([
   "kernel_exchange_stream_push",
   "kernel_exchange_stream_read",
   "kernel_exchange_stream_start",
+  "kernel_exec_request_read",
   "kernel_exec_target_admit",
   "kernel_exec_target_content_identity",
   "kernel_exec_target_prepare",
@@ -464,6 +465,7 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_setsockopt":
     case "kernel_socketpair":
       return REQUIRED_POINTER_3;
+    case "kernel_exec_request_read":
     case "kernel_exec_target_read":
       return REQUIRED_POINTER_4;
     case "kernel_rootfs_read_file":
@@ -552,6 +554,7 @@ function isKernelScratchExportName(
     case "kernel_exchange_stream_push":
     case "kernel_exchange_stream_read":
     case "kernel_exchange_stream_start":
+    case "kernel_exec_request_read":
     case "kernel_exec_target_admit":
     case "kernel_exec_target_prepare":
     case "kernel_exec_target_read":

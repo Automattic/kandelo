@@ -174,6 +174,9 @@ kernel_remove_process(pid) → 0
 kernel_handle_channel(channel_offset, channel_capacity, pid, retry_token) → result
 kernel_blocking_retry_token(pid, tid, syscall_nr) → opaque_token | -errno
 kernel_blocking_retry_release(pid, tid, opaque_token) → 0 | -errno
+kernel_exec_request_begin(pid, caller_tid, dirfd, path_addr, argv_addr, envp_addr, flags) → request_token | -errno
+kernel_exec_request_read(pid, request_token, kind, index, buf, capacity) → entry_bytes | -errno
+kernel_exec_request_end(pid, request_token) → 0 | -errno
 kernel_exec_target_prepare(pid, caller_tid, dirfd, path_ptr, path_len, flags) → opaque_target | -errno
 kernel_spawn_exec_target_prepare(parent_pid, child_pid, path_ptr, path_len) → opaque_target | -errno
 kernel_exec_target_size(owner_pid, opaque_target) → byte_length | -errno
@@ -717,8 +720,7 @@ synchronous kernel entry. No promise, callback, or second reservation can
 overlap that snapshot. A positive short capacity writes nothing and returns
 `ERANGE`; zero capacity never dereferences its pointer. The directory-only
 export additionally returns `ENOTDIR` for a non-directory descriptor, so
-relative `execveat` and shared-mapping lookup cannot join a path against an
-ordinary file.
+shared-mapping lookup cannot join a path against an ordinary file.
 
 These returned canonical paths are not capped by `PATH_MAX`. That limit
 constrains one caller-supplied pathname, not the absolute spelling produced by
@@ -2164,12 +2166,15 @@ host-supplied programs still do not copy their whole contents into kernel
 memory. The compiler service and automatic source/image binding remain
 separate, unfinished work.
 
-1. A process calls `execve()` or `execveat()`. The centralized kernel worker
-   reads the pathname arguments and derives a `diagnosticPath`. For
-   `AT_EMPTY_PATH` and relative `execveat()`, path getters may help produce that
-   display string. The host may pass it to `preparePath()` as a lazy VFS
-   materialization hint. Both uses are diagnostic-only: neither the string, a
-   path getter, nor a host program map authorizes the executable.
+1. A process calls `execve()` or `execveat()`. The kernel reads the pathname,
+   `argv` and `envp` from the caller's memory once
+   (`kernel_exec_request_begin`) and checks them: `EFAULT`, `ENAMETOOLONG`, and
+   `E2BIG` for the 4 MiB total, the vector caps and the 64 KiB limit on each
+   string. The host copies the checked request out
+   and never reads the caller's memory for it. The request also has the
+   program's full name, made from the working directory or `dirfd`. That name
+   is for a script's interpreter and for messages; it does not authorize the
+   executable, and neither does a host program map.
 2. While the old image is live, the same kernel-worker entry calls
    `kernel_exec_target_prepare(pid, caller_tid, dirfd, path, flags)`. Rust
    validates the exact caller and `execveat()` lookup rules, resolves the

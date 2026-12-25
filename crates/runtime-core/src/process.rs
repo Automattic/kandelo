@@ -1096,6 +1096,8 @@ pub struct Process {
     pub(crate) psync_main_head: Option<crate::psync::HeldHead>,
     pub(crate) grouped_artifact: Option<crate::group_layout::Artifact>,
     pub entropy_reads: crate::entropy_read::EntropyReadLedger,
+    /// What this process's threads asked to exec, while it is carried out.
+    pub exec_requests: crate::exec_request::ExecRequests,
     /// Kernel-owned exact executable-object leases awaiting commit/cancel.
     pub prepared_exec_targets: PreparedExecLedger,
     /// The open file description of the executable this image is running,
@@ -1581,6 +1583,7 @@ impl Process {
             psync_main_head: None,
             grouped_artifact: None,
             entropy_reads: crate::entropy_read::EntropyReadLedger::default(),
+            exec_requests: crate::exec_request::ExecRequests::default(),
             prepared_exec_targets: PreparedExecLedger::new(),
             exe: None,
             spawn_publication_pending: false,

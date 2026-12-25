@@ -3277,6 +3277,14 @@ fn render_ts_module() -> String {
         shared::process_metadata_contract::KIND_ENVIRONMENT
     ));
     out.push_str(&format!(
+        "export const PROCESS_METADATA_KIND_EXEC_PATH = {} as const;\n",
+        shared::process_metadata_contract::KIND_EXEC_PATH
+    ));
+    out.push_str(&format!(
+        "export const PROCESS_METADATA_KIND_EXEC_NAME = {} as const;\n",
+        shared::process_metadata_contract::KIND_EXEC_NAME
+    ));
+    out.push_str(&format!(
         "export const POSIX_NGROUPS_MAX = {} as const;\n",
         shared::platform_limits::NGROUPS_MAX
     ));
@@ -5543,6 +5551,8 @@ fn process_metadata_contract() -> Value {
     json!({
         "kind_argv": contract::KIND_ARGV,
         "kind_environment": contract::KIND_ENVIRONMENT,
+        "kind_exec_path": contract::KIND_EXEC_PATH,
+        "kind_exec_name": contract::KIND_EXEC_NAME,
     })
 }
 
@@ -11222,6 +11232,8 @@ mod tests {
             json!({
                 "kind_argv": 0,
                 "kind_environment": 1,
+                "kind_exec_path": 2,
+                "kind_exec_name": 3,
             }),
         );
     }

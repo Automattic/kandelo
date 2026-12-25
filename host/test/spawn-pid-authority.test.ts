@@ -25,6 +25,7 @@ import {
   ERRNO,
   HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS,
   HOST_INTERCEPTED_SYSCALLS,
+  PROCESS_METADATA_KIND_EXEC_PATH,
   PROCESS_STATE_EXITED,
   PROCESS_STATE_RUNNING,
   WPK_FORK_LINKED_FRAME_POINTER_WIDTHS,
@@ -153,27 +154,19 @@ describe("kernel task-ID authority", () => {
     expect(onExec).not.toHaveBeenCalled();
   });
 
-  it("distinguishes relative dirfd exec from AT_EMPTY_PATH on a regular fd", async () => {
+  it("passes the directory and flags of execveat to the kernel", async () => {
     const pid = 77;
     const fd = 17;
     const pathPtr = 16;
-    const relativePath = new TextEncoder().encode("program\0");
     const onRelativeExec = vi.fn(async () => -2);
-    const getDirectoryPath = vi.fn(() => -20);
+    const refuse = vi.fn(() => -20);
     const relative = createTaskAuthorityHarness({
       pid,
       callbacks: { onExec: onRelativeExec },
       kernelExports: {
-        kernel_get_dirfd_path: getDirectoryPath,
-        kernel_get_fd_path: vi.fn(() => {
-          throw new Error("relative execveat used a non-directory path getter");
-        }),
+        kernel_exec_request_begin: refuse,
       },
     });
-    new Uint8Array(relative.processMemory.buffer).set(
-      relativePath,
-      pathPtr,
-    );
     const relativeArgs = [fd, pathPtr, 0, 0, 0];
     writeChannelSyscall(
       relative.channel,
@@ -185,7 +178,7 @@ describe("kernel task-ID authority", () => {
       relative.channel,
     );
 
-    expect(getDirectoryPath).toHaveBeenCalledOnce();
+    expect(refuse).toHaveBeenCalledExactlyOnceWith(pid, pid, fd, BigInt(pathPtr), 0n, 0n, 0);
     expect(onRelativeExec).not.toHaveBeenCalled();
     expect(relative.completeChannel).toHaveBeenCalledWith(
       relative.channel,
@@ -198,20 +191,16 @@ describe("kernel task-ID authority", () => {
 
     const executable = new TextEncoder().encode("/bin/program");
     let kernelBytes!: Uint8Array;
-    const getRegularPath = vi.fn(
-      (
-        _pid: number,
-        actualFd: number,
-        pointer: number,
-        capacity: number,
-      ) => {
-        expect(actualFd).toBe(fd);
-        if (capacity === 0) return executable.byteLength;
-        if (capacity < executable.byteLength) return -34;
+    const readRequest = vi.fn(
+      (_pid: number, token: number, kind: number, index: number, pointer: number) => {
+        expect(token).toBe(5);
+        if (kind < PROCESS_METADATA_KIND_EXEC_PATH || index > 0) return -22;
+        if (kind === PROCESS_METADATA_KIND_EXEC_PATH) return 0;
         kernelBytes.set(executable, pointer);
         return executable.byteLength;
       },
     );
+    const beginRequest = vi.fn(() => 5), endRequest = vi.fn(() => 0);
     const onEmptyPathExec = vi.fn(async (request: PreparedExecLaunchRequest) => {
       expect(request.pid).toBe(pid);
       expect(Reflect.has(request, "ownerPid")).toBe(false);
@@ -229,10 +218,9 @@ describe("kernel task-ID authority", () => {
       pid,
       callbacks: { onExec: onEmptyPathExec },
       kernelExports: {
-        kernel_get_dirfd_path: vi.fn(() => {
-          throw new Error("AT_EMPTY_PATH used a directory-only path getter");
-        }),
-        kernel_get_fd_path: getRegularPath,
+        kernel_exec_request_begin: beginRequest,
+        kernel_exec_request_read: readRequest,
+        kernel_exec_request_end: endRequest,
         kernel_exec_target_prepare: prepareTarget,
         kernel_exec_target_size: vi.fn(() => BigInt(preparedExecFixture.byteLength)),
         kernel_exec_target_read: vi.fn((
@@ -274,7 +262,6 @@ describe("kernel task-ID authority", () => {
       },
     });
     kernelBytes = new Uint8Array(emptyPath.kernelMemory.buffer);
-    new Uint8Array(emptyPath.processMemory.buffer)[pathPtr] = 0;
     const emptyPathArgs = [fd, pathPtr, 0, 0, 0x1000];
     writeChannelSyscall(
       emptyPath.channel,
@@ -288,7 +275,8 @@ describe("kernel task-ID authority", () => {
     await drainTaskAuthorityGate();
     await vi.waitFor(() => expect(onEmptyPathExec).toHaveBeenCalledOnce());
 
-    expect(getRegularPath).toHaveBeenCalledOnce();
+    expect(beginRequest).toHaveBeenCalledExactlyOnceWith(pid, pid, fd, BigInt(pathPtr), 0n, 0n, 0x1000);
+    expect(endRequest).toHaveBeenCalledExactlyOnceWith(pid, 5);
     expect(prepareTarget).toHaveBeenCalledWith(
       pid,
       pid,

@@ -2,7 +2,8 @@ import { compileSdkFixture } from "./support/compile-sdk-fixture";
 import { computeProcessMemoryLayout } from "../src/process-memory";
 import { memoryGroupSourceDigest, sharedMemoryProgramPath } from "../src/shared-memory-program";
 import { groupMemoryLayout } from './support/group-memory-layout';
-import { captureProcessRead, processDataView } from "../src/process-memory-views";
+import { processDataView } from "../src/process-memory-views";
+import type { ProcessMetadataEntry } from "../src/process-metadata-entry";
 import { readFileSync } from "node:fs";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import {
@@ -39,6 +40,7 @@ import {
   CH_SYSCALL,
   HOST_INTERCEPTED_SYSCALLS,
   ABI_VERSION,
+  PROCESS_METADATA_KIND_EXEC_PATH,
   PROCESS_STARTUP_MAX_ARGV_COUNT,
   PROCESS_STARTUP_MAX_ENVP_COUNT,
   IMAGE_REQUEST_EXEC_RETIRED,
@@ -55,6 +57,7 @@ afterAll(() => preparedExecProduct.cleanup());
 
 function preparedExecExports(memory: WebAssembly.Memory) {
   return {
+    ...execRequestExports(memory, "/bin/missing"),
     kernel_exec_target_prepare: vi.fn(() => 31),
     kernel_exec_target_size: vi.fn(() => BigInt(preparedExecFixture.byteLength)),
     kernel_exec_target_read: vi.fn((
@@ -79,6 +82,22 @@ function preparedExecExports(memory: WebAssembly.Memory) {
     }),
     kernel_exec_target_cancel: vi.fn(() => 0),
     kernel_exec_target_admit: admitProgram(memory),
+  };
+}
+
+/** A kernel double whose caller asked to exec `path` with no arguments. */
+function execRequestExports(memory: WebAssembly.Memory, path: string) {
+  const bytes = new TextEncoder().encode(path);
+  return {
+    kernel_exec_request_begin: vi.fn(() => 5),
+    kernel_exec_request_read: vi.fn((
+      _pid: number, _token: number, kind: number, index: number, out: number,
+    ) => {
+      if (kind < PROCESS_METADATA_KIND_EXEC_PATH || index > 0) return -22;
+      new Uint8Array(memory.buffer).set(bytes, out);
+      return bytes.byteLength;
+    }),
+    kernel_exec_request_end: vi.fn(() => 0),
   };
 }
 
@@ -107,56 +126,7 @@ function shareProgramImage(bytes: ArrayBuffer): SharedArrayBuffer {
   return image;
 }
 
-describe("exec metadata through explicit image sources", () => {
-  it.each([4, 8] as const)("reads scattered strings and unaligned wasm%s pointer arrays", pointerWidth => {
-    const { fixture, source } = groupedExecInput(), worker = createWorker({});
-    const array = 65536 - 2, string = 2 * 65536 - 3, text = "héllo🙂";
-    try {
-      source.writeBytes(string, new TextEncoder().encode(text + "\0"));
-      const view = processDataView(source);
-      if (pointerWidth === 8) {
-        view.setBigUint64(array, BigInt(string), true); view.setBigUint64(array + 8, 0n, true);
-      } else {
-        view.setUint32(array, string, true); view.setUint32(array + 4, 0, true);
-      }
-      expect(worker.readMetadataVectorFromProcess(captureProcessRead(source), array, pointerWidth)).toEqual({ values: [new TextEncoder().encode(text)] });
-    } finally { fixture.close(); }
-  });
-
-  it("stops at a NUL before a hole and reports EFAULT when the string reaches it", () => {
-    const { fixture, source, ptes } = groupedExecInput(), worker = createWorker({});
-    const path = 65536 - 2;
-    try {
-      source.writeBytes(path, Uint8Array.of(47, 120, 0));
-      const saved = ptes[1]; ptes[1] &= ~1;
-      expect(worker.readExecPathFromProcess(captureProcessRead(source), path)).toEqual({ errno: 14 });
-      source.writeBytes(path, Uint8Array.of(47, 0));
-      expect(worker.readExecPathFromProcess(captureProcessRead(source), path)).toEqual({ value: "/" });
-      ptes[1] = saved;
-    } finally { fixture.close(); }
-  });
-
-  it("does not require unrelated image pages while decoding argv", () => {
-    const { fixture, source, ptes } = groupedExecInput(), worker = createWorker({});
-    const array = 2 * 65536 - 2, string = 3 * 65536 - 2;
-    try {
-      source.writeBytes(string, new TextEncoder().encode("arg\0"));
-      processDataView(source).setUint32(array, string, true);
-      processDataView(source).setUint32(array + 4, 0, true);
-      ptes[0] &= ~1;
-      expect(worker.readMetadataVectorFromProcess(captureProcessRead(source), array, 4)).toEqual({ values: [new TextEncoder().encode("arg")] });
-    } finally { fixture.close(); }
-  });
-
-  it("refuses metadata outside the captured native extent after growth", () => {
-    const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
-    const captured = captureProcessRead(memory), worker = createWorker({});
-    memory.grow(1);
-    new Uint8Array(memory.buffer).set(new TextEncoder().encode("/x\0"), 65536 + 16);
-    expect(worker.readExecPathFromProcess(captured, 65536 + 16)).toEqual({ errno: 14 });
-    expect(worker.readExecPathFromProcess(captureProcessRead(memory), 65536 + 16)).toEqual({ value: "/x" });
-  });
-
+describe("exec from an explicit image source", () => {
   it.each([HOST_INTERCEPTED_SYSCALLS.SYS_EXECVE, HOST_INTERCEPTED_SYSCALLS.SYS_EXECVEAT])("refuses an unowned virtual exec transport before launching syscall %i", syscall => {
     const { fixture, source, ptes, memory } = groupedExecInput();
     const channel = { ...createChannel(7, memory, 6 * 65536), source }, onExec = vi.fn();
@@ -182,7 +152,7 @@ describe("exact virtual exec caller identity", () => {
   // Synthetic virtual sources cannot dispatch: real SDK tests cover kernel
   // admission and completion publication through the actual ProcessTable.
   function prepareVirtualTarget(worker: any, registration: any, channel: any,
-    path: string, argv: string[]) {
+    path: string, argv: ProcessMetadataEntry[]) {
     const request = Object.freeze({ syscallNr: HOST_INTERCEPTED_SYSCALLS.SYS_EXECVE });
     worker.activeChannelRequests.set(channel, request);
     const caller = { registration, channel, source: channel.source, request, tid: channel.pid };
@@ -243,7 +213,7 @@ describe("exact virtual exec caller identity", () => {
     } finally { fixture.close(); }
   });
 
-  it("decodes scattered input and retains the prepared-target refusal", async () => {
+  it("leaves the caller waiting when the launch is refused", async () => {
     const { fixture, source, memory } = groupedExecInput();
     const channel = { ...createChannel(7, memory, 6 * 65536), source };
     const kernelMemory = new WebAssembly.Memory({ initial: 4, maximum: 8 });
@@ -253,20 +223,10 @@ describe("exact virtual exec caller identity", () => {
       callbacks: { onExec }, kernelMemory, kernelAbiVersion: ABI_VERSION,
       kernelInstance: { exports: { ...preparedExecExports(kernelMemory), kernel_get_process_exit_signal: () => -1 } } });
     try {
-      const path = 65536 - 3, array = 2 * 65536 - 2, argument = 3 * 65536 - 2;
-      source.writeBytes(path, new TextEncoder().encode("/bin/next\0"));
-      source.writeBytes(argument, Uint8Array.of(0xdf, 0, 0x62));
       const view = processDataView(source, channel.channelOffset);
-      processDataView(source).setUint32(array, argument, true); processDataView(source).setUint32(array + 4, 0, true);
       view.setUint32(CH_STATUS, CHANNEL_STATUS_PENDING, true); view.setUint32(CH_SYSCALL, HOST_INTERCEPTED_SYSCALLS.SYS_EXECVE, true);
-      view.setBigInt64(CH_ARGS, BigInt(path), true); view.setBigInt64(CH_ARGS + CH_ARG_SIZE, BigInt(array), true);
-      const captured = captureProcessRead(source);
-      const decodedPath = worker.readExecPathFromProcess(captured, path);
-      const decodedArgv = worker.readMetadataVectorFromProcess(captured, array, 4);
-      expect(decodedPath).toEqual({ value: "/bin/next" });
-      expect(decodedArgv).toEqual({ values: [Uint8Array.of(0xdf)] });
       expect(await prepareVirtualTarget(worker, registration, channel,
-        decodedPath.value, decodedArgv.values)).toBe(-2);
+        "/bin/next", [Uint8Array.of(0xdf)])).toBe(-2);
       expect(onExec).toHaveBeenCalledOnce(); expect(onExec.mock.calls[0][0].argv).toEqual([Uint8Array.of(0xdf)]);
       // A prepared-target refusal is not permission to publish an unowned
       // synthetic channel. The real SDK path checks errno publication.
@@ -1985,164 +1945,31 @@ describe("exec host-state transition", () => {
     expect(worker.validateExecMetadata(nearBoundary, [], 8)).toBe(-7);
   });
 
-  it("reads long exec metadata without truncation and rejects oversized entries", () => {
+  it("gives the caller the errno of a request the kernel refuses", () => {
     const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
-    const bytes = new Uint8Array(memory.buffer);
-    const view = new DataView(memory.buffer);
-    const arrayPtr = 0x100;
-    const stringPtr = 0x1000;
-    view.setUint32(arrayPtr, stringPtr, true);
-    view.setUint32(arrayPtr + 4, 0, true);
-    bytes.fill("a".charCodeAt(0), stringPtr, stringPtr + 5000);
-    bytes[stringPtr + 5000] = 0;
-    const worker = createWorker({});
-
-    const parsed = worker.readMetadataVectorFromProcess(captureProcessRead(memory), arrayPtr, 4);
-    expect(parsed).toEqual({ values: [new Uint8Array(5000).fill(97)] });
-
-    bytes.fill("b".charCodeAt(0), stringPtr, stringPtr + 65_537);
-    bytes[stringPtr + 65_537] = 0;
-    expect(worker.readMetadataVectorFromProcess(captureProcessRead(memory), arrayPtr, 4)).toEqual({ errno: 7 });
-  });
-
-  it("accepts a pointer array whose terminator follows 1024 entries", () => {
-    const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
-    const bytes = new Uint8Array(memory.buffer);
-    const view = new DataView(memory.buffer);
-    const arrayPtr = 0x100;
-    const stringPtr = 0x2000;
-    bytes[stringPtr] = "x".charCodeAt(0);
-    bytes[stringPtr + 1] = 0;
-    for (let i = 0; i < 1024; i++) {
-      view.setUint32(arrayPtr + i * 4, stringPtr, true);
-    }
-    view.setUint32(arrayPtr + 1024 * 4, 0, true);
-    const worker = createWorker({});
-
-    const parsed = worker.readMetadataVectorFromProcess(captureProcessRead(memory), arrayPtr, 4);
-    expect("values" in parsed && parsed.values).toHaveLength(1024);
-  });
-
-  it.each([4, 8] as const)(
-    "accepts exactly the wasm%s startup argv count and rejects one more",
-    (pointerWidth) => {
-      const memory = new WebAssembly.Memory({
-        initial: 2,
-        maximum: 2,
-        shared: true,
-      });
-      const bytes = new Uint8Array(memory.buffer);
-      const view = new DataView(memory.buffer);
-      const arrayPtr = 0x1000;
-      const stringPtr = 0xa000;
-      bytes[stringPtr] = 0;
-      const setPointer = (index: number, value: number) => {
-        const offset = arrayPtr + index * pointerWidth;
-        if (pointerWidth === 8) {
-          view.setBigUint64(offset, BigInt(value), true);
-        } else {
-          view.setUint32(offset, value, true);
-        }
-      };
-      for (let index = 0; index < PROCESS_STARTUP_MAX_ARGV_COUNT; index++) {
-        setPointer(index, stringPtr);
-      }
-      setPointer(PROCESS_STARTUP_MAX_ARGV_COUNT, 0);
-      const worker = createWorker({});
-
-      const exact = worker.readMetadataVectorFromProcess(
-        captureProcessRead(memory),
-        arrayPtr,
-        pointerWidth,
-        PROCESS_STARTUP_MAX_ARGV_COUNT,
-      );
-      expect("values" in exact && exact.values)
-        .toHaveLength(PROCESS_STARTUP_MAX_ARGV_COUNT);
-
-      setPointer(PROCESS_STARTUP_MAX_ARGV_COUNT, stringPtr);
-      expect(
-        worker.readMetadataVectorFromProcess(
-          captureProcessRead(memory),
-          arrayPtr,
-          pointerWidth,
-          PROCESS_STARTUP_MAX_ARGV_COUNT,
-        ),
-      ).toEqual({ errno: 7 });
-    },
-  );
-
-  it.each([4, 8] as const)(
-    "rejects wasm%s exec argv count overflow before launching a replacement",
-    (pointerWidth) => {
-      const memory = new WebAssembly.Memory({
-        initial: 2,
-        maximum: 2,
-        shared: true,
-      });
-      const channel = createChannel(7, memory, 0);
-      const bytes = new Uint8Array(memory.buffer);
-      const view = new DataView(memory.buffer);
-      const pathPtr = 0x800;
-      const arrayPtr = 0x1000;
-      const stringPtr = 0xa000;
-      bytes.set(new TextEncoder().encode("/bin/next\0"), pathPtr);
-      bytes[stringPtr] = 0;
-      for (
-        let index = 0;
-        index <= PROCESS_STARTUP_MAX_ARGV_COUNT;
-        index++
-      ) {
-        const offset = arrayPtr + index * pointerWidth;
-        if (pointerWidth === 8) {
-          view.setBigUint64(offset, BigInt(stringPtr), true);
-        } else {
-          view.setUint32(offset, stringPtr, true);
-        }
-      }
-      const onExec = vi.fn(async () => 0);
-      const worker = createWorker({
-        processes: new Map([[
-          7,
-          { channels: [channel], memory, source: memory, ptrWidth: pointerWidth },
-        ]]),
-        callbacks: { onExec },
-      });
-
-      writeChannelSyscall(
-        channel,
-        HOST_INTERCEPTED_SYSCALLS.SYS_EXECVE,
-        [pathPtr, arrayPtr, 0],
-      );
-      worker.handleSyscall(channel);
-
-      expect(onExec).not.toHaveBeenCalled();
-      expect(readChannelCompletion(channel)).toEqual({
-        status: CHANNEL_STATUS_COMPLETE,
-        returnValue: -1,
-        errno: 7,
-      });
-    },
-  );
-
-  it("rejects overlong or inaccessible exec paths instead of truncating them", () => {
-    const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
-    const bytes = new Uint8Array(memory.buffer);
-    const pathPtr = 0x1000;
-    const worker = createWorker({});
-
-    bytes.fill("a".charCodeAt(0), pathPtr, pathPtr + 4095);
-    bytes[pathPtr + 4095] = 0;
-    expect(worker.readExecPathFromProcess(captureProcessRead(memory), pathPtr)).toEqual({
-      value: "a".repeat(4095),
+    const channel = createChannel(7, memory, 0);
+    const onExec = vi.fn(async () => 0);
+    const begin = vi.fn(() => -7), prepare = vi.fn();
+    const worker = createWorker({
+      processes: new Map([[7, { channels: [channel], memory, source: memory }]]),
+      callbacks: { onExec },
+      kernelInstance: { exports: {
+        kernel_exec_request_begin: begin,
+        kernel_exec_target_prepare: prepare,
+      } },
     });
 
-    bytes.fill("b".charCodeAt(0), pathPtr, pathPtr + 4096);
-    bytes[pathPtr + 4096] = 0;
-    expect(worker.readExecPathFromProcess(captureProcessRead(memory), pathPtr)).toEqual({ errno: 36 });
+    writeChannelSyscall(channel, HOST_INTERCEPTED_SYSCALLS.SYS_EXECVE, [0x800, 0x1000, 0x2000]);
+    worker.handleSyscall(channel);
 
-    bytes[bytes.byteLength - 1] = "c".charCodeAt(0);
-    expect(worker.readExecPathFromProcess(captureProcessRead(memory), bytes.byteLength - 1)).toEqual({ errno: 14 });
-    expect(worker.readExecPathFromProcess(captureProcessRead(memory), 0)).toEqual({ errno: 14 });
+    expect(begin).toHaveBeenCalledExactlyOnceWith(7, 7, -100, 0x800n, 0x1000n, 0x2000n, 0);
+    expect(prepare).not.toHaveBeenCalled();
+    expect(onExec).not.toHaveBeenCalled();
+    expect(readChannelCompletion(channel)).toEqual({
+      status: CHANNEL_STATUS_COMPLETE,
+      returnValue: -1,
+      errno: 7,
+    });
   });
 
   it("flushes file-backed mappings before commit and forgets them afterward", () => {
