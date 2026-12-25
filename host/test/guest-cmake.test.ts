@@ -75,10 +75,7 @@ describe.skipIf(!available)("CMake inside Kandelo (Node host, build image)", () 
     expect(configureLog).not.toContain("System is unknown to cmake");
     expect(configureLog).toMatch(/Performing Test POINTERS_ARE_32_BITS - Success/);
     expect(configureLog).toMatch(/Checking for module 'greeting>=1\.0'\n-- {3}Found greeting, version 1\.2/);
-    // Kandelo executables cannot link against shared libraries; the
-    // platform module says so, and under the project's policies (before
-    // CMP0164) CMake warns and builds the SHARED library static.
-    expect(configureLog).toMatch(/does\s+not\s+support\s+dynamic\s+linking\.\s+Building\s+a\s+STATIC\s+library\s+instead/);
+    expect(configureLog).not.toMatch(/does\s+not\s+support\s+dynamic\s+linking/);
 
     expect(read("ctest.log")).toMatch(/100% tests passed out of 3\n/);
     expect(read("calc.out")).toBe("calc 1.0 (Kandelo, plugin)\nhello from pkg-config\n42\n");
