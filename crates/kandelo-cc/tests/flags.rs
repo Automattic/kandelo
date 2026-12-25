@@ -100,14 +100,6 @@ fn filter_warns_on_dynamiclib_but_removes_it() {
 }
 
 #[test]
-fn filter_removes_rpath() {
-    assert_eq!(
-        filtered(&["-Wl,-rpath,/usr/lib", "main.c"]),
-        strings(&["main.c"])
-    );
-}
-
-#[test]
 fn filter_removes_rpath_link() {
     assert_eq!(
         filtered(&["-Wl,-rpath-link,/usr/lib", "main.c"]),
@@ -372,7 +364,30 @@ fn only_executable_code_gets_default_visibility() {
     ] {
         assert!(default_visibility_flags(&parse(pic)).is_empty(), "{pic:?}");
     }
-    assert!(!shared_link_flags().iter().any(|f| f == "-Wl,-Bsymbolic"));
+    assert!(!shared_link_flags(&parse(&["-shared", "m.c"])).iter().any(|f| f == "-Wl,-Bsymbolic"));
+    // A package that shares libraries gives its code Unix visibility, because
+    // default-visibility symbols are a library's interface.
+    let shares = parse(&["-fkandelo-shared-libraries", "-c", "m.c"]);
+    assert!(shares.pic);
+    assert_eq!(default_visibility_flags(&shares), ["-fvisibility=default"]);
+}
+
+#[test]
+fn sonames_and_run_paths_count_where_they_mean_something() {
+    let names = ["-Wl,-soname,liba.so.1", "-Wl,-rpath,/opt/lib", "-Wl,-rpath-link,/build", "a.c"];
+    // A program has a run path, a library that programs link against a name,
+    // and a plugin neither.
+    assert_eq!(filtered(&names), ["-Wl,-rpath,/opt/lib", "a.c"]);
+    let option = "-fkandelo-shared-libraries";
+    let with = |first: &[&str]| filtered(&[first, &names].concat());
+    assert_eq!(with(&[option, "-shared"]), [option, "-shared", "-Wl,-soname,liba.so.1", "a.c"]);
+    assert_eq!(with(&["-shared"]), ["-shared", "a.c"]);
+    // zlib's own spelling: one argument, and libc named for the library.
+    let zlib = ["-shared", "-Wl,-soname,libz.so.1,--version-script,zlib.map,--gc-sections", "a.o", "-lc"];
+    assert_eq!(
+        filtered(&[&[option][..], &zlib].concat()),
+        [option, "-shared", "-Wl,-soname,libz.so.1,--gc-sections", "a.o"]
+    );
 }
 
 #[test]

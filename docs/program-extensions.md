@@ -857,12 +857,51 @@ takes the module only if it was compiled from the same bytes. A host may
 answer every Inspect version with `-ENOENT`; programs then only lose the
 sharing.
 
+**libc runs constructors itself.** Advance takes a flag in its second word.
+With 1, it finishes the mapping without the module's constructors. A
+table-bound library lists them in its symbol index as `__wasm_call_ctors`,
+and libc calls that slot when the host is done with the module. A constructor
+may therefore start threads and fork. For the libraries a program was linked
+against, libc calls the constructors after all libraries are bound. The host
+still runs the constructors of a library without that row, as in version 2.
+
 **Side module functions bind through table slots too.** The host binds a
 row that a side module provides to its Wasm export when there is one, and
 otherwise to the function in the row's table slot. wasm-ld writes a library
 without exports for its indexed symbols when given
 `--kandelo-table-bound-dynsym` with `-shared`. Programs on version 1 or 2
 cannot load such a library.
+
+### Programs linked against libraries
+
+A program linked against shared libraries imports version 3 and nothing from
+its libraries. wasm-ld writes a `kandelo_dynlink` data segment, which libc
+reads and fills in before any library or program constructor runs:
+`__wasm_call_ctors` calls libc's `__kandelo_start_libraries` before the first
+constructor whose priority is above 100. All words are
+little-endian `u32` unless noted; offsets count from the segment's start.
+
+| Part | Content |
+| --- | --- |
+| Header | Magic `KDL1`, segment size, library count, symbol count, run path offset or 0, zero |
+| Library names | One name offset for each library, in link order |
+| Symbols, 8-byte aligned | Name offset, kind (1 function, 2 data), `u64` address |
+| Text | NUL-terminated names, then the run path's directories joined with `:` |
+
+libc stores each symbol's address in its row: a function's table slot or a
+variable's address. The program calls a library function through a stub that
+loads the row and calls that slot. It reads other addresses from Wasm globals,
+which the exported `__kandelo_set_got` loads from the rows in every instance,
+so each thread calls it once. `__wasm_apply_data_relocs` stores the addresses
+in the program's initialized data, once per process.
+
+The custom section `kandelo.dynlink` repeats the library names, each
+NUL-terminated, for hosts and tools. The kernel worker uses it to compile the
+libraries before the program starts. In a library, the custom section
+`kandelo.soname` holds the name that programs record for it, and
+`kandelo.link-default` holds `shared` or `static`: how wasm-ld links programs
+against it unless they choose. A program cannot be linked against a shared
+object without that section.
 
 ## Stat cache version 1
 

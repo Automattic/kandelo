@@ -39,7 +39,7 @@ export interface LibraryImage {
    * and are decoded on first use.
    */
   readonly encodedFacts: SharedArrayBuffer;
-  /** The fork archive's name for these bytes. */
+  /** The fork archive's name for these bytes: their SHA-256. */
   readonly templateId: Uint8Array;
 }
 
@@ -76,6 +76,7 @@ export function libraryFacts(image: LibraryImage): LibraryFacts {
 /** Describe a library this realm compiled so that others can map it. */
 export function createLibraryImage(
   version: number, module: WebAssembly.Module, bytes: Uint8Array<ArrayBuffer>,
+  digest: Uint8Array = computeForkModuleTemplateIdSync(bytes),
 ): LibraryImage {
   const shared = new SharedArrayBuffer(bytes.byteLength);
   new Uint8Array(shared).set(bytes);
@@ -84,7 +85,7 @@ export function createLibraryImage(
     module,
     bytes: shared,
     encodedFacts: encodeFacts(describeLibrary(bytes)),
-    templateId: computeForkModuleTemplateIdSync(bytes),
+    templateId: digest,
   };
 }
 

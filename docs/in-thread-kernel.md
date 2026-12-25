@@ -847,7 +847,8 @@ clear. The Worker then fences and drains as above.
   a system call. One that is waiting is answered, as before.
 - Main programs are rewritten once per compilation, in a Worker of the kernel
   (`host/src/retirement-checks-service.ts`), so other processes' system calls
-  do not wait. The process Worker rewrites its side modules, and the fork
+  do not wait. Libraries that programs are linked against are rewritten
+  there too. The process Worker rewrites its side modules, and the fork
   resume generator's Worker rewrites the code it generates. The checks of a
   library that other programs share import the channel's address, so one
   compiled module serves them all.

@@ -59,6 +59,10 @@ struct guest_module {
     enum module_state state;
     void *handle;
     unsigned references;
+    /* The library's constructors, when they are libc's to run. */
+    void (*constructors)(void);
+    /* Set once they and those of the libraries it needs started to run. */
+    int constructed;
     struct guest_module *next;
 };
 _Static_assert(sizeof(struct guest_binding) == 3 * sizeof(void *), "binding vector row size");
@@ -109,6 +113,10 @@ static void reset_after_fork(void)
 __attribute__((constructor(101)))
 static void register_loader_atfork(void)
 {
+    static int registered;
+    /* Libraries the program was linked against load before this runs. */
+    if (registered) return;
+    registered = 1;
     if (pthread_atfork(lock_before_fork, unlock_modules, reset_after_fork)) abort();
 }
 
@@ -268,29 +276,25 @@ static char *join_path(const char *prefix, size_t prefix_length, const char *nam
 
 static struct guest_module *load_side(const char *path);
 
+static struct guest_module *load_searched(const char *name);
+
+/* A library's own dependency: first the directory the library lies in, then
+ * the search dlopen makes for a name. */
 static struct guest_module *load_needed(const char *parent, const char *name)
 {
     if (name[0] == '/') return load_side(name);
     const char *slash = strrchr(parent, '/');
-    const char *prefixes[] = {parent, "/lib/", "/usr/lib/", "/usr/local/lib/"};
-    size_t lengths[] = {slash ? (size_t)(slash - parent) + 1 : 0, 5, 9, 15};
-    for (size_t i = 0; i < sizeof(lengths) / sizeof(lengths[0]); ++i) {
-        char *path = join_path(prefixes[i], lengths[i], name);
-        if (!path) {
-            __kandelo_loader_set_error("cannot allocate dependency path: ", name);
-            return 0;
-        }
-        /* Search only for a present entry. A present but invalid candidate
-         * reports its actual error instead of falling through to another file. */
-        if (access(path, F_OK) == 0) {
-            struct guest_module *loaded = load_side(path);
-            free(path);
-            return loaded;
-        }
-        free(path);
+    char *path = join_path(parent, slash ? (size_t)(slash - parent) + 1 : 0, name);
+    if (!path) {
+        __kandelo_loader_set_error("cannot allocate dependency path: ", name);
+        return 0;
     }
-    __kandelo_loader_set_error("side module dependency not found: ", name);
-    return 0;
+    /* A present but invalid candidate reports its actual error instead of
+     * falling through to another file. */
+    int beside = access(path, F_OK) == 0;
+    struct guest_module *loaded = beside ? load_side(path) : load_searched(name);
+    free(path);
+    return loaded;
 }
 
 static int read_word(const unsigned char *data, size_t end, size_t *offset,
@@ -383,9 +387,27 @@ static int bind_imports(struct guest_module *module, const unsigned char *metada
     return imports == end;
 }
 
+/* Set while the libraries the program was linked against are mapped. Their
+ * constructors run afterwards, so no program code runs meanwhile. */
+static int starting;
+
+/* Run the constructors of the libraries a module needs, then its own. At start
+ * a library's constructor can dlopen one whose turn has not come. */
+static void construct(struct guest_module *module)
+{
+    if (module->constructed) return;
+    module->constructed = 1;
+    for (uint32_t i = 0; i < module->dependency_count; ++i)
+        construct(module->dependencies[i]);
+    if (module->constructors) module->constructors();
+}
+
 static struct guest_module *existing_module(struct guest_module *module, const char *path)
 {
-    if (module->state == ACTIVE) return module;
+    if (module->state == ACTIVE) {
+        if (!starting) construct(module);
+        return module;
+    }
     __kandelo_loader_set_error("cyclic or reentrant side module dependency: ", path);
     return 0;
 }
@@ -594,6 +616,10 @@ static struct guest_module *load_side(const char *path)
     }
     module->index = metadata + end;
     module->index_size = index_size;
+    uintptr_t constructors = 0;
+    uint32_t constructors_kind;
+    int defer = __kandelo_loader_find_symbol(module->index, index_size, "__wasm_call_ctors",
+                                             &constructors, &constructors_kind, 0) == 1;
     if (module->binding_count) {
         module->bindings = calloc(module->binding_count, sizeof(*module->bindings));
         if (!module->bindings) goto allocation_failure;
@@ -618,8 +644,11 @@ static struct guest_module *load_side(const char *path)
         goto fail;
     }
     close_library(&file);
-    packet[0] = transaction;
     for (;;) {
+        packet[0] = transaction;
+        /* Constructors that libc runs are ordinary code: the host has
+         * finished with the module, so they may start threads and fork. */
+        packet[1] = defer ? KANDELO_LOADER_DEFER_CONSTRUCTORS : 0;
         int entry = __kandelo_map_module_v3(packet, sizeof(packet), KANDELO_LOADER_ADVANCE);
         if (packet[3] > table_high_water) table_high_water = packet[3];
         __wasm_posix_signal_checkpoint();
@@ -632,6 +661,11 @@ static struct guest_module *load_side(const char *path)
     }
     module->table_base = packet[1];
     module->memory_base = packet[2];
+    if (defer) {
+        module->constructors = (void (*)(void))(constructors + module->table_base);
+    }
+    /* Start-up libraries run theirs after all of them are bound. */
+    if (!starting) construct(module);
     module->state = ACTIVE;
     unlink_module(module);
     append_module(module);
@@ -659,25 +693,56 @@ static void promote_global(struct guest_module *module)
         promote_global(module->dependencies[i]);
 }
 
+/* The libraries the program was linked against, its references to them and
+ * its run path. wasm-ld writes this segment (sdk/lld) only for such a
+ * program. */
+extern __attribute__((weak)) unsigned char __start_kandelo_dynlink[];
+extern __attribute__((weak)) void __kandelo_set_got(void);
+extern __attribute__((weak)) void __wasm_apply_data_relocs(void);
+
+struct dynlink_header {
+    uint32_t magic, size, library_count, symbol_count, run_path, reserved;
+    uint32_t libraries[];
+};
+
+/* The program's code and data read `address`, its slot for the symbol. */
+struct dynlink_symbol {
+    uint32_t name, kind;
+    uint64_t address;
+};
+
+static const char *dynlink_text(uint32_t offset)
+{
+    return (const char *)__start_kandelo_dynlink + offset;
+}
+
+static const char *program_run_path(void)
+{
+    if (!__start_kandelo_dynlink) return 0;
+    uint32_t offset = ((struct dynlink_header *)__start_kandelo_dynlink)->run_path;
+    return offset ? dynlink_text(offset) : 0;
+}
+
 /*
  * Load the library a dlopen name without a slash names. POSIX leaves the
  * search to the implementation; this is musl's (ldso/dynlink.c,
  * load_library and path_open): LD_LIBRARY_PATH unless the process is
- * set-user-ID or set-group-ID, then /lib:/usr/local/lib:/usr/lib. A
+ * set-user-ID or set-group-ID, then the program's run path
+ * (-Wl,-rpath), then /lib:/usr/local/lib:/usr/lib. A
  * directory where the file is missing, not a directory, not searchable
  * or whose name is too long is skipped; any other open failure ends the
  * search, as in musl. Not read:
  * musl's /etc/ld-musl-<arch>.path. A program opens a library by name when
  * it does not know where the system put it: SDL opens libudev.so.1 this
- * way. A side module's own dependencies keep load_needed's search, which
- * starts in the directory of the module that needs them.
+ * way. A library's own dependencies are first looked for beside it
+ * (load_needed).
  */
 static struct guest_module *load_searched(const char *name)
 {
     size_t name_length = strlen(name);
     if (name_length <= NAME_MAX) {
         const char *env_path = issetugid() ? 0 : getenv("LD_LIBRARY_PATH");
-        const char *paths[] = { env_path, "/lib:/usr/local/lib:/usr/lib" };
+        const char *paths[] = { env_path, program_run_path(), KANDELO_LOADER_LIBRARY_PATH };
         for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); ++i) {
             const char *s = paths[i];
             if (!s) continue;
@@ -829,4 +894,78 @@ LOADER_PUBLIC void *dlopen(const char *path, int flags)
     static const struct loader_scope scope = { lookup_side, close_side };
     __kandelo_loader_set_scope(&scope);
     return open_side(path, flags);
+}
+
+static struct dynlink_symbol *program_symbols(uint32_t *count)
+{
+    struct dynlink_header *header = (void *)__start_kandelo_dynlink;
+    *count = header->symbol_count;
+    return (void *)(__start_kandelo_dynlink +
+                    ((sizeof(*header) + 4 * header->library_count + 7) & ~7ul));
+}
+
+static _Noreturn void start_failure(void)
+{
+    const char *parts[] = {program_invocation_name,
+        ": error while loading shared libraries: ", dlerror(), "\n"};
+    for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); ++i)
+        if (parts[i]) write(2, parts[i], strlen(parts[i]));
+    _exit(127);
+}
+
+/* wasm-ld calls this in __wasm_call_ctors: after the C++ library's own
+ * initializers, which are in the program and which library constructors may
+ * need, and before every constructor of the program. */
+LOADER_INTERNAL void __kandelo_start_libraries(void)
+{
+    const struct dynlink_header *header = (void *)__start_kandelo_dynlink;
+    static const struct loader_scope scope = { lookup_side, close_side };
+    register_loader_atfork();
+    __kandelo_loader_set_scope(&scope);
+    struct guest_module **roots = calloc(header->library_count, sizeof(*roots));
+    if (!roots || !lock_modules()) {
+        __kandelo_loader_set_error("cannot allocate the library list", 0);
+        start_failure();
+    }
+    starting = 1;
+    for (uint32_t i = 0; i < header->library_count; ++i) {
+        const char *name = dynlink_text(header->libraries[i]);
+        roots[i] = strchr(name, '/') ? load_side(name) : load_searched(name);
+        if (!roots[i]) start_failure();
+        /* A reference no dlclose can drop. */
+        if (!roots[i]->references++) roots[i]->handle = (void *)next_handle++;
+        promote_global(roots[i]);
+    }
+    starting = 0;
+
+    /* The final binding follows the search order: the libraries in link
+     * order, breadth first. */
+    uint32_t count;
+    struct dynlink_symbol *symbols = program_symbols(&count);
+    for (uint32_t i = 0; i < count; ++i) {
+        const char *name = dynlink_text(symbols[i].name);
+        uintptr_t address;
+        uint32_t kind;
+        struct guest_module *provider;
+        int found = find_in_scope(roots, header->library_count, 0, name, &address, &kind, 0, &provider);
+        if (found != 1 || kind != symbols[i].kind) {
+            __kandelo_loader_set_error(found == 1 ? "symbol has the wrong kind: " :
+                                       "symbol not found: ", name);
+            start_failure();
+        }
+        symbols[i].address = address;
+    }
+    __kandelo_set_got();
+    /* Not guarded by its address: wasm-ld defines it only after resolving
+     * weak references, so the address of this weak symbol would be null. */
+    __wasm_apply_data_relocs();
+    free(roots);
+    /* The list has the order in which mapping finished: dependencies first.
+     * A constructor may dlopen, which changes the list. */
+    for (struct guest_module *module = modules; module;) {
+        int ran = !module->constructed;
+        construct(module);
+        module = ran ? modules : module->next;
+    }
+    unlock_modules();
 }

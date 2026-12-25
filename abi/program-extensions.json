@@ -317,6 +317,7 @@
         "i32"
       ],
       "wire": {
+        "DEFER_CONSTRUCTORS": 1,
         "INSPECT_VERSION": 7,
         "MAP_VERSION": 8,
         "NAME_VERSION": 9

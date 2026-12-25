@@ -13,7 +13,7 @@ import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
 type Fixture = ReturnType<typeof compileSdkFixture>;
 const source = new URL("./fixtures/killed-busy-worker.c", import.meta.url);
-const built: Record<"threads" | "forks" | "loads" | "library", Fixture> = {} as never;
+const built: Record<"threads" | "forks" | "loads" | "linked" | "shared" | "library", Fixture> = {} as never;
 
 beforeAll(() => {
   built.threads = compileSdkFixture(source, ["-pthread"]);
@@ -22,12 +22,16 @@ beforeAll(() => {
     forkInstrument: true,
   });
   built.library = compileSdkFixture(source, ["-DLIBRARY", "-shared", "-fPIC"]);
+  built.shared = compileSdkFixture(source, [
+    "-DLIBRARY", "-shared", "-fkandelo-shared-libraries", "-Wl,-soname,libcompute.so",
+  ], { forkInstrument: true, forkInstrumentArgs: ["--entry", "env.fork"] });
+  built.linked = compileSdkFixture(source, ["-DLINKED", built.shared.programPath], { forkInstrument: true });
 }, 600_000);
 afterAll(() => { for (const fixture of Object.values(built)) fixture.cleanup(); });
 
 it.each([
   ["loop", "threads"], ["recursion", "threads"], ["thread-loop", "threads"], ["wait", "threads"],
-  ["fork", "forks"], ["side-module", "loads"],
+  ["fork", "forks"], ["side-module", "loads"], ["shared-library", "linked"],
   ["exec", "threads"], ["thread-exec", "threads"], ["thread-exit", "threads"],
 ] as const)("a retired busy thread does not hold up its process: %s", async (mode, program) => {
   const fs = KandeloImageFs.create();
@@ -35,7 +39,7 @@ it.each([
   try {
     for (const path of ["/bin", "/lib", "/tmp"]) fs.mkdir(path, path === "/tmp" ? 0o1777 : 0o755);
     fs.writeFile("/bin/probe", new Uint8Array(readFileSync(built[program].programPath)), 0o755);
-    fs.writeFile("/lib/libcompute.so", new Uint8Array(readFileSync(built.library.programPath)), 0o755);
+    fs.writeFile("/lib/libcompute.so", new Uint8Array(readFileSync(built[program === "linked" ? "shared" : "library"].programPath)), 0o755);
     image = await fs.saveImage();
   } finally {
     fs.reset();

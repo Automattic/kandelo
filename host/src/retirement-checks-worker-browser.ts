@@ -18,7 +18,7 @@ self.addEventListener("message", ({ data }: MessageEvent<RetirementChecksRequest
   let reply: RetirementChecksReply;
   try {
     if (rewriter === undefined) throw new Error("the rewriter Worker is not initialized");
-    const result = rewriter.rewrite(new Uint8Array(data.program), "channel-global");
+    const result = rewriter.rewrite(new Uint8Array(data.program), data.base);
     reply = result.bytes
       ? { id: data.id, bytes: result.bytes.buffer, skippedFunctions: result.skippedFunctions }
       : { id: data.id };

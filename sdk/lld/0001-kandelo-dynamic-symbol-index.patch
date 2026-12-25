@@ -23,6 +23,34 @@
 #   --export-all selected) are reached through the index (table slots and
 #   addresses) and are not also Wasm exports. With -shared, no indexed
 #   symbol is an export; only a program on loader v3 can load the result.
+#   Its index also has a row for __wasm_call_ctors, which libc calls.
+# - Options.td, Config.h, Driver.cpp, InputFiles.cpp, Writer.cpp: choose how
+#   to link each library that has a shared and a static form.
+#   --kandelo-link-default=shared|static records the library's default in its
+#   kandelo.link-default section. --kandelo-link=[<library>:](shared|static)
+#   overrides it for one library or for all; -Bstatic and -Bdynamic override it
+#   for the libraries after them. This holds for -l and for a library named by
+#   path. An executable cannot be linked against a shared object without the
+#   section, such as a plugin.
+# - Driver.cpp, Relocations.cpp, SyntheticSections.cpp, InputChunks.cpp,
+#   Writer.cpp, Config.h, Symbols.cpp, Symbols.h: link a non-PIC executable
+#   against shared libraries. Library references go through 8-byte slots in
+#   the kandelo_dynlink segment, which libc fills before main (libc/glue/dlopen.c): a call through a stub, an
+#   address through a GOT global that __kandelo_set_got loads in each
+#   instance, and a pointer in initialized data through
+#   __wasm_apply_data_relocs. The segment also names the libraries and the
+#   run path (-rpath). The link extracts and indexes the libc definitions
+#   the libraries import, fails when one does not exist, and exports the
+#   exception tags they import. The kandelo.dynlink section repeats the
+#   library names for hosts and tools.
+# - InputFiles.cpp, InputFiles.h, SymbolTable.cpp: read a shared library's
+#   symbols from its dynamic symbol index, so it needs no Wasm exports for
+#   them, and its name from the kandelo.soname section, which Writer.cpp
+#   writes for -soname. A library named twice is linked once.
+# - Writer.cpp, InputChunks.cpp, InputChunks.h: split
+#   __wasm_apply_data_relocs into functions of about 64 KiB. One function
+#   for all of a large library's pointers exceeded wasm-fork-instrument's
+#   limit for a function.
 # - Options.td, Config.h, Driver.cpp, Writer.cpp: add
 #   --kandelo-provide-import-module=<name> (repeatable), which declares in
 #   the index that the module provides imports from Wasm import module
@@ -54,16 +82,149 @@
 # wasm-ld gains a dynamic symbol table for executables.
 --- a/lld/wasm/Config.h
 +++ b/lld/wasm/Config.h
-@@ -62,0 +63,4 @@
+@@ -12,0 +13,3 @@
++#include "llvm/ADT/DenseMap.h"
++#include "llvm/ADT/SetVector.h"
++#include "llvm/ADT/StringMap.h"
+@@ -29,0 +33 @@
++class FunctionSymbol;
+@@ -62,0 +67,4 @@
 +  bool kandeloSideDynsym;
 +  bool kandeloForkForPlugins;
 +  bool kandeloTableBoundDynsym;
 +  llvm::SmallVector<llvm::StringRef, 0> kandeloProvideImportModules;
+@@ -90,0 +99,3 @@
++  // Kandelo: how to link libraries, by name; the empty name is all of them.
++  llvm::StringMap<bool> kandeloLinkShared;
++  llvm::StringRef kandeloLinkDefault;
+@@ -141,0 +153,7 @@
++// Opcodes LLVM's BinaryFormat/Wasm.h does not name.
++enum : unsigned {
++  KandeloOpCallIndirect = 0x11,
++  KandeloOpI32Load = 0x28,
++  KandeloOpI64Load = 0x29,
++};
++
+@@ -281,0 +300,9 @@
++  // Kandelo: a non-PIC executable linked against shared libraries. Its
++  // library references go through slots that libc's start-up loader fills
++  // (the kandelo_dynlink segment), not through Wasm imports.
++  bool kandeloDynamicExecutable = false;
++  // Slot address of each referenced library symbol, set after layout.
++  llvm::DenseMap<const Symbol *, uint64_t> kandeloSlots;
++  // Library functions the executable calls directly.
++  llvm::SmallSetVector<FunctionSymbol *, 0> kandeloCalled;
++
 --- a/lld/wasm/Driver.cpp
 +++ b/lld/wasm/Driver.cpp
-@@ -540,0 +541,15 @@
+@@ -344 +344,3 @@
+-    if (ctx.arg.isStatic && isa<SharedFile>(obj)) {
++    // Kandelo: a program can only be linked against a library built for it.
++    if ((ctx.arg.isStatic || !ctx.arg.shared) && isa<SharedFile>(obj) &&
++        !cast<SharedFile>(obj)->isKandeloLibrary()) {
+@@ -366,0 +369,57 @@
++}
++
++// Kandelo: a library that programs can link against says how they do so by
++// default, in its kandelo.link-default section. Other shared objects, such as
++// plugins, have none.
++static std::optional<bool> kandeloDefaultShared(StringRef path) {
++  auto buffer = MemoryBuffer::getFile(path, /*IsText=*/false,
++                                      /*RequiresNullTerminator=*/false);
++  if (!buffer)
++    return std::nullopt;
++  Expected<std::unique_ptr<ObjectFile>> object =
++      ObjectFile::createWasmObjectFile((*buffer)->getMemBufferRef());
++  if (!object) {
++    consumeError(object.takeError());
++    return std::nullopt;
++  }
++  auto &wasm = cast<WasmObjectFile>(**object);
++  for (const SectionRef &ref : wasm.sections()) {
++    const WasmSection &section = wasm.getWasmSection(ref);
++    if (section.Type == WASM_SEC_CUSTOM &&
++        section.Name == "kandelo.link-default")
++      return toStringRef(section.Content) == "shared";
++  }
++  return std::nullopt;
++}
++
++// What this link asked for: about the library by name, else about all.
++static std::optional<bool> kandeloChosenShared(StringRef name) {
++  for (StringRef key : {name, StringRef()})
++    if (auto it = ctx.arg.kandeloLinkShared.find(key);
++        it != ctx.arg.kandeloLinkShared.end())
++      return it->second;
++  return std::nullopt;
++}
++
++// lib<name>.so or lib<name>.a in one directory. nullopt when the usual rules
++// apply. A program does not take a plugin for the library.
++// `shared` is the shared form when its path is known already.
++static std::optional<std::string>
++findKandeloLibrary(StringRef dir, StringRef name,
++                   std::optional<std::string> shared = std::nullopt) {
++  if (!shared)
++    shared = findFile(dir, "lib" + name + ".so");
++  if (!shared || ctx.arg.relocatable)
++    return std::nullopt;
++  std::optional<bool> preferred = kandeloDefaultShared(*shared);
++  if (!preferred)
++    return ctx.arg.shared ? std::nullopt : findFile(dir, "lib" + name + ".a");
++  std::optional<bool> chosen = kandeloChosenShared(name);
++  if (chosen.value_or(*preferred))
++    return shared;
++  if (std::optional<std::string> archive = findFile(dir, "lib" + name + ".a"))
++    return archive;
++  if (chosen)
++    error("lib" + name + " is to be linked statically, but " + dir +
++          " has only " + *shared);
++  return shared;
+@@ -372,0 +432,2 @@
++    if (std::optional<std::string> s = findKandeloLibrary(dir, name))
++      return s;
+@@ -403,2 +464,13 @@
+-    case OPT_INPUT:
+-      addFile(arg->getValue());
++    case OPT_INPUT: {
++      // Build systems also name a library by the path they found: lib<name>.so,
++      // or the file it links to, with a version. The same choice applies.
++      StringRef path = arg->getValue();
++      auto [file, version] = sys::path::filename(path).split(".so");
++      if (file.size() < sys::path::filename(path).size() &&
++          file.consume_front("lib") &&
++          (version.empty() || version.starts_with(".")) &&
++          kandeloDefaultShared(path))
++        if (std::optional<std::string> library = findKandeloLibrary(
++                sys::path::parent_path(path), file, path.str()))
++          path = saver().save(*library);
++      addFile(path);
+@@ -405,0 +478,2 @@
++    }
++    // Kandelo: with these, a build system chooses for the libraries after it.
+@@ -407,0 +482 @@
++      ctx.arg.kandeloLinkShared[""] = false;
+@@ -410 +485 @@
+-      if (!ctx.arg.relocatable)
++      if (!ctx.arg.relocatable) {
+@@ -411,0 +487,2 @@
++        ctx.arg.kandeloLinkShared[""] = true;
++      }
+@@ -540,0 +618,27 @@
 +  ctx.arg.kandeloSideDynsym = args.hasArg(OPT_kandelo_side_dynsym);
 +  ctx.arg.kandeloTableBoundDynsym = args.hasArg(OPT_kandelo_table_bound_dynsym);
++  ctx.arg.kandeloLinkDefault = args.getLastArgValue(OPT_kandelo_link_default);
++  if (!ctx.arg.kandeloLinkDefault.empty() &&
++      ctx.arg.kandeloLinkDefault != "shared" &&
++      ctx.arg.kandeloLinkDefault != "static")
++    error("--kandelo-link-default must be shared or static");
++  for (StringRef choice : args::getStrings(args, OPT_kandelo_link)) {
++    auto [name, how] = choice.contains(':') ? choice.rsplit(':')
++                                            : std::make_pair(StringRef(), choice);
++    if (how != "shared" && how != "static")
++      error("--kandelo-link takes [<library>:](shared|static), not " + choice);
++    ctx.arg.kandeloLinkShared[name] = how == "shared";
++  }
 +  ctx.arg.kandeloForkForPlugins = args.hasFlag(
 +      OPT_kandelo_fork_for_plugins, OPT_no_kandelo_fork_for_plugins, false);
 +  for (StringRef module :
@@ -77,10 +238,74 @@
 +      ctx.arg.kandeloProvideImportModules.push_back(module);
 +  }
 +  llvm::sort(ctx.arg.kandeloProvideImportModules);
-@@ -594,0 +610,2 @@
+@@ -594,0 +699,2 @@
 +  if (ctx.arg.kandeloSideDynsym && !ctx.arg.shared)
 +    error("--kandelo-side-dynsym requires --shared");
-@@ -1521,0 +1539,14 @@
+@@ -845,0 +952,57 @@
++}
++
++// Kandelo: an executable linked against shared libraries carries libc, and the
++// libraries take libc functions from it. Extract and list every definition a
++// linked library imports, so a missing one fails this link instead of the
++// program's start.
++static void linkKandeloLibraries() {
++  if (ctx.sharedFiles.empty() || ctx.isPic || ctx.arg.relocatable)
++    return;
++  ctx.kandeloDynamicExecutable = true;
++  Symbol *start = handleUndefined("__kandelo_start_libraries", "<shared libraries>");
++  if (!start || !start->isDefined()) {
++    error("linking a program against shared libraries requires Kandelo's libc");
++    return;
++  }
++  // Only __wasm_call_ctors calls it (Writer::createCallCtorsFunction).
++  start->flags |= WASM_SYMBOL_NO_STRIP;
++
++  StringSet<> linked;
++  for (SharedFile *file : ctx.sharedFiles)
++    linked.insert(file->soName());
++  for (SharedFile *file : ctx.sharedFiles) {
++    const WasmDylinkInfo &info = file->getWasmObj()->dylinkInfo();
++    // As ld does for ELF: a library whose own dependencies are not all on the
++    // command line may still find the symbol there at run time.
++    bool complete = llvm::all_of(
++        info.Needed, [&](StringRef name) { return linked.contains(name); });
++    StringSet<> weak;
++    for (const WasmDylinkImportInfo &import : info.ImportInfo)
++      if ((import.Flags & WASM_SYMBOL_BINDING_MASK) == WASM_SYMBOL_BINDING_WEAK)
++        weak.insert(import.Field);
++    for (const WasmImport &import : file->getWasmObj()->imports()) {
++      // An exception crosses modules only under one tag. When the program
++      // defines it (a static C++ runtime does), libraries must import that
++      // one, and the host finds it by its export.
++      if (import.Module == "env" && import.Kind == WASM_EXTERNAL_TAG) {
++        Symbol *tag = handleUndefined(import.Field, "<shared library>");
++        if (tag && tag->isDefined() && !tag->isShared())
++          tag->forceExport = true;
++        continue;
++      }
++      bool function =
++          import.Module == "env" && import.Kind == WASM_EXTERNAL_FUNCTION;
++      bool address = import.Kind == WASM_EXTERNAL_GLOBAL &&
++                     (import.Module == "GOT.func" || import.Module == "GOT.mem");
++      if ((!function && !address) || import.Field == "__dso_handle" ||
++          import.Field.starts_with("__wpk_fork_"))
++        continue;
++      Symbol *sym = handleUndefined(import.Field, "<shared library>");
++      if (sym && sym->isDefined() && !sym->isShared())
++        sym->kandeloLibraryNeeds = true;
++      else if (complete && !weak.contains(import.Field) &&
++               (!sym || !sym->isDefined()))
++        error("undefined symbol: " + import.Field + "\n>>> referenced by " +
++              toString(file));
++    }
++  }
+@@ -1397,0 +1561,4 @@
++  linkKandeloLibraries();
++  if (errorCount())
++    return;
++
+@@ -1520,0 +1688,14 @@
++
 +  // Side modules can bind the process fork entry when the main program
 +  // already links it. The mapping import alone does not make a program fork.
 +  // Any process-owned loader version's mapping import counts.
@@ -94,7 +319,166 @@
 +      fork->forceExport = true;
 +    break;
 +  }
+--- a/lld/wasm/InputChunks.cpp
++++ b/lld/wasm/InputChunks.cpp
+@@ -430 +430,3 @@
+-bool InputChunk::generateRelocationCode(raw_ostream &os) const {
++bool InputChunk::generateRelocationCode(
++    raw_ostream &os, llvm::function_ref<void()> afterEach,
++    bool inThreadBlock) const {
+@@ -442,0 +445,36 @@
++    if (auto slot = ctx.kandeloSlots.find(sym); slot != ctx.kandeloSlots.end()) {
++      // *(place) = *(slot) + addend, run once by libc's start-up loader.
++      if (!isValidRuntimeRelocation(rel.getType())) {
++        error("invalid runtime relocation type in data section: " +
++              relocTypetoString(rel.Type));
++        continue;
++      }
++      auto access = [&](unsigned op, uint64_t offset) {
++        writeU8(os, op, "slot access");
++        writeUleb128(os, is64 ? 3 : 2, "align");
++        writeUleb128(os, offset, "offset");
++      };
++      // The main thread's block is the segment itself. A new thread fills in
++      // its own copy.
++      uint64_t place = getVA(rel.Offset) - getInputSectionOffset();
++      if (inThreadBlock) {
++        writeU8(os, WASM_OPCODE_GLOBAL_GET, "GLOBAL_GET");
++        writeUleb128(os, ctx.sym.tlsBase->getGlobalIndex(), "tls_base");
++        place -= outputSeg->startVA;
++      }
++      writePtrConst(os, place, is64, "place");
++      if (inThreadBlock)
++        writeU8(os, opcode_ptr_add, "ADD");
++      writePtrConst(os, slot->second, is64, "slot");
++      access(is64 ? KandeloOpI64Load : KandeloOpI32Load, 0);
++      if (rel.Addend) {
++        writePtrConst(os, rel.Addend, is64, "addend");
++        writeU8(os, opcode_ptr_add, "ADD");
++      }
++      writeU8(os, is64 ? WASM_OPCODE_I64_STORE : WASM_OPCODE_I32_STORE, "store");
++      writeUleb128(os, 0, "align");
++      writeUleb128(os, 0, "offset");
++      generated = true;
++      afterEach();
++      continue;
++    }
+@@ -459,0 +498,9 @@
++    // Kandelo: a new thread fills in its own block. The fixed address is the
++    // main thread's, whose value may have changed.
++    bool threadRelative = inThreadBlock && !ctx.isPic;
++    if (threadRelative) {
++      writeU8(os, WASM_OPCODE_GLOBAL_GET, "GLOBAL_GET");
++      writeUleb128(os, ctx.sym.tlsBase->getGlobalIndex(), "tls_base");
++      offset -= outputSeg->startVA;
++    }
 +
+@@ -461,0 +509,2 @@
++    if (threadRelative)
++      writeU8(os, opcode_ptr_add, "ADD");
+@@ -506,0 +556 @@
++    afterEach();
+--- a/lld/wasm/InputChunks.h
++++ b/lld/wasm/InputChunks.h
+@@ -82 +82,3 @@
+-  bool generateRelocationCode(raw_ostream &os) const;
++  bool generateRelocationCode(raw_ostream &os,
++                              llvm::function_ref<void()> afterEach = [] {},
++                              bool inThreadBlock = false) const;
+--- a/lld/wasm/InputFiles.cpp
++++ b/lld/wasm/InputFiles.cpp
+@@ -20,0 +21 @@
++#include "llvm/Support/Endian.h"
+@@ -434,0 +436,78 @@
++// The names a Kandelo side module offers are the rows of its dynamic symbol
++// index, not its Wasm exports: a table-bound module exports only its loader
++// entry points. A function's signature comes from the element segment entry
++// its canonical slot names.
++bool SharedFile::parseKandeloIndex() {
++  using namespace llvm::support::endian;
++  ArrayRef<uint8_t> index;
++  for (const SectionRef &ref : wasmObj->sections()) {
++    const WasmSection &section = wasmObj->getWasmSection(ref);
++    if (section.Type == WASM_SEC_CUSTOM && section.Name == "kandelo.dynsym.v1")
++      index = section.Content;
++  }
++  if (index.empty())
++    return false;
++  if (index.size() < 16 || (memcmp(index.data(), "KDS1", 4) != 0 &&
++                            memcmp(index.data(), "KDS2", 4) != 0) ||
++      read32le(index.data() + 4) != index.size() ||
++      read32le(index.data() + 8) > (index.size() - 16) / 16) {
++    error(toString(this) + ": malformed kandelo.dynsym.v1");
++    return true;
++  }
++  uint32_t importedFunctions = wasmObj->getNumImportedFunctions();
++  for (uint32_t i = 0, count = read32le(index.data() + 8); i < count; ++i) {
++    const uint8_t *row = index.data() + 16 + i * 16;
++    uint32_t nameOffset = read32le(row);
++    if (nameOffset >= index.size()) {
++      error(toString(this) + ": malformed kandelo.dynsym.v1 row");
++      return true;
++    }
++    const char *text = reinterpret_cast<const char *>(index.data()) + nameOffset;
++    StringRef name(text, strnlen(text, index.size() - nameOffset));
++    if (name == "__wasm_call_ctors")
++      continue; // for the loader
++    uint64_t value = read64le(row + 8);
++    switch (read32le(row + 4)) {
++    case 1: {
++      ArrayRef<WasmElemSegment> elements = wasmObj->elements();
++      if (elements.empty() || value >= elements[0].Functions.size() ||
++          elements[0].Functions[value] < importedFunctions) {
++        error(toString(this) + ": no definition in table slot for " + name);
++        return true;
++      }
++      const WasmFunction &function =
++          wasmObj->functions()[elements[0].Functions[value] -
++                               importedFunctions];
++      symbols.push_back(symtab->addSharedFunction(
++          name, 0, this, &wasmObj->types()[function.SigIndex]));
++      break;
++    }
++    case 2:
++      symbols.push_back(symtab->addSharedData(name, 0, this));
++      break;
++    default:
++      // A thread-local object has a different address in each thread, so an
++      // executable reaches it only through a function the library offers.
++      break;
++    }
++  }
++  return true;
++}
++
++StringRef SharedFile::soName() const {
++  for (const SectionRef &ref : wasmObj->sections()) {
++    const WasmSection &section = wasmObj->getWasmSection(ref);
++    if (section.Type == WASM_SEC_CUSTOM && section.Name == "kandelo.soname")
++      return toStringRef(section.Content);
++  }
++  return sys::path::filename(getName());
++}
++
++bool SharedFile::isKandeloLibrary() const {
++  return llvm::any_of(wasmObj->sections(), [&](const SectionRef &ref) {
++    const WasmSection &section = wasmObj->getWasmSection(ref);
++    return section.Type == WASM_SEC_CUSTOM &&
++           section.Name == "kandelo.link-default";
++  });
++}
++
+@@ -436,0 +516,2 @@
++  if (parseKandeloIndex())
++    return;
+--- a/lld/wasm/InputFiles.h
++++ b/lld/wasm/InputFiles.h
+@@ -157,0 +158,5 @@
++  bool parseKandeloIndex();
++  // The name a user of this library records: its -soname, or its file name.
++  llvm::StringRef soName() const;
++  // Built for programs to link against, not a plugin.
++  bool isKandeloLibrary() const;
 --- a/lld/wasm/MarkLive.cpp
 +++ b/lld/wasm/MarkLive.cpp
 @@ -26,0 +27 @@
@@ -123,7 +507,7 @@
 +  }
 --- a/lld/wasm/Options.td
 +++ b/lld/wasm/Options.td
-@@ -72,0 +73,11 @@
+@@ -72,0 +73,17 @@
 +def kandelo_side_dynsym: F<"kandelo-side-dynsym">,
 +  HelpText<"Emit Kandelo's module-relative dynamic symbol index for a shared object">;
 +def kandelo_table_bound_dynsym: F<"kandelo-table-bound-dynsym">,
@@ -131,13 +515,80 @@
 +def kandelo_provide_import_module: J<"kandelo-provide-import-module=">,
 +  HelpText<"Declare in the Kandelo dynamic symbol index that this module provides imports from the named Wasm import module">,
 +  MetaVarName<"<module>">;
++def kandelo_link_default: J<"kandelo-link-default=">,
++  HelpText<"Make a shared library one that programs can link against, and record how they link it by default">,
++  MetaVarName<"[shared,static]">;
++def kandelo_link: J<"kandelo-link=">,
++  HelpText<"Choose how to link one Kandelo library, or all, over their own defaults">,
++  MetaVarName<"[<library>:](shared|static)">;
 +defm kandelo_fork_for_plugins: B<"kandelo-fork-for-plugins",
 +  "Retain fork support when the executable uses named module loading",
 +  "Do not retain fork support for loaded modules (default)">;
 +
+--- a/lld/wasm/Relocations.cpp
++++ b/lld/wasm/Relocations.cpp
+@@ -79 +79,3 @@
+-  if (requiresGOTAccess(sym))
++  if (ctx.kandeloDynamicExecutable && sym->isShared())
++    out.globalSec->addInternalGOTEntry(sym);
++  else if (requiresGOTAccess(sym))
+@@ -101,0 +104,4 @@
++    if (ctx.kandeloDynamicExecutable && sym->isShared() &&
++        reloc.Type == R_WASM_FUNCTION_INDEX_LEB)
++      ctx.kandeloCalled.insert(cast<FunctionSymbol>(sym));
++
+@@ -170 +176,3 @@
+-        if (requiresGOTAccess(sym))
++        // A Kandelo executable's data relocations read the slot itself.
++        if (requiresGOTAccess(sym) &&
++            !(ctx.kandeloDynamicExecutable && sym->isShared()))
+--- a/lld/wasm/SymbolTable.cpp
++++ b/lld/wasm/SymbolTable.cpp
+@@ -41,0 +42,4 @@
++    // As ld does for ELF, a library named twice is one library.
++    for (SharedFile *known : ctx.sharedFiles)
++      if (known->soName() == f->soName())
++        return;
+--- a/lld/wasm/Symbols.cpp
++++ b/lld/wasm/Symbols.cpp
+@@ -220,0 +221,3 @@
++  if (kandeloLibraryNeeds)
++    return true;
++
+--- a/lld/wasm/Symbols.h
++++ b/lld/wasm/Symbols.h
+@@ -147 +147 @@
+-        flags(flags) {}
++        kandeloLibraryNeeds(false), flags(flags) {}
+@@ -188,0 +189,4 @@
++
++  // Kandelo: a shared library this executable links needs this definition,
++  // so the executable's dynamic symbol index must list it.
++  bool kandeloLibraryNeeds : 1;
 --- a/lld/wasm/SyntheticSections.cpp
 +++ b/lld/wasm/SyntheticSections.cpp
-@@ -661 +661,8 @@
+@@ -70 +70 @@
+-         !ctx.sharedFiles.empty();
++         (!ctx.sharedFiles.empty() && !ctx.kandeloDynamicExecutable);
+@@ -89 +89 @@
+-      writeStr(sub.os, llvm::sys::path::filename(so->getName()), "so name");
++      writeStr(sub.os, so->soName(), "so name");
+@@ -469 +469 @@
+-  if (auto *F = dyn_cast<FunctionSymbol>(sym)) {
++  if (auto *F = dyn_cast<FunctionSymbol>(sym); F && !sym->isShared()) {
+@@ -527 +527,5 @@
+-    if (!sym->isStub) {
++    if (sym->isShared()) {
++      // __kandelo_set_got copies the resolved address from the slot into each
++      // instance's global.
++      mutable_ = true;
++    } else if (!sym->isStub) {
+@@ -571 +575,3 @@
+-      if (auto *d = dyn_cast<DefinedData>(sym))
++      if (sym->isShared())
++        initExpr = intConst(0, is64);
++      else if (auto *d = dyn_cast<DefinedData>(sym))
+@@ -661 +667,8 @@
 -    writeUleb128(os, sym->getFunctionIndex(), "function index");
 +    // Interposable definitions can have both an import index and a
 +    // definition index. A canonical slot is the address of the definition.
@@ -151,12 +602,21 @@
 +++ b/lld/wasm/Writer.cpp
 @@ -23,0 +24 @@
 +#include "llvm/ADT/DenseSet.h"
-@@ -28,0 +30 @@
+@@ -28,0 +30,2 @@
 +#include "llvm/Support/Endian.h"
-@@ -86,0 +89,2 @@
++#include "llvm/Support/Path.h"
+@@ -47,0 +51,2 @@
++static void createFunction(DefinedFunction *func, StringRef bodyContent);
++
+@@ -64,0 +70 @@
++  void finishApplyDataRelocationsFunction();
+@@ -86,0 +93,5 @@
 +  void reserveKandeloDynsym();
 +  void writeKandeloDynsym();
-@@ -109,0 +114,15 @@
++  void reserveKandeloDynlink();
++  void declareKandeloDynlinkFunctions();
++  void writeKandeloDynlink();
+@@ -109,0 +121,32 @@
 +  struct KandeloSymbol {
 +    StringRef name;
 +    Symbol *symbol;
@@ -170,22 +630,73 @@
 +  uint64_t kandeloProvidedModulesOffset = 0;
 +  WasmSegment kandeloDynsymSegment{};
 +  InputSegment *kandeloDynsymInput = nullptr;
++  // The library names, symbol rows and slots of a dynamic executable.
++  std::vector<Symbol *> kandeloImports;
++  std::vector<uint8_t> kandeloDynlink;
++  uint64_t kandeloDynlinkRows = 0;
++  WasmSegment kandeloDynlinkSegment{};
++  InputSegment *kandeloDynlinkInput = nullptr;
++  std::vector<std::pair<FunctionSymbol *, DefinedFunction *>> kandeloPlt;
++  DefinedFunction *kandeloSetGot = nullptr;
++  std::vector<uint8_t> kandeloLibraries;
++  WasmSegment kandeloLibrariesSegment{};
++  WasmSegment kandeloSonameSegment{};
++  WasmSegment kandeloLinkDefaultSegment{};
++
++  // __wasm_apply_data_relocs, when its code is split into several functions.
++  DefinedFunction *applyDataRelocs = nullptr;
++  std::vector<DefinedFunction *> dataRelocParts;
++  std::string dataRelocTail;
 +
 +
-@@ -152,0 +172,4 @@
+@@ -152,0 +196,4 @@
 +      if (name == "kandelo.dynsym.v1" && ctx.arg.kandeloSideDynsym) {
 +        error("input defines the reserved kandelo.dynsym.v1 section");
 +        continue;
 +      }
-@@ -573,0 +597,3 @@
+@@ -573,0 +621,35 @@
 +  if (ctx.arg.kandeloSideDynsym && kandeloDynsymInput)
 +    addSection(make<CustomSection>("kandelo.dynsym.v1",
 +                                   ArrayRef<InputChunk *>{kandeloDynsymInput}));
-@@ -831,0 +858,2 @@
-+    if (kandeloIndexOnly.contains(sym))
++  if (ctx.arg.shared && !ctx.arg.soName.empty()) {
++    // The name section also has it, but stripping removes that.
++    ArrayRef<uint8_t> name = arrayRefFromStringRef(ctx.arg.soName);
++    kandeloSonameSegment.Data.Name = "kandelo.soname";
++    kandeloSonameSegment.Data.Content = name;
++    InputChunk *chunk = make<InputSegment>(kandeloSonameSegment, nullptr);
++    chunk->live = true;
++    addSection(make<CustomSection>("kandelo.soname", ArrayRef<InputChunk *>{chunk}));
++  }
++  if (ctx.arg.shared && !ctx.arg.kandeloLinkDefault.empty()) {
++    kandeloLinkDefaultSegment.Data.Name = "kandelo.link-default";
++    kandeloLinkDefaultSegment.Data.Content =
++        arrayRefFromStringRef(ctx.arg.kandeloLinkDefault);
++    InputChunk *chunk = make<InputSegment>(kandeloLinkDefaultSegment, nullptr);
++    chunk->live = true;
++    addSection(make<CustomSection>("kandelo.link-default",
++                                   ArrayRef<InputChunk *>{chunk}));
++  }
++  if (kandeloDynlinkInput) {
++    // The same names for tools and for hosts, which do not run the program.
++    std::string names;
++    for (SharedFile *file : ctx.sharedFiles) {
++      names += file->soName();
++      names += '\0';
++    }
++    kandeloLibraries.assign(names.begin(), names.end());
++    kandeloLibrariesSegment.Data.Name = "kandelo.dynlink";
++    kandeloLibrariesSegment.Data.Content = kandeloLibraries;
++    InputChunk *chunk = make<InputSegment>(kandeloLibrariesSegment, nullptr);
++    chunk->live = true;
++    addSection(make<CustomSection>("kandelo.dynlink", ArrayRef<InputChunk *>{chunk}));
++  }
+@@ -769 +851 @@
+-    return true;
++    return !ctx.kandeloDynamicExecutable;
+@@ -830,0 +913,2 @@
 +      continue;
-@@ -1072,0 +1101,21 @@
-+
++    if (kandeloIndexOnly.contains(sym))
+@@ -1073,0 +1158,285 @@
 +// The lookup object refers to the section start symbol. If GC removed that
 +// reference, leave an ordinary link untouched.
 +void Writer::reserveKandeloDynsym() {
@@ -206,7 +717,7 @@
 +    error("input defines the reserved kandelo_dynsym segment");
 +    return;
 +  }
-@@ -1073,0 +1123,123 @@
++
 +  uint64_t byteSize = 16;
 +  DefinedFunction *cMainWithArgs = nullptr;
 +  bool hasMainName = false;
@@ -248,6 +759,11 @@
 +  if (cMainWithArgs && !hasMainName) {
 +    kandeloSymbols.push_back({"main", cMainWithArgs});
 +    byteSize += 16 + sizeof("main");
++  }
++  // libc runs a library's constructors itself, after it bound every library.
++  if (ctx.arg.shared && ctx.arg.kandeloTableBoundDynsym) {
++    kandeloSymbols.push_back({"__wasm_call_ctors", ctx.sym.callCtors});
++    byteSize += 16 + sizeof("__wasm_call_ctors");
 +  }
 +  // A KDS2 index declares the import modules this module provides. Its
 +  // fourth header word locates the list after the names: a 32-bit count,
@@ -330,14 +846,245 @@
 +  }
 +}
 +
-@@ -1094,0 +1267,3 @@
++// kandelo_dynlink, read and filled in by libc's start-up loader
++// (libc/glue/dlopen.c). Little-endian:
++//   header: "KDL1", u32 size, u32 library count, u32 symbol count,
++//           u32 run path offset (0: none), u32 zero
++//   u32 library name offsets, padded to 8 bytes
++//   rows: u32 name offset, u32 kind (1 function, 2 data), u64 slot
++//   NUL-terminated names, then the run path: directories joined with ':'
++void Writer::reserveKandeloDynlink() {
++  if (!ctx.kandeloDynamicExecutable)
++    return;
++  using namespace llvm::support::endian;
++  for (Symbol *sym : symtab->symbols())
++    if (sym->isLive() && sym->isShared() && sym->isUsedInRegularObj &&
++        (isa<FunctionSymbol>(sym) || isa<DataSymbol>(sym)))
++      kandeloImports.push_back(sym);
++
++  std::vector<StringRef> libraries;
++  for (SharedFile *file : ctx.sharedFiles)
++    libraries.push_back(file->soName());
++  std::string runPath = llvm::join(ctx.arg.rpath, ":");
++  kandeloDynlinkRows = alignTo(24 + 4 * libraries.size(), 8);
++  uint64_t names = kandeloDynlinkRows + 16 * kandeloImports.size();
++  uint64_t size = names;
++  for (StringRef library : libraries)
++    size += library.size() + 1;
++  for (Symbol *sym : kandeloImports)
++    size += sym->getName().size() + 1;
++  if (!runPath.empty())
++    size += runPath.size() + 1;
++  kandeloDynlink.resize(size);
++  uint8_t *data = kandeloDynlink.data();
++  auto addName = [&](StringRef name) {
++    uint64_t offset = names;
++    memcpy(data + offset, name.data(), name.size());
++    names += name.size() + 1;
++    return offset;
++  };
++  memcpy(data, "KDL1", 4);
++  write32le(data + 4, size);
++  write32le(data + 8, libraries.size());
++  write32le(data + 12, kandeloImports.size());
++  for (size_t i = 0; i < libraries.size(); ++i)
++    write32le(data + 24 + 4 * i, addName(libraries[i]));
++  for (size_t i = 0; i < kandeloImports.size(); ++i) {
++    uint8_t *row = data + kandeloDynlinkRows + 16 * i;
++    write32le(row, addName(kandeloImports[i]->getName()));
++    write32le(row + 4, isa<FunctionSymbol>(kandeloImports[i]) ? 1 : 2);
++  }
++  if (!runPath.empty())
++    write32le(data + 16, addName(runPath));
++
++  StringRef name = "kandelo_dynlink";
++  if (segmentMap.contains(name)) {
++    error("input defines the reserved kandelo_dynlink segment");
++    return;
++  }
++  kandeloDynlinkSegment.Data.Name = name;
++  kandeloDynlinkSegment.Data.Alignment = 3;
++  kandeloDynlinkSegment.Data.Content = kandeloDynlink;
++  kandeloDynlinkInput = make<InputSegment>(kandeloDynlinkSegment, nullptr);
++  kandeloDynlinkInput->live = true;
++  OutputSegment *segment = createOutputSegment(name);
++  segmentMap[name] = segment;
++  segment->addInputSegment(kandeloDynlinkInput);
++}
++
++// Declare one call stub per library function the executable calls, and the
++// function that loads this instance's GOT globals from the slots. Bodies need
++// final indexes.
++void Writer::declareKandeloDynlinkFunctions() {
++  if (!ctx.kandeloDynamicExecutable)
++    return;
++  static WasmSignature nullSignature = {{}, {}};
++  for (FunctionSymbol *sym : ctx.kandeloCalled) {
++    StringRef name = saver().save("kandelo.plt." + sym->getName());
++    DefinedFunction *stub = symtab->addSyntheticFunction(
++        name, WASM_SYMBOL_VISIBILITY_HIDDEN,
++        make<SyntheticFunction>(*sym->signature, name));
++    stub->markLive();
++    kandeloPlt.push_back({sym, stub});
++  }
++  if (!kandeloPlt.empty() && !ctx.sym.indirectFunctionTable)
++    ctx.sym.indirectFunctionTable =
++        symtab->resolveIndirectFunctionTable(/*required=*/true);
++  kandeloSetGot = symtab->addSyntheticFunction(
++      "__kandelo_set_got", WASM_SYMBOL_VISIBILITY_DEFAULT | WASM_SYMBOL_EXPORTED,
++      make<SyntheticFunction>(nullSignature, "__kandelo_set_got"));
++  kandeloSetGot->markLive();
++}
++
++void Writer::writeKandeloDynlink() {
++  if (!ctx.kandeloDynamicExecutable)
++    return;
++  bool is64 = ctx.arg.is64.value_or(false);
++  auto loadSlot = [&](raw_ostream &os, const Symbol *sym) {
++    writePtrConst(os, 0, is64, "base");
++    writeU8(os, is64 ? KandeloOpI64Load : KandeloOpI32Load, "load");
++    writeUleb128(os, is64 ? 3 : 2, "align");
++    writeUleb128(os, ctx.kandeloSlots.lookup(sym), "slot");
++  };
++  for (auto &[sym, stub] : kandeloPlt) {
++    std::string body;
++    {
++      raw_string_ostream os(body);
++      writeUleb128(os, 0, "num locals");
++      for (size_t i = 0; i < sym->signature->Params.size(); ++i) {
++        writeU8(os, WASM_OPCODE_LOCAL_GET, "LOCAL_GET");
++        writeUleb128(os, i, "param");
++      }
++      loadSlot(os, sym);
++      // Not a tail call: measured slower in Firefox and WebKit.
++      writeU8(os, KandeloOpCallIndirect, "CALL_INDIRECT");
++      writeUleb128(os, out.typeSec->registerType(*sym->signature), "type");
++      writeUleb128(os, ctx.sym.indirectFunctionTable->getTableNumber(),
++                   "table");
++      writeU8(os, WASM_OPCODE_END, "END");
++    }
++    createFunction(stub, body);
++    sym->setFunctionIndex(stub->getFunctionIndex());
++  }
++  std::string body;
++  {
++    raw_string_ostream os(body);
++    writeUleb128(os, 0, "num locals");
++    for (Symbol *sym : kandeloImports) {
++      if (!sym->hasGOTIndex())
++        continue;
++      loadSlot(os, sym);
++      writeU8(os, WASM_OPCODE_GLOBAL_SET, "GLOBAL_SET");
++      writeUleb128(os, sym->getGOTIndex(), "got_entry");
++    }
++    writeU8(os, WASM_OPCODE_END, "END");
++  }
++  createFunction(kandeloSetGot, body);
++}
++
+@@ -1094,0 +1464,4 @@
 +  if (!ctx.arg.kandeloSideDynsym)
 +    reserveKandeloDynsym();
++  reserveKandeloDynlink();
 +
-@@ -1859,0 +2035,6 @@
+@@ -1553,0 +1927 @@
++  static WasmSignature nullSignature = {{}, {}};
+@@ -1558,2 +1932,23 @@
+-    for (const OutputSegment *seg : segments)
+-      if (!ctx.arg.isMultithreaded() || !seg->isTLS())
++    // Kandelo: a library with many initialized pointers would get one function
++    // larger than wasm-fork-instrument accepts, and engines compile a function
++    // as a whole. Close a part when it is large enough.
++    auto closePart = [&] {
++      os.flush();
++      if (bodyContent.size() < 64 * 1024)
++        return;
++      writeU8(os, WASM_OPCODE_END, "END");
++      os.flush();
++      StringRef name = saver().save("__wasm_apply_data_relocs." +
++                                    Twine(dataRelocParts.size()));
++      DefinedFunction *part = symtab->addSyntheticFunction(
++          name, WASM_SYMBOL_VISIBILITY_HIDDEN,
++          make<SyntheticFunction>(nullSignature, name));
++      part->markLive();
++      createFunction(part, bodyContent);
++      dataRelocParts.push_back(part);
++      bodyContent.clear();
++      writeUleb128(os, 0, "num locals");
++    };
++    for (const OutputSegment *seg : segments)
++      if (!ctx.arg.isMultithreaded() || !seg->isTLS() ||
++          ctx.kandeloDynamicExecutable)
+@@ -1561 +1956 @@
+-          generated |= inSeg->generateRelocationCode(os);
++          generated |= inSeg->generateRelocationCode(os, closePart);
+@@ -1563 +1958,2 @@
+-    if (!generated) {
++    // libc's start-up loader calls it in every Kandelo dynamic executable.
++    if (!generated && !ctx.kandeloDynamicExecutable) {
+@@ -1572 +1967,0 @@
+-  static WasmSignature nullSignature = {{}, {}};
+@@ -1577,0 +1973,5 @@
++  applyDataRelocs = def;
++  dataRelocTail = bodyContent;
++  if (dataRelocParts.empty())
++    createFunction(def, bodyContent);
++}
+@@ -1579 +1979,15 @@
+-  createFunction(def, bodyContent);
++// Prepend the calls to the parts, whose indexes are now known.
++void Writer::finishApplyDataRelocationsFunction() {
++  if (dataRelocParts.empty())
++    return;
++  std::string body;
++  {
++    raw_string_ostream os(body);
++    writeUleb128(os, 0, "num locals");
++    for (DefinedFunction *part : dataRelocParts) {
++      writeU8(os, WASM_OPCODE_CALL, "CALL");
++      writeUleb128(os, part->getFunctionIndex(), "function index");
++    }
++    os << StringRef(dataRelocTail).drop_front(); // its local count
++  }
++  createFunction(applyDataRelocs, body);
+@@ -1591 +2005 @@
+-          inSeg->generateRelocationCode(os);
++          inSeg->generateRelocationCode(os, [] {}, /*inThreadBlock=*/true);
+@@ -1644,0 +2059,15 @@
++    // Kandelo: load the libraries that the program is linked against before
++    // any constructor that may use them. Priorities up to 100 are the
++    // implementation's; the C++ library's streams start at 100.
++    Symbol *startLibraries = ctx.kandeloDynamicExecutable
++                                 ? symtab->find("__kandelo_start_libraries")
++                                 : nullptr;
++    auto loadLibraries = [&] {
++      if (!startLibraries)
++        return;
++      writeU8(os, WASM_OPCODE_CALL, "CALL");
++      writeUleb128(os, cast<FunctionSymbol>(startLibraries)->getFunctionIndex(),
++                   "function index");
++      startLibraries = nullptr;
++    };
++
+@@ -1646,0 +2076,2 @@
++      if (f.priority > 100)
++        loadLibraries();
+@@ -1652,0 +2084 @@
++    loadLibraries();
+@@ -1813,0 +2246,4 @@
++  for (size_t i = 0; i < kandeloImports.size(); ++i)
++    ctx.kandeloSlots[kandeloImports[i]] =
++        kandeloDynlinkInput->getVA(kandeloDynlinkRows + 16 * i + 8);
++
+@@ -1859,0 +2296,6 @@
 +  // Relocation scanning exports definitions that back GOT imports. The
 +  // side-module index must include them so the loader can use them as
 +  // providers after searching the executable and global scope.
 +  if (ctx.arg.kandeloSideDynsym)
 +    reserveKandeloDynsym();
 +  writeKandeloDynsym();
+@@ -1861,0 +2304 @@
++  declareKandeloDynlinkFunctions();
+@@ -1868,0 +2312,2 @@
++  writeKandeloDynlink();
++  finishApplyDataRelocationsFunction();

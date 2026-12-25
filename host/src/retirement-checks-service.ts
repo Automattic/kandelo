@@ -11,12 +11,17 @@
  * WHY TypeScript: this file only carries bytes between Workers.
  */
 import { isSharedProgramBytes, type ProgramBytes } from "./program-bytes";
-import { reportMissingRetirementChecks } from "./retirement-checks";
+import { reportMissingRetirementChecks, type RetirementChecksBase } from "./retirement-checks";
 
 /** What the kernel worker sends the rewriter Worker. */
 export type RetirementChecksRequest =
   | { readonly type: "init"; readonly rewriter: WebAssembly.Module }
-  | { readonly type: "rewrite"; readonly id: number; readonly program: SharedArrayBuffer };
+  | {
+      readonly type: "rewrite";
+      readonly id: number;
+      readonly program: SharedArrayBuffer;
+      readonly base: RetirementChecksBase;
+    };
 
 /** What the rewriter Worker answers. */
 export type RetirementChecksReply = { readonly id: number } & (
@@ -73,8 +78,12 @@ export class RetirementChecksService {
   /**
    * `program` with checks, or undefined if it is to be compiled as it is:
    * it needs none, or the rewriter could not add them, which is reported.
+   * A shared library's checks import the channel's address (`base`), because
+   * every thread of every program that uses it runs the same module.
    */
-  async rewrite(program: ProgramBytes): Promise<ArrayBuffer | undefined> {
+  async rewrite(
+    program: ProgramBytes, base: RetirementChecksBase = "channel-global",
+  ): Promise<ArrayBuffer | undefined> {
     if (this.#ended) return undefined;
     let shared: SharedArrayBuffer;
     if (isSharedProgramBytes(program)) {
@@ -87,7 +96,7 @@ export class RetirementChecksService {
     const id = this.#next++;
     const reply = await new Promise<RetirementChecksReply>((resolve) => {
       this.#waiting.set(id, resolve);
-      worker.postMessage({ type: "rewrite", id, program: shared });
+      worker.postMessage({ type: "rewrite", id, program: shared, base });
     });
     const what = `a ${program.byteLength}-byte program`;
     if (reply.bytes === undefined) {

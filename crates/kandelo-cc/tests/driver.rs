@@ -172,6 +172,36 @@ fn shared_library_can_limit_exports_to_its_explicit_abi() {
 }
 
 #[test]
+fn one_option_builds_libraries_that_programs_link_against() {
+    let option = "-fkandelo-shared-libraries";
+    let library = build(&[option, "-shared", "a.c", "-Wl,-soname,liba.so.1", "-o", "liba.so.1"]);
+    for flag in ["-Wl,--export-dynamic", "-Wl,--Bsymbolic", "-Wl,--kandelo-table-bound-dynsym", "-Wl,-soname,liba.so.1", "-fPIC"] {
+        assert!(has(&library, flag), "{flag}");
+    }
+    assert!(!has(&library, "-Wl,--export-all"));
+    // zlib's name for position-independent objects.
+    assert!(has(&build(&[option, "-shared", "a.lo", "-o", "liba.so"]), "-nostdlib"));
+
+    assert!(has(&library, "-Wl,--kandelo-link-default=static") && !has(&library, option));
+    let shared = build(&[option, "-shared", "a.c", "-fkandelo-link-default=shared", "-o", "liba.so"]);
+    assert!(has(&shared, "-Wl,--kandelo-link-default=shared"));
+}
+
+#[test]
+fn a_program_chooses_how_to_link_one_library_or_all() {
+    let program = build(&["main.c", "-lgtk-3", "-lz", "-o", "main.wasm"]);
+    assert!(!joined_contains(&program, "--kandelo-link="));
+    let program = build(&["main.c", "-static", "-fkandelo-link=gtk-3:shared,z:static", "-lgtk-3"]);
+    let at = |flag: &str| index_of(&program, flag).unwrap_or_else(|| panic!("{flag}: {program:?}"));
+    // The linker takes the choice for one library over the one for all.
+    assert!(at("-Wl,--kandelo-link=static") < at("-Wl,--kandelo-link=gtk-3:shared"));
+    at("-Wl,--kandelo-link=z:static");
+    for bad in ["-fkandelo-link=dynamic", "-fkandelo-link=z:", "-fkandelo-link-default=yes"] {
+        assert!(kandelo_cc::flags::parse_args(&strings(&["main.c", bad])).is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn every_executable_link_offers_the_dlopen_loader_as_a_lazy_member() {
     // With or without -ldl, the loader is a lazy member after the caller's
     // inputs and ahead of libc.a, so a program that calls dlopen gets it

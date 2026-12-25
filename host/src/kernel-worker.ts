@@ -3440,7 +3440,8 @@ export class CentralizedKernelWorker {
   readonly sharedLibraries = new SharedLibraries({
     version: (path) => retryKernelEntryResult(() => this.rootfsFileVersion(path)),
     read: (path) => readNamespaceFileWithRetry(this, path),
-  });
+  }, async (library) => await this.#retirementChecks?.service
+    .rewrite(library, { wide: detectPtrWidth(library) === 8 }));
   /** Capacity travels with the allocator-owned pointer. */
   #scratchRegion: KernelScratchRegion | null = null;
   #pcmTransportDescriptor: PcmTransportDescriptor | null = null;
@@ -26244,6 +26245,7 @@ export class CentralizedKernelWorker {
       prepareInterpreterTarget: (interpreter) => this.execTargetPrepare(pid, pid, AT_FDCWD, interpreter, 0),
       commitTarget: (target, size, consumed) => this.kernelInitialExecCommit(pid, target, size, consumed),
       compileModule: (bytes, contentId) => this.wasmModules.programModule(bytes, contentId),
+      prepareLibraries: (module, bytes) => this.sharedLibraries.prepare(module, bytes),
       shareProgramImage: bytes => this.wasmModules.sharedProgramImage(bytes),
     }, async (request) => {
       const metadata = this.validateExecMetadata(request.argv, request.envp, detectPtrWidth(request.targetBytes));
@@ -26291,6 +26293,7 @@ export class CentralizedKernelWorker {
             markTargetConsumed,
           ),
         compileModule: (bytes, contentId) => this.wasmModules.programModule(bytes, contentId),
+        prepareLibraries: (module, bytes) => this.sharedLibraries.prepare(module, bytes),
         shareProgramImage: bytes => this.wasmModules.sharedProgramImage(bytes),
       }, async (request) => ({
         // onSpawn owns no replacement image before commit. If a future host
@@ -26379,6 +26382,7 @@ export class CentralizedKernelWorker {
             expectedCaller,
           ),
         compileModule: (bytes, contentId) => this.wasmModules.programModule(bytes, contentId),
+        prepareLibraries: (module, bytes) => this.sharedLibraries.prepare(module, bytes),
         shareProgramImage: bytes => this.wasmModules.sharedProgramImage(bytes),
         prepareImage: group === undefined ? undefined
           : (target, bytes, prepare) => this.#prepareMemoryGroupProgram(pid, target, bytes, prepare),
