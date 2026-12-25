@@ -17,10 +17,13 @@ export const kifsGuestProgram = resolve(import.meta.dirname,
 export const kifsGuestSuccess = "KIFS v3 guest read passed";
 const fixtureName = "guest.kifs";
 
-export function buildKifsGuestFixture(directory: string) {
+/** The identity of a volume that is an image and not somebody's saved disk. */
+export const imageIdentity = new Uint8Array(32);
+
+export function buildKifsGuestFixture(directory: string, identityBytes: Uint8Array = Buffer.alloc(32, 0x63)) {
   const moduleBytes = Uint8Array.from(readFileSync(resolveBinary("kandelo_image_module_positioned32.wasm")));
   const filesystem = KandeloImageFs.createPositioned(moduleBytes);
-  const identity = Buffer.alloc(32, 0x63);
+  const identity = Buffer.from(identityBytes);
   const target = OverlayStorageFile.open(new HostFileSystem(directory), `/${fixtureName}`);
   const body = new TextEncoder().encode("deferred KIFS guest file\n");
   const archive = zipSync({ "member": body }, { mtime: new Date(2025, 0, 1) });

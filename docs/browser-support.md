@@ -2457,9 +2457,9 @@ completed, releasing keyboard interaction so boot output is visible. Active
 image opening and teardown still block interaction; incomplete
 decompression and errors are not hidden by a completed download.
 Initial persistent-image writing and readback verification also supply typed
-byte progress. Syslog updates one row per phase and boot, including a progress
-bar while running. Show raw log retains all original diagnostic updates;
-warnings and failures are not hidden by row coalescing.
+byte progress to the overlay. Syslog keeps one row per phase and boot, with a
+bar while it runs. Show raw log lists each phase's start and end; warnings and
+failures are not hidden by row coalescing.
 
 #### Arbitrary guest websites
 
@@ -2513,9 +2513,11 @@ modified to add the command; create a computer from the rebuilt image to get it.
 
 Image download, decompression and OPFS-open reporting attach scalar progress
 metadata to log records: a boot-scoped operation ID, label, completed/total
-counters when known, unit and status. Syslog updates each operation's display
-row in place. Active operations with no total use an indeterminate bar;
-completion or failure retires that bar. Error diagnostics remain visible,
+counters when known, unit and status. The log records an operation when it
+starts and when it completes or fails; the byte counts between them go only to
+the progress overlay. Syslog shows both records as one row, with an
+indeterminate bar while the operation runs; completion or failure retires that
+bar. Error diagnostics remain visible,
 including when the same operation subsequently reports another update.
 **Show raw log** restores every retained record in chronological order within
 the existing bounded history. Ordinary kernel messages are not parsed for
@@ -3308,7 +3310,7 @@ layers. Product-derived package roots are not copied into either consumer
 registry. This prevents a product from placing itself on Pages and prevents
 Pages or tests from becoming competing software dependency authorities.
 
-Browser demos use pre-built **VFS images** — binary snapshots of a filesystem tree containing all runtime files, directory structure, configs, and symlinks needed by a demo. At runtime the kernel parses the image in place and serves it as `/`, replacing what would otherwise be hundreds or thousands of individual file creation operations. The format (a `VFSI` container holding a KIFS tree plus `SDEF`/`KLZY` sections describing deferred files) is read and written only by Rust: the kernel reads it (`crates/runtime-core/src/rootfs.rs`) and the image writer (`crates/runtime-core/src/kandelo_image_write.rs`) produces it.
+Browser demos use pre-built **VFS images** — binary snapshots of a filesystem tree containing all runtime files, directory structure, configs, and symlinks needed by a demo. At runtime the kernel parses the image in place and serves it as `/`, replacing what would otherwise be hundreds or thousands of individual file creation operations. The format (a KIFS v3 volume, or a `VFSI` container holding an older KIFS tree and an `SDEF` section describing deferred files) is read and written only by Rust: the kernel reads it (`crates/runtime-core/src/rootfs.rs`) and the image writer (`crates/runtime-core/src/kandelo_image_write.rs`) produces the container.
 
 ### How it works
 

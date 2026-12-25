@@ -11,7 +11,7 @@
 
 use super::{compress_image, export_image_bounded, write_resident_file};
 use crate::vfs_image_describe::load_container;
-use runtime_core::{image_policy, kandelo_image_fs, rootfs};
+use runtime_core::{image_policy, image_reader::ImageReader, rootfs};
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
@@ -52,7 +52,9 @@ pub(crate) fn load_checked(path: &Path) -> Result<Vec<u8>, String> {
     ) {
         Ok(_) => Ok(image),
         Err(Errno::EPROTO) => {
-            let metadata = kandelo_image_fs::metadata_section(&image).ok().flatten();
+            let bytes = image.as_slice();
+            let reader = ImageReader::open(&bytes).ok();
+            let metadata = reader.as_ref().and_then(ImageReader::metadata);
             match image_policy::check_declared_abi(metadata, wasm_posix_shared::ABI_VERSION) {
                 Err(image_policy::PolicyViolation::DeclaredAbi { declared, expected }) => {
                     Err(format!(
@@ -831,7 +833,7 @@ mod tests {
         fs::rename(out.join(SIDECAR), &manifest).unwrap();
         let entries = read_manifest(&[manifest.to_str().unwrap()]).unwrap();
         let original = fs::read(&image_path).unwrap();
-        let metadata = kandelo_image_fs::metadata_section(&original)
+        let metadata = runtime_core::kandelo_image_fs::metadata_section(&original)
             .unwrap()
             .unwrap()
             .to_vec();
@@ -992,12 +994,12 @@ mod tests {
         }
         let after = fs::read(&image_path).unwrap();
         assert_eq!(
-            kandelo_image_fs::metadata_section(&after).unwrap(),
-            kandelo_image_fs::metadata_section(&before).unwrap()
+            runtime_core::kandelo_image_fs::metadata_section(&after).unwrap(),
+            runtime_core::kandelo_image_fs::metadata_section(&before).unwrap()
         );
         let ceiling = |bytes: &[u8]| {
-            let body = kandelo_image_fs::unwrap_vfsi(bytes).unwrap().to_vec();
-            kandelo_image_fs::KandeloImageFs::mount(body)
+            let body = runtime_core::kandelo_image_fs::unwrap_vfsi(bytes).unwrap().to_vec();
+            runtime_core::kandelo_image_fs::KandeloImageFs::mount(body)
                 .unwrap()
                 .growth_ceiling_bytes()
                 .unwrap()

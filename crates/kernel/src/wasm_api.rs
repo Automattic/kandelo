@@ -2455,11 +2455,11 @@ pub extern "C" fn kernel_rootfs_io_limit_bytes() -> u32 {
 /// Load the in-kernel rootfs overlay's base tree by parsing the `/` VFS image
 /// itself, instead of consuming a tree the host walked and re-encoded.
 ///
-/// `image_len` is the byte length of the whole VFSI container; the kernel pulls
-/// the bytes it needs through `env.host_image_read` as it walks. It reads far
-/// less than the whole image (a superblock, the inode-table blocks it touches,
-/// directory data blocks, indirect blocks, and the `SDEF` section), so a large
-/// image is never made resident in kernel memory.
+/// `image_len` is the byte length of the whole image, a KIFS v3 volume or a
+/// VFSI container; the kernel pulls the bytes it needs through
+/// `env.host_image_read` as it walks. It reads the tree and the deferred-file
+/// records but no file contents, so a large image is never made resident in
+/// kernel memory.
 ///
 /// This is the only way a host loads the base tree (the RTFS manifest export,
 /// `kernel_rootfs_load_manifest`, was removed on 2026-10-02 with no host

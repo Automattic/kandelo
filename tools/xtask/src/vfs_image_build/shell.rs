@@ -8,7 +8,7 @@ use super::{
     ordered_json::{Object, Value},
     parse_entry, read_sectioned_manifest, scummvm, shell_demo, shell_sdk, validate_manifest_entries,
 };
-use runtime_core::kandelo_image_fs::{KandeloImageFs, kandelo_image_span};
+use runtime_core::image_reader::ImageReader;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::Path;
@@ -295,19 +295,13 @@ fn check_image(
     omitted: &BTreeMap<String, String>,
     omitted_archives: &BTreeMap<String, String>,
 ) -> Result<(), String> {
-    let (offset, length) = kandelo_image_span(&image)
-        .map_err(|error| format!("inspect shell image container: {error:?}"))?;
-    let body = image
-        .get(offset as usize..(offset + length) as usize)
-        .ok_or("shell image body is outside the container")?;
-    let fs = KandeloImageFs::mount(body)
-        .map_err(|error| format!("mount shell image for its checks: {error:?}"))?;
+    let fs = ImageReader::open(&image)
+        .map_err(|error| format!("read shell image for its checks: {error:?}"))?;
     super::layout::check(&fs, "shell image", runtime_core::image_policy::LayoutScope::GeneralPurpose)?;
     let free = fs
-        .statfs()
-        .map_err(|error| format!("read shell image headroom: {error:?}"))?
-        .f_ffree;
-    if free < MIN_FREE_INODES {
+        .free_inodes()
+        .map_err(|error| format!("read shell image headroom: {error:?}"))?;
+    if let Some(free) = free.filter(|free| *free < MIN_FREE_INODES) {
         return Err(format!(
             "shell image has {free} free inodes, {MIN_FREE_INODES} required"
         ));
@@ -324,10 +318,7 @@ fn check_image(
         }
     }
     if !omitted_archives.is_empty() {
-        let deferred = fs
-            .deferred_section()
-            .map_err(|error| format!("read shell image archives: {error:?}"))?;
-        for archive in deferred.iter().flat_map(|section| &section.archives) {
+        for archive in fs.archives() {
             if let Some(location) = std::str::from_utf8(&archive.uri)
                 .ok()
                 .and_then(|uri| omitted_archives.get(uri))

@@ -395,16 +395,6 @@ const kernelEntryIntrinsicAtomicsLoad = Atomics.load;
 const kernelEntryIntrinsicAtomicsStore = Atomics.store;
 const kernelEntryIntrinsicAtomicsNotify = Atomics.notify;
 const KERNEL_ENTRY_I32_BYTES = 4;
-/**
- * Size of the VFSI container header (magic, version, flags, body length), and
- * therefore the container offset at which the KIFS filesystem body starts.
- * Mirrors `VFS_IMAGE_HEADER_SIZE` in `host/src/vfs/vfs-image-transport.ts` and
- * the Rust container reader — mirrored rather than imported because this
- * module is the host-agnostic runtime core and imports nothing from the VFS
- * layer.
- */
-const VFS_IMAGE_HEADER_SIZE = 16;
-
 
 // WHY: callers already hold the KernelEntryGate token for the exact process
 // memory they are materializing. Use the captured intrinsic getter so guest

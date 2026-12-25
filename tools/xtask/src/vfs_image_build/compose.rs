@@ -489,7 +489,7 @@ fn bind_stages(stages: &mut Vec<Vec<Entry>>, inputs: &Inputs<'_>) -> Result<(), 
     Ok(())
 }
 
-pub(super) fn image_source(
+pub(crate) fn image_source(
     disk: &[u8],
 ) -> impl Fn(ByteReq, &mut [u8]) -> Result<usize, Errno> + Copy + '_ {
     move |request, out: &mut [u8]| {

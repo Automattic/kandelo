@@ -3662,8 +3662,8 @@ sizing. Filesystem allocation and I/O sizing have independent units.
 
 | Object | Preferred I/O | Allocation |
 |---|---:|---|
-| Boot image files and legacy persistent rootfs files (KIFS v1/v2) | 32 KiB | Live 4 KiB data blocks and per-file indirect blocks. The legacy mount updates the inode's allocation when writes or truncation change the block tree. |
-| KIFS v3 files | 32 KiB | Live 4 KiB data blocks, including buffered allocations. The shared tree's index, inode and directory records are charged at the volume level. |
+| Boot image files in a VFSI container and legacy persistent rootfs files (KIFS v1/v2) | 32 KiB | Live 4 KiB data blocks and per-file indirect blocks. The legacy mount updates the inode's allocation when writes or truncation change the block tree. |
+| KIFS v3 files, in an image or a saved computer | 32 KiB | Live 4 KiB data blocks, including buffered allocations. The shared tree's index, inode and directory records are charged at the volume level. |
 | Mutable in-memory rootfs files, tmpfs regular files and memfds | 32 KiB | Materialized backing bytes rounded to the reporting unit. Logical growth that fills a dense backing with zeros consumes space. The general heap and shared memory allocator account for their own overhead. |
 | Virtual directories and symlinks | 4 KiB | Namespace metadata. There are no separately charged file data blocks. |
 | Procfs, sysfs, generated files, devices, pipes, FIFOs, sockets and PTYs | 4 KiB | Zero filesystem data blocks. Device and IPC buffers belong to the corresponding subsystem. |
@@ -3713,13 +3713,15 @@ paths use the configured snapshot and writeback capabilities.
 
 On the image-backed path, the worker entry hands the kernel worker the decoded image bytes
 (`configureRootfsOverlay`), and `init` calls `kernel_rootfs_load_image`. The
-kernel parses the image itself: it mounts the image's KIFS filesystem
-(`crates/runtime-core/src/kandelo_image_fs.rs`), walks it, and reads the
-image's own description of its deferred files (the in-body `SDEF` section,
-`sdef.rs`). An image without that description, one that still carries the
-retired `KLZY` section, or one whose metadata declares a different
-`kernelAbi`, is refused (`EINVAL` / `EPROTO`), and the boot fails at that
-cause; there is no host-side fallback.
+kernel parses the image itself. For a VFSI container it mounts the image's
+KIFS filesystem (`crates/runtime-core/src/kandelo_image_fs.rs`), walks it, and
+reads the image's own description of its deferred files (the in-body `SDEF`
+section, `sdef.rs`). For a KIFS v3 volume it checks the tree and takes the same
+facts from its records in one pass
+(`crates/runtime-core/src/rootfs/kifs_image.rs`). An image whose metadata
+declares a different `kernelAbi`, a container without that description, and one
+that still carries the retired `KLZY` section are refused (`EINVAL` /
+`EPROTO`), and the boot fails at that cause; there is no host-side fallback.
 
 On the in-memory overlay path, the kernel keeps the tree's metadata, every guest change, and
 every file the guest creates in its own memory. Unmodified file content stays
@@ -5801,9 +5803,23 @@ images: they write transient runtime configuration into a private copy of the
 image, give it to `NodeKernelHost`, and start `/sbin/dinit` with
 `spawnFromVfs()`.
 
-**Binary format.** A `.kandelo-disk` file carries a VFSI container
-(`crates/runtime-core/src/vfsi_container.rs`) as raw bytes or wrapped in zstd.
-Readers detect compression from the file header. The decoded layout is:
+**Binary format.** A `.kandelo-disk` file is raw bytes or one zstd frame.
+Readers detect compression from the file header, and the decoded format from
+its first four bytes: a KIFS v3 volume starts with `KIFS`, a VFSI container
+with `VFSI`. The kernel's root filesystem and the image tools load both. Image
+builders write VFSI, and so does the browser when it composes a saved
+computer's first disk. The older overlay journal refuses a KIFS v3 base
+(`EOPNOTSUPP`).
+
+A KIFS v3 image is the volume format a saved computer uses
+(`crates/runtime-core/src/kifs_v3.rs`), with an all-zero identity because no
+computer owns it. Deferred files, archives and image metadata are records in
+the volume's tree. Loading verifies the checksum of every tree page before any
+path is visible. File contents are not read then; a read checks each block's
+checksum. A volume with a computer's identity is refused as an image (`EIO`): it is one computer's disk, and its journal may hold newer writes.
+`xtask vfs-image convert <in> <out>` rewrites a VFSI image as a KIFS v3 one.
+
+A VFSI container (`crates/runtime-core/src/vfsi_container.rs`) has this layout:
 
 ```
 Offset   Size   Field

@@ -440,14 +440,14 @@ fn content_for_inode(node: &SourceInode) -> Result<Option<(u64, ImageContent)>, 
                 source: BaseSource::Image,
             } if mounted => ImageContent::Persistent {
                 inode: inode.ino,
-                image_inode: Some(image_ino(blob_id)?),
+                image_inode: Some(blob_id),
                 base_size: size,
             },
             InodeKind::BaseRegular {
                 blob_id,
                 source: BaseSource::Image,
                 ..
-            } => ImageContent::Image(image_ino(blob_id)?),
+            } => ImageContent::Image(blob_id),
             InodeKind::PersistentRegular => ImageContent::Persistent {
                 inode: inode.ino,
                 image_inode: None,

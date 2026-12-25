@@ -177,9 +177,10 @@ pub(crate) fn describe_partial_image(
         runtime_core::rootfs::reset();
         read?
     };
-    let metadata = runtime_core::kandelo_image_fs::metadata_section(&image)
+    let bytes = image.as_slice();
+    let reader = runtime_core::image_reader::ImageReader::open(&bytes)
         .map_err(|error| format!("{label}: read image metadata: {error:?}"))?;
-    let metadata: serde_json::Value = match metadata {
+    let metadata: serde_json::Value = match reader.metadata() {
         Some(bytes) => serde_json::from_slice(bytes)
             .map_err(|error| format!("{label}: invalid image metadata: {error}"))?,
         None => serde_json::Value::Null,

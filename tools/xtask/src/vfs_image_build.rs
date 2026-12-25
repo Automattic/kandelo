@@ -15,7 +15,7 @@ use wasm_posix_shared::{Errno, KANDELO_REFERENCE_EPOCH_SECONDS};
 mod archives;
 mod artifact;
 pub(crate) mod ci_base;
-mod compose;
+pub(crate) mod compose;
 mod derived;
 mod eager_budget;
 pub(crate) mod edit;
@@ -1241,11 +1241,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
 fn validate_product_image(image: &[u8], capacity: Option<u64>) -> Result<(), String> {
     use runtime_core::{
         image_policy::{self, PolicyViolation},
-        kandelo_image_fs::{KandeloImageFs, unwrap_vfsi},
+        image_reader::ImageReader,
     };
-    let body = unwrap_vfsi(image).map_err(|error| format!("inspect product image: {error:?}"))?;
-    let fs = KandeloImageFs::mount(body)
-        .map_err(|error| format!("mount product image for capacity check: {error:?}"))?;
+    let fs = ImageReader::open(&image)
+        .map_err(|error| format!("inspect product image: {error:?}"))?;
     if let Some(capacity) = capacity {
         if image.len() as u64 > capacity {
             return Err(format!(
@@ -1268,7 +1267,7 @@ fn validate_product_image(image: &[u8], capacity: Option<u64>) -> Result<(), Str
     )
 }
 
-fn compress_image(image: &[u8]) -> io::Result<Vec<u8>> {
+pub(crate) fn compress_image(image: &[u8]) -> io::Result<Vec<u8>> {
     // A streaming frame with a known source length, the encoding published
     // images have always used; the bulk encoder can choose different blocks.
     let mut encoder = zstd::stream::Encoder::new(Vec::new(), 19)?;

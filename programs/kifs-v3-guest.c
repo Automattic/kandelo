@@ -379,8 +379,10 @@ int main(int argc, char **argv)
     if (argc == 5 && strcmp(argv[1], "native-blocks") == 0)
         return !check_native_blocks(argv[2], strtoul(argv[3], NULL, 10),
                                     strtoull(argv[4], NULL, 10));
+    /* An image's files belong to the kernel's in-memory root, not a KIFS mount. */
+    int from_image = argc == 2 && strcmp(argv[1], "image") == 0;
     struct statfs volume;
-    if (statfs(directory, &volume) != 0 || volume.f_type != 0x5346494b) {
+    if (!from_image && (statfs(directory, &volume) != 0 || volume.f_type != 0x5346494b)) {
         fputs("expected a KIFS mount\n", stderr);
         return 1;
     }

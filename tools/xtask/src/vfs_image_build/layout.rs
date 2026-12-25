@@ -6,7 +6,8 @@
 //! so a build, a test and a browser page cannot disagree about a layout.
 
 use runtime_core::image_policy::{LayoutInspectError, LayoutScope, layout_violations};
-use runtime_core::kandelo_image_fs::{BlockSource, KandeloImageFs, kandelo_image_span};
+use runtime_core::image_reader::ImageReader;
+use runtime_core::kandelo_image_fs::BlockSource;
 use std::path::Path;
 
 const USAGE: &str = "usage: xtask vfs-image check-layout [--general-purpose] <image>...\n\
@@ -40,19 +41,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
 /// Audit an image container's bytes.
 fn check_image(image: &[u8], label: &str, scope: LayoutScope) -> Result<(), String> {
-    let (offset, length) = kandelo_image_span(&image)
-        .map_err(|error| format!("{label}: inspect image container: {error:?}"))?;
-    let body = image
-        .get(offset as usize..(offset + length) as usize)
-        .ok_or_else(|| format!("{label}: image body is outside the container"))?;
-    let fs = KandeloImageFs::mount(body)
-        .map_err(|error| format!("{label}: mount image for layout audit: {error:?}"))?;
+    let fs = ImageReader::open(&image)
+        .map_err(|error| format!("{label}: read image for layout audit: {error:?}"))?;
     check(&fs, label, scope)
 }
 
 /// Audit a mounted image.
 pub(crate) fn check<S: BlockSource>(
-    fs: &KandeloImageFs<S>,
+    fs: &ImageReader<'_, S>,
     label: &str,
     scope: LayoutScope,
 ) -> Result<(), String> {

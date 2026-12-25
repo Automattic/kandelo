@@ -343,6 +343,7 @@ host/test/kgpu-webgl2-occlusion.test.ts	source-only
 host/test/kgpu-webgl2-resolve.test.ts	source-only
 host/test/kgpu-webgl2-window-msaa.test.ts	source-only
 host/test/kifs-v3-guest.test.ts	prepared-product
+host/test/kifs-v3-image.test.ts	prepared-product
 host/test/killed-busy-worker.test.ts	prepared-product
 host/test/klogctl.test.ts	prepared-product
 host/test/kmsg-poll.test.ts	prepared-product
