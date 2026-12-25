@@ -490,6 +490,11 @@ struct RootfsState {
     archive_verified_reads: crate::verified_read_cache::VerifiedReadCache,
     archive_readers: Vec<(u32, crate::zip_stream::MemberReader)>,
     archive_directories: Vec<(u32, crate::zip_stream::Directory)>,
+    /// Counts reads of decoded members, to order them by last use.
+    decoded_member_clock: u64,
+    /// Tests set a limit small enough to exercise.
+    #[cfg(test)]
+    decoded_member_limit: Option<usize>,
 }
 
 /// The `/` image's container-relative KIFS span plus its validated superblock
@@ -510,15 +515,14 @@ struct ImageGeometry {
     image: crate::kandelo_image_fs::KandeloImageGeometry,
 }
 
-/// Registry entry for one lazy archive: manifest-authoritative `size`, plus a
-/// fetch/decode cache populated lazily on first touch of any member.
+/// Registry entry for one lazy archive: manifest-authoritative `size`, plus
+/// the members decoded from it.
 ///
 /// `size` comes from the image's archive declaration and is always present.
-/// `raw`, `directory`, and `members` start empty and are filled in by the
-/// byte-serving path ([`ensure_archive_member`]): `raw` holds the whole
-/// fetched archive blob (fetched once, on first touch of any member of this
-/// archive), `directory` holds the parsed central directory, and `members`
-/// caches each member's inflated bytes on first read of that member.
+/// `members` caches inflated members for the byte-serving path
+/// ([`ensure_archive_member`]), within the limit all archives share
+/// ([`RootfsState::decoded_member_limit`]). The packed archive itself is
+/// never copied here: the resolver's scratch store holds it.
 struct ArchiveEntry {
     /// The archive's own fetch description, retained from the image that
     /// declared it so an export can re-emit it. Empty when the image carried
@@ -533,8 +537,6 @@ struct ArchiveEntry {
     uri: OwnedMetadata,
     digest: [u8; crate::sdef::DIGEST_LEN],
     size: u64,
-    raw: Option<Arc<Vec<u8>>>,
-    directory: Option<Arc<Vec<crate::zip::ZipEntry>>>,
     members: BTreeMap<Vec<u8>, DecodedArchiveMember>,
     _metadata: MetadataReservation<'static>,
 }
@@ -543,6 +545,8 @@ struct ArchiveEntry {
 struct DecodedArchiveMember {
     bytes: Arc<Vec<u8>>,
     identity: Option<VerifiedArchiveMember>,
+    /// [`RootfsState::decoded_member_clock`] at the last read.
+    last_used: u64,
 }
 
 /// The exact input to an archive decoder, independent of its URI and mount.
@@ -581,16 +585,11 @@ impl VerifiedArchiveMember {
 }
 
 impl ArchiveEntry {
-    fn is_zstd_file(&self) -> bool {
-        self.uri.ends_with(b".zst")
-    }
-
     fn new(size: u64, uri: &[u8], digest: [u8; crate::sdef::DIGEST_LEN], payload: &[u8]) -> Result<Self, Errno> {
         let metadata = ROOTFS_METADATA.reserve(4096)?;
         let uri = own_metadata(uri)?;
         let payload = own_metadata(payload)?;
-        Ok(Self { payload, uri, digest, size, raw: None, directory: None,
-            members: BTreeMap::new(), _metadata: metadata })
+        Ok(Self { payload, uri, digest, size, members: BTreeMap::new(), _metadata: metadata })
     }
 }
 
@@ -625,7 +624,60 @@ impl RootfsState {
             archive_verified_reads: crate::verified_read_cache::VerifiedReadCache::new(),
             archive_readers: Vec::new(),
             archive_directories: Vec::new(),
+            decoded_member_clock: 0,
+            #[cfg(test)]
+            decoded_member_limit: None,
         }
+    }
+
+    /// Most bytes of decoded archive members to keep, over all archives.
+    ///
+    /// WHY a limit: the members are copies the kernel can decode again, but
+    /// they share its memory with everything programs write. Without one, a
+    /// machine that ran several large programs from archives filled its
+    /// memory with programs it no longer ran, and the next read failed.
+    ///
+    /// WHY a quarter of the memory (twice the I/O limit, which the host sets
+    /// to an eighth): a compiler and linker run again for every file they
+    /// build, and decoding them each time took two to three times as long.
+    /// A quarter holds the programs and libraries one compiler uses.
+    fn decoded_member_limit(&self) -> usize {
+        #[cfg(test)]
+        if let Some(limit) = self.decoded_member_limit { return limit; }
+        crate::io_buffer::IO_MEMORY.usage().1.saturating_mul(2)
+    }
+
+    /// Drop decoded members, least recently read first, until another of
+    /// `size` bytes fits the limit. False if it cannot fit.
+    fn make_decoded_member_room(&mut self, size: usize) -> bool {
+        let Some(allowed) = self.decoded_member_limit().checked_sub(size) else { return false };
+        let count = self.archives.values().map(|archive| archive.members.len()).sum();
+        let mut members = Vec::new();
+        if members.try_reserve_exact(count).is_err() { return false; }
+        members.extend(self.archives.values().flat_map(|archive| archive.members.values())
+            .map(|member| (member.last_used, member.bytes.len())));
+        members.sort_unstable();
+        let mut held: usize = members.iter().map(|(_, length)| length).sum();
+        let mut dropped = None;
+        for (last_used, length) in members {
+            if held <= allowed { break; }
+            held -= length;
+            dropped = Some(last_used);
+        }
+        if let Some(dropped) = dropped {
+            for archive in self.archives.values_mut() {
+                archive.members.retain(|_, member| member.last_used > dropped);
+            }
+        }
+        true
+    }
+
+    /// The cached decoding of an archive member, marked as just read.
+    fn decoded_member(&mut self, archive_id: u32, path: &[u8]) -> Option<DecodedArchiveMember> {
+        let member = self.archives.get_mut(&archive_id)?.members.get_mut(path)?;
+        self.decoded_member_clock += 1;
+        member.last_used = self.decoded_member_clock;
+        Some(member.clone())
     }
 
     fn bump_next_ino(&mut self, seen: u64) {
@@ -751,8 +803,6 @@ impl RootfsState {
         for (archive_id, archive) in self.archives.iter_mut().filter(|(_, archive)| archive.uri == uri) {
             self.archive_readers.retain(|(cached_id, _)| cached_id != archive_id);
             self.archive_directories.retain(|(cached_id, _)| cached_id != archive_id);
-            archive.raw = None;
-            archive.directory = None;
             archive.members.clear();
         }
     }
@@ -1936,8 +1986,6 @@ fn enable_persistence_internal(
     fifos.publish();
     ROOTFS.with(|state| {
         for archive in state.archives.values_mut() {
-            archive.raw = None;
-            archive.directory = None;
             archive.members.clear();
         }
         state.archive_readers.clear();
@@ -3637,8 +3685,7 @@ pub fn declare_archive(archive_id: u32, bytes: u64) -> Result<(), Errno> {
 }
 
 /// The size (in bytes) of archive `archive_id` as the loaded image declared
-/// it, or `None` if no such archive was registered. Consumed by the
-/// byte-serving path ([`ensure_archive_member`]).
+/// it, or `None` if no such archive was registered.
 pub fn archive_size(archive_id: u32) -> Option<u64> {
     ROOTFS.with(|state| state.archives.get(&archive_id).map(|entry| entry.size))
 }
@@ -4708,7 +4755,7 @@ where
     }
 
     // Archive table: every lazy archive the image declares, with the total byte
-    // length `ensure_archive_member` needs to bound its whole-archive fetch.
+    // length `archive_read_plan` needs to bound its reads of the archive.
     ROOTFS.with(|state| {
         for (archive_id, archive_bytes, uri, digest, payload) in lazy_archives.drain(..) {
             state.archives.insert(
@@ -4769,8 +4816,8 @@ where
 /// are wrong" — it is that nothing here can tell you they are right.
 ///
 /// A lazy-archive member is verifiable by its archive's digest as well as by
-/// its own. `ensure_archive_member` is the only path to a member's bytes, and
-/// it refuses (EIO) and never caches an archive that fails that digest, so a
+/// its own. Every read of a member checks the archive it decodes
+/// ([`accept_arrival`]) and refuses (EIO) one that fails that digest, so a
 /// member extracted from it is the bytes the image named. Counting only the
 /// member's own digest stripped setgid from `/usr/bin/nethack`, whose archive
 /// the kernel checks on every fetch.
@@ -4967,7 +5014,6 @@ impl RootfsState {
 
 struct ArchiveByteSource<'a, F> {
     plan: VerifiedFileRead,
-    raw: Option<Arc<Vec<u8>>>,
     byte_source: core::cell::RefCell<&'a mut F>,
 }
 
@@ -4981,12 +5027,6 @@ where
         let plan = &self.plan;
         if offset.checked_add(target.len() as u64).is_none_or(|end| end > plan.size) {
             return Err(Errno::EINVAL);
-        }
-        if let Some(raw) = &self.raw {
-            let start = usize::try_from(offset).map_err(|_| Errno::EIO)?;
-            let bytes = raw.get(start..).and_then(|rest| rest.get(..target.len())).ok_or(Errno::EIO)?;
-            target.copy_from_slice(bytes);
-            return Ok(());
         }
         let mut byte_source = self.byte_source.try_borrow_mut().map_err(|_| Errno::EIO)?;
         let count = read_verified_plan(plan, offset, target, &mut **byte_source)?;
@@ -5038,20 +5078,17 @@ fn read_streamed_archive_member<F>(
 where
     F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 {
-    let (plan, raw, cached) = ROOTFS.with(|state| {
+    let (plan, cached) = ROOTFS.with(|state| {
         let plan = state.archive_read_plan(archive)?;
-        // The mounted filesystem supplies the descriptor. An ordinary read
-        // on a legacy mount may also have retained the verified ZIP in RAM.
-        let raw = state.archives.get(&archive).and_then(|entry| entry.raw.clone());
         let capacity = 2usize.saturating_sub(state.archive_readers.len());
         state.archive_readers.try_reserve_exact(capacity).map_err(|_| Errno::ENOMEM)?;
         let cached = state.archive_readers.iter().position(|(id, reader)| *id == archive && reader.entry.name == path)
             .map(|index| state.archive_readers.remove(index).1);
-        Ok((plan, raw, cached))
+        Ok((plan, cached))
     })?;
     let zstd_file = matches!(&plan.source, VerifiedSource::Deferred(uri) if uri.ends_with(b".zst"));
     let size = plan.size;
-    let source = ArchiveByteSource { plan, raw, byte_source: core::cell::RefCell::new(byte_source) };
+    let source = ArchiveByteSource { plan, byte_source: core::cell::RefCell::new(byte_source) };
     let mut reader = match cached {
         Some(reader) => reader,
         None if zstd_file => {
@@ -5081,148 +5118,78 @@ where
     Ok(count)
 }
 
-/// Whole-archive fetch and member inflation for ephemeral read/copy-on-write.
-/// Persistent reads use the separately bounded positioned archive path.
-/// Fetch/decode runs outside the store lock; partial or rejected fetches are
-/// not cached. These ephemeral buffers remain live until reset or rejection,
-/// except that a member materialized into its inode leaves the member cache
-/// ([`take_archive_member`]). A member that does not fit in memory fails
-/// with `ENOMEM` ([`crate::zip::extract`]).
+/// Decode a whole member of an archive the resolver holds, through the same
+/// positioned reader persistent roots use. The buffer is allocated at the
+/// member's exact size: growing it as bytes arrive would leave up to half of
+/// it unused and the abandoned smaller buffers behind it as holes.
+///
+/// `ENOMEM` means the kernel heap cannot hold the member even without the
+/// other decoded members, which are given up first.
+fn decode_archive_member<F>(
+    archive_id: u32,
+    source_path: &[u8],
+    size: u64,
+    byte_source: &mut F,
+) -> Result<(Vec<u8>, Option<VerifiedArchiveMember>), Errno>
+where
+    F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
+{
+    let length = usize::try_from(size).map_err(|_| Errno::ENOMEM)?;
+    let mut data = Vec::new();
+    if data.try_reserve_exact(length).is_err() {
+        ROOTFS.with(|state| state.archives.values_mut().for_each(|archive| archive.members.clear()));
+        data.try_reserve_exact(length).map_err(|_| Errno::ENOMEM)?;
+    }
+    data.resize(length, 0);
+    let mut identity = None;
+    let count = read_streamed_archive_member(
+        archive_id, source_path, size, 0, &mut data, byte_source, Some(&mut identity),
+    )?;
+    if count != length { return Err(Errno::EIO); }
+    // The whole member is decoded, so its reader's window serves nothing.
+    ROOTFS.with(|state| {
+        state.archive_readers.retain(|(id, reader)| *id != archive_id || reader.entry.name != source_path);
+    });
+    Ok((data, identity))
+}
+
+/// A lazy-archive member's bytes for a read on an ephemeral root, decoded once
+/// and cached. `None` if it does not fit the cache or the kernel heap; the
+/// caller then reads the window it needs with [`read_streamed_archive_member`],
+/// as persistent roots always do. Decoding runs outside the store lock, and
+/// nothing from a refused archive is cached.
 fn ensure_archive_member<F>(
     archive_id: u32,
     source_path: &[u8],
     expected_size: u64,
     byte_source: &mut F,
-) -> Result<DecodedArchiveMember, Errno>
+) -> Result<Option<DecodedArchiveMember>, Errno>
 where
     F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 {
-    enum Plan {
-        /// Already inflated and cached: return this clone directly.
-        Member(DecodedArchiveMember),
-        /// Not yet inflated; `raw_present` says whether the whole-archive
-        /// fetch has already happened for a previous member.
-        NeedRaw { size: u64, raw_present: bool },
+    if let Some(member) = ROOTFS.with(|state| state.decoded_member(archive_id, source_path)) {
+        if member.bytes.len() as u64 != expected_size { return Err(Errno::EIO); }
+        return Ok(Some(member));
     }
-    let plan = ROOTFS.with(|state| {
-        let entry = state.archives.get(&archive_id).ok_or(Errno::ENOENT)?;
-        if let Some(member) = entry.members.get(source_path) {
-            if member.bytes.len() as u64 != expected_size { return Err(Errno::EIO); }
-            return Ok(Plan::Member(member.clone()));
-        }
-        Ok(Plan::NeedRaw {
-            size: entry.size,
-            raw_present: entry.raw.is_some(),
-        })
-    })?;
-    let (size, raw_present) = match plan {
-        Plan::Member(bytes) => return Ok(bytes),
-        Plan::NeedRaw { size, raw_present } => (size, raw_present),
+    // Wait for the archive and find the member in it before giving up any
+    // other member for this one.
+    read_streamed_archive_member(archive_id, source_path, expected_size, 0, &mut [], byte_source, None)?;
+    let size = usize::try_from(expected_size).unwrap_or(usize::MAX);
+    if !ROOTFS.with(|state| state.make_decoded_member_room(size)) { return Ok(None); }
+    let (bytes, identity) = match decode_archive_member(archive_id, source_path, expected_size, byte_source) {
+        Ok(decoded) => decoded,
+        Err(Errno::ENOMEM) => return Ok(None),
+        Err(error) => return Err(error),
     };
-    // The archive's address and expected digest, read together so they cannot
-    // describe different archives. An archive with no address cannot be
-    // fetched at all, and saying so here beats asking the host to resolve an
-    // empty string.
-    let (uri, expected, zstd_file) = ROOTFS
-        .with(|state| {
-            state
-                .archives
-                .get(&archive_id)
-                .map(|entry| (entry.uri.clone(), entry.digest, entry.is_zstd_file()))
-        })
-        .ok_or(Errno::ENOENT)?;
-
-    if !raw_present {
-        let mut data = Vec::new();
-        grow_file_bytes(&mut data, usize::try_from(size).map_err(|_| Errno::ENOMEM)?, Errno::ENOMEM)?;
-        let mut filled = 0usize;
-        while filled < data.len() {
-            let n = fetch_at(byte_source, &uri, size, filled as u64, &mut data[filled..])?;
-            if n == 0 {
-                break; // short read: trust the manifest size but never spin
-            }
-            filled += n;
-        }
-        data.truncate(filled);
-        // Check BEFORE anything is stored, and drop the buffer on a mismatch.
-        // Bytes that fail their digest are not "bytes we should retry parsing"
-        // — they are bytes we were not supposed to receive — so caching them
-        // would make one bad fetch permanent for the life of the kernel, and
-        // every later member of this archive would be extracted from it.
-        // Dropping them restarts the fetch from scratch (`refuse_arrival`).
-        //
-        // A short read lands here too: a truncated fetch cannot match the
-        // length the image declared, so it is refused rather than becoming a
-        // silently truncated archive. The digest was computed as the bytes
-        // arrived.
-        if filled as u64 != size || !arrival_matches(&uri, size, &expected) {
-            return Err(refuse_arrival(uri, size, byte_source));
-        }
-        ROOTFS.with(|state| {
-            if let Some(entry) = state.archives.get_mut(&archive_id) {
-                // Re-check: another touch of this archive may have already
-                // stored `raw` (no reentrancy in the single-threaded kernel,
-                // but keep the store the source of truth).
-                if entry.raw.is_none() {
-                    entry.raw = Some(Arc::new(data));
-                }
-            }
-        });
-    }
-
-    // Clone the now-cached raw archive bytes out to decode outside the lock.
-    let raw = ROOTFS
-        .with(|state| state.archives.get(&archive_id).and_then(|e| e.raw.clone()))
-        .ok_or(Errno::ENOENT)?;
-
-    let (decoded, identity) = if zstd_file {
-        let output_size = usize::try_from(expected_size).map_err(|_| Errno::EFBIG)?;
-        (
-            crate::zstd::decompress(&raw, output_size)?,
-            VerifiedArchiveMember::new(expected, crate::zip::METHOD_ZSTD, 0, size, expected_size),
-        )
-    } else {
-        let cached_directory =
-            ROOTFS.with(|state| state.archives.get(&archive_id).and_then(|e| e.directory.clone()));
-        let directory = match cached_directory {
-            Some(d) => d,
-            None => {
-                let parsed = Arc::new(crate::zip::read_central_directory(&raw)?);
-                ROOTFS.with(|state| {
-                    if let Some(entry) = state.archives.get_mut(&archive_id) {
-                        if entry.directory.is_none() {
-                            entry.directory = Some(parsed.clone());
-                        }
-                    }
-                });
-                parsed
-            }
-        };
-
-        let zip_entry = directory
-            .iter()
-            .find(|e| e.name == source_path)
-            .ok_or(Errno::ENOENT)?;
-        if zip_entry.uncompressed_size as u64 != expected_size { return Err(Errno::EIO); }
-        let (decoded, start) = crate::zip::extract_with_offset(&raw, zip_entry)?;
-        (
-            decoded,
-            VerifiedArchiveMember::new(expected, zip_entry.method, start as u64,
-                u64::from(zip_entry.compressed_size), expected_size),
-        )
-    };
-    let member = DecodedArchiveMember { bytes: Arc::new(decoded), identity };
-
     ROOTFS.with(|state| {
-        if let Some(entry) = state.archives.get_mut(&archive_id) {
-            entry
-                .members
-                .entry(source_path.to_vec())
-                .or_insert_with(|| member.clone());
-        }
-    });
-
-    Ok(member)
+        state.decoded_member_clock += 1;
+        let member = DecodedArchiveMember {
+            bytes: Arc::new(bytes), identity, last_used: state.decoded_member_clock,
+        };
+        let archive = state.archives.get_mut(&archive_id).ok_or(Errno::ENOENT)?;
+        archive.members.insert(source_path.to_vec(), member.clone());
+        Ok(Some(member))
+    })
 }
 
 /// Materialize a base file's or lazy-archive member's bytes into a Rust-owned
@@ -5330,8 +5297,15 @@ where
             // The archive's digest was checked as it arrived, and decoding a
             // verified archive is deterministic, so the member is not hashed
             // again: that would be a whole-member SHA-256 inside this read.
-            let bytes = ensure_archive_member(archive_id, &source_path, size, byte_source)?.bytes;
-            let data = take_archive_member(archive_id, &source_path, bytes)?;
+            let data = match take_archive_member(archive_id, &source_path) {
+                Some(data) if data.len() as u64 == size => data,
+                Some(_) => return Err(Errno::EIO),
+                None => {
+                    // Wait for the archive before allocating for its member.
+                    read_streamed_archive_member(archive_id, &source_path, size, 0, &mut [], byte_source, None)?;
+                    decode_archive_member(archive_id, &source_path, size, byte_source)?.0
+                }
+            };
             ROOTFS.with(|state| {
                 state.persistent_allocated_blocks = None;
                 if let Some(inode) = state.get_mut(idx) {
@@ -5346,38 +5320,18 @@ where
     }
 }
 
-/// Move a decoded member out of its archive's member cache, to become an
-/// inode's own bytes.
+/// Move a decoded member, if cached, out of its archive's member cache, to
+/// become an inode's own bytes.
 ///
 /// WHY a move and not a copy: once the inode holds the bytes, the cached
 /// copy serves nothing the inode does not, so keeping both doubled the
 /// kernel memory a materialized member costs (two 34.6 MB copies for a
-/// grouped static ScummVM image, since retired). The copy was also an infallible
-/// allocation, and in the kernel an allocation that cannot be served traps
-/// the whole instance instead of failing the read with `ENOMEM`. A member
-/// still shared elsewhere (never the case in the single-threaded kernel,
-/// but not assumed) is copied with a fallible reservation.
-fn take_archive_member(
-    archive_id: u32,
-    source_path: &[u8],
-    bytes: Arc<Vec<u8>>,
-) -> Result<Vec<u8>, Errno> {
-    ROOTFS.with(|state| {
-        if let Some(entry) = state.archives.get_mut(&archive_id) {
-            if entry.members.get(source_path).is_some_and(|cached| Arc::ptr_eq(&cached.bytes, &bytes)) {
-                entry.members.remove(source_path);
-            }
-        }
-    });
-    match Arc::try_unwrap(bytes) {
-        Ok(data) => Ok(data),
-        Err(shared) => {
-            let mut data = Vec::new();
-            data.try_reserve_exact(shared.len()).map_err(|_| Errno::ENOMEM)?;
-            data.extend_from_slice(&shared);
-            Ok(data)
-        }
-    }
+/// grouped static ScummVM image, since retired). A member still shared
+/// elsewhere (never the case in the single-threaded kernel, but not assumed)
+/// is decoded again instead.
+fn take_archive_member(archive_id: u32, source_path: &[u8]) -> Option<Vec<u8>> {
+    let member = ROOTFS.with(|state| state.archives.get_mut(&archive_id)?.members.remove(source_path))?;
+    Arc::try_unwrap(member.bytes).ok()
 }
 
 /// The most regular-file content (apparent size) that may sit under `/var/log`.
@@ -6206,7 +6160,8 @@ where
 /// Read up to `buf.len()` bytes at `offset` from an open rootfs file. An
 /// ordinary base file's bytes come from the image via `ByteReq::Image`; a
 /// URL-backed deferred file's via `ByteReq::Deferred`; a lazy-archive
-/// member's from [`ensure_archive_member`] (fetch + decode, cached); the store computes the EOF clamp and releases its lock *before*
+/// member's from [`ensure_archive_member`] (decoded and cached) or, when it does
+/// not fit there, from [`read_streamed_archive_member`]; the store computes the EOF clamp and releases its lock *before*
 /// the host callback so no host boundary call runs under the spinlock.
 /// Returns the number of bytes read (0 at EOF).
 pub fn read<F>(
@@ -6358,20 +6313,15 @@ where
                 return Ok(0);
             }
             let member = if stream_archives || positioned_reads_enabled() {
-                let cached = ROOTFS.with(|state| {
-                    state.archives.get(&archive_id)?.members.get(&source_path).cloned()
-                });
-                match cached {
-                    Some(member) => member,
-                    None => {
-                        let length = buf.len().min((size - start) as usize);
-                        return read_streamed_archive_member(
-                            archive_id, &source_path, size, start, &mut buf[..length], &mut byte_source, identity,
-                        );
-                    }
-                }
+                ROOTFS.with(|state| state.decoded_member(archive_id, &source_path))
             } else {
                 ensure_archive_member(archive_id, &source_path, size, &mut byte_source)?
+            };
+            let Some(member) = member else {
+                let length = (buf.len() as u64).min(size - start) as usize;
+                return read_streamed_archive_member(
+                    archive_id, &source_path, size, start, &mut buf[..length], &mut byte_source, identity,
+                );
             };
             let bytes = &member.bytes;
             // Defensive: clamp to the member's actual decoded length too, in
@@ -14503,8 +14453,7 @@ mod tests {
         }).unwrap();
         load_image(image.len() as u64, &mut image_host(&image)).unwrap();
         let (mut source, _) = make_byte_source(Vec::new(), vec![(7, TINY_ZIP.to_vec())]);
-        ensure_archive_member(7, b"bin/big.txt", member.len() as u64, &mut source).unwrap();
-        ROOTFS.with(|state| assert!(state.archives.get(&7).unwrap().raw.is_some()));
+        assert!(ensure_archive_member(7, b"bin/big.txt", member.len() as u64, &mut source).unwrap().is_some());
         enable_resizable_persistence(Box::new(SharedJournalStorage(Arc::new(Mutex::new(Vec::new())))), Sha256::digest(&image).into(), &mut image_host(&image)).unwrap();
         let before = statfs(b"/").unwrap().f_bfree;
         let handle = open(b"/member", O_RDONLY, 0, 0, 0).unwrap();
@@ -14516,7 +14465,7 @@ mod tests {
         assert_eq!(lazy_entries()[0].source_path, b"bin/big.txt");
         ROOTFS.with(|state| {
             let archive = state.archives.get(&7).unwrap();
-            assert!(archive.raw.is_none() && archive.directory.is_none() && archive.members.is_empty());
+            assert!(archive.members.is_empty());
             assert_eq!(state.archive_readers.len(), 1);
         });
         release_handle(handle);
@@ -14597,7 +14546,7 @@ mod tests {
         ROOTFS.with(|state| {
             assert_eq!(state.archive_readers.len(), 2);
             for archive in state.archives.values() {
-                assert!(archive.raw.is_none() && archive.directory.is_none() && archive.members.is_empty());
+                assert!(archive.members.is_empty());
             }
         });
     }
@@ -16246,14 +16195,14 @@ mod tests {
             "bytes that fail their digest are an I/O error, not contents",
         );
         assert_eq!(bad_calls.get(), 1, "it did fetch, and then rejected");
-        // Nothing was retained: not the raw archive, not a parsed directory,
-        // not a member. A cached bad archive would make one bad fetch permanent
+        // Nothing was retained: not a member, a parsed directory or a
+        // decoder. A cached bad archive would make one bad fetch permanent
         // and serve every later member of it out of the same bytes.
         ROOTFS.with(|state| {
             let entry = state.archives.get(&7).expect("still declared");
-            assert!(entry.raw.is_none(), "the failing archive was not cached");
-            assert!(entry.directory.is_none(), "nor its parsed directory");
-            assert!(entry.members.is_empty(), "nor any member of it");
+            assert!(entry.members.is_empty(), "no member of the failing archive was cached");
+            assert!(state.archive_directories.is_empty(), "nor its parsed directory");
+            assert!(state.archive_readers.is_empty(), "nor a decoder over it");
         });
         // And the file is still lazy rather than a half-materialized regular
         // file, so the retry below is a real retry.
@@ -16267,11 +16216,7 @@ mod tests {
         let n = read(h, 0, &mut buf, &mut good).expect("the right bytes are accepted");
         assert_eq!(n, 4096);
         assert!(buf.iter().all(|&b| b == b'a'));
-        assert_eq!(
-            good_calls.get(),
-            1,
-            "the refused fetch left nothing behind, so this one had to happen"
-        );
+        assert!(good_calls.get() > 0, "the refused fetch left nothing behind, so this one had to happen");
         release_handle(h);
     }
 
@@ -16417,8 +16362,8 @@ mod tests {
         release_handle(h);
     }
 
-    /// Two DIFFERENT members of the SAME archive: the whole-archive fetch is
-    /// amortized across both, not repeated per member.
+    /// Two DIFFERENT members of the SAME archive: the archive bytes read for
+    /// one serve the other, not read again per member.
     #[test]
     fn lazy_member_second_different_member_reuses_archive_fetch() {
         let _g = TestGuard::acquire();
@@ -16469,8 +16414,8 @@ mod tests {
         let n2 = read(h2, 0, &mut buf2, &mut fetch).unwrap();
         assert_eq!(n2, 6);
         assert_eq!(&buf2, b"hello\n");
-        // A different member of the SAME archive reuses the cached
-        // whole-archive fetch: the total stays 1, not 2.
+        // A different member of the SAME archive reuses the cached archive
+        // chunk: the total stays 1, not 2.
         assert_eq!(calls.get(), 1);
         release_handle(h2);
     }
@@ -16489,8 +16434,7 @@ mod tests {
         );
 
         // Nothing partial was cached by the failed attempt: a working fetcher
-        // on the very next call re-fetches the whole archive from scratch and
-        // succeeds.
+        // on the very next call reads the archive from scratch and succeeds.
         let (mut fetch, calls) =
             make_byte_source(alloc::vec::Vec::new(), alloc::vec![(7u32, TINY_ZIP.to_vec())]);
         let n = read(h, 0, &mut buf, &mut fetch).unwrap();
@@ -16558,9 +16502,75 @@ mod tests {
         assert_eq!(&output, b"aaaaaaaa");
         ROOTFS.with(|state| {
             let archive = state.archives.get(&7).unwrap();
-            assert!(archive.raw.is_none());
             assert!(archive.members.is_empty());
         });
+    }
+
+    fn cached_members(archive_id: u32) -> Vec<Vec<u8>> {
+        ROOTFS.with(|state| state.archives[&archive_id].members.keys().cloned().collect())
+    }
+
+    #[test]
+    fn decoded_members_leave_least_recently_read_first() {
+        let _g = TestGuard::acquire();
+        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
+        for (path, archive, member, size) in [
+            (b"/big", 7, b"bin/big.txt".as_slice(), 4096),
+            (b"/one", 7, b"etc/small.txt", 6),
+            (b"/two", 8, b"etc/small.txt", 6),
+        ] {
+            insert_lazy_file(path, archive, member, size, 0o644, 0, 0, 2, b"", b"", b"").unwrap();
+        }
+        insert_archive_entry(7, TINY_ZIP.len() as u64);
+        insert_archive_entry(8, TINY_ZIP.len() as u64);
+        // Room for the big member and one small one.
+        ROOTFS.with(|state| state.decoded_member_limit = Some(4096 + 6));
+        let (mut fetch, _) =
+            make_byte_source(Vec::new(), vec![(7, TINY_ZIP.to_vec()), (8, TINY_ZIP.to_vec())]);
+        let mut check = |path: &[u8], expected: &[u8]| {
+            let handle = open(path, O_RDONLY, 0, 0, 0).unwrap();
+            let mut bytes = vec![0; expected.len()];
+            assert_eq!(read(handle, 0, &mut bytes, &mut fetch), Ok(expected.len()));
+            assert_eq!(bytes, expected);
+            release_handle(handle);
+        };
+        check(b"/big", &[b'a'; 4096]);
+        check(b"/one", b"hello\n");
+        check(b"/big", &[b'a'; 4096]);
+        assert_eq!(cached_members(7).len(), 2);
+
+        // The big member was read more recently, so the small one goes.
+        check(b"/two", b"hello\n");
+        assert_eq!(cached_members(7), [b"bin/big.txt".to_vec()]);
+        assert_eq!(cached_members(8), [b"etc/small.txt".to_vec()]);
+
+        // A member that was dropped is decoded again.
+        check(b"/one", b"hello\n");
+        assert_eq!(cached_members(7), [b"etc/small.txt".to_vec()]);
+        check(b"/big", &[b'a'; 4096]);
+    }
+
+    #[test]
+    fn a_member_larger_than_the_cache_is_read_without_keeping_it() {
+        let _g = TestGuard::acquire();
+        build_lazy_tree();
+        ROOTFS.with(|state| state.decoded_member_limit = Some(4095));
+        let (mut fetch, _) = make_byte_source(Vec::new(), vec![(7, TINY_ZIP.to_vec())]);
+        let handle = open(b"/lazy/f", O_RDWR, 0, 0, 0).unwrap();
+        prefetch_range(handle, 0, 4096, &mut fetch).unwrap();
+        for offset in [4000, 0] {
+            let mut bytes = [0; 200];
+            let expected = (4096 - offset as usize).min(200);
+            assert_eq!(read(handle, offset, &mut bytes, &mut fetch), Ok(expected));
+            assert!(bytes[..expected].iter().all(|&byte| byte == b'a'));
+        }
+        assert!(cached_members(7).is_empty());
+        // Writing it still turns it into an ordinary file.
+        assert_eq!(write(handle, 0, b"XYZ", &mut fetch), Ok(3));
+        let mut bytes = [0; 4];
+        assert_eq!(read(handle, 0, &mut bytes, &mut fetch), Ok(4));
+        assert_eq!(&bytes, b"XYZa");
+        release_handle(handle);
     }
 
     #[test]
@@ -16581,12 +16591,8 @@ mod tests {
         assert_eq!(read_file_at(b"/lazy/f", 2048, &mut output, &mut unavailable), Ok(8));
         assert_eq!(&output, b"aaaaaaaa");
 
-        // Exercise the warm ZIP path independently of the inflated member.
-        ROOTFS.with(|state| {
-            let archive = state.archives.get_mut(&7).unwrap();
-            assert!(archive.raw.is_some());
-            archive.members.clear();
-        });
+        // Exercise the cached archive chunk independently of the inflated member.
+        ROOTFS.with(|state| state.archives.get_mut(&7).unwrap().members.clear());
         output.fill(0);
         assert_eq!(read_file_at(b"/lazy/f", 2048, &mut output, &mut unavailable), Ok(8));
         assert_eq!(&output, b"aaaaaaaa");

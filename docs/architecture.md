@@ -4789,13 +4789,22 @@ kernel to resolve the URI: it asks the host (`host_resolve_resource`), the host
 resolves it through its lazy transport (`buildRootfsResolution`) and hands
 every byte to the kernel (`kernel_resolve_data`), and reads answer `EAGAIN`
 until the kernel holds and has checked the bytes; the guest's ordinary retry
-then finishes the read. Ephemeral roots check an archive's digest before caching its whole body
-and extracted members in kernel memory, without eviction. A member moves out
-of that cache into its file when the file is materialized, so one copy of the
-member stays resident, not two. When the kernel heap cannot hold the archive,
-the extracted member or the materialized file, the read fails with `ENOMEM`;
-the kernel survives and a later read can succeed once memory is free.
-Persistent roots use the bounded positioned path below. Archives may be sealed into atomic
+then finishes the read. Every root decodes archive members through the bounded
+positioned path below, from the resolver's copy of the archive, whose digest is
+checked first. Ephemeral roots also keep whole decoded members in kernel
+memory, because a compiler or linker runs again for each file it builds, and
+decoding it from the start each time took two to three times as long. The kept
+members may take twice the I/O limit, a quarter of kernel memory; past that,
+the least recently read ones are dropped and decoded again when next read. The
+limit exists because the members share kernel memory with the files a guest
+writes: without it, a machine that ran several large compilers in turn filled
+its memory with programs it no longer ran. A member moves out of that cache
+into its file when the file is materialized, so one copy of the member stays
+resident, not two. A read of a member too large to keep, or that the kernel
+heap cannot hold, decodes only what it asks for. When the heap cannot hold a
+file that must be materialized, the operation fails with `ENOMEM`; the kernel
+survives and a later one can succeed once memory is free.
+Archives may be sealed into atomic
 activation cohorts (`seal.rs`); the kernel verifies the cohort digests when it
 loads the image.
 
@@ -4879,7 +4888,7 @@ capacities and overlap separately when measuring filesystem retention.
 Backward seeks resume a retained checkpoint or decode the uncovered prefix
 again; compressed random access is not constant-cost. URI rejection clears
 raw/file proofs, directory indexes, and decoder state together. Activating a
-persistent mount also drops whole-archive caches warmed while ephemeral.
+persistent mount also drops the decoded members kept while ephemeral.
 This cannot shrink a Wasm memory that already grew before activation.
 
 The 96 MiB stored/DEFLATE integration fixtures stream from private server files

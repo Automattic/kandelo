@@ -1,5 +1,5 @@
-//! Recently read 1 MiB chunks of image files, deferred files, lazy archives
-//! and archive members on positioned mounts.
+//! Recently read 1 MiB chunks of image files, deferred files and archive
+//! members on positioned mounts, and of lazy archives on every mount.
 //!
 //! Nothing here hashes. A downloaded resource's SHA-256 is computed as it
 //! arrives (`crate::deferred_digest`) and compared once per read with the

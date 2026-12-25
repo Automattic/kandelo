@@ -94,8 +94,8 @@ test("guest Rust compiler type-checks, compiles, and runs a std program", async 
         }
       }
       const name = `rustc-${crypto.randomUUID()}`;
-      // Toolchain files belong on disk: an ephemeral rootfs retains every
-      // hydrated archive member in the kernel's linear memory.
+      // Toolchain files belong on disk: an ephemeral rootfs keeps recently read
+      // archive members in kernel memory, up to a quarter of it.
       const bootOptions = {
         kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
         vfsImage: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()), lazyUrlMap,

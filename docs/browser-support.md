@@ -710,8 +710,9 @@ pipe pair.
   checkpoint. Persistent verified reads preserve deferred descriptions rather
   than embedding cached content in the next checkpoint. Rust bounds retained
   verified data to four 1 MiB chunks and chunk-hash tables to 8 MiB across
-  64 files. Persistent ZIP reads now use positioned directory indexes and
-  incremental DEFLATE decoding instead of whole-archive/member buffers. Raw
+  64 files. ZIP reads use positioned directory indexes and incremental
+  DEFLATE decoding instead of whole-archive buffers; only ephemeral roots also
+  keep decoded members, within a limit (see `docs/architecture.md`). Raw
   archive verification has its own 8 MiB hash-table and four 1 MiB chunk budgets;
   directory indexes retain at most 4 MiB across 64 archives, with two bounded
   incremental readers. Backward seeks outside decoder checkpoints can require
