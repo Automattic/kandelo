@@ -30,11 +30,13 @@ export const LAZY_FILE = {
 /**
  * The same files as a boot image (`image`), a KIFS v3 volume (`volume`) and
  * the checked base a saved computer starts from (`checked`), in `directory`.
+ * `olderImage` is the boot image in the format before KIFS v3.
  */
 export async function buildDirectFileReadsStorage(directory: string, program: Uint8Array) {
   const created = KandeloImageFs.create();
   fillDirectFileReadsImage(created, program);
   const image = await created.saveImage();
+  const olderImage = created.exportContainer();
   writeFileSync(join(directory, "image"), image);
 
   const module = readFileSync(resolveBinary("kandelo_image_module_positioned32.wasm"));
@@ -51,5 +53,5 @@ export async function buildDirectFileReadsStorage(directory: string, program: Ui
   });
   const checked = await write("checked", (filesystem, target) =>
     filesystem.writePersistentImageTo(target, image.length, [image]));
-  return { image, volumeIdentity: volumeIdentity.toString("hex"), checkedIdentity: checked.identitySha256 };
+  return { image, olderImage, volumeIdentity: volumeIdentity.toString("hex"), checkedIdentity: checked.identitySha256 };
 }

@@ -23,12 +23,14 @@ import { compileSdkFixture } from "./support/compile-sdk-fixture";
 /** Where `/` comes from, and whether its files may be read in-thread. */
 const roots = {
   image: { reads: true, paths: true },
+  "image in the older format": { reads: true, paths: true },
   "image file": { reads: true, paths: true },
   "KIFS volume": { reads: true, paths: true },
   "journaled KIFS computer": { reads: true, paths: true },
   // A path might name the host mount, but an open image file does not.
   "image beside a host mount": { reads: true, paths: false },
-  // Journals each change to host storage as it happens.
+  // Journals each change to host storage as it happens. Only an image in the
+  // older format can start one: any other becomes a journaled KIFS computer.
   "legacy saved computer": { reads: false, paths: false },
 } as const;
 type Root = keyof typeof roots;
@@ -57,12 +59,16 @@ afterAll(() => {
 function options(root: Root, state: string): NodeKernelHostOptions {
   switch (root) {
     case "image": return { rootfsImage: storage.image };
+    case "image in the older format": return { rootfsImage: storage.olderImage };
     case "image file": return { rootfsImageFile: join(directory, "image") };
     case "image beside a host mount": return {
       rootfsImage: storage.image,
       rootfsMountSpec: [...DEFAULT_MOUNT_SPEC, { path: "/mnt/session", source: "scratch" }],
     };
-    case "legacy saved computer": return { rootfsImage: storage.image, experimentalResizablePersistencePath: join(state, "journal") };
+    case "legacy saved computer": return {
+      rootfsImage: storage.olderImage, kifsUpgradeProfile: "legacy",
+      experimentalResizablePersistencePath: join(state, "computer"),
+    };
     case "KIFS volume":
       // The program changes the volume, so each run has its own.
       copyFileSync(join(directory, "volume"), join(state, "volume"));
@@ -101,6 +107,15 @@ async function run(root: Root, mode: string, extra: NodeKernelHostOptions = {}) 
   }
 }
 
+/** That `run` kept the changes the way `root` says, so its rules were tested. */
+function expectStorage(root: Root, files: Record<string, number>) {
+  const names = Object.keys(files);
+  const context = `${root}: ${JSON.stringify(files)}`;
+  expect(names.some(name => name.endsWith(".volume")), context).toBe(root === "journaled KIFS computer");
+  // The legacy overlay's journal has the computer's own name.
+  expect(names.includes("computer"), context).toBe(root === "legacy saved computer");
+}
+
 function counted(counts: DirectSyscallCount[] | null, nr: number): DirectSyscallCount {
   return counts?.find(count => count.nr === nr) ?? { nr, direct: 0, fallback: 0 };
 }
@@ -109,6 +124,7 @@ describe.each(Object.keys(roots) as Root[])("files on %s", root => {
   it.each([true, false])("read back exactly, with direct syscalls %s", async directSyscalls => {
     const result = await run(root, "check", { directSyscalls });
     expect(result, JSON.stringify(result)).toMatchObject({ status: 0, stdout: "ok\n", stderr: "", diagnostics: [] });
+    expectStorage(root, result.files);
     // Not lseek, which the probe also makes on directories of /tmp.
     const direct = [...readCalls, ...pathCalls].filter(name => name !== "Llseek")
       .reduce((total, name) => total + counted(result.counts, ABI_SYSCALLS[name]).direct, 0);
@@ -118,6 +134,7 @@ describe.each(Object.keys(roots) as Root[])("files on %s", root => {
   it("are read in the process Worker once cached, where they can be", async () => {
     const result = await run(root, "warm");
     expect(result, JSON.stringify(result)).toMatchObject({ status: 0, stdout: "ok\n", stderr: "", diagnostics: [] });
+    expectStorage(root, result.files);
     const check = (name: keyof typeof ABI_SYSCALLS, here: boolean) => {
       const count = counted(result.counts, ABI_SYSCALLS[name]);
       const context = `${name}: ${JSON.stringify(count)}`;
