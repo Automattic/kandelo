@@ -52,7 +52,7 @@ function listenerControl(host: Host, ptrWidth: 4 | 8) {
   const timerDispatches = vi.fn(actualTimer), intentionallyTerminated = new WeakSet<object>();
   const dependencies = { processes, generationObservations: observations,
     vforkLifetimes: { phaseForChild: () => undefined }, traceVforkMechanism: unexpected,
-    intentionallyTerminated, processTeardowns:new Map(), kernelWorker:{notifyHostProcessCrashed:vi.fn(),failIfDirectWorkerHeldLock:()=>false},
+    intentionallyTerminated, processTeardowns:new Map(), kernelWorker:{sharedLibraries:{listen(){}},notifyHostProcessCrashed:vi.fn(),failIfDirectWorkerHeldLock:()=>false},
     async finishProcessExit(pid:number,status:number,worker:MockWorkerHandle) {finalizations(pid,status,worker);},
     handleExit(pid:number,status:number,_signal:number,worker:MockWorkerHandle) {finalizations(pid,status,worker);},
     classifiedFailureCauseOrFallback,classifiedTrapExitStatus,hostProcessFailureExitStatus,observeWasmIndirectCallTrap,signalExitStatus,signalFromExitStatus,

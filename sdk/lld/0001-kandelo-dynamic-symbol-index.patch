@@ -7,11 +7,11 @@
 #   executable linked with -ldl, and its negation, which a build passes
 #   after it to declare that the program's plugins never fork.
 # - Driver.cpp: export a linked fork when the module mapper import is live,
-#   so side modules can bind the process fork entry. The mapper is either
-#   loader version's import, __kandelo_map_module_v2 (kandelo.loader.v2,
-#   current libc) or __kandelo_map_module_v1 (kandelo.loader.v1).
+#   so side modules can bind the process fork entry. The mapper is any
+#   loader version's import, __kandelo_map_module_v3 (kandelo.loader.v3,
+#   current libc) or an older one.
 # - MarkLive.cpp: with --kandelo-fork-for-plugins and a live module mapper
-#   of either version, keep fork live so the program can coordinate
+#   of any version, keep fork live so the program can coordinate
 #   plugins that fork. A threaded program without -ldl no longer keeps
 #   fork: the instrumenter's table barriers reconcile its Workers' tables
 #   without it.
@@ -21,7 +21,8 @@
 #   --kandelo-table-bound-dynsym, with which an executable's indexed
 #   symbols that no explicit --export names (those --export-dynamic or
 #   --export-all selected) are reached through the index (table slots and
-#   addresses) and are not also Wasm exports.
+#   addresses) and are not also Wasm exports. With -shared, no indexed
+#   symbol is an export; only a program on loader v3 can load the result.
 # - Options.td, Config.h, Driver.cpp, Writer.cpp: add
 #   --kandelo-provide-import-module=<name> (repeatable), which declares in
 #   the index that the module provides imports from Wasm import module
@@ -76,16 +77,15 @@
 +      ctx.arg.kandeloProvideImportModules.push_back(module);
 +  }
 +  llvm::sort(ctx.arg.kandeloProvideImportModules);
-@@ -594,0 +610,4 @@
+@@ -594,0 +610,2 @@
 +  if (ctx.arg.kandeloSideDynsym && !ctx.arg.shared)
 +    error("--kandelo-side-dynsym requires --shared");
-+  if (ctx.arg.kandeloTableBoundDynsym && ctx.arg.shared)
-+    error("--kandelo-table-bound-dynsym applies only to executables");
-@@ -1521,0 +1541,13 @@
+@@ -1521,0 +1539,14 @@
 +  // Side modules can bind the process fork entry when the main program
 +  // already links it. The mapping import alone does not make a program fork.
-+  // Either process-owned loader version's mapping import counts.
-+  for (StringRef name : {"__kandelo_map_module_v2", "__kandelo_map_module_v1"}) {
++  // Any process-owned loader version's mapping import counts.
++  for (StringRef name : {"__kandelo_map_module_v3", "__kandelo_map_module_v2",
++                         "__kandelo_map_module_v1"}) {
 +    Symbol *map = symtab->find(name);
 +    if (!map || !map->isLive() || !isa<UndefinedFunction>(map))
 +      continue;
@@ -99,14 +99,16 @@
 +++ b/lld/wasm/MarkLive.cpp
 @@ -26,0 +27 @@
 +#include "lld/Common/ErrorHandler.h"
-@@ -144,0 +146,20 @@
+@@ -143,0 +145,21 @@
++
 +  // Explicit SDK -ldl requests fork support for plugins when named loading
 +  // survives the final link. Threads alone do not: wasm-fork-instrument
 +  // gives a program that can map modules table barriers that reconcile each
 +  // pthread Worker's table, with or without fork.
-+  // Either process-owned loader version's mapping import counts.
++  // Any process-owned loader version's mapping import counts.
 +  Symbol *map = nullptr;
-+  for (StringRef name : {"__kandelo_map_module_v2", "__kandelo_map_module_v1"})
++  for (StringRef name : {"__kandelo_map_module_v3", "__kandelo_map_module_v2",
++                         "__kandelo_map_module_v1"})
 +    if (Symbol *candidate = symtab->find(name);
 +        candidate && candidate->isLive() && isa<UndefinedFunction>(candidate))
 +      map = candidate;
@@ -119,7 +121,6 @@
 +    enqueue(fork);
 +    mark();
 +  }
-+
 --- a/lld/wasm/Options.td
 +++ b/lld/wasm/Options.td
 @@ -72,0 +73,11 @@
@@ -183,8 +184,7 @@
 @@ -831,0 +858,2 @@
 +    if (kandeloIndexOnly.contains(sym))
 +      continue;
-@@ -1071,0 +1100,93 @@
-+}
+@@ -1072,0 +1101,21 @@
 +
 +// The lookup object refers to the section start symbol. If GC removed that
 +// reference, leave an ordinary link untouched.
@@ -206,7 +206,7 @@
 +    error("input defines the reserved kandelo_dynsym segment");
 +    return;
 +  }
-+
+@@ -1073,0 +1123,123 @@
 +  uint64_t byteSize = 16;
 +  DefinedFunction *cMainWithArgs = nullptr;
 +  bool hasMainName = false;
@@ -235,8 +235,9 @@
 +    // The loader reaches this symbol through its row: a function through
 +    // its table slot, data through its address. A Wasm export would only
 +    // make every instance create an engine object for it.
-+    if (executable && ctx.arg.kandeloTableBoundDynsym &&
-+        !sym->isExportedExplicit())
++    // A side module's GOT entries force exports; the index replaces them all.
++    if (ctx.arg.kandeloTableBoundDynsym &&
++        (ctx.arg.shared || !sym->isExportedExplicit()))
 +      kandeloIndexOnly.insert(sym);
 +    if (executable && exportName == "__main_argc_argv")
 +      cMainWithArgs = function;
@@ -277,7 +278,8 @@
 +    segmentMap[name] = segment;
 +    segment->addInputSegment(kandeloDynsymInput);
 +  }
-@@ -1073,0 +1195,50 @@
++}
++
 +void Writer::writeKandeloDynsym() {
 +  if (kandeloDynsym.empty())
 +    return;
@@ -328,11 +330,11 @@
 +  }
 +}
 +
-@@ -1094,0 +1266,3 @@
+@@ -1094,0 +1267,3 @@
 +  if (!ctx.arg.kandeloSideDynsym)
 +    reserveKandeloDynsym();
 +
-@@ -1859,0 +2034,6 @@
+@@ -1859,0 +2035,6 @@
 +  // Relocation scanning exports definitions that back GOT imports. The
 +  // side-module index must include them so the loader can use them as
 +  // providers after searching the executable and global scope.

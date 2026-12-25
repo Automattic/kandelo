@@ -15,7 +15,8 @@
  * (`retirement-checks-service.ts`), and find their channel through
  * `env.__channel_base`. A process Worker rewrites what it compiles itself,
  * its side modules above all, for its own channel address. Generated fork
- * resume code is rewritten where it is generated, and imports the address.
+ * resume code is rewritten where it is generated, and imports the address. So
+ * does a library that other Workers will run too (`shared-libraries.ts`).
  *
  * WHY TypeScript: this file moves bytes in and out of the Rust rewriter and
  * calls the engine's compiler.
@@ -241,13 +242,17 @@ export function addsRetirementChecks(): boolean {
 
 /**
  * Compile guest code in the Worker that runs it. The checks name this
- * thread's channel, so the module must not be sent to another Worker.
+ * thread's channel, so the module must not be sent to another Worker, unless
+ * it is `shared`. Then every instance imports its channel
+ * ({@link retirementImports}).
  */
-export function compileGuestModule(bytes: Uint8Array<ArrayBuffer>, what: string): WebAssembly.Module {
+export function compileGuestModule(
+  bytes: Uint8Array<ArrayBuffer>, what: string, shared = false,
+): WebAssembly.Module {
   if (current === undefined) return new WebAssembly.Module(bytes);
   let checked: Uint8Array<ArrayBuffer> | undefined;
   try {
-    const result = current.rewriter.rewrite(bytes, current);
+    const result = current.rewriter.rewrite(bytes, shared ? { wide: current.wide } : current);
     checked = result.bytes;
     if (result.bytes && result.skippedFunctions > 0) {
       reportMissingRetirementChecks(what, `${result.skippedFunctions} functions are too large to add checks to`);

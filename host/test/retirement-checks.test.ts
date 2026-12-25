@@ -10,6 +10,8 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   CH_REGION_SIZE,
   CH_TOTAL_SIZE,
+  RETIREMENT_IMPORT_CHANNEL,
+  RETIREMENT_IMPORT_MODULE,
   RETIREMENT_REASON_OFFSET,
   RETIREMENT_WORD_OFFSET,
 } from "../src/generated/abi";
@@ -114,6 +116,19 @@ describe("retirement checks", () => {
     useRetirementChecks(rewriter, CHANNEL, 4, processMemory(false));
     expect(addsRetirementChecks()).toBe(true);
     spinRetired(compileGuestModule(LIBRARY, "a library"));
+  });
+
+  // Every fork-instrumented library has globals of its own.
+  it.each([["", LIBRARY], [" with a global", new Uint8Array([
+    ...HEADER, ...TYPES, ...section(3, [1, 0]), ...section(6, [1, 0x7f, 1, 0x41, 0, 0x0b]),
+    ...section(7, [1, ...text("spin"), 0, 0]),
+    ...section(10, [1, 11, 0, 0x41, 0, 0x24, 0, 0x03, 0x40, 0x0c, 0x00, 0x0b, 0x0b]),
+  ])]])("compiles a module%s that other Workers run for the channel of each", (_name, library) => {
+    useRetirementChecks(rewriter, 65536, 4, processMemory(false));
+    const module = compileGuestModule(library, "a library", true);
+    expect(WebAssembly.Module.imports(module)).toContainEqual(
+      { module: RETIREMENT_IMPORT_MODULE, name: RETIREMENT_IMPORT_CHANNEL, kind: "global" });
+    spinRetired(module);
   });
 
   it("compiles modules unchanged where the engine needs no checks", () => {

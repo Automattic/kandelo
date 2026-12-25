@@ -1302,7 +1302,7 @@ if WASM_POSIX_FORK_INSTRUMENT="$missing_inventory_tool" \
     exit 1
 fi
 
-for version in 1 2; do
+for version in 1 2 3; do
     cat >"$work/mapper.wat" <<WAT
 (module
   (import "kandelo.loader.v$version" "__kandelo_map_module_v$version"

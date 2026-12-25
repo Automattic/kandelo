@@ -37,14 +37,18 @@ import {
   WPK_FORK_CAP_DYLINK_MAIN,
   WPK_FORK_CAP_ON_DEMAND_RESUME,
   WPK_FORK_CAP_SIDE_ENTRY,
+  WPK_FORK_EXPORT_MODULE_TABLE_BASELINE,
   WPK_FORK_REQUIRED_EXPORTS,
 } from "./generated/abi";
 import {
   describeWasmForkArtifactContractFailures,
+  detectPtrWidth,
   extractAbiVersion,
   acceptedForkCapabilities,
   forkResumeDeclarationFailure,
+  readWasmExportDescriptors,
   readWasmFunctionImports,
+  readWasmImportDescriptors,
   type WasmFunctionImportType,
   WPK_FORK_CORE_FRAME_IMPORT_NAMES,
 } from "./constants";
@@ -53,7 +57,9 @@ import {
   FORK_UNWIND_TAG_IMPORT_NAME,
   requireForkUnwindTag,
 } from "./fork-unwind-transport";
+import { libraryFacts, libraryImageOf, ownedModuleBytes, type LibraryFacts } from "./library-image";
 import {
+  registerDecodedWasmModuleReflection,
   registerWasmModuleReflection,
   wasmModuleExports,
   wasmModuleImports,
@@ -219,7 +225,8 @@ const SIDE_MODULE_FORK_EXPORT_SET: ReadonlySet<string> =
   new Set(SIDE_MODULE_FORK_EXPORTS);
 
 function isForkRuntimeExport(name: string): boolean {
-  return SIDE_MODULE_FORK_EXPORT_SET.has(name);
+  return SIDE_MODULE_FORK_EXPORT_SET.has(name)
+    || name === WPK_FORK_EXPORT_MODULE_TABLE_BASELINE;
 }
 
 export const FORK_CAPABILITIES_SECTION = WPK_FORK_CAPABILITIES_SECTION;
@@ -384,7 +391,9 @@ function readVarUint(data: Uint8Array, offset: { value: number }): number {
 /** Read a UTF-8 string (length-prefixed) from a byte array. */
 function readString(data: Uint8Array, offset: { value: number }): string {
   const len = readVarUint(data, offset);
-  const bytes = data.subarray(offset.value, offset.value + len);
+  // [RUNTIME-WORKAROUND: CHROMIUM-TEXTDECODER-REJECTS-SHARED-VIEWS] Decode a
+  // copy, because a library image is shared memory.
+  const bytes = data.slice(offset.value, offset.value + len);
   offset.value += len;
   return new TextDecoder().decode(bytes);
 }
@@ -714,6 +723,44 @@ function readDefinedFunctionExports(
     break;
   }
   return result;
+}
+
+/** Decode once everything the loader reads from a library's bytes. */
+export function describeLibrary(wasmBytes: Uint8Array<ArrayBuffer>): LibraryFacts {
+  const metadata = parseDylinkSection(wasmBytes);
+  if (!metadata) throw new Error("not a shared library (no dylink.0 section)");
+  const buffer = wasmBytes.byteLength === wasmBytes.buffer.byteLength
+    ? wasmBytes.buffer
+    : wasmBytes.slice().buffer;
+  const imports = readWasmImportDescriptors(buffer);
+  const instrumented = readWasmExportDescriptors(buffer);
+  let index: LibraryFacts["index"] | undefined;
+  const offset = { value: 8 };
+  while (offset.value < wasmBytes.length) {
+    const id = wasmBytes[offset.value++];
+    const size = readVarUint(wasmBytes, offset);
+    const end = offset.value + size;
+    if (id === 0 && readString(wasmBytes, offset) === "kandelo.dynsym.v1") {
+      if (index) throw new Error("duplicate dynamic symbol index");
+      index = { offset: offset.value, length: end - offset.value };
+    }
+    offset.value = end;
+  }
+  if (!index) throw new Error("not a Kandelo side module (no dynamic symbol index)");
+  const complete = SIDE_MODULE_FORK_EXPORTS.every((name) =>
+    instrumented.some((entry) => entry.kind === "function" && entry.name === name));
+  return {
+    ptrWidth: detectPtrWidth(buffer),
+    metadata,
+    imports,
+    exports: instrumented,
+    functionImports: readWasmFunctionImports(buffer),
+    definedFunctionExports: readDefinedFunctionExports(
+      wasmBytes, imports.filter((entry) => entry.kind === "function").length),
+    declaredAbi: extractAbiVersion(buffer),
+    forkContractFailures: complete ? describeWasmForkArtifactContractFailures(buffer) : [],
+    index,
+  };
 }
 
 /** Align a value up to the given alignment (must be power of 2). */
@@ -1627,13 +1674,17 @@ function* instantiateSharedLibrarySteps(
   // Compile the exact archive bytes first. Besides producing clearer engine
   // diagnostics, this makes the narrow section parser below operate only on a
   // structurally valid module.
-  // [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] Compile with checks
-  // here and wherever this file calls `compileGuestModule`.
-  const sourceModule = (replay ? undefined : options.takeGuestCompiledModule?.(name)) ??
+  const image = libraryImageOf(wasmBytes);
+  const facts = image && libraryFacts(image);
+  const sourceModule = image?.module ??
+    (replay ? undefined : options.takeGuestCompiledModule?.(name)) ??
+    // [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] Compile with checks
+    // here and wherever this file calls `compileGuestModule`.
     compileGuestModule(wasmBytes as Uint8Array<ArrayBuffer>, name);
   // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] JavaScriptCore
   // cannot reflect a module with an anyref table; answer from its bytes.
-  registerWasmModuleReflection(sourceModule, wasmBytes);
+  if (facts) registerDecodedWasmModuleReflection(sourceModule, facts);
+  else registerWasmModuleReflection(sourceModule, wasmBytes);
   const borrowsMemory = replay?.memoryOwnership === "borrowed";
   if (borrowsMemory) {
     if (!(memory instanceof GroupProcessAddressSpace) && !(memory.buffer instanceof SharedArrayBuffer)) {
@@ -1646,9 +1697,11 @@ function* instantiateSharedLibrarySteps(
     }
     requirePassiveDataSegmentsForBorrowedReplay(wasmBytes, name);
   }
-  const borrowedModuleBytes = borrowsMemory
+  const startlessBytes = borrowsMemory
     ? withoutBorrowedReplayStart(wasmBytes, name)
     : undefined;
+  // A module without a start function runs unchanged.
+  const borrowedModuleBytes = startlessBytes === wasmBytes ? undefined : startlessBytes;
   const module = borrowedModuleBytes
     ? compileGuestModule(borrowedModuleBytes as Uint8Array<ArrayBuffer>, name)
     : sourceModule;
@@ -1670,7 +1723,7 @@ function* instantiateSharedLibrarySteps(
       moduleExport.kind,
     ]),
   );
-  const functionImports = readWasmFunctionImports(
+  const functionImports = facts?.functionImports ?? readWasmFunctionImports(
     wasmBytes.buffer.slice(
       wasmBytes.byteOffset,
       wasmBytes.byteOffset + wasmBytes.byteLength,
@@ -1733,7 +1786,7 @@ function* instantiateSharedLibrarySteps(
     FORK_CAP_SIDE_ENTRY,
   );
   const importedFunctionCount = moduleImports.filter((imp) => imp.kind === "function").length;
-  const definedFunctionExports = readDefinedFunctionExports(
+  const definedFunctionExports = facts?.definedFunctionExports ?? readDefinedFunctionExports(
     wasmBytes,
     importedFunctionCount,
   );
@@ -1814,11 +1867,11 @@ function* instantiateSharedLibrarySteps(
     );
   }
   if (hasCompleteForkInstrumentation) {
-    const artifactBytes = wasmBytes.buffer.slice(
+    const artifactBytes = facts ? undefined : wasmBytes.buffer.slice(
       wasmBytes.byteOffset,
       wasmBytes.byteOffset + wasmBytes.byteLength,
     ) as ArrayBuffer;
-    const declaredAbi = extractAbiVersion(artifactBytes);
+    const declaredAbi = facts ? facts.declaredAbi : extractAbiVersion(artifactBytes!);
     if (declaredAbi === null) {
       throw new Error(
         `${name}: ABI 43 fork-instrumented side module is missing __abi_version; ` +
@@ -1831,8 +1884,8 @@ function* instantiateSharedLibrarySteps(
           `but the host requires ABI ${ABI_VERSION}`,
       );
     }
-    const contractFailures =
-      describeWasmForkArtifactContractFailures(artifactBytes);
+    const contractFailures = facts?.forkContractFailures
+      ?? describeWasmForkArtifactContractFailures(artifactBytes!);
     if (contractFailures.length > 0) {
       throw new Error(
         `${name}: invalid ABI 43 fork reconstruction contract: ` +
@@ -2332,11 +2385,15 @@ function* instantiateSharedLibrarySteps(
       const local = new Map<string, Function>();
       guestLocalFunctions.set(importModule, local);
       for (const [importName, binding] of bindings) {
-        if (!definedFunctionExports.has(binding.exportName) ||
-            binding.address >= metadata.tableSize) {
+        if (binding.address >= metadata.tableSize) {
           throw new Error(`${name}: invalid local definition for ${importModule}.${importName}`);
         }
-        local.set(importName, selfFunction(binding.exportName));
+        // A table-bound module offers the definition in its canonical slot,
+        // not as a Wasm export.
+        local.set(importName, definedFunctionExports.has(binding.exportName)
+          ? selfFunction(binding.exportName)
+          : (...args: unknown[]) =>
+              getTableEntry(options.table, tableBase + binding.address)!(...args));
       }
     }
     const guestFunction = (importModule: string, importName: string): Function | undefined =>
@@ -2544,12 +2601,18 @@ function* instantiateSharedLibrarySteps(
     if (groupedBinding) bindGroupedSideModule(name, instance, groupedBinding, replay !== undefined);
     noteProcessMemoryInstance(instance);
     preparedActivation?.register(instance);
-    const ownedModuleBytes = wasmBytes.slice();
+    if (replay && preparedActivation && preparedActivation.replayImportState !== "resolved") {
+      // Later libraries bind this one's functions through its table slots,
+      // which the fork restore fills only after every library is mapped.
+      const tableBaseline = instance.exports[WPK_FORK_EXPORT_MODULE_TABLE_BASELINE];
+      if (typeof tableBaseline === "function") (tableBaseline as () => void)();
+    }
+    const ownedBytes = ownedModuleBytes(wasmBytes);
     const initializationForkState = (
       tlsBase?: number,
     ): DylinkForkLibraryState => ({
       name,
-      moduleBytes: ownedModuleBytes,
+      moduleBytes: ownedBytes,
       memoryBase,
       tableBase,
       activationId: preparedActivationId,
@@ -2566,7 +2629,7 @@ function* instantiateSharedLibrarySteps(
       exports: {},
       metadata,
       name,
-      moduleBytes: ownedModuleBytes,
+      moduleBytes: ownedBytes,
       activationId: preparedActivationId,
       ownedTableEntries: [],
       gotImports: [],
@@ -2607,7 +2670,8 @@ function* instantiateSharedLibrarySteps(
     if (!replay) {
       for (const [importModule, bindings] of guestBindings?.localFunctions ?? []) {
         for (const [importName, { address, exportName }] of bindings) {
-          if (getTableEntry(options.table, tableBase + address) !== instance.exports[exportName]) {
+          if (definedFunctionExports.has(exportName) &&
+              getTableEntry(options.table, tableBase + address) !== instance.exports[exportName]) {
             throw new Error(
               `${name}: wrong table slot for local definition of ${importModule}.${importName}`,
             );
@@ -3200,7 +3264,10 @@ function* loadSharedLibrarySyncSteps(
     return existing;
   }
 
-  const metadata = parseDylinkSection(wasmBytes);
+  const sharedImage = libraryImageOf(wasmBytes);
+  const shared = sharedImage && libraryFacts(sharedImage).metadata;
+  // The guest's dependency keys replace the names below, per process.
+  const metadata = shared ? { ...shared } : parseDylinkSection(wasmBytes);
   if (!metadata) {
     throw new Error(`${name}: not a shared library (no dylink.0 section)`);
   }
@@ -3225,7 +3292,7 @@ function* loadSharedLibrarySyncSteps(
       throw new Error(`${name}: depends on ${dep} but no resolveLibrarySync callback provided`);
     }
     const depBytes = archivedDependency
-      ? new Uint8Array(archivedDependency.moduleBytes)
+      ? ownedModuleBytes(archivedDependency.moduleBytes as Uint8Array)
       : options.resolveLibrarySync!(dep, name);
     if (!depBytes) {
       throw new Error(`${name}: dependency ${dep} not found`);
@@ -3559,7 +3626,7 @@ export class DynamicLinker {
       if (archived.initialization !== undefined) continue;
       this.loadModuleSync(
         archived.name,
-        new Uint8Array(archived.moduleBytes),
+        ownedModuleBytes(archived.moduleBytes as Uint8Array),
         {
           memoryBase: archived.memoryBase,
           tableBase: archived.tableBase,
@@ -3637,7 +3704,8 @@ export class DynamicLinker {
       right: Readonly<Uint8Array>,
     ): boolean =>
       left.length === right.length
-      && left.every((byte, index) => byte === right[index]);
+      && (left.buffer === right.buffer && left.byteOffset === right.byteOffset
+        || left.every((byte, index) => byte === right[index]));
     const clearIssuedMarker = (
       transaction: PendingDlopenTransaction,
     ): void => {
@@ -3822,7 +3890,7 @@ export class DynamicLinker {
         }
         this.loadModuleSync(
           prior.name,
-          new Uint8Array(prior.moduleBytes),
+          ownedModuleBytes(prior.moduleBytes as Uint8Array),
           {
             memoryBase: prior.memoryBase,
             tableBase: prior.tableBase,
@@ -3842,7 +3910,7 @@ export class DynamicLinker {
       const ownedLibraries = new Set<LoadedSharedLibrary>();
       const steps = loadSharedLibrarySyncSteps(
         transactionState.name,
-        new Uint8Array(transactionState.moduleBytes),
+        ownedModuleBytes(transactionState.moduleBytes as Uint8Array),
         this.options,
         undefined,
         replayModules,
@@ -3866,7 +3934,7 @@ export class DynamicLinker {
       const pending: PendingDlopenTransaction = {
         token: transactionState.token,
         name: transactionState.name,
-        moduleBytes: new Uint8Array(transactionState.moduleBytes),
+        moduleBytes: ownedModuleBytes(transactionState.moduleBytes as Uint8Array),
         globalVisibility: transactionState.globalVisibility,
         steps,
         replayModules,
@@ -4136,9 +4204,10 @@ export class DynamicLinker {
         )
       )
       || live.moduleBytes.length !== archived.moduleBytes.length
-      || !live.moduleBytes.every(
-        (byte, index) => byte === archived.moduleBytes[index],
-      )
+      || (live.moduleBytes.buffer !== archived.moduleBytes.buffer
+        && !live.moduleBytes.every(
+          (byte, index) => byte === archived.moduleBytes[index],
+        ))
     ) {
       throw new Error(
         `${archived.name}: dynamic-linker replay instance does not match its fork state`,
@@ -4172,7 +4241,7 @@ export class DynamicLinker {
         throw new RangeError(`${name}: staged dlopen token space is exhausted`);
       }
       this.pendingTokenCounter = token + 1;
-      const ownedBytes = wasmBytes.slice();
+      const ownedBytes = ownedModuleBytes(wasmBytes);
       const initialLibraries = new Set(this.options.loadedLibraries.values());
       const initialVisibility = new Map(
         Array.from(

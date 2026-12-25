@@ -115,14 +115,19 @@ pub(crate) fn body_length(plan: &Plan, index: usize) -> usize {
 /// A changed function's body.
 fn body(plan: &Plan, index: usize, each: Each<'_>) -> Result<()> {
     let function = &plan.functions[index];
-    let (points, waits) = (plan.points(index), plan.waits(index));
+    let skipped = function.skipped;
+    let points = plan
+        .points(index)
+        .iter()
+        .filter(|point| !skipped || matches!(point.what, What::Moved { .. }));
+    let waits = if skipped { &[] } else { plan.waits(index) };
     let pointer = if plan.memory64 { I64 } else { I32 };
     let mut new = Vec::new();
     let mut groups = 0;
     // The channel's address, for the checks in loops.
     let link = function.first_local;
     if points
-        .iter()
+        .clone()
         .any(|point| matches!(point.what, What::Channel))
     {
         new.extend_from_slice(&[1, pointer]);
@@ -156,6 +161,10 @@ fn body(plan: &Plan, index: usize, each: Each<'_>) -> Result<()> {
             }
             What::Loop => write_loop_check(&mut new, link, plan.memory64),
             What::Call { tail, .. } => write_call_check(&mut new, plan, tail),
+            What::Moved { opcode, end } => {
+                new.op(opcode, plan.moved);
+                at = end as usize;
+            }
             What::Wait => {
                 let Some(wait) = waits.next() else { continue };
                 write_wait(&mut new, wait, link, plan.memory64, locals);

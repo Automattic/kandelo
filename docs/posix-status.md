@@ -139,6 +139,7 @@ shared input consumes no more of it than upstream musl does.
 | `F_DUPFD` | Full | Lowest fd >= arg. FD_CLOEXEC cleared. A negative arg, or one not below the `RLIMIT_NOFILE` soft limit, is EINVAL: POSIX bounds it by `{OPEN_MAX}`, which for a process is its `RLIMIT_NOFILE` soft limit; EMFILE means no free descriptor at or above a valid arg. The same rule applies to `F_DUPFD_CLOEXEC` and `F_DUPFD_CLOFORK`. |
 | `F_DUPFD_CLOEXEC` | Full | Atomic dup + set FD_CLOEXEC. |
 | `F_DUPFD_QUERY` | Full (Linux extension) | Returns 1 for two descriptors sharing one machine-wide open-file identity, 0 for independent descriptions, and EBADF for either invalid descriptor. Does not compare paths, inodes or reusable local table slots. |
+| `F_KANDELO_FILE_VERSION` | Kandelo only, private to libc | Returns the version that names an open regular file's content, or 0 when it has none to give. libc's loader uses it to find a library the host already compiled ([side module mapping version 3](program-extensions.md#side-module-mapping-version-3)). |
 | `F_GETFD` | Full | Returns FD_CLOEXEC flag. |
 | `F_SETFD` | Full | Sets FD_CLOEXEC flag. Per-fd, not per-OFD. |
 | `F_GETFL` | Full | Returns status flags + access mode. Use O_ACCMODE mask. |

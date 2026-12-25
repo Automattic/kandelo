@@ -1,4 +1,5 @@
 import { WasmModuleCache } from "../src/wasm-module-cache";
+import { SharedLibraries } from "../src/shared-libraries";
 import { groupMemoryLayout } from './support/group-memory-layout';
 import { describe, expect, it, vi } from "vitest";
 import { createWorkerAbsence, DeferredWorkerHandle } from "../src/deferred-worker-handle";
@@ -910,6 +911,10 @@ function actualCloneRetirementControl(
   };
   const kernelWorker = {
     wasmModules: new WasmModuleCache(),
+    // No program in the fixture loads a library.
+    sharedLibraries: new SharedLibraries({
+      version: async () => 0, read: async () => null,
+    }),
     isExecHandoffActive: () => false,
     isProcessExecutionActive: () => true,
     attachThreadChannel() {},
@@ -943,7 +948,7 @@ function actualCloneRetirementControl(
     finalizeThreadExit() {},
     failDeferredCloneLaunch: () => true,
   } satisfies Pick<CentralizedKernelWorker,
-    "wasmModules" | "isExecHandoffActive" | "isProcessExecutionActive" | "attachThreadChannel" |
+    "wasmModules" | "sharedLibraries" | "isExecHandoffActive" | "isProcessExecutionActive" | "attachThreadChannel" |
     "getKernelAbiVersion" | "getKernelAbiContractDigest" | "getWorkerRealtimeClock" | "syscallSubmitModules" | "forkResumeStatus" | "retirementChecksModule" |
     "directAttachment" | "releaseDirectThread" |
     "startProcessWorkerWhenRunnable" | "settleRetiredChannelListeners" | "finalizeThreadExit" |

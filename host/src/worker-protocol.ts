@@ -2,6 +2,7 @@ import type { WasmArtifactPolicyInspection } from "./constants";
 import type { ProcessMetadataEntry } from "./process-metadata-entry";
 import type { StatLeaseBinding } from "./stat-lease";
 import type { SyscallSubmitModules } from "./syscall-submit";
+import type { LibraryImage } from "./library-image";
 import type { ForkResumeModuleEntry } from "./fork-on-demand-resume";
 import type { ForkResumeConnectMessage } from "./fork-resume-service";
 import type { RealtimeClockBinding } from "./vfs/time";
@@ -97,6 +98,9 @@ export interface CentralizedWorkerInitMessage {
    * module here and need not ask the generator.
    */
   forkResumeModules?: readonly ForkResumeModuleEntry[];
+  /** Compiled libraries the process may map. Its threads get the same ones,
+   * because the loader state they share names a library by its image. */
+  libraries?: readonly LibraryImage[];
   type: "centralized_init";
   realtimeClock?: RealtimeClockBinding;
   pid: number;
@@ -210,6 +214,8 @@ export interface CentralizedWorkerInitMessage {
  */
 export interface CentralizedThreadInitMessage {
   type: "centralized_thread_init";
+  /** As in `CentralizedWorkerInitMessage`. */
+  libraries?: readonly LibraryImage[];
   realtimeClock?: RealtimeClockBinding;
   pid: number;
   tid: number;
@@ -319,6 +325,7 @@ export type WorkerToHostMessage =
   | VmInterruptTimerMessage
   | ForkHostImportWakeMessage
   | ForkResumeModuleMessage
+  | LibraryCompiledMessage
   | ForkResumeConnectMessage;
 
 export interface WorkerReadyMessage {
@@ -406,6 +413,14 @@ export interface ForkResumeModuleMessage {
   pid: number;
   shape: string;
   module: WebAssembly.Module;
+}
+
+/** A library this Worker compiled, for the kernel worker to share. */
+export interface LibraryCompiledMessage {
+  type: "library_compiled";
+  /** The file libc read, in the machine's namespace. */
+  path: string;
+  image: LibraryImage;
 }
 
 export interface ForkHostImportWakeMessage {

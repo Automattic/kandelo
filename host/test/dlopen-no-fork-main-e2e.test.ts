@@ -50,7 +50,7 @@ describe.skipIf(!hasPrerequisites)("dlopen from a main program without fork", ()
       const module = new WebAssembly.Module(new Uint8Array(readFileSync(path)) as unknown as BufferSource);
       const imports = WebAssembly.Module.imports(module).map((imp) => `${imp.module}.${imp.name}`);
       expect(imports, path).not.toContain("kernel.kernel_fork");
-      expect(imports, path).toContain("kandelo.loader.v2.__kandelo_map_module_v2");
+      expect(imports, path).toContain("kandelo.loader.v3.__kandelo_map_module_v3");
       expect(imports.includes("kernel.kernel_clone"), path).toBe(threaded);
       expect(report.split("\n")[0], path).toBe("source\tno-fork-entry");
       expect(report, path).not.toMatch(/^A\t/m);

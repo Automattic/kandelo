@@ -270,7 +270,7 @@
         "name:u32 length+1, bytes, NUL"
       ],
       "kind": "function",
-      "linkAllowance": true,
+      "linkAllowance": false,
       "module": "kandelo.loader.v2",
       "name": "__kandelo_map_module_v2",
       "params": [
@@ -281,6 +281,7 @@
       "results": [
         "i32"
       ],
+      "status": "served for existing artifacts; removed once no supported package artifact imports it",
       "wire": {
         "ADVANCE": 3,
         "BIND_DATA": 3,
@@ -298,6 +299,27 @@
         "REASON": 5,
         "RETIRE": 4,
         "TLS_BASE": 6
+      }
+    },
+    {
+      "binding": "v2's rows; side module providers also bind through their table slots",
+      "extends": "kandelo.loader.v2",
+      "kind": "function",
+      "linkAllowance": true,
+      "module": "kandelo.loader.v3",
+      "name": "__kandelo_map_module_v3",
+      "params": [
+        "pointer",
+        "i32",
+        "i32"
+      ],
+      "results": [
+        "i32"
+      ],
+      "wire": {
+        "INSPECT_VERSION": 7,
+        "MAP_VERSION": 8,
+        "NAME_VERSION": 9
       }
     },
     {

@@ -1,0 +1,1 @@
+**Plugins load faster after their first use.** Programs that open the same library with `dlopen`, such as PHP extensions, now share one compiled copy of it. Only the first program compiles the library; later programs and most fork children skip that step.

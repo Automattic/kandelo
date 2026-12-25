@@ -3516,6 +3516,27 @@ pub extern "C" fn kernel_rootfs_inspect_read_file(
     }
 }
 
+/// The version of a regular file's content, or zero when it has none a host may
+/// share (`syscalls::inspect_namespace_file_version`).
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_rootfs_inspect_file_version(path_ptr: *const u8, path_len: u32) -> i32 {
+    // As in `kernel_rootfs_inspect_read_file`: a store through a mapping
+    // changes the content.
+    if let Err(error) = fence_all_mapped_files() {
+        return -(error as i32);
+    }
+    if path_ptr.is_null() {
+        return -(Errno::EFAULT as i32);
+    }
+    let path = unsafe { slice::from_raw_parts(path_ptr, path_len as usize) };
+    match inspection_init()
+        .and_then(|process| syscalls::inspect_namespace_file_version(process, &mut WasmHostIO, path))
+    {
+        Ok(version) => version,
+        Err(error) => -(error as i32),
+    }
+}
+
 /// Stream one live directory snapshot. Each record is a length-prefixed name,
 /// WasmStat, and a length-prefixed symlink target (empty for other entries).
 /// Offset zero replaces the snapshot; reading EOF releases the cache.

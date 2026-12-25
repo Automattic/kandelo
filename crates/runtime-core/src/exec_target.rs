@@ -754,7 +754,7 @@ fn current_snapshot_version(target: &PreparedExecTarget, handle: i64) -> Option<
         .then_some(observed)
 }
 
-fn current_content_id(handle: i64) -> Option<NonZeroU64> {
+pub(crate) fn current_content_id(handle: i64) -> Option<NonZeroU64> {
     if crate::rootfs::is_rootfs_file_handle(handle) {
         crate::rootfs::exec_content_id(handle)
     } else if crate::tmpfs::is_tmpfs_file_handle(handle) {
@@ -767,6 +767,12 @@ fn current_content_id(handle: i64) -> Option<NonZeroU64> {
 pub enum ExecContentIdentity {
     Archive([u8; 32]),
     FileVersion(NonZeroU64),
+}
+
+pub fn file_version(proc: &Process, owner_pid: u32, token: u32) -> Result<Option<NonZeroU64>, Errno> {
+    let target = proc.prepared_exec_targets.get(token)?;
+    owner_matches_ledger_pid(target.owner(), owner_pid)?;
+    Ok(current_content_id(retained_host_handle(proc, target)?))
 }
 
 /// Identify the complete byte observation used for admission and compilation.

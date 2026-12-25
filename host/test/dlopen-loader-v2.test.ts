@@ -9,11 +9,12 @@
  */
 import { describe, expect, it, vi } from "vitest";
 import { buildDlopenImports } from "../src/worker-main";
-import { describeProgramExtensionFailures, isProvidedImportModule } from "../src/program-extensions";
+import { describeProgramExtensionFailures, isProvidedImportModule, type LoaderVersion } from "../src/program-extensions";
 import { processDataView, readProcessBytes, writeProcessBytes } from "../src/process-memory-views";
 import {
   LOADER_IMPORT, LOADER_MODULE, LOADER2_ADVANCE, LOADER2_IMPORT, LOADER2_INSPECT, LOADER2_MAP,
-  LOADER2_MODULE, LOADER2_REASON,
+  LOADER2_MODULE, LOADER2_REASON, LOADER3_IMPORT, LOADER3_INSPECT_VERSION, LOADER3_MAP_VERSION, LOADER3_MODULE,
+  LOADER3_NAME_VERSION,
 } from "../src/generated/program-extensions";
 
 // The guest-mapping path allocates its fork archive with mmap requests on
@@ -100,7 +101,13 @@ const PACKET = 16384;
 const SOURCE = 32768;
 const METADATA = 40960;
 
-function loaderFixture(programLoaderVersion: 1 | 2 | undefined) {
+const LOADERS = {
+  1: [LOADER_MODULE, LOADER_IMPORT],
+  2: [LOADER2_MODULE, LOADER2_IMPORT],
+  3: [LOADER3_MODULE, LOADER3_IMPORT],
+} as const;
+
+function loaderFixture(programLoaderVersion: LoaderVersion | undefined) {
   kernel.next = 2 * PAGE;
   const memory = new WebAssembly.Memory({ initial: 4, maximum: 4, shared: true });
   const table = new WebAssembly.Table({ initial: 4, element: "anyfunc" });
@@ -119,11 +126,9 @@ function loaderFixture(programLoaderVersion: 1 | 2 | undefined) {
   const view = processDataView(memory);
   const importFor = (module: string, importName: string) =>
     support.extensionImports[module]![importName] as (packet: number, length: number, action: number) => number;
-  const call = (version: 1 | 2, action: number, fields: readonly number[]): number => {
+  const call = (version: LoaderVersion, action: number, fields: readonly number[]): number => {
     fields.forEach((value, index) => view.setUint32(PACKET + index * 4, value, true));
-    return version === 2
-      ? importFor(LOADER2_MODULE, LOADER2_IMPORT)(PACKET, 16, action)
-      : importFor(LOADER_MODULE, LOADER_IMPORT)(PACKET, 16, action);
+    return importFor(...LOADERS[version])(PACKET, 16, action);
   };
   writeProcessBytes(memory, SOURCE, SIDE_MODULE);
   const path = "/usr/lib/addon.node";
@@ -146,7 +151,7 @@ function loaderFixture(programLoaderVersion: 1 | 2 | undefined) {
     view.setUint32(RECORD + 20, path.length, true);
     view.setUint32(RECORD + 24, PATH, true);
   };
-  const reason = (version: 1 | 2): string => {
+  const reason = (version: LoaderVersion): string => {
     const length = call(version, LOADER2_REASON, [METADATA, 256, 0, 0]);
     return new TextDecoder().decode(readProcessBytes(memory, METADATA, length));
   };
@@ -231,6 +236,11 @@ describe("kandelo.loader.v2", () => {
     expect(describeProgramExtensionFailures(
       [...v1.imports, ...v2.imports], [...v1.functions, ...v2.functions], [4],
     )).toEqual([`artifact mixes ${LOADER_MODULE} with ${LOADER2_MODULE}`]);
+    const v3 = loader(LOADER3_MODULE, LOADER3_IMPORT);
+    expect(describeProgramExtensionFailures(v3.imports, v3.functions, [4])).toEqual([]);
+    expect(describeProgramExtensionFailures(
+      [...v2.imports, ...v3.imports], [...v2.functions, ...v3.functions], [4],
+    )).toEqual([`artifact mixes ${LOADER2_MODULE} with ${LOADER3_MODULE}`]);
     const abi56 = loader("env", "__wasm_dlopen");
     expect(describeProgramExtensionFailures(
       [...v2.imports, ...abi56.imports], [...v2.functions, ...abi56.functions], [4],
@@ -238,6 +248,19 @@ describe("kandelo.loader.v2", () => {
     // Only the version's own import name is admitted.
     const crossed = loader(LOADER2_MODULE, LOADER_IMPORT);
     expect(describeProgramExtensionFailures(crossed.imports, crossed.functions, [4])).not.toEqual([]);
+  });
+
+  it("answers requests by file version only through v3, and only for a held library", () => {
+    const { call } = loaderFixture(3);
+    // v3 keeps v2's rows.
+    const size = call(3, LOADER2_INSPECT, [SOURCE, SIDE_MODULE.length, METADATA, 1024]);
+    expect(size).toBe(loaderFixture(2).call(2, LOADER2_INSPECT, [SOURCE, SIDE_MODULE.length, METADATA, 1024]));
+    expect(call(3, LOADER3_INSPECT_VERSION, [7, METADATA, 1024, 0])).toBe(-2);
+    expect(call(3, LOADER3_MAP_VERSION, [7, 0, RECORD, 0])).toBe(-22);
+    const older = loaderFixture(2);
+    for (const action of [LOADER3_INSPECT_VERSION, LOADER3_MAP_VERSION, LOADER3_NAME_VERSION]) {
+      expect(older.call(2, action, [7, METADATA, 4, 0])).toBe(-22);
+    }
   });
 
   it("binds provided modules but never env, relocations or extensions", () => {

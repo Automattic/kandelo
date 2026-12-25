@@ -25,10 +25,18 @@ pub(crate) fn step(bytes: &[u8], at: usize, base: usize, visitor: &mut Visitor) 
         // unreachable, nop, else, throw_ref, return, catch_all, drop,
         // select, and the plain numeric instructions
         0x00 | 0x01 | 0x05 | 0x0a | 0x0f | 0x19..=0x1b | 0x45..=0xc4 => next,
-        // catch, throw, rethrow, br, br_if, local.*, global.*, table.get,
-        // table.set, i32.const, i64.const
-        0x07..=0x09 | 0x0c | 0x0d | 0x20..=0x26 | 0x41 | 0x42 => {
+        // catch, throw, rethrow, br, br_if, local.*, table.get, table.set,
+        // i32.const, i64.const
+        0x07..=0x09 | 0x0c | 0x0d | 0x20..=0x22 | 0x25 | 0x26 | 0x41 | 0x42 => {
             integer(bytes, next).context(truncated)?
+        }
+        // global.get, global.set
+        opcode @ (0x23 | 0x24) => {
+            let (global, length) = crate::read::leb(&bytes[next..])?;
+            if visitor.moved == Some(global) {
+                visitor.seen = Seen::Moved { opcode };
+            }
+            next + length
         }
         // end
         0x0b => {
@@ -93,6 +101,10 @@ pub(crate) enum Seen {
     Call(Target, Tail),
     /// A 64-bit wait or not, and its memory operand.
     Wait(bool, MemArg),
+    /// A use of the global that the rewrite moves.
+    Moved {
+        opcode: u8,
+    },
 }
 
 /// The function a call runs.
@@ -111,6 +123,8 @@ pub(crate) type Tail = bool;
 pub(crate) struct Visitor {
     imported: u32,
     side_module: bool,
+    /// The index of the global that the rewrite moves, if it moves one.
+    pub(crate) moved: Option<u32>,
     /// Whether each open block is a loop.
     blocks: Vec<bool>,
     /// How many of them are.
@@ -124,6 +138,7 @@ impl Visitor {
         Visitor {
             imported,
             side_module,
+            moved: None,
             blocks: Vec::new(),
             loops: 0,
             seen: Seen::Nothing,
@@ -329,6 +344,8 @@ mod tests {
                 .collect();
             let mut at = expected[0];
             let mut visitor = Visitor::new(0, false);
+            visitor.moved = Some(0);
+            let mut globals = 0;
             let mut steps = Vec::new();
             let (mut loops, mut waits, mut calls) = (Vec::new(), 0, Vec::new());
             while at < body.range().end {
@@ -338,10 +355,12 @@ mod tests {
                     Seen::Loop { outermost } => loops.push(outermost),
                     Seen::Call(target, tail) => calls.push((target, tail)),
                     Seen::Wait(..) => waits += 1,
+                    Seen::Moved { .. } => globals += 1,
                     Seen::Nothing => {}
                 }
             }
             assert_eq!(steps, expected);
+            assert_eq!(globals, 1);
             assert_eq!((loops, waits), ([true, true, true, false].to_vec(), 2));
             // Not the calls inside loops.
             let expected = [

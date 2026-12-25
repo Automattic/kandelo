@@ -2688,6 +2688,32 @@ pub fn inspect_namespace_read_file(
     }
 }
 
+/// The version of a file's content ([`shareable_file_version`]), or zero when
+/// it has none to give.
+pub fn inspect_namespace_file_version(
+    proc: &Process,
+    host: &mut dyn HostIO,
+    path: &[u8],
+) -> Result<i32, Errno> {
+    let resolved = resolve_namespace_path_from(proc, host, path, b"/", PathResolveOptions::FOLLOW)?;
+    let path = &resolved.path;
+    if resolved.stat.ok_or(Errno::ENOENT)?.st_mode & S_IFMT != S_IFREG
+        || crate::procfs::match_procfs(path, proc.pid).is_some()
+    {
+        return Ok(0);
+    }
+    let (handle, release): (i64, fn(i64)) = if crate::tmpfs::claims_path(path) {
+        (crate::tmpfs::open(path, O_RDONLY, 0, 0, 0)?, |handle| { crate::tmpfs::release_handle(handle); })
+    } else if crate::rootfs::claims_path(path) {
+        (crate::rootfs::open(path, O_RDONLY, 0, 0, 0)?, |handle| { crate::rootfs::release_handle(handle); })
+    } else {
+        return Ok(0);
+    };
+    let version = shareable_file_version(handle);
+    release(handle);
+    Ok(version.unwrap_or(0))
+}
+
 /// One directory snapshot, including current ownership and final symlink data.
 /// Native and foreign handles stay inside this call and close on every path.
 pub fn inspect_namespace_directory(
@@ -8292,6 +8318,29 @@ pub fn procfs_fd_target_stat(
     })
 }
 
+/// The version that names a file's content among all this kernel has seen,
+/// for `F_KANDELO_FILE_VERSION` and the host. The host keeps one compiled
+/// module per version of a library
+/// (docs/program-extensions.md, side module mapping version 3).
+///
+/// Versions are small numbers a program can guess, and the host maps the
+/// library of any version it is asked for. So only a file everyone may read
+/// has one here.
+fn shareable_file_version(handle: i64) -> Option<i32> {
+    let stat = if crate::rootfs::is_rootfs_file_handle(handle) {
+        crate::rootfs::fstat(handle)
+    } else if crate::tmpfs::is_tmpfs_file_handle(handle) {
+        crate::tmpfs::fstat(handle)
+    } else {
+        return None;
+    };
+    let mode = stat.ok()?.st_mode;
+    if mode & S_IFMT != S_IFREG || mode & wasm_posix_shared::mode::S_IROTH == 0 {
+        return None;
+    }
+    i32::try_from(crate::exec_target::current_content_id(handle)?.get()).ok()
+}
+
 /// fcntl operations on a file descriptor.
 pub fn sys_fcntl(proc: &mut Process, fd: i32, cmd: u32, arg: u32) -> Result<i32, Errno> {
     // POSIX: EBADF when fd is not an open descriptor, whatever the command.
@@ -8309,6 +8358,13 @@ pub fn sys_fcntl(proc: &mut Process, fd: i32, cmd: u32, arg: u32) -> Result<i32,
             // Transferred SCM_RIGHTS descriptions can occupy distinct local
             // slots while retaining the same machine-wide open-file identity.
             Ok(i32::from(first.ofd_id == second.ofd_id))
+        }
+        F_KANDELO_FILE_VERSION => {
+            let ofd = proc.ofd_table.get(proc.fd_table.get(fd)?.ofd_ref.0).ok_or(Errno::EBADF)?;
+            let version = (ofd.file_type == FileType::Regular)
+                .then(|| shareable_file_version(ofd.host_handle))
+                .flatten();
+            Ok(version.unwrap_or(0))
         }
         F_DUPFD | F_DUPFD_CLOEXEC | F_DUPFD_CLOFORK => {
             let entry = proc.fd_table.get(fd)?;
@@ -28093,6 +28149,35 @@ pub(crate) mod tests {
         // Four times the depth should cost about four times the host calls;
         // quadratic growth would cost sixteen.
         assert!(host_calls[1] <= host_calls[0] * 5, "host calls: {host_calls:?}");
+    }
+
+    #[test]
+    fn file_version_names_the_content_of_a_file_everyone_may_read() {
+        let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        let path = b"/tmp/file-version.so";
+        let fd = sys_open(&mut proc, &mut host, path, O_CREAT | O_RDWR, 0o644).unwrap();
+        let mut version = |proc: &mut Process, host: &mut MockHostIO| {
+            let open = sys_fcntl(proc, fd, F_KANDELO_FILE_VERSION, 0).unwrap();
+            // The host asks by path and gets the same answer.
+            assert_eq!(inspect_namespace_file_version(proc, host, path), Ok(open));
+            open
+        };
+        let first = version(&mut proc, &mut host);
+        assert!(first > 0);
+        assert_eq!(version(&mut proc, &mut host), first);
+        sys_write(&mut proc, &mut host, fd, b"changed").unwrap();
+        let second = version(&mut proc, &mut host);
+        assert!(second > first);
+        // A guessed version must not name a file its reader may not open.
+        sys_fchmod(&mut proc, &mut host, fd, 0o640).unwrap();
+        assert_eq!(version(&mut proc, &mut host), 0);
+        sys_fchmod(&mut proc, &mut host, fd, 0o644).unwrap();
+        assert_eq!(version(&mut proc, &mut host), second);
+        assert_eq!(inspect_namespace_file_version(&proc, &mut host, b"/tmp"), Ok(0));
+        assert_eq!(inspect_namespace_file_version(&proc, &mut host, b"/tmp/none"), Err(Errno::ENOENT));
+        assert_eq!(sys_fcntl(&mut proc, -1, F_KANDELO_FILE_VERSION, 0), Err(Errno::EBADF));
     }
 
     #[test]
