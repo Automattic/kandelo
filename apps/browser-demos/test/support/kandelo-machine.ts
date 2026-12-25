@@ -13,7 +13,7 @@
 // URL through the same Vite specifiers `live-setup.ts` uses, so the resulting
 // `?vfs=` URL is the one the loader recognizes as that product.
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test, type FrameLocator, type Page } from "../../playwright-test";
@@ -118,6 +118,30 @@ async function resolveVfsImageUrl(
 /** This worktree has not materialized the product's image. */
 export class VfsProductImageMissing extends Error {}
 
+/** The partial image the run asked for has no such activity. */
+class PartialImageLacksProfile extends Error {}
+
+/**
+ * The machine `profileId` in this worktree's partial image
+ * (`./run.sh partial`), for a run that asks for it with
+ * KANDELO_TEST_PARTIAL_IMAGE=1. Never chosen because the standard image is
+ * missing: that is a failed build, and the test must say so.
+ */
+function partialMachineUrl(profileId: string): URL {
+  const manifestPath = join(here, "../../../../local-binaries/partial/partial.json");
+  if (!existsSync(manifestPath)) {
+    throw new Error("KANDELO_TEST_PARTIAL_IMAGE=1, but no partial image is built. Run: ./run.sh partial <image> [package...]");
+  }
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as { image: string; activities: string[] };
+  if (!manifest.activities.includes(profileId)) {
+    throw new PartialImageLacksProfile(`the partial ${manifest.image} image has no ${profileId} activity`);
+  }
+  const url = new URL(appUrl("/"), "https://kandelo.invalid/");
+  url.searchParams.set("vfs", "/@kandelo-partial/image.kandelo-disk");
+  url.searchParams.set("profile", profileId);
+  return url;
+}
+
 export interface MachineUrlOptions {
   /** Extra page-level fragment, e.g. a `#k1=` boot link. */
   hash?: string;
@@ -152,6 +176,8 @@ export async function machineUrl(
       || url.searchParams.get("profile") !== profileId) {
       throw new Error(`invalid prepared machine URL for ${profileId}`);
     }
+  } else if (process.env.KANDELO_TEST_PARTIAL_IMAGE === "1") {
+    url = partialMachineUrl(profileId);
   } else {
     const productId = galleryProductForProfile(profileId);
     url = new URL(appUrl("/"), "https://kandelo.invalid/");
@@ -219,8 +245,9 @@ export async function gotoApp(page: Page, path: string): Promise<void> {
  *
  * A machine whose product packages/sets/local-supported.toml declares is
  * something `./run.sh setup` builds, so a missing image fails the test with
- * the reason. Only a product outside that set is optional content here, and
- * only then is the test skipped. A Vite build error always fails.
+ * the reason. The test is skipped only for a product outside that set, or when
+ * the run asked for the partial image (KANDELO_TEST_PARTIAL_IMAGE=1) and that
+ * image lacks the activity. A Vite build error always fails.
  */
 export async function gotoMachineOrSkip(
   page: Page,
@@ -231,6 +258,10 @@ export async function gotoMachineOrSkip(
   try {
     target = await machineUrl(page, profileId, options);
   } catch (error) {
+    if (error instanceof PartialImageLacksProfile) {
+      test.skip(true, error.message);
+      return;
+    }
     if (error instanceof VfsProductImageMissing) {
       const productId = galleryProductForProfile(profileId);
       if (SUPPORTED_PRODUCT_IDS.has(productId)) {

@@ -1,21 +1,20 @@
 /**
  * A Library computer's first start makes its disk. One that stops part-way
  * must leave nothing in the way of the next, and a finished one must be kept.
+ *
+ * Uses the standard shell, or the worktree's partial one
+ * (`./run.sh partial shell`) with KANDELO_TEST_PARTIAL_IMAGE=1.
  */
-import { existsSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { expect, type Page } from "../playwright-test";
 import { test } from "./support/persistent-page";
 import { imageActivationRecord } from "./support/image-activation-record";
+import { gotoMachineOrSkip, machineUrl } from "./support/kandelo-machine";
 import { runTerminalCommand } from "./support/terminal-command";
 
-const manifestPath = resolve(import.meta.dirname, "../../../local-binaries/partial/partial.json");
-const manifest = existsSync(manifestPath) ? JSON.parse(readFileSync(manifestPath, "utf8")) as { image: string } : null;
-
-test.skip(manifest?.image !== "shell", "requires a partial shell image (./run.sh partial shell)");
 test.use({ actionTimeout: 30_000 });
 
-const IMAGE = "/?vfs=%2F%40kandelo-partial%2Fimage.kandelo-disk&profile=shell";
+/** Open the shell image as a new computer. */
+const openImage = (page: Page) => gotoMachineOrSkip(page, "shell");
 
 async function running(page: Page) {
   const status = page.locator(".kdock-status-text");
@@ -84,10 +83,12 @@ async function inStorage<Argument>(
   }, { id: new URL(url).searchParams.get("computer")!, change: change.toString(), argument });
 }
 
-/** Count what the page asks for the image's bytes. */
-function countDownloads(page: Page) {
+/** Count what the page asks for the image's bytes, not for the `?url` module that names it. */
+async function countDownloads(page: Page) {
+  const machine = new URL(await machineUrl(page, "shell"), page.url());
+  const image = new URL(machine.searchParams.get("vfs")!, page.url()).href;
   let downloads = 0;
-  page.context().on("request", request => { if (new URL(request.url()).pathname === "/@kandelo-partial/image.kandelo-disk") downloads++; });
+  page.context().on("request", request => { if (request.url() === image) downloads++; });
   return () => downloads;
 }
 
@@ -105,7 +106,7 @@ for (const stop of ["after the image is moved", "during the install"] as const) 
     test.setTimeout(300_000);
     const at: Stop = stop === "during the install" ? "before the computer is marked" : stop;
     await stopFirstStart(page, at);
-    await page.goto(IMAGE);
+    await openImage(page);
     await stopped(page, at);
     const url = page.url();
     if (stop === "during the install") {
@@ -130,7 +131,7 @@ for (const stop of ["after the image is moved", "during the install"] as const) 
     }
     expect((await savedFiles(page))[0]).toEqual(stop === "during the install" ? DISK : ["computer-ID.g0.volume"]);
 
-    const downloads = countDownloads(page);
+    const downloads = await countDownloads(page);
     await page.goto(url);
     await running(page);
     expect(downloads()).toBeGreaterThan(0);
@@ -143,10 +144,10 @@ for (const stop of ["after the image is moved", "during the install"] as const) 
 test("a disk that is installed is opened, although the page never said so", async ({ page }) => {
   test.setTimeout(300_000);
   await stopFirstStart(page, "before the computer is marked");
-  await page.goto(IMAGE);
+  await openImage(page);
   await stopped(page, "before the computer is marked");
   expect(await savedFiles(page)).toEqual([DISK]);
-  const downloads = countDownloads(page);
+  const downloads = await countDownloads(page);
   await page.reload();
   await running(page);
   expect(downloads()).toBe(0);
@@ -158,7 +159,7 @@ test("the Library starts a computer again whose first start stopped", async ({ p
   test.setTimeout(300_000);
   const stop = "with an error after the image is moved";
   await stopFirstStart(page, stop);
-  await page.goto(IMAGE);
+  await openImage(page);
   await stopped(page, stop);
   await expect(page.locator(".kdock-status-text")).toHaveAttribute("data-status", "error", { timeout: 60_000 });
   await expect(page.locator("body")).toContainText("the move was interrupted");
@@ -166,7 +167,7 @@ test("the Library starts a computer again whose first start stopped", async ({ p
   expect(unfinished).toMatch(/^[0-9a-f-]{36}$/);
 
   // Another computer, which starts.
-  await page.goto(IMAGE);
+  await openImage(page);
   await running(page);
   expect(new URL(page.url()).searchParams.get("computer")).not.toBe(unfinished);
   await page.getByRole("button", { name: "Library", exact: true }).click();
@@ -203,12 +204,12 @@ const besideTheDisk = {
 for (const [loss, change] of Object.entries(besideTheDisk)) {
   test(`a computer that has started keeps its files when ${loss}`, async ({ page }) => {
     test.setTimeout(300_000);
-    await page.goto(IMAGE);
+    await openImage(page);
     await running(page);
     await runTerminalCommand(page, "echo kept > ~/note; sync; printf 'SAVED\\n'", "SAVED");
     const url = page.url();
     await inStorage(page, url, change, null);
-    const downloads = countDownloads(page);
+    const downloads = await countDownloads(page);
     await page.goto(url);
     await running(page);
     await runTerminalCommand(page, "test \"$(cat ~/note)\" = kept && printf 'KEPT\\n'", "KEPT");
@@ -218,11 +219,11 @@ for (const [loss, change] of Object.entries(besideTheDisk)) {
 
 test("a computer whose disk is damaged or gone is an error, and never a new disk", async ({ page }) => {
   test.setTimeout(300_000);
-  await page.goto(IMAGE);
+  await openImage(page);
   await running(page);
   await runTerminalCommand(page, "echo kept > ~/note; sync; printf 'SAVED\\n'", "SAVED");
   const url = page.url();
-  const downloads = countDownloads(page);
+  const downloads = await countDownloads(page);
   const refused = async (message: RegExp) => {
     await page.goto(url);
     await expect(page.locator(".kdock-status-text")).toHaveAttribute("data-status", "error", { timeout: 60_000 });
