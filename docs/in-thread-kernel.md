@@ -101,7 +101,7 @@ with and always use the channel.
 |---|---|
 | `getpid`, `getppid`, `gettid`, `getpgid`, `getpgrp`, `getsid`, `getuid`, `geteuid`, `getgid`, `getegid`, `umask`, `uname`, `prctl`, `set_tid_address`, `dup`, `pipe`, `pipe2`, `sched_yield` | always |
 | `clock_gettime` | `CLOCK_REALTIME` or `CLOCK_MONOTONIC`; CPU clocks are host-accounted |
-| `open`, `openat`, `stat`, `lstat`, `fstatat`, `statx`, `getcwd`, `access`, `faccessat`, `faccessat2` | no path uses host handles: no host directory serves `/`, no host-backed mount, no legacy persistent overlay. The kernel owns every path either way; these lookups go through the kernel Worker's host side. On a KIFS root, an open that may create or truncate its file uses the channel. An open that must wait (a FIFO with no peer yet) goes to the kernel Worker, which parks it |
+| `open`, `openat`, `stat`, `lstat`, `fstatat`, `statx`, `getcwd`, `access`, `faccessat`, `faccessat2` | no path uses host handles: no host directory serves `/`, no host-backed mount, no legacy persistent overlay. The kernel owns every path either way; these lookups go through the kernel Worker's host side. On a KIFS root, an open that may create or truncate its file uses the channel. An open that must wait (a FIFO with no peer yet) goes to the kernel Worker, which parks it. So does an open of a device the host provides ([Devices](#devices)) |
 | `read`, `write`, `readv`, `writev` | the descriptor is a tmpfs file whose bytes are in kernel memory (not a host-backed exchange file or group storage), a kernel pipe, an eventfd, or a connected stream socket (next row); `read` also for a rootfs file (below), but not `readv`, which could fill one buffer before it meets a page that is not cached |
 | `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg` | the descriptor is a stream socket connected within the machine (`AF_UNIX`, or TCP to a listener here), the call has no address, and it neither passes descriptors nor could receive one ([Passing descriptors](#passing-descriptors)). Datagram sockets use the channel: a datagram's arrival pushes no wake record that names its reader. So does TCP with a peer outside the machine, whose bytes the kernel Worker's host side moves |
 | `pread`, `pwrite` | the descriptor is such a tmpfs file; `pread` also for a rootfs file |
@@ -247,6 +247,18 @@ direct `sched_yield` still takes the kernel lock, so a caught signal is
 delivered when it returns, a default action ends the process, and a
 stopped process or a thread of a replaced image falls back to the channel,
 as for every other direct call.
+
+### Devices
+
+The display, sound, input, clipboard and console devices belong to the kernel
+Worker: only it talks to the host about them. `VirtualDevice::belongs_to_host`
+says which devices these are, and a new device must be classified there. Every
+call on a descriptor for one uses the channel. An `open` is different only in
+that its path has to be resolved before the kernel knows it names a device (it
+may be relative, or a symlink). As soon as it does, and before the open claims
+or creates anything, the program's instance sends the call to the kernel
+Worker. Devices that are kernel state alone, such as `/dev/null`, open in the
+program's Worker.
 
 ### Passing descriptors
 

@@ -1297,6 +1297,10 @@ impl HostIO for WasmHostIO {
         unsafe { host_fb_write(pid, offset, bytes.as_ptr(), bytes.len()) }
     }
 
+    fn begin_host_device_open(&mut self) -> Result<(), Errno> {
+        direct::leave_to_kernel_worker()
+    }
+
     fn kms_set_master(&mut self, pid: i32, file_id: u64, lease_id: u64) {
         unsafe { host_kms_set_master(pid, file_id, lease_id) }
     }
