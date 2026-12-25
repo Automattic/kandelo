@@ -1739,7 +1739,8 @@ hoisting the per-access page check out of loops.
 
 A kgpu computer's footprint is close to develop's grouped one, but
 grouping itself costs memory, most of all on WebKit. Candidates: size
-WebKit's 512 MiB group backing to the workload, right-size the GPU
+WebKit's group backing (1 GiB on a Mac, 512 MiB on iPhone and iPad) to the
+workload, right-size the GPU
 worker and its executor, and defer the app page's own machine (about
 180 MiB).
 

@@ -5665,6 +5665,7 @@ earlier grouped bitmap relay (`kmsAttachBitmapRelay`) and its display worker;
 [`FIREFOX-BITMAP-PORT-STARTUP`](../tests/runtime-workarounds/FIREFOX-BITMAP-PORT-STARTUP/entry.md)
 keeps the history of its startup workaround.
 
-The shell's group has a 512 MiB backing ceiling without an additional small
+The shell's group has a 1 GiB backing ceiling (512 MiB on iPhone and iPad),
+shared by every program on the KMS display, without an additional small
 process/task quota. Embedders can supply explicit count quotas; kernel
 metadata, backing allocation and host workers remain finite resources.

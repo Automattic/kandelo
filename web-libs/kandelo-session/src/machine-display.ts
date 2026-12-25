@@ -127,6 +127,23 @@ export function machineMemoryGroup(
   return declared.size === 1 ? [...declared.values()][0] : undefined;
 }
 
+const MEMORY_UNITS = { K: 1024, M: 1024 ** 2, G: 1024 ** 3 } as const;
+
+/**
+ * `group` with a budget of at most `maximumBytes`, the most this host's
+ * memory profile gives one group.
+ *
+ * WHY here: the image states the size its programs want, for every host it
+ * runs on, and the kernel never reduces a budget to fit; it refuses the
+ * group. Safari on iPhone and iPad has room for less, and there a smaller
+ * group runs the image's desktops where a refused one runs nothing.
+ */
+export function limitMemoryGroup(group: DemoMemoryGroupConfig, maximumBytes: number): DemoMemoryGroupConfig {
+  const unit = MEMORY_UNITS[group.memory.slice(-1) as keyof typeof MEMORY_UNITS];
+  const bytes = unit === undefined ? Number(group.memory) : Number(group.memory.slice(0, -1)) * unit;
+  return bytes <= maximumBytes ? group : { ...group, memory: String(maximumBytes) };
+}
+
 /** The guest utility that starts a program in a memory group. The image
  * installs it here; a grouped launch names it as a user would, by its
  * basename, and the shell finds it on `PATH`. */
@@ -137,7 +154,7 @@ const SHELL_PLAIN_WORD = /^[A-Za-z0-9._-]+$/;
 
 /**
  * The words that start a program in `group`, as shell text ending in `--`:
- * `kandelo-memgroup --name display --create --memory 512M --gpu --`. The
+ * `kandelo-memgroup --name display --create --memory 1G --gpu --`. The
  * program and its arguments follow. `kandelo-memgroup` joins the live group
  * `group.name`, or creates it with these attributes when it does not exist
  * (one kernel decision), then execs the program in the same process, so the

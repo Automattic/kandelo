@@ -204,10 +204,11 @@ export function checkShellDemoConfig(
  * The one memory group the shell image's KMS computers declare: the group
  * the machine's GPU serves. Every KMS profile declares the same group, so a
  * computer booted from any profile of the image starts its KMS Activities
- * in it (`machineMemoryGroup`, machine-display.ts). 512M is the budget the
- * image's desktops are sized for.
+ * in it (`machineMemoryGroup`, machine-display.ts). 1G is the size
+ * the image's desktops want, with room for several games at once; a host
+ * with less gives less (`limitMemoryGroup`, machine-display.ts).
  */
-export const SOURCE_ROOTFS_DISPLAY_MEMORY_GROUP = { name: "display", memory: "512M", gpu: true } as const;
+export const SOURCE_ROOTFS_DISPLAY_MEMORY_GROUP = { name: "display", memory: "1G", gpu: true } as const;
 
 /**
  * The shell image's KMS computers (Rust GPU slice 6 rulings H3, H6; slice 7

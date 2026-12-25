@@ -26,6 +26,7 @@ import {
   constructMachineKernel,
   KGPU_EXECUTOR_NOT_SERVED,
   launchesInMemoryGroup,
+  limitMemoryGroup,
   machineMemoryGroup,
   MEMORY_GROUP_UTILITY,
   memoryGroupShellCommand,
@@ -569,6 +570,20 @@ describe("activities_have_no_machine_kind_refusal", () => {
     // Two different groups: a machine that declares neither has none.
     expect(machineMemoryGroup(two, "shell")).toBeUndefined();
     expect(machineMemoryGroup({ version: 1, profiles: { shell: {} } }, "shell")).toBeUndefined();
+  });
+});
+
+describe("limitMemoryGroup", () => {
+  const MiB = 1024 ** 2;
+  it("grants the image's size where the host has room, and the host's most where it does not", () => {
+    for (const memory of ["1G", "1024M", "1048576K", "1073741824"]) {
+      const group = { ...DISPLAY_GROUP, memory };
+      expect(limitMemoryGroup(group, 1024 * MiB)).toEqual(group);
+      const limited = limitMemoryGroup(group, 512 * MiB);
+      expect(limited).toEqual({ ...DISPLAY_GROUP, memory: "536870912" });
+      expect(memoryGroupShellPrefix(limited)).toBe("kandelo-memgroup --name display --create --memory 536870912 --gpu --");
+    }
+    expect(limitMemoryGroup({ name: "build", memory: "64M" }, 512 * MiB)).toEqual({ name: "build", memory: "64M" });
   });
 });
 
