@@ -25,6 +25,8 @@ export interface KernelConfig {
   maxWorkers: number;
   dataBufferSize: number;
   useSharedMemory: boolean;
+  /** The most memory a process may have, in pages. */
+  maxProcessPages?: number;
   /** Host default pthread slots when process wasm declares -1. */
   defaultThreadSlots?: number;
   /** Log every syscall with decoded args and return values to stderr */

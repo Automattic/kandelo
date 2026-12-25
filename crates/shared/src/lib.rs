@@ -256,6 +256,14 @@ pub mod platform_limits {
     pub const SOCKET_CONTROL_MAX_BYTES: usize = 64 * 1024;
 }
 
+/// What a host needs to make a process's memory
+/// (`runtime_core::process_layout`): four little-endian u64 values, which are
+/// the program's pointer width in bytes, the memory's size at the start and
+/// its limit, both in pages, and the address of the main thread's channel.
+pub mod process_layout_contract {
+    pub const RECORD_BYTES: u32 = 32;
+}
+
 /// How the kernel describes a thread's slot (`runtime_core::thread_slots`):
 /// five little-endian u64 values, id, address, length, TLS address and TLS
 /// length. `kernel_thread_create` adds seven that say how the thread starts:
@@ -3088,10 +3096,12 @@ pub mod abi {
     /// 82: `kernel_exec_request_resolve` also judges the fork-instrumentation
     ///     contract.
     /// 83: the kernel hands out the memory each thread gets
-    ///     (`kernel_configure_thread_slots`).
+    ///     (`kernel_give_back_thread_slot`).
     /// 84: the kernel reads and checks what `clone` asks for, and undoes a
     ///     thread that could not be started (`kernel_thread_create`).
-    pub const HOST_ADAPTER_VERSION: u32 = 84;
+    /// 85: the kernel reads what a program needs of its process's memory and
+    ///     lays it out (`kernel_exec_target_layout`).
+    pub const HOST_ADAPTER_VERSION: u32 = 85;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -3223,7 +3233,6 @@ pub mod abi {
         HostAdapterKernelExport::optional("kernel_clipboard_offer"),
         HostAdapterKernelExport::optional("kernel_clipboard_stage"),
         HostAdapterKernelExport::required("kernel_commit_process_exit"),
-        HostAdapterKernelExport::required("kernel_configure_thread_slots"),
         HostAdapterKernelExport::required("kernel_create_process"),
         HostAdapterKernelExport::required("kernel_create_process_with_stdio"),
         HostAdapterKernelExport::required("kernel_dequeue_signal"),
@@ -3261,6 +3270,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_exec_request_resolve_image"),
         HostAdapterKernelExport::required("kernel_exec_target_cancel"),
         HostAdapterKernelExport::optional("kernel_exec_target_content_identity"),
+        HostAdapterKernelExport::required("kernel_exec_target_layout"),
         HostAdapterKernelExport::required("kernel_exec_target_read"),
         HostAdapterKernelExport::required("kernel_exec_target_size"),
         HostAdapterKernelExport::required("kernel_fork_launch_errno"),
@@ -3302,6 +3312,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_has_sa_nocldstop"),
         HostAdapterKernelExport::required("kernel_host_adapter_manifest_len"),
         HostAdapterKernelExport::required("kernel_host_adapter_manifest_ptr"),
+        HostAdapterKernelExport::required("kernel_host_program_layout"),
         HostAdapterKernelExport::required("kernel_image_request"),
         HostAdapterKernelExport::required("kernel_initial_exec_commit"),
         HostAdapterKernelExport::required("kernel_install_host_stdin_pipe"),
@@ -3355,7 +3366,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_process_metadata_stage"),
         HostAdapterKernelExport::required("kernel_process_secure_exec"),
         HostAdapterKernelExport::required("kernel_program_report"),
-        HostAdapterKernelExport::required("kernel_psync_admit_image"),
         HostAdapterKernelExport::optional_until("kernel_publish_process_exit", 53, 54),
         HostAdapterKernelExport::required("kernel_publish_spawn_child"),
         HostAdapterKernelExport::required("kernel_reap_exited_child"),
@@ -3394,7 +3404,6 @@ pub mod abi {
         HostAdapterKernelExport::optional("kernel_set_machine_usage"),
         HostAdapterKernelExport::required("kernel_set_main_channel_addr"),
         HostAdapterKernelExport::optional("kernel_set_max_addr"),
-        HostAdapterKernelExport::optional("kernel_set_mmap_base"),
         HostAdapterKernelExport::optional("kernel_settle_wakeup_events"),
         HostAdapterKernelExport::optional("kernel_signal_dequeue_has_work"),
         HostAdapterKernelExport::required("kernel_signal_suppress_restart"),

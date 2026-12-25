@@ -109,6 +109,7 @@ pub mod complete_copy;
 pub mod pipe;
 pub mod process;
 pub mod process_snapshot_wire;
+pub mod process_layout;
 pub mod process_table;
 pub mod group_operation;
 pub mod group_completion;

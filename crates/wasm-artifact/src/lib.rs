@@ -47,6 +47,7 @@ pub mod facts;
 pub mod fork_contract;
 #[cfg(feature = "grouped-memory")]
 pub mod grouped_memory;
+pub mod launch_facts;
 pub mod original_program;
 pub mod policy;
 pub mod policy_surface;

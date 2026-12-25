@@ -2,12 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { resolveBinary } from "../../../../host/src/binary-resolver";
-import {
-  detectPtrWidth,
-  extractHeapBase,
-  WASM_PAGE_SIZE,
-} from "../../../../host/src/constants";
-import { computeProcessMemoryLayout } from "../../../../host/src/process-memory";
+import { initialAddressSpaceBytes } from "../../../../host/test/support/program-layout";
 import { runCentralizedProgram } from "../../../../host/test/centralized-test-helper";
 import {
   RUBY_PRIVILEGED_FORK_MARKER,
@@ -21,20 +16,6 @@ import {
 
 const rubyBinary = resolveBinary("programs/ruby/ruby.wasm");
 const execChildBinary = resolveBinary("programs/exec-child.wasm");
-
-function initialAddressSpaceBytes(programPath: string): number {
-  const file = readFileSync(programPath);
-  const bytes = file.buffer.slice(
-    file.byteOffset,
-    file.byteOffset + file.byteLength,
-  );
-  const ptrWidth = detectPtrWidth(bytes);
-  return computeProcessMemoryLayout({
-    ptrWidth,
-    programBytes: bytes,
-    heapBase: extractHeapBase(bytes),
-  }).initialPages * WASM_PAGE_SIZE;
-}
 
 describe(
   "Ruby Process.spawn on Kandelo",
@@ -51,7 +32,7 @@ describe(
         // An ordinary fork would need a second full Memory and fail before it
         // could report ENOENT. Reaching the failed exec proves CRuby selected
         // Kandelo's borrowed-memory vfork transaction.
-        maxProcessMemoryBytes: initialAddressSpaceBytes(rubyBinary),
+        maxProcessMemoryBytes: await initialAddressSpaceBytes(rubyBinary),
         captureForkCount: true,
         onProcessEvent: (event) => events.push(event.kind),
         useDefaultRootfs: false,
@@ -104,7 +85,7 @@ describe(
         // Root is intentionally in CRuby's privileged ordinary-fork branch.
         // With no room for a cloned Memory, both its initial attempt and the
         // documented post-GC retry fail with ENOMEM.
-        maxProcessMemoryBytes: initialAddressSpaceBytes(rubyBinary),
+        maxProcessMemoryBytes: await initialAddressSpaceBytes(rubyBinary),
         onProcessEvent: (event) => events.push(event.kind),
         useDefaultRootfs: false,
         timeout: 180_000,

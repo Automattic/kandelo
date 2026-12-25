@@ -4547,3 +4547,15 @@ of a `vfork` child. `kernel_clone` and `kernel_take_thread_slot` are gone, and
 does.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 85
+
+The kernel decides where everything goes in a process's memory. The host asks
+with `kernel_exec_target_layout`, or with `kernel_host_program_layout` for a
+program it holds as bytes, and makes a memory of the size it is told. A commit
+installs the layout, and a `fork` child inherits it. These are gone, because
+the kernel no longer needs to be told: `kernel_configure_thread_slots`,
+`kernel_psync_admit_image`, `kernel_set_brk_base`, `kernel_set_brk_limit`,
+`kernel_set_mmap_base` and `kernel_set_process_pointer_width`.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

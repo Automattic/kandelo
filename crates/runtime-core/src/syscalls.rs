@@ -26067,7 +26067,7 @@ pub(crate) mod tests {
     /// kernel does the namespace work, and the host joins one component to a
     /// directory it already holds.
     impl MockHostIO {
-        fn host_open(&mut self, path: &[u8], flags: u32, mode: u32) -> Result<i64, Errno> {
+        pub(crate) fn host_open(&mut self, path: &[u8], flags: u32, mode: u32) -> Result<i64, Errno> {
             let handle = self.next_handle;
             self.next_handle += 1;
             if flags & O_CREAT != 0 {

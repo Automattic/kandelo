@@ -9,6 +9,5 @@ publish = false
 [dependencies]
 anyhow = "1"
 runtime-core = { path = "../runtime-core" }
-wasm-artifact = { path = "../wasm-artifact" }
 wasm-posix-shared = { path = "../shared" }
 wasmtime = { version = "48", default-features = false, features = ["anyhow", "cranelift", "runtime", "std", "threads", "gc", "gc-drc"] }

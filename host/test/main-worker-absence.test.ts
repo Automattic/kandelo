@@ -54,8 +54,7 @@ async function actualMainLaunchControl(host: Host, ptrWidth: 4 | 8, vfork: boole
   const parent = {memory, memoryLease: parentLease, ptrWidth, programBytes: new ArrayBuffer(0),
     programModule: new WebAssembly.Module(Uint8Array.of(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0)), libraries: [],
     channelOffset: PAGE, argv: [], externrefGeneration: {id: 1},
-    layout: {channelOffset: PAGE, maximumPages: 4, maxAddr: 4 * PAGE, mmapBase: 3 * PAGE},
-    threadSlots: {threads: 0, tlsByteLength: 0, tlsAlignment: 1},
+    layout: {ptrWidth, channelOffset: PAGE, initialPages: 4, maximumPages: 4},
   };
   const processes = new Map<number, any>([[PARENT, parent]]);
   const lifetime = new VforkLifetimeCoordinator<any>();

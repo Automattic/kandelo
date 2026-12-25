@@ -2,12 +2,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 
 import { resolveBinary } from "../src/binary-resolver";
-import {
-  detectPtrWidth,
-  extractHeapBase,
-  WASM_PAGE_SIZE,
-} from "../src/constants";
-import { computeProcessMemoryLayout } from "../src/process-memory";
+import { initialAddressSpaceBytes } from "./support/program-layout";
 import { runCentralizedProgram } from "./centralized-test-helper";
 
 const lifecycleProgram = resolveBinary("programs/vfork-lifecycle.wasm");
@@ -18,20 +13,6 @@ const externalSignalProgram = resolveBinary(
 );
 const stateProgram = resolveBinary("programs/vfork-posix-state.wasm");
 const execChild = resolveBinary("programs/exec-child.wasm");
-
-function initialAddressSpaceBytes(programPath: string): number {
-  const file = readFileSync(programPath);
-  const bytes = file.buffer.slice(
-    file.byteOffset,
-    file.byteOffset + file.byteLength,
-  );
-  const ptrWidth = detectPtrWidth(bytes);
-  return computeProcessMemoryLayout({
-    ptrWidth,
-    programBytes: bytes,
-    heapBase: extractHeapBase(bytes),
-  }).initialPages * WASM_PAGE_SIZE;
-}
 
 function expectOrdered(output: string, markers: readonly string[]): void {
   let previous = -1;
@@ -91,7 +72,7 @@ describe("production vfork lifecycle", () => {
         argv: ["vfork-lifecycle", "no-successful-exec"],
         useDefaultRootfs: false,
         timeout: 15_000,
-        maxProcessMemoryBytes: initialAddressSpaceBytes(lifecycleProgram),
+        maxProcessMemoryBytes: await initialAddressSpaceBytes(lifecycleProgram),
       });
 
       expect(result.exitCode, result.stderr).toBe(0);
@@ -125,7 +106,7 @@ describe("production vfork lifecycle", () => {
         // pthread creation grows it before vfork, so any attempted child
         // allocation would sample an already-exhausted budget and fail. A
         // passing child therefore used the parent's existing Memory alias.
-        maxProcessMemoryBytes: initialAddressSpaceBytes(threadProgram),
+        maxProcessMemoryBytes: await initialAddressSpaceBytes(threadProgram),
       });
 
       expect(result.exitCode, result.stderr).toBe(0);
@@ -163,7 +144,7 @@ describe("production vfork lifecycle", () => {
         argv: ["vfork-fatal-lifecycle"],
         useDefaultRootfs: false,
         timeout: 15_000,
-        maxProcessMemoryBytes: initialAddressSpaceBytes(fatalProgram),
+        maxProcessMemoryBytes: await initialAddressSpaceBytes(fatalProgram),
       });
 
       expect(result.exitCode, result.stderr).toBe(0);
@@ -194,7 +175,7 @@ describe("production vfork lifecycle", () => {
         argv: ["vfork-external-signal"],
         useDefaultRootfs: false,
         timeout: 15_000,
-        maxProcessMemoryBytes: initialAddressSpaceBytes(externalSignalProgram),
+        maxProcessMemoryBytes: await initialAddressSpaceBytes(externalSignalProgram),
       });
 
       expect(result.exitCode, result.stderr).toBe(139);
@@ -225,7 +206,7 @@ describe("production vfork lifecycle", () => {
         programPath: stateProgram,
         argv: ["vfork-posix-state"],
         timeout: 15_000,
-        maxProcessMemoryBytes: initialAddressSpaceBytes(stateProgram),
+        maxProcessMemoryBytes: await initialAddressSpaceBytes(stateProgram),
       });
 
       expect(result.exitCode, result.stderr).toBe(0);

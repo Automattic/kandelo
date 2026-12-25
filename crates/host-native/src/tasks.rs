@@ -18,7 +18,7 @@ use wasm_posix_shared::process_memory::{
 use wasm_posix_shared::thread_slot_contract::LAUNCH_RECORD_BYTES;
 use wasmtime::SharedMemory;
 
-use crate::{GUEST_THREAD_STACK, Guest, PAGE_BYTES, Start, atomic_status, u64_at, write};
+use crate::{GUEST_THREAD_STACK, Guest, PAGE_BYTES, Start, atomic_status, cover, u64_at, write};
 use std::sync::atomic::Ordering;
 
 /// What a guest thread tells the pump. The number is its thread id.
@@ -88,12 +88,10 @@ impl Launch {
         self.address + (THREAD_SLOT_CHANNEL_PRIMARY_PAGE as usize * PAGE_BYTES) as u64
     }
 
-    /// Clear what the slot's last owner left, as every host has to.
+    /// Grow the memory over the slot and clear what its last owner left, as
+    /// every host has to.
     fn prepare(&self, memory: &SharedMemory) -> Result<()> {
-        ensure!(
-            self.address + self.length <= memory.data().len() as u64,
-            "thread slot has no memory"
-        );
+        cover(memory, self.address + self.length)?;
         write(memory, self.tls.into(), &vec![0; self.tls_length])?;
         let fork_save = self.address + (THREAD_SLOT_FORK_SAVE_PAGE as usize * PAGE_BYTES) as u64;
         write(memory, fork_save, &vec![0; PAGE_BYTES])?;

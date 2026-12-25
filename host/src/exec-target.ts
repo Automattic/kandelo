@@ -1,5 +1,6 @@
 import type { ProcessMetadataEntry } from "./process-metadata-entry";
 import type { ProcessMemoryLayout } from "./process-memory";
+import type { ProcessLayout, ProcessMemoryLimits } from "./process-layout";
 import {
   CH_DATA_SIZE,
   MAX_REPORTABLE_TRANSFER_BYTES,
@@ -57,6 +58,8 @@ export interface PreparedExecKernel {
     destination: Uint8Array,
   ): number;
   execTargetCancel(ownerPid: number, target: number): number;
+  /** Where the kernel puts things in the program's memory, or a negated errno. */
+  execTargetLayout(ownerPid: number, target: number, limits: ProcessMemoryLimits): ProcessLayout | number;
   /** Attest the exact fully observed bytes of a kernel-owned file version. */
   execTargetContentIdentity?(ownerPid: number, target: number): KernelExecContentIdentity | undefined;
   /** The storage compaction the kernel waits for, which gives an errno, or
@@ -269,6 +272,8 @@ export interface PreparedExecLaunchRequest {
   readonly targetBytes: SharedArrayBuffer;
   readonly targetModule: WebAssembly.Module;
   readonly groupedExec?: GroupedExecReservation;
+  /** The memory to make for an ordinary image. */
+  readonly layout?: ProcessLayout;
   /** The memory group the kernel decided this image runs in, or undefined
    * for an ordinary image. It selects a launch path and grants nothing: the
    * kernel admits an image only to the group it decided for it. */
@@ -292,6 +297,7 @@ export interface PreparedExecLaunchOptions {
   readonly pid: number;
   /** The kernel's request for the program to launch. The launch ends it. */
   readonly request: number;
+  readonly limits: ProcessMemoryLimits;
   readonly commitTarget: (
     target: number,
     expectedSize: number,
@@ -377,6 +383,14 @@ export async function launchPreparedExecTarget(
     if (options.prepareBackend && grouped) {
       backend = await retryKernelEntryResult(() => options.prepareBackend!(target));
     }
+    let layout: ProcessLayout | undefined;
+    if (!grouped) {
+      const answer = await retryKernelEntryResult(() => kernel.execTargetLayout(pid, target, options.limits));
+      if (typeof answer === "number") {
+        throw new PreparedExecTargetError("the program does not fit in a process", errnoFromNegativeResult(answer));
+      }
+      layout = answer;
+    }
     // The kernel judged these exact bytes. It can attest their verified
     // archive extent or identify a file version it has seen before.
     const identity = await retryKernelEntryResult(() => kernel.execTargetContentIdentity?.(pid, target));
@@ -408,6 +422,7 @@ export async function launchPreparedExecTarget(
       targetBytes: options.shareProgramImage(programBytes),
       targetModule,
       ...(backend ? { groupedExec: backend.reservation } : {}),
+      ...(layout ? { layout } : {}),
       ...(memoryGroup > 0 ? { memoryGroup } : {}),
     };
     const decision = await callback(request);

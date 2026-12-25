@@ -13,6 +13,7 @@ import {
   CH_STATUS, CH_SYSCALL, CHANNEL_STATUS_COMPLETE, CHANNEL_STATUS_PENDING, ERRNO,
 } from "../src/generated/abi";
 import { CAPTURED_STDIO, CentralizedKernelWorker, createCentralizedKernelWorkerTestDouble } from "../src/kernel-worker";
+import { layOutProgram } from "./support/test-process";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { NodePlatformIO } from "../src/platform/node";
 import { configureRootfsOverlayFromImage } from "../src/process-lifecycle";
@@ -778,14 +779,15 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
     if (mode === "fixed") worker.enableFixedRootfsPersistence(storage);
     else worker.enableResizableRootfsPersistence(storage);
 
-    const memory = new WebAssembly.Memory({ initial: 32, maximum: 32, shared: true });
     const pid = worker.createProcess(CAPTURED_STDIO);
-    expect(worker.setBrkBase(pid, 0x10000)).toBe(true);
-    expect(worker.setMmapBase(pid, 0x20000)).toBe(true);
+    const layout = layOutProgram(worker, pid);
+    const memory = new WebAssembly.Memory({
+      initial: layout.initialPages, maximum: layout.maximumPages, shared: true,
+    });
     const [channel] = worker.testAuthority.replaceProcessRegistrationForLifecycleTest({
       pid,
       memory,
-      channelOffsets: [0x1e0000],
+      channelOffsets: [layout.channelOffset],
       pointerWidth: 4,
     });
     const issue = (syscall: number, args: readonly number[]) => {
@@ -801,20 +803,21 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
       }
       return { value: Number(view.getBigInt64(CH_RETURN, true)), errno: view.getUint32(CH_ERRNO, true) };
     };
-    const processBytes = new Uint8Array(memory.buffer);
-    processBytes.set(encoder.encode("/state\0"), 1024);
+    // Taken anew each time: mapping the file grows the memory.
+    const processBytes = () => new Uint8Array(memory.buffer);
+    processBytes().set(encoder.encode("/state\0"), 1024);
     const opened = issue(ABI_SYSCALLS.Open, [1024, 2, 0]);
     expect(opened.errno).toBe(0);
     const mapped = issue(ABI_SYSCALLS.Mmap, [0, 4096, 3, 1, opened.value, 0]);
     expect(mapped.errno).toBe(0);
     expect(mapped.value).toBeGreaterThan(0);
-    processBytes.set(encoder.encode("XY"), mapped.value);
+    processBytes().set(encoder.encode("XY"), mapped.value);
 
     if (memoryStorage !== null) memoryStorage.fault = fault;
     else backend.fault = storageKind === "node-short-write" ? "short-write" : fault;
     expect(issue(syncSyscall, [opened.value])).toEqual({ value: -1, errno: ERRNO.ENOSPC });
     expect(issue(ABI_SYSCALLS.Pread, [opened.value, 4096, 2, 0])).toEqual({ value: 2, errno: 0 });
-    expect(new TextDecoder().decode(processBytes.subarray(4096, 4098))).toBe("XY");
+    expect(new TextDecoder().decode(processBytes().slice(4096, 4098))).toBe("XY");
 
     const path = join(directory, "machine.journal");
     try {
@@ -863,7 +866,6 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
     else worker.enableResizableRootfsPersistence(storage);
     const memory = new WebAssembly.Memory({ initial: 32, maximum: 32, shared: true });
     const pid = worker.createProcess(CAPTURED_STDIO);
-    expect(worker.setBrkBase(pid, 0x10000)).toBe(true);
     const [channel] = worker.testAuthority.replaceProcessRegistrationForLifecycleTest({
       pid,
       memory,
@@ -938,7 +940,6 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
     worker.enableResizableRootfsPersistence(storage);
     const memory = new WebAssembly.Memory({ initial: 32, maximum: 32, shared: true });
     const pid = worker.createProcess(CAPTURED_STDIO);
-    expect(worker.setBrkBase(pid, 0x10000)).toBe(true);
     const [channel] = worker.testAuthority.replaceProcessRegistrationForLifecycleTest({
       pid,
       memory,
@@ -1020,7 +1021,6 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
     worker.enableResizableRootfsPersistence(storage);
     const memory = new WebAssembly.Memory({ initial: 32, maximum: 32, shared: true });
     const pid = worker.createProcess(CAPTURED_STDIO);
-    expect(worker.setBrkBase(pid, 0x10000)).toBe(true);
     const [channel] = worker.testAuthority.replaceProcessRegistrationForLifecycleTest({
       pid,
       memory,

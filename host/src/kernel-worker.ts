@@ -14,11 +14,11 @@ import { RECORD_COMPLETION_EXIT } from "./generated/abi";
 import { createGroupedWorkerCancellation } from './grouped-worker-initialization';
 import { encodeMemoryGroupCreate, encodeMemoryGroupName, type MemoryGroupAttributes } from './memory-group-launch';
 import { sharedMemoryProgramPath, MemoryGroupSourceDigests } from './shared-memory-program';
-import { GROUPED_WORKER_EXTENSIONS, moduleDeclaresPsync } from "./program-extensions";
 import type { HostDiagnostic } from "./host-diagnostic.js";
 import type { WorkerHandle } from "./worker-adapter";
 import { DeferredWorkerHandle } from "./deferred-worker-handle";
-import { decodeThreadLaunch, decodeThreadSlot, threadSlotAt, type KernelThreadLaunch, type KernelThreadSlot, type ThreadSlot, type ThreadSlotLimits } from './thread-slots';
+import { decodeThreadLaunch, decodeThreadSlot, threadSlotAt, type KernelThreadLaunch, type KernelThreadSlot, type ThreadSlot } from './thread-slots';
+import { decodeProcessLayout, type ProcessLayout, type ProcessMemoryLimits } from './process-layout';
 import { retryKernelEntryResult } from './kernel-entry-retry';
 import { GroupProcessAddressSpace, ProcessAddressFault, type NativeI32Observation } from "./process-address-space";
 import { captureProcessRead, processDataView, readProcessBytes, writeProcessBytes,
@@ -263,6 +263,9 @@ import {
   PROCESS_METADATA_KIND_ENVIRONMENT,
   PROCESS_METADATA_KIND_EXEC_NAME,
   PROCESS_METADATA_KIND_EXEC_REFUSAL,
+  PROCESS_LAYOUT_RECORD_BYTES,
+  PROCESS_MEMORY_DEFAULT_MAX_PAGES,
+  PROCESS_MEMORY_DEFAULT_THREAD_SLOTS,
   THREAD_SLOT_LAUNCH_RECORD_BYTES,
   THREAD_SLOT_RECORD_BYTES,
   PROCESS_STARTUP_MAX_ARGV_COUNT,
@@ -337,7 +340,6 @@ import {
 import {
   FORK_SAVE_BUFFER_SIZE,
   ProcessMemoryRetirementBacklogError,
-  PROCESS_MMAP_BASE,
   type ProcessMemoryLayout,
   growMemoryToCover,
 } from "./process-memory";
@@ -1943,7 +1945,6 @@ interface ProcessRegistration {
    * explicit address-space ceiling. Legacy high-address thread channels lower
    * max_addr as channels are added; dynamic pthread control slots must not.
    */
-  explicitMaxAddr: boolean;
   /**
    * The host is ending this process and woke a thread of it that slept in an
    * in-thread call. The thread makes the call again on its channel, where it
@@ -2069,24 +2070,17 @@ interface PreparedSharedMappingInheritance {
 }
 
 interface RegisterProcessOptions {
-  /** An admitted host-supplied root module without a kernel exec target. */
-  directProgramModule?: WebAssembly.Module;
   argv?: ProcessMetadataEntry[];
   env?: ProcessMetadataEntry[];
   ptrWidth?: 4 | 8;
-  /** What the program's threads need. Without it the program can start none. */
-  threadSlots?: ThreadSlotLimits;
   /** Exec replaces an existing image without resetting process-level stop state. */
   preserveProcessState?: boolean;
-  /** Initial program break after any host-owned low control pages. */
+  /** Where the kernel put things in the image of a memory-group process. It
+   * keeps an ordinary one to itself. */
   brkBase?: number;
-  /** Lower bound for automatic mmap allocation. */
   mmapBase?: number;
-  /** mmap ceiling in process address space; defaults to legacy channel cap. */
   maxAddr?: number;
-  /** brk ceiling below host-owned control pages. */
   brkLimit?: number;
-  /** Exact low control slab, required for a fresh grouped image. */
   controlBase?: number;
   controlEnd?: number;
   /** The process is a vfork child borrowing another process's Memory. */
@@ -2265,6 +2259,8 @@ export interface ResolvedSpawnProgram {
   programBytes: SharedArrayBuffer;
   programModule: WebAssembly.Module;
   argv: ProcessMetadataEntry[];
+  /** The memory to make for an ordinary child. */
+  layout?: ProcessLayout;
   /** The memory group the kernel decided this child runs in, or undefined
    * for an ordinary child. */
   memoryGroup?: number;
@@ -3530,6 +3526,8 @@ export class CentralizedKernelWorker {
    * `attachThreadChannel` enforces that one-to-one transport mapping from a
    * host-side, one-shot proof of the kernel's exact clone result.
    */
+  /** What this host allows a process. */
+  readonly processLimits: ProcessMemoryLimits;
   private channelTids = new Map<string, number>();
   /**
    * Per-thread-channel fork context: the pthread_create entry point and
@@ -3944,6 +3942,10 @@ export class CentralizedKernelWorker {
     private io: PlatformIO,
     private callbacks: CentralizedKernelCallbacks = {},
   ) {
+    this.processLimits = {
+      maximumPages: config.maxProcessPages ?? PROCESS_MEMORY_DEFAULT_MAX_PAGES,
+      threads: config.defaultThreadSlots ?? PROCESS_MEMORY_DEFAULT_THREAD_SLOTS,
+    };
     if (new.target !== CentralizedKernelWorker) {
       throw new TypeError(
         "CentralizedKernelWorker does not permit subclass dispatch overrides",
@@ -5353,7 +5355,7 @@ export class CentralizedKernelWorker {
             const registration: ProcessRegistration = {
               pid: staged.pid, memory: staged.memory, source: staged.memory, channels: staged.channels,
               execGeneration, borrowedAddressSpace: false,
-              ptrWidth: staged.pointerWidth, explicitMaxAddr: false,
+              ptrWidth: staged.pointerWidth,
             };
             kernelEntryIntrinsicObjectDefineProperty(registration, "execGeneration", {
               value: execGeneration,
@@ -10702,11 +10704,10 @@ export class CentralizedKernelWorker {
     const preserveProcessState = options?.preserveProcessState === true;
     const brkBase = options?.brkBase;
     const mmapBase = options?.mmapBase;
-    const explicitMaxAddr = options?.maxAddr;
+    const maxAddr = options?.maxAddr;
     const brkLimit = options?.brkLimit;
     const controlBase = options?.controlBase, controlEnd = options?.controlEnd;
     const inheritedThreadSlot = options?.inheritedThreadSlot;
-    const threadSlots = options?.threadSlots === undefined ? undefined : { ...options.threadSlots };
     const existingRegistration = this.processes.get(pid);
     const replacingExecImage =
       preserveProcessState
@@ -10737,12 +10738,12 @@ export class CentralizedKernelWorker {
         throw new Error("Grouped registration requires wasm32 and an owned image");
       }
       const ceiling = grouped.maximumVirtualPages * 65536;
-      if (explicitMaxAddr !== undefined && explicitMaxAddr !== ceiling) throw new Error("Grouped process layout disagrees with its admitted virtual ceiling");
+      if (maxAddr !== undefined && maxAddr !== ceiling) throw new Error("Grouped process layout disagrees with its admitted virtual ceiling");
       if ((!preserveProcessState || replacingExecImage && !preparedExec)
           && (brkBase === undefined || controlBase === undefined || controlEnd === undefined)) {
         throw new Error("Fresh grouped registration requires its heap and control layout");
       }
-      for (const address of [brkBase, mmapBase, explicitMaxAddr, brkLimit, controlBase, controlEnd]) {
+      for (const address of [brkBase, mmapBase, maxAddr, brkLimit, controlBase, controlEnd]) {
         if (address !== undefined && (!Number.isSafeInteger(address) || address < 0 || address > ceiling)) {
           throw new Error("Grouped process layout exceeds its admitted virtual ceiling");
         }
@@ -10850,7 +10851,7 @@ export class CentralizedKernelWorker {
         }
         const registration: ProcessRegistration = {
           pid, memory, source, channels, execGeneration, borrowedAddressSpace, inheritedThreadSlot,
-          ptrWidth, explicitMaxAddr: grouped !== undefined || explicitMaxAddr !== undefined,
+          ptrWidth,
           grouped: grouped && Object.freeze({ store: grouped.store, handle: grouped.handle, receipt: grouped.receipt }),
         };
         this.#noteGuestMayRun(source);
@@ -10889,46 +10890,6 @@ export class CentralizedKernelWorker {
           });
           if (this.#checkedMemoryGroupStatus(status) !== 0) throw new Error(`Kernel refused grouped image layout: errno ${-status}`);
         }
-        if (!grouped &&
-          brkBase !== undefined
-          && !this.#setBrkBaseWithinKernelEntry(pid, brkBase, entry)
-        ) {
-          throw new Error(
-            "Kernel export kernel_set_brk_base is required for compact process memory layout",
-          );
-        }
-
-        // New layouts supply an explicit ceiling. Legacy layouts retain the
-        // historical lowest-channel ceiling.
-        const maxAddr = explicitMaxAddr
-          ?? Math.min(...stableChannelOffsets);
-        if (!grouped) this.#setMaxAddrWithinKernelEntry(pid, maxAddr, entry);
-
-        if (
-          !grouped && mmapBase !== undefined
-          && !this.#setMmapBaseWithinKernelEntry(pid, mmapBase, entry)
-        ) {
-          throw new Error(
-            "Kernel export kernel_set_mmap_base is required for compact process memory layout",
-          );
-        }
-        if (
-          !grouped && brkLimit !== undefined
-          && !this.#setBrkLimitWithinKernelEntry(pid, brkLimit, entry)
-        ) {
-          throw new Error(
-            "Kernel export kernel_set_brk_limit is required for legacy low-control layout",
-          );
-        }
-        if (!grouped && threadSlots !== undefined) {
-          const configure = this.#kernelInstanceForEntry(entry).exports.kernel_configure_thread_slots as (
-            pid: number, threads: number, tlsLength: bigint, tlsAlignment: bigint,
-          ) => number;
-          const status = configure(
-            pid, threadSlots.threads, BigInt(threadSlots.tlsByteLength), BigInt(threadSlots.tlsAlignment),
-          );
-          if (status !== 0) throw new Error(`the kernel refused the thread layout of pid ${pid}: errno ${-status}`);
-        }
         // A parked blocking transfer re-executes on the caller's own buffer,
         // which the kernel finds from the request in the caller's channel.
         const setMainChannel = this.#kernelInstanceForEntry(entry).exports
@@ -10936,37 +10897,6 @@ export class CentralizedKernelWorker {
         if (!grouped && setMainChannel(pid, BigInt(stableChannelOffsets[0]!)) !== 0) {
           throw new Error("kernel_set_main_channel_addr refused the registration");
         }
-        if (options?.directProgramModule && moduleDeclaresPsync(options.directProgramModule)) {
-          const admitPsync = this.#kernelInstanceForEntry(entry).exports
-            .kernel_psync_admit_image as (pid: number) => number;
-          if (admitPsync(pid) !== 0) {
-            throw new Error("kernel_psync_admit_image refused the registration");
-          }
-        }
-        // The kernel parses caller-native structures for this process, so it
-        // must know the process's data model. The host contributes it when an
-        // address space is first created, because the host is what read the
-        // program's bytes and instantiated its Memory. It is not re-sent per
-        // syscall: the kernel reads the registered width back.
-        //
-        // An exec deliberately does NOT re-register it. `preserveProcessState`
-        // means the kernel's process record survives the image swap, and the
-        // width lives in that record — already replaced, from the artifact the
-        // image committed to, inside `kernel_exec_commit`. Writing it again
-        // here would make the host a second authority on the same question,
-        // answered by a second implementation of the same wasm memory-type
-        // scan (`detectPtrWidth`), and a disagreement between the two would
-        // silently resolve in the host's favour.
-        if (
-          !replacingExecImage
-          && !this.#setPointerWidthWithinKernelEntry(pid, ptrWidth, entry)
-        ) {
-          throw new Error(
-            "Kernel export kernel_set_process_pointer_width is required to "
-              + "register a process data model",
-          );
-        }
-
         if (grouped) for (const channel of channels) {
           grouped.store.completion(grouped.receipt, MEMORY_GROUP_PROTOCOL.completion.commands.bind, entry,
             { channel: channel.channelOffset });
@@ -12926,6 +12856,46 @@ export class CentralizedKernelWorker {
     return result;
   }
 
+  /** Have the kernel lay out the memory of a program it has found. Its commit
+   * installs the layout. */
+  execTargetLayout(ownerPid: number, target: number, limits: ProcessMemoryLimits): ProcessLayout | number {
+    return this.#askForLayout("kernel_exec_target_layout", ownerPid, limits, target);
+  }
+
+  /** The same for the program that `attachProgram` gave a new process, which
+   * has no commit: the layout is installed at once. */
+  hostProgramLayout(pid: number, limits: ProcessMemoryLimits): ProcessLayout | number {
+    return this.#askForLayout("kernel_host_program_layout", pid, limits);
+  }
+
+  #askForLayout(
+    name: "kernel_exec_target_layout" | "kernel_host_program_layout",
+    pid: number,
+    limits: ProcessMemoryLimits,
+    ...target: number[]
+  ): ProcessLayout | number {
+    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
+    let answer: ProcessLayout | number | undefined;
+    this.#runImmediateKernelEntry(`memory layout pid=${pid}`, (entry) => {
+      const previousPid = this.currentHandlePid;
+      this.currentHandlePid = pid;
+      try {
+        answer = this.#requireMainScratchRegion().withLease((lease) => {
+          const status = this.#invokeEntryScratchExport(entry, lease, name, [
+            pid, ...target, limits.maximumPages, limits.threads,
+            lease.exportPointer(0, PROCESS_LAYOUT_RECORD_BYTES), PROCESS_LAYOUT_RECORD_BYTES,
+          ]);
+          return status < 0 ? status : decodeProcessLayout(lease.copyOut(0, PROCESS_LAYOUT_RECORD_BYTES));
+        });
+      } finally {
+        this.currentHandlePid = previousPid;
+      }
+      return undefined;
+    });
+    if (answer === undefined) throw new KernelReentrantEntryError("memory layout");
+    return answer;
+  }
+
   execTargetSize(ownerPid: number, target: number): bigint {
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
     let result = -EIO as number | bigint;
@@ -14328,18 +14298,6 @@ export class CentralizedKernelWorker {
           byteLength: slotByteLength,
         },
       });
-      }
-
-      // Lower the kernel's mmap ceiling only for legacy high-address thread
-      // control pages. Compact process memories reserve thread pages before the
-      // process's mmap base when the process is registered.
-      const setMaxAddr = this.#kernelInstanceForEntry(entry).exports.kernel_set_max_addr as
-        ((pid: number, maxAddr: KernelPointer) => number) | undefined;
-      if (setMaxAddr && !registration.explicitMaxAddr) {
-        const tlsPageAddr = channelOffset - 2 * WASM_PAGE_SIZE;
-        if (tlsPageAddr >= PROCESS_MMAP_BASE) {
-          setMaxAddr(pid, this.toKernelPtr(tlsPageAddr));
-        }
       }
 
       // In polling mode, the poller picks up new channels automatically.
@@ -18278,45 +18236,6 @@ export class CentralizedKernelWorker {
             throw err;
           }
         }
-      }
-
-      // --- DEBUG: detect memory operations in legacy high control pages ---
-      const highControlFloor = this.highControlFloorForProcess(channel.pid);
-      if (syscallNr === SYS_MMAP && retVal > 0) {
-        const mmapAddr = retVal;
-        const mmapLen = origArgs[1];
-        if (
-          highControlFloor !== null &&
-          mmapAddr + mmapLen > highControlFloor
-        ) {
-          console.error(
-            `[MMAP ALERT] pid=${channel.pid} mmap returned 0x${mmapAddr.toString(16)} len=${mmapLen} — OVERLAPS THREAD REGION! args=[${diagnosticArgs.join(",")}]`,
-          );
-        }
-      }
-      if (
-        syscallNr === SYS_MREMAP &&
-        retVal > 0
-      ) {
-        const mremapAddr = retVal;
-        const mremapLen = origArgs[2];
-        if (
-          highControlFloor !== null &&
-          mremapAddr + mremapLen > highControlFloor
-        ) {
-          console.error(
-            `[MREMAP ALERT] pid=${channel.pid} mremap returned 0x${mremapAddr.toString(16)} len=${mremapLen} — OVERLAPS THREAD REGION!`,
-          );
-        }
-      }
-      if (
-        highControlFloor !== null &&
-        syscallNr === SYS_BRK &&
-        retVal > highControlFloor
-      ) {
-        console.error(
-          `[BRK ALERT] pid=${channel.pid} brk returned 0x${retVal.toString(16)} — IN THREAD REGION!`,
-        );
       }
 
       // --- mmap backing: populate files and register shared-memory intervals ---
@@ -26017,6 +25936,7 @@ export class CentralizedKernelWorker {
     argv: ProcessMetadataEntry[],
     envp: ProcessMetadataEntry[],
     callback: ExecLaunchCallback,
+    limits = this.processLimits,
   ): Promise<number> {
     // The kernel names the group, if any, from the root's exec memory group.
     // This host looks for a grouped build only when the kernel names one.
@@ -26025,6 +25945,7 @@ export class CentralizedKernelWorker {
     if (request < 0) throw new PreparedExecTargetError("the kernel refused the program's arguments", -request);
     return launchPreparedExecTarget({
       ...this.#execLaunchOptions(pid, request, group !== undefined),
+      limits,
       commitTarget: (target, size, consumed) => this.kernelInitialExecCommit(pid, target, size, consumed),
     }, callback);
   }
@@ -26035,6 +25956,7 @@ export class CentralizedKernelWorker {
       kernel: this as PreparedExecKernel,
       pid,
       request,
+      limits: this.processLimits,
       prepareImage: mayUseGroup
         ? (target: number, bytes: ArrayBuffer) => this.#prepareMemoryGroupProgram(pid, request, target, bytes)
         : undefined,
@@ -26082,6 +26004,7 @@ export class CentralizedKernelWorker {
             programBytes: request.targetBytes,
             programModule: request.targetModule,
             argv: request.argv,
+            ...(request.layout ? { layout: request.layout } : {}),
             ...(request.memoryGroup === undefined ? {} : { memoryGroup: request.memoryGroup }),
           },
           request.envp,
@@ -31049,99 +30972,6 @@ export class CentralizedKernelWorker {
     }
   }
 
-  /**
-   * Set the program-break ceiling for a process. Hosts use this to reserve
-   * low in-memory control pages for syscall channels and pthread TLS without
-   * letting brk grow into them.
-   */
-  setBrkLimit(pid: number, brkLimit: number): boolean {
-    if (!this.#initialized) throw new Error("Kernel not initialized");
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError(
-        `process brk-limit update pid=${pid}`,
-      );
-    }
-    let updated: boolean | undefined;
-    const deferred = this.#runKernelEntryNowOrReject(
-      `process brk-limit update pid=${pid}`,
-      (entry) => {
-        updated = this.#setBrkLimitWithinKernelEntry(
-          pid,
-          brkLimit,
-          entry,
-        );
-        return undefined;
-      },
-    );
-    if (deferred || updated === undefined) {
-      throw new KernelReentrantEntryError(
-        `process brk-limit update pid=${pid}`,
-      );
-    }
-    return updated;
-  }
-
-  #setBrkLimitWithinKernelEntry(
-    pid: number,
-    brkLimit: number,
-    entry: KernelWorkerEntryContext,
-  ): boolean {
-    const setBrkLimitFn = this.#kernelInstanceForEntry(entry).exports
-      .kernel_set_brk_limit as
-      ((pid: number, brkLimit: KernelPointer) => number) | undefined;
-    if (!setBrkLimitFn) {
-      return false;
-    }
-    return setBrkLimitFn(pid, this.toKernelPtr(brkLimit)) >= 0;
-  }
-
-  /**
-   * Set the automatic mmap lower bound for a process. Compact process layouts
-   * set this to the first guest-managed byte after the host control prefix.
-   */
-  setMmapBase(pid: number, mmapBase: number): boolean {
-    if (!this.#initialized) throw new Error("Kernel not initialized");
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError(
-        `process mmap-base update pid=${pid}`,
-      );
-    }
-    let updated: boolean | undefined;
-    const deferred = this.#runKernelEntryNowOrReject(
-      `process mmap-base update pid=${pid}`,
-      (entry) => {
-        updated = this.#setMmapBaseWithinKernelEntry(
-          pid,
-          mmapBase,
-          entry,
-        );
-        return undefined;
-      },
-    );
-    if (deferred || updated === undefined) {
-      throw new KernelReentrantEntryError(
-        `process mmap-base update pid=${pid}`,
-      );
-    }
-    return updated;
-  }
-
-  #setMmapBaseWithinKernelEntry(
-    pid: number,
-    mmapBase: number,
-    entry: KernelWorkerEntryContext,
-  ): boolean {
-    const setMmapBaseFn = this.#kernelInstanceForEntry(entry).exports
-      .kernel_set_mmap_base as
-      ((pid: number, mmapBase: KernelPointer) => number) | undefined;
-    if (!setMmapBaseFn) {
-      return false;
-    }
-    return setMmapBaseFn(pid, this.toKernelPtr(mmapBase)) >= 0;
-  }
-
   /** Take a slot in `pid`'s memory for its `vfork` child. */
   takeVforkSlot(pid: number): KernelThreadSlot {
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
@@ -31273,82 +31103,6 @@ export class CentralizedKernelWorker {
       );
     }
     return n;
-  }
-
-  private highControlFloorForProcess(pid: number): number | null {
-    const registration = this.processes.get(pid);
-    if (!registration) return null;
-    if (registration.explicitMaxAddr) return null;
-    let floor: number | null = null;
-    for (const ch of registration.channels) {
-      const tlsPageAddr = ch.channelOffset - 2 * WASM_PAGE_SIZE;
-      if (tlsPageAddr >= PROCESS_MMAP_BASE) {
-        floor = floor === null ? tlsPageAddr : Math.min(floor, tlsPageAddr);
-      }
-    }
-    return floor;
-  }
-
-  /**
-   * Set the program's initial brk. Compact process layouts pass the first
-   * guest-managed byte after the host control slab; legacy callers may pass
-   * the program's `__heap_base` directly. Must run before the new process
-   * worker can issue its first syscall.
-   *
-   * Accepts `bigint` (preferred — what `extractHeapBase` returns) or
-   * `number`. The kernel export takes a `usize`, whose JS representation
-   * depends on the kernel wasm pointer width.
-   */
-  setBrkBase(pid: number, addr: bigint | number): boolean {
-    if (!this.#initialized) throw new Error("Kernel not initialized");
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError(
-        `process brk-base update pid=${pid}`,
-      );
-    }
-    let updated: boolean | undefined;
-    const deferred = this.#runKernelEntryNowOrReject(
-      `process brk-base update pid=${pid}`,
-      (entry) => {
-        updated = this.#setBrkBaseWithinKernelEntry(pid, addr, entry);
-        return undefined;
-      },
-    );
-    if (deferred || updated === undefined) {
-      throw new KernelReentrantEntryError(
-        `process brk-base update pid=${pid}`,
-      );
-    }
-    return updated;
-  }
-
-  #setPointerWidthWithinKernelEntry(
-    pid: number,
-    pointerWidth: 4 | 8,
-    entry: KernelWorkerEntryContext,
-  ): boolean {
-    const setPointerWidthFn = this.#kernelInstanceForEntry(entry).exports
-      .kernel_set_process_pointer_width as
-      ((pid: number, pointerWidth: number) => number) | undefined;
-    if (!setPointerWidthFn) {
-      return false;
-    }
-    return setPointerWidthFn(pid, pointerWidth) >= 0;
-  }
-
-  #setBrkBaseWithinKernelEntry(
-    pid: number,
-    addr: bigint | number,
-    entry: KernelWorkerEntryContext,
-  ): boolean {
-    const setBrkBaseFn = this.#kernelInstanceForEntry(entry).exports
-      .kernel_set_brk_base as
-      ((pid: number, addr: KernelPointer) => number) | undefined;
-    if (!setBrkBaseFn) {
-      return false;
-    }
-    return setBrkBaseFn(pid, this.toKernelPtr(addr)) >= 0;
   }
 
   /**

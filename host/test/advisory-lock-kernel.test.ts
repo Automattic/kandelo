@@ -21,11 +21,8 @@ import { NodeTimeProvider } from "../src/vfs/time";
 import { VirtualPlatformIO } from "../src/vfs/vfs";
 import { FixedTreeBackend } from "./support/fixed-tree-backend";
 
-import {
-  computeProcessMemoryLayout,
-  createProcessMemory,
-  type ProcessMemoryLayout,
-} from "../src/process-memory";
+import type { ProcessLayout } from "../src/process-layout";
+import { registerTestProcess, type TestProcess } from "./support/test-process";
 import { CH_TOTAL_SIZE } from "../src/constants";
 import {
   ABI_SYSCALLS,
@@ -59,12 +56,6 @@ const EAGAIN = 11;
 const ENOLCK = 37;
 const MAX_LOCK_RECORDS = 4096;
 
-interface ProcessMemory {
-  memory: WebAssembly.Memory;
-  channelOffset: number;
-  layout: ProcessMemoryLayout;
-}
-
 interface SyscallResult {
   value: number;
   errno: number;
@@ -93,7 +84,7 @@ interface ChannelTransferBuffer {
 
 const processMemoryByWorker = new WeakMap<
   AdvisoryLockTestWorker,
-  Map<number, ProcessMemory>
+  Map<number, TestProcess>
 >();
 
 function loadKernelWasm(): ArrayBuffer {
@@ -102,19 +93,6 @@ function loadKernelWasm(): ArrayBuffer {
     bytes.byteOffset,
     bytes.byteOffset + bytes.byteLength,
   );
-}
-
-function makeProcessMemory(): ProcessMemory {
-  const layout = computeProcessMemoryLayout({
-    ptrWidth: 4,
-    heapBase: 0x0012_0000,
-    minPages: 18,
-    maxPages: 1024,
-  });
-  const memory = createProcessMemory(4, layout);
-  const channelOffset = layout.channelOffset;
-  new Uint8Array(memory.buffer, channelOffset, CH_TOTAL_SIZE).fill(0);
-  return { memory, channelOffset, layout };
 }
 
 function register(
@@ -128,13 +106,9 @@ function register(
 function registerExistingProcess(
   worker: AdvisoryLockTestWorker,
   pid: number,
-): ProcessMemory {
-  const entry = makeProcessMemory();
-  worker.registerProcess(pid, entry.memory, [entry.channelOffset], {
-    brkBase: entry.layout.brkBase,
-    mmapBase: entry.layout.mmapBase,
-    maxAddr: entry.layout.maxAddr,
-  });
+  parentLayout?: ProcessLayout,
+): TestProcess {
+  const entry = registerTestProcess(worker, pid, parentLayout);
   let processes = processMemoryByWorker.get(worker);
   if (processes === undefined) {
     processes = new Map();
@@ -478,7 +452,7 @@ describe("Rust advisory locks through the real kernel Wasm", () => {
         parentPid,
       );
       expect(childPid).toBeGreaterThan(0);
-      registerExistingProcess(worker, childPid);
+      registerExistingProcess(worker, childPid, processMemoryByWorker.get(worker)!.get(parentPid)!.layout);
       expect(lock(worker, peerPid, peerFd, 0n, 1n)).toEqual({
         value: -1,
         errno: EAGAIN,
@@ -527,7 +501,7 @@ describe("Rust advisory locks through the real kernel Wasm", () => {
         ownerPid,
       );
       expect(childPid).toBeGreaterThan(0);
-      registerExistingProcess(worker, childPid);
+      registerExistingProcess(worker, childPid, processMemoryByWorker.get(worker)!.get(ownerPid)!.layout);
 
       closeFile(worker, ownerPid, ownerFd);
       closeFile(worker, ownerPid, duplicate.value);

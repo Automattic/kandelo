@@ -3768,76 +3768,6 @@ pub extern "C" fn kernel_set_main_channel_addr(pid: u32, addr: u64) -> i32 {
     }
 }
 
-/// Record the extension for a fresh host-supplied module without an exec
-/// target. Retained executable targets install it during exec commit.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_psync_admit_image(pid: u32) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let Some(proc) = table.get_mut(pid) else { return -(Errno::ESRCH as i32); };
-    if pid == crate::process_table::SYNTHETIC_INIT_PID
-        || !matches!(proc.state, ProcessState::Running | ProcessState::Stopped)
-    {
-        return -(Errno::ESRCH as i32);
-    }
-    if proc.exec_generation != 0 {
-        return -(Errno::EINVAL as i32);
-    }
-    proc.admit_psync().map_or_else(|error| -(error as i32), |()| 0)
-}
-
-/// `brk(0)` returns a value above the program's data section and stack
-/// region. Returns 0 on success, -ESRCH if pid not found.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_set_brk_base(pid: u32, addr: usize) -> i32 {
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    if let Some(proc) = table.get_mut(pid) {
-        proc.memory.set_brk_base(addr);
-        0
-    } else {
-        -(Errno::ESRCH as i32)
-    }
-}
-
-/// Register the pointer width, in bytes, of a process's address space.
-///
-/// # Why this is registered once
-///
-/// A process's data model is a property of the image the host instantiated,
-/// and it does not change while that image runs. The kernel needs it whenever
-/// it parses a caller-native structure -- `struct msghdr`, the SysV IPC
-/// control records, `struct iovec` -- because one kernel Wasm instance serves
-/// wasm32 and wasm64 processes at once and its own target cannot answer for
-/// the caller. Carrying the answer on every such call cost the channel's sixth
-/// argument slot, which is where `preadv2`/`pwritev2` keep `flags`.
-///
-/// # Who calls this, and who does not
-///
-/// Only the creation of a *fresh* image needs it: the host has just read the
-/// program's bytes and knows its memory type. A `fork` child inherits the
-/// width with the rest of its address space, through the fork state record. An
-/// `exec` does NOT come back here -- the kernel replaces the width itself when
-/// it commits the new image, from the artifact bytes that image committed to,
-/// so a width-changing exec cannot land under the outgoing image's model.
-///
-/// Returns 0 on success, -EINVAL for a width this kernel does not serve, and
-/// -ESRCH if pid is not found.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_set_process_pointer_width(pid: u32, pointer_width: u32) -> i32 {
-    let width = match pointer_width {
-        4 => 4u8,
-        8 => 8u8,
-        _ => return -(Errno::EINVAL as i32),
-    };
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    if let Some(proc) = table.get_mut(pid) {
-        proc.pointer_width = width;
-        0
-    } else {
-        -(Errno::ESRCH as i32)
-    }
-}
-
 /// Set the mmap address space upper bound for a process.
 /// Used to prevent mmap from overlapping the channel region.
 /// Returns 0 on success, -ESRCH if pid not found.
@@ -3849,55 +3779,6 @@ pub extern "C" fn kernel_set_max_addr(pid: u32, max_addr: usize) -> i32 {
         0
     } else {
         -(Errno::ESRCH as i32)
-    }
-}
-
-/// Set the mmap lower bound for a process.
-/// Compact hosts use this to place automatic mmap allocations immediately
-/// after the process's reserved low prefix instead of at the legacy 64MB
-/// boundary. Returns 0 on success, -ESRCH if pid not found.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_set_mmap_base(pid: u32, mmap_base: usize) -> i32 {
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    if let Some(proc) = table.get_mut(pid) {
-        proc.memory.set_mmap_base(mmap_base);
-        0
-    } else {
-        -(Errno::ESRCH as i32)
-    }
-}
-
-/// Set the brk address space upper bound for a process.
-/// Used to prevent brk from overlapping low host control pages.
-/// Returns 0 on success, -ESRCH if pid not found.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_set_brk_limit(pid: u32, brk_limit: usize) -> i32 {
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    if let Some(proc) = table.get_mut(pid) {
-        proc.memory.set_brk_limit(brk_limit);
-        0
-    } else {
-        -(Errno::ESRCH as i32)
-    }
-}
-
-/// Say how many threads the image of `pid` may have and what their TLS needs
-/// (`thread_slots`). The host reads both from the program it launches. The
-/// image then starts without slots.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_configure_thread_slots(
-    pid: u32,
-    threads: u32,
-    tls_length: u64,
-    tls_alignment: u64,
-) -> i32 {
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let Some(proc) = table.get_mut(pid) else {
-        return -(Errno::ESRCH as i32);
-    };
-    match proc.thread_slots.configure(threads, tls_length, tls_alignment) {
-        Ok(()) => 0,
-        Err(error) => -(error as i32),
     }
 }
 
@@ -6389,6 +6270,71 @@ pub extern "C" fn kernel_exec_target_size(owner_pid: u32, target: u32) -> i64 {
         Ok(size) => size,
         Err(error) => -(error as i64),
     }
+}
+
+/// Decide where everything goes in the memory of a target that has been read
+/// completely, and write what the host needs to make that memory to `out`
+/// (`process_layout_contract`). The commit of the target installs the layout.
+/// `maximum_pages` is the most the host gives a process, and `threads` how
+/// many threads a program may have that does not say. `-ENOMEM`: the program
+/// does not fit.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_exec_target_layout(
+    owner_pid: u32,
+    target: u32,
+    maximum_pages: u32,
+    threads: u32,
+    out_ptr: *mut u8,
+    out_len: u32,
+) -> i32 {
+    answer_layout(owner_pid, out_ptr, out_len, |proc| {
+        let limits = crate::process_layout::Limits { maximum_pages, threads };
+        crate::exec_target::lay_out(proc, owner_pid, target, limits)
+    })
+}
+
+/// As `kernel_exec_target_layout`, for the program that
+/// `kernel_process_attach_exe_handle` gave a new process. It has no commit, so
+/// this installs the layout.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_host_program_layout(
+    pid: u32,
+    maximum_pages: u32,
+    threads: u32,
+    out_ptr: *mut u8,
+    out_len: u32,
+) -> i32 {
+    answer_layout(pid, out_ptr, out_len, |proc| {
+        let limits = crate::process_layout::Limits { maximum_pages, threads };
+        crate::exec_target::lay_out_host_program(proc, &mut WasmHostIO, limits)
+    })
+}
+
+fn answer_layout(
+    pid: u32,
+    out_ptr: *mut u8,
+    out_len: u32,
+    decide: impl FnOnce(&mut Process) -> Result<crate::process_layout::ProcessLayout, Errno>,
+) -> i32 {
+    const LENGTH: u32 = wasm_posix_shared::process_layout_contract::RECORD_BYTES;
+    if out_ptr.is_null() || out_len < LENGTH {
+        return -(Errno::EFAULT as i32);
+    }
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let Some(proc) = table.get_mut(pid) else {
+        return -(Errno::ESRCH as i32);
+    };
+    let layout = match decide(proc) {
+        Ok(layout) => layout,
+        Err(error) => return -(error as i32),
+    };
+    let out = unsafe { core::slice::from_raw_parts_mut(out_ptr, LENGTH as usize) };
+    let fields = [u64::from(layout.pointer_width), u64::from(layout.initial_pages),
+        u64::from(layout.maximum_pages), layout.channel];
+    for (field, bytes) in fields.iter().zip(out.chunks_exact_mut(8)) {
+        bytes.copy_from_slice(&field.to_le_bytes());
+    }
+    0
 }
 
 /// Write the identity of the prepared byte observation. Zero means no proof,

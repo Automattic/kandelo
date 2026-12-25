@@ -1,9 +1,6 @@
 /**
- * Unit tests for `extractHeapBase` and `extractAbiVersion` in
- * `host/src/constants.ts`. These parsers are on the host's hot path
- * for spawn/exec — every program load reads `__heap_base` to install
- * the kernel's initial brk before `_start` runs (see
- * `kernel_set_brk_base` in `crates/kernel/src/wasm_api.rs`).
+ * Unit tests for `extractAbiVersion` and the other program readers in
+ * `host/src/constants.ts`.
  *
  * Tests construct minimal wasm binaries inline so they don't depend
  * on cached package binaries.
@@ -71,9 +68,7 @@ import {
 import {
   describeWasmArtifactPolicyFailures,
   inspectWasmArtifactPolicy,
-  extractHeapBase,
   extractAbiVersion,
-  extractThreadSlotDeclaration,
   wasmContainsLegacyAsyncify,
   wasmIsRelocatableObject,
   readWasmCustomSectionNames,
@@ -771,80 +766,6 @@ function completeForkWasm(options: {
   });
 }
 
-// ---------------------------------------------------------------------------
-// extractHeapBase
-// ---------------------------------------------------------------------------
-
-describe("extractHeapBase", () => {
-  it("returns null for an empty/too-short binary", () => {
-    expect(extractHeapBase(new ArrayBuffer(0))).toBeNull();
-    expect(extractHeapBase(new ArrayBuffer(4))).toBeNull();
-  });
-
-  it("returns null when no __heap_base export is present", () => {
-    const wasm = buildWasm({
-      globals: [{ valType: I32, mut: 0, init: [0x41, ...sleb128_i32(0x100000)] }],
-      exports: [{ name: "other", kind: 3, index: 0 }],
-    });
-    expect(extractHeapBase(wasm)).toBeNull();
-  });
-
-  it("reads an i32 __heap_base from a defined global (wasm32)", () => {
-    const wasm = buildWasm({
-      globals: [{ valType: I32, mut: 0, init: [0x41, ...sleb128_i32(17_106_736)] }],
-      exports: [{ name: "__heap_base", kind: 3, index: 0 }],
-    });
-    expect(extractHeapBase(wasm)).toBe(17_106_736n);
-  });
-
-  it("reads an i32 __heap_base above the import-global offset", () => {
-    // 1 imported global (index 0) + 1 defined global (index 1) → __heap_base = global 1
-    const wasm = buildWasm({
-      globalImports: [{ module: "env", name: "__channel_base", valType: I32, mut: 1 }],
-      globals: [{ valType: I32, mut: 0, init: [0x41, ...sleb128_i32(0x1051D70)] }],
-      exports: [{ name: "__heap_base", kind: 3, index: 1 }],
-    });
-    expect(extractHeapBase(wasm)).toBe(0x1051D70n);
-  });
-
-  it("skips a preceding global whose constant immediate contains the end opcode byte", () => {
-    const wasm = buildWasm({
-      globals: [
-        { valType: I32, mut: 0, init: [0x41, ...sleb128_i32(11)] },
-        { valType: I32, mut: 0, init: [0x41, ...sleb128_i32(0x1051D70)] },
-      ],
-      exports: [{ name: "__heap_base", kind: 3, index: 1 }],
-    });
-    expect(extractHeapBase(wasm)).toBe(0x1051D70n);
-  });
-
-  it("reads an i64 __heap_base for wasm64", () => {
-    const expected = 0x100000000n; // 4 GiB
-    const wasm = buildWasm({
-      globals: [{ valType: I64, mut: 0, init: [0x42, ...sleb128_i64(expected)] }],
-      exports: [{ name: "__heap_base", kind: 3, index: 0 }],
-    });
-    expect(extractHeapBase(wasm)).toBe(expected);
-  });
-
-  it("returns null when __heap_base is imported (no init expression to read)", () => {
-    const wasm = buildWasm({
-      globalImports: [{ module: "env", name: "__heap_base", valType: I32, mut: 0 }],
-      exports: [{ name: "__heap_base", kind: 3, index: 0 }],
-    });
-    expect(extractHeapBase(wasm)).toBeNull();
-  });
-
-  it("returns null for a non-const init expression", () => {
-    // 0x23 = global.get; an unsupported init form for our purposes.
-    const wasm = buildWasm({
-      globalImports: [{ module: "env", name: "src", valType: I32, mut: 0 }],
-      globals: [{ valType: I32, mut: 0, init: [0x23, ...uleb128(0)] }],
-      exports: [{ name: "__heap_base", kind: 3, index: 1 }],
-    });
-    expect(extractHeapBase(wasm)).toBeNull();
-  });
-});
 
 // ---------------------------------------------------------------------------
 // extractAbiVersion
@@ -967,27 +888,6 @@ describe("extractAbiVersion", () => {
   });
 });
 
-describe("extractThreadSlotDeclaration", () => {
-  it("returns null when the process-wasm declaration export is absent", () => {
-    const wasm = buildWasm({
-      funcTypes: [0],
-      funcBodies: [abiVersionBody(-1)],
-      exports: [{ name: "__abi_version", kind: 0, index: 0 }],
-    });
-    expect(extractThreadSlotDeclaration(wasm)).toBeNull();
-  });
-
-  it("reads the signed i32 thread slot declaration", () => {
-    for (const value of [-1, 0, 3]) {
-      const wasm = buildWasm({
-        funcTypes: [0],
-        funcBodies: [abiVersionBody(value)],
-        exports: [{ name: "__wasm_posix_thread_slots", kind: 0, index: 0 }],
-      });
-      expect(extractThreadSlotDeclaration(wasm)).toBe(value);
-    }
-  });
-});
 
 // ---------------------------------------------------------------------------
 // Wasm artifact policy helpers
@@ -1860,14 +1760,3 @@ const haveTooling =
   && !!dashBinary
   && existsSync(dashBinary)
   && wasmObjdumpCanDecode(dashBinary);
-
-describe.skipIf(!haveTooling)("extractHeapBase against cached binaries", () => {
-  it("matches wasm-objdump for dash.wasm", () => {
-    const bytes = readFileSync(dashBinary!);
-    const arr = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-    const ours = extractHeapBase(arr);
-    const expected = objdumpHeapBase(dashBinary!);
-    expect(ours).not.toBeNull();
-    expect(ours).toBe(expected);
-  });
-});

@@ -17,11 +17,7 @@ import {
   CH_SYSCALL,
   CH_TOTAL_SIZE,
 } from "../../../../host/src/generated/abi";
-import {
-  computeProcessMemoryLayout,
-  createProcessMemory,
-  type ProcessMemoryLayout,
-} from "../../../../host/src/process-memory";
+import { registerTestProcess, type TestProcess } from "../../../../host/test/support/test-process";
 import { OpfsFileSystem } from "../../../../host/src/vfs/opfs";
 import { BrowserTimeProvider } from "../../../../host/src/vfs/time";
 import { VirtualPlatformIO } from "../../../../host/src/vfs/vfs";
@@ -43,11 +39,8 @@ const ENOLCK = 37;
 const MAX_LOCK_RECORDS = 4096;
 const FLOCK_PTR = 0x4000;
 
-interface RegisteredProcess {
+interface RegisteredProcess extends TestProcess {
   pid: number;
-  memory: WebAssembly.Memory;
-  channelOffset: number;
-  layout: ProcessMemoryLayout;
 }
 
 interface SyscallResult {
@@ -87,30 +80,11 @@ interface FixtureRequest {
   capacityPath: string;
 }
 
-function makeProcessMemory(): Omit<RegisteredProcess, "pid"> {
-  const layout = computeProcessMemoryLayout({
-    ptrWidth: 4,
-    heapBase: 0x0012_0000,
-    minPages: 18,
-    maxPages: 1024,
-  });
-  const memory = createProcessMemory(4, layout);
-  const channelOffset = layout.channelOffset;
-  new Uint8Array(memory.buffer, channelOffset, CH_TOTAL_SIZE).fill(0);
-  return { memory, channelOffset, layout };
-}
-
 function register(
   worker: CentralizedKernelWorker,
 ): RegisteredProcess {
-  const process = makeProcessMemory();
   const pid = worker.createProcess(CAPTURED_STDIO);
-  worker.registerProcess(pid, process.memory, [process.channelOffset], {
-    brkBase: process.layout.brkBase,
-    mmapBase: process.layout.mmapBase,
-    maxAddr: process.layout.maxAddr,
-  });
-  return { ...process, pid };
+  return { ...registerTestProcess(worker, pid), pid };
 }
 
 function prepareIssue(

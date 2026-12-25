@@ -17,6 +17,7 @@
       "kifs_stat_certificate_wire",
       "memory_group_contract",
       "pcm_transport_abi",
+      "process_layout_contract",
       "process_metadata_contract",
       "process_snapshot_wire",
       "record_completion_wire",
@@ -2598,7 +2599,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 84,
+      "required_host_adapter_version": 85,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2721,7 +2722,6 @@
       "kernel_set_cpu_count",
       "kernel_set_machine_usage",
       "kernel_set_max_addr",
-      "kernel_set_mmap_base",
       "kernel_settle_wakeup_events",
       "kernel_signal_dequeue_has_work",
       "kernel_wait_park_followup"
@@ -2805,7 +2805,6 @@
       "kernel_blocking_retry_release",
       "kernel_blocking_retry_token",
       "kernel_commit_process_exit",
-      "kernel_configure_thread_slots",
       "kernel_create_process",
       "kernel_create_process_with_stdio",
       "kernel_dequeue_signal",
@@ -2842,6 +2841,7 @@
       "kernel_exec_request_resolve",
       "kernel_exec_request_resolve_image",
       "kernel_exec_target_cancel",
+      "kernel_exec_target_layout",
       "kernel_exec_target_read",
       "kernel_exec_target_size",
       "kernel_fork_launch_errno",
@@ -2864,6 +2864,7 @@
       "kernel_has_sa_nocldstop",
       "kernel_host_adapter_manifest_len",
       "kernel_host_adapter_manifest_ptr",
+      "kernel_host_program_layout",
       "kernel_image_request",
       "kernel_initial_exec_commit",
       "kernel_install_host_stdin_pipe",
@@ -2902,7 +2903,6 @@
       "kernel_process_metadata_stage",
       "kernel_process_secure_exec",
       "kernel_program_report",
-      "kernel_psync_admit_image",
       "kernel_publish_process_exit",
       "kernel_publish_spawn_child",
       "kernel_reap_exited_child",
@@ -2956,7 +2956,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 84,
+    "version": 85,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4340,11 +4340,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_configure_thread_slots",
-      "signature": "(i32,i32,i64,i64) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_create_process",
       "signature": "() -> (i32)"
     },
@@ -4695,6 +4690,11 @@
     },
     {
       "kind": "func",
+      "name": "kernel_exec_target_layout",
+      "signature": "(i32,i32,i32,i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_exec_target_read",
       "signature": "(i32,i32,i64,i32,i32) -> (i32)"
     },
@@ -5037,6 +5037,11 @@
       "kind": "func",
       "name": "kernel_host_adapter_manifest_ptr",
       "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_host_program_layout",
+      "signature": "(i32,i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -5495,11 +5500,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_psync_admit_image",
-      "signature": "(i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_pty_create",
       "signature": "(i32) -> (i32)"
     },
@@ -5885,16 +5885,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_set_brk_base",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_set_brk_limit",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_set_cpu_count",
       "signature": "(i32) -> (i32)"
     },
@@ -5935,18 +5925,8 @@
     },
     {
       "kind": "func",
-      "name": "kernel_set_mmap_base",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_set_process_credentials",
       "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_set_process_pointer_width",
-      "signature": "(i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -9779,6 +9759,9 @@
     "__channel_base",
     "__tls_base"
   ],
+  "process_layout_contract": {
+    "record_bytes": 32
+  },
   "process_memory_layout": {
     "channel_pages": 2,
     "defaults": {

@@ -28,7 +28,6 @@ interface TestProcessRegistration {
   readonly memory: WebAssembly.Memory;
   readonly channels: readonly unknown[];
   readonly ptrWidth: 4 | 8;
-  readonly explicitMaxAddr: boolean;
 }
 
 interface TestSharedMapping {
@@ -105,7 +104,6 @@ function processRegistration(
     memory,
     channels: [],
     ptrWidth: 4,
-    explicitMaxAddr: true,
   };
 }
 

@@ -90,7 +90,6 @@ describe("datagram send-state wakeups", () => {
       pid: channel.pid,
       memory: processMemory, source: processMemory,
       channels: [channel, pollChannel],
-      explicitMaxAddr: true,
     });
     worker.activeChannels = [channel, pollChannel];
     const channelView = new DataView(processMemory.buffer);

@@ -217,7 +217,7 @@ describe("spawn host parity", () => {
   it("both spawn adapters check child liveness only after allocation yields", () => {
     for (const entry of [nodeEntry, browserEntry]) {
       const handler = posixSpawnHandlerSource(readFileSync(entry, "utf8"));
-      const allocation = handler.indexOf("createFreshProcessMemory(");
+      const allocation = handler.search(/(?:createFreshProcessMemory|allocateProgramMemory)\(/);
       const liveness = handler.indexOf("shouldLaunchPendingChild(childPid)");
       const registration = handler.indexOf("registerProcess(childPid");
       expect(

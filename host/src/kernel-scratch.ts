@@ -168,6 +168,7 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = intrinsicObjectFreeze([
   "kernel_exec_request_read",
   "kernel_exec_request_resolve_image",
   "kernel_exec_target_content_identity",
+  "kernel_exec_target_layout",
   "kernel_exec_target_read",
   "kernel_get_cwd",
   "kernel_get_dirfd_path",
@@ -180,6 +181,7 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = intrinsicObjectFreeze([
   "kernel_handle_channel_record_complete",
   "kernel_rootfs_stat_lease",
   "kernel_handle_guest_io",
+  "kernel_host_program_layout",
   "kernel_inject_datagram",
   "kernel_ioctl",
   "kernel_kgpu_complete",
@@ -463,10 +465,12 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_exec_target_read":
     case "kernel_spawn_exec_target_prepare_handle":
     case "kernel_setsockopt":
+    case "kernel_host_program_layout":
     case "kernel_socketpair":
     case "kernel_thread_create":
       return REQUIRED_POINTER_3;
     case "kernel_exec_request_read":
+    case "kernel_exec_target_layout":
       return REQUIRED_POINTER_4;
     case "kernel_rootfs_read_file":
     case "kernel_rootfs_inspect_read_file":
@@ -558,6 +562,8 @@ function isKernelScratchExportName(
     case "kernel_exec_request_resolve_image":
     case "kernel_exec_request_read":
     case "kernel_exec_target_read":
+    case "kernel_exec_target_layout":
+    case "kernel_host_program_layout":
     case "kernel_exec_target_content_identity":
     case "kernel_get_cwd":
     case "kernel_get_dirfd_path":

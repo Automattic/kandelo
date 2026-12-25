@@ -81,6 +81,14 @@ function signatures(
       parameters: [i32, i32, i32],
       result: i32,
     },
+    kernel_exec_target_layout: {
+      parameters: [i32, i32, i32, i32, pointer, i32],
+      result: i32,
+    },
+    kernel_host_program_layout: {
+      parameters: [i32, i32, i32, pointer, i32],
+      result: i32,
+    },
     kernel_exec_target_cancel: {
       parameters: [i32, i32],
       result: i32,
@@ -604,14 +612,6 @@ function signatures(
       parameters: [i32, pointer, i32],
       result: i32,
     },
-    kernel_set_brk_base: {
-      parameters: [i32, pointer],
-      result: i32,
-    },
-    kernel_set_brk_limit: {
-      parameters: [i32, pointer],
-      result: i32,
-    },
     kernel_set_process_credentials: {
       parameters: [i32, i32, i32],
       result: i32,
@@ -628,16 +628,8 @@ function signatures(
       parameters: [i32, pointer],
       result: i32,
     },
-    kernel_set_mmap_base: {
-      parameters: [i32, pointer],
-      result: i32,
-    },
     kernel_set_main_channel_addr: {
       parameters: [i32, i64],
-      result: i32,
-    },
-    kernel_set_process_pointer_width: {
-      parameters: [i32, i32],
       result: i32,
     },
     kernel_signal_suppress_restart: {

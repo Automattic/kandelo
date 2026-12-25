@@ -2022,6 +2022,8 @@ impl ProcessTable {
         // rt_sigreturn restores the mask the parent's delivery recorded.
         child.main_thread_signals.handler_frames = caller_handler_frames;
         child.vfork_child = mode == wasm_posix_shared::fork_contract::Mode::Vfork;
+        child.thread_slots =
+            self.processes.get(&parent_pid).ok_or(Errno::ESRCH)?.thread_slots.for_child();
         if self.processes.get(&parent_pid).ok_or(Errno::ESRCH)?.psync_admitted {
             child.admit_psync()?;
         }
@@ -3510,6 +3512,22 @@ mod wait_tests {
             )
             .unwrap();
         assert_eq!(table.get(spawn_pid).unwrap().signals.blocked, 0x22);
+    }
+
+    #[test]
+    fn a_fork_child_keeps_the_layout_and_thread_limits_and_starts_without_slots() {
+        use crate::thread_slots::SlotUse::Thread;
+        let mut table = ProcessTable::new();
+        let pid = table.create_process().unwrap();
+        let proc = table.get_mut(pid).unwrap();
+        proc.memory.set_max_addr(3000 * 65536);
+        proc.thread_slots.configure(1, 100, 16).unwrap();
+        proc.thread_slots.take(&mut proc.memory, Thread, 1).unwrap();
+        let child = table.fork_process_for_caller(pid, pid).unwrap();
+        let child = table.get_mut(child).unwrap();
+        assert_eq!(child.memory.layout_metadata().max_addr, 3000 * 65536);
+        assert!(child.thread_slots.take(&mut child.memory, Thread, 1).is_ok());
+        assert_eq!(child.thread_slots.take(&mut child.memory, Thread, 2), Err(Errno::EAGAIN));
     }
 
     #[test]

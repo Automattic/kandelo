@@ -27,11 +27,7 @@ const KERNEL_EXPORT_NAMES = [
   "kernel_process_metadata_cancel",
   "kernel_process_metadata_commit",
   "kernel_process_metadata_stage",
-  "kernel_set_brk_base",
-  "kernel_set_brk_limit",
   "kernel_set_max_addr",
-  "kernel_set_mmap_base",
-  "kernel_set_process_pointer_width",
   "kernel_set_main_channel_addr",
   "kernel_vblank",
 ] as const;
@@ -135,10 +131,6 @@ describe("kernel process registration entry authority", () => {
     const commit = vi.fn(() => 0);
     const createProcess = vi.fn(() => 47);
     const getProcessState = vi.fn(() => PROCESS_STATE_RUNNING);
-    const setBrkBase = vi.fn(() => 0);
-    const setBrkLimit = vi.fn(() => 0);
-    const setMaxAddr = vi.fn(() => 0);
-    const setMmapBase = vi.fn(() => 0);
     const pushed: Array<{
       readonly kind: number;
       readonly bytes: Uint8Array;
@@ -172,7 +164,6 @@ describe("kernel process registration entry authority", () => {
       }
       return 0;
     });
-    const setPointerWidth = vi.fn(() => 0);
     harness = makeHarness({
       kernel_create_process_with_stdio: createProcess,
       kernel_get_process_state: getProcessState,
@@ -180,11 +171,6 @@ describe("kernel process registration entry authority", () => {
       kernel_process_metadata_cancel: cancel,
       kernel_process_metadata_commit: commit,
       kernel_process_metadata_stage: stage,
-      kernel_set_brk_base: setBrkBase,
-      kernel_set_brk_limit: setBrkLimit,
-      kernel_set_max_addr: setMaxAddr,
-      kernel_set_mmap_base: setMmapBase,
-      kernel_set_process_pointer_width: setPointerWidth,
       kernel_set_main_channel_addr: () => 0,
       kernel_vblank: () => 0,
     }, pointerWidth);
@@ -194,20 +180,11 @@ describe("kernel process registration entry authority", () => {
     harness.worker.registerProcess(pid, memory, [65_536], {
       argv,
       env,
-      brkBase: 70_000,
-      brkLimit: 120_000,
-      maxAddr: 130_000,
-      mmapBase: 80_000,
       ptrWidth: pointerWidth,
     });
 
     expect(createProcess).toHaveBeenCalledWith(0, 0, 0);
     expect(getProcessState).toHaveBeenCalledWith(pid);
-    // The process's data model is registered with the kernel exactly once,
-    // as part of the same registration that publishes its layout. The kernel
-    // reads it back per syscall rather than being told again.
-    expect(setPointerWidth).toHaveBeenCalledWith(pid, pointerWidth);
-    expect(setPointerWidth).toHaveBeenCalledTimes(1);
     expect(begin).toHaveBeenCalledWith(pid);
     expect(commit).toHaveBeenCalledWith(pid, 41);
     expect(cancel).not.toHaveBeenCalled();
@@ -219,12 +196,6 @@ describe("kernel process registration entry authority", () => {
       { kind: PROCESS_METADATA_KIND_ARGV, text: "first" },
       { kind: PROCESS_METADATA_KIND_ENVIRONMENT, text: "A=original" },
     ]);
-    const kernelPointer = (value: number): number | bigint =>
-      pointerWidth === 8 ? BigInt(value) : value;
-    expect(setBrkBase).toHaveBeenCalledWith(pid, kernelPointer(70_000));
-    expect(setBrkLimit).toHaveBeenCalledWith(pid, kernelPointer(120_000));
-    expect(setMaxAddr).toHaveBeenCalledWith(pid, kernelPointer(130_000));
-    expect(setMmapBase).toHaveBeenCalledWith(pid, kernelPointer(80_000));
     expect(harness.worker.getProcessMemory(pid)).toBe(memory);
     },
   );
@@ -237,11 +208,6 @@ describe("kernel process registration entry authority", () => {
       metadataCancel: vi.fn(() => 0),
       metadataCommit: vi.fn(() => 0),
       metadataStage: vi.fn(() => 0),
-      setBrkBase: vi.fn(() => 0),
-      setBrkLimit: vi.fn(() => 0),
-      setMaxAddr: vi.fn(() => 0),
-      setMmapBase: vi.fn(() => 0),
-      setPointerWidth: vi.fn(() => 0),
     };
     const caught: unknown[] = [];
     let harness!: ProcessEntryHarness;
@@ -253,11 +219,6 @@ describe("kernel process registration entry authority", () => {
       kernel_process_metadata_cancel: exportCalls.metadataCancel,
       kernel_process_metadata_commit: exportCalls.metadataCommit,
       kernel_process_metadata_stage: exportCalls.metadataStage,
-      kernel_set_brk_base: exportCalls.setBrkBase,
-      kernel_set_brk_limit: exportCalls.setBrkLimit,
-      kernel_set_max_addr: exportCalls.setMaxAddr,
-      kernel_set_mmap_base: exportCalls.setMmapBase,
-      kernel_set_process_pointer_width: exportCalls.setPointerWidth,
       kernel_set_main_channel_addr: () => 0,
       kernel_vblank: () => {
         const attempts: Array<() => unknown> = [
@@ -268,10 +229,7 @@ describe("kernel process registration entry authority", () => {
             [65_536],
             { argv: ["program"], env: [] },
           ),
-          () => harness.worker.setBrkBase(51, 70_000),
-          () => harness.worker.setBrkLimit(51, 120_000),
           () => harness.worker.setMaxAddr(51, 130_000),
-          () => harness.worker.setMmapBase(51, 80_000),
         ];
         for (const attempt of attempts) {
           try {
@@ -289,7 +247,7 @@ describe("kernel process registration entry authority", () => {
     )();
     await Promise.resolve();
 
-    expect(caught).toHaveLength(6);
+    expect(caught).toHaveLength(3);
     for (const error of caught) {
       expect(error).toBeInstanceOf(KernelReentrantEntryError);
     }
@@ -373,11 +331,6 @@ describe("kernel process registration entry authority", () => {
         active = undefined;
         return 0;
       });
-      const setBrkBase = vi.fn(() => 0);
-      const setBrkLimit = vi.fn(() => 0);
-      const setMaxAddr = vi.fn(() => 0);
-      const setMmapBase = vi.fn(() => 0);
-      const setPointerWidth = vi.fn(() => 0);
       harness = makeHarness({
         kernel_create_process_with_stdio: () => 63,
         kernel_get_process_state: () => PROCESS_STATE_RUNNING,
@@ -385,11 +338,6 @@ describe("kernel process registration entry authority", () => {
         kernel_process_metadata_cancel: cancel,
         kernel_process_metadata_commit: commit,
         kernel_process_metadata_stage: stage,
-        kernel_set_brk_base: setBrkBase,
-        kernel_set_brk_limit: setBrkLimit,
-        kernel_set_max_addr: setMaxAddr,
-        kernel_set_mmap_base: setMmapBase,
-        kernel_set_process_pointer_width: setPointerWidth,
         kernel_set_main_channel_addr: () => 0,
         kernel_vblank: () => 0,
       }, pointerWidth);
@@ -402,10 +350,6 @@ describe("kernel process registration entry authority", () => {
         {
           argv: ["new-program"],
           env: ["NEW=first", "NEW=second"],
-          brkBase: 70_000,
-          brkLimit: 120_000,
-          maxAddr: 130_000,
-          mmapBase: 80_000,
           ptrWidth: pointerWidth,
         },
       )).toThrow(/errno 12/);
@@ -415,21 +359,10 @@ describe("kernel process registration entry authority", () => {
       expect(liveArgv).toEqual(["old-program", "old-argument"]);
       expect(liveEnvironment).toEqual(["OLD=value"]);
       expect(harness.worker.getProcessMemory(63)).toBeUndefined();
-      expect(setBrkBase).not.toHaveBeenCalled();
-      expect(setBrkLimit).not.toHaveBeenCalled();
-      expect(setMaxAddr).not.toHaveBeenCalled();
-      expect(setMmapBase).not.toHaveBeenCalled();
-      // The data model is published with the rest of the layout, so a
-      // registration that never reached the layout stage never registered one.
-      expect(setPointerWidth).not.toHaveBeenCalled();
 
       harness.worker.registerProcess(63, memory, [65_536], {
         argv: ["retry-program", ""],
         env: [],
-        brkBase: 70_000,
-        brkLimit: 120_000,
-        maxAddr: 130_000,
-        mmapBase: 80_000,
         ptrWidth: pointerWidth,
       });
       expect(begin.mock.calls).toEqual([
@@ -440,12 +373,6 @@ describe("kernel process registration entry authority", () => {
       expect(cancel).toHaveBeenCalledTimes(1);
       expect(liveArgv).toEqual(["retry-program", ""]);
       expect(liveEnvironment).toEqual([]);
-      const kernelPointer = (value: number): number | bigint =>
-        pointerWidth === 8 ? BigInt(value) : value;
-      expect(setBrkBase).toHaveBeenCalledWith(63, kernelPointer(70_000));
-      expect(setBrkLimit).toHaveBeenCalledWith(63, kernelPointer(120_000));
-      expect(setMaxAddr).toHaveBeenCalledWith(63, kernelPointer(130_000));
-      expect(setMmapBase).toHaveBeenCalledWith(63, kernelPointer(80_000));
       expect(harness.worker.getProcessMemory(63)).toBe(memory);
     },
   );
@@ -461,10 +388,6 @@ describe("kernel process registration entry authority", () => {
       kernel_process_metadata_stage: () => {
         throw new Error("metadata stage trap");
       },
-      kernel_set_brk_base: () => 0,
-      kernel_set_brk_limit: () => 0,
-      kernel_set_max_addr: () => 0,
-      kernel_set_mmap_base: () => 0,
       kernel_vblank: () => 0,
     });
 
@@ -490,9 +413,7 @@ describe("kernel process registration entry authority", () => {
     harness = makeHarness({
       kernel_get_process_state: () => PROCESS_STATE_RUNNING,
       kernel_get_process_exec_generation: writeGeneration,
-      kernel_set_max_addr: () => { seen.push(harness.worker.getProcessMemory(71)); return 0; },
-      kernel_set_main_channel_addr: () => 0,
-      kernel_set_process_pointer_width: () => 0,
+      kernel_set_main_channel_addr: () => { seen.push(harness.worker.getProcessMemory(71)); return 0; },
     }, pointerWidth);
     const memory = processMemory();
     harness.worker.registerProcess(71, memory, [65_536]);
@@ -510,8 +431,7 @@ describe("kernel process registration entry authority", () => {
     const layout = vi.fn(() => 0);
     const getter = vi.fn(() => { if (failure === "trap") throw new Error("generation trap"); return failure; });
     const harness = makeHarness({kernel_get_process_state: () => PROCESS_STATE_RUNNING,
-      kernel_get_process_exec_generation: getter, kernel_set_max_addr: layout,
-      kernel_set_main_channel_addr: layout, kernel_set_process_pointer_width: layout}, 4, failure !== "missing");
+      kernel_get_process_exec_generation: getter, kernel_set_main_channel_addr: layout}, 4, failure !== "missing");
     expect(() => harness.worker.registerProcess(72, processMemory(), [65_536])).toThrow(/exec generation|exec_generation/);
     expect(harness.worker.getProcessMemory(72)).toBeUndefined();
     expect(layout).not.toHaveBeenCalled();
@@ -526,8 +446,7 @@ describe("kernel process registration entry authority", () => {
       return 8;
     });
     harness = makeHarness({kernel_get_process_state: () => PROCESS_STATE_RUNNING,
-      kernel_get_process_exec_generation: getter, kernel_set_max_addr: () => 0,
-      kernel_set_main_channel_addr: () => 0, kernel_set_process_pointer_width: () => 0});
+      kernel_get_process_exec_generation: getter,      kernel_set_main_channel_addr: () => 0});
     const memory = processMemory();
     harness.worker.registerProcess(73, memory, [65_536]);
     const childMemory = borrowedAddressSpace ? memory : processMemory();
@@ -549,9 +468,9 @@ describe("kernel process registration entry authority", () => {
     };
     const during: unknown[] = [];
     harness = makeHarness({kernel_get_process_state: () => PROCESS_STATE_RUNNING,
-      kernel_get_process_exec_generation: getter, kernel_set_max_addr: () => {
+      kernel_get_process_exec_generation: getter, kernel_set_main_channel_addr: () => {
         during.push((harness.worker as any).processes.get(75)); return 0;
-      }, kernel_set_main_channel_addr: () => 0, kernel_set_process_pointer_width: () => 0});
+      }});
     harness.worker.registerProcess(75, processMemory(), [65_536]);
     const original = (harness.worker as any).processes.get(75);
     original.channels = [];
@@ -576,8 +495,7 @@ describe("kernel process registration entry authority", () => {
         if (result !== 8) return result;
         new DataView(harness.kernelMemory.buffer).setBigUint64(Number(pointer), 23n, true);
         return 8;
-      }, kernel_set_max_addr: layout, kernel_set_main_channel_addr: () => 0,
-      kernel_set_process_pointer_width: () => 0});
+      }, kernel_set_main_channel_addr: layout});
     const memory = processMemory();
     expect(() => harness.worker.registerProcess(76, memory, [65_536])).toThrow("errno 3");
     expect(layout).not.toHaveBeenCalled();
@@ -595,8 +513,7 @@ describe("kernel process registration entry authority", () => {
         if (result !== 8) return result;
         new DataView(harness.kernelMemory.buffer).setBigUint64(Number(pointer), generation, true);
         return 8;
-      }, kernel_set_max_addr: () => 0, kernel_set_main_channel_addr: () => 0,
-      kernel_set_process_pointer_width: () => 0});
+      }, kernel_set_main_channel_addr: () => 0});
     harness.worker.registerProcess(77, processMemory(), [65_536]);
     const original = (harness.worker as any).processes.get(77);
     const replace = () => (harness.worker as any).testAuthority.replaceProcessRegistrationForLifecycleTest({

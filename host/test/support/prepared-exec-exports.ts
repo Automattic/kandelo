@@ -30,6 +30,13 @@ export function preparedExecExports(
       new Uint8Array(memory.buffer).set(bytes, out);
       return bytes.byteLength;
     }),
+    kernel_exec_target_layout: vi.fn((
+      _pid: number, _target: number, maximumPages: number, _threads: number, out: number,
+    ) => {
+      // Pointer width, initial pages, maximum pages, main channel.
+      new BigUint64Array(memory.buffer, out, 4).set([4n, 32n, BigInt(maximumPages), 0x1e0000n]);
+      return 0;
+    }),
     kernel_exec_target_cancel: vi.fn(() => 0),
     // The kernel's launch decisions: no memory group, the ordinary backend.
     kernel_memory_group_launch_target: vi.fn(() => 0n),

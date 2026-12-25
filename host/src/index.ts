@@ -75,14 +75,11 @@ export {
 export { parseDylinkSection, loadSharedLibrary, loadSharedLibrarySync, DynamicLinker } from "./dylink";
 export type { DylinkMetadata, LoadedSharedLibrary, LoadSharedLibraryOptions } from "./dylink";
 export { WASM_PAGE_SIZE, CH_TOTAL_SIZE, DEFAULT_MAX_PAGES, PAGES_PER_THREAD } from "./constants";
-export { prepareThreadSlot, readThreadSlotLimits } from "./thread-slots";
-export type { KernelThreadSlot, ThreadSlot, ThreadSlotLimits } from "./thread-slots";
+export { prepareThreadSlot } from "./thread-slots";
+export type { KernelThreadSlot, ThreadSlot } from "./thread-slots";
+export type { ProcessLayout, ProcessMemoryLimits } from "./process-layout";
 export {
-  computeProcessMemoryLayout,
-  createProcessMemory,
   growMemoryToCover,
-  importedMemoryMinimumPages,
-  PROCESS_MMAP_BASE,
 } from "./process-memory";
 export type { ForkAddressSpaceCopy, ProcessMemoryLayout } from "./process-memory";
 export { WasiShim, WasiExit } from "./wasi-shim";

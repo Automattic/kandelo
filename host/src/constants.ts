@@ -14,7 +14,6 @@ import {
   ABI_VERSION,
   PROCESS_MEMORY_DEFAULT_MAX_PAGES,
   PROCESS_MEMORY_PAGES_PER_THREAD_SLOT,
-  PROCESS_MEMORY_THREAD_SLOT_DECL_EXPORT,
   PROCESS_MEMORY_WASM_PAGE_SIZE,
   WPK_FORK_CAPABILITIES_SECTION,
   WPK_FORK_CAPABILITIES_VERSION,
@@ -2802,166 +2801,6 @@ export function inspectWasmArtifactPolicy(
 }
 
 /**
- * Read a global's init expression. Returns the address value as bigint
- * (to handle both wasm32 i32 and wasm64 i64 uniformly), or null if the
- * init expression isn't a simple `i32.const`/`i64.const`.
- */
-function readGlobalInitAddr(src: Uint8Array, pos: number): bigint | null {
-  // valtype + mut + init expr (terminated by 0x0B)
-  pos = readWasmValueType(src, pos, "global type").next;
-  pos++; // mut
-  const opcode = src[pos++];
-  if (opcode === 0x41) {
-    // i32.const
-    const [val, width] = readSLEB128_i32(src, pos);
-    return src[pos + width] === 0x0b ? BigInt.asUintN(32, BigInt(val)) : null;
-  } else if (opcode === 0x42) {
-    // i64.const
-    const [val, width] = readSLEB128_i64(src, pos);
-    return src[pos + width] === 0x0b ? BigInt.asUintN(64, val) : null;
-  }
-  // Other init expressions (global.get, ref.func, etc.) are not used
-  // for __heap_base by current LLD output.
-  return null;
-}
-
-/**
- * Skip past a global's payload (valtype + mut + init expression). The init
- * expression ends at the first 0x0B (end) opcode.
- */
-function skipGlobalEntry(src: Uint8Array, pos: number): number {
-  pos = readWasmValueType(src, pos, "global type").next;
-  pos++; // mutability
-  for (;;) {
-    if (pos >= src.length) throw new Error("global init expression is truncated");
-    const opcode = src[pos++]!;
-    switch (opcode) {
-      case 0x0b: // end
-        return pos;
-      case 0x41: // i32.const
-        pos = skipSignedLeb128(src, pos, 5, "i32 global initializer");
-        break;
-      case 0x42: // i64.const
-        pos = skipSignedLeb128(src, pos, 10, "i64 global initializer");
-        break;
-      case 0x43: // f32.const
-        pos += 4;
-        break;
-      case 0x44: // f64.const
-        pos += 8;
-        break;
-      case 0x23: // global.get
-      case 0xd2: { // ref.func
-        const [, bytes] = readULEB128(src, pos);
-        pos += bytes;
-        break;
-      }
-      case 0xd0: // ref.null heaptype
-        pos = skipSignedLeb128(src, pos, 5, "ref.null global initializer");
-        break;
-      default:
-        throw new Error(
-          `global init expression has unsupported opcode 0x${opcode.toString(16)}`,
-        );
-    }
-    if (pos > src.length) throw new Error("global init expression is truncated");
-  }
-}
-
-/**
- * Extract the `__heap_base` export's value from a wasm binary by parsing
- * the Import + Export + Global sections. Returns the address (as bigint
- * to handle wasm64), or null if `__heap_base` is not exported or its
- * init expression isn't a plain const.
- *
- * Used by the host to call `kernel_set_brk_base` before a new program's
- * `_start` runs, so `brk(0)` returns a value above the program's data
- * and stack region (avoids heap/shadow-stack overlap for programs with
- * large data sections like mariadbd).
- */
-export function extractHeapBase(programBytes: ProgramBytes): bigint | null {
-  return extractGlobalConstants(programBytes, ["__heap_base"]).get("__heap_base") ?? null;
-}
-
-/** A missing export is absent from the map. An unsupported definition maps to null. */
-export function extractGlobalConstants(
-  programBytes: ProgramBytes,
-  names: readonly string[],
-  immutable = false,
-): ReadonlyMap<string, bigint | null> {
-  const src = new Uint8Array(programBytes);
-  const values = new Map<string, bigint | null>();
-  if (!hasWasmMagic(src)) return values;
-
-  let globalImports = 0;
-  const globals = new Map<number, string[]>();
-  let globalSectionContent: { offset: number; size: number } | null = null;
-
-  let offset = 8; // skip magic + version
-  while (offset < src.length) {
-    const sectionId = src[offset];
-    const [sectionSize, sizeBytes] = readULEB128(src, offset + 1);
-    const contentOffset = offset + 1 + sizeBytes;
-
-    if (sectionId === 2) {
-      // Import section — count global imports
-      const counts = { funcImports: 0, globalImports: 0 };
-      let pos = contentOffset;
-      const [importCount, countBytes] = readULEB128(src, pos);
-      pos += countBytes;
-      for (let i = 0; i < importCount; i++) {
-        pos = skipImportEntry(src, pos, counts);
-      }
-      globalImports = counts.globalImports;
-    } else if (sectionId === 6) {
-      // Global section — defer until we know the global index
-      globalSectionContent = { offset: contentOffset, size: sectionSize };
-    } else if (sectionId === 7) {
-      // Export section — collect requested locally defined globals.
-      let pos = contentOffset;
-      const [exportCount, countBytes] = readULEB128(src, pos); pos += countBytes;
-      for (let i = 0; i < exportCount; i++) {
-        const [nameLen, nameLenBytes] = readULEB128(src, pos); pos += nameLenBytes;
-        const name = decodeProgramText(WASM_NAME_DECODER, src.subarray(pos, pos + nameLen)); pos += nameLen;
-        const kind = src[pos++];
-        const [idx, idxBytes] = readULEB128(src, pos); pos += idxBytes;
-        if (names.includes(name)) {
-          values.set(name, null);
-          if (kind === 3 && idx >= globalImports) {
-            const index = idx - globalImports;
-            const aliases = globals.get(index) ?? [];
-            aliases.push(name);
-            globals.set(index, aliases);
-          }
-        }
-      }
-      break;
-    }
-
-    offset = contentOffset + sectionSize;
-  }
-
-  if (globals.size === 0 || globalSectionContent === null) return values;
-
-  let pos = globalSectionContent.offset;
-  const [globalCount, countBytes] = readULEB128(src, pos); pos += countBytes;
-  for (let i = 0; i < globalCount && globals.size !== 0; i++) {
-    const aliases = globals.get(i);
-    if (aliases) {
-      const mutability = readWasmValueType(src, pos, "global type").next;
-      if (!immutable || src[mutability] === 0) {
-        const value = readGlobalInitAddr(src, pos);
-        for (const name of aliases) values.set(name, value);
-      }
-      globals.delete(i);
-      if (globals.size === 0) break;
-    }
-    pos = skipGlobalEntry(src, pos);
-  }
-  return values;
-}
-
-/**
  * Extract the constant value returned by a program's `__abi_version`
  * export, if present. The glue (`libc/glue/channel_syscall.c`) defines this
  * function as a single `i32.const N; end` (often with the standard
@@ -2972,10 +2811,7 @@ export function extractGlobalConstants(
  * Used by tests to skip cleanly when cached binaries were built against
  * a different `ABI_VERSION` than the running kernel.
  */
-function extractI32ConstFunctionExport(
-  programBytes: ProgramBytes,
-  exportName: string,
-): number | null {
+export function extractAbiVersion(programBytes: ProgramBytes): number | null {
   const src = new Uint8Array(programBytes);
   if (src.length < 8) return null;
 
@@ -3006,7 +2842,7 @@ function extractI32ConstFunctionExport(
         const name = decodeProgramText(WASM_NAME_DECODER, src.subarray(pos, pos + nameLen)); pos += nameLen;
         const kind = src[pos++];
         const [idx, idxBytes] = readULEB128(src, pos); pos += idxBytes;
-        if (kind === 0 && name === exportName) {
+        if (kind === 0 && name === "__abi_version") {
           abiFuncIndex = idx;
           break;
         }
@@ -3139,23 +2975,6 @@ function extractI32ConstFunctionExport(
   }
 
   return extractFromFunc(abiFuncIndex);
-}
-
-export function extractAbiVersion(programBytes: ProgramBytes): number | null {
-  return extractI32ConstFunctionExport(programBytes, "__abi_version");
-}
-
-/**
- * Extract a process-wasm pthread slot declaration.
- *
- * The SDK emits this as a constant-return export. A missing export means the
- * binary predates the declaration and should use the host default.
- */
-export function extractThreadSlotDeclaration(programBytes: ProgramBytes): number | null {
-  return extractI32ConstFunctionExport(
-    programBytes,
-    PROCESS_MEMORY_THREAD_SLOT_DECL_EXPORT,
-  );
 }
 
 /**

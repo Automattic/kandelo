@@ -1,5 +1,5 @@
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
-import { computeProcessMemoryLayout } from "../src/process-memory";
+import type { ProcessMemoryLayout } from "../src/process-memory";
 import { privateProgramBytes, type ProgramBytes } from "../src/program-bytes";
 import { groupMemoryLayout } from './support/group-memory-layout';
 import { processDataView } from "../src/process-memory-views";
@@ -103,7 +103,7 @@ describe("exact virtual exec caller identity", () => {
       kernel: worker,
       shareProgramImage,
       compileModule: bytes => WebAssembly.compile(privateProgramBytes(bytes)),
-      pid: channel.pid, request: 5,
+      pid: channel.pid, request: 5, limits: { maximumPages: 1024, threads: 1 },
       commitTarget: (target, size, consumed) => worker.kernelExecCommit(
         channel.pid, channel.pid, target, size, consumed, channel.memory, caller),
     }, worker.callbacks.onExec);
@@ -193,6 +193,9 @@ function launchKernel(
       return rest.byteLength;
     },
     execTargetCancel: vi.fn(() => 0),
+    execTargetLayout: (_pid, _target, { maximumPages }) => (
+      { ptrWidth: 4, initialPages: 32, maximumPages, channelOffset: 0x1e0000 }
+    ),
     ...overrides,
   };
 }
@@ -205,6 +208,7 @@ function launchOptions(
     kernel,
     pid: 7,
     request: 5,
+    limits: { maximumPages: 1024, threads: 1 },
     shareProgramImage,
     compileModule: (bytes) => WebAssembly.compile(privateProgramBytes(bytes)),
     commitTarget: () => {
@@ -1192,6 +1196,7 @@ describe("exec host-state transition", () => {
     // Spawn launches the kernel's one shared copy of the image (#2109).
     expect(onSpawn).toHaveBeenCalledWith(7, 100, {
       argv: [],
+      layout: { ptrWidth: 4, initialPages: 32, maximumPages: worker.processLimits.maximumPages, channelOffset: 0x1e0000 },
       programBytes: expect.any(SharedArrayBuffer),
       programModule: expect.any(WebAssembly.Module),
     }, []);
@@ -1238,7 +1243,6 @@ describe("exec host-state transition", () => {
           kernel_spawn_process: () => 100,
           kernel_remove_process: vi.fn(),
           // Registration hands the kernel the child's data model.
-          kernel_set_process_pointer_width: () => 0,
           kernel_get_fd_accept_wake_idx: (_pid: number, fd: number) =>
             fd === 4 ? 41 : -1,
           kernel_find_listener_fd_by_accept_wake:
@@ -2162,7 +2166,7 @@ function createChannel(pid: number, memory: WebAssembly.Memory, channelOffset: n
 describe("prepared exec backend ownership", () => {
   function setup(events: string[]) {
     const reservation = Object.freeze({ kind: "memory-group-exec" as const,
-      layout: Object.freeze(computeProcessMemoryLayout({ ptrWidth: 4, maxPages: 512, heapBase: 0 })) });
+      layout: Object.freeze({ initialPages: 20, maximumPages: 512, channelOffset: 18 * 65_536 } as ProcessMemoryLayout) });
     const rollback = vi.fn<PreparedExecBackend['rollback']>(() => {});
     const committed = vi.fn(() => { events.push("committed"); });
     const prepareBackend = vi.fn(() => ({ reservation, rollback, committed }));

@@ -1,11 +1,11 @@
 /**
  * The host's part in a thread's own memory (`runtime_core::thread_slots`).
  *
- * The kernel decides where each thread's slot is and when it may be used
- * again. The host reads from the program how much its threads need, and
- * makes the memory there ready, because only the engine can grow it.
+ * The kernel decides how large a thread's slot is, where, and when it may be
+ * used again. The host makes the memory there ready, because only the engine
+ * can grow it.
  */
-import { extractGlobalConstants, PAGES_PER_THREAD, WASM_PAGE_SIZE } from "./constants";
+import { PAGES_PER_THREAD, WASM_PAGE_SIZE } from "./constants";
 import {
   PROCESS_MEMORY_THREAD_SLOT_CHANNEL_PRIMARY_PAGE,
   PROCESS_MEMORY_THREAD_SLOT_FORK_SAVE_PAGE,
@@ -13,17 +13,9 @@ import {
   THREAD_SLOT_LAUNCH_RECORD_BYTES,
   THREAD_SLOT_RECORD_BYTES,
 } from "./generated/abi";
+import { readRecordFields } from "./kernel-record";
 import { growMemoryToCover } from "./process-memory";
 import { fillProcessBytes, prepareChannel } from "./process-memory-views";
-import type { ProgramBytes } from "./program-bytes";
-
-/** What the threads of one program need. */
-export interface ThreadSlotLimits {
-  /** How many threads it may have beside its main one. */
-  readonly threads: number;
-  readonly tlsByteLength: number;
-  readonly tlsAlignment: number;
-}
 
 export interface ThreadTlsAllocation {
   readonly offset: number;
@@ -45,25 +37,6 @@ export interface ThreadSlot {
 /** A slot the kernel handed out. It takes it back by `id`. */
 export interface KernelThreadSlot extends ThreadSlot {
   readonly id: number;
-}
-
-/** Read from the executable what its threads need. */
-export function readThreadSlotLimits(programBytes: ProgramBytes, threads: number): ThreadSlotLimits {
-  const globals = extractGlobalConstants(programBytes, ["__tls_size", "__tls_align"], true);
-  const size = globals.get("__tls_size");
-  const align = globals.get("__tls_align");
-  if (size === undefined && align === undefined) {
-    // Binaries predating these exports keep the ABI's original TLS page.
-    return { threads, tlsByteLength: WASM_PAGE_SIZE, tlsAlignment: 1 };
-  }
-  if (
-    typeof size !== "bigint" || typeof align !== "bigint"
-    || size > BigInt(Number.MAX_SAFE_INTEGER) || align > BigInt(Number.MAX_SAFE_INTEGER)
-    || align === 0n || (align & (align - 1n)) !== 0n
-  ) {
-    throw new Error("invalid executable TLS size or alignment exports");
-  }
-  return { threads, tlsByteLength: Number(size), tlsAlignment: Number(align) };
 }
 
 /** The parts of the slot at `address`, which every slot has. */
@@ -92,25 +65,16 @@ export interface KernelThreadLaunch {
   readonly parentTidPtr: number;
 }
 
-function fields(record: Uint8Array, count: number): number[] {
-  const view = new DataView(record.buffer, record.byteOffset, count * 8);
-  return Array.from({ length: count }, (_, index) => {
-    const value = Number(view.getBigUint64(index * 8, true));
-    if (!Number.isSafeInteger(value)) throw new RangeError("thread slot is outside the supported address range");
-    return value;
-  });
-}
-
 /** Decode a slot as `thread_slot_contract` in crates/shared lays it out. */
 export function decodeThreadSlot(record: Uint8Array): KernelThreadSlot {
-  const [id, address, byteLength, tlsOffset, tlsLength] = fields(record, THREAD_SLOT_RECORD_BYTES / 8);
+  const [id, address, byteLength, tlsOffset, tlsLength] = readRecordFields(record, THREAD_SLOT_RECORD_BYTES / 8);
   return { id, ...threadSlotAt(address, byteLength, { offset: tlsOffset, byteLength: tlsLength }) };
 }
 
 /** Decode what `kernel_thread_create` wrote. */
 export function decodeThreadLaunch(record: Uint8Array): KernelThreadLaunch {
   const [tid, fnPtr, argPtr, stackPtr, tlsPtr, ctidPtr, parentTidPtr] =
-    fields(record, THREAD_SLOT_LAUNCH_RECORD_BYTES / 8).slice(THREAD_SLOT_RECORD_BYTES / 8);
+    readRecordFields(record, THREAD_SLOT_LAUNCH_RECORD_BYTES / 8).slice(THREAD_SLOT_RECORD_BYTES / 8);
   return { slot: decodeThreadSlot(record), tid, fnPtr, argPtr, stackPtr, tlsPtr, ctidPtr, parentTidPtr };
 }
 

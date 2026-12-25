@@ -125,7 +125,6 @@ function makeCloneHarness(
       channels: [channel],
       memory, source: memory,
       ptrWidth: pointerWidth,
-      explicitMaxAddr: true,
     }]]),
     threadForkContexts: new Map<string, { fnPtr: number; argPtr: number }>(),
     usePolling: true,
@@ -225,7 +224,6 @@ function makeChannelOwnershipHarness() {
         execGeneration: 0n,
         memory, source: memory,
         channels: [mainChannel],
-        explicitMaxAddr: true,
       }],
     ]),
     threadForkContexts: new Map<string, { fnPtr: number; argPtr: number }>(),
@@ -916,7 +914,7 @@ describe("clone teardown ownership", () => {
       const view = new DataView(memory.buffer, replacement.channelOffset);
       view.setBigInt64(CH_RETURN, 987n, true); view.setUint32(CH_ERRNO, 77, true);
       new DataView(memory.buffer).setInt32(parentTidPointer, KERNEL_TID + 1, true);
-      const registration = {pid: PID, memory, source: memory, channels: [replacement], ptrWidth: width, explicitMaxAddr: true};
+      const registration = {pid: PID, memory, source: memory, channels: [replacement], ptrWidth: width};
       w.processes.set(PID, registration); w.activeChannels = [replacement]; h.setGeneration(1n);
       h.notifyThreadExit.mockReturnValue(-3); // The exec removed the thread.
       launch.reject(new Error("old image launch failed"));

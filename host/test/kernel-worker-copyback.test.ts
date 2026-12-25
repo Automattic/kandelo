@@ -38,7 +38,6 @@ interface MutableCopybackWorkerState {
     source: ProcessMemorySource;
     channels: TestChannel[];
     ptrWidth: 4 | 8;
-    explicitMaxAddr: boolean;
   }>;
   activeChannels: TestChannel[];
   usePolling: boolean;
@@ -91,7 +90,6 @@ function makeCopybackHarness(ptrWidth: 4 | 8 = 4) {
         memory: processMemory, source: channel.source,
         channels: [channel],
         ptrWidth,
-        explicitMaxAddr: false,
       },
     ],
   ]);
@@ -286,7 +284,6 @@ describe("CentralizedKernelWorker syscall copy-back", () => {
       memory: nestedMemory, source: nestedMemory,
       channels: [nestedChannel],
       ptrWidth: 4,
-      explicitMaxAddr: false,
     });
     state.activeChannels.push(nestedChannel);
     Atomics.store(
