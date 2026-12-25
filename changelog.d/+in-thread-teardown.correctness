@@ -1,0 +1,1 @@
+**Closing a machine or a terminal no longer leaves sleeping programs behind.** A program waiting in a call such as `sleep`, `poll` or a pipe read was not woken when its machine closed or it was ended alone. The host waited a second and a half and then ended it by force, which in Safari could keep its memory for as long as the page was open.

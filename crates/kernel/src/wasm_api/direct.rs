@@ -285,6 +285,10 @@ pub struct DirectThread {
     /// cancellation point with wake authority returns EINTR, as the host
     /// does for a parked channel request.
     cancel_requested: AtomicU32,
+    /// Set by the host when it ends the thread's process: every call goes to
+    /// the channel from then on, where the host answers it by ending the
+    /// program (`kernel_direct_teardown_task`).
+    torn_down: AtomicU32,
     /// Diagnostics.
     calls: AtomicU32,
     fallbacks: AtomicU32,
@@ -506,6 +510,7 @@ pub extern "C" fn kernel_direct_self_attach(
             sig: SigArea(core::cell::UnsafeCell::new([0; channel::SIG_DELIVERY_SIZE])),
             wake: WakeWord::new(),
             cancel_requested: AtomicU32::new(0),
+            torn_down: AtomicU32::new(0),
             calls: AtomicU32::new(0),
             fallbacks: AtomicU32::new(0),
             sleeps: AtomicU32::new(0),
@@ -736,11 +741,28 @@ pub extern "C" fn kernel_direct_cancel_task(pid: u32, tid: u32) {
     }
 }
 
-/// Wake every direct sleeper of `pid` (host teardown, stop/continue).
+/// The host ends thread `tid` of `pid` with its process: send this thread's
+/// calls to the channel from now on. Returns 1 if it was asleep in one, which
+/// it then makes again on the channel, or 0 if it was not.
+///
+/// A sleeping thread has no channel request for the host to answer, and its
+/// channel's status says only that it is idle. Were it left asleep, its
+/// Worker could end only by force, which on JavaScriptCore frees neither the
+/// Worker nor the process's memory.
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_direct_wake_process(pid: u32) {
+pub extern "C" fn kernel_direct_teardown_task(pid: u32, tid: u32) -> i32 {
     let _bkl = Bkl::acquire();
-    sleepq::wake_process(pid);
+    let asleep = sleepq::is_sleeping(pid, tid);
+    for &desc in unsafe { &*REGISTRY.0.get() }.iter() {
+        let thread = unsafe { &*(desc as *const DirectThread) };
+        if thread.pid.get() == pid && thread.tid.get() == tid {
+            thread.torn_down.store(1, Ordering::Relaxed);
+            if asleep {
+                thread.wake.wake::<KernelFutex>();
+            }
+        }
+    }
+    i32::from(asleep)
 }
 
 // ---------------------------------------------------------------------------
@@ -1444,6 +1466,9 @@ fn read_flock(pid: u32, pointer_width: u8, raw: i64) -> Option<wasm_posix_shared
 /// transfer pinned; 0 before). Returns the transport the dispatch uses
 /// (`GUEST_IO` for a transfer with one buffer).
 fn eligible(t: &DirectThread, nr: u32, args: &[i64; 6], retry_token: i64) -> Option<bool> {
+    if t.torn_down.load(Ordering::Relaxed) != 0 {
+        return None;
+    }
     let (pid, tid, image, grouped) = (t.pid.get(), t.tid.get(), t.image.get(), t.grouped);
     let table = unsafe { &*PROCESS_TABLE.0.get() };
     // A thread of an image exec replaced runs nothing here: the channel path
@@ -2255,6 +2280,18 @@ fn locked_step(s: &mut LockedStep) {
     }
     if s.woke {
         note_direct_sleep(pid, tid, false);
+    }
+    // The host is ending the process. Nothing was transferred, and what the
+    // call held is released here, so it can be made again on the channel. A
+    // park may have been decided already, which `park_woke` finds first.
+    if s.woke && s.park == 0 && t.torn_down.load(Ordering::Relaxed) != 0 {
+        s.woke = false;
+        if awaits_readiness(nr) {
+            end_readiness_wait(t, nr);
+        }
+        s.release_token();
+        s.outcome = Outcome::Fallback;
+        return;
     }
     if s.woke && s.sleep.is_some() {
         s.woke = false;
