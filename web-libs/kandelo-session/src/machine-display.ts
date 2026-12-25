@@ -49,6 +49,15 @@ export interface MachineKernel<K> {
 }
 
 /**
+ * Fail the boot when a profile's programs need the GPU executor and this
+ * deployment does not serve it. A saved computer's profile is on its disk, so
+ * its boot asks once the kernel has mounted that.
+ */
+export function assertMachineServed(runtime: Pick<DemoRuntimeConfig, "features">, deployment: MachineDeployment): void {
+  if (runtime.features.includes("kms") && !deployment.gpuExecutorUrl) throw new Error(KGPU_EXECUTOR_NOT_SERVED);
+}
+
+/**
  * Construct the machine's kernel with its display channel.
  *
  * A `kms` profile's programs need the GPU executor. On a deployment that
@@ -68,7 +77,7 @@ export function constructMachineKernel<K>(
   const executor = deployment.gpuExecutorUrl === undefined || deployment.gpuExecutorUrl === ""
     ? undefined
     : deployment.gpuExecutorUrl;
-  if (runtime.features.includes("kms") && executor === undefined) throw new Error(KGPU_EXECUTOR_NOT_SERVED);
+  assertMachineServed(runtime, deployment);
   // port1 goes to the kernel (BrowserKernel transfers it to the kernel
   // worker, whose KgpuHost relays frames on it); port2 stays here for the
   // display sink on the main thread. Only ImageBitmaps and acknowledgements

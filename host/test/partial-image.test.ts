@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { findRepoRoot, tryResolveBinary } from "../src/binary-resolver";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { normalizeImageOwnedLazyReference } from "../src/vfs/vfs-asset-group-reference";
+import { isExternalLazyReference, normalizeImageOwnedLazyReference } from "../src/vfs/vfs-asset-group-reference";
 import { fortranSmokeProbe, zigSmokeProbe } from "./fixtures/optional-shell-compilers";
 import {
   KANDELO_DEMO_CONFIG_PATH,
@@ -113,7 +113,8 @@ describe.skipIf(manifest === null || kernelPath === null)("partial image", () =>
     fs.loadImage(imageBytes());
     const lazy = fs.lazyEntries();
     const uris = new Set([
-      ...lazy.files.filter(file => file.archiveId === 0).map(file => file.uri),
+      // A demo's sample data loads from its publisher's own address.
+      ...lazy.files.filter(file => file.archiveId === 0 && !isExternalLazyReference(file.uri)).map(file => file.uri),
       ...lazy.archives.map(archive => archive.uri),
     ]);
     for (const uri of uris) {

@@ -9,7 +9,7 @@ import { configureNewComputer, currentComputerMetadata } from "./support/compute
 import { runTerminalCommand } from "./support/terminal-command";
 
 for (const product of ["browser-lamp", "browser-wordpress-family"]) {
-  test(`FHS survives fresh browser composition of ${product}`, async ({ page, baseURL }) => {
+  test(`the browser keeps the filesystem layout of ${product}`, async ({ page, baseURL }) => {
     const imageUrl = await vfsImageUrlForProduct(page, product);
     await page.goto("/trap-signal-test.html");
     const result = await page.evaluate(async ({ imageUrl, workerUrl }) => {
@@ -18,6 +18,7 @@ for (const product of ["browser-lamp", "browser-wordpress-family"]) {
         return await new Promise<{
           error?: string; profile: string; helper: { mode: number; uid: number; gid: number };
           helperSource: string; service: string; phpFpm: string;
+          sqliteSite: string | null; mariadbSite: string | null;
           directories: Array<{ path: string; mode: number; uid: number; gid: number }>;
         }>((resolve, reject) => {
           worker.onmessage = event => resolve(event.data);
@@ -30,8 +31,16 @@ for (const product of ["browser-lamp", "browser-wordpress-family"]) {
     expect(result.helper).toMatchObject({ uid: 0, gid: 0 });
     expect(result.helper.mode & 0o7777).toBe(0o755);
     expect(result.helperSource).toContain("/run/mysqld/mysql.sock");
-    expect(result.service).toContain("command = /bin/sh /usr/libexec/mariadb-ready");
-    expect(result.phpFpm).toContain("depends-on = mariadb-ready");
+    expect(result.service).toContain("command = /bin/sh /usr/libexec/kandelo/mariadb-ready");
+    // The family's SQLite site must not wait for MariaDB, so only the other
+    // site's web server does. One PHP-FPM serves both.
+    for (const service of [result.phpFpm, result.sqliteSite]) {
+      if (service === null) continue;
+      if (product === "browser-lamp") expect(service).toContain("depends-on = mariadb-ready");
+      else expect(service).not.toContain("mariadb-ready");
+    }
+    if (product === "browser-lamp") expect(result.mariadbSite).toBeNull();
+    else expect(result.mariadbSite).toContain("depends-on = mariadb-ready");
     expect(result.directories.map(({ path }) => path)).toEqual([
       "/var/lib/mysql", "/var/lib/mysql/mysql", "/var/tmp/mysql",
       "/var/lib/mysql/test", "/var/log/mysql", "/run/mysqld",

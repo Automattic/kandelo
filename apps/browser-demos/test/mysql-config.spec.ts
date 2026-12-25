@@ -3,11 +3,11 @@ import { readFileSync } from "node:fs";
 import { MYSQL_BENCHMARK_PHP } from "../lib/init/mysql-benchmark";
 import {
   patchWordPressMysqliPersistentSource,
-  wordpressConfigTemplate,
+  wordpressConfig,
 } from "../lib/init/wordpress-runtime-config";
 
 test("wordpress mariadb config uses Unix sockets with persistent mysqli", () => {
-  const config = wordpressConfigTemplate("mariadb");
+  const config = wordpressConfig("mariadb");
 
   expect(config).toContain("define('DB_HOST', 'localhost');");
   expect(config).toContain("define('KANDELO_MYSQLI_PERSISTENT', true);");

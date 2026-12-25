@@ -342,6 +342,24 @@ export interface ReadVfsDirMessage {
 }
 
 
+/**
+ * Set the limits that the machine's image asks for, before the first process.
+ * They are in `init` when the page has read the image. A saved computer's page
+ * learns them from the disk, which the kernel worker mounts first.
+ */
+export interface SetProcessLimitsMessage {
+  type: "set_process_limits";
+  requestId: number;
+  limits: ProcessLimits;
+}
+
+export interface ProcessLimits {
+  maxWorkers: number;
+  maxMemoryPages: number;
+  /** See `InitMessage.config.maxProcessMemoryBytes`. */
+  maxProcessMemoryBytes: number;
+}
+
 /** Describe one path (following symlinks) through the worker-owned VFS. */
 export interface StatVfsPathMessage {
   type: "stat_vfs_path";
@@ -504,6 +522,7 @@ export type MainToKernelMessage =
   | ReadVfsFileMessage
   | ReadVfsFileRangeMessage
   | ReadVfsDirMessage
+  | SetProcessLimitsMessage
   | StatVfsPathMessage
   | PrepareVfsDirectoryMessage
   | WriteVfsFileMessage

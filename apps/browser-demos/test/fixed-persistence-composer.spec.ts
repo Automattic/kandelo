@@ -114,11 +114,7 @@ test("composer keeps an image with no terminal session and refuses its shell com
         imageLabel: "foo",
         requestedProfileId: "foo",
         requestedProfileSource: "test",
-        hasCandidateEvidence: false,
         descriptor: { boot: { inputs: [] } } as never,
-        appPath: "/pages/kandelo/",
-        proto: "http",
-        preforkServiceProcesses: 1,
       }, {
         onTick: () => {},
         isCurrent: () => true,
@@ -152,11 +148,7 @@ test("composer reuses exact frozen computer image despite a changed source", asy
         imageLabel: "persistence probe",
         requestedProfileId: "probe",
         requestedProfileSource: "test",
-        hasCandidateEvidence: false,
         descriptor: { boot: { inputs: [] } } as never,
-        appPath: "/pages/kandelo/",
-        proto: "http",
-        preforkServiceProcesses: 1,
       }, {
         onTick: () => {},
         isCurrent: () => true,
@@ -743,11 +735,7 @@ for (const scenario of [
             imageLabel: "large positioned install",
             requestedProfileId: "probe",
             requestedProfileSource: "test",
-            hasCandidateEvidence: false,
             descriptor: { boot: { inputs: [] } } as never,
-            appPath: "/pages/kandelo/",
-            proto: "http",
-            preforkServiceProcesses: 1,
           }, {
             onTick: () => {},
             isCurrent: () => true,
@@ -958,11 +946,7 @@ test("composer stages a persistent image in OPFS without returning its bytes", a
           imageLabel: "persistence probe",
           requestedProfileId: "probe",
           requestedProfileSource: "test",
-          hasCandidateEvidence: false,
           descriptor: { boot: { inputs: [] } } as never,
-          appPath: "/pages/kandelo/",
-          proto: "http",
-          preforkServiceProcesses: 1,
         }, {
           onTick: (message) => ticks.push(message),
           isCurrent: () => true,
@@ -1043,11 +1027,7 @@ test("composer stages a persistent image in OPFS without returning its bytes", a
             imageLabel: "persistence probe",
             requestedProfileId: "probe",
             requestedProfileSource: "test",
-            hasCandidateEvidence: false,
             descriptor: { boot: { inputs: [] } } as never,
-            appPath: "/pages/kandelo/",
-            proto: "http",
-            preforkServiceProcesses: 1,
           }, {
             onTick: (message) => {
               if (message === "persistent image readback verified") current = false;
@@ -1076,11 +1056,7 @@ test("composer stages a persistent image in OPFS without returning its bytes", a
             imageLabel: "persistence probe",
             requestedProfileId: "probe",
             requestedProfileSource: "test",
-            hasCandidateEvidence: false,
             descriptor: { boot: { inputs: [] } } as never,
-            appPath: "/pages/kandelo/",
-            proto: "http",
-            preforkServiceProcesses: 1,
           }, {
             onTick: () => {},
             isCurrent: () => true,
@@ -1099,11 +1075,7 @@ test("composer stages a persistent image in OPFS without returning its bytes", a
           imageLabel: "persistence probe",
           requestedProfileId: "probe",
           requestedProfileSource: "test",
-          hasCandidateEvidence: false,
           descriptor: { boot: { inputs: [] } } as never,
-          appPath: "/pages/kandelo/",
-          proto: "http",
-          preforkServiceProcesses: 1,
         }, {
           onTick: () => {},
           isCurrent: () => true,

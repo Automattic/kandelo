@@ -81,8 +81,6 @@ LOGNAME = "root"
 PATH = "/usr/local/bin:/usr/bin:/bin:/sbin:/usr/sbin"
 TMPDIR = "/tmp"
 USER = "root"
-WP_APP_PATH = "/app"
-WP_PROTO = "http"
 
 [evidence.node]
 test = "wordpress-sqlite-node-startup"

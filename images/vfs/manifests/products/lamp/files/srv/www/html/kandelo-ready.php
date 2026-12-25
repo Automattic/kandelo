@@ -1,15 +1,13 @@
-export const WORDPRESS_MARIADB_SOCKET_PATH = "/run/mysqld/mysql.sock";
-export const WORDPRESS_MARIADB_READY_PATH = "/kandelo-ready.php";
-export const WORDPRESS_MARIADB_READY_FILE = `/srv/www/html${WORDPRESS_MARIADB_READY_PATH}`;
-
-export const WORDPRESS_MARIADB_READY_PHP = `<?php
+<?php
+// The machine's readiness probe (demo.json `probePath`): "ready" once PHP can
+// read the installed site from MariaDB.
 mysqli_report(MYSQLI_REPORT_OFF);
 
 $mysqli = mysqli_init();
 if (!$mysqli) {
     http_response_code(503);
     header('Content-Type: text/plain');
-    echo "mysqli init failed\\n";
+    echo "mysqli init failed\n";
     exit;
 }
 
@@ -24,13 +22,13 @@ $connected = @mysqli_real_connect(
     '',
     'wordpress',
     0,
-    '${WORDPRESS_MARIADB_SOCKET_PATH}'
+    '/run/mysqld/mysql.sock'
 );
 
 if (!$connected) {
     http_response_code(503);
     header('Content-Type: text/plain');
-    echo "mariadb unavailable: " . mysqli_connect_error() . "\\n";
+    echo "mariadb unavailable: " . mysqli_connect_error() . "\n";
     exit;
 }
 
@@ -42,7 +40,7 @@ $result = @mysqli_query(
 if (!$result) {
     http_response_code(503);
     header('Content-Type: text/plain');
-    echo "wordpress database unavailable: " . mysqli_error($mysqli) . "\\n";
+    echo "wordpress database unavailable: " . mysqli_error($mysqli) . "\n";
     mysqli_close($mysqli);
     exit;
 }
@@ -51,12 +49,11 @@ $row = mysqli_fetch_row($result);
 if (!$row || $row[0] === '') {
     http_response_code(503);
     header('Content-Type: text/plain');
-    echo "wordpress siteurl missing\\n";
+    echo "wordpress siteurl missing\n";
     mysqli_close($mysqli);
     exit;
 }
 
 mysqli_close($mysqli);
 header('Content-Type: text/plain');
-echo "ready\\n";
-`;
+echo "ready\n";

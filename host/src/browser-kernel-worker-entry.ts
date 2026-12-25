@@ -84,7 +84,7 @@ import { openOpfsDeferredByteStorage } from "./vfs/opfs-deferred-byte-storage";
 import { BrowserTimeProvider } from "./vfs/time";
 import { OpfsOverlayStorageFile, overlayStorageReader } from "./vfs/overlay-storage";
 import type { PersistentOverlayStorage } from "./vfs/overlay-storage";
-import { LiveOverlayCompactor, type LiveFilesystemCompactor, NoValidOverlayGenerationError, validateSavedKifsProfile } from "./vfs/overlay-generation-selection";
+import { LiveOverlayCompactor, type LiveFilesystemCompactor, NoValidOverlayGenerationError, UnfinishedDiskError, validateSavedKifsProfile } from "./vfs/overlay-generation-selection";
 import { UnconfirmedOverlayActivationError } from "./vfs/overlay-generation-activation";
 import { OverlayGenerationMetadata } from "./vfs/overlay-generation-metadata";
 import { restoreBrowserKernelInitMounts } from "./browser-kernel-vfs-init";
@@ -169,6 +169,7 @@ import {
   ProcessMemoryCapacityError,
   ProcessMemoryAllocator,
   ProcessMemoryRetirementBacklogError,
+  type ForkAddressSpaceCopy,
   type ProcessMemoryLayout,
   type ProcessMemoryLease,
 } from "./process-memory";
@@ -192,6 +193,7 @@ import type {
   HostDiagnostic,
   MainToKernelMessage,
   KernelToMainMessage,
+  ProcessLimits,
 } from "./browser-kernel-protocol";
 import {
   initializeBrowserCorsProxyForWorker,
@@ -240,6 +242,7 @@ const vfsChangeSubscriptions = new Map<string, () => void>();
 let maxPages: number = DEFAULT_MAX_PAGES;
 let defaultThreadSlots: number = DEFAULT_PROCESS_THREAD_SLOTS;
 let processMemoryAllocator: ProcessMemoryAllocator;
+let processForkCopy: ForkAddressSpaceCopy | undefined;
 let processMemoryFactory: BrowserProcessMemoryFactory | undefined;
 const processMemoryRetirementPressureHook =
   createProcessMemoryRetirementPressureHook();
@@ -952,6 +955,25 @@ async function createFreshProcessMemory(
 
 // ── Init ──
 
+/** How large a process may grow and how much all of them may use together. */
+function configureProcessLimits(limits: ProcessLimits, forkCopy: ForkAddressSpaceCopy | undefined): void {
+  maxPages = limits.maxMemoryPages;
+  processForkCopy = forkCopy;
+  processMemoryAllocator = new ProcessMemoryAllocator({
+    createMemoryAsync: processMemoryFactory
+      ? (request) => processMemoryFactory!.allocate(request)
+      : undefined,
+    // The sampled byte budget is the concurrency authority. Keep the count
+    // ceiling high enough that small address spaces do not inherit the
+    // historically unenforced maxWorkers value as a new process-count limit.
+    maxMemories: Math.max(1, Math.floor(limits.maxProcessMemoryBytes / PAGE_SIZE)),
+    maxTotalBytes: limits.maxProcessMemoryBytes,
+    ...deriveProcessMemoryRetirementAdmissionThresholds(limits.maxWorkers, limits.maxProcessMemoryBytes),
+    retirementPressureHook: processMemoryRetirementPressureHook,
+    forkCopy,
+  });
+}
+
 const remoteSegmentRuntime = new RemoteSegmentRuntime();
 let connectedNamesFile: ConnectedNamesFile | undefined;
 
@@ -999,7 +1021,6 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
     }),
     reportHostDiagnostic,
   });
-  maxPages = msg.config.maxMemoryPages;
   defaultThreadSlots = msg.config.defaultThreadSlots ?? DEFAULT_PROCESS_THREAD_SLOTS;
   defaultEnv = msg.config.env;
   vforkMechanismTraceEnabled = msg.config.enableSyscallLog === true;
@@ -1016,26 +1037,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
     userAgent: navigator.userAgent,
     maxTouchPoints: navigator.maxTouchPoints,
   }).chargesDeclaredCeilings ? new BrowserProcessMemoryFactory() : undefined;
-  processMemoryAllocator = new ProcessMemoryAllocator({
-    createMemoryAsync: processMemoryFactory
-      ? (request) => processMemoryFactory!.allocate(request)
-      : undefined,
-    // The sampled byte budget is the concurrency authority. Keep the count
-    // ceiling high enough that small address spaces do not inherit the
-    // historically unenforced maxWorkers value as a new process-count limit.
-    maxMemories: Math.max(
-      1,
-      Math.floor(msg.config.maxProcessMemoryBytes / PAGE_SIZE),
-    ),
-    maxTotalBytes: msg.config.maxProcessMemoryBytes,
-    ...deriveProcessMemoryRetirementAdmissionThresholds(
-      msg.config.maxWorkers,
-      msg.config.maxProcessMemoryBytes,
-    ),
-    retirementPressureHook: processMemoryRetirementPressureHook,
-    forkCopy: msg.config.forkCopy,
-  });
-
+  configureProcessLimits(msg.config, msg.config.forkCopy);
   // The kernel worker owns the machine's filesystem. The `/` image is parsed
   // by the kernel itself (configured below, loaded by `init`), and the
   // in-kernel tmpfs serves the scratch prefixes (`/tmp`, `/var/*`,
@@ -1322,7 +1324,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   let finalizeRootfsTransport: ((standalone?: boolean) => void) | undefined;
   // A new computer's disk is the image it loads from, so both use one handle.
   let installing: import("./vfs/overlay-storage").PersistentOverlayStorage | null = null;
-  if (msg.savedDisk?.install) {
+  if (msg.savedDisk?.installImageSha256 !== undefined) {
     installing = await OpfsOverlayStorageFile.openFile(
       msg.experimentalResizablePersistenceName!, "g0", "volume", false, storageCloseLedger);
     if (installing === null) throw new Error("The downloaded image is missing from the computer's storage");
@@ -1338,7 +1340,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
       resolvedStore = await openOpfsDeferredByteStorage(msg.experimentalResizablePersistenceName ?? msg.experimentalFixedPersistenceName);
     }
     finalizeRootfsTransport = configureRootfsOverlayFromImage(kernelWorker, {
-      ...(v3Identity !== undefined || msg.savedDisk?.install === false ? { standaloneVolume: true as const } : {
+      ...(v3Identity !== undefined || msg.savedDisk !== undefined && installing === null ? { standaloneVolume: true as const } : {
         imageRead: installing !== null ? overlayStorageReader(installing) : opfsImageReader === null
           ? imageReadFromContainer(msg.vfsImage)
           : (at, destination) => opfsImageReader!.readAt(at, destination),
@@ -5659,7 +5661,7 @@ sw.onmessage = (e: MessageEvent) => {
           error,
           ...(err instanceof NoValidOverlayGenerationError
             ? { recovery: "no-valid-overlay-generation" as const }
-            : {}),
+            : err instanceof UnfinishedDiskError ? { recovery: "unfinished-disk" as const } : {}),
         });
       });
       break;
@@ -5685,6 +5687,13 @@ sw.onmessage = (e: MessageEvent) => {
     case "read_vfs_file": void handleReadVfsFile(msg); break;
     case "read_vfs_file_range": void handleReadVfsFileRange(msg); break;
     case "read_vfs_dir": void handleReadVfsDir(msg); break;
+    case "set_process_limits":
+      try {
+        if (!initReady || processes.size > 0) throw new Error("Process limits must be set before the first process");
+        configureProcessLimits(msg.limits, processForkCopy);
+        respond(msg.requestId, true);
+      } catch (error) { respondError(msg.requestId, formatError(error)); }
+      break;
     case "stat_vfs_path": void handleStatVfsPath(msg); break;
     case "write_vfs_file": void handleWriteVfsFile(msg); break;
     case "prepare_vfs_directory": handlePrepareVfsDirectory(msg); break;

@@ -113,14 +113,6 @@
         "internalsAccess": "drawer",
         "touchControls": true
       },
-      "assets": [
-        {
-          "path": "/usr/share/doom/doom1.wad",
-          "url": "https://cdn.jsdelivr.net/gh/gaborbata/vanilla-mocha-doom@15825a07a48806bcfb242a42afd5ee7cb3c9a3a4/wads/doom1.wad",
-          "sha256": "1d7d43be501e67d927e415e0b8f3e29c3bf33075e859721816f652a526cac771",
-          "mode": 420
-        }
-      ],
       "exchange": {"label": "Load WAD", "accept": [".wad"]},
       "activity": {
         "share": "fbdoom/game"
@@ -156,14 +148,6 @@
         "internalsAccess": "drawer",
         "touchControls": true
       },
-      "assets": [
-        {
-          "path": "/usr/share/quake/quake106.zip",
-          "url": "https://cdn.jsdelivr.net/gh/Jason2Brownlee/QuakeOfficialArchive@30c29bd5907fd999b0bb8e52c941ef770b4d3ba8/bin/quake106.zip",
-          "sha256": "ec6c9d34b1ae0252ac0066045b6611a7919c2a0d78a3a66d9387a8f597553239",
-          "mode": 420
-        }
-      ],
       "exchange": {"label": "Load pak0.pak", "accept": [".pak"]},
       "activity": {
         "share": "tyrquake/game"
@@ -634,14 +618,6 @@
       "activity": {
         "category": "demos"
       },
-      "assets": [
-        {
-          "path": "/usr/share/big-buck-bunny.mp4",
-          "url": "https://raw.githubusercontent.com/mediaelement/mediaelement-files/4d21a042353022326071acb0251ab75cd6bae114/big_buck_bunny.mp4",
-          "sha256": "543a4ad9fef4c9e0004ec9482cb7225c2574b0f889291e8270b1c4d61dbc1ab8",
-          "mode": 420
-        }
-      ],
       "guide": {
         "title": "Big Buck Bunny",
         "summary": "Sample clip from Big Buck Bunny. © 2008 Blender Foundation / www.bigbuckbunny.org. Creative Commons Attribution 3.0: https://creativecommons.org/licenses/by/3.0/. Original film: https://peach.blender.org/. Clip supplied by MediaElement.js: https://github.com/mediaelement/mediaelement-files. The clip repeats; press Escape to stop.",

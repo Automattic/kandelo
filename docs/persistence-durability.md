@@ -331,7 +331,7 @@ journal is [upgraded](#upgrading-a-saved-computer) instead.
 
 The activation controls record the image's SHA-256 as the predecessor before
 any of this, and name the new pair of files only after both are flushed. An
-interrupted start therefore begins again with the same image. An existing
+interrupted start therefore begins again. An existing
 computer keeps its own disk, whichever image it is started with. A fixed
 computer needs an image in the older format, because its journal records
 changes to one.
@@ -339,18 +339,39 @@ changes to one.
 ### A Library computer's files
 
 A new Library computer keeps its disk, `<name>.g<N>.volume` with its redo
-journal, and one small record, `<name>.disk.json`. The record holds what the
-page must know before it can mount the disk: the image's SHA-256, where files
-that load on demand come from, and the machine that the image describes. It has
-a SHA-256 of its own.
+journal, and the two activation controls that name them. Nothing else says
+whether the disk exists or is complete.
 
-The page's own changes to an image, such as the WordPress address and the
-number of PHP workers, are made to the mounted disk before anything runs. The
-record is written last. A disk without a record was never finished, so the next
-start removes it and begins again. When the Library knows that a computer has
-started before, a missing or damaged record is an error and nothing is removed.
+The page makes no changes to the disk. The image is built complete, and a value
+that depends on the browser is passed to init at
+[each boot](browser-support.md#values-that-the-host-passes-at-each-boot).
+Setting up a disk is therefore only the kernel's install. The kernel decides
+from the controls whether one ever finished (`install_unfinished` in
+`crates/runtime-core/src/overlay_generation_policy.rs`):
 
-Computers made before this keep a checked copy of their image beside the disk
+| The storage has | Start |
+|---|---|
+| No disk, or an image and no controls | Install |
+| Controls that name the image | An install stopped. Remove the files and install again |
+| Controls that name a disk | Open it, whatever else is missing |
+| An install's files, but no readable control | Error. Nothing is removed |
+
+A repeated install downloads the image again, because the stopped one may have
+changed the bytes in place.
+
+After it mounts the disk, the page reads the machine that the image describes
+from the disk's own `/etc/kandelo/demo.json`. The computer's Library record,
+`computer.json`, holds one more thing that the disk cannot say: the addresses
+of files that load on demand, when the page served them from somewhere else
+than the image names. Without it those files use the addresses in the image.
+
+The Library also marks a computer once it has started. The mark only says that
+there should be a disk, so a missing one is an error and never a new, empty
+computer.
+
+Kandelo wrote a `<name>.disk.json` beside the disk for a short time. Those
+computers open like any other, and the file is only read for its addresses.
+Computers made before that keep a checked copy of their image beside the disk
 and open as they did.
 
 ### Upgrading a saved computer

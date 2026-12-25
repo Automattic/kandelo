@@ -139,9 +139,9 @@ interface SourceRootfsDemoOverlayFixture {
       presentation: {
         runningPrimary: string[];
       };
-      assets: Array<{
-        sha256: string;
-      }>;
+      exchange: {
+        accept: string[];
+      };
     };
   };
 }
@@ -1292,14 +1292,12 @@ describe("canonical source-rootfs shell", () => {
       "terminal",
       "syslog",
     ]);
-    expect(resolveDemoAssets(demo!, "doom")).toEqual([
-      {
-        path: "/usr/share/doom/doom1.wad",
-        url: DOOM_WAD_URL,
-        sha256: DOOM_WAD_SHA256,
-        mode: 0o644,
-      },
-    ]);
+    // The game data is a file of the image that loads when it is opened.
+    expect(resolveDemoAssets(demo!, "doom")).toEqual([]);
+    expect(composed.files.find((file) => file.path === "/usr/share/doom/doom1.wad")).toMatchObject({
+      uri: DOOM_WAD_URL, size: 4196020,
+      digest: Uint8Array.from(Buffer.from(DOOM_WAD_SHA256, "hex")),
+    });
     expect(resolveDemoInit(demo!, "love")).toEqual({
       shellCommand: "/usr/bin/love /usr/share/love/examples/pong",
     });
@@ -1334,14 +1332,18 @@ describe("canonical source-rootfs shell", () => {
       "terminal",
       "syslog",
     ]);
-    expect(resolveDemoAssets(demo!, "quake")).toEqual([
-      {
-        path: "/usr/share/quake/quake106.zip",
-        url: QUAKE_ZIP_URL,
-        sha256: QUAKE_ZIP_SHA256,
-        mode: 0o644,
-      },
-    ]);
+    // The game data is a file of the image that loads when it is opened.
+    expect(resolveDemoAssets(demo!, "quake")).toEqual([]);
+    expect(composed.files.find((file) => file.path === "/usr/share/quake/quake106.zip")).toMatchObject({
+      uri: QUAKE_ZIP_URL, size: 9094045,
+      digest: Uint8Array.from(Buffer.from(QUAKE_ZIP_SHA256, "hex")),
+    });
+    expect(resolveDemoAssets(demo!, "ffmpeg-video")).toEqual([]);
+    expect(composed.files.find((file) => file.path === "/usr/share/big-buck-bunny.mp4")).toMatchObject({
+      uri: "https://raw.githubusercontent.com/mediaelement/mediaelement-files/4d21a042353022326071acb0251ab75cd6bae114/big_buck_bunny.mp4",
+      size: 5510872,
+      digest: Uint8Array.from(Buffer.from("543a4ad9fef4c9e0004ec9482cb7225c2574b0f889291e8270b1c4d61dbc1ab8", "hex")),
+    });
     expect(resolveDemoInit(demo!, "ffmpeg-fbdev")).toEqual({
       shellCommand:
         "/usr/bin/ffmpeg -nostdin -re -f lavfi -i testsrc=duration=60:size=320x240:rate=10 " +
@@ -1588,9 +1590,9 @@ describe("canonical source-rootfs shell", () => {
       },
     },
     {
-      label: "nested asset",
+      label: "nested exchange",
       mutate: (overlay) => {
-        overlay.profiles.doom.assets[0].sha256 = "0".repeat(64);
+        overlay.profiles.doom.exchange.accept[0] = ".pak";
       },
     },
   ];

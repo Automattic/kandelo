@@ -1221,7 +1221,7 @@ kernel, image writer, images, and package artifacts through `run.sh`.
 | mariadb-test | MariaDB + mysqltest | dinit + spawn | Playwright-driven mysql-test runner |
 | benchmark | (per-suite) | legacy spawn | Micro-benchmarks + WordPress + Erlang ring |
 | network | bash + GNU Netcat + curl | `kernel.boot` x 3 | Boots multiple local Kandelo machines and verifies UDP datagrams, TCP streams, and HTTP over virtual TCP |
-| doom | fbDOOM | legacy spawn | `/dev/fb0` framebuffer + canvas renderer + keyboard via stdin + mouse via `/dev/input/mice` (pointer-locked) + SFX **and** OPL2-synthesized music via `/dev/dsp` → AudioContext. The shareware `doom1.wad` is **fetched at page load** from a commit-pinned CDN URL (SHA-256 verified, Cache API cached); no IWAD ships in the package archive. The image's `/usr/bin/fbdoom` is a launch wrapper around the lazy `/usr/libexec/fbdoom`: on first launch it writes `screenblocks 10` (the full-width view with the status bar, rather than Doom's default view inset in a tiled border) into a missing `~/.fdoom.tar/default.cfg`, Doom's own per-user config (fbDOOM reads it at startup and saves its settings there when it quits, as every Doom does; doomgeneric had compiled both out), because Doom has no system-wide config. The managed shareware WAD is installed at `/usr/share/doom/doom1.wad`; custom exchange WADs use `/var/games/doom/user.wad`. Saves live in `$HOME/.fdoom.tar/savegame/doomsav0.dsg` through `doomsav5.dsg`, and persist on saved or temporary disk-backed computers. Doom does not autosave on quit: use Save Game (F2), then Load Game (F3) after restarting. Doom's Screen Size option still changes it. |
+| doom | fbDOOM | legacy spawn | `/dev/fb0` framebuffer + canvas renderer + keyboard via stdin + mouse via `/dev/input/mice` (pointer-locked) + SFX **and** OPL2-synthesized music via `/dev/dsp` → AudioContext. The shareware `doom1.wad` is a deferred file of the image: the kernel fetches it from a commit-pinned CDN URL when the game first opens it, and checks its size and SHA-256. No IWAD ships in the package archive. The image's `/usr/bin/fbdoom` is a launch wrapper around the lazy `/usr/libexec/fbdoom`: on first launch it writes `screenblocks 10` (the full-width view with the status bar, rather than Doom's default view inset in a tiled border) into a missing `~/.fdoom.tar/default.cfg`, Doom's own per-user config (fbDOOM reads it at startup and saves its settings there when it quits, as every Doom does; doomgeneric had compiled both out), because Doom has no system-wide config. The managed shareware WAD is installed at `/usr/share/doom/doom1.wad`; custom exchange WADs use `/var/games/doom/user.wad`. Saves live in `$HOME/.fdoom.tar/savegame/doomsav0.dsg` through `doomsav5.dsg`, and persist on saved or temporary disk-backed computers. Doom does not autosave on quit: use Save Game (F2), then Load Game (F3) after restarting. Doom's Screen Size option still changes it. |
 | sdl2 | SDL2 GLSL playground | dinit | Live-coding shader editor on SDL2's KMSDRM backend: gap-buffer editor left, GLES2 fragment shader on `/dev/dri/card0` right, chip synth / sound shader through `/dev/dsp`. The binary comes from the `sdl2-demo` package as a lazy file in the image, fetched when the profile first runs it; its shader presets are baked into the image. It runs as a grouped program on a kgpu display machine, rendering through `kandelo-gl` on the kgpu GPU worker (Rust GPU slice 6). A `BrowserInputSource` feeds the keyboard and wheel into `/dev/input/event{0,1}`; the Modeset pane owns the pointer and injects absolute coordinates via `sendPointerAbs` in the program's mode pixels, mapped through the letterbox rectangle Rust publishes in the pane's stats (`web-libs/kandelo-session/src/kms-pointer.ts`). |
 | modeset | modeset.c | dinit | GLES2/EGL port of Pavel's WebGL fluid simulation (bloom, sun rays, shading), steered by the mouse through `/dev/input/mice`: each frame renders through `kandelo-gl` on the kgpu GPU worker (a grouped program on a kgpu display machine, Rust GPU slice 6), swaps, and waits on a real `drmModePageFlip` on `/dev/dri/card0`. The binary comes from the `modeset` package as a lazy file in the image, fetched when the profile first runs it; the image's `init.shellCommand` (`/usr/bin/modeset`) starts it. The Modeset pane shows the GPU worker's presented frames: a display sink draws each ImageBitmap with a `bitmaprenderer` context on the pane's own canvas, which is never transferred, and the pane shows a live PAGE_FLIP counter chip. |
 | scummvm | ScummVM 2026.3.0 | dinit | SCUMM engine fullscreen on SDL2's KMSDRM backend with OSS audio, as a grouped program on a kgpu display machine — see [ScummVM demo](#scummvm-demo). The image declares `/usr/bin/scummvm`, a wrapper that sets SDL's environment and the user's config, then execs the lazy engine. Dock actions fetch and play the freeware games the ScummVM project distributes; any other game is a zipped upload. |
@@ -2781,10 +2781,10 @@ The browser storage layout is:
 
 ```text
 kandelo/computers/<UUID>/
-  computer.json          # versioned name, storage format, descriptor, retention, timestamps
+  computer.json          # versioned name, storage format, descriptor, retention, timestamps, on-demand file addresses
   retained/             # empty retention marker, removed to begin deletion
   provisioning/         # removed before the initialized filesystem runs guests
-  filesystem/           # disk, redo journal, control files, <name>.disk.json
+  filesystem/           # disk, redo journal, control files
   scratch/              # disposable deferred-download spools
 ```
 
@@ -3349,9 +3349,9 @@ Reopening a saved computer reports an OPFS restore rather than a download.
 
 The kernel's workers start loading their code while the image downloads
 (`PreparedKernelWorkers`). A new Library computer's staged source then becomes
-its disk: the composer reads the machine from it and returns the page's changes
-as a list instead of writing another image, the page renames the file, and the
-kernel checks it, mounts it and makes those changes.
+its disk: the page renames the file, and the kernel checks it, installs it and
+mounts it. The page then reads the machine from the mounted disk. It does not
+use the composer, and it changes no file of the image.
 
 1. **Build time**: A TypeScript build script creates a `KandeloImageFs`
    (`images/vfs/lib/kandelo-image-fs.ts`), writes files/dirs/symlinks into
@@ -3689,9 +3689,11 @@ byte-compares each single-source image's baked copy against its tracked
 source. Images without
 this file still boot with Kandelo's generic presentation defaults, but the
 Kandelo app does not carry demo-specific presentation fallbacks.
-Any extra files needed by an image-declared `init.shellCommand` can be
-declared in `assets`; the loader stages those paths generically and hash-verifies them when
-`sha256` is provided.
+A profile that needs a large file from the web should declare it in the image as
+a [deferred file](#deferred-files-from-the-web). A profile can also list files
+in `assets`, for an image that was built without them. The page installs those
+on the running computer's disk before init at each boot, checks them when
+`sha256` is provided, and keeps a file that is already there.
 
 The schema is PROFILE-ONLY. `version`, `defaultProfile`, and `profiles` are
 the only top-level keys; every machine block below belongs to a
@@ -4081,6 +4083,40 @@ button groups, an editable shell script, and optional companion HTML:
   }
 }
 ```
+
+#### Deferred files from the web
+
+An image can hold a file's name, size and SHA-256 without its bytes. The kernel
+fetches the bytes when a program first opens the file and checks both values.
+Reading does not copy the bytes to the computer's disk: after the computer
+starts again, the next open asks for them again, and the browser's HTTP cache
+may answer. First-party shells use this for Doom's
+`doom1.wad`, Quake's `quake106.zip` and the FFmpeg sample video
+(`images/vfs/manifests/shell/shell.kandelo-manifest`), with the address of the
+publisher. An `https://` address is an external one: it is not part of the
+image's group of files to deploy, and the browser fetches it through the CORS
+proxy. `test -f` is therefore true before the download, and opening the file
+without a network fails with `EIO`.
+
+#### Values that the host passes at each boot
+
+An image is the same on every device. What depends on the device goes into
+init's environment at each boot and is not stored on the disk, so each boot can
+have another value. The page passes one:
+
+| Variable | Meaning | Image default |
+|---|---|---|
+| `KANDELO_PREFORK_WORKERS` | How many processes a service that starts them all at once may start: 6, or 4 on a phone or tablet | 6 |
+
+The images' `/etc/php-fpm.conf` reads it as
+`pm.max_children = ${KANDELO_PREFORK_WORKERS:-6}`. PHP-FPM started by hand from
+a shell gets the default.
+
+The public address of a WordPress site needs no such value. The images'
+`wp-config.php` and `kandelo-url.php` plugin take it from each request's
+`X-Forwarded-Host`, `X-Forwarded-Prefix` and `X-Forwarded-Proto`, which the
+service worker sets. A client that connects directly sends none of them, and
+gets the site at the root of the address that it asked for.
 
 ### Experimental image-owned terminal sessions
 

@@ -69,7 +69,7 @@ import type { VfsChangeEvent } from "./vfs/types";
  * The generated `CH_*` constants below are authoritative; this summary is
  * explanatory only and generated-file drift tests cover the live values.
  */
-import { ERRNO, KGPU_OUTBOX_CAPACITY } from "./generated/abi";
+import { ABI_VERSION, ERRNO, KGPU_OUTBOX_CAPACITY } from "./generated/abi";
 import { KgpuHost, type GpuDeviceState, type KgpuFrameStats, type KgpuHostStatus } from "./kgpu/kgpu-host";
 import { isProcessMemoryCreatorAdmissionClosed } from "./process-memory-creator-gate";
 import { selectRootfsHostMetadataBytes, selectRootfsIoBytes, selectRootfsJournalStateBytes, selectRootfsMetadataBytes, selectVfsFileReadBytes } from "./runtime-memory-profile";
@@ -3064,6 +3064,8 @@ function preservePersistentOverlayQuotaCode(error: Error, cause: unknown): Error
   return error;
 }
 
+const OTHER_ABI_IMAGE = `the image was built for a different kernel ABI than this build runs (ABI ${ABI_VERSION}); rebuild the image`;
+
 export class CentralizedKernelWorker {
   #rootfsCompactionHandler: (() => Promise<void>) | null = null;
   #rootfsCompactionWait: Promise<number> | null = null;
@@ -5772,7 +5774,7 @@ export class CentralizedKernelWorker {
     journalEnabled = false, disk?: SavedDiskSource,
   ) {
     if (resizable) return bootResizableComputer(this, files, requireExisting, profile,
-      disk?.imageSha256 ?? this.#rootfsPersistentImageBinding?.identitySha256, report, afterLegacyMount,
+      disk?.installImageSha256 ?? this.#rootfsPersistentImageBinding?.identitySha256, report, afterLegacyMount,
       journalEnabled, disk);
     if (profile !== undefined) throw new Error("KIFS upgrade requires a resizable computer");
     return bootOverlayPersistence(this, files, false, requireExisting, report);
@@ -6528,6 +6530,7 @@ export class CentralizedKernelWorker {
         if (volume.journal !== undefined) this.#kernel.setPersistentOverlayCompactionStorage(null);
         const reason = -loaded === ERRNO.EOPNOTSUPP
           ? "the volume uses the retired SHA-256 format from a development build"
+          : -loaded === ERRNO.EPROTO ? OTHER_ABI_IMAGE
           : `errno ${-loaded}`;
         return Object.assign(new Error(`kernel refused the KIFS v3 root volume (${reason})`), { errno: -loaded });
       }
@@ -6562,6 +6565,7 @@ export class CentralizedKernelWorker {
           ? binding === null
             ? "; an image without SDEF, or with the retired KLZY section, must be rebuilt"
             : "; persistent base format, geometry or verified metadata is invalid"
+          : loaded === -ERRNO.EPROTO ? `; ${OTHER_ABI_IMAGE}`
           : "";
       return Object.assign(new Error(`kernel refused the \`/\` VFS image (errno ${-loaded})${hint}`), { errno: -loaded });
     }

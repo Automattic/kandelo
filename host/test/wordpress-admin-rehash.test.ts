@@ -52,7 +52,7 @@ async function bootMachine(
 ): Promise<{ hash: string; loggedIn: boolean; state: MachineState }> {
   const fs = createShellDerivedImageFilesystem();
   fs.loadImage(readFileSync(imagePath), { maxDecompressedBytes: 1024 ** 3 });
-  configureWordPressRuntime(fs, { port, freshSqliteDatabase: false, phpFpmWorkers: 1 });
+  configureWordPressRuntime(fs, { port, freshSqliteDatabase: false });
   if (persisted) {
     writeVfsBinary(fs, DATABASE, persisted.database, 0o644);
     fs.chown(DATABASE, 65534, 65534);
@@ -66,7 +66,7 @@ async function bootMachine(
       "/sbin/dinit",
       ["/sbin/dinit", "--container", "-p", "/run/kandelo-services/dinitctl", "nginx"],
       {
-        env: ["HOME=/root", "PATH=/usr/local/bin:/usr/bin:/bin:/sbin:/usr/sbin"],
+        env: ["HOME=/root", "PATH=/usr/local/bin:/usr/bin:/bin:/sbin:/usr/sbin", "KANDELO_PREFORK_WORKERS=1"],
         cwd: "/",
       },
     );

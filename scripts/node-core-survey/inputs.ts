@@ -6,7 +6,7 @@ import { zstdDecompressSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
 
 import { createSourceOnlyBinarySnapshotSession } from "../../host/src/binary-resolver";
-import { normalizeImageOwnedLazyReference, resolveImageOwnedLazyAsset } from "../../host/src/vfs/vfs-asset-group-reference";
+import { isExternalLazyReference, normalizeImageOwnedLazyReference, resolveImageOwnedLazyAsset } from "../../host/src/vfs/vfs-asset-group-reference";
 import { extractZipEntryBounded, parseZipCentralDirectory } from "../../host/src/vfs/zip";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import type { runGuestShard } from "./guest-shard";
@@ -34,7 +34,7 @@ export function loadInputs(preparedPath: string, lazyAssetDirectory: string) {
   fs.loadImage(image);
   const lazy = fs.lazyEntries();
   const addresses = new Set([
-    ...lazy.files.filter(file => file.archiveId === 0).map(file => file.uri),
+    ...lazy.files.filter(file => file.archiveId === 0 && !isExternalLazyReference(file.uri)).map(file => file.uri),
     ...lazy.archives.map(archive => archive.uri),
   ]);
   const members = [...addresses].map(address => ({

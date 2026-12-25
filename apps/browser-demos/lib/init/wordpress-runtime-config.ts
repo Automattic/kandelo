@@ -1,11 +1,9 @@
 export type WordPressDatabaseKind = "sqlite" | "mariadb" | "selectable";
 
-export const WORDPRESS_CONFIG_INIT_SCRIPT = `# wp-config.php is rendered into the VFS by the browser host before dinit starts.
-: "\${WP_APP_PATH:=/computer}"
-: "\${WP_PROTO:=http}"
-echo "wp-config-init: APP_PATH=$WP_APP_PATH PROTO=$WP_PROTO"
-`;
-
+/**
+ * The site's address comes from each request (see `wordpressConfig`), so the
+ * `home` and `siteurl` options the build's installer stored must not win.
+ */
 export const WORDPRESS_URL_MU_PLUGIN = `<?php
 if ( defined( 'WP_HOME' ) ) {
     add_filter( 'pre_option_home', static function () { return WP_HOME; } );
@@ -101,7 +99,15 @@ export const WORDPRESS_DEMO_ADMIN_EMAIL_MU_PLUGIN = `<?php
 add_filter( 'admin_email_check_interval', '__return_zero' );
 `;
 
-export function wordpressConfigTemplate(kind: WordPressDatabaseKind): string {
+/**
+ * `wp-config.php`, the same on every machine. An image cannot know the
+ * address its site will be reached at, so the file reads it from the request:
+ * the browser host's service worker sends X-Forwarded-Host, -Prefix and
+ * -Proto on every request it bridges (`public/service-worker.js`). A direct
+ * client, on a Node host or inside the machine, sends none of them and gets
+ * the server root under its own scheme.
+ */
+export function wordpressConfig(kind: WordPressDatabaseKind): string {
   return `<?php
 ${dbConfig(kind)}
 define('DB_CHARSET', 'utf8');
@@ -123,22 +129,14 @@ define('WP_DEBUG_DISPLAY', false);
 
 $kandelo_is_forwarded = isset($_SERVER['HTTP_X_FORWARDED_HOST'])
     || isset($_SERVER['HTTP_X_FORWARDED_PREFIX']);
-$kandelo_proto = $kandelo_is_forwarded ? '@@PROTO@@'
-    : ((!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http');
-// The service worker forwards this machine's public prefix
-// (e.g. /computer/humble-chestnut-cove) on every bridged request via
-// X-Forwarded-Prefix. Build WP_HOME/WP_SITEURL from it so WordPress emits links
-// under the machine’s own prefix. Configured path/protocol fallbacks apply
-// to forwarded requests. A direct client uses the server root and its actual
-// request scheme, independently of the browser preview’s HTTPS origin.
-$kandelo_forwarded_prefix = isset($_SERVER['HTTP_X_FORWARDED_PREFIX'])
-    ? $_SERVER['HTTP_X_FORWARDED_PREFIX']
-    : '';
-$kandelo_app_path = rtrim(
-    $kandelo_forwarded_prefix !== '' ? $kandelo_forwarded_prefix
-        : (isset($_SERVER['HTTP_X_FORWARDED_HOST']) ? '@@APP_PATH@@' : '/'),
-    '/'
-);
+$kandelo_proto = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
+if ($kandelo_is_forwarded && isset($_SERVER['HTTP_X_FORWARDED_PROTO'])) {
+    $kandelo_proto = $_SERVER['HTTP_X_FORWARDED_PROTO'] === 'https' ? 'https' : 'http';
+}
+// The forwarded prefix is this machine's public path (e.g.
+// /computer/humble-chestnut-cove). Build WP_HOME/WP_SITEURL from it so
+// WordPress emits links under the machine's own prefix.
+$kandelo_app_path = rtrim($_SERVER['HTTP_X_FORWARDED_PREFIX'] ?? '/', '/');
 $kandelo_host = $_SERVER['HTTP_X_FORWARDED_HOST'] ?? $_SERVER['HTTP_HOST'] ?? 'localhost';
 $_SERVER['HTTP_HOST'] = $kandelo_host;
 
@@ -171,20 +169,6 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 require_once ABSPATH . 'wp-settings.php';
 `;
-}
-
-export function renderWordPressConfig(
-  kind: WordPressDatabaseKind,
-  appPath: string,
-  proto: string,
-): string {
-  return wordpressConfigTemplate(kind)
-    .replaceAll("@@APP_PATH@@", phpSingleQuotedContent(appPath))
-    .replaceAll("@@PROTO@@", phpSingleQuotedContent(proto));
-}
-
-function phpSingleQuotedContent(value: string): string {
-  return value.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
 }
 
 const MYSQLI_REAL_CONNECT_HOST_ARG = "mysqli_real_connect( $this->dbh, $host, $this->dbuser";

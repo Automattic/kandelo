@@ -7,14 +7,11 @@ import type { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { createShellDerivedImageFilesystem } from "../../images/vfs/scripts/package-shell-vfs-build";
 import { writeVfsFile } from "../../images/vfs/scripts/vfs-image-helpers";
 
-const environment = ["HOME=/root", "USER=root", "LOGNAME=root", "PATH=/usr/local/bin:/usr/bin:/bin:/sbin:/usr/sbin", "TMPDIR=/tmp"];
+const environment = ["HOME=/root", "USER=root", "LOGNAME=root", "PATH=/usr/local/bin:/usr/bin:/bin:/sbin:/usr/sbin", "TMPDIR=/tmp", "KANDELO_PREFORK_WORKERS=1"];
 
 async function computer(image: string, initial: string, prepare?: (fs: KandeloImageFs) => void) {
   const fs = createShellDerivedImageFilesystem();
   fs.loadImage(new Uint8Array(readFileSync(resolveBinary(`programs/${image}-vfs.kandelo-disk`))));
-  let pool = new TextDecoder().decode(fs.readFile("/etc/php-fpm.conf"));
-  pool = pool.replace(/pm\.max_children\s*=\s*\d+/, "pm.max_children = 1");
-  writeVfsFile(fs, "/etc/php-fpm.conf", pool);
   prepare?.(fs);
   const imageBytes = await fs.saveImage();
   let logs = "";

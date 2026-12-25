@@ -39,6 +39,23 @@ export function isNoValidOverlayGenerationError(error: unknown): error is NoVali
     "recovery" in error && error.recovery === "no-valid-overlay-generation";
 }
 
+/**
+ * A disk that no install ever finished. Its own files say so, and nobody's
+ * work can be on it, so the caller may remove it and install again.
+ */
+export class UnfinishedDiskError extends Error {
+  readonly recovery = "unfinished-disk" as const;
+
+  constructor() {
+    super("This computer's disk was never finished");
+    this.name = "UnfinishedDiskError";
+  }
+}
+
+export function isUnfinishedDiskError(error: unknown): error is UnfinishedDiskError {
+  return error instanceof Error && "recovery" in error && error.recovery === "unfinished-disk";
+}
+
 const COMPACTION_SLOTS = ["g0", "g1", "g2"] as const;
 const INITIAL_GENERATION_SLOTS = [...COMPACTION_SLOTS, "g3"] as const;
 
@@ -1092,10 +1109,11 @@ export type PersistenceBootReport = (message: string, source?: "Filesystem upgra
 
 /** A computer whose disk needs no image file beside it. */
 export interface SavedDiskSource {
-  /** The SHA-256 of the image that the disk is made from. */
-  imageSha256: string;
-  /** The first volume file holds that image's bytes. Make the disk of them. */
-  install: boolean;
+  /**
+   * Make the disk: its first volume file holds the bytes of the image with
+   * this SHA-256. Without it, the disk is there and is opened.
+   */
+  installImageSha256?: string;
 }
 
 export function validateSavedKifsProfile(profile: unknown, resizable: boolean): void {
@@ -1182,11 +1200,20 @@ export async function bootResizableComputer(
   profile: SavedKifsProfile | undefined, expectedBase: string | undefined, report: PersistenceBootReport,
   afterLegacyMount: () => void, journalEnabled = false, disk?: SavedDiskSource,
 ) {
-  const controls = await openActivationControls(files);
+  const installing = disk?.installImageSha256 !== undefined;
+  const opening = disk !== undefined && !installing;
+  let controls: OverlayActivationControlPair;
+  try { controls = await openActivationControls(files); }
+  catch (error) {
+    // The first record can be torn.
+    if (opening && isNoValidOverlayGenerationError(error) && await installUnfinished(files, null)) throw new UnfinishedDiskError();
+    throw error;
+  }
   try {
     const current = controls.current;
+    if (opening && await installUnfinished(files, current)) throw new UnfinishedDiskError();
     // A disk that is to be made has nothing but the image in its first volume.
-    if (disk?.install && (current !== null || requireExisting === true)) throw new NoValidOverlayGenerationError();
+    if (installing && (current !== null || requireExisting === true)) throw new NoValidOverlayGenerationError();
     if (current !== null) {
       const active = await mountSavedGeneration(kernel, files, current, expectedBase, controls, report);
       if (active !== null) return active;
@@ -1195,7 +1222,7 @@ export async function bootResizableComputer(
       // Even a lone staging file without either control is ambiguous.
       for (const slot of ["g0", "g1"] as const) {
         for (const kind of ["volume-seal", "volume", "volume-redo", "retirement"] as const) {
-          if (disk?.install && slot === "g0" && kind === "volume") continue;
+          if (installing && slot === "g0" && kind === "volume") continue;
           const orphan = await files.open(slot, kind, false);
           if (orphan !== null) { orphan.close(); throw new NoValidOverlayGenerationError(); }
         }
@@ -1203,7 +1230,7 @@ export async function bootResizableComputer(
     }
   } finally { controls.close(); }
 
-  if (disk?.install === false) throw new NoValidOverlayGenerationError();
+  if (opening) throw new NoValidOverlayGenerationError();
   kernel.loadConfiguredRootfs();
   // The kernel makes a new computer's disk of an image in either format. A
   // computer that already keeps its changes in an older journal is upgraded
@@ -1234,6 +1261,25 @@ export async function bootResizableComputer(
   return next;
 }
 
+/** Whether no install of this disk ever finished. The kernel decides from what the storage has. */
+async function installUnfinished(
+  files: OverlayGenerationFiles, current: OverlayActivationRecord | null,
+): Promise<boolean> {
+  // The disk names its generation, which needs no look at the other files.
+  if (current !== null && current.slot !== "legacy") return false;
+  let installed = false;
+  for (const slot of COMPACTION_SLOTS) {
+    for (const kind of ["volume", "volume-seal", "volume-redo", "retirement"] as const) {
+      // An image that was moved in, which any install begins with.
+      if (slot === "g0" && kind === "volume") continue;
+      const file = await files.open(slot, kind, false);
+      file?.close();
+      installed ||= file !== null;
+    }
+  }
+  return files.activationCodec.installUnfinished(current, { installed, earlierJournal: await hasEarlierJournal(files) });
+}
+
 /** The older journals describe changes to an image in the older format. */
 async function hasEarlierJournal(files: OverlayGenerationFiles): Promise<boolean> {
   const journal = await files.open("legacy", "journal", false);
@@ -1262,12 +1308,12 @@ async function installSavedGeneration(
   try {
     const source = nativeGenerationPolicy(() => controls.next({
       slot: "legacy", generation: 0, sealDigest: new Uint8Array(32),
-      baseDigest: disk === undefined ? kernel.rootfsImageDigest() : hexToBytes(disk.imageSha256),
+      baseDigest: disk?.installImageSha256 === undefined ? kernel.rootfsImageDigest() : hexToBytes(disk.installImageSha256),
     }));
     await controls.prepare();
     controls.publish(source);
     return await publishKifsGeneration(files, controls, source, {
-      volumeHoldsImage: disk?.install,
+      volumeHoldsImage: disk?.installImageSha256 !== undefined,
       stage: (target, identity) => {
         try { kernel.installRootfsImage(target.volume, target.redo!, identity); }
         catch (error) {

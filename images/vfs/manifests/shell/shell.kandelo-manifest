@@ -532,9 +532,15 @@ lazy-archive url=kandelo-lazy:programs/desktop-data/xkeyboard-config.zip base=/u
 # The compositor reads libinput's small device-quirk database at startup.
 archive url=programs/desktop-data/libinput-quirks.zip base=/usr/share/libinput fmode=0644 package=desktop-data id=libinput-quirks
 
-# @section game-data
+# @section demo-data
 /usr/share/quake d 0755 package=tyrquake id=quake
 /usr/share/doom d 0755 package=fbdoom id=doom
+# The Doom, Quake and FFmpeg demos' data is somebody else's: each file stays at
+# its publisher's address and loads when a program opens it. The kernel accepts
+# only bytes with this size and digest.
+/usr/share/doom/doom1.wad f 0644 lazy_url=https://cdn.jsdelivr.net/gh/gaborbata/vanilla-mocha-doom@15825a07a48806bcfb242a42afd5ee7cb3c9a3a4/wads/doom1.wad lazy_size=4196020 lazy_sha256=1d7d43be501e67d927e415e0b8f3e29c3bf33075e859721816f652a526cac771 package=fbdoom
+/usr/share/quake/quake106.zip f 0644 lazy_url=https://cdn.jsdelivr.net/gh/Jason2Brownlee/QuakeOfficialArchive@30c29bd5907fd999b0bb8e52c941ef770b4d3ba8/bin/quake106.zip lazy_size=9094045 lazy_sha256=ec6c9d34b1ae0252ac0066045b6611a7919c2a0d78a3a66d9387a8f597553239 package=tyrquake
+/usr/share/big-buck-bunny.mp4 f 0644 lazy_url=https://raw.githubusercontent.com/mediaelement/mediaelement-files/4d21a042353022326071acb0251ab75cd6bae114/big_buck_bunny.mp4 lazy_size=5510872 lazy_sha256=543a4ad9fef4c9e0004ec9482cb7225c2574b0f889291e8270b1c4d61dbc1ab8 package=ffmpeg-browser-bundle
 
 # @section scummvm-launchers
 # Run the deferred engine under a supervisor and provide the freeware launcher.

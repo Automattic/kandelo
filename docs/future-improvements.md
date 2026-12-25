@@ -1472,8 +1472,7 @@ read and used. (The kernel enforces the parent-directory permission check
 on its own filesystems, so the store fails at `mkdir` rather than at the
 file.) The same applies to
 the WordPress and LAMP images, whose build deliberately does not prewarm
-`wp-config.php` (the host rewrites it at boot); PHP recompiles it on every
-request. The fix belongs in the image builders: give the cache tree
+`wp-config.php`; PHP recompiles it on every request. The fix belongs in the image builders: give the cache tree
 the ownership and mode the runtime writer needs, as the WordPress builder
 already does for its database directory.
 

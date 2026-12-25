@@ -114,7 +114,7 @@ describe("detectRuntimeMemoryProfile", () => {
     expect(DESKTOP_MEMORY_PROFILE.kernelMaxPages).toBe(
       DEFAULT_KERNEL_MAX_PAGES,
     );
-    // The value php-fpm.conf carried before it was budgeted per host.
+    // The same as the default in the images' php-fpm.conf.
     expect(DESKTOP_MEMORY_PROFILE.preforkServiceProcesses).toBe(6);
   });
 
