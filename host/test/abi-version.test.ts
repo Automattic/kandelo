@@ -2,6 +2,8 @@ import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolveBinary } from "../src/binary-resolver";
 import { detectPtrWidth, readImportedMemoryLimits } from "../src/constants";
+import { CentralizedKernelWorker } from "../src/kernel-worker";
+import { NodePlatformIO } from "../src/platform/node";
 import {
   FORK_ANYREF_TRANSIT_IMPORT,
   ForkAnyrefTransitTable,
@@ -81,6 +83,16 @@ describe("ABI version marker", () => {
     }
     return await WebAssembly.instantiate(module, importObject);
   }
+
+  it("gives launches a contract digest without the kernel's file behind it", async () => {
+    const kernel = new CentralizedKernelWorker(
+      { maxWorkers: 1, dataBufferSize: 65536, useSharedMemory: true }, new NodePlatformIO());
+    await kernel.init(toArrayBuffer(kernelWasm));
+    const digest = kernel.getKernelAbiContractDigest();
+    expect(digest).not.toBeNull();
+    // Every launch posts it, and a posted view takes its whole buffer along.
+    expect(digest!.buffer.byteLength).toBe(digest!.byteLength);
+  });
 
   it("kernel exports __abi_version as a function returning u32", async () => {
     const instance = await instantiateKernelOnly(kernelWasm);

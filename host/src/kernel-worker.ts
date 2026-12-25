@@ -7419,10 +7419,12 @@ export class CentralizedKernelWorker {
           kernelWasmBytes.byteOffset + kernelWasmBytes.byteLength,
         )
       : kernelWasmBytes.slice(0);
+    // WHY a copy: every launch posts the digest to its Worker, and posting a
+    // view copies the whole buffer behind it, here the kernel's file.
     this.kernelAbiContractDigest = readWasmCustomSectionPayload(
       kernelWasmBuffer,
       ABI_CONTRACT_SECTION,
-    );
+    )?.slice() ?? null;
     await this.#kernel.init(kernelWasmBytes);
     // WHY: these capabilities belong only to the worker that owns the gate.
     // Public kernel accessors expose neither mutable Memory nor raw callables.

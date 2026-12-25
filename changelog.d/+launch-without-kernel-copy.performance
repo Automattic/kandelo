@@ -1,0 +1,1 @@
+**Programs start with less work and memory.** Each new program used to receive a copy of the whole 5.8 MB kernel file that nothing used. It no longer does, on Node and in browsers.
