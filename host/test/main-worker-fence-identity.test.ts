@@ -1,45 +1,16 @@
-import { readFileSync } from "node:fs";
-import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 import { MockWorkerHandle } from "../src/worker-adapter";
 import { createWorkerQuiescence } from "../src/worker-quiescence";
-import {
-  classifiedFailureCauseOrFallback,
-  classifiedTrapExitStatus,
-  hostProcessFailureExitStatus,
-  observeWasmIndirectCallTrap,
-  signalExitStatus,
-} from "../src/trap-signals";
-import { signalFromExitStatus } from "../src/process-lifecycle";
 import { ProcessGenerationObservations } from "../src/process-generation-observation";
+import { programWorkerEvents } from "../src/program-worker-events";
 
 const PID = 41, OTHER = 73, THREAD = 101;
-type Host = "node" | "browser";
 
-/** Execute the actual complete listener body. These are source controls for
- * message authority, not a normal guest launch or an actual browser realm. */
-function listenerControl(host: Host, ptrWidth: 4 | 8) {
-  const url = new URL(`../src/${host}-kernel-worker-entry.ts`, import.meta.url);
-  const source = ts.createSourceFile(url.pathname, readFileSync(url, "utf8"), ts.ScriptTarget.Latest, true);
-  const names = host === "node" ? ["installProcessWorkerListeners", "installCrashSafetyNet",
-    "finalizeProcessWorker", "processWorkerErrorDisposition", "unexpectedWorkerCrashDisposition",
-    "finalizeProcessWorkerError", "finalizeUnexpectedWorkerError"] : ["installProcessWorkerListeners"];
-  const declarations = names.map(name => {
-    const node = source.statements.find((node): node is ts.FunctionDeclaration =>
-      ts.isFunctionDeclaration(node) && node.name?.text === name);
-    if (!node) throw Error(`missing actual ${host} ${name}`);return node.getText(source);
-  });
-  const lifecycleUrl = new URL("../src/process-lifecycle.ts", import.meta.url);
-  const lifecycle = ts.createSourceFile(lifecycleUrl.pathname, readFileSync(lifecycleUrl, "utf8"), ts.ScriptTarget.Latest, true);
-  const timers: ts.FunctionDeclaration[] = [];
-  const visit = (node: ts.Node) => {if (ts.isFunctionDeclaration(node) && node.name?.text === "handleVmInterruptTimer") timers.push(node);ts.forEachChild(node, visit);};
-  visit(lifecycle);if(timers.length!==1)throw Error("ambiguous actual shared timer handler");
-  const code = ts.transpileModule(declarations.join("\n"), {
-    compilerOptions: { target: ts.ScriptTarget.ES2022 },
-  }).outputText;
-  const timerCode = ts.transpileModule(timers[0].getText(lifecycle), {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+/** The real listeners of both hosts, with two running images. */
+function listenerControl(ptrWidth: 4 | 8) {
   const makeGeneration = () => ({ worker: new MockWorkerHandle(), ptrWidth,
-    memory: new WebAssembly.Memory({ initial: 1, maximum: 1 }),
+    memory: new WebAssembly.Memory({ initial: 1, maximum: 1 }), memoryLease: {} as never,
+    programModule: new WebAssembly.Module(Uint8Array.of(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0)),
     workerQuiescence: createWorkerQuiescence(), execRetirement: createWorkerQuiescence() });
   const original = makeGeneration(), other = makeGeneration();
   const processes = new Map([[PID, original], [OTHER, other]]);
@@ -47,26 +18,28 @@ function listenerControl(host: Host, ptrWidth: 4 | 8) {
   observations.admit(PID, original, 1); observations.admit(OTHER, other, 2);
   const mainQuiescent = vi.spyOn(observations, "mainQuiescent");
   const unexpected = () => { throw Error("unexpected non-fence listener path"); };
-  const finalizations = vi.fn(), diagnostics = vi.fn(), scheduledTimers = vi.fn();
-  const actualTimer = new Function("host",timerCode+"\nreturn handleVmInterruptTimer;")({vmInterruptTimers:{handleRequest:scheduledTimers}}) as (...args: unknown[]) => void;
-  const timerDispatches = vi.fn(actualTimer), intentionallyTerminated = new WeakSet<object>();
-  const dependencies = { processes, generationObservations: observations,
-    vforkLifetimes: { phaseForChild: () => undefined }, traceVforkMechanism: unexpected,
-    intentionallyTerminated, kernelWorker:{sharedLibraries:{listen(){}}},
-    programs:{hasEnded:()=>false,async failed(pid:number,info:{worker:MockWorkerHandle},_cause:string,status:number) {finalizations(pid,status,info.worker);}},
-    classifiedFailureCauseOrFallback,classifiedTrapExitStatus,hostProcessFailureExitStatus,observeWasmIndirectCallTrap,signalExitStatus,signalFromExitStatus,
-    reportHostDiagnostic:diagnostics,formatProcessFailureContext:()=>"source control context",
-    handleVmInterruptTimer:timerDispatches, dispatchForkHostImport:unexpected };
-  const install = new Function(...Object.keys(dependencies), code + "\nreturn installProcessWorkerListeners;")(
-    ...Object.values(dependencies)) as (worker: MockWorkerHandle, pid: number) => void;
-  install(original.worker, PID); install(other.worker, OTHER);
-  return { original, other, mainQuiescent, finalizations,diagnostics,scheduledTimers,timerDispatches,intentionallyTerminated,
-    replace() { const next = makeGeneration(); processes.set(PID, next); observations.admit(PID, next, 3); install(next.worker, PID); return next; },
+  const finalizations = vi.fn(), diagnostics = vi.fn(), timerDispatches = vi.fn();
+  const intentionallyTerminated = new WeakSet<object>(), ended = new WeakSet<object>();
+  const events = programWorkerEvents<ReturnType<typeof makeGeneration>>({
+    kernel: () => ({ sharedLibraries: { listen() {} }, connectForkResume: unexpected, rememberForkResumeModule: unexpected }) as never,
+    current: pid => processes.get(pid),
+    intentionallyTerminated,
+    programs: {
+      hasEnded: image => ended.has(image),
+      async failed(pid, image, _cause, status) { finalizations(pid, status, image.worker); },
+    },
+    observations, vforkPhase: () => undefined, traceVfork: unexpected,
+    handleVmInterruptTimer: (message, pid, image) => timerDispatches(pid, image, message),
+    dispatchForkHostImport: unexpected, reportDiagnostic: diagnostics,
+  });
+  events.listen(original.worker, PID); events.listen(other.worker, OTHER);
+  return { original, other, mainQuiescent, finalizations, diagnostics, timerDispatches, intentionallyTerminated, ended, events,
+    replace() { const next = makeGeneration(); processes.set(PID, next); observations.admit(PID, next, 3); events.listen(next.worker, PID); return next; },
   };
 }
 
-for (const host of ["node", "browser"] as const) for (const width of [4, 8] as const) {
-  describe(`${host} actual main-fence identity (${width})`, () => {
+for (const width of [4, 8] as const) {
+  describe(`main-fence identity (${width})`, () => {
     for (const type of ["memory_quiescent", "exec_retired"] as const) {
       const invalid = [
         ["foreign live process PID", { pid: OTHER }],
@@ -79,7 +52,7 @@ for (const host of ["node", "browser"] as const) for (const width of [4, 8] as c
         ["main PID with null tid", { pid: PID, tid: null }],
       ] as const;
       for (const [label, identity] of invalid) it(`${type} rejects ${label}`, () => {
-        const r = listenerControl(host, width);
+        const r = listenerControl(width);
         r.original.worker.simulateMessage({ type, ...identity });
         expect(r.original.workerQuiescence.settled).toBe(false);
         expect(r.original.execRetirement.settled).toBe(false);
@@ -88,7 +61,7 @@ for (const host of ["node", "browser"] as const) for (const width of [4, 8] as c
         expect(r.mainQuiescent).not.toHaveBeenCalled();
       });
       it(`${type} accepts the genuine main identity only`, () => {
-        const r = listenerControl(host, width);
+        const r = listenerControl(width);
         r.original.worker.simulateMessage({ type, pid: PID });
         expect(r.original.workerQuiescence.settled).toBe(type === "memory_quiescent");
         expect(r.original.execRetirement.settled).toBe(type === "exec_retired");
@@ -99,7 +72,7 @@ for (const host of ["node", "browser"] as const) for (const width of [4, 8] as c
       });
     }
     it("old Worker ACK cannot settle a replacement generation", () => {
-      const r = listenerControl(host, width), next = r.replace();
+      const r = listenerControl(width), next = r.replace();
       for (const type of ["memory_quiescent", "exec_retired"] as const) r.original.worker.simulateMessage({ type, pid: PID });
       expect(r.original.workerQuiescence.settled).toBe(false); expect(r.original.execRetirement.settled).toBe(false);
       expect(next.workerQuiescence.settled).toBe(false); expect(next.execRetirement.settled).toBe(false);
@@ -119,53 +92,61 @@ for (const host of ["node", "browser"] as const) for (const width of [4, 8] as c
   });
 }
 
-for (const host of ["node", "browser"] as const) for (const width of [4, 8] as const) {
-  describe(`${host} actual main lifecycle payload identity (${width})`, () => {
+for (const width of [4, 8] as const) {
+  describe(`main lifecycle payload identity (${width})`, () => {
     for (const type of ["error","exit","vm_interrupt_timer"] as const) {
       const body={type,message:"control init failure",status:23,seconds:1,timedOutPtr:32,vmInterruptPtr:64};
       for (const [label,identity] of [["foreign PID",{pid:OTHER}],["missing PID",{}],["string PID",{pid:String(PID)}],["thread PID",{pid:THREAD}]] as const) {
         it(`${type} rejects ${label} before lifecycle dispatch`,()=>{
-          const r=listenerControl(host,width);r.original.worker.simulateMessage({...body,...identity});
-          // The shared timer body's own PID check must also protect the actual
-          // scheduling boundary; dispatch parity is a separate entry invariant.
-          expect(r.scheduledTimers).not.toHaveBeenCalled();
+          const r=listenerControl(width);r.original.worker.simulateMessage({...body,...identity});
           expect(r.finalizations).not.toHaveBeenCalled();expect(r.diagnostics).not.toHaveBeenCalled();
           expect(r.timerDispatches).not.toHaveBeenCalled();
           expect(r.original.workerQuiescence.settled).toBe(false);expect(r.other.workerQuiescence.settled).toBe(false);
           r.original.worker.simulateMessage({...body,pid:PID});
-          if(type==="vm_interrupt_timer")expect(r.scheduledTimers).toHaveBeenCalledExactlyOnceWith(PID,r.original,{...body,pid:PID});
+          if(type==="vm_interrupt_timer")expect(r.timerDispatches).toHaveBeenCalledExactlyOnceWith(PID,r.original,{...body,pid:PID});
           else expect(r.finalizations).toHaveBeenCalledExactlyOnceWith(PID,type==="exit"?23:-1,r.original.worker);
         });
       }
       it(`${type} authentic current realm payload remains accepted`,()=>{
-        const r=listenerControl(host,width);r.original.worker.simulateMessage({...body,pid:PID});
-        if(type==="vm_interrupt_timer")expect(r.scheduledTimers).toHaveBeenCalledExactlyOnceWith(PID,r.original,{...body,pid:PID});
+        const r=listenerControl(width);r.original.worker.simulateMessage({...body,pid:PID});
+        if(type==="vm_interrupt_timer")expect(r.timerDispatches).toHaveBeenCalledExactlyOnceWith(PID,r.original,{...body,pid:PID});
         else expect(r.finalizations).toHaveBeenCalledExactlyOnceWith(PID,type==="exit"?23:-1,r.original.worker);
       });
       it(`${type} old Worker cannot act on the same-PID replacement`,()=>{
-        const r=listenerControl(host,width),next=r.replace();r.original.worker.simulateMessage({...body,pid:PID});
-        expect(r.finalizations).not.toHaveBeenCalled();expect(r.scheduledTimers).not.toHaveBeenCalled();expect(r.diagnostics).not.toHaveBeenCalled();
+        const r=listenerControl(width),next=r.replace();r.original.worker.simulateMessage({...body,pid:PID});
+        expect(r.finalizations).not.toHaveBeenCalled();expect(r.timerDispatches).not.toHaveBeenCalled();expect(r.diagnostics).not.toHaveBeenCalled();
         next.worker.simulateMessage({...body,pid:PID});
-        if(type==="vm_interrupt_timer")expect(r.scheduledTimers).toHaveBeenCalledExactlyOnceWith(PID,next,{...body,pid:PID});
+        if(type==="vm_interrupt_timer")expect(r.timerDispatches).toHaveBeenCalledExactlyOnceWith(PID,next,{...body,pid:PID});
         else expect(r.finalizations).toHaveBeenCalledExactlyOnceWith(PID,type==="exit"?23:-1,next.worker);
       });
     }
     for (const kind of ["error","exit"] as const) {
       const emit=(worker:MockWorkerHandle)=>kind==="error"?worker.simulateError(new Error("native Worker event")):worker.simulateExit(7);
       it(`authentic Worker ${kind} EVENT requires no message PID`,()=>{
-        const r=listenerControl(host,width);emit(r.original.worker);
+        const r=listenerControl(width);emit(r.original.worker);
         expect(r.finalizations).toHaveBeenCalledExactlyOnceWith(PID,139,r.original.worker);
         expect(r.diagnostics).toHaveBeenCalledOnce();expect(r.mainQuiescent).not.toHaveBeenCalled();
       });
       it(`stale Worker ${kind} EVENT cannot affect replacement`,()=>{
-        const r=listenerControl(host,width),next=r.replace();emit(r.original.worker);
+        const r=listenerControl(width),next=r.replace();emit(r.original.worker);
         expect(r.finalizations).not.toHaveBeenCalled();expect(r.diagnostics).not.toHaveBeenCalled();
         emit(next.worker);expect(r.finalizations).toHaveBeenCalledExactlyOnceWith(PID,139,next.worker);
       });
+      it(`a program that is ending needs no second reason from a Worker ${kind} EVENT`,()=>{
+        const r=listenerControl(width);r.ended.add(r.original);emit(r.original.worker);
+        expect(r.finalizations).not.toHaveBeenCalled();expect(r.diagnostics).not.toHaveBeenCalled();
+      });
       it(`intentional termination suppresses Worker ${kind} EVENT`,()=>{
-        const r=listenerControl(host,width);r.intentionallyTerminated.add(r.original.worker);emit(r.original.worker);
+        const r=listenerControl(width);r.intentionallyTerminated.add(r.original.worker);emit(r.original.worker);
         expect(r.finalizations).not.toHaveBeenCalled();expect(r.diagnostics).not.toHaveBeenCalled();
       });
     }
   });
 }
+
+it("ends a process whose Worker could not start, even if nobody can be told", () => {
+  const r = listenerControl(4);
+  r.diagnostics.mockImplementation(() => { throw Error("closed port"); });
+  expect(r.events.failStart(PID, r.original.worker, "launch", new Error("out of memory"))).toBe(true);
+  expect(r.finalizations).toHaveBeenCalledExactlyOnceWith(PID, 137, r.original.worker);
+});

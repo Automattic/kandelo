@@ -18,6 +18,7 @@ import {
 import { formatHostErrorDiagnostic } from "../src/host-diagnostic";
 import { VforkLifetimeCoordinator, VforkAddressSpaceBusyError } from "../src/vfork-lifetime";
 import { ProgramDriver } from "../src/program-driver";
+import { programWorkerEvents } from "../src/program-worker-events";
 import { hostProcessFailureExitStatus, signalExitStatus } from "../src/trap-signals";
 import { ABI_VERSION } from "../src/generated/abi";
 import type { CentralizedKernelWorker } from "../src/kernel-worker";
@@ -37,7 +38,7 @@ async function actualMainLaunchControl(host: Host, ptrWidth: 4 | 8, vfork: boole
   factory?: () => WorkerHandle) {
   const url = new URL(`../src/${host}-kernel-worker-entry.ts`, import.meta.url);
   const source = ts.createSourceFile(url.pathname, readFileSync(url, "utf8"), ts.ScriptTarget.Latest, true);
-  const names = ["handleOrdinaryFork", "handleVfork", "installProcessWorkerListeners", "terminateTrackedWorker", "registerObservedProcess"];
+  const names = ["handleOrdinaryFork", "handleVfork", "terminateTrackedWorker", "registerObservedProcess"];
   const functions = names.map(name => {
     const found = source.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name);
     if (!found) throw Error(`missing actual ${host} ${name}`);
@@ -144,6 +145,7 @@ async function actualMainLaunchControl(host: Host, ptrWidth: 4 | 8, vfork: boole
     "reserveHostRegionAt" | "processSecureExec" | "getKernelAbiVersion" | "getKernelAbiContractDigest" | "syscallSubmitModules" | "forkResumeStatus" | "forkResumeModules" | "retirementChecksModule" |
     "getWorkerRealtimeClock" | "finalizePendingChildTermination" | "deactivateProcess" | "startProcessWorkerWhenRunnable"
   >);
+  const intentionallyTerminated = new WeakSet<object>();
   const deps = {
     processes, processMemoryAllocator: allocator, sampleProcessMemoryStats: () => undefined, vforkMechanismTraceEnabled: false,
     programs, prepareProcessWorkerAbsence, sealProcessWorkerAbsence,
@@ -159,10 +161,14 @@ async function actualMainLaunchControl(host: Host, ptrWidth: 4 | 8, vfork: boole
     forkHostImportOwnerRuntime: {createWorker: () => ({init: {}, close() {}})}, bindForkHostImports() {},
     workerAdapter: {createWorker}, allocateProcessGeneration: () => 2, threadAllocatorForLayout: () => parent.threadAllocator,
     observeProcessGenerations: true,
-    vforkLifetimes: lifetime, generationObservations: observations, intentionallyTerminated: new WeakSet(), directThreadWorkers: new WeakMap(), forkHostImportsByWorker: new WeakMap(),
+    vforkLifetimes: lifetime, generationObservations: observations, intentionallyTerminated, directThreadWorkers: new WeakMap(), forkHostImportsByWorker: new WeakMap(),
     workerTeardowns: new Set(),
     vmInterruptTimers: {clear() {}}, threadedProcessPids: new Set(), post() {}, reportHostDiagnostic: vi.fn(),
-    installCrashSafetyNet() {}, finalizeUnexpectedWorkerError() {throw Error("unexpected Worker error");},
+    listenToProgramWorker: programWorkerEvents<any>({
+      kernel: () => kernelWorker as never, current: pid => processes.get(pid), intentionallyTerminated, programs, observations,
+      vforkPhase: info => lifetime.phaseForChild(info), traceVfork() {}, handleVmInterruptTimer() {}, dispatchForkHostImport() {},
+      reportDiagnostic({message}) {throw Error(message);},
+    }).listen,
     finishVforkDisposition: async (_disposition: unknown, info: any) => [info.channelOffset],
     signalExitStatus,
   };

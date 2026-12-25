@@ -6,6 +6,7 @@ import { MEMORY_GROUP_PLATFORM_PROVISION_AT_CONSTRUCTION } from './generated/abi
 import { GroupedSessionRuntime } from './grouped-session-runtime';
 import { ProcessGenerationObservations } from "./process-generation-observation";
 import { ProgramDriver } from "./program-driver";
+import { programWorkerEvents } from "./program-worker-events";
 import { BrowserPcmMirror } from "./audio/browser-pcm-mirror";
 import { BrowserFramebufferMirrors } from "./framebuffer/browser-mirror";
 import { AudioActivityLatch } from "./audio/audio-activity-latch";
@@ -102,10 +103,7 @@ import {
 } from "./constants";
 import { ThreadExitCoordinator } from "./thread-exit-coordinator";
 import {
-  classifiedFailureCauseOrFallback,
-  classifiedTrapExitStatus,
   hostProcessFailureExitStatus,
-  type HostProcessFailureCause,
   observeWasmIndirectCallTrap,
   signalExitStatus,
   type WasmIndirectCallTrap,
@@ -180,7 +178,6 @@ import {
 } from "./process-memory-creator-gate";
 import { sampleProcessMemoryStats } from "./fork-mechanism-trace";
 import type {
-  HostDiagnostic,
   MainToKernelMessage,
   KernelToMainMessage,
   ProcessLimits,
@@ -198,7 +195,6 @@ import {
   readRootfsFileWithRetry,
   readNamespaceFileWithRetry,
   readNamespaceFileRangeWithRetry,
-  signalFromExitStatus,
   prepareProcessPty,
   type ProcessGenerationOwnership,
   type VforkWorkspaceOwnership,
@@ -554,6 +550,21 @@ const programs = new ProgramDriver<ProcessInfo>({
   }),
   observations: generationObservations,
   reportDiagnostic: (diagnostic) => reportHostDiagnostic(diagnostic),
+});
+
+/** Listens to the programs' main Workers; see program-worker-events.ts. */
+const { listen: listenToProgramWorker, failStart: failProcessWorkerStart } = programWorkerEvents<ProcessInfo>({
+  kernel: () => kernelWorker,
+  current: (pid) => processes.get(pid),
+  intentionallyTerminated,
+  programs,
+  observations: generationObservations,
+  vforkPhase: (info) => vforkLifetimes.phaseForChild(info),
+  traceVfork: traceVforkMechanism,
+  handleVmInterruptTimer,
+  dispatchForkHostImport,
+  reportDiagnostic: reportHostDiagnostic,
+  failureContext: formatProcessFailureContext,
 });
 
 // HTTP bridge port (transferred from main thread → service worker comms)
@@ -1697,7 +1708,7 @@ async function handleSpawn(msg: Extract<MainToKernelMessage, { type: "spawn" }>)
       };
       registerObservedProcess(pid, createdGeneration);
 
-      installProcessWorkerListeners(worker, pid);
+      listenToProgramWorker(worker, pid);
       createdMemoryLease = undefined;
       createdPid = undefined;
       createdExternrefGeneration = undefined;
@@ -1742,161 +1753,6 @@ async function handleSpawn(msg: Extract<MainToKernelMessage, { type: "spawn" }>)
   } finally {
     releaseMutation?.();
   }
-}
-
-/**
- * Wire the four ways a process worker can die so the kernel's view of
- * the process matches reality: worker-level uncaught error, worker-main
- * `{type:"error"}` (instantiation/init failure), worker-main
- * `{type:"exit"}` (_start returned without SYS_exit_group, or an
- * "unreachable" trap that worker-main treated as a normal exit), and
- * the synthesized "exit" event from {@link BrowserWorkerHandle} when
- * `worker.onerror` fires or `terminate()` is called externally.
- *
- * Without this, a wasm trap inside a process would post `{type:"exit"}`
- * to the main thread, but the kernel would still see the process as
- * alive — any `waitpid()` in the parent (e.g. dinit waiting on a child,
- * php-fpm master waiting on a worker) would block forever, and the
- * whole demo appears hung.
- *
- * Mirrors the wiring on the Node side (`installCrashSafetyNet` +
- * per-handler "error"/"exit" message routing in
- * `host/src/node-kernel-worker-entry.ts`, PR #410).
- */
-function installProcessWorkerListeners(
-  worker: WorkerHandle,
-  pid: number,
-): void {
-  kernelWorker.sharedLibraries.listen(worker);
-  let exited = false;
-  const finalize = (
-    status: number,
-    // A Worker that posted an exit the kernel did not record is a lost Worker.
-    cause: HostProcessFailureCause = "workerLost",
-    failure?: Pick<HostDiagnostic, "source" | "message"> & { trap?: WasmIndirectCallTrap },
-  ) => {
-    if (exited) return;
-    if (intentionallyTerminated.has(worker as object)) return;
-    if (processes.get(pid)?.worker !== worker) return; // already replaced (e.g. by exec)
-    exited = true;
-    try {
-      if (failure !== undefined) {
-        reportHostDiagnostic({
-          pid,
-          status,
-          source: failure.source,
-          message: `${failure.message}\n${formatProcessFailureContext(pid)}`,
-        });
-      }
-    } finally {
-      void programs.failed(pid, processes.get(pid)!, cause, status, failure?.trap,
-        failure === undefined ? (signalFromExitStatus(status) === null ? "exit" : "signal") : "trap");
-    }
-  };
-
-  // Status conventions match the Node host:
-  //   128+signal — classified Wasm trap, or the kernel's signal for a
-  //         lost Worker (SIGSEGV) when a worker
-  //         dies without a trap reason. Matches Linux signal-death status.
-  //   -1  — worker-main caught an unclassified instantiation/init error
-  //         and posted {type:"error"}.
-  //   m.status — worker-main posted {type:"exit"}, normal exit path.
-  worker.on("error", (err: Error) => {
-    if (intentionallyTerminated.has(worker as object)) return;
-    const active = processes.get(pid);
-    if (
-      active?.worker === worker
-      && vforkLifetimes.phaseForChild(active) !== undefined
-    ) {
-      traceVforkMechanism("worker_crashed", `child=${pid}`);
-    }
-    const cause = classifiedFailureCauseOrFallback(err);
-    const status = hostProcessFailureExitStatus(cause);
-    finalize(
-      status,
-      cause,
-      {
-        source: "worker.onerror",
-        message: `[kernel-worker] worker error pid=${pid}: ${err.message}`,
-        trap: observeWasmIndirectCallTrap(err),
-      },
-    );
-  });
-  worker.on("exit", (code: number) => {
-    // BrowserWorkerHandle synthesizes an "exit" event when the underlying
-    // Worker dies via onerror or external terminate(). worker-main itself
-    // never triggers this — it posts {type:"exit"} via postMessage instead.
-    // Skip the synthesized event when we're the ones terminating (exec,
-    // explicit exit/destroy/terminate_process); otherwise we'd tear down
-    // kernel state for a process that's still alive in a new wasm worker.
-    if (intentionallyTerminated.has(worker as object)) return;
-    // BrowserWorkerHandle synthesizes code=1 from onerror; we already
-    // finalized via the "error" handler above, so this is a no-op there.
-    // If "exit" fires without a prior "error" (worker died via some path
-    // we don't yet model), still treat it as a crash.
-    if (exited) return;
-    const status = hostProcessFailureExitStatus("workerLost");
-    finalize(
-      status,
-      "workerLost",
-      {
-        source: "worker exit event",
-        message:
-          `[process-worker] pid=${pid} crashed ` +
-          `(worker exit code=${code}, no exit message from wasm)`,
-      },
-    );
-  });
-  worker.on("message", (msg: unknown) => {
-    const process = processes.get(pid);
-    if (!process || process.worker !== worker) return;
-    const m = msg as WorkerToHostMessage;
-    // Worker equality above binds the exact realm; its PID and main-thread
-    // discriminator complete the fence proof. A foreign or malformed ACK
-    // cannot authorize retiring this image's memory or exec resources.
-    if (m.type === "memory_quiescent" && m.pid === pid && m.tid === undefined) {
-      // The browser entry emits this only after worker-main returns. Unlike
-      // Browser Worker.terminate(), this is an exact-generation ownership
-      // fence and can authorize dropping the allocator's strong reference.
-      if (vforkLifetimes.phaseForChild(process) !== undefined) {
-        traceVforkMechanism("memory_quiescent", `child=${pid}`);
-      }
-      generationObservations.mainQuiescent(process);
-      process.workerQuiescence.settle();
-    }
-    if (m.type === "exec_retired" && m.pid === pid && m.tid === undefined) {
-      process.execRetirement.settle();
-    }
-    if (intentionallyTerminated.has(worker as object)) return;
-    // Payload lifecycle events must name this process, as on Node. Worker
-    // identity alone cannot authenticate a foreign/missing payload PID.
-    // Native Worker error/exit events above have no payload PID and keep
-    // their independent exact-realm checks.
-    if (m.type === "error" && m.pid === pid) {
-      const trapReason = m.importFailureTrap ?? m.message;
-      const cause = classifiedFailureCauseOrFallback(trapReason);
-      const status = classifiedTrapExitStatus(trapReason) ?? -1;
-      finalize(
-        status,
-        cause,
-        {
-          source: "worker-main error message",
-          message: `[process-worker] ${m.message ?? "unknown error"}`,
-          trap: m.wasmIndirectCallTrap,
-        },
-      );
-    } else if (m.type === "exit" && m.pid === pid) {
-      finalize(m.status ?? 0);
-    } else if (m.type === "vm_interrupt_timer" && m.pid === pid) {
-      handleVmInterruptTimer(m, pid, process);
-    } else if (m.type === "fork_host_import") {
-      dispatchForkHostImport(worker, m);
-    } else if (m.type === "fork_resume_connect") {
-      kernelWorker.connectForkResume(m);
-    } else if (m.type === "fork_resume_module" && m.pid === pid) {
-      kernelWorker.rememberForkResumeModule(process.programModule, m);
-    }
-  });
 }
 
 // ── Process lifecycle callbacks ──
@@ -2246,7 +2102,7 @@ async function handleVfork(
       childPid,
       () => processes.get(childPid)?.worker === launchedWorker,
     );
-    installProcessWorkerListeners(childWorker, childPid);
+    listenToProgramWorker(childWorker, childPid);
     let startFailure: unknown;
     const startDisposition = await retryKernelEntryResult(() =>
       kernelWorker.startProcessWorkerWhenRunnable(
@@ -2583,7 +2439,7 @@ async function handleOrdinaryFork(
       () => processes.get(childPid)?.worker === launchedWorker,
       true,
     );
-    installProcessWorkerListeners(worker, childPid);
+    listenToProgramWorker(worker, childPid);
     const startDisposition = await retryKernelEntryResult(() =>
       kernelWorker.startProcessWorkerWhenRunnable(
         childPid,
@@ -2967,7 +2823,7 @@ async function handleExec(
       // Wire post-exec error/exit handling. The handleFork listener (on the
       // pre-exec worker) is gone with the terminated worker; without re-arming
       // here, a wasm trap in the exec'd binary leaves waitpid blocked forever.
-      installProcessWorkerListeners(replacementWorker, pid);
+      listenToProgramWorker(replacementWorker, pid);
       const startDisposition = await retryKernelEntryResult(() =>
         kernelWorker.startProcessWorkerWhenRunnable(
           pid,
@@ -3400,7 +3256,7 @@ async function handleLeaveExec(
       // grouped image can leave its group without touching it.
       await superseded.retire();
 
-      installProcessWorkerListeners(worker, pid);
+      listenToProgramWorker(worker, pid);
       const startDisposition = await retryKernelEntryResult(() =>
         kernelWorker.startProcessWorkerWhenRunnable(
           pid,
@@ -3629,7 +3485,7 @@ async function handlePosixSpawn(
     };
     registerObservedProcess(childPid, childGeneration);
 
-    installProcessWorkerListeners(worker, childPid);
+    listenToProgramWorker(worker, childPid);
     const startDisposition = await retryKernelEntryResult(() =>
       kernelWorker.startProcessWorkerWhenRunnable(
         childPid,
@@ -3989,43 +3845,6 @@ async function handleClone(
   // no timeout becomes success and no terminal fence is fabricated.
   await readiness.promise;
 
-}
-
-/**
- * End a launched process whose Worker the engine refused to construct or
- * start: the constructor threw, or the start message could not be delivered
- * (Chromium throws `DataCloneError: ... out of memory` from postMessage).
- * Only this process ends; the kernel records the refused start (SIGKILL) and
- * its parent reaps it like any process the system killed. Mirrors
- * `failProcessWorkerStart` in host/src/node-kernel-worker-entry.ts.
- *
- * WHY TypeScript: Worker construction and postMessage are engine resources
- * only the JavaScript host can reach. The host only reports what it saw;
- * Rust (`runtime_core::host_process_failure`) decides the signal.
- *
- * Returns true so the kernel's deferred start treats the failure as handled
- * rather than as a kernel fault.
- */
-function failProcessWorkerStart(
-  pid: number,
-  worker: ProcessInfo["worker"],
-  source: string,
-  error: unknown,
-): true {
-  const status = hostProcessFailureExitStatus("workerStartRefused");
-  try {
-    reportHostDiagnostic({
-      pid,
-      status,
-      source,
-      message: `[process-worker] pid=${pid}: Worker could not start: ${formatError(error)}`,
-    });
-  } catch {
-    // A closed host port must not prevent kernel-side reap.
-  }
-  const info = processes.get(pid);
-  if (info?.worker === worker) void programs.failed(pid, info, "workerStartRefused", status);
-  return true;
 }
 
 function handleExit(pid: number, exitStatus: number): void {

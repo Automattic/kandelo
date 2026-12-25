@@ -7,6 +7,7 @@ import { byteLaunchMemoryGroup, relayMemoryGroupLaunch, type MemoryGroupRootKern
 import { GroupedSessionRuntime } from './grouped-session-runtime';
 import { ProcessGenerationObservations } from "./process-generation-observation";
 import { ProgramDriver } from "./program-driver";
+import { programWorkerEvents } from "./program-worker-events";
 import { RemoteSegmentRuntime, handleRemoteNetworkMessage } from "./networking/remote-segment-runtime";
 /**
  * Node.js kernel worker entry point — general-purpose, message-based.
@@ -128,10 +129,7 @@ import {
   type ProcessForkMode,
 } from "./generated/abi";
 import {
-  classifiedFailureCauseOrFallback,
-  classifiedTrapExitStatus,
   hostProcessFailureExitStatus,
-  type HostProcessFailureCause,
   observeWasmIndirectCallTrap,
   signalExitStatus,
   type WasmIndirectCallTrap,
@@ -404,96 +402,6 @@ const {
 // this set so it doesn't fire for our own teardown calls.
 const intentionallyTerminated = new WeakSet<object>();
 
-/**
- * Install a safety-net 'exit' listener on a process worker. If the wasm
- * worker_thread exits unexpectedly (e.g. an uncaught wasm trap that
- * bypasses the SYS_exit_group path), no kernel-side exit handler runs and
- * the host's spawn promise would hang waiting for an exit notification
- * that never comes. This listener detects that case — when the worker we
- * registered here is *still* the one bound to `pid` in `processes` and we
- * didn't terminate it ourselves — and reports the lost Worker to the
- * kernel so the host learns the process is gone. There is no reliable trap
- * reason on this path, so it reports `workerLost` (SIGSEGV).
- */
-function installCrashSafetyNet(
-  worker: WorkerHandle,
-  pid: number,
-): void {
-  worker.on("exit", (code: number) => {
-    if (intentionallyTerminated.has(worker as object)) return;
-    const cur = processes.get(pid);
-    if (!cur || cur.worker !== worker) return; // already torn down or replaced
-    // WHY: a cooperative SYS_exit_group starts teardown before the Worker
-    // realm closes, but the Worker can finish naturally before our teardown
-    // calls terminate(). Remaining registered during that interval is
-    // intentional; diagnosing the normal close as a crash races the exact
-    // quiescence fence and emits a false SIGSEGV report.
-    if (programs.hasEnded(cur)) return;
-    const status = hostProcessFailureExitStatus("workerLost");
-    reportHostDiagnostic({
-      pid,
-      status,
-      source: "worker exit event",
-      message:
-        `[process-worker] pid=${pid} crashed ` +
-        `(worker exit code=${code}, no SYS_exit_group from wasm)`,
-    });
-    void finalizeProcessWorker(pid, worker, status, "workerLost");
-  });
-}
-
-function installProcessWorkerListeners(
-  worker: WorkerHandle,
-  pid: number,
-  errorLabel = "worker error",
-): void {
-  kernelWorker.sharedLibraries.listen(worker);
-  worker.on("error", (error: Error) =>
-    finalizeUnexpectedWorkerError(pid, worker, errorLabel, error));
-  worker.on("message", (raw: unknown) => {
-    const process = processes.get(pid);
-    if (!process || process.worker !== worker) return;
-    const message = raw as WorkerToHostMessage;
-    if (
-      message.type === "memory_quiescent"
-      && message.pid === pid
-      && message.tid === undefined
-    ) {
-      if (vforkLifetimes.phaseForChild(process) !== undefined) {
-        traceVforkMechanism("memory_quiescent", `child=${pid}`);
-      }
-      generationObservations.mainQuiescent(process);
-      process.workerQuiescence.settle();
-      return;
-    }
-    if (
-      message.type === "exec_retired"
-      && message.pid === pid
-      && message.tid === undefined
-    ) {
-      process.execRetirement.settle();
-      return;
-    }
-    if (message.type === "error" && message.pid === pid) {
-      finalizeProcessWorkerError(pid, worker, message);
-    } else if (message.type === "exit" && message.pid === pid) {
-      void finalizeProcessWorker(pid, worker, message.status ?? 0);
-    } else if (
-      message.type === "vm_interrupt_timer"
-      && message.pid === pid
-    ) {
-      handleVmInterruptTimer(message, pid, process);
-    } else if (message.type === "fork_host_import") {
-      dispatchForkHostImport(worker, message);
-    } else if (message.type === "fork_resume_connect") {
-      kernelWorker.connectForkResume(message);
-    } else if (message.type === "fork_resume_module" && message.pid === pid) {
-      kernelWorker.rememberForkResumeModule(process.programModule, message);
-    }
-  });
-  installCrashSafetyNet(worker, pid);
-}
-
 // Per-PID thread module cache: lazily compiled on first clone()
 const threadModuleCache = new Map<number, WebAssembly.Module>();
 
@@ -587,116 +495,19 @@ const programs = new ProgramDriver<ProcessInfo>({
   reportDiagnostic: (diagnostic) => reportHostDiagnostic(diagnostic),
 });
 
-// --- Helpers ---
-
-/**
- * A process Worker failed. The kernel makes it a signal death, unless it
- * recorded the process's exit before: a Worker's last message normally
- * follows its own exit.
- */
-async function finalizeProcessWorker(
-  pid: number,
-  worker: WorkerHandle,
-  exitStatus: number,
-  // A Worker that posted an exit the kernel did not record is a lost Worker.
-  cause: HostProcessFailureCause = "workerLost",
-  trap?: WasmIndirectCallTrap,
-): Promise<void> {
-  if (intentionallyTerminated.has(worker as object)) return;
-  const info = processes.get(pid);
-  if (!info || info.worker !== worker) return;
-  await programs.failed(pid, info, cause, exitStatus, trap);
-}
-
-function processWorkerErrorDisposition(reason: string | undefined): {
-  exitStatus: number;
-  cause: HostProcessFailureCause;
-} {
-  return {
-    exitStatus: classifiedTrapExitStatus(reason) ?? -1,
-    cause: classifiedFailureCauseOrFallback(reason),
-  };
-}
-
-function unexpectedWorkerCrashDisposition(reason: unknown): {
-  exitStatus: number;
-  cause: HostProcessFailureCause;
-} {
-  const cause = classifiedFailureCauseOrFallback(reason);
-  return { exitStatus: hostProcessFailureExitStatus(cause), cause };
-}
-
-/**
- * End a launched process whose Worker the engine refused to construct or
- * start: the constructor threw, or the start message could not be delivered
- * (Chromium throws `DataCloneError: ... out of memory` from postMessage).
- * Only this process ends; the kernel records the refused start (SIGKILL) and
- * its parent reaps it like any process the system killed.
- *
- * WHY TypeScript: Worker construction and postMessage are engine resources
- * only the JavaScript host can reach. The host only reports what it saw;
- * Rust (`runtime_core::host_process_failure`) decides the signal.
- *
- * Returns true so the kernel's deferred start treats the failure as handled
- * rather than as a kernel fault.
- */
-function failProcessWorkerStart(
-  pid: number,
-  worker: WorkerHandle,
-  source: string,
-  error: unknown,
-): true {
-  const status = hostProcessFailureExitStatus("workerStartRefused");
-  try {
-    reportHostDiagnostic({
-      pid,
-      status,
-      source,
-      message:
-        `[process-worker] pid=${pid}: Worker could not start: ${formatHostErrorDiagnostic(error)}`,
-    });
-  } catch {
-    // A closed host port must not prevent kernel-side reap.
-  }
-  void finalizeProcessWorker(pid, worker, status, "workerStartRefused");
-  return true;
-}
-
-function finalizeProcessWorkerError(
-  pid: number,
-  worker: WorkerHandle,
-  { message, importFailureTrap, wasmIndirectCallTrap }: WorkerErrorMessage,
-): void {
-  if (intentionallyTerminated.has(worker as object)) return;
-  if (processes.get(pid)?.worker !== worker) return;
-  const { exitStatus, cause } = processWorkerErrorDisposition(importFailureTrap ?? message);
-  reportHostDiagnostic({
-    pid,
-    status: exitStatus,
-    source: "worker-main error message",
-    message: `[process-worker] ${message ?? "unknown error"}`,
-  });
-  void finalizeProcessWorker(pid, worker, exitStatus, cause, wasmIndirectCallTrap);
-}
-
-function finalizeUnexpectedWorkerError(
-  pid: number,
-  worker: WorkerHandle,
-  label: string,
-  err: unknown,
-): void {
-  if (intentionallyTerminated.has(worker as object)) return;
-  if (processes.get(pid)?.worker !== worker) return;
-  const message = err instanceof Error ? (err.message ?? String(err)) : String(err);
-  const { exitStatus, cause } = unexpectedWorkerCrashDisposition(err);
-  reportHostDiagnostic({
-    pid,
-    status: exitStatus,
-    source: label,
-    message: `[kernel-worker] pid=${pid}: ${label}: ${message}`,
-  });
-  void finalizeProcessWorker(pid, worker, exitStatus, cause, observeWasmIndirectCallTrap(err));
-}
+/** Listens to the programs' main Workers; see program-worker-events.ts. */
+const { listen: listenToProgramWorker, failStart: failProcessWorkerStart } = programWorkerEvents<ProcessInfo>({
+  kernel: () => kernelWorker,
+  current: (pid) => processes.get(pid),
+  intentionallyTerminated,
+  programs,
+  observations: generationObservations,
+  vforkPhase: (info) => vforkLifetimes.phaseForChild(info),
+  traceVfork: traceVforkMechanism,
+  handleVmInterruptTimer,
+  dispatchForkHostImport,
+  reportDiagnostic: reportHostDiagnostic,
+});
 
 const ownedJobs = new OwnedJobs(pid => {
   // A committed child can still be awaiting its Worker; let launch settle first.
@@ -1728,7 +1539,7 @@ async function handleSpawn(msg: SpawnMessage) {
       };
       registerObservedProcess(pid, createdGeneration);
 
-      installProcessWorkerListeners(worker, pid);
+      listenToProgramWorker(worker, pid);
       createdMemoryLease = undefined;
       createdPid = undefined;
       createdExternrefGeneration = undefined;
@@ -2122,7 +1933,7 @@ async function handleVfork(
       childPid,
       () => processes.get(childPid)?.worker === launchedWorker,
     );
-    installProcessWorkerListeners(childWorker, childPid);
+    listenToProgramWorker(childWorker, childPid);
     let startFailure: unknown;
     const startDisposition = await retryKernelEntryResult(() =>
       kernelWorker.startProcessWorkerWhenRunnable(
@@ -2196,11 +2007,8 @@ async function handleVfork(
           childPid, signal > 0 ? signalExitStatus(signal) : 0, signal > 0 ? "signal" : "exit", childGeneration,
         );
       } else if (phase === "borrowing" && startFailure === undefined) {
-        await finalizeProcessWorker(
-          childPid,
-          childWorker,
-          hostProcessFailureExitStatus("workerStartupFailed"),
-          "workerStartupFailed",
+        await programs.failed(
+          childPid, childGeneration, "workerStartupFailed", hostProcessFailureExitStatus("workerStartupFailed"),
         );
       }
       return finishVforkDisposition(
@@ -2456,7 +2264,7 @@ async function handleOrdinaryFork(
       () => processes.get(childPid)?.worker === launchedWorker,
       true,
     );
-    installProcessWorkerListeners(worker, childPid);
+    listenToProgramWorker(worker, childPid);
     const startDisposition = await retryKernelEntryResult(() =>
       kernelWorker.startProcessWorkerWhenRunnable(
         childPid,
@@ -2802,11 +2610,7 @@ async function handleExec(
       preparedTransferred = true;
       oldMemoryRetirementSafe = (await programs.succeeded(pid, initiatingInfo)).exact;
 
-      installProcessWorkerListeners(
-        replacementWorker,
-        pid,
-        "exec worker error",
-      );
+      listenToProgramWorker(replacementWorker, pid);
       const startDisposition = await retryKernelEntryResult(() =>
         kernelWorker.startProcessWorkerWhenRunnable(
           pid,
@@ -3241,7 +3045,7 @@ async function handleLeaveExec(
       // grouped image can leave its group without touching it.
       await superseded.retire();
 
-      installProcessWorkerListeners(worker, pid, "exec worker error");
+      listenToProgramWorker(worker, pid);
       const startDisposition = await retryKernelEntryResult(() =>
         kernelWorker.startProcessWorkerWhenRunnable(
           pid,
@@ -3444,11 +3248,7 @@ async function handlePosixSpawn(
     };
     registerObservedProcess(childPid, childGeneration);
 
-    installProcessWorkerListeners(
-      worker,
-      childPid,
-      "spawn worker error",
-    );
+    listenToProgramWorker(worker, childPid);
     const startDisposition = await retryKernelEntryResult(() =>
       kernelWorker.startProcessWorkerWhenRunnable(
         childPid,
