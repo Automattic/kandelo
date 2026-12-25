@@ -19,27 +19,6 @@
  * posting a message are already abstracted behind `worker-adapter.ts` and
  * `process-memory.ts` — so "this differs between the hosts" is usually a
  * statement about how the code was written, not about the platform.
- *
- * ## Host differences are declared, not implied
- *
- * Where a real platform boundary exists it is named in
- * `ProcessLifecycleHost`, so a reader can see the whole list. The important
- * one is `terminationProvesQuiescence`:
- *
- * On Node, `await worker.terminate()` is a genuine ownership fence. This is
- * measured, not assumed: a worker parked in `Atomics.wait` on a
- * `SharedArrayBuffer` does not resume once it resolves, while the same
- * `Atomics.notify` wakes a live parked thread. In the browser,
- * `Worker.terminate()` returns `void`, offers no completion signal, and
- * `worker-adapter-browser.ts` has to fabricate the `exit` event itself.
- *
- * That single asymmetry is the real source of three of the four
- * "bug-shaped" divergences the K4 grounding catalogued — thread-slot
- * reclaim, exec-replacement lease release, and the browser-only
- * `memoryRetirementSafe` flag. Declaring it once means the safety model is
- * universal, with Node simply being the host where the predicate always
- * holds, rather than a browser-specific quirk the Node entry appears to be
- * missing.
  */
 import { streamLazyResourceBytes, type LazyPrepare } from "./vfs/lazy-fetch-bytes";
 import { memoryResolvedStore, type ResolvedStore } from "./vfs/resolved-store";
@@ -109,25 +88,6 @@ export type ProcessLifecycleOutboundMessage =
 export interface ProcessLifecycleHost<Info extends ProcessLifecycleInfo> {
   /** Send a message to the main thread. */
   post(message: ProcessLifecycleOutboundMessage): void;
-
-  /**
-   * Whether an awaited worker termination proves the worker has stopped.
-   *
-   * `true` on Node, where `await worker.terminate()` joins the thread.
-   * `false` in the browser, where `Worker.terminate()` reports nothing and a
-   * guest parked in `Atomics.wait` cannot be observed to have stopped. When
-   * this is `false`, a slot or a memory backing released after termination
-   * must be force-retired rather than exactly released.
-   *
-   * NOT YET CONSUMED. Both hosts declare it correctly, but the code that
-   * should branch on it — thread-slot reclaim in `handleClone`, the exec
-   * rollback's lease release, and the browser's `memoryRetirementSafe`
-   * bookkeeping — still lives in the two entries and has not been moved here.
-   * It is declared now because it is the adjudicated form of that behaviour
-   * and the next tranche derives all three from it; until then it documents
-   * the boundary rather than enforcing it.
-   */
-  readonly terminationProvesQuiescence: boolean;
 
   /** Whether `traceVforkMechanism` should emit. Read per call, not cached. */
   isVforkMechanismTraceEnabled(): boolean;

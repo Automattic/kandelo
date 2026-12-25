@@ -155,32 +155,8 @@ describe("real process generation observation", () => {
   });
 });
 
-// Execute the real production listener bodies with their captured identities.
-// This is source-only callback wiring coverage, not a normal guest/browser run.
 import { readFileSync } from "node:fs";
 import ts from "typescript";
-
-function actualMessageListener(host: "node" | "browser", name: string,
-    captures: Record<string, unknown>): (message: unknown) => void {
-  const path = new URL(`../src/${host}-kernel-worker-entry.ts`, import.meta.url);
-  const source = ts.createSourceFile(path.pathname, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true);
-  const declaration = source.statements.find((node): node is ts.FunctionDeclaration =>
-    ts.isFunctionDeclaration(node) && node.name?.text === name);
-  expect(declaration, `actual ${host} ${name}`).toBeDefined();
-  const callbacks: ts.Expression[] = [];
-  const visit = (node: ts.Node) => {
-    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)
-        && node.expression.name.text === "on" && node.arguments.length === 2
-        && ts.isStringLiteral(node.arguments[0]) && node.arguments[0].text === "message") callbacks.push(node.arguments[1]);
-    ts.forEachChild(node, visit);
-  };
-  visit(declaration!);
-  expect(callbacks).toHaveLength(1);
-  const code = ts.transpileModule(`const listener = (${callbacks[0].getText(source)});`, {
-    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
-  }).outputText;
-  return new Function(...Object.keys(captures), `${code}\nreturn listener;`)(...Object.values(captures));
-}
 
 function mainListener(process: object, worker: MockWorkerHandle, observations: ProcessGenerationObservations): void {
   programWorkerEvents<any>({
@@ -216,36 +192,6 @@ it("the main listener records the exact worker's terminal message", () => {
 });
 
 for (const host of ["node", "browser"] as const) {
-  it(`${host} actual thread listener retains ACK identity through registry removal`, () => {
-    const r = setup();
-    const threadEntry = { workerQuiescence: createWorkerQuiescence(), quiescent: false };
-    const live = new Set([threadEntry]);
-    r.observations.threadAdmitted(r.generation, threadEntry);
-    const listener = actualMessageListener(host, "handleClone", {
-      pid: 41, tid: 43, processInfo: r.generation, threadEntry,
-      generationObservations: r.observations,
-      terminateThreadEntry: () => { live.delete(threadEntry); return Promise.resolve(); },
-    });
-    listener({ type: "memory_quiescent", pid: 99, tid: 43 });
-    expect(live.size).toBe(0); // Existing cleanup may settle; that is not our ACK.
-    r.observations.retired(r.generation, { leaseDisposition: "forced", detachDisposition: "removed-or-absent", postCommitFailed: false });
-    expect(retired(r.events)[0]).toMatchObject({ threads: 1, acknowledgedThreads: 0, threadFences: "missing" });
-
-    const next = {}, nextThread = { workerQuiescence: createWorkerQuiescence(), quiescent: false };
-    r.observations.admit(42, next, 2);
-    r.observations.threadAdmitted(next, nextThread);
-    const nextListener = actualMessageListener(host, "handleClone", {
-      pid: 42, tid: 43, processInfo: next, threadEntry: nextThread,
-      generationObservations: r.observations,
-      terminateThreadEntry: () => Promise.resolve(),
-    });
-    // The old listener cannot acknowledge the replacement generation reusing TID.
-    listener({ type: "memory_quiescent", pid: 41, tid: 43 });
-    nextListener({ type: "memory_quiescent", pid: 42, tid: 43 });
-    r.observations.retired(next, { leaseDisposition: "quiescent", detachDisposition: "removed-or-absent", postCommitFailed: false });
-    expect(retired(r.events)[1]).toMatchObject({ threads: 1, acknowledgedThreads: 1, threadFences: "acknowledged" });
-  });
-
   it(`${host} all real admissions and retirement funnels use the shared observer`, () => {
     const source = readFileSync(new URL(`../src/${host}-kernel-worker-entry.ts`, import.meta.url), "utf8");
     // One normal registration operation stays inside the authenticating wrapper;
@@ -258,7 +204,6 @@ for (const host of ["node", "browser"] as const) {
     // Exits and retirements are observed once, by the shared driver.
     expect(source).toContain("observations: generationObservations,");
     expect(source).not.toMatch(/generationObservations\.(?:exited|retired)\(/);
-    expect(source.match(/generationObservations\.threadQuiescent\(/g)).toHaveLength(1);
   });
 }
 

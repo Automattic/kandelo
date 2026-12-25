@@ -2101,6 +2101,11 @@ const auditAllowances: AuditAllowance[] = [
     why: "The kernel Worker's adapter for Workers the Worker supervisor owns (host/src/supervised-worker-adapter.ts). It posts a process or thread init, which may carry the in-thread kernel's shared Memory, by structured clone on the Worker's own channel from the kernel Worker; the supervisor only hands the channel's other end to the Worker (KernelPortMessage), so the init reaches the Worker as it did when the kernel Worker owned it (worker-entry.ts, worker-entry-browser.ts) and the supervisor never receives it. The guest program receives the syscall trampoline, never the Memory.",
   },
   {
+    key: "host/src/thread-workers.ts::<module>::kernel-memory-escape::host.createWorker(init)",
+    disposition: "kernel-control",
+    why: "The one launcher of pthread Workers for both hosts. Its init may carry the in-thread kernel's shared Memory (CentralizedKernelWorker.directAttachment), and host.createWorker is the entry's supervised adapter, reviewed above. The guest program receives the syscall trampoline, never the Memory.",
+  },
+  {
     key: "host/src/supervised-worker-adapter.ts::SupervisedWorkerAdapter.setSparePreparation::kernel-memory-store::this.#preparation = preparation",
     disposition: "kernel-control",
     why: "The kernel Worker's adapter for Workers the Worker supervisor owns (host/src/supervised-worker-adapter.ts). It transports a process or thread init, or the spare preparation (the shared kernel Memory and Module, for a spare to instantiate its own kernel instance), to the supervisor by structured clone, where the supervisor's ordinary Worker adapter hands it on to the Worker exactly as the kernel Worker's adapter did before (worker-entry.ts, worker-entry-browser.ts). The guest program receives the syscall trampoline, never the Memory.",

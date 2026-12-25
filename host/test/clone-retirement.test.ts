@@ -1,70 +1,43 @@
 import { WasmModuleCache } from "../src/wasm-module-cache";
 import { SharedLibraries } from "../src/shared-libraries";
 import { expect, it, vi } from "vitest";
-import { createWorkerAbsence, DeferredWorkerHandle } from "../src/deferred-worker-handle";
-import type { WorkerAbsence } from "../src/deferred-worker-handle";
-import { readFileSync } from "node:fs";
 import { Worker } from "node:worker_threads";
 import { once } from "node:events";
-import ts from "typescript";
 import {
-  createProcessWorkerStartupPermit,
-  createThreadWorkerReadiness,
-  createWorkerQuiescence,
   isProcessWorkerStartupCanceled,
-  type WorkerQuiescence,
 } from "../src/worker-quiescence";
-import { removeThreadWorkerRegistryEntry } from "../src/thread-worker-disposition";
-import { ThreadExitCoordinator } from "../src/thread-exit-coordinator";
-import { isCurrentProcessGeneration } from "../src/kernel-worker";
-import { retryKernelEntryResult, retryKernelEntryResultForGeneration } from "../src/kernel-entry-retry";
 import { ProcessGenerationObservations, type ProcessGenerationEventData } from "../src/process-generation-observation";
 import type { WorkerHandle } from "../src/worker-adapter";
 import { ProcessMemoryAllocator, type ProcessMemoryRetirementNotice } from "../src/process-memory";
-import { ProgramDriver, type ProgramThreadWorker } from "../src/program-driver";
-import {
-  type CentralizedKernelWorker,
+import type { HostDiagnostic } from "../src/host-diagnostic";
+import { ProgramDriver } from "../src/program-driver";
+import { ThreadWorkers, type ThreadWorker } from "../src/thread-workers";
+import type {
+  CentralizedKernelWorker,
+  ThreadChannelAttachment,
 } from "../src/kernel-worker";
 import { MockWorkerAdapter } from "../src/worker-adapter";
 import {
   ABI_VERSION,
 } from "../src/generated/abi";
-import { patchWasmForThread } from "../src/worker-main";
 import { decidingKernel } from "./support/program-driver-fixture";
 import { kernelSyscallSubmitModules } from "./support/syscall-submit-module";
 
 const syscallSubmit = await kernelSyscallSubmitModules();
 const forkResumeStatus = new SharedArrayBuffer(4);
 
-interface CloneThreadRetirementControl {
-  worker: DeferredWorkerHandle;
-  workerAbsence: WorkerAbsence;
-  workerQuiescence: WorkerQuiescence;
-  execRetirement: WorkerQuiescence;
-  startupPermit: Int32Array;
-  termination?: Promise<void>;
-}
-
-/** Executes the actual entry functions without importing an auto-starting
- * kernel realm. Only platform dependencies are doubled; function bodies and
- * the DeferredWorkerHandle/ownership observers are the production sources.
- * The real driver and kernel end the process. */
+/** The real launcher, driver and kernel decisions with a doubled platform.
+ * Only a Node Worker that the engine ended is known to have stopped. */
 async function actualCloneRetirementControl(
   host: "node" | "browser", ptrWidth: 4 | 8,
   disposition: "stale" | "deferred" | "started-stale" | "constructor-failure" | "termination-failure" | "started",
   factory?: () => WorkerHandle,
+  /** When another thread's exec replaces the program. */
+  execDuring?: "clone" | "clone allocation" | "clone attachment",
+  slotRefusal?: string,
 ) {
-  const entryRoot = process.env.KANDELO_WORKER_ABSENCE_ENTRY_ROOT;
-  const url = entryRoot ? new URL(`file://${entryRoot}/host/src/${host}-kernel-worker-entry.ts`)
-    : new URL(`../src/${host}-kernel-worker-entry.ts`, import.meta.url);
-  const source = ts.createSourceFile(url.pathname, readFileSync(url, "utf8"), ts.ScriptTarget.Latest, true);
-  const functions = ["handleClone", "terminateTrackedWorker", "takeThreadWorkers"].map(name => {
-    const fn = source.statements.find((node): node is ts.FunctionDeclaration =>
-      ts.isFunctionDeclaration(node) && node.name?.text === name);
-    if (!fn) throw Error(`missing actual ${host} ${name}`);
-    return fn.getText(source);
-  }).join("\n");
-  const code = ts.transpileModule(functions, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  let replaced = false;
+  const exec = (step: typeof execDuring) => { replaced ||= step === execDuring; };
   const pid = 41, tid = 73;
   const retirementNotices: ProcessMemoryRetirementNotice[] = [];
   let observeRetirement!: () => void;
@@ -78,33 +51,34 @@ async function actualCloneRetirementControl(
   // compiles a real Wasm module through the same cache as the host entry.
   const programBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0]).buffer;
   const info = { memory, memoryLease, programBytes, ptrWidth, channelOffset: 0,
-    externrefGeneration: { id: 1 }, memoryRetirementSafe: true,
+    externrefGeneration: { id: 1 }, libraries: [], secureExec: false,
     threadAllocator: {
-      allocate() { slots.add(1); return { basePage: 1, slotStartPage: 1, channelOffset: 65536, tls: { offset: 0, byteLength: 0 }, slotByteLength: 262144 }; },
+      allocate() { if (slotRefusal !== undefined) throw Error(slotRefusal); exec("clone attachment"); slots.add(1); return { basePage: 1, slotStartPage: 1, channelOffset: 65536, tls: { offset: 0, byteLength: 0 }, slotByteLength: 262144 }; },
       free(page: number) { expect(slots.delete(page)).toBe(true); },
     },
   };
-  const processes = new Map([[pid, info]]), threadWorkers = new Map<number, CloneThreadRetirementControl[]>();
+  const processes = new Map<number, any>([[pid, info]]);
   const observations = new ProcessGenerationObservations(event => events.push(event));
   observations.enable(); observations.admit(pid, info, 1);
-  const createWorker = vi.fn(factory ?? (() => new MockWorkerAdapter().createWorker({})));
+  const createWorker = vi.fn((_init: unknown): any => factory?.() ?? new MockWorkerAdapter().createWorker({}));
   const settleRetiredChannelListeners = vi.fn(async () => {});
   let observeLaunch!: () => void;
   const launched = new Promise<void>(resolve => { observeLaunch = resolve; });
-  let start!: () => void, cancel!: () => void, admitted!: CloneThreadRetirementControl;
+  let start!: () => void, cancel!: () => void, admitted!: ThreadWorker;
   const originalAdmission = observations.threadAdmitted.bind(observations);
   observations.threadAdmitted = (generation, thread) => {
-    admitted = thread as CloneThreadRetirementControl; originalAdmission(generation, thread);
+    admitted = thread as ThreadWorker; originalAdmission(generation, thread);
   };
+  const attachThreadChannel = vi.fn(), finalizeThreadExit = vi.fn();
   const kernelWorker = Object.assign(await decidingKernel(), {
     wasmModules: new WasmModuleCache(),
     // No program in the fixture loads a library.
     sharedLibraries: new SharedLibraries({
       version: async () => 0, read: async () => null, admitTranslation: async () => undefined,
     }),
-    isExecHandoffActive: () => false,
-    isProcessExecutionActive: () => true,
-    attachThreadChannel() {},
+    isExecHandoffActive: () => replaced,
+    isProcessExecutionActive: () => { exec("clone allocation"); return execDuring !== "clone"; },
+    attachThreadChannel,
     getKernelAbiVersion: () => ABI_VERSION,
     getKernelAbiContractDigest: () => null,
     syscallSubmitModules: () => syscallSubmit,
@@ -132,7 +106,7 @@ async function actualCloneRetirementControl(
       return disposition;
     },
     settleRetiredChannelListeners,
-    finalizeThreadExit() {},
+    finalizeThreadExit,
     failDeferredCloneLaunch: () => true,
   } satisfies Pick<CentralizedKernelWorker,
     "wasmModules" | "sharedLibraries" | "isExecHandoffActive" | "isProcessExecutionActive" | "attachThreadChannel" |
@@ -141,41 +115,43 @@ async function actualCloneRetirementControl(
     "startProcessWorkerWhenRunnable" | "settleRetiredChannelListeners" | "finalizeThreadExit" |
     "failDeferredCloneLaunch"
   >);
-  const deps = {
-    processes, threadWorkers, threadedProcessPids: new Set(),
-    threadModuleCache: new Map<number, WebAssembly.Module>(),
-    kernelWorker, patchWasmForThread,
-    isCurrentProcessGeneration, retryKernelEntryResult, retryKernelEntryResultForGeneration,
-    DeferredWorkerHandle, createWorkerAbsence, createWorkerQuiescence, createThreadWorkerReadiness, removeThreadWorkerRegistryEntry,
-    createProcessWorkerStartupPermit,
-    threadExits: new ThreadExitCoordinator(),
-    forkHostImportOwnerRuntime: { createWorker: () => ({ init: {}, close() {} }) }, bindForkHostImports() {},
-    workerAdapter: { createWorker }, generationObservations: observations,
-    intentionallyTerminated: new WeakSet(), forkHostImportsByWorker: new WeakMap(), workerTeardowns: new Set(),
-    // The entry's in-thread kernel registry; empty while direct syscalls are off.
-    directThreadWorkers: new WeakMap(),
-    delay: (ms: number) => new Promise(resolve => setTimeout(resolve, ms)),
-    THREADED_WORKER_TERMINATION_SETTLE_MS: 250,
+  const intentionallyTerminated = new WeakSet<object>();
+  const diagnostics: HostDiagnostic[] = [];
+  const endWorker = async (worker: WorkerHandle) => {
+    intentionallyTerminated.add(worker);
+    await worker.terminate().catch(() => {});
   };
-  const actual = new Function(...Object.keys(deps), code + "\nreturn {clone:handleClone,take:takeThreadWorkers,terminate:terminateTrackedWorker};")(...Object.values(deps));
-  const clone = actual.clone;
-  const pending: Promise<void> = clone({ pid, tid, fnPtr: 1, argPtr: 0, stackPtr: 0, tlsPtr: 0, ctidPtr: 0, memory });
-  const programs = new ProgramDriver<any>({
+  const programs: ProgramDriver<any> = new ProgramDriver<any>({
     kernel: () => kernelWorker as never,
     current: pid => processes.get(pid),
-    takeThreads: pid => actual.take(pid) as ProgramThreadWorker[],
+    takeThreads: pid => threads.take(pid),
     onEnding() {}, publishExit() {},
     endWorker: async (_pid, _info, thread) => {
-      const { termination, worker } = thread as unknown as CloneThreadRetirementControl;
-      await (termination ?? actual.terminate(worker));
+      const { termination, worker } = thread as ThreadWorker;
+      await (termination ?? endWorker(worker));
     },
-    releaseViews: () => info.memoryRetirementSafe,
+    releaseViews: () => true,
     forget: pid => { processes.delete(pid); },
     onEnded() {}, onDetached() {}, onShutdownProgress() {}, observations,
     reportDiagnostic({ message }) { throw Error(message); },
   });
-  return { pending, launched, info, slots, threadWorkers, observations, events, createWorker, settleRetiredChannelListeners,
-    retirementNotices,
+  const threads = new ThreadWorkers<any>({
+    kernel: () => kernelWorker as never,
+    images: processes,
+    createWorker,
+    endWorker,
+    terminationProvesQuiescence: host === "node",
+    intentionallyTerminated,
+    forkHostImports: () => ({ createWorker: () => ({ init: {}, close() {} }) }) as never,
+    bindForkHostImports() {}, dispatchForkHostImport() {}, handleVmInterruptTimer() {},
+    programs, observations,
+    reportDiagnostic: diagnostic => { diagnostics.push(diagnostic); },
+  });
+  const pending = threads.launch({
+    pid, tid, fnPtr: 1, argPtr: 0, stackPtr: 0, tlsPtr: 0, ctidPtr: 0, memory,
+  } as ThreadChannelAttachment);
+  return { pending, launched, info, slots, threads, observations, events, createWorker, settleRetiredChannelListeners,
+    attachThreadChannel, finalizeThreadExit, diagnostics, retirementNotices,
     get admitted() { return admitted; }, start: () => start(), cancel: () => cancel(),
     /** End the process. It has no main Worker here; only its thread counts. */
     async retire(exec = false): Promise<boolean> {
@@ -203,12 +179,11 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
     await expect(r.pending).rejects.toThrow("changed generation before thread Worker launch");
     await r.admitted.termination;
     expect(r.createWorker).not.toHaveBeenCalled();
-    expect(r.info.memoryRetirementSafe).toBe(true);
     expect(r.slots.size).toBe(0);
     expect(r.admitted.workerAbsence?.proven).toBe(true);
     expect(r.admitted.workerQuiescence.settled).toBe(false);
     expect(r.admitted.execRetirement.settled).toBe(false);
-    expect(r.threadWorkers.size).toBe(0);
+    expect(r.threads.all()).toEqual([]);
     expect(r.settleRetiredChannelListeners).toHaveBeenCalledExactlyOnceWith(41, r.info.memory, 65536);
     expect(r.admitted.worker.start()).toBe(false);
     r.start(); expect(r.createWorker).not.toHaveBeenCalled();
@@ -245,13 +220,13 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
       expect(r.admitted.workerAbsence?.proven ?? false).toBe(false);
       expect(r.admitted.workerQuiescence.settled).toBe(false);
       expect(r.admitted.execRetirement.settled).toBe(false);
-      if (host === "browser") {
-        expect(r.info.memoryRetirementSafe).toBe(false);
+      if (host === "browser" || mode !== "started-stale") {
+        // Its memory is not used again, and the program still counts it.
         expect(r.slots.size).toBe(1);
-      } else if (mode !== "started-stale") {
-        expect(r.slots.size).toBe(1);
-        expect(r.threadWorkers.get(41)).toContain(r.admitted);
-        expect(DeferredWorkerHandle.hasCompletedBackingTermination(r.admitted.worker)).toBe(false);
+        expect(r.threads.of(41)).toContain(r.admitted);
+      } else {
+        expect(r.slots.size).toBe(0);
+        expect(r.threads.of(41)).toEqual([]);
       }
       // Node joined the Worker that was started; nothing else proves an end.
       expect(await r.retire()).toBe(host === "node" && mode === "started-stale"); expect(r.events.at(-1)).toMatchObject({ acknowledgedThreads: 0, absentThreads: 0, threadFences: "missing" });
@@ -334,4 +309,59 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
       threadFences: "missing", leaseDisposition: "forced" });
   });
 
+  it.each(["clone", "clone allocation", "clone attachment"] as const)(
+    `${host} actual clone gives an exec's new program no thread (${ptrWidth}, exec during %s)`, async step => {
+      const r = await actualCloneRetirementControl(host, ptrWidth, "started", undefined, step);
+      await expect(r.pending).rejects.toThrow(`Process 41 changed generation during ${step}`);
+      expect(r.slots.size).toBe(0);
+      expect(r.attachThreadChannel).not.toHaveBeenCalled();
+      expect(r.createWorker).not.toHaveBeenCalled();
+      expect(r.threads.all()).toEqual([]);
+    });
+
+  it(`${host} actual clone counts only its own thread's terminal ACK (${ptrWidth})`, async () => {
+    const r = await actualCloneRetirementControl(host, ptrWidth, "started");
+    await r.launched;
+    // The thread belongs to the image that made it, for forked externrefs too.
+    expect(r.createWorker).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      type: "centralized_thread_init", pid: 41, tid: 73, externrefGenerationId: 1, channelOffset: 65536,
+    }));
+    const { simulateMessage } = r.createWorker.mock.results[0].value;
+    const send = simulateMessage.bind(r.createWorker.mock.results[0].value);
+    send({ type: "thread_ready", pid: 41, tid: 73 });
+    await r.pending;
+    send({ type: "memory_quiescent", pid: 41, tid: 74 });
+    expect(r.admitted.termination).toBeUndefined();
+    // A foreign pid still ends this thread, but proves nothing about it.
+    send({ type: "memory_quiescent", pid: 99, tid: 73 });
+    await r.admitted.termination;
+    await r.retire();
+    expect(r.events.at(-1)).toMatchObject({ threads: 1, acknowledgedThreads: 0, threadFences: "missing" });
+  });
+
+  it(`${host} actual clone reports a slot it cannot get and a thread that fails (${ptrWidth})`, async () => {
+    const full = await actualCloneRetirementControl(host, ptrWidth, "started", undefined, undefined, "no slot left");
+    await expect(full.pending).rejects.toThrow("no slot left");
+    expect(full.diagnostics).toEqual([
+      { pid: 41, source: "clone allocation", message: expect.stringContaining("no slot left") },
+    ]);
+    expect(full.createWorker).not.toHaveBeenCalled();
+
+    const r = await actualCloneRetirementControl(host, ptrWidth, "started");
+    await r.launched;
+    const backing = r.createWorker.mock.results[0].value;
+    backing.simulateMessage({ type: "thread_ready", pid: 41, tid: 73 });
+    await r.pending;
+    backing.simulateMessage({ type: "error", pid: 41, tid: 73, message: "the host broke" });
+    expect(r.diagnostics).toEqual([expect.objectContaining({
+      pid: 41, status: undefined, source: "thread worker failure", message: expect.stringContaining("the host broke"),
+    })]);
+    // Whoever joins the thread goes on. Its Worker may still prove it stopped.
+    expect(r.finalizeThreadExit).toHaveBeenCalledExactlyOnceWith(41, 73, 65536);
+    expect(r.admitted.termination).toBeUndefined();
+    backing.simulateMessage({ type: "memory_quiescent", pid: 41, tid: 73 });
+    await r.admitted.termination;
+    expect(r.slots.size).toBe(0);
+    await r.retire();
+  });
 }

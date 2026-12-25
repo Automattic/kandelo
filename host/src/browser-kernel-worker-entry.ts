@@ -37,7 +37,6 @@ workerEventLoopTurns();
 import {
   CAPTURED_STDIO,
   CentralizedKernelWorker,
-  isCurrentProcessGeneration,
   TERMINAL_STDIO,
 } from "./kernel-worker";
 import {
@@ -49,7 +48,6 @@ import type {
   ForkBorrowedReplayWorkspace,
   ForkContinuationContext,
   ResolvedSpawnProgram,
-  ThreadChannelAttachment,
 } from "./kernel-worker";
 import type { WorkerHandle } from "./worker-adapter";
 import { SupervisedWorkerAdapter } from "./supervised-worker-adapter";
@@ -57,7 +55,6 @@ import { browserKgpuConfig } from "./kgpu-browser";
 import { createBrowserForkResumeServiceWorker } from "./fork-resume-service-browser";
 import { createBrowserRetirementChecksWorker } from "./retirement-checks-browser";
 import {
-  createWorkerAbsence,
   DeferredWorkerHandle,
   type WorkerAbsence,
 } from "./deferred-worker-handle";
@@ -95,27 +92,19 @@ import {
   BROWSER_MITM_CA_BUNDLE_PATH,
   withBrowserMitmCaEnv,
 } from "./networking/browser-mitm-ca-env";
-import { patchWasmForThread } from "./worker-main";
 import {
   detectPtrWidth,
   extractHeapBase,
   isWasmModuleBytes,
 } from "./constants";
-import { ThreadExitCoordinator } from "./thread-exit-coordinator";
+import { ThreadWorkers, type ThreadWorker } from "./thread-workers";
 import {
   hostProcessFailureExitStatus,
-  observeWasmIndirectCallTrap,
   signalExitStatus,
-  type WasmIndirectCallTrap,
 } from "./trap-signals";
-import {
-  removeThreadWorkerRegistryEntry,
-  threadWorkerFailureDisposition,
-} from "./thread-worker-disposition";
 import { VmInterruptTimerManager } from "./vm-interrupt-timer";
 import {
   createWorkerQuiescence,
-  createThreadWorkerReadiness,
   prepareProcessWorkerAbsence,
   type WorkerQuiescence,
   createProcessWorkerStartupPermit,
@@ -136,9 +125,6 @@ import {
 } from "./fork-host-import-runtime";
 import type {
   CentralizedWorkerInitMessage,
-  CentralizedThreadInitMessage,
-  WorkerErrorMessage,
-  WorkerToHostMessage,
 } from "./worker-protocol";
 import { readThreadTlsRequirements, type ThreadPageAllocator } from "./thread-allocator";
 import { DEFAULT_MAX_PAGES, PAGES_PER_THREAD } from "./constants";
@@ -260,7 +246,6 @@ interface ProcessInfo extends ProcessGenerationOwnership {
   memoryLease: ProcessMemoryLease;
   workerQuiescence: WorkerQuiescence;
   execRetirement: WorkerQuiescence;
-  memoryRetirementSafe: boolean;
   /** True once this generation published browser display storage. */
   framebufferExposed: boolean;
   /** Exact browser-main alias teardown, shared by competing failure paths. */
@@ -335,26 +320,14 @@ const pendingFramebufferReleaseAcks = new Map<
   number,
   { resolve: (released: boolean) => void; timeout: ReturnType<typeof setTimeout> }
 >();
-const threadedProcessPids = new Set<number>();
 const THREADED_WORKER_TERMINATION_SETTLE_MS = 250;
 const NODE_PROCESS_WORKER_TERMINATION_SETTLE_MS = 2000;
 const FRAMEBUFFER_RELEASE_ACK_WAIT_MS = 2000;
 const PCM_DESTROY_DRAIN_TIMEOUT_MS = 2000;
 
-/**
- * The shared lifecycle implementation both host entries call.
- *
- * `terminationProvesQuiescence` is `false` here: `Worker.terminate()` returns
- * `void`, gives no completion signal, and cannot be observed to have stopped a
- * guest parked in `Atomics.wait`, so `BrowserWorkerHandle` has to synthesize
- * the `exit` event itself. Anything released after a browser termination must
- * be force-retired rather than exactly released. The Node entry declares
- * `true` for the same field, and that one difference is why its thread-slot
- * reclaim and exec-rollback paths look different from these.
- */
+/** The shared lifecycle implementation both host entries call. */
 const lifecycle = createProcessLifecycle<ProcessInfo>({
   post: (message) => post(message),
-  terminationProvesQuiescence: false,
   isVforkMechanismTraceEnabled: () => vforkMechanismTraceEnabled,
   vforkLifetimes,
   vmInterruptTimers,
@@ -392,27 +365,6 @@ const framebufferMirrors = new BrowserFramebufferMirrors((pid, generation) => {
 let pcmMirror: BrowserPcmMirror | null = null;
 let pcmAudioActivity: AudioActivityLatch | null = null;
 let pcmConnection: MessagePort | null = null;
-
-// Per-PID thread module cache: lazily compiled on first clone(), shared across
-// all threads of the same process. Keyed by PID of the process that spawned threads.
-const threadModuleCache = new Map<number, WebAssembly.Module>();
-interface ThreadWorkerInfo {
-  worker: WorkerHandle;
-  channelOffset: number;
-  tid: number;
-  basePage: number;
-  quiescent: boolean;
-  startupPermit: Int32Array;
-  workerAbsence: WorkerAbsence;
-  workerQuiescence: WorkerQuiescence;
-  execRetirement: WorkerQuiescence;
-  /** Settled when worker-main reports the thread left the guest by exiting. */
-  threadExit: WorkerQuiescence;
-  termination?: Promise<void>;
-  readiness: ReturnType<typeof createThreadWorkerReadiness>;
-}
-const threadWorkers = new Map<number, ThreadWorkerInfo[]>();
-const threadExits = new ThreadExitCoordinator();
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -480,24 +432,15 @@ async function terminateTrackedWorker(
   await teardown;
 }
 
-/** Take the pthread Workers of the image that runs as `pid`. */
-function takeThreadWorkers(pid: number): ThreadWorkerInfo[] {
-  const threads = threadWorkers.get(pid) ?? [];
-  threadWorkers.delete(pid);
-  // Stop pending clone admissions without manufacturing a Worker fence.
-  for (const thread of threads) thread.readiness.retire();
-  return threads;
-}
 const ptyByPid = new Map<number, number>();
 
 /** Ends programs as the kernel decides; see program-driver.ts. */
-const programs = new ProgramDriver<ProcessInfo>({
+const programs: ProgramDriver<ProcessInfo> = new ProgramDriver<ProcessInfo>({
   kernel: () => kernelWorker,
   current: (pid) => processes.get(pid),
-  takeThreads: takeThreadWorkers,
+  takeThreads: (pid) => threads.take(pid),
   onEnding(pid, info, done) {
     vmInterruptTimers.clear(pid, info);
-    info.threaded = threadedProcessPids.delete(pid);
     if (info.worker !== undefined && retireForkReplayWorker(info.worker, done)) {
       // Replay cancellation can wake guest glue before the queued Rust
       // retirement wake sets its marker. The exit already owns this exact
@@ -514,24 +457,20 @@ const programs = new ProgramDriver<ProcessInfo>({
       return terminateTrackedWorker(info.worker,
         fenced ? settleMs : Math.max(settleMs, processWorkerTerminationSettleMs(info.argv)));
     }
-    const { worker, termination, channelOffset } = thread as ThreadWorkerInfo;
+    const { worker, termination } = thread as ThreadWorker;
     await (termination ?? terminateTrackedWorker(worker, THREADED_WORKER_TERMINATION_SETTLE_MS));
-    threadExits.release(pid, channelOffset);
   },
   async releaseViews(pid, info) {
     // A launch that got no further than its memory showed nothing.
     if (info.worker === undefined) return true;
-    // `memoryRetirementSafe`: a thread that ended without a fence is no
-    // longer among the program's Workers.
-    return await releaseMainFramebufferGeneration(pid, info) && info.memoryRetirementSafe;
+    return releaseMainFramebufferGeneration(pid, info);
   },
   forget(pid, info) {
     processes.delete(pid);
     // Restart the module's retention window from the process's end.
     kernelWorker.wasmModules.released(info.programModule);
     kernelWorker.sharedLibraries.released(info.libraries);
-    threadModuleCache.delete(pid);
-    threadedProcessPids.delete(pid);
+    threads.forgetModule(pid);
     ptyByPid.delete(pid);
   },
   onEnded(pid, info, { exact, reason, retained }) {
@@ -550,6 +489,23 @@ const programs = new ProgramDriver<ProcessInfo>({
   }),
   observations: generationObservations,
   reportDiagnostic: (diagnostic) => reportHostDiagnostic(diagnostic),
+});
+
+/** The programs' pthread Workers; see thread-workers.ts. */
+const threads: ThreadWorkers<ProcessInfo> = new ThreadWorkers<ProcessInfo>({
+  kernel: () => kernelWorker,
+  images: processes,
+  createWorker: (init) => workerAdapter.createWorker(init),
+  endWorker: (worker) => terminateTrackedWorker(worker, THREADED_WORKER_TERMINATION_SETTLE_MS),
+  terminationProvesQuiescence: false,
+  intentionallyTerminated,
+  forkHostImports: () => forkHostImportOwnerRuntime,
+  bindForkHostImports,
+  dispatchForkHostImport,
+  handleVmInterruptTimer,
+  programs,
+  observations: generationObservations,
+  reportDiagnostic: reportHostDiagnostic,
 });
 
 /** Listens to the programs' main Workers; see program-worker-events.ts. */
@@ -679,11 +635,9 @@ function terminatePoisonedKernelWorker(error: Error): void {
       intentionallyTerminated.add(info.worker as object);
       void info.worker.terminate();
     }
-    for (const threads of threadWorkers.values()) {
-      for (const thread of threads) {
-        intentionallyTerminated.add(thread.worker as object);
-        void thread.worker.terminate();
-      }
+    for (const thread of threads.all()) {
+      intentionallyTerminated.add(thread.worker as object);
+      void thread.worker.terminate();
     }
     queueMicrotask(() => {
       (globalThis as unknown as { close(): void }).close();
@@ -1189,7 +1143,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
       },
       onClone: (attachment) => processMemoryCreators.run(
         "a pthread Worker",
-        () => handleClone(attachment),
+        () => threads.launch(attachment),
       ),
       onThreadExit: (pid, tid) => groupedSession?.threadExit(pid, tid) ?? false,
       onExit: (pid, exitStatus) => handleExit(pid, exitStatus),
@@ -1692,7 +1646,6 @@ async function handleSpawn(msg: Extract<MainToKernelMessage, { type: "spawn" }>)
         memoryLease,
         workerQuiescence: createWorkerQuiescence(),
         execRetirement: createWorkerQuiescence(),
-        memoryRetirementSafe: true,
         framebufferExposed: false,
         programBytes,
         programModule,
@@ -2049,7 +2002,6 @@ async function handleVfork(
       memoryLease: childMemoryLease,
       workerQuiescence: createWorkerQuiescence(),
       execRetirement: createWorkerQuiescence(),
-      memoryRetirementSafe: true,
       framebufferExposed: false,
       programBytes: parentInfo.programBytes,
       programModule: parentInfo.programModule,
@@ -2413,7 +2365,6 @@ async function handleOrdinaryFork(
       memoryLease: childMemoryLease,
       workerQuiescence: createWorkerQuiescence(),
       execRetirement: createWorkerQuiescence(),
-      memoryRetirementSafe: true,
       framebufferExposed: false,
       programBytes: parentInfo.programBytes,
       programModule: parentInfo.programModule,
@@ -2639,7 +2590,7 @@ async function handleExec(
       if (initiatingInfo.worker) {
         intentionallyTerminated.add(initiatingInfo.worker as object);
       }
-      for (const thread of threadWorkers.get(pid) ?? []) {
+      for (const thread of threads.of(pid)) {
         intentionallyTerminated.add(thread.worker as object);
       }
       // Commit wakes the old mailboxes while it already owns the kernel entry.
@@ -2653,7 +2604,7 @@ async function handleExec(
       const mainRetirementStarted = transition.retiredChannelOffsets.has(
         initiatingInfo.channelOffset,
       );
-      threadedProcessPids.delete(pid);
+      initiatingInfo.threaded = false;
       if (!kernelWorker.prepareProcessForExec(pid, initiatingInfo.memory)) {
         throw new Error(`Exec pid ${pid} changed generation during commit`);
       }
@@ -2782,7 +2733,7 @@ async function handleExec(
       bindForkHostImports(replacementWorker, replacementForkHostImports);
 
       // Clear cached thread module — the new program binary is different
-      threadModuleCache.delete(pid);
+      threads.forgetModule(pid);
 
       const replacementGeneration: ProcessInfo = {
         generation: allocateProcessGeneration(),
@@ -2791,7 +2742,6 @@ async function handleExec(
         startupPermit,
         workerQuiescence: createWorkerQuiescence(),
         execRetirement: createWorkerQuiescence(),
-        memoryRetirementSafe: true,
         framebufferExposed: false,
         programBytes: bytes,
         programModule,
@@ -2898,7 +2848,7 @@ async function handleExec(
       if (initiatingInfo.worker) {
         intentionallyTerminated.add(initiatingInfo.worker as object);
       }
-      threadedProcessPids.delete(pid);
+      initiatingInfo.threaded = false;
       try {
         const failedGenerationMemory =
           preparedTransferred || replacementRegistered
@@ -3014,7 +2964,7 @@ async function handleJoinExec(
         kernelWorker.wasmModules.released(initiatingInfo.programModule);
         kernelWorker.sharedLibraries.released(initiatingInfo.libraries);
       }
-      threadModuleCache.delete(pid);
+      threads.forgetModule(pid);
       externrefProcessOwner.releaseGeneration(initiatingInfo.externrefGeneration);
       await programs.succeeded(pid, initiatingInfo);
     };
@@ -3023,7 +2973,7 @@ async function handleJoinExec(
       if (initiatingInfo.worker) {
         intentionallyTerminated.add(initiatingInfo.worker as object);
       }
-      for (const thread of threadWorkers.get(pid) ?? []) {
+      for (const thread of threads.of(pid)) {
         intentionallyTerminated.add(thread.worker as object);
       }
       // Commit wakes the old mailboxes while it already owns the kernel
@@ -3031,7 +2981,7 @@ async function handleJoinExec(
       const transition = kernelWorker.takeCommittedExecTransition(pid, initiatingInfo.memory);
       const secureExec = transition.secureExec;
       const mainRetirementStarted = transition.retiredChannelOffsets.has(initiatingInfo.channelOffset);
-      threadedProcessPids.delete(pid);
+      initiatingInfo.threaded = false;
       if (!kernelWorker.prepareProcessForExec(pid, initiatingInfo.memory)) {
         throw new Error(`Exec pid ${pid} changed generation during commit`);
       }
@@ -3063,7 +3013,7 @@ async function handleJoinExec(
       if (initiatingInfo.worker) {
         intentionallyTerminated.add(initiatingInfo.worker as object);
       }
-      threadedProcessPids.delete(pid);
+      initiatingInfo.threaded = false;
       try {
         kernelWorker.prepareProcessForExec(pid, initiatingInfo.memory);
       } catch {
@@ -3212,14 +3162,13 @@ async function handleLeaveExec(
       newWorker = new DeferredWorkerHandle(() => workerAdapter.createWorker(initData));
       const worker = newWorker;
       bindForkHostImports(worker, processForkHostImports);
-      threadModuleCache.delete(pid);
+      threads.forgetModule(pid);
       generation = {
         generation: allocateProcessGeneration(),
         memory,
         memoryLease,
         workerQuiescence: createWorkerQuiescence(),
         execRetirement: createWorkerQuiescence(),
-        memoryRetirementSafe: true,
         framebufferExposed: false,
         programBytes: bytes,
         programModule,
@@ -3452,7 +3401,6 @@ async function handlePosixSpawn(
       memoryLease,
       workerQuiescence: createWorkerQuiescence(),
       execRetirement: createWorkerQuiescence(),
-      memoryRetirementSafe: true,
       framebufferExposed: false,
       programBytes,
       programModule,
@@ -3508,326 +3456,6 @@ async function handlePosixSpawn(
   }
 
   return 0;
-}
-
-async function handleClone(
-  attachment: ThreadChannelAttachment,
-): Promise<void> {
-  const { pid, tid, fnPtr, argPtr, stackPtr, tlsPtr, ctidPtr, memory } =
-    attachment;
-  const processInfo = processes.get(pid);
-  if (!processInfo) throw new Error(`Unknown pid ${pid} for clone`);
-  threadedProcessPids.add(pid);
-
-  // threadModuleCache holds this process image's thread module for all of
-  // its threads (and keeps it reachable in the shared cache while the image
-  // lives). Async lookup is fine since clone() blocks on the channel. It is
-  // separate from processInfo.programModule (the unpatched module used for
-  // fork children) whenever the thread patch changes the bytes.
-  let threadModule = threadModuleCache.get(pid);
-  let cacheCompiledModule = false;
-  if (!threadModule) {
-    // Content-addressed: threads of every process running these exact bytes
-    // share one thread module.
-    threadModule = await kernelWorker.wasmModules.threadModule(
-      processInfo.programBytes,
-      patchWasmForThread,
-    );
-    cacheCompiledModule = true;
-  }
-
-  // Compilation yields. A sibling pthread may have committed exec while this
-  // clone continuation was suspended; never attach the old program/Memory to
-  // the replacement exec image for the same process identity.
-  const belongsToCompiledProcessImage = () =>
-    isCurrentProcessGeneration(
-      processes,
-      pid,
-      processInfo,
-      memory,
-      kernelWorker.isExecHandoffActive(pid),
-    );
-  const executionState = await retryKernelEntryResultForGeneration(
-    belongsToCompiledProcessImage,
-    () => kernelWorker.isProcessExecutionActive(pid),
-  );
-  if (executionState.status === "stale" || !executionState.value) {
-    throw new Error(`Process ${pid} changed generation during clone`);
-  }
-  if (cacheCompiledModule) threadModuleCache.set(pid, threadModule);
-
-  let alloc: ReturnType<ThreadPageAllocator["allocate"]>;
-  try {
-    const allocationState = await retryKernelEntryResultForGeneration(
-      belongsToCompiledProcessImage,
-      () => processInfo.threadAllocator.allocate(memory),
-    );
-    if (allocationState.status === "stale") {
-      throw new Error(`Process ${pid} changed generation during clone allocation`);
-    }
-    alloc = allocationState.value;
-  } catch (e) {
-    const message = formatError(e);
-    reportHostDiagnostic({
-      pid,
-      source: "clone allocation",
-      message: `[kernel-worker] pid=${pid}: ${message}`,
-    });
-    throw e;
-  }
-
-  // Register fnPtr/argPtr so handleFork can route a fork() from this
-  // thread back through its entry point. Mirrors handleClone in
-  // host/src/node-kernel-worker-entry.ts.
-  try {
-    const attachmentState = await retryKernelEntryResultForGeneration(
-      belongsToCompiledProcessImage,
-      () => kernelWorker.attachThreadChannel(attachment, alloc.channelOffset, alloc.slotByteLength),
-    );
-    if (attachmentState.status === "stale") {
-      throw new Error(`Process ${pid} changed generation during clone attachment`);
-    }
-  } catch (err) {
-    processInfo.threadAllocator.free(alloc.basePage);
-    throw err;
-  }
-
-  let threadWorker: DeferredWorkerHandle;
-  let threadEntry: ThreadWorkerInfo;
-  const forkHostImports = forkHostImportOwnerRuntime.createWorker({
-    pid,
-    generationId: processInfo.externrefGeneration.id,
-    authorizeSender: () => {
-      const entries = threadWorkers.get(pid);
-      if (
-        !belongsToCurrentProcessImage()
-        || !threadEntry
-        || threadEntry.worker !== threadWorker
-        || !entries?.includes(threadEntry)
-      ) {
-        throw new Error(
-          `stale fork host-import sender for pid=${pid} tid=${tid}`,
-        );
-      }
-    },
-  });
-  const startupPermit = createProcessWorkerStartupPermit();
-  const threadInitData: CentralizedThreadInitMessage = {
-    type: "centralized_thread_init",
-    syscallSubmit: kernelWorker.syscallSubmitModules(),
-    forkResumeStatus: kernelWorker.forkResumeStatus(),
-    retirementChecks: kernelWorker.retirementChecksModule(),
-    realtimeClock: kernelWorker.getWorkerRealtimeClock(),
-    pid,
-    tid,
-    libraries: processInfo.libraries,
-    direct: kernelWorker.directAttachment(pid, tid, memory),
-    startupPermit,
-    programBytes: processInfo.programBytes,
-    programTemplateId: kernelWorker.wasmModules.programTemplateId(processInfo.programBytes),
-    programModule: threadModule,
-    memory,
-    processChannelOffset: processInfo.channelOffset,
-    channelOffset: alloc.channelOffset,
-    secureExec: processInfo.secureExec,
-    externrefGenerationId: processInfo.externrefGeneration.id,
-    forkHostImports: forkHostImports.init,
-    fnPtr,
-    argPtr,
-    stackPtr,
-    tlsPtr,
-    ctidPtr,
-    tls: alloc.tls,
-    ptrWidth: processInfo.ptrWidth,
-    kernelAbiVersion: kernelWorker.getKernelAbiVersion(),
-    kernelAbiContractDigest: kernelWorker.getKernelAbiContractDigest() ?? undefined,
-  };
-
-  threadWorker = new DeferredWorkerHandle(
-    () => workerAdapter.createWorker(threadInitData),
-  );
-  bindForkHostImports(threadWorker, forkHostImports);
-  if (!threadWorkers.has(pid)) threadWorkers.set(pid, []);
-  const readiness = createThreadWorkerReadiness();
-  threadEntry = {
-    readiness,
-    worker: threadWorker,
-    channelOffset: alloc.channelOffset,
-    tid,
-    basePage: alloc.slotStartPage,
-    startupPermit,
-    quiescent: false,
-    workerAbsence: createWorkerAbsence(threadWorker, () =>
-      generationObservations.threadAbsent(processInfo, threadEntry)),
-    workerQuiescence: createWorkerQuiescence(),
-    execRetirement: createWorkerQuiescence(),
-    threadExit: createWorkerQuiescence(),
-  };
-  threadWorkers.get(pid)!.push(threadEntry);
-  generationObservations.threadAdmitted(processInfo, threadEntry);
-
-  const belongsToCurrentProcessImage = () =>
-    isCurrentProcessGeneration(
-      processes,
-      pid,
-      processInfo,
-      memory,
-      kernelWorker.isExecHandoffActive(pid),
-    );
-  let reclaimed = false;
-  const reclaimThread = async () => {
-    if (reclaimed) return;
-    reclaimed = true;
-    // The Worker is gone: free its in-thread kernel descriptors, or fail the
-    // kernel if it died holding the kernel lock.
-    kernelWorker.releaseDirectThread(pid, tid, memory);
-    if (threadEntry.quiescent || threadEntry.workerAbsence.proven) {
-      // An exact terminal ACK, or sealed proof that construction was never
-      // attempted, excludes a guest racing slot reuse. Neither timeout nor
-      // browser terminate() supplies either ownership proof.
-      await kernelWorker.settleRetiredChannelListeners(
-        pid,
-        memory,
-        alloc.channelOffset,
-      );
-      processInfo.threadAllocator.free(alloc.basePage);
-    } else {
-      // Hard browser termination is not a quiescence barrier. Keep the slot
-      // and ultimately prevents safe retirement of the process backing.
-      processInfo.memoryRetirementSafe = false;
-    }
-    if (belongsToCurrentProcessImage()) {
-      threadExits.release(pid, alloc.channelOffset);
-    }
-    removeThreadWorkerRegistryEntry(threadWorkers, pid, threadEntry);
-  };
-  const terminateThreadEntry = (): Promise<void> => {
-    readiness.retire();
-    if (!threadEntry.termination) {
-      // Seal before any await: a delayed SIGCONT must never start this slot
-      // after absence allowed its channel and allocator page to be reused.
-      threadEntry.workerAbsence.seal();
-      threadEntry.termination = terminateTrackedWorker(
-        threadWorker,
-        THREADED_WORKER_TERMINATION_SETTLE_MS,
-      ).then(reclaimThread);
-    }
-    return threadEntry.termination;
-  };
-  threadExits.register(pid, alloc.channelOffset, terminateThreadEntry);
-
-  const isCurrentThreadGeneration = () =>
-    !intentionallyTerminated.has(threadWorker as object)
-    && belongsToCurrentProcessImage();
-  const failThread = (
-    reason: string,
-    awaitQuiescence = false,
-    trap?: WasmIndirectCallTrap,
-    importFailureTrap?: WorkerErrorMessage["importFailureTrap"],
-  ) => {
-    if (!isCurrentThreadGeneration()) {
-      void terminateThreadEntry();
-      return;
-    }
-    const disposition = threadWorkerFailureDisposition(reason, importFailureTrap);
-    reportHostDiagnostic({
-      pid,
-      status: disposition.kind === "guest-fatal-trap"
-        ? disposition.exitStatus
-        : undefined,
-      source: "thread worker failure",
-      message: `[kernel-worker] pid=${pid} tid=${tid}: ${reason}`,
-    });
-    // Before any kernel entry for this thread: a Worker that died holding
-    // the kernel lock would make that entry wait forever.
-    if (kernelWorker.failIfDirectWorkerHeldLock(pid, memory, tid)) {
-      void terminateThreadEntry();
-      return;
-    }
-    kernelWorker.finalizeThreadExit(pid, tid, alloc.channelOffset);
-    if (!awaitQuiescence) void terminateThreadEntry();
-    if (disposition.kind === "guest-fatal-trap") {
-      void programs.failed(pid, processInfo, disposition.cause, disposition.exitStatus, trap, "signal");
-    }
-  };
-
-  kernelWorker.sharedLibraries.listen(threadWorker);
-  threadWorker.on("message", (msg: unknown) => {
-    const m = msg as WorkerToHostMessage;
-    if (m.type === "thread_ready" && m.pid === pid && m.tid === tid) {
-      readiness.ready();
-    } else if (m.type === "exec_retired" && m.tid === tid) {
-      threadEntry.execRetirement.settle();
-    } else if (m.type === "thread_exit") {
-      threadEntry.threadExit.settle();
-      if (!isCurrentThreadGeneration()) {
-        void terminateThreadEntry();
-        return;
-      }
-      // The browser wrapper publishes memory_quiescent after worker-main
-      // returns. Do not turn this earlier semantic exit into a retirement fence.
-    } else if (m.type === "memory_quiescent" && m.tid === tid) {
-      if (m.pid === pid) generationObservations.threadQuiescent(processInfo, threadEntry);
-      threadEntry.quiescent = true;
-      threadEntry.workerQuiescence.settle();
-      void terminateThreadEntry();
-    } else if (m.type === "error") {
-      // worker-main posted {type:"error"} — instantiation failure, top-level
-      // throw, etc. Without this the parent's pthread_join blocks forever.
-      failThread(
-        m.message ?? "thread error",
-        true,
-        m.wasmIndirectCallTrap,
-        m.importFailureTrap,
-      );
-    } else if (m.type === "vm_interrupt_timer") {
-      if (!isCurrentThreadGeneration() || m.pid !== pid) return;
-      handleVmInterruptTimer(m, pid, processInfo);
-    } else if (m.type === "fork_host_import") {
-      dispatchForkHostImport(threadWorker, m);
-    } else if (m.type === "fork_resume_connect") {
-      kernelWorker.connectForkResume(m);
-    }
-  });
-  threadWorker.on("error", (err: Error) => {
-    failThread(`worker error: ${err.message ?? err}`, false, observeWasmIndirectCallTrap(err));
-  });
-
-  let startDisposition: ReturnType<
-    CentralizedKernelWorker["startProcessWorkerWhenRunnable"]
-  >;
-  try {
-    startDisposition = await retryKernelEntryResult(() =>
-      kernelWorker.startProcessWorkerWhenRunnable(
-        pid,
-        memory,
-        () => { threadWorker.start(); },
-        () => {
-          forkHostImports.close();
-          void terminateThreadEntry();
-        },
-        () => {
-          kernelWorker.finalizeThreadExit(pid, tid, alloc.channelOffset);
-          const failedClone = kernelWorker.failDeferredCloneLaunch(pid, tid, 12);
-          void terminateThreadEntry();
-          return failedClone;
-        },
-      ),
-    );
-  } catch (error) {
-    kernelWorker.finalizeThreadExit(pid, tid, alloc.channelOffset);
-    void terminateThreadEntry();
-    throw error;
-  }
-  if (startDisposition === "stale") {
-    void terminateThreadEntry();
-    throw new Error(`Process ${pid} changed generation before thread Worker launch`);
-  }
-  // Construction alone does not mean this asynchronous Worker can run yet.
-  // Its exact readiness or retirement settles the existing clone transaction;
-  // no timeout becomes success and no terminal fence is fabricated.
-  await readiness.promise;
-
 }
 
 function handleExit(pid: number, exitStatus: number): void {
@@ -4188,8 +3816,7 @@ async function handleTerminateProcess(msg: Extract<MainToKernelMessage, { type: 
       );
       return;
     }
-    threadModuleCache.delete(pid);
-    threadedProcessPids.delete(pid);
+    threads.forgetModule(pid);
     ptyByPid.delete(pid);
   }
   respond(msg.requestId, true);
@@ -4321,24 +3948,17 @@ async function performDestroy() {
   // memory of one parked in Atomics.wait. See
   // docs/jsc-terminate-atomics-wait-workaround.md.
   const retainedPrograms = await programs.shutdown(processes);
-  for (const threads of threadWorkers.values()) {
-    for (const t of threads) {
-      await (
-        t.termination ??
-        terminateTrackedWorker(t.worker, THREADED_WORKER_TERMINATION_SETTLE_MS)
-      );
-    }
+  for (const { worker, termination } of threads.all()) {
+    await (termination ?? terminateTrackedWorker(worker, THREADED_WORKER_TERMINATION_SETTLE_MS));
   }
   await waitForProcessTeardowns();
   vmInterruptTimers.clearAll();
   // The enclosing creator gate is closed and drained, so no later launch can
   // invalidate this.
   let gracefulDetachComplete = retainedPrograms === 0 && processes.size === 0;
-  threadModuleCache.clear();
+  threads.clear();
   kernelWorker?.wasmModules.clear();
   kernelWorker?.sharedLibraries.clear();
-  threadWorkers.clear();
-  threadedProcessPids.clear();
   ptyByPid.clear();
   if (kernelWorker !== undefined && !(await kernelWorker.waitForPcmDrain(PCM_DESTROY_DRAIN_TIMEOUT_MS))) {
     post({
