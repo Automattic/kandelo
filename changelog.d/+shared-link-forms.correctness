@@ -1,0 +1,1 @@
+**`cc -shared` accepts the links of ncurses and readline.** It rejected GNU ld's `-stats`, which it now ignores as LLVM's ELF linker does, added libc to a library when `-lc` came inside a `-Wl,` group, and failed when every input was named like a shared library, as readline names its position-independent objects.
