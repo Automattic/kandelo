@@ -4,6 +4,7 @@ import type { CentralizedWorkerInitMessage, CentralizedThreadInitMessage } from 
 import { runWithProcessWorkerQuiescence } from "./worker-quiescence";
 import { receiveGroupedWorkerInitialization } from "./grouped-worker-initialization";
 import { isNodeWorkerInitByMessage } from "./node-worker-initialization";
+import { storeNodeWorkerCode } from "./node-worker-code-cache";
 import { isDirectPrepareMessage, type DirectPrepareMessage } from "./worker-protocol";
 import { prepareDirectKernel } from "./direct/direct-kernel-instance";
 import { holdWorkerLifeLock } from "./worker-life-lock";
@@ -83,7 +84,7 @@ if (parentPort) {
         { pid: init.pid, ...(grouped ? { memoryGroup: grouped.descriptor.receipt } : {}) },
         async () => {
           const releaseLifeLock = await holdLifeLock(init.direct?.lifeLock);
-          try { await centralizedWorkerMain(port, init, grouped); } finally { releaseLifeLock(); grouped?.detach(); }
+          try { await centralizedWorkerMain(port, init, grouped); } finally { releaseLifeLock(); grouped?.detach(); storeNodeWorkerCode(init.isForkChild ? "fork-child" : "program"); }
         },
         (error) =>
           console.error(`[worker-entry] worker main error: ${error}`),

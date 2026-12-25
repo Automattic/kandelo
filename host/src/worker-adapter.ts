@@ -118,8 +118,9 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writ
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NODE_WORKER_INIT_BY_MESSAGE } from "./node-worker-initialization";
+import { createNodeWorkerCodeCache, NODE_WORKER_CODE_BOOTSTRAP, type NodeWorkerCode } from "./node-worker-code-cache";
 import { compiledWorkerEntryIsCurrent } from "./compiled-worker-entry";
-import { postSparePreparation, SPARE_WORKERS, SpareWorkerPool } from "./spare-worker-pool";
+import { postSparePreparation, SpareWorkerPool } from "./spare-worker-pool";
 import type { DirectKernelPreparation } from "./kernel-worker";
 
 // Wasm guest stacks consume the embedding worker's native stack when engines
@@ -127,6 +128,13 @@ import type { DirectKernelPreparation } from "./kernel-worker";
 // POSIX workloads while retaining an environment override for constrained
 // embedders.
 const DEFAULT_NODE_WORKER_STACK_SIZE_MB = 32;
+
+/**
+ * Two launches' worth: a pipeline takes a fork child and an exec replacement
+ * for each command, and Node needs about 11 ms to start even an empty Worker.
+ * More spares gave no further gain.
+ */
+const NODE_SPARE_WORKERS = 4;
 
 function currentModuleUrl(): string {
   if (typeof __filename !== "undefined") return pathToFileURL(__filename).href;
@@ -229,12 +237,13 @@ export class NodeWorkerAdapter implements WorkerAdapter {
   private _compiledEntry: URL | false | undefined;
   private _bundledSourceEntry: URL | false | undefined;
   private readonly initializeByMessage: boolean;
+  private _programCode: NodeWorkerCode | false | undefined;
   private sparePreparation: (() => DirectKernelPreparation | undefined) | undefined;
   // WHY: a spare waits for Kandelo's init message, so only the built-in
   // entry, which reads that message, takes spares. An unused spare is
   // unref'd: it must not keep the embedding Node process alive.
   private readonly spares = new SpareWorkerPool<Worker>(
-    SPARE_WORKERS,
+    NODE_SPARE_WORKERS,
     (failed) => {
       const worker = this.constructWorker(NODE_WORKER_INIT_BY_MESSAGE);
       worker.unref();
@@ -307,6 +316,33 @@ export class NodeWorkerAdapter implements WorkerAdapter {
     return null;
   }
 
+  /**
+   * The built-in entry as CommonJS, with the code cache its Workers share
+   * (node-worker-code-cache.ts). `node:vm` can start CommonJS from cached
+   * code, but not a module.
+   */
+  private resolveProgramCode(): NodeWorkerCode | null {
+    if (this._programCode === undefined) {
+      const entry = this.initializeByMessage && process.versions.bun === undefined
+        ? this.resolveCompiledCommonJsEntry() ?? this.bundleSourceEntry("cjs")
+        : null;
+      this._programCode = entry === null ? false : {
+        entry: fileURLToPath(entry),
+        cache: createNodeWorkerCodeCache(statSync(entry).size),
+      };
+    }
+    return this._programCode || null;
+  }
+
+  private resolveCompiledCommonJsEntry(): URL | null {
+    const compiled = this.resolveCompiledEntry();
+    if (compiled === null) return null;
+    const commonJs = new URL(compiled.href.replace(/\.js$/, ".cjs"));
+    return commonJs.href !== compiled.href
+      && compiledWorkerEntryIsCurrent(fileURLToPath(this.entryUrl), fileURLToPath(commonJs))
+      ? commonJs : null;
+  }
+
   private initializeWorker(
     worker: Worker,
     initialization: ReturnType<typeof nodeWorkerInitialization>,
@@ -336,16 +372,16 @@ export class NodeWorkerAdapter implements WorkerAdapter {
    * this fallback is specific to Node.js running directly from source.
    */
   private resolveBundledSourceEntry(): URL | null {
-    if (this._bundledSourceEntry !== undefined) {
-      return this._bundledSourceEntry || null;
-    }
+    this._bundledSourceEntry ??= this.bundleSourceEntry("esm") ?? false;
+    return this._bundledSourceEntry || null;
+  }
+
+  private bundleSourceEntry(format: "esm" | "cjs"): URL | null {
     if (
       this.entryUrl.protocol !== "file:" ||
       !this.entryUrl.pathname.endsWith(".ts")
-    ) {
-      this._bundledSourceEntry = false;
-      return null;
-    }
+    ) return null;
+    const name = format === "esm" ? "worker-entry.mjs" : "worker-entry.cjs";
 
     try {
       const require = createRequire(currentModuleUrl());
@@ -358,12 +394,12 @@ export class NodeWorkerAdapter implements WorkerAdapter {
         entryPoints: [fileURLToPath(this.entryUrl)],
         bundle: true,
         platform: "node",
-        format: "esm",
+        format,
         target: "es2022",
         // Nothing is written here. The name only anchors the source map's
         // relative paths, and it sits at the same depth under tmpdir() as
         // the directory the bundle is installed in below.
-        outfile: join(tmpdir(), "kandelo-worker-entry", "worker-entry.mjs"),
+        outfile: join(tmpdir(), "kandelo-worker-entry", name),
         write: false,
         // WHY linked, not inline: every guest process Worker parses the
         // bundle. An inline map (about 3.5 MB of base64) stays in each
@@ -373,8 +409,8 @@ export class NodeWorkerAdapter implements WorkerAdapter {
         logLevel: "silent",
       });
       const outputs = result.outputFiles ?? [];
-      const contents = outputs.find((file) => file.path.endsWith(".mjs"))?.contents;
-      const map = outputs.find((file) => file.path.endsWith(".mjs.map"))?.contents;
+      const contents = outputs.find((file) => file.path.endsWith(name))?.contents;
+      const map = outputs.find((file) => file.path.endsWith(`${name}.map`))?.contents;
       if (!contents || !map) throw new Error("esbuild produced no worker entry");
       // WHY a content-addressed path: every adapter (each kernel session,
       // test host and tool run) bundles the same source. A fresh temporary
@@ -386,7 +422,7 @@ export class NodeWorkerAdapter implements WorkerAdapter {
       // a running host may still start a Worker from is ever deleted.
       const digest = createHash("sha256").update(contents).update(map).digest("hex").slice(0, 32);
       const outdir = join(tmpdir(), `kandelo-worker-entry-${digest}`);
-      const outfile = join(outdir, "worker-entry.mjs");
+      const outfile = join(outdir, name);
       // The path is predictable and the temporary directory may be shared
       // with other users, so never run a file found there on trust: reuse
       // it only when its bytes are exactly this bundle.
@@ -418,12 +454,10 @@ export class NodeWorkerAdapter implements WorkerAdapter {
           rmSync(partial, { force: true });
         }
       }
-      this._bundledSourceEntry = pathToFileURL(outfile);
-      return this._bundledSourceEntry;
+      return pathToFileURL(outfile);
     } catch {
       // A failed build writes nothing, so falling back to tsx leaves no
       // abandoned output behind.
-      this._bundledSourceEntry = false;
       return null;
     }
   }
@@ -464,6 +498,17 @@ export class NodeWorkerAdapter implements WorkerAdapter {
   }
 
   private constructWorker(workerDataValue: unknown): Worker {
+    const code = this.resolveProgramCode();
+    if (code !== null) {
+      return new Worker(
+        NODE_WORKER_CODE_BOOTSTRAP,
+        nodeWorkerOptions({ ...NODE_WORKER_INIT_BY_MESSAGE, code }, {
+          eval: true,
+          execArgv: nodeCompiledWorkerExecArgv(),
+        }),
+      );
+    }
+
     // Try the compiled JS entry first (much faster startup — avoids tsx
     // bootstrap which takes >500ms with 10+ concurrent workers).
     const compiledEntry =

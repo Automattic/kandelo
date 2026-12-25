@@ -12,10 +12,13 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import type { Worker } from "node:worker_threads";
+import { Worker as NodeWorker, type Worker } from "node:worker_threads";
 import { describe, expect, it, vi } from "vitest";
 import { NodeWorkerAdapter, NodeWorkerHandle, type WorkerHandle } from "../src/worker-adapter";
 import { hostBuildFingerprintBanner } from "../src/compiled-worker-entry";
+import {
+  createNodeWorkerCodeCache, NODE_WORKER_CODE_BOOTSTRAP, nodeWorkerCodeCopies, type NodeWorkerCode,
+} from "../src/node-worker-code-cache";
 
 function waitForMessage(handle: WorkerHandle): Promise<unknown> {
   return new Promise((resolve, reject) => {
@@ -295,6 +298,70 @@ describe("NodeWorkerAdapter", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+});
+
+describe("Node Worker code cache", () => {
+  it("is filled by an ordinary program and then by a fork child", async () => {
+    const adapter = new NodeWorkerAdapter();
+    const handles: WorkerHandle[] = [];
+    // An init without a program fails in worker-main, which ends the
+    // activation as any other program's end does.
+    const launch = async (isForkChild: boolean) => {
+      const handle = adapter.createWorker({ type: "centralized_init", pid: 7, isForkChild });
+      handles.push(handle);
+      await expect(waitForMessage(handle)).resolves.toEqual({ type: "memory_quiescent", pid: 7 });
+    };
+    try {
+      await launch(false);
+      const { cache } = (adapter as unknown as { _programCode: NodeWorkerCode })._programCode;
+      expect(nodeWorkerCodeCopies(cache)).toBe(1);
+      for (let i = 0; i < 6; i++) await launch(false);
+      expect(nodeWorkerCodeCopies(cache), "the same kind adds nothing").toBe(1);
+      await launch(true);
+      expect(nodeWorkerCodeCopies(cache)).toBe(2);
+    } finally {
+      await adapter.dispose();
+      await Promise.all(handles.map((handle) => handle.terminate().catch(() => undefined)));
+    }
+  }, 60_000);
+
+  it("runs the entry with, without and despite a damaged cache", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "kandelo-worker-code-test-"));
+    const entry = join(dir, "entry.cjs");
+    writeFileSync(entry, [
+      'const { parentPort, workerData } = require("node:worker_threads");',
+      'const store = globalThis[Symbol.for("kandelo.node-worker.store-code")];',
+      "store?.(workerData.kind);",
+      "parentPort.postMessage({ file: __filename, mayStore: store !== undefined });",
+    ].join("\n"));
+    const run = (code: NodeWorkerCode, kind: number) => new Promise<unknown>((resolve, reject) => {
+      const worker = new NodeWorker(NODE_WORKER_CODE_BOOTSTRAP, { eval: true, workerData: { code, kind } });
+      worker.once("error", reject);
+      worker.once("message", (message) => { void worker.terminate().then(() => resolve(message)); });
+    });
+    const capacity = 64 * 1024;
+    try {
+      const code = { entry, cache: createNodeWorkerCodeCache(capacity) };
+      await expect(run(code, 1)).resolves.toEqual({ file: entry, mayStore: true });
+      expect(nodeWorkerCodeCopies(code.cache)).toBe(1);
+      await run(code, 1);
+      expect(nodeWorkerCodeCopies(code.cache)).toBe(1);
+      await run(code, 2);
+      expect(nodeWorkerCodeCopies(code.cache)).toBe(2);
+      await expect(run(code, 1)).resolves.toEqual({ file: entry, mayStore: false });
+      // V8 refuses a damaged copy and compiles the entry again.
+      const headerBytes = code.cache.byteLength - 2 * capacity;
+      new Uint8Array(code.cache, headerBytes).fill(0xff);
+      await expect(run(code, 1)).resolves.toEqual({ file: entry, mayStore: false });
+      // A copy that does not fit is never offered to a Worker.
+      const small = { entry, cache: createNodeWorkerCodeCache(16) };
+      await run(small, 1);
+      expect(nodeWorkerCodeCopies(small.cache)).toBe(0);
+      await expect(run(small, 1)).resolves.toEqual({ file: entry, mayStore: true });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
 
 describe("NodeWorkerHandle", () => {

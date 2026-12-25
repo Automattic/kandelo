@@ -384,9 +384,9 @@ process workers; if bundling is unavailable, it falls back to the `tsx`
 loader. Browser worker entries are bundled by the browser build and do not use
 this Node-only source fallback.
 
-Both adapters keep up to two spare Workers (`SpareWorkerPool`). A spare has
-evaluated the worker entry and waits in its event loop for its one init
-message. A fork child, an exec replacement, a `posix_spawn` child, or a thread
+Each adapter keeps spare Workers (`SpareWorkerPool`): four on Node, two in
+browsers. A spare has evaluated the worker entry and waits in its event loop
+for its one init message. A fork child, an exec replacement, a `posix_spawn` child, or a thread
 takes a spare when one is ready, so starting the Worker realm is not on its
 launch path. The pool starts its first spares after the first launch, and
 refills on a later task, after the taking launch has posted its init. A spare
@@ -411,6 +411,16 @@ spare or constructs its own Worker.
 **Workers are never reused.** A process or thread Worker runs one program and
 then ends, on every host. Launches are made faster with spares, each of which
 is also used once, and by making a Worker cheaper to start.
+
+Node Workers share one V8 code cache (`node-worker-code-cache.ts`). A Worker
+whose program has ended stores its compiled entry in shared memory, with the
+functions that program used, and Workers started later begin from it. It is
+stored twice, by an ordinary program and by a fork child, because they use
+different code; the second copy holds both. The cache belongs to one adapter
+and is never written to a file. V8 checks it against its version, its flags
+and the source, and compiles the entry again if they differ. Node starts the
+entry as CommonJS for this, because `node:vm` cannot start a module from
+cached code. Browsers offer pages no such interface.
 
 When the parent's `process.execArgv` loads `tsx` (the `tsx` CLI, or `node
 --import tsx`), the kernel worker and the process workers that start from a

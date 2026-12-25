@@ -1,7 +1,7 @@
 import type { DirectKernelPreparation } from "./kernel-worker";
 import type { DirectPrepareMessage } from "./worker-protocol";
 
-/** Spares each Worker adapter keeps: a fork child and its exec replacement. */
+/** Spares a browser adapter keeps: a fork child and its exec replacement. */
 export const SPARE_WORKERS = 2;
 
 /**
