@@ -1,0 +1,1 @@
+**Ruby raises `SystemStackError` when a fiber runs out of stack.** Deep recursion through C methods such as `inspect` inside a `Fiber` could kill Ruby with a segmentation fault instead, depending on how many bytes of the stack were left. A browser's own call stack can still run out first, most easily in WebKit, and that still ends the process.

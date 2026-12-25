@@ -31,6 +31,11 @@ use walrus::{
     },
 };
 
+/// The SDK stack guard's handler
+/// (`libc/musl-overlay/src/signal/wasm32posix/stack_overflow.S`), which every
+/// guarded program exports.
+const STACK_OVERFLOW_HANDLER: &str = "__kandelo_stack_overflow";
+
 #[derive(Debug, Clone)]
 pub struct Options {
     pub profile: String,
@@ -88,6 +93,13 @@ pub fn spill(input: &[u8], opts: &Options) -> Result<Vec<u8>> {
     let stack_pointer = find_stack_pointer(&mut module, dylink.is_some())?;
     let memory = find_wasm32_memory(&module)?;
 
+    // WHY: the stack guard calls this function when a frame does not fit on
+    // the stack. A spill frame would not fit either, and its check would call
+    // the function again without end. It holds no guest object.
+    let overflow_handler = module.exports.iter().find_map(|export| match export.item {
+        ExportItem::Function(id) if export.name == STACK_OVERFLOW_HANDLER => Some(id),
+        _ => None,
+    });
     let targets: Vec<FunctionId> = module
         .funcs
         .iter()
@@ -95,6 +107,7 @@ pub fn spill(input: &[u8], opts: &Options) -> Result<Vec<u8>> {
             FunctionKind::Local(_) => Some(f.id()),
             FunctionKind::Import(_) | FunctionKind::Uninitialized(_) => None,
         })
+        .filter(|id| Some(*id) != overflow_handler)
         .collect();
 
     for func_id in targets {
