@@ -8,8 +8,8 @@ work="$KANDELO_PACKAGE_WORK_DIR"
 stage="$work/stage"
 # Both tools must match the guest packages. Reading a system installation's
 # unrelated pages would silently publish documentation for another release.
-test "$(rustc -vV | sed -n 's/^commit-hash: //p')" = ca9a134e0985765ded9cfdde4030a5df4db7e2bd
-test "$(cargo -vV | sed -n 's/^commit-hash: //p')" = eb9b60f1f6604b5e022c56be31692c215b8ba11d
+test "$(rustc -vV | sed -n 's/^commit-hash: //p')" = 09a4ad6b65feb4e363c5625faf96a1e53db026b5
+test "$(cargo -vV | sed -n 's/^commit-hash: //p')" = 7eba9fe95aa9abbde5f1b15cdb27cc7e7e8d6e4e
 python3 - "$(rustc --print sysroot)/share/man/man1" "$stage/share/man/man1" <<'PY'
 import gzip, sys
 from pathlib import Path

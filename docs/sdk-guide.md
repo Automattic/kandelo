@@ -898,7 +898,8 @@ unit compiled from its own includes: some template-related flow facts are
 missing and others are added. The LLVM-side facts match. Missing flow facts
 could make fork analysis unsound, so builds whose objects feed fork
 instrumentation should not use precompiled headers until the plugin handles
-them. The `clang` package disables LLVM's default PCH for this reason.
+them. The `clang` and `rust-llvm` packages disable LLVM's default PCH for
+this reason.
 
 **Links.** The SDK optimizes every program that cannot fork with Binaryen's
 `wasm-opt` after wasm-ld, unless the build asks for no optimization. The

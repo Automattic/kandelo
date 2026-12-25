@@ -120,9 +120,9 @@ test("guest Rust compiler type-checks, compiles, and runs a std program", async 
       } finally { await host.destroy(); }
     }, { moduleUrl: new URL(`/@fs/${modulePath}`, baseURL).href, kernelUrl, imageUrl, lazyUrlMap,
       args: rustCompilerArgs, env: rustCompilerEnv });
-    expect(results[0]!.stdout).toContain("rustc 1.97.0-nightly");
+    expect(results[0]!.stdout).toContain("rustc 1.102.0-nightly");
     expect(results[0]!.stdout).toContain("host: wasm32-unknown-kandelo-std");
-    expect(results[0]!.stdout).toContain("LLVM version: 22.1.2");
+    expect(results[0]!.stdout).toContain("LLVM version: 23.1.8");
     expect(results[3]).toMatchObject({ exitCode: 0, stdout: "Kandelo compiled Rust: sum=6\n" });
     expect(results[4]!.stderr).toContain("E0308");
     expect(results[5]).toMatchObject({ exitCode: 0, stdout: "Kandelo compiled Rust: sum=6\n" });

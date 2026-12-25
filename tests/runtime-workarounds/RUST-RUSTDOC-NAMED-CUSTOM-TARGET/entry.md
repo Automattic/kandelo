@@ -29,6 +29,7 @@ one target lookup per doctest compilation and a small maintained patch.
 On macOS with Rust 1.97.0-nightly (ca9a134e0 2026-04-26), the standalone
 reproduction's built-in-target control passed (exit 0), while its named
 custom target produced the `built-in target` compiler panic (exit 101).
+Rust 1.102.0-nightly (09a4ad6b6 2026-12-16) gave the same results.
 Node and Chromium guest tests reached the same panic after successfully
 formatting code, enforcing Clippy lints and generating HTML documentation.
 The patched guest compiler package was rebuilt through the normal resolver.

@@ -1,9 +1,9 @@
 kind = "program"
 name = "rust-profiler-runtime-bundle"
-version = "1.97.0-nightly-2026-04-27"
+version = "1.102.0-nightly-2026-12-17"
 kernel_abi = 55
 arches = ["wasm32"]
-depends_on = ["rust-profiler-runtime@1.97.0-nightly-2026-04-27"]
+depends_on = ["rust-profiler-runtime@1.102.0-nightly-2026-12-17"]
 
 [source]
 provider = "repository"

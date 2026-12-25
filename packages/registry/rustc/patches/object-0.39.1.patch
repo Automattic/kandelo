@@ -1,0 +1,16 @@
+# Purpose: make NativeFile mean a Wasm file on Kandelo.
+# Reason: Kandelo is both a Unix and a WebAssembly target. Upstream defines
+#   NativeFile as ELF for Unix and as Wasm for WebAssembly, so both
+#   definitions apply and the build fails with a duplicate type.
+# Justification: upstream portability. Kandelo's executables are Wasm.
+# Exit: drop when object's Unix alias excludes target_family = "wasm".
+--- a/src/read/mod.rs
++++ b/src/read/mod.rs
+@@ -157,6 +157,7 @@
+ /// The native executable file for the target platform.
+ #[cfg(all(
+     unix,
++    not(target_family = "wasm"),
+     not(target_vendor = "apple"),
+     not(target_os = "aix"),
+     feature = "elf"
