@@ -21830,7 +21830,7 @@ pub(crate) struct StatStamp {
 static STAT_ROUTE: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn revoke_stat_routes() {
-    let _ = STAT_ROUTE.fetch_update(Ordering::AcqRel, Ordering::Acquire, |route| route.checked_add(1));
+    let _ = STAT_ROUTE.try_update(Ordering::AcqRel, Ordering::Acquire, |route| route.checked_add(1));
 }
 
 pub(crate) fn stat_stamp(inode: u64) -> Option<StatStamp> {

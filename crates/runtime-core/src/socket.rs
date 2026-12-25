@@ -24,7 +24,7 @@ use wasm_posix_shared::Errno;
 static NEXT_HOST_NET_HANDLE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
 pub fn allocate_host_net_handle() -> Result<i32, Errno> {
     NEXT_HOST_NET_HANDLE
-        .fetch_update(
+        .try_update(
             core::sync::atomic::Ordering::Relaxed,
             core::sync::atomic::Ordering::Relaxed,
             |next| {

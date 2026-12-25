@@ -102,7 +102,7 @@ pub(crate) fn retire_name_custody(kind: Kind, explicit: bool) -> bool {
 static LAST_TOKEN: AtomicU32 = AtomicU32::new(0);
 pub(crate) fn next_token() -> Result<u32, Errno> {
     LAST_TOKEN
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
             last.checked_add(1)
         })
         .map(|previous| previous + 1)
