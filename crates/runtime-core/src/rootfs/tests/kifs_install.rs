@@ -92,31 +92,246 @@ fn an_installed_image_keeps_a_larger_size_of_its_own() {
     assert_eq!(statfs(b"/").unwrap().f_blocks, blocks);
 }
 
+/// Bytes read from the storage it wraps, and writes to it.
+#[derive(Clone)]
+struct Counted {
+    storage: SharedJournalStorage,
+    read: Arc<Mutex<u64>>,
+}
+
+impl Counted {
+    fn new(storage: SharedJournalStorage) -> Self {
+        Self { storage, read: Arc::new(Mutex::new(0)) }
+    }
+}
+
+impl PositionedStorage for Counted {
+    fn len(&mut self) -> Result<u64, Errno> {
+        self.storage.len()
+    }
+    fn read_exact_at(&mut self, offset: u64, bytes: &mut [u8]) -> Result<(), Errno> {
+        *self.read.lock() += bytes.len() as u64;
+        self.storage.read_exact_at(offset, bytes)
+    }
+    fn write_all_at(&mut self, offset: u64, bytes: &[u8]) -> Result<(), Errno> {
+        self.storage.write_all_at(offset, bytes)
+    }
+    fn flush(&mut self) -> Result<(), Errno> {
+        self.storage.flush()
+    }
+    fn truncate(&mut self, len: u64) -> Result<(), Errno> {
+        self.storage.truncate(len)
+    }
+}
+
+/// Reading 400 blocks of one file would pass this, and reading their records
+/// does not.
+const RECORDS_ONLY: u64 = 64 * BLOCK_BYTES as u64;
+
+fn image_with_a_large_file() -> Vec<u8> {
+    let older = build_every_kind_of_entry();
+    write_file_at(b"/large", 0, &vec![5; 400 * BLOCK_BYTES], 0o600, true, &mut no_bytes()).unwrap();
+    stage(image_host(&older))
+}
+
 #[test]
-fn installing_finds_damage_in_any_block_of_a_file() {
+fn installing_does_not_read_what_is_in_the_files() {
+    let _guard = TestGuard::acquire();
+    let image = image_with_a_large_file();
+    load(&image).unwrap();
+    let volume = Counted::new(SharedJournalStorage(Arc::new(Mutex::new(image))));
+    install_image(volume.clone(), memory(), COMPUTER, no_bytes()).unwrap();
+    let read = *volume.read.lock();
+    assert!(read < RECORDS_ONLY, "installing read {read} bytes");
+}
+
+/// A copy checks what it reads and what storage says about each write. It does
+/// not read the finished copy, in either format of the computer's disk.
+#[test]
+fn a_live_export_does_not_read_its_copy_again() {
+    let _guard = TestGuard::acquire();
+    let image = image_with_a_large_file();
+    let as_is = |uri: &[u8]| crate::IoBuffer::copy_from(uri);
+    let export = || {
+        let copy = Counted::new(memory());
+        export_volume(copy.clone(), Some(&as_is), image_host(&image)).unwrap();
+        let read = *copy.read.lock();
+        assert!(read < RECORDS_ONLY, "the export read {read} bytes of its copy");
+        let copy = copy.storage.0.lock().clone();
+        load(&copy).unwrap();
+        assert_eq!(lstat(b"/large").unwrap().st_size, 400 * BLOCK_BYTES as u64);
+    };
+    load(&image).unwrap();
+    export();
+    let (volume, journal) = install(&image).unwrap();
+    mount(&volume, &journal).unwrap();
+    export();
+}
+
+/// Nothing reads every block of a disk when a computer starts. A damaged one
+/// is found by whoever reads it, and never handed on.
+#[test]
+fn a_damaged_block_is_found_when_it_is_read() {
     let _guard = TestGuard::acquire();
     let image = stage(image_host(&build_every_kind_of_entry()));
     let mut damaged = image.clone();
     let content = (0..=255u8).collect::<Vec<_>>();
     let at = image.windows(content.len()).position(|bytes| bytes == content).unwrap();
     damaged[at] ^= 1;
-    // A load leaves file contents alone, so only the install can say it.
-    load(&damaged).unwrap();
-    assert_eq!(install(&damaged).err(), Some(Errno::EIO));
+    let (volume, journal) = install(&damaged).unwrap();
+    mount(&volume, &journal).unwrap();
+    let mut bytes = [0; 5];
+    assert_eq!(read_file_at(b"/dir/sub/small", 0, &mut bytes, no_bytes()), Ok(5));
+    assert_eq!(&bytes, b"small");
+    assert_eq!(read_file_at(b"/dir/dense", 0, &mut bytes, no_bytes()), Err(Errno::EIO));
+    // Changing part of the block would give the rest a checksum that is right.
+    assert_eq!(
+        write_file_at(b"/dir/dense", 1, b"x", 0o600, false, &mut no_bytes()).err(),
+        Some(Errno::EIO),
+    );
+    assert_eq!(export_volume(memory(), None, no_bytes()).err(), Some(Errno::EIO));
 }
 
+/// One change to a file.
+#[derive(Clone, Copy, Debug)]
+enum Change {
+    Write(usize, usize),
+    /// `ftruncate`, and `fallocate`, which only ever makes a file longer.
+    Resize(usize),
+    /// A small write to another file, which ends the run of writes to this one.
+    Elsewhere,
+}
+
+/// An image can come from anyone, and its last block can hold bytes after the
+/// end of the file. A program must read zeros there once the file is longer.
 #[test]
-fn an_image_with_bytes_after_the_end_of_a_file_is_refused() {
+fn bytes_after_the_end_of_a_file_never_become_part_of_it() {
+    use Change::*;
     let _guard = TestGuard::acquire();
-    install(&Hostile::new().build()).unwrap();
-    // Growing the file would show them.
+    // 5000 bytes: a hole, then 904 bytes and 3192 that are not the file's.
     let mut block = last_block();
-    block[5000 - BLOCK_BYTES] = 1;
+    block[5000 - BLOCK_BYTES..].fill(0xee);
     let mut image = Hostile::new();
     image.set(Record::Block(FILE, 1), block);
     let image = image.build();
-    load(&image).unwrap();
-    assert_eq!(install(&image).err(), Some(Errno::EIO));
+    let changes: &[&[Change]] = &[
+        &[],
+        &[Resize(5001)],
+        &[Resize(8192)],
+        &[Resize(20_000)],
+        &[Resize(4500), Resize(6000)],
+        // Appends: kept in a range, too long for one, and past the block.
+        &[Write(5000, 3)],
+        &[Write(5000, 3), Write(5003, 3), Write(5006, 3)],
+        &[Write(5000, 3), Elsewhere, Write(5003, 3), Write(5100, 3)],
+        &[Write(5000, 200)],
+        &[Write(5000, 200), Write(5200, 3), Write(5300, 3)],
+        &[Write(5000, 4000)],
+        &[Write(4998, 4)],
+        // Writes that leave a gap in the block, near and far.
+        &[Write(5010, 4)],
+        &[Write(5100, 4)],
+        &[Write(8000, 4)],
+        &[Write(8000, 4), Write(5500, 4)],
+        &[Write(6000, 1000)],
+        // Writes that leave the block behind.
+        &[Write(8192, 1)],
+        &[Write(8192, BLOCK_BYTES)],
+        &[Write(20_000, 4)],
+        &[Write(20_000, 5000)],
+        // Writes inside the file, which grows afterwards.
+        &[Write(4200, 3), Resize(8000)],
+        &[Write(4200, 3), Write(5010, 3)],
+        &[Write(4200, 3), Write(4300, 3), Write(5500, 3)],
+        &[Write(4200, 500), Write(4300, 500), Write(5500, 500)],
+        &[Write(4096, 904), Write(5500, 3)],
+        &[Write(100, 3), Elsewhere, Write(5500, 3)],
+        &[Write(4096, BLOCK_BYTES)],
+    ];
+    for journaled in [true, false] {
+        for changes in changes {
+            check_growth(&image, changes, journaled);
+        }
+    }
+}
+
+fn check_growth(image: &[u8], changes: &[Change], journaled: bool) {
+    let context = alloc::format!("{changes:?}, journaled {journaled}");
+    let mut expected = vec![0; 5000];
+    expected[BLOCK_BYTES..].fill(7);
+    let (volume, journal) = install(image).unwrap();
+    let start = || match journaled {
+        true => mount(&volume, &journal).unwrap(),
+        false => mount_kifs_v3(Box::new(volume.clone()), COMPUTER).unwrap(),
+    };
+    start();
+    let file = open(b"/dir/file", O_RDWR, 0, 0, 0).unwrap();
+    for change in changes {
+        match *change {
+            Change::Write(at, length) => {
+                let bytes = vec![9; length];
+                assert_eq!(write(file, at as i64, &bytes, no_bytes()), Ok(length));
+                expected.resize(expected.len().max(at + length), 0);
+                expected[at..at + length].fill(9);
+            }
+            Change::Resize(size) => {
+                truncate_handle(file, size as i64, no_bytes()).unwrap();
+                expected.resize(size, 0);
+            }
+            Change::Elsewhere => {
+                write_file_at(b"/dir/other", 0, b"x", 0o600, false, &mut no_bytes()).unwrap();
+            }
+        }
+        assert!(content(b"/dir/file") == expected, "live: {context}");
+    }
+    release_handle(file);
+    sync_persistence().unwrap();
+    start();
+    assert!(content(b"/dir/file") == expected, "after a restart: {context}");
+
+    // The copy has whatever the block had, and the next computer grows it.
+    let copy = memory();
+    export_volume(copy.clone(), None, no_bytes()).unwrap();
+    let copy = copy.0.lock().clone();
+    let (volume, journal) = install(&copy).unwrap();
+    mount(&volume, &journal).unwrap();
+    assert!(content(b"/dir/file") == expected, "in a copy: {context}");
+    let file = open(b"/dir/file", O_RDWR, 0, 0, 0).unwrap();
+    truncate_handle(file, 30_000, no_bytes()).unwrap();
+    release_handle(file);
+    expected.resize(30_000, 0);
+    assert!(content(b"/dir/file") == expected, "in a longer copy: {context}");
+}
+
+fn content(path: &[u8]) -> Vec<u8> {
+    let mut content = Vec::new();
+    let mut bytes = [1; 1000];
+    loop {
+        match read_file_at(path, content.len() as i64, &mut bytes, no_bytes()).unwrap() {
+            0 => return content,
+            count => content.extend_from_slice(&bytes[..count]),
+        }
+    }
+}
+
+/// A computer that has not been saved changes its files in memory instead.
+#[test]
+fn bytes_after_the_end_of_a_file_stay_out_of_an_unsaved_computer() {
+    let _guard = TestGuard::acquire();
+    let mut block = last_block();
+    block[5000 - BLOCK_BYTES..].fill(0xee);
+    let mut image = Hostile::new();
+    image.set(Record::Block(FILE, 1), block);
+    let image = image.build();
+    for size in [8000, 20_000] {
+        load(&image).unwrap();
+        let file = open(b"/dir/file", O_RDWR, 0, 0, 0).unwrap();
+        truncate_handle(file, size, image_host(&image)).unwrap();
+        let mut bytes = [1; 3000];
+        assert_eq!(read(file, 5000, &mut bytes, image_host(&image)), Ok(3000));
+        assert!(bytes.iter().all(|byte| *byte == 0));
+        release_handle(file);
+    }
 }
 
 #[test]

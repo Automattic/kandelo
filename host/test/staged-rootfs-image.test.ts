@@ -97,7 +97,7 @@ describe("staged rootfs image verification", () => {
     expect(progress.at(-1)).toEqual({ phase: "flushing", completed: 0 });
     const integrity = hashStagedRootfsImage(storage, length, event => progress.push(event));
     expect(progress.length).toBeLessThan(150);
-    expect(progress.at(-1)).toEqual({ phase: "verifying", completed: length, total: length });
+    expect(progress.at(-1)).toEqual({ phase: "hashing", completed: length, total: length });
     expect(Object.keys(integrity).sort()).toEqual(["chunkBytes", "imageSha256", "length"]);
   });
 

@@ -148,7 +148,7 @@ describe("KIFS v3 images", () => {
     }, 60_000);
 
     // Only KIFS v3 has checksums that can tell.
-    it.skipIf(older)("gives back the space of a copy that failed", async () => {
+    it.skipIf(older)("starts with a damaged file, and the read of it fails", async () => {
       const program = readFileSync(kifsGuestProgram).subarray(0, 4096);
       const damaged = readFileSync(image());
       const at = damaged.indexOf(program);
@@ -156,11 +156,11 @@ describe("KIFS v3 images", () => {
       damaged[at + 100]! ^= 1;
       const damagedImage = file("damaged.vfs");
       writeFileSync(damagedImage, damaged);
-      const path = "failed";
-      const host = computer(path, { rootfsImageFile: damagedImage });
-      try { await expect(host.init(kernel)).rejects.toThrow("errno 5"); }
-      finally { await host.destroy(); }
-      expect(statSync(file(path, ".g0.volume")).size).toBe(0);
+      const host = computer("damaged", { rootfsImageFile: damagedImage });
+      await use(host, async () => {
+        await expect(host.readFileFromVfs(kifsGuestPath)).rejects.toThrow("errno 5");
+        expect(text(await host.readFileFromVfs("/opt/deferred/member"))).toBe("deferred KIFS guest file\n");
+      });
     });
 
     it("is not made when an existing computer was asked for", async () => {

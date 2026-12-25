@@ -103,7 +103,6 @@ test("exports a bootable disk image while keeping the terminal session alive", a
   const result = await call(page, "export_disk_image");
   expect(result).toMatchObject({ ok: true, downloadReady: true });
   expect(result.name).toMatch(/\.kandelo-disk$/);
-  expect(result.sha256).toMatch(/^[0-9a-f]{64}$/);
   expect(result.bytes).toBeGreaterThan(0);
   expect((await call(page, "get_computer_status")).generationId).toBe(generationId);
   expect((await call(page, "list_terminals")).terminals[0].terminalId).toBe(terminalId);

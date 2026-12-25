@@ -1245,7 +1245,7 @@ async function hasEarlierJournal(files: OverlayGenerationFiles): Promise<boolean
 
 /**
  * Make a new computer's disk of its image. A KIFS v3 image is a disk already,
- * so the first generation is a checked copy of it with an identity of its own,
+ * so the first generation is a copy of it with an identity of its own,
  * or the downloaded file itself. The kernel converts an older image.
  *
  * The controls first record the image as the predecessor, as an upgrade does.

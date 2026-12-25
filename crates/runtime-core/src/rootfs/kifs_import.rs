@@ -1,7 +1,7 @@
 //! Write the in-memory tree as a KIFS v3 volume: an image, or the disk of a
-//! saved computer whose old journal is being upgraded. The finished volume is
-//! compared with the tree before the caller gets it. The tree must not change
-//! meanwhile.
+//! saved computer whose old journal is being upgraded. [`stage`] compares the
+//! finished volume with the tree before the caller gets it. The tree must not
+//! change meanwhile.
 use super::*;
 use crate::IoBuffer;
 use crate::kifs_v3::{
@@ -38,23 +38,34 @@ pub(super) fn stage<S: PositionedStorage>(
     edits: &Edits<'_>,
     mut byte_source: impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 ) -> Result<KifsNamespace<S>, Errno> {
+    let staged = write(target, capacity_blocks, identity, edits, &mut byte_source)?;
+    trial_mount(KifsVolume::open(staged, identity)?, capacity_blocks, edits, &mut byte_source)
+}
+
+/// [`stage`] without the comparison, for a copy that replaces nothing. A block
+/// that storage damages later fails the read that needs it.
+pub(super) fn write<S: PositionedStorage>(
+    target: S,
+    capacity_blocks: u64,
+    identity: [u8; 32],
+    edits: &Edits<'_>,
+    byte_source: &mut impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
+) -> Result<S, Errno> {
     let (nodes, next_inode) = source_inodes()?;
     let mut builder = KifsVolumeBuilder::new(target, capacity_blocks, identity)?;
-    visit_inodes_and_names(&nodes, edits, &mut byte_source, |key, bytes| {
+    visit_inodes_and_names(&nodes, edits, byte_source, |key, bytes| {
         builder.push_metadata(key, bytes)
     })?;
     let mut block = IoBuffer::try_filled(BLOCK_BYTES, 0)?;
     for node in &*nodes {
-        visit_file_blocks(node, &mut block, &mut byte_source, |number, bytes| {
+        visit_file_blocks(node, &mut block, byte_source, |number, bytes| {
             builder.push_block(node.number, number, bytes)
         })?;
     }
     visit_attributes(&nodes, edits, |key, bytes| builder.push_metadata(key, bytes))?;
     drop(nodes);
     drop(block);
-    let storage = builder.finish(next_inode)?.into_storage();
-    let staged = KifsVolume::open(storage, identity)?;
-    trial_mount(staged, capacity_blocks, edits, &mut byte_source)
+    Ok(builder.finish(next_inode)?.into_storage())
 }
 
 /// The space the volume [`stage`] would write needs.

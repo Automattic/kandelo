@@ -53,7 +53,7 @@ async function mounted() {
     createTerminal: () => terminal,
     selectTerminal: () => {},
     launch: async () => {},
-    exportBootableImage: async () => ({ name: "computer.kandelo-disk", bytes: 1024, sha256: "a".repeat(64), downloadReady: true }),
+    exportBootableImage: async () => ({ name: "computer.kandelo-disk", bytes: 1024, downloadReady: true }),
     navigatePreview: () => false,
   } as AppBindings;
   const dispose = registerWebMcp(() => bindings);
@@ -67,7 +67,7 @@ test("disk image export delegates to Kandelo and returns the staged artifact", a
   const app = await mounted();
   try {
     assert.deepEqual(await app.call("export_disk_image", {}), {
-      ok: true, name: "computer.kandelo-disk", bytes: 1024, sha256: "a".repeat(64), downloadReady: true,
+      ok: true, name: "computer.kandelo-disk", bytes: 1024, downloadReady: true,
     });
     app.setStatus("booting");
     assert.equal((await app.call("export_disk_image", {})).error.code, "NOT_READY");

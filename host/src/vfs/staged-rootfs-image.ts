@@ -7,7 +7,7 @@ import { memoryResolvedStore, type ResolvedStore } from "./resolved-store";
 const CHUNK_BYTES = 1024 * 1024;
 
 export interface StagedRootfsImageProgress {
-  phase: "writing" | "flushing" | "verifying";
+  phase: "writing" | "flushing" | "hashing";
   completed: number;
   total?: number;
 }
@@ -120,55 +120,27 @@ export function hashStagedRootfsImage(
   length: number,
   onProgress?: (progress: StagedRootfsImageProgress) => void,
 ): OpfsImageIntegrity {
-  const chunks = hashChunks(storage, length, onProgress);
-  let step = chunks.next();
-  while (!step.done) step = chunks.next();
-  return step.value;
-}
-
-/** {@link hashStagedRootfsImage} that lets the worker run programs in between. */
-export async function hashStagedRootfsImageAsync(
-  storage: StagedRootfsImageStorage,
-  length: number,
-  onProgress?: (progress: StagedRootfsImageProgress) => void,
-): Promise<OpfsImageIntegrity> {
-  const chunks = hashChunks(storage, length, onProgress);
-  let step = chunks.next();
-  while (!step.done) {
-    await new Promise<void>(resolve => setTimeout(resolve, 0));
-    step = chunks.next();
-  }
-  return step.value;
-}
-
-function* hashChunks(
-  storage: StagedRootfsImageStorage,
-  length: number,
-  onProgress?: (progress: StagedRootfsImageProgress) => void,
-): Generator<void, OpfsImageIntegrity> {
   if (!Number.isSafeInteger(length) || length <= 0) throw new Error("invalid staged rootfs length");
   if (storage.getSize() !== length) {
     throw new Error("rootfs export staging file has an invalid length");
   }
   const buffer = new Uint8Array(CHUNK_BYTES);
   const imageHash = sha256.create();
-  const verificationReportStep = Math.max(CHUNK_BYTES, Math.ceil(length / 100));
-  let verifiedReported = 0;
-  onProgress?.({ phase: "verifying", completed: 0, total: length });
-  yield;
+  const reportStep = Math.max(CHUNK_BYTES, Math.ceil(length / 100));
+  let reported = 0;
+  onProgress?.({ phase: "hashing", completed: 0, total: length });
   for (let offset = 0; offset < length; offset += CHUNK_BYTES) {
     const count = Math.min(CHUNK_BYTES, length - offset);
     const chunk = buffer.subarray(0, count);
     storage.readExactAt(offset, chunk);
     imageHash.update(chunk);
-    const verified = offset + count;
-    if (verified < length && verified - verifiedReported >= verificationReportStep) {
-      onProgress?.({ phase: "verifying", completed: verified, total: length });
-      verifiedReported = verified;
+    const hashed = offset + count;
+    if (hashed < length && hashed - reported >= reportStep) {
+      onProgress?.({ phase: "hashing", completed: hashed, total: length });
+      reported = hashed;
     }
-    if (verified < length && verified % (8 * CHUNK_BYTES) === 0) yield;
   }
   const imageSha256 = bytesToHex(imageHash.digest());
-  onProgress?.({ phase: "verifying", completed: length, total: length });
+  onProgress?.({ phase: "hashing", completed: length, total: length });
   return { length, chunkBytes: CHUNK_BYTES, imageSha256 };
 }

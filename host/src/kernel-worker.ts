@@ -6812,7 +6812,7 @@ export class CentralizedKernelWorker {
 
   /**
    * Have the kernel write its live `/` as an image. It writes a volume at
-   * positions of its own and reads it back, so this needs storage and not a
+   * positions of its own and reads parts back, so this needs storage and not a
    * stream. Returns the length.
    */
   #writeRootfsImage(

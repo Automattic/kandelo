@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
-  buildKifsGuestFixture, capacityProgram, imageIdentity, kifsGuestPath, kifsGuestSuccess,
+  buildKifsGuestFixture, capacityProgram, imageIdentity, kifsGuestPath, kifsGuestProgram, kifsGuestSuccess,
 } from "../../../host/test/fixtures/kifs-v3-guest";
 import { readSavedShellPrograms } from "../../../host/test/fixtures/kifs-v3-shell";
 import { expect } from "../playwright-test";
@@ -111,8 +111,10 @@ test("makes a new computer's disk of its image, and opens it without the image",
       await page.route(new URL(path, baseURL).href, route => route.fulfill({ body }));
     }
     const adapterUrl = new URL("/@fs/" + join(repository, "host/src/browser-kernel-host.ts"), baseURL).href;
+    const programAt = fixture.image.indexOf(readFileSync(kifsGuestProgram).subarray(0, 4096));
+    expect(programAt).toBeGreaterThan(0);
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-    const result = await page.evaluate(async ({ adapterUrl, program, assets }) => {
+    const result = await page.evaluate(async ({ adapterUrl, program, programAt, assets }) => {
       const { BrowserKernel, PreparedKernelWorkers } = await import(adapterUrl);
       const bytes = async (path: string) => new Uint8Array(await (await fetch(path)).arrayBuffer());
       const kernelWasm = (await bytes("/kifs-v3-disk-kernel.wasm")).buffer;
@@ -180,16 +182,19 @@ test("makes a new computer's disk of its image, and opens it without the image",
         const noDownload = await failure(open(`${prefix}-absent`, digests.image, true));
         const damaged = `${prefix}-damaged`;
         const bad = image.slice();
-        bad[bad.length - 4096 * 3 + 7] ^= 1;
+        bad[programAt + 100] ^= 1;
         await place(`${damaged}.g0.volume`, bad);
-        const damage = await failure(open(damaged, await sha256(bad), true));
+        const damage = await boot(open(damaged, await sha256(bad), true), async kernel => ({
+          program: await kernel.readFileFromVfs(program).then(() => "read", (error: unknown) => String(error)),
+          member: text(await kernel.readFileFromVfs("/opt/deferred/member")),
+        }));
         const files = (await names()).filter(name => name.startsWith(prefix));
         return { installed, reopened, otherImage, again, afterRefusals, absent, noDownload, damage,
           olderJournals: files.filter(name => name === inPlace || name === converted || /\.g\d+\.journal$/.test(name)) };
       } finally {
         for (const name of await names()) if (name.startsWith(prefix)) await parent.removeEntry(name).catch(() => {});
       }
-    }, { adapterUrl, program: kifsGuestPath,
+    }, { adapterUrl, program: kifsGuestPath, programAt,
       assets: fixture.assets.map(asset => ({ ...asset, bytes: Array.from(asset.bytes) })) });
     const files = { kept: [8], member: "deferred KIFS guest file\n", owned: { mode: 0o40750, uid: 1000, gid: 1001 } };
     for (const first of result.installed) expect(first).toEqual({ status: 0, format: 3, journal: true });
@@ -198,7 +203,8 @@ test("makes a new computer's disk of its image, and opens it without the image",
     expect(result.olderJournals).toEqual([]);
     for (const refused of [result.otherImage, result.again, result.absent]) expect(refused).toMatch(/generation/i);
     expect(result.noDownload).toContain("missing from the computer's storage");
-    expect(result.damage).toContain("errno");
+    // The disk starts, and only a read of the damaged file fails.
+    expect(result.damage).toEqual({ program: expect.stringContaining("errno 5"), member: files.member });
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

@@ -546,16 +546,6 @@ impl<S: PositionedStorage> KifsVolume<S> {
         self.visit_records(Contents::Unread, visit)
     }
 
-    /// [`Self::visit_verified`] for a volume someone else wrote. Also refuse a
-    /// file with bytes after its end. This filesystem never leaves any there,
-    /// so growing a file does not clear them, and a program would read them.
-    pub(crate) fn visit_image(
-        &mut self,
-        visit: impl FnMut(Key<'_>, &[u8]) -> Result<(), Errno>,
-    ) -> Result<(), Errno> {
-        self.visit_records(Contents::CheckedToTheEnd, visit)
-    }
-
     /// Make this volume a disk of its own, with at least the space it has now.
     /// `apply` runs in the same transaction. One published commit changes
     /// everything: before its first copy is written the volume opens under its
@@ -596,18 +586,6 @@ impl<S: PositionedStorage> KifsVolume<S> {
         let mut last: Option<EncodedKey> = None;
         let mut scan = self.scan()?;
         let mut payload_reads = CheckpointReadBatch::new()?;
-        // Where the file ends in each block of the batch.
-        let mut ends = [BLOCK_BYTES; BLOCK_BATCH];
-        let check_end = |end: usize, payload: &[u8; BLOCK_BYTES]| {
-            if payload[end..].iter().any(|byte| *byte != 0) {
-                return Err(Errno::EIO);
-            }
-            Ok(())
-        };
-        // Files and their sizes, and the one the current block belongs to.
-        // Inodes come before blocks, and both in order of their number.
-        let mut files: IoBuffer<(u64, u64)> = IoBuffer::new();
-        let mut file = 0;
         scan.visit(
             root.root,
             root.level,
@@ -625,31 +603,12 @@ impl<S: PositionedStorage> KifsVolume<S> {
                 let key = decode_key(key)?;
                 match key {
                     Key::Inode(inode) if inode >= root.next_inode => return Err(Errno::EIO),
-                    Key::Inode(inode) if contents == Contents::CheckedToTheEnd => {
-                        let record = value.try_into().map_err(|_| Errno::EIO)?;
-                        files.try_push((inode, InodeRecord::decode(record)?.size))?;
-                    }
-                    Key::Block { inode, block } => {
+                    Key::Block { .. } => {
                         let location = PageRef::decode(value, leaf)?;
                         check_block_extent(location, leaf)?;
-                        if contents != Contents::Unread {
+                        if contents == Contents::Checked {
                             if !payload_reads.can_append(location) {
-                                payload_reads.drain(storage, journal_tail_start, |slot, payload| {
-                                    check_end(ends[slot], payload)
-                                })?;
-                            }
-                            if contents == Contents::CheckedToTheEnd {
-                                while files.get(file).is_some_and(|(number, _)| *number < inode) {
-                                    file += 1;
-                                }
-                                let size = files
-                                    .get(file)
-                                    .filter(|(number, _)| *number == inode)
-                                    .ok_or(Errno::EIO)?
-                                    .1;
-                                ends[payload_reads.len] = size
-                                    .saturating_sub(block.saturating_mul(BLOCK_BYTES as u64))
-                                    .min(BLOCK_BYTES as u64) as usize;
+                                payload_reads.drain(storage, journal_tail_start, |_, _| Ok(()))?;
                             }
                             payload_reads.append(location);
                         }
@@ -662,9 +621,7 @@ impl<S: PositionedStorage> KifsVolume<S> {
                 Ok(true)
             },
         )?;
-        payload_reads.drain(scan.storage, journal_tail_start, |slot, payload| {
-            check_end(ends[slot], payload)
-        })?;
+        payload_reads.drain(scan.storage, journal_tail_start, |_, _| Ok(()))?;
         if found != root.usage {
             return Err(Errno::EIO);
         }
@@ -686,7 +643,9 @@ impl<S: PositionedStorage> KifsVolume<S> {
         identity: [u8; 32],
     ) -> Result<KifsVolume<T>, Errno> {
         self.publish_pending()?;
-        self.build_checkpoint(target, identity, None, None)
+        let mut candidate = self.build_checkpoint(target, identity, None, None)?;
+        candidate.verify()?;
+        Ok(candidate)
     }
 
     fn build_checkpoint<T: PositionedStorage>(
@@ -801,9 +760,7 @@ impl<S: PositionedStorage> KifsVolume<S> {
         if edits.is_none() && builder.usage != expected_usage {
             return Err(Errno::EIO);
         }
-        let mut candidate = builder.finish(root.next_inode)?;
-        candidate.verify()?;
-        Ok(candidate)
+        builder.finish(root.next_inode)
     }
 
     fn scan(&mut self) -> Result<Tree<'_, S>, Errno> {
@@ -954,7 +911,6 @@ impl<S: PositionedStorage> KifsVolume<S> {
 enum Contents {
     Unread,
     Checked,
-    CheckedToTheEnd,
 }
 
 fn record_bytes(key: &[u8], value_length: usize) -> u64 {

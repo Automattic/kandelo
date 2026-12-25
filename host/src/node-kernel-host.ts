@@ -1644,29 +1644,29 @@ export class NodeKernelHost {
 
   /** Write a quiescent snapshot to a new staging path without buffering its bytes in JS. */
   async exportRootfsImageToFile(path: string): Promise<OpfsImageIntegrity> {
-    return this.#exportRootfsFile(path);
+    const result = await this.#exportRootfsFile(path);
+    if (!isStagedRootfsImageIntegrity(result)) {
+      throw new Error("kernel worker returned invalid rootfs image integrity");
+    }
+    return result;
   }
 
   /** Save a portable VFS image of the live root filesystem to a new path. */
-  async exportBootableImage(path: string): Promise<OpfsImageIntegrity> {
-    return this.#exportRootfsFile(path, true);
+  async exportBootableImage(path: string): Promise<{ length: number }> {
+    return await this.#exportRootfsFile(path, true) as { length: number };
   }
 
-  async #exportRootfsFile(path: string, portable?: true): Promise<OpfsImageIntegrity> {
+  async #exportRootfsFile(path: string, portable?: true): Promise<unknown> {
     if (!this.initialized) {
       throw new Error("rootfs export requires an initialized kernel");
     }
     const requestId = this._nextRequestId++;
-    const result = await this.request(requestId, {
+    return await this.request(requestId, {
       type: "export_rootfs_image_to_file",
       requestId,
       path,
       ...(portable ? { portable } : {}),
     });
-    if (!isStagedRootfsImageIntegrity(result)) {
-      throw new Error("kernel worker returned invalid rootfs image integrity");
-    }
-    return result;
   }
 
   /** Transfer a connected peer's byte bridge to the forwarding kernel worker. */

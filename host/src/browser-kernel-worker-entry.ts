@@ -1,5 +1,5 @@
 import { processMetadataText, type ProcessMetadataEntry } from "./process-metadata-entry";
-import { hashStagedRootfsImageAsync, type StagedRootfsImageStorage, type StagedRootfsImageProgress } from "./vfs/staged-rootfs-image";
+import { type StagedRootfsImageStorage, type StagedRootfsImageProgress } from "./vfs/staged-rootfs-image";
 import { ConnectedNamesFile } from "./networking/connected-names-file";
 import { byteLaunchMemoryGroup, relayMemoryGroupLaunch, type MemoryGroupRootKernel } from './memory-group-root-launch';
 import { MEMORY_GROUP_PLATFORM_PROVISION_AT_CONSTRUCTION } from './generated/abi';
@@ -4938,14 +4938,12 @@ async function handleExportRootfsImageToFile(
       const progress = msg.reportProgress
         ? (progress: StagedRootfsImageProgress) => post({ type: "rootfs_image_export_progress", requestId: msg.requestId, progress })
         : undefined;
-      const integrity = msg.portable
-        ? await hashStagedRootfsImageAsync(storage,
-            await rootfsSnapshotGate.runSnapshot(() =>
-              retryKernelEntryResult(() => kernelWorker.stageBootableRootfsImage(storage, progress))),
-            progress)
+      const result = msg.portable
+        ? { length: await rootfsSnapshotGate.runSnapshot(() =>
+            retryKernelEntryResult(() => kernelWorker.stageBootableRootfsImage(storage, progress))) }
         : kernelWorker.writeRootfsImageTo(storage, progress);
       completed = true;
-      return integrity;
+      return result;
     } finally {
       if (started && !completed) {
         try {
@@ -4957,13 +4955,13 @@ async function handleExportRootfsImageToFile(
     }
   });
   try {
-    const integrity = msg.portable ? await save() : await rootfsSnapshotGate.runSnapshot(async () => {
+    const result = msg.portable ? await save() : await rootfsSnapshotGate.runSnapshot(async () => {
       if (processes.size !== 0 || processTeardowns.size !== 0 || workerTeardowns.size !== 0) {
         throw new Error("rootfs export requires a quiescent kernel with no live or tearing-down processes");
       }
       return save();
     });
-    respond(msg.requestId, integrity);
+    respond(msg.requestId, result);
   } catch (error) {
     respondError(msg.requestId, formatError(error));
   }

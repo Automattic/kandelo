@@ -479,7 +479,7 @@ describe("NodeKernelHost rootfs export contract", () => {
         const pid = await Promise.race([started.promise, exit.then(() => { throw new Error("guest exited before start"); })]);
         await host.writeFileToVfs("/state/live", new Uint8Array([1]));
         const result = await host.exportBootableImage(path);
-        expect(result.imageSha256).toBe(createHash("sha256").update(readFileSync(path)).digest("hex"));
+        expect(result).toEqual({ length: statSync(path).size });
         expect(exited).toBe(false);
         expect(requests).toEqual([]);
         await host.writeFileToVfs("/state/live", new Uint8Array([2]));

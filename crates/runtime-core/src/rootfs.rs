@@ -4121,6 +4121,11 @@ pub fn stage_kifs_v3<S: crate::positioned_storage::PositionedStorage>(
 /// copy addresses that work elsewhere, room to work in, and its own origin.
 /// Without it, the copy keeps the addresses and the size that the computer has.
 /// Nothing may change the tree meanwhile. Returns the size the image declares.
+///
+/// Every block is checked as it is copied, and a failed write or flush fails
+/// the export. A running computer's copy is not read again: it replaces
+/// nothing, and programs wait meanwhile. An image that the builders write from
+/// a tree in memory is compared with that tree.
 pub fn export_volume(
     target: impl crate::positioned_storage::PositionedStorage,
     resolve: Option<&ExportLazyUrlResolver>,
@@ -4148,7 +4153,12 @@ pub fn export_volume(
     let mut byte_source = byte_source;
     let edits = export_edits(resolve, portable.as_deref())?;
     let capacity = export_usage(&edits, &mut byte_source)?.capacity_blocks;
-    kifs_import::stage(target, capacity, crate::image_reader::IMAGE_IDENTITY, &edits, byte_source)?;
+    let identity = crate::image_reader::IMAGE_IDENTITY;
+    if resolve.is_some() {
+        kifs_import::write(target, capacity, identity, &edits, &mut byte_source)?;
+    } else {
+        kifs_import::stage(target, capacity, identity, &edits, byte_source)?;
+    }
     Ok(capacity * crate::kifs_v3::BLOCK_BYTES as u64)
 }
 
@@ -4209,10 +4219,11 @@ pub fn stage_saved_kifs_v3(
 /// Make a new computer's disk of the loaded `/` image. `volume` is empty, or
 /// already holds the bytes of a KIFS v3 image and nothing else.
 ///
-/// Loading checked the tree and the image's promises about it. This checks the
-/// contents of every file, then writes the computer's identity and size and
-/// starts an empty journal. An older image is converted into the volume and
-/// compared with it. Mount the disk next: that drops the loaded tree.
+/// Loading checked the tree and the image's promises about it. This writes the
+/// computer's identity and size and starts an empty journal. File contents are
+/// not read: each block is checked when a program reads it. An older image is
+/// converted into the volume and compared with it. Mount the disk next: that
+/// drops the loaded tree.
 pub fn install_image(
     volume: impl crate::positioned_storage::PositionedStorage,
     journal: impl crate::positioned_storage::PositionedStorage,
