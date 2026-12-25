@@ -9688,7 +9688,7 @@ export class CentralizedKernelWorker {
     this.#memoryGroupReplicas.set(state.handle, state.store); this.#groupExecImages.set(state.handle, state);
     const reservation: GroupedExecReservation = Object.freeze({ kind: 'memory-group-exec', layout });
     state.reservation = reservation; this.#groupExecReservations.set(reservation, state);
-    return { reservation, supportedProgramExtensions: GROUPED_WORKER_EXTENSIONS,
+    return { reservation,
       rollback: outcome => {
         if (outcome === 'uncertain') return this.#memoryGroupProtocolError('Uncertain grouped exec retains replacement storage');
         return this.#cancelGroupedExecPreparation(state, false);
@@ -26022,14 +26022,11 @@ export class CentralizedKernelWorker {
       prepareImage: mayUseGroup
         ? (target: number, bytes: ArrayBuffer) => this.#prepareMemoryGroupProgram(pid, request, target, bytes)
         : undefined,
-      groupedProgramExtensions: GROUPED_WORKER_EXTENSIONS,
       decideBackend: (target: number) => this.execTargetBackend(pid, target),
       compileModule: (bytes: ProgramBytes, contentId?: KernelExecContentIdentity) =>
         this.wasmModules.programModule(bytes, contentId),
       prepareLibraries: (module: WebAssembly.Module, bytes: ProgramBytes, grouped: boolean) =>
         this.sharedLibraries.prepare(module, bytes, grouped),
-      passedArtifactPolicy: (bytes: ProgramBytes, contentId: KernelExecContentIdentity) =>
-        this.#passedArtifactPolicy(bytes, contentId),
       shareProgramImage: (bytes: ProgramBytes) => this.wasmModules.sharedProgramImage(bytes),
       sharedImageOf: (contentId: KernelExecContentIdentity, byteLength: number) =>
         this.wasmModules.sharedImageOf(contentId, byteLength),
@@ -33348,16 +33345,6 @@ export class CentralizedKernelWorker {
       this.#programArtifactPolicies.set(module, inspection);
     }
     return inspection;
-  }
-
-  /**
-   * Whether an earlier launch compiled and checked a program with this
-   * content. The check above is the stricter one: it also compares the ABI
-   * contract digest.
-   */
-  #passedArtifactPolicy(bytes: ProgramBytes, identity: KernelExecContentIdentity): boolean {
-    const module = this.wasmModules.compiledProgramModule(bytes, identity);
-    return module !== undefined && this.#programArtifactPolicies.get(module)?.failures.length === 0;
   }
 
   /**

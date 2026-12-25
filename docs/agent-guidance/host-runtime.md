@@ -271,11 +271,9 @@ and refuses a target a launch could not run before any file action;
 `kernel_exec_request_begin` reads and checks the arguments of `execve` and
 `execveat`; `kernel_exec_request_resolve` finds and reads the program, follows
 a `#!` script to its interpreter, and says whether it can run under this ABI;
-`kernel_exec_commit` installs its arguments and pointer width. Do not add host code that parses a spawn request or an exec
-target to make one of those decisions. The one remaining host check is the
-fork-instrumentation contract in `describeWasmArtifactPolicyFailures`, which
-stays in TypeScript until the fork work brings its decoders into
-`crates/wasm-artifact`. `docs/abi-versioning.md` ("ABI 51") lists the exports.
+`kernel_exec_commit` installs its arguments and pointer width. Do not add host
+code that parses a spawn request or an exec target to make one of those
+decisions. `docs/abi-versioning.md` ("ABI 51") lists the exports.
 
 Worker protocols are contracts. Spawn, fork, exec, clone, exit, terminate,
 thread exit, crash, syscall trace, PTY, framebuffer, audio, network, VFS, and

@@ -2736,9 +2736,10 @@ Semantic changes (not visible to the snapshot):
   only the header), as on Linux, where `exec` after `vfork` fails the same
   way. Targets a `posix_spawnp` PATH walk would retry (`ENOENT`, `EACCES`)
   are still refused before any file action.
-- **The fork-instrumentation contract** is still checked by the host's
+- **The fork-instrumentation contract** was still checked by the host's
   TypeScript (`describeWasmArtifactPolicyFailures`), because
-  `crates/wasm-artifact` does not yet carry the `wpk_fork` decoders.
+  `crates/wasm-artifact` did not yet carry the `wpk_fork` decoders. Since host
+  adapter 82 the kernel checks it.
 - **The Node host's `execPrograms`, `execProgramBytes` and `onResolveExec`
   options are gone.** They fed only the spawn preflight; no launch ever ran
   their bytes.
@@ -4516,5 +4517,12 @@ still arriving, compiles, and commits.
 
 `kernel_exec_target_prepare`, `kernel_spawn_exec_target_prepare`,
 `kernel_exec_target_admit` and `kernel_process_metadata_read` are gone.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 82
+
+`kernel_exec_request_resolve` also judges the fork-instrumentation contract, so
+the host does not check a program itself before it launches it.
 
 Programs keep ABI 56. Rebuild the kernel and host together.

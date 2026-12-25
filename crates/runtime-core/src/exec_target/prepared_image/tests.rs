@@ -39,6 +39,7 @@ fn initial_exec_commits_the_retained_path_once_after_complete_observation() {
 #[test]
 fn an_unchanged_program_is_checked_once_and_a_changed_one_again() {
     use crate::exec_target::PASSED;
+    const PROGRAM: &[u8] = include_bytes!("../../../../../abi/program-fixtures/v56/echo.wasm");
     let _namespace = NamespaceGuard::enter();
     let mut proc = Process::new(100);
     let mut locks = AdvisoryLockManager::new();
@@ -56,7 +57,7 @@ fn an_unchanged_program_is_checked_once_and_a_changed_one_again() {
         (version, passed_before, matches!(admission, Admission::Program), passed)
     };
     let current = wasm_posix_shared::ABI_VERSION;
-    let descriptor = install(&mut proc, b"/source", ORIGINAL);
+    let descriptor = install(&mut proc, b"/source", PROGRAM);
     // Another ABI version is judged by itself and leaves nothing behind.
     let (first, ..) = launch(&mut proc, current + 1);
     assert_eq!(launch(&mut proc, current), (first, false, true, true));
@@ -70,7 +71,7 @@ fn an_unchanged_program_is_checked_once_and_a_changed_one_again() {
     assert_ne!(second, first);
     assert_eq!(launch(&mut proc, current), (second, false, false, false));
     // The first version's bytes under a new version are judged once more.
-    crate::syscalls::sys_pwrite(&mut proc, &mut NoopHost, descriptor, &ORIGINAL[..10], 0).unwrap();
+    crate::syscalls::sys_pwrite(&mut proc, &mut NoopHost, descriptor, &PROGRAM[..10], 0).unwrap();
     let (third, passed_before, program, passed) = launch(&mut proc, current);
     assert!(third != first && third != second && !passed_before && program && passed);
 }

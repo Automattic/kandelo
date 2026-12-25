@@ -31,7 +31,8 @@ use alloc::vec::Vec;
 
 use wasm_posix_program_abi::abi::{self, ProgramArtifactValueType as P};
 use wasm_posix_program_abi::program_extensions::{
-    continuation_library_v1 as continuation_library, fork_tables_v1 as fork_tables,
+    continuation_library_v1 as continuation_library, fork_resume_v1 as fork_resume,
+    fork_tables_v1 as fork_tables,
 };
 use wasmparser::ExternalKind;
 
@@ -106,7 +107,10 @@ pub fn describe_facts_fork_contract_failures(facts: &ArtifactFacts) -> Vec<Strin
              reinstrument it with the staged loader lowering",
         ));
     }
-    failures.extend(capability_failures(&facts.fork_capabilities));
+    failures.extend(capability_failures(
+        &facts.fork_capabilities,
+        declares_fork_resume(facts),
+    ));
     failures.extend(exception_codec_failures(&facts.exception_codec_descriptors));
     failures.extend(imported_globals_failures(facts));
     failures.extend(imported_tables_failures(facts));
@@ -197,9 +201,12 @@ pub fn describe_facts_fork_contract_failures(facts: &ArtifactFacts) -> Vec<Strin
         || facts.tag_imports.contains_key(&unwind_tag)
         || !facts.unwind_transport_descriptors.is_empty();
     if requires_unwind_transport {
-        let has_frames = CORE_FRAME_IMPORT_NAMES
-            .iter()
-            .any(|name| has_function_import(abi::WPK_FORK_FRAME_IMPORT_MODULE, name));
+        // An on-demand program takes its frame storage from
+        // `kandelo.fork-resume.v1` instead of the `env` core.
+        let has_frames = declares_fork_resume(facts)
+            || CORE_FRAME_IMPORT_NAMES
+                .iter()
+                .any(|name| has_function_import(abi::WPK_FORK_FRAME_IMPORT_MODULE, name));
         failures.extend(unwind_transport_failures(facts, has_frames));
     }
     if requires_frame_imports {
@@ -475,7 +482,19 @@ fn linked_frame_pointer_width(descriptor: &[u8]) -> Result<u8, String> {
     Ok(pointer_width)
 }
 
-fn capability_failures(sections: &[Vec<u8>]) -> Vec<String> {
+/// Whether the module takes its frame storage and resume code from the host
+/// (on-demand resume) instead of carrying them.
+fn declares_fork_resume(facts: &ArtifactFacts) -> bool {
+    facts
+        .function_import_entries
+        .iter()
+        .any(|import| import.module == fork_resume::MODULE)
+}
+
+/// WHY on-demand resume is outside `WPK_FORK_CAP_KNOWN_MASK`: that mask is
+/// part of the program digest. The bit is a property of the extension, so a
+/// program claims it only beside the declaration.
+fn capability_failures(sections: &[Vec<u8>], declares_fork_resume: bool) -> Vec<String> {
     let section = abi::WPK_FORK_CAPABILITIES_SECTION;
     let capability = match sections {
         [] => return alloc::vec![format!("missing required {section} capability")],
@@ -500,8 +519,16 @@ fn capability_failures(sections: &[Vec<u8>]) -> Vec<String> {
         )];
     }
     let flags = capability[1];
-    if flags & !abi::WPK_FORK_CAP_KNOWN_MASK != 0 {
+    let on_demand = abi::WPK_FORK_CAP_ON_DEMAND_RESUME;
+    let known = abi::WPK_FORK_CAP_KNOWN_MASK | if declares_fork_resume { on_demand } else { 0 };
+    if flags & !known != 0 {
         return alloc::vec![format!("{section} has unknown flags 0x{flags:x}")];
+    }
+    if declares_fork_resume && flags & on_demand == 0 {
+        return alloc::vec![format!(
+            "{} requires the on-demand resume capability bit 0x{on_demand:x}",
+            fork_resume::MODULE
+        )];
     }
     let required = abi::WPK_FORK_CAP_REQUIRED_FLAGS;
     if flags & required != required {

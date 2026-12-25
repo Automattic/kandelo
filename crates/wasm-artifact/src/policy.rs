@@ -46,9 +46,8 @@ pub struct ArtifactPolicy<'a> {
 /// `kernel.kernel_fork`; this chooses whether the policy asks at all.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum ForkContractCheck {
-    /// Do not judge it. The default for the callers that predate the port
-    /// (the kernel's exec admission and image policy), whose hosts still
-    /// judge the contract in `host/src/constants.ts`.
+    /// Do not judge it. The default, and what the kernel's image policy uses,
+    /// whose host still judges the contract in `host/src/constants.ts`.
     #[default]
     Skip,
     /// Judge it unless the module is an unlinked relocatable object, which

@@ -2190,15 +2190,14 @@ separate, unfinished work.
    interpreter that is itself a script fails with `ENOEXEC` (one level of `#!`,
    where Linux allows several). The kernel then judges the program's exact bytes
    against the ABI-epoch artifact policy (a WebAssembly module, no legacy
-   Asyncify, the expected ABI marker); a refusal is `ENOEXEC`. A request that
+   Asyncify, the expected ABI marker, the fork-instrumentation contract); a
+   refusal is `ENOEXEC`. A request that
    finds no program keeps no file, and the host ends it with
    `kernel_exec_request_end`.
 4. The host takes the request's final arguments and, with
    `kernel_exec_target_size` and `kernel_exec_target_read`, a copy of the exact
    bytes the kernel holds. It skips the copy when a running or recent program
-   with the same content identity already shares one. It then
-   runs the one check the kernel does not yet own, the fork-instrumentation
-   contract (`describeWasmArtifactPolicyFailures`), obtains the module for
+   with the same content identity already shares one. It obtains the module for
    those same bytes from the kernel worker's compiled module cache (see
    [Compiled module sharing](#compiled-module-sharing)), and completes replacement
    `WebAssembly.Memory` allocation/layout preflight before the irreversible
