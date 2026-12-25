@@ -2065,7 +2065,7 @@ process-local because their handles and pending records cannot be owned by two
 processes safely; a shared position generation makes a stale iterator close,
 reopen, and replay at the authoritative cookie before its next read. Stateful
 objects additionally retain their kernel-global backings: eventfd counters,
-timerfd timers, signalfd masks, memfd contents and cursors, procfs snapshots,
+timerfd timers, signalfd masks, memfd contents, procfs snapshots,
 pipes, sockets, PTYs, terminal devices, and listener queues.
 
 Descriptor-backing arenas retain ordinary I/O credit for their actual slot
@@ -2127,8 +2127,25 @@ the same path as `execveat(AT_EMPTY_PATH)`, rather than resolving the text
 reported by `readlink`. Unlinking or replacing the old pathname does not select
 another program. Positioned observations preserve the shared file offset;
 live execute permissions, nofollow and final source revalidation still apply.
-Foreign-process descriptor execution is refused. This does not add general
-procfd open or directory traversal, nor change the documented `/dev/fd` gap.
+Foreign-process descriptor execution is refused. This does not add directory
+traversal through the link, nor change the documented `/dev/fd` gap.
+
+Opening `/proc/self/fd/N` makes a new open file description of the object `N`
+refers to, with its own offset and the access the caller asks for, as on
+Linux, where the interface comes from. The kernel goes from the descriptor to
+the object and never through the `readlink` text, so an unlinked file, a pipe,
+a memfd or a program the host supplied opens too, and a file that has since
+taken the name does not. The object's current permissions apply. A socket,
+eventfd, epoll set, timerfd or signalfd has no open and is `ENXIO`; a closed
+`N` is `ENOENT`; another process's descriptor is `EACCES`. `/dev/fd/N` is a
+`dup` instead, sharing `N`'s offset, as on macOS, the BSDs and illumos.
+
+A host opens names, not handles. For a file the host holds, the new
+description therefore shares the kernel's handle when that handle already
+gives the access asked for. Otherwise the kernel opens the name again and
+keeps the result only if it is the same device and inode; if it is not, the
+open is `EOPNOTSUPP`. A stream the host gave the program, such as its standard
+output, can be opened only for access it already has (`EACCES`).
 
 Kernel-host adapter 4 adds `kernel_spawn_exec_target_prepare_handle` for a
 trusted runtime tool whose bytes have no guest pathname. The shared host

@@ -1542,6 +1542,16 @@ fn truncate_handle_inner(handle: i64, length: i64) -> Result<(), Errno> {
     })
 }
 
+/// `EPERM` for a file whose content nobody may change: a host-backed one or a
+/// frozen one. The other checks of a writing [`open`] are the caller's.
+pub(crate) fn check_writable(handle: i64) -> Result<(), Errno> {
+    let idx = file_handle_to_inode(handle)?;
+    TMPFS.with(|state| match state.get(idx).ok_or(Errno::EBADF)? {
+        inode if matches!(inode.kind, InodeKind::HostBacked { .. }) => Err(Errno::EPERM),
+        inode => inode.check_mutable(),
+    })
+}
+
 /// Add an owning reference (fork/dup inheriting a tmpfs fd). Returns whether the
 /// handle was recognized as a tmpfs file handle.
 pub fn add_ref_handle(handle: i64) -> bool {

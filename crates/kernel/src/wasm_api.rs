@@ -1300,7 +1300,7 @@ impl HostIO for WasmHostIO {
         unsafe { host_fb_write(pid, offset, bytes.as_ptr(), bytes.len()) }
     }
 
-    fn begin_host_device_open(&mut self) -> Result<(), Errno> {
+    fn begin_host_open(&mut self) -> Result<(), Errno> {
         direct::leave_to_kernel_worker()
     }
 

@@ -216,12 +216,12 @@ impl<T> SharedBackingTable<T> {
     }
 }
 
-/// Shared contents and cursor for a memfd open file description.
+/// Contents of a memfd, shared by every open file description of it. Each has
+/// its own cursor (`OpenFileDesc::offset`).
 #[derive(Debug)]
 pub struct MemFdBacking {
     pub data: crate::IoBuffer<u8>,
     group_storage: Option<MemFdGroupStorage>,
-    pub offset: i64,
     /// Advanced by every mutation of `data` (write, pwrite, ftruncate, a
     /// shared-mapping writeback). The shared-mapping layer compares it to
     /// learn that descriptor I/O changed a mapped memfd.
@@ -240,7 +240,6 @@ impl MemFdBacking {
         Self {
             data: crate::IoBuffer::new(),
             group_storage: None,
-            offset: 0,
             content_gen: 0,
         }
     }
@@ -662,20 +661,15 @@ pub fn release_backings(backings: &[(FileType, i64)]) {
     }
 }
 
-/// Read the authoritative open-file-description cursor. Memfd and procfs
-/// cursors live in their shared backing; all other OFDs use their local field.
+/// Read the authoritative open-file-description cursor. The cursor of a
+/// procfs or synthetic file lives in its shared backing; every other
+/// description keeps its own.
 pub fn current_offset(
     file_type: FileType,
     host_handle: i64,
     local_offset: i64,
 ) -> Result<i64, Errno> {
     match file_type {
-        FileType::MemFd => with_memfds(|table| {
-            table
-                .get(negative_handle_idx(host_handle)?)
-                .map(|backing| backing.offset)
-                .ok_or(Errno::EBADF)
-        }),
         FileType::Regular if crate::procfs::is_procfs_buf_handle(host_handle) => {
             with_procfs_bufs(|table| {
                 table
@@ -705,16 +699,6 @@ pub fn set_current_offset(
     offset: i64,
 ) -> Result<bool, Errno> {
     match file_type {
-        FileType::MemFd => {
-            with_memfds(|table| {
-                let backing = table
-                    .get_mut(negative_handle_idx(host_handle)?)
-                    .ok_or(Errno::EBADF)?;
-                backing.offset = offset;
-                Ok(())
-            })?;
-            Ok(true)
-        }
         FileType::Regular if crate::procfs::is_procfs_buf_handle(host_handle) => {
             with_procfs_bufs(|table| {
                 let backing = table
@@ -944,11 +928,10 @@ mod tests {
     }
 
     #[test]
-    fn memfd_payload_refusal_preserves_bytes_cursor_and_generation() {
+    fn memfd_payload_refusal_preserves_bytes_and_generation() {
         let baseline = crate::io_buffer::IO_MEMORY.usage().0;
         let mut backing = super::MemFdBacking::new();
         backing.write_at(0, b"original").unwrap();
-        backing.offset = 4;
         let generation = backing.content_gen;
         {
             let held = crate::io_buffer::IO_MEMORY.usage().0;
@@ -956,14 +939,12 @@ mod tests {
             assert_eq!(backing.write_at(64, b"new"), Err(wasm_posix_shared::Errno::ENOMEM));
             assert_eq!(backing.resize(64), Err(wasm_posix_shared::Errno::ENOMEM));
             assert_eq!(backing.data, b"original");
-            assert_eq!(backing.offset, 4);
             assert_eq!(backing.content_gen, generation);
             assert_eq!(backing.write_at(usize::MAX, b""), Ok(0));
             assert_eq!(backing.content_gen, generation);
             assert_eq!(backing.write_at(0, b"changed!"), Ok(8));
             assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, held);
             backing.resize(0).unwrap();
-            assert_eq!(backing.offset, 4);
             assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, baseline);
         }
     }
