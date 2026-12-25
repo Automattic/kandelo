@@ -223,7 +223,7 @@ async function nativeRootfs(image: Uint8Array): Promise<CentralizedKernelWorker>
 
 it("keeps the source writable after a failed pre-activation trial and reuses staging", async () => {
   const filesystem = KandeloImageFs.create(new Uint8Array(readFileSync(resolveBinary("kandelo_image_module32.wasm"))));
-  const image = await filesystem.saveImage();
+  const image = await filesystem.exportContainer();
   filesystem.reset();
   const disk = new CrashDisk("flush-only");
   const files = disk.files();
@@ -275,7 +275,7 @@ describe("acknowledged native writes during generation retirement", () => {
     const marker = encoder.encode("acknowledged only after activation");
     const filesystem = KandeloImageFs.create(new Uint8Array(readFileSync(resolveBinary("kandelo_image_module32.wasm"))));
     filesystem.writeFile("/state", encoder.encode("base"), 0o644);
-    const image = await filesystem.saveImage();
+    const image = await filesystem.exportContainer();
     filesystem.reset();
     const disk = new CrashDisk(persistence);
     const files = disk.files();

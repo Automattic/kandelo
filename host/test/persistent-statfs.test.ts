@@ -101,7 +101,7 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
     filesystem.mkdir("/bin", 0o755);
     filesystem.writeFile("/bin/mapping-memory", readFileSync(join(repoRoot,
       "local-binaries/test-fixtures/wasm32", fixture)), 0o755);
-    const image = await filesystem.saveImage();
+    const image = await filesystem.exportContainer();
     const memory: number[] = [];
     let closed = true;
     try {
@@ -237,7 +237,7 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
     }
     filesystem.mkdir("/bin", 0o755);
     filesystem.writeFile("/bin/coreutils", readFileSync(coreutils), 0o755);
-    const image = await filesystem.saveImage();
+    const image = await filesystem.exportContainer();
     const journal = join(directory, "journal");
     const memory: number[] = [];
     let checkpointImage: Uint8Array | undefined;
@@ -296,7 +296,7 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
     filesystem.setImageCapacity(8 * 1024 * 1024);
     filesystem.registerLazyFile("/blocked", server.url, program.byteLength, 0o755,
       createHash("sha256").update(program).digest("hex"));
-    const image = await filesystem.saveImage();
+    const image = await filesystem.exportContainer();
     const diagnostics: string[] = [];
     const journal = join(directory, "journal");
     const host = new NodeKernelHost({
@@ -337,7 +337,7 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
     filesystem.registerLazyFile("/slow", server.url, server.size, 0o600, server.sha256);
     const host = new NodeKernelHost({
       kernelMaxPages: 1024,
-      rootfsImage: await filesystem.saveImage(),
+      rootfsImage: await filesystem.exportContainer(),
       experimentalResizablePersistencePath: join(directory, "journal"),
     });
     try {
@@ -372,7 +372,7 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
     for (const command of ["df", "tail", "rm", "rmdir", "sync", "mkdir", "ln", "mkfifo", "dd", "stat", "truncate"]) {
       filesystem.symlink("/bin/coreutils", "/bin/" + command);
     }
-    const image = await filesystem.saveImage();
+    const image = await filesystem.exportContainer();
     const script = readFileSync(join(import.meta.dirname, "fixtures/persistent-inode-capacity.sh"), "utf8");
     const memory: { phase: string; pages: number }[] = [];
     let checkpointImage: Uint8Array | undefined;
@@ -454,8 +454,7 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
       const script = [
         "set -eu",
         "read -r filesystem total used_before free_before percent mount < <(df -P -k / | tail -n 1)",
-        "test \"$total\" -gt 0",
-        "test \"$total\" -lt 1048576",
+        "test \"$total\" -eq 1048576",
         "printf 'statfs probe\\n' > /home/projects/node-statfs-probe",
         "sync",
         "read -r filesystem total_after used_after free_after percent mount < <(df -P -k / | tail -n 1)",

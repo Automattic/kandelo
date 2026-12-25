@@ -171,9 +171,9 @@ case "$1" in
         test "$content" = 'checkpoint data'
         test "$(/bin/stat -c %s /size-limit)" -eq "$maximum"
         test "$(/bin/dd if=/size-limit bs=1 skip="$((maximum - 1))" count=1 status=none)" = X
+        # The exported disk is a KIFS v3 volume, which has no limit on files.
         read -r filesystem total used free percent mount < <(/bin/df -Pi / | /bin/tail -n 1)
-        test "$free" -eq 0
-        if { : > /blocked; } 2>/dev/null; then exit 101; fi
+        test "$total" -eq 0
         /bin/rm /after-reboot
         : > /after-checkpoint
         /bin/sync

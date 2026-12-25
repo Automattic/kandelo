@@ -70,7 +70,7 @@ test("OPFS keeps the source after a verified pre-activation cut and reclaims sta
   const filesystem = KandeloImageFs.create();
   filesystem.mkdir("/bin", 0o755);
   filesystem.writeFile("/bin/coreutils", readFileSync(coreutilsPath), 0o755);
-  const image = await filesystem.saveImage();
+  const image = await filesystem.exportContainer();
   const kernelUrl = new URL("/preactivation-kernel.wasm", baseURL).href;
   const imageUrl = new URL("/preactivation-base.vfs", baseURL).href;
   const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/src/browser-kernel-host.ts"), baseURL).href;
@@ -259,7 +259,7 @@ for (const scenario of [
     filesystem.mkdir("/bin", 0o755);
     filesystem.writeFile("/bin/mapping-memory", readFileSync(join(repoRoot,
       "local-binaries/test-fixtures/wasm32", scenario.fixture)), 0o755);
-    const image = await filesystem.saveImage();
+    const image = await filesystem.exportContainer();
     const kernelUrl = new URL("/mapping-memory-kernel.wasm", baseURL).href;
     const imageUrl = new URL("/mapping-memory.vfs", baseURL).href;
     const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/src/browser-kernel-host.ts"), baseURL).href;
@@ -561,7 +561,7 @@ for (const deflated of [false, true]) {
       }
       filesystem.mkdir("/bin", 0o755);
       filesystem.writeFile("/bin/coreutils", readFileSync(coreutilsPath!), 0o755);
-      const image = await filesystem.saveImage();
+      const image = await filesystem.exportContainer();
       const imageUrl = new URL("/large-archive.vfs", baseURL).href;
       const kernelUrl = new URL("/large-archive-kernel.wasm", baseURL).href;
       const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/src/browser-kernel-host.ts"), baseURL).href;
@@ -632,7 +632,7 @@ test("OPFS shutdown cancels admitted deferred exec and preserves dirty files", a
   filesystem.setImageCapacity(8 * 1024 * 1024);
   filesystem.registerLazyFile("/blocked", stalledServer.url, program.byteLength, 0o755,
     createHash("sha256").update(program).digest("hex"));
-  const image = await filesystem.saveImage();
+  const image = await filesystem.exportContainer();
   const imageUrl = new URL("/cancel-deferred.vfs", baseURL).href;
   const kernelUrl = new URL("/cancel-deferred-kernel.wasm", baseURL).href;
   const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/src/browser-kernel-host.ts"), baseURL).href;
@@ -689,7 +689,7 @@ test("OPFS deferred reads survive healthy progress beyond thirty seconds", async
   const filesystem = KandeloImageFs.create();
   filesystem.setImageCapacity(8 * 1024 * 1024);
   filesystem.registerLazyFile("/slow", slowServer.url, slowServer.size, 0o600, slowServer.sha256);
-  const image = await filesystem.saveImage();
+  const image = await filesystem.exportContainer();
   const imageUrl = new URL("/slow-deferred.vfs", baseURL).href;
   const kernelUrl = new URL("/slow-deferred-kernel.wasm", baseURL).href;
   const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/src/browser-kernel-host.ts"), baseURL).href;
@@ -779,7 +779,7 @@ test("OPFS file-size and inode capacities survive unlink, strict reboot, and che
   for (const command of ["df", "tail", "rm", "rmdir", "sync", "mkdir", "ln", "mkfifo", "dd", "stat", "truncate"]) {
     filesystem.symlink("/bin/coreutils", "/bin/" + command);
   }
-  const image = await filesystem.saveImage();
+  const image = await filesystem.exportContainer();
   const imageUrl = new URL("/inode-capacity.vfs", baseURL).href;
   const kernelUrl = new URL("/inode-capacity-kernel.wasm", baseURL).href;
   const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/src/browser-kernel-host.ts"), baseURL).href;

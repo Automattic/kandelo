@@ -10,5 +10,7 @@ export async function hostTransportMetadataImage(oversized: boolean): Promise<Ui
       `https://metadata.invalid/${index}/${oversized ? "x".repeat(2048) : "small"}`,
       1, 0o444, digest);
   }
-  return filesystem.saveImage();
+  // In the older format the host keeps an entry for each address. A KIFS v3
+  // disk keeps them itself.
+  return await filesystem.exportContainer();
 }

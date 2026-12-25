@@ -257,8 +257,8 @@ Native Safari has not been checked for this reproduction.
   A quiescent machine can return durable root-image bytes through
   `BrowserKernel.exportRootfsImage()`. The worker rejects export while a guest
   process or teardown is live, serializes it against the same staging and lazy
-  materialization RPCs, and returns the image the kernel streams of its live
-  `/` (`kernel_rootfs_export_container_read`). Scratch mounts and `/dev/shm`
+  materialization RPCs, and returns the image the kernel writes of its live
+  `/` (`kernel_rootfs_export_image`). Scratch mounts and `/dev/shm`
   are boot-local and are recreated when those bytes start another machine.
   `BrowserKernel.exportBootableImage(file)` stages a portable disk image in an
   empty OPFS file while processes stay alive. Kandelo names the download
@@ -556,7 +556,7 @@ pipe pair.
   Browser tests cover aborting unresolved input/progress callbacks, and kernel restart against
   that output. The page wraps the worker's closed-output receipt in an atomic
   saved-computer publication; normal reopen checks only the small header
-  before the kernel performs demand verification. Low-level raw VFSI image exports retain whole-image transport checks.
+  before the kernel performs demand verification.
   Common image/journal/index/compaction reads
   reuse one cleared 64 KiB ordinary transport window. Larger requests still
   allocate temporary buffers and are not covered by that fixed-window claim.
@@ -3310,7 +3310,7 @@ layers. Product-derived package roots are not copied into either consumer
 registry. This prevents a product from placing itself on Pages and prevents
 Pages or tests from becoming competing software dependency authorities.
 
-Browser demos use pre-built **VFS images** — binary snapshots of a filesystem tree containing all runtime files, directory structure, configs, and symlinks needed by a demo. At runtime the kernel parses the image in place and serves it as `/`, replacing what would otherwise be hundreds or thousands of individual file creation operations. The format (a KIFS v3 volume, or a `VFSI` container holding an older KIFS tree and an `SDEF` section describing deferred files) is read and written only by Rust: the kernel reads it (`crates/runtime-core/src/rootfs.rs`) and the image writer (`crates/runtime-core/src/kandelo_image_write.rs`) produces the container.
+Browser demos use pre-built **VFS images** — binary snapshots of a filesystem tree containing all runtime files, directory structure, configs, and symlinks needed by a demo. At runtime the kernel parses the image in place and serves it as `/`, replacing what would otherwise be hundreds or thousands of individual file creation operations. An image is a KIFS v3 volume. Images built before that are a `VFSI` container holding an older KIFS tree and an `SDEF` section describing deferred files. Only Rust reads and writes these formats: the kernel reads both (`crates/runtime-core/src/rootfs.rs`), and `rootfs::export_volume` writes the volume for the image tools and for a running computer.
 
 ### How it works
 

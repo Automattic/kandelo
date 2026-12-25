@@ -137,7 +137,7 @@ if (!WebAssembly.Module.exports(module).some((item) => item.name === "sm_load_im
 }
 for (const name of ["sm_load_persistent_image", "sm_persistent_image_begin", "sm_persistent_image_push",
   "sm_persistent_image_finish", "sm_persistent_image_check_step", "sm_persistent_image_identity_word",
-  "sm_persistent_image_cancel", "sm_persistent_image_inspect", "sm_export_image_length"]) {
+  "sm_persistent_image_cancel", "sm_persistent_image_inspect", "sm_export_container_length"]) {
   if (!WebAssembly.Module.exports(module).some((item) => item.name === name)) throw new Error(`positioned image module lacks ${name}`);
 }
 NODE

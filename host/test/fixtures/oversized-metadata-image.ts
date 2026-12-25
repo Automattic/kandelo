@@ -3,7 +3,7 @@ import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 export function oversizedDeferredMetadataImage(): { prefix: Uint8Array; length: number } {
   const filesystem = KandeloImageFs.create();
   filesystem.setImageCapacity(128 * 1024 * 1024);
-  const image = filesystem.exportImage();
+  const image = filesystem.exportContainer();
   const container = new DataView(image.buffer, image.byteOffset, image.byteLength);
   if (container.getUint32(4, true) !== 1) throw new Error("metadata fixture requires a v1 container");
   const prefix = image.slice(0, 16 + container.getUint32(12, true));

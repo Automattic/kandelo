@@ -20,7 +20,7 @@ export function wideDirectoryImage(): {
   for (let index = 8191; index >= 0; index--) {
     filesystem.writeFile(`/f${index.toString().padStart(4, "0")}-${suffix}`, new Uint8Array(0));
   }
-  const image = filesystem.exportImage();
+  const image = filesystem.exportContainer();
   const view = new DataView(image.buffer, image.byteOffset, image.byteLength);
   if (view.getUint32(4, true) !== 1) throw new Error("directory fixture requires a v1 container");
   const table = 16 + view.getUint32(16 + 36, true) * 4096;

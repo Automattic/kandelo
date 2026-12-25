@@ -89,7 +89,11 @@ test("preserves guest file and directory identities across namespace changes and
           onStderr: (bytes: Uint8Array) => { output += decoder.decode(bytes); },
         });
         try {
-          await kernel.initFromOpfsImage({ kernelWasm, vfsImageFile: volume, experimentalKifsV3Identity: identity,
+          await kernel.initFromOpfsImage({ kernelWasm, vfsImageFile: volume,
+            // The computer's disk has an identity. What it exports is an image, which another computer starts from.
+            ...(volume === snapshot
+              ? { persistentComputerName: name, experimentalResizablePersistenceName: name }
+              : { experimentalKifsV3Identity: identity }),
             closedLazyAssets: assets.map(asset => ({ ...asset, bytes: Uint8Array.from(asset.bytes) })) });
           if (args[0] === "snapshot") {
             const exported = await kernel.exportRootfsImageToFile(snapshot);
@@ -172,7 +176,8 @@ test("creates small files on a 1 GiB staged package shell and reopens it", async
           const host = new BrowserKernel({ memoryProfile: "constrained", onStdout: write, onStderr: write });
           try {
             const start = performance.now();
-            await host.initFromOpfsImage({ kernelWasm, vfsImageFile: volume, experimentalKifsV3Identity: identity });
+            await host.initFromOpfsImage({ kernelWasm, vfsImageFile: volume,
+              experimentalKifsV3Identity: round === "snapshot" ? undefined : identity });
             const bootMs = performance.now() - start;
             const bootPages = await host.getKernelMemoryPages();
             if (round === "restart") {

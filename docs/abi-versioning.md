@@ -282,9 +282,8 @@ The optional rootfs stat lease is gated by
 can certify an ordinary stat result through `kernel_rootfs_stat_lease()`.
 Grouped-memory programs use the ordinary stat syscall.
 
-`kernel_rootfs_compact_kifs_v3()` writes a verified compact snapshot of
-the quiescent volume through the positioned target storage imports. It
-returns zero or a negative errno.
+Host adapter 75 replaced `kernel_rootfs_compact_kifs_v3()`, which wrote a
+compact snapshot of a quiescent volume, with `kernel_rootfs_export_image`.
 
 ## Kernel-owned SysV detach
 
@@ -2216,7 +2215,7 @@ Structural changes (recorded in the snapshot):
     before retaining them. Rust remains responsible for content validation.
   - `kernel_rootfs_export_container_read(off_lo, off_hi, buf, len)`: stream
     the finished image of the live `/`, which replaces the host rebuilding
-    one (`export_rootfs_image`).
+    one (`export_rootfs_image`). Host adapter 75 removed it.
   - `kernel_rootfs_load_manifest` and `kernel_rootfs_export_tree`: an
     alternative loader for a pre-walked tree and a metadata dump of the live
     tree, kept as entry points for tests and tools.
@@ -2572,6 +2571,7 @@ unreleased ABI 55 snapshot; it does not alter guest syscall marshalling.
 New hosts require it before starting an export and return `ENOSYS` when an
 older kernel lacks it, rather than retaining a failed export plan or inventing
 an EOF read to discard one. Existing hosts can still use the new kernel.
+Host adapter 75 removed it together with the streamed export.
 
 Within ABI 55, `sync()` and `syncfs(fd)` no longer acknowledge a persistent
 rootfs journal without flushing it. `syncfs` also validates its descriptor and
@@ -4396,3 +4396,28 @@ and returns whether the thread slept
 replaces `kernel_direct_wake_process`, which no host called.
 `HOST_ADAPTER_VERSION` advances from 73 to 74. Programs keep ABI 56. Rebuild the
 kernel and host together.
+
+### Host adapter 75
+
+`kernel_rootfs_export_image(slot, portable) -> i32` writes the live `/` as a
+KIFS v3 volume through the positioned-storage imports and returns zero or a
+negative errno. Zero means that the kernel opened the volume again and checked
+every block of it. `slot` names the storage: 0 is
+the active one, 1 the target and 2 the compaction one, and the host passes one
+that the mounted computer does not use. `portable` is 1 for an image that
+starts on another deployment. The kernel then asks
+`host_resolve_export_lazy_url` for an address of each file that is not present
+and does not wait for programs to stop.
+
+It replaces `kernel_rootfs_export_container_read`,
+`kernel_rootfs_export_container_cancel`, `kernel_rootfs_export_portable_read`
+and `kernel_rootfs_compact_kifs_v3`. A volume's parts are written out of order,
+so it needs storage and cannot be a stream.
+
+`kernel_rootfs_install_image(id0 … id7) -> i32` makes a new computer's disk of
+the loaded image, which must be a KIFS v3 volume (`EOPNOTSUPP` otherwise). The
+active storage receives a checked copy with the given identity and the
+compaction storage its empty redo journal. Both must be empty. The host mounts
+the pair afterwards with `kernel_rootfs_mount_kifs_v3_journaled`.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

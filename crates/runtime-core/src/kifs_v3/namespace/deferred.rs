@@ -1,4 +1,4 @@
-//! Decode the address needed for one fetch. The opaque export payload stays on disk.
+//! Where the bytes of a file that is not in the image come from.
 use super::{DEFERRED_FILE, Key, KifsNamespace, MAX_VALUE_BYTES, PositionedStorage};
 use crate::{IoBuffer, sdef};
 use wasm_posix_shared::Errno;
@@ -66,32 +66,85 @@ impl<'a> AssembledDescriptor<'a> {
         }
         Ok(Self { reference: header.reference, path, uri, payload, digest: header.digest })
     }
+
+    /// Split the descriptor into records, the inverse of [`Self::decode`].
+    pub(crate) fn encode<'k>(
+        &self,
+        archive: bool,
+        key: impl Fn(u32) -> Key<'k>,
+        visit: &mut impl FnMut(Key<'k>, &[u8]) -> Result<(), Errno>,
+    ) -> Result<(), Errno> {
+        let length = |bytes: &[u8]| {
+            u32::try_from(bytes.len()).map(u32::to_le_bytes).map_err(|_| Errno::EFBIG)
+        };
+        let mut owner = self.reference.to_le_bytes();
+        if !archive {
+            owner[4..].copy_from_slice(&length(self.path)?);
+        }
+        let segments: [&[u8]; 7] = [
+            &owner,
+            &length(self.uri)?,
+            &length(self.payload)?,
+            &self.digest,
+            self.path,
+            self.uri,
+            self.payload,
+        ];
+        visit_stream(visit, key, &segments)
+    }
+}
+
+/// Split one long value into the records that hold it.
+pub(crate) fn visit_stream<'k>(
+    visit: &mut impl FnMut(Key<'k>, &[u8]) -> Result<(), Errno>,
+    key: impl Fn(u32) -> Key<'k>,
+    segments: &[&[u8]],
+) -> Result<(), Errno> {
+    let mut chunk = 0u32;
+    let mut buffer = [0; MAX_VALUE_BYTES];
+    let mut length = 0;
+    for mut segment in segments.iter().copied() {
+        while !segment.is_empty() {
+            let count = (buffer.len() - length).min(segment.len());
+            buffer[length..length + count].copy_from_slice(&segment[..count]);
+            segment = &segment[count..];
+            length += count;
+            if length == buffer.len() {
+                visit(key(chunk), &buffer)?;
+                chunk = chunk.checked_add(1).ok_or(Errno::EFBIG)?;
+                length = 0;
+            }
+        }
+    }
+    if length != 0 {
+        visit(key(chunk), &buffer[..length])?;
+    }
+    Ok(())
 }
 
 impl<S: PositionedStorage> KifsNamespace<S> {
     pub(crate) fn deferred_file(&mut self, inode: u64) -> Result<Option<Descriptor>, Errno> {
-        self.export_deferred_file(inode, false).map(|file| file.map(|(description, _)| description))
-    }
-
-    pub(crate) fn export_deferred_file(
-        &mut self, inode: u64, include_payload: bool,
-    ) -> Result<Option<(Descriptor, IoBuffer<u8>)>, Errno> {
-        self.descriptor(
+        let file = self.descriptor(
             |chunk| Key::Attribute {
                 inode,
                 kind: DEFERRED_FILE,
                 chunk,
             },
             false,
-            include_payload,
-        )
+            false,
+        )?;
+        Ok(file.map(|(description, _)| description))
     }
 
     pub(crate) fn archive(&mut self, id: u32) -> Result<Descriptor, Errno> {
-        self.export_archive(id, false).map(|(description, _)| description)
+        self.archive_and_payload(id, false).map(|(description, _)| description)
     }
 
-    pub(crate) fn export_archive(
+    pub(crate) fn archive_payload(&mut self, id: u32) -> Result<IoBuffer<u8>, Errno> {
+        self.archive_and_payload(id, true).map(|(_, payload)| payload)
+    }
+
+    fn archive_and_payload(
         &mut self, id: u32, include_payload: bool,
     ) -> Result<(Descriptor, IoBuffer<u8>), Errno> {
         self.descriptor(|chunk| Key::Archive { id, chunk }, true, include_payload)?

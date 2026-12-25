@@ -183,6 +183,13 @@ async function rebuiltImage(name: string): Promise<Uint8Array> {
   return new Uint8Array(await writer.saveImage());
 }
 
+/** The same image in the format that images had before KIFS v3. */
+function rebuiltContainer(name: string): Uint8Array {
+  const writer = KandeloImageFs.create();
+  writer.loadImage(new Uint8Array(readFileSync(join(imageDir, name))));
+  return writer.exportContainer();
+}
+
 /** The container header's flags word (`magic u32 | version u32 | flags u32`). */
 function imageFlags(image: Uint8Array): number {
   return new DataView(image.buffer, image.byteOffset).getUint32(8, true);
@@ -207,21 +214,22 @@ describe("in-kernel rootfs base tree: image parse vs host-walked manifest", () =
   });
 
   it("refuses an image that describes its deferred files nowhere", async () => {
-    // Built from a real, current image by removing its description of where
-    // deferred bytes come from, so the case stays testable after every
-    // artifact is rebuilt.
+    // Built from a real image by removing its description of where deferred
+    // bytes come from, so the case stays testable after every artifact is
+    // rebuilt. KIFS v3 keeps the source of each file with the file, so it has
+    // no such section to lose.
     //
-    // A current image describes its deferred files in an in-body `SDEF`
+    // A VFSI container describes its deferred files in an in-body `SDEF`
     // section found through a superblock field; the Rust writer never also
     // emits `KLZY` ("emitting `KLZY` as well would put two descriptions in one
     // image"). So the flag is cleared for the images that still carry one, and
     // `deferred_inode` at superblock offset 76 — the field that says "this
     // image carries an `SDEF` section" — is zeroed, which is what actually
-    // makes a current image describe its deferred files nowhere. The
+    // makes a container describe its deferred files nowhere. The
     // precondition is asserted on the field the writer really sets, so a
     // future writer change fails here loudly instead of leaving the surgery
     // inert and the refusal untested.
-    const image = await rebuiltImage("rootfs.kandelo-disk");
+    const image = rebuiltContainer("rootfs.kandelo-disk");
     const SB_DEFERRED_INODE = 76;
     const superblock = findSuperblockOffset(image);
     const freshView = new DataView(image.buffer, image.byteOffset);
@@ -266,9 +274,8 @@ describe("in-kernel rootfs base tree: image parse vs host-walked manifest", () =
     expect(calls, "the kernel must actually pull image bytes").toBeGreaterThan(0);
     expect(highestOffset).toBeLessThanOrEqual(image.length);
     // The point of the cursor: a 16-256 MiB image is never made resident in
-    // kernel memory. Measured in bytes MOVED, not in how far the cursor reached
-    // — the `KLZY` section is the last thing in the container, so the walk does
-    // touch the final bytes while reading only a small fraction of the whole.
+    // kernel memory. Measured in bytes MOVED, not in how far the cursor reached,
+    // because the tree pages can be anywhere in the volume.
     // This asserts the shape, not a tuned number: a whole-image read would be a
     // design regression, not merely a slow path.
     expect(bytes).toBeLessThan(image.length / 2);
@@ -277,7 +284,7 @@ describe("in-kernel rootfs base tree: image parse vs host-walked manifest", () =
   it("loads a >4 GiB VFSI body through 64-bit positioned reads", async () => {
     const currentKernelPath = existsSync(directKernelPath) ? directKernelPath : kernelPath;
     expect(currentKernelPath, "the kernel artifact is required").not.toBeNull();
-    const original = await rebuiltImage("rootfs.kandelo-disk");
+    const original = rebuiltContainer("rootfs.kandelo-disk");
     const view = new DataView(original.buffer, original.byteOffset, original.byteLength);
     const originalBodyLength = view.getUint32(12, true);
     const body = original.subarray(16, 16 + originalBodyLength);

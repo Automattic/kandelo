@@ -45,13 +45,17 @@ it("preserves guest file and directory identities across namespace changes and r
     const inputs = readSavedShellPrograms(capacityProgram);
     const kernel = Uint8Array.from(inputs.kernel).buffer;
     const snapshot = join(directory, "snapshot.kifs");
+    // The computer's disk has an identity. What it exports is an image, which
+    // another computer starts from.
     const boot = async (path: string, ...args: string[]) => {
       const output: string[] = [];
       const decoder = new TextDecoder();
       const host = new NodeKernelHost({
         rootfsImageFile: path,
         rootfsLazyAssets: fixture.assets,
-        experimentalKifsV3Identity: fixture.identity,
+        ...(path === snapshot
+          ? { experimentalResizablePersistencePath: join(directory, "copy") }
+          : { experimentalKifsV3Identity: fixture.identity }),
         exchange: { activation: "off" },
         onStdout: (_pid, bytes) => output.push(decoder.decode(bytes)),
         onStderr: (_pid, bytes) => output.push(decoder.decode(bytes)),
@@ -152,7 +156,8 @@ it.skipIf(count === undefined)("creates small files on a 1 GiB staged package sh
       const decoder = new TextDecoder();
       let output = "";
       const write = (_pid: number, bytes: Uint8Array) => { output += decoder.decode(bytes); };
-      const host = new NodeKernelHost({ rootfsImageFile: path, experimentalKifsV3Identity: fixture.identity,
+      const host = new NodeKernelHost({ rootfsImageFile: path,
+        experimentalKifsV3Identity: round === "snapshot" ? undefined : fixture.identity,
         exchange: { activation: "off" }, onStdout: write, onStderr: write });
       try {
         const start = performance.now();

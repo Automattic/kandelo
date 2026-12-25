@@ -30,7 +30,7 @@ for (const path of ["/etc/kandelo/demo.json", "/etc/kandelo/experimental-termina
     filesystem.writeFile("/etc/kandelo/demo.json", new TextEncoder().encode(JSON.stringify(composition.imageConfig)));
     filesystem.writeFile("/etc/kandelo/experimental-terminal-session.json", new TextEncoder().encode(JSON.stringify(composition.terminalSession)));
     filesystem.writeFile("/etc/dinit.d/boot", new TextEncoder().encode("type = process\ncommand = /bin/true\n"));
-    const image = withSparseFileLength(filesystem.exportImage(), path, 8 * 1024 ** 3);
+    const image = withSparseFileLength(filesystem.exportContainer(), path, 8 * 1024 ** 3);
     const imageUrl = new URL("/sparse-boot-metadata.vfs", baseURL).href;
     const kernelUrl = new URL("/sparse-boot-metadata-kernel.wasm", baseURL).href;
     await page.route(imageUrl, route => route.fulfill({ body: Buffer.from(image) }));

@@ -143,7 +143,9 @@ image module before the browser's metadata validators.
 essential commands in the base rootfs, shell, and build image. The default
 mode covers minimal products and test fixtures. Both check duplicate command
 locations, shipped files under `/usr/local`, world-writable directories in
-`/usr`, retired paths such as `/usr/etc`, and Dinit's socket directory. The
+`/usr`, retired paths such as `/usr/etc`, and Dinit's socket directory. An
+image with a `/etc/kandelo/demo.json`, which the browser app can start, also
+needs `/home`, `/home/maker` and `/root` with their owners and modes. The
 audit inspects lazy paths without fetching file contents.
 The product manifest checker also validates the Dinit boot arguments.
 A placement review still needs to verify that applications can use `/usr`

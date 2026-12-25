@@ -90,10 +90,10 @@
 
 ### Task 1.5: Check and open PR 1
 
-- [ ] Convert every image this worktree can build. Compare descriptions, record sizes and peak memory in the PR.
-- [ ] Update `docs/architecture.md` (binary format, in-kernel root filesystem) and add `changelog.d` entries.
-- [ ] Run `scripts/check-abi-version.sh`, `cargo test -p runtime-core -p kandelo-image-module`, host type check, the new Node and browser tests, and `ci-pr-checks.py`.
-- [ ] Push and open the PR against `develop`.
+- [x] Convert every image this worktree can build. Compare descriptions, record sizes and peak memory in the PR.
+- [x] Update `docs/architecture.md` (binary format, in-kernel root filesystem) and add `changelog.d` entries.
+- [x] Run `scripts/check-abi-version.sh`, `cargo test -p runtime-core -p kandelo-image-module`, host type check, the new Node and browser tests, and `ci-pr-checks.py`.
+- [x] Push and open the PR against `develop`.
 
 ---
 
@@ -105,27 +105,27 @@
 
 **Produces:** `rootfs::export_volume(target: impl PositionedStorage, byte_source) -> Result<u64, Errno>` with identity 0, the image's declared capacity and the source comparison. `KandeloImageFs.saveImage()` returns v3 bytes; its signature does not change.
 
-- [ ] Tests: save, load and save again is byte-identical; a build with the old loader's image as its base gives the same tree; the comparison catches a changed block.
-- [ ] Implement, delete the VFSI writer from the build path, keep it only where a test needs an old image.
-- [ ] Commit.
+- [x] Tests: save, load and save again is byte-identical; a build with the old loader's image as its base gives the same tree; the comparison catches a changed block.
+- [x] Implement, delete the VFSI writer from the build path, keep it only where a test needs an old image.
+- [x] Commit.
 
 ### Task 2.2: Build-time checks and home directories
 
-- [ ] The image builder creates `/home`, the demo user's home and `/root` with the owners `ensureDemoHomes` uses. `check-image-layout` fails when they are missing.
-- [ ] Commit.
+- [x] The image builder creates `/home`, the demo user's home and `/root` with the owners `ensureDemoHomes` uses. `check-image-layout` fails when they are missing.
+- [x] Commit.
 
 ### Task 2.3: Export v3 disks
 
 **Files:** `kifs_export.rs`, `host/src/node-kernel-host.ts`, `host/src/browser-kernel-host.ts`, import dialog.
 
-- [ ] Tests: export from a live v3 computer and from an unsaved one, boot the result on Node and in a browser. Lazy URLs become absolute as today. An old loader's container check refuses a v3 file by its magic number.
-- [ ] Commit.
+- [x] Tests: export from a live v3 computer and from an unsaved one, boot the result on Node and in a browser. Lazy URLs become absolute as today. An old loader's container check refuses a v3 file by its magic number.
+- [x] Commit.
 
 ### Task 2.4: Rebuild, check and open PR 2
 
-- [ ] Rebuild the images, compare each with its old build by description, record sizes.
-- [ ] Update package cache inputs, `docs/architecture.md`, `docs-site/guide/vfs-images.md`, changelog.
-- [ ] Push and open the PR against PR 1's branch.
+- [x] Build a partial shell image, compare it with its old build by description, record sizes. (The maintainer chose partial builds and targeted tests for this stack, so no full rebuild.)
+- [x] Update package cache inputs, `docs/architecture.md`, `docs-site/guide/vfs-images.md`, changelog.
+- [x] Push and open the PR against PR 1's branch.
 
 ---
 
@@ -133,15 +133,15 @@
 
 ### Task 3.1: Install operation and activation record
 
-**Files:** `crates/runtime-core/src/kifs_v3.rs`, `rootfs/kifs_image.rs`, `overlay_activation/kifs_generation.rs`, `crates/kandelo-image-module/src/lib.rs`, `crates/shared/src/lib.rs`.
+Done in PR 2, because a new saved computer on Node starts from the image it is given and would otherwise refuse a v3 one.
 
-**Produces:**
-- `KifsVolume::adopt(storage, identity: [u8; 32], capacity_blocks: u64) -> Result<Self, Errno>`: rewrites both superblocks.
-- Seal version 6, `INSTALLED_FROM_IMAGE`: generation 1, slot 0, journal required, binds the source image's SHA-256. No predecessor.
-- `kifs_image::install(target, journal, source_digest, nonce) -> Result<ActivationRecord, Errno>`: full check, ABI check, adopt, create journal.
-- `kifs_image::convert(source, target)`: old image to v3.
+- `rootfs::copy_image(target, byte_source)` and `rootfs::install_image(volume, journal, identity)`: full check, `KifsVolume::adopt` (both superblocks, in one transaction) and an empty journal.
+- `kernel_rootfs_install_image`, and `installSavedGeneration` in `overlay-generation-selection.ts` for Node and browsers.
+- No new seal version. The controls first record the image as the predecessor, as an upgrade does, so an interrupted start begins again.
 
-- [ ] Tests: adopt changes only the superblock areas; a changed seal byte or a different volume is refused; a seal-6 computer compacts and reopens; an interrupted adopt is not a valid volume for the new identity.
+Left for PR 3: the same install in the image module, where the target file already holds the download, and conversion of an old image there.
+
+- [ ] Module operation and tests.
 - [ ] Commit.
 
 ### Task 3.2: Install worker

@@ -354,7 +354,11 @@ fn roundtrip(path: &Path, out: Option<&Path>) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", path.display()))?;
     println!("  loaded {entries} entries");
 
-    let exported = drain_container(&original)?;
+    let mut exported = crate::vfs_image_build::MemoryVolume::default();
+    let source = crate::vfs_image_build::compose::image_source(&original);
+    runtime_core::rootfs::export_volume(&mut exported, None, source)
+        .map_err(|e| format!("export failed: {e:?}"))?;
+    let exported = exported.0;
     println!("  exported {} bytes", exported.len());
 
     if let Some(out) = out {
@@ -453,7 +457,7 @@ fn convert_loaded(image: &[u8]) -> Result<Vec<u8>, Errno> {
     let capacity = runtime_core::rootfs::loaded_image_capacity_bytes()
         .ok_or(Errno::EINVAL)?
         .div_ceil(runtime_core::kifs_v3::BLOCK_BYTES as u64);
-    let mut volume = MemoryVolume(Vec::new());
+    let mut volume = crate::vfs_image_build::MemoryVolume::default();
     runtime_core::rootfs::stage_kifs_v3(
         &mut volume,
         capacity,
@@ -461,87 +465,6 @@ fn convert_loaded(image: &[u8]) -> Result<Vec<u8>, Errno> {
         crate::vfs_image_build::compose::image_source(image),
     )?;
     Ok(volume.0)
-}
-
-struct MemoryVolume(Vec<u8>);
-
-impl runtime_core::positioned_storage::PositionedStorage for &mut MemoryVolume {
-    fn len(&mut self) -> Result<u64, Errno> {
-        Ok(self.0.len() as u64)
-    }
-
-    fn read_exact_at(&mut self, offset: u64, bytes: &mut [u8]) -> Result<(), Errno> {
-        let start = usize::try_from(offset).map_err(|_| Errno::EIO)?;
-        let end = start.checked_add(bytes.len()).ok_or(Errno::EIO)?;
-        bytes.copy_from_slice(self.0.get(start..end).ok_or(Errno::EIO)?);
-        Ok(())
-    }
-
-    fn write_all_at(&mut self, offset: u64, bytes: &[u8]) -> Result<(), Errno> {
-        let start = usize::try_from(offset).map_err(|_| Errno::EFBIG)?;
-        let end = start.checked_add(bytes.len()).ok_or(Errno::EFBIG)?;
-        if end > self.0.len() {
-            self.0.resize(end, 0);
-        }
-        self.0[start..end].copy_from_slice(bytes);
-        Ok(())
-    }
-
-    fn flush(&mut self) -> Result<(), Errno> {
-        Ok(())
-    }
-
-    fn truncate(&mut self, length: u64) -> Result<(), Errno> {
-        self.0.resize(usize::try_from(length).map_err(|_| Errno::EFBIG)?, 0);
-        Ok(())
-    }
-}
-
-/// Drain the whole exported container, the way a builder saves one.
-///
-/// `image` is the source the export reads CONTENT from. A file inherited from
-/// the loaded image keeps its bytes there — that is what `BaseSource::Image`
-/// means — so the export streams them out through the same positioned read the
-/// loader used. Refusing this source does not test anything stricter; it just
-/// fails at the first content byte, which is how this was first written.
-fn drain_container(image: &[u8]) -> Result<Vec<u8>, String> {
-    const CHUNK: usize = 1 << 20;
-    // Bounded: an export that stops advancing would otherwise spin here growing
-    // a buffer instead of failing.
-    const SANE_LIMIT: usize = 2 * 1024 * 1024 * 1024;
-    let mut out: Vec<u8> = Vec::new();
-    let mut offset = 0i64;
-    loop {
-        let mut buf = vec![0u8; CHUNK];
-        let n = runtime_core::rootfs::export_container_read(offset, &mut buf, &mut |req, dst| {
-            match req {
-                runtime_core::rootfs::ByteReq::Image { offset } => {
-                    let start = usize::try_from(offset).map_err(|_| Errno::EINVAL)?;
-                    if start >= image.len() {
-                        return Ok(0);
-                    }
-                    let end = core::cmp::min(start.saturating_add(dst.len()), image.len());
-                    let n = end - start;
-                    dst[..n].copy_from_slice(&image[start..end]);
-                    Ok(n)
-                }
-                // A host blob store or an archive fetch. Neither is available
-                // here, and an image that needs one cannot round-trip through
-                // this command — which is worth failing on rather than hiding.
-                _ => Err(Errno::ENOSYS),
-            }
-        })
-        .map_err(|e| format!("export failed at {offset}: {e:?}"))?;
-        if n == 0 {
-            break;
-        }
-        out.extend_from_slice(&buf[..n]);
-        offset += n as i64;
-        if out.len() > SANE_LIMIT {
-            return Err("the export is not advancing; some chunk is being served again".into());
-        }
-    }
-    Ok(out)
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {

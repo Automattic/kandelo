@@ -50,8 +50,8 @@ use wasm_posix_shared::WasmStatfs;
 use wasm_posix_shared::mode::{S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK};
 
 mod kifs_image;
+mod kifs_install;
 mod kifs_import;
-mod kifs_export;
 mod kifs_mount;
 mod legacy_mount;
 mod metadata_export;
@@ -3562,7 +3562,9 @@ pub fn insert_base_special(
 /// Insert a lazy-archive placeholder file: `size` is authoritative metadata
 /// from the loader (like [`insert_base_file`]'s `size`), while the bytes live
 /// at `source_path` within archive `archive_id`, not yet fetched. Placed
-/// exactly like a base file; its bytes are fetched on first read.
+/// exactly like a base file; its bytes are fetched on first read. An `ino` of
+/// 0 takes the next free number, which a builder must use: only the tree knows
+/// the numbers its base image already has.
 #[allow(clippy::too_many_arguments)]
 pub fn insert_lazy_file(
     path: &[u8],
@@ -3602,6 +3604,7 @@ pub fn insert_lazy_file(
     let owned_payload = own_metadata(payload)?;
     let owned_uri = own_metadata(uri)?;
     ROOTFS.with(|state| {
+        let ino = if ino == 0 { state.next_ino } else { ino };
         state.bump_next_ino(ino);
         let (parent_comps, last) = parent_and_last(path).ok_or(Errno::EINVAL)?;
         let child = state.insert_inode(Inode::new(
@@ -4096,14 +4099,89 @@ fn mark_image_walk_inode(
 /// far below anything that could hang a boot.
 const MAX_IMAGE_DIRS: usize = 1_000_000;
 
-/// Prepare a KIFS v3 candidate from a quiescent rootfs under its computer lease.
+/// Write the tree as a KIFS v3 volume that is an exact copy, and compare them.
 pub fn stage_kifs_v3<S: crate::positioned_storage::PositionedStorage>(
     target: S,
     capacity_blocks: u64,
     identity: [u8; 32],
     byte_source: impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 ) -> Result<crate::kifs_v3::KifsNamespace<S>, Errno> {
-    kifs_import::stage(target, capacity_blocks, identity, byte_source)
+    let pending = PERSISTENT_ROOTFS
+        .lock()
+        .as_ref()
+        .is_some_and(|mount| mount.journal.has_pending_writeback());
+    if pending {
+        return Err(Errno::EBUSY);
+    }
+    kifs_import::stage(target, capacity_blocks, identity, &Default::default(), byte_source)
+}
+
+/// Save the tree as an image: a KIFS v3 volume without an identity of its own.
+/// The builders publish this. A running computer passes `resolve` to give the
+/// copy addresses that work elsewhere, room to work in, and its own origin.
+/// Without it, the copy keeps the addresses and the size that the computer has.
+/// Nothing may change the tree meanwhile. Returns the size the image declares.
+pub fn export_volume(
+    target: impl crate::positioned_storage::PositionedStorage,
+    resolve: Option<&ExportLazyUrlResolver>,
+    byte_source: impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
+) -> Result<u64, Errno> {
+    let _no_fill = crate::page_cache::suspend_fill();
+    reclaim_io_read_caches();
+    let portable = resolve
+        .map(|_| {
+            crate::IoBuffer::formatted(format_args!(
+                r#"{{"version":1,"kernelAbi":{},"createdBy":"Kandelo live export"}}"#,
+                wasm_posix_shared::ABI_VERSION,
+            ))
+        })
+        .transpose()?;
+    if ROOTFS.with(|state| state.kifs.is_some()) {
+        return ROOTFS.with(|state| {
+            let mount = state.kifs.as_mut().ok_or(Errno::EIO)?;
+            let portable = resolve.zip(portable.as_deref()).map(|(resolve, metadata)| {
+                crate::kifs_v3::Portable { free_blocks: PORTABLE_IMAGE_HEADROOM_BLOCKS, resolve, metadata }
+            });
+            mount.copy_as_image(target, portable)
+        });
+    }
+    let mut byte_source = byte_source;
+    let edits = export_edits(resolve, portable.as_deref())?;
+    let capacity = export_usage(&edits, &mut byte_source)?.capacity_blocks;
+    kifs_import::stage(target, capacity, crate::image_reader::IMAGE_IDENTITY, &edits, byte_source)?;
+    Ok(capacity * crate::kifs_v3::BLOCK_BYTES as u64)
+}
+
+/// What the image will hold, and the size it will declare. That is the size
+/// asked for. A tree that does not fit gets the size it needs and little more.
+fn export_usage(
+    edits: &kifs_import::Edits<'_>,
+    byte_source: &mut impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
+) -> Result<crate::kifs_v3::Usage, Errno> {
+    let mut usage = kifs_import::usage(edits, byte_source)?;
+    let needed = usage.allocated_blocks();
+    usage.capacity_blocks = if edits.resolve.is_some() {
+        needed + PORTABLE_IMAGE_HEADROOM_BLOCKS
+    } else {
+        let asked = ROOTFS.with(|state| state.image_capacity_bytes).unwrap_or(0);
+        let asked = asked.div_ceil(crate::kifs_v3::BLOCK_BYTES as u64);
+        if asked >= needed { asked } else { needed + 64 }
+    };
+    Ok(usage)
+}
+
+fn export_edits<'a>(
+    resolve: Option<&'a ExportLazyUrlResolver>,
+    metadata: Option<&'a [u8]>,
+) -> Result<kifs_import::Edits<'a>, Errno> {
+    let time = ROOTFS.with(|state| state.export_timestamp_ms);
+    let time = time.map(|ms| {
+        Ok(crate::kifs_v3::Timestamp {
+            seconds: i64::try_from(ms / 1000).map_err(|_| Errno::EOVERFLOW)?,
+            nanoseconds: (ms % 1000) as u32 * 1_000_000,
+        })
+    });
+    Ok(kifs_import::Edits { time: time.transpose()?, resolve, metadata, drop_unused_archives: true })
 }
 
 /// Stage the replayed resizable mount under its exclusive boot lease. Custom
@@ -4128,6 +4206,30 @@ pub fn stage_saved_kifs_v3(
     Ok(())
 }
 
+/// Copy the loaded `/` image, a KIFS v3 volume, to where a computer keeps its
+/// disk. [`install_image`] makes a disk of the copy.
+pub fn copy_image(
+    target: impl crate::positioned_storage::PositionedStorage,
+    byte_source: impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
+) -> Result<(), Errno> {
+    let geometry = ROOTFS.with(|state| state.image).ok_or(Errno::ENODEV)?;
+    kifs_install::copy(target, geometry, byte_source)
+}
+
+/// Make a new computer's disk of `volume`, which holds the bytes of the loaded
+/// `/` image and nothing else. Loading checked the tree and the image's
+/// promises about it. This checks the contents of every file, then writes the
+/// computer's identity and size and starts an empty journal. No file moves.
+/// Mount the disk next: that drops the loaded tree.
+pub fn install_image(
+    volume: impl crate::positioned_storage::PositionedStorage,
+    journal: impl crate::positioned_storage::PositionedStorage,
+    identity: [u8; 32],
+) -> Result<(), Errno> {
+    let geometry = ROOTFS.with(|state| state.image).ok_or(Errno::ENODEV)?;
+    kifs_install::install(volume, journal, geometry, identity)
+}
+
 /// Initialize the log from an inert, verified saved checkpoint.
 pub fn initialize_saved_kifs_journal(
     checkpoint: impl crate::positioned_storage::PositionedStorage,
@@ -4138,12 +4240,6 @@ pub fn initialize_saved_kifs_journal(
     let checkpoint = KifsVolume::open(checkpoint, identity)?;
     RedoJournal::create(journal, checkpoint_identity(&checkpoint))?;
     Ok(())
-}
-
-/// Copy and verify the reachable records while holding the mounted root stable.
-pub fn compact_kifs_v3(target: impl crate::positioned_storage::PositionedStorage) -> Result<(), Errno> {
-    let _no_fill = crate::page_cache::suspend_fill();
-    ROOTFS.with(|state| state.kifs.as_mut().ok_or(Errno::ENODEV)?.compact_into(target))
 }
 
 pub fn kifs_compaction_needed() -> Result<bool, Errno> {
@@ -7519,7 +7615,7 @@ fn persistent_statfs() -> Result<WasmStatfs, Errno> {
 // a metadata-only view of the authoritative overlay state; its caller is the
 // host test suite (`host/test/rootfs-image-load.test.ts`, through
 // `kernel_rootfs_export_tree`). The image a builder or the host's
-// `handleExportRootfsImage` saves comes from `export_container_read` below.
+// `handleExportRootfsImage` saves comes from `export_volume`.
 //
 // Wire format (little-endian) — a reader must mirror it:
 //   header: magic u32 = "RXPT" | version u32 = 1 | entry_count u32
@@ -7721,7 +7817,6 @@ enum ImageContent {
     Image(u64),
     /// Bytes the overlay owns, at arena index N. Already resident.
     Overlay(u32),
-    Positioned(u64),
     Persistent {
         inode: u64,
         image_inode: Option<u64>,
@@ -7733,7 +7828,6 @@ enum ImageContent {
 pub struct ExportPlan {
     image: crate::kandelo_image_write::KandeloImage,
     contents: crate::io_buffer::IoBuffer<ImageContent>,
-    portable_metadata: Option<crate::IoBuffer<u8>>,
     image_read_cache: ImageExportReadCache,
 }
 
@@ -7764,13 +7858,6 @@ where
             .get(usize::try_from(id).map_err(|_| Errno::EIO)?)
             .ok_or(Errno::EIO)?;
         match entry {
-            ImageContent::Positioned(inode) => ROOTFS.with(|state| {
-                let namespace = &mut state.kifs.as_mut().ok_or(Errno::EIO)?.namespace;
-                if namespace.read_file(*inode, offset, dst)? != dst.len() {
-                    return Err(Errno::EIO);
-                }
-                Ok(())
-            }),
             ImageContent::Image(ino) => {
                 let mut byte_source = self.byte_source.borrow_mut();
                 let n = self.image_read.borrow_mut().read(*ino, offset, dst, &mut **byte_source)?;
@@ -7996,6 +8083,40 @@ impl ExportArchiveCohorts {
     }
 }
 
+/// The archives an image needs: those its files name, and the rest of any set
+/// that is sealed together, because one missing member fails the whole set.
+#[derive(Default)]
+pub(crate) struct UsedArchives {
+    named: crate::IoBuffer<u32>,
+    cohorts: ExportArchiveCohorts,
+}
+
+impl UsedArchives {
+    /// A file is in this archive. Zero is no archive.
+    pub(crate) fn name(&mut self, id: u32) -> Result<(), Errno> {
+        if id != 0 && let Err(slot) = self.named.binary_search(&id) {
+            self.named.try_push(id)?;
+            self.named[slot..].rotate_right(1);
+        }
+        Ok(())
+    }
+
+    /// Learn from the payloads of the named archives which sets they are in.
+    pub(crate) fn record_cohorts<P: core::ops::Deref<Target = [u8]>>(
+        &mut self,
+        mut payload: impl FnMut(u32) -> Result<P, Errno>,
+    ) -> Result<(), Errno> {
+        for id in &*self.named {
+            self.cohorts.record(&payload(*id)?)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn contains(&self, id: u32, payload: &[u8]) -> Result<bool, Errno> {
+        Ok(self.named.binary_search(&id).is_ok() || self.cohorts.contains(payload)?)
+    }
+}
+
 fn insert_export_identity<K: Ord + crate::prepared_map::MapMemory>(
     identities: &mut crate::prepared_map::PreparedMap<K, u32>,
     key: K,
@@ -8064,32 +8185,24 @@ fn apply_export_metadata(
 pub fn build_export_image(
     byte_source: &mut dyn FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 ) -> Result<ExportPlan, Errno> {
-    build_export_image_with_urls(byte_source, None)
-}
-
-pub type ExportLazyUrlResolver = dyn Fn(&[u8]) -> Result<crate::IoBuffer<u8>, Errno>;
-const PORTABLE_IMAGE_HEADROOM_BLOCKS: u64 = 64 * 1024 * 1024 / 4096;
-
-fn build_export_image_with_urls(
-    byte_source: &mut dyn FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-    resolve: Option<&ExportLazyUrlResolver>,
-) -> Result<ExportPlan, Errno> {
-    let preserve_capacity = resolve.is_none() && fixed_persistence_enabled();
-    let result = build_export_image_with_capacity(preserve_capacity, byte_source, resolve);
+    let preserve_capacity = fixed_persistence_enabled();
+    let result = build_export_image_with_capacity(preserve_capacity, byte_source);
     if matches!(result, Err(Errno::ENOMEM)) {
         let used = crate::io_buffer::IO_MEMORY.usage().0;
         reclaim_io_read_caches();
         if crate::io_buffer::IO_MEMORY.usage().0 < used {
-            return build_export_image_with_capacity(preserve_capacity, byte_source, resolve);
+            return build_export_image_with_capacity(preserve_capacity, byte_source);
         }
     }
     result
 }
 
+pub type ExportLazyUrlResolver = dyn Fn(&[u8]) -> Result<crate::IoBuffer<u8>, Errno>;
+const PORTABLE_IMAGE_HEADROOM_BLOCKS: u64 = 64 * 1024 * 1024 / 4096;
+
 fn build_export_image_with_capacity(
     preserve_capacity: bool,
     mut byte_source: &mut dyn FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-    resolve: Option<&ExportLazyUrlResolver>,
 ) -> Result<ExportPlan, Errno> {
     use crate::kandelo_image_write::{Content, KandeloImageConfig, KandeloImageWriter};
     let persistent = fixed_persistence_enabled();
@@ -8203,11 +8316,7 @@ fn build_export_image_with_capacity(
     // Bare trees keep the legacy mkfs defaults until their caller supplies an
     // entry policy. A loaded image carries its own policy through a byte rebase.
     let legacy_blocks = if requested_inodes.is_none() { u64::from(required_inodes) * 4 } else { 0 };
-    let builder_capacity = if resolve.is_some() {
-        data_blocks.checked_add(PORTABLE_IMAGE_HEADROOM_BLOCKS).ok_or(Errno::EFBIG)?
-    } else {
-        requested_blocks.max(legacy_blocks).max(64)
-    };
+    let builder_capacity = requested_blocks.max(legacy_blocks).max(64);
     let mut max_blocks = u32::try_from(
         mounted_capacity.map_or(builder_capacity, |(blocks, _)| blocks),
     ).map_err(|_| Errno::EIO)?;
@@ -8270,7 +8379,6 @@ fn build_export_image_with_capacity(
     // Archives already declared to the writer, so one is declared once however
     // many of its members the tree holds.
     let mut declared_archives = crate::prepared_map::PreparedMap::default();
-    let mut archive_cohorts = ExportArchiveCohorts::default();
 
     let root_idx = ROOTFS.with(|state| state.root).ok_or(Errno::EIO)?;
     let root_out = writer.root();
@@ -8396,10 +8504,8 @@ fn build_export_image_with_capacity(
                                 entry.digest,
                             ))
                         })?;
-                    let resolved = resolve.map(|resolve| resolve(&uri)).transpose()?;
-                    if resolve.is_some() { archive_cohorts.record(&payload)?; }
                     writer.declare_lazy_archive(
-                        archive_id, bytes, resolved.as_deref().unwrap_or(&uri), &digest, &payload,
+                        archive_id, bytes, &uri, &digest, &payload,
                     )?;
                     insert_export_identity(&mut declared_archives, archive_id, 0)?;
                 }
@@ -8408,11 +8514,6 @@ fn build_export_image_with_capacity(
                 // two linkage fields beside this one locate the member inside
                 // it. A file fetched standalone has nothing else, and its
                 // payload is the whole of what says where its bytes are.
-                let resolved = if archive_id == 0 {
-                    resolve.map(|resolve| resolve(&uri)).transpose()?
-                } else {
-                    None
-                };
                 writer.create_deferred_file(
                     parent_out,
                     name,
@@ -8420,7 +8521,7 @@ fn build_export_image_with_capacity(
                     size,
                     archive_id,
                     &source_path,
-                    resolved.as_deref().unwrap_or(&uri),
+                    &uri,
                     &digest,
                     &payload,
                 )?
@@ -8435,7 +8536,6 @@ fn build_export_image_with_capacity(
                 // is exactly what `archive_id == 0` with an empty member path
                 // means. The URI is the whole of what says where they are; the
                 // payload is passed through without being read.
-                let resolved = resolve.map(|resolve| resolve(&uri)).transpose()?;
                 writer.create_deferred_file(
                     parent_out,
                     name,
@@ -8443,13 +8543,12 @@ fn build_export_image_with_capacity(
                     size,
                     0,
                     b"",
-                    resolved.as_deref().unwrap_or(&uri),
+                    &uri,
                     &digest,
                     &payload,
                 )?
             }
             ExportNode::LazyStub => {
-                if resolve.is_some() { return Err(Errno::ENOTSUP); }
                 // A lazy stub is what `open(O_CREAT)` plus a forced truncate
                 // produced in the KIFS images that predate this writer, which
                 // lands on the same bytes as a created empty file: size 0,
@@ -8524,26 +8623,10 @@ fn build_export_image_with_capacity(
 
     drop(stack);
     drop(emitted);
-    if let Some(resolve) = resolve
-        && !archive_cohorts.0.is_empty()
-    {
-        // A guest may remove the last file of one archive in a sealed
-        // cohort. The remaining archives still require the original seal.
-        ROOTFS.with(|state| {
-            for (id, archive) in &state.archives {
-                if !declared_archives.contains_key(id) && archive_cohorts.contains(&archive.payload)? {
-                    let url = resolve(&archive.uri)?;
-                    writer.declare_lazy_archive(*id, archive.size, &url, &archive.digest, &archive.payload)?;
-                }
-            }
-            Ok::<_, Errno>(())
-        })?;
-    }
     drop(declared_archives);
     Ok(ExportPlan {
         image: writer.finish()?,
         contents,
-        portable_metadata: None,
         image_read_cache: core::cell::RefCell::new(None),
     })
 }
@@ -8997,12 +9080,14 @@ pub fn set_image_options(capacity_bytes: u64, timestamp_ms: Option<u64>, metadat
     Ok(())
 }
 
-/// The exported image as a whole VFSI **container** — header, body, trailer —
-/// offset-addressable and streamed, exactly like [`export_image_read`].
+/// The tree in the format before KIFS v3: a whole VFSI **container** — header,
+/// body, trailer — offset-addressable and streamed, exactly like
+/// [`export_image_read`].
 ///
-/// This is what a builder saves. `export_image_read` yields the KIFS body
-/// alone, which is not an image: it has no container header, so nothing can
-/// find the filesystem inside it or the sections beside it.
+/// Only the base of a saved computer's old journal still has this format.
+/// [`export_volume`] writes what builders and running computers save.
+/// `export_image_read` yields the KIFS body alone, without the header that
+/// finds the filesystem and the sections beside it.
 ///
 /// The container declares **no `KLZY` section**. The body's own `SDEF` section
 /// is the description of its deferred files, which is what
@@ -9011,18 +9096,6 @@ pub fn set_image_options(capacity_bytes: u64, timestamp_ms: Option<u64>, metadat
 pub fn export_container_read<F>(
     offset: i64,
     out: &mut [u8],
-    byte_source: &mut F,
-) -> Result<usize, Errno>
-where
-    F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-{
-    export_container_read_with_urls(offset, out, None, byte_source)
-}
-
-pub fn export_container_read_with_urls<F>(
-    offset: i64,
-    out: &mut [u8],
-    resolve: Option<&ExportLazyUrlResolver>,
     byte_source: &mut F,
 ) -> Result<usize, Errno>
 where
@@ -9038,23 +9111,7 @@ where
     let body_len = IMAGE_EXPORT_CACHE.with(|slot| -> Result<u64, Errno> {
         if offset == 0 || slot.is_none() {
             *slot = None;
-            let positioned = resolve.is_some() && ROOTFS.with(|state| state.kifs.is_some());
-            let mut plan = if positioned {
-                ROOTFS.with(|state| kifs_export::build(
-                    &mut state.kifs.as_mut().ok_or(Errno::EIO)?.namespace,
-                    resolve.ok_or(Errno::EINVAL)?,
-                ))?
-            } else {
-                build_export_image_with_urls(byte_source, resolve)?
-            };
-            // A newly derived artifact has its own capacity and provenance.
-            if resolve.is_some() {
-                plan.portable_metadata = Some(crate::IoBuffer::copy_from(alloc::format!(
-                    r#"{{"version":1,"kernelAbi":{},"createdBy":"Kandelo live export"}}"#,
-                    wasm_posix_shared::ABI_VERSION,
-                ).as_bytes())?);
-            }
-            *slot = Some(plan);
+            *slot = Some(build_export_image(byte_source)?);
         }
         Ok(slot.as_ref().map(|plan| plan.len()).unwrap_or(0))
     })?;
@@ -9093,16 +9150,15 @@ where
 fn with_export_sections<T>(
     visit: impl FnOnce(&crate::vfsi_container::ContainerSections<'_>) -> T,
 ) -> T {
-    IMAGE_EXPORT_CACHE.with(|slot| ROOTFS.with(|state| {
-        let metadata = slot.as_ref().and_then(|plan| plan.portable_metadata.as_deref())
-            .or_else(|| state.image_metadata.as_ref().map(|metadata| metadata.as_slice()));
+    ROOTFS.with(|state| {
+        let metadata = state.image_metadata.as_ref().map(|metadata| metadata.as_slice());
         visit(&crate::vfsi_container::ContainerSections {
             lazy_json: b"",
             archive_json: None,
             metadata_json: metadata,
             kernel_lazy: None,
         })
-    }))
+    })
 }
 
 pub fn prepared_export_container_length() -> Result<u64, Errno> {
@@ -9125,76 +9181,38 @@ pub fn prepared_export_container_length() -> Result<u64, Errno> {
     })
 }
 
-/// Judge the image this tree WOULD export against a headroom profile.
-///
-/// Free space is a property of a laid-out filesystem, not of a tree, and the
-/// export is what lays it out — so the plan is built and mounted, and the
-/// existing policy is applied to it. Building the plan holds structure rather
-/// than content, which is what makes this affordable for a 249 MiB image.
-///
-/// Lives here rather than in the module that calls it because `ExportPlan` is
-/// private: exposing the laid-out image to reach one field would trade an
-/// encapsulation for a convenience.
+/// Compare the room the exported image would leave with what a product asks
+/// for. The free space is what a running computer can still write.
 pub fn check_export_headroom(
     headroom: &crate::image_policy::Headroom,
-    byte_source: &mut dyn FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
+    mut byte_source: impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 ) -> Result<crate::image_policy::PolicyOutcome, Errno> {
-    let plan = build_export_image(byte_source)?;
-    let source = crate::kandelo_image_write::KandeloImageSource {
-        image: &plan.image,
-        content: &crate::kandelo_image_write::NoContent,
-    };
-    let fs = crate::kandelo_image_fs::KandeloImageFs::mount(source)?;
-    let st = fs.statfs()?;
-
-    // **Room to GROW, not free blocks in the current allocation.**
-    //
-    // An export sizes the image to its tree plus a fixed slack, so free blocks
-    // are a constant — 64 of them — however full the tree is. Judging a profile
-    // against that constant is a check that cannot fail for the reason it
-    // exists: it would compare 256 KiB to the minimum and answer the same way
-    // for an empty image and a stuffed one. Found by a mutation that replaced
-    // this measurement with `u64::MAX` and changed no outcome.
-    //
-    // What the assertion is FOR is "will normal runtime writes immediately run
-    // out of room", and at runtime the image is mounted into a buffer of its
-    // growth ceiling. So the headroom is the ceiling minus what the image
-    // already occupies, which falls as the tree grows — the behaviour the
-    // TypeScript path gets from a fixed-size buffer filling up.
-    let ceiling = fs.growth_ceiling_bytes()?;
-    let occupied = st
-        .f_blocks
-        .saturating_sub(st.f_bfree)
-        .saturating_mul(u64::from(st.f_frsize));
-    let free_bytes = ceiling.saturating_sub(occupied);
-
-    let met =
-        free_bytes >= headroom.minimum_free_bytes && st.f_ffree >= headroom.minimum_free_inodes;
+    use crate::kifs_v3::{BLOCK_BYTES, Usage, Key, InodeRecord, Timestamp};
+    let usage = export_usage(&export_edits(None, None)?, &mut byte_source)?;
+    let free_bytes = (usage.capacity_blocks - usage.allocated_blocks()) * BLOCK_BYTES as u64;
+    // A volume has no table of inodes to run out of. Each file takes its own
+    // records from the same space, so count how many of the largest fit.
+    let mut file = Usage::default();
+    let record = InodeRecord::new(S_IFREG, 0, 0, Timestamp { seconds: 0, nanoseconds: 0 });
+    file.add_metadata(Key::Inode(2), &record.encode()?)?;
+    file.add_metadata(Key::Dirent { parent: 1, name: &[b'x'; 255] }, &[0; 8])?;
+    let free_inodes = free_bytes / file.metadata_bytes;
     Ok(crate::image_policy::PolicyOutcome {
-        met,
+        met: free_bytes >= headroom.minimum_free_bytes
+            && free_inodes >= headroom.minimum_free_inodes,
         free_bytes,
         required_bytes: headroom.minimum_free_bytes,
-        free_inodes: st.f_ffree,
+        free_inodes,
         required_inodes: headroom.minimum_free_inodes,
     })
 }
 
-/// The growth ceiling the image this tree would export will declare.
-///
-/// The builders read this out of finished image BYTES today, by parsing the
-/// container header and then the KIFS superblock — format parsing in
-/// TypeScript, over an artifact the kernel just produced. Asking the producer
-/// avoids both the parse and the copy: a 249 MiB image does not have to cross
-/// a boundary to answer a question about its own header.
+/// The capacity the image this tree would export will declare.
 pub fn export_capacity_bytes(
-    byte_source: &mut dyn FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
+    mut byte_source: impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 ) -> Result<u64, Errno> {
-    let plan = build_export_image(byte_source)?;
-    let source = crate::kandelo_image_write::KandeloImageSource {
-        image: &plan.image,
-        content: &crate::kandelo_image_write::NoContent,
-    };
-    crate::kandelo_image_fs::KandeloImageFs::mount(source)?.growth_ceiling_bytes()
+    let usage = export_usage(&export_edits(None, None)?, &mut byte_source)?;
+    Ok(usage.capacity_blocks * crate::kifs_v3::BLOCK_BYTES as u64)
 }
 
 /// Discard any in-progress export. Called by [`reset`] so a fresh store never
@@ -13391,13 +13409,13 @@ mod tests {
         volume.transaction(|tx| tx.put_metadata(extra, b"unexpected")).unwrap();
         let storage = volume.into_storage();
         let reopen = || crate::kifs_v3::KifsVolume::open(storage.clone(), [3; 32]).unwrap();
-        assert!(matches!(kifs_import::trial_mount(reopen(), DEFAULT_VOLUME_BLOCKS, &mut no_bytes()), Err(Errno::EIO)));
+        assert!(matches!(kifs_import::trial_mount(reopen(), DEFAULT_VOLUME_BLOCKS, &Default::default(), &mut no_bytes()), Err(Errno::EIO)));
         let mut volume = reopen();
         volume.transaction(|tx| {
             tx.remove(extra)?;
             tx.put_block(ino, 0, &[7; crate::kifs_v3::BLOCK_BYTES])
         }).unwrap();
-        assert!(matches!(kifs_import::trial_mount(reopen(), DEFAULT_VOLUME_BLOCKS, &mut no_bytes()), Err(Errno::EIO)));
+        assert!(matches!(kifs_import::trial_mount(reopen(), DEFAULT_VOLUME_BLOCKS, &Default::default(), &mut no_bytes()), Err(Errno::EIO)));
         let handle = open(b"/file", O_RDONLY, 0, 0, 0).unwrap();
         let mut bytes = [0; 4];
         assert_eq!(read(handle, 0, &mut bytes, no_bytes()), Ok(4));
@@ -14918,7 +14936,7 @@ mod tests {
     }
 
     #[test]
-    fn loaded_image_capacity_is_independent_of_builder_and_persistent_exports() {
+    fn loaded_image_capacity_is_independent_of_builder_exports() {
         let _guard = TestGuard::acquire();
         const CAPACITY: u64 = 64 * 1024;
         let image = empty_capacity_image(CAPACITY, 35);
@@ -14928,14 +14946,13 @@ mod tests {
         load_image(image.len() as u64, &mut source).unwrap();
         assert_eq!(loaded_image_capacity_bytes(), Some(CAPACITY));
         assert_eq!(mounted_format_version(), Some(1));
-        assert!(export_capacity_bytes(&mut source).unwrap() > CAPACITY);
+        assert_eq!(export_capacity_bytes(&mut source), Ok(CAPACITY));
         set_image_capacity(8 * 1024 * 1024).unwrap();
         assert_eq!(loaded_image_capacity_bytes(), Some(CAPACITY));
         assert!(export_capacity_bytes(&mut source).unwrap() >= 8 * 1024 * 1024);
         let digest: [u8; 32] = Sha256::digest(&image).into();
         let journal = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
         enable_resizable_persistence(Box::new(journal), digest, &mut source).unwrap();
-        assert_eq!(export_capacity_bytes(&mut source), Ok(CAPACITY));
         assert_eq!(statfs(b"/").unwrap().f_blocks, CAPACITY / 4096);
         reset();
         assert_eq!(loaded_image_capacity_bytes(), None);
@@ -16768,6 +16785,7 @@ mod tests {
     }
 
     mod kifs_image;
+    mod kifs_install;
     mod persistent_image;
 
     /// A host that owns `image` and serves only [`ByteReq::Image`]. Blob and

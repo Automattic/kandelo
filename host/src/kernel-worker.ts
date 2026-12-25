@@ -1,3 +1,4 @@
+import { hexToBytes } from "@noble/hashes/utils.js";
 import { copyProcessMetadataEntry, processMetadataBytes, type ProcessMetadataEntry } from "./process-metadata-entry";
 import type { ProgramBytes } from "./program-bytes";
 import { compileSyscallSubmitModules, type SyscallSubmitModules } from "./syscall-submit";
@@ -77,10 +78,11 @@ import { persistentImageIdentityWords, snapshotPersistentImageReadBinding, type 
 import { bootOverlayPersistence, bootResizableComputer, liveKifsCompactor, type SavedKifsGeneration, type PersistenceBootReport, RejectedOverlayGenerationError, type OverlayGenerationFiles, type SavedKifsProfile } from "./vfs/overlay-generation-selection";
 import { decodeInspectionDirectory, decodeInspectionStat, decodeInspectionResourceLimits } from "./vfs/rootfs-inspection";
 import {
-  hashStagedRootfsImage, materializeTemporaryImage, stageRootfsImage, writeAndVerifyRootfsImage,
+  hashStagedRootfsImage, materializeTemporaryImage, memoryImageStorage, reportImageWrites,
   type StagedRootfsImageStorage, type StagedRootfsImageProgress, type TemporaryImageStorage,
 } from "./vfs/staged-rootfs-image";
 import { createOverlayActivationCodec, type OverlayActivationCodec } from "./vfs/overlay-activation-codec";
+import { digestOverlayStoragePrefix } from "./vfs/overlay-generation-seal";
 import { createOverlaySealCodec, type OverlaySealCodec } from "./vfs/overlay-seal-codec";
 import type { VfsDirEntrySnapshot, VfsPathStat } from "./vfs/vfs";
 import { assertVfsFileRange } from "./vfs/file-range";
@@ -112,7 +114,6 @@ import {
   validateKernelEntryGateOwnership,
 } from "./kernel-entry-gate";
 import {
-  allocateOwnedHostByteDestination,
   allocateKernelScratchRegion,
   checkedKernelExportPointer,
   checkedMemoryRange,
@@ -120,14 +121,12 @@ import {
   checkedWasmPointer,
   intrinsicUint8ArrayView,
   KernelScratchError,
-  ownedHostByteDestinationPrefix,
   reserveKernelScratchRegion,
   validateKernelScratchRegionOwnership,
   type KernelScratchExportName,
   type KernelScratchExportPointer,
   type KernelScratchLease,
   type KernelScratchRegion,
-  type OwnedHostByteDestination,
 } from "./kernel-scratch";
 import {
   canonicalGuestUnsignedScalar,
@@ -3347,7 +3346,6 @@ export class CentralizedKernelWorker {
   #positionedRootfs: {
     storage: PersistentOverlayStorage;
     identity: readonly number[];
-    snapshot: "positioned" | "container";
     writebackIntervalMs: number;
     journal?: { storage: PersistentOverlayStorage; initialize: boolean };
   } | null = null;
@@ -5810,7 +5808,6 @@ export class CentralizedKernelWorker {
     this.#positionedRootfs = {
       storage,
       identity: persistentImageIdentityWords(identity),
-      snapshot: "positioned",
       writebackIntervalMs: 2000,
       journal,
     };
@@ -6087,6 +6084,44 @@ export class CentralizedKernelWorker {
     });
     if (observed.failure !== null) throw observed.failure.cause;
     if (status !== 0) throw new KernelScratchError("KIFS journal initialization failed", -status);
+  }
+
+  /** Make a computer's disk of the loaded KIFS v3 image, in two empty files. */
+  installRootfsImage(volume: PersistentOverlayStorage, redo: PersistentOverlayStorage, identity: string): void {
+    const words = persistentImageIdentityWords(identity);
+    const observed = { failure: null as { cause: unknown } | null };
+    let status: number = -ERRNO.EIO;
+    this.#runImmediateKernelEntry("install the rootfs image", entry => {
+      const install = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_install_image;
+      if (typeof install !== "function") throw new Error("kernel lacks KIFS image installation");
+      status = this.#kernel.withInactiveKifsPair(
+        this.#monitorPersistentOverlayStorage(volume, observed),
+        this.#monitorPersistentOverlayStorage(redo, observed),
+        () => install(...words),
+      );
+    });
+    if (observed.failure !== null) throw observed.failure.cause;
+    if (status !== 0) {
+      throw new KernelScratchError(`Filesystem installation failed (errno ${-status})`, -status);
+    }
+  }
+
+  /** The SHA-256 of the loaded `/` image, which names what a saved computer started from. */
+  rootfsImageDigest(): Uint8Array {
+    if (this.#rootfsPersistentImageBinding !== null) {
+      return hexToBytes(this.#rootfsPersistentImageBinding.identitySha256);
+    }
+    const read = this.#rootfsImageRead;
+    if (read === null) throw new Error("no rootfs image to identify");
+    return digestOverlayStoragePrefix(this.overlaySealCodec(), {
+      readExactAt(offset, output) {
+        for (let done = 0; done < output.length;) {
+          const count = read(Number(offset) + done, output.subarray(done));
+          if (count <= 0) throw new KernelScratchError("Reading the rootfs image failed", count < 0 ? -count : ERRNO.EIO);
+          done += count;
+        }
+      },
+    }, this.#rootfsImageLength);
   }
 
   createLiveKifsCompactor(
@@ -6754,193 +6789,69 @@ export class CentralizedKernelWorker {
     return output;
   }
 
+  /** The image as bytes. Nothing may run meanwhile. */
   async exportRootfsImageBytes(openTemporary: () => TemporaryImageStorage | Promise<TemporaryImageStorage>) {
-    if (this.#positionedRootfs?.snapshot === "positioned") {
-      return materializeTemporaryImage(await openTemporary(), storage => this.writeRootfsImageTo(storage));
-    }
-    return this.rootfsExportContainerRead();
+    // An unsaved computer may have no place for files.
+    const file = this.#positionedRootfs === null ? memoryImageStorage() : await openTemporary();
+    return materializeTemporaryImage(file, storage => this.#writeRootfsImage(storage, false));
+  }
+
+  /** Write an image that starts on another deployment. Programs may stay alive. */
+  stageBootableRootfsImage(storage: StagedRootfsImageStorage, onProgress?: (progress: StagedRootfsImageProgress) => void): number {
+    return this.#writeRootfsImage(storage, true, onProgress);
+  }
+
+  /** Write an image for this deployment. Nothing may run meanwhile. */
+  writeRootfsImageTo(storage: StagedRootfsImageStorage, onProgress?: (progress: StagedRootfsImageProgress) => void) {
+    return hashStagedRootfsImage(storage, this.#writeRootfsImage(storage, false, onProgress), onProgress);
   }
 
   /**
-   * Stream the FINISHED `/` image the overlay would export.
-   *
-   * The host does not rebuild that image itself. Cloning the frozen base into a
-   * writable filesystem and replaying the overlay onto it -- deletions,
-   * copy-on-writes, creates, owners, modes, times -- would be a second
-   * implementation of a reconciliation the kernel performs from the side that
-   * owns the tree. `kernel_rootfs_export_container_read` hands over the
-   * kernel's result instead.
-   *
-   * **The end condition is a ZERO read, not a short one.**
-   * `export_container_read` serves `min(request, remaining)` from a plan built
-   * at offset 0 and answers 0 when the image is spent; a chunk shorter than the
-   * buffer is ordinary mid-stream progress. Breaking on a short read -- which
-   * is what a metadata reader whose buffer is its whole answer may do -- would
-   * truncate an image at the first boundary that did not divide evenly, and a
-   * truncated `lamp.vfs` is 249 MiB of plausible-looking bytes that do not
-   * mount.
+   * Have the kernel write its live `/` as an image. It writes a volume at
+   * positions of its own and reads it back, so this needs storage and not a
+   * stream. Returns the length.
    */
-  rootfsExportContainerRead(): Uint8Array {
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    this.rootfsExportContainerVisit((_offset, bytes) => {
-      chunks.push(bytes);
-      total += bytes.byteLength;
-    });
-    const output = new Uint8Array(total);
-    let at = 0;
-    for (const chunk of chunks) {
-      output.set(chunk, at);
-      at += chunk.byteLength;
+  #writeRootfsImage(
+    destination: StagedRootfsImageStorage, portable: boolean,
+    onProgress?: (progress: StagedRootfsImageProgress) => void,
+  ): number {
+    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
+    if (destination.getSize() !== 0) throw new Error("rootfs export requires an empty staging file");
+    // A computer saved before KIFS v3 can be between the two halves of its
+    // journal's compaction, and then it uses every slot.
+    if (this.#preparedOverlayImportSlot !== null) {
+      throw new KernelScratchError("The computer is compacting its journal; try the export again", EAGAIN);
     }
-    return output;
-  }
-
-  rootfsExportContainerVisit(visit: (offset: number, bytes: Uint8Array) => void): number {
-    return this.#rootfsExportContainerVisit(visit, false);
-  }
-
-  rootfsExportContainerVisitBorrowed(visit: (offset: number, bytes: Uint8Array) => void): number {
-    return this.#rootfsExportContainerVisit(visit, true);
-  }
-
-  stageBootableRootfsImage(storage: StagedRootfsImageStorage, onProgress?: (progress: StagedRootfsImageProgress) => void) {
-    return stageRootfsImage(visit => this.#rootfsExportContainerVisit(visit, true, true), storage, onProgress);
-  }
-
-  writeRootfsImageTo(storage: StagedRootfsImageStorage, onProgress?: (progress: StagedRootfsImageProgress) => void) {
-    if (this.#positionedRootfs?.snapshot !== "positioned") {
-      return writeAndVerifyRootfsImage(visit => this.rootfsExportContainerVisitBorrowed(visit), storage, onProgress);
-    }
-    if (storage.getSize() !== 0) throw new Error("rootfs snapshot requires an empty staging file");
-    onProgress?.({ phase: "writing", completed: 0 });
+    const slot = this.#positionedRootfs === null ? this.#freePersistentOverlaySlot() : 1;
+    const storage = onProgress === undefined ? destination : reportImageWrites(destination, onProgress);
     const observed = { failure: null as { cause: unknown } | null };
-    this.#kernel.setPersistentOverlayTargetStorage(this.#monitorPersistentOverlayStorage({
+    let status: number = -EIO;
+    this.#setPersistentOverlaySlot(slot, this.#monitorPersistentOverlayStorage({
       len: () => storage.getSize(),
       readExactAt: (offset, bytes) => storage.readExactAt(hostFilePositionToSafeNumber(offset), bytes),
       writeAllAt: (offset, bytes) => storage.writeAllAt(hostFilePositionToSafeNumber(offset), bytes),
       truncate: length => storage.setSize(hostFilePositionToSafeNumber(length)),
       flush: () => storage.flush(),
-      close() {}, // The host owns the staging file for the full snapshot.
+      close() {}, // The caller owns the staging file.
     }, observed));
-    let status: number | undefined;
     try {
-      this.#runImmediateKernelEntry("write positioned rootfs snapshot", entry => {
-        const compact = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_compact_kifs_v3;
-        if (typeof compact !== "function") throw new Error("kernel lacks positioned rootfs snapshot support");
-        status = compact();
+      this.#runImmediateKernelEntry("write rootfs image", entry => {
+        const write = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_export_image;
+        if (typeof write !== "function") throw new Error("kernel lacks rootfs image export");
+        status = write(slot, portable ? 1 : 0);
       });
     } finally {
-      this.#kernel.setPersistentOverlayTargetStorage(null);
+      this.#setPersistentOverlaySlot(slot, null);
     }
     if (observed.failure !== null) throw observed.failure.cause;
     if (status !== 0) {
-      const errno = -(status ?? -ERRNO.EIO);
-      throw new KernelScratchError(`rootfs snapshot failed (errno ${errno})`, errno);
+      throw new KernelScratchError(portable && status === -ENOTSUP
+        ? "A file is not in the image and has no HTTP or HTTPS address that works elsewhere"
+        : `rootfs export failed (errno ${-status})`, -status);
     }
     const length = storage.getSize();
     onProgress?.({ phase: "writing", completed: length, total: length });
-    return hashStagedRootfsImage(storage, length, onProgress);
-  }
-
-  #rootfsExportContainerVisit(visit: (offset: number, bytes: Uint8Array) => void, borrowed: boolean, portable = false): number {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    let failErrno = 0;
-    let sinkError: unknown;
-    let sinkFailed = false;
-    let offset = 0;
-    this.#runImmediateKernelEntry("kernel rootfs export image", (entry) => {
-      const read = portable ? "kernel_rootfs_export_portable_read" : "kernel_rootfs_export_container_read";
-      const cancel = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_export_container_cancel as (() => void) | undefined;
-      if (typeof entry.instance.exports[read] !== "function" || typeof cancel !== "function") {
-        failErrno = ENOSYS;
-        return undefined;
-      }
-      const region = this.#requireMainScratchRegion();
-      const chunkCap = region.capacity;
-      if (chunkCap <= 0) {
-        failErrno = EIO;
-        return undefined;
-      }
-      let staging: OwnedHostByteDestination | undefined;
-      if (borrowed) {
-        try {
-          staging = allocateOwnedHostByteDestination(chunkCap);
-        } catch (error) {
-          if (!(error instanceof RangeError)) throw error;
-          failErrno = ENOMEM;
-          return undefined;
-        }
-      }
-      let completed = false;
-      let nativeFailure = false;
-      try {
-        for (;;) {
-          const res: { errno: number; bytes: Uint8Array | null } =
-            region.withLease((lease) => {
-              const bufPtr = lease.exportPointer(0, chunkCap);
-              const result = this.#invokeEntryScratchExport(
-                entry,
-                lease,
-                read,
-                [
-                  offset >>> 0,
-                  Math.floor(offset / 0x1_0000_0000),
-                  bufPtr,
-                  chunkCap,
-                ],
-              );
-              if (!Number.isSafeInteger(result)) return { errno: EIO, bytes: null };
-              if (result < 0) return { errno: -result, bytes: null };
-              if (staging !== undefined && result > 0) {
-                lease.copyToOwnedHostDestination(staging, 0, result);
-                return { errno: 0, bytes: ownedHostByteDestinationPrefix(staging, result) };
-              }
-              return {
-                errno: 0,
-                bytes: result === 0 ? null : lease.copyOut(0, result),
-              };
-            });
-          if (res.errno !== 0) {
-            failErrno = res.errno;
-            break;
-          }
-          // Zero is the end of the image. A short chunk is not.
-          if (res.bytes === null) { completed = true; break; }
-          const chunkBytes = res.bytes.byteLength;
-          if (!Number.isSafeInteger(offset + chunkBytes)) {
-            failErrno = EIO;
-            break;
-          }
-          try {
-            const sinkResult = visit(offset, res.bytes);
-            if (borrowed && sinkResult !== undefined) {
-              throw new KernelScratchError("borrowed rootfs export sink must complete synchronously without a return value", EINVAL);
-            }
-            if (staging !== undefined) ownedHostByteDestinationPrefix(staging, 0);
-          } catch (error) {
-            sinkError = error;
-            sinkFailed = true;
-            break;
-          }
-          offset += chunkBytes;
-        }
-      } catch (error) {
-        if (isKernelExportFailure(error)) nativeFailure = true;
-        throw error;
-      } finally {
-        if (!completed && !nativeFailure) cancel();
-      }
-      return undefined;
-    });
-    if (sinkFailed) throw sinkError;
-    if (failErrno !== 0) {
-      if (portable && failErrno === 95) {
-        throw new KernelScratchError("A deferred resource has no portable HTTP or HTTPS address on the source image", failErrno);
-      }
-      throw new KernelScratchError(`rootfs export image failed at byte ${offset} (errno ${failErrno})`, failErrno);
-    }
-    return offset;
+    return length;
   }
 
   /**

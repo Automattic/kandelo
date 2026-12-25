@@ -573,7 +573,6 @@ pub(super) fn plan<'a>(
 
 pub(super) fn install(
     archives: Vec<PlannedArchive<'_>>,
-    lazy_inode: &mut u64,
     archive_id: &mut u32,
 ) -> Result<(), String> {
     for mut archive in archives {
@@ -583,7 +582,7 @@ pub(super) fn install(
             *archive_id = archive_id.checked_add(1).ok_or("archive IDs exhausted")?;
             Some(*archive_id)
         };
-        let result = install_archive(&mut archive, id, lazy_inode);
+        let result = install_archive(&mut archive, id);
         result.map_err(|error| {
             format!(
                 "{}: archive {:?}: {error}",
@@ -597,7 +596,6 @@ pub(super) fn install(
 fn install_archive(
     archive: &mut PlannedArchive<'_>,
     id: Option<u32>,
-    lazy_inode: &mut u64,
 ) -> Result<(), String> {
     let spec = archive.spec;
     let check = |path: &str, result: Result<(), Errno>| {
@@ -687,7 +685,6 @@ fn install_archive(
             }
             MemberContent::ZstdFile(size) => (&path[1..], *size),
         };
-        *lazy_inode += 1;
         check(
             &member.path,
             rootfs::insert_lazy_file(
@@ -698,7 +695,7 @@ fn install_archive(
                 member.mode,
                 spec.uid,
                 spec.gid,
-                *lazy_inode,
+                0,
                 b"",
                 b"",
                 b"",
@@ -933,7 +930,7 @@ mod tests {
                     .unwrap()
             })
             .collect();
-            super::super::apply_entries(&base, repo, repo, None, &mut 0x7fff_0000).unwrap();
+            super::super::apply_entries(&base, repo, repo, None).unwrap();
             rootfs::chmod(b"/etc/ssl/cert.pem", base_mode).unwrap();
             let result = plan(&entries, repo).and_then(|planned| {
                 planned[0].verify_resident_replacements(|_, _| Err(Errno::EIO))

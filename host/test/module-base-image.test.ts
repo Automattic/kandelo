@@ -120,7 +120,6 @@ describe("a module-backed base image", () => {
       sourcePath: "member.bin",
       size: 7,
       mode: 0o644,
-      ino: 4242,
       archiveBytes: 99,
       // No mountPrefix: unparseable-by-contract, because the prefix is
       // written into the kernel manifest and cannot be inferred.
@@ -261,7 +260,6 @@ describe("a module-backed base image", () => {
       sourcePath: "member",
       size: 1,
       mode: 0o644,
-      ino: 4244,
       archiveBytes: 7,
       // A descriptor that is otherwise complete, so the missing address is the
       // only fault and no other rule can be the one that refuses.

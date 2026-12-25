@@ -31,17 +31,9 @@ const haveWasiHello = existsSync(wasiHelloPath);
 const largeImageFixture = process.env.KANDELO_LARGE_VFSI_FIXTURE;
 
 /**
- * The exported container's deferred files, read through the reader that
- * understands the description the KERNEL writes.
- *
- * `export_container_read` declares no `KLZY` section on purpose: the body's own
- * `SDEF` is the one description of its deferred files, and it is what
- * `load_image_inner` reads. The TypeScript filesystem's own lazy export reads
- * the host-side lazy trailer instead, so it reported an image the kernel loads
- * perfectly as having no lazy files at all. That blindness belonged to the
- * reader, not to the artifact, which is why this asks the image module -- the
- * same `sm_lazy_entries` an image builder asks -- and why each of these tests
- * also reboots a kernel from the very bytes it just asserted on.
+ * The exported image's deferred files as the image module reads them, which is
+ * how an image builder sees them. Each of these tests also boots a kernel from
+ * the bytes it asserted on.
  */
 function exportedLazyFiles(
   image: Uint8Array,
@@ -99,7 +91,7 @@ function readBack(image: Uint8Array): KandeloImageFs {
  * builders write them through this module. So this is the fixture that
  * matches what boots, not a convenience.
  */
-async function createRootfs(): Promise<Uint8Array> {
+function createRootfsTree(): KandeloImageFs {
   const fs = KandeloImageFs.create();
   fs.setImageCapacity(8 * 1024 * 1024);
   fs.mkdir("/var", 0o755);
@@ -117,7 +109,11 @@ async function createRootfs(): Promise<Uint8Array> {
     123_456,
     0o755,
   );
-  return fs.saveImage();
+  return fs;
+}
+
+async function createRootfs(): Promise<Uint8Array> {
+  return createRootfsTree().saveImage();
 }
 
 async function createExecutableRootfs(
@@ -239,7 +235,7 @@ describe("NodeKernelHost rootfs export contract", () => {
   }, 1_200_000);
 
   it.skipIf(!haveKernel)("boots a physical >4 GiB VFSI file and recovers guest writes", async () => {
-    const original = await createRootfs();
+    const original = createRootfsTree().exportContainer();
     const originalBodyLength = new DataView(
       original.buffer,
       original.byteOffset,

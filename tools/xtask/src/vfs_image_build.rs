@@ -42,7 +42,7 @@ const USAGE: &str = "usage: xtask vfs-image build <manifest> <source-tree> -o <o
 [--max-size <bytes>] [--kernel-abi <n>] [--abi-snapshot-sha256 <sha256>] [--compress]\n\
 With --base <disk> or --standalone-product, path#section selects one stage and path#* selects all stages.\n\
 Use --selection <json> to apply only entries owned by selected packages.\n\
-Use --metadata-json <file> and --inode-capacity <inodes> for product export settings.\n\
+Use --metadata-json <file> for product export settings.\n\
 Use --standalone-product to record the current ABI and validate a standalone product image.\n\
 Use --product-overlay with --base to record the current ABI and validate a product overlay.\n\
 Use --eager-overlay with --base to reuse lazy artifact declarations as resident files.\n\
@@ -704,10 +704,8 @@ fn build_tree(
 ) -> Result<Vec<u8>, String> {
     let archives = archives::plan(entries, repo)?;
     rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).map_err(|e| format!("create root: {e:?}"))?;
-    // Match the image module's standalone inode allocation.
-    let mut lazy_inode = 0x7fff_0000;
-    apply_entries(entries, source_tree, repo, None, &mut lazy_inode)?;
-    archives::install(archives, &mut lazy_inode, &mut 0)?;
+    apply_entries(entries, source_tree, repo, None)?;
+    archives::install(archives, &mut 0)?;
     export_image(capacity, timestamp, metadata, |_, _| Err(Errno::EIO))
 }
 
@@ -716,7 +714,6 @@ fn apply_entries(
     source_tree: &Path,
     repo: &Path,
     overlay: Option<&BTreeSet<String>>,
-    lazy_inode: &mut u64,
 ) -> Result<(), String> {
     let mut dirs: Vec<_> = entries
         .iter()
@@ -778,7 +775,7 @@ fn apply_entries(
             Content::Lazy { url, size, digest } => {
                 check(
                     entry,
-                    insert_standalone(entry, url, *size, digest.as_ref(), lazy_inode),
+                    insert_standalone(entry, url, *size, digest.as_ref()),
                 )?;
                 continue;
             }
@@ -802,7 +799,7 @@ fn apply_entries(
             let digest = Sha256::digest(bytes.as_ref()).into();
             check(
                 entry,
-                insert_standalone(entry, url, bytes.len() as u64, Some(&digest), lazy_inode),
+                insert_standalone(entry, url, bytes.len() as u64, Some(&digest)),
             )?;
         } else {
             if overlay.is_some() {
@@ -833,53 +830,91 @@ fn apply_entries(
     Ok(())
 }
 
+/// Save the tree as an image of the given size. It is an error when the tree
+/// does not fit.
 fn export_image(
     capacity: u64,
     timestamp: impl Into<Option<u64>>,
     metadata: &[u8],
     source: impl FnMut(rootfs::ByteReq, &mut [u8]) -> Result<usize, Errno>,
 ) -> Result<Vec<u8>, String> {
-    export_image_bounded(capacity, capacity, timestamp, metadata, source)
+    let (image, declared) = write_image(capacity, timestamp.into(), metadata, source)?;
+    let block = runtime_core::kifs_v3::BLOCK_BYTES as u64;
+    if declared > capacity.next_multiple_of(block) {
+        return Err(format!("image does not fit its declared capacity of {capacity} bytes"));
+    }
+    Ok(image)
 }
 
-fn export_image_bounded(
+/// Save the tree as an image of at least the given size.
+fn export_growing_image(
     capacity: u64,
-    byte_limit: u64,
-    timestamp: impl Into<Option<u64>>,
+    timestamp: Option<u64>,
     metadata: &[u8],
-    mut source: impl FnMut(rootfs::ByteReq, &mut [u8]) -> Result<usize, Errno>,
+    source: impl FnMut(rootfs::ByteReq, &mut [u8]) -> Result<usize, Errno>,
 ) -> Result<Vec<u8>, String> {
-    rootfs::set_image_options(capacity, timestamp.into(), metadata)
+    write_image(capacity, timestamp, metadata, source).map(|(image, _)| image)
+}
+
+fn write_image(
+    capacity: u64,
+    timestamp: Option<u64>,
+    metadata: &[u8],
+    source: impl FnMut(rootfs::ByteReq, &mut [u8]) -> Result<usize, Errno>,
+) -> Result<(Vec<u8>, u64), String> {
+    rootfs::set_image_options(capacity, timestamp, metadata)
         .map_err(|e| format!("set image options: {e:?}"))?;
-    let mut image = Vec::new();
-    let mut chunk = vec![0; 1 << 20];
-    loop {
-        let count = rootfs::export_container_read(image.len() as i64, &mut chunk, &mut source)
-            .map_err(|e| format!("export image: {e:?}"))?;
-        if count == 0 {
-            return Ok(image);
+    let mut image = MemoryVolume::default();
+    let declared = rootfs::export_volume(&mut image, None, source)
+        .map_err(|e| format!("export image: {e:?}"))?;
+    Ok((image.0, declared))
+}
+
+/// An image being written, in memory.
+#[derive(Default)]
+pub(crate) struct MemoryVolume(pub Vec<u8>);
+
+impl runtime_core::positioned_storage::PositionedStorage for &mut MemoryVolume {
+    fn len(&mut self) -> Result<u64, Errno> {
+        Ok(self.0.len() as u64)
+    }
+
+    fn read_exact_at(&mut self, offset: u64, bytes: &mut [u8]) -> Result<(), Errno> {
+        let start = usize::try_from(offset).map_err(|_| Errno::EIO)?;
+        let end = start.checked_add(bytes.len()).ok_or(Errno::EIO)?;
+        bytes.copy_from_slice(self.0.get(start..end).ok_or(Errno::EIO)?);
+        Ok(())
+    }
+
+    fn write_all_at(&mut self, offset: u64, bytes: &[u8]) -> Result<(), Errno> {
+        let start = usize::try_from(offset).map_err(|_| Errno::EFBIG)?;
+        let end = start.checked_add(bytes.len()).ok_or(Errno::EFBIG)?;
+        if end > self.0.len() {
+            self.0.resize(end, 0);
         }
-        if image.len() as u64 + count as u64 > byte_limit {
-            return Err(if byte_limit == capacity {
-                format!("image does not fit its declared capacity of {capacity} bytes")
-            } else {
-                format!("image exceeds its export limit of {byte_limit} bytes")
-            });
-        }
-        image.extend_from_slice(&chunk[..count]);
+        self.0[start..end].copy_from_slice(bytes);
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<(), Errno> {
+        Ok(())
+    }
+
+    fn truncate(&mut self, length: u64) -> Result<(), Errno> {
+        self.0.resize(usize::try_from(length).map_err(|_| Errno::EFBIG)?, 0);
+        Ok(())
     }
 }
+
 
 fn insert_standalone(
     entry: &Entry,
     url: &str,
     size: u64,
     digest: Option<&[u8; 32]>,
-    inode: &mut u64,
 ) -> Result<(), Errno> {
     let path = entry.path.as_bytes();
     rootfs::mkdir_parents_checked(path, 0o755, 0, 0)?;
-    *inode += 1;
     rootfs::insert_lazy_file(
         path,
         0,
@@ -888,7 +923,7 @@ fn insert_standalone(
         entry.mode,
         0,
         0,
-        *inode,
+        0,
         url.as_bytes(),
         digest.map_or(&[], |digest| digest.as_slice()),
         url.as_bytes(),
@@ -936,7 +971,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut standalone_product = false;
     let mut product_overlay = false;
     let mut eager_overlay = false;
-    let mut inode_capacity = None;
     let mut eager_budget_path = None;
     let mut resolver_artifacts = false;
     let mut resolver_handoffs = false;
@@ -1015,9 +1049,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 created_by = Some(value);
             }
             "--eager-budget" => eager_budget_path = Some(Path::new(value)),
-            "--inode-capacity" => {
-                inode_capacity = Some(value.parse().map_err(|_| "invalid --inode-capacity")?)
-            }
             "--repo-root" => repo = Path::new(value),
             "--output" => output = Some(value),
             "--sab-size" => sab_size = value.parse().map_err(|_| "invalid --sab-size")?,
@@ -1152,7 +1183,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--selection",
             "--resolver-handoffs",
             "--inherited-manifest",
-            "--inode-capacity",
             "--reuse-inherited",
             "--materialize-lazy",
         ] {
@@ -1190,7 +1220,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
             },
             compose::Export {
                 capacity,
-                inode_capacity,
                 metadata: compose_metadata,
                 eager_budget,
                 timestamp: epoch * 1000,
@@ -1652,7 +1681,7 @@ mod tests {
             fs::write(work.path().join("tool.wasm"), bytes).unwrap();
             rootfs::reset();
             rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-            apply_entries(&entries, work.path(), work.path(), None, &mut 0x7fff_0000).unwrap();
+            apply_entries(&entries, work.path(), work.path(), None).unwrap();
             let (deferred, _, size, archive) = rootfs::lazy_info(b"/bin/tool").unwrap();
             let (uri, digest) = rootfs::deferred_source(b"/bin/tool").unwrap();
             rootfs::reset();
@@ -1710,10 +1739,6 @@ mod tests {
                 "--base".to_owned(),
                 base.to_str().unwrap().to_owned(),
                 "--shell-derived".to_owned(),
-                // The derived-image headroom check needs 8,192 free inodes,
-                // more than this small base would otherwise export.
-                "--inode-capacity".to_owned(),
-                "65536".to_owned(),
                 "-o".to_owned(),
                 dir.join(output).to_str().unwrap().to_owned(),
             ];

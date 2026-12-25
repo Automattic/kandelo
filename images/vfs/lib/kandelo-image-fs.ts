@@ -114,14 +114,14 @@ interface ModuleExports extends Partial<PersistentWriterExports> {
   sm_metadata_used_bytes(): number;
   sm_load_image_positioned?: (lengthLo: number, lengthHi: number) => number;
   sm_load_persistent_image?: (lengthLo: number, lengthHi: number, ...binding: number[]) => number;
-  sm_export_image_length?: () => bigint;
+  sm_export_container_length?: () => bigint;
   sm_lstat(p: number, pl: number, o: number, ol: number): number;
   sm_readlink(p: number, pl: number, o: number, ol: number): number;
   sm_read_file(p: number, pl: number, offset: bigint, o: number, ol: number): number;
   sm_read_dir(p: number, pl: number, o: number, ol: number): number;
   sm_register_lazy_file(
     p: number, pl: number, archiveId: number, s: number, sl: number,
-    size: bigint, mode: number, uid: number, gid: number, ino: bigint,
+    size: bigint, mode: number, uid: number, gid: number,
     archiveBytes: bigint,
     archivePayload: number, archivePayloadLen: number,
     archiveUri: number, archiveUriLen: number,
@@ -137,7 +137,9 @@ interface ModuleExports extends Partial<PersistentWriterExports> {
   sm_check_headroom(minBytes: bigint, minInodes: bigint, o: number, ol: number): number;
   sm_layout_violations(o: number, ol: number, generalPurpose: number): number;
   sm_lazy_entries(o: number, ol: number): number;
+  sm_export_image(): bigint;
   sm_export_image_read(offset: bigint, o: number, ol: number): number;
+  sm_export_container_read(offset: bigint, o: number, ol: number): number;
   sm_image_read(offset: bigint, o: number, ol: number): number;
 }
 
@@ -378,17 +380,17 @@ export class KandeloImageFs {
     return { filesystem, payloadLength };
   }
 
-  exportImageLength(): number {
+  exportContainerLength(): number {
     if (this.persistentWriteActive) throw new Error("Persistent image writer is busy");
     if (this.exportOwner !== null) throw new Error("Image export is busy");
-    if (typeof this.exports.sm_export_image_length !== "function") throw new Error("Image module lacks its export geometry; rebuild the positioned image module");
+    if (typeof this.exports.sm_export_container_length !== "function") throw new Error("Image module lacks its export geometry; rebuild the positioned image module");
     const owner = {};
     this.exportOwner = owner;
     try {
-      const length = this.exports.sm_export_image_length();
-      if (length < 0n) throw new KandeloImageError(Number(-length), "exportImageLength", "");
+      const length = this.exports.sm_export_container_length();
+      if (length < 0n) throw new KandeloImageError(Number(-length), "exportContainerLength", "");
       const value = Number(length);
-      if (!Number.isSafeInteger(value) || value <= 0) throw new KandeloImageError(ERRNO.EOVERFLOW, "exportImageLength", "");
+      if (!Number.isSafeInteger(value) || value <= 0) throw new KandeloImageError(ERRNO.EOVERFLOW, "exportContainerLength", "");
       return value;
     } finally {
       if (this.exportOwner === owner) {
@@ -1020,7 +1022,6 @@ export class KandeloImageFs {
       sourcePath: "",
       size,
       mode,
-      ino: this.nextStandaloneIno(),
       archiveBytes: 0,
       archiveDescriptor: encoder.encode(url),
       // The address, typed. The descriptor above still carries the same URL,
@@ -1037,22 +1038,6 @@ export class KandeloImageFs {
       archiveDigest: digestHex === undefined ? undefined : sha256HexToBytes(digestHex),
     });
     return 0;
-  }
-
-  /**
-   * Inode numbers for standalone registrations, which the positional
-   * `registerLazyFile` does not take one for — recipes call it without one, so
-   * a bridge that demanded one would not be answering the same call.
-   *
-   * Counts UP from a high value so it cannot collide with the inodes a
-   * builder assigns explicitly through {@link registerArchiveMember}, which are
-   * small and come from a manifest. (The comment said "down" while the code
-   * incremented; the behaviour was always safe and the words were not.)
-   */
-  private standaloneIno = 0x7fff_0000;
-  private nextStandaloneIno(): number {
-    this.standaloneIno += 1;
-    return this.standaloneIno;
   }
 
   /**
@@ -1162,7 +1147,6 @@ export class KandeloImageFs {
         mode: entry.mode & 0o7777,
         uid: args.uid,
         gid: args.gid,
-        ino: this.nextStandaloneIno(),
         archiveBytes,
         archiveDescriptor: descriptor,
         archiveUri: args.url,
@@ -1198,7 +1182,6 @@ export class KandeloImageFs {
       mode: args.mode,
       uid: args.uid,
       gid: args.gid,
-      ino: this.nextStandaloneIno(),
       archiveBytes: args.integrity.bytes,
       archiveUri: args.url,
       archiveDigest,
@@ -1226,7 +1209,6 @@ export class KandeloImageFs {
     mode: number;
     uid?: number;
     gid?: number;
-    ino: number;
     /**
      * The archive's total length. Pass `0` with `archiveId: 0` for a file
      * fetched standalone — there is no archive to bound a read of.
@@ -1334,7 +1316,7 @@ export class KandeloImageFs {
                   this.check(
                     this.exports.sm_register_lazy_file(
                       p, pl, args.archiveId, s, sl,
-                      BigInt(args.size), args.mode, args.uid ?? 0, args.gid ?? 0, BigInt(args.ino),
+                      BigInt(args.size), args.mode, args.uid ?? 0, args.gid ?? 0,
                       BigInt(args.archiveBytes),
                       dl === 0 ? 0 : d, dl,
                       ul === 0 ? 0 : u, ul,
@@ -1439,7 +1421,7 @@ export class KandeloImageFs {
    * The growth ceiling the exported image will declare.
    *
    * Asked of the producer rather than parsed out of the finished bytes: the
-   * ceiling lives in the container header and the KIFS superblock, and reading
+   * ceiling lives in the image's superblock, and reading
    * it here would put format parsing back on this side over an artifact the
    * module just produced.
    */
@@ -1608,7 +1590,10 @@ export class KandeloImageFs {
     catch (error) { this.requestedCapacityBytes = previous; throw error; }
   }
 
-  /** Set the exported inode floor independently of the byte ceiling. */
+  /**
+   * Set the inode floor of {@link exportContainer}. A KIFS v3 image makes an
+   * inode from any free block, so {@link exportImage} has no such number.
+   */
   setExportInodeCapacity(inodes: number): void {
     if (!Number.isInteger(inodes) || inodes < 0 || inodes > 0xffff_ffff) {
       throw new RangeError("Invalid exported inode capacity");
@@ -1684,26 +1669,16 @@ export class KandeloImageFs {
   }
 
   /**
-   * The finished image: a whole VFSI container, ready to compress and write.
-   *
-   * Streamed out of the module a chunk at a time rather than materialised
-   * inside it, because the module's linear memory is not where a 249 MiB image
-   * should live — and because the export is offset-addressable for exactly
-   * this. Compression and the file write stay here: those are host
-   * facilities, not image-format knowledge.
-   */
-  /**
    * Read the metadata an image declares, without keeping the image.
    *
    * A static form, for callers that hold image BYTES and want to know what they say about themselves — a
    * publication gate checking an artifact's ABI, for instance — rather than
    * callers building a tree.
    *
-   * It loads the image to read it, because the metadata lives inside the
-   * container and the loader is what knows the layout. That is heavier than
-   * parsing the header host-side, and deliberately so: a second reader of the
-   * container format in TypeScript would drift from the kernel's, and this runs
-   * at build time where the cost is a few milliseconds.
+   * It loads the image to read it, because the loader is what knows the
+   * layout. That is heavier than finding the metadata host-side, and
+   * deliberately so: a second reader of the format in TypeScript would drift
+   * from the kernel's.
    */
   static readImageMetadata(image: Uint8Array): VfsImageMetadata | null {
     // `loadImage` decompresses, so this reads a `.kandelo-disk` too.
@@ -1906,10 +1881,10 @@ export class KandeloImageFs {
    *
    * This is the window the in-kernel rootfs overlay reads base-file content
    * through for the life of a session. It is NOT
-   * `exportImage`: that one builds an image from the current tree and streams
-   * it in order, so using it here would rebuild the whole image on every
-   * base-file read — and, because the export seals cohorts at offset 0, would
-   * make a read mutate the tree it is reading.
+   * `exportImage`: that one writes a new image from the current tree, so using
+   * it here would rebuild the whole image on every base-file read — and,
+   * because an export seals cohorts, would make a read mutate the tree it is
+   * reading.
    */
   imageRead(offset: bigint, dest: Uint8Array): number {
     const ptr = this.exports.sm_alloc(dest.length);
@@ -2097,13 +2072,13 @@ export class KandeloImageFs {
     options: PersistentImageWriteOptions = {},
   ): Promise<PersistentImageWriteResult> {
     if (this.persistentWriteActive) throw new Error("Persistent image writer is busy");
-    if (typeof this.exports.sm_export_image_length !== "function") throw new Error("Image module lacks its export geometry; rebuild the positioned image module");
+    if (typeof this.exports.sm_export_container_length !== "function") throw new Error("Image module lacks its export geometry; rebuild the positioned image module");
     const owner = {};
     this.exportOwner = owner;
     try {
-      const length = this.exports.sm_export_image_length();
+      const length = this.exports.sm_export_container_length();
       if (length < 0n) throw new KandeloImageError(Number(-length), "persistentExportLength", "");
-      return await this.writePersistentImageTo(target, Number(length), this.ownedExportImageChunks(65536, owner), options);
+      return await this.writePersistentImageTo(target, Number(length), this.ownedExportChunks(this.exports.sm_export_container_read, 65536, owner), options);
     } finally {
       if (this.exportOwner === owner) {
         this.exportOwner = null;
@@ -2112,14 +2087,37 @@ export class KandeloImageFs {
     }
   }
 
+  /** The tree as an image, in pieces. The first one writes the whole image. */
   *exportImageChunks(chunkBytes = 1 << 20): IterableIterator<Uint8Array> {
+    this.writeImage();
+    yield* this.exportChunks(this.exports.sm_export_image_read, chunkBytes);
+  }
+
+  /** Have the module write the image. Returns its length. */
+  private writeImage(): number {
+    // The image belongs to the last export that began, like a container read.
+    this.exportOwner = null;
+    const length = this.exports.sm_export_image();
+    if (length < 0n) throw new KandeloImageError(Number(-length), "exportImage", "");
+    return Number(length);
+  }
+
+  /**
+   * The tree as an image in the format before KIFS v3. Only the base of a
+   * saved computer's journal still has it.
+   */
+  exportContainerChunks(chunkBytes = 1 << 20): IterableIterator<Uint8Array> {
+    return this.exportChunks(this.exports.sm_export_container_read, chunkBytes);
+  }
+
+  private *exportChunks(read: ExportRead, chunkBytes: number): IterableIterator<Uint8Array> {
     if (!Number.isSafeInteger(chunkBytes) || chunkBytes <= 0) {
       throw new Error("kandelo-image-module: invalid export chunk size");
     }
     const owner = {};
     this.exportOwner = owner;
     try {
-      yield* this.ownedExportImageChunks(chunkBytes, owner);
+      yield* this.ownedExportChunks(read, chunkBytes, owner);
     } finally {
       if (this.exportOwner === owner) {
         this.exportOwner = null;
@@ -2128,7 +2126,7 @@ export class KandeloImageFs {
     }
   }
 
-  private *ownedExportImageChunks(chunkBytes: number, owner: object): IterableIterator<Uint8Array> {
+  private *ownedExportChunks(read: ExportRead, chunkBytes: number, owner: object): IterableIterator<Uint8Array> {
     if (!Number.isSafeInteger(chunkBytes) || chunkBytes <= 0) {
       throw new Error("kandelo-image-module: invalid export chunk size");
     }
@@ -2140,7 +2138,7 @@ export class KandeloImageFs {
       for (;;) {
         if (this.exportOwner !== owner) throw new Error("kandelo-image-module: image export was superseded");
         const n = this.check(
-          this.exports.sm_export_image_read(offset, ptr, chunkBytes),
+          read(offset, ptr, chunkBytes),
           "exportImage",
           "",
         );
@@ -2159,22 +2157,34 @@ export class KandeloImageFs {
     }
   }
 
+  /** The tree as an image, ready to compress and publish. */
   exportImage(chunkBytes = 1 << 20): Uint8Array {
-    const parts: Uint8Array[] = [];
-    let total = 0;
-    for (const part of this.exportImageChunks(chunkBytes)) {
-      parts.push(part);
-      total += part.byteLength;
+    // One output of the final size. An image can be hundreds of megabytes, and
+    // the module holds a copy of it until this returns.
+    const image = new Uint8Array(this.writeImage());
+    let at = 0;
+    for (const chunk of this.exportChunks(this.exports.sm_export_image_read, chunkBytes)) {
+      image.set(chunk, at);
+      at += chunk.byteLength;
     }
-    const out = new Uint8Array(total);
+    if (at !== image.byteLength) throw new KandeloImageError(ERRNO.EIO, "exportImage", "");
+    return image;
+  }
+
+  /** {@link exportContainerChunks} in one piece. */
+  exportContainer(chunkBytes = 1 << 20): Uint8Array {
+    const parts = [...this.exportContainerChunks(chunkBytes)];
+    const container = new Uint8Array(parts.reduce((total, part) => total + part.byteLength, 0));
     let at = 0;
     for (const part of parts) {
-      out.set(part, at);
+      container.set(part, at);
       at += part.byteLength;
     }
-    return out;
+    return container;
   }
 }
+
+type ExportRead = ModuleExports["sm_export_image_read"];
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();

@@ -5696,7 +5696,7 @@ memory.
 A builder creates a tree (`KandeloImageFs.create()`), writes files,
 directories, symlinks and ownership into it, registers lazy files and lazy
 archives with their URIs and digests, and calls `saveImage()`, which returns
-a VFSI container the image builder wraps in one zstd frame for `.kandelo-disk`
+a KIFS v3 volume the image builder wraps in one zstd frame for `.kandelo-disk`
 artifacts. `KandeloImageFs.load(image)` reads an image back for derivation.
 Publication checks run beside the writer (`crates/runtime-core/src/image_policy.rs`):
 an image must keep the runtime headroom its product profile declares, record
@@ -5730,9 +5730,13 @@ guest process and worker teardown has completed. The owning worker closes a
 snapshot gate before its first asynchronous wait, drains host-side mutations
 that started earlier, and rejects later spawns, materializing reads, writes,
 unlinks, and concurrent exports until serialization settles. The kernel
-streams the finished image of its live `/` (`kernel_rootfs_export_container_read`):
-the base tree with every guest change reconciled into it, sized to its
-contents with the growth ceiling recorded as a number. Scratch mounts are
+writes its live `/` as a KIFS v3 volume (`kernel_rootfs_export_image`): the
+base tree with every guest change reconciled into it, sized to its contents
+with the growth ceiling recorded as a number. The volume is written at
+positions, so the host gives it a file or, for an unsaved computer, memory.
+Before it reports success, the kernel opens the volume again and checks every
+record and file block. A tree that was not in a KIFS v3 volume before is also
+compared with the new one. Scratch mounts are
 recreated on the next boot. Deferred files that were never read stay deferred
 after export, with their URIs and digests. Callers must await the export
 before destroying the host.
@@ -5740,29 +5744,17 @@ before destroying the host.
 `NodeKernelHost.exportBootableImage(path)` and
 `BrowserKernel.exportBootableImage(file)` take a live snapshot of the
 published root filesystem. The existing serialized kernel entry keeps guest
-syscalls pending while the exporter writes its plan and file contents to local
-staging storage. Writable shared mappings contribute the changes already
-published to the filesystem. Read-back verification yields to the worker
-event loop after staging so guest syscalls can resume. The same portable writer
-reads KIFS v3 namespaces and produces an ordinary VFSI boot image. It resolves
+syscalls pending while the kernel writes the volume to local staging storage.
+Writable shared mappings contribute the changes already published to the
+filesystem. The host then hashes the file and yields to the worker event loop
+in between, so guest syscalls can resume. A computer saved before KIFS v3
+exports the same format; while its old journal is being compacted the export
+fails with `EAGAIN`, because the compaction uses every storage slot. The writer
+resolves
 deferred file and archive URLs through the source machine's transport mapping
 without fetching their bodies, and writes those absolute addresses with their
 original integrity metadata. An export fails if a remaining lazy reference
 has no portable HTTP or HTTPS address.
-
-The file-export methods use a separately named synchronous borrowed-chunk
-path on both hosts. One ordinary host destination is allocated after entry
-admission and reused for the stream. Only `kernel-scratch.ts` can create its
-opaque capability; callers cannot adopt a kernel, process or shared backing.
-The lease validates its readable range and destination attachment before a
-direct copy, then expires before the file/hash sink sees the ordinary prefix.
-The sink must return synchronously without a value. Attachment is checked
-again after the sink; detachment or sink failure aborts the export without
-poisoning the kernel or publishing a replacement. Byte counts are captured
-before callbacks, including callbacks that transfer owned chunks. The
-original owned visitor and buffered export keep independent chunk ownership;
-they must not be switched to reused backing. File export bounds payload
-staging, not snapshot-plan or digest-list metadata.
 
 The shared kernel adapter also reuses one cleared 64 KiB transport backing
 across ordinary image, journal, index and compaction reads. Exact views use
@@ -5806,10 +5798,13 @@ image, give it to `NodeKernelHost`, and start `/sbin/dinit` with
 **Binary format.** A `.kandelo-disk` file is raw bytes or one zstd frame.
 Readers detect compression from the file header, and the decoded format from
 its first four bytes: a KIFS v3 volume starts with `KIFS`, a VFSI container
-with `VFSI`. The kernel's root filesystem and the image tools load both. Image
-builders write VFSI, and so does the browser when it composes a saved
-computer's first disk. The older overlay journal refuses a KIFS v3 base
-(`EOPNOTSUPP`).
+with `VFSI`. The kernel's root filesystem and the image tools load both, and
+every image they write is a KIFS v3 volume. The browser still writes a VFSI
+container when it composes a saved computer's first disk, because the older
+overlay journal it starts with refuses a KIFS v3 base (`EOPNOTSUPP`). A saved
+Node computer that starts from a KIFS v3 image needs no such journal: its disk
+is a checked copy of the image. See
+[Starting a computer from a KIFS v3 image](persistence-durability.md#starting-a-computer-from-a-kifs-v3-image).
 
 A KIFS v3 image is the volume format a saved computer uses
 (`crates/runtime-core/src/kifs_v3.rs`), with an all-zero identity because no
@@ -5817,7 +5812,10 @@ computer owns it. Deferred files, archives and image metadata are records in
 the volume's tree. Loading verifies the checksum of every tree page before any
 path is visible. File contents are not read then; a read checks each block's
 checksum. A volume with a computer's identity is refused as an image (`EIO`): it is one computer's disk, and its journal may hold newer writes.
-`xtask vfs-image convert <in> <out>` rewrites a VFSI image as a KIFS v3 one.
+Inode numbers are part of the volume, so an image that a build derives keeps
+the numbers of its base. A tree saved again without changes gives the same
+bytes. `xtask vfs-image convert <in> <out>` rewrites a VFSI image as a KIFS v3
+one.
 
 A VFSI container (`crates/runtime-core/src/vfsi_container.rs`) has this layout:
 
@@ -5848,8 +5846,8 @@ filesystem metadata or a trailing section. This is a bounds check, not a
 replacement for the staged image's whole-file integrity verification.
 Malformed directory records and incomplete terminal records now return `EIO`
 instead of silently omitting later names from a listing or lookup.
-Snapshot export leaves unwritten blocks of new journal-backed regular files
-unallocated in KIFS, so their logical size need not determine body size. The
+An export leaves unwritten blocks of new journal-backed regular files
+unallocated, so their logical size need not determine the image's size. The
 kernel records sparse block maps for image-backed regular files during boot
 and preserves their holes when exporting, including through journal changes.
 Growing or truncating and re-extending an originally dense image-backed file

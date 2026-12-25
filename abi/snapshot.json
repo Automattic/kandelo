@@ -2597,7 +2597,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 74,
+      "required_host_adapter_version": 75,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2704,11 +2704,10 @@
       "kernel_rootfs_activate_kifs_journal_handoff",
       "kernel_rootfs_cancel_kifs_handoff",
       "kernel_rootfs_cancel_kifs_journal_handoff",
-      "kernel_rootfs_compact_kifs_v3",
-      "kernel_rootfs_export_portable_read",
       "kernel_rootfs_format_version",
       "kernel_rootfs_initialize_saved_kifs_journal",
       "kernel_rootfs_inspect_file_version",
+      "kernel_rootfs_install_image",
       "kernel_rootfs_kifs_compaction_needed",
       "kernel_rootfs_mount_kifs_v3",
       "kernel_rootfs_mount_kifs_v3_journaled",
@@ -2841,6 +2840,7 @@
       "kernel_resolve_restart",
       "kernel_retirement_checks_module32_len",
       "kernel_retirement_checks_module32_ptr",
+      "kernel_rootfs_export_image",
       "kernel_rootfs_take_compaction_request",
       "kernel_set_current_tid",
       "kernel_set_cwd",
@@ -2880,7 +2880,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 74,
+    "version": 75,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -5539,11 +5539,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_rootfs_compact_kifs_v3",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_rootfs_convert_unindexed_fixed_persistence",
       "signature": "() -> (i32)"
     },
@@ -5574,18 +5569,8 @@
     },
     {
       "kind": "func",
-      "name": "kernel_rootfs_export_container_cancel",
-      "signature": "() -> ()"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_export_container_read",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_export_portable_read",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
+      "name": "kernel_rootfs_export_image",
+      "signature": "(i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -5621,6 +5606,11 @@
       "kind": "func",
       "name": "kernel_rootfs_inspect_stat",
       "signature": "(i32,i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_rootfs_install_image",
+      "signature": "(i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",

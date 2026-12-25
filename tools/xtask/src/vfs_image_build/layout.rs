@@ -14,9 +14,10 @@ const USAGE: &str = "usage: xtask vfs-image check-layout [--general-purpose] <im
 Loads each image as the kernel does and checks it against the Kandelo\n\
 filesystem layout (docs/filesystem-layout.md): no files under /usr/local,\n\
 no world-writable directories in /usr, no command in both /bin and /usr/bin\n\
-(or /sbin and /usr/sbin), none of the retired nonstandard roots, and a private Dinit\n\
-socket directory when Dinit is installed. --general-purpose also requires the\n\
-system directory skeleton and essential commands.\n\
+(or /sbin and /usr/sbin), none of the retired nonstandard roots, a private Dinit\n\
+socket directory when Dinit is installed, and home directories when the image has a\n\
+/etc/kandelo/demo.json. --general-purpose also requires the system directory skeleton\n\
+and essential commands.\n\
 Reads names and metadata only; deferred files are never fetched.";
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -107,6 +108,25 @@ mod tests {
                 "Invalid Kandelo image layout in {label}:\n\
                  /usr/local/tool: /usr/local is reserved for the administrator\n\
                  /bin/sh duplicates /usr/bin/sh"
+            )),
+        );
+    }
+
+    #[test]
+    fn an_image_that_people_start_has_the_home_directories() {
+        let _image_state = lock_image_state_for_test();
+        let start = "/etc d 0755\n/etc/kandelo d 0755\n/etc/kandelo/demo.json f 0644 src=x\n/home d 0755\n";
+        let (_good_dir, good) =
+            image(&format!("{start}/home/maker d 0755 1000 1000\n/root d 0700 0 0\n"));
+        run(&[good.display().to_string()]).unwrap();
+        let (_bad_dir, bad) = image(&format!("{start}/root d 0755 0 0\n"));
+        let label = bad.display().to_string();
+        assert_eq!(
+            run(&[label.clone()]),
+            Err(format!(
+                "Invalid Kandelo image layout in {label}:\n\
+                 /home/maker: expected a directory with mode 0755 and owner 1000:1000\n\
+                 /root: expected a directory with mode 0700 and owner 0:0"
             )),
         );
     }

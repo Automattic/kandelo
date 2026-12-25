@@ -16,8 +16,6 @@ use wasm_posix_shared::{ABI_VERSION, Errno, KANDELO_REFERENCE_EPOCH_SECONDS};
 
 const USAGE: &str = "usage: xtask vfs-image build-shell -o <output> \
      [--selection <json> | --optional-packages <name,...>]";
-const INODE_CAPACITY: u32 = 64 * 1024;
-const MIN_FREE_INODES: u64 = 32 * 1024;
 
 pub(super) fn image_metadata(
     inherited: &[u8],
@@ -298,14 +296,6 @@ fn check_image(
     let fs = ImageReader::open(&image)
         .map_err(|error| format!("read shell image for its checks: {error:?}"))?;
     super::layout::check(&fs, "shell image", runtime_core::image_policy::LayoutScope::GeneralPurpose)?;
-    let free = fs
-        .free_inodes()
-        .map_err(|error| format!("read shell image headroom: {error:?}"))?;
-    if let Some(free) = free.filter(|free| *free < MIN_FREE_INODES) {
-        return Err(format!(
-            "shell image has {free} free inodes, {MIN_FREE_INODES} required"
-        ));
-    }
     for (path, location) in omitted {
         match fs.resolve(path.as_bytes(), false) {
             Err(Errno::ENOENT) => {}
@@ -409,7 +399,6 @@ fn build_shell(
         },
         compose::Export {
             capacity: None,
-            inode_capacity: Some(INODE_CAPACITY),
             metadata: compose::Metadata::Shell(selection, optional),
             eager_budget: Some((&budget_path, &budget)),
             timestamp: epoch * 1000,

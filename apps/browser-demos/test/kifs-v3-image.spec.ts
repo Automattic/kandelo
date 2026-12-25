@@ -11,7 +11,7 @@ import { opfsTest as test } from "./support/opfs-page";
 
 const repository = resolve(import.meta.dirname, "../../..");
 
-test("boots a KIFS v3 image from memory and from OPFS, and exports its disk", async ({ page, baseURL }) => {
+test("boots a KIFS v3 image from memory, from OPFS and as a saved computer, and exports its disk", async ({ page, baseURL }) => {
   const directory = mkdtempSync(join(tmpdir(), "kandelo-kifs-v3-image-"));
   try {
     const fixture = buildKifsGuestFixture(directory, imageIdentity);
@@ -56,6 +56,18 @@ test("boots a KIFS v3 image from memory and from OPFS, and exports its disk", as
           await run(fromMemory),
           await run(kernel => kernel.initFromOpfsImage({ kernelWasm, vfsImageFile: file, closedLazyAssets })),
         ];
+        // A saved computer keeps a disk made from the image, and its changes.
+        const saved = (requireExisting: boolean): Init => kernel => kernel.initFromOpfsImage({
+          kernelWasm, vfsImageFile: file, closedLazyAssets, persistentComputerName: name,
+          experimentalResizablePersistenceName: name, requireExistingRootfsPersistence: requireExisting,
+        });
+        boots.push(await run(saved(false)));
+        const kept = await boot(saved(true), async kernel => {
+          await kernel.writeFileToVfs("/opt/kept", new Uint8Array([8]));
+          return { format: kernel.getRootfsFormatVersion(), journal: kernel.getRootfsJournalEnabled() };
+        });
+        const keptBytes = await boot(saved(true),
+          async kernel => Array.from(await kernel.readFileFromVfs("/opt/kept") ?? []));
         // An export needs a kernel with no process still shutting down.
         const vfsImage = await boot(fromMemory, async kernel => {
           await kernel.writeFileToVfs("/opt/captured", new Uint8Array([7]));
@@ -65,7 +77,7 @@ test("boots a KIFS v3 image from memory and from OPFS, and exports its disk", as
           kernel => kernel.initFromImage({ kernelWasm, vfsImage, closedLazyAssets }),
           async kernel => Array.from(await kernel.readFileFromVfs("/opt/captured") ?? []),
         );
-        return { boots, captured };
+        return { boots, captured, kept, keptBytes };
       } finally {
         await root.removeEntry(name);
       }
@@ -75,7 +87,10 @@ test("boots a KIFS v3 image from memory and from OPFS, and exports its disk", as
       expect(boot).toMatchObject({ status: 0, member: "deferred KIFS guest file\n" });
       expect(boot.output).toContain(kifsGuestSuccess);
     }
+    expect(result.boots).toHaveLength(3);
     expect(result.captured).toEqual([7]);
+    expect(result.kept).toEqual({ format: 3, journal: true });
+    expect(result.keptBytes).toEqual([8]);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

@@ -441,9 +441,9 @@ export async function composeKandeloImage(
   // buildFs and its module memory die with this realm.
   if (job.persistentImage !== undefined) {
     if (persistImage === undefined) throw new Error("persistent image stream has no writer");
-    const payloadLength = buildFs.exportImageLength();
+    const payloadLength = buildFs.exportContainerLength();
     await persistImage(
-      buildFs.exportImageChunks(65536),
+      buildFs.exportContainerChunks(65536),
       { imageConfig, profileId, terminalSession, requiredServices },
       payloadLength,
     );

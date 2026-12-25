@@ -305,7 +305,6 @@ function makeScratchHarness(
     return error ? -error : Number(length);
   });
   kernelExports = {
-    kernel_rootfs_export_container_cancel: vi.fn(),
     kernel_handle_channel: handleChannel,
     kernel_handle_guest_io: handleGuestIo,
     kernel_blocking_retry_token: blockingRetryToken,
@@ -1316,98 +1315,6 @@ describe("filesystem inspection admission", () => {
 });
 
 describe("kernel scratch transfer capacity regressions", () => {
-  it("requires export cancellation before starting a plan and never reenters a failed native export", () => {
-    const missing = makeScratchHarness(4, ["kernel_rootfs_export_container_cancel"]);
-    const firstRead = vi.fn(() => 0);
-    missing.kernelExports.kernel_rootfs_export_container_read = firstRead;
-    expect(() => missing.worker.rootfsExportContainerVisit(() => {})).toThrow(/errno 38/);
-    expect(firstRead).not.toHaveBeenCalled();
-    const fatal = makeScratchHarness();
-    fatal.kernelExports.kernel_rootfs_export_container_read = () => { throw new Error("native export trapped"); };
-    expect(() => fatal.worker.rootfsExportContainerVisit(() => {})).toThrow();
-    expect(fatal.kernelExports.kernel_rootfs_export_container_cancel).not.toHaveBeenCalled();
-  });
-
-  it.each([4, 8] as const)("keeps owned export chunks independent and borrowed export payload backing constant for width %s", width => {
-    const harness = makeScratchHarness(width);
-    const read = vi.fn((offset: number, _high: number, pointer: number | bigint) => {
-      const count = offset === 0 ? 3 : offset === 3 ? 5 : offset === 8 ? 2 : 0;
-      new Uint8Array(harness.kernelMemory.buffer, Number(pointer), count).fill(offset + 1);
-      return count;
-    });
-    harness.kernelExports.kernel_rootfs_export_container_read = read;
-    const retained: Uint8Array[] = [];
-    expect(harness.worker.rootfsExportContainerVisit((_offset, bytes) => { retained.push(bytes); })).toBe(10);
-    expect(retained.map(bytes => [...bytes])).toEqual([Array(3).fill(1), Array(5).fill(4), Array(2).fill(9)]);
-    expect(new Set(retained.map(bytes => bytes.buffer)).size).toBe(3);
-    const buffers = new Set<ArrayBufferLike>();
-    const copied: number[][] = [];
-    expect(harness.worker.rootfsExportContainerVisitBorrowed((_offset, bytes) => {
-      expect(bytes.buffer).not.toBe(harness.kernelMemory.buffer);
-      buffers.add(bytes.buffer);
-      copied.push([...bytes]);
-    })).toBe(10);
-    expect(buffers.size).toBe(1);
-    expect(copied).toEqual([Array(3).fill(1), Array(5).fill(4), Array(2).fill(9)]);
-    expect([...harness.worker.rootfsExportContainerRead()]).toEqual([...Array(3).fill(1), ...Array(5).fill(4), ...Array(2).fill(9)]);
-    expect(harness.kernelExports.kernel_rootfs_export_container_cancel).not.toHaveBeenCalled();
-  });
-
-  it.each([4, 8] as const)("rejects asynchronous borrowed sinks and permits retry after synchronous sink failure for width %s", width => {
-    const harness = makeScratchHarness(width);
-    harness.kernelExports.kernel_rootfs_export_container_read = (offset: number, _high: number, pointer: number | bigint) => {
-      if (offset !== 0) return 0;
-      new Uint8Array(harness.kernelMemory.buffer, Number(pointer), 4).fill(0x39);
-      return 4;
-    };
-    expect(() => harness.worker.rootfsExportContainerVisitBorrowed(() => Promise.resolve())).toThrow(/synchronously/);
-    const failure = new Error("file sink failed");
-    try {
-      harness.worker.rootfsExportContainerVisitBorrowed(() => { throw failure; });
-      expect.unreachable("sink failure must propagate");
-    } catch (error) { expect(error).toBe(failure); }
-    expect(harness.worker.rootfsExportContainerVisitBorrowed(() => {})).toBe(4);
-    expect(harness.kernelExports.kernel_rootfs_export_container_cancel).toHaveBeenCalledTimes(2);
-  });
-
-  it.each([4, 8] as const)("contains a detached borrowed sink without poisoning the kernel and advances transferred owned chunks for width %s", width => {
-    const harness = makeScratchHarness(width);
-    const read = vi.fn((offset: number, _high: number, pointer: number | bigint) => {
-      if (offset >= 8) return 0;
-      new Uint8Array(harness.kernelMemory.buffer, Number(pointer), 4).fill(offset + 1);
-      return 4;
-    });
-    harness.kernelExports.kernel_rootfs_export_container_read = read;
-    const detach = (_offset: number, bytes: Uint8Array) => {
-      const backing = bytes.buffer as ArrayBuffer;
-      structuredClone(backing, { transfer: [backing] });
-    };
-    expect(() => harness.worker.rootfsExportContainerVisitBorrowed(detach)).toThrow(/detached/);
-    expect(read).toHaveBeenCalledOnce();
-    expect(harness.worker.rootfsExportContainerVisitBorrowed(() => {})).toBe(8);
-    const owned = vi.fn(detach);
-    expect(harness.worker.rootfsExportContainerVisit(owned)).toBe(8);
-    expect(owned).toHaveBeenCalledTimes(2);
-  });
-
-  it.each([4, 8] as const)("preserves rootfs export errno in transported messages for pointer width %s", (width) => {
-    for (const errno of [ENOMEM, EIO, 28]) {
-      const harness = makeScratchHarness(width);
-      const read = vi.fn(() => -errno);
-      harness.kernelExports.kernel_rootfs_export_container_read = read;
-      const sink = vi.fn();
-      let failure: unknown;
-      try {
-        harness.worker.rootfsExportContainerVisit(sink);
-      } catch (error) {
-        failure = error;
-      }
-      expect(failure).toMatchObject({ errno, message: `rootfs export image failed at byte 0 (errno ${errno})` });
-      expect(read).toHaveBeenCalledTimes(1);
-      expect(sink).not.toHaveBeenCalled();
-      expect(harness.kernelExports.kernel_rootfs_export_container_cancel).toHaveBeenCalledOnce();
-    }
-  });
   it("binds allocator authority to the same shared kernel memory", () => {
     const kernelMemory = sharedMemory(2);
     const instance = createKernelScratchTestInstance(
