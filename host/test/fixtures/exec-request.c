@@ -2,7 +2,7 @@
  * What execve and execveat do with their arguments: every refusal has its
  * errno and leaves the caller running, and what is accepted reaches the new
  * program byte for byte. The program execs itself, through a directory, a
- * descriptor and a plain path in turn.
+ * descriptor, a plain path and a script in turn.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -74,6 +74,14 @@ static int same_arguments(char **argv)
         && environ[0] && !strcmp(environ[0], "ONLY=1") && !environ[1];
 }
 
+static int write_script(void)
+{
+    static const char text[] = "#!/bin/probe from a script\n";
+    int fd = open("script", O_WRONLY | O_CREAT | O_TRUNC, 0755);
+
+    return fd >= 0 && write(fd, text, sizeof(text) - 1) == sizeof(text) - 1 && close(fd) == 0;
+}
+
 int main(int argc, char **argv)
 {
     memset(long_argument, 'x', sizeof(long_argument) - 1);
@@ -81,6 +89,15 @@ int main(int argc, char **argv)
     char *environment[] = { "ONLY=1", NULL };
     const char *step = argc > 1 ? argv[1] : "start";
 
+    if (!strcmp(step, "from a script")) {
+        /* The interpreter's name and argument come first, then the script's
+         * name as it was given, then the caller's other arguments. */
+        if (strcmp(argv[0], "/bin/probe") || argc < 3 || strcmp(argv[2], "./script")) {
+            printf("%s: wrong names\n", step);
+            return 1;
+        }
+        argv++;
+    }
     if (strcmp(step, "start") && !same_arguments(argv)) {
         printf("%s: wrong arguments\n", step);
         return 1;
@@ -102,6 +119,12 @@ int main(int argc, char **argv)
         next[1] = "from here";
         if (chdir("/bin") == 0)
             execve("probe", next, environment);
+    } else if (!strcmp(step, "from here")) {
+        puts(step);
+        fflush(stdout);
+        next[1] = "script";
+        if (write_script())
+            execve("./script", next + 1, environment);
     } else {
         puts(step);
         return 0;

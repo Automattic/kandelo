@@ -41,5 +41,5 @@ test("exec refuses a bad request with its errno and passes a good one on unchang
       await kernel.destroy();
     }
   }, new URL(`/@fs${module}`, baseURL).href);
-  expect(result).toEqual({ status: 0, stdout: "refusals ok\nfrom a directory\nfrom a descriptor\nfrom here\n" });
+  expect(result).toEqual({ status: 0, stdout: "refusals ok\nfrom a directory\nfrom a descriptor\nfrom here\nfrom a script\n" });
 });

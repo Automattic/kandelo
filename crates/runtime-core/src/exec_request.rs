@@ -71,7 +71,7 @@ pub struct ExecRequest {
     flags: u32,
     /// The pathname exactly as the caller gave it.
     path: Vec<u8>,
-    /// The program's full name, for a script's interpreter and for messages.
+    /// The program's name, for a script's interpreter and for messages.
     /// Never authority: the target is found through `path`.
     name: Vec<u8>,
     argv: ProcessStrings,
@@ -132,7 +132,7 @@ impl ExecRequest {
         argv: ProcessStrings,
         envp: ProcessStrings,
     ) -> Result<Self, Errno> {
-        let name = full_name(proc, dirfd, &path, flags)?;
+        let name = program_name(proc, dirfd, &path, flags)?;
         let refusal = alloc::string::String::new();
         Ok(Self {
             owner, dirfd, flags, path, name, argv, envp,
@@ -170,8 +170,8 @@ impl ExecRequest {
 
     /// Entry `index` of what `kind` names (`process_metadata_contract`), or
     /// `None` past the last one. A path, name or reason comes in pieces that fit
-    /// one transfer, because a name has no limit: the working directory it may
-    /// start with can be any depth.
+    /// one transfer, because a name has no limit: the directory it may start with
+    /// can be any depth.
     pub fn entry(&self, kind: u32, index: usize) -> Result<Option<&[u8]>, Errno> {
         let list = match kind {
             process_metadata_contract::KIND_ARGV => &self.argv,
@@ -244,18 +244,20 @@ impl Reader<'_> {
     }
 }
 
-fn full_name(proc: &Process, dirfd: i32, path: &[u8], flags: u32) -> Result<Vec<u8>, Errno> {
+/// How a script's interpreter, which starts in the caller's working directory,
+/// can open the file again: the pathname as given, as on other Unix systems,
+/// unless it was looked up through a descriptor.
+fn program_name(proc: &Process, dirfd: i32, path: &[u8], flags: u32) -> Result<Vec<u8>, Errno> {
     if path.is_empty() {
         if flags & AT_EMPTY_PATH == 0 {
             return Err(Errno::ENOENT);
         }
         return Ok(descriptor_path(proc, dirfd, false)?.to_vec());
     }
-    if path[0] == b'/' {
+    if path[0] == b'/' || dirfd == AT_FDCWD {
         return Ok(path.to_vec());
     }
-    let base = if dirfd == AT_FDCWD { &proc.cwd } else { descriptor_path(proc, dirfd, true)? };
-    Ok(crate::path::resolve_path(path, base))
+    Ok(crate::path::resolve_path(path, descriptor_path(proc, dirfd, true)?))
 }
 
 fn descriptor_path(proc: &Process, fd: i32, directory: bool) -> Result<&[u8], Errno> {

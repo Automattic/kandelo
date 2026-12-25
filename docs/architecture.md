@@ -2172,9 +2172,10 @@ separate, unfinished work.
    `E2BIG` for the 4 MiB total, the vector caps and the 64 KiB limit on each
    string. The host copies the checked request out
    and never reads the caller's memory for it. The request also has the
-   program's full name, made from the working directory or `dirfd`. That name
-   is for a script's interpreter and for messages; it does not authorize the
-   executable, and neither does a host program map.
+   program's name: the pathname as given, or a full path when it was looked up
+   through a descriptor. That name is for a script's interpreter and for
+   messages; it does not authorize the executable, and neither does a host
+   program map.
 2. While the old image is live, the host asks the kernel for the program
    (`kernel_exec_request_resolve`). The kernel checks the exact caller and the
    `execveat()` lookup rules, finds the file from its own process and VFS state,
