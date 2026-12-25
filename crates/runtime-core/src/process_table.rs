@@ -98,6 +98,7 @@ pub struct ProcessTable {
     exec_controls: crate::exec_control::Controls,
     root_controls: crate::root_control::Roots,
     retirement_controls: crate::retirement_control::Controls,
+    program_control: crate::program_control::ProgramControl,
     /// The kernel GPU device behind `kandelo.kgpu.v2` (`crate::dri::kgpu`).
     /// Held here because its submissions pin memory-group storage, which
     /// this table also owns.
@@ -787,6 +788,9 @@ impl ProcessTable {
         Ok(Some(pid))
     }
 
+    pub fn program_control(&mut self) -> &mut crate::program_control::ProgramControl {
+        &mut self.program_control
+    }
     pub(crate) fn retirement_controls(&mut self) -> &mut crate::retirement_control::Controls { &mut self.retirement_controls }
     pub(crate) fn root_controls(&mut self) -> &mut crate::root_control::Roots { &mut self.root_controls }
     pub(crate) fn exec_controls_ref(&self) -> &crate::exec_control::Controls { &self.exec_controls }
@@ -1061,6 +1065,7 @@ impl ProcessTable {
             exec_controls: crate::exec_control::Controls::new(),
             root_controls: crate::root_control::Roots::new(),
             retirement_controls: crate::retirement_control::Controls::new(),
+            program_control: crate::program_control::ProgramControl::new(),
             kgpu: crate::dri::kgpu::KgpuDevice::new(),
             current_pid: 0,
             next_task_id: FIRST_TASK_ID,

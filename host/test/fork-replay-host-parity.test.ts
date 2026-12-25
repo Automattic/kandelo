@@ -59,7 +59,7 @@ describe.each([
     expect(rollbackCancellation).toBeGreaterThan(rollback);
     expect(
       handler.indexOf(
-        "await terminateTrackedWorker(childWorker)",
+        "await programs.abandoned(childPid",
         rollbackCancellation,
       ),
     )
@@ -71,17 +71,17 @@ describe.each([
     const handler = ordinaryForkHandlerSource(relativePath);
     const rollback = handler.indexOf("} catch (error)");
     const retirementJoin = handler.indexOf("await waitForForkReplayRetirement(forkReplay, error)", rollback);
-    const terminate = handler.indexOf("await terminateTrackedWorker(childWorker)", rollback);
+    const terminate = handler.indexOf("await programs.abandoned(childPid", rollback);
     expect(retirementJoin).toBeGreaterThan(rollback);
     expect(terminate).toBeGreaterThan(retirementJoin);
-    const publish = source.indexOf("processTeardowns.set(expectedWorker, teardown)");
-    const retire = source.indexOf("retireForkReplayWorker(expectedWorker, teardown)");
-    expect(publish).toBeGreaterThanOrEqual(0);
-    expect(retire).toBeGreaterThan(publish);
-    const mark = source.indexOf("intentionallyTerminated.add(expectedWorker)", retire);
+    // Exit owns the child from the moment the driver knows of it: nothing may
+    // yield between cancelling its replay and marking its Worker.
+    const ending = source.slice(source.indexOf("  onEnding(pid, info, done) {"));
+    const retire = ending.indexOf("retireForkReplayWorker(info.worker, done)");
+    const mark = ending.indexOf("intentionallyTerminated.add(info.worker)", retire);
+    expect(retire).toBeGreaterThanOrEqual(0);
     expect(mark).toBeGreaterThan(retire);
-    expect(source.slice(retire, mark)).not.toContain("await ");
-    expect(source.slice(publish, retire)).not.toContain("await ");
+    expect(ending.slice(0, mark)).not.toContain("await ");
     expect(handler.match(/forkReplay\.throwIfCancelled\(\)/g)).toHaveLength(3);
   });
 
@@ -97,7 +97,7 @@ describe.each([
     const start = handler.indexOf("startProcessWorkerWhenRunnable(", childInit);
     const rollback = handler.indexOf("} catch (error)", start);
     const terminate = handler.indexOf(
-      "await terminateTrackedWorker(childWorker)",
+      "await programs.abandoned(childPid",
       rollback,
     );
     const release = handler.indexOf(

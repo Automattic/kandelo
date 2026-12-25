@@ -160,7 +160,7 @@ export interface ImageDecompressionProgress {
  * `total` is absent when no total is known, which callers render as
  * indeterminate rather than inventing a denominator. `totalProvisional` marks
  * a total that is a lower bound and may still grow; see the teardown phases in
- * `host/src/destroy-progress-reporter.ts`.
+ * `SHUTDOWN_PROGRESS` in `crates/shared/src/program_control.rs`.
  */
 export interface MachineProgress {
   phase: MachinePhase;

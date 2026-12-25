@@ -59,8 +59,6 @@ const include = [
   "test/keep-reachable.test.ts",
   "test/thread-allocator.test.ts",
   "test/fork-replay-host-parity.test.ts",
-  "test/process-generation-detach.test.ts",
-  "test/node-process-teardown-ordering.test.ts",
 ];
 const evidenceClasses = new Map(readFileSync(
   new URL("../scripts/ci-vitest-evidence-classes.tsv", import.meta.url), "utf8",

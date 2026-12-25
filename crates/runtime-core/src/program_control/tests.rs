@@ -1,0 +1,583 @@
+//! The host in these tests answers effects in every order an engine could.
+
+use super::*;
+use alloc::{vec, vec::Vec};
+use std::collections::{BTreeMap, HashSet};
+use wasm_posix_shared::program_control::{RECORD_BYTES, detach, outcome};
+
+const PID: u32 = 7;
+const THREADS: [u32; 2] = [8, 9];
+
+/// How one Worker behaves.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Behavior {
+    /// It sends its fence once it was woken.
+    Leaves,
+    /// It was still loading, notices that it was canceled, then does so.
+    Loading,
+    /// It never sends its fence.
+    Stuck,
+    /// It was never constructed.
+    Absent,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct HostWorker {
+    behavior: Behavior,
+    fenced: bool,
+    ended: bool,
+    gone: bool,
+}
+
+/// What a host is left with after performing effects, and what it could
+/// report next.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Host {
+    control: ProgramControl,
+    workers: BTreeMap<(u64, u32), HostWorker>,
+    /// Facts that can arrive now, in any order.
+    pending: Vec<Vec<Record>>,
+    detach_failures: u32,
+    superseded: bool,
+    published: Vec<(u64, u32)>,
+    recorded: Vec<(u64, u32)>,
+    detached: Vec<(u64, u32)>,
+    released: Vec<(u64, bool)>,
+    finished: Vec<(u64, u32)>,
+    reaped: Vec<u64>,
+    done: Option<u32>,
+    /// What the host answers once a replaced image stopped.
+    after_stop: Vec<Record>,
+}
+
+fn fact(kind: u32, program: u64, task: u32, a: u32) -> Record {
+    Record { kind, program, task, a, ..Record::default() }
+}
+
+fn pid(program: u64) -> u32 {
+    PID + (program as u32 - 1) * 100
+}
+
+impl Host {
+    /// `behaviors` is one list per program: its main Worker, then threads.
+    fn new(behaviors: &[&[Behavior]]) -> Self {
+        let mut workers = BTreeMap::new();
+        for (index, behaviors) in behaviors.iter().enumerate() {
+            let program = index as u64 + 1;
+            for (worker, behavior) in behaviors.iter().enumerate() {
+                let task = pid(program) + worker as u32;
+                let worker = HostWorker { behavior: *behavior, fenced: false, ended: false, gone: false };
+                workers.insert((program, task), worker);
+            }
+        }
+        Self {
+            control: ProgramControl::new(),
+            workers,
+            pending: Vec::new(),
+            detach_failures: 0,
+            superseded: false,
+            published: vec![],
+            recorded: vec![],
+            detached: vec![],
+            released: vec![],
+            finished: vec![],
+            reaped: vec![],
+            done: None,
+            after_stop: vec![],
+        }
+    }
+
+    fn fence_of(worker: &HostWorker) -> u32 {
+        if worker.fenced || worker.behavior == Behavior::Absent { fence::PROVEN } else { fence::NONE_YET }
+    }
+
+    /// `first` with the Workers of its program, as a host reports it.
+    fn about(&self, first: Record) -> Vec<Record> {
+        let mut facts = vec![first];
+        for ((program, task), worker) in &self.workers {
+            if *program == first.program {
+                facts.push(fact(fact::WORKER, *program, *task, Self::fence_of(worker)));
+            }
+        }
+        facts
+    }
+
+    fn exits(&mut self, program: u64, status: u32) {
+        let mut end = fact(fact::ENDED, program, pid(program), reason::EXITED);
+        end.b = status;
+        self.pending.push(vec![end]);
+    }
+
+    fn fails(&mut self, program: u64, failure: u32) {
+        let mut end = fact(fact::ENDED, program, pid(program), reason::FAILED);
+        (end.b, end.c) = (139, failure);
+        self.pending.push(vec![end]);
+    }
+
+    fn deliver(&mut self, index: usize) {
+        let mut facts = self.pending.remove(index);
+        let first = facts[0];
+        if first.kind == fact::ENDED {
+            // A host forgets a program when it is told that it is gone.
+            if self.finished.iter().any(|(program, _)| *program == first.program) {
+                return;
+            }
+            facts = self.about(first);
+        }
+        if first.kind == fact::SHUTDOWN {
+            let programs: Vec<u64> = self.workers.keys().map(|(program, _)| *program).collect();
+            for program in programs.into_iter().collect::<std::collections::BTreeSet<_>>() {
+                if !self.finished.iter().any(|(gone, _)| *gone == program) {
+                    facts.extend(self.about(fact(fact::LIVE, program, pid(program), 0)));
+                }
+            }
+        }
+        if first.kind == fact::FENCE {
+            self.workers.get_mut(&(first.program, first.task)).unwrap().fenced = true;
+        }
+        if first.kind == fact::WORKER_GONE {
+            self.workers.get_mut(&(first.program, first.task)).unwrap().gone = true;
+        }
+        self.report(facts);
+    }
+
+    fn report(&mut self, facts: Vec<Record>) {
+        let mut effects = Vec::new();
+        self.control.report(&facts, &mut effects).unwrap();
+        for effect in effects {
+            self.perform(effect);
+        }
+    }
+
+    fn leave(&mut self, only: u64) {
+        let mut fences = Vec::new();
+        for ((program, task), worker) in &self.workers {
+            let leaves = matches!(worker.behavior, Behavior::Leaves | Behavior::Loading);
+            if (only == 0 || only == *program) && leaves && !worker.fenced && !worker.gone {
+                fences.push(vec![fact(fact::FENCE, *program, *task, fence::PROVEN)]);
+            }
+        }
+        for fence in fences {
+            if !self.pending.contains(&fence) {
+                self.pending.push(fence);
+            }
+        }
+    }
+
+    fn perform(&mut self, record: Record) {
+        let Record { kind, task, program, a, b, c } = record;
+        assert!(self.done.is_none(), "{record:?} after the machine shut down");
+        let retained = self.finished.contains(&(program, outcome::RETAINED));
+        if program != 0 && !retained {
+            assert!(!self.finished.iter().any(|(gone, _)| *gone == program), "{record:?} after it was gone");
+        }
+        match kind {
+            effect::RECORD_FAILURE => self.recorded.push((program, c)),
+            effect::PUBLISH_EXIT => {
+                assert_eq!(task, pid(program));
+                self.published.push((program, b));
+            }
+            effect::CANCEL_STARTUP => {
+                if self.workers[&(program, task)].behavior == Behavior::Loading {
+                    self.pending.push(vec![fact(fact::STARTUP_CANCELED, program, task, 0)]);
+                }
+            }
+            effect::WAKE => {
+                self.pending.push(vec![fact(fact::WOKEN, program, task, a)]);
+                self.leave(program);
+            }
+            effect::SET_TIMER => self.pending.push(vec![fact(fact::TIMER, program, task, a)]),
+            // One that has fired already can still be on its way.
+            effect::CLEAR_TIMER => {}
+            effect::END_WORKER => {
+                let alone = self.workers.iter().all(|((other, _), worker)| {
+                    *other != program || worker.gone || !worker.ended
+                });
+                let proven = self.workers.iter().all(|((other, _), worker)| {
+                    *other != program || Self::fence_of(worker) == fence::PROVEN
+                });
+                assert!(alone || proven, "Workers without a fence end one at a time");
+                if task == pid(program) {
+                    let threads = self.workers.iter().filter(|((other, tid), _)| *other == program && *tid != task);
+                    assert!(threads.into_iter().all(|(_, worker)| worker.gone), "threads end first");
+                }
+                let worker = self.workers.get_mut(&(program, task)).unwrap();
+                assert!(!worker.ended, "ended twice");
+                assert_eq!(a, Self::fence_of(worker), "the host knows of the fence as soon as the kernel");
+                worker.ended = true;
+                self.pending.push(vec![fact(fact::WORKER_GONE, program, task, 0)]);
+            }
+            effect::DETACH => {
+                assert!(self.after_stop.iter().all(|fact| fact.kind != fact::SUCCEEDED));
+                assert!(
+                    self.workers.iter().all(|((other, _), worker)| *other != program || worker.gone),
+                    "detached with a Worker left"
+                );
+                let result = if self.detach_failures > 0 {
+                    self.detach_failures -= 1;
+                    detached::FAILED
+                } else if self.superseded {
+                    detached::SUPERSEDED
+                } else {
+                    self.detached.push((program, a));
+                    detached::DONE
+                };
+                self.pending.push(vec![fact(fact::DETACHED, program, task, result)]);
+            }
+            effect::RELEASE_VIEWS => {
+                self.pending.push(vec![fact(fact::VIEWS_RELEASED, program, task, 1)]);
+            }
+            effect::RELEASE_MEMORY => {
+                assert!(!self.released.iter().any(|(gone, _)| *gone == program), "released twice");
+                let proven = self.workers.iter().all(|((other, _), worker)| {
+                    *other != program || Self::fence_of(worker) == fence::PROVEN
+                });
+                assert_eq!(a == 1, proven, "exactly released means proven");
+                self.released.push((program, a == 1));
+            }
+            effect::FINISHED => {
+                if a != outcome::RETAINED {
+                    assert!(self.released.iter().any(|(gone, _)| *gone == program));
+                }
+                self.finished.retain(|(gone, _)| *gone != program);
+                self.finished.push((program, a));
+                assert_eq!(b == 1, self.superseded && a != outcome::RETAINED);
+            }
+            effect::REAP => self.reaped.push(program),
+            effect::STOPPED => {
+                assert!(self.workers.values().all(|worker| worker.gone), "stopped with a Worker left");
+                assert!(self.released.is_empty());
+                self.pending.extend(self.after_stop.iter().map(|fact| vec![*fact]));
+            }
+            effect::SHUTDOWN_PROGRESS => assert!(a <= b),
+            effect::SHUTDOWN_DONE => self.done = Some(a),
+            _ => panic!("{record:?}"),
+        }
+    }
+}
+
+/// Deliver what is pending in every order, and check how each one ends.
+fn explore(start: Host, check: &dyn Fn(&Host)) -> usize {
+    let mut seen = HashSet::new();
+    let mut open = vec![start];
+    let mut ends = 0;
+    while let Some(host) = open.pop() {
+        if host.pending.is_empty() {
+            check(&host);
+            ends += 1;
+            continue;
+        }
+        for index in 0..host.pending.len() {
+            let mut next = host.clone();
+            next.deliver(index);
+            next.pending.sort_by_key(|facts| {
+                facts.iter().map(|f| (f.kind, f.program, f.task, f.a, f.b, f.c)).collect::<Vec<_>>()
+            });
+            if seen.insert(next.clone()) {
+                open.push(next);
+            }
+        }
+    }
+    assert!(ends > 0);
+    ends
+}
+
+const SHAPES: &[&[Behavior]] = {
+    use Behavior::*;
+    &[
+        &[Leaves],
+        &[Loading],
+        &[Stuck],
+        &[Absent],
+        &[Leaves, Leaves],
+        &[Leaves, Stuck],
+        &[Stuck, Leaves],
+        &[Leaves, Loading, Stuck],
+        &[Leaves, Absent],
+    ]
+};
+
+fn one_released(host: &Host) {
+    assert_eq!(host.released.len(), 1);
+    assert_eq!(host.finished.len(), 1);
+    assert!(host.workers.values().all(|worker| worker.gone || worker.ended));
+}
+
+#[test]
+fn an_exit_releases_everything_once_in_every_order() {
+    for shape in SHAPES {
+        let mut host = Host::new(&[shape]);
+        host.exits(1, 3);
+        explore(host, &|host| {
+            one_released(host);
+            assert_eq!(host.published, [(1, 3)]);
+            assert!(host.recorded.is_empty());
+            assert_eq!(host.detached, [(1, detach::KEEP_PROCESS)]);
+            assert_eq!(host.reaped, [1]);
+            if shape.contains(&Behavior::Stuck) {
+                assert_eq!(host.finished, [(1, outcome::FORCED)]);
+            }
+        });
+    }
+}
+
+#[test]
+fn only_the_first_of_two_ends_counts() {
+    for shape in SHAPES {
+        let mut host = Host::new(&[shape]);
+        host.exits(1, 0);
+        host.fails(1, 3);
+        explore(host, &|host| {
+            one_released(host);
+            match host.published[..] {
+                [(1, 0)] => assert!(host.recorded.is_empty()),
+                [(1, 139)] => assert_eq!(host.recorded, [(1, 3)]),
+                _ => panic!("{:?}", host.published),
+            }
+        });
+    }
+}
+
+#[test]
+fn shutdown_ends_every_program_whatever_else_happens() {
+    use Behavior::*;
+    let machines: &[&[&[Behavior]]] = &[&[], &[&[Leaves]], &[&[Stuck]], &[&[Leaves, Stuck]], &[&[Leaves], &[Stuck]]];
+    for machine in machines {
+        for own in [false, true] {
+            let mut host = Host::new(machine);
+            host.pending.push(vec![fact(fact::SHUTDOWN, 0, 0, 0)]);
+            if own && !machine.is_empty() {
+                host.exits(1, 0);
+            }
+            explore(host, &|host| {
+                assert_eq!(host.done, Some(0));
+                assert_eq!(host.released.len(), machine.len());
+            });
+        }
+    }
+}
+
+#[test]
+fn an_image_that_was_replaced_leaves_its_process_alone() {
+    let mut host = Host::new(&[&[Behavior::Leaves]]);
+    host.superseded = true;
+    host.exits(1, 0);
+    explore(host, &|host| {
+        one_released(host);
+        assert!(host.reaped.is_empty());
+    });
+}
+
+#[test]
+fn what_cannot_be_detached_is_retried_once_at_shutdown() {
+    for failures in [1, 2] {
+        let mut host = Host::new(&[&[Behavior::Leaves]]);
+        host.detach_failures = failures;
+        host.exits(1, 0);
+        while !host.pending.is_empty() {
+            host.deliver(0);
+        }
+        assert_eq!(host.finished, [(1, outcome::RETAINED)]);
+        assert!(host.released.is_empty());
+        host.pending.push(vec![fact(fact::SHUTDOWN, 0, 0, 0)]);
+        explore(host, &|host| {
+            assert_eq!(host.done, Some(failures - 1));
+            assert_eq!(host.released.len(), 2 - failures as usize);
+        });
+    }
+}
+
+#[test]
+fn a_launch_that_failed_leaves_no_process() {
+    for shape in [&[][..], &[Behavior::Absent], &[Behavior::Leaves]] {
+        let host = Host::new(&[shape]);
+        for mode in [detach::KEEP_PROCESS, detach::REMOVE_PROCESS] {
+            let mut host = host.clone();
+            let mut end = fact(fact::ENDED, 1, PID, reason::ABANDONED);
+            end.b = mode;
+            host.pending.push(vec![end]);
+            explore(host, &|host| {
+                one_released(host);
+                assert!(host.published.is_empty());
+                assert_eq!(host.detached, [(1, mode)]);
+                assert!(host.reaped.is_empty());
+            });
+        }
+    }
+}
+
+#[test]
+fn a_replaced_image_keeps_its_memory_until_its_successor_took_over() {
+    for shape in SHAPES {
+        let mut host = Host::new(&[shape]);
+        // It was told to leave by the exec itself.
+        host.leave(1);
+        host.pending.push(vec![fact(fact::ENDED, 1, PID, reason::REPLACED)]);
+        host.superseded = true;
+        host.after_stop = vec![fact(fact::SUCCEEDED, 1, PID, 0)];
+        explore(host, &|host| {
+            one_released(host);
+            assert!(host.published.is_empty() && host.reaped.is_empty());
+        });
+    }
+}
+
+#[test]
+fn a_process_that_dies_during_exec_ends_with_its_old_image() {
+    for shape in SHAPES {
+        for early in [false, true] {
+            let mut host = Host::new(&[shape]);
+            host.leave(1);
+            let mut end = fact(fact::ENDED, 1, PID, reason::EXITED);
+            end.b = 137;
+            if early {
+                host.pending.push(vec![end]);
+            } else {
+                host.after_stop = vec![end];
+            }
+            host.pending.push(vec![fact(fact::ENDED, 1, PID, reason::REPLACED)]);
+            explore(host, &|host| {
+                one_released(host);
+                assert_eq!(host.published, [(1, 137)]);
+                assert_eq!(host.reaped, [1]);
+            });
+        }
+    }
+}
+
+#[test]
+fn a_late_failure_of_a_replaced_image_is_not_its_successors() {
+    let mut host = Host::new(&[&[Behavior::Leaves]]);
+    host.leave(1);
+    host.pending.push(vec![fact(fact::ENDED, 1, PID, reason::REPLACED)]);
+    host.superseded = true;
+    let mut late = fact(fact::ENDED, 1, PID, reason::FAILED);
+    late.b = 139;
+    // Both facts in one report: the successor is there when this one fails.
+    host.after_stop = vec![fact(fact::SUCCEEDED, 1, PID, 0)];
+    while !host.pending.is_empty() {
+        let mut facts = host.pending.remove(0);
+        if facts[0].kind == fact::SUCCEEDED {
+            facts.push(late);
+            host.report(facts);
+        } else {
+            host.pending.insert(0, facts);
+            host.deliver(0);
+        }
+    }
+    one_released(&host);
+    assert!(host.published.is_empty() && host.recorded.is_empty());
+}
+
+fn effects(control: &mut ProgramControl, facts: &[Record]) -> Vec<Record> {
+    let mut out = Vec::new();
+    control.report(facts, &mut out).unwrap();
+    out
+}
+
+fn timer(effects: &[Record]) -> Option<u32> {
+    effects.iter().find(|effect| effect.kind == effect::SET_TIMER).map(|effect| effect.b)
+}
+
+#[test]
+fn a_worker_that_was_still_loading_gets_longer() {
+    for (canceled, wait) in [(false, 100), (true, 5000)] {
+        let mut control = ProgramControl::new();
+        let out = effects(&mut control, &[
+            fact(fact::ENDED, 1, PID, reason::EXITED),
+            fact(fact::WORKER, 1, PID, fence::NONE_YET),
+            fact(fact::WORKER, 1, THREADS[0], fence::NONE_YET),
+        ]);
+        let wake = out.iter().find(|effect| effect.kind == effect::WAKE).unwrap().a;
+        if canceled {
+            effects(&mut control, &[fact(fact::STARTUP_CANCELED, 1, THREADS[0], 0)]);
+        }
+        assert_eq!(timer(&effects(&mut control, &[fact(fact::WOKEN, 1, PID, wake)])), Some(wait));
+    }
+}
+
+#[test]
+fn an_exit_is_published_before_anything_is_stopped() {
+    let mut control = ProgramControl::new();
+    let out = effects(&mut control, &[
+        fact(fact::ENDED, 1, PID, reason::FAILED),
+        fact(fact::WORKER, 1, PID, fence::NONE_YET),
+    ]);
+    let kinds: Vec<u32> = out.iter().map(|effect| effect.kind).collect();
+    assert_eq!(kinds, [effect::RECORD_FAILURE, effect::PUBLISH_EXIT, effect::CANCEL_STARTUP, effect::WAKE]);
+}
+
+#[test]
+fn a_malformed_report_changes_nothing() {
+    let end = fact(fact::ENDED, 1, PID, reason::EXITED);
+    for wrong in [
+        fact(0, 1, PID, 0),
+        fact(99, 1, PID, 0),
+        fact(fact::ENDED, 0, PID, reason::EXITED),
+        fact(fact::ENDED, 1, PID, 0),
+        fact(fact::WORKER, 2, PID, 0),
+        fact(fact::FENCE, 1, PID, 3),
+        fact(fact::SHUTDOWN, 1, 0, 0),
+    ] {
+        let mut control = ProgramControl::new();
+        let mut out = Vec::new();
+        assert_eq!(control.report(&[end, wrong], &mut out), Err(Errno::EINVAL), "{wrong:?}");
+        assert!(out.is_empty() && control == ProgramControl::new());
+    }
+}
+
+#[test]
+fn an_answer_to_an_earlier_request_is_ignored() {
+    let mut control = ProgramControl::new();
+    let wake = |out: &[Record]| out.iter().find(|effect| effect.kind == effect::WAKE).unwrap().a;
+    let worker = fact(fact::WORKER, 1, PID, fence::NONE_YET);
+    let woken = wake(&effects(&mut control, &[fact(fact::ENDED, 1, PID, reason::EXITED), worker]));
+    assert!(effects(&mut control, &[fact(fact::WOKEN, 1, PID, woken + 1)]).is_empty());
+    let out = effects(&mut control, &[fact(fact::WOKEN, 1, PID, woken)]);
+    assert!(timer(&out).is_some());
+    assert!(effects(&mut control, &[fact(fact::TIMER, 1, PID, woken)]).is_empty());
+    assert!(!effects(&mut control, &[fact(fact::TIMER, 1, PID, out[0].a)]).is_empty());
+}
+
+fn wire(facts: &[Record]) -> Vec<u8> {
+    let mut bytes = vec![0; facts.len() * RECORD_BYTES];
+    for (fact, bytes) in facts.iter().zip(bytes.chunks_mut(RECORD_BYTES)) {
+        fact.encode(bytes).unwrap();
+    }
+    bytes
+}
+
+#[test]
+fn effects_that_do_not_fit_wait_for_the_next_report() {
+    let facts = [
+        fact(fact::ENDED, 1, PID, reason::EXITED),
+        fact(fact::WORKER, 1, PID, fence::NONE_YET),
+        fact(fact::WORKER, 1, THREADS[0], fence::NONE_YET),
+        fact(fact::WORKER, 1, THREADS[1], fence::NONE_YET),
+    ];
+    let expected = effects(&mut ProgramControl::new(), &facts);
+    let mut control = ProgramControl::new();
+    let mut out = [0; 2 * RECORD_BYTES];
+    let mut got = Vec::new();
+    let mut report = wire(&facts);
+    loop {
+        let written = control.report_wire(&report, &mut out).unwrap();
+        got.extend(out[..written].chunks(RECORD_BYTES).map(|bytes| Record::decode(bytes).unwrap()));
+        report.clear();
+        if written < out.len() {
+            break;
+        }
+    }
+    assert_eq!(got, expected);
+}
+
+#[test]
+fn a_report_of_the_wrong_size_is_refused() {
+    let mut control = ProgramControl::new();
+    let report = wire(&[fact(fact::SHUTDOWN, 0, 0, 0)]);
+    let mut out = [0; RECORD_BYTES];
+    assert_eq!(control.report_wire(&report[1..], &mut out), Err(Errno::EINVAL));
+    assert_eq!(control.report_wire(&report, &mut out[1..]), Err(Errno::EINVAL));
+    assert_eq!(control.report_wire(&report, &mut []), Err(Errno::EINVAL));
+    assert!(control == ProgramControl::new());
+}

@@ -1,0 +1,278 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { hostProcessFailureExitStatus } from "../src/trap-signals";
+import { programDriverFixture, testThread } from "./support/program-driver-fixture";
+
+// The order of steps, the waits and the exact/forced choice come from the
+// real kernel. crates/runtime-core/src/program_control/tests.rs runs its
+// decisions through every order of events; these tests cover what the driver
+// makes of them.
+
+const PID = 100;
+
+afterEach(() => { vi.useRealTimers(); });
+
+describe("ending a program", () => {
+  it("publishes an exit at once and releases the memory after the fence", async () => {
+    const f = await programDriverFixture();
+    const image = f.run(PID);
+    const done = f.driver.exited(PID, 3);
+    expect(f.log).toEqual([`exit ${PID} 3`]);
+    expect(f.driver.hasEnded(image)).toBe(true);
+    expect(f.driver.endingCount).toBe(1);
+    await vi.waitFor(() => expect(f.kernel.killBlockedProcessForTeardown).toHaveBeenCalledWith(PID, image.memory));
+    expect(image.released).toBeUndefined();
+    image.workerQuiescence!.settle();
+    await done;
+    expect(f.log).toEqual([
+      `exit ${PID} 3`, `end ${PID}`, `gone ${PID}`, `exact release ${PID}`, `detached ${PID}`,
+    ]);
+    expect(f.kernel.deactivateProcess).toHaveBeenCalledExactlyOnceWith(PID, image.memory);
+    expect(f.kernel.reapHostOwnedExitedProcess).toHaveBeenCalledExactlyOnceWith(PID);
+    expect(f.results).toMatchObject([{ exact: true, superseded: false, reason: "exit" }]);
+    expect(f.images.has(PID)).toBe(false);
+    expect(f.driver.endingCount).toBe(0);
+  });
+
+  it("counts the memory as forced when no fence comes", async () => {
+    const f = await programDriverFixture();
+    const image = f.run(PID);
+    const started = performance.now();
+    await f.driver.exited(PID, 0);
+    expect(performance.now() - started).toBeGreaterThan(80);
+    expect(f.log).toContain(`end ${PID} without fence`);
+    expect(image.released).toBe("forced");
+  });
+
+  it("does not wait for a Worker that was never constructed", async () => {
+    const f = await programDriverFixture();
+    const image = f.run(PID, false);
+    await f.driver.exited(PID, 0);
+    expect(image.released).toBe("exact");
+    expect((image.worker as { start?(): boolean }).start?.()).toBe(false);
+  });
+
+  it("ends threads before the main Worker", async () => {
+    const f = await programDriverFixture();
+    const image = f.run(PID);
+    const [first, second] = [testThread(101), testThread(102)];
+    f.threads.set(PID, [first, second]);
+    const done = f.driver.exited(PID, 0);
+    for (const worker of [second, image, first]) worker.workerQuiescence!.settle();
+    await done;
+    expect(f.log.filter((line) => /^(end|gone)/.test(line))).toEqual([
+      "end 101", "end 102", "gone 101", "gone 102", `end ${PID}`, `gone ${PID}`,
+    ]);
+    expect(image.released).toBe("exact");
+  });
+
+  it("ends one Worker at a time while a fence is missing", async () => {
+    const f = await programDriverFixture();
+    const image = f.run(PID);
+    f.threads.set(PID, [testThread(101), testThread(102)]);
+    image.workerQuiescence!.settle();
+    await f.driver.exited(PID, 0);
+    expect(f.log.filter((line) => /^(end|gone)/.test(line))).toEqual([
+      "end 101 without fence", "gone 101", "end 102 without fence", "gone 102", `end ${PID}`, `gone ${PID}`,
+    ]);
+    expect(image.released).toBe("forced");
+  });
+
+  it("has the kernel record a failure, and ignores what follows it", async () => {
+    const f = await programDriverFixture();
+    const image = f.run(PID);
+    const status = hostProcessFailureExitStatus("memoryFault");
+    image.workerQuiescence!.settle();
+    const done = f.driver.failed(PID, image, "memoryFault", status);
+    void f.driver.exited(PID, 0);
+    void f.driver.failed(PID, image, "workerLost", 1);
+    await done;
+    expect(f.kernel.notifyHostProcessCrashed).toHaveBeenCalledExactlyOnceWith(PID, "memoryFault", undefined);
+    expect(f.log.filter((line) => line.startsWith("exit"))).toEqual([`exit ${PID} ${status}`]);
+    expect(f.results).toMatchObject([{ reason: "trap" }]);
+    await f.driver.failed(PID, image, "workerLost", 1);
+    expect(f.results).toHaveLength(1);
+  });
+
+  it("does not enter the kernel for a Worker that died holding its lock", async () => {
+    const f = await programDriverFixture();
+    const image = f.run(PID);
+    vi.mocked(f.kernel.failIfDirectWorkerHeldLock).mockReturnValue(true);
+    await f.driver.failed(PID, image, "workerLost", 139);
+    expect(f.log).toEqual([]);
+    expect(f.driver.hasEnded(image)).toBe(false);
+  });
+
+  it("publishes the exit of a child whose image was never registered", async () => {
+    const f = await programDriverFixture();
+    f.driver.launching(PID);
+    await f.driver.exited(PID, 137);
+    await f.driver.exited(PID, 137);
+    expect(f.log).toEqual([`exit ${PID} 137`, `detached ${PID}`]);
+  });
+});
+
+describe("exec", () => {
+  it("keeps the old memory until the new image is registered", async () => {
+    const f = await programDriverFixture();
+    const old = f.run(PID);
+    const stopped = f.driver.replaced(PID, old, true);
+    old.workerQuiescence!.settle();
+    old.execRetirement!.settle();
+    await stopped;
+    expect(f.log).toEqual([`end ${PID}`, `gone ${PID}`]);
+    expect(f.driver.endingCount).toBe(0);
+    const next = f.run(PID);
+    expect(await f.driver.succeeded(PID, old)).toMatchObject({ exact: true, superseded: true });
+    expect(old.released).toBe("exact");
+    expect(f.images.get(PID)).toBe(next);
+    expect(f.kernel.deactivateProcess).not.toHaveBeenCalled();
+    expect(f.log.some((line) => /^(exit|detached)/.test(line))).toBe(false);
+  });
+
+  it("does not take a Worker that only finished for one that left because of the exec", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const f = await programDriverFixture();
+    const old = f.run(PID);
+    old.workerQuiescence!.settle();
+    let stopped = false;
+    void f.driver.replaced(PID, old, true).then(() => { stopped = true; });
+    await vi.advanceTimersByTimeAsync(4900);
+    expect(stopped).toBe(false);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(stopped).toBe(true);
+    f.run(PID);
+    expect(await f.driver.succeeded(PID, old)).toMatchObject({ exact: false });
+  });
+
+  it("accepts a thread's own exit in place of the exec's", async () => {
+    const f = await programDriverFixture();
+    const old = f.run(PID);
+    const thread = testThread(101);
+    f.threads.set(PID, [thread]);
+    for (const fence of [old.workerQuiescence!, old.execRetirement!, thread.workerQuiescence, thread.threadExit!]) fence.settle();
+    await f.driver.replaced(PID, old, true);
+    f.run(PID);
+    expect(await f.driver.succeeded(PID, old)).toMatchObject({ exact: true });
+  });
+
+  it("ends the process with the old image if it is killed in between", async () => {
+    const f = await programDriverFixture();
+    const old = f.run(PID);
+    old.workerQuiescence!.settle();
+    old.execRetirement!.settle();
+    await f.driver.replaced(PID, old, true);
+    await f.driver.exited(PID, 137, "signal", old);
+    expect(f.log).toEqual([
+      `end ${PID}`, `gone ${PID}`, `exit ${PID} 137`, `exact release ${PID}`, `detached ${PID}`,
+    ]);
+  });
+
+  it("retires an old image that was never stopped as forced", async () => {
+    const f = await programDriverFixture();
+    const old = f.run(PID);
+    f.run(PID);
+    expect(await f.driver.succeeded(PID, old)).toMatchObject({ exact: false, superseded: true });
+  });
+});
+
+describe("a launch that failed", () => {
+  it("gives up its memory without publishing or reaping anything", async () => {
+    const f = await programDriverFixture();
+    const image = f.run(PID, false);
+    await f.driver.abandoned(PID, image, true);
+    await f.driver.abandoned(PID, image, true);
+    expect(f.kernel.unregisterProcess).toHaveBeenCalledOnce();
+    expect(f.kernel.reapHostOwnedExitedProcess).not.toHaveBeenCalled();
+    expect(f.log).toEqual([`end ${PID}`, `gone ${PID}`, `exact release ${PID}`]);
+  });
+
+  it("can have got no further than its memory", async () => {
+    const f = await programDriverFixture();
+    const { memory, memoryLease } = f.run(PID);
+    f.images.clear();
+    await f.driver.abandoned(PID, { memory, memoryLease });
+    expect(f.log).toEqual([`exact release ${PID}`]);
+  });
+});
+
+describe("a forced end", () => {
+  it("is a death by SIGKILL with the embedder's status", async () => {
+    const f = await programDriverFixture();
+    const image = f.run(PID);
+    const done = f.driver.terminate(PID, 143);
+    expect(f.kernel.notifyHostProcessCrashed).toHaveBeenCalledExactlyOnceWith(PID, "hostTeardown", undefined);
+    expect(f.log).toEqual([`exit ${PID} 143`]);
+    void f.driver.exited(PID, 137);
+    image.workerQuiescence!.settle();
+    expect(await done).toMatchObject({ exact: true, reason: "signal" });
+    expect(f.log.filter((line) => line.startsWith("exit"))).toHaveLength(1);
+  });
+
+  it("answers for a pid that nothing runs as", async () => {
+    const f = await programDriverFixture();
+    expect(await f.driver.terminate(PID, 0)).toBeUndefined();
+  });
+});
+
+describe("shutdown", () => {
+  it("wakes every program once and waits for all of them", async () => {
+    const f = await programDriverFixture();
+    const images = [1, 2, 3].map((pid) => f.run(pid));
+    const done = f.driver.shutdown(f.images);
+    for (const image of images) image.workerQuiescence!.settle();
+    expect(await done).toBe(0);
+    expect(f.kernel.beginKernelTeardown).toHaveBeenCalledOnce();
+    expect(images.map(({ released }) => released)).toEqual(["exact", "exact", "exact"]);
+    expect(f.log.some((line) => line.startsWith("exit"))).toBe(false);
+    expect(f.progress.at(-1)).toEqual([3, 3, false]);
+    expect(f.images.size).toBe(0);
+  });
+
+  it("ends what does not leave by force", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const f = await programDriverFixture();
+    const stuck = f.run(1);
+    f.run(2).workerQuiescence!.settle();
+    const done = f.driver.shutdown(f.images);
+    await vi.advanceTimersByTimeAsync(1600);
+    expect(await done).toBe(0);
+    expect(stuck.released).toBe("forced");
+    expect(f.progress.at(-1)).toEqual([2, 2, true]);
+  });
+
+  it("tries once more to detach what it could not, and says what is left", async () => {
+    const f = await programDriverFixture();
+    const refused = new Error("busy");
+    for (const [pid, failures] of [[1, 1], [2, 2]] as const) {
+      const image = f.run(pid);
+      image.workerQuiescence!.settle();
+      let left: number = failures;
+      vi.mocked(f.kernel.deactivateProcess).mockImplementation(() => {
+        if (left-- > 0) throw refused;
+        return true;
+      });
+      await f.driver.exited(pid, 0);
+      expect(image.released).toBeUndefined();
+      expect(f.results.at(-1)).toMatchObject({ retained: { error: refused } });
+      expect(await f.driver.shutdown([])).toBe(failures - 1);
+      expect(image.released).toBe(failures === 1 ? "exact" : undefined);
+    }
+    expect(f.diagnostics.length).toBeGreaterThan(0);
+  });
+
+  it("ends the Workers itself when no kernel is left", async () => {
+    const f = await programDriverFixture();
+    const image = f.run(1);
+    f.threads.set(1, [testThread(2)]);
+    Object.defineProperty(f.kernel, "canReportPrograms", { value: false });
+    expect(await f.driver.shutdown(f.images)).toBe(1);
+    expect(f.log.filter((line) => line.startsWith("gone")).sort()).toEqual(["gone 1", "gone 2"]);
+    expect(image.released).toBeUndefined();
+  });
+
+  it("has nothing to do for an empty machine", async () => {
+    const f = await programDriverFixture();
+    expect(await f.driver.shutdown([])).toBe(0);
+    expect(f.kernel.beginKernelTeardown).not.toHaveBeenCalled();
+  });
+});

@@ -1,6 +1,6 @@
 # Program Control in Rust: Design and Plan
 
-Status: **approved by the maintainer on 2026-12-25; not implemented yet.**
+Status: **approved by the maintainer on 2026-12-25; step 1 is implemented.**
 See [Decisions](#decisions). It continues Frontier D of the
 [Rust-first design](2026-08-25-rust-first-runtime-design.md), which left fork
 and exec for last.
@@ -183,6 +183,17 @@ through it.
 
 After step 6, `kernel-worker.ts` should hold no process state that the kernel
 also has.
+
+What step 1 settled for the later ones:
+
+- The host names a program for now, with a number it never reuses. The kernel
+  can issue the ids once it starts programs (step 5).
+- Only programs that are ending are known to the machine, so a launch makes no
+  extra kernel call yet.
+- Facts only change what is known; one function then moves each program as far
+  as that allows. Order, repeats and late facts need no code of their own.
+- Browsers make a new launch wait until ended programs are fully gone, and Node
+  does not. Step 5 has to decide which is right.
 
 ### Checks for every step
 

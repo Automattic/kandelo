@@ -20,6 +20,14 @@ export function hostProcessFailureCode(cause: HostProcessFailureCause): number {
   return HOST_PROCESS_FAILURES[cause].cause;
 }
 
+/** The cause that `code` stands for on the wire. */
+export function hostProcessFailureCause(code: number): HostProcessFailureCause {
+  for (const cause of Object.keys(HOST_PROCESS_FAILURES) as HostProcessFailureCause[]) {
+    if (HOST_PROCESS_FAILURES[cause].cause === code) return cause;
+  }
+  throw new Error(`Unknown host process failure ${code}`);
+}
+
 /**
  * The signal the kernel records for `cause` when no indirect-call trap was
  * observed. The host reads it only to report the status the kernel records.

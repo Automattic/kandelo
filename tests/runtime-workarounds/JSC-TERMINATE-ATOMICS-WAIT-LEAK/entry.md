@@ -55,18 +55,15 @@ its own exit path, so it returns to an idle JavaScript event loop that
 `EINTR` and queues `SIGKILL` in the channel; the syscall glue treats that
 as "exit now" and calls the `kernel_exit` import directly; the worker posts
 its exit and is then terminated. Whole-machine destroy wakes every process
-(`killAllBlockedForTeardown`); on the browser host `terminate_process`
-wakes one (`killBlockedProcessForTeardown`). The Node host's
-`terminate_process` handler terminates directly. On affected Bun versions,
-a blocked process killed that way leaks its worker. The mechanism, the participating code
+(`killAllBlockedForTeardown`); `terminate_process` wakes one
+(`killBlockedProcessForTeardown`). The kernel decides when to wake and how
+long to wait (`crates/runtime-core/src/program_control/`). The mechanism, the participating code
 and its interaction with exec retirement are described in
 [`docs/jsc-terminate-atomics-wait-workaround.md`](../../../docs/jsc-terminate-atomics-wait-workaround.md).
 Every site carries the tag (`git grep -n "RUNTIME-WORKAROUND: JSC-TERMINATE"`).
 
-Cost: whole-machine destroy (on both hosts) and the browser host's
-`terminate_process` wait up to `DESTROY_KILL_DRAIN_TIMEOUT_MS` (1.5 s) for
-workers to exit (the Node host's `terminate_process` does not wait; it
-terminates directly, as above); the glue has a
+Cost: whole-machine destroy waits up to `COOPERATIVE_EXIT_MS` (1.5 s) for
+workers to exit, and `terminate_process` 100 ms; the glue has a
 special case for `SIGKILL`; teardown has more states to get right. It runs
 on every engine (on V8 it is a small no-op cost) because that is cheaper and
 less fragile than detecting the engine. A guest stuck in a loop that never
@@ -207,9 +204,9 @@ worker: the latest released Safari (macOS and iOS) and the Bun version the
 dev shell pins. Check with this entry's reproduction first; a
 `not-reproduced` on a Playwright build alone is not enough. Then:
 
-1. Delete the wake/drain phases from both `handleDestroy` paths (revert to a
-   plain terminate loop), the per-process wake/drain preamble in the browser
-   `handleTerminateProcess`, and the `DESTROY_KILL_DRAIN_*` constants.
+1. Decide whether shutdown still gives programs time to leave. If not, remove
+   the `LeavingWithMachine` phase and `COOPERATIVE_EXIT_MS` from
+   `crates/runtime-core/src/program_control/`.
 2. Remove the guest-channel wake helpers (`killAllBlockedForTeardown`,
    `killBlockedProcessForTeardown`, `wakeChannelForTeardownExit`) only
    after keeping cancellation of asynchronous futex waits in the ordinary

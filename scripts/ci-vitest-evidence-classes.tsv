@@ -62,6 +62,7 @@ host/test/clipboard-copy-out.test.ts	source-only
 host/test/clipboard-device.test.ts	prepared-product
 host/test/clock-id-validation.test.ts	prepared-product
 host/test/cloexec-entry-points.test.ts	prepared-product
+host/test/clone-retirement.test.ts	prepared-product
 host/test/clone-tid-authority.test.ts	source-only
 host/test/closed-lazy-assets.test.ts	source-only
 host/test/compiled-worker-entry.test.ts	prepared-product
@@ -85,7 +86,6 @@ host/test/demo-login-image.test.ts	source-only
 host/test/descriptor-fence-contract.test.ts	source-only
 host/test/destroy-progress-fanout.test.ts	source-only
 host/test/destroy-progress-protocol.test.ts	source-only
-host/test/destroy-progress-reporter.test.ts	source-only
 host/test/destroy-progress-subscription.test.ts	prepared-product
 host/test/dev-cors-proxy.test.ts	source-only
 host/test/dev-fd-stat.test.ts	prepared-product
@@ -371,7 +371,7 @@ host/test/long-timeout.test.ts	source-only
 host/test/love-audio.test.ts	prepared-product
 host/test/lseek-invalid-guest.test.ts	prepared-product
 host/test/main-envp.test.ts	prepared-product
-host/test/main-worker-absence.test.ts	source-only
+host/test/main-worker-absence.test.ts	prepared-product
 host/test/main-worker-fence-identity.test.ts	source-only
 host/test/mako-smoke.test.ts	prepared-product
 host/test/man-shell-lazy-archive.test.ts	prepared-product
@@ -421,7 +421,6 @@ host/test/node-native-error-construction.test.ts	prepared-product
 host/test/node-owned-jobs.test.ts	prepared-product
 host/test/node-pcm-driver.test.ts	source-only
 host/test/node-platform-io-uid-gid.test.ts	source-only
-host/test/node-process-teardown-ordering.test.ts	source-only
 host/test/node-rootfs-export.test.ts	prepared-product
 host/test/node-rootfs-lazy-cohort.test.ts	prepared-product
 host/test/node-v8-engine-diagnostics.test.ts	prepared-product
@@ -487,8 +486,6 @@ host/test/proc-maps.test.ts	prepared-product
 host/test/proc-self-exe.test.ts	prepared-product
 host/test/process-address-space.test.ts	source-only
 host/test/process-dynsym.prototype.test.ts	prepared-product
-host/test/process-generation-detach-host-parity.test.ts	source-only
-host/test/process-generation-detach.test.ts	source-only
 host/test/process-generation-observation.test.ts	source-only
 host/test/process-generation-proxy-observation.test.ts	prepared-product
 host/test/process-group-leader-timer.test.ts	prepared-product
@@ -508,6 +505,7 @@ host/test/process-view-teardown.test.ts	source-only
 host/test/process-wait-lifecycle.test.ts	source-only
 host/test/procfs-fd-stat.test.ts	prepared-product
 host/test/program-bytes.test.ts	source-only
+host/test/program-driver.test.ts	prepared-product
 host/test/program-fixture-freshness.test.ts	source-only
 host/test/program-policy-worker.test.ts	prepared-product
 host/test/psync-semantics.test.ts	prepared-product
@@ -652,6 +650,7 @@ host/test/tcp-backend.test.ts	source-only
 host/test/tcp-peer-closed.test.ts	prepared-product
 host/test/teardown-reclaim.test.ts	prepared-product
 host/test/terminal-attributes-api.test.ts	prepared-product
+host/test/terminate-process-wait.test.ts	prepared-product
 host/test/terminfo-shared-db.test.ts	prepared-product
 host/test/thread-allocator.test.ts	source-only
 host/test/thread-exit-coordinator.test.ts	source-only

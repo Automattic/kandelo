@@ -5482,6 +5482,38 @@ pub extern "C" fn kernel_mark_process_failed(pid: u32, cause: u32, trap: u32) ->
     }
 }
 
+/// Take in what the host saw of its programs and answer with what it does
+/// now (`wasm_posix_shared::program_control`, `runtime_core::program_control`).
+///
+/// Both extents hold whole records. Returns the bytes written to `out_ptr`,
+/// or a negative errno, in which case nothing was learned. When the result
+/// fills the extent, an empty report (`facts_len` 0) returns the rest.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_program_report(
+    facts_ptr: *const u8,
+    facts_len: u32,
+    out_ptr: *mut u8,
+    out_len: u32,
+) -> i32 {
+    if facts_ptr.is_null() || out_ptr.is_null() {
+        return -(Errno::EFAULT as i32);
+    }
+    // The records are decoded before anything is written, but the two slices
+    // exist at once, so the extents must not overlap.
+    let (facts, out) = unsafe {
+        (
+            core::slice::from_raw_parts(facts_ptr, facts_len as usize),
+            core::slice::from_raw_parts_mut(out_ptr, out_len as usize),
+        )
+    };
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    match table.program_control().report_wire(facts, out) {
+        Ok(written) => written as i32,
+        Err(error) => -(error as i32),
+    }
+}
+
 /// Reap an exited direct child after wait/waitid consumes it.
 ///
 /// This keeps the parent/child/exited invariant in Rust instead of allowing

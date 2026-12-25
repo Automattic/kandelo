@@ -3711,6 +3711,15 @@ fn render_ts_module() -> String {
     out.push_str(" as const;\n");
     out.push_str(&format!("export const PROCESS_MEMORY_ACCESS_READ = {} as const;\nexport const PROCESS_MEMORY_ACCESS_WRITE = {} as const;\n",
         shared::ProcessMemoryAccess::Read as u32, shared::ProcessMemoryAccess::Write as u32));
+    out.push_str(
+        "/**\n \
+         * What the kernel and a host tell each other about programs that end:\n \
+         * facts go in, effects come out (shared::program_control).\n \
+         */\n",
+    );
+    out.push_str("export const PROGRAM_CONTROL = ");
+    out.push_str(&program_control().to_string());
+    out.push_str(" as const;\n\n");
     out.push_str("export const MEMORY_GROUP_PROTOCOL = ");
     out.push_str(&memory_group_contract().to_string());
     out.push_str(" as const;");
@@ -8336,6 +8345,37 @@ fn wasm_indirect_call_traps() -> Value {
     })
 }
 
+/// The records of `shared::program_control`.
+fn program_control() -> Value {
+    use shared::program_control::{self as W, detach, detached, effect, fact, fence, outcome, reason};
+    json!({
+        "record_bytes": W::RECORD_BYTES,
+        "fields": W::RECORD_FIELDS.iter().copied().collect::<BTreeMap<_, _>>(),
+        "facts": {
+            "ended": fact::ENDED, "worker": fact::WORKER, "startupCanceled": fact::STARTUP_CANCELED,
+            "woken": fact::WOKEN, "fence": fact::FENCE, "workerGone": fact::WORKER_GONE,
+            "detached": fact::DETACHED, "viewsReleased": fact::VIEWS_RELEASED, "timer": fact::TIMER,
+            "shutdown": fact::SHUTDOWN, "live": fact::LIVE,
+            "succeeded": fact::SUCCEEDED,
+        },
+        "effects": {
+            "recordFailure": effect::RECORD_FAILURE, "publishExit": effect::PUBLISH_EXIT,
+            "cancelStartup": effect::CANCEL_STARTUP, "wake": effect::WAKE,
+            "setTimer": effect::SET_TIMER, "clearTimer": effect::CLEAR_TIMER,
+            "endWorker": effect::END_WORKER, "detach": effect::DETACH,
+            "releaseViews": effect::RELEASE_VIEWS, "releaseMemory": effect::RELEASE_MEMORY,
+            "finished": effect::FINISHED, "reap": effect::REAP,
+            "shutdownProgress": effect::SHUTDOWN_PROGRESS, "shutdownDone": effect::SHUTDOWN_DONE,
+            "stopped": effect::STOPPED,
+        },
+        "reasons": { "exited": reason::EXITED, "failed": reason::FAILED, "abandoned": reason::ABANDONED, "replaced": reason::REPLACED },
+        "fences": { "noneYet": fence::NONE_YET, "proven": fence::PROVEN, "never": fence::NEVER },
+        "detach": { "keepProcess": detach::KEEP_PROCESS, "removeProcess": detach::REMOVE_PROCESS },
+        "detached": { "done": detached::DONE, "superseded": detached::SUPERSEDED, "failed": detached::FAILED },
+        "outcomes": { "exact": outcome::EXACT, "forced": outcome::FORCED, "retained": outcome::RETAINED },
+    })
+}
+
 fn host_process_failures() -> Value {
     use shared::abi::HostProcessFailure;
     Value::Object(
@@ -8413,6 +8453,7 @@ fn host_adapter() -> Value {
     m.insert("version".into(), json!(shared::abi::HOST_ADAPTER_VERSION));
     m.insert("wasm_indirect_call_traps".into(), wasm_indirect_call_traps());
     m.insert("host_process_failures".into(), host_process_failures());
+    m.insert("program_control".into(), program_control());
     m.insert("process_memory_access".into(), json!({ "read": shared::ProcessMemoryAccess::Read as u32, "write": shared::ProcessMemoryAccess::Write as u32 }));
     m.insert(
         "manifest".into(),

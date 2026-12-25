@@ -1,0 +1,396 @@
+//! One program on its way out.
+
+use super::next;
+use alloc::vec::Vec;
+use wasm_posix_shared::program_control::{
+    Record, detach, detached, effect, fence, outcome, reason,
+};
+
+/// How long a Worker that was running the program gets to send its fence
+/// after its threads were woken.
+const FENCE_MS: u32 = 100;
+/// The same for a Worker that was still loading, which has to finish that
+/// before it can see that it was canceled, and for one that exec replaced:
+/// a fence that comes late is worth more there than an early start.
+const LONG_FENCE_MS: u32 = 5000;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Step {
+    Waiting,
+    Gone,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Phase {
+    /// The machine shuts down. The program may leave by itself.
+    LeavingWithMachine,
+    /// It ended. Nothing was done about it yet.
+    Ended,
+    Waking,
+    AwaitingFences,
+    EndingThreads,
+    EndingMain,
+    /// Every Worker is gone.
+    Stopped,
+    /// As `Stopped`, but the process may go on with another image.
+    AwaitingSuccessor,
+    Detaching,
+    ReleasingViews,
+    /// It could not be detached.
+    Retained,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Life {
+    Running,
+    Ending,
+    Gone,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Worker {
+    task: u32,
+    fence: u32,
+    startup_canceled: bool,
+    life: Life,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(super) struct Program {
+    id: u64,
+    pid: u32,
+    phase: Phase,
+    /// Exec replaced it, and its process did not end since.
+    replaced: bool,
+    /// Its end is known but was not recorded and published yet.
+    unrecorded: bool,
+    /// What to publish and record. `None` publishes nothing.
+    status: Option<u32>,
+    failure: Option<u32>,
+    detach: u32,
+    workers: Vec<Worker>,
+    /// The number of the wake or timer being waited for.
+    awaited: u32,
+    /// The wake was done, or the timer ran out, whichever `awaited` names.
+    arrived: bool,
+    timer: bool,
+    detached: Option<u32>,
+    views: Option<bool>,
+    retried: bool,
+}
+
+impl Program {
+    /// One that may still leave by itself. The fact that made it known says
+    /// more.
+    pub(super) fn new(id: u64, pid: u32) -> Self {
+        Self {
+            id,
+            pid,
+            phase: Phase::LeavingWithMachine,
+            replaced: false,
+            unrecorded: false,
+            status: None,
+            failure: None,
+            detach: detach::KEEP_PROCESS,
+            workers: Vec::new(),
+            awaited: 0,
+            arrived: false,
+            timer: false,
+            detached: None,
+            views: None,
+            retried: false,
+        }
+    }
+
+    // What is learned. None of this acts; `advance` does.
+
+    pub(super) fn ended(&mut self, why: u32, status: u32, failure: u32) {
+        // Only the first end counts. A Worker's last message often follows
+        // the kernel's own record of the same exit. That an image was
+        // replaced is not yet the end of its process.
+        let first = self.phase == Phase::LeavingWithMachine;
+        if !first && !(self.replaced && why != reason::REPLACED) {
+            return;
+        }
+        if first {
+            self.phase = Phase::Ended;
+        }
+        self.replaced = why == reason::REPLACED;
+        match why {
+            reason::EXITED | reason::FAILED => {
+                self.unrecorded = true;
+                self.status = Some(status);
+                self.failure = (why == reason::FAILED).then_some(failure);
+            }
+            reason::ABANDONED => self.detach = status,
+            _ => {}
+        }
+    }
+
+    pub(super) fn succeeded(&mut self) {
+        if self.phase == Phase::AwaitingSuccessor && self.replaced {
+            self.detached = Some(detached::SUPERSEDED);
+            // The process goes on. Its end is the successor's from here.
+            self.replaced = false;
+        }
+    }
+
+    /// It had its chance to leave by itself.
+    pub(super) fn force(&mut self) {
+        if self.phase == Phase::LeavingWithMachine {
+            self.detach = detach::REMOVE_PROCESS;
+            self.phase = Phase::EndingThreads;
+        }
+    }
+
+    pub(super) fn add_worker(&mut self, task: u32, fence: u32) {
+        if self.worker(task).is_none() {
+            self.workers.push(Worker { task, fence, startup_canceled: false, life: Life::Running });
+        }
+    }
+
+    pub(super) fn startup_canceled(&mut self, task: u32) {
+        if let Some(worker) = self.worker(task) {
+            worker.startup_canceled = true;
+        }
+    }
+
+    pub(super) fn fenced(&mut self, task: u32, fence: u32) {
+        // Proof stays proof, whatever else happens to the Worker.
+        if let Some(worker) = self.worker(task).filter(|worker| worker.fence != fence::PROVEN) {
+            worker.fence = fence;
+        }
+    }
+
+    pub(super) fn worker_gone(&mut self, task: u32) {
+        if let Some(worker) = self.worker(task) {
+            worker.life = Life::Gone;
+        }
+    }
+
+    /// The wake or the timer that carried `sequence` is done.
+    pub(super) fn arrived(&mut self, sequence: u32) {
+        self.arrived |= sequence == self.awaited;
+    }
+
+    pub(super) fn detached(&mut self, result: u32) {
+        if self.phase == Phase::Detaching {
+            self.detached = Some(result);
+        }
+    }
+
+    pub(super) fn views_released(&mut self, unreachable: bool) {
+        if self.phase == Phase::ReleasingViews {
+            self.views = Some(unreachable);
+        }
+    }
+
+    pub(super) fn is_retained(&self) -> bool {
+        self.phase == Phase::Retained
+    }
+
+    /// Whether it is retained for good.
+    pub(super) fn is_abandoned(&self) -> bool {
+        self.phase == Phase::Retained && self.retried
+    }
+
+    pub(super) fn retry(&mut self) {
+        if self.phase == Phase::Retained && !self.retried {
+            self.retried = true;
+            self.detached = None;
+            self.phase = Phase::Stopped;
+        }
+    }
+
+    // What is done.
+
+    pub(super) fn advance(&mut self, sequence: &mut u32, out: &mut Vec<Record>) -> Step {
+        self.record_end(out);
+        loop {
+            match self.phase {
+                Phase::LeavingWithMachine => {
+                    if self.workers.is_empty() || !self.all_proven() {
+                        return Step::Waiting;
+                    }
+                    self.detach = detach::REMOVE_PROCESS;
+                    self.phase = Phase::EndingThreads;
+                }
+                Phase::Ended => {
+                    self.clear_timer(out);
+                    if self.workers.is_empty() {
+                        self.phase = Phase::Stopped;
+                        continue;
+                    }
+                    if self.replaced {
+                        self.set_timer(LONG_FENCE_MS, sequence, out);
+                        self.phase = Phase::AwaitingFences;
+                        continue;
+                    }
+                    self.wake(sequence, out);
+                    self.phase = Phase::Waking;
+                }
+                Phase::Waking => {
+                    if !self.arrived {
+                        return Step::Waiting;
+                    }
+                    if !self.fences_settled() {
+                        let canceled = self
+                            .workers
+                            .iter()
+                            .any(|worker| worker.fence == fence::NONE_YET && worker.startup_canceled);
+                        let wait = if canceled { LONG_FENCE_MS } else { FENCE_MS };
+                        self.set_timer(wait, sequence, out);
+                    }
+                    self.phase = Phase::AwaitingFences;
+                }
+                Phase::AwaitingFences => {
+                    if !self.arrived && !self.fences_settled() {
+                        return Step::Waiting;
+                    }
+                    self.clear_timer(out);
+                    self.phase = Phase::EndingThreads;
+                }
+                Phase::EndingThreads => {
+                    // Workers that proved they are done with the memory
+                    // cannot disturb each other. One that did not may still
+                    // grow it while another is destroyed, so those end one
+                    // at a time.
+                    if !self.end_workers(false, self.all_proven(), out) {
+                        return Step::Waiting;
+                    }
+                    self.phase = Phase::EndingMain;
+                }
+                Phase::EndingMain => {
+                    if !self.end_workers(true, true, out) {
+                        return Step::Waiting;
+                    }
+                    self.phase = Phase::Stopped;
+                }
+                Phase::Stopped if self.replaced => {
+                    self.emit(effect::STOPPED, self.pid, 0, 0, 0, out);
+                    self.phase = Phase::AwaitingSuccessor;
+                }
+                Phase::AwaitingSuccessor => {
+                    if self.detached.is_some() {
+                        self.phase = Phase::Detaching;
+                    } else if self.replaced {
+                        return Step::Waiting;
+                    } else {
+                        self.phase = Phase::Stopped;
+                    }
+                }
+                Phase::Stopped => {
+                    self.emit(effect::DETACH, self.pid, self.detach, 0, 0, out);
+                    self.phase = Phase::Detaching;
+                }
+                Phase::Detaching => {
+                    match self.detached {
+                        None => return Step::Waiting,
+                        Some(detached::FAILED) => {
+                            if !self.retried {
+                                self.emit(effect::FINISHED, self.pid, outcome::RETAINED, 0, 0, out);
+                            }
+                            self.phase = Phase::Retained;
+                        }
+                        Some(_) => {
+                            self.emit(effect::RELEASE_VIEWS, self.pid, 0, 0, 0, out);
+                            self.phase = Phase::ReleasingViews;
+                        }
+                    }
+                }
+                Phase::ReleasingViews => {
+                    let Some(unreachable) = self.views else {
+                        return Step::Waiting;
+                    };
+                    let superseded = self.detached == Some(detached::SUPERSEDED);
+                    let exact = unreachable && self.all_proven();
+                    self.emit(effect::RELEASE_MEMORY, self.pid, exact as u32, 0, 0, out);
+                    // A launch that failed takes its process back itself.
+                    if self.status.is_some() && !superseded {
+                        self.emit(effect::REAP, self.pid, 0, 0, 0, out);
+                    }
+                    let outcome = if exact { outcome::EXACT } else { outcome::FORCED };
+                    self.emit(effect::FINISHED, self.pid, outcome, superseded as u32, 0, out);
+                    return Step::Gone;
+                }
+                Phase::Retained => return Step::Waiting,
+            }
+        }
+    }
+
+    /// Record a failure, then tell the embedder. A parent that is already
+    /// waiting learns of the end now, before the Workers have stopped.
+    fn record_end(&mut self, out: &mut Vec<Record>) {
+        if !core::mem::take(&mut self.unrecorded) {
+            return;
+        }
+        if let Some(failure) = self.failure {
+            self.emit(effect::RECORD_FAILURE, self.pid, 0, 0, failure, out);
+        }
+        if let Some(status) = self.status {
+            self.emit(effect::PUBLISH_EXIT, self.pid, 0, status, 0, out);
+        }
+    }
+
+    fn wake(&mut self, sequence: &mut u32, out: &mut Vec<Record>) {
+        for worker in &self.workers {
+            if worker.fence == fence::NONE_YET {
+                self.emit(effect::CANCEL_STARTUP, worker.task, 0, 0, 0, out);
+            }
+        }
+        self.awaited = next(sequence);
+        self.arrived = false;
+        self.emit(effect::WAKE, self.pid, self.awaited, 0, 0, out);
+    }
+
+    /// Emit what ends the main Worker, or the others, and say whether they
+    /// are all gone.
+    fn end_workers(&mut self, main: bool, together: bool, out: &mut Vec<Record>) -> bool {
+        let (id, pid) = (self.id, self.pid);
+        let mut workers =
+            self.workers.iter_mut().filter(|worker| (worker.task == pid) == main && worker.life != Life::Gone);
+        let mut gone = true;
+        for worker in &mut workers {
+            gone = false;
+            if worker.life == Life::Running {
+                worker.life = Life::Ending;
+                let proven = (worker.fence == fence::PROVEN) as u32;
+                out.push(Record { kind: effect::END_WORKER, task: worker.task, program: id, a: proven, b: 0, c: 0 });
+            }
+            if !together {
+                break;
+            }
+        }
+        gone
+    }
+
+    fn set_timer(&mut self, milliseconds: u32, sequence: &mut u32, out: &mut Vec<Record>) {
+        self.awaited = next(sequence);
+        self.arrived = false;
+        self.timer = true;
+        self.emit(effect::SET_TIMER, self.pid, self.awaited, milliseconds, 0, out);
+    }
+
+    fn clear_timer(&mut self, out: &mut Vec<Record>) {
+        if core::mem::take(&mut self.timer) {
+            self.emit(effect::CLEAR_TIMER, self.pid, 0, 0, 0, out);
+        }
+    }
+
+    fn worker(&mut self, task: u32) -> Option<&mut Worker> {
+        self.workers.iter_mut().find(|worker| worker.task == task)
+    }
+
+    fn all_proven(&self) -> bool {
+        self.workers.iter().all(|worker| worker.fence == fence::PROVEN)
+    }
+
+    /// Whether no Worker is left whose fence could still come.
+    fn fences_settled(&self) -> bool {
+        self.workers.iter().all(|worker| worker.fence != fence::NONE_YET)
+    }
+
+    fn emit(&self, kind: u32, task: u32, a: u32, b: u32, c: u32, out: &mut Vec<Record>) {
+        out.push(Record { kind, task, program: self.id, a, b, c });
+    }
+}
