@@ -295,6 +295,12 @@ export class WasmModuleCache {
     return this.#entries.get(`${variant}:${identity.id}`)?.ref.deref();
   }
 
+  /** The module already compiled for bytes the kernel identified, if it is
+   * still reachable. Never compiles. */
+  compiledProgramModule(bytes: ProgramBytes, proof: KernelExecContentIdentity): WebAssembly.Module | undefined {
+    return this.#entries.get(`program:${this.#identify(bytes, proof).id}`)?.ref.deref();
+  }
+
   /** Copy the fork template ID for this exact, already identified program buffer. */
   programTemplateId(bytes: ProgramBytes): Uint8Array | undefined {
     const identity = this.#identities.get(bytes);

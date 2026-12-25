@@ -556,6 +556,8 @@ describe("opaque prepared exec target launch", () => {
     function admissionLaunch(
       targets: Map<number, Uint8Array>,
       admit: (target: number) => ExecTargetAdmission,
+      options: Partial<PreparedExecLaunchOptions> = {},
+      identity?: ReturnType<NonNullable<PreparedExecKernel["execTargetContentIdentity"]>>,
     ) {
       const cancelled: number[] = [];
       const compiled: number[] = [];
@@ -576,6 +578,7 @@ describe("opaque prepared exec target launch", () => {
           expect(abi).toBe(ABI_VERSION);
           return admit(target);
         },
+        execTargetContentIdentity: () => identity,
       };
       const launch = launchPreparedExecTarget({
         kernel,
@@ -596,6 +599,7 @@ describe("opaque prepared exec target launch", () => {
         commitTarget: () => {
           throw new Error("a refused target must never reach commit");
         },
+        ...options,
       }, callback);
       return { launch, cancelled, compiled, callback };
     }
@@ -623,6 +627,33 @@ describe("opaque prepared exec target launch", () => {
       expect(cancelled).toEqual([41]);
       expect(compiled).toEqual([]);
       expect(callback).not.toHaveBeenCalled();
+    });
+
+    it("skips the host contract only for identified bytes that passed it in an ordinary launch", async () => {
+      // The bytes fail the contract, so a launch that goes on did not check them.
+      const targets = new Map([[41, uninstrumentedForkCaller]]);
+      const program = (): ExecTargetAdmission => ({ kind: "program" });
+      const identity = { kernel: {} as WebAssembly.Instance, version: 5n };
+      const passed = vi.fn(() => true);
+      const known = admissionLaunch(targets, program, { passedArtifactPolicy: passed }, identity);
+      await expect(known.launch).resolves.toBe(-5);
+      expect(passed).toHaveBeenCalledExactlyOnceWith(expect.any(ArrayBuffer), identity);
+      expect(known.compiled).toEqual([uninstrumentedForkCaller.byteLength]);
+
+      for (const [options, proof] of [
+        [{ passedArtifactPolicy: () => false }, identity],
+        [{ passedArtifactPolicy: () => true }, undefined],
+        [{ passedArtifactPolicy: () => true, decideBackend: () => 3 }, identity],
+        [{}, identity],
+      ] as const) {
+        const { launch, callback } = admissionLaunch(targets, program, options, proof);
+        await expect(launch).rejects.toMatchObject({ errno: 8 });
+        expect(callback).not.toHaveBeenCalled();
+      }
+
+      const refused = admissionLaunch(targets, () => ({ kind: "refused", reason: "changed" }),
+        { passedArtifactPolicy: () => true }, identity);
+      await expect(refused.launch).rejects.toMatchObject({ errno: 8, message: expect.stringContaining("changed") });
     });
 
     it("refuses an interpreter the kernel decides is itself a script", async () => {

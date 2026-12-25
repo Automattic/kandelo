@@ -867,7 +867,8 @@ pub enum Admission {
 /// a `#!` script, or else a program judged by `wasm-artifact`. The host has
 /// read the whole target by now, so nothing here touches the file again.
 /// The full fork-instrumentation contract is not judged here; the host still
-/// checks it until the fork decoders move into `wasm-artifact`.
+/// checks it until the fork decoders move into `wasm-artifact`. A file version
+/// that passed before is not parsed again (`PASSED`).
 pub fn admit(
     proc: &Process,
     owner_pid: u32,
@@ -886,6 +887,39 @@ pub(crate) fn admit_grouped(
     admit_profile(proc, owner_pid, token, expected_abi, true)
 }
 
+/// File versions whose bytes passed `admit_profile`, so that launching an
+/// unchanged program again does not parse it again.
+///
+/// A version names exact bytes for ever (`current_snapshot_version`), and the
+/// answer depends on nothing else but the ABI version, which is this kernel's,
+/// and whether the program joins a memory group. Refusals are not kept. A
+/// version whose slot another one took is checked again.
+struct PassedVersions([AtomicU64; 256]);
+
+static PASSED: PassedVersions = PassedVersions([const { AtomicU64::new(0) }; 256]);
+
+impl PassedVersions {
+    /// Never 0, which marks an empty slot. Versions stay below `i64::MAX`.
+    fn key(version: NonZeroU64, grouped: bool) -> u64 {
+        version.get() << 1 | u64::from(grouped)
+    }
+
+    /// Versions are handed out in order, so recent ones have distinct slots.
+    fn slot(&self, key: u64) -> &AtomicU64 {
+        &self.0[(key % self.0.len() as u64) as usize]
+    }
+
+    fn contains(&self, version: NonZeroU64, grouped: bool) -> bool {
+        let key = Self::key(version, grouped);
+        self.slot(key).load(Ordering::Relaxed) == key
+    }
+
+    fn insert(&self, version: NonZeroU64, grouped: bool) {
+        let key = Self::key(version, grouped);
+        self.slot(key).store(key, Ordering::Relaxed);
+    }
+}
+
 fn admit_profile(
     proc: &Process,
     owner_pid: u32,
@@ -896,6 +930,16 @@ fn admit_profile(
     let bytes = artifact_bytes(proc, owner_pid, token)?;
     if let Some(script) = parse_shebang(&bytes[..bytes.len().min(SHEBANG_HEADER_MAX_BYTES)]) {
         return Ok(Admission::Script(script));
+    }
+    // The only ABI version the kernel launches programs of.
+    let version = if expected_abi == wasm_posix_shared::ABI_VERSION {
+        let target = proc.prepared_exec_targets.get(token)?;
+        current_snapshot_version(target, retained_host_handle(proc, target)?)
+    } else {
+        None
+    };
+    if version.is_some_and(|version| PASSED.contains(version, grouped)) {
+        return Ok(Admission::Program);
     }
     let policy = wasm_artifact::ArtifactPolicy {
         expected_abi: Some(expected_abi),
@@ -913,6 +957,9 @@ fn admit_profile(
         wasm_artifact::describe_artifact_policy_failures(bytes, &policy)
     };
     if report.failures.is_empty() {
+        if let Some(version) = version {
+            PASSED.insert(version, grouped);
+        }
         Ok(Admission::Program)
     } else {
         Ok(Admission::Refused(report.failures))

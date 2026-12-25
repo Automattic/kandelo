@@ -2687,15 +2687,20 @@ last name is unlinked. The cache keys the program and thread variants
 separately using the same executable identity. When the thread patch leaves
 the bytes unchanged, the thread module is the program module itself.
 
-**Admission is never skipped.** Exec and spawn read the current target on
-each launch. The cache reuses compilation and recognizes verified archive
-extents and unchanged file versions.
-The ABI marker and artifact-policy checks still run on every launch's bytes
-before the lookup, exec permission and set-ID policy are still decided by the
-kernel's prepared target, and the process worker still re-runs the artifact
-policy and fork-instrumentation validation on the module it is given. A
-compile failure is reported to every caller waiting on it and is never
-cached.
+**The same bytes are judged once.** Exec and spawn read the current target on
+each launch, and the kernel's prepared target decides exec permission and
+set-ID policy each time. The two checks of the program's bytes, the kernel's
+ABI and artifact policy and the host's fork-artifact policy, run on every
+launch unless the kernel can prove the bytes already passed. The kernel's check
+relies on the file version alone: it keeps the versions that passed
+(`PASSED` in `exec_target.rs`), a version is never reused, and any change to
+the file retires it. The host's check relies on the identity above and on the
+stored result for the module it compiled from those bytes. Neither keeps a
+refusal, and neither applies one answer to both an ordinary launch and a
+memory-group launch. A file without a kernel identity, such as one on a host
+mount, is checked on every launch. The process Worker still refuses a program
+whose stored result failed. A compile failure is reported to every caller
+waiting on it and is never cached.
 
 Within one artifact-policy check, the import declarations, export names,
 and custom-section names are read once for the checks that use them. The

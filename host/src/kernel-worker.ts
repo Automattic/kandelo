@@ -26300,6 +26300,7 @@ export class CentralizedKernelWorker {
       commitTarget: (target, size, consumed) => this.kernelInitialExecCommit(pid, target, size, consumed),
       compileModule: (bytes, contentId) => this.wasmModules.programModule(bytes, contentId),
       prepareLibraries: (module, bytes, grouped) => this.sharedLibraries.prepare(module, bytes, grouped),
+      passedArtifactPolicy: (bytes, contentId) => this.#passedArtifactPolicy(bytes, contentId),
       shareProgramImage: bytes => this.wasmModules.sharedProgramImage(bytes),
     }, async (request) => {
       const metadata = this.validateExecMetadata(request.argv, request.envp, detectPtrWidth(request.targetBytes));
@@ -26348,6 +26349,7 @@ export class CentralizedKernelWorker {
           ),
         compileModule: (bytes, contentId) => this.wasmModules.programModule(bytes, contentId),
         prepareLibraries: (module, bytes, grouped) => this.sharedLibraries.prepare(module, bytes, grouped),
+        passedArtifactPolicy: (bytes, contentId) => this.#passedArtifactPolicy(bytes, contentId),
         shareProgramImage: bytes => this.wasmModules.sharedProgramImage(bytes),
       }, async (request) => ({
         // onSpawn owns no replacement image before commit. If a future host
@@ -26437,6 +26439,7 @@ export class CentralizedKernelWorker {
           ),
         compileModule: (bytes, contentId) => this.wasmModules.programModule(bytes, contentId),
         prepareLibraries: (module, bytes, grouped) => this.sharedLibraries.prepare(module, bytes, grouped),
+        passedArtifactPolicy: (bytes, contentId) => this.#passedArtifactPolicy(bytes, contentId),
         shareProgramImage: bytes => this.wasmModules.sharedProgramImage(bytes),
         prepareImage: group === undefined ? undefined
           : (target, bytes, prepare) => this.#prepareMemoryGroupProgram(pid, target, bytes, prepare),
@@ -34102,6 +34105,16 @@ export class CentralizedKernelWorker {
       this.#programArtifactPolicies.set(module, inspection);
     }
     return inspection;
+  }
+
+  /**
+   * Whether an earlier launch compiled and checked a program with this
+   * content. The check above is the stricter one: it also compares the ABI
+   * contract digest.
+   */
+  #passedArtifactPolicy(bytes: ArrayBuffer, identity: KernelExecContentIdentity): boolean {
+    const module = this.wasmModules.compiledProgramModule(bytes, identity);
+    return module !== undefined && this.#programArtifactPolicies.get(module)?.failures.length === 0;
   }
 
   /**
