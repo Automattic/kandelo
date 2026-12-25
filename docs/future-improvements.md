@@ -2210,7 +2210,12 @@ target. An implementation on the SDK's guest-local continuation provider
 exists. It stays in `sdk/d/ldc-1.43.0-kandelo.patch` behind the opt-in
 `KandeloFibers` version, which is off by default
 ([sdk/d/README.md](../sdk/d/README.md#fibers)). It was turned off because
-of its cost, not because it was wrong.
+of its cost, not because it was wrong. We are open to supporting D fibers,
+and an opt-in version looks like modest work (see the first step below).
+
+**Who is affected.** D programs that use `Fiber`, `Generator` or a library
+built on them, such as vibe.d. We know of nothing Kandelo ships that is
+waiting for this.
 
 **The challenge.** Wasm has no portable way to switch stacks, so a fiber
 suspends the way a fork does. The instrumenter
@@ -2250,12 +2255,10 @@ fiber, carries a small patch that parses a whole recipe up front instead
   nothing reachable from the program's roots can start a continuation.
   Without facts, reachability through vtables is as coarse as the suspend
   analysis itself, so this mostly depends on the facts above.
-- **Opt in per program at link time.** Link the continuation provider, and
-  with it the rewrite, only into programs that ask for fibers. Programs that
-  don't would get a fiber stand-in that fails with a clear diagnostic when
-  used. This follows the precedent of `-lkandelo-ucontext-unsupported`
-  ([sdk-guide.md](sdk-guide.md#opt-in-libraries-for-unsupported-apis)). It is
-  cheap, but it moves the choice to every program's build.
+- **Opt in per program.** Ship a second build of DRuntime and Phobos with
+  `KandeloFibers` on, and an option that selects it. Programs that don't ask
+  keep today's libraries and pay nothing, ldc2 included. The cost is a larger
+  D download and a choice in every program's build.
 - **Engine stack switching.** The WebAssembly stack-switching proposal would
   give each fiber its own engine stack and need no rewrite at all. That waits
   until Chromium, Firefox and WebKit all ship it.
@@ -2264,6 +2267,14 @@ Spilling activations off the engine stack
 ([fork-instrumentation.md](fork-instrumentation.md#possible-future-work-spilling-activations-off-the-engine-stack))
 would remove the WebKit overflow, but not the code size.
 
+**Possible first step.** The opt-in version, because it needs no compiler
+work. Build the second set of libraries and run `sdk/d/test/fibers.d` on
+Node, since the continuation provider has changed how it resumes fibers
+since D's were turned off. Then add the option to `sdk/d/build-program.sh`,
+and to ldc2 and DUB inside Kandelo. Measure the size and switching speed of
+a program that opts in, and check a large one on WebKit, where ldc2 ran out
+of stack. Fibers without opting in need the compiler facts.
+
 **Done when:** a D program that uses fibers builds and passes
 `sdk/d/test/fibers.d` on Node, Chromium, Firefox and WebKit. A program that
 links Phobos but creates no fiber must also pay no rewrite cost; the guest
@@ -2271,6 +2282,50 @@ ldc2 compile on a cold WebKit run is the check.
 
 **Files:** `sdk/d/ldc-1.43.0-kandelo.patch` (`KandeloFibers`),
 `sdk/kandelo/continuation/`, `crates/fork-instrument/`
+
+### Let fibers move between threads
+
+A paused fiber (a [guest-local continuation](../sdk/kandelo/continuation/README.md))
+can only be resumed or destroyed on the pthread that last ran it. On any
+other, both calls return `-1` with `EXDEV`. A fiber that has not started yet
+can start on any pthread. This is a known limitation that we are open to
+lifting, not a decision against it.
+
+**Who is affected.** We know of nothing Kandelo ships that needs this. Ruby
+and PHP keep each fiber on one thread. Go and Rust `async` move paused tasks
+between threads, but keep them in ordinary memory instead of using this
+library. It would matter to runtimes that give each task its own stack and
+spread the tasks over several threads: Julia, C++ libraries such as bRPC's
+bthread, and D programs that call `Fiber.allowMigration()` once
+[D has fibers](#support-d-fibers-without-instrumenting-whole-programs).
+
+**What is already in place.** A paused fiber's frames and its stack are in
+the process's shared memory, which every thread can read. Resume code is
+looked up separately in each Wasm instance, and a `fork` or `vfork` child,
+which is a new instance, can already resume a fiber its parent paused.
+
+**The challenge.** Each pthread is its own Wasm instance:
+- **References.** Function, exception and garbage-collected references
+  cannot be stored in linear memory. A saved frame holds an index into a
+  table of the instance that paused it, which means nothing in another one.
+  `fork` converts references into a form another instance can rebuild, but
+  only the instance that owns them can do that.
+- **Thread-local variables.** Compiled code may keep the address of a
+  thread-local variable, such as `errno`, across a pause. After a move it
+  would go on using the old thread's copy. Native fibers have the same
+  problem, so a program has to say that it is safe.
+
+**Possible first step.** Let a program opt in for each fiber, move only
+fibers whose saved frames hold no references, and keep returning `EXDEV`
+for the rest. Convert references later, if a real program needs it.
+
+**Done when:** a fiber that opted in pauses on one pthread and resumes on
+another on Node, Chromium, Firefox and WebKit, including with a loaded
+library's functions on its stack. One that did not opt in, or that holds a
+reference, still fails with `EXDEV` and can resume on its own thread.
+
+**Files:** `sdk/kandelo/continuation/`, `crates/fork-instrument/`,
+`host/test/local-continuation.test.ts`
 
 ### Provide the missing complex-multiply and `__int128` conversion builtins
 
