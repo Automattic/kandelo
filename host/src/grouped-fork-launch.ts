@@ -1,4 +1,5 @@
 import { GroupedWorkerObjects } from './grouped-worker-objects';
+import type { LibraryImage } from './library-image';
 import type { CentralizedKernelWorker, GroupedForkLaunchRequest } from './kernel-worker';
 import type { ForkExternrefProcessOwner } from './fork-externref-process-owner';
 import type { ForkExternrefGeneration } from './fork-reference-broker';
@@ -10,6 +11,8 @@ import type { GroupReplicaLaunch } from './group-memory-transport';
 import { MemoryGroupProtocolFault } from './memory-group-protocol';
 
 export interface GroupedForkWorkerOptions {
+  /** The compiled libraries its Worker receives (shared-libraries.ts). */
+  readonly libraries: readonly LibraryImage[];
   readonly kernel: CentralizedKernelWorker;
   readonly request: GroupedForkLaunchRequest;
   readonly adapter: WorkerAdapter;
@@ -112,7 +115,9 @@ export async function launchGroupedForkWorker(options: GroupedForkWorkerOptions)
         forkChildThreadArgPtr: request.continuation.kind === 'thread' ? request.continuation.argPtr : undefined,
         kernelAbiVersion: kernel.getKernelAbiVersion(), kernelAbiContractDigest: kernel.getKernelAbiContractDigest() ?? undefined,
         syscallSubmit: kernel.syscallSubmitModules(),
-        forkResumeStatus: kernel.forkResumeStatus(), forkResumeModules: kernel.forkResumeModules(options.programModule) };
+        forkResumeStatus: kernel.forkResumeStatus(), forkResumeModules: kernel.forkResumeModules(options.programModule),
+        libraries: options.libraries };
+      kernel.sharedLibraries.listen(ownership.worker);
     },
     startWorker: () => { if (!ownership.worker.start()) throw Error('Native fork constructor was cancelled'); },
     constructorUncertain: () => ownership.constructorUncertain,

@@ -1,3 +1,4 @@
+import type { LibraryImage } from './library-image';
 import { processMetadataText, type ProcessMetadataEntry } from "./process-metadata-entry";
 import { GroupedWorkerObjects } from './grouped-worker-objects';
 import { CentralizedKernelWorker, type CentralizedKernelCallbacks } from './kernel-worker';
@@ -20,6 +21,8 @@ interface Process {
   owner: GroupedWorkerObjects;
   bytes: SharedArrayBuffer;
   module: WebAssembly.Module;
+  /** The compiled libraries its Workers received (shared-libraries.ts). */
+  libraries: readonly LibraryImage[];
   layout: ProcessMemoryLayout;
   retiring?: Promise<void>;
   replacing?: boolean;
@@ -166,7 +169,9 @@ export class GroupedSessionRuntime {
       readinessTimeoutMs: 10000,
     }, () => this.externrefs.releaseGeneration(generation));
     const { worker } = owner;
-    const process: Process = { owner, bytes, module, layout };
+    const libraries = this.kernel.sharedLibraries.forProgram(module, true);
+    const process: Process = { owner, bytes, module, libraries, layout };
+    this.kernel.sharedLibraries.listen(worker);
     const bindWorker = () => {
       if (observed) return;
       this.kernel.observeMemoryGroupReplicaWorker(handle, worker, { terminationProvesQuiescence: this.joins,
@@ -203,7 +208,7 @@ export class GroupedSessionRuntime {
           externrefGenerationId: generation.id, forkHostImports: endpoint.init,
           kernelAbiVersion: this.kernel.getKernelAbiVersion(), kernelAbiContractDigest: this.kernel.getKernelAbiContractDigest() ?? undefined,
         syscallSubmit: this.kernel.syscallSubmitModules(),
-        forkResumeStatus: this.kernel.forkResumeStatus(), forkResumeModules: this.kernel.forkResumeModules(module) };
+        forkResumeStatus: this.kernel.forkResumeStatus(), forkResumeModules: this.kernel.forkResumeModules(module), libraries };
       },
       startWorker: () => {
         if (this.closed || !worker.start()) throw Error('Grouped root start cancelled');
@@ -230,12 +235,13 @@ export class GroupedSessionRuntime {
     const parent = this.processes.get(request.parentPid);
     if (this.closed || !parent || parent.replacing) throw Error('Grouped fork lost its parent');
     let child!: Process;
+    const libraries = this.kernel.sharedLibraries.forFork(parent.module, parent.libraries, true);
     await launchGroupedForkWorker({ kernel: this.kernel, request, adapter: this.adapter, externrefs: this.externrefs,
-      imports: this.imports, parentGeneration: parent.owner.generation, programBytes: parent.bytes, programModule: parent.module,
+      imports: this.imports, parentGeneration: parent.owner.generation, programBytes: parent.bytes, programModule: parent.module, libraries,
       maximumVirtualPages: parent.layout.maximumPages,
       terminationProvesQuiescence: this.joins,
       isCurrent: owner => this.processes.get(owner.pid)?.owner === owner,
-      retain: owner => { child = { ...parent, owner,
+      retain: owner => { child = { ...parent, owner, libraries,
         layout: { ...parent.layout, channelOffset: request.channelOffset }, retiring: undefined, replacing: false }; this.processes.set(owner.pid, child); },
       discard: owner => { if (this.processes.get(owner.pid)?.owner === owner) this.processes.delete(owner.pid); },
       onMessage: message => this.message(child, message), onError: error => this.fault(child, error),
@@ -246,7 +252,7 @@ export class GroupedSessionRuntime {
     const process = this.processes.get(attachment.pid);
     if (this.closed || !process || process.replacing) throw Error('Grouped clone lost its image');
     await launchGroupedThreadWorker({ kernel: this.kernel, attachment,
-      adapter: this.adapter, imports: this.imports, generation: process.owner.generation, programBytes: process.bytes,
+      adapter: this.adapter, imports: this.imports, generation: process.owner.generation, programBytes: process.bytes, libraries: process.libraries,
       terminationProvesQuiescence: this.joins, isCurrent: thread => this.threads.get(thread.tid) === thread,
       retain: thread => this.threads.set(thread.tid, thread), discard: thread => this.threads.delete(thread.tid),
       onMessage: message => this.message(process, message),
@@ -273,7 +279,8 @@ export class GroupedSessionRuntime {
     const { pid } = request;
     const previous = this.processes.get(pid);
     if (!previous || this.closed || !request.groupedExec) return Promise.resolve(-95);
-    return Promise.resolve(prepareGroupedExecWorker({ kernel: this.kernel, request, previousImage: previous.owner.handle,
+    const libraries = this.kernel.sharedLibraries.forProgram(request.targetModule, true);
+    return Promise.resolve(prepareGroupedExecWorker({ libraries, kernel: this.kernel, request, previousImage: previous.owner.handle,
       previousGeneration: previous.owner.generation, externrefs: this.externrefs, imports: this.imports, adapter: this.adapter,
       terminationProvesQuiescence: this.joins,
       isCurrent: owner => this.processes.get(owner.pid)?.owner === owner,
@@ -284,9 +291,10 @@ export class GroupedSessionRuntime {
         }
       },
       retain: owner => {
+        this.kernel.sharedLibraries.released(previous.libraries);
         const layout = request.groupedExec!.layout;
         this.processes.set(owner.pid, { owner, bytes: request.targetBytes,
-          module: request.targetModule, layout });
+          module: request.targetModule, libraries, layout });
       },
       onTerminated: (_signal, status) => {
         this.processes.delete(pid);
@@ -317,6 +325,7 @@ export class GroupedSessionRuntime {
         if (retired !== 0) throw Error(`Superseded grouped image retirement pid=${pid}: errno ${-retired}`);
         for (const thread of members) this.threads.delete(thread.tid);
         if (this.processes.get(pid) === previous) this.processes.delete(pid);
+        this.kernel.sharedLibraries.released(previous.libraries);
       },
       restore: () => { previous.replacing = false; },
     };
@@ -331,6 +340,7 @@ export class GroupedSessionRuntime {
       if (retired !== 0) throw Error(`Grouped image retirement pid=${pid}: errno ${-retired}`);
       for (const thread of members) this.threads.delete(thread.tid);
       if (this.processes.get(pid) === process) this.processes.delete(pid);
+      this.kernel.sharedLibraries.released(process.libraries);
       await this.publishRetiredExit(pid, status, process.owner.generation.id);
     })();
     void process.retiring.catch(error => this.report(pid, error));

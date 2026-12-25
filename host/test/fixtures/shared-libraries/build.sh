@@ -35,6 +35,17 @@ program "$OUT/program-b-runpath" $PROGRAM_CC "$SRC/program-b.c" -L"$OUT/link" -l
 # A program that opens the libraries by name instead of linking them.
 program "$OUT/program-c" $STATIC_CC -O2 -ldl "$SRC/program-c.c" -Wl,--export-dynamic \
     $(printf -- "-Wl,-u,%s " puts fflush strcat strstr dlclose __cxa_atexit)
+# The same files translated for a memory group, which only wasm32 has. The
+# translator records the digest of the stamped file.
+if [ "${KANDELO_FIXTURE_ARCH:-wasm32}" = wasm32 ]; then
+    mkdir -p "$OUT/grouped"
+    for file in program-a.wasm program-b.wasm program-c.wasm libbase.so.1 libtop.so.1; do
+        side=
+        case $file in lib*) side=--side-module ;; esac
+        cargo xtask stamp-abi-contract "$OUT/$file"
+        wasm32posix-shared-memory $side "$OUT/$file" -o "$OUT/grouped/$file" >/dev/null
+    done
+fi
 # The same programs without shared libraries.
 program "$OUT/static/program-b" $STATIC_CC -O2 "$SRC/program-b.c" "$SRC/top.c" "$SRC/base.c"
 program "$OUT/static/program-a" $STATIC_CC -O2 "$SRC/program-a.c" "$SRC/top.c" "$SRC/base.c" -Wl,--export-dynamic

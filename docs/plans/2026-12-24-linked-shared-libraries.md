@@ -177,6 +177,43 @@ that uses `dlopen`. A library that no program links and that is first opened
 with `dlopen` is compiled by that process, then shared with later launches;
 two processes that open it at the same moment can each compile it.
 
+### The implementation, measured again
+
+Same machine and method, three rounds, 2026-12-24. Static / shared. Measured
+before `develop` gained the checks that stop killed programs in WebKit (#2188).
+
+| Engine | Functions | First, ms | Second, ms | Later, ms | Fork, ms |
+|---|---|---|---|---|---|
+| Node | 1,000 | 69 / 81 | 10 / 12 | 5 / 8 | 7 / 13 |
+| Node | 10,000 | 78 / 101 | 19 / 15 | 9 / 10 | 8 / 14 |
+| Node | 90,000 | 164 / 233 | 95 / 42 | 54 / 30 | 18 / 35 |
+| Chromium | 1,000 | 40 / 54 | 13 / 20 | 8 / 15 | 13 / 22 |
+| Chromium | 10,000 | 48 / 68 | 19 / 21 | 13 / 17 | 13 / 26 |
+| Chromium | 90,000 | 121 / 184 | 81 / 30 | 46 / 26 | 18 / 34 |
+| Firefox | 1,000 | 60 / 74 | 15 / 19 | 14 / 17 | 17 / 20 |
+| Firefox | 10,000 | 83 / 106 | 30 / 19 | 17 / 17 | 16 / 23 |
+| Firefox | 90,000 | 240 / 427 | 198 / 40 | 61 / 36 | 24 / 42 |
+| WebKit | 1,000 | 58 / 80 | 27 / 34 | 20 / 34 | 29 / 45 |
+| WebKit | 10,000 | 67 / 93 | 34 / 34 | 24 / 28 | 29 / 50 |
+| WebKit | 90,000 | 143 / 210 | 96 / 40 | 66 / 45 | 36 / 56 |
+
+Memory over an idle machine at 90,000 functions, MiB, different programs:
+
+| Engine | 1 program | 2 | 3 | 4 |
+|---|---|---|---|---|
+| Node | 259 / 385 | 487 / 454 | 612 / 520 | 700 / 569 |
+| Chromium | 61 / 158 | 211 / 197 | 203 / 229 | 303 / 148 |
+| Firefox | 291 / 482 | 467 / 433 | 659 / 472 | 845 / 491 |
+| WebKit | 317 / 294 | 419 / 306 | 593 / 324 | 784 / 346 |
+
+The library is 57 MB instead of 44 MB, because it no longer goes through
+`wasm-opt`, which makes its first compilation slower and its code larger. That
+step had broken new threads. zlib grew by 5%, the generated library by 30%.
+
+In a memory group on Node, sharing the translated library lowered later starts
+of one program from 240 to 114 ms at 1,000 functions and from 1,102 to 127 ms
+at 10,000 (one run each, 11 starts).
+
 ## Proposed design
 
 **Names and lookup.** The program records its libraries in link order, for

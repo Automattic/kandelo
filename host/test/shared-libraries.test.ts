@@ -5,11 +5,14 @@
  * WHY TypeScript: the test drives the Node host's own API.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { tryResolveBinary } from "../src/binary-resolver";
+import { sharedMemoryProgramPath } from "../src/shared-memory-program";
 import { makeHostScratchTempRoot } from "./centralized-test-helper";
+import { memoryGroupOfPages, TEST_MEMORY_GROUPS } from "./support/memory-group";
 import { SharedLibraryMachine } from "./support/shared-library-machine";
 
 const root = join(__dirname, "../..");
@@ -98,5 +101,55 @@ describe.each([["wasm32", "sysroot"], ["wasm64", "sysroot64"]])("%s programs lin
     expect(result.stdout).toBe("");
     expect(result.stderr).toMatch(/^\S*program-a: error while loading shared libraries: /);
     expect(result.stderr).toContain(message);
+  });
+});
+
+describe.skipIf(!kernel || !existsSync(join(root, "sysroot/lib/libc.a")))("shared libraries in a memory group", () => {
+  const out = makeHostScratchTempRoot("shared-libraries-grouped-");
+  const group = memoryGroupOfPages(16384);
+  let machine: SharedLibraryMachine;
+  const boot = async (translated = ["program-a.wasm", "program-b.wasm", "program-c.wasm", "libbase.so.1", "libtop.so.1"]) => {
+    const files: Record<string, string> = {};
+    for (const name of ["program-a", "program-b", "program-c"]) files[`/bin/${name}`] = join(out, `${name}.wasm`);
+    for (const name of ["libbase.so.1", "libtop.so.1"]) files[`/usr/lib/${name}`] = join(out, name);
+    for (const name of translated) {
+      const digest = createHash("sha256").update(readFileSync(join(out, name))).digest("hex");
+      files[sharedMemoryProgramPath(digest)] = join(out, "grouped", name);
+    }
+    machine = await SharedLibraryMachine.boot(files, { maxPages: 16384, memoryGroups: TEST_MEMORY_GROUPS });
+  };
+  const run = (name: string) => machine.run(`/bin/${name}`, [name], [], group);
+
+  beforeAll(() => {
+    execFileSync("bash", [join(__dirname, "fixtures/shared-libraries/build.sh"), out], { cwd: root, stdio: "pipe" });
+  }, 300_000);
+  afterEach(() => machine.destroy());
+
+  it("behave as outside it and are compiled once", { timeout: 60_000 }, async () => {
+    await boot();
+    const first = await run("program-a");
+    expect(first, JSON.stringify(first)).toMatchObject({ exitCode: 0, stderr: "" });
+    expect(first.stdout).toContain("program-a passed\ndestroy top\ndestroy base\n");
+    for (const name of ["program-b", "program-c", "program-b"]) expect((await run(name)).exitCode).toBe(0);
+    expect(await machine.libraries()).toEqual({ compiles: 2, live: 2 });
+    expect(machine.diagnostics).toEqual([]);
+    // Ordinary processes run the ordinary code, which is compiled separately.
+    expect((await machine.run("/bin/program-b")).exitCode).toBe(0);
+    expect(await machine.libraries()).toEqual({ compiles: 4, live: 4 });
+  });
+
+  it("are shared after a program opened them with dlopen", { timeout: 60_000 }, async () => {
+    await boot();
+    expect((await run("program-c")).stdout).toContain("program-c compute=40\n");
+    await vi.waitFor(async () => expect((await machine.libraries()).live).toBe(2), 10_000);
+    expect((await run("program-b")).exitCode).toBe(0);
+    expect(await machine.libraries()).toEqual({ compiles: 2, live: 2 });
+  });
+
+  it("need a translation", { timeout: 60_000 }, async () => {
+    await boot(["program-b.wasm", "libbase.so.1"]);
+    const result = await run("program-b");
+    expect(result.exitCode).toBe(127);
+    expect(result.stderr).toMatch(/error while loading shared libraries: .*translated variant.*libtop\.so\.1/);
   });
 });

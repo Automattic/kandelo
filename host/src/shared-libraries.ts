@@ -25,6 +25,7 @@ import { decodeDynamicLibraries } from "./dylink";
 import { LOADER3_LIBRARY_PATH } from "./generated/program-extensions";
 import { createLibraryImage, libraryFacts, type LibraryImage } from "./library-image";
 import type { ProgramBytes } from "./program-bytes";
+import { sharedMemoryProgramPath } from "./shared-memory-program";
 import { programLoaderVersion } from "./program-extensions";
 import { WasmModuleCache } from "./wasm-module-cache";
 import type { WorkerToHostMessage } from "./worker-protocol";
@@ -41,18 +42,47 @@ export interface LibraryFiles {
   /** The kernel's version of a file everyone may read, or 0. */
   version(path: string): Promise<number>;
   read(path: string): Promise<Uint8Array | null>;
+  /** Let the kernel admit the installed translation of the library with this
+   * SHA-256 for memory groups. Answers the translation's own SHA-256. */
+  admitTranslation(digest: Uint8Array): Promise<Uint8Array | undefined>;
+}
+
+/** Images by file version, and the compilations in progress. */
+class Images {
+  readonly live = new Map<number, WeakRef<LibraryImage>>();
+  readonly pending = new Map<number, Promise<LibraryImage>>();
+
+  get(version: number): LibraryImage | undefined {
+    return this.live.get(version)?.deref();
+  }
+
+  all(): LibraryImage[] {
+    const images: LibraryImage[] = [];
+    for (const [version, reference] of this.live) {
+      const image = reference.deref();
+      if (image) images.push(image);
+      else this.live.delete(version);
+    }
+    return images;
+  }
 }
 
 /** Off this thread, which serves every process's calls. */
 const sha256 = async (bytes: Uint8Array): Promise<Uint8Array> =>
   new Uint8Array(await crypto.subtle.digest("SHA-256", bytes as Uint8Array<ArrayBuffer>));
 
+const sameBytes = (left: Uint8Array, right: Uint8Array | undefined): boolean =>
+  left.length === right?.length && left.every((byte, index) => byte === right[index]);
+
 /** Up to 128 MiB of libraries stay for 30 seconds after their last user. */
 const RETENTION = { maxBytes: 128 * 1024 * 1024, idleMs: 30_000 };
 
 export class SharedLibraries {
   readonly #modules = new WasmModuleCache({ retention: RETENTION });
-  readonly #images = new Map<number, WeakRef<LibraryImage>>();
+  readonly #ordinary = new Images();
+  /** Libraries translated for memory groups, by the version of the ordinary
+   * file a program names. A group runs only translated code. */
+  readonly #grouped = new Images();
   /** Keeps an image exactly as long as its compiled module. */
   readonly #imageOfModule = new WeakMap<WebAssembly.Module, LibraryImage>();
   /** What each program was linked against. */
@@ -60,7 +90,6 @@ export class SharedLibraries {
   /** The images of each program's last launch, which hold until it starts
    * even a library too large to retain. */
   readonly #prepared = new WeakMap<WebAssembly.Module, readonly LibraryImage[]>();
-  readonly #pending = new Map<number, Promise<LibraryImage>>();
   #compiles = 0;
 
   constructor(
@@ -71,7 +100,7 @@ export class SharedLibraries {
   ) {}
 
   /** Have the libraries `program` was linked against, and theirs, compiled. */
-  async prepare(program: WebAssembly.Module, bytes: ProgramBytes): Promise<void> {
+  async prepare(program: WebAssembly.Module, bytes: ProgramBytes, grouped = false): Promise<void> {
     if (programLoaderVersion(program) !== 3) return;
     let needed = this.#needed.get(program);
     if (!needed) this.#needed.set(program, needed = decodeDynamicLibraries(new Uint8Array(bytes)));
@@ -88,7 +117,7 @@ export class SharedLibraries {
         : [...(beside ? [beside] : []), ...LOADER3_LIBRARY_PATH.split(":").map((path) => `${path}/`)]
           .map((directory) => directory + name);
       for (const path of paths) {
-        const image = await this.#compiled(path);
+        const image = await this.#compiled(path, grouped);
         if (!image) continue;
         images.push(image);
         queue.push(...libraryFacts(image).metadata.neededDynlibs.map((dependency) =>
@@ -99,11 +128,12 @@ export class SharedLibraries {
   }
 
   /** The image of the library at `path`, compiled if necessary. */
-  async #compiled(path: string): Promise<LibraryImage | undefined> {
+  async #compiled(path: string, grouped: boolean): Promise<LibraryImage | undefined> {
+    const images = grouped ? this.#grouped : this.#ordinary;
     const version = await this.files.version(path);
-    const live = this.#images.get(version)?.deref();
+    const live = images.get(version);
     if (live) return live;
-    const pending = this.#pending.get(version);
+    const pending = images.pending.get(version);
     if (pending) return pending.catch(() => undefined);
     const compilation = (async () => {
       const bytes = await this.files.read(path);
@@ -111,46 +141,65 @@ export class SharedLibraries {
       // A file whose content arrives on first use has a version only now.
       const read = await this.files.version(path);
       if (!read || (version && read !== version)) throw new Error("the library has no stable content");
-      const known = this.#images.get(read)?.deref();
+      const known = images.get(read);
       if (known) return known;
+      const code = grouped ? await this.#translation(bytes) : bytes;
       this.#compiles += 1;
-      const [module, digest] = await Promise.all([this.#compile(bytes), sha256(bytes)]);
-      const image = createLibraryImage(read, module, bytes as Uint8Array<ArrayBuffer>, digest);
-      this.#hold(image);
+      const [module, digest] = await Promise.all([
+        grouped ? WebAssembly.compile(code as Uint8Array<ArrayBuffer>) : this.#compile(code), sha256(code),
+      ]);
+      const image = createLibraryImage(read, module, code as Uint8Array<ArrayBuffer>, digest);
+      this.#hold(image, images);
       return image;
     })();
     if (version) {
-      this.#pending.set(version, compilation);
-      const settled = () => { this.#pending.delete(version); };
+      images.pending.set(version, compilation);
+      const settled = () => { images.pending.delete(version); };
       compilation.then(settled, settled);
     }
     // libc opens the same file and reports what is wrong with it.
     return compilation.catch(() => undefined);
   }
 
+  /** Compile a library for ordinary processes. Code for memory groups has
+   * safe points of its own. */
   async #compile(library: Uint8Array): Promise<WebAssembly.Module> {
     const checked = await this.rewrite?.(library.slice().buffer);
     return WebAssembly.compile(checked ?? library as Uint8Array<ArrayBuffer>);
   }
 
-  #hold(image: LibraryImage): void {
-    this.#images.set(image.version, new WeakRef(image));
+  /** The bytes a memory group runs instead of `library`. */
+  async #translation(library: Uint8Array): Promise<Uint8Array> {
+    const digest = await sha256(library);
+    const admitted = await this.files.admitTranslation(digest);
+    const bytes = admitted && await this.files.read(
+      sharedMemoryProgramPath([...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("")));
+    if (!bytes || !sameBytes(await sha256(bytes), admitted)) {
+      throw new Error("the library has no admitted translation");
+    }
+    return bytes;
+  }
+
+  #hold(image: LibraryImage, images: Images): void {
+    images.live.set(image.version, new WeakRef(image));
     this.#imageOfModule.set(image.module, image);
-    this.#modules.adopt(`library:${image.version}`, image.module, image.bytes.byteLength);
+    this.#modules.adopt(`${images === this.#grouped ? "grouped" : "library"}:${image.version}`, image.module, image.bytes.byteLength);
   }
 
   /**
    * The images a new process that runs `program` receives. Which libraries
    * it will load is not known yet, so it gets all of them.
    */
-  forProgram(program: WebAssembly.Module): readonly LibraryImage[] {
+  forProgram(program: WebAssembly.Module, grouped = false): readonly LibraryImage[] {
     if (programLoaderVersion(program) !== 3) return [];
-    return this.#live();
+    return (grouped ? this.#grouped : this.#ordinary).all();
   }
 
   /** The images a fork child of a process that holds `inherited` receives. */
-  forFork(program: WebAssembly.Module, inherited: readonly LibraryImage[]): readonly LibraryImage[] {
-    return [...new Set([...inherited, ...this.forProgram(program)])];
+  forFork(
+    program: WebAssembly.Module, inherited: readonly LibraryImage[], grouped = false,
+  ): readonly LibraryImage[] {
+    return [...new Set([...inherited, ...this.forProgram(program, grouped)])];
   }
 
   /** A process that held `images` ended or replaced its program. */
@@ -165,8 +214,10 @@ export class SharedLibraries {
   listen(worker: { on(event: "message", handler: (message: unknown) => void): unknown }): void {
     worker.on("message", (raw) => {
       const message = raw as WorkerToHostMessage;
-      if (message.type !== "library_compiled") return;
-      this.report(message.path, message.image).catch((error: unknown) => {
+      if (message.type !== "library_compiled" && message.type !== "library_requested") return;
+      const shared = message.type === "library_compiled"
+        ? this.report(message.path, message.image) : this.requested(message.path);
+      shared.catch((error: unknown) => {
         // The program is not affected; later launches compile the file again.
         console.warn(`[kernel-worker] cannot share the library ${message.path}:`, error);
       });
@@ -177,32 +228,27 @@ export class SharedLibraries {
   async report(path: string, image: LibraryImage): Promise<void> {
     this.#compiles += 1;
     const { version } = image;
-    if (this.#images.get(version)?.deref() || await this.files.version(path) !== version) return;
+    if (this.#ordinary.get(version) || await this.files.version(path) !== version) return;
     const bytes = await this.files.read(path);
     if (!bytes || await this.files.version(path) !== version) return;
     const digest = await sha256(bytes);
-    if (!digest.every((byte, index) => byte === image.templateId[index])) return;
-    if (this.#images.get(version)?.deref()) return;
-    this.#hold(image);
+    if (!sameBytes(digest, image.templateId) || this.#ordinary.get(version)) return;
+    this.#hold(image, this.#ordinary);
+  }
+
+  /** Share the library at `path`, which a program in a memory group opened. */
+  async requested(path: string): Promise<void> {
+    await this.#compiled(path, true);
   }
 
   stats(): SharedLibraryStats {
-    return { compiles: this.#compiles, live: this.#live().length };
+    return { compiles: this.#compiles, live: this.#ordinary.all().length + this.#grouped.all().length };
   }
 
   /** Forget every library, e.g. when the kernel is destroyed. */
   clear(): void {
-    this.#images.clear();
+    this.#ordinary.live.clear();
+    this.#grouped.live.clear();
     this.#modules.clear();
-  }
-
-  #live(): LibraryImage[] {
-    const live: LibraryImage[] = [];
-    for (const [version, reference] of this.#images) {
-      const image = reference.deref();
-      if (image) live.push(image);
-      else this.#images.delete(version);
-    }
-    return live;
   }
 }

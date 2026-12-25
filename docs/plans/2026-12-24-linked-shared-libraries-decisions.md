@@ -234,6 +234,31 @@ separately, so the recommended answer was used for both.
 - **Changes `dlopen` too:** the default order was `/lib`, `/usr/lib`,
   `/usr/local/lib`, and `LD_LIBRARY_PATH` was ignored.
 
+## Step 4
+
+### D21. The kernel worker compiles libraries for memory groups itself (open)
+
+- **Chosen:** a program in a group that opens a library with `dlopen` only names
+  the file. The kernel worker finds, checks and compiles the translation for
+  later programs.
+- **Why:** checking a reported module would need the same reads and the same
+  scan, and the library is already compiled for the running program.
+- **Cost:** the first `dlopen` of a library in a group compiles it twice. A
+  library that a program was linked against is compiled once.
+
+### D23. Read-only library data is not shared (open)
+
+- **Chosen:** each process keeps its own copy, in groups too.
+- **Why:** the gain is small. Current static builds of Waybar and SFWBar carry
+  about 6 MB of read-only data each, while sharing code saved 130-440 MiB with
+  four programs. Ordinary processes cannot share it at all, because each has
+  its own memory.
+- **What it would take in a group:** the loader would have to place the data on
+  its own pages, the kernel would have to map them read-only into each process,
+  and a library would need the same address in every process, because the data
+  contains pointers.
+- **When to look again:** when GTK itself is shared and its data can be measured.
+
 ### D16. Partial builds and spot tests here, full suites in CI (settled)
 
 - **From the maintainer (2026-12-24):** build only what the change needs and spot

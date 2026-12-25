@@ -1705,12 +1705,14 @@ function installedGroupedSideModule(
 }
 
 /** How this Worker gives the kernel worker a library it compiled. */
-let shareLibrary: ((path: string, image: LibraryImage) => void) | undefined;
+let shareLibrary: ((path: string, image?: LibraryImage) => void) | undefined;
 
 function connectLibraries(port: MessagePort, images: readonly LibraryImage[] | undefined): void {
   installLibraryImages(images);
   shareLibrary = (path, image) => {
-    port.postMessage({ type: "library_compiled", path, image } satisfies WorkerToHostMessage);
+    port.postMessage((image
+      ? { type: "library_compiled", path, image }
+      : { type: "library_requested", path }) satisfies WorkerToHostMessage);
   };
 }
 
@@ -2679,8 +2681,9 @@ export function buildDlopenImports(
       const request = processDataView(memory, packet.offset, packet.length);
       const readField = (index: number): number => readGuestWord(request, index);
       if (action === LOADER3_INSPECT_VERSION && version === 3) {
-        // A group maps the translated variant of a library, not these bytes.
-        const image = memory instanceof WebAssembly.Memory ? libraryImageByVersion(readField(0)) : undefined;
+        // A program in a memory group holds images of translated libraries,
+        // which keep the ordinary library's symbol index and import rows.
+        const image = libraryImageByVersion(readField(0));
         if (!image) return -ERRNO.ENOENT;
         const { index, metadata, imports, ptrWidth: width } = libraryFacts(image);
         if (width !== ptrWidth) return -ERRNO.ENOEXEC;
@@ -2689,7 +2692,13 @@ export function buildDlopenImports(
         if (!encoded) return -22;
         if (encoded.size > readField(2)) return encoded.size;
         const output = guestRange(readField(1), encoded.size, "guest module metadata");
-        encoded.write(new Uint8Array((memory as WebAssembly.Memory).buffer, output.offset, encoded.size));
+        if (memory instanceof WebAssembly.Memory) {
+          encoded.write(new Uint8Array(memory.buffer, output.offset, encoded.size));
+        } else {
+          const staged = new Uint8Array(encoded.size);
+          encoded.write(staged);
+          writeProcessBytes(memory, output.offset, staged);
+        }
         return encoded.size;
       }
       if (action === LOADER3_MAP_VERSION && version === 3) {
@@ -2753,7 +2762,9 @@ export function buildDlopenImports(
         if (!inspected || path.length > 4096) return -22;
         shareLibrary?.(
           new TextDecoder().decode(readProcessBytes(memory, path.offset, path.length)),
-          createLibraryImage(readField(0), inspected.module, inspected.bytes),
+          // A group compiled the translation, not the bytes inspected.
+          memory instanceof WebAssembly.Memory
+            ? createLibraryImage(readField(0), inspected.module, inspected.bytes) : undefined,
         );
         return 0;
       }

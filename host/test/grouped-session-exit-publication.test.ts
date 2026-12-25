@@ -24,6 +24,7 @@ it('waits for a deferred root reap when destroy starts after execution retiremen
     signalProcess: () => 0,
     // Destroy stops every group the kernel lists; this machine has none.
     listMemoryGroups: () => [],
+    sharedLibraries: { released() {} },
   } as unknown as CentralizedKernelWorker;
   const onExit = vi.fn(), report = vi.fn();
   const session = new GroupedSessionRuntime(kernel, {} as WorkerAdapter,

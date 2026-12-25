@@ -3273,6 +3273,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_kgpu_set_renderer"),
         HostAdapterKernelExport::required("kernel_kgpu_watchdog"),
         HostAdapterKernelExport::required("kernel_kms_report_display"),
+        HostAdapterKernelExport::optional("kernel_library_variant_admit"),
         HostAdapterKernelExport::required("kernel_mark_process_failed"),
         HostAdapterKernelExport::optional("kernel_memory_group_capabilities"),
         HostAdapterKernelExport::optional("kernel_memory_group_prepare_process"),

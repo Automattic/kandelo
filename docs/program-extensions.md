@@ -857,6 +857,11 @@ takes the module only if it was compiled from the same bytes. A host may
 answer every Inspect version with `-ENOENT`; programs then only lose the
 sharing.
 
+In a memory group the module of a version is the library's admitted
+translation. It keeps the library's import rows and symbol index, so the
+answers are the same. Name version then only names the file: the kernel
+worker finds and compiles its translation itself.
+
 **libc runs constructors itself.** Advance takes a flag in its second word.
 With 1, it finishes the mapping without the module's constructors. A
 table-bound library lists them in its symbol index as `__wasm_call_ctors`,

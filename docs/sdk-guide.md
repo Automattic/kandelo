@@ -431,7 +431,6 @@ main: error while loading shared libraries: symbol not found: greet
   offer a function for it. `errno` works.
 - Libraries cannot depend on each other in a cycle.
 - `-Wl,--version-script` hides no symbols.
-- Programs in a memory group cannot be linked against libraries yet.
 
 **C++ libraries** take the C++ runtime from the program, so exceptions,
 `dynamic_cast` and `typeid` work across the boundary, and a type or an inline

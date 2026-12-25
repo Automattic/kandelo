@@ -146,7 +146,8 @@ function groupedSideModuleBytes(
 ): Uint8Array {
   if (!(options.memory instanceof GroupProcessAddressSpace)) return wasmBytes;
   const binding = requireGroupedSideModuleBinding(options, name);
-  if (resolvedGroupedVariants.has(wasmBytes)) return wasmBytes;
+  // The kernel worker had the kernel admit a shared image's translation.
+  if (resolvedGroupedVariants.has(wasmBytes) || libraryImageOf(wasmBytes)) return wasmBytes;
   // The process-owned loader names a mapping by its guest record; the
   // library's path is what an error should name.
   const path = options.guestModulePath?.(name) ?? name;

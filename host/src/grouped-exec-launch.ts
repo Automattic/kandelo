@@ -1,4 +1,5 @@
 import { GroupedWorkerObjects } from './grouped-worker-objects';
+import type { LibraryImage } from './library-image';
 import type { CentralizedKernelWorker } from './kernel-worker';
 import type { PreparedExecLaunchPlan, PreparedExecLaunchRequest } from './exec-target';
 import type { PreparedGroupReplica } from './group-memory-transport';
@@ -10,6 +11,8 @@ import type { WorkerAdapter } from './worker-adapter';
 import { retryKernelEntryResult } from './kernel-entry-retry';
 
 export interface GroupedExecWorkerOptions {
+  /** The compiled libraries its Worker receives (shared-libraries.ts). */
+  readonly libraries: readonly LibraryImage[];
   readonly kernel: CentralizedKernelWorker;
   readonly request: PreparedExecLaunchRequest;
   readonly previousImage: PreparedGroupReplica;
@@ -77,7 +80,9 @@ export function prepareGroupedExecWorker(options: GroupedExecWorkerOptions): Pre
               forkHostImports: endpoint.init, kernelAbiVersion: kernel.getKernelAbiVersion(),
               kernelAbiContractDigest: kernel.getKernelAbiContractDigest() ?? undefined,
         syscallSubmit: kernel.syscallSubmitModules(),
-        forkResumeStatus: kernel.forkResumeStatus(), forkResumeModules: kernel.forkResumeModules(request.targetModule) };
+        forkResumeStatus: kernel.forkResumeStatus(), forkResumeModules: kernel.forkResumeModules(request.targetModule),
+        libraries: options.libraries };
+            kernel.sharedLibraries.listen(worker);
             const message = (value: any) => {
               if (value.type === 'fork_host_import') {
                 if (!endpoint.dispatch(value.wake)) throw Error('Stale grouped exec host-import wake');

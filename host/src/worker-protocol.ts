@@ -326,6 +326,7 @@ export type WorkerToHostMessage =
   | ForkHostImportWakeMessage
   | ForkResumeModuleMessage
   | LibraryCompiledMessage
+  | LibraryRequestedMessage
   | ForkResumeConnectMessage;
 
 export interface WorkerReadyMessage {
@@ -413,6 +414,13 @@ export interface ForkResumeModuleMessage {
   pid: number;
   shape: string;
   module: WebAssembly.Module;
+}
+
+/** A library a program in a memory group opened. The kernel worker compiles
+ * its translation for later programs. */
+export interface LibraryRequestedMessage {
+  type: "library_requested";
+  path: string;
 }
 
 /** A library this Worker compiled, for the kernel worker to share. */
