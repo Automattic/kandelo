@@ -50,10 +50,8 @@ pub struct Activation {
     pub selector: Option<Slot>,
     /// Fields held in Wasm locals.
     pub fields: Vec<Field>,
-    /// `[restore_start, call_start, call_end]` per call ordinal.
-    pub calls: Vec<[u32; 3]>,
-    /// `[restore_start, enter_start]` per region landing.
-    pub regions: Vec<[u32; 2]>,
+    /// Where the call instruction ends, per call ordinal.
+    pub calls: Vec<u32>,
     pub catch_arms: Vec<CatchArm>,
     pub references: Option<References>,
 }
@@ -82,10 +80,10 @@ struct Reader<'a> {
 
 // The smallest encoding of each repeated record, which bounds how many of
 // them a section can hold.
-const MIN_ENTRY: usize = 8;
+const MIN_ENTRY: usize = 7;
 const MIN_FIELD: usize = 4;
-const MIN_CALL: usize = 3;
-const MIN_REGION: usize = 2;
+const MIN_FIELD_RUN: usize = 2;
+const MIN_CALL: usize = 1;
 const MIN_ARM: usize = 2;
 const MIN_REFERENCE_SLOT: usize = 2;
 const MIN_NULL: usize = 1;
@@ -145,6 +143,38 @@ impl Reader<'_> {
         );
         Ok(Field { slot, ty, offset })
     }
+    /// Read `runs` field runs into `fields`.
+    fn field_runs(&mut self, runs: usize, payload_size: u32, fields: &mut Vec<Field>) -> Result<()> {
+        let mut offset = abi::WPK_FORK_RESUME_FIELDS_OFFSET;
+        let mut next = (0, None);
+        for _ in 0..runs {
+            let head = self.u32()?;
+            let ty = *FIELD_RUN_TYPES
+                .get((head % FIELD_RUN_RADIX) as usize)
+                .context("unknown resume map field run type")?;
+            let from = if next.1 == Some(ty) { next.0 } else { 0 };
+            let count = self.u32()?;
+            ensure!(count > 0, "resume map field run is empty");
+            ensure!(
+                count as usize <= MAX_FIELDS - fields.len(),
+                "resume map entry saves more fields than a function has locals"
+            );
+            let end = (head / FIELD_RUN_RADIX)
+                .checked_add(from)
+                .and_then(|local| Some((local, local.checked_add(count)?)));
+            let (local, end) = end.context("resume map local overflow")?;
+            for local in local..end {
+                fields.push(Field { slot: Slot::Local(local), ty, offset });
+                offset += width(ty);
+            }
+            next = (end, Some(ty));
+        }
+        ensure!(
+            runs == 0 || offset <= payload_size,
+            "resume map field lies outside its payload"
+        );
+        Ok(())
+    }
     /// A count of records of at least `unit` bytes each.
     fn count(&mut self, unit: usize) -> Result<usize> {
         let count = self.u32()? as usize;
@@ -157,6 +187,48 @@ impl Reader<'_> {
         );
         Ok(count)
     }
+}
+
+/// How a field run writes its type, and the type for each code.
+const FIELD_RUN_TYPES: [ValType; 5] =
+    [ValType::I32, ValType::I64, ValType::F32, ValType::F64, ValType::V128];
+
+/// A field run's first integer holds its type's code below its local.
+const FIELD_RUN_RADIX: u32 = 8;
+
+/// How many fields one frame can save: engines refuse a function with more
+/// locals.
+const MAX_FIELDS: usize = 50_000;
+
+/// Fields in consecutive locals of one type, whose values follow each other
+/// in the payload.
+struct FieldRun {
+    local: u32,
+    ty: ValType,
+    count: u32,
+}
+
+/// `fields` as runs, if their values fill the payload in order from where a
+/// frame's fields start, and the locals of each type are in increasing order.
+/// The instrumenter lays every frame out this way.
+fn field_runs(fields: &[Field]) -> Option<Vec<FieldRun>> {
+    let mut runs: Vec<FieldRun> = Vec::new();
+    let mut offset = abi::WPK_FORK_RESUME_FIELDS_OFFSET;
+    for field in fields {
+        let Slot::Local(local) = field.slot else {
+            return None;
+        };
+        if field.offset != offset {
+            return None;
+        }
+        offset = offset.checked_add(width(field.ty))?;
+        match runs.last_mut().filter(|run| run.ty == field.ty) {
+            Some(run) if run.local + run.count == local => run.count += 1,
+            Some(run) if run.local + run.count > local => return None,
+            _ => runs.push(FieldRun { local, ty: field.ty, count: 1 }),
+        }
+    }
+    Some(runs)
 }
 
 pub(crate) fn width(ty: ValType) -> u32 {
@@ -182,7 +254,8 @@ fn value_type(byte: u8) -> Result<ValType> {
 /// [`decode_each`]. `activations` must be in increasing ordinal order. The
 /// instrumenter writes the map this way, and a rewrite that moves a
 /// program's code (shared-memory translation) decodes the map, moves its
-/// offsets and indices, and encodes it again.
+/// offsets and indices, and encodes it again, in the current version whatever
+/// the program's was.
 pub fn encode(functions: &Functions, activations: &[Activation]) -> Result<Vec<u8>> {
     let mut out = abi::WPK_FORK_RESUME_MAP_MAGIC.to_vec();
     out.extend_from_slice(&abi::WPK_FORK_RESUME_MAP_VERSION.to_le_bytes());
@@ -229,12 +302,18 @@ pub fn encode(functions: &Functions, activations: &[Activation]) -> Result<Vec<u
     }
     write.count(activations.len())?;
     let mut next_ordinal = 0u32;
+    let mut next_function = 0u32;
     for activation in activations {
         let gap = activation
             .ordinal
             .checked_sub(next_ordinal)
             .context("resume map activations are not in ordinal order")?;
         next_ordinal = activation.ordinal + 1;
+        let function_gap = activation
+            .function
+            .checked_sub(next_function)
+            .context("resume map activations are not in function order")?;
+        next_function = activation.function + 1;
         let flags = activation.flags;
         ensure!(
             (flags & abi::WPK_FORK_RESUME_FLAG_SCRATCH != 0) == activation.scratch.is_some()
@@ -244,18 +323,21 @@ pub fn encode(functions: &Functions, activations: &[Activation]) -> Result<Vec<u
                     == activation.references.is_some(),
             "resume map entry flags do not match its contents"
         );
+        let runs = field_runs(&activation.fields);
         write.u32(gap);
-        write.u32(activation.function);
+        write.u32(function_gap);
         write.u32(activation.payload_size);
-        write.u32(flags);
+        write.u32(match runs {
+            Some(_) => flags | abi::WPK_FORK_RESUME_FLAG_FIELD_RUNS,
+            None => flags,
+        });
         if let Some(scratch) = activation.scratch {
             write.u32(scratch.base);
             write.u32(scratch.offset);
             write.u32(scratch.bytes);
         }
-        write.count(activation.fields.len())?;
+        write.count(runs.as_ref().map_or(activation.fields.len(), Vec::len))?;
         write.count(activation.calls.len())?;
-        write.count(activation.regions.len())?;
         write.count(activation.catch_arms.len())?;
         if let Some(slot) = activation.selector {
             write.field(&Field {
@@ -267,31 +349,38 @@ pub fn encode(functions: &Functions, activations: &[Activation]) -> Result<Vec<u
         if let Some(references) = &activation.references {
             write.u32(references.vector_get);
         }
-        for field in &activation.fields {
-            write.field(field)?;
+        match runs {
+            Some(runs) => {
+                let mut previous: Option<&FieldRun> = None;
+                for run in &runs {
+                    // Within a type the locals increase, so each run counts
+                    // from the end of the one before.
+                    let from = previous
+                        .filter(|previous| previous.ty == run.ty)
+                        .map_or(0, |previous| previous.local + previous.count);
+                    let code = FIELD_RUN_TYPES
+                        .iter()
+                        .position(|&ty| ty == run.ty)
+                        .context("reference field in scalar frame")?;
+                    let gap = (run.local - from)
+                        .checked_mul(FIELD_RUN_RADIX)
+                        .context("resume map local overflow")?;
+                    write.u32(gap + code as u32);
+                    write.u32(run.count);
+                    previous = Some(run);
+                }
+            }
+            None => {
+                for field in &activation.fields {
+                    write.field(field)?;
+                }
+            }
         }
-        // Each call starts after the previous one ends, and each region
-        // after the previous one's entry, so each counts from there.
         let mut previous = 0;
-        for &[restore, start, end] in &activation.calls {
-            ensure!(
-                previous <= restore && restore <= start && start < end,
-                "resume map call offsets are out of order"
-            );
-            write.u32(restore - previous);
-            write.u32(start - restore);
-            write.u32(end - start);
+        for &end in &activation.calls {
+            ensure!(previous < end, "resume map calls are out of order");
+            write.u32(end - previous);
             previous = end;
-        }
-        let mut previous = 0;
-        for &[restore, enter] in &activation.regions {
-            ensure!(
-                previous <= restore && restore <= enter,
-                "resume map region offsets are out of order"
-            );
-            write.u32(restore - previous);
-            write.u32(enter - restore);
-            previous = enter;
         }
         if let Some(references) = &activation.references {
             ensure!(
@@ -461,23 +550,14 @@ impl Functions {
 
 /// Decode and check every entry of a resume map section's contents, in
 /// increasing ordinal order, and return the functions it names first.
-/// `visit` gets each entry with its offset in `data` and the ordinal its
-/// gap counts from, which [`decode_at`] takes to decode it again.
+/// `visit` gets each entry with its offset in `data` and what its gaps count
+/// from, which [`decode_at`] takes to decode it again.
 pub fn decode_each(
     data: &[u8],
-    mut visit: impl FnMut(Activation, usize, u32) -> Result<()>,
+    mut visit: impl FnMut(Activation, usize, Base) -> Result<()>,
 ) -> Result<Functions> {
     let mut reader = Reader { data, at: 0 };
-    ensure!(
-        reader.bytes(4)? == abi::WPK_FORK_RESUME_MAP_MAGIC,
-        "resume map has the wrong magic"
-    );
-    let version = reader.u16()?;
-    ensure!(
-        version == abi::WPK_FORK_RESUME_MAP_VERSION,
-        "resume map version {version} is not {}",
-        abi::WPK_FORK_RESUME_MAP_VERSION
-    );
+    let layout = layout(&mut reader)?;
     let flags = reader.u16()?;
     let by_stack = flags & abi::WPK_FORK_RESUME_MAP_FLAG_CONTINUATIONS != 0;
     let in_library = flags & abi::WPK_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS != 0;
@@ -533,15 +613,16 @@ pub fn decode_each(
         next = function.checked_add(1).context("resume map function overflow")?;
     }
     let count = reader.count(MIN_ENTRY)?;
-    let mut next_ordinal = 0u32;
+    let mut next = Base::default();
     for _ in 0..count {
         let offset = reader.at;
-        let activation = entry(&mut reader, next_ordinal)?;
-        let base = next_ordinal;
-        next_ordinal = activation
-            .ordinal
-            .checked_add(1)
-            .context("resume map ordinal overflow")?;
+        let base = next;
+        let activation = entry(&mut reader, layout, base)?;
+        let after = |index: u32| index.checked_add(1).context("resume map index overflow");
+        next = Base {
+            ordinal: after(activation.ordinal)?,
+            function: after(activation.function)?,
+        };
         visit(activation, offset, base)?;
     }
     ensure!(reader.at == data.len(), "resume map has trailing bytes");
@@ -576,18 +657,60 @@ pub fn header_largest_payload(data: &[u8]) -> Result<u32> {
 }
 
 /// Decode the entry at `offset` in a resume map section's contents, whose
-/// ordinal gap counts from `base`.
-pub fn decode_at(data: &[u8], offset: usize, base: u32) -> Result<Activation> {
-    entry(&mut Reader { data, at: offset }, base)
+/// gaps count from `base`.
+pub fn decode_at(data: &[u8], offset: usize, base: Base) -> Result<Activation> {
+    let layout = layout(&mut Reader { data, at: 0 })?;
+    entry(&mut Reader { data, at: offset }, layout, base)
 }
 
-fn entry(reader: &mut Reader<'_>, next_ordinal: u32) -> Result<Activation> {
-    let ordinal = next_ordinal
-        .checked_add(reader.u32()?)
-        .context("resume map ordinal overflow")?;
-    let function = reader.u32()?;
+/// What an entry's ordinal and function count from: one past those of the
+/// entry before it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Base {
+    ordinal: u32,
+    function: u32,
+}
+
+/// How a map's entries are laid out.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    /// Version 6: every field and the function written out, and with each call
+    /// and construct its landing, which `landing.rs` finds.
+    Explicit,
+    /// `WPK_FORK_RESUME_MAP_VERSION`.
+    Compact,
+}
+
+/// Read a map's magic and version.
+fn layout(reader: &mut Reader<'_>) -> Result<Layout> {
+    ensure!(
+        reader.bytes(4)? == abi::WPK_FORK_RESUME_MAP_MAGIC,
+        "resume map has the wrong magic"
+    );
+    match reader.u16()? {
+        abi::WPK_FORK_RESUME_MAP_VERSION => Ok(Layout::Compact),
+        abi::WPK_FORK_RESUME_MAP_VERSION_6 => Ok(Layout::Explicit),
+        version => bail!(
+            "resume map version {version} is not {} or {}",
+            abi::WPK_FORK_RESUME_MAP_VERSION_6,
+            abi::WPK_FORK_RESUME_MAP_VERSION
+        ),
+    }
+}
+
+fn entry(reader: &mut Reader<'_>, layout: Layout, base: Base) -> Result<Activation> {
+    let compact = layout == Layout::Compact;
+    let after = |base: u32, delta: u32| {
+        base.checked_add(delta).context("resume map integer overflow")
+    };
+    let ordinal = after(base.ordinal, reader.u32()?)?;
+    let function = after(if compact { base.function } else { 0 }, reader.u32()?)?;
     let payload_size = reader.u32()?;
-    let flags = reader.u32()?;
+    let mut flags = reader.u32()?;
+    let in_runs = compact && flags & abi::WPK_FORK_RESUME_FLAG_FIELD_RUNS != 0;
+    if in_runs {
+        flags &= !abi::WPK_FORK_RESUME_FLAG_FIELD_RUNS;
+    }
     ensure!(
         flags & !abi::WPK_FORK_RESUME_FLAG_KNOWN_MASK == 0,
         "resume map entry has unknown flags"
@@ -601,9 +724,9 @@ fn entry(reader: &mut Reader<'_>, next_ordinal: u32) -> Result<Activation> {
     } else {
         None
     };
-    let fields = reader.count(MIN_FIELD)?;
+    let fields = reader.count(if in_runs { MIN_FIELD_RUN } else { MIN_FIELD })?;
     let calls = reader.count(MIN_CALL)?;
-    let regions = reader.count(MIN_REGION)?;
+    let regions = if compact { 0 } else { reader.count(1)? };
     let arms = reader.count(MIN_ARM)?;
     ensure!(
         arms == 0 || flags & abi::WPK_FORK_RESUME_FLAG_CATCH_SELECTOR != 0,
@@ -617,7 +740,6 @@ fn entry(reader: &mut Reader<'_>, next_ordinal: u32) -> Result<Activation> {
         scratch,
         fields: Vec::with_capacity(fields),
         calls: Vec::with_capacity(calls),
-        regions: Vec::with_capacity(regions),
         selector: None,
         catch_arms: Vec::with_capacity(arms),
         references: None,
@@ -635,7 +757,10 @@ fn entry(reader: &mut Reader<'_>, next_ordinal: u32) -> Result<Activation> {
     } else {
         None
     };
-    for _ in 0..fields {
+    if in_runs {
+        reader.field_runs(fields, payload_size, &mut activation.fields)?;
+    }
+    for _ in 0..if in_runs { 0 } else { fields } {
         let field = reader.field(payload_size, scratch)?;
         ensure!(
             matches!(field.slot, Slot::Local(_)),
@@ -643,24 +768,22 @@ fn entry(reader: &mut Reader<'_>, next_ordinal: u32) -> Result<Activation> {
         );
         activation.fields.push(field);
     }
-    let after = |base: u32, delta: u32| {
-        base.checked_add(delta)
-            .context("resume map code offset overflow")
-    };
     let mut previous = 0;
     for _ in 0..calls {
-        let restore = after(previous, reader.u32()?)?;
-        let start = after(restore, reader.u32()?)?;
+        if !compact {
+            // The landing, and the start of the call's own code.
+            previous = after(previous, reader.u32()?)?;
+            previous = after(previous, reader.u32()?)?;
+        }
         let length = reader.u32()?;
         ensure!(length > 0, "resume map call is empty");
-        previous = after(start, length)?;
-        activation.calls.push([restore, start, previous]);
+        previous = after(previous, length)?;
+        activation.calls.push(previous);
     }
-    let mut previous = 0;
     for _ in 0..regions {
-        let restore = after(previous, reader.u32()?)?;
-        previous = after(restore, reader.u32()?)?;
-        activation.regions.push([restore, previous]);
+        // The landing of a construct, and where the construct starts.
+        reader.u32()?;
+        reader.u32()?;
     }
     if let Some(vector_get) = vector_get {
         let mut landings = Vec::with_capacity(calls);
@@ -705,8 +828,12 @@ mod tests {
     /// A map with accessors 1, 2 and 3, callable functions 1, 2, 3 and 7,
     /// and the entries in `rest`.
     fn header(rest: &[u8]) -> Vec<u8> {
+        header_of(abi::WPK_FORK_RESUME_MAP_VERSION, rest)
+    }
+
+    fn header_of(version: u16, rest: &[u8]) -> Vec<u8> {
         let mut data = abi::WPK_FORK_RESUME_MAP_MAGIC.to_vec();
-        data.extend_from_slice(&abi::WPK_FORK_RESUME_MAP_VERSION.to_le_bytes());
+        data.extend_from_slice(&version.to_le_bytes());
         data.extend_from_slice(&[0, 0]);
         data.extend_from_slice(&[1, 2, 3]); // accessors
         data.extend_from_slice(&[4, 1, 0, 0, 3]); // callable: 1, 2, 3, 7
@@ -727,21 +854,20 @@ mod tests {
     }
 
     #[test]
-    fn decodes_ordinal_gaps_and_code_deltas() {
-        // Two entries: ordinal 0 and ordinal 3 (gap 2), each with one call.
-        let entry = |gap: u8| {
+    fn decodes_gaps_and_code_deltas() {
+        // Two entries: ordinal 0 of function 5, and ordinal 3 (gap 2) of
+        // function 8 (gap 2), each with two calls.
+        let entry = |gap: u8, function: u8| {
             vec![
-                gap, 5, 16, 0, // gap, function, payload size, flags
-                0, 2, 2, 0, // fields, calls, regions, arms
-                0x80, 0x01, 3, 2, // call: restore 128, start +3, end +2
-                4, 1, 1, // call: restore 133 + 4, start +1, end +1
-                10, 4, // region: restore 10, enter +4
-                0, 2, // region: restore 14 + 0, enter +2
+                gap, function, 16, 8, // gaps, payload size, flags
+                0, 2, 0, // field runs, calls, arms
+                0x85, 0x01, // call: ends at 133
+                6, // call: ends 6 later
             ]
         };
         let mut rest = vec![2];
-        rest.extend(entry(0));
-        rest.extend(entry(2));
+        rest.extend(entry(0, 5));
+        rest.extend(entry(2, 2));
         let data = header(&rest);
         let mut activations = Vec::new();
         let named = decode_each(&data, |activation, _, _| {
@@ -756,16 +882,23 @@ mod tests {
             activations.iter().map(|a| a.ordinal).collect::<Vec<_>>(),
             [0, 3]
         );
-        assert_eq!(activations[1].calls, [[128, 131, 133], [137, 138, 139]]);
-        assert_eq!(activations[1].regions, [[10, 14], [14, 16]]);
+        assert_eq!(
+            activations.iter().map(|a| a.function).collect::<Vec<_>>(),
+            [5, 8]
+        );
+        assert_eq!(activations[1].calls, [133, 139]);
         // Encoding is the inverse.
         assert_eq!(encode(&named, &activations).unwrap(), data);
-        // Calls and regions must come in code order, and callable
+        // Calls must come in code order, and activations and callable
         // functions in increasing order.
         let mut backwards = activations[1].clone();
         backwards.calls.reverse();
         assert!(alloc::format!("{:#}", encode(&named, &[backwards]).unwrap_err())
-            .contains("call offsets are out of order"));
+            .contains("calls are out of order"));
+        let mut swapped = activations.clone();
+        swapped[1].function = 5;
+        assert!(alloc::format!("{:#}", encode(&named, &swapped).unwrap_err())
+            .contains("not in function order"));
         let unsorted = Functions {
             callable: vec![3, 1],
             ..functions()
@@ -792,8 +925,7 @@ mod tests {
                 field(Slot::Local(0), ValType::I64, 16),
                 field(Slot::Local(1), ValType::V128, 24),
             ],
-            calls: vec![[5, 9, 12], [20, 20, 25]],
-            regions: vec![[1, 3]],
+            calls: vec![12, 25],
             catch_arms: vec![CatchArm {
                 selector: 1,
                 fields: vec![field(Slot::Scratch(8), ValType::F32, 12)],
@@ -826,6 +958,116 @@ mod tests {
         .unwrap();
         assert_eq!(decoded_named, named);
         assert_eq!(decoded, [activation]);
+    }
+
+    /// The frame layout the instrumenter gives fields takes two integers per
+    /// run of locals. Any other is written field by field.
+    #[test]
+    fn writes_fields_in_runs_where_it_can() {
+        let field = |local, ty, offset| Field { slot: Slot::Local(local), ty, offset };
+        let activation = |fields: Vec<Field>| Activation {
+            ordinal: 0,
+            function: 0,
+            payload_size: 64,
+            flags: 0,
+            scratch: None,
+            selector: None,
+            fields,
+            calls: vec![1],
+            catch_arms: vec![],
+            references: None,
+        };
+        let encoded = |fields: &[Field]| {
+            let activation = activation(fields.to_vec());
+            let data = encode(&functions(), core::slice::from_ref(&activation)).unwrap();
+            assert_eq!(decode(&data).unwrap(), [activation]);
+            data[header(&[]).len()..].to_vec()
+        };
+        // i64 locals 2, 3 and 9, then i32 locals 0 and 1.
+        let packed = [
+            field(2, ValType::I64, 16),
+            field(3, ValType::I64, 24),
+            field(9, ValType::I64, 32),
+            field(0, ValType::I32, 40),
+            field(1, ValType::I32, 44),
+        ];
+        assert_eq!(
+            encoded(&packed),
+            [
+                1, 0, 0, 64, 8, // entries, gaps, payload size, flags
+                3, 1, 0, // field runs, calls, arms
+                2 * 8 + 1, 2, // i64: two locals from 2
+                5 * 8 + 1, 1, // one local, 5 after those
+                0, 2, // i32: two locals from 0
+                1, // the call
+            ]
+        );
+        let flags = |fields: &[Field]| encoded(fields)[4];
+        assert_eq!(flags(&packed), 8);
+        // A gap in the payload, or locals of a type going back.
+        assert_eq!(flags(&[packed[0], packed[2]]), 0);
+        let mut back = [packed[2], packed[0]];
+        (back[0].offset, back[1].offset) = (16, 24);
+        assert_eq!(flags(&back), 0);
+
+        let fails = |runs: &[u8]| {
+            let mut rest = vec![1, 0, 0, 64, 8, (runs.len() / 2) as u8, 1, 0];
+            rest.extend_from_slice(runs);
+            rest.push(1);
+            error(&header(&rest))
+        };
+        assert!(fails(&[5, 1]).contains("unknown resume map field run type"));
+        assert!(fails(&[0, 0]).contains("field run is empty"));
+        assert!(fails(&[1, 7]).contains("outside its payload"));
+        let mut many = vec![1, 0, 0, 64, 8, 1, 1, 0, 0];
+        many.extend([0xd1, 0x86, 0x03, 1]); // 50,001 fields
+        assert!(error(&header(&many)).contains("more fields than a function has locals"));
+    }
+
+    /// Programs built before version 7 record a landing for each call and
+    /// construct, the function's index, and every field.
+    #[test]
+    fn reads_version_6() {
+        let six = abi::WPK_FORK_RESUME_MAP_VERSION_6;
+        let entry = |gap: u8| {
+            vec![
+                gap, 5, 24, 0, // gap, function, payload size, flags
+                1, 2, 2, 0, // fields, calls, regions, arms
+                3, 0x7e, 0, 16, // field: i64 local 3 at 16
+                0x80, 0x01, 3, 2, // call: landing 128, start +3, end +2
+                4, 1, 1, // call: landing 133 + 4, start +1, end +1
+                10, 4, // region: landing 10, enter +4
+                0, 2, // region: landing 14 + 0, enter +2
+            ]
+        };
+        let mut rest = vec![2];
+        rest.extend(entry(0));
+        rest.extend(entry(2));
+        let data = header_of(six, &rest);
+        let mut places = Vec::new();
+        let named = decode_each(&data, |activation, offset, base| {
+            places.push((activation, offset, base));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(named, functions());
+        for ((activation, offset, base), ordinal) in places.iter().zip([0, 3]) {
+            assert_eq!((activation.ordinal, activation.function), (ordinal, 5));
+            assert_eq!(activation.calls, [133, 139]);
+            assert_eq!(
+                activation.fields,
+                [Field { slot: Slot::Local(3), ty: ValType::I64, offset: 16 }]
+            );
+            assert_eq!(decode_at(&data, *offset, *base).unwrap(), *activation);
+        }
+        // It has no field runs, and there are no other versions.
+        let mut runs = data.clone();
+        let flags = header(&[]).len() + 4;
+        runs[flags] = abi::WPK_FORK_RESUME_FLAG_FIELD_RUNS as u8;
+        assert!(error(&runs).contains("unknown flags"));
+        for version in [5, 8] {
+            assert!(error(&header_of(version, &rest)).contains("is not 6 or 7"));
+        }
     }
 
     /// Both ways a continuation resumes, each under its own flag, so that
@@ -897,7 +1139,7 @@ mod tests {
         assert!(error(&header(&[0x80])).contains("truncated"));
         assert!(error(&header(&[100])).contains("exceeds its section"));
         // A call whose end equals its start.
-        let rest = [1, 0, 5, 16, 0, 0, 1, 0, 0, 0, 3, 0];
+        let rest = [1, 0, 5, 16, 0, 0, 1, 0, 0];
         assert!(error(&header(&rest)).contains("call is empty"));
     }
 

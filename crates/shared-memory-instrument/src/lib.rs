@@ -1403,8 +1403,8 @@ fn translate_kind(
             rewrite.source_function_index(index)
         })
         .context("carrying the fork resume map")?;
-        fork_resume::Program::parse(&output, 1 << 16)
-            .context("indexing the translated on-demand program")?;
+        resume::check_landings(source, &output, imported, carry)
+            .context("checking the translated on-demand program")?;
     }
     p::Validator::new_with_features(p::WasmFeatures::all())
         .validate_all(&output)

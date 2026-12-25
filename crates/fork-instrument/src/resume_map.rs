@@ -9,7 +9,9 @@
 //! shadow-stack guard) can translate them, and [`attach`] writes them
 //! relative to the bodies of the final module through
 //! `fork_resume::map::encode`, after narrowing the functions table to what
-//! generated code can call.
+//! generated code can call. The map holds only where each call is: the
+//! generator finds the code that rebuilds a frame's operand stack by itself,
+//! and [`attach`] checks that it finds what was emitted.
 use crate::streaming::{ActivationResumeRecord, ResumeField, ResumeSlot};
 use fork_resume::map;
 use anyhow::{Context, Result, ensure};
@@ -23,8 +25,8 @@ pub struct Entry {
     /// Final function index.
     pub function: u32,
     pub record: ActivationResumeRecord,
-    /// `[restore_start, call_start, call_end]` per call ordinal.
-    pub calls: Vec<[u64; 3]>,
+    /// `[restore_start, call_end]` per call ordinal.
+    pub calls: Vec<[u64; 2]>,
     /// `[restore_start, enter_start]` per region landing.
     pub regions: Vec<[u64; 2]>,
 }
@@ -62,8 +64,8 @@ impl Recorder {
             .calls
             .iter()
             .map(|call| {
-                let [restore, start, end] = call.context("unrecorded on-demand call")?;
-                Ok([at(restore)?, at(start)?, at(end)?])
+                let [restore, end] = call.context("unrecorded on-demand call")?;
+                Ok([at(restore)?, at(end)?])
             })
             .collect::<Result<_>>()?;
         let regions = record
@@ -194,14 +196,7 @@ impl ResumeMap {
                     calls: entry
                         .calls
                         .iter()
-                        .map(|&[restore, start, end]| {
-                            Ok([relative(restore)?, relative(start)?, relative(end)?])
-                        })
-                        .collect::<Result<_>>()?,
-                    regions: entry
-                        .regions
-                        .iter()
-                        .map(|&[restore, enter]| Ok([relative(restore)?, relative(enter)?]))
+                        .map(|&[_, end]| relative(end))
                         .collect::<Result<_>>()?,
                     catch_arms: record
                         .catch_arms
@@ -352,5 +347,45 @@ pub fn attach(
         spool.write_all(&[0])?;
         spool.write_all(&section)?;
     }
-    Ok((spool.freeze()?, filled.moved))
+    let attached = spool.freeze()?;
+    check_landings(attached.bytes(), resume, &body_ranges(artifact.bytes())?)?;
+    Ok((attached, filled.moved))
+}
+
+/// Check that the generator finds each landing of `module`, the finished
+/// artifact, where the emitter put it. `bodies` are the function bodies the
+/// offsets of `resume` refer to.
+///
+/// WHY here: the generator runs when a process forks. A frame rebuilt from the
+/// wrong place would run with wrong operands, so a build that breaks the rule
+/// must fail instead.
+fn check_landings(
+    module: &[u8],
+    resume: &ResumeMap,
+    bodies: &[Option<std::ops::Range<u64>>],
+) -> Result<()> {
+    let program = fork_resume::Program::parse(module, 1 << 16)?;
+    for entry in &resume.entries {
+        let start = bodies[entry.function as usize]
+            .as_ref()
+            .context("resume map names a function without a body")?
+            .start;
+        let found = program.landings(module, entry.record.ordinal)?;
+        ensure!(
+            entry.calls.len() == found.calls.len()
+                && entry
+                    .calls
+                    .iter()
+                    .zip(&found.calls)
+                    .all(|(&[restore, _], &landing)| restore == start + u64::from(landing))
+                && found.constructs.iter().all(|&[landing, opener]| {
+                    entry
+                        .regions
+                        .contains(&[start + u64::from(landing), start + u64::from(opener)])
+                }),
+            "generated resume code would restore function {} in the wrong place",
+            entry.function
+        );
+    }
+    Ok(())
 }

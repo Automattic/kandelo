@@ -125,29 +125,38 @@ export const FROZEN_CONTINUATION_PROGRAMS = [
     name: "kandelo.fork-resume.v1",
     file: "whole-stack-continuations.wasm",
     sha256: "55266fe8a98cf86eec7b26852b4f403067d094d13be7877a32fb482dd5e3130f",
+    groupedSha256: "c0b481415dd3c710f342faff271139483ab05428e9e0ff6d3482505b748c19ad",
     stdout: "child steps 3 cleaned 30 result 3115\nparent steps 3 cleaned 30 result 3115\n",
   },
   {
     name: "kandelo.continuation-resume.v1",
     file: "whole-stack-continuations-without-fork.wasm",
     sha256: "28f6a084a4e1a5e6bfde2d721987304af58be030af6e77d11ac5acb7f35925fe",
+    groupedSha256: "03c046adf8433f1839c856598a90cd0ab561ad5768db5f68bfd60fe827b3d07a",
     stdout: "main steps 3 cleaned 30 result 3115\nthread steps 3 cleaned 30 result 3115\n",
   },
   {
     name: "kandelo.continuation-resume.v2",
     file: "frame-continuations.wasm",
     sha256: "39161baf4c52291fbbb5b02dfd192bcdc10609614cbfeeb8ea1dcd43e3d18be3",
+    groupedSha256: "4810323da007b66ff369888a68d124c997b7942f7d6179ce20274647995b26ae",
     stdout: "child steps 3 cleaned 30 result 3115\nparent steps 3 cleaned 30 result 3115\n",
   },
 ] as const;
 
-/** The path of a frozen program, whose bytes must be the recorded ones. */
+/**
+ * The path of a frozen program, or of its variant for memory groups, whose
+ * bytes must be the recorded ones.
+ */
 export function frozenContinuationProgram(
-  { file, sha256 }: (typeof FROZEN_CONTINUATION_PROGRAMS)[number],
+  frozen: (typeof FROZEN_CONTINUATION_PROGRAMS)[number],
+  grouped = false,
 ): string {
+  const file = grouped ? frozen.file.replace(/\.wasm$/, ".grouped.wasm") : frozen.file;
+  const expected = grouped ? frozen.groupedSha256 : frozen.sha256;
   const path = fixture(`frozen/${file}`);
   const actual = createHash("sha256").update(readFileSync(path)).digest("hex");
-  if (actual !== sha256) throw new Error(`${file} is not the frozen program: sha256 ${actual}`);
+  if (actual !== expected) throw new Error(`${file} is not the frozen program: sha256 ${actual}`);
   return path;
 }
 

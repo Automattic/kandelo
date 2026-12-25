@@ -761,32 +761,52 @@ pub mod abi {
     /// as its gap from the previous index plus one (from zero for the
     /// first); `WPK_FORK_RESUME_FUNCTIONS_EXPORT` holds them in that order.
     /// Then the entry count and the entries in increasing ordinal order.
-    /// Each entry holds the ordinal's gap from the previous ordinal plus one
-    /// (from zero for the first), the function index, the payload size and
-    /// the entry flags. A reader finds the function's body in the Code
+    /// Each entry holds the gaps of its ordinal and of its function index
+    /// from the previous entry's plus one (from zero for the first), the
+    /// payload size and the entry flags. A reader finds the function's body in the Code
     /// section. Then come the scratch base local, scratch payload offset and scratch
-    /// bytes when `WPK_FORK_RESUME_FLAG_SCRATCH` is set; the field, call,
-    /// region and catch arm counts; the catch selector field when
+    /// bytes when `WPK_FORK_RESUME_FLAG_SCRATCH` is set; the field (or field
+    /// run), call and catch arm counts; the catch selector field when
     /// `WPK_FORK_RESUME_FLAG_CATCH_SELECTOR` is set; the reference-vector
     /// getter's function index when `WPK_FORK_RESUME_FLAG_REFERENCES` is
-    /// set. Then the fields; the calls indexed by call ordinal, in code
-    /// order (restore start minus the previous call's end, or zero for the
-    /// first; then call start minus restore start; then call end minus call
-    /// start); the region landings in code order (restore start minus the
-    /// previous region's enter start, or zero for the first; then enter
-    /// start minus restore start); when `WPK_FORK_RESUME_FLAG_REFERENCES` is set, one
+    /// set. Then the fields, or with `WPK_FORK_RESUME_FLAG_FIELD_RUNS` the
+    /// field runs; the calls indexed by call ordinal, in code order (where
+    /// the call instruction ends, minus the previous call's end or zero for
+    /// the first); when `WPK_FORK_RESUME_FLAG_REFERENCES` is set, one
     /// reference landing per call (slot count, null count, per vector
     /// position a local and its decoder's function index, then the null
     /// locals); and the catch arms (selector value, field count, fields). A
     /// field is a slot (a local index, or a byte offset from the scratch
     /// base), a value type byte, a slot kind byte and a payload offset; the
-    /// two bytes are raw. Code offsets are relative to the start of the
-    /// function body, after its size prefix. The call instruction is the
-    /// last one in `call start..call end`. See
+    /// two bytes are raw. A field run stands for fields in consecutive locals
+    /// of one type whose values follow each other in the payload; the first
+    /// run starts at `WPK_FORK_RESUME_FIELDS_OFFSET` and each later one where
+    /// the run before it ended. It is eight times its first local, counted
+    /// from the end of the run before it when that one has the same type,
+    /// plus the type's code (0 i32, 1 i64, 2 f32, 3 f64, 4 v128); then how
+    /// many fields it has. Code offsets are relative to the start of the
+    /// function body, after its size prefix.
+    ///
+    /// The map does not say where the code that restores a frame's operand
+    /// stack starts. The instrumenter writes that code so that a rule finds it
+    /// (`crates/fork-resume/src/landing.rs`), which is part of this format.
+    ///
+    /// Version 6 writes the function index itself, a region count after the
+    /// call count, and every field. For each call it writes where that code
+    /// starts (minus the previous call's end), where the call's own code
+    /// starts (minus that) and where it ends (minus that), and after the calls
+    /// two integers for each region, which readers skip.
+    ///
+    /// A module whose map has the newest version imports
+    /// `program_extensions::resume_map_v1`, which hosts that only read the
+    /// older one refuse. See
     /// `docs/plans/2026-12-18-on-demand-fork-resume-design.md`.
     pub const WPK_FORK_RESUME_MAP_SECTION: &str = "kandelo.wpk_fork.resume_map";
     pub const WPK_FORK_RESUME_MAP_MAGIC: [u8; 4] = *b"KFRM";
-    pub const WPK_FORK_RESUME_MAP_VERSION: u16 = 6;
+    pub const WPK_FORK_RESUME_MAP_VERSION: u16 = 7;
+    /// The version before, which generators still read: programs built with it
+    /// are installed on users' machines.
+    pub const WPK_FORK_RESUME_MAP_VERSION_6: u16 = 6;
     pub const WPK_FORK_RESUME_MAP_HEADER_SIZE: usize = 8;
     /// The program links the SDK's guest-local continuations.
     pub const WPK_FORK_RESUME_MAP_FLAG_CONTINUATIONS: u16 = 1 << 0;
@@ -804,6 +824,11 @@ pub mod abi {
     pub const WPK_FORK_RESUME_FLAG_CATCH_SELECTOR: u32 = 1 << 0;
     pub const WPK_FORK_RESUME_FLAG_REFERENCES: u32 = 1 << 1;
     pub const WPK_FORK_RESUME_FLAG_SCRATCH: u32 = 1 << 2;
+    /// The entry's fields are written as runs. Not a property of the frame, so
+    /// not in the mask below.
+    pub const WPK_FORK_RESUME_FLAG_FIELD_RUNS: u32 = 1 << 3;
+    /// Where the fields of a saved frame's payload start.
+    pub const WPK_FORK_RESUME_FIELDS_OFFSET: u32 = 16;
     pub const WPK_FORK_RESUME_FLAG_KNOWN_MASK: u32 = WPK_FORK_RESUME_FLAG_CATCH_SELECTOR
         | WPK_FORK_RESUME_FLAG_REFERENCES
         | WPK_FORK_RESUME_FLAG_SCRATCH;

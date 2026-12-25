@@ -48,11 +48,13 @@
 extern crate alloc;
 
 pub mod callable;
+mod landing;
 pub mod map;
 mod module;
 mod peel;
 mod program;
 
+pub use landing::Landings;
 pub use module::{Generated, Site, cursor_import, generate, generate_sites, program_module};
 pub use program::{Program, Source};
 pub use wasmparser::ValType;

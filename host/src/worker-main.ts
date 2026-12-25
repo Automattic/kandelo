@@ -9,6 +9,7 @@ import {
   isProvidedImportModule,
   programLoaderVersion,
   type LoaderVersion,
+  RESUME_MAP_IMPORTS,
   resumesContinuationsAlone,
   suspendsContinuations,
 } from './program-extensions';
@@ -1250,7 +1251,7 @@ function createProcessDylinkActivationOwner(
   return {
     processForks: options.processForks,
     suspendsContinuations: options.suspendsContinuations,
-    programExtensionImports: options.coordinator.forkTablesImports(),
+    programExtensionImports: { ...options.coordinator.forkTablesImports(), ...RESUME_MAP_IMPORTS },
     activationExtensions: [FORK_RESUME_MODULE, CONTINUATION_LIBRARY_MODULE],
     prepare(request) {
       const replaying = request.replayActivationId !== undefined;
@@ -3776,6 +3777,7 @@ function buildImportObject(
   }
 
   const importObject: WebAssembly.Imports = {
+    ...RESUME_MAP_IMPORTS,
     ...programExtensionImports,
     env: importFailures.wrapModule(envImports, isForkExceptionReraiseImport),
   };

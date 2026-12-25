@@ -1033,6 +1033,21 @@
       ]
     },
     {
+      "kind": "function",
+      "memory64": false,
+      "module": "kandelo.resume-map.v1",
+      "name": "__kandelo_resume_map_v1",
+      "params": [],
+      "required_sections": [
+        {
+          "name": "kandelo.wpk_fork.resume_map",
+          "version": 7
+        }
+      ],
+      "results": [],
+      "status": "declaration only; never called"
+    },
+    {
       "kind": "global",
       "memory64": false,
       "module": "kandelo.continuation-library.v1",
