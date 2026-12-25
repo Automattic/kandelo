@@ -720,6 +720,11 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     why: "kernel_direct_syscall_counts is (i32)->i64: a syscall number in, its direct and fallback counts packed in one integer out, within the existing kernel entry. No pointer or scratch authority crosses the call.",
   },
   {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#endInThreadSleep::kernel-export-direct-use::teardownTask?.(channel.pid, this.guestTidForChannel(channel))",
+    disposition: "kernel-control",
+    why: "kernel_direct_teardown_task is (i32,i32)->i32: a pid and tid in, within the existing kernel entry; Rust marks that task's descriptor, wakes it if it sleeps in a direct syscall, and returns 0 or 1 for whether it did. No pointer or scratch authority crosses the call.",
+  },
+  {
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.handleThreadCancel::kernel-export-direct-use::(this.#kernelInstanceForEntry(entry).exports.kernel_direct_cancel_task as ((pid: number, tid: number) => void) | undefined)?.(channel.pid, targetTid)",
     disposition: "kernel-control",
     why: "kernel_direct_cancel_task is (i32,i32)->(): a pid and tid in, within the existing kernel entry; Rust marks and wakes that task's descriptor if it sleeps in a direct syscall. No pointer or scratch authority crosses the call.",

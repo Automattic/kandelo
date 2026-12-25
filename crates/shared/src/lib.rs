@@ -3049,7 +3049,10 @@ pub mod abi {
     /// 73: the generator reads the resume map flag that says a side module's
     ///     continuations can suspend in the main program's storage
     ///     (`WPK_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS`).
-    pub const HOST_ADAPTER_VERSION: u32 = 73;
+    /// 74: the host ends a thread's sleep in an in-thread call when it ends the
+    ///     process (`kernel_direct_teardown_task`), in place of the unused
+    ///     `kernel_direct_wake_process`.
+    pub const HOST_ADAPTER_VERSION: u32 = 74;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;

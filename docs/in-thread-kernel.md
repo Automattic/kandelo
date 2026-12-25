@@ -528,6 +528,16 @@ completes every pending one, so each such thread leaves Wasm with an
 being terminated. The Worker reports that trap as its retirement, not as a
 failure (`isTornDownChannelTrap` in `host/src/worker-main.ts`).
 
+A thread asleep in a direct call when the host ends its process has an idle
+channel too, but it would not look at the status until something woke it. So
+when the host ends a process or destroys the machine, it first asks the kernel
+to end each such sleep (`kernel_direct_teardown_task`). The kernel marks the
+thread and wakes it. A marked thread makes no more direct calls: it makes the
+call it slept in again on its channel. There the host answers it as it answers
+a thread that was blocked on the channel, and the program runs its cooperative
+exit. The host leaves the status of that channel alone, because `Teardown`
+would end the thread without an exit.
+
 The doorbell is also rung when a direct call produced wake records that a
 request the kernel Worker parked on the channel path may be waiting for. The
 kernel Worker publishes whether it holds such requests

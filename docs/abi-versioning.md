@@ -4386,3 +4386,13 @@ ends the process with an error naming the module. A host without the
 extensions refuses a new program or side module before instantiation. The
 generator in the kernel reads the new flag, so `HOST_ADAPTER_VERSION` advances
 from 72 to 73. Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Ending in-thread sleeps at teardown and host adapter 74
+
+A host that ends a process must also end the sleep of each thread that is
+asleep in an in-thread call. `kernel_direct_teardown_task(pid, tid)` does that
+and returns whether the thread slept
+([Exits and the doorbell](in-thread-kernel.md#exits-and-the-doorbell)). It
+replaces `kernel_direct_wake_process`, which no host called.
+`HOST_ADAPTER_VERSION` advances from 73 to 74. Programs keep ABI 56. Rebuild the
+kernel and host together.

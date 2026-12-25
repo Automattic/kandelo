@@ -1947,6 +1947,12 @@ interface ProcessRegistration {
    * max_addr as channels are added; dynamic pthread control slots must not.
    */
   explicitMaxAddr: boolean;
+  /**
+   * The host is ending this process and woke a thread of it that slept in an
+   * in-thread call. The thread makes the call again on its channel, where it
+   * is answered by ending the program (`#completeTerminalTeardownChannel`).
+   */
+  endingInThreadSleep?: boolean;
 }
 
 /**
@@ -20115,6 +20121,10 @@ export class CentralizedKernelWorker {
         try {
           status = this.loadChannelStatus(channel);
         } catch { continue; }
+        if (status === CH_IDLE && this.#endInThreadSleep(registration, channel, entry)) {
+          woken.add(registration.pid);
+          continue;
+        }
         if (status === CH_IDLE && (includeRunning || alreadyExited)) {
           this.#retireIdleChannelForTeardown(channel);
           continue;
@@ -20149,7 +20159,8 @@ export class CentralizedKernelWorker {
     channel: ChannelInfo,
     entry: KernelWorkerEntryContext,
   ): boolean {
-    if (!this.#terminalProcessTeardown) return false;
+    if (!this.#terminalProcessTeardown
+      && this.processes.get(channel.pid)?.endingInThreadSleep !== true) return false;
     if (!this.isRegisteredChannel(channel)) return true;
     const status = this.loadChannelStatus(channel);
     if (status !== CH_PENDING) return true;
@@ -20266,7 +20277,8 @@ export class CentralizedKernelWorker {
         status = this.loadChannelStatus(channel);
       } catch { continue; }
       if (status === CH_IDLE) {
-        this.#retireIdleChannelForTeardown(channel);
+        if (this.#endInThreadSleep(registration, channel, entry)) woken.add(pid);
+        else this.#retireIdleChannelForTeardown(channel);
         continue;
       }
       if (status !== CH_PENDING) {
@@ -20465,6 +20477,29 @@ export class CentralizedKernelWorker {
    *  runs its cooperative exit. See {@link killAllBlockedForTeardown}.
    *  [RUNTIME-WORKAROUND: JSC-TERMINATE-ATOMICS-WAIT-LEAK] — see
    *  docs/jsc-terminate-atomics-wait-workaround.md. */
+  /**
+   * End the in-thread call that the thread of an idle channel sleeps in, if
+   * it does, for a process being torn down. Returns whether it did.
+   *
+   * The channel stays idle: the thread makes its call again there and gets
+   * the answer a thread blocked on the channel gets, which runs the program's
+   * cooperative exit. `Teardown` in the status would instead make it leave
+   * Wasm with no exit reported.
+   */
+  #endInThreadSleep(
+    registration: ProcessRegistration,
+    channel: ChannelInfo,
+    entry: KernelWorkerEntryContext,
+  ): boolean {
+    // A thread of a memory group never sleeps in an in-thread call.
+    if (channel.source instanceof GroupProcessAddressSpace) return false;
+    const teardownTask = this.#kernelInstanceForEntry(entry).exports.kernel_direct_teardown_task as
+      ((pid: number, tid: number) => number) | undefined;
+    if (teardownTask?.(channel.pid, this.guestTidForChannel(channel)) !== 1) return false;
+    registration.endingInThreadSleep = true;
+    return true;
+  }
+
   /**
    * Retire an idle channel of a process being torn down.
    *
