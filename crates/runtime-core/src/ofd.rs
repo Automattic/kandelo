@@ -40,7 +40,7 @@ fn in_flight_ofd_refs() -> &'static mut IoBuffer<(OfdId, u32)> {
 
 fn allocate_ofd_id() -> OfdId {
     let previous = LAST_OFD_ID
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
             last.checked_add(1)
         })
         .expect("OFD identity space exhausted");

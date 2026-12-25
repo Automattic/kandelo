@@ -1,0 +1,1 @@
+**On a Mac, `cargo run -p xtask` starts right away when nothing changed.** Kandelo contributors now build with Cargo 1.102, which stops copying an unchanged program again on every run. macOS checks each new copy before it starts. On one Apple silicon Mac, a repeated debug `xtask --help` run takes about 0.18 seconds instead of 1.7.

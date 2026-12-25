@@ -663,7 +663,7 @@ impl MemoryGroups {
         }
         let slot = PreparedMapSlot::new_in(&IO_MEMORY, 0)?;
         let raw = LAST_GROUP_ID
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
                 last.checked_add(1).filter(|id| *id <= i32::MAX as u32)
             })
             .map_err(|_| Errno::EOVERFLOW)?

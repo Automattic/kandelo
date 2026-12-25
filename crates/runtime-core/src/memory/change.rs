@@ -188,7 +188,7 @@ impl PreparedMemoryChange {
 }
 
 fn next_change(sequence: &AtomicU64) -> Result<u64, Errno> {
-    sequence.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| old.checked_add(1))
+    sequence.try_update(Ordering::Relaxed, Ordering::Relaxed, |old| old.checked_add(1))
         .map(|old| old + 1).map_err(|_| Errno::EOVERFLOW)
 }
 fn aligned_len(len: usize) -> Result<usize, Errno> {

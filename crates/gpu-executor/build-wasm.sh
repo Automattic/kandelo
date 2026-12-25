@@ -83,9 +83,7 @@ for (const { module: from, name, kind } of imports) {
 for (const name of ["env.memory", ...Object.keys(backend).map((n) => `kgpu_backend.${n}`)]) {
   if (!seen.has(name)) throw new Error(`Executor module does not import ${name}`);
 }
-// wasm-ld always exports the two layout globals; nothing else may appear.
-const exportNames = WebAssembly.Module.exports(module).map((e) => e.name)
-  .filter((n) => n !== "__data_end" && n !== "__heap_base").sort();
+const exportNames = WebAssembly.Module.exports(module).map((e) => e.name).sort();
 const expected = ["ge_alloc", "ge_capture", "ge_clock", "ge_flush", "ge_free", "ge_handle", "ge_interface", "ge_pending", "ge_poll", "ge_replay_feed", "ge_replay_finish", "ge_replay_message", "ge_vblank", "ge_version", "memory"];
 if (JSON.stringify(exportNames) !== JSON.stringify(expected)) {
   throw new Error(`Executor module exports ${exportNames.join(",")}, expected ${expected.join(",")}`);
