@@ -1,8 +1,12 @@
 import type { DirectKernelPreparation } from "./kernel-worker";
 import type { DirectPrepareMessage } from "./worker-protocol";
 
-/** Spares a browser adapter keeps: a fork child and its exec replacement. */
-export const SPARE_WORKERS = 2;
+/**
+ * Spares each Worker adapter keeps. A command takes one for its fork child
+ * and one for its exec replacement, and with two, launches in a row can find
+ * the pool empty. On Node, eight and sixteen gave no further gain.
+ */
+export const SPARE_WORKERS = 4;
 
 /**
  * Process and thread Workers started before a launch needs them.

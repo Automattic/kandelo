@@ -384,9 +384,9 @@ process workers; if bundling is unavailable, it falls back to the `tsx`
 loader. Browser worker entries are bundled by the browser build and do not use
 this Node-only source fallback.
 
-Each adapter keeps spare Workers (`SpareWorkerPool`): four on Node, two in
-browsers. A spare has evaluated the worker entry and waits in its event loop
-for its one init message. A fork child, an exec replacement, a `posix_spawn` child, or a thread
+Both adapters keep up to four spare Workers (`SpareWorkerPool`). A spare has
+evaluated the worker entry and waits in its event loop for its one init
+message. A fork child, an exec replacement, a `posix_spawn` child, or a thread
 takes a spare when one is ready, so starting the Worker realm is not on its
 launch path. The pool starts its first spares after the first launch, and
 refills on a later task, after the taking launch has posted its init. A spare

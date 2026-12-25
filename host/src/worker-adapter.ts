@@ -120,7 +120,7 @@ import { join } from "node:path";
 import { NODE_WORKER_INIT_BY_MESSAGE } from "./node-worker-initialization";
 import { createNodeWorkerCodeCache, NODE_WORKER_CODE_BOOTSTRAP, type NodeWorkerCode } from "./node-worker-code-cache";
 import { compiledWorkerEntryIsCurrent } from "./compiled-worker-entry";
-import { postSparePreparation, SpareWorkerPool } from "./spare-worker-pool";
+import { postSparePreparation, SPARE_WORKERS, SpareWorkerPool } from "./spare-worker-pool";
 import type { DirectKernelPreparation } from "./kernel-worker";
 
 // Wasm guest stacks consume the embedding worker's native stack when engines
@@ -128,13 +128,6 @@ import type { DirectKernelPreparation } from "./kernel-worker";
 // POSIX workloads while retaining an environment override for constrained
 // embedders.
 const DEFAULT_NODE_WORKER_STACK_SIZE_MB = 32;
-
-/**
- * Two launches' worth: a pipeline takes a fork child and an exec replacement
- * for each command, and Node needs about 11 ms to start even an empty Worker.
- * More spares gave no further gain.
- */
-const NODE_SPARE_WORKERS = 4;
 
 function currentModuleUrl(): string {
   if (typeof __filename !== "undefined") return pathToFileURL(__filename).href;
@@ -243,7 +236,7 @@ export class NodeWorkerAdapter implements WorkerAdapter {
   // entry, which reads that message, takes spares. An unused spare is
   // unref'd: it must not keep the embedding Node process alive.
   private readonly spares = new SpareWorkerPool<Worker>(
-    NODE_SPARE_WORKERS,
+    SPARE_WORKERS,
     (failed) => {
       const worker = this.constructWorker(NODE_WORKER_INIT_BY_MESSAGE);
       worker.unref();
