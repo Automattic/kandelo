@@ -25,6 +25,15 @@ BASE_API int base_fork(void);
 BASE_API void base_log(const char *event);
 BASE_API const char *base_events(void);
 
+/* Calls that libbase makes to its own functions. program-a defines the first
+ * two as well. */
+BASE_API int base_replaceable(void);
+BASE_API int base_ordinary(void);
+BASE_API int base_not_replaced(void);
+BASE_API int base_call_replaceable(void);
+BASE_API int base_call_ordinary(void);
+BASE_API int base_call_not_replaced(void);
+
 /* What the library takes from the program that links it. */
 extern int program_value;
 extern int program_hook(int);

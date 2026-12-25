@@ -48,4 +48,4 @@ if [ "${KANDELO_FIXTURE_ARCH:-wasm32}" = wasm32 ]; then
 fi
 # The same programs without shared libraries.
 program "$OUT/static/program-b" $STATIC_CC -O2 "$SRC/program-b.c" "$SRC/top.c" "$SRC/base.c"
-program "$OUT/static/program-a" $STATIC_CC -O2 "$SRC/program-a.c" "$SRC/top.c" "$SRC/base.c" -Wl,--export-dynamic
+program "$OUT/static/program-a" $STATIC_CC -O2 -DSTATIC_LIBRARIES "$SRC/program-a.c" "$SRC/top.c" "$SRC/base.c" -Wl,--export-dynamic
