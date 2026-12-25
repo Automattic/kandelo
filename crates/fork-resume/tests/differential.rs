@@ -175,6 +175,88 @@ const RECURSION_FIXTURE: &str = r#"
     local.get $acc))
 "#;
 
+/// Leaves a function in every way after a fork: `return`, a conditional and
+/// an unconditional branch to the function's own label, a tail call to a
+/// function that forks too, and falling off the end. The function returns two
+/// values and keeps `operands` more on the operand stack across the fork,
+/// enough of which move to the shadow stack, where every way out has to give
+/// the space back.
+fn exits_fixture(operands: usize) -> String {
+    format!(
+        r#"
+(module
+  (import "kernel" "kernel_fork" (func $fork (result i32)))
+  (memory (export "memory") 4)
+  (global $sp (export "__stack_pointer") (mut i32) (i32.const 0x8000))
+  (func $tail (param $r i32) (param $sum i64) (result i32 i64)
+    (i32.add (local.get $r) (i32.mul (call $fork) (i32.const 1000)))
+    local.get $sum)
+  (func $leave (param $way i32) (result i32 i64) (local $r i32) (local $sum i64)
+    (i64.const 1)
+    {push}
+    (local.set $r (call $fork))
+    {add}
+    local.set $sum
+    (if (i32.eqz (local.get $way))
+      (then (return (local.get $r) (local.get $sum))))
+    (i32.add (local.get $r) (i32.const 100))
+    local.get $sum
+    (br_if 0 (i32.eq (local.get $way) (i32.const 1)))
+    drop
+    drop
+    (block $skip
+      (br_if $skip (i32.ne (local.get $way) (i32.const 2)))
+      (br 1 (i32.add (local.get $r) (i32.const 200)) (local.get $sum)))
+    (if (i32.eq (local.get $way) (i32.const 3))
+      (then (return_call $tail (local.get $r) (local.get $sum))))
+    (i32.add (local.get $r) (i32.const 400))
+    local.get $sum)
+  (func (export "run") (result i32) (local $way i32) (local $acc i32) (local $sum i64)
+    (loop $again
+      (call $leave (local.get $way))
+      (local.set $sum (i64.add (local.get $sum)))
+      (local.set $acc (i32.add (i32.mul (local.get $acc) (i32.const 7))))
+      (local.set $way (i32.add (local.get $way) (i32.const 1)))
+      (br_if $again (i32.lt_u (local.get $way) (i32.const 5))))
+    (i32.store (i32.const 512) (i32.wrap_i64 (local.get $sum)))
+    local.get $acc))
+"#,
+        push = (0..operands)
+            .map(|n| format!("(i64.extend_i32_u (i32.add (local.get $way) (i32.const {n})))"))
+            .collect::<String>(),
+        add = "i64.add ".repeat(operands),
+    )
+}
+
+/// Keeps a function reference live across a fork whose type refers to a
+/// recursion group, among types nothing in the resumed code uses.
+const TYPES_FIXTURE: &str = r#"
+(module
+  (type $unused (func (param f64 f64) (result f32)))
+  (type $nullary (func (result i32)))
+  (import "kernel" "kernel_fork" (func $fork (type $nullary)))
+  (rec
+    (type $first (func (param (ref null $second)) (result i32)))
+    (type $second (func (param (ref null $first)) (result i64))))
+  (type $pair (func (param i64 f64)))
+  (rec (type $alone (func (param f32))))
+  (type $user (sub (func (param (ref null $first)) (result i32))))
+  (type $narrow (sub $user (func (param (ref null $first)) (result i32))))
+  (memory (export "memory") 4)
+  (global $sp (export "__stack_pointer") (mut i32) (i32.const 0x8000))
+  (func $answer (type $first) (i32.const 42))
+  (func $ask (type $narrow) (call_ref $first (ref.null $second) (local.get 0)))
+  (func $keep (type $unused) (f32.const 0))
+  (elem declare func $answer $ask $keep)
+  (func (export "run") (result i32) (local $f (ref null $user)) (local $acc i32)
+    (local.set $f (ref.func $ask))
+    (local.set $acc (call $fork))
+    (local.set $acc
+      (i32.add (local.get $acc) (call_ref $user (ref.func $answer) (local.get $f))))
+    (i32.store (i32.const 512) (local.get $acc))
+    local.get $acc))
+"#;
+
 #[derive(Clone, Copy, Debug)]
 enum Fork {
     Return(i32),
@@ -844,6 +926,91 @@ fn recursion_captures_resume_like_the_uninstrumented_program() -> Result<()> {
 #[test]
 fn recursion_forks_inside_generated_code_save_the_original_frames() -> Result<()> {
     fork_inside_generated_code(RECURSION_FIXTURE, 2, 0)
+}
+
+/// No operands to spill, and enough of them.
+const EXIT_OPERANDS: [usize; 2] = [0, 40];
+
+#[test]
+fn every_way_out_of_a_function_resumes_like_the_uninstrumented_program() -> Result<()> {
+    // Only a function that spills catches everything, to release the space.
+    let handlers = |operands| -> Result<usize> {
+        let bytes = instrument(&wat::parse_str(exits_fixture(operands))?)?;
+        let mut handlers = 0;
+        for payload in wasmparser::Parser::new(0).parse_all(&bytes) {
+            if let wasmparser::Payload::CodeSectionEntry(body) = payload? {
+                for op in body.get_operators_reader()? {
+                    if matches!(op?, wasmparser::Operator::TryTable { ref try_table }
+                        if matches!(try_table.catches[..], [wasmparser::Catch::AllRef { .. }]))
+                    {
+                        handlers += 1;
+                    }
+                }
+            }
+        }
+        Ok(handlers)
+    };
+    let [none, spilled] = EXIT_OPERANDS;
+    assert_eq!(handlers(spilled)?, handlers(none)? + 1);
+    for operands in EXIT_OPERANDS {
+        every_fork_position(&exits_fixture(operands), 6, &[2; 6])?;
+    }
+    Ok(())
+}
+
+#[test]
+fn every_way_out_forks_inside_generated_code_save_the_original_frames() -> Result<()> {
+    for operands in EXIT_OPERANDS {
+        for first in 0..5 {
+            fork_inside_generated_code(&exits_fixture(operands), 6, first)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_generated_module_declares_only_the_types_it_uses() -> Result<()> {
+    every_fork_position(TYPES_FIXTURE, 1, &[1])?;
+    let bytes = instrument(&wat::parse_str(TYPES_FIXTURE)?)?;
+    let program = Program::parse(&bytes, 1 << 20).map_err(Error::from_anyhow)?;
+    let site = program.sites().next().context("the program has no resume site")?;
+    let generated = fork_resume::generate(&[(&program, &bytes[..])], &[site])
+        .map_err(Error::from_anyhow)?
+        .bytes;
+    // Every recursion group, as text without the types' indices.
+    let groups = |bytes: &[u8]| -> Result<Vec<String>> {
+        for payload in wasmparser::Parser::new(0).parse_all(bytes) {
+            if let wasmparser::Payload::TypeSection(reader) = payload? {
+                return reader
+                    .into_iter()
+                    .map(|group| {
+                        Ok(group?
+                            .types()
+                            .map(|ty| format!("{ty} "))
+                            .collect::<String>())
+                    })
+                    .collect();
+            }
+        }
+        bail!("the module has no type section")
+    };
+    let (shipped, declared) = (groups(&bytes)?, groups(&generated)?);
+    let has = |groups: &[String], text: &str| groups.iter().any(|group| group.contains(text));
+    for unused in ["(param f64 f64) (result f32)", "(param i64 f64)", "(param f32)"] {
+        assert!(has(&shipped, unused), "{unused}: {shipped:?}");
+        assert!(!has(&declared, unused), "{unused}: {declared:?}");
+    }
+    // The recursion group came whole, once.
+    let whole = |groups: &[String]| {
+        groups
+            .iter()
+            .filter(|group| group.matches("(func").count() == 2)
+            .count()
+    };
+    assert_eq!((whole(&shipped), whole(&declared)), (1, 1), "{declared:?}");
+    let distinct: std::collections::BTreeSet<_> = declared.iter().collect();
+    assert_eq!(distinct.len(), declared.len(), "{declared:?}");
+    Ok(())
 }
 
 /// A program source that records the ranges read from it.

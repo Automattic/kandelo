@@ -3,7 +3,7 @@
 //!
 //! The generator never holds the whole program. Loading reads the sections
 //! before the code, a bounded window at a time, and keeps the index spaces
-//! and the type section. It then walks the Code section's body sizes,
+//! and the types. It then walks the Code section's body sizes,
 //! reading windows only where the sizes are, to learn where each
 //! activation's body lies, and checks every resume map entry but keeps the
 //! map encoded, with where each entry starts. Generating reads just the
@@ -21,7 +21,7 @@ use anyhow::{Context, Result, bail, ensure};
 use wasm_posix_program_abi::abi;
 use wasmparser::{
     BinaryReader, Chunk, CompositeInnerType, FuncToValidate, FuncType, FuncValidator, FunctionBody,
-    GlobalType, MemoryType, Parser, Payload, TableType, TypeRef, ValType, Validator,
+    GlobalType, MemoryType, Parser, Payload, SubType, TableType, TypeRef, ValType, Validator,
     ValidatorResources, WasmFeatures,
 };
 
@@ -52,11 +52,10 @@ impl Source for [u8] {
 /// is, and its resume map.
 pub struct Program {
     length: usize,
-    /// Function type of each type index; `None` for struct and array types.
-    pub(crate) types: Vec<Option<FuncType>>,
-    /// The type section's contents and their offset in the program, which
-    /// the generated module copies.
-    pub(crate) type_section: Option<(usize, Vec<u8>)>,
+    pub(crate) types: Vec<SubType>,
+    /// The first type of each recursion group, in order, and whether the
+    /// group was written as one.
+    type_groups: Vec<(u32, bool)>,
     /// Type index of each function, imports included.
     pub(crate) functions: Vec<u32>,
     pub(crate) imported_functions: u32,
@@ -121,7 +120,7 @@ impl Program {
         let mut program = Program {
             length,
             types: Vec::new(),
-            type_section: None,
+            type_groups: Vec::new(),
             functions: Vec::new(),
             imported_functions: 0,
             code: 0..0,
@@ -165,17 +164,12 @@ impl Program {
             validator.payload(&payload)?;
             match payload {
                 Payload::TypeSection(reader) => {
-                    let range = reader.range();
-                    let at = start + (range.start - base);
-                    program.type_section =
-                        Some((range.start, buffer[at..at + range.len()].to_vec()));
                     for group in reader {
-                        for sub in group?.into_types() {
-                            program.types.push(match sub.composite_type.inner {
-                                CompositeInnerType::Func(func) => Some(func),
-                                _ => None,
-                            });
-                        }
+                        let group = group?;
+                        program
+                            .type_groups
+                            .push((program.types.len() as u32, group.is_explicit_rec_group()));
+                        program.types.extend(group.into_types());
                     }
                 }
                 Payload::ImportSection(reader) => {
@@ -414,10 +408,23 @@ impl Program {
 
     /// The function type at `index`.
     pub(crate) fn func_type(&self, index: u32) -> Result<&FuncType> {
-        self.types
-            .get(index as usize)
-            .and_then(Option::as_ref)
-            .context("type index is not a function type")
+        match self.types.get(index as usize).map(|ty| &ty.composite_type.inner) {
+            Some(CompositeInnerType::Func(func)) => Ok(func),
+            _ => bail!("type index is not a function type"),
+        }
+    }
+
+    /// The recursion group type `index` belongs to, and whether it was
+    /// written as one. A type can refer to its own group and earlier ones.
+    pub(crate) fn type_group(&self, index: u32) -> Result<(core::ops::Range<u32>, bool)> {
+        ensure!((index as usize) < self.types.len(), "type index out of range");
+        let after = self.type_groups.partition_point(|&(first, _)| first <= index);
+        let (first, explicit) = self.type_groups[after - 1];
+        let end = self
+            .type_groups
+            .get(after)
+            .map_or(self.types.len() as u32, |&(next, _)| next);
+        Ok((first..end, explicit))
     }
 
     /// Whether the program's memory, the one its frames are saved in, is
