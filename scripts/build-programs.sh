@@ -1000,6 +1000,10 @@ for src in "$REPO_ROOT/programs/"*.c; do
             build_program "$src" "$OUT_DIR_32" \
                 --kandelo-thread-slots 8
             ;;
+        thread-limit.c)
+            build_program "$src" "$OUT_DIR_32" \
+                --kandelo-thread-slots 2
+            ;;
         *)
             build_program "$src" "$OUT_DIR_32"
             ;;

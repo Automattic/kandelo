@@ -4038,6 +4038,14 @@ fn render_ts_module() -> String {
         "export const PROCESS_MEMORY_PAGES_PER_THREAD_SLOT = {} as const;\n\n",
         shared::process_memory::PAGES_PER_THREAD_SLOT
     ));
+    for (name, value) in [
+        ("RECORD_BYTES", shared::thread_slot_contract::RECORD_BYTES),
+        ("FOR_THREAD", shared::thread_slot_contract::FOR_THREAD),
+        ("FOR_VFORK_CHILD", shared::thread_slot_contract::FOR_VFORK_CHILD),
+    ] {
+        out.push_str(&format!("export const THREAD_SLOT_{name} = {value} as const;\n"));
+    }
+    out.push('\n');
 
     out.push_str(&format!(
         "export const CH_SIG_BASE = {} as const;\n",
@@ -4934,6 +4942,7 @@ fn declared_snapshot_sections() -> Sections {
     s.add(FrozenBaselineRecord, "program_legacy_requests", program_legacy_requests());
     // Argument kinds of the host's process-metadata export.
     s.add(KernelHost, "process_metadata_contract", process_metadata_contract());
+    s.add(KernelHost, "thread_slot_contract", thread_slot_contract());
     s.add(KernelHost, "memory_group_contract", memory_group_contract());
     // The process table the kernel hands the host (ps, the inspector).
     s.add(KernelHost, "process_snapshot_wire", process_snapshot_wire());
@@ -5542,6 +5551,16 @@ fn platform_limits() -> Value {
         "process_startup_max_envp_count":
             shared::platform_limits::PROCESS_STARTUP_MAX_ENVP_COUNT,
         "sysv_msg_max_bytes": shared::platform_limits::SYSV_MSG_MAX_BYTES,
+    })
+}
+
+fn thread_slot_contract() -> Value {
+    use shared::thread_slot_contract as contract;
+
+    json!({
+        "record_bytes": contract::RECORD_BYTES,
+        "for_thread": contract::FOR_THREAD,
+        "for_vfork_child": contract::FOR_VFORK_CHILD,
     })
 }
 

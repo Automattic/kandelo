@@ -194,6 +194,9 @@ kernel_drain_wait_completions(out_ptr, out_len, max_records) → record_count | 
 kernel_wait_next_timeout_ns() → relative_ns | -1   (earliest park deadline or armed timerfd expiry)
 kernel_pick_tcp_listener_target(port, exclude_pid, out_ptr, out_capacity) → 1 | 0 | -errno
 kernel_take_process_timer_cleanup(pid, out_ptr, out_capacity) → posix_count | -errno
+kernel_configure_thread_slots(pid, threads, tls_length, tls_alignment) → 0 | -errno
+kernel_take_thread_slot(pid, slot_for, out_ptr, out_len) → 0 | -errno
+kernel_give_back_thread_slot(pid, slot) → 0 | -errno
 kernel_ipc_shmat_for_task(pid, tid, shmid, addr, flags) → segment_size | -errno
 kernel_ipc_shm_record_mapping_for_task(pid, tid, addr, shmid, size) → 0 | -errno
 kernel_ipc_shm_lookup_mapping_for_task(pid, tid, addr) → packed_size_and_shmid | -errno
@@ -2892,9 +2895,12 @@ MAX_PAGES         End of memory (1GB default)
 
 For current binaries, `control_base` is page-aligned from the larger of the imported-memory minimum and the program's `__heap_base`. The host installs only the main control pages before `_start` can run, then calls `kernel_set_brk_base(pid, control_end)` and `kernel_set_mmap_base(pid, control_end)`. `__heap_base` is therefore treated as "first byte available to the host layout" rather than the value returned by guest `brk(0)`.
 
-The Rust ABI declaration in `crates/shared/src/lib.rs` is the source of truth for this layout and is mirrored into `abi/snapshot.json` plus generated TypeScript constants. The main control area uses three Wasm pages: fork-save/scratch, syscall channel primary, and syscall channel spill. Each pthread slot is four Wasm pages addressed from the slot start: TLS/control, per-thread fork-save/scratch, syscall channel primary, and syscall channel spill. Pthread workers share the process `WebAssembly.Memory`; the host gives each worker a distinct dynamically reserved slot and returns the slot to that process's allocator after thread exit.
+The Rust ABI declaration in `crates/shared/src/lib.rs` is the source of truth for this layout and is mirrored into `abi/snapshot.json` plus generated TypeScript constants. The main control area uses three Wasm pages: fork-save/scratch, syscall channel primary, and syscall channel spill. Each pthread slot is four Wasm pages addressed from the slot start: TLS/control, per-thread fork-save/scratch, syscall channel primary, and syscall channel spill. Pthread workers share the process `WebAssembly.Memory`; the kernel hands out a distinct slot with each new thread.
 
-On ABI 56 the host reads `__tls_size` and `__tls_align` from the executable.
+The kernel keeps the slots of each process (`runtime_core::thread_slots`). It takes one when `clone` makes a thread, and `clone` fails with `EAGAIN` when the process has as many live threads as it may, or `ENOMEM` when its address space has no room. The host grows the memory over the slot and clears it, then gives the slot back once it has proof that the thread's Worker can no longer write there. A joined thread that still holds its slot does not count towards the limit. A `vfork` child runs in its parent's memory and gets a slot of the parent the same way; it does not count as a thread. Slot ids are never used twice, so a late return from an image that exec replaced cannot free a slot of the new one.
+
+On ABI 56 the host reads `__tls_size` and `__tls_align` from the executable
+and passes them to the kernel when it registers the process.
 TLS that fits uses the first page. Larger or over-aligned TLS receives an
 aligned range after the four pages in the same reservation. The worker
 receives the explicit TLS address and length before `__wasm_init_tls` runs.

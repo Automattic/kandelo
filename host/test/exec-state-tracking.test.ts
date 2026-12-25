@@ -2002,6 +2002,8 @@ function createWorker(overrides: Record<string, unknown>): any {
       kernelExports: exports,
       kernelExportNames: [
         "kernel_take_process_timer_cleanup",
+        "kernel_take_thread_slot",
+        "kernel_give_back_thread_slot",
         // registerProcess reads the mandatory image generation under its
         // kernel entry. Listing the export without an implementation binds
         // the scratch fixture's neutral fresh-process generation; a test

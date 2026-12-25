@@ -332,6 +332,10 @@ function signatures(
       // genuine Wasm function and the exact gated export lookup.
       result: i32,
     },
+    kernel_give_back_thread_slot: {
+      parameters: [i32, i32],
+      result: i32,
+    },
     kernel_input_event: {
       parameters: [i32, i32, i32, i32],
       result: i32,
@@ -566,10 +570,6 @@ function signatures(
       parameters: [i32],
       result: i32,
     },
-    kernel_reserve_host_region: {
-      parameters: [i32, pointer],
-      result: pointer,
-    },
     kernel_reserve_host_region_at: {
       parameters: [i32, pointer, pointer],
       result: pointer,
@@ -704,6 +704,10 @@ function signatures(
     },
     kernel_take_process_timer_cleanup: {
       parameters: [i32, pointer, i32],
+      result: i32,
+    },
+    kernel_take_thread_slot: {
+      parameters: [i32, i32, pointer, i32],
       result: i32,
     },
     kernel_transfer_scratch_begin: {

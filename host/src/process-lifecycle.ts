@@ -27,18 +27,18 @@ import type { PersistentImageReadBinding } from "./vfs/image-integrity";
 
 import type { ForkExternrefImportWake } from "./fork-externref-import-mailbox";
 import type { ForkHostImportOwnerWorker } from "./fork-host-import-runtime";
-import type { HostDiagnostic, HostDiagnosticMessage } from "./host-diagnostic";
-import type { ProcessMemoryLayout, ProcessMemoryLease } from "./process-memory";
-import { ThreadPageAllocator, type ThreadTlsRequirements } from "./thread-allocator";
-import type {
-  VforkExactCompletionReason,
-  VforkLifetimeCoordinator,
+import { formatHostErrorDiagnostic, type HostDiagnostic, type HostDiagnosticMessage } from "./host-diagnostic";
+import type { ProcessMemoryLease } from "./process-memory";
+import { prepareThreadSlot, type KernelThreadSlot } from "./thread-slots";
+import {
+  VforkAddressSpaceBusyError,
+  type VforkExactCompletionReason,
+  type VforkLifetimeCoordinator,
 } from "./vfork-lifetime";
 import type { VmInterruptTimerManager } from "./vm-interrupt-timer";
-import { WASM_PAGE_SIZE } from "./constants";
 import type { PtyOutputMessage } from "./kernel-protocol-shared";
-import type { CentralizedKernelWorker } from "./kernel-worker";
-import { retryKernelEntryResult } from "./kernel-entry-retry";
+import { isCurrentProcessGeneration, type CentralizedKernelWorker } from "./kernel-worker";
+import { retryKernelEntryResult, retryKernelEntryResultForGeneration } from "./kernel-entry-retry";
 import type { LazyFetch } from "./vfs/lazy-download-event";
 import { resolveLazyUrl } from "./vfs/lazy-url";
 import { resolveImageOwnedLazyAsset } from "./vfs/vfs-asset-group-reference";
@@ -49,18 +49,16 @@ import {
   type ResolveBytes,
 } from "./vfs/rootfs-lazy-archives";
 
-/** Bytes one pthread slot (TLS, stack and channel pages) occupies. */
-
 /** The backing a single execution image owns. A PID persists across exec. */
 export interface ProcessGenerationOwnership {
   memory: WebAssembly.Memory;
   memoryLease: ProcessMemoryLease;
 }
 
-/** A parent's control slot, borrowed until exact vfork exec/exit teardown. */
+/** A slot in the parent's memory, borrowed until exact vfork exec/exit teardown. */
 export interface VforkWorkspaceOwnership {
-  readonly allocator: ThreadPageAllocator;
-  readonly slotStartPage: number;
+  readonly parentPid: number;
+  readonly slot: KernelThreadSlot;
   released: boolean;
 }
 
@@ -72,6 +70,7 @@ export interface VforkWorkspaceOwnership {
  */
 export interface ProcessLifecycleInfo extends ProcessGenerationOwnership {
   channelOffset: number;
+  ptrWidth: 4 | 8;
   vforkWorkspace?: VforkWorkspaceOwnership;
 }
 
@@ -95,8 +94,12 @@ export interface ProcessLifecycleHost<Info extends ProcessLifecycleInfo> {
   readonly vforkLifetimes: VforkLifetimeCoordinator<Info>;
   readonly vmInterruptTimers: VmInterruptTimerManager<Info>;
 
-  /** Reserve a host-owned region for one thread slot, returning its page. */
-  reserveThreadSlotStartPage(pid: number, bytes: number): number;
+  /** Read on every use: a host creates the kernel after this record. */
+  kernel(): Pick<
+    CentralizedKernelWorker, "takeVforkSlot" | "giveBackThreadSlot" | "isExecHandoffActive"
+  >;
+  /** The images that run now, by pid. */
+  readonly processes: ReadonlyMap<number, Info>;
 
   /** Owner registry for the fork host-import protocol, keyed by worker. */
   readonly forkHostImportsByWorker: WeakMap<object, ForkHostImportOwnerWorker>;
@@ -192,13 +195,34 @@ export function createProcessLifecycle<Info extends ProcessLifecycleInfo>(
     host.vmInterruptTimers.handleRequest(pid, process, msg);
   }
 
-  /** Return a borrowed vfork control slot to its owning allocator, once. */
-  function releaseVforkWorkspace(info: Info): void {
-    const workspace = info.vforkWorkspace;
-    if (!workspace || workspace.released) return;
-    workspace.released = true;
-    workspace.allocator.free(workspace.slotStartPage);
+  /** Borrow a slot in the parent's memory for its vfork child. */
+  async function borrowVforkWorkspace(parentPid: number, parent: Info): Promise<VforkWorkspaceOwnership> {
+    let slot: KernelThreadSlot | undefined;
+    try {
+      const state = await retryKernelEntryResultForGeneration(
+        () => isCurrentProcessGeneration(host.processes, parentPid, parent, parent.memory,
+          host.kernel().isExecHandoffActive(parentPid)),
+        () => host.kernel().takeVforkSlot(parentPid),
+      );
+      if (state.status === "stale") throw new Error("the parent runs another program now");
+      slot = state.value;
+      prepareThreadSlot(parent.memory, slot, parent.ptrWidth);
+      return { parentPid, slot, released: false };
+    } catch (error) {
+      if (slot) host.kernel().giveBackThreadSlot(parentPid, slot.id);
+      throw new VforkAddressSpaceBusyError(
+        `vfork control workspace is unavailable: ${formatHostErrorDiagnostic(error)}`,
+      );
+    }
   }
+
+  /** Give a borrowed vfork slot back to the parent's image, once. */
+  function returnVforkWorkspace(workspace: VforkWorkspaceOwnership): void {
+    if (workspace.released) return;
+    workspace.released = true;
+    host.kernel().giveBackThreadSlot(workspace.parentPid, workspace.slot.id);
+  }
+
 
   /**
    * Close out a vfork child's generation.
@@ -226,7 +250,7 @@ export function createProcessLifecycle<Info extends ProcessLifecycleInfo>(
       "exact_teardown",
       `child_channel=${info.channelOffset} reason=${reason}`,
     );
-    releaseVforkWorkspace(info);
+    if (info.vforkWorkspace) returnVforkWorkspace(info.vforkWorkspace);
     if (phase === "starting") {
       host.vforkLifetimes.completeWithoutBorrow(
         info,
@@ -235,23 +259,6 @@ export function createProcessLifecycle<Info extends ProcessLifecycleInfo>(
     } else {
       host.vforkLifetimes.completeAfterExactTeardown(info, reason);
     }
-  }
-
-  function threadAllocatorForLayout(
-    layout: ProcessMemoryLayout,
-    ptrWidth: 4 | 8,
-    pid: number,
-    tlsRequirements: ThreadTlsRequirements,
-  ): ThreadPageAllocator {
-    return new ThreadPageAllocator({
-      firstSlotStartPage: layout.firstThreadSlotPage,
-      maxPageExclusive: layout.threadArenaEndPage,
-      ptrWidth,
-      reservedSlots: layout.threadSlotCount,
-      tlsRequirements,
-      reserveSlotStartPage: (byteLength) =>
-        host.reserveThreadSlotStartPage(pid, byteLength) / WASM_PAGE_SIZE,
-    });
   }
 
   function bindForkHostImports(
@@ -282,11 +289,11 @@ export function createProcessLifecycle<Info extends ProcessLifecycleInfo>(
     completeVforkGenerationTeardown,
     dispatchForkHostImport,
     handleVmInterruptTimer,
-    releaseVforkWorkspace,
+    borrowVforkWorkspace,
+    returnVforkWorkspace,
     reportHostDiagnostic,
     respond,
     respondError,
-    threadAllocatorForLayout,
     traceVforkMechanism,
   };
 }

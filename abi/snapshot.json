@@ -21,6 +21,7 @@
       "process_snapshot_wire",
       "record_completion_wire",
       "select_bitmap_channel",
+      "thread_slot_contract",
       "wait_completion_wire",
       "wakeup_event_wire",
       "wasm_stat_wire"
@@ -2597,7 +2598,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 82,
+      "required_host_adapter_version": 83,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2698,7 +2699,6 @@
       "kernel_memory_group_task_action",
       "kernel_memory_group_task_receipt",
       "kernel_owned_mapping_finish",
-      "kernel_reserve_host_region",
       "kernel_reserve_host_region_at",
       "kernel_rootfs_activate_kifs_handoff",
       "kernel_rootfs_activate_kifs_journal_handoff",
@@ -2805,6 +2805,7 @@
       "kernel_blocking_retry_release",
       "kernel_blocking_retry_token",
       "kernel_commit_process_exit",
+      "kernel_configure_thread_slots",
       "kernel_create_process",
       "kernel_create_process_with_stdio",
       "kernel_dequeue_signal",
@@ -2856,6 +2857,7 @@
       "kernel_get_process_exit_signal",
       "kernel_get_process_state",
       "kernel_get_socket_timeout_ms",
+      "kernel_give_back_thread_slot",
       "kernel_handle_channel",
       "kernel_handle_channel_record",
       "kernel_handle_guest_io",
@@ -2930,6 +2932,7 @@
       "kernel_syscall_trace_drain",
       "kernel_syscall_trace_set",
       "kernel_take_process_timer_cleanup",
+      "kernel_take_thread_slot",
       "kernel_tcp_connection_id",
       "kernel_thread_exit",
       "kernel_thread_has_deliverable",
@@ -2951,7 +2954,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 82,
+    "version": 83,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4340,6 +4343,11 @@
     },
     {
       "kind": "func",
+      "name": "kernel_configure_thread_slots",
+      "signature": "(i32,i32,i64,i64) -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_create_process",
       "signature": "() -> (i32)"
     },
@@ -4902,6 +4910,11 @@
       "kind": "func",
       "name": "kernel_getsockopt",
       "signature": "(i32,i32,i32,i32,i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_give_back_thread_slot",
+      "signature": "(i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -5560,11 +5573,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_reserve_host_region",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_reserve_host_region_at",
       "signature": "(i32,i32,i32) -> (i32)"
     },
@@ -6182,6 +6190,11 @@
       "kind": "func",
       "name": "kernel_take_pty_readiness_changed",
       "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_take_thread_slot",
+      "signature": "(i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -14947,6 +14960,11 @@
       "number": 415
     }
   ],
+  "thread_slot_contract": {
+    "for_thread": 0,
+    "for_vfork_child": 1,
+    "record_bytes": 40
+  },
   "vfs_metadata": {
     "access_modes": [
       {

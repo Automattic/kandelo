@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { BorrowedVforkWorkspace } from "../src/vfork-workspace";
-import { ThreadPageAllocator } from "../src/thread-allocator";
+import { prepareThreadSlot, threadSlotAt } from "../src/thread-slots";
 
 const PAGE = 65_536;
 
@@ -20,19 +20,15 @@ describe("borrowed vfork workspace", () => {
       shared: true,
     });
     const parentChannelOffset = 2 * PAGE;
-    const allocator = new ThreadPageAllocator({
-      firstSlotStartPage: 6,
-      maxPageExclusive: 10,
-      reservedSlots: 0,
-    });
-    const childControl = allocator.allocateHostControl(shared);
+    const childControl = threadSlotAt(6 * PAGE, 4 * PAGE, { offset: 6 * PAGE, byteLength: PAGE });
+    prepareThreadSlot(shared, childControl, 4);
     const workspace = new BorrowedVforkWorkspace(
       shared,
       4,
       {
         prefixAddress: childControl.forkSaveOffset,
         prefixBytes: 64,
-        scratchAddress: childControl.tlsOffset,
+        scratchAddress: childControl.controlOffset,
         scratchBytes: PAGE,
       },
       "private child control",
@@ -40,15 +36,15 @@ describe("borrowed vfork workspace", () => {
 
     expect(childControl.channelOffset).not.toBe(parentChannelOffset);
     expect(childControl.channelOffset).not.toBe(childControl.forkSaveOffset);
-    expect(childControl.channelOffset).not.toBe(childControl.tlsOffset);
-    expect(childControl.forkSaveOffset).not.toBe(childControl.tlsOffset);
+    expect(childControl.channelOffset).not.toBe(childControl.controlOffset);
+    expect(childControl.forkSaveOffset).not.toBe(childControl.controlOffset);
     expect(workspace.reservePrefix({
       activationId: 0,
       byteLength: 64,
       alignment: 16,
     })).toBe(childControl.forkSaveOffset);
     const scratch = workspace.allocateScratch(16);
-    expect(scratch).toBe(childControl.tlsOffset);
+    expect(scratch).toBe(childControl.controlOffset);
     workspace.deallocateScratch(scratch, 16);
     workspace.assertAttachComplete();
   });

@@ -50,6 +50,7 @@ mod group_layout;
 pub mod root_control;
 pub mod retirement_control;
 pub mod program_control;
+pub mod thread_slots;
 pub mod executable_backing;
 pub mod fd;
 pub mod fifo;

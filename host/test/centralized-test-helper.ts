@@ -14,8 +14,8 @@ import { prepareChannel } from "../src/process-memory-views";
 import { retryKernelEntryResult } from "../src/kernel-entry-retry";
 import { NodePlatformIO } from "../src/platform/node";
 import { NodeWorkerAdapter } from "../src/worker-adapter";
-import { readThreadTlsRequirements, ThreadPageAllocator } from "../src/thread-allocator";
-import { detectPtrWidth, extractHeapBase, WASM_PAGE_SIZE } from "../src/constants";
+import { prepareThreadSlot, readThreadSlotLimits, type ThreadSlotLimits } from "../src/thread-slots";
+import { detectPtrWidth, extractHeapBase } from "../src/constants";
 import {
   computeProcessMemoryLayout,
   createProcessMemory,
@@ -103,31 +103,14 @@ function createSharedProcessMemory(
   });
 }
 
-function threadAllocatorForLayout(
-  layout: ProcessMemoryLayout,
-  ptrWidth: 4 | 8,
-  programBytes: ArrayBuffer,
-  reserveSlotStartPage?: (byteLength: number) => number,
-): ThreadPageAllocator {
-  return new ThreadPageAllocator({
-    firstBasePage: layout.firstThreadBasePage,
-    maxPageExclusive: layout.threadArenaEndPage,
-    ptrWidth,
-    reservedSlots: layout.threadSlotCount,
-    tlsRequirements: readThreadTlsRequirements(programBytes),
-    reserveSlotStartPage,
-  });
-}
-
 function createFreshProcessMemory(
   programBytes: ArrayBuffer,
   ptrWidth: 4 | 8,
-  reserveSlotStartPage?: (byteLength: number) => number,
   maximumPages: number = MAX_PAGES,
 ): {
   memory: WebAssembly.Memory;
   layout: ProcessMemoryLayout;
-  threadAllocator: ThreadPageAllocator;
+  threadSlots: ThreadSlotLimits;
 } {
   const heapBase = extractHeapBase(programBytes);
   const layout = computeProcessMemoryLayout({
@@ -141,7 +124,7 @@ function createFreshProcessMemory(
   return {
     memory,
     layout,
-    threadAllocator: threadAllocatorForLayout(layout, ptrWidth, programBytes, reserveSlotStartPage),
+    threadSlots: readThreadSlotLimits(programBytes, layout.threadSlotCount),
   };
 }
 
@@ -657,7 +640,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
   const processProgramBytes = new Map<number, SharedArrayBuffer>();
   const processMemories = new Map<number, WebAssembly.Memory>();
   const processLayouts = new Map<number, ProcessMemoryLayout>();
-  const threadAllocators = new Map<number, ThreadPageAllocator>();
+  const threadSlotLimits = new Map<number, ThreadSlotLimits>();
   const processPtrWidths = new Map<number, 4 | 8>();
   const forkReplayContexts = new Map<number, ForkReplayContext>();
   const externrefProcessOwner = new ForkExternrefProcessOwner();
@@ -700,14 +683,10 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
         const {
           memory: childMemory,
           layout: childLayout,
-          threadAllocator: childThreadAllocator,
+          threadSlots: childThreadSlots,
         } = createFreshProcessMemory(
           program.programBytes,
           childPtrWidth,
-          (byteLength) => kernelWorker.reserveHostRegion(
-            childPid,
-            byteLength,
-          ) / WASM_PAGE_SIZE,
           options.maxPages,
         );
         if (!kernelWorker.shouldLaunchPendingChild(childPid)) return 0;
@@ -718,6 +697,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
           brkBase: childLayout.brkBase,
           mmapBase: childLayout.mmapBase,
           maxAddr: childLayout.maxAddr,
+          threadSlots: childThreadSlots,
         });
 
         const childGeneration = externrefProcessOwner.startGeneration(childPid);
@@ -767,7 +747,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
         processProgramBytes.set(childPid, program.programBytes);
         processMemories.set(childPid, childMemory);
         processLayouts.set(childPid, childLayout);
-        threadAllocators.set(childPid, childThreadAllocator);
+        threadSlotLimits.set(childPid, childThreadSlots);
         processPtrWidths.set(childPid, childPtrWidth);
 
         const finalizeSpawnWorkerError = (reason: unknown): void => {
@@ -780,7 +760,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
           processProgramBytes.delete(childPid);
           processMemories.delete(childPid);
           processLayouts.delete(childPid);
-          threadAllocators.delete(childPid);
+          threadSlotLimits.delete(childPid);
           processPtrWidths.delete(childPid);
           releaseProcessReferenceOwner(childPid);
           childWorker.terminate().catch(() => {});
@@ -809,6 +789,8 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
         const parentPages = Math.ceil(parentBuf.byteLength / 65536);
         const childLayout = processLayouts.get(parentPid);
         if (!childLayout) throw new Error(`Unknown layout for parent pid ${parentPid}`);
+        const parentThreadSlots = threadSlotLimits.get(parentPid);
+        if (!parentThreadSlots) throw new Error(`Unknown thread limits for parent pid ${parentPid}`);
         const parentPtrWidth = processPtrWidths.get(parentPid) ?? ptrWidth;
         const childMemory = createSharedProcessMemory(
           parentPtrWidth,
@@ -829,7 +811,8 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
             ptrWidth: parentPtrWidth,
             maxAddr: childLayout.maxAddr,
             mmapBase: childLayout.mmapBase,
-          inheritedThreadSlot: continuation.slot,
+            inheritedThreadSlot: continuation.slot,
+            threadSlots: parentThreadSlots,
           }));
         await retryKernelEntryResult(() =>
           kernelWorker.inheritProcessSharedMappings(parentPid, childPid));
@@ -917,15 +900,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
         processProgramBytes.set(childPid, parentProgram);
         processMemories.set(childPid, childMemory);
         processLayouts.set(childPid, childLayout);
-        threadAllocators.set(childPid, threadAllocatorForLayout(
-          childLayout,
-          parentPtrWidth,
-          parentProgram,
-          (byteLength) => kernelWorker.reserveHostRegion(
-            childPid,
-            byteLength,
-          ) / WASM_PAGE_SIZE,
-        ));
+        threadSlotLimits.set(childPid, parentThreadSlots);
         processPtrWidths.set(childPid, parentPtrWidth);
         if (forkReplayContext) forkReplayContexts.set(childPid, forkReplayContext);
         const finalizeChildWorkerError = (reason: unknown): void => {
@@ -943,7 +918,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
           processProgramBytes.delete(childPid);
           processMemories.delete(childPid);
           processLayouts.delete(childPid);
-          threadAllocators.delete(childPid);
+          threadSlotLimits.delete(childPid);
           processPtrWidths.delete(childPid);
           forkReplayContexts.delete(childPid);
           releaseProcessReferenceOwner(childPid);
@@ -989,7 +964,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
             processProgramBytes.delete(childPid);
             processMemories.delete(childPid);
             processLayouts.delete(childPid);
-            threadAllocators.delete(childPid);
+            threadSlotLimits.delete(childPid);
             processPtrWidths.delete(childPid);
             forkReplayContexts.delete(childPid);
             releaseProcessReferenceOwner(childPid);
@@ -1011,14 +986,10 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
         const {
           memory: newMemory,
           layout: newLayout,
-          threadAllocator: newThreadAllocator,
+          threadSlots: newThreadSlots,
         } = createFreshProcessMemory(
           newProgramBytes,
           newPtrWidth,
-          (byteLength) => kernelWorker.reserveHostRegion(
-            execPid,
-            byteLength,
-          ) / WASM_PAGE_SIZE,
           options.maxPages,
         );
         const newChannelOffset = newLayout.channelOffset;
@@ -1086,11 +1057,12 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
                 brkBase: newLayout.brkBase,
                 mmapBase: newLayout.mmapBase,
                 maxAddr: newLayout.maxAddr,
+                threadSlots: newThreadSlots,
               });
               processProgramBytes.set(execPid, newProgramBytes);
               processMemories.set(execPid, newMemory);
               processLayouts.set(execPid, newLayout);
-              threadAllocators.set(execPid, newThreadAllocator);
+              threadSlotLimits.set(execPid, newThreadSlots);
               processPtrWidths.set(execPid, newPtrWidth);
               forkReplayContexts.delete(execPid);
 
@@ -1160,7 +1132,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
               processProgramBytes.delete(execPid);
               processMemories.delete(execPid);
               processLayouts.delete(execPid);
-              threadAllocators.delete(execPid);
+              threadSlotLimits.delete(execPid);
               processPtrWidths.delete(execPid);
               forkReplayContexts.delete(execPid);
               releaseProcessReferenceOwner(execPid);
@@ -1182,24 +1154,18 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
           tlsPtr,
           ctidPtr,
           memory,
+          slot,
         } = attachment;
-        const threadAllocator = threadAllocators.get(clonePid);
-        if (!threadAllocator) throw new Error(`Unknown thread allocator for pid ${clonePid}`);
         const clonePtrWidth = processPtrWidths.get(clonePid) ?? ptrWidth;
         const processChannelOffset = processLayouts.get(clonePid)?.channelOffset;
         if (processChannelOffset === undefined) {
           throw new Error(`Unknown process channel for pid ${clonePid}`);
         }
-        const alloc = threadAllocator.allocate(memory);
-        try {
-          kernelWorker.attachThreadChannel(attachment, alloc.channelOffset, alloc.slotByteLength);
-        } catch (err) {
-          threadAllocator.free(alloc.basePage);
-          throw err;
-        }
+        prepareThreadSlot(memory, slot, clonePtrWidth);
+        kernelWorker.attachThreadChannel(attachment, slot.channelOffset, slot.byteLength);
         const processGeneration = externrefGenerations.get(clonePid);
         if (!processGeneration) {
-          threadAllocator.free(alloc.basePage);
+          kernelWorker.giveBackThreadSlot(clonePid, slot.id);
           throw new Error(
             `Unknown externref generation for pthread pid ${clonePid}`,
           );
@@ -1231,14 +1197,14 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
           programBytes: processProgramBytes.get(clonePid)!,
           memory,
           processChannelOffset,
-          channelOffset: alloc.channelOffset,
+          channelOffset: slot.channelOffset,
           secureExec: kernelWorker.processSecureExec(clonePid),
           fnPtr,
           argPtr,
           stackPtr,
           tlsPtr,
           ctidPtr,
-          tls: alloc.tls,
+          tls: slot.tls,
           ptrWidth: clonePtrWidth,
           externrefGenerationId: processGeneration.id,
           forkHostImports: threadForkHostImports.init,
@@ -1249,7 +1215,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
         } catch (error) {
           threadWorkerLive = false;
           threadForkHostImports.close();
-          threadAllocator.free(alloc.basePage);
+          kernelWorker.giveBackThreadSlot(clonePid, slot.id);
           throw error;
         }
         threadWorker.on("message", (msg: unknown) => {
@@ -1257,7 +1223,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
           if (m.type === "thread_exit") {
             threadWorkerLive = false;
             threadForkHostImports.close();
-            threadAllocator.free(alloc.basePage);
+            kernelWorker.giveBackThreadSlot(clonePid, slot.id);
             threadWorker.terminate().catch(() => {});
           } else if (m.type === "fork_host_import") {
             threadForkHostImports.dispatch(m.wake);
@@ -1269,8 +1235,8 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
           threadWorkerLive = false;
           threadForkHostImports.close();
           kernelWorker.notifyThreadExit(clonePid, tid);
-          kernelWorker.removeChannel(clonePid, alloc.channelOffset);
-          threadAllocator.free(alloc.basePage);
+          kernelWorker.removeChannel(clonePid, slot.channelOffset);
+          kernelWorker.giveBackThreadSlot(clonePid, slot.id);
         });
 
       },
@@ -1279,7 +1245,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
           processProgramBytes.delete(exitPid);
           processMemories.delete(exitPid);
           processLayouts.delete(exitPid);
-          threadAllocators.delete(exitPid);
+          threadSlotLimits.delete(exitPid);
           processPtrWidths.delete(exitPid);
           forkReplayContexts.delete(exitPid);
           releaseProcessReferenceOwner(exitPid);
@@ -1304,7 +1270,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
               processProgramBytes.delete(exitPid);
               processMemories.delete(exitPid);
               processLayouts.delete(exitPid);
-              threadAllocators.delete(exitPid);
+              threadSlotLimits.delete(exitPid);
               processPtrWidths.delete(exitPid);
               forkReplayContexts.delete(exitPid);
               releaseProcessReferenceOwner(exitPid);
@@ -1358,14 +1324,10 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
   const {
     memory,
     layout,
-    threadAllocator,
+    threadSlots,
   } = createFreshProcessMemory(
     programBytes,
     ptrWidth,
-    (byteLength) => kernelWorker.reserveHostRegion(
-      pid,
-      byteLength,
-    ) / WASM_PAGE_SIZE,
     options.maxPages,
   );
   const channelOffset = layout.channelOffset;
@@ -1375,6 +1337,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
     brkBase: layout.brkBase,
     mmapBase: layout.mmapBase,
     maxAddr: layout.maxAddr,
+    threadSlots,
   });
   kernelWorker.setCredentials(pid, { uid: options.uid, gid: options.gid });
   // The production spawn's step: the kernel holds what the process runs.
@@ -1393,7 +1356,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
   processProgramBytes.set(pid, programImage);
   processMemories.set(pid, memory);
   processLayouts.set(pid, layout);
-  threadAllocators.set(pid, threadAllocator);
+  threadSlotLimits.set(pid, threadSlots);
   processPtrWidths.set(pid, ptrWidth);
 
   kernelWorker.installHostStdinPipe(pid);

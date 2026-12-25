@@ -23,7 +23,7 @@ import {
   CH_SYSCALL,
   HOST_PROCESS_FAILURES,
 } from "../src/generated/abi";
-import { installKernelWorkerTestScratch, emptyProcessTimerCleanup } from "./kernel-worker-test-scratch";
+import { installKernelWorkerTestScratch, emptyProcessTimerCleanup, threadSlotExports } from "./kernel-worker-test-scratch";
 import { ProcessMemoryCreatorGate } from "../src/process-memory-creator-gate";
 import { EXIT_RETIRE_SIGNAL_CODE } from "../src/worker-protocol";
 
@@ -95,6 +95,7 @@ function makeCloneHarness(
     return 0;
   });
   const notifyThreadExit = vi.fn(() => 0);
+  const slots = threadSlotExports(kernelMemory);
   const onExit = vi.fn();
   const markProcessSignaled = vi.fn(() => 0);
   let execGeneration = 0n;
@@ -153,6 +154,7 @@ function makeCloneHarness(
         kernel_handle_channel: kernelHandleChannel,
         kernel_set_current_tid: vi.fn(() => 0),
         kernel_thread_exit: notifyThreadExit,
+        ...slots,
         kernel_validate_task: vi.fn(() => 0),
       },
     },
@@ -168,6 +170,7 @@ function makeCloneHarness(
     },
     kernelHandleChannel,
     notifyThreadExit,
+    slots,
     onExit,
     markProcessSignaled,
     getExecGeneration,
@@ -370,6 +373,35 @@ describe("kernel TID authority", () => {
     } finally {
       consoleError.mockRestore();
     }
+  });
+
+  it.each([[11, "as many threads as it may"], [12, undefined]] as const)(
+    "a clone without a slot fails with errno %s and starts nothing", async (errno, warning) => {
+      const onClone = vi.fn(async () => {});
+      const harness = makeCloneHarness(onClone);
+      harness.slots.kernel_take_thread_slot.mockReturnValue(-errno);
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        harness.dispatch();
+        await flushCloneContinuation();
+        expect(readCloneCompletion(harness.channel)).toEqual({ status: CHANNEL_STATUS_COMPLETE, retVal: -1, errno });
+        expect(onClone).not.toHaveBeenCalled();
+        expect(harness.notifyThreadExit).toHaveBeenCalledExactlyOnceWith(PID, KERNEL_TID, 0);
+        expect(harness.slots.kernel_give_back_thread_slot).not.toHaveBeenCalled();
+        if (warning) expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(warning));
+        else expect(warn).not.toHaveBeenCalled();
+      } finally { warn.mockRestore(); }
+    });
+
+  it.each([false, true])("a failed launch gives the slot back only if nothing ran in it (attached=%s)", async (attach) => {
+    const harness = makeCloneHarness(async () => { throw new Error("worker launch failed"); }, KERNEL_TID, attach);
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      harness.dispatch();
+      await flushCloneContinuation();
+      expect(readCloneCompletion(harness.channel).errno).toBe(12);
+      expect(harness.slots.kernel_give_back_thread_slot.mock.calls).toEqual(attach ? [] : [[PID, 1]]);
+    } finally { consoleError.mockRestore(); }
   });
 
   it("does not track an unflagged child-TID pointer as clear-on-exit state", async () => {

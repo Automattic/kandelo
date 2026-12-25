@@ -1323,7 +1323,7 @@ Executable builds also declare the process's pthread concurrency limit through t
 - If the flag is omitted, the SDK emits `0` only when it can conservatively prove the link has no thread creation, dynamic libraries, `dlopen`, or uncertain runtime pthread use.
 - Otherwise the SDK emits `-1`, so the host uses its configured default. The built-in default is 1024, an intentionally arbitrary high limit meant to avoid pthread availability problems for most programs now that slots are reserved on demand. Hosts can lower or raise it by creating the kernel worker with `defaultThreadSlots`.
 
-The count is a resource limit, not a static memory slab reservation. The host dynamically reserves each four-page pthread control slot when `pthread_create()` succeeds and reuses exited slots within the same process.
+The count is a resource limit, not a static memory slab reservation. The kernel reserves each pthread control slot when a thread is created and reuses the slots of exited threads within the same process. Beyond the limit `pthread_create()` fails with `EAGAIN`.
 
 ### How system calls reach the kernel
 

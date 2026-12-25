@@ -56,6 +56,7 @@ import {
   emptyProcessTimerCleanup,
   initialProcessExecGeneration,
   installKernelWorkerTestScratch,
+  threadSlotExports,
 } from "./kernel-worker-test-scratch";
 
 const MAX_PAGES = 1024; // 64 MiB: enough to prove initial < maximum.
@@ -164,6 +165,7 @@ function createGatedLifecycleHarness(options: {
     kernel_set_process_pointer_width: vi.fn(() => 0),
     kernel_set_main_channel_addr: vi.fn(() => 0),
     kernel_take_process_timer_cleanup: emptyProcessTimerCleanup(kernelMemory),
+    ...threadSlotExports(kernelMemory),
     kernel_thread_exit: vi.fn(() => 0),
     kernel_validate_task: vi.fn(() => 0),
     ...(options.kernelExports ?? {}),
@@ -1642,6 +1644,7 @@ describe("CentralizedKernelWorker Process Management", () => {
           kernel_validate_task: vi.fn(() => 0),
         },
         kernelExportNames: [
+          "kernel_take_thread_slot",
           "kernel_drain_wakeup_events",
           "kernel_get_process_exec_generation",
           "kernel_get_process_exit_signal",
