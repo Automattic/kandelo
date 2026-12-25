@@ -1,3 +1,4 @@
+import { threadSlotAt } from "../src/thread-slots";
 import { WasmModuleCache } from "../src/wasm-module-cache";
 import { SharedLibraries } from "../src/shared-libraries";
 import { expect, it, vi } from "vitest";
@@ -25,6 +26,8 @@ import { kernelSyscallSubmitModules } from "./support/syscall-submit-module";
 
 const syscallSubmit = await kernelSyscallSubmitModules();
 const forkResumeStatus = new SharedArrayBuffer(4);
+/** The channel of a thread whose slot starts at address 0. */
+const CHANNEL = 2 * 65536;
 
 /** The real launcher, driver and kernel decisions with a doubled platform.
  * Only a Node Worker that the engine ended is known to have stopped. */
@@ -34,7 +37,7 @@ async function actualCloneRetirementControl(
   factory?: () => WorkerHandle,
   /** When another thread's exec replaces the program. */
   execDuring?: "clone" | "clone allocation" | "clone attachment",
-  slotRefusal?: string,
+  slotAddress = 0,
 ) {
   let replaced = false;
   const exec = (step: typeof execDuring) => { replaced ||= step === execDuring; };
@@ -46,16 +49,13 @@ async function actualCloneRetirementControl(
     retirementPressureHook: notice => { retirementNotices.push(notice); observeRetirement(); } });
   const memoryLease = allocator.acquire({ ptrWidth, initialPages: 4, maximumPages: 4 });
   const memory = memoryLease.memory;
-  const slots = new Set<number>(), events: ProcessGenerationEventData[] = [];
+  // The kernel handed out slot 1 with the clone.
+  const slots = new Set([1]), events: ProcessGenerationEventData[] = [];
   // The mocked Worker never executes the module. Clone admission still
   // compiles a real Wasm module through the same cache as the host entry.
   const programBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0]).buffer;
   const info = { memory, memoryLease, programBytes, ptrWidth, channelOffset: 0,
     externrefGeneration: { id: 1 }, libraries: [], secureExec: false,
-    threadAllocator: {
-      allocate() { if (slotRefusal !== undefined) throw Error(slotRefusal); exec("clone attachment"); slots.add(1); return { basePage: 1, slotStartPage: 1, channelOffset: 65536, tls: { offset: 0, byteLength: 0 }, slotByteLength: 262144 }; },
-      free(page: number) { expect(slots.delete(page)).toBe(true); },
-    },
   };
   const processes = new Map<number, any>([[pid, info]]);
   const observations = new ProcessGenerationObservations(event => events.push(event));
@@ -79,6 +79,7 @@ async function actualCloneRetirementControl(
     isExecHandoffActive: () => replaced,
     isProcessExecutionActive: () => { exec("clone allocation"); return execDuring !== "clone"; },
     attachThreadChannel,
+    giveBackThreadSlot(_pid, id) { expect(slots.delete(id)).toBe(true); },
     getKernelAbiVersion: () => ABI_VERSION,
     getKernelAbiContractDigest: () => null,
     syscallSubmitModules: () => syscallSubmit,
@@ -109,7 +110,7 @@ async function actualCloneRetirementControl(
     finalizeThreadExit,
     failDeferredCloneLaunch: () => true,
   } satisfies Pick<CentralizedKernelWorker,
-    "wasmModules" | "sharedLibraries" | "isExecHandoffActive" | "isProcessExecutionActive" | "attachThreadChannel" |
+    "wasmModules" | "sharedLibraries" | "isExecHandoffActive" | "isProcessExecutionActive" | "attachThreadChannel" | "giveBackThreadSlot" |
     "getKernelAbiVersion" | "getKernelAbiContractDigest" | "getWorkerRealtimeClock" | "syscallSubmitModules" | "forkResumeStatus" | "retirementChecksModule" |
     "directAttachment" | "releaseDirectThread" |
     "startProcessWorkerWhenRunnable" | "settleRetiredChannelListeners" | "finalizeThreadExit" |
@@ -149,6 +150,12 @@ async function actualCloneRetirementControl(
   });
   const pending = threads.launch({
     pid, tid, fnPtr: 1, argPtr: 0, stackPtr: 0, tlsPtr: 0, ctidPtr: 0, memory,
+    slot: {
+      id: 1,
+      ...threadSlotAt(slotAddress, 4 * 65536, { offset: 0, byteLength: 65536 }),
+      // Read while the slot is made ready.
+      get forkSaveOffset() { exec("clone attachment"); return 65536; },
+    },
   } as ThreadChannelAttachment);
   return { pending, launched, info, slots, threads, observations, events, createWorker, settleRetiredChannelListeners,
     attachThreadChannel, finalizeThreadExit, diagnostics, retirementNotices,
@@ -184,7 +191,7 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
     expect(r.admitted.workerQuiescence.settled).toBe(false);
     expect(r.admitted.execRetirement.settled).toBe(false);
     expect(r.threads.all()).toEqual([]);
-    expect(r.settleRetiredChannelListeners).toHaveBeenCalledExactlyOnceWith(41, r.info.memory, 65536);
+    expect(r.settleRetiredChannelListeners).toHaveBeenCalledExactlyOnceWith(41, r.info.memory, CHANNEL);
     expect(r.admitted.worker.start()).toBe(false);
     r.start(); expect(r.createWorker).not.toHaveBeenCalled();
     await r.retire();
@@ -313,7 +320,8 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
     `${host} actual clone gives an exec's new program no thread (${ptrWidth}, exec during %s)`, async step => {
       const r = await actualCloneRetirementControl(host, ptrWidth, "started", undefined, step);
       await expect(r.pending).rejects.toThrow(`Process 41 changed generation during ${step}`);
-      expect(r.slots.size).toBe(0);
+      // The kernel worker takes the slot back, with the thread.
+      expect(r.slots.size).toBe(1);
       expect(r.attachThreadChannel).not.toHaveBeenCalled();
       expect(r.createWorker).not.toHaveBeenCalled();
       expect(r.threads.all()).toEqual([]);
@@ -324,7 +332,7 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
     await r.launched;
     // The thread belongs to the image that made it, for forked externrefs too.
     expect(r.createWorker).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      type: "centralized_thread_init", pid: 41, tid: 73, externrefGenerationId: 1, channelOffset: 65536,
+      type: "centralized_thread_init", pid: 41, tid: 73, externrefGenerationId: 1, channelOffset: CHANNEL,
     }));
     const { simulateMessage } = r.createWorker.mock.results[0].value;
     const send = simulateMessage.bind(r.createWorker.mock.results[0].value);
@@ -339,11 +347,11 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
     expect(r.events.at(-1)).toMatchObject({ threads: 1, acknowledgedThreads: 0, threadFences: "missing" });
   });
 
-  it(`${host} actual clone reports a slot it cannot get and a thread that fails (${ptrWidth})`, async () => {
-    const full = await actualCloneRetirementControl(host, ptrWidth, "started", undefined, undefined, "no slot left");
-    await expect(full.pending).rejects.toThrow("no slot left");
+  it(`${host} actual clone reports a slot it cannot make ready and a thread that fails (${ptrWidth})`, async () => {
+    const full = await actualCloneRetirementControl(host, ptrWidth, "started", undefined, undefined, 65536);
+    await expect(full.pending).rejects.toThrow();
     expect(full.diagnostics).toEqual([
-      { pid: 41, source: "clone allocation", message: expect.stringContaining("no slot left") },
+      { pid: 41, source: "clone allocation", message: expect.stringContaining("pid=41") },
     ]);
     expect(full.createWorker).not.toHaveBeenCalled();
 
@@ -357,7 +365,7 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
       pid: 41, status: undefined, source: "thread worker failure", message: expect.stringContaining("the host broke"),
     })]);
     // Whoever joins the thread goes on. Its Worker may still prove it stopped.
-    expect(r.finalizeThreadExit).toHaveBeenCalledExactlyOnceWith(41, 73, 65536);
+    expect(r.finalizeThreadExit).toHaveBeenCalledExactlyOnceWith(41, 73, CHANNEL);
     expect(r.admitted.termination).toBeUndefined();
     backing.simulateMessage({ type: "memory_quiescent", pid: 41, tid: 73 });
     await r.admitted.termination;

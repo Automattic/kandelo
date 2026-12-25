@@ -1,3 +1,5 @@
+import { vi } from "vitest";
+
 import { CH_TOTAL_SIZE, ERRNO } from "../src/generated/abi";
 import {
   createKernelEntryGatedInstance,
@@ -44,6 +46,20 @@ export function emptyProcessTimerCleanup(
   };
 }
 
+/** A kernel that always has room for one more thread. */
+export function threadSlotExports(memory: WebAssembly.Memory) {
+  let last = 0;
+  return {
+    kernel_take_thread_slot: vi.fn((_pid: number, _slotFor: number, out: number | bigint, _length: number) => {
+      const id = ++last;
+      const address = BigInt((60 + 4 * id) * 65_536);
+      new BigUint64Array(memory.buffer, Number(out), 5).set([BigInt(id), address, 4n * 65_536n, address, 65_536n]);
+      return 0;
+    }),
+    kernel_give_back_thread_slot: vi.fn((_pid: number, _slot: number) => 0),
+  };
+}
+
 /**
  * Install the same gated, capacity-carrying main scratch contract that
  * worker.init() creates.
@@ -84,6 +100,7 @@ export function installKernelWorkerTestScratch(
     // Rust-owned cleanup record is the neutral production result; timer
     // ownership tests override this implementation explicitly.
     const defaultTimerCleanup = emptyProcessTimerCleanup(memory);
+    const defaultThreadSlots = threadSlotExports(memory);
     const defaultExecGeneration = initialProcessExecGeneration(memory);
     const rawInstance = createKernelScratchTestInstance(
       pointerWidth,
@@ -94,6 +111,7 @@ export function installKernelWorkerTestScratch(
       // one-time spread would silently ignore later fault injection.
       () => ({
         kernel_take_process_timer_cleanup: defaultTimerCleanup,
+        ...defaultThreadSlots,
         kernel_get_process_exec_generation: defaultExecGeneration,
         kernel_fork_launch_errno: (busy: number, startup: number) =>
           busy || startup ? ERRNO.EAGAIN : ERRNO.ENOMEM,

@@ -559,7 +559,7 @@ const ownershipSeeds: OwnershipSeed[] = [
   },
   {
     declaration:
-      "host/src/thread-allocator.ts::ThreadPageAllocator.allocate.$param:memory",
+      "host/src/thread-slots.ts::prepareThreadSlot.$param:memory",
     target: "value",
     owner: "process-memory",
     form: "memory",
@@ -1166,7 +1166,10 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#reserveHostRegionAtWithinKernelEntry::kernel-export-direct-use::reserveHostRegionAtFn( pid, this.toKernelPtr(request.pointer), this.toKernelPtr(request.length), )",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#reserveHostRegionWithinKernelEntry::kernel-export-direct-use::reserveHostRegionFn(pid, this.toKernelPtr(checkedLength))",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#giveBackThreadSlotWithinKernelEntry::kernel-export-direct-use::giveBack(pid, slot)",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#registerProcess::kernel-export-direct-use::configure( pid, threadSlots.threads, BigInt(threadSlots.tlsByteLength), BigInt(threadSlots.tlsAlignment), )",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#setPointerWidthWithinKernelEntry::kernel-export-direct-use::setPointerWidthFn(pid, pointerWidth)",

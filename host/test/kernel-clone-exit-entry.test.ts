@@ -27,7 +27,7 @@ import {
   PROCESS_STATE_EXITED,
 } from "../src/generated/abi";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
-import { emptyProcessTimerCleanup } from "./kernel-worker-test-scratch";
+import { emptyProcessTimerCleanup, threadSlotExports } from "./kernel-worker-test-scratch";
 
 const CLONE_PARENT_SETTID = 0x0010_0000;
 const ENOMEM = 12;
@@ -40,6 +40,7 @@ const KERNEL_EXPORT_NAMES = [
   "kernel_get_process_exit_signal",
   "kernel_get_process_exec_generation",
   "kernel_get_process_state",
+  "kernel_give_back_thread_slot",
   "kernel_handle_channel",
   "kernel_inject_mouse_event",
   "kernel_input_event",
@@ -48,6 +49,7 @@ const KERNEL_EXPORT_NAMES = [
   "kernel_syscall_history",
   "kernel_syscall_history_forget",
   "kernel_take_process_timer_cleanup",
+  "kernel_take_thread_slot",
   "kernel_thread_exit",
   "kernel_trace_syscall",
 ] as const;
@@ -123,6 +125,7 @@ function makeHarness(
     kernel_syscall_history_forget: () => undefined,
     kernel_set_input_canvas_dims: () => 0,
     kernel_take_process_timer_cleanup: emptyProcessTimerCleanup(kernelMemory),
+    ...threadSlotExports(kernelMemory),
     kernel_thread_exit: () => 0,
     ...implementations,
   };

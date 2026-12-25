@@ -8,7 +8,7 @@ import type { ForkResumeConnectMessage } from "./fork-resume-service";
 import type { RealtimeClockBinding } from "./vfs/time";
 import type { DirectKernelAttachment, DirectKernelPreparation } from "./kernel-worker";
 import type { MemoryGroupTaskReceipt } from "./memory-group-protocol";
-import type { ThreadTlsAllocation } from "./thread-allocator";
+import type { ThreadTlsAllocation } from "./thread-slots";
 import type { WasmIndirectCallTrap } from "./trap-signals";
 import type {
   ForkHostImportWorkerInit,

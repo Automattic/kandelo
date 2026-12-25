@@ -1,3 +1,4 @@
+import { threadSlotAt } from "../src/thread-slots";
 import { WasmModuleCache } from "../src/wasm-module-cache";
 import { SharedLibraries } from "../src/shared-libraries";
 import { readFileSync } from "node:fs";
@@ -54,7 +55,7 @@ async function actualMainLaunchControl(host: Host, ptrWidth: 4 | 8, vfork: boole
     programModule: new WebAssembly.Module(Uint8Array.of(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0)), libraries: [],
     channelOffset: PAGE, argv: [], externrefGeneration: {id: 1},
     layout: {channelOffset: PAGE, maximumPages: 4, maxAddr: 4 * PAGE, mmapBase: 3 * PAGE},
-    threadAllocator: {allocateHostControl: () => ({slotStartPage: 2, channelOffset: 2 * PAGE, tlsOffset: 0}), free: vi.fn()},
+    threadSlots: {threads: 0, tlsByteLength: 0, tlsAlignment: 1},
   };
   const processes = new Map<number, any>([[PARENT, parent]]);
   const lifetime = new VforkLifetimeCoordinator<any>();
@@ -155,11 +156,14 @@ async function actualMainLaunchControl(host: Host, ptrWidth: 4 | 8, vfork: boole
       replay = gate; (observeForkReplayWorker as any)(gate, ...rest);
     },
     retryKernelEntryResult: async (operation: () => unknown) => operation(), waitForProcessTeardowns: async () => {},
-    prepareChannel, FORK_SAVE_BUFFER_SIZE, WASM_PAGE_SIZE: PAGE, PAGE_SIZE: PAGE, PAGES_PER_THREAD: 1, PROCESS_FORK_MODE_VFORK: 1, hostProcessFailureExitStatus,
+    prepareChannel, FORK_SAVE_BUFFER_SIZE, WASM_PAGE_SIZE: PAGE, PAGE_SIZE: PAGE, PROCESS_FORK_MODE_VFORK: 1, hostProcessFailureExitStatus,
     kernelWorker,
     externrefProcessOwner: {generationId: (value: {id: number}) => value.id, forkGenerationFromContinuation: () => ({generation: {id: 2}}), releaseGeneration: vi.fn()},
     forkHostImportOwnerRuntime: {createWorker: () => ({init: {}, close() {}})}, bindForkHostImports() {},
-    workerAdapter: {createWorker}, allocateProcessGeneration: () => 2, threadAllocatorForLayout: () => parent.threadAllocator,
+    workerAdapter: {createWorker}, allocateProcessGeneration: () => 2,
+    borrowVforkWorkspace: async () => ({parentPid: PARENT, released: false,
+      slot: {id: 1, ...threadSlotAt(0, 4 * PAGE, {offset: 0, byteLength: PAGE})}}),
+    returnVforkWorkspace: vi.fn(),
     observeProcessGenerations: true,
     vforkLifetimes: lifetime, generationObservations: observations, intentionallyTerminated, directThreadWorkers: new WeakMap(), forkHostImportsByWorker: new WeakMap(),
     workerTeardowns: new Set(),

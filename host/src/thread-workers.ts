@@ -2,14 +2,15 @@
  * The pthread Workers of ordinary programs: starting one for `clone`, hearing
  * from it, and ending it.
  *
- * The kernel has made the thread before `launch` runs. Here it gets memory
- * for its own use (thread-allocator.ts), a channel and a Worker; the clone
- * returns once that Worker can run. If anything fails before then, `launch`
- * rejects and the kernel worker takes the thread back.
+ * The kernel has made the thread before `launch` runs, and given it a slot in
+ * the program's memory. Here the slot is made ready (thread-slots.ts) and the
+ * thread gets a channel and a Worker; the clone returns once that Worker can
+ * run. If anything fails before then, `launch` rejects and the kernel worker
+ * takes the thread back.
  *
  * WHY JavaScript: Workers, their events and compiled modules exist only in the
- * engine. When a thread's memory may be used again is still decided here, and
- * moves to Rust with step 4 of
+ * engine. When a slot may be used again is still decided here, and moves to
+ * Rust with step 4 of
  * docs/plans/2026-12-24-rust-program-control-design.md.
  */
 import {
@@ -29,7 +30,7 @@ import {
 import type { ProcessGenerationObservations } from "./process-generation-observation";
 import type { ProgramDriver, ProgramImage, ProgramThreadWorker } from "./program-driver";
 import type { LibraryImage } from "./library-image";
-import type { ThreadPageAllocator } from "./thread-allocator";
+import { prepareThreadSlot } from "./thread-slots";
 import { threadWorkerFailureDisposition } from "./thread-worker-disposition";
 import { observeWasmIndirectCallTrap, type WasmIndirectCallTrap } from "./trap-signals";
 import type { WorkerHandle } from "./worker-adapter";
@@ -68,7 +69,6 @@ export type ThreadedImage = ProgramImage & {
   readonly channelOffset: number;
   readonly ptrWidth: 4 | 8;
   readonly secureExec: boolean;
-  readonly threadAllocator: ThreadPageAllocator;
   readonly externrefGeneration: { readonly id: number };
   /** Whether this image ever started a thread. */
   threaded?: boolean;
@@ -148,7 +148,7 @@ export class ThreadWorkers<Image extends ThreadedImage> {
   readonly launch = async (attachment: ThreadChannelAttachment): Promise<void> => {
     const host = this.#host;
     const kernel = host.kernel();
-    const { pid, tid, fnPtr, argPtr, stackPtr, tlsPtr, ctidPtr, memory } = attachment;
+    const { pid, tid, fnPtr, argPtr, stackPtr, tlsPtr, ctidPtr, memory, slot } = attachment;
     const image = host.images.get(pid);
     if (!image) throw new Error(`Unknown pid ${pid} for clone`);
     image.threaded = true;
@@ -170,9 +170,8 @@ export class ThreadWorkers<Image extends ThreadedImage> {
     }
     this.#modules.set(pid, threadModule);
 
-    let slot: ReturnType<ThreadPageAllocator["allocate"]>;
     try {
-      slot = await whileCurrent(() => image.threadAllocator.allocate(memory), "clone allocation");
+      await whileCurrent(() => prepareThreadSlot(memory, slot, image.ptrWidth), "clone allocation");
     } catch (error) {
       host.reportDiagnostic({
         pid,
@@ -181,15 +180,12 @@ export class ThreadWorkers<Image extends ThreadedImage> {
       });
       throw error;
     }
-    try {
-      await whileCurrent(
-        () => kernel.attachThreadChannel(attachment, slot.channelOffset, slot.slotByteLength),
-        "clone attachment",
-      );
-    } catch (error) {
-      image.threadAllocator.free(slot.basePage);
-      throw error;
-    }
+    // Until the channel is attached, the kernel worker takes the slot back
+    // when this fails. From then on it is ours to give back.
+    await whileCurrent(
+      () => kernel.attachThreadChannel(attachment, slot.channelOffset, slot.byteLength),
+      "clone attachment",
+    );
 
     let thread: ThreadWorker | undefined;
     const forkHostImports = host.forkHostImports().createWorker({
@@ -271,7 +267,7 @@ export class ThreadWorkers<Image extends ThreadedImage> {
         return;
       }
       await kernel.settleRetiredChannelListeners(pid, memory, slot.channelOffset);
-      image.threadAllocator.free(slot.basePage);
+      kernel.giveBackThreadSlot(pid, slot.id);
       this.#remove(pid, launched);
     };
     const end = (): Promise<void> => {

@@ -4526,3 +4526,12 @@ Programs keep ABI 56. Rebuild the kernel and host together.
 the host does not check a program itself before it launches it.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 83
+
+The kernel hands out the memory of each thread. The host passes a program's
+thread limit and TLS size to `kernel_configure_thread_slots`, gets a slot
+from `kernel_take_thread_slot` and returns it with
+`kernel_give_back_thread_slot`. `kernel_reserve_host_region` is gone.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

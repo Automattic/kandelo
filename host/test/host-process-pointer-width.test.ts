@@ -245,37 +245,13 @@ describe("handwritten host process-pointer width checks", () => {
     )).toEqual({ retVal: -1, publicationRetVal: -1, errVal: 75 });
   });
 
-  it("does not mistake a high wasm64 host reservation for a low u32 sentinel", () => {
-    const h = workerHarness(8);
-    const highAddress = 0x1_ffff_ffffn;
-    h.kernelExports.kernel_reserve_host_region = vi.fn(() => highAddress);
-
-    expect(h.worker.reserveHostRegion(PID, 4096)).toBe(Number(highAddress));
-  });
-
-  it("rejects an invalid dynamic reservation length before entering Wasm", () => {
-    const h = workerHarness(8);
-    const reserve = vi.fn(() => 0x20_000n);
-    h.kernelExports.kernel_reserve_host_region = reserve;
-
-    expect(() => h.worker.reserveHostRegion(PID, -1)).toThrow(
-      /failed to reserve -1 bytes/,
-    );
-    expect(reserve).not.toHaveBeenCalled();
-    expect(h.worker.reserveHostRegion(PID, 4096)).toBe(0x20_000);
-    expect(reserve).toHaveBeenCalledOnce();
-  });
-
   it("losslessly normalizes signed high-bit wasm32 host reservations", () => {
     const h = workerHarness(4);
     const highAddress = 0x8000_5000;
     const signedExportResult = highAddress | 0;
-    h.kernelExports.kernel_reserve_host_region =
-      vi.fn(() => signedExportResult);
     h.kernelExports.kernel_reserve_host_region_at =
       vi.fn(() => signedExportResult);
 
-    expect(h.worker.reserveHostRegion(PID, 4096)).toBe(highAddress);
     expect(h.worker.reserveHostRegionAt(PID, highAddress, 4096)).toBe(
       highAddress,
     );
@@ -285,16 +261,12 @@ describe("handwritten host process-pointer width checks", () => {
     const h = workerHarness(8, 4);
     const highAddress = 0x8000_5000;
     const signedExportResult = highAddress | 0;
-    const reserve = vi.fn(() => signedExportResult);
     const reserveAt = vi.fn(() => signedExportResult);
-    h.kernelExports.kernel_reserve_host_region = reserve;
     h.kernelExports.kernel_reserve_host_region_at = reserveAt;
 
-    expect(h.worker.reserveHostRegion(PID, 4096)).toBe(highAddress);
     expect(h.worker.reserveHostRegionAt(PID, highAddress, 4096)).toBe(
       highAddress,
     );
-    expect(reserve).toHaveBeenCalledWith(PID, 4096);
     // The genuine wasm32 boundary presents the same address bits to its
     // JavaScript import as a signed i32; the host normalizes only the export
     // result back into the guest's unsigned logical address.
@@ -316,41 +288,5 @@ describe("handwritten host process-pointer width checks", () => {
     h.kernelExports.kernel_reserve_host_region_at =
       vi.fn(() => 0x20_000n);
     expect(h.worker.reserveHostRegionAt(PID, 0x20_000, 4096)).toBe(0x20_000);
-  });
-
-  it("rejects a returned reservation whose end exceeds the wasm32 guest domain", () => {
-    const h = workerHarness(4, 8);
-    h.kernelExports.kernel_reserve_host_region =
-      vi.fn(() => 0xffff_f000n);
-
-    let failure: unknown;
-    try {
-      h.worker.reserveHostRegion(PID, 8192);
-    } catch (error) {
-      failure = error;
-    }
-    expect(failure).toBeInstanceOf(Error);
-    expect((failure as Error).message).toMatch(
-      /void kernel ingress dynamic host-region reservation/,
-    );
-    expect((failure as Error & { cause?: unknown }).cause).toMatchObject({
-      message: expect.stringMatching(/failed to reserve 8192 bytes/),
-    });
-  });
-
-  it("accepts a wasm32 reservation whose exclusive end is exactly 4 GiB", () => {
-    const h = workerHarness(4, 8);
-    h.kernelExports.kernel_reserve_host_region =
-      vi.fn(() => 0xffff_0000n);
-
-    expect(h.worker.reserveHostRegion(PID, 0x1_0000)).toBe(0xffff_0000);
-  });
-
-  it("does not treat a kernel64 0xffffffff address as the wasm32 failure sentinel", () => {
-    const h = workerHarness(8, 8);
-    h.kernelExports.kernel_reserve_host_region =
-      vi.fn(() => 0xffff_ffffn);
-
-    expect(h.worker.reserveHostRegion(PID, 1)).toBe(0xffff_ffff);
   });
 });

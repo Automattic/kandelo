@@ -18,7 +18,7 @@ import { GROUPED_WORKER_EXTENSIONS, moduleDeclaresPsync } from "./program-extens
 import type { HostDiagnostic } from "./host-diagnostic.js";
 import type { WorkerHandle } from "./worker-adapter";
 import { DeferredWorkerHandle } from "./deferred-worker-handle";
-import type { ThreadAllocation } from './thread-allocator';
+import { decodeThreadSlot, threadSlotAt, type KernelThreadSlot, type ThreadSlot, type ThreadSlotLimits } from './thread-slots';
 import { retryKernelEntryResult } from './kernel-entry-retry';
 import { GroupProcessAddressSpace, ProcessAddressFault, type NativeI32Observation } from "./process-address-space";
 import { captureProcessRead, processDataView, readProcessBytes, writeProcessBytes,
@@ -263,6 +263,9 @@ import {
   PROCESS_METADATA_KIND_ENVIRONMENT,
   PROCESS_METADATA_KIND_EXEC_NAME,
   PROCESS_METADATA_KIND_EXEC_REFUSAL,
+  THREAD_SLOT_FOR_THREAD,
+  THREAD_SLOT_FOR_VFORK_CHILD,
+  THREAD_SLOT_RECORD_BYTES,
   PROCESS_STARTUP_MAX_ARGV_COUNT,
   PROCESS_STARTUP_MAX_ENVP_COUNT,
   PROCESS_SNAPSHOT_CMDLINE_LEN_OFFSET,
@@ -1926,6 +1929,8 @@ interface ProcessRegistration {
     readonly receipt: MemoryGroupTaskReceipt;
   };
   memory: WebAssembly.Memory;
+  /** Whether the console already heard that it may have no more threads. */
+  reportedThreadLimit?: true;
   channels: ChannelInfo[];
   /** Crash diagnostics for the live process, carried across an exec. */
   /** True only while a vfork child borrows its suspended parent's Memory. */
@@ -2070,6 +2075,8 @@ interface RegisterProcessOptions {
   argv?: ProcessMetadataEntry[];
   env?: ProcessMetadataEntry[];
   ptrWidth?: 4 | 8;
+  /** What the program's threads need. Without it the program can start none. */
+  threadSlots?: ThreadSlotLimits;
   /** Exec replaces an existing image without resetting process-level stop state. */
   preserveProcessState?: boolean;
   /** Initial program break after any host-owned low control pages. */
@@ -2286,10 +2293,12 @@ export interface ThreadChannelAttachment {
   readonly tlsPtr: number;
   readonly ctidPtr: number;
   readonly memory: WebAssembly.Memory;
+  /** The thread's own part of that memory. The host makes it ready. */
+  readonly slot: KernelThreadSlot;
 }
 
 /** Same one-shot Rust clone authority, with no ordinary Memory transport. */
-export interface GroupedThreadChannelAttachment extends Omit<ThreadChannelAttachment, 'memory' | 'fnPtr' | 'argPtr' | 'stackPtr' | 'tlsPtr' | 'ctidPtr'> {
+export interface GroupedThreadChannelAttachment extends Omit<ThreadChannelAttachment, 'memory' | 'slot' | 'fnPtr' | 'argPtr' | 'stackPtr' | 'tlsPtr' | 'ctidPtr'> {
   readonly memoryBackend: 'grouped';
 }
 type AnyThreadChannelAttachment = ThreadChannelAttachment | GroupedThreadChannelAttachment;
@@ -2297,7 +2306,7 @@ export interface GroupedThreadLaunch {
   readonly status: 'ready';
   readonly handle: PreparedGroupReplica;
   readonly launch: GroupReplicaLaunch;
-  readonly allocation: ThreadAllocation;
+  readonly allocation: ThreadSlot;
   readonly processChannelOffset: number;
   readonly entry: Pick<ThreadChannelAttachment, 'fnPtr' | 'argPtr' | 'stackPtr' | 'tlsPtr' | 'ctidPtr'>;
 }
@@ -2345,6 +2354,8 @@ interface ForkRollbackState {
 }
 
 interface CloneRollbackState {
+  /** The kernel's id of the thread's slot. */
+  readonly slot: number;
   readonly registration: ProcessRegistration | undefined;
   readonly request: FrozenChannelRequest | undefined;
   readonly memory: WebAssembly.Memory;
@@ -2402,13 +2413,14 @@ function createThreadChannelAttachment(
   source: ProcessMemorySource,
   creatorChannel: ChannelInfo,
   creatorRequest: FrozenChannelRequest | undefined,
+  slot?: KernelThreadSlot,
 ): {
   attachment: AnyThreadChannelAttachment;
   pending: PendingThreadChannelAttachment;
 } {
   const grouped = source instanceof GroupProcessAddressSpace;
   const attachment = Object.freeze({ [threadChannelAttachmentBrand]: true as const, pid, tid,
-    ...(grouped ? { memoryBackend: 'grouped' as const } : { memory, fnPtr, argPtr, stackPtr, tlsPtr, ctidPtr }),
+    ...(grouped ? { memoryBackend: 'grouped' as const } : { memory, slot, fnPtr, argPtr, stackPtr, tlsPtr, ctidPtr }),
   }) as AnyThreadChannelAttachment;
   const pending: PendingThreadChannelAttachment = {
     owner, pid, tid, ...(grouped ? {} : { fnPtr, argPtr }), memory, source, creatorChannel, creatorRequest,
@@ -10698,6 +10710,7 @@ export class CentralizedKernelWorker {
     const brkLimit = options?.brkLimit;
     const controlBase = options?.controlBase, controlEnd = options?.controlEnd;
     const inheritedThreadSlot = options?.inheritedThreadSlot;
+    const threadSlots = options?.threadSlots === undefined ? undefined : { ...options.threadSlots };
     const existingRegistration = this.processes.get(pid);
     const replacingExecImage =
       preserveProcessState
@@ -10910,6 +10923,15 @@ export class CentralizedKernelWorker {
           throw new Error(
             "Kernel export kernel_set_brk_limit is required for legacy low-control layout",
           );
+        }
+        if (!grouped && threadSlots !== undefined) {
+          const configure = this.#kernelInstanceForEntry(entry).exports.kernel_configure_thread_slots as (
+            pid: number, threads: number, tlsLength: bigint, tlsAlignment: bigint,
+          ) => number;
+          const status = configure(
+            pid, threadSlots.threads, BigInt(threadSlots.tlsByteLength), BigInt(threadSlots.tlsAlignment),
+          );
+          if (status !== 0) throw new Error(`the kernel refused the thread layout of pid ${pid}: errno ${-status}`);
         }
         // A parked blocking transfer re-executes on the caller's own buffer,
         // which the kernel finds from the request in the caller's channel.
@@ -24482,14 +24504,12 @@ export class CentralizedKernelWorker {
         const handle = pending.store.adoptExecution(reply.storage, owner.receipt);
         preparation.handle = handle; this.#memoryGroupReplicas.set(handle, pending.store);
         const layout = this.#decodeKernelGroupWords(reply.payload, protocol.thread_layout);
-        const allocation: ThreadAllocation = { slotStartPage: layout.slotStartPage, basePage: layout.basePage,
-          tlsOffset: layout.tlsOffset, tlsAllocAddr: layout.tlsAllocAddr,
-          controlOffset: layout.tlsOffset,
-          tls: { offset: layout.tlsOffset, byteLength: WASM_PAGE_SIZE },
-          slotByteLength: PROCESS_MEMORY_PAGES_PER_THREAD_SLOT * WASM_PAGE_SIZE,
+        const allocation: ThreadSlot = {
+          ...threadSlotAt(layout.slotStartPage * WASM_PAGE_SIZE, PROCESS_MEMORY_PAGES_PER_THREAD_SLOT * WASM_PAGE_SIZE,
+            { offset: layout.tlsOffset, byteLength: WASM_PAGE_SIZE }),
           forkSaveOffset: layout.forkSaveOffset, channelOffset: layout.channelOffset };
         thread.bindingOperation = pending.operation;
-        const error = this.#attachThreadChannelWithinKernelEntry(attachment, allocation.channelOffset, allocation.slotByteLength, entry);
+        const error = this.#attachThreadChannelWithinKernelEntry(attachment, allocation.channelOffset, allocation.byteLength, entry);
         if (error) throw error;
         reply = pending.store.operation(pending.receipt, protocol.commands.threadBound, pending.operation, 0, entry);
         if (!reply || reply.effect !== protocol.effects.threadLaunch || reply.errno !== 0) this.#memoryGroupProtocolError('Kernel did not retain pthread native startup');
@@ -26323,7 +26343,23 @@ export class CentralizedKernelWorker {
     }
 
     const tid = retVal;
+    const slot = this.#takeThreadSlotWithinKernelEntry(channel.pid, THREAD_SLOT_FOR_THREAD, entry);
+    if (typeof slot === "number") {
+      this.#rollbackKernelThreadWithinKernelEntry(channel.pid, tid, entry);
+      const registration = this.processes.get(channel.pid);
+      if (slot === EAGAIN && registration && !registration.reportedThreadLimit) {
+        registration.reportedThreadLimit = true;
+        entry.deferObserverEffect(() => {
+          console.warn(`[kernel-worker] pid=${channel.pid} has as many threads as it may. Rebuild it with `
+            + "--kandelo-thread-slots=N, or raise the host's defaultThreadSlots.");
+          return undefined;
+        });
+      }
+      this.completeChannel(channel, SYS_CLONE, origArgs, undefined, -1, slot, [], undefined, entry);
+      return;
+    }
     const cloneState: CloneRollbackState = {
+      slot: slot.id,
       registration: this.processes.get(channel.pid),
       request: this.activeChannelRequests.get(channel),
       memory: channel.memory,
@@ -26366,6 +26402,7 @@ export class CentralizedKernelWorker {
         channel.source,
         channel,
         cloneState.request,
+        slot,
       );
       cloneState.cloneAttachment = createdAttachment.attachment;
       cloneState.pendingAttachment = createdAttachment.pending;
@@ -26663,6 +26700,11 @@ export class CentralizedKernelWorker {
       tid,
       entry,
     );
+    // Once a channel was attached, a Worker may have been started in the
+    // slot; then the host gives it back, when that Worker is gone.
+    if (attachedChannelOffset === undefined) {
+      this.#giveBackThreadSlotWithinKernelEntry(channel.pid, state.slot, entry);
+    }
     if (transportRollbackError !== undefined) {
       throw transportRollbackError;
     }
@@ -31271,95 +31313,50 @@ export class CentralizedKernelWorker {
     return setMmapBaseFn(pid, this.toKernelPtr(mmapBase)) >= 0;
   }
 
-  reserveHostRegion(pid: number, len: number): number {
+  /** Take a slot in `pid`'s memory for its `vfork` child. */
+  takeVforkSlot(pid: number): KernelThreadSlot {
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    const guestPointerWidth = this.getPtrWidth(pid);
-    let checkedLength: number;
-    try {
-      checkedLength = checkedWasmPointer(
-        len,
-        guestPointerWidth,
-        "host-region length",
-      );
-      if (checkedLength === 0) {
-        throw new KernelScratchError("host-region length is empty");
-      }
-    } catch {
-      // WHY: caller-domain rejection has not entered Wasm and cannot have
-      // mutated Rust. Prove it before opening the entry scope so an invalid
-      // guest length does not poison an otherwise coherent kernel generation.
-      throw new Error(
-        `failed to reserve ${len} bytes of pthread control memory for pid=${pid}`,
-      );
-    }
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError("dynamic host-region reservation");
-    }
-    let result: number | undefined;
-    const deferred = this.#runKernelEntryNowOrReject(
-      `dynamic host-region reservation pid=${pid}`,
-      (entry) => {
-        result = this.#reserveHostRegionWithinKernelEntry(
-          pid,
-          checkedLength,
-          guestPointerWidth,
-          entry,
-        );
-        return undefined;
-      },
-    );
-    if (deferred || result === undefined) {
-      throw new KernelReentrantEntryError("dynamic host-region reservation");
-    }
-    return result;
+    let slot: KernelThreadSlot | number | undefined;
+    this.#runImmediateKernelEntry(`vfork slot pid=${pid}`, (entry) => {
+      slot = this.#takeThreadSlotWithinKernelEntry(pid, THREAD_SLOT_FOR_VFORK_CHILD, entry);
+      return undefined;
+    });
+    if (slot === undefined) throw new KernelReentrantEntryError("vfork slot");
+    if (typeof slot === "number") throw new Error(`the kernel has no slot for the child: errno ${slot}`);
+    return slot;
   }
 
-  #reserveHostRegionWithinKernelEntry(
+  /** Give back a slot that nothing can write to any more. A program that
+   * ended or was replaced took its slots with it. */
+  giveBackThreadSlot(pid: number, slot: number): void {
+    this.#runOrDeferKernelEntry(`give back thread slot pid=${pid}`, (entry) => {
+      this.#giveBackThreadSlotWithinKernelEntry(pid, slot, entry);
+      return undefined;
+    });
+  }
+
+  /** A slot, or the errno that says why there is none. */
+  #takeThreadSlotWithinKernelEntry(
     pid: number,
-    checkedLength: number,
-    guestPointerWidth: 4 | 8,
+    slotFor: number,
     entry: KernelWorkerEntryContext,
-  ): number {
-    // WHY: pthread clone launch runs as a detached protocol transaction.
-    // Reserving its control slot therefore opens a fresh, exact gate root
-    // instead of retaining or implicitly reusing the clone syscall's entry.
-    const reserveHostRegionFn = this.#kernelInstanceForEntry(entry).exports
-      .kernel_reserve_host_region as
-      ((pid: number, len: KernelPointer) => KernelPointer) | undefined;
-    if (!reserveHostRegionFn) {
-      throw new Error(
-        "Kernel export kernel_reserve_host_region is required for dynamic pthread control slots",
-      );
-    }
-    const kernelPointerWidth = this.#kernelPointerWidth;
-    const addr = reserveHostRegionFn(pid, this.toKernelPtr(checkedLength));
-    let n: number;
-    try {
-      // WHY: the export's signed i32/BigInt representation follows the kernel
-      // Wasm width, but the logical range belongs to the potentially
-      // different-width guest. Prove both contracts independently.
-      n = checkedKernelExportPointer(
-        addr,
-        kernelPointerWidth,
-        "reserved host-region address",
-      );
-      checkedWasmAddressRange(
-        n,
-        checkedLength,
-        guestPointerWidth,
-        "reserved host region",
-      );
-    } catch {
-      throw new Error(
-        `failed to reserve ${checkedLength} bytes of pthread control memory for pid=${pid}`,
-      );
-    }
-    if (kernelPointerWidth === 4 && n === 0xffff_ffff) {
-      throw new Error(
-        `failed to reserve ${checkedLength} bytes of pthread control memory for pid=${pid}`,
-      );
-    }
-    return n;
+  ): KernelThreadSlot | number {
+    return this.#requireMainScratchRegion().withLease((lease) => {
+      const status = this.#invokeEntryScratchExport(entry, lease, "kernel_take_thread_slot", [
+        pid, slotFor, lease.exportPointer(0, THREAD_SLOT_RECORD_BYTES), THREAD_SLOT_RECORD_BYTES,
+      ]);
+      return status < 0 ? -status : decodeThreadSlot(lease.copyOut(0, THREAD_SLOT_RECORD_BYTES));
+    });
+  }
+
+  #giveBackThreadSlotWithinKernelEntry(
+    pid: number,
+    slot: number,
+    entry: KernelWorkerEntryContext,
+  ): void {
+    const giveBack = this.#kernelInstanceForEntry(entry).exports
+      .kernel_give_back_thread_slot as (pid: number, slot: number) => number;
+    giveBack(pid, slot);
   }
 
   reserveHostRegionAt(pid: number, addr: number, len: number): number {
@@ -31427,7 +31424,7 @@ export class CentralizedKernelWorker {
     );
     let n: number;
     try {
-      // See reserveHostRegion: export representation and guest address-domain
+      // Export representation and guest address-domain
       // validity are distinct when kernel and process pointer widths differ.
       n = checkedKernelExportPointer(
         reserved,

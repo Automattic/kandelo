@@ -109,14 +109,14 @@ import {
   type PreparedExecLaunchPlan,
   type PreparedExecLaunchRequest,
 } from "./exec-target";
-import { readThreadTlsRequirements, type ThreadPageAllocator } from "./thread-allocator";
+import { readThreadSlotLimits, type ThreadSlotLimits } from "./thread-slots";
 import { ThreadWorkers, type ThreadWorker } from "./thread-workers";
 import {
   detectPtrWidth,
   extractHeapBase,
   isWasmModuleBytes,
 } from "./constants";
-import { DEFAULT_MAX_PAGES, PAGES_PER_THREAD, WASM_PAGE_SIZE } from "./constants";
+import { DEFAULT_MAX_PAGES, WASM_PAGE_SIZE } from "./constants";
 import { prepareChannel } from "./process-memory-views";
 import {
   DIRENT_TYPES,
@@ -305,7 +305,7 @@ interface ProcessInfo extends ProcessGenerationOwnership {
   /** Kernel-owned sticky secure-execution state for this exact image. */
   secureExec: boolean;
   layout: ProcessMemoryLayout;
-  threadAllocator: ThreadPageAllocator;
+  threadSlots: ThreadSlotLimits;
   /** Exact broker authority for this PID's current Wasm image. */
   externrefGeneration: ForkExternrefGeneration;
   /** Non-_start continuation root inherited from a pthread fork until exec. */
@@ -358,8 +358,8 @@ const lifecycle = createProcessLifecycle<ProcessInfo>({
   isVforkMechanismTraceEnabled: () => vforkMechanismTraceEnabled,
   vforkLifetimes,
   vmInterruptTimers,
-  reserveThreadSlotStartPage: (pid, bytes) =>
-    kernelWorker.reserveHostRegion(pid, bytes),
+  kernel: () => kernelWorker,
+  processes,
   forkHostImportsByWorker,
 });
 const {
@@ -367,11 +367,11 @@ const {
   completeVforkGenerationTeardown,
   dispatchForkHostImport,
   handleVmInterruptTimer,
-  releaseVforkWorkspace,
+  borrowVforkWorkspace,
+  returnVforkWorkspace,
   reportHostDiagnostic,
   respond,
   respondError,
-  threadAllocatorForLayout,
   traceVforkMechanism,
 } = lifecycle;
 
@@ -550,17 +550,15 @@ function respondTransferredBytes(requestId: number, result: Uint8Array) {
 }
 
 async function createFreshProcessMemory(
-  pid: number,
   programBytes: SharedArrayBuffer,
   ptrWidth: 4 | 8,
 ): Promise<{
   memory: WebAssembly.Memory;
   memoryLease: ProcessMemoryLease;
   layout: ProcessMemoryLayout;
-  threadAllocator: ThreadPageAllocator;
+  threadSlots: ThreadSlotLimits;
 }> {
   const heapBase = extractHeapBase(programBytes);
-  const tlsRequirements = readThreadTlsRequirements(programBytes);
   const layout = computeProcessMemoryLayout({
     maxPages,
     defaultThreadSlots,
@@ -580,7 +578,7 @@ async function createFreshProcessMemory(
       memory,
       memoryLease,
       layout,
-      threadAllocator: threadAllocatorForLayout(layout, ptrWidth, pid, tlsRequirements),
+      threadSlots: readThreadSlotLimits(programBytes, layout.threadSlotCount),
     };
   } catch (error) {
     // No Worker or kernel registration can exist yet, so the lease still has
@@ -1384,8 +1382,8 @@ async function handleSpawn(msg: SpawnMessage) {
         memory,
         memoryLease,
         layout,
-        threadAllocator,
-      } = await createFreshProcessMemory(pid, programBytes, ptrWidth);
+        threadSlots,
+      } = await createFreshProcessMemory(programBytes, ptrWidth);
       createdMemoryLease = memoryLease;
       const channelOffset = layout.channelOffset;
 
@@ -1402,6 +1400,7 @@ async function handleSpawn(msg: SpawnMessage) {
           brkBase: layout.brkBase,
           mmapBase: layout.mmapBase,
           maxAddr: layout.maxAddr,
+          threadSlots,
         }));
       createdMemoryRegistered = true;
 
@@ -1499,7 +1498,7 @@ async function handleSpawn(msg: SpawnMessage) {
         ptrWidth,
         secureExec,
         layout,
-        threadAllocator,
+        threadSlots,
         externrefGeneration,
       };
       registerObservedProcess(pid, createdGeneration);
@@ -1706,24 +1705,15 @@ async function handleVfork(
     vforkMechanismTraceEnabled,
     processMemoryAllocator,
   );
-  let workspaceAllocation: ReturnType<ThreadPageAllocator["allocate"]>;
+  let workspaceOwnership: VforkWorkspaceOwnership;
   try {
-    workspaceAllocation =
-      parentInfo.threadAllocator.allocateHostControl(parentMemory);
+    workspaceOwnership = await borrowVforkWorkspace(parentPid, parentInfo);
   } catch (error) {
     childMemoryLease.release();
-    throw new VforkAddressSpaceBusyError(
-      `vfork control workspace is unavailable: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-    );
+    throw error;
   }
-  const workspaceOwnership: VforkWorkspaceOwnership = {
-    allocator: parentInfo.threadAllocator,
-    slotStartPage: workspaceAllocation.slotStartPage,
-    released: false,
-  };
-  const childChannelOffset = workspaceAllocation.channelOffset;
+  const workspaceSlot = workspaceOwnership.slot;
+  const childChannelOffset = workspaceSlot.channelOffset;
   const childLayout = parentInfo.layout;
   const ptrWidth = parentInfo.ptrWidth;
   let childWorker: DeferredWorkerHandle | undefined;
@@ -1737,12 +1727,10 @@ async function handleVfork(
   );
 
   try {
-    const workspaceAddress =
-      workspaceAllocation.slotStartPage * WASM_PAGE_SIZE;
     kernelWorker.reserveHostRegionAt(
       childPid,
-      workspaceAddress,
-      PAGES_PER_THREAD * WASM_PAGE_SIZE,
+      workspaceSlot.address,
+      workspaceSlot.byteLength,
     );
     // See the launch-continuation retry note on the root spawn path.
     await retryKernelEntryResult(() =>
@@ -1752,6 +1740,7 @@ async function handleVfork(
         mmapBase: childLayout.mmapBase,
         borrowedAddressSpace: true,
         inheritedThreadSlot: continuation.slot,
+        threadSlots: parentInfo.threadSlots,
       }));
     // Inheritance refuses to start while another kernel entry holds the gate
     // (it throws before touching any state), and the caller cannot start the
@@ -1827,7 +1816,7 @@ async function handleVfork(
       forkPrivatePrefixAddr:
         childChannelOffset - FORK_SAVE_BUFFER_SIZE,
       forkPrivatePrefixBytes: borrowedReplay.prefixBytes,
-      forkScratchAddr: workspaceAllocation.controlOffset,
+      forkScratchAddr: workspaceSlot.controlOffset,
       forkScratchBytes: borrowedReplay.scratchBytes,
       forkReplayGate: forkReplay.gate,
       forkChildThreadFnPtr: forkReplayContext?.fnPtr,
@@ -1856,9 +1845,7 @@ async function handleVfork(
       ptrWidth,
       secureExec: childInitData.secureExec,
       layout: childLayout,
-      threadAllocator: threadAllocatorForLayout(
-        childLayout, ptrWidth, childPid, parentInfo.threadAllocator.tlsRequirements,
-      ),
+      threadSlots: parentInfo.threadSlots,
       forkReplayContext,
       externrefGeneration: externrefGrant.generation,
       vforkWorkspace: workspaceOwnership,
@@ -2017,10 +2004,7 @@ async function handleVfork(
     if (childExternrefGeneration) {
       externrefProcessOwner.releaseGeneration(childExternrefGeneration);
     }
-    if (!workspaceOwnership.released) {
-      workspaceOwnership.released = true;
-      workspaceOwnership.allocator.free(workspaceOwnership.slotStartPage);
-    }
+    returnVforkWorkspace(workspaceOwnership);
     if (childGeneration && lifetimeStarted) {
       vforkLifetimes.abortBeforeChildStart(childGeneration, 11);
     }
@@ -2114,6 +2098,7 @@ async function handleOrdinaryFork(
         maxAddr: childLayout.maxAddr,
         mmapBase: childLayout.mmapBase,
         inheritedThreadSlot: continuation.slot,
+        threadSlots: parentInfo.threadSlots,
       }));
     // Inheritance refuses to start while another kernel entry holds the gate
     // (it throws before touching any state), and the caller cannot start the
@@ -2214,9 +2199,7 @@ async function handleOrdinaryFork(
       ptrWidth,
       secureExec: childInitData.secureExec,
       layout: childLayout,
-      threadAllocator: threadAllocatorForLayout(
-        childLayout, ptrWidth, childPid, parentInfo.threadAllocator.tlsRequirements,
-      ),
+      threadSlots: parentInfo.threadSlots,
       forkReplayContext,
       externrefGeneration: externrefGrant.generation,
     };
@@ -2339,11 +2322,7 @@ async function handleExec(
   const newPtrWidth = detectPtrWidth(programBytes);
   let prepared: Awaited<ReturnType<typeof createFreshProcessMemory>>;
   try {
-    prepared = await createFreshProcessMemory(
-      pid,
-      programBytes,
-      newPtrWidth,
-    );
+    prepared = await createFreshProcessMemory(programBytes, newPtrWidth);
   } catch (error) {
     if (error instanceof ProcessMemoryRetirementBacklogError) return -11;
     if (error instanceof ProcessMemoryCapacityError) return -12;
@@ -2451,7 +2430,7 @@ async function handleExec(
         memory: newMemory,
         memoryLease: newMemoryLease,
         layout: newLayout,
-        threadAllocator: newThreadAllocator,
+        threadSlots: newThreadSlots,
       } = prepared;
       const newChannelOffset = newLayout.channelOffset;
       // See the launch-continuation retry note on the root spawn path.
@@ -2464,6 +2443,7 @@ async function handleExec(
           brkBase: newLayout.brkBase,
           mmapBase: newLayout.mmapBase,
           maxAddr: newLayout.maxAddr,
+          threadSlots: newThreadSlots,
         });
         return 0;
       });
@@ -2557,7 +2537,7 @@ async function handleExec(
         ptrWidth: newPtrWidth,
         secureExec,
         layout: newLayout,
-        threadAllocator: newThreadAllocator,
+        threadSlots: newThreadSlots,
         externrefGeneration: replacementExternrefGeneration,
       };
       registerObservedProcess(pid, replacement);
@@ -2875,13 +2855,13 @@ async function handleLeaveExec(
   const ptrWidth = detectPtrWidth(programBytes);
   let fresh: Awaited<ReturnType<typeof createFreshProcessMemory>>;
   try {
-    fresh = await createFreshProcessMemory(pid, programBytes, ptrWidth);
+    fresh = await createFreshProcessMemory(programBytes, ptrWidth);
   } catch (error) {
     if (error instanceof ProcessMemoryRetirementBacklogError) return -11; // EAGAIN
     if (error instanceof ProcessMemoryCapacityError) return -12; // ENOMEM
     throw error;
   }
-  const { memory, memoryLease, layout, threadAllocator } = fresh;
+  const { memory, memoryLease, layout, threadSlots } = fresh;
   if (!session.has(pid)) {
     memoryLease.release();
     return -3; // ESRCH
@@ -2928,6 +2908,7 @@ async function handleLeaveExec(
           brkBase: layout.brkBase,
           mmapBase: layout.mmapBase,
           maxAddr: layout.maxAddr,
+          threadSlots,
         }));
 
       externrefGeneration = externrefProcessOwner.startGeneration(pid);
@@ -2983,7 +2964,7 @@ async function handleLeaveExec(
         ptrWidth,
         secureExec,
         layout,
-        threadAllocator,
+        threadSlots,
         externrefGeneration: processExternrefGeneration,
       };
       registerObservedProcess(pid, generation);
@@ -3081,11 +3062,7 @@ async function handlePosixSpawn(
   const ptrWidth = detectPtrWidth(programBytes);
   let fresh: Awaited<ReturnType<typeof createFreshProcessMemory>>;
   try {
-    fresh = await createFreshProcessMemory(
-      childPid,
-      programBytes,
-      ptrWidth,
-    );
+    fresh = await createFreshProcessMemory(programBytes, ptrWidth);
   } catch (error) {
     if (error instanceof ProcessMemoryRetirementBacklogError) {
       return -11; // EAGAIN
@@ -3093,7 +3070,7 @@ async function handlePosixSpawn(
     if (error instanceof ProcessMemoryCapacityError) return -12; // ENOMEM
     throw error;
   }
-  const { memory, memoryLease, layout, threadAllocator } = fresh;
+  const { memory, memoryLease, layout, threadSlots } = fresh;
   // Allocation admission yielded. Never attach a Worker to a child that
   // became a zombie while the short retirement admission gate drained.
   if (!await retryKernelEntryResult(
@@ -3117,6 +3094,7 @@ async function handlePosixSpawn(
         brkBase: layout.brkBase,
         mmapBase: layout.mmapBase,
         maxAddr: layout.maxAddr,
+        threadSlots,
       }));
 
     externrefGeneration = externrefProcessOwner.startGeneration(childPid);
@@ -3190,7 +3168,7 @@ async function handlePosixSpawn(
       ptrWidth,
       secureExec,
       layout,
-      threadAllocator,
+      threadSlots,
       externrefGeneration: processExternrefGeneration,
     };
     registerObservedProcess(childPid, childGeneration);

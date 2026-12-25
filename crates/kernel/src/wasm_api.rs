@@ -3877,17 +3877,75 @@ pub extern "C" fn kernel_set_brk_limit(pid: u32, brk_limit: usize) -> i32 {
     }
 }
 
-/// Reserve a host-owned dynamic control range in a process address space.
-/// Returns the byte address on success, or MAP_FAILED if the pid is missing
-/// or no suitably sized gap exists. The returned range is not a guest mmap
-/// mapping and cannot be released by munmap.
+/// Say how many threads the image of `pid` may have and what their TLS needs
+/// (`thread_slots`). The host reads both from the program it launches. The
+/// image then starts without slots.
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_reserve_host_region(pid: u32, len: usize) -> usize {
+pub extern "C" fn kernel_configure_thread_slots(
+    pid: u32,
+    threads: u32,
+    tls_length: u64,
+    tls_alignment: u64,
+) -> i32 {
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    if let Some(proc) = table.get_mut(pid) {
-        proc.memory.reserve_host_region(len)
-    } else {
-        wasm_posix_shared::mmap::MAP_FAILED
+    let Some(proc) = table.get_mut(pid) else {
+        return -(Errno::ESRCH as i32);
+    };
+    match proc.thread_slots.configure(threads, tls_length, tls_alignment) {
+        Ok(()) => 0,
+        Err(error) => -(error as i32),
+    }
+}
+
+/// Hand out a slot of `pid`'s memory and write it to `out`
+/// (`thread_slot_contract`). The host grows the memory over the slot and
+/// clears it. `-EAGAIN`: no more threads allowed; `-ENOMEM`: no room.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_take_thread_slot(
+    pid: u32,
+    slot_for: u32,
+    out_ptr: *mut u8,
+    out_len: u32,
+) -> i32 {
+    use crate::thread_slots::SlotUse;
+    use wasm_posix_shared::thread_slot_contract as contract;
+    let slot_use = match slot_for {
+        contract::FOR_THREAD => SlotUse::Thread,
+        contract::FOR_VFORK_CHILD => SlotUse::VforkChild,
+        _ => return -(Errno::EINVAL as i32),
+    };
+    if out_ptr.is_null() || out_len < contract::RECORD_BYTES {
+        return -(Errno::EFAULT as i32);
+    }
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let Some(proc) = table.get_mut(pid) else {
+        return -(Errno::ESRCH as i32);
+    };
+    let threads = proc.threads.len();
+    let slot = match proc.thread_slots.take(&mut proc.memory, slot_use, threads) {
+        Ok(slot) => slot,
+        Err(error) => return -(error as i32),
+    };
+    let fields = [slot.id as u64, slot.address as u64, slot.length as u64,
+        slot.tls_address as u64, slot.tls_length as u64];
+    let out = unsafe { core::slice::from_raw_parts_mut(out_ptr, contract::RECORD_BYTES as usize) };
+    for (field, bytes) in fields.iter().zip(out.chunks_exact_mut(8)) {
+        bytes.copy_from_slice(&field.to_le_bytes());
+    }
+    0
+}
+
+/// Take back a slot that nothing can write to any more. `-EINVAL` when the
+/// image of `pid` has no such slot, as after an exec.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_give_back_thread_slot(pid: u32, slot: u32) -> i32 {
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let Some(proc) = table.get_mut(pid) else {
+        return -(Errno::ESRCH as i32);
+    };
+    match proc.thread_slots.give_back(slot) {
+        Ok(()) => 0,
+        Err(error) => -(error as i32),
     }
 }
 

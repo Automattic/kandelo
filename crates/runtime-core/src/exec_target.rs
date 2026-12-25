@@ -1357,6 +1357,7 @@ fn finish_commit(
     // registered before that image runs; the outgoing one's address means
     // nothing to it.
     proc.main_channel_addr = 0;
+    proc.thread_slots = Default::default();
     proc.grouped_main_entry = None;
     proc.exec_generation = next_generation;
     proc.entropy_reads.clear();

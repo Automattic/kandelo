@@ -866,7 +866,7 @@ export const SPAWN_MAX_ENVP_COUNT = 4096 as const;
 export const SPAWN_MAX_ACTION_COUNT = 1024 as const;
 export const SPAWN_WIRE_MAX_BYTES = 8417320 as const;
 
-export const HOST_ADAPTER_VERSION = 82 as const;
+export const HOST_ADAPTER_VERSION = 83 as const;
 export const WASM_INDIRECT_CALL_TRAPS = {"nullOrSignatureMismatch":2,"signatureMismatch":1} as const;
 /** Host-observed process failures: the cause the host reports to
  * kernel_mark_process_failed, and the signal the kernel decides it
@@ -904,6 +904,7 @@ export const HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS = [
   "kernel_blocking_retry_release",
   "kernel_blocking_retry_token",
   "kernel_commit_process_exit",
+  "kernel_configure_thread_slots",
   "kernel_create_process",
   "kernel_create_process_with_stdio",
   "kernel_dequeue_signal",
@@ -955,6 +956,7 @@ export const HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS = [
   "kernel_get_process_exit_signal",
   "kernel_get_process_state",
   "kernel_get_socket_timeout_ms",
+  "kernel_give_back_thread_slot",
   "kernel_handle_channel",
   "kernel_handle_channel_record",
   "kernel_handle_guest_io",
@@ -1029,6 +1031,7 @@ export const HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS = [
   "kernel_syscall_trace_drain",
   "kernel_syscall_trace_set",
   "kernel_take_process_timer_cleanup",
+  "kernel_take_thread_slot",
   "kernel_tcp_connection_id",
   "kernel_thread_exit",
   "kernel_thread_has_deliverable",
@@ -1084,7 +1087,6 @@ export const HOST_ADAPTER_OPTIONAL_KERNEL_EXPORTS = [
   "kernel_memory_group_task_action",
   "kernel_memory_group_task_receipt",
   "kernel_owned_mapping_finish",
-  "kernel_reserve_host_region",
   "kernel_reserve_host_region_at",
   "kernel_rootfs_activate_kifs_handoff",
   "kernel_rootfs_activate_kifs_journal_handoff",
@@ -1460,6 +1462,10 @@ export const PROCESS_MEMORY_THREAD_SLOT_FORK_SAVE_PAGE = 1 as const;
 export const PROCESS_MEMORY_THREAD_SLOT_CHANNEL_PRIMARY_PAGE = 2 as const;
 export const PROCESS_MEMORY_THREAD_SLOT_CHANNEL_SPILL_PAGE = 3 as const;
 export const PROCESS_MEMORY_PAGES_PER_THREAD_SLOT = 4 as const;
+
+export const THREAD_SLOT_RECORD_BYTES = 40 as const;
+export const THREAD_SLOT_FOR_THREAD = 0 as const;
+export const THREAD_SLOT_FOR_VFORK_CHILD = 1 as const;
 
 export const CH_SIG_BASE = 65552 as const;
 export const CH_SIG_AREA_SIZE = 56 as const;
