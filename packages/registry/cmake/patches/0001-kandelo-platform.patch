@@ -4,21 +4,37 @@
 # CMAKE_SYSTEM_NAME, the name cross builds for Kandelo already use (the
 # SDK's sdk/cmake/kandelo-toolchain.cmake). Without a platform module
 # CMake says "System is unknown to cmake" and falls back to its generic
-# defaults, which assume shared libraries work. So:
+# defaults, which give shared libraries no soname and programs no run
+# path. So:
 #
 # - CMakeDetermineSystem.cmake takes the processor from `uname -m`
 #   (wasm32), as on Linux, rather than `uname -p`;
-# - Modules/Platform/Kandelo.cmake describes the platform: a Unix whose
-#   executables cannot link against shared libraries but whose dlopen(3)
-#   loads side modules. SHARED libraries follow CMP0164 (static with
-#   CMake's warning, or an error), MODULE libraries are side modules,
-#   ENABLE_EXPORTS exports an executable's symbols to them, and
-#   find_library() finds static libraries only;
-# - add_library() admits MODULE libraries on a platform that sets the
-#   new global property TARGET_SUPPORTS_MODULE_LIBS while
-#   TARGET_SUPPORTS_SHARED_LIBS is false.
+# - Modules/Platform/Kandelo.cmake describes the platform: a Unix with
+#   shared libraries, sonames and run paths, whose C library has dlopen(3);
+# - `cmake --install` replaces the build tree's run path in a program, as
+#   it does in ELF and XCOFF files. CMakeDetermineCompilerId.cmake calls
+#   the executable format WASM, cmGeneratorTarget.cxx says CMake can edit
+#   it, and cmSystemTools.cxx does. Otherwise CMake must relink each
+#   program to install it, which only `make install` does:
+#   `cmake --install` fails with "file INSTALL cannot find
+#   .../CMakeRelink.dir/<name>", and the Ninja generator refuses the
+#   project.
 #
 # Kandelo is not Linux, and nothing here says it is.
+--- a/Modules/CMakeDetermineCompilerId.cmake
++++ b/Modules/CMakeDetermineCompilerId.cmake
+@@ -1327,6 +1327,11 @@
+       set(CMAKE_EXECUTABLE_FORMAT "XCOFF" CACHE INTERNAL "Executable file format")
+     endif()
+ 
++    # Wasm files start with 0x00"asm".
++    if("${CMAKE_EXECUTABLE_MAGIC}" STREQUAL "0061736d")
++      set(CMAKE_EXECUTABLE_FORMAT "WASM" CACHE INTERNAL "Executable file format")
++    endif()
++
+   endif()
+   # Return the information extracted.
+   set(CMAKE_${lang}_COMPILER_ID "${CMAKE_${lang}_COMPILER_ID}" PARENT_SCOPE)
 --- a/Modules/CMakeDetermineSystem.cmake
 +++ b/Modules/CMakeDetermineSystem.cmake
 @@ -57,7 +57,7 @@
@@ -30,29 +46,215 @@
        execute_process(COMMAND ${CMAKE_UNAME} -m
          OUTPUT_VARIABLE CMAKE_HOST_SYSTEM_PROCESSOR
          RESULT_VARIABLE val
---- a/Source/cmAddLibraryCommand.cxx
-+++ b/Source/cmAddLibraryCommand.cxx
-@@ -231,9 +231,16 @@
-      CMAKE_${LANG}_CREATE_SHARED_LIBRARY is defined and if not default to
-      STATIC. But at this point we know only the name of the target, but not
-      yet its linker language. */
-+  /* A platform whose programs cannot link against shared libraries may
-+     still load modules at run time (Kandelo's dlopen loads WebAssembly
-+     side modules): its TARGET_SUPPORTS_MODULE_LIBS property admits MODULE
-+     libraries while SHARED ones still follow CMP0164. */
-   if ((type == cm::TargetType::SHARED_LIBRARY ||
-        type == cm::TargetType::MODULE_LIBRARY) &&
--      !mf.GetState()->GetGlobalPropertyAsBool("TARGET_SUPPORTS_SHARED_LIBS")) {
-+      !mf.GetState()->GetGlobalPropertyAsBool("TARGET_SUPPORTS_SHARED_LIBS") &&
-+      !(type == cm::TargetType::MODULE_LIBRARY &&
-+        mf.GetState()->GetGlobalPropertyAsBool(
-+          "TARGET_SUPPORTS_MODULE_LIBS"))) {
-     switch (status.GetMakefile().GetPolicyStatus(cmPolicies::CMP0164)) {
-       case cmPolicies::WARN:
-         mf.IssueDiagnostic(
+--- a/Source/cmGeneratorTarget.cxx
++++ b/Source/cmGeneratorTarget.cxx
+@@ -1554,7 +1554,7 @@
+       // CMAKE_EXECUTABLE_FORMAT.
+       if (cmValue fmt =
+             this->Makefile->GetDefinition("CMAKE_EXECUTABLE_FORMAT")) {
+-        if (*fmt == "ELF") {
++        if (*fmt == "ELF" || *fmt == "WASM") {
+           return true;
+         }
+ #if defined(CMake_USE_XCOFF_PARSER)
+--- a/Source/cmSystemTools.cxx
++++ b/Source/cmSystemTools.cxx
+@@ -3924,6 +3924,134 @@
+                                         bool* /*changed*/)
+ {
+   return cm::nullopt; // Not implemented.
++}
++
++// Wasm programs for Kandelo keep their run path in a data segment that the
++// linker writes and the C library reads at startup.  All words are
++// little-endian and 32 bits wide:
++//
++//   "KDL1", segment size, library count, symbol count,
++//   offset of the run path from the segment's start or 0, reserved, ...
++//
++// The run path is a NUL-terminated string, so, as in an ELF file, a new value
++// no longer than the old one replaces it in place.  Libraries have none.
++using AdjustWasmCallback =
++  std::function<bool(std::string& rpath, std::string* emsg)>;
++
++static cm::optional<bool> AdjustRPathWasm(std::string const& file,
++                                          AdjustWasmCallback const& adjust,
++                                          std::string* emsg, bool* changed)
++{
++  if (changed) {
++    *changed = false;
++  }
++  std::string content;
++  {
++    cmsys::ifstream fin(file.c_str(), std::ios::in | std::ios::binary);
++    char magic[4] = {};
++    if (!fin.read(magic, sizeof(magic)) ||
++        std::string(magic, sizeof(magic)) != std::string("\0asm", 4)) {
++      return cm::nullopt; // Not a Wasm file.
++    }
++    content.assign(std::istreambuf_iterator<char>(fin),
++                   std::istreambuf_iterator<char>());
++    content.insert(0, magic, sizeof(magic));
++  }
++
++  auto word = [&content](std::string::size_type at) -> std::string::size_type {
++    std::string::size_type value = 0;
++    for (int i = 3; i >= 0; --i) {
++      value = (value << 8) | static_cast<unsigned char>(content[at + i]);
++    }
++    return value;
++  };
++  std::string::size_type const headerSize = 24;
++  std::string::size_type begin = std::string::npos;
++  std::string::size_type end = std::string::npos;
++  for (std::string::size_type at = content.find("KDL1");
++       at != std::string::npos; at = content.find("KDL1", at + 1)) {
++    if (content.size() - at < headerSize) {
++      break;
++    }
++    std::string::size_type const size = word(at + 4);
++    std::string::size_type const offset = word(at + 16);
++    if (size > content.size() - at || offset < headerSize || offset >= size) {
++      continue;
++    }
++    end = content.find('\0', at + offset);
++    if (end != std::string::npos && end < at + size) {
++      begin = at + offset;
++      break;
++    }
++  }
++  if (begin == std::string::npos) {
++    return true; // No run path to update.
++  }
++
++  std::string const have = content.substr(begin, end - begin);
++  std::string rpath = have;
++  if (!adjust(rpath, emsg)) {
++    return false;
++  }
++  if (rpath == have) {
++    return true;
++  }
++  if (rpath.size() > have.size()) {
++    if (emsg) {
++      *emsg = "The replacement path is too long for the run path entry.";
++    }
++    return false;
++  }
++  rpath.resize(have.size(), '\0');
++  cmsys::ofstream fout(file.c_str(),
++                       std::ios::in | std::ios::out | std::ios::binary);
++  if (!fout.seekp(static_cast<std::streamoff>(begin)) ||
++      !fout.write(rpath.data(), static_cast<std::streamsize>(rpath.size())) ||
++      !fout.flush()) {
++    if (emsg) {
++      *emsg = "Error writing the new run path to the file.";
++    }
++    return false;
++  }
++  if (changed) {
++    *changed = true;
++  }
++  return true;
++}
++
++static cm::optional<bool> ChangeRPathWasm(std::string const& file,
++                                          std::string const& oldRPath,
++                                          std::string const& newRPath,
++                                          bool removeEnvironmentRPath,
++                                          std::string* emsg, bool* changed)
++{
++  auto adjust = [&](std::string& rpath, std::string* error) -> bool {
++    // Make sure the current rpath contains the old rpath.
++    std::string::size_type pos = cmSystemToolsFindRPath(rpath, oldRPath);
++    if (pos == std::string::npos) {
++      // If it contains the new rpath instead then it is okay.
++      if (cmSystemToolsFindRPath(rpath, newRPath) != std::string::npos) {
++        return true;
++      }
++      if (error) {
++        *error = cmStrCat("The current RUNPATH is:\n  ", rpath,
++                          "\nwhich does not contain:\n  ", oldRPath,
++                          "\nas was expected.");
++      }
++      return false;
++    }
++    // The prefix is either empty or ends in a ':'.
++    std::string prefix = rpath.substr(0, pos);
++    if (newRPath.empty() && !prefix.empty()) {
++      prefix.pop_back();
++    }
++    // The suffix is either empty or starts in a ':'.
++    std::string const suffix = rpath.substr(pos + oldRPath.length());
++    rpath = cmStrCat(removeEnvironmentRPath ? std::string{} : prefix, newRPath,
++                     suffix);
++    return true;
++  };
++  return AdjustRPathWasm(file, adjust, emsg, changed);
+ }
+ 
+ bool cmSystemTools::ChangeRPath(std::string const& file,
+@@ -3940,6 +4068,10 @@
+         file, oldRPath, newRPath, removeEnvironmentRPath, emsg, changed)) {
+     return result.value();
+   }
++  if (cm::optional<bool> result = ChangeRPathWasm(
++        file, oldRPath, newRPath, removeEnvironmentRPath, emsg, changed)) {
++    return result.value();
++  }
+   // The file format is not recognized.  Assume it has no RPATH.
+   if (newRPath.empty()) {
+     // The caller wanted no RPATH anyway.
+@@ -3960,6 +4092,14 @@
+   }
+   if (cm::optional<bool> result =
+         SetRPathXCOFF(file, newRPath, emsg, changed)) {
++    return result.value();
++  }
++  auto adjust = [&newRPath](std::string& rpath, std::string*) -> bool {
++    rpath = newRPath;
++    return true;
++  };
++  if (cm::optional<bool> result =
++        AdjustRPathWasm(file, adjust, emsg, changed)) {
+     return result.value();
+   }
+   // The file format is not recognized.  Assume it has no RPATH.
+@@ -4347,6 +4487,14 @@
+   if (cm::optional<bool> result = RemoveRPathXCOFF(file, emsg, removed)) {
+     return result.value();
+   }
++  auto adjust = [](std::string& rpath, std::string*) -> bool {
++    rpath.clear();
++    return true;
++  };
++  if (cm::optional<bool> result =
++        AdjustRPathWasm(file, adjust, emsg, removed)) {
++    return result.value();
++  }
+   // The file format is not recognized.  Assume it has no RPATH.
+   return true;
+ }
+@@ -4388,6 +4536,16 @@
+     return false;
+   }
+ #endif
++  std::string runPath;
++  auto read = [&runPath](std::string& rpath, std::string*) -> bool {
++    runPath = rpath;
++    return true;
++  };
++  if (AdjustRPathWasm(file, read, nullptr, nullptr)) {
++    return newRPath.empty()
++      ? runPath.empty()
++      : cmSystemToolsFindRPath(runPath, newRPath) != std::string::npos;
++  }
+   // The file format is not recognized.  Assume it has no RPATH.
+   // Therefore we succeed if the new rpath is empty anyway.
+   return newRPath.empty();
 --- /dev/null
 +++ b/Modules/Platform/Kandelo.cmake
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,24 @@
 +# Distributed under the OSI-approved BSD 3-Clause License.  See accompanying
 +# file LICENSE.rst or https://cmake.org/licensing for details.
 +
@@ -61,28 +263,19 @@
 +# takes as the system name; cross builds for it name the same system in
 +# their toolchain file.
 +
-+include(Platform/UnixPaths)
-+
-+# A Kandelo program is a WebAssembly module that cannot be linked against
-+# a shared library.  Its dlopen(3) loads side modules, which the compiler
-+# builds with -shared and which take libc and every other undefined
-+# symbol from the program that loads them.  So:
-+#
-+# - add_library(MODULE) builds such a module, lib<name>.so, for dlopen(3).
-+#   As on every platform, no target can link against a MODULE library.
-+# - add_library(SHARED) is not supported: under policy CMP0164 a project
-+#   requiring CMake 3.30 or later stops with "the target platform does not
-+#   support dynamic linking"; an older one gets CMake's warning and a
-+#   static library.
-+# - find_library() finds only static libraries.
-+# - ENABLE_EXPORTS on an executable exports its symbols, and the libc
-+#   functions it links, to the modules it loads (-Wl,--export-dynamic).
-+set_property(GLOBAL PROPERTY TARGET_SUPPORTS_SHARED_LIBS FALSE)
-+set_property(GLOBAL PROPERTY TARGET_SUPPORTS_MODULE_LIBS TRUE)
-+set(CMAKE_FIND_LIBRARY_SUFFIXES ".a")
-+set(CMAKE_EXE_EXPORTS_C_FLAG "-Wl,--export-dynamic")
-+set(CMAKE_EXE_EXPORTS_CXX_FLAG "-Wl,--export-dynamic")
-+
 +# dlopen(3) needs no library: the compiler links the loader into a program
 +# that calls it.
 +set(CMAKE_DL_LIBS "")
++
++# Shared libraries have sonames and run paths, given to the compiler as on
++# other systems whose compiler is Clang.
++foreach(_lang C CXX)
++  set(CMAKE_SHARED_LIBRARY_SONAME_${_lang}_FLAG "-Wl,-soname,")
++  set(CMAKE_SHARED_LIBRARY_RUNTIME_${_lang}_FLAG "-Wl,-rpath,")
++  set(CMAKE_SHARED_LIBRARY_RUNTIME_${_lang}_FLAG_SEP ":")
++  # ENABLE_EXPORTS: a program exports its symbols, and the libc functions it
++  # links, to the modules it loads.
++  set(CMAKE_EXE_EXPORTS_${_lang}_FLAG "-Wl,--export-dynamic")
++endforeach()
++
++include(Platform/UnixPaths)

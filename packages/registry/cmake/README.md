@@ -13,23 +13,19 @@ archive at `/usr/`; the build image holds them resident
 Inside Kandelo, `uname` reports the sysname `Kandelo`, which CMake takes
 as `CMAKE_SYSTEM_NAME`: the name cross builds already use (`sdk/cmake/`).
 Upstream CMake has no platform module for it and would fall back to
-generic defaults that assume shared libraries work.
+generic defaults, which give shared libraries no soname and programs no run
+path.
 `patches/0001-kandelo-platform.patch` takes `CMAKE_SYSTEM_PROCESSOR` from
 `uname -m` (`wasm32`) and adds `Modules/Platform/Kandelo.cmake` for native
 builds:
 
-- **Modules, not shared libraries.** A Kandelo executable cannot be
-  linked against a shared library, but its `dlopen` loads the side
-  modules `cc -shared` builds (see "Plugin modules" in
-  `docs/sdk-guide.md`). The platform sets `TARGET_SUPPORTS_SHARED_LIBS`
-  false, so `add_library(SHARED)` follows policy CMP0164: a project
-  requiring CMake 3.30 or later stops with "the target platform does not
-  support dynamic linking"; an older one gets CMake's warning and a
-  static library. It also sets `TARGET_SUPPORTS_MODULE_LIBS`, a global
-  property this patch adds to `add_library()`, so `add_library(MODULE)`
-  builds a side module, `lib<name>.so`. As on every platform, no target
-  can link against a `MODULE` library. `find_library()` finds only `.a`
-  files.
+- Shared libraries have sonames, and programs run paths, as on other Unix
+  systems. `add_library(MODULE)` builds a side module, `lib<name>.so`, that
+  `dlopen` loads.
+- `cmake --install` replaces the build tree's run path in a program. CMake
+  edits run paths only in formats it knows (ELF, Mach-O, XCOFF), so the patch
+  adds Wasm. The linker puts the path in the `kandelo_dynlink` data segment
+  (`docs/program-extensions.md`).
 - `ENABLE_EXPORTS` on an executable adds `-Wl,--export-dynamic`
   (`CMAKE_EXE_EXPORTS_<LANG>_FLAG`), which exports its symbols, and the
   libc functions it links, to the modules it loads (see "Plugin modules"

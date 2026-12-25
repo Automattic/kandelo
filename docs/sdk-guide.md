@@ -420,9 +420,10 @@ has hints.
 libraries' constructors with dependencies first, and the program's after
 them. The C++ runtime is ready before any of them. libc looks for a library in
 `LD_LIBRARY_PATH` (not for set-ID programs), the program's run path, `/lib`,
-`/usr/local/lib` and `/usr/lib`. It first looks for a library's own
-dependencies beside that library. If a library or symbol is missing, the
-program prints the reason and exits with status 127:
+`/usr/local/lib` and `/usr/lib`. In a run path, `$ORIGIN` means the directory
+that holds the program, as on Linux and the BSDs (not for set-ID programs). It
+first looks for a library's own dependencies beside that library. If a library
+or symbol is missing, the program prints the reason and exits with status 127:
 
 ```
 main: error while loading shared libraries: symbol not found: greet
@@ -2238,37 +2239,27 @@ package is in `/usr/lib/meson`, outside Python's own tree, and
 `host_machine.system()` is `kandelo` both inside Kandelo and when using
 the SDK's cross files. `cpu_family()` reports the selected Wasm architecture.
 Executables are unsuffixed: Meson's `.js` convention for Emscripten
-applies only to system names starting with `wasm`. As with Libtool, build static libraries: `library()` defaults
-to shared, and Meson inside Kandelo does not link programs against shared
-libraries yet, so use `static_library()` or `-Ddefault_library=static`. Meson
-refuses an executable's `link_with` of a shared library with a message
-that says so (a package patch); without it the link would fail with
-"attempted static link of dynamic object". `shared_module()` builds a
+applies only to system names starting with `wasm`. `library()` builds a shared
+library, which programs of the project are linked against, and `meson install` gives them the `install_rpath` the project asks
+for (a package patch teaches Meson the Wasm format). `shared_module()` builds a
 side module that `dlopen()` loads, and an executable's
 `export_dynamic: true` exports its symbols to it. Kandelo reports one
 online processor, so Ninja runs two jobs and `meson test` one test at a
 time unless told otherwise. `packages/registry/meson/README.md` and
 `packages/registry/ninja/README.md` have the detail.
 
-**Libtool** builds `dlopen` modules shared and every other library
-static. It does not use
-[shared libraries for programs](#programs-that-share-libraries) yet
-(linking a program against one fails with "attempted static link of
-dynamic object"), but `dlopen()` loads the side modules `cc -shared`
-builds. The shipped `libtool.m4` and `ltmain.sh` recognize the Kandelo
-host and the Linux-musl compatibility host. They describe Kandelo's loader
-so `configure` reports the dynamic linker as `Kandelo dlopen
-(modules only)`, a `-module` library (or one whose link passes
-`-shared`) becomes an unversioned side module, `NAME.so`, with no soname,
-run path or libc of its own, and every other installed library is a `.a`
-archive whatever `LT_INIT` asks for. A program's `-export-dynamic` becomes
-`-Wl,--export-dynamic`, so its plugins can call it and the libc it links (see
-[Plugin modules](#plugin-modules-and-the-programs-that-load-them)).
-Because shared libraries are enabled, Libtool compiles each library
-source twice, PIC and non-PIC, as on any platform with shared libraries;
-`--disable-shared` compiles once and builds modules static too. A
-release tarball whose bundled `libtool.m4` predates this needs
-`--disable-shared`, or `autoreconf -fi`.
+**Libtool** builds [shared libraries](#programs-that-share-libraries) with
+versioned file names and sonames, as on Linux and the BSDs, and static ones
+beside them unless a project says otherwise. With both, a program links the
+static one unless it asks for the shared (`-fkandelo-link=shared`) or the
+library's default is shared. `configure` reports the dynamic linker as
+`Kandelo libc`. A `-module` library is a side module that `dlopen()` loads. A
+program's `-export-dynamic` becomes `-Wl,--export-dynamic`, so its plugins can
+call it and the libc it links (see
+[Plugin modules](#plugin-modules-and-the-programs-that-load-them)). The shipped
+`libtool.m4` recognizes the Kandelo host and the Linux-musl compatibility
+host. A release tarball whose bundled `libtool.m4` predates this builds static
+libraries only; `autoreconf -fi` updates it.
 
 **`ld`** is `/usr/bin/ld`, a script that runs the SDK's `wasm-ld`. It
 is not a symlink because LLD picks which linker to be from the name it
@@ -2328,22 +2319,16 @@ builds with
 Linux to CMake either: projects that branch on `Linux` take their generic
 Unix path.
 
-**Modules, not shared libraries.** CMake's `Platform/Kandelo` module says
-the platform cannot link programs against shared libraries, for the
-reason Libtool builds none above, but loads modules. Under policy CMP0164
-(`cmake_minimum_required(VERSION 3.30)` or later),
-`add_library(... SHARED)` stops with "the target platform does not
-support dynamic linking"; older projects get CMake's warning and a static
-library. `add_library(... MODULE)` builds a side module,
-`lib<name>.so`, that `dlopen()` loads; as on every platform, no target
-can link against a `MODULE` library. A package patch lets CMake admit
-`MODULE` libraries through a new global property,
-`TARGET_SUPPORTS_MODULE_LIBS`, while `TARGET_SUPPORTS_SHARED_LIBS` stays
-false. `ENABLE_EXPORTS` on an executable links it with
-`-Wl,--export-dynamic` so its modules can call it, and `CMAKE_DL_LIBS` is
-empty: `dlopen` is in libc (see
-[Plugin modules](#plugin-modules-and-the-programs-that-load-them)).
-`find_library()` finds `.a` files only.
+**Shared libraries** work as on other Unix systems. `add_library(... SHARED)`
+builds a versioned library with a soname, programs link against it and find it
+through their run path, and `cmake --install` replaces the build tree's run
+path with the one the project asks for. `add_library(... MODULE)` builds a side
+module, `lib<name>.so`, that `dlopen()` loads. `ENABLE_EXPORTS` on an
+executable links it with `-Wl,--export-dynamic` so its modules can call it, and
+`CMAKE_DL_LIBS` is empty: `dlopen` is in libc (see
+[Plugin modules](#plugin-modules-and-the-programs-that-load-them)). A package
+patch adds the platform module and teaches CMake to edit run paths in Wasm
+files.
 
 **C++ exceptions** need no flag: the SDK enables them for every C++
 compile (see [C++ exceptions](#c-exceptions)), so `try`/`catch` works in a
@@ -2362,8 +2347,8 @@ download at configure time.
 `ccmake`, `cmake-gui` and `cmake --debugger` are not built
 (`packages/registry/cmake/README.md`). `host/test/guest-cmake.test.ts`
 configures, builds, tests and packages a C and C++ project with a static
-library, a pkg-config module, configure checks that run, a `SHARED` library
-that falls back to static, `ctest` and `cpack`, in the build image.
+library, a pkg-config module, configure checks that run, a `SHARED` library,
+`ctest` and `cpack`, in the build image.
 
 ## Running SDK tools natively
 

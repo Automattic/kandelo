@@ -9,7 +9,11 @@ set(UNIX 1)
 set(CMAKE_EXECUTABLE_SUFFIX ".wasm")
 set(CMAKE_STATIC_LIBRARY_PREFIX "lib")
 set(CMAKE_STATIC_LIBRARY_SUFFIX ".a")
-# ENABLE_EXPORTS: an executable exports its symbols, and the libc functions
-# it links, to the dlopen(3) modules it loads.
-set(CMAKE_EXE_EXPORTS_C_FLAG "-Wl,--export-dynamic")
-set(CMAKE_EXE_EXPORTS_CXX_FLAG "-Wl,--export-dynamic")
+foreach(_lang C CXX)
+  set(CMAKE_SHARED_LIBRARY_SONAME_${_lang}_FLAG "-Wl,-soname,")
+  set(CMAKE_SHARED_LIBRARY_RUNTIME_${_lang}_FLAG "-Wl,-rpath,")
+  set(CMAKE_SHARED_LIBRARY_RUNTIME_${_lang}_FLAG_SEP ":")
+  # ENABLE_EXPORTS: an executable exports its symbols, and the libc functions
+  # it links, to the dlopen(3) modules it loads.
+  set(CMAKE_EXE_EXPORTS_${_lang}_FLAG "-Wl,--export-dynamic")
+endforeach()

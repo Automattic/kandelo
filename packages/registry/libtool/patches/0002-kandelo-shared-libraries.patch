@@ -1,0 +1,63 @@
+# Describe Kandelo's shared libraries.
+#
+# Libtool doesn't know Kandelo, so it reports no dynamic linker and builds
+# only static libraries. `cc -shared` builds WebAssembly shared libraries
+# that programs link against and dlopen(3) opens. They have versioned file
+# names and sonames, as on Linux and the BSDs. libtool.m4 describes them and
+# how Kandelo's libc finds them. The Linux-musl host names are for builds
+# that configure an older project under that compatibility identity.
+#
+# Exit: Drop once upstream Libtool supports Kandelo.
+--- a/m4/libtool.m4
++++ b/m4/libtool.m4
+@@ -3342,6 +3342,39 @@
+   dynamic_linker=no
+   ;;
+ esac
++case $host_cpu-$host_os in
++wasm32-kandelo* | wasm64-kandelo* | wasm32-linux-musl* | wasm64-linux-musl*)
++  # Kandelo's libc loads WebAssembly shared libraries, for programs linked
++  # against them and for dlopen(3).  It searches LD_LIBRARY_PATH, then the
++  # program's run path, then the system directories.  A library has no run
++  # path of its own.  Libc is part of each program, never a shared library's
++  # dependency.
++  version_type=linux # correct to gnu/linux during the next big refactor
++  need_lib_prefix=no
++  need_version=no
++  library_names_spec='$libname$release$shared_ext$versuffix $libname$release$shared_ext$major $libname$shared_ext'
++  soname_spec='$libname$release$shared_ext$major'
++  finish_cmds=
++  shlibpath_var=LD_LIBRARY_PATH
++  shlibpath_overrides_runpath=yes
++  hardcode_into_libs=no
++  sys_lib_dlsearch_path_spec='/lib /usr/local/lib /usr/lib'
++  _LT_TAGVAR(ld_shlibs, $1)=yes
++  _LT_TAGVAR(archive_cmds, $1)='$CC -shared $pic_flag $libobjs $deplibs $compiler_flags $wl-soname $wl$soname -o $lib'
++  _LT_TAGVAR(archive_expsym_cmds, $1)=
++  _LT_TAGVAR(archive_cmds_need_lc, $1)=no
++  _LT_TAGVAR(allow_undefined_flag, $1)=
++  _LT_TAGVAR(no_undefined_flag, $1)=
++  _LT_TAGVAR(export_dynamic_flag_spec, $1)='$wl--export-dynamic'
++  _LT_TAGVAR(whole_archive_flag_spec, $1)='$wl--whole-archive$convenience $wl--no-whole-archive'
++  _LT_TAGVAR(hardcode_libdir_flag_spec, $1)='$wl-rpath $wl$libdir'
++  _LT_TAGVAR(hardcode_direct, $1)=no
++  _LT_TAGVAR(hardcode_shlibpath_var, $1)=unsupported
++  _LT_TAGVAR(runpath_var, $1)=
++  can_build_shared=yes
++  dynamic_linker='Kandelo libc'
++  ;;
++esac
+ AC_MSG_RESULT([$dynamic_linker])
+ test no = "$dynamic_linker" && can_build_shared=no
+ 
+@@ -3803,6 +3836,10 @@
+ 
+ # This must be glibc/ELF.
+ linux* | ironclad*-gnu | k*bsd*-gnu | kopensolaris*-gnu | gnu*)
++  lt_cv_deplibs_check_method=pass_all
++  ;;
++
++kandelo*)
+   lt_cv_deplibs_check_method=pass_all
+   ;;
+ 

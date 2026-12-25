@@ -1152,7 +1152,8 @@ These PHP needs are well-handled by the current kernel:
   arbitrary side modules.
   A `dlopen` name without a slash is searched for as musl's loader does:
   `LD_LIBRARY_PATH` (ignored in a set-user-ID or set-group-ID process),
-  then `/lib:/usr/local/lib:/usr/lib`; the first directory holding the file
+  the program's run path, where `$ORIGIN` is the program's directory (not in
+  such a process), then `/lib:/usr/local/lib:/usr/lib`; the first directory holding the file
   wins, and a directory where it is missing, not a directory or not
   searchable is skipped (`libc/glue/dlopen.c`). Not read: musl's
   `/etc/ld-musl-<arch>.path`, and a loading module's rpath (Wasm side
