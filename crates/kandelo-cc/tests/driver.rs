@@ -182,6 +182,13 @@ fn one_option_builds_libraries_that_programs_link_against() {
     // zlib's name for position-independent objects.
     assert!(has(&build(&[option, "-shared", "a.lo", "-o", "liba.so"]), "-nostdlib"));
 
+    assert!(!has(&library, "-lunwind-module"));
+    let cxx = build_clang_args(
+        &strings(&[option, "-shared", "a.cpp", "-lc++abi"]), &toolchain(),
+        WasmArch::Wasm32, Language::Cxx, None, None,
+    ).unwrap();
+    assert!(has(&cxx, "-lunwind-module") && !has(&cxx, "-lc++abi"));
+
     assert!(has(&library, "-Wl,--kandelo-link-default=static") && !has(&library, option));
     let shared = build(&[option, "-shared", "a.c", "-fkandelo-link-default=shared", "-o", "liba.so"]);
     assert!(has(&shared, "-Wl,--kandelo-link-default=shared"));

@@ -34,4 +34,6 @@ commit      = "UNPUBLISHED"
 # Revision 13: keep __cpp_exception undefined in the PIC libunwind
 # (patches/0004) so C++ side modules import the process's tag instead of
 # each defining a private one; the recipe checks both archive variants.
-revision    = 13
+# Revision 14: add libunwind-module.a, the per-module unwinder object that
+# the SDK links into C++ libraries built with -fkandelo-shared-libraries.
+revision    = 14

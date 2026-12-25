@@ -197,6 +197,43 @@ separately, so the recommended answer was used for both.
 - **Chosen:** the retention window programs already have, with its own limit of
   128 MiB of Wasm bytes, so libraries never push programs out.
 
+### D17. zlib is the real library of step 3 (open)
+
+- **Chosen:** zlib 1.3.1, built by its unmodified `configure` and Makefile, with
+  its own two test programs. The package is test-only and no image uses it.
+- **Why:** it is small, its build already links two programs against the shared
+  library, and it needed no patch. Shipped programs keep the static zlib,
+  because sharing 128 functions would only cost time.
+- **What it found in the SDK:** `.lo` objects were not recognized, a `-Wl,`
+  argument holding both `-soname` and `--version-script` was mishandled, and
+  `-lc` would have put a second libc into the library.
+
+### D18. Libraries are not run through wasm-opt (open)
+
+- **Chosen:** the driver skips its post-link `wasm-opt` for libraries built with
+  the option, as it does for programs that fork.
+- **Why:** `wasm-opt` inlines the function that computes a library's own
+  addresses. The fork instrumenter then cannot find it, and every address was
+  wrong in new threads.
+- **Cost:** 5% more code for zlib. The generated benchmark library grew by 30%,
+  partly because `wasm-opt` had removed functions that nothing calls.
+
+### D19. The C++ runtime stays in the program (open)
+
+- **Chosen:** a C++ library links only `libunwind-module.a`, one small object
+  that the `libcxx` package now ships. The rest comes from the program.
+- **Why:** one runtime is what makes exceptions work across modules, and the
+  object must match the compiler's version.
+- **Cost:** the new `libcxx` revision rebuilds every C++ package. The SDK inside
+  Kandelo does not carry the object yet.
+
+### D20. A library's dependencies are searched like a program's (open)
+
+- **Chosen:** after its own directory, a library's dependency is looked for in
+  `LD_LIBRARY_PATH`, the program's run path and the default directories.
+- **Changes `dlopen` too:** the default order was `/lib`, `/usr/lib`,
+  `/usr/local/lib`, and `LD_LIBRARY_PATH` was ignored.
+
 ### D16. Partial builds and spot tests here, full suites in CI (settled)
 
 - **From the maintainer (2026-12-24):** build only what the change needs and spot

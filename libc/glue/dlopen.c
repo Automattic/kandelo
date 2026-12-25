@@ -667,6 +667,10 @@ static struct guest_module *load_side(const char *path)
     /* Start-up libraries run theirs after all of them are bound. */
     if (!starting) construct(module);
     module->state = ACTIVE;
+    /* All start-up libraries share one scope. In it already, this library's
+     * definition also serves a later library that has its own copy of the
+     * same C++ type information or inline variable. */
+    if (starting) module->global = 1;
     unlink_module(module);
     append_module(module);
     return module;

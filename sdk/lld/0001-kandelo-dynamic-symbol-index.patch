@@ -51,6 +51,9 @@
 #   __wasm_apply_data_relocs into functions of about 64 KiB. One function
 #   for all of a large library's pointers exceeded wasm-fork-instrument's
 #   limit for a function.
+# - Relocations.cpp: -Bsymbolic leaves the weak data of a table-bound library
+#   replaceable, so that C++ type information, vtables and inline static
+#   variables are one object in a process.
 # - Options.td, Config.h, Driver.cpp, Writer.cpp: add
 #   --kandelo-provide-import-module=<name> (repeatable), which declares in
 #   the index that the module provides imports from Wasm import module
@@ -527,17 +530,27 @@
 +
 --- a/lld/wasm/Relocations.cpp
 +++ b/lld/wasm/Relocations.cpp
-@@ -79 +79,3 @@
+@@ -31 +31,8 @@
+-  if (sym->isDefined() && (!ctx.arg.shared || ctx.arg.bsymbolic))
++  // Kandelo: except for weak data of a table-bound library. C++ type
++  // information, vtables and static variables of inline functions are weak,
++  // and must be one object however many modules define them, or an exception
++  // is not recognized by its type in another module.
++  bool oneInProcess = ctx.arg.shared && ctx.arg.kandeloTableBoundDynsym &&
++                      isa<DefinedData>(sym) && sym->isWeak() && !sym->isTLS();
++  if (sym->isDefined() &&
++      (!ctx.arg.shared || (ctx.arg.bsymbolic && !oneInProcess)))
+@@ -79 +86,3 @@
 -  if (requiresGOTAccess(sym))
 +  if (ctx.kandeloDynamicExecutable && sym->isShared())
 +    out.globalSec->addInternalGOTEntry(sym);
 +  else if (requiresGOTAccess(sym))
-@@ -101,0 +104,4 @@
+@@ -101,0 +111,4 @@
 +    if (ctx.kandeloDynamicExecutable && sym->isShared() &&
 +        reloc.Type == R_WASM_FUNCTION_INDEX_LEB)
 +      ctx.kandeloCalled.insert(cast<FunctionSymbol>(sym));
 +
-@@ -170 +176,3 @@
+@@ -170 +183,3 @@
 -        if (requiresGOTAccess(sym))
 +        // A Kandelo executable's data relocations read the slot itself.
 +        if (requiresGOTAccess(sym) &&
