@@ -1038,6 +1038,10 @@ the features. The `vitest` suite runs the glue test on the shipped kernel.
   grouped process's `status`, fails with nothing left behind and is run
   again on the channel. Any other in-thread call that reached it would fail
   with `ENOSYS`; the eligibility rules keep such calls away from it.
+- A program the host launched from bytes, not from a path, is a file the host
+  holds. An in-thread `open` or `stat` of its `/proc/self/exe` finds that out
+  only after it resolves the path. It changes nothing and is run again on the
+  channel.
 - Writes to rootfs files, `readv` of one, and the first read of each page use
   the channel. So do host-backed mounts and host-backed descriptors (network
   sockets, devices, host files), apart from advisory locks on host files and

@@ -2,8 +2,11 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
+import { NodeKernelHost } from "../src/node-kernel-host";
 import { NodePlatformIO } from "../src/platform/node";
-import { tryResolveBinary } from "../src/binary-resolver";
+import { resolveBinary, tryResolveBinary } from "../src/binary-resolver";
+import { ABI_SYSCALLS } from "../src/generated/abi";
 import type { CentralizedKernelWorker } from "../src/kernel-worker";
 import {
   makeHostScratchTempRoot,
@@ -23,6 +26,9 @@ import {
  * - A program the host supplied as bytes has no file in the namespace. The
  *   kernel holds a host handle onto the host's bytes -- never a copy -- and the
  *   link says what Linux says of an executable with no names: ` (deleted)`.
+ * - On a machine whose files all come from an image, path calls run in the
+ *   program's own Worker, which cannot reach the host's bytes. A call that
+ *   needs them goes to the kernel Worker instead of failing.
  * - A fork child runs the same image, so it inherits the same executable;
  *   every fork below reports it from the child.
  */
@@ -42,9 +48,12 @@ const artifactsMissing =
   || tryResolveBinary("kernel.wasm") === null;
 
 const SOURCE = `
+  #define _GNU_SOURCE
+  #include <errno.h>
   #include <fcntl.h>
   #include <stdio.h>
   #include <string.h>
+  #include <sys/stat.h>
   #include <sys/wait.h>
   #include <unistd.h>
 
@@ -71,7 +80,36 @@ const SOURCE = `
     return WEXITSTATUS(status);
   }
 
+  static void metadata(const char *call, int result, const struct stat *st) {
+    if (result != 0) printf("%s errno=%d\\n", call, errno);
+    else printf("%s size=%lld\\n", call, (long long)st->st_size);
+  }
+
+  /* Every path call that can name the executable's file. */
+  static int name_every_way(void) {
+    struct stat st;
+    struct statx stx;
+    char link[64];
+    metadata("stat", stat("/proc/self/exe", &st), &st);
+    metadata("fstatat", fstatat(AT_FDCWD, "/proc/self/exe", &st, 0), &st);
+    int result = statx(AT_FDCWD, "/proc/self/exe", 0, STATX_SIZE, &stx);
+    st.st_size = stx.stx_size;
+    metadata("statx", result, &st);
+    printf("access errno=%d\\n", access("/proc/self/exe", R_OK) == 0 ? 0 : errno);
+    int fd = open("/proc/self/exe", O_RDONLY);
+    if (fd < 0) { printf("open errno=%d\\n", errno); return 0; }
+    metadata("fstat", fstat(fd, &st), &st);
+    metadata("empty path", fstatat(fd, "", &st, AT_EMPTY_PATH), &st);
+    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+    metadata("fd link", stat(link, &st), &st);
+    /* A handed-over call leaves nothing behind: the next descriptor is free. */
+    int next = open("/proc/self/exe", O_RDONLY);
+    printf("next descriptor %+d\\n", next - fd);
+    return 0;
+  }
+
   int main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[1], "names") == 0) return name_every_way();
     if (argc > 1 && strcmp(argv[1], "fork") == 0) {
       report("host-launched");
       return fork_and_report();
@@ -148,6 +186,45 @@ describe.skipIf(artifactsMissing)("/proc/self/exe", () => {
     // ...and a fork from that image inherits the unlinked file too.
     expect(result.stdout, out).toContain(`fork-child exe=${target} magic=wasm`);
   }, 90_000);
+
+  it.each([true, false])("names a host-supplied program on a machine booted from an image, with direct syscalls %s", async directSyscalls => {
+    const program = new Uint8Array(readFileSync(programPath));
+    const files = KandeloImageFs.create(readFileSync(resolveBinary("kandelo_image_module32.wasm")));
+    let rootfsImage: Uint8Array;
+    try {
+      files.mkdir("/tmp", 0o1777);
+      rootfsImage = await files.saveImage();
+    } finally {
+      files.reset();
+    }
+    let stdout = "";
+    let stderr = "";
+    const host = new NodeKernelHost({
+      rootfsImage,
+      directSyscalls,
+      onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
+      onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
+    });
+    await host.init();
+    try {
+      const status = await host.spawn(program.slice().buffer, ["proc-self-exe", "names"]);
+      const size = `size=${program.length}`;
+      expect({ status, stdout, stderr }).toEqual({
+        status: 0,
+        stdout: [
+          `stat ${size}`, `fstatat ${size}`, `statx ${size}`, "access errno=0",
+          `fstat ${size}`, `empty path ${size}`, `fd link ${size}`,
+          "next descriptor +1", "",
+        ].join("\n"),
+        stderr: "",
+      });
+      // The calls did start in the program's Worker, or were never meant to.
+      const opens = (await host.getDirectSyscallCounts())?.find(({ nr }) => nr === ABI_SYSCALLS.Open);
+      if (directSyscalls) expect(opens?.fallback, JSON.stringify(opens)).toBeGreaterThan(0);
+    } finally {
+      await host.destroy();
+    }
+  }, 60_000);
 
   it("holds a host-supplied program by reference: kernel memory does not grow by its size", async () => {
     // The same program twice, padded by 1 MiB and by 96 MiB of a custom
