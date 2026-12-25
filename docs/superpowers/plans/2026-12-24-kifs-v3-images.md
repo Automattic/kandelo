@@ -20,7 +20,7 @@
 - Node and browser behave the same.
 - Image identity is `[0; 32]`. Equal inputs give byte-equal images.
 - A new saved computer has at least 1 GiB capacity (`DEFAULT_VOLUME_BLOCKS`).
-- Every install checks the whole volume before publishing it.
+- Every install checks the whole volume before publishing it. (Dropped later: an install checks the tree, and each file block is checked when it is read.)
 - Existing saved computers, v1/v2 and v3, keep opening.
 - Old image files stay readable. Removing that is a maintainer decision.
 - Any kernel-host change bumps `HOST_ADAPTER_VERSION` and `abi/snapshot.json`.
@@ -135,7 +135,7 @@
 
 Done in PR 2, because a new saved computer on Node starts from the image it is given and would otherwise refuse a v3 one.
 
-- `rootfs::copy_image(target, byte_source)` and `rootfs::install_image(volume, journal, identity)`: full check, `KifsVolume::adopt` (both superblocks, in one transaction) and an empty journal.
+- `rootfs::copy_image(target, byte_source)` and `rootfs::install_image(volume, journal, identity)`: `KifsVolume::adopt` (both superblocks, in one transaction) and an empty journal.
 - `kernel_rootfs_install_image`, and `installSavedGeneration` in `overlay-generation-selection.ts` for Node and browsers.
 - No new seal version. The controls first record the image as the predecessor, as an upgrade does, so an interrupted start begins again.
 

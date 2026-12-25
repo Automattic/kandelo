@@ -5736,8 +5736,8 @@ writes its live `/` as a KIFS v3 volume (`kernel_rootfs_export_image`): the
 base tree with every guest change reconciled into it, sized to its contents
 with the growth ceiling recorded as a number. The volume is written at
 positions, so the host gives it a file or, for an unsaved computer, memory.
-Before it reports success, the kernel opens the volume again and checks every
-record and file block. A tree that was not in a KIFS v3 volume before is also
+Before it reports success, the kernel flushes the volume and reads both
+superblocks back. A tree that was not in a KIFS v3 volume before is also
 compared with the new one. Scratch mounts are
 recreated on the next boot. Deferred files that were never read stay deferred
 after export, with their URIs and digests. Callers must await the export
@@ -5748,8 +5748,8 @@ before destroying the host.
 published root filesystem. The existing serialized kernel entry keeps guest
 syscalls pending while the kernel writes the volume to local staging storage.
 Writable shared mappings contribute the changes already published to the
-filesystem. The host then hashes the file and yields to the worker event loop
-in between, so guest syscalls can resume. A computer saved before KIFS v3
+filesystem. Syscalls resume as soon as the file is written: neither the kernel
+nor the host reads it again. A computer saved before KIFS v3
 exports the same format; while its old journal is being compacted the export
 fails with `EAGAIN`, because the compaction uses every storage slot. The writer
 resolves

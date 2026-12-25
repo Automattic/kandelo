@@ -1,6 +1,6 @@
 import { Session as InspectorSession } from "node:inspector";
 import { processMetadataText, type ProcessMetadataEntry } from "./process-metadata-entry";
-import { hashStagedRootfsImageAsync, type StagedRootfsImageStorage } from "./vfs/staged-rootfs-image";
+import { type StagedRootfsImageStorage } from "./vfs/staged-rootfs-image";
 import { getHeapStatistics } from "node:v8";
 import { ConnectedNamesFile } from "./networking/connected-names-file";
 import { byteLaunchMemoryGroup, relayMemoryGroupLaunch, type MemoryGroupRootKernel } from './memory-group-root-launch';
@@ -4934,15 +4934,14 @@ async function handleExportRootfsImageToFile(
         flush: () => fsyncSync(fd),
         getSize: () => fstatSync(fd).size,
       };
-      const integrity = msg.portable
-        ? await hashStagedRootfsImageAsync(storage,
-            await rootfsSnapshotGate.runSnapshot(() =>
-              retryKernelEntryResult(() => kernelWorker.stageBootableRootfsImage(storage))))
+      const result = msg.portable
+        ? { length: await rootfsSnapshotGate.runSnapshot(() =>
+            retryKernelEntryResult(() => kernelWorker.stageBootableRootfsImage(storage))) }
         : kernelWorker.writeRootfsImageTo(storage);
       closeSync(fd);
       file = undefined;
       if (directory) linkSync(path, msg.path);
-      return integrity;
+      return result;
     } catch (error) {
       if (file !== undefined) {
         try { closeSync(file); } catch {}
@@ -4954,13 +4953,13 @@ async function handleExportRootfsImageToFile(
     }
   });
   try {
-    const integrity = msg.portable ? await save() : await rootfsSnapshotGate.runSnapshot(async () => {
+    const result = msg.portable ? await save() : await rootfsSnapshotGate.runSnapshot(async () => {
       if (processes.size !== 0 || processTeardowns.size !== 0) {
         throw new Error("rootfs export requires a quiescent kernel with no live or tearing-down processes");
       }
       return save();
     });
-    respond(msg.requestId, integrity);
+    respond(msg.requestId, result);
   } catch (error) {
     respondError(msg.requestId, error instanceof Error ? error.message : String(error));
   }

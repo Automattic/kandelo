@@ -3703,14 +3703,16 @@ pub extern "C" fn kernel_rootfs_export_tree(
 
 /// Write the published `/` as a KIFS v3 volume that another computer can start
 /// from. `slot` names the storage, which the host leaves empty and unused by
-/// the mounted computer. The volume is opened again and every block of it is
-/// checked before this returns 0.
+/// the mounted computer. When this returns 0 the volume is written and
+/// flushed, and both superblocks were read back. File blocks were checked as
+/// they were copied, and not again from `slot`.
 ///
 /// `portable` is 0 for a copy for this deployment. No program may run then,
 /// and stores made through a shared mapping are part of the copy. Otherwise
 /// the copy starts elsewhere: a file whose bytes are not here gets an address
 /// that works there, which the host supplies. Programs may stay alive, and
-/// stores that no program published yet are left out.
+/// stores that no program published yet are left out. A tree that was not in a
+/// KIFS v3 volume before is compared with the new one when `portable` is 0.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_rootfs_export_image(slot: u32, portable: u32) -> i32 {
     fn resolve(uri: &[u8]) -> Result<crate::IoBuffer<u8>, Errno> {

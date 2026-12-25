@@ -287,8 +287,9 @@ disk staging without enumerating the volume's deferred files at boot.
 
 A quiescent standalone v3 computer can export a compact KIFS image
 to an empty positioned file on Node or in OPFS. The Rust writer copies
-reachable records, verifies both new superblocks and reads back the
-authenticated tree and file blocks. The host returns the physical length
+reachable records and checks the CRC32C of each file block it copies. It
+writes both superblocks last, after a flush, and reads them back. It does not
+read the rest of the copy again. The host returns the physical length
 and SHA-256 digest. A failed export leaves the mounted computer authoritative.
 A writer with an uncertain published root must reopen before exporting.
 The byte-returning API stages the same image on temporary storage
@@ -300,15 +301,21 @@ Both export APIs leave the original generation active.
 The bootable Kandelo disk export uses the live namespace, including
 visible journaled writes, to produce a portable `.kandelo-disk` file.
 The exported computer boots from its own disk. The original checkpoint
-and redo log continue to back the saved Library computer.
+and redo log continue to back the saved Library computer. The host returns the
+length and computes no digest.
 
 ### Starting a computer from an image
 
 A KIFS v3 image and a disk have the same format, so the disk of a new
 resizable computer is its image. The kernel first loads the image, which checks
-the tree. It reads every file block and compares its CRC32C, and refuses a file
-with bytes after its end. It then commits, in one transaction, the computer's
+the tree. It then commits, in one transaction, the computer's
 identity and a capacity of at least 1 GiB, and creates an empty redo journal.
+
+File contents are not read at this point. The kernel compares the CRC32C of a
+block each time it reads one from storage, and a program that reads a damaged
+block gets `EIO`. An image can also have bytes after the end of a file, in its
+last block. Reads stop at the end of the file, and the kernel clears those
+bytes before the file grows over them.
 
 Where the bytes come from depends on who owns them:
 

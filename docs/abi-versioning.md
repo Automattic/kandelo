@@ -4401,8 +4401,8 @@ kernel and host together.
 
 `kernel_rootfs_export_image(slot, portable) -> i32` writes the live `/` as a
 KIFS v3 volume through the positioned-storage imports and returns zero or a
-negative errno. Zero means that the kernel opened the volume again and checked
-every block of it. `slot` names the storage: 0 is
+negative errno. Until host adapter 77, zero meant that the kernel had opened
+the volume again and checked every block of it. `slot` names the storage: 0 is
 the active one, 1 the target and 2 the compaction one, and the host passes one
 that the mounted computer does not use. `portable` is 1 for an image that
 starts on another deployment. The kernel then asks
@@ -4416,7 +4416,7 @@ so it needs storage and cannot be a stream.
 
 `kernel_rootfs_install_image(id0 … id7) -> i32` makes a new computer's disk of
 the loaded image, which must be a KIFS v3 volume (`EOPNOTSUPP` otherwise). The
-active storage receives a checked copy with the given identity and the
+active storage receives a copy with the given identity and the
 compaction storage its empty redo journal. Both must be empty. The host mounts
 the pair afterwards with `kernel_rootfs_mount_kifs_v3_journaled`.
 
@@ -4434,5 +4434,22 @@ older image, which cannot become a disk in place).
 a directory of `/` an owner and a mode, and makes it and the directories above
 it if they are missing. It returns zero or a negative errno: `ENOTDIR` for an
 entry of another kind, `EROFS` for a scratch path.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 77
+
+Two exports keep their signatures and promise less, because each block of a
+file is checked when it is read.
+
+When `kernel_rootfs_export_image` returns zero, the volume is written and
+flushed and both of its superblocks were read back. The kernel checked each
+file block when it copied it, and does not read the copy again. A tree that was
+not in a KIFS v3 volume before is still compared with the new volume when
+`portable` is 0.
+
+When `kernel_rootfs_install_image` returns zero, the tree of a KIFS v3 image is
+checked and its file blocks are not. A damaged block gives `EIO` to the program
+that reads it. An older image is still compared with the disk made from it.
 
 Programs keep ABI 56. Rebuild the kernel and host together.

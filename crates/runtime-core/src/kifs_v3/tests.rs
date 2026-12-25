@@ -1695,3 +1695,25 @@ fn retired_sha256_volumes_are_refused_as_unsupported() {
     }
     assert!(matches!(KifsVolume::open(storage, ID), Err(Errno::EIO)));
 }
+
+/// An append reads the block it changes, and never another one to clear it.
+#[test]
+fn appends_read_no_more_than_the_block_they_change() {
+    let time = Timestamp { seconds: 1, nanoseconds: 0 };
+    let reads = |append: usize| {
+        let mut files =
+            KifsNamespace::format(Storage::default(), DEFAULT_VOLUME_BLOCKS, ID, time).unwrap();
+        let record = InodeRecord::new(0o100644, 0, 0, time);
+        let file = files.create(ROOT_INODE, b"log", record, None).unwrap();
+        let before = files.volume.storage.reads;
+        for at in 0..32 {
+            files.write_file(file, at * append as u64, &vec![7; append], time).unwrap();
+        }
+        files.volume.storage.reads - before
+    };
+    // What these took before a growing file was cleared past its end.
+    for (append, most) in [(BLOCK_BYTES, 90), (5000, 223), (10, 63)] {
+        let reads = reads(append);
+        assert!(reads <= most, "32 appends of {append} bytes took {reads} reads");
+    }
+}

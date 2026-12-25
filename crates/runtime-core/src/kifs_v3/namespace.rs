@@ -205,7 +205,10 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         // 2026-11-30: Rotation can start because the live tail is full.
         // Stream the admitted tree and buffered ranges into the successor
         // without allocating index or payload pages in the predecessor.
-        self.volume.build_checkpoint(target, identity, Some(&self.write_buffer), None)
+        let mut candidate = self.volume.build_checkpoint(target, identity, Some(&self.write_buffer), None)?;
+        // It replaces the only disk, so read it all back before that.
+        candidate.verify()?;
+        Ok(candidate)
     }
 
     /// Physical COW history can grow even at constant logical usage. Keep
@@ -529,6 +532,10 @@ impl<S: PositionedStorage> KifsNamespace<S> {
             record.clear_setid_on_modify();
             record.modified = modified;
             record.changed = changed;
+            let width = BLOCK_BYTES as u64;
+            if offset / width > old_size / width {
+                clear_past_end(transaction, inode, old_size)?;
+            }
             let mut written = 0;
             let mut bytes = [0; BLOCK_BYTES];
             let mut last_block = None;
@@ -554,7 +561,12 @@ impl<S: PositionedStorage> KifsNamespace<S> {
                     bytes.fill(0);
                     None
                 } else {
-                    transaction.tree.read_block_location(transaction.next, inode, block, &mut bytes)?
+                    let previous =
+                        transaction.tree.read_block_location(transaction.next, inode, block, &mut bytes)?;
+                    // See `clear_past_end`. This block is written anyway.
+                    let end = (old_size - (position - within as u64)).min(width) as usize;
+                    bytes[end..].fill(0);
+                    previous
                 };
                 record.data_blocks += u64::from(previous.is_none());
                 bytes[within..within + count].copy_from_slice(&input[written..written + count]);
@@ -626,6 +638,8 @@ impl<S: PositionedStorage> KifsNamespace<S> {
                         tx.put_block(inode, size / width, &bytes)?;
                     }
                 }
+            } else if size > record.size {
+                clear_past_end(tx, inode, record.size)?;
             }
             if record.size != size {
                 record.clear_setid_on_modify();
@@ -1029,6 +1043,27 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         }
         result
     }
+}
+
+/// Prepare a file that ends inside a block to grow without writing to that
+/// block. Everything written here has zeros after the end, but an image can
+/// come from anyone, and nothing reads all its files when a computer starts.
+/// Whatever its last block has there must not become part of the file.
+fn clear_past_end<S: PositionedStorage>(
+    transaction: &mut Transaction<'_, S>,
+    inode: u64,
+    size: u64,
+) -> Result<(), Errno> {
+    let (block, end) = (size / BLOCK_BYTES as u64, (size % BLOCK_BYTES as u64) as usize);
+    let mut bytes = [0; BLOCK_BYTES];
+    if end != 0
+        && transaction.read_block(inode, block, &mut bytes)?
+        && bytes[end..].iter().any(|byte| *byte != 0)
+    {
+        bytes[end..].fill(0);
+        transaction.put_block(inode, block, &bytes)?;
+    }
+    Ok(())
 }
 
 fn retire_link(

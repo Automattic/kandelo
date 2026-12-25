@@ -2219,39 +2219,39 @@ export class BrowserKernel {
     file: FileSystemFileHandle,
     onProgress?: (progress: StagedRootfsImageProgress) => void,
   ): Promise<OpfsImageIntegrity> {
-    return this.#exportRootfsFile(file, onProgress);
+    const result = await this.#exportRootfsFile(file, onProgress);
+    if (!isStagedRootfsImageIntegrity(result)) {
+      throw new Error("kernel worker returned invalid rootfs image integrity");
+    }
+    return result;
   }
 
   /** Stage a portable VFS image of the live root filesystem in an empty OPFS file. */
   async exportBootableImage(
     file: FileSystemFileHandle,
     onProgress?: (progress: StagedRootfsImageProgress) => void,
-  ): Promise<OpfsImageIntegrity> {
-    return this.#exportRootfsFile(file, onProgress, true);
+  ): Promise<{ length: number }> {
+    return await this.#exportRootfsFile(file, onProgress, true) as { length: number };
   }
 
   async #exportRootfsFile(
     file: FileSystemFileHandle,
     onProgress?: (progress: StagedRootfsImageProgress) => void,
     portable?: true,
-  ): Promise<OpfsImageIntegrity> {
+  ): Promise<unknown> {
     if (!this.initialized) {
       throw new Error("rootfs export requires an initialized kernel");
     }
     const requestId = this.nextRequestId++;
     if (onProgress) this.rootfsExportProgress.set(requestId, onProgress);
     try {
-      const result = await this.request(requestId, {
+      return await this.request(requestId, {
         type: "export_rootfs_image_to_file",
         requestId,
         file: await referenceOpfsFile(file),
         reportProgress: onProgress !== undefined,
         ...(portable ? { portable } : {}),
       });
-      if (!isStagedRootfsImageIntegrity(result)) {
-        throw new Error("kernel worker returned invalid rootfs image integrity");
-      }
-      return result;
     } finally {
       this.rootfsExportProgress.delete(requestId);
     }

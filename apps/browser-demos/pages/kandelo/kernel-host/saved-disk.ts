@@ -118,11 +118,12 @@ export async function removeUnfinishedDisk(name: string): Promise<void> {
 
 /**
  * Make a downloaded KIFS v3 image the first volume of a new computer's disk,
- * without copying it. False means that the kernel must make the disk from the
- * file: the image is in an older format, or this browser cannot move a file.
+ * without copying it. False means that the image is in an older format, and
+ * the kernel must make the disk from the file.
  */
 export async function moveImageIntoDisk(name: string, source: Pick<StagedSourceImage, "file" | "moveTo">): Promise<boolean> {
   const magic = new Uint8Array(await (await source.file.getFile()).slice(0, 4).arrayBuffer());
   if (String.fromCharCode(...magic) !== "KIFS") return false;
-  return source.moveTo(await browserPersistenceDirectory(name), volumeName(name));
+  await source.moveTo(await browserPersistenceDirectory(name), volumeName(name));
+  return true;
 }

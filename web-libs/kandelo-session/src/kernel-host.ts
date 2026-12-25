@@ -17,7 +17,6 @@ import { KANDELO_DISK_EXTENSION } from "./disk-image-name";
 import type { RemoteSegmentPeer } from "../../../host/src/networking/remote-segment-port";
 import type { RemoteSessionSnapshot } from "../../../host/src/networking/remote-segment-runtime";
 import type { MemoryGroupUsage } from "../../../host/src/memory-group-usage";
-import type { OpfsImageIntegrity } from "../../../host/src/vfs/image-integrity";
 import type { StagedRootfsImageProgress } from "../../../host/src/vfs/staged-rootfs-image";
 
 // KernelHost — the contract between Kandelo session UI and the kernel/host runtime.
@@ -265,7 +264,7 @@ export interface KernelLike {
   exportBootableImage?(
     file: FileSystemFileHandle,
     onProgress?: (progress: StagedRootfsImageProgress) => void,
-  ): Promise<OpfsImageIntegrity>;
+  ): Promise<{ length: number }>;
   getOwnedJobLifetime?(): { readonly closed: boolean };
   /** Optional copied counters, one record per live group; reading never
    * creates a group or backing. */
@@ -1077,7 +1076,6 @@ export interface GalleryQuery {
 export interface BootableImageArtifact {
   name: string;
   file: File;
-  sha256: string;
   release(): Promise<void>;
 }
 
@@ -3052,14 +3050,14 @@ export class LiveKernelHost implements KernelHost {
     try {
       const handle = await directory.getFileHandle(stagingName, { create: true });
       assertCurrent();
-      const { length, imageSha256 } = await kernel.exportBootableImage(handle, onProgress);
+      const { length } = await kernel.exportBootableImage(handle, onProgress);
       assertCurrent();
       const file = await handle.getFile();
       assertCurrent();
-      if (file.size !== length || imageSha256 === undefined) {
+      if (file.size !== length) {
         throw new Error("The staged image does not match the export result");
       }
-      return { name, file, sha256: imageSha256, release };
+      return { name, file, release };
     } catch (error) {
       await release().catch(() => {});
       throw error;

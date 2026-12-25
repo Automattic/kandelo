@@ -84,7 +84,7 @@ and ordinary boot services keep their existing output destinations on both hosts
 | `write_file` | absolute `path`, `content`, `encoding?`, explicit `overwrite` | `overwrite:true` creates or replaces; returns bytesWritten. `false` creates with the shell's noclobber option (O_EXCL) and returns `FILE_EXISTS` without altering an existing path or symlink. Parent must exist. The write is a guest process of the agent's account, so it needs that account's permissions and follows symlinks as `open` does; a refusal returns `PERMISSION_DENIED`. |
 | `navigate_preview` | guest URL `path` | Reveals and requests navigation within the existing guest bridge; returns requestedPath, preview and previewProgress. Poll status for HTTP/load/render observations. |
 | `read_logs` | `cursor?`, `limit?`, `level?` | Timestamped entries, nextCursor, truncated, hasMore. Levels: info, warn, err, ok, debug. |
-| `export_disk_image` | none | Prepares a bootable disk image of the running computer as a Kandelo disk (`.kandelo-disk`) and opens the **Export disk image** dialog. Returns `name`, `bytes`, `sha256`, and `downloadReady`. |
+| `export_disk_image` | none | Prepares a bootable disk image of the running computer as a Kandelo disk (`.kandelo-disk`) and opens the **Export disk image** dialog. Returns `name`, `bytes`, and `downloadReady`. |
 | `create_launch_link` | `profileId?`, `startupScript?` | Encoded URL, sizeBytes, explanation of what it reproduces. Does not open, publish or execute it. |
 
 Supported terminal keys: `enter`, `ctrl_c`, `ctrl_d`, `ctrl_z`, `tab`, `escape`,

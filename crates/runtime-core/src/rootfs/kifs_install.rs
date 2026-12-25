@@ -77,7 +77,7 @@ fn adopt<V: PositionedStorage>(
         return Err(Errno::EIO);
     }
     let mut setid = IoBuffer::new();
-    volume.visit_image(|key, value| {
+    volume.visit_tree(|key, value| {
         let Key::Inode(number) = key else {
             return Ok(());
         };

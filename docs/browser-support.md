@@ -572,9 +572,9 @@ pipe pair.
   destroy flush it. Once initialized, a persistent browser kernel retains its
   exclusive journal Web Lock until the worker acknowledges storage closure and
   terminates; a timed-out destroy retains the lock until the tab closes.
-  Normal persistence has no manual checkpoint action. Image creation and
-  low-level export report bounded byte progress for writing and verification;
-  unmeasured stages remain indeterminate. Automatic compaction retains its
+  Normal persistence has no manual checkpoint action. Image creation reports
+  bounded byte progress for writing and verification, and low-level export for
+  writing and hashing; unmeasured stages remain indeterminate. Automatic compaction retains its
   journal ownership, verification and generation-publication checks.
   The page also leases the computer name across boot and kernel lifetime and
   passes that lease into BrowserKernel. Low-level callers can acquire the same

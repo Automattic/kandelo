@@ -476,6 +476,12 @@ impl<S: PositionedStorage> KifsNamespace<S> {
                     if !self.volume.read_block(inode, start / BLOCK_BYTES as u64, &mut base)? {
                         return Ok(false);
                     }
+                    // A range covers only a part of the block. Bytes that an
+                    // image left after the end need the write that clears it.
+                    let end = (record.size - start).min(BLOCK_BYTES as u64) as usize;
+                    if base[end..].iter().any(|byte| *byte != 0) {
+                        return Ok(false);
+                    }
                     bytes.copy_from_slice(&base[window_start..window_start + RANGE_BYTES]);
                 }
                 let entries = &mut self.write_buffer.ranges;

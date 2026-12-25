@@ -288,7 +288,7 @@ describe("BrowserKernel", () => {
     const request = worker.lastMessage("export_rootfs_image_to_file");
     expect(request.file).toEqual({ path: ["probe.vfs"] });
     expect(request.reportProgress).toBe(true);
-    const event = { phase: "verifying", completed: 4, total: 8 };
+    const event = { phase: "hashing", completed: 4, total: 8 };
     worker.simulateMessage({ type: "rootfs_image_export_progress", requestId: request.requestId + 1, progress: event });
     expect(progress).not.toHaveBeenCalled();
     worker.simulateMessage({ type: "rootfs_image_export_progress", requestId: request.requestId, progress: event });
