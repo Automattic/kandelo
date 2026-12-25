@@ -85,6 +85,12 @@ int base_sum(const int *values, int count)
     while (count--) total += *values++;
     return total;
 }
+__attribute__((weak)) int base_replaceable(void) { return 1; }
+__attribute__((noinline)) int base_ordinary(void) { return 1; }
+__attribute__((weak)) int base_not_replaced(void) { return 1; }
+int base_call_replaceable(void) { return base_replaceable(); }
+int base_call_ordinary(void) { return base_ordinary(); }
+int base_call_not_replaced(void) { return base_not_replaced(); }
 void base_store(int *out, int value) { *out = value; }
 int base_open_missing(void) { return open("/no/such/file", O_RDONLY); }
 int *base_thread_value(void) { return &thread_value; }

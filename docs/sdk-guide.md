@@ -425,8 +425,10 @@ main: error while loading shared libraries: symbol not found: greet
   functions the libraries need and fails if one does not exist. A library
   updated later to need another libc function stops the program at start until
   the program is linked again.
-- A library always calls its own functions. A program or a preloaded library
-  cannot replace a function that the library calls internally.
+- A library calls its own ordinary functions, even when the program has one of
+  the same name. A program can replace only a function that the library
+  declares weak (`__attribute__((weak))`) and exports. If the library takes the
+  address of such a function, it still gets its own.
 - A program cannot name a library's thread-local variable. The library must
   offer a function for it. `errno` works.
 - Libraries cannot depend on each other in a cycle.

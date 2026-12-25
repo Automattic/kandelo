@@ -14,6 +14,12 @@ int program_value = 1000;
 int program_hook(int value) { return value * 2; }
 int program_early(void) { return top_compute(0) + (&top_calls != 0); }
 
+/* libbase defines these too. A program can replace a weak function. */
+int base_replaceable(void) { return 2; }
+#ifndef STATIC_LIBRARIES /* One static link cannot define this twice. */
+int base_ordinary(void) { return 2; }
+#endif
+
 /* Library addresses in the program's own initialized data. Volatile, so that
  * the checks below read them instead of a value the compiler knows. */
 static volatile base_op saved_op = base_multiply;
@@ -85,6 +91,15 @@ int main(int argc, char **argv)
     program_value = 2000;
     CHECK(base_use_program(21) == 2042 && base_program_value_address() == &program_value);
     CHECK(top_bump_base() == 6 && base_counter == 6 && *saved_counter == 6);
+
+    /* The library calls the program's replacement of its weak function, and
+     * its own ordinary function. */
+    CHECK(base_replaceable() == 2 && base_call_replaceable() == 2);
+#ifndef STATIC_LIBRARIES
+    CHECK(base_ordinary() == 2);
+#endif
+    CHECK(base_call_ordinary() == 1);
+    CHECK(base_not_replaced() == 1 && base_call_not_replaced() == 1);
 
     /* One address per function, wherever it is taken. */
     base_op local = base_add;

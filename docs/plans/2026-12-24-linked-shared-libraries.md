@@ -117,10 +117,10 @@ loader JavaScript that every new Worker compiles again.
 | 100% exported, also as Wasm exports | 176.7 | 144.3 | 84.1 | 129.5 |
 | 9,000 pointers instead of 90,000 | 10.9 | 12.3 | 12.9 | 18.0 |
 
-At 10,000 functions, letting others replace the library's own functions (no
-`-Bsymbolic`) raises the total from 4.6 / 7.2 / 6.9 / 11.8 ms to
-11.2 / 15.1 / 13.7 / 18.7 ms, because each exported function whose address the
-library takes becomes an imported global.
+At 10,000 functions, letting others provide the functions whose address the
+library takes (no `-Bsymbolic`) raises the total from 4.6 / 7.2 / 6.9 /
+11.8 ms to 11.2 / 15.1 / 13.7 / 18.7 ms, because each such exported function
+becomes an imported global.
 
 180,000 pointers cannot be built: wasm-ld emits one function that performs
 every relocation, and it exceeds the fork instrumenter's instruction budget.
@@ -227,9 +227,12 @@ link gave one, then `/lib:/usr/local/lib:/usr/lib`. The SDK must stop dropping
 symbol index and not as Wasm exports. The SDK passes `--export-all` today.
 
 **Symbol lookup.** The program first, then its libraries breadth first in link
-order. A library's own strong definitions bind inside it (`-Bsymbolic`), so a
-program cannot replace a function a library calls internally, including
-through preloading. A function has one address everywhere.
+order. A library uses its own ordinary functions and variables, so a program
+cannot replace an ordinary function that a library calls internally, including
+through preloading. It can replace a weak function, which wasm-ld imports. An
+ordinary function has one address everywhere; a weak function that several
+modules define has one in each
+([D2](2026-12-24-linked-shared-libraries-decisions.md)).
 
 **Position-independent code.** A program needs `-fPIC` only in files that read
 library variables or take library function addresses. The linker names the

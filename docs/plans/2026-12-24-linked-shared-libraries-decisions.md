@@ -22,17 +22,29 @@ separately, so the recommended answer was used for both.
   stops the program at start with a message until it is relinked.
 - **To change:** a shared libc can be added without changing the file format.
 
-### D2. A program cannot replace a function a library calls internally (open)
+### D2. A library uses its own ordinary functions and variables (open)
 
-- **Chosen:** a library's own functions and variables bind inside it
-  (`-Bsymbolic`). Only weak data, which is how C++ emits type information,
-  vtables and inline static variables, is one object per process.
-- **Why:** the alternative raised loading time by 60-140% at 10,000 functions.
-- **Cost:** no `LD_PRELOAD`-style replacement of those functions. An
-  inline C++ function has one address per module.
+- **Chosen:** a library is linked with `-Bsymbolic`, so where it takes the
+  address of one of its functions, or uses one of its variables, it gets its
+  own. Weak data, which is how C++ emits type information, vtables and inline
+  static variables, is the exception: it is one object per process.
+- **Why:** without the option, each such address is an import to bind in every
+  process, which raised loading time by 60-140% at 10,000 functions. A program
+  also cannot take over a library's function by using the same name.
+- **Calls do not depend on the option.** wasm-ld always makes a library's call
+  to its own ordinary function direct, and always imports a weak function that
+  the library exports. The loader looks in the program first, so a program can
+  replace a library's weak function. libc++ defines `operator new` and
+  `operator delete` this way.
+- **Cost:** no `LD_PRELOAD`-style replacement of the ordinary functions a
+  library calls internally. A library that takes the address of a weak
+  function, C++ inline functions included, gets its own copy, even when its
+  calls go to the program's.
 - **Why weak data is the exception:** a test showed that the program did not
   recognize an exception whose type is a template defined in both modules.
-- **To change:** relink the library without the option; programs are unaffected.
+- **To change:** relinking a library without the option makes addresses and
+  variables replaceable; programs are unaffected. Replacing ordinary functions
+  in calls as well needs a change to wasm-ld.
 
 ## Step 2
 
