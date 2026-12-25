@@ -1,10 +1,10 @@
 /* A C++ plugin module whose code uses vague-linkage definitions: a free
  * inline function, inline virtual members and a template's members, as
  * ScummVM's engines do through its headers. Built without optimization they
- * stay out-of-line. The module must bind them to its own copies; if wasm-ld
- * turned them into imports, the loader could not satisfy them and dlopen
- * would fail. Built with -fno-rtti so it needs no C++ runtime from a C
- * host. */
+ * stay out-of-line. wasm-ld imports them, so that a program can replace them;
+ * the loader must bind each to the module's own copy when the program has
+ * none, or dlopen would fail. Built with -fno-rtti so it needs no C++ runtime
+ * from a C host. */
 #include <stdio.h>
 
 extern "C" int host_callback(int x);

@@ -12,6 +12,7 @@
 /usr/lib/kandelo/wasm32posix/sysroot d 0755 artifact=sysroot tree_modes=preserve-executable tree_symlinks=preserve package=musl
 /usr/lib/kandelo/wasm32posix/sysroot/lib/libc++.a f 0644 artifact=libcxx artifact_src=lib/libc++.a package=libcxx
 /usr/lib/kandelo/wasm32posix/sysroot/lib/libc++abi.a f 0644 artifact=libcxx artifact_src=lib/libc++abi.a package=libcxx
+/usr/lib/kandelo/wasm32posix/sysroot/lib/libunwind-module.a f 0644 artifact=libcxx artifact_src=lib/libunwind-module.a package=libcxx
 /usr/lib/kandelo/wasm32posix/sysroot/include/c++/v1 d 0755 artifact=libcxx artifact_src=include/c++/v1 tree_modes=preserve-executable tree_symlinks=dereference package=libcxx
 /usr/lib/kandelo/wasm32posix/glue d 0755 artifact=glue tree_modes=preserve-executable tree_symlinks=preserve package=kandelo-sdk
 /usr/bin/kandelo-cc f 0755 artifact=driver package=kandelo-sdk

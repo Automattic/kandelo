@@ -153,6 +153,11 @@ separately, so the recommended answer was used for both.
 - **Why:** these settings only work together, and the package's build files need
   no change.
 - **Changed by D22:** programs do not need the option.
+- **Proposed change (2026-12-25):** plain `-fPIC` and `-shared` build a library
+  that programs can link against too, as on macOS, Linux and the BSDs, so a
+  project's own build files work unchanged. The option then only adds
+  `-Bsymbolic`, which no Unix linker does unasked, and drops the Wasm exports,
+  which programs with loader version 1 or 2 need.
 
 ### D22. Each library declares its default, and programs can override it (settled)
 
