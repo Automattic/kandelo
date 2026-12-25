@@ -111,6 +111,11 @@ as `gotoMachineOrSkip` and `gotoApp` in
 documented optional content, such as network-fetched data or a product
 outside `packages/sets/local-supported.toml`.
 
+To run such specs against a partial image (`./run.sh partial`), set
+`KANDELO_TEST_PARTIAL_IMAGE=1`. Then, and only then, a machine that image
+lacks is skipped. A spec must not switch to the partial image, or skip,
+because it noticed which images are built.
+
 The kernel-memory ownership audit excludes the fork instrumenter's offline
 JavaScript fixtures and `scripts/check-fork-memory-artifact.ts`: they create
 private synthetic module memories, never views into a live kernel. Production
