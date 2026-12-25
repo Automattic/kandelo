@@ -3509,8 +3509,16 @@ fn install_fifo_open(proc: &mut Process, pipe_idx: usize, prepared: crate::proce
 fn resume_fifo_open(proc: &mut Process) -> Result<Option<i32>, Errno> {
     let owner = fifo_open_owner(proc);
     if unsafe { crate::pipe::global_pipe_table() }.find_fifo_open(owner).is_none() { return Ok(None); }
-    if has_caught_signal_for_current_thread(proc) { cancel_fifo_open_for_owner(proc, owner); return Err(Errno::EINTR); }
-    let Some((pipe_idx, mut waiter)) = unsafe { crate::pipe::global_pipe_table() }.take_ready_fifo_open(owner) else { return Err(Errno::EAGAIN); };
+    // Once the other side has arrived the open completes, and a caught signal
+    // waits for its return, as on Linux and the BSDs. The counterpart may
+    // already have closed and exited (bash's process substitution: its
+    // SIGCHLD can arrive first); failing with EINTR here would leave the
+    // restarted open waiting for a partner that has come and gone.
+    let ready = unsafe { crate::pipe::global_pipe_table() }.take_ready_fifo_open(owner);
+    let Some((pipe_idx, mut waiter)) = ready else {
+        if has_caught_signal_for_current_thread(proc) { cancel_fifo_open_for_owner(proc, owner); return Err(Errno::EINTR); }
+        return Err(Errno::EAGAIN);
+    };
     let prepared = waiter.prepared_descriptor.take().expect("FIFO waiter lost its prepared OFD");
     install_fifo_open(proc, pipe_idx, prepared, waiter.fd_flags, waiter.side).map(Some)
 }
@@ -29303,6 +29311,48 @@ pub(crate) mod tests {
             Err(Errno::ENXIO),
         );
 
+        sys_unlink(&mut creator, &mut host, fifo).unwrap();
+    }
+
+    #[test]
+    fn fifo_open_whose_writer_arrived_completes_despite_a_caught_signal() {
+        use wasm_posix_shared::signal::SIGCHLD;
+
+        // bash's process substitution: the reader blocks opening the FIFO,
+        // the writer opens it, writes, closes and exits, and its SIGCHLD
+        // reaches the reader before the reader resumes. The writer already
+        // arrived, so the open completes, as on Linux and the BSDs; failing
+        // it with EINTR left a restarted open waiting for a writer that had
+        // come and gone.
+        let _guard = FIFO_REGISTRY_LOCK.lock().unwrap();
+        let _thread_guard = THREAD_IDENTITY_LOCK.lock().unwrap();
+        set_test_current_tid(0);
+        let mut creator = Process::new(81_053);
+        let mut reader = Process::new(81_054);
+        let mut writer = Process::new(81_058);
+        let mut host = MockHostIO::new();
+        let fifo = b"/tmp/fifo_writer_came_and_went";
+        create_test_fifo(&mut creator, &mut host, fifo, 0o600);
+
+        reader
+            .signals
+            .set_handler(SIGCHLD, crate::signal::SignalHandler::Handler(42))
+            .unwrap();
+        assert_eq!(
+            sys_open(&mut reader, &mut host, fifo, O_RDONLY, 0),
+            Err(Errno::EAGAIN),
+        );
+        let wfd = sys_open(&mut writer, &mut host, fifo, O_WRONLY, 0).unwrap();
+        assert_eq!(sys_write(&mut writer, &mut host, wfd, b"x\n"), Ok(2));
+        sys_close(&mut writer, &mut host, wfd).unwrap();
+        reader.signals.raise(SIGCHLD);
+
+        let rfd = sys_open(&mut reader, &mut host, fifo, O_RDONLY, 0).unwrap();
+        let mut buf = [0u8; 4];
+        assert_eq!(sys_read(&mut reader, &mut host, rfd, &mut buf), Ok(2));
+        assert_eq!(&buf[..2], b"x\n");
+        assert_eq!(sys_read(&mut reader, &mut host, rfd, &mut buf), Ok(0));
+        sys_close(&mut reader, &mut host, rfd).unwrap();
         sys_unlink(&mut creator, &mut host, fifo).unwrap();
     }
 
