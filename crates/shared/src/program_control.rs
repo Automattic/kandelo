@@ -1,0 +1,218 @@
+//! What the kernel and a host tell each other about the programs of a
+//! machine.
+//!
+//! The host reports facts: what it saw, never what should follow. The kernel
+//! answers with effects: what only the host can do, in the order to do it.
+//! `docs/plans/2026-12-24-rust-program-control-design.md` has the design; the
+//! rules are in `runtime_core::program_control`.
+//!
+//! A program is named by a number the host chooses and never reuses, because
+//! exec gives a process a new image under the same pid. A Worker is named by
+//! its program and the task that runs on it: the pid for the main one.
+
+use crate::Errno;
+
+/// A fact or an effect on the wire: little-endian words.
+pub const RECORD_BYTES: usize = 32;
+/// Where each field of a [`Record`] is on the wire.
+pub const RECORD_FIELDS: &[(&str, usize)] = &[
+    ("kind", 0),
+    ("task", 4),
+    ("program", 8),
+    ("a", 16),
+    ("b", 20),
+    ("c", 24),
+];
+const RESERVED: usize = 28;
+
+/// The wire form both directions share. `a`, `b` and `c` mean what the
+/// constant for `kind` says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Record {
+    pub kind: u32,
+    pub task: u32,
+    pub program: u64,
+    pub a: u32,
+    pub b: u32,
+    pub c: u32,
+}
+
+impl Record {
+    pub fn encode(&self, out: &mut [u8]) -> Result<(), Errno> {
+        if out.len() != RECORD_BYTES {
+            return Err(Errno::EINVAL);
+        }
+        out[0..4].copy_from_slice(&self.kind.to_le_bytes());
+        out[4..8].copy_from_slice(&self.task.to_le_bytes());
+        out[8..16].copy_from_slice(&self.program.to_le_bytes());
+        out[16..20].copy_from_slice(&self.a.to_le_bytes());
+        out[20..24].copy_from_slice(&self.b.to_le_bytes());
+        out[24..28].copy_from_slice(&self.c.to_le_bytes());
+        out[RESERVED..].fill(0);
+        Ok(())
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, Errno> {
+        if bytes.len() != RECORD_BYTES {
+            return Err(Errno::EINVAL);
+        }
+        let word = |at: usize| u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
+        if word(RESERVED) != 0 {
+            return Err(Errno::EINVAL);
+        }
+        Ok(Self {
+            kind: word(0),
+            task: word(4),
+            program: word(8) as u64 | (word(12) as u64) << 32,
+            a: word(16),
+            b: word(20),
+            c: word(24),
+        })
+    }
+}
+
+/// Facts, host to kernel.
+pub mod fact {
+    /// A program ended, or must: `task` is its pid, `a` a [`super::reason`],
+    /// `b` its exit status as a shell reports it, for `ABANDONED` a
+    /// [`super::detach`]. For `FAILED`, `c` is the `HostProcessFailure` with
+    /// the `WasmIndirectCallTrap`, if any, in bits 8 to 15.
+    pub const ENDED: u32 = 1;
+    /// One Worker the program of `ENDED` or `LIVE` has. It
+    /// follows that fact in the same report. `a` is a [`super::fence`].
+    pub const WORKER: u32 = 2;
+    /// The Worker had not begun to run the program and now never will.
+    pub const STARTUP_CANCELED: u32 = 3;
+    /// `WAKE` was done. `a` is the number it carried.
+    pub const WOKEN: u32 = 4;
+    /// What is known of the Worker's fence changed: `a` is a
+    /// [`super::fence`].
+    pub const FENCE: u32 = 5;
+    /// The Worker of `END_WORKER` was ended.
+    pub const WORKER_GONE: u32 = 6;
+    /// `DETACH` was done: `a` is a [`super::detached`].
+    pub const DETACHED: u32 = 7;
+    /// `RELEASE_VIEWS` was done. `a` is 1 if nothing outside the program's
+    /// Workers can still reach its memory.
+    pub const VIEWS_RELEASED: u32 = 8;
+    /// The timer of `SET_TIMER` ran out. `a` is the number it carried.
+    pub const TIMER: u32 = 9;
+    /// The machine is shutting down. No program can start any more.
+    pub const SHUTDOWN: u32 = 10;
+    /// A program that is alive at `SHUTDOWN`. It follows in the same report.
+    pub const LIVE: u32 = 11;
+    /// The image that replaces this one took over its pid.
+    pub const SUCCEEDED: u32 = 12;
+}
+
+/// Effects, kernel to host.
+pub mod effect {
+    /// Record that the program died of what `c` says, as in `ENDED`.
+    pub const RECORD_FAILURE: u32 = 1;
+    /// Tell the embedder that process `task` ended with status `b`.
+    pub const PUBLISH_EXIT: u32 = 2;
+    /// Stop the Worker from starting the program, if it has not begun.
+    pub const CANCEL_STARTUP: u32 = 3;
+    /// Get the program's threads out of the guest. Program 0 means every
+    /// program of the machine. Answer with `WOKEN`.
+    pub const WAKE: u32 = 4;
+    /// Report `TIMER` after `b` milliseconds. It replaces the program's
+    /// timer.
+    pub const SET_TIMER: u32 = 5;
+    pub const CLEAR_TIMER: u32 = 6;
+    /// End the Worker and answer with `WORKER_GONE`. `a` is 1 if its fence
+    /// came.
+    pub const END_WORKER: u32 = 7;
+    /// Take the program's image from the kernel's process `task`. `a` is a
+    /// [`super::detach`]. Answer with `DETACHED`.
+    pub const DETACH: u32 = 8;
+    /// Drop what refers to the program's memory outside its Workers. Answer
+    /// with `VIEWS_RELEASED`.
+    pub const RELEASE_VIEWS: u32 = 9;
+    /// Give up the program's memory. `a` is 1 if nothing can still use it.
+    pub const RELEASE_MEMORY: u32 = 10;
+    /// Reap process `task` if nobody in the machine will.
+    pub const REAP: u32 = 11;
+    /// The program is gone. `a` is an [`super::outcome`]; `b` is 1 if
+    /// another image has taken over its pid.
+    pub const FINISHED: u32 = 12;
+    /// Shutdown got further: `a` programs of `b` are gone. `c` is 1 once the
+    /// kernel ends the rest by force.
+    pub const SHUTDOWN_PROGRESS: u32 = 13;
+    /// Every program is gone, except `a` that could not be detached.
+    pub const SHUTDOWN_DONE: u32 = 14;
+    /// Every Worker of a `REPLACED` image is gone. The new image may start:
+    /// answer with `SUCCEEDED`, or with `ENDED` if the process dies instead.
+    pub const STOPPED: u32 = 15;
+}
+
+/// Why a program ends.
+pub mod reason {
+    /// The kernel recorded its exit or its death by a signal.
+    pub const EXITED: u32 = 1;
+    /// The host saw it fail, or its embedder ends it (`HostTeardown`).
+    pub const FAILED: u32 = 2;
+    /// It never started: its launch failed.
+    pub const ABANDONED: u32 = 3;
+    /// Exec committed another image. The kernel told its threads to leave.
+    pub const REPLACED: u32 = 4;
+}
+
+/// A Worker's fence: its own word that it can no longer reach the program's
+/// memory.
+pub mod fence {
+    pub const NONE_YET: u32 = 0;
+    /// It came, or there never was a Worker to send one.
+    pub const PROVEN: u32 = 1;
+    /// It will not come.
+    pub const NEVER: u32 = 2;
+}
+
+pub mod detach {
+    /// Leave the process for its parent to reap.
+    pub const KEEP_PROCESS: u32 = 0;
+    pub const REMOVE_PROCESS: u32 = 1;
+}
+
+pub mod detached {
+    pub const DONE: u32 = 0;
+    /// The pid belongs to another image by now.
+    pub const SUPERSEDED: u32 = 1;
+    pub const FAILED: u32 = 2;
+}
+
+pub mod outcome {
+    /// Every Worker proved that it was done with the memory.
+    pub const EXACT: u32 = 0;
+    /// Some Worker was ended without that proof.
+    pub const FORCED: u32 = 1;
+    /// It could not be detached and keeps its memory. Shutdown tries again.
+    pub const RETAINED: u32 = 2;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_record_survives_the_wire() {
+        let record = Record { kind: 7, task: 0x8000_0001, program: 0x1_0000_0002, a: 3, b: u32::MAX, c: 5 };
+        let mut wire = [0xff; RECORD_BYTES];
+        record.encode(&mut wire).unwrap();
+        assert_eq!(Record::decode(&wire), Ok(record));
+        for (name, at) in RECORD_FIELDS {
+            let mut changed = wire;
+            changed[*at] ^= 1;
+            assert_ne!(Record::decode(&changed), Ok(record), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_malformed_record_is_refused() {
+        let mut wire = [0; RECORD_BYTES];
+        wire[RESERVED] = 1;
+        assert_eq!(Record::decode(&wire), Err(Errno::EINVAL));
+        assert_eq!(Record::decode(&wire[1..]), Err(Errno::EINVAL));
+        assert_eq!(Record::default().encode(&mut wire[1..]), Err(Errno::EINVAL));
+    }
+}

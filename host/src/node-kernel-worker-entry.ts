@@ -6,7 +6,7 @@ import { ConnectedNamesFile } from "./networking/connected-names-file";
 import { byteLaunchMemoryGroup, relayMemoryGroupLaunch, type MemoryGroupRootKernel } from './memory-group-root-launch';
 import { GroupedSessionRuntime } from './grouped-session-runtime';
 import { ProcessGenerationObservations } from "./process-generation-observation";
-import type { ProcessGenerationLeaseDisposition } from "./process-generation-detach";
+import { ProgramDriver } from "./program-driver";
 import { RemoteSegmentRuntime, handleRemoteNetworkMessage } from "./networking/remote-segment-runtime";
 /**
  * Node.js kernel worker entry point — general-purpose, message-based.
@@ -145,12 +145,7 @@ import {
   createWorkerQuiescence,
   createThreadWorkerReadiness,
   prepareProcessWorkerAbsence,
-  sealProcessWorkerAbsence,
-  processWorkerRetirementProven,
-  waitForProcessWorkerRetirement,
-  retireWorkerBatch,
   type WorkerQuiescence,
-  cancelProcessWorkerStartup,
   createProcessWorkerStartupPermit,
 } from "./worker-quiescence";
 import { RootfsSnapshotGate } from "./rootfs-snapshot-gate";
@@ -184,14 +179,9 @@ import {
 import {
   VforkAddressSpaceBusyError,
   VforkLifetimeCoordinator,
-  type VforkExactCompletionReason,
   type VforkLifetime,
   type VforkLifetimeDisposition,
 } from "./vfork-lifetime";
-import {
-  ExactProcessGenerationDetachLedger,
-  type ExactProcessGenerationDetachResult,
-} from "./process-generation-detach";
 import { ProcessMemoryCreatorGate } from "./process-memory-creator-gate";
 import { sampleProcessMemoryStats } from "./fork-mechanism-trace";
 import type { MachineUsage, PlatformIO } from "./types";
@@ -202,7 +192,6 @@ import type {
   WorkerToHostMessage,
 } from "./worker-protocol";
 import type {
-  HostDiagnostic,
   MainToKernelMessage,
   KernelToMainMessage,
   InitMessage,
@@ -214,7 +203,6 @@ import { OwnedJobs } from "./owned-jobs";
 import { formatHostErrorDiagnostic } from "./host-diagnostic";
 import { closeKernelRealmStorageAsync, kernelRealmDestroyResult } from "./kernel-realm-destroy";
 import { StorageCloseLedger } from "./storage-close-ledger";
-import { createDestroyProgressReporter } from "./destroy-progress-reporter";
 import {
   configureRootfsOverlayFromImage,
   createProcessLifecycle,
@@ -223,8 +211,6 @@ import {
   readRootfsFileWithRetry,
   readNamespaceFileWithRetry,
   readNamespaceFileRangeWithRetry,
-  retireSupersededExecGeneration,
-  signalFromExitStatus,
   prepareProcessPty,
   type ProcessGenerationOwnership,
   type VforkWorkspaceOwnership,
@@ -306,12 +292,6 @@ let injectedExecWorkerConstructionFailure = false;
 let sessionDir: string | null = null;
 let nodeImageReader: NodeImageReader | null = null;
 const ENOEXEC = 8;
-// [RUNTIME-WORKAROUND: JSC-TERMINATE-ATOMICS-WAIT-LEAK]
-// Destroy-time drain bounds; see handleDestroy.
-const DESTROY_KILL_DRAIN_TIMEOUT_MS = 1500;
-const DESTROY_KILL_DRAIN_POLL_MS = 15;
-const PROCESS_WORKER_QUIESCENCE_WAIT_MS = 100;
-const EXEC_WORKER_RETIREMENT_WAIT_MS = 5_000;
 const PCM_DESTROY_DRAIN_TIMEOUT_MS = 2000;
 
 // Process tracking
@@ -350,21 +330,12 @@ interface ProcessInfo extends ProcessGenerationOwnership {
   vforkWorkspace?: VforkWorkspaceOwnership;
 }
 const processes = new Map<number, ProcessInfo>();
-/**
- * Ordinary fork and spawn children the kernel has created whose Worker
- * generation is not registered yet. A signal can end such a child while its
- * launch waits (on WebKit the memory allocation yields to the event loop), and
- * the kernel then reports its exit with no Worker generation to tear down.
- * finishProcessExit publishes that exit, or the main thread never learns the
- * pid ended and anything waiting for it waits until it gives up.
- */
-const unlaunchedChildren = new Set<number>();
 let observeProcessGenerations = false;
 const generationObservations = new ProcessGenerationObservations(event =>
   post({ type: "process_generation_event", event }));
 
 function registerObservedProcess(pid: number, info: ProcessInfo): void {
-  unlaunchedChildren.delete(pid);
+  programs.launched(pid);
   // Prepare before publication/start. Only this exact handle may later prove
   // no main realm ever existed; observers record absence separately from ACK.
   prepareProcessWorkerAbsence(info, () => generationObservations.mainAbsent(info));
@@ -390,11 +361,9 @@ const forkHostImportOwnerRuntime =
   new ForkHostImportOwnerRuntime(externrefProcessOwner);
 const forkHostImportsByWorker =
   new WeakMap<object, ForkHostImportOwnerWorker>();
-const processTeardowns = new Map<ProcessInfo["worker"], Promise<void>>();
 const vmInterruptTimers = new VmInterruptTimerManager<ProcessInfo>(
   (pid) => processes.get(pid),
 );
-const reportedExits = new Set<number>();
 const rootfsSnapshotGate = new RootfsSnapshotGate();
 const processMemoryCreators = new ProcessMemoryCreatorGate();
 const vforkMechanismTraceEnabled = Boolean(process.env.KERNEL_SYSCALL_LOG);
@@ -459,7 +428,7 @@ function installCrashSafetyNet(
     // calls terminate(). Remaining registered during that interval is
     // intentional; diagnosing the normal close as a crash races the exact
     // quiescence fence and emits a false SIGSEGV report.
-    if (processTeardowns.has(worker)) return;
+    if (programs.hasEnded(cur)) return;
     const status = hostProcessFailureExitStatus("workerLost");
     reportHostDiagnostic({
       pid,
@@ -558,215 +527,85 @@ async function terminateTrackedWorker(
     });
 }
 
-async function terminateThreadWorkers(
-  pid: number,
-  requireExecRetirement = false,
-): Promise<boolean> {
-  const threads = threadWorkers.get(pid);
-  if (!threads) return true;
+/** Take the pthread Workers of the image that runs as `pid`. */
+function takeThreadWorkers(pid: number): ThreadWorkerInfo[] {
+  const threads = threadWorkers.get(pid) ?? [];
   threadWorkers.delete(pid);
-  // Stop pending clone admissions without manufacturing a Worker/memory fence.
+  // Stop pending clone admissions without manufacturing a Worker fence.
   for (const thread of threads) thread.readiness.retire();
-  await Promise.all(threads.map((thread) => {
-    // A Worker still loading its entry or building its instance has no
-    // blocked syscall to wake. It must return and publish its own fence.
-    const canceledStartup = !requireExecRetirement
-      && cancelProcessWorkerStartup(thread.startupPermit);
-    const timeoutMs = requireExecRetirement || canceledStartup
-      ? EXEC_WORKER_RETIREMENT_WAIT_MS
-      : PROCESS_WORKER_QUIESCENCE_WAIT_MS;
-    return waitForProcessWorkerRetirement(thread, timeoutMs, requireExecRetirement);
-  }));
-  for (const thread of threads) {
-    intentionallyTerminated.add(thread.worker as object);
-  }
-  const allQuiescent = await retireWorkerBatch({
-    workers: threads,
-    // The main guest can also grow this memory. Its terminal fence must be
-    // present before overlapping sibling-instance destruction.
-    // WHY: exec joins this exact batch before publishing its successor;
-    // destroy drains creators and joins an in-flight exact exit teardown.
-    // This current-main lookup depends on that ordering: admitting a
-    // replacement before this await finishes would authorize the wrong image.
-    mayRetireTogether: processes.get(pid) !== undefined
-      && processWorkerRetirementProven(processes.get(pid)!),
-    retirementProven: (thread) => thread.workerAbsence.proven
-      || (thread.workerQuiescence.settled
-        && (!requireExecRetirement
-          || thread.execRetirement.settled
-          || thread.threadExit.settled)),
-    terminate: (thread) => thread.termination ?? terminateTrackedWorker(thread.worker),
-    release: (thread) => threadExits.release(pid, thread.channelOffset),
-  });
-  return allQuiescent;
-}
-
-function reportProcessExit(pid: number, status: number): void {
-  if (reportedExits.has(pid)) return;
-  reportedExits.add(pid);
-  post({ type: "exit", pid, status });
+  return threads;
 }
 
 // PTY index per-PID
 const ptyByPid = new Map<number, number>();
 
-const processGenerationDetaches =
-  new ExactProcessGenerationDetachLedger<ProcessGenerationOwnership>(
-    (pid) => processes.get(pid),
-    (pid, exactGeneration) => {
-      const current = processes.get(pid);
-      if (current !== exactGeneration) return;
-      vmInterruptTimers.clear(pid, current);
-      processes.delete(pid);
-      // Restart the module's retention window from the process's end.
-      kernelWorker.wasmModules.released(current.programModule);
-      kernelWorker.sharedLibraries.released(current.libraries);
-      threadModuleCache.delete(pid);
-      ptyByPid.delete(pid);
-    },
-    (generation, result, pid) => {
-      // Every exact generation ends here once its Worker is retired,
-      // including an exec's superseded image, which never reaches a kernel
-      // detach: free its in-thread kernel descriptors.
-      kernelWorker.releaseDirectGeneration(pid, generation.memory);
-      generationObservations.retired(generation, result);
-    },
-  );
-
-async function detachExactProcessGeneration(options: {
-  pid: number;
-  generation: ProcessGenerationOwnership;
-  operation: "deactivate" | "unregister" | "none";
-  retire: (commit: (disposition?: ProcessGenerationLeaseDisposition) => void) => void | Promise<void>;
-}): Promise<ExactProcessGenerationDetachResult> {
-  const { pid, generation, operation, retire } = options;
-  const result = await processGenerationDetaches.detach({
-    pid,
-    generation,
-    memory: generation.memory,
-    // The exit continuation runs on a later host turn, where another entry
-    // (an HTTP pump, a deferred ingress, a process Worker holding the
-    // in-thread kernel's lock) may own the kernel; wait for it as launches
-    // do. The memory argument keeps a retry exact to this generation.
-    detach: () => {
-      if (operation === "none") return true;
-      if (operation === "deactivate") {
-        return retryKernelEntryResult(() => kernelWorker.deactivateProcess(pid, generation.memory));
-      }
-      return retryKernelEntryResult(() => kernelWorker.unregisterProcess(pid, generation.memory));
-    },
-    settle: () => {
-      if (operation === "none") return;
-      return kernelWorker.settleRetiredChannelListeners(
-        pid,
-        generation.memory,
-      );
-    },
-    retire,
-  });
-  if (result.status === "released" && "postCommitError" in result) {
-    try {
-      reportHostDiagnostic({
-        pid,
-        source: "process memory retirement",
-        message:
-          `[node-kernel-worker] pid ${pid} retired its exact process memory ` +
-          `before a cleanup callback failed: ${
-            result.postCommitError instanceof Error
-              ? result.postCommitError.message
-              : String(result.postCommitError)
-          }`,
-      });
-    } catch {
-      // Ownership is already committed; a closed diagnostic port cannot turn
-      // this into a retry that would consume the lease twice.
+/** Ends programs as the kernel decides; see program-driver.ts. */
+const programs = new ProgramDriver<ProcessInfo>({
+  kernel: () => kernelWorker,
+  current: (pid) => processes.get(pid),
+  takeThreads: takeThreadWorkers,
+  onEnding(pid, info, done) {
+    vmInterruptTimers.clear(pid, info);
+    if (info.worker !== undefined && retireForkReplayWorker(info.worker, done)) {
+      // Replay cancellation can wake guest glue before the queued Rust
+      // retirement wake sets its marker. The exit already owns this exact
+      // child; its fence listeners stay without diagnosing a second crash.
+      intentionallyTerminated.add(info.worker);
     }
-  }
-  return result;
-}
-
-function reportRetainedProcessGeneration(
-  pid: number,
-  source: string,
-  result: Extract<
-    ExactProcessGenerationDetachResult,
-    { status: "retained-error" }
-  >,
-  status?: number,
-): void {
-  const reason = result.error instanceof Error
-    ? result.error.message
-    : String(result.error);
-  try {
-    reportHostDiagnostic({
-      pid,
-      source,
-      ...(status === undefined ? {} : { status }),
-      message:
-        `[node-kernel-worker] retained pid ${pid}'s exact process memory: ` +
-        reason,
-    });
-  } catch {
-    // WHY: the transaction remains in the retry ledger. A closed diagnostic
-    // port must not replace the lifecycle error or discard retry authority.
-  }
-}
+  },
+  publishExit: (pid, _info, status) => post({ type: "exit", pid, status }),
+  async endWorker(pid, info, thread) {
+    if (thread === undefined) return terminateTrackedWorker(info.worker);
+    const { worker, termination, channelOffset } = thread as ThreadWorkerInfo;
+    await (termination ?? terminateTrackedWorker(worker));
+    threadExits.release(pid, channelOffset);
+  },
+  releaseViews: () => true,
+  forget(pid, info) {
+    processes.delete(pid);
+    // Restart the module's retention window from the process's end.
+    kernelWorker.wasmModules.released(info.programModule);
+    kernelWorker.sharedLibraries.released(info.libraries);
+    threadModuleCache.delete(pid);
+    ptyByPid.delete(pid);
+  },
+  onEnded(pid, info, { exact, reason, retained }) {
+    if (retained === undefined && info.externrefGeneration) {
+      externrefProcessOwner.releaseGeneration(info.externrefGeneration);
+    }
+    if (reason !== undefined) {
+      completeVforkGenerationTeardown(info, exact, reason, retained?.error
+        ?? new Error(`vfork child ${pid} ended without an exact Worker quiescence fence`));
+    }
+  },
+  onDetached: (pid) => ownedJobs.detached(pid),
+  onShutdownProgress: (completed, total, forced) => post({
+    type: "destroy_progress",
+    event: { phase: forced ? "terminating" : "draining", completed, total, totalProvisional: !forced },
+  }),
+  observations: generationObservations,
+  reportDiagnostic: (diagnostic) => reportHostDiagnostic(diagnostic),
+});
 
 // --- Helpers ---
 
 /**
- * Turn an unexpected process-Worker failure into an authoritative signal
- * death, then use the same generation-aware teardown as an ordinary exit.
- *
- * Called from BOTH the `{type:"exit"}` and `{type:"error"}` message
- * handlers below: previously only `exit` ran the cleanup, so a
- * worker that died via `{type:"error"}` (uncaught wasm trap,
- * instantiation failure) left `kernelWorker` with the process still
- * registered. Any concurrent `waitpid` in the parent then hung
- * forever because the kernel never saw the child go zombie.
- *
- * Idempotent: guarded by `cur && cur.worker === worker` so a later
- * `worker.on("exit")` from `installCrashSafetyNet` is a no-op.
+ * A process Worker failed. The kernel makes it a signal death, unless it
+ * recorded the process's exit before: a Worker's last message normally
+ * follows its own exit.
  */
 async function finalizeProcessWorker(
   pid: number,
   worker: WorkerHandle,
   exitStatus: number,
   // A Worker that posted an exit the kernel did not record is a lost Worker.
-  // Normally the kernel already recorded that exit and the report is a no-op.
   cause: HostProcessFailureCause = "workerLost",
   trap?: WasmIndirectCallTrap,
 ): Promise<void> {
   if (intentionallyTerminated.has(worker as object)) return;
-  const cur = processes.get(pid);
-  if (!cur || cur.worker !== worker) return;
-
-  // A kernel-side exit callback may already be draining this exact Worker
-  // generation. Its teardown deliberately keeps channels registered until
-  // every backing Worker is gone, so a trailing worker-main exit/error event
-  // must not race in here and deactivate the pid early. The browser entry
-  // funnels the same events through finishProcessExit(), whose teardown-map
-  // guard provides this ordering directly.
-  if (processTeardowns.has(worker)) {
-    reportProcessExit(pid, exitStatus);
-    return;
-  }
-  // Synthesize a signal-style death before shared teardown in
-  // case the worker died without sending SYS_EXIT_GROUP (uncaught
-  // wasm trap, instantiation failure → `{type:"error"}` path).
-  // Without this, a concurrent waitpid in the parent blocks until
-  // destroy because the kernel never marked the child as a zombie.
-  // Idempotent via `hostReaped`: when the kernel already processed
-  // a clean SYS_EXIT_GROUP for this pid, this is a no-op.
-  // Before any kernel entry for this process: a Worker that died holding the
-  // kernel lock would make that entry wait forever.
-  if (kernelWorker.failIfDirectWorkerHeldLock(pid, cur.memory)) return;
-  try { kernelWorker.notifyHostProcessCrashed(pid, cause, trap); } catch { /* best-effort */ }
-
-  // WHY: ordinary exits and crashes must share one teardown funnel. Keeping a
-  // second cleanup sequence here previously let their Worker/channel ordering
-  // drift and made it possible to reap Rust state before all Workers stopped.
-  await finishProcessExit(pid, exitStatus, worker, "trap");
+  const info = processes.get(pid);
+  if (!info || info.worker !== worker) return;
+  await programs.failed(pid, info, cause, exitStatus, trap);
 }
 
 function processWorkerErrorDisposition(reason: string | undefined): {
@@ -1454,7 +1293,7 @@ async function handleInit(msg: InitMessage) {
         );
       },
       onChildLaunchRolledBack: childPid => {
-        unlaunchedChildren.delete(childPid);
+        programs.launched(childPid);
         // Rust has removed the failed child; a retained Worker still blocks
         // completion until its exact generation has detached.
         if (processes.has(childPid)) return;
@@ -1553,7 +1392,7 @@ async function handleInit(msg: InitMessage) {
     if (configured < 0) throw new Error(`Invalid memory-group machine budget: errno ${-configured}`);
     groupedSession = new GroupedSessionRuntime(
       kernelWorker, workerAdapter, true,
-      (pid, status, generation) => { reportProcessExit(pid, status); ownedJobs.detached(pid); },
+      (pid, status, generation) => { post({ type: "exit", pid, status }); ownedJobs.detached(pid); },
       (pid, error) => post({ type: 'host_diagnostic', pid, source: 'grouped runtime', message: error.message }));
   }
   const finishTransport = (standalone = false) => {
@@ -1710,8 +1549,6 @@ async function handleSpawn(msg: SpawnMessage) {
   let createdPid: number | undefined;
   let createdMemoryLease: ProcessMemoryLease | undefined;
   let createdMemoryRegistered = false;
-  let workerCreationAttempted = false;
-  let createdWorker: ProcessInfo["worker"] | undefined;
   let createdGeneration: ProcessInfo | undefined;
   let createdExternrefGeneration: ForkExternrefGeneration | undefined;
   let createdForkHostImports: ForkHostImportOwnerWorker | undefined;
@@ -1871,9 +1708,7 @@ async function handleSpawn(msg: SpawnMessage) {
 
       // A constructor may expose Memory to a partially created Worker before it
       // throws, so any failure from this point uses forced retirement.
-      workerCreationAttempted = true;
       worker = workerAdapter.createWorker(initData);
-      createdWorker = worker;
       bindForkHostImports(worker, forkHostImports);
       createdGeneration = {
         memory,
@@ -1922,34 +1757,9 @@ async function handleSpawn(msg: SpawnMessage) {
       externrefProcessOwner.releaseGeneration(createdExternrefGeneration);
     }
     if (createdPid !== undefined) {
-      if (createdWorker) await terminateTrackedWorker(createdWorker);
-      const lease = createdGeneration?.memoryLease ?? createdMemoryLease;
-      if (lease) {
-        const generation = createdGeneration ?? {
-          memory: lease.memory,
-          memoryLease: lease,
-        };
-        const detachResult = await detachExactProcessGeneration({
-          pid: createdPid,
-          generation,
-          operation: createdMemoryRegistered ? "unregister" : "none",
-          retire: (commit) => {
-            if (workerCreationAttempted) {
-              lease.releaseAfterForcedTermination();
-            } else {
-              lease.release();
-            }
-            commit(workerCreationAttempted ? "forced" : "quiescent");
-          },
-        });
-        if (detachResult.status !== "released") {
-          reportRetainedProcessGeneration(
-            createdPid,
-            "initial spawn rollback",
-            detachResult,
-          );
-        }
-      }
+      const image = createdGeneration ?? (createdMemoryLease
+        && { memory: createdMemoryLease.memory, memoryLease: createdMemoryLease });
+      if (image) await programs.abandoned(createdPid, image, true);
       if (!createdMemoryRegistered) {
         try {
           kernelWorker.removeProcessFromKernelTable(createdPid);
@@ -2034,31 +1844,11 @@ async function containVforkAddressSpace(
 
   const childCurrent = processes.get(disposition.childPid);
   if (childCurrent === childGeneration) {
-    try {
-      kernelWorker.notifyHostProcessCrashed(disposition.childPid, "addressSpaceContained");
-    } catch {
-      // Continue to the exact-generation teardown funnel.
-    }
-    await finishProcessExit(
-      disposition.childPid,
-      status,
-      childGeneration.worker,
-      "trap",
-    );
+    await programs.failed(disposition.childPid, childGeneration, "addressSpaceContained", status);
   }
 
   if (processes.get(parentPid) === disposition.parentGeneration) {
-    try {
-      kernelWorker.notifyHostProcessCrashed(parentPid, "addressSpaceContained");
-    } catch {
-      // Continue to forced host containment even if Rust already exited it.
-    }
-    await finishProcessExit(
-      parentPid,
-      status,
-      disposition.parentGeneration.worker,
-      "trap",
-    );
+    await programs.failed(parentPid, disposition.parentGeneration, "addressSpaceContained", status);
   }
 
   if (
@@ -2140,7 +1930,6 @@ async function handleVfork(
     vforkMechanismTraceEnabled,
     processMemoryAllocator,
   );
-  let childMemoryLeaseConsumed = false;
   let workspaceAllocation: ReturnType<ThreadPageAllocator["allocate"]>;
   try {
     workspaceAllocation =
@@ -2165,7 +1954,6 @@ async function handleVfork(
   let childGeneration: ProcessInfo | undefined;
   let childExternrefGeneration: ForkExternrefGeneration | undefined;
   let childForkHostImports: ForkHostImportOwnerWorker | undefined;
-  let registered = false;
   let lifetimeStarted = false;
   let lifetime: VforkLifetime<ProcessInfo> | undefined;
   const forkReplay = new ForkReplayGateCoordinator(
@@ -2189,7 +1977,6 @@ async function handleVfork(
         borrowedAddressSpace: true,
         inheritedThreadSlot: continuation.slot,
       }));
-    registered = true;
     // Inheritance refuses to start while another kernel entry holds the gate
     // (it throws before touching any state), and the caller cannot start the
     // child until it has run. Retry on a later host turn like registration
@@ -2384,16 +2171,11 @@ async function handleVfork(
         new Error(`Vfork child ${childPid} exited before Worker launch`),
       );
       forkHostImports.close();
-      sealProcessWorkerAbsence(childGeneration);
-      await terminateTrackedWorker(childWorker);
       const signal = await retryKernelEntryResult(
         () => kernelWorker.finalizePendingChildTermination(childPid),
       );
-      await awaitFinalizedProcessTeardown(
-        childPid,
-        signal > 0 ? signalExitStatus(signal) : 0,
-        childWorker,
-        signal > 0 ? "signal" : "exit",
+      await programs.exited(
+        childPid, signal > 0 ? signalExitStatus(signal) : 0, signal > 0 ? "signal" : "exit", childGeneration,
       );
       return finishVforkDisposition(
         await lifetime.completion,
@@ -2407,15 +2189,11 @@ async function handleVfork(
     } catch (error) {
       const phase = vforkLifetimes.phaseForChild(childGeneration);
       if (phase === "starting") {
-        sealProcessWorkerAbsence(childGeneration);
         const signal = await retryKernelEntryResult(
           () => kernelWorker.finalizePendingChildTermination(childPid),
         );
-        await awaitFinalizedProcessTeardown(
-          childPid,
-          signal > 0 ? signalExitStatus(signal) : 0,
-          childWorker,
-          signal > 0 ? "signal" : "exit",
+        await programs.exited(
+          childPid, signal > 0 ? signalExitStatus(signal) : 0, signal > 0 ? "signal" : "exit", childGeneration,
         );
       } else if (phase === "borrowing" && startFailure === undefined) {
         await finalizeProcessWorker(
@@ -2462,31 +2240,10 @@ async function handleVfork(
 
     forkReplay.cancel(error);
     childForkHostImports?.close();
-    if (childGeneration) sealProcessWorkerAbsence(childGeneration);
-    if (childWorker) await terminateTrackedWorker(childWorker);
+    await programs.abandoned(childPid, childGeneration ?? { memory: parentMemory, memoryLease: childMemoryLease });
     if (childExternrefGeneration) {
       externrefProcessOwner.releaseGeneration(childExternrefGeneration);
     }
-    if (childGeneration && registered) {
-      const detachResult = await detachExactProcessGeneration({
-        pid: childPid,
-        generation: childGeneration,
-        operation: "deactivate",
-        retire: (commit) => {
-          childMemoryLease.release();
-          childMemoryLeaseConsumed = true;
-          commit("quiescent");
-        },
-      });
-      if (detachResult.status !== "released") {
-        reportRetainedProcessGeneration(
-          childPid,
-          "vfork launch rollback",
-          detachResult,
-        );
-      }
-    }
-    if (!childMemoryLeaseConsumed) childMemoryLease.release();
     if (!workspaceOwnership.released) {
       workspaceOwnership.released = true;
       workspaceOwnership.allocator.free(workspaceOwnership.slotStartPage);
@@ -2505,7 +2262,7 @@ async function handleOrdinaryFork(
   parentMemory: WebAssembly.Memory,
   continuation: ForkContinuationContext,
 ): Promise<number[]> {
-  unlaunchedChildren.add(childPid);
+  programs.launching(childPid);
   // WHY: the clone below admits and copies in one synchronous step, so it
   // cannot wait inside the retirement throttle. admitWhenAvailable waits
   // for room first, while the calling thread stays parked in fork, and
@@ -2559,8 +2316,6 @@ async function handleOrdinaryFork(
   }
   const childChannelOffset = childLayout.channelOffset;
   let childWorker: DeferredWorkerHandle | undefined;
-  let registered = false;
-  let workerStartAttempted = false;
   let lifecycleTeardownStarted = false;
   let childGeneration: ProcessInfo | undefined;
   let childExternrefGeneration: ForkExternrefGeneration | undefined;
@@ -2587,7 +2342,6 @@ async function handleOrdinaryFork(
         mmapBase: childLayout.mmapBase,
         inheritedThreadSlot: continuation.slot,
       }));
-    registered = true;
     // Inheritance refuses to start while another kernel entry holds the gate
     // (it throws before touching any state), and the caller cannot start the
     // child until it has run. Retry on a later host turn like registration
@@ -2708,7 +2462,6 @@ async function handleOrdinaryFork(
         childPid,
         childMemory,
         () => {
-          workerStartAttempted = true;
           try {
             worker.start();
           } catch (startError) {
@@ -2745,17 +2498,11 @@ async function handleOrdinaryFork(
         new Error(`Fork child ${childPid} exited before Worker launch`),
       );
       forkHostImports.close();
-      sealProcessWorkerAbsence(childGeneration!);
-      await terminateTrackedWorker(worker);
       const signal = await retryKernelEntryResult(
         () => kernelWorker.finalizePendingChildTermination(childPid),
       );
       lifecycleTeardownStarted = true;
-      await awaitFinalizedProcessTeardown(
-        childPid,
-        signal > 0 ? signalExitStatus(signal) : 0,
-        worker,
-      );
+      await programs.exited(childPid, signal > 0 ? signalExitStatus(signal) : 0, undefined, childGeneration);
       return [];
     }
     await forkReplay.waitUntilReady();
@@ -2781,11 +2528,7 @@ async function handleOrdinaryFork(
         throw new Error(`Cannot confirm exited fork child ${childPid} before replay commit`);
       }
       lifecycleTeardownStarted = true;
-      await awaitFinalizedProcessTeardown(
-        childPid,
-        signal > 0 ? signalExitStatus(signal) : 0,
-        launchedWorker,
-      );
+      await programs.exited(childPid, signal > 0 ? signalExitStatus(signal) : 0, undefined, childGeneration);
       return [];
     }
     // WHY: only this commit wakes the child inside the inherited fork import.
@@ -2795,38 +2538,11 @@ async function handleOrdinaryFork(
   } catch (error) {
     if (await waitForForkReplayRetirement(forkReplay, error)) return [];
     if (lifecycleTeardownStarted) throw error;
-    const mainNeverCreated = childGeneration
-      ? sealProcessWorkerAbsence(childGeneration)
-      : !workerStartAttempted;
     forkReplay.cancel(error);
     childForkHostImports?.close();
-    if (childWorker) await terminateTrackedWorker(childWorker);
+    await programs.abandoned(childPid, childGeneration ?? { memory: childMemory, memoryLease: childMemoryLease });
     if (childExternrefGeneration) {
       externrefProcessOwner.releaseGeneration(childExternrefGeneration);
-    }
-    const generation = childGeneration ?? {
-      memory: childMemory,
-      memoryLease: childMemoryLease,
-    };
-    const detachResult = await detachExactProcessGeneration({
-      pid: childPid,
-      generation,
-      operation: registered ? "deactivate" : "none",
-      retire: (commit) => {
-        if (!mainNeverCreated) {
-          childMemoryLease.releaseAfterForcedTermination();
-        } else {
-          childMemoryLease.release();
-        }
-        commit(mainNeverCreated ? "quiescent" : "forced");
-      },
-    });
-    if (detachResult.status !== "released") {
-      reportRetainedProcessGeneration(
-        childPid,
-        "fork rollback",
-        detachResult,
-      );
     }
     throw error;
   }
@@ -2870,7 +2586,6 @@ async function handleExec(
   let preparedLeaseConsumed = false;
   let replacementRegistered = false;
   let oldMemoryRetirementSafe = false;
-  let initiatingLeaseConsumed = false;
 
   // Resolution/compilation yielded to the event loop. Another exec may have
   // replaced the host execution generation for this persistent PID; a stale
@@ -2963,26 +2678,7 @@ async function handleExec(
         throw new Error("failed to detach the discarded address space");
       }
 
-      const [mainQuiescent, threadsQuiescent] = await Promise.all([
-        mainRetirementStarted || sealProcessWorkerAbsence(initiatingInfo)
-          ? waitForProcessWorkerRetirement(initiatingInfo, EXEC_WORKER_RETIREMENT_WAIT_MS, true)
-          : Promise.resolve(false),
-        terminateThreadWorkers(pid, true),
-      ]);
-      oldMemoryRetirementSafe = mainQuiescent && threadsQuiescent;
-      if (initiatingInfo.worker) {
-        await terminateTrackedWorker(initiatingInfo.worker);
-      }
-      if (mainQuiescent) {
-        // Thread fences retire their own exact listeners during slot reclaim.
-        // Settle the main listener separately so one unresponsive sibling does
-        // not retain an otherwise quiescent generation.
-        await kernelWorker.settleRetiredChannelListeners(
-          pid,
-          initiatingInfo.memory,
-          initiatingInfo.channelOffset,
-        );
-      }
+      await programs.replaced(pid, initiatingInfo, mainRetirementStarted);
 
       const {
         memory: newMemory,
@@ -3016,12 +2712,7 @@ async function handleExec(
           replacementExternrefGeneration,
         );
         replacementExternrefGeneration = undefined;
-        await awaitFinalizedProcessTeardown(
-          pid,
-          signalExitStatus(handoffExitSignal),
-          initiatingInfo.worker,
-          "signal",
-        );
+        await programs.exited(pid, signalExitStatus(handoffExitSignal), "signal", initiatingInfo);
         return 0;
       }
       replacementRegistered = true;
@@ -3090,7 +2781,7 @@ async function handleExec(
       // Clear thread module cache — new program binary is different
       threadModuleCache.delete(pid);
 
-      registerObservedProcess(pid, {
+      const replacement: ProcessInfo = {
         memory: newMemory,
         memoryLease: newMemoryLease,
         startupPermit,
@@ -3106,16 +2797,10 @@ async function handleExec(
         layout: newLayout,
         threadAllocator: newThreadAllocator,
         externrefGeneration: replacementExternrefGeneration,
-      });
+      };
+      registerObservedProcess(pid, replacement);
       preparedTransferred = true;
-
-      // WHY: only terminal messages from every old Worker prove that no realm
-      // can still touch this address space. A timeout uses forced retirement,
-      // which drops the kernel alias but never recycles the backing.
-      await retireSupersededExecGeneration(
-        processGenerationDetaches, pid, initiatingInfo, oldMemoryRetirementSafe,
-      );
-      initiatingLeaseConsumed = true;
+      oldMemoryRetirementSafe = (await programs.succeeded(pid, initiatingInfo)).exact;
 
       installProcessWorkerListeners(
         replacementWorker,
@@ -3136,7 +2821,7 @@ async function handleExec(
             ) {
               completeVforkGenerationTeardown(
                 initiatingInfo,
-                oldMemoryRetirementSafe && initiatingLeaseConsumed,
+                oldMemoryRetirementSafe,
                 "exec",
                 new Error(
                   `vfork child ${pid} exec retired without an exact old-memory fence`,
@@ -3155,7 +2840,7 @@ async function handleExec(
             ) {
               completeVforkGenerationTeardown(
                 initiatingInfo,
-                oldMemoryRetirementSafe && initiatingLeaseConsumed,
+                oldMemoryRetirementSafe,
                 "trap",
                 error,
               );
@@ -3176,7 +2861,6 @@ async function handleExec(
       }
       if (startDisposition === "dead") {
         replacementForkHostImports.close();
-        await terminateTrackedWorker(replacementWorker);
         kernelWorker.finishProcessExecHandoff(pid);
         const signal = await retryKernelEntryResult(
           () => kernelWorker.finalizeExecHandoffTermination(pid),
@@ -3191,11 +2875,8 @@ async function handleExec(
             ),
           );
         }
-        await awaitFinalizedProcessTeardown(
-          pid,
-          signal > 0 ? signalExitStatus(signal) : 0,
-          replacementWorker,
-          signal > 0 ? "signal" : "exit",
+        await programs.exited(
+          pid, signal > 0 ? signalExitStatus(signal) : 0, signal > 0 ? "signal" : "exit", replacement,
         );
         return 0;
       }
@@ -3226,37 +2907,14 @@ async function handleExec(
         await terminateTrackedWorker(replacementWorker);
       }
       if (!preparedTransferred && !preparedLeaseConsumed) {
-        const replacementGeneration = {
-          memory: prepared.memoryLease.memory,
-          memoryLease: prepared.memoryLease,
-        };
-        const detachResult = await detachExactProcessGeneration({
-          pid,
-          generation: replacementGeneration,
-          operation: replacementRegistered ? "deactivate" : "none",
-          // A non-transferred DeferredWorker was never started, so this
-          // replacement still has exact single-realm ownership.
-          retire: (commit) => {
-            prepared.memoryLease.release();
-            commit("quiescent");
-          },
+        // Its Worker was never started.
+        await programs.abandoned(pid, {
+          memory: prepared.memoryLease.memory, memoryLease: prepared.memoryLease,
         });
-        if (detachResult.status === "released") {
-          preparedLeaseConsumed = true;
-        } else {
-          reportRetainedProcessGeneration(
-            pid,
-            "exec replacement rollback",
-            detachResult,
-            hostProcessFailureExitStatus("execTransitionFailed"),
-          );
-        }
+        preparedLeaseConsumed = true;
       }
-      if (preparedTransferred && !initiatingLeaseConsumed) {
-        await retireSupersededExecGeneration(
-          processGenerationDetaches, pid, initiatingInfo, oldMemoryRetirementSafe,
-        );
-        initiatingLeaseConsumed = true;
+      if (preparedTransferred) {
+        oldMemoryRetirementSafe = (await programs.succeeded(pid, initiatingInfo)).exact;
       }
       if (
         vforkBorrower
@@ -3265,7 +2923,7 @@ async function handleExec(
       ) {
         completeVforkGenerationTeardown(
           initiatingInfo,
-          oldMemoryRetirementSafe && initiatingLeaseConsumed,
+          oldMemoryRetirementSafe,
           "trap",
           err,
         );
@@ -3349,7 +3007,6 @@ async function handleJoinExec(
       throw new Error(`Exec launch plan for pid ${pid} was already consumed`);
     }
     launchPlanState = "started";
-    let oldMemoryRetirementSafe = false;
     let initiatingGenerationRetired = false;
     const retireInitiatingGeneration = async (): Promise<void> => {
       if (initiatingGenerationRetired) return;
@@ -3364,9 +3021,7 @@ async function handleJoinExec(
       }
       threadModuleCache.delete(pid);
       externrefProcessOwner.releaseGeneration(initiatingInfo.externrefGeneration);
-      await retireSupersededExecGeneration(
-        processGenerationDetaches, pid, initiatingInfo, oldMemoryRetirementSafe,
-      );
+      await programs.succeeded(pid, initiatingInfo);
     };
     try {
       vmInterruptTimers.clear(pid, initiatingInfo);
@@ -3387,33 +3042,12 @@ async function handleJoinExec(
       if (transition.addressSpaceResult < 0) {
         throw new Error("failed to detach the discarded address space");
       }
-      const [mainQuiescent, threadsQuiescent] = await Promise.all([
-        mainRetirementStarted || sealProcessWorkerAbsence(initiatingInfo)
-          ? waitForProcessWorkerRetirement(initiatingInfo, EXEC_WORKER_RETIREMENT_WAIT_MS, true)
-          : Promise.resolve(false),
-        terminateThreadWorkers(pid, true),
-      ]);
-      oldMemoryRetirementSafe = mainQuiescent && threadsQuiescent;
-      if (initiatingInfo.worker) {
-        await terminateTrackedWorker(initiatingInfo.worker);
-      }
-      if (mainQuiescent) {
-        await kernelWorker.settleRetiredChannelListeners(
-          pid,
-          initiatingInfo.memory,
-          initiatingInfo.channelOffset,
-        );
-      }
+      await programs.replaced(pid, initiatingInfo, mainRetirementStarted);
       const handoffExitSignal = await retryKernelEntryResult(
         () => kernelWorker.finalizeExecHandoffTermination(pid),
       );
       if (handoffExitSignal > 0) {
-        await awaitFinalizedProcessTeardown(
-          pid,
-          signalExitStatus(handoffExitSignal),
-          initiatingInfo.worker,
-          "signal",
-        );
+        await programs.exited(pid, signalExitStatus(handoffExitSignal), "signal", initiatingInfo);
         return 0;
       }
 
@@ -3512,9 +3146,7 @@ async function handleLeaveExec(
     const channelOffset = layout.channelOffset;
     let superseded: ReturnType<GroupedSessionRuntime["supersede"]>;
     let newWorker: DeferredWorkerHandle | undefined;
-    let registered = false;
-    let workerStartAttempted = false;
-    let generation: ProcessInfo | undefined;
+      let generation: ProcessInfo | undefined;
     let externrefGeneration: ForkExternrefGeneration | undefined;
     let forkHostImports: ForkHostImportOwnerWorker | undefined;
     try {
@@ -3546,7 +3178,6 @@ async function handleLeaveExec(
           argv: launchArgv,
           env: envp,
         }));
-      registered = true;
 
       externrefGeneration = externrefProcessOwner.startGeneration(pid);
       const processExternrefGeneration = externrefGeneration;
@@ -3616,7 +3247,6 @@ async function handleLeaveExec(
           pid,
           memory,
           () => {
-            workerStartAttempted = true;
             worker.start();
           },
           () => {
@@ -3632,17 +3262,12 @@ async function handleLeaveExec(
       }
       if (startDisposition === "dead") {
         processForkHostImports.close();
-        sealProcessWorkerAbsence(generation);
-        await terminateTrackedWorker(worker);
         kernelWorker.finishProcessExecHandoff(pid);
         const signal = await retryKernelEntryResult(
           () => kernelWorker.finalizeExecHandoffTermination(pid),
         );
-        await awaitFinalizedProcessTeardown(
-          pid,
-          signal > 0 ? signalExitStatus(signal) : 0,
-          worker,
-          signal > 0 ? "signal" : "exit",
+        await programs.exited(
+          pid, signal > 0 ? signalExitStatus(signal) : 0, signal > 0 ? "signal" : "exit", generation,
         );
         return 0;
       }
@@ -3652,25 +3277,9 @@ async function handleLeaveExec(
       // The commit point is behind us and the grouped image is not runnable.
       // End the process by signal, truthfully, and release what this
       // transition still owns.
-      const mainNeverCreated = generation ? sealProcessWorkerAbsence(generation) : !workerStartAttempted;
-      if (newWorker) await terminateTrackedWorker(newWorker);
       forkHostImports?.close();
       if (externrefGeneration) externrefProcessOwner.releaseGeneration(externrefGeneration);
-      if (!generation) {
-        const detachResult = await detachExactProcessGeneration({
-          pid,
-          generation: { memory, memoryLease },
-          operation: registered ? "deactivate" : "none",
-          retire: (commit) => {
-            if (mainNeverCreated) memoryLease.release();
-            else memoryLease.releaseAfterForcedTermination();
-            commit(mainNeverCreated ? "quiescent" : "forced");
-          },
-        });
-        if (detachResult.status !== "released") {
-          reportRetainedProcessGeneration(pid, "exec replacement rollback", detachResult, hostProcessFailureExitStatus("execTransitionFailed"));
-        }
-      }
+      if (!generation) await programs.abandoned(pid, { memory, memoryLease });
       if (session.has(pid)) superseded?.restore();
       const message = formatHostErrorDiagnostic(err);
       try {
@@ -3702,7 +3311,7 @@ async function handlePosixSpawn(
   program: ResolvedSpawnProgram,
   envp: ProcessMetadataEntry[],
 ): Promise<number> {
-  unlaunchedChildren.add(childPid);
+  programs.launching(childPid);
   const secureExec = kernelWorker.takeCommittedExecSecureExec(childPid);
   // The shared launcher invokes this callback only after Rust committed the
   // exact pending child. Do not re-enter the kernel while that postcommit
@@ -3714,7 +3323,7 @@ async function handlePosixSpawn(
   // The kernel decided the child's backend at its commit.
   if (program.memoryGroup !== undefined && groupedSession) {
     // The grouped session owns this child's launch and its exit.
-    unlaunchedChildren.delete(childPid);
+    programs.launched(childPid);
     await groupedSession.launch(childPid, program.memoryGroup, programBytes, programModule, argv, envp, maxPages, defaultThreadSlots, secureExec, true);
     return 0;
   }
@@ -3744,8 +3353,6 @@ async function handlePosixSpawn(
   }
   const channelOffset = layout.channelOffset;
   let newWorker: DeferredWorkerHandle | undefined;
-  let registered = false;
-  let workerStartAttempted = false;
   let lifecycleTeardownStarted = false;
   let childGeneration: ProcessInfo | undefined;
   let externrefGeneration: ForkExternrefGeneration | undefined;
@@ -3760,7 +3367,6 @@ async function handlePosixSpawn(
         mmapBase: layout.mmapBase,
         maxAddr: layout.maxAddr,
       }));
-    registered = true;
 
     externrefGeneration = externrefProcessOwner.startGeneration(childPid);
     const processExternrefGeneration = externrefGeneration;
@@ -3848,7 +3454,6 @@ async function handlePosixSpawn(
         childPid,
         memory,
         () => {
-          workerStartAttempted = true;
           worker.start();
         },
         () => {
@@ -3865,49 +3470,19 @@ async function handlePosixSpawn(
     }
     if (startDisposition === "dead") {
       processForkHostImports.close();
-      sealProcessWorkerAbsence(childGeneration!);
-      await terminateTrackedWorker(worker);
       const signal = await retryKernelEntryResult(
         () => kernelWorker.finalizePendingChildTermination(childPid),
       );
       lifecycleTeardownStarted = true;
-      await awaitFinalizedProcessTeardown(
-        childPid,
-        signal > 0 ? signalExitStatus(signal) : 0,
-        worker,
-      );
+      await programs.exited(childPid, signal > 0 ? signalExitStatus(signal) : 0, undefined, childGeneration);
       return 0;
     }
   } catch (error) {
     if (lifecycleTeardownStarted) throw error;
-    const mainNeverCreated = childGeneration
-      ? sealProcessWorkerAbsence(childGeneration)
-      : !workerStartAttempted;
-    if (newWorker) await terminateTrackedWorker(newWorker);
     forkHostImports?.close();
+    await programs.abandoned(childPid, childGeneration ?? { memory, memoryLease });
     if (externrefGeneration) {
       externrefProcessOwner.releaseGeneration(externrefGeneration);
-    }
-    const generation = childGeneration ?? { memory, memoryLease };
-    const detachResult = await detachExactProcessGeneration({
-      pid: childPid,
-      generation,
-      operation: registered ? "deactivate" : "none",
-      retire: (commit) => {
-        if (!mainNeverCreated) {
-          memoryLease.releaseAfterForcedTermination();
-        } else {
-          memoryLease.release();
-        }
-        commit(mainNeverCreated ? "quiescent" : "forced");
-      },
-    });
-    if (detachResult.status !== "released") {
-      reportRetainedProcessGeneration(
-        childPid,
-        "posix_spawn rollback",
-        detachResult,
-      );
     }
     throw error;
   }
@@ -4149,8 +3724,7 @@ async function handleClone(
     kernelWorker.finalizeThreadExit(pid, tid, alloc.channelOffset);
     if (!awaitQuiescence) void terminateThreadEntry();
     if (disposition.kind === "guest-fatal-trap") {
-      try { kernelWorker.notifyHostProcessCrashed(pid, disposition.cause, trap); } catch { /* best-effort */ }
-      void finishProcessExit(pid, disposition.exitStatus);
+      void programs.failed(pid, processInfo, disposition.cause, disposition.exitStatus, trap, "signal");
     }
   };
   kernelWorker.sharedLibraries.listen(threadWorker);
@@ -4226,159 +3800,7 @@ async function handleClone(
 
 function handleExit(pid: number, exitStatus: number): void {
   if (groupedSession?.exit(pid, exitStatus)) return;
-  const reason: VforkExactCompletionReason =
-    signalFromExitStatus(exitStatus) === null ? "exit" : "signal";
-  void finishProcessExit(
-    pid,
-    exitStatus,
-    processes.get(pid)?.worker,
-    reason,
-  );
-}
-
-async function awaitFinalizedProcessTeardown(
-  pid: number,
-  exitStatus: number,
-  expectedWorker: ProcessInfo["worker"],
-  reason: VforkExactCompletionReason =
-    signalFromExitStatus(exitStatus) === null ? "exit" : "signal",
-): Promise<void> {
-  if (!processTeardowns.has(expectedWorker)) {
-    void finishProcessExit(pid, exitStatus, expectedWorker, reason);
-  }
-  await processTeardowns.get(expectedWorker);
-}
-
-async function finishProcessExit(
-  pid: number,
-  exitStatus: number,
-  expectedWorker = processes.get(pid)?.worker,
-  vforkReason: VforkExactCompletionReason =
-    signalFromExitStatus(exitStatus) === null ? "exit" : "signal",
-): Promise<void> {
-  if (!expectedWorker) {
-    if (unlaunchedChildren.delete(pid)) {
-      // Nothing of the child's own was attached, so it is detached as it ends.
-      reportProcessExit(pid, exitStatus);
-      ownedJobs.detached(pid);
-    }
-    return;
-  }
-  const info = processes.get(pid);
-  if (!info || info.worker !== expectedWorker) return;
-  generationObservations.exited(info, exitStatus);
-  vmInterruptTimers.clear(pid, info);
-
-  const existingTeardown = processTeardowns.get(expectedWorker);
-  if (existingTeardown) {
-    reportProcessExit(pid, exitStatus);
-    return;
-  }
-
-  const teardown = (async () => {
-    // Keep the pid registered until the process worker is gone. musl's
-    // _Exit() loops on SYS_exit after SYS_exit_group returns; while worker
-    // termination is in flight those duplicate exits still need channel
-    // completions, otherwise the worker can park in Atomics.wait with no
-    // registered listener left to wake it.
-    // Required where the terminate leak is present (Bun today); V8 benefits
-    // from the same exact terminal fence instead of relying on forced Worker
-    // termination.
-    // A canceled startup may still be loading its Worker entry module.
-    // Wait for the real fence using the existing exec retirement bound.
-    const retirementWait = cancelProcessWorkerStartup(info.startupPermit)
-      ? EXEC_WORKER_RETIREMENT_WAIT_MS
-      : PROCESS_WORKER_QUIESCENCE_WAIT_MS;
-    try {
-      await kernelWorker.killBlockedProcessForTeardown(pid);
-    } catch (error) {
-      console.warn(`[kernel-worker] pid=${pid} retirement wake failed: ${String(error)}`);
-    }
-    const [, threadsQuiescent] = await Promise.all([
-      waitForProcessWorkerRetirement(info, retirementWait),
-      terminateThreadWorkers(pid),
-    ]);
-    await terminateTrackedWorker(expectedWorker);
-    const exactMemoryTeardown = processWorkerRetirementProven(info) && threadsQuiescent;
-
-    // Deactivate process (zombie until reaped or destroy) after worker
-    // termination so no further guest syscalls can arrive on its channel.
-    const detachResult = await detachExactProcessGeneration({
-      pid,
-      generation: info,
-      operation: "deactivate",
-      retire: (commit) => {
-        if (exactMemoryTeardown) {
-          info.memoryLease.release();
-        } else {
-          info.memoryLease.releaseAfterForcedTermination();
-        }
-        commit(exactMemoryTeardown ? "quiescent" : "forced");
-      },
-    });
-    if (detachResult.status !== "released") {
-      completeVforkGenerationTeardown(
-        info,
-        false,
-        vforkReason,
-        detachResult.error,
-      );
-      reportRetainedProcessGeneration(
-        pid,
-        "process channel teardown",
-        detachResult,
-        exitStatus,
-      );
-      return;
-    }
-
-    externrefProcessOwner.releaseGeneration(info.externrefGeneration);
-    completeVforkGenerationTeardown(
-      info,
-      exactMemoryTeardown,
-      vforkReason,
-      new Error(
-        `vfork child ${pid} exited without an exact Worker quiescence fence`,
-      ),
-    );
-
-    // A superseded old image must not reap the persistent PID that now belongs
-    // to its exec successor.
-    if (!detachResult.mayReapPid) return;
-    try {
-      await retryKernelEntryResult(() => kernelWorker.reapHostOwnedExitedProcess(pid));
-    } catch (error) {
-      reportHostDiagnostic({
-        pid,
-        status: exitStatus,
-        source: "host-owned process reap",
-        message:
-          `[node-kernel-worker] failed to reap completed host-owned pid ${pid}: ` +
-          formatHostErrorDiagnostic(error),
-      });
-    }
-    // Exit was published earlier; completion also requires exact detachment.
-    ownedJobs.detached(pid);
-  })();
-  processTeardowns.set(expectedWorker, teardown);
-  if (retireForkReplayWorker(expectedWorker, teardown)) {
-    // Replay cancellation can wake guest glue before the queued Rust
-    // retirement wake sets its marker. Exit already owns this exact child;
-    // keep its fence listeners active without diagnosing a second crash.
-    intentionallyTerminated.add(expectedWorker);
-  }
-
-  // The process is already a kernel-side zombie at this point. Report the
-  // exit before worker-thread teardown so a slow termination cannot make
-  // NodeKernelHost.spawn() look like the guest process never exited. The
-  // teardown promise remains tracked so destroy() still waits for cleanup.
-  reportProcessExit(pid, exitStatus);
-
-  try {
-    await teardown;
-  } finally {
-    processTeardowns.delete(expectedWorker);
-  }
+  void programs.exited(pid, exitStatus);
 }
 
 // --- Terminate ---
@@ -4389,76 +3811,12 @@ async function handleTerminate(msg: TerminateProcessMessage) {
     await retryKernelEntryResult(() => kernelWorker.signalProcess(pid, 9));
     respond(msg.requestId, true); return;
   }
-  const info = processes.get(pid);
-  if (info) vmInterruptTimers.clear(pid, info);
-
-  // Parity note: the browser host wakes the target to a cooperative exit
-  // before this hard terminate (killBlockedProcessForTeardown in
-  // browser-kernel-worker-entry.ts's handleTerminateProcess). This handler
-  // does not: it terminates the process's workers directly. On Node.js (V8)
-  // `Worker.terminate()` reaps a worker parked in `Atomics.wait`, so that
-  // frees the thread. Under Bun, which reproduces the
-  // JSC-TERMINATE-ATOMICS-WAIT-LEAK defect, a blocked process killed here
-  // still leaks its worker: a known gap in this host, not covered by the
-  // workaround. Destroy and normal process-exit teardown in this file do
-  // wake blocked workers first. See
-  // docs/jsc-terminate-atomics-wait-workaround.md.
-
-  // Terminate thread workers
-  const threads = threadWorkers.get(pid);
-  if (threads) {
-    for (const t of threads) {
-      intentionallyTerminated.add(t.worker as object);
-      forkHostImportsByWorker.get(t.worker as object)?.close();
-      await t.worker.terminate().catch(() => {});
-      try {
-        kernelWorker.notifyThreadExit(pid, t.tid);
-        kernelWorker.removeChannel(pid, t.channelOffset);
-      } catch {}
-    }
-    threadWorkers.delete(pid);
+  const result = await programs.terminate(pid, msg.status);
+  if (result?.retained) {
+    respondError(msg.requestId, `failed to detach exact process generation for pid ${pid}`);
+    return;
   }
-
-  // Terminate main process worker
-  if (info?.worker) {
-    await terminateTrackedWorker(info.worker);
-  }
-  if (info) {
-    externrefProcessOwner.releaseGeneration(info.externrefGeneration);
-  }
-
-  if (info) {
-    const detachResult = await detachExactProcessGeneration({
-      pid,
-      generation: info,
-      operation: "unregister",
-      // terminate_process is an externally forced boundary, not a
-      // cooperative terminal fence. Drop this realm's alias, but never treat
-      // the backing as reusable even if Worker.terminate() has resolved.
-      retire: (commit) => {
-        info.memoryLease.releaseAfterForcedTermination();
-        commit("forced");
-      },
-    });
-    if (detachResult.status !== "released") {
-      reportRetainedProcessGeneration(
-        pid,
-        "terminate_process teardown",
-        detachResult,
-        msg.status,
-      );
-      respondError(
-        msg.requestId,
-        `failed to detach exact process generation for pid ${pid}`,
-      );
-      return;
-    }
-    // A forced terminate posts no exit. A superseded pid belongs to its exec successor.
-    if (detachResult.detachDisposition === "removed-or-absent") {
-      ownedJobs.exited(pid, msg.status);
-      ownedJobs.detached(pid);
-    }
-  } else {
+  if (result === undefined) {
     try {
       kernelWorker.unregisterProcess(pid);
     } catch (error) {
@@ -4488,104 +3846,12 @@ async function performDestroy() {
   // process state; wait until each has ended so none outlives destroy.
   await workerAdapter?.dispose();
   await repoLazyAssetResolver?.close();
-  // [RUNTIME-WORKAROUND: JSC-TERMINATE-ATOMICS-WAIT-LEAK]
-  // WORKAROUND, remove when the engine bug is fixed; see
+  // [RUNTIME-WORKAROUND: JSC-TERMINATE-ATOMICS-WAIT-LEAK] The kernel wakes
+  // every blocked Worker and lets it leave before it ends any by force:
+  // where the defect is present (Bun), `Worker.terminate()` frees neither the
+  // thread nor the memory of one parked in Atomics.wait. See
   // docs/jsc-terminate-atomics-wait-workaround.md.
-  //
-  // Where the defect is present, `Worker.terminate()` cannot free a worker
-  // parked in Atomics.wait on its syscall channel — the state every blocked
-  // process/thread worker sits in — so terminating them directly leaks their
-  // threads + committed memory. This host entry backs BOTH Node.js (V8) and
-  // Bun; on Bun 1.3.3 the leak reproduces, so we must first wake every blocked
-  // worker into a cooperative exit (killAllBlockedForTeardown queues SIGKILL +
-  // EINTR; the guest glue runs kernel_exit → wasm trap → the worker idles →
-  // terminate() reclaims it). This is harmless on V8, so we do it
-  // unconditionally rather than sniff the engine, matching the browser host
-  // (which does the same and is likewise a no-op cost on Chrome/V8). Phases
-  // mirror browser-kernel-worker-entry.ts performDestroy.
-  const destroyProgress = createDestroyProgressReporter((event) =>
-    post({ type: "destroy_progress", event }),
-  );
-  let retiringPids = new Set<number>();
-  try { retiringPids = await kernelWorker.beginKernelTeardown(); } catch (e) {
-    console.error(`[node-kernel-worker] beginKernelTeardown failed: ${e}`);
-  }
-  destroyProgress.startDraining(retiringPids.size);
-  const drainDeadline = Date.now() + DESTROY_KILL_DRAIN_TIMEOUT_MS;
-  const liveWokenCount = () => {
-    let live = 0;
-    for (const pid of retiringPids) if (processes.has(pid)) live++;
-    return live;
-  };
-  let liveWoken = liveWokenCount();
-  while (liveWoken > 0 && Date.now() < drainDeadline) {
-    destroyProgress.drained(retiringPids.size - liveWoken);
-    await new Promise((r) => setTimeout(r, DESTROY_KILL_DRAIN_POLL_MS));
-    liveWoken = liveWokenCount();
-  }
-  destroyProgress.drained(retiringPids.size - liveWoken);
-  if (liveWoken > 0) {
-    console.warn(`[node-kernel-worker] destroy drain timed out with woken process(es) still live; force-terminating`);
-  }
-
-  const retireCurrentGenerations = async (): Promise<void> => {
-    const stragglers = [...processes.entries()];
-    destroyProgress.startTerminating(stragglers.length);
-    for (const [pid, info] of stragglers) {
-      // WHY: exit already owns this exact generation's retirement. Stealing
-      // its ledger entry while worker settling is pending mislabels a proven
-      // cooperative exit as forced and can release its lease twice.
-      const exiting = processTeardowns.get(info.worker);
-      if (exiting) await exiting;
-      if (processes.get(pid) !== info) {
-        destroyProgress.terminatedOne();
-        continue;
-      }
-      vmInterruptTimers.clear(pid, info);
-      const [workerQuiescent, threadsQuiescent] = await Promise.all([
-        waitForProcessWorkerRetirement(info, PROCESS_WORKER_QUIESCENCE_WAIT_MS),
-        terminateThreadWorkers(pid),
-      ]);
-      await terminateTrackedWorker(info.worker);
-      externrefProcessOwner.releaseGeneration(info.externrefGeneration);
-      const detachResult = await detachExactProcessGeneration({
-        pid,
-        generation: info,
-        operation: "unregister",
-        retire: (commit) => {
-          if (workerQuiescent && threadsQuiescent) {
-            info.memoryLease.release();
-          } else {
-            info.memoryLease.releaseAfterForcedTermination();
-          }
-          commit(workerQuiescent && threadsQuiescent ? "quiescent" : "forced");
-        },
-      });
-      if (detachResult.status !== "released") {
-        reportRetainedProcessGeneration(
-          pid,
-          "destroy process teardown",
-          detachResult,
-        );
-      }
-      destroyProgress.terminatedOne();
-    }
-  };
-  await retireCurrentGenerations();
-  await Promise.allSettled([...processTeardowns.values()]);
-  // A teardown await can race an exec successor into the PID map. Sweep the
-  // now-current exact objects, then retry only transactions whose ownership
-  // remained unknown because a prior phase threw.
-  await retireCurrentGenerations();
-  const retryResults = await processGenerationDetaches.retryPending();
-  for (const result of retryResults) {
-    if (result.status !== "released") {
-      console.warn(
-        "[node-kernel-worker] destroy retained an exact process generation: " +
-        formatHostErrorDiagnostic(result.error),
-      );
-    }
-  }
+  const retainedPrograms = await programs.shutdown(processes);
   // Process workers can still have pthread/JS-worker children. Terminate
   // them explicitly before clearing the map so destroy does not leave worker
   // threads keeping the Vitest fork alive.
@@ -4599,11 +3865,8 @@ async function performDestroy() {
   // Only exact-generation transactions may remove map entries. The enclosing
   // creator gate proves no later spawn/exec/fork/clone continuation can install
   // another Worker alias after this check.
-  let gracefulDetachComplete =
-    processGenerationDetaches.pendingCount === 0 && processes.size === 0;
+  let gracefulDetachComplete = retainedPrograms === 0 && processes.size === 0;
   vmInterruptTimers.clearAll();
-  processTeardowns.clear();
-  reportedExits.clear();
   threadModuleCache.clear();
   kernelWorker.wasmModules.clear();
   kernelWorker.sharedLibraries.clear();
@@ -4873,7 +4136,7 @@ async function handleExportRootfsImage(
   }
   try {
     const image = await rootfsSnapshotGate.runSnapshot(async () => {
-      if (processes.size !== 0 || processTeardowns.size !== 0) {
+      if (processes.size !== 0 || programs.endingCount !== 0) {
         throw new Error(
           "rootfs export requires a quiescent kernel with no live or tearing-down processes",
         );
@@ -4954,7 +4217,7 @@ async function handleExportRootfsImageToFile(
   });
   try {
     const result = msg.portable ? await save() : await rootfsSnapshotGate.runSnapshot(async () => {
-      if (processes.size !== 0 || processTeardowns.size !== 0) {
+      if (processes.size !== 0 || programs.endingCount !== 0) {
         throw new Error("rootfs export requires a quiescent kernel with no live or tearing-down processes");
       }
       return save();

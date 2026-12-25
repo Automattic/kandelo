@@ -2597,7 +2597,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 78,
+      "required_host_adapter_version": 79,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2731,6 +2731,73 @@
       "read": 1,
       "write": 2
     },
+    "program_control": {
+      "detach": {
+        "keepProcess": 0,
+        "removeProcess": 1
+      },
+      "detached": {
+        "done": 0,
+        "failed": 2,
+        "superseded": 1
+      },
+      "effects": {
+        "cancelStartup": 3,
+        "clearTimer": 6,
+        "detach": 8,
+        "endWorker": 7,
+        "finished": 12,
+        "publishExit": 2,
+        "reap": 11,
+        "recordFailure": 1,
+        "releaseMemory": 10,
+        "releaseViews": 9,
+        "setTimer": 5,
+        "shutdownDone": 14,
+        "shutdownProgress": 13,
+        "stopped": 15,
+        "wake": 4
+      },
+      "facts": {
+        "detached": 7,
+        "ended": 1,
+        "fence": 5,
+        "live": 11,
+        "shutdown": 10,
+        "startupCanceled": 3,
+        "succeeded": 12,
+        "timer": 9,
+        "viewsReleased": 8,
+        "woken": 4,
+        "worker": 2,
+        "workerGone": 6
+      },
+      "fences": {
+        "never": 2,
+        "noneYet": 0,
+        "proven": 1
+      },
+      "fields": {
+        "a": 16,
+        "b": 20,
+        "c": 24,
+        "kind": 0,
+        "program": 8,
+        "task": 4
+      },
+      "outcomes": {
+        "exact": 0,
+        "forced": 1,
+        "retained": 2
+      },
+      "reasons": {
+        "abandoned": 3,
+        "exited": 1,
+        "failed": 2,
+        "replaced": 4
+      },
+      "record_bytes": 32
+    },
     "required_kernel_exports": [
       "__abi_version",
       "kernel_alloc_scratch",
@@ -2828,6 +2895,7 @@
       "kernel_process_metadata_read",
       "kernel_process_metadata_stage",
       "kernel_process_secure_exec",
+      "kernel_program_report",
       "kernel_psync_admit_image",
       "kernel_publish_process_exit",
       "kernel_publish_spawn_child",
@@ -2880,7 +2948,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 78,
+    "version": 79,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -5386,6 +5454,11 @@
       "kind": "func",
       "name": "kernel_process_secure_exec",
       "signature": "(i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_program_report",
+      "signature": "(i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",

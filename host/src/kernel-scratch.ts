@@ -190,6 +190,7 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = intrinsicObjectFreeze([
   "kernel_group_exec_control",
   "kernel_group_root_control",
   "kernel_group_retirement_control",
+  "kernel_program_report",
   "kernel_memory_group_storage_fork",
   "kernel_memory_group_storage_mapping",
   "kernel_memory_group_storage_snapshot",
@@ -317,6 +318,8 @@ export function kernelScratchRequiredPointerArguments(
   name: KernelScratchExportName,
 ): readonly number[] {
   switch (name) {
+    case "kernel_program_report":
+      return REQUIRED_POINTER_0_2;
     case "kernel_group_completion":
       // Rust decodes the entire request before mutation and copies its reply
       // before returning; neither scratch pointer is retained by ProcessTable.
@@ -507,6 +510,7 @@ function isKernelScratchExportName(
 ): value is KernelScratchExportName {
   switch (value) {
     case "kernel_group_completion":
+    case "kernel_program_report":
     case "kernel_group_retirement_control":
     case "kernel_group_root_control":
     case "kernel_group_exec_control":

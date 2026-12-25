@@ -17,6 +17,7 @@ pub mod group_completion;
 pub mod exec_control;
 pub mod root_control;
 pub mod retirement_control;
+pub mod program_control;
 pub mod group_access;
 pub mod group_memory_change;
 pub mod group_memory_layout;
@@ -3062,7 +3063,10 @@ pub mod abi {
     ///     longer read the contents of every file to check them.
     /// 78: `kernel_overlay_activation_codec` operation 32 says whether no
     ///     install of a saved computer's disk ever finished.
-    pub const HOST_ADAPTER_VERSION: u32 = 78;
+    /// 79: the kernel decides how a program ends: the host reports what it
+    ///     saw and performs what `kernel_program_report` answers
+    ///     (`crate::program_control`).
+    pub const HOST_ADAPTER_VERSION: u32 = 79;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -3319,6 +3323,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_process_metadata_read"),
         HostAdapterKernelExport::required("kernel_process_metadata_stage"),
         HostAdapterKernelExport::required("kernel_process_secure_exec"),
+        HostAdapterKernelExport::required("kernel_program_report"),
         HostAdapterKernelExport::required("kernel_psync_admit_image"),
         HostAdapterKernelExport::optional_until("kernel_publish_process_exit", 53, 54),
         HostAdapterKernelExport::required("kernel_publish_spawn_child"),

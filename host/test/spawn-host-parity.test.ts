@@ -108,7 +108,7 @@ function expectDeadStartUsesOrdinaryTeardown(handler: string, entry: string): vo
     handler,
     `${entry} must retry contention before ordinary lifecycle teardown`,
   ).toMatch(
-    /const signal = await retryKernelEntryResult\(\s*\(\) => kernelWorker\.finalizePendingChildTermination\(childPid\),\s*\);\s*lifecycleTeardownStarted = true;\s*await awaitFinalizedProcessTeardown\(/s,
+    /const signal = await retryKernelEntryResult\(\s*\(\) => kernelWorker\.finalizePendingChildTermination\(childPid\),\s*\);\s*lifecycleTeardownStarted = true;\s*await programs\.exited\(/s,
   );
   expect(
     handler,
@@ -133,9 +133,9 @@ describe("spawn host parity", () => {
 
   it("both hosts give the process-memory allocator the configured fork copy mode", () => {
     for (const entry of [nodeEntry, browserEntry]) {
-      expect(readFileSync(entry, "utf8"), entry).toMatch(
-        /new ProcessMemoryAllocator\(\{[\s\S]*?forkCopy: msg\.config\.forkCopy,[\s\S]*?\}\);/,
-      );
+      const source = readFileSync(entry, "utf8");
+      expect(source, entry).toMatch(/new ProcessMemoryAllocator\(\{[\s\S]*?forkCopy(?:: msg\.config\.forkCopy)?,[\s\S]*?\}\);/);
+      expect(source, entry).toContain("msg.config.forkCopy");
     }
     for (const host of ["node-kernel-host.ts", "browser-kernel-host.ts"]) {
       expect(
@@ -345,19 +345,14 @@ describe("spawn host parity", () => {
         ["fork", ordinaryForkHandlerSource(src)],
         ["spawn", posixSpawnHandlerSource(src)],
       ] as const) {
-        const marked = handler.indexOf("unlaunchedChildren.add(childPid)");
+        const marked = handler.indexOf("programs.launching(childPid)");
         expect(marked, `${entry} ${name} must mark its child unlaunched`).toBeGreaterThanOrEqual(0);
         expect(marked, `${entry} ${name} must mark its child before its first yield`)
           .toBeLessThan(handler.indexOf("await "));
       }
       const register = src.slice(src.indexOf("function registerObservedProcess("));
       expect(register.slice(0, register.indexOf("\n}\n")), `${entry} registration must end the unlaunched state`)
-        .toContain("unlaunchedChildren.delete(pid)");
-      const finish = src.slice(src.indexOf("async function finishProcessExit("));
-      const noWorker = finish.slice(finish.indexOf("if (!expectedWorker) {"), finish.indexOf("const info = processes.get(pid);"));
-      expect(noWorker, `${entry} must publish an unlaunched child's exit`).toMatch(
-        /unlaunchedChildren\.delete\(pid\)[\s\S]*(?:post\(\{ type: "exit"|reportProcessExit\(pid, exitStatus\))[\s\S]*ownedJobs\.detached\(pid\)/,
-      );
+        .toContain("programs.launched(pid)");
     }
   });
 

@@ -4464,3 +4464,14 @@ first volume, and 4 that a journal in the format before KIFS is. The result is
 1 when the host may remove the disk and install it again, and 0 otherwise.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 79
+
+The kernel decides how a program ends. The host reports what it saw through
+`kernel_program_report` and performs the effects it answers with. Both are
+lists of 32-byte records, whose kinds and fields are in
+`shared::program_control` and, for JavaScript, in the generated
+`PROGRAM_CONTROL`. When the answer fills the host's buffer, an empty report
+returns the rest.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

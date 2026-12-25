@@ -1,5 +1,5 @@
 import type { MemoryGroupTaskReceipt } from "./memory-group-protocol";
-import { createWorkerAbsence, DeferredWorkerHandle, type WorkerAbsence } from "./deferred-worker-handle";
+import { createWorkerAbsence, type WorkerAbsence } from "./deferred-worker-handle";
 import type { WorkerHandle } from "./worker-adapter";
 import type { InstancesDrainedMessage } from "./worker-supervisor-protocol";
 
@@ -146,75 +146,6 @@ export function eitherWorkerQuiescence(
   return either;
 }
 
-export async function waitForWorkerQuiescence(
-  quiescence: WorkerQuiescence,
-  timeoutMs: number,
-): Promise<boolean> {
-  if (quiescence.settled) return true;
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-  await Promise.race([
-    quiescence.promise,
-    new Promise<void>((resolve) => {
-      timeout = setTimeout(resolve, timeoutMs);
-    }),
-  ]);
-  if (timeout !== undefined) clearTimeout(timeout);
-  return quiescence.settled;
-}
-
-export async function waitForExecRetirement(
-  retirement: WorkerQuiescence,
-  quiescence: WorkerQuiescence,
-  timeoutMs: number,
-): Promise<boolean> {
-  if (retirement.settled && quiescence.settled) return true;
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-  await Promise.race([
-    Promise.all([retirement.promise, quiescence.promise]),
-    new Promise<void>((resolve) => {
-      timeout = setTimeout(resolve, timeoutMs);
-    }),
-  ]);
-  if (timeout !== undefined) clearTimeout(timeout);
-  // exec_retired proves worker-main took the intentional no-SYS_EXIT path;
-  // memory_quiescent proves worker-main returned and no longer owns Memory.
-  return retirement.settled && quiescence.settled;
-}
-
-/** Retire independent realms together only with exact ownership proof.
- * Callers accept actual terminal fences or a sealed never-constructed realm;
- * absence must never settle a memory_quiescent/exec_retired message fence. */
-export async function retireWorkerBatch<T>(options: {
-  workers: readonly T[];
-  mayRetireTogether: boolean;
-  retirementProven: (worker: T) => boolean;
-  terminate: (worker: T) => Promise<void>;
-  release: (worker: T) => void;
-}): Promise<boolean> {
-  const { workers, retirementProven, terminate, release } = options;
-  const retire = async (worker: T): Promise<void> => {
-    await terminate(worker);
-    // A sibling's acknowledgement never authorizes this realm's metadata.
-    release(worker);
-  };
-  if (options.mayRetireTogether && workers.every(retirementProven)) {
-    // WHY: browser termination has an independent settle interval per realm.
-    // Serial waits multiply that interval by thread count and can lose a
-    // cooperative exit to destroy's forced-retirement deadline. Exact terminal
-    // fences prove these guests cannot grow memory while siblings retire.
-    const results = await Promise.allSettled(workers.map(retire));
-    const failure = results.find((result) => result.status === "rejected");
-    if (failure?.status === "rejected") throw failure.reason;
-  } else {
-    // Missing fences retain the existing containment order; a timeout is not
-    // evidence that concurrent destruction of live instances is safe.
-    for (const worker of workers) await retire(worker);
-  }
-  // An acknowledgement may arrive while host termination settles. Read exact
-  // ownership proofs again rather than freezing a timed-out observation.
-  return workers.every(retirementProven);
-}
-
 /** Main-realm absence is a different proof from either worker-main ACK. */
 export interface ProcessWorkerRetirement {
   readonly worker: WorkerHandle;
@@ -243,28 +174,6 @@ export function sealProcessWorkerAbsence(generation: ProcessWorkerRetirement): b
   // The exact concrete handle must seal its monotonic never-attempted state
   // before a later continue can construct a realm on a retired backing.
   return generation.workerAbsence?.seal() ?? false;
-}
-
-export function processWorkerRetirementProven(generation: ProcessWorkerRetirement): boolean {
-  return generation.workerQuiescence.settled || generation.workerAbsence?.proven === true;
-}
-
-export async function waitForProcessWorkerRetirement(
-  generation: ProcessWorkerRetirement,
-  timeoutMs: number,
-  requireExecRetirement = false,
-): Promise<boolean> {
-  if (sealProcessWorkerAbsence(generation)) return true;
-  // A throwing factory never attached the fence listeners. Go straight to
-  // forced retirement, which cannot authorize reuse of the backing.
-  if (DeferredWorkerHandle.factoryThrew(generation.worker)) return false;
-  if (!requireExecRetirement) {
-    return waitForWorkerQuiescence(generation.workerQuiescence, timeoutMs);
-  }
-  const retired = generation.threadExit === undefined
-    ? generation.execRetirement
-    : eitherWorkerQuiescence(generation.execRetirement, generation.threadExit);
-  return waitForExecRetirement(retired, generation.workerQuiescence, timeoutMs);
 }
 
 /** The clone owner must observe initialization before returning success.

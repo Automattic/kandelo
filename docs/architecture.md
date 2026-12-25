@@ -768,10 +768,25 @@ teardown can complete the channel while the registration still exists.
 If that image was removed, replaced, or interrupted during asynchronous
 preparation, the host cancels its target and returns `ESRCH` before Rust
 commits. It preserves any transition already belonging to a successor.
-Once replacement is registered, the discarded image's lease retires through
-the same exact-generation ledger used by exit, termination, and destroy.
-Overlapping cleanup paths therefore consume the lease once without removing
-or reaping the replacement's persistent process ID.
+Once replacement is registered, the discarded image ends as any other program
+does. Overlapping cleanup paths therefore consume its lease once, without
+removing or reaping the replacement's persistent process ID.
+
+The kernel decides how a program ends, whether it exits, crashes, is killed,
+is replaced by exec, never started, or is left when the machine shuts down.
+The host reports what it saw (`kernel_program_report`): that a program ended,
+that a Worker sent its last message, that a timer ran out. The kernel answers
+with what the host does next, in order: publish the exit, wake the program's
+threads, end its Workers, detach it, give up its memory. A Worker's *fence* is
+its own message that it can no longer reach the memory. Fences get 100 ms, or
+5 s for a Worker that was still loading or that exec replaced. Memory whose
+Workers all sent one is released exactly; otherwise it counts as forced and is
+never used again. A program that an embedder ends dies by `SIGKILL`, so its parent
+can reap it. The rules and their tests are in
+`crates/runtime-core/src/program_control/`; `host/src/program-driver.ts` does
+the work on Node and in browsers. A parent learns of the exit at once, before
+the Workers have stopped. Programs in memory groups still end through their
+own retirement commands.
 
 NodeKernelHost and BrowserKernel expose an optional
 `onProcessGenerationEvent` observer selected before initialization. Without an

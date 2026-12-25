@@ -126,28 +126,6 @@ describe("host-owned exited-process reaping", () => {
     ).toThrow("kernel_reap_exited_child export is unavailable");
   });
 
-  it("keeps the normal Node and browser exit paths symmetric", () => {
-    for (const entry of [
-      "../src/node-kernel-worker-entry.ts",
-      "../src/browser-kernel-worker-entry.ts",
-    ]) {
-      const source = readFileSync(join(__dirname, entry), "utf8");
-      const finishExit = source.slice(source.indexOf("async function finishProcessExit"));
-      const exactDetachAt = finishExit.indexOf(
-        "detachExactProcessGeneration({",
-      );
-      const deactivateAt = finishExit.indexOf('operation: "deactivate"');
-      const terminateAt = finishExit.indexOf("terminateTrackedWorker(expectedWorker");
-      const reapAt = finishExit.indexOf("reapHostOwnedExitedProcess(");
-      expect(exactDetachAt).toBeGreaterThanOrEqual(0);
-      expect(deactivateAt).toBeGreaterThanOrEqual(0);
-      expect(terminateAt).toBeGreaterThanOrEqual(0);
-      expect(reapAt).toBeGreaterThan(terminateAt);
-      expect(reapAt).toBeGreaterThan(exactDetachAt);
-      expect(exactDetachAt).toBeGreaterThan(terminateAt);
-    }
-  });
-
   it(
     "preserves descendant wait/reap and reuses one Node kernel without retained processes",
     async () => {

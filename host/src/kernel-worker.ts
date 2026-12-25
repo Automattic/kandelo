@@ -29,7 +29,7 @@ import {
   encodeGroupMemoryLayout,
   MemoryGroupProtocolFault, type MemoryGroupSnapshot, type MemoryGroupTaskReceipt,
 } from "./memory-group-protocol";
-import { MEMORY_GROUP_PROTOCOL } from "./generated/abi";
+import { MEMORY_GROUP_PROTOCOL, PROGRAM_CONTROL } from "./generated/abi";
 import {
   hostProcessFailureCode,
   hostProcessFailureExitStatus,
@@ -20064,6 +20064,7 @@ export class CentralizedKernelWorker {
         } catch { continue; }
         if (status === CH_IDLE && this.#endInThreadSleep(registration, channel, entry)) {
           woken.add(registration.pid);
+          if (alreadyExited) this.#retireIdleChannelForTeardown(channel);
           continue;
         }
         if (status === CH_IDLE && (includeRunning || alreadyExited)) {
@@ -20138,7 +20139,11 @@ export class CentralizedKernelWorker {
    * wake must be driven off `CH_STATUS`, exactly as the global method does. See
    * docs/jsc-terminate-atomics-wait-workaround.md.
    */
-  killBlockedProcessForTeardown(pid: number): Promise<Set<number>> {
+  killBlockedProcessForTeardown(
+    pid: number,
+    /** Leave the process alone if it runs another image by now. */
+    expectedMemory?: WebAssembly.Memory,
+  ): Promise<Set<number>> {
     if (this.#kernelFatalError !== null) {
       return this.#resolvePromise(new Set<number>());
     }
@@ -20150,6 +20155,7 @@ export class CentralizedKernelWorker {
             const woken = this.#killBlockedProcessForTeardownWithinKernelEntry(
               pid,
               entry,
+              expectedMemory,
             );
             entry.deferProtocolEffect(() => {
               resolve(woken);
@@ -20168,10 +20174,12 @@ export class CentralizedKernelWorker {
   #killBlockedProcessForTeardownWithinKernelEntry(
     pid: number,
     entry: KernelWorkerEntryContext,
+    expectedMemory?: WebAssembly.Memory,
   ): Set<number> {
     const woken = new Set<number>();
     const registration = this.processes.get(pid);
     if (!registration) return woken;
+    if (expectedMemory && registration.memory !== expectedMemory) return woken;
 
     // Drop this pid's pending-retry bookkeeping so a timer cannot re-arm a
     // syscall behind the wake. Scoped to the target's channels — sibling
@@ -20218,8 +20226,9 @@ export class CentralizedKernelWorker {
         status = this.loadChannelStatus(channel);
       } catch { continue; }
       if (status === CH_IDLE) {
-        if (this.#endInThreadSleep(registration, channel, entry)) woken.add(pid);
-        else this.#retireIdleChannelForTeardown(channel);
+        const asleep = this.#endInThreadSleep(registration, channel, entry);
+        if (asleep) woken.add(pid);
+        if (!asleep || alreadyExited) this.#retireIdleChannelForTeardown(channel);
         continue;
       }
       if (status !== CH_PENDING) {
@@ -20443,6 +20452,10 @@ export class CentralizedKernelWorker {
 
   /**
    * Retire an idle channel of a process being torn down.
+   *
+   * WHY also for a thread that still counts as asleep in an in-thread call
+   * once its process has exited: that exit already woke it, and it will find
+   * the process dead and wait on this channel, not make its call here.
    *
    * A thread whose in-thread kernel call found its process killed by a
    * signal waits on its idle channel until the host changes it
@@ -34074,6 +34087,48 @@ export class CentralizedKernelWorker {
         return undefined;
       },
     );
+  }
+
+  /** Whether there is a kernel that can take a `programReport`. */
+  get canReportPrograms(): boolean {
+    return this.#kernelInstance !== null && this.#kernelFatalError === null;
+  }
+
+  /**
+   * Tell the kernel what the host saw of the machine's programs, as encoded
+   * facts, and hand `perform` the effects it answers with
+   * (`shared::program_control`; `program-driver.ts` is the only caller).
+   *
+   * Reports are taken in the order of the calls, now or once the kernel is
+   * free. `perform` runs after the entry has ended, so it may enter the
+   * kernel again. After a fatal kernel failure nothing is reported: the host
+   * then ends every Worker itself.
+   */
+  programReport(facts: Uint8Array, perform: (effects: Uint8Array) => void): void {
+    if (this.#kernelFatalError !== null) return;
+    this.#runOrDeferKernelEntry("program report", (entry) => {
+      const region = this.#requireMainScratchRegion();
+      const outAt = Math.ceil(region.capacity / 2 / PROGRAM_CONTROL.record_bytes) * PROGRAM_CONTROL.record_bytes;
+      const outBytes = Math.floor((region.capacity - outAt) / PROGRAM_CONTROL.record_bytes) * PROGRAM_CONTROL.record_bytes;
+      if (facts.byteLength > outAt) {
+        throw new Error(`Program report of ${facts.byteLength} bytes exceeds the kernel's ${outAt}`);
+      }
+      const effects: Uint8Array[] = [];
+      for (let written = outBytes, report = facts; written === outBytes; report = report.subarray(0, 0)) {
+        effects.push(region.withLease((lease) => {
+          if (report.byteLength > 0) lease.copyFrom(report, 0, 0, report.byteLength);
+          written = this.#invokeEntryScratchExport(entry, lease, "kernel_program_report", [
+            lease.exportPointer(0, report.byteLength), report.byteLength, lease.exportPointer(outAt, outBytes), outBytes,
+          ]);
+          if (written < 0) throw new Error(`Kernel refused a program report: errno ${-written}`);
+          return lease.copyOut(outAt, written);
+        }));
+      }
+      const answer = new Uint8Array(effects.reduce((total, part) => total + part.byteLength, 0));
+      effects.reduce((at, part) => { answer.set(part, at); return at + part.byteLength; }, 0);
+      entry.deferProtocolEffect(() => { perform(answer); return undefined; });
+      return undefined;
+    });
   }
 
   /** Reap one exited top-level process through the serialized kernel entry. */

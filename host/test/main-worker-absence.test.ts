@@ -6,23 +6,22 @@ import { once } from "node:events";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 import { DeferredWorkerHandle, createWorkerAbsence } from "../src/deferred-worker-handle";
-import { cancelProcessWorkerStartup, createWorkerQuiescence, prepareProcessWorkerAbsence, sealProcessWorkerAbsence,
-  processWorkerRetirementProven, waitForProcessWorkerRetirement } from "../src/worker-quiescence";
+import { createWorkerQuiescence, prepareProcessWorkerAbsence, sealProcessWorkerAbsence } from "../src/worker-quiescence";
 import { MockWorkerHandle, type WorkerHandle } from "../src/worker-adapter";
 import { ProcessMemoryAllocator, acquireForkMemoryClone, FORK_SAVE_BUFFER_SIZE } from "../src/process-memory";
 import { prepareChannel } from "../src/process-memory-views";
 import { ProcessGenerationObservations, type ProcessGenerationEventData } from "../src/process-generation-observation";
 import {
-  ForkReplayGateCoordinator, ForkReplayWorkerStartupError, observeForkReplayWorker, retireForkReplayWorker,
+  ForkReplayGateCoordinator, ForkReplayWorkerStartupError, observeForkReplayWorker,
   waitForForkReplayRetirement,
 } from "../src/fork-replay-gate";
 import { formatHostErrorDiagnostic } from "../src/host-diagnostic";
 import { VforkLifetimeCoordinator, VforkAddressSpaceBusyError } from "../src/vfork-lifetime";
-import { ExactProcessGenerationDetachLedger } from "../src/process-generation-detach";
+import { ProgramDriver } from "../src/program-driver";
 import { hostProcessFailureExitStatus, signalExitStatus } from "../src/trap-signals";
-import { signalFromExitStatus } from "../src/process-lifecycle";
 import { ABI_VERSION } from "../src/generated/abi";
 import type { CentralizedKernelWorker } from "../src/kernel-worker";
+import { decidingKernel } from "./support/program-driver-fixture";
 import { kernelSyscallSubmitModules } from "./support/syscall-submit-module";
 
 const syscallSubmit = await kernelSyscallSubmitModules();
@@ -32,13 +31,13 @@ const PAGE = 65536, PARENT = 41, CHILD = 73;
 type Host = "node" | "browser";
 type Mode = "dead" | "stale" | "deferred" | "started" | "constructor-failure" | "started-stale";
 
-/** Actual entry bodies and DeferredWorkerHandle, with bounded platform
- * dependencies. No normal guest/kernel is built or claimed by these controls. */
-function actualMainLaunchControl(host: Host, ptrWidth: 4 | 8, vfork: boolean, mode: Mode,
+/** Actual entry bodies, DeferredWorkerHandle and program driver, with the
+ * real kernel's decisions about ending and bounded platform dependencies. No normal guest/kernel is built or claimed by these controls. */
+async function actualMainLaunchControl(host: Host, ptrWidth: 4 | 8, vfork: boolean, mode: Mode,
   factory?: () => WorkerHandle) {
   const url = new URL(`../src/${host}-kernel-worker-entry.ts`, import.meta.url);
   const source = ts.createSourceFile(url.pathname, readFileSync(url, "utf8"), ts.ScriptTarget.Latest, true);
-  const names = ["handleOrdinaryFork", "handleVfork", "installProcessWorkerListeners", "terminateTrackedWorker", "registerObservedProcess", "finishProcessExit"];
+  const names = ["handleOrdinaryFork", "handleVfork", "installProcessWorkerListeners", "terminateTrackedWorker", "registerObservedProcess"];
   const functions = names.map(name => {
     const found = source.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name);
     if (!found) throw Error(`missing actual ${host} ${name}`);
@@ -74,26 +73,33 @@ function actualMainLaunchControl(host: Host, ptrWidth: 4 | 8, vfork: boolean, mo
     backing = factory?.() ?? new MockWorkerHandle(); return backing;
   });
   const consumedLeases = new WeakSet<object>();
-  const ledger = new ExactProcessGenerationDetachLedger<any>(
-    pid => processes.get(pid), (pid, exact) => {if (processes.get(pid) === exact) processes.delete(pid);},
-    (exact, result) => observations.retired(exact, result),
-  );
-  const detach = vi.fn(async ({pid, generation: exact, retire}: any) => ledger.detach({
-    pid, generation: exact, memory: exact.memory,
-    detach: (_pid, expected) => !processes.has(pid) || processes.get(pid)?.memory === expected,
-    settle() {},
-    async retire(commit) {await retire(commit); consumedLeases.add(exact.memoryLease);},
-  }));
   let actual: any;
-  const retireActual = (info = generation): Promise<void> => host === "node"
-    ? actual.finish(CHILD, 0, info.worker, "exit")
-    : actual.finish(CHILD, 0, 11, info.worker, "exit");
-  const awaitTeardown = vi.fn(async () => {
-    teardownSnapshot = {mainAck: generation.workerQuiescence.settled, execAck: generation.execRetirement.settled,
-      absent: generation.workerAbsence?.proven ?? false};
-    await retireActual();
+  const programs = new ProgramDriver<any>({
+    kernel: () => kernelWorker as never,
+    current: pid => processes.get(pid),
+    takeThreads: () => [],
+    onEnding() {
+      teardownSnapshot = {mainAck: generation.workerQuiescence.settled, execAck: generation.execRetirement.settled,
+        absent: generation.workerAbsence?.proven ?? false};
+    },
+    publishExit() {},
+    endWorker: (_pid, info) => actual.terminate(info.worker),
+    releaseViews: () => true,
+    forget: pid => {processes.delete(pid);},
+    onEnded(_pid, info, {exact, reason}) {
+      consumedLeases.add(info.memoryLease);
+      const phase = lifetime.phaseForChild(info); if (phase === undefined || reason === undefined) return;
+      if (!exact) lifetime.requireAddressSpaceContainment(info, Error("no exact fence"));
+      else if (phase === "starting") lifetime.completeWithoutBorrow(info, reason === "exit" ? "exit" : "signal");
+      else lifetime.completeAfterExactTeardown(info, reason);
+    },
+    onDetached() {}, onShutdownProgress() {}, observations,
+    reportDiagnostic({message}) {throw Error(message);},
   });
-  const kernelWorker = {
+  const retireActual = () => programs.exited(CHILD, 0, "exit", generation);
+  const kernelWorker = Object.assign(await decidingKernel(), {
+    deactivateProcess: (pid: number, expected?: WebAssembly.Memory) =>
+      !processes.has(pid) || processes.get(pid)?.memory === expected,
     wasmModules: new WasmModuleCache(),
     // No program in the fixture loads a library.
     sharedLibraries: new SharedLibraries({
@@ -120,9 +126,6 @@ function actualMainLaunchControl(host: Host, ptrWidth: 4 | 8, vfork: boolean, mo
     // Direct syscalls are off in these launches, as on the default backend.
     directAttachment: () => undefined,
     finalizePendingChildTermination: () => 0,
-    killBlockedProcessForTeardown: async () => new Set<number>(),
-    notifyHostProcessCrashed() {},
-    reapHostOwnedExitedProcess: () => "guest-owned",
     startProcessWorkerWhenRunnable(_pid, _memory, launch, stop) {
       start = launch;
       cancel = stop;
@@ -139,16 +142,14 @@ function actualMainLaunchControl(host: Host, ptrWidth: 4 | 8, vfork: boolean, mo
   } satisfies Pick<CentralizedKernelWorker,
     "wasmModules" | "sharedLibraries" | "shouldLaunchPendingChild" | "registerProcess" | "inheritProcessSharedMappings" |
     "reserveHostRegionAt" | "processSecureExec" | "getKernelAbiVersion" | "getKernelAbiContractDigest" | "syscallSubmitModules" | "forkResumeStatus" | "forkResumeModules" | "retirementChecksModule" |
-    "getWorkerRealtimeClock" | "finalizePendingChildTermination" | "killBlockedProcessForTeardown" |
-    "notifyHostProcessCrashed" | "reapHostOwnedExitedProcess" | "startProcessWorkerWhenRunnable"
-  >;
+    "getWorkerRealtimeClock" | "finalizePendingChildTermination" | "deactivateProcess" | "startProcessWorkerWhenRunnable"
+  >);
   const deps = {
     processes, processMemoryAllocator: allocator, sampleProcessMemoryStats: () => undefined, vforkMechanismTraceEnabled: false,
-    cancelProcessWorkerStartup, prepareProcessWorkerAbsence, sealProcessWorkerAbsence,
-    processWorkerRetirementProven, waitForProcessWorkerRetirement,
+    programs, prepareProcessWorkerAbsence, sealProcessWorkerAbsence,
     traceVforkMechanism() {}, injectVforkWorkerStartFailure: false, injectedVforkWorkerStartFailure: false, acquireForkMemoryClone, DeferredWorkerHandle, createWorkerAbsence, createWorkerQuiescence,
     ForkReplayGateCoordinator, ForkReplayWorkerStartupError, formatHostErrorDiagnostic, formatError: formatHostErrorDiagnostic,
-    retireForkReplayWorker, waitForForkReplayRetirement, VforkAddressSpaceBusyError, observeForkReplayWorker: (gate: ForkReplayGateCoordinator, ...rest: any[]) => {
+    waitForForkReplayRetirement, VforkAddressSpaceBusyError, observeForkReplayWorker: (gate: ForkReplayGateCoordinator, ...rest: any[]) => {
       replay = gate; (observeForkReplayWorker as any)(gate, ...rest);
     },
     retryKernelEntryResult: async (operation: () => unknown) => operation(), waitForProcessTeardowns: async () => {},
@@ -159,23 +160,13 @@ function actualMainLaunchControl(host: Host, ptrWidth: 4 | 8, vfork: boolean, mo
     workerAdapter: {createWorker}, allocateProcessGeneration: () => 2, threadAllocatorForLayout: () => parent.threadAllocator,
     observeProcessGenerations: true,
     vforkLifetimes: lifetime, generationObservations: observations, intentionallyTerminated: new WeakSet(), directThreadWorkers: new WeakMap(), forkHostImportsByWorker: new WeakMap(),
-    workerTeardowns: new Set(), handleExit() {}, unlaunchedChildren: new Set<number>(),
-    processTeardowns: new Map(), vmInterruptTimers: {clear() {}}, threadedProcessPids: new Set(),
-    processWorkerTerminationSettleMs: () => 0, THREADED_WORKER_TERMINATION_SETTLE_MS: 250,
-    PROCESS_WORKER_QUIESCENCE_WAIT_MS: 100, EXEC_WORKER_RETIREMENT_WAIT_MS: 5000,
-    terminateThreadWorkers: async () => true, ownedJobs: {detached() {}}, post() {}, reportProcessExit() {}, reportHostDiagnostic: vi.fn(),
-    completeVforkGenerationTeardown(info: any, safe: boolean, reason: "exit" | "signal", error: unknown) {
-      const phase = lifetime.phaseForChild(info); if (phase === undefined) return;
-      if (!safe) lifetime.requireAddressSpaceContainment(info, error);
-      else if (phase === "starting") lifetime.completeWithoutBorrow(info, reason);
-      else lifetime.completeAfterExactTeardown(info, reason);
-    }, installCrashSafetyNet() {}, finalizeUnexpectedWorkerError() {throw Error("unexpected Worker error");},
-    detachExactProcessGeneration: detach, reportRetainedProcessGeneration() {throw Error("unexpected retained generation");},
-    releaseMainFramebufferGeneration: async () => true, awaitFinalizedProcessTeardown: awaitTeardown,
+    workerTeardowns: new Set(),
+    vmInterruptTimers: {clear() {}}, threadedProcessPids: new Set(), post() {}, reportHostDiagnostic: vi.fn(),
+    installCrashSafetyNet() {}, finalizeUnexpectedWorkerError() {throw Error("unexpected Worker error");},
     finishVforkDisposition: async (_disposition: unknown, info: any) => [info.channelOffset],
-    signalExitStatus, signalFromExitStatus,
+    signalExitStatus,
   };
-  actual = new Function(...Object.keys(deps), code + "\nreturn {fork:handleOrdinaryFork,vfork:handleVfork,terminate:terminateTrackedWorker,finish:finishProcessExit};")(...Object.values(deps));
+  actual = new Function(...Object.keys(deps), code + "\nreturn {fork:handleOrdinaryFork,vfork:handleVfork,terminate:terminateTrackedWorker};")(...Object.values(deps));
   const continuation = {kind: "main", forkBufAddr: 3 * PAGE + 32};
   const pending: Promise<number[]> = vfork
     ? actual.vfork(PARENT, CHILD, memory, continuation, {prefixBytes: 32, scratchBytes: 0}, () => {})
@@ -188,7 +179,7 @@ function actualMainLaunchControl(host: Host, ptrWidth: 4 | 8, vfork: boolean, mo
   // Some cases only await the launch itself.
   void preflightReached.catch(() => {});
   return {pending, preflight: preflightReached, get generation() {return generation;}, get backing() {return backing;}, get replay() {return replay;},
-    get teardownSnapshot() {return teardownSnapshot;}, events, observations, lifetime, processes, createWorker, detach,
+    get teardownSnapshot() {return teardownSnapshot;}, events, observations, lifetime, processes, createWorker,
     start: () => start(), cancel: () => cancel(), terminate: () => actual.terminate(generation.worker), retire: retireActual,
     async cleanup() {
       if (generation) await actual.terminate(generation.worker); else await backing?.terminate();
@@ -202,7 +193,7 @@ for (const host of ["node", "browser"] as const) for (const width of [4, 8] as c
   describe(`${host} actual main launch (${width})`, () => {
     for (const vfork of [false, true]) {
       it(`${vfork ? "vfork" : "fork"} dead-before-start never invents a main ACK`, async () => {
-        const r = actualMainLaunchControl(host, width, vfork, "dead");
+        const r = await actualMainLaunchControl(host, width, vfork, "dead");
         try {
           await r.pending;
           expect(r.createWorker).not.toHaveBeenCalled();
@@ -216,7 +207,7 @@ for (const host of ["node", "browser"] as const) for (const width of [4, 8] as c
       });
 
       it(`${vfork ? "vfork" : "fork"} attempted factory failure cannot prove absence or ACK`, async () => {
-        const r = actualMainLaunchControl(host, width, vfork, "constructor-failure");
+        const r = await actualMainLaunchControl(host, width, vfork, "constructor-failure");
         try {
           if (vfork) await r.pending; else await expect(r.pending).rejects.toThrow("factory entered and failed");
           expect(r.createWorker).toHaveBeenCalledOnce();
@@ -228,7 +219,7 @@ for (const host of ["node", "browser"] as const) for (const width of [4, 8] as c
     }
 
     it("fork stale-before-start seals exact absence, not a message ACK", async () => {
-      const r = actualMainLaunchControl(host, width, false, "stale");
+      const r = await actualMainLaunchControl(host, width, false, "stale");
       try {
         await expect(r.pending).rejects.toThrow("changed generation");
         expect(r.createWorker).not.toHaveBeenCalled();
@@ -239,7 +230,7 @@ for (const host of ["node", "browser"] as const) for (const width of [4, 8] as c
     });
 
     for (const vfork of [false, true]) it(`${vfork ? "vfork" : "fork"} deferred cancellation seals main absence before retiring its lease`, async () => {
-      const r = actualMainLaunchControl(host, width, vfork, "deferred");
+      const r = await actualMainLaunchControl(host, width, vfork, "deferred");
       try {
         await r.preflight; r.cancel();
         if (vfork) await r.pending; else await expect(r.pending).rejects.toThrow("cancelled");
@@ -253,7 +244,7 @@ for (const host of ["node", "browser"] as const) for (const width of [4, 8] as c
     });
 
     it("attempted main without an ACK stays forced after native termination", async () => {
-      const r = actualMainLaunchControl(host, width, false, "started");
+      const r = await actualMainLaunchControl(host, width, false, "started");
       try {
         await r.pending; await r.retire();
         expect(r.createWorker).toHaveBeenCalledOnce();
@@ -264,7 +255,7 @@ for (const host of ["node", "browser"] as const) for (const width of [4, 8] as c
     });
 
     it("an old cancelled main cannot mutate a replacement generation at the same PID", async () => {
-      const r = actualMainLaunchControl(host, width, false, "deferred");
+      const r = await actualMainLaunchControl(host, width, false, "deferred");
       try {
         await r.preflight;
         const replacement = {memory: new WebAssembly.Memory({initial: 1}), worker: new MockWorkerHandle(),
@@ -282,7 +273,7 @@ for (const host of ["node", "browser"] as const) for (const width of [4, 8] as c
 
     for (const vfork of [false, true]) it(`${vfork ? "vfork" : "fork"} actual main listener accepts a disposable realm's own terminal ACK`, async () => {
       let realm!: Worker;
-      const r = actualMainLaunchControl(host, width, vfork, "started", () => {
+      const r = await actualMainLaunchControl(host, width, vfork, "started", () => {
         realm = new Worker(`const {parentPort}=require('node:worker_threads');
           parentPort.on('message',()=>{});
           parentPort.once('message',()=>{parentPort.postMessage({type:'memory_quiescent',pid:${CHILD}});});
@@ -309,7 +300,6 @@ it("an unknown main handle never acquires absence from terminate or a timeout", 
   const absent = vi.fn(); prepareProcessWorkerAbsence(generation, absent);
   await handle.terminate();
   expect(sealProcessWorkerAbsence(generation)).toBe(false);
-  expect(await waitForProcessWorkerRetirement(generation, 0)).toBe(false);
   expect(generation.workerQuiescence.settled).toBe(false);
   expect(generation.execRetirement.settled).toBe(false);
   expect(absent).not.toHaveBeenCalled();

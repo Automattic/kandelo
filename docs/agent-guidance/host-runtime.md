@@ -130,9 +130,18 @@ exact old memory registration before committing an asynchronously prepared
 replacement, and check that its exec syscall channel is still pending. A
 teardown wake can complete the channel before removing the registration.
 Cancel stale work before changing Rust state. After replacement,
-retire the old image through the same generation ledger as exit, termination,
-and destroy, including failure cleanup. Direct lease release is for allocations
+retire the old image through the program driver, as exit, termination and
+destroy do, including failure cleanup. Direct lease release is for allocations
 that were never published, not an old image another teardown may also own.
+
+How a program ends is decided in Rust
+(`crates/runtime-core/src/program_control/`): the order of steps, how long to
+wait for a Worker's fence, and whether its memory counts as exactly released.
+A host reports facts through `ProgramDriver` (`host/src/program-driver.ts`)
+and performs the effects it gets back. Do not end a Worker, release a lease or
+detach a process beside it. What one engine does differently belongs in that
+host's `ProgramDriverHost` record. When you change a rule, extend the test
+that runs the machine through every order of events (`tests.rs` there).
 
 If a deferred Worker factory throws before returning its backing handle,
 the host has no listener that can receive an ownership fence. Proceed with
@@ -160,6 +169,7 @@ concurrent launches with a requested working directory on both hosts.
 | Worker adapter | `host/src/worker-adapter.ts` | `host/src/worker-adapter-browser.ts` |
 | Process-worker runtime | shared `host/src/worker-main.ts` | shared `host/src/worker-main.ts` |
 | Kernel worker | shared `host/src/kernel-worker.ts` | shared `host/src/kernel-worker.ts` |
+| Ending programs | shared `host/src/program-driver.ts` | shared `host/src/program-driver.ts` |
 | Kernel-worker lifecycle helpers | shared `host/src/process-lifecycle.ts` | shared `host/src/process-lifecycle.ts` |
 | Protocol types both entries declare | shared `host/src/kernel-protocol-shared.ts` | shared `host/src/kernel-protocol-shared.ts` |
 

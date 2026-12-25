@@ -62,29 +62,9 @@ describe.each([
     );
   });
 
-  it("releases owner generations on exit, explicit terminate, and destroy", () => {
-    const release =
-      "externrefProcessOwner.releaseGeneration(info.externrefGeneration)";
-    const terminateStart = relativePath.includes("browser")
-      ? "async function handleTerminateProcess("
-      : "async function handleTerminate(";
-    const exit = functionSource(
-      entry,
-      "async function finishProcessExit(",
-      terminateStart,
-    );
-    const destroyStart = "async function handleDestroy(";
-    const terminate = functionSource(entry, terminateStart, destroyStart);
-    const performDestroy = functionSource(
-      entry,
-      "async function performDestroy(",
-      destroyStart,
-    );
-    const destroy = entry.slice(entry.indexOf(destroyStart));
-
-    expect(exit).toContain(release);
-    expect(terminate).toContain(release);
-    expect(performDestroy).toContain(release);
-    expect(destroy).toContain("performDestroy");
+  it("releases owner generations however a program ends", () => {
+    // Exit, forced end, shutdown, exec and a failed launch all end there.
+    const ended = functionSource(entry, "  onEnded(pid, info,", "\n  },");
+    expect(ended).toContain("externrefProcessOwner.releaseGeneration(info.externrefGeneration)");
   });
 });

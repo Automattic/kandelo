@@ -794,7 +794,7 @@ the thread's descriptor and wakes it; a sleeping cancellation point returns
 ### Stopping a Worker
 
 A Worker is not terminated while it holds the kernel lock. The kernel
-Worker's `terminateTrackedWorker` (both hosts) asks the supervisor, which
+Worker's `terminateTrackedWorker` (both hosts; the program driver calls it) asks the supervisor, which
 waits, with no time limit, until the lock word does not name that Worker
 (`kernel_direct_bkl_prepare_wait`, then `Atomics.waitAsync` on the value it
 returned), then calls `terminate()` and runs the poison check. A Worker
