@@ -27,10 +27,10 @@ const KERNEL_EXPORT_NAMES = [
   "kernel_drain_wakeup_events",
   "kernel_exec_commit",
   "kernel_exec_target_cancel",
-  "kernel_exec_target_prepare",
+  "kernel_exec_request_end",
+  "kernel_exec_request_resolve",
   "kernel_exec_target_read",
   "kernel_exec_target_size",
-  "kernel_spawn_exec_target_prepare",
   "kernel_fd_is_open",
   "kernel_find_listener_fd_by_accept_wake",
   "kernel_get_fd_accept_wake_idx",
@@ -239,43 +239,25 @@ describe("kernel exec entry authority", () => {
     );
   });
 
-  it("marshals prepare/read/size/cancel under entry and preserves a 64-bit offset", () => {
-    const preparedPath: number[] = [];
-    const readWords: Array<[number, number]> = [];
+  it("marshals resolve/read/size/cancel under entry and preserves a 64-bit offset", () => {
+    const resolve = vi.fn(() => 31);
+    const offsets: bigint[] = [];
     const cancel = vi.fn(() => 0);
     const commit = vi.fn(() => 0);
     const harness = makeHarness({
       kernel_drain_wakeup_events: () => 0,
       kernel_exec_commit: commit,
       kernel_exec_target_cancel: cancel,
-      kernel_exec_target_prepare: (
-        pid: number,
-        callerTid: number,
-        dirfd: number,
-        pathPointer: number,
-        pathLength: number,
-        flags: number,
-      ) => {
-        expect([pid, callerTid, dirfd, flags]).toEqual([7, 9, -100, 0]);
-        preparedPath.push(
-          ...new Uint8Array(
-            harness.kernelMemory.buffer,
-            pathPointer,
-            pathLength,
-          ),
-        );
-        return 31;
-      },
+      kernel_exec_request_resolve: resolve,
       kernel_exec_target_size: () => 3n,
       kernel_exec_target_read: (
         _ownerPid: number,
         _target: number,
-        offsetLo: number,
-        offsetHi: number,
+        offset: bigint,
         destination: number,
         capacity: number,
       ) => {
-        readWords.push([offsetLo, offsetHi]);
+        offsets.push(offset);
         new Uint8Array(
           harness.kernelMemory.buffer,
           destination,
@@ -290,18 +272,14 @@ describe("kernel exec entry authority", () => {
     });
     registerExecCaller(harness);
 
-    expect(
-      harness.worker.execTargetPrepare(7, 9, -100, "/bin/exact", 0),
-    ).toBe(31);
-    expect(new TextDecoder().decode(Uint8Array.from(preparedPath))).toBe(
-      "/bin/exact",
-    );
+    expect(harness.worker.execRequestResolve(7, 5)).toBe(31);
+    expect(resolve).toHaveBeenCalledExactlyOnceWith(7, 5, expect.any(Number));
     expect(harness.worker.execTargetSize(7, 31)).toBe(3n);
     const destination = new Uint8Array(3);
     expect(
       harness.worker.execTargetRead(7, 31, 0x1_0000_0001n, destination),
     ).toBe(3);
-    expect(readWords).toEqual([[1, 1]]);
+    expect(offsets).toEqual([0x1_0000_0001n]);
     expect(destination).toEqual(Uint8Array.from([4, 5, 6]));
     expect(harness.worker.kernelExecCommit(7, 9, 31, 3)).toBe(0);
     expect(commit).toHaveBeenCalledExactlyOnceWith(7, 9, 31);
@@ -350,24 +328,24 @@ describe("kernel exec entry authority", () => {
   });
 
   it("rejects busy target operations without retaining their token or output", async () => {
-    const prepare = vi.fn(() => 31);
-    const spawnPrepare = vi.fn(() => 32);
+    const resolve = vi.fn(() => 31);
+    const end = vi.fn(() => 0);
     const size = vi.fn(() => 0n);
     const read = vi.fn(() => 0);
     const cancel = vi.fn(() => 0);
     const caught: unknown[] = [];
     let harness!: ExecEntryHarness;
     harness = makeHarness({
-      kernel_exec_target_prepare: prepare,
-      kernel_spawn_exec_target_prepare: spawnPrepare,
+      kernel_exec_request_resolve: resolve,
+      kernel_exec_request_end: end,
       kernel_exec_target_size: size,
       kernel_exec_target_read: read,
       kernel_exec_target_cancel: cancel,
       kernel_drain_wakeup_events: () => 0,
       kernel_vblank: () => {
         for (const operation of [
-          () => harness.worker.execTargetPrepare(7, 9, -100, "/bin/exact", 0),
-          () => harness.worker.spawnExecTargetPrepare(7, 8, "/bin/exact"),
+          () => harness.worker.execRequestResolve(7, 5),
+          () => harness.worker.execRequestEnd(7, 5),
           () => harness.worker.execTargetSize(7, 31),
           () => harness.worker.execTargetRead(7, 31, 0n, new Uint8Array(3)),
           () => harness.worker.execTargetCancel(7, 31),
@@ -383,7 +361,7 @@ describe("kernel exec entry authority", () => {
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(caught).toHaveLength(5);
     for (const error of caught) expect(error).toBeInstanceOf(KernelReentrantEntryError);
-    for (const operation of [prepare, spawnPrepare, size, read, cancel]) {
+    for (const operation of [resolve, end, size, read, cancel]) {
       expect(operation).not.toHaveBeenCalled();
     }
   });

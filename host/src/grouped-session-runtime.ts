@@ -183,7 +183,9 @@ export class GroupedSessionRuntime {
       publishTransport: result => { launch = result; },
       bindWorker,
       registerProcess: () => this.kernel.registerMemoryGroupProcess(handle, [layout.channelOffset], {
-        ...layout, ptrWidth: 4, argv, env, directProgramModule: committedExecutable ? undefined : module,
+        ...layout, ptrWidth: 4,
+        // A committed program already has its arguments.
+        ...(committedExecutable ? {} : { argv, env, directProgramModule: module }),
         ...(replacesExecImage ? { preserveProcessState: true } : {}) }),
       connectImports: () => {
         const endpoint = this.imports.createWorker({ pid, generationId: generation.id,

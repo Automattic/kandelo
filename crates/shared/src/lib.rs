@@ -263,10 +263,11 @@ pub mod platform_limits {
 pub mod process_metadata_contract {
     pub const KIND_ARGV: u32 = 0;
     pub const KIND_ENVIRONMENT: u32 = 1;
-    /// The pathname an exec request gave, exactly, in pieces.
-    pub const KIND_EXEC_PATH: u32 = 2;
     /// The full name of the program an exec request asks for, in pieces.
-    pub const KIND_EXEC_NAME: u32 = 3;
+    pub const KIND_EXEC_NAME: u32 = 2;
+    /// Why an exec request's program cannot run, in pieces; empty when the
+    /// errno says it all.
+    pub const KIND_EXEC_REFUSAL: u32 = 3;
 }
 
 /// Cross-layer selectors for the process-creation import that begins fork
@@ -3072,7 +3073,9 @@ pub mod abi {
     ///     (`crate::program_control`).
     /// 80: the kernel reads and checks what `execve` and `execveat` ask for
     ///     (`kernel_exec_request_begin`).
-    pub const HOST_ADAPTER_VERSION: u32 = 80;
+    /// 81: the kernel finds and reads the program an exec request asks for,
+    ///     a script's interpreter included (`kernel_exec_request_resolve`).
+    pub const HOST_ADAPTER_VERSION: u32 = 81;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -3234,11 +3237,13 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_exec_commit"),
         HostAdapterKernelExport::required("kernel_exec_request_begin"),
         HostAdapterKernelExport::required("kernel_exec_request_end"),
+        HostAdapterKernelExport::required("kernel_exec_request_first"),
+        HostAdapterKernelExport::required("kernel_exec_request_of_spawn"),
         HostAdapterKernelExport::required("kernel_exec_request_read"),
-        HostAdapterKernelExport::required("kernel_exec_target_admit"),
+        HostAdapterKernelExport::required("kernel_exec_request_resolve"),
+        HostAdapterKernelExport::required("kernel_exec_request_resolve_image"),
         HostAdapterKernelExport::required("kernel_exec_target_cancel"),
         HostAdapterKernelExport::optional("kernel_exec_target_content_identity"),
-        HostAdapterKernelExport::required("kernel_exec_target_prepare"),
         HostAdapterKernelExport::required("kernel_exec_target_read"),
         HostAdapterKernelExport::required("kernel_exec_target_size"),
         HostAdapterKernelExport::required("kernel_fork_launch_errno"),
@@ -3329,7 +3334,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_process_metadata_begin"),
         HostAdapterKernelExport::required("kernel_process_metadata_cancel"),
         HostAdapterKernelExport::required("kernel_process_metadata_commit"),
-        HostAdapterKernelExport::required("kernel_process_metadata_read"),
         HostAdapterKernelExport::required("kernel_process_metadata_stage"),
         HostAdapterKernelExport::required("kernel_process_secure_exec"),
         HostAdapterKernelExport::required("kernel_program_report"),
@@ -3378,7 +3382,6 @@ pub mod abi {
         HostAdapterKernelExport::optional("kernel_signal_dequeue_has_work"),
         HostAdapterKernelExport::required("kernel_signal_suppress_restart"),
         HostAdapterKernelExport::required("kernel_spawn_exec_commit"),
-        HostAdapterKernelExport::required("kernel_spawn_exec_target_prepare"),
         HostAdapterKernelExport::required("kernel_spawn_exec_target_prepare_handle"),
         HostAdapterKernelExport::required("kernel_spawn_process"),
         HostAdapterKernelExport::required("kernel_syscall_history"),

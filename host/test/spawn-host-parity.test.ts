@@ -194,7 +194,7 @@ describe("spawn host parity", () => {
 
   it("both spawn adapters receive only the shared exact committed target", () => {
     const shared = readFileSync(sharedWorker, "utf8");
-    const prepare = shared.indexOf("this.spawnExecTargetPrepare(");
+    const prepare = shared.indexOf("this.#execRequestOfSpawn(");
     const commit = shared.indexOf("this.kernelSpawnExecCommit(");
     const launch = shared.indexOf("startAfterCommit: () => callback(");
     expect(prepare).toBeGreaterThanOrEqual(0);

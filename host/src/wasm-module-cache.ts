@@ -340,7 +340,8 @@ export class WasmModuleCache {
    * holder keeps it. Every Worker that runs the image shares it instead of
    * receiving its own copy.
    */
-  sharedProgramImage(bytes: ArrayBuffer): SharedArrayBuffer {
+  sharedProgramImage(bytes: ProgramBytes): SharedArrayBuffer {
+    if (isSharedProgramBytes(bytes)) return bytes;
     const identity = this.#identify(bytes);
     const existing = this.#sharedImages.get(identity.id)?.deref();
     if (existing && existing.byteLength === bytes.byteLength) return existing;
@@ -350,6 +351,12 @@ export class WasmModuleCache {
     this.#sharedImages.set(identity.id, new WeakRef(image));
     this.#sharedImageFinalizer.register(image, identity.id);
     return image;
+  }
+
+  /** That shared copy for content the kernel identified, if it still exists. */
+  sharedImageOf(proof: KernelExecContentIdentity, byteLength: number): SharedArrayBuffer | undefined {
+    const image = this.#sharedImages.get(this.#identityOf(byteLength, proof).id)?.deref();
+    return image?.byteLength === byteLength ? image : undefined;
   }
 
   stats(): WasmModuleCacheStats {
@@ -406,16 +413,15 @@ export class WasmModuleCache {
   #identify(bytes: ProgramBytes, proof?: KernelExecContentIdentity): ContentIdentity {
     const known = this.#identities.get(bytes);
     if (known && known.byteLength === bytes.byteLength) return known;
-    const byteLength = bytes.byteLength;
-    let identity: ContentIdentity;
-    if (proof && "archiveKey" in proof) {
-      const templateId = proof.archiveKey.slice().buffer;
-      identity = { id: `archive:${byteLength}:${toHex(templateId)}`, byteLength, templateId };
-    } else {
-      identity = this.#localIdentity(byteLength, proof);
-    }
+    const identity = this.#identityOf(bytes.byteLength, proof);
     this.#identities.set(bytes, identity);
     return identity;
+  }
+
+  #identityOf(byteLength: number, proof?: KernelExecContentIdentity): ContentIdentity {
+    if (!proof || !("archiveKey" in proof)) return this.#localIdentity(byteLength, proof);
+    const templateId = proof.archiveKey.slice().buffer;
+    return { id: `archive:${byteLength}:${toHex(templateId)}`, byteLength, templateId };
   }
 
   #localIdentity(byteLength: number, file?: KernelFileVersion): ContentIdentity {

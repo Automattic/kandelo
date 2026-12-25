@@ -164,10 +164,10 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = intrinsicObjectFreeze([
   "kernel_exchange_stream_push",
   "kernel_exchange_stream_read",
   "kernel_exchange_stream_start",
+  "kernel_exec_request_first",
   "kernel_exec_request_read",
-  "kernel_exec_target_admit",
+  "kernel_exec_request_resolve_image",
   "kernel_exec_target_content_identity",
-  "kernel_exec_target_prepare",
   "kernel_exec_target_read",
   "kernel_get_cwd",
   "kernel_get_dirfd_path",
@@ -220,7 +220,6 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = intrinsicObjectFreeze([
   "kernel_memory_group_launch_create",
   "kernel_memory_group_launch_join",
   "kernel_process_attach_exe_path",
-  "kernel_process_metadata_read",
   "kernel_process_metadata_stage",
   "kernel_pty_master_read",
   "kernel_pty_master_write",
@@ -247,7 +246,6 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = intrinsicObjectFreeze([
   "kernel_set_cwd",
   "kernel_setsockopt",
   "kernel_socketpair",
-  "kernel_spawn_exec_target_prepare",
   "kernel_spawn_exec_target_prepare_handle",
   "kernel_syscall_history",
   "kernel_syscall_trace_drain",
@@ -432,6 +430,7 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_pipe2":
     case "kernel_memory_group_launch_create":
     case "kernel_memory_group_launch_join":
+    case "kernel_exec_request_first":
     case "kernel_process_attach_exe_path":
     case "kernel_pty_master_read":
     case "kernel_pty_master_write":
@@ -443,6 +442,7 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_tcgetattr":
       return REQUIRED_POINTER_1;
     case "kernel_dequeue_signal":
+    case "kernel_exec_request_resolve_image":
     case "kernel_exec_target_content_identity":
     case "kernel_get_dirfd_path":
     case "kernel_get_fd_path":
@@ -453,20 +453,16 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_pipe_write":
     case "kernel_pick_tcp_listener_target":
     case "kernel_process_attach_exe_handle":
-    case "kernel_spawn_exec_target_prepare":
     case "kernel_tcsetattr":
       return REQUIRED_POINTER_2;
     case "kernel_epoll_wake_indices":
     case "kernel_process_metadata_stage":
-    case "kernel_exec_target_prepare":
+    case "kernel_exec_target_read":
     case "kernel_spawn_exec_target_prepare_handle":
-    case "kernel_exec_target_admit":
-    case "kernel_process_metadata_read":
     case "kernel_setsockopt":
     case "kernel_socketpair":
       return REQUIRED_POINTER_3;
     case "kernel_exec_request_read":
-    case "kernel_exec_target_read":
       return REQUIRED_POINTER_4;
     case "kernel_rootfs_read_file":
     case "kernel_rootfs_inspect_read_file":
@@ -554,9 +550,9 @@ function isKernelScratchExportName(
     case "kernel_exchange_stream_push":
     case "kernel_exchange_stream_read":
     case "kernel_exchange_stream_start":
+    case "kernel_exec_request_first":
+    case "kernel_exec_request_resolve_image":
     case "kernel_exec_request_read":
-    case "kernel_exec_target_admit":
-    case "kernel_exec_target_prepare":
     case "kernel_exec_target_read":
     case "kernel_exec_target_content_identity":
     case "kernel_get_cwd":
@@ -586,7 +582,6 @@ function isKernelScratchExportName(
     case "kernel_memory_group_launch_create":
     case "kernel_memory_group_launch_join":
     case "kernel_process_attach_exe_path":
-    case "kernel_process_metadata_read":
     case "kernel_process_metadata_stage":
     case "kernel_pty_master_read":
     case "kernel_pty_master_write":
@@ -613,7 +608,6 @@ function isKernelScratchExportName(
     case "kernel_set_cwd":
     case "kernel_setsockopt":
     case "kernel_socketpair":
-    case "kernel_spawn_exec_target_prepare":
     case "kernel_take_process_timer_cleanup":
     case "kernel_spawn_exec_target_prepare_handle":
     case "kernel_syscall_history":

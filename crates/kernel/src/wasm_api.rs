@@ -4024,33 +4024,6 @@ pub extern "C" fn kernel_process_metadata_cancel(pid: u32, token: u32) -> i32 {
     }
 }
 
-/// Copy entry `index` of `pid`'s argv (`kind` 0) or environment (`kind` 1)
-/// into `out`, complete or `-ERANGE` (a zero capacity queries the length);
-/// `-EINVAL` past the last entry. The host reads a spawned child's vectors
-/// here, because the kernel decoded them from the caller's request.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_process_metadata_read(
-    pid: u32,
-    kind: u32,
-    index: u32,
-    out_ptr: *mut u8,
-    out_len: u32,
-) -> i32 {
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    let Some(proc) = table.get(pid) else {
-        return -(Errno::ESRCH as i32);
-    };
-    let entries = match kind {
-        wasm_posix_shared::process_metadata_contract::KIND_ARGV => &proc.argv,
-        wasm_posix_shared::process_metadata_contract::KIND_ENVIRONMENT => &proc.environ,
-        _ => return -(Errno::EINVAL as i32),
-    };
-    match entries.get(index as usize) {
-        Some(entry) => unsafe { crate::complete_copy::copy_complete_bytes(entry, out_ptr, out_len) },
-        None => -(Errno::EINVAL as i32),
-    }
-}
-
 fn finish_removed_process(result: crate::process_table::ProcessRemovalState) {
     for zombie in result.adopted_zombies {
         let _ = reap_for_init_and_cleanup(zombie);
@@ -4250,14 +4223,28 @@ pub extern "C" fn kernel_spawn_process(
             blob_len as usize,
         )
         .and_then(|(path, parsed)| {
-            crate::exec_target::probe_spawn_target(proc, locks, &mut host, &path).map(|()| parsed)
+            crate::exec_target::probe_spawn_target(proc, locks, &mut host, &path)
+                .map(|()| (path, parsed))
         });
         match request {
-            Ok(parsed) => parsed,
+            Ok(request) => request,
             Err(error) => return -(error as i32),
         }
     };
-    spawn_parsed_for_caller(parent_pid, caller_tid, parsed)
+    let (path, parsed) = parsed;
+    let child_pid = spawn_parsed_for_caller(parent_pid, caller_tid, parsed);
+    if child_pid <= 0 {
+        return child_pid;
+    }
+    // The child's own state decides what its path names: its file actions may
+    // have changed the working directory, and its attributes the credentials.
+    match table.request_spawn_program(parent_pid, child_pid as u32, &path) {
+        Ok(()) => child_pid,
+        Err(error) => {
+            let _ = kernel_remove_process(child_pid as u32);
+            -(error as i32)
+        }
+    }
 }
 
 /// Publish one fully launched `posix_spawn` child to its exact parent.
@@ -6065,10 +6052,82 @@ pub extern "C" fn kernel_exec_request_begin(
         return -(Errno::ESRCH as i32);
     }
     let arguments = crate::exec_request::ExecArguments { dirfd, path, argv, envp, flags };
-    match crate::exec_request::ExecRequest::read(proc, &mut WasmHostIO, arguments)
-        .and_then(|request| proc.exec_requests.insert(request))
-    {
+    match crate::exec_request::ExecRequest::read(proc, &mut WasmHostIO, caller_tid, arguments) {
+        Ok(request) => proc.exec_requests.insert(request) as i32,
+        Err(error) => -(error as i32),
+    }
+}
+
+/// Ask for the first program of a process the host made. It gets the arguments
+/// and environment the process has. Returns a token as
+/// `kernel_exec_request_begin` does.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_exec_request_first(pid: u32, path_ptr: usize, path_len: usize) -> i32 {
+    let path = match checked_exec_path(path_ptr, path_len) {
+        Ok(path) => path,
+        Err(error) => return -(error as i32),
+    };
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let Some(proc) = table.get_mut(pid) else {
+        return -(Errno::ESRCH as i32);
+    };
+    let owner = crate::exec_request::process_owner(proc, pid);
+    match crate::exec_request::ExecRequest::first_program(proc, owner, path) {
+        Ok(request) => proc.exec_requests.insert(request) as i32,
+        Err(error) => -(error as i32),
+    }
+}
+
+/// The token of the request `kernel_spawn_process` made for its child's
+/// program, or a negated errno.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_exec_request_of_spawn(parent_pid: u32, child_pid: u32) -> i32 {
+    let table = unsafe { &*PROCESS_TABLE.0.get() };
+    let Some(child) = table.get(child_pid) else {
+        return -(Errno::ESRCH as i32);
+    };
+    match child.exec_requests.of_spawn(parent_pid) {
         Ok(token) => token as i32,
+        Err(error) => -(error as i32),
+    }
+}
+
+/// Find and read the program one request asks for
+/// (`ProcessTable::resolve_exec_request`). Returns its retained target.
+/// `-EAGAIN` means that bytes are still arriving; the host waits and calls
+/// again. After any other error the request says why if the errno does not,
+/// and the host ends it.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_exec_request_resolve(pid: u32, token: u32, expected_abi: u32) -> i32 {
+    // The program image is read from the file as mappings last published it;
+    // see `fence_channel_storage`.
+    if let Err(error) = fence_all_mapped_files() {
+        return -(error as i32);
+    }
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    match table.resolve_exec_request(&mut WasmHostIO, pid, token, expected_abi) {
+        Ok(target) => target as i32,
+        Err(error) => -(error as i32),
+    }
+}
+
+/// Retain and read the file at `path`, a possible memory-group build of the
+/// program one request found (`ProcessTable::resolve_exec_image`). Returns a
+/// target the host cancels, or a negated errno; `-EAGAIN` as above.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_exec_request_resolve_image(
+    pid: u32,
+    token: u32,
+    path_ptr: usize,
+    path_len: usize,
+) -> i32 {
+    let path = match checked_exec_path(path_ptr, path_len) {
+        Ok(path) => path,
+        Err(error) => return -(error as i32),
+    };
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    match table.resolve_exec_image(&mut WasmHostIO, pid, token, path) {
+        Ok(image) => image as i32,
         Err(error) => -(error as i32),
     }
 }
@@ -6099,14 +6158,12 @@ pub extern "C" fn kernel_exec_request_read(
     }
 }
 
-/// Release one exec request.
+/// End an exec request that starts no program, and give up its files. A
+/// committed or cancelled target has already ended its request.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_exec_request_end(pid: u32, token: u32) -> i32 {
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let Some(proc) = table.get_mut(pid) else {
-        return -(Errno::ESRCH as i32);
-    };
-    match proc.exec_requests.remove(token) {
+    match table.end_exec_request(&mut WasmHostIO, pid, token) {
         Ok(()) => 0,
         Err(error) => -(error as i32),
     }
@@ -6123,53 +6180,6 @@ fn checked_exec_path<'a>(path_ptr: usize, path_len: usize) -> Result<&'a [u8], E
         return Err(Errno::EFAULT);
     }
     Ok(unsafe { core::slice::from_raw_parts(path_ptr as *const u8, path_len) })
-}
-
-/// Prepare one exact pathname or `AT_EMPTY_PATH` executable object.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_exec_target_prepare(
-    pid: u32,
-    caller_tid: u32,
-    dirfd: i32,
-    path_ptr: usize,
-    path_len: usize,
-    flags: u32,
-) -> i32 {
-    // The program image is read from the file as mappings last published it;
-    // see `fence_channel_storage`.
-    if let Err(error) = fence_all_mapped_files() {
-        return -(error as i32);
-    }
-    let path = match checked_exec_path(path_ptr, path_len) {
-        Ok(path) => path,
-        Err(error) => return -(error as i32),
-    };
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let (proc, advisory_locks) = match table.process_and_advisory_locks(pid) {
-        Some(pair) => pair,
-        None => return -(Errno::ESRCH as i32),
-    };
-    if !proc.is_live_explicit_tid(caller_tid) {
-        return -(Errno::ESRCH as i32);
-    }
-    let mut host = WasmHostIO;
-    let owner = crate::exec_target::PreparedExecOwner::Process {
-        pid,
-        caller_tid,
-        generation: proc.exec_generation,
-    };
-    match crate::exec_target::prepare(
-        proc,
-        advisory_locks,
-        &mut host,
-        owner,
-        dirfd,
-        path,
-        flags,
-    ) {
-        Ok(token) => token as i32,
-        Err(error) => -(error as i32),
-    }
 }
 
 /// Attach the executable a host launched `pid` from, named by a path in that
@@ -6232,45 +6242,6 @@ pub extern "C" fn kernel_process_attach_exe_handle(
     match crate::exec_target::attach_exe_host_handle(proc, advisory_locks, &mut host, handle, name)
     {
         Ok(()) => 0,
-        Err(error) => -(error as i32),
-    }
-}
-
-/// Prepare the exact initial executable for a newly allocated spawn child.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_spawn_exec_target_prepare(
-    parent_pid: u32,
-    child_pid: u32,
-    path_ptr: usize,
-    path_len: usize,
-) -> i32 {
-    let path = match checked_exec_path(path_ptr, path_len) {
-        Ok(path) if !path.is_empty() => path,
-        Ok(_) => return -(Errno::ENOENT as i32),
-        Err(error) => return -(error as i32),
-    };
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let parent_exists = table.get(parent_pid).is_some();
-    let (child, advisory_locks) = match table.process_and_advisory_locks(child_pid) {
-        Some(pair) if parent_exists && pair.0.ppid == parent_pid => pair,
-        _ => return -(Errno::ESRCH as i32),
-    };
-    let mut host = WasmHostIO;
-    let owner = crate::exec_target::PreparedExecOwner::Spawn {
-        parent_pid,
-        child_pid,
-        launch: child.exec_generation,
-    };
-    match crate::exec_target::prepare(
-        child,
-        advisory_locks,
-        &mut host,
-        owner,
-        wasm_posix_shared::flags::AT_FDCWD,
-        path,
-        0,
-    ) {
-        Ok(token) => token as i32,
         Err(error) => -(error as i32),
     }
 }
@@ -6353,102 +6324,31 @@ pub extern "C" fn kernel_exec_target_content_identity(
     }
 }
 
+/// Copy the bytes a resolved target holds, from `offset`, into `buffer`.
+/// Returns their number, 0 at the end, or a negated errno.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_exec_target_read(
     owner_pid: u32,
     target: u32,
-    offset_lo: u32,
-    offset_hi: i32,
+    offset: u64,
     buffer_ptr: usize,
     buffer_len: usize,
 ) -> i32 {
-    if buffer_len > i32::MAX as usize {
-        return -(Errno::EOVERFLOW as i32);
-    }
-    if buffer_len != 0 && (buffer_ptr == 0 || buffer_ptr.checked_add(buffer_len).is_none()) {
+    if buffer_ptr == 0 || buffer_ptr.checked_add(buffer_len).is_none() {
         return -(Errno::EFAULT as i32);
     }
-    let buffer = if buffer_len == 0 {
-        &mut []
-    } else {
-        unsafe { core::slice::from_raw_parts_mut(buffer_ptr as *mut u8, buffer_len) }
-    };
-    let offset = ((offset_hi as i64) << 32) | i64::from(offset_lo);
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let Some(proc) = table.get_mut(owner_pid) else {
+    let table = unsafe { &*PROCESS_TABLE.0.get() };
+    let Some(proc) = table.get(owner_pid) else {
         return -(Errno::ESRCH as i32);
     };
-    let mut host = WasmHostIO;
-    match crate::exec_target::read(proc, &mut host, owner_pid, target, offset, buffer) {
-        Ok(read) => read as i32,
-        Err(error) => -(error as i32),
-    }
-}
-
-/// Decide what the retained target is (`exec_target::admit`) and write the
-/// answer to `out`: `[kind: u8]`, then for a script (kind 1)
-/// `[has_arg: u8][interp_len: u32][arg_len: u32][interp][arg]`, or for a
-/// refusal (kind 2) the reasons joined by `"; "`, cut at a UTF-8 boundary if
-/// `out` is short. Kind 0 is a runnable program. Returns the record length or
-/// a negated errno.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_exec_target_admit(
-    owner_pid: u32,
-    token: u32,
-    expected_abi: u32,
-    out_ptr: usize,
-    out_len: usize,
-) -> i32 {
-    exec_target_admission_output(owner_pid, token, expected_abi, out_ptr, out_len)
-}
-
-fn exec_target_admission_output(
-    owner_pid: u32, token: u32, expected_abi: u32, out_ptr: usize, out_len: usize,
-) -> i32 {
-    if out_len == 0
-        || out_len > i32::MAX as usize
-        || out_ptr == 0
-        || out_ptr.checked_add(out_len).is_none()
-    {
-        return -(Errno::EFAULT as i32);
-    }
-    let out: &mut [u8] = unsafe { core::slice::from_raw_parts_mut(out_ptr as *mut u8, out_len) };
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    let admission = match table.admit_exec_target(owner_pid, token, expected_abi) {
-        Ok(admission) => admission,
+    let bytes = match crate::exec_target::artifact_bytes(proc, owner_pid, target) {
+        Ok(bytes) => bytes,
         Err(error) => return -(error as i32),
     };
-    match admission {
-        crate::exec_target::Admission::Program => {
-            out[0] = 0;
-            1
-        }
-        crate::exec_target::Admission::Script(script) => {
-            let interpreter = script.interpreter.as_bytes();
-            let argument = script.argument.as_deref().unwrap_or("").as_bytes();
-            let total = 10 + interpreter.len() + argument.len();
-            if total > out.len() {
-                return -(Errno::EOVERFLOW as i32);
-            }
-            out[0] = 1;
-            out[1] = u8::from(script.argument.is_some());
-            out[2..6].copy_from_slice(&(interpreter.len() as u32).to_le_bytes());
-            out[6..10].copy_from_slice(&(argument.len() as u32).to_le_bytes());
-            out[10..10 + interpreter.len()].copy_from_slice(interpreter);
-            out[10 + interpreter.len()..total].copy_from_slice(argument);
-            total as i32
-        }
-        crate::exec_target::Admission::Refused(reasons) => {
-            out[0] = 2;
-            let text = reasons.join("; ");
-            let mut take = text.len().min(out.len() - 1);
-            while !text.is_char_boundary(take) {
-                take -= 1;
-            }
-            out[1..1 + take].copy_from_slice(&text.as_bytes()[..take]);
-            (1 + take) as i32
-        }
-    }
+    let rest = usize::try_from(offset).ok().and_then(|offset| bytes.get(offset..)).unwrap_or(&[]);
+    let count = rest.len().min(buffer_len).min(i32::MAX as usize);
+    unsafe { core::ptr::copy_nonoverlapping(rest.as_ptr(), buffer_ptr as *mut u8, count) };
+    count as i32
 }
 
 #[unsafe(no_mangle)]
@@ -19639,12 +19539,13 @@ fn exchange_agent_available(host: &mut WasmHostIO) -> Result<bool, Errno> {
         .is_ok())
 }
 
-/// Create the agent's process record: a child of init, argv the agent path,
-/// stdin, stdout and stderr on `/dev/null`.
+/// Create the agent's process record and ask for its program: a child of init,
+/// argv the agent path, stdin, stdout and stderr on `/dev/null`.
 fn create_exchange_agent(host: &mut WasmHostIO) -> Result<u32, Errno> {
+    use crate::exchange::activation;
     use wasm_posix_shared::flags::{O_RDONLY, O_WRONLY};
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let pid = table.create_init_child(alloc::vec![crate::exchange::activation::AGENT_PATH.to_vec()])?;
+    let pid = table.create_init_child(alloc::vec![activation::AGENT_PATH.to_vec()])?;
     let opened = (|| {
         let child = table.get_mut(pid).ok_or(Errno::ESRCH)?;
         for (fd, flags) in [(0, O_RDONLY), (1, O_WRONLY), (2, O_WRONLY)] {
@@ -19652,7 +19553,9 @@ fn create_exchange_agent(host: &mut WasmHostIO) -> Result<u32, Errno> {
                 return Err(Errno::EIO);
             }
         }
-        Ok(())
+        child.environ = crate::process::ProcessStrings::copy_from(activation::AGENT_ENVIRONMENT)?;
+        let init = crate::process_table::SYNTHETIC_INIT_PID;
+        table.request_spawn_program(init, pid, activation::AGENT_PATH)
     })();
     if let Err(error) = opened {
         let _ = remove_process_and_cleanup(pid);

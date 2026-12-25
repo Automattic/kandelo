@@ -1323,10 +1323,16 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   ),
   // An exec request's path and lists are such addresses too.
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#readExecRequestWithinKernelEntry::kernel-export-direct-use::begin( pid, callerTid, dirfd, BigInt(pathPtr), BigInt(argvPtr), BigInt(envpPtr), flags, )",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#handleExec::kernel-export-direct-use::begin( pid, callerTid, dirfd, BigInt(path), BigInt(argv), BigInt(envp), flags, )",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#readExecRequestWithinKernelEntry::kernel-export-direct-use::end(pid, token)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#execRequestOfSpawn::kernel-export-direct-use::find(parentPid, childPid)",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.execRequestResolve::kernel-export-direct-use::resolve(pid, request, abi)",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.execRequestEnd::kernel-export-direct-use::end(pid, request)",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.getKernelMemoryPages::kernel-export-direct-use::fn()",

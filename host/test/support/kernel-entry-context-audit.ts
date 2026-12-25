@@ -93,6 +93,8 @@ const ROOT_INGRESS_METHODS = new Map([
   ["#runOrDeferAllocatedCloneCompletionKernelEntry", 2],
   ["#runOrDeferAllocatedForkCompletionKernelEntry", 2],
   ["#runOrDeferPendingChildCompletionKernelEntry", 2],
+  // One immediate entry with the request's process as the current one.
+  ["#execRequestEntry", 2],
   // This private constructor supplies the facade to an operation while the
   // canonical gate callback still owns its scope. Its call sites are checked
   // separately below; it cannot open an entry from an arbitrary caller.

@@ -13,7 +13,7 @@ use wasm_posix_shared::{Errno, WasmStat, WasmStatfs, platform_limits};
 use crate::fd::OpenFileDescRef;
 use crate::lock::{AdvisoryLockManager, FileId, OfdId};
 use crate::ofd::FileType;
-use crate::process::{HostIO, Process};
+use crate::process::{HostIO, Process, ProcessStrings};
 
 mod prepared_image;
 pub(crate) use prepared_image::bind_memory_group_image;
@@ -290,7 +290,7 @@ const SHEBANG_HEADER_MAX_BYTES: usize = 4096;
 ///
 /// This is the Rust-owned replacement for the host's former `parseShebang`
 /// byte interpretation: the kernel decodes the interpreter path and its single
-/// optional argument, and the host merely assembles argv from these fields.
+/// optional argument, and `exec_request` makes the new argv from them.
 pub struct Shebang {
     pub interpreter: alloc::string::String,
     pub argument: Option<alloc::string::String>,
@@ -690,8 +690,8 @@ pub fn size(proc: &Process, owner_pid: u32, token: u32) -> Result<i64, Errno> {
     i64::try_from(target.size()).map_err(|_| Errno::EOVERFLOW)
 }
 
-/// The retained target's complete bytes. `EINVAL` until the host has read
-/// the whole target, `ETXTBSY` if a re-read saw different bytes.
+/// The retained target's complete bytes. `EINVAL` until the whole target has
+/// been read (`observe`), `ETXTBSY` if a re-read saw different bytes.
 pub fn artifact_bytes(proc: &Process, owner_pid: u32, token: u32) -> Result<&[u8], Errno> {
     let target = proc.prepared_exec_targets.get(token)?;
     owner_matches_ledger_pid(target.owner(), owner_pid)?;
@@ -830,6 +830,31 @@ pub fn read(
     Ok(read)
 }
 
+/// Read what is still unread of the retained target. `EAGAIN` means that bytes
+/// are still arriving; a later call goes on from there.
+pub fn observe(
+    proc: &mut Process,
+    host: &mut dyn HostIO,
+    owner_pid: u32,
+    token: u32,
+) -> Result<(), Errno> {
+    let mut buffer = crate::IoBuffer::new();
+    loop {
+        let target = proc.prepared_exec_targets.get(token)?;
+        owner_matches_ledger_pid(target.owner(), owner_pid)?;
+        if target.is_fully_observed() {
+            return target.observed_bytes().map(|_| ());
+        }
+        let next = target.observed_ranges.first().map_or(0, |&(start, end)| if start == 0 { end } else { 0 });
+        if buffer.is_empty() {
+            buffer = crate::IoBuffer::try_filled(target.size().min(64 * 1024), 0)?;
+        }
+        if read(proc, host, owner_pid, token, next as i64, &mut buffer)? == 0 {
+            return Err(Errno::EIO);
+        }
+    }
+}
+
 /// The first `min(size, 4096)` bytes of a file, read through `handle`. That
 /// is everything `parse_shebang` inspects; a short read decodes what arrived.
 fn read_header(
@@ -864,8 +889,8 @@ pub enum Admission {
 }
 
 /// Decide what a retained target is, from the exact bytes it committed to:
-/// a `#!` script, or else a program judged by `wasm-artifact`. The host has
-/// read the whole target by now, so nothing here touches the file again.
+/// a `#!` script, or else a program judged by `wasm-artifact`. The whole
+/// target has been read by now, so nothing here touches the file again.
 /// The full fork-instrumentation contract is not judged here; the host still
 /// checks it until the fork decoders move into `wasm-artifact`. A file version
 /// that passed before is not parsed again (`PASSED`).
@@ -1030,6 +1055,8 @@ pub fn cancel(
     owner_pid: u32,
     token: u32,
 ) -> Result<(), Errno> {
+    // A request that found this target ends with it.
+    let _ = proc.exec_requests.take_for_target(token);
     let (ofd_ref, id) = {
         let target = proc
             .prepared_exec_targets
@@ -1287,6 +1314,7 @@ fn finish_commit(
     host: &mut dyn HostIO,
     target: PreparedExecTarget,
     caller_tid: Option<u32>,
+    arguments: Option<(ProcessStrings, ProcessStrings)>,
 ) -> Result<(), Errno> {
     let next_generation = proc
         .exec_generation
@@ -1331,6 +1359,14 @@ fn finish_commit(
     proc.exec_generation = next_generation;
     proc.entropy_reads.clear();
 
+    // The program gets the arguments its request ended up with. Requests of
+    // the outgoing image's other threads end with that image.
+    if let Some((argv, envp)) = arguments {
+        proc.argv = argv;
+        proc.environ = envp;
+    }
+    proc.exec_requests.clear();
+
     // A committed image cannot recover from a descriptor-sized allocation
     // failure. Pop each remaining exact target before releasing its OFD.
     while let Some((_, stale)) = proc.prepared_exec_targets.entries.pop_first() {
@@ -1365,12 +1401,14 @@ fn commit_taken_target(
     validation: Result<(), Errno>,
     caller_tid: Option<u32>,
 ) -> Result<(), Errno> {
+    // The request ends with its target, committed or refused.
+    let arguments = proc.exec_requests.take_for_target(target.token);
     if let Err(error) = validation {
         release_target(proc, locks, host, &target);
         return Err(error);
     }
     let ofd_ref = target.ofd_ref();
-    let result = finish_commit(proc, locks, host, target, caller_tid);
+    let result = finish_commit(proc, locks, host, target, caller_tid, arguments);
     // The committed image keeps the lease it was executed through, for its
     // whole life (`Process::exe`); the image it replaced gives its own up.
     // A refused commit keeps nothing.
@@ -1548,6 +1586,7 @@ pub fn drain_prepared_exec_targets(
     locks: &mut AdvisoryLockManager,
     host: &mut dyn HostIO,
 ) {
+    proc.exec_requests.clear();
     let targets: Vec<_> = proc.prepared_exec_targets.drain().collect();
     for target in targets {
         release_target(proc, locks, host, &target);

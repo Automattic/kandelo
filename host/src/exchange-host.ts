@@ -14,17 +14,6 @@
 
 export const EXCHANGE_ID_BYTES = 16;
 
-/**
- * The exchange agent the kernel activates, and the environment it gets
- * (`crates/runtime-core/src/exchange/activation.rs`): the platform–image
- * contract path, as a child of init, started as root.
- */
-export const EXCHANGE_AGENT_PATH = "/usr/libexec/kandelo/exchange-agent";
-export const EXCHANGE_AGENT_ENV: readonly string[] = [
-  "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-  "KANDELO_EXCHANGE=/run/kandelo/exchange",
-];
-
 export type ExchangeActivation = "on-demand" | "off";
 
 /** What the kernel reports about the consumer (spec: ExchangeConsumerState). */

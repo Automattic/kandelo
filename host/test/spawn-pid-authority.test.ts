@@ -1,3 +1,4 @@
+import { preparedExecExports } from "./support/prepared-exec-exports";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,7 +26,6 @@ import {
   ERRNO,
   HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS,
   HOST_INTERCEPTED_SYSCALLS,
-  PROCESS_METADATA_KIND_EXEC_PATH,
   PROCESS_STATE_EXITED,
   PROCESS_STATE_RUNNING,
   WPK_FORK_LINKED_FRAME_POINTER_WIDTHS,
@@ -189,79 +189,26 @@ describe("kernel task-ID authority", () => {
       20,
     );
 
-    const executable = new TextEncoder().encode("/bin/program");
-    let kernelBytes!: Uint8Array;
-    const readRequest = vi.fn(
-      (_pid: number, token: number, kind: number, index: number, pointer: number) => {
-        expect(token).toBe(5);
-        if (kind < PROCESS_METADATA_KIND_EXEC_PATH || index > 0) return -22;
-        if (kind === PROCESS_METADATA_KIND_EXEC_PATH) return 0;
-        kernelBytes.set(executable, pointer);
-        return executable.byteLength;
-      },
-    );
-    const beginRequest = vi.fn(() => 5), endRequest = vi.fn(() => 0);
     const onEmptyPathExec = vi.fn(async (request: PreparedExecLaunchRequest) => {
       expect(request.pid).toBe(pid);
       expect(Reflect.has(request, "ownerPid")).toBe(false);
       expect(Reflect.has(request, "callerTid")).toBe(false);
       expect(Reflect.has(request, "target")).toBe(false);
       expect(Reflect.has(request, "commit")).toBe(false);
-      expect(request.diagnosticPath).toBe("/bin/program");
       expect(request.argv).toEqual([]);
       expect(request.envp).toEqual([]);
       expect(new Uint8Array(request.targetBytes)).toEqual(preparedExecFixture);
       return -2;
     });
-    const prepareTarget = vi.fn(() => 31);
+    const beginRequest = vi.fn(() => 5);
     const emptyPath = createTaskAuthorityHarness({
       pid,
       callbacks: { onExec: onEmptyPathExec },
-      kernelExports: {
+      kernelExports: (memory) => ({
+        ...preparedExecExports(memory, preparedExecFixture),
         kernel_exec_request_begin: beginRequest,
-        kernel_exec_request_read: readRequest,
-        kernel_exec_request_end: endRequest,
-        kernel_exec_target_prepare: prepareTarget,
-        kernel_exec_target_size: vi.fn(() => BigInt(preparedExecFixture.byteLength)),
-        kernel_exec_target_read: vi.fn((
-          _ownerPid: number,
-          _target: number,
-          offsetLo: number,
-          offsetHi: number,
-          destination: number,
-          capacity: number,
-        ) => {
-          const offset = Number(
-            (BigInt(offsetHi >>> 0) << 32n) | BigInt(offsetLo >>> 0),
-          );
-          const count = Math.min(
-            capacity,
-            preparedExecFixture.byteLength - offset,
-          );
-          new Uint8Array(
-            emptyPath.kernelMemory.buffer,
-            destination,
-            count,
-          ).set(preparedExecFixture.subarray(offset, offset + count));
-          return count;
-        }),
-        kernel_exec_target_cancel: vi.fn(() => 0),
-        // The kernel's launch decisions: no memory group, the ordinary backend.
-        kernel_memory_group_launch_target: vi.fn(() => 0n),
-        kernel_exec_target_backend: vi.fn(() => 0),
-        // The kernel decides the retained target is a runnable program.
-        kernel_exec_target_admit: vi.fn((
-          _pid: number,
-          _target: number,
-          _abi: number,
-          out: number,
-        ) => {
-          new Uint8Array(emptyPath.kernelMemory.buffer)[out] = 0;
-          return 1;
-        }),
-      },
+      }),
     });
-    kernelBytes = new Uint8Array(emptyPath.kernelMemory.buffer);
     const emptyPathArgs = [fd, pathPtr, 0, 0, 0x1000];
     writeChannelSyscall(
       emptyPath.channel,
@@ -276,15 +223,6 @@ describe("kernel task-ID authority", () => {
     await vi.waitFor(() => expect(onEmptyPathExec).toHaveBeenCalledOnce());
 
     expect(beginRequest).toHaveBeenCalledExactlyOnceWith(pid, pid, fd, BigInt(pathPtr), 0n, 0n, 0x1000);
-    expect(endRequest).toHaveBeenCalledExactlyOnceWith(pid, 5);
-    expect(prepareTarget).toHaveBeenCalledWith(
-      pid,
-      pid,
-      fd,
-      emptyPath.scratchPointer,
-      0,
-      0x1000,
-    );
   });
 
   it("rejects a zero fork result before launching a child Worker", () => {
@@ -655,8 +593,8 @@ describe("kernel task-ID authority", () => {
 
   it("requires every kernel child-allocation path in the host adapter ABI", () => {
     const requiredAuthorityExports = [
-      "kernel_exec_target_prepare",
-      "kernel_spawn_exec_target_prepare",
+      "kernel_exec_request_begin",
+      "kernel_exec_request_resolve",
       "kernel_exec_commit",
       "kernel_spawn_exec_commit",
       "kernel_publish_spawn_child",
@@ -749,7 +687,8 @@ const untrackedTaskAuthorityOperations:
 interface TaskAuthorityHarnessOptions {
   readonly pid?: number;
   readonly callbacks?: CentralizedKernelCallbacks;
-  readonly kernelExports?: Readonly<Record<string, unknown>>;
+  readonly kernelExports?: Readonly<Record<string, unknown>>
+    | ((kernelMemory: WebAssembly.Memory) => Readonly<Record<string, unknown>>);
   readonly processMemory?: WebAssembly.Memory;
 }
 
@@ -784,7 +723,9 @@ function createTaskAuthorityHarness(
     kernel_mark_process_failed: vi.fn(() => 0),
     kernel_set_current_tid: vi.fn(() => 0),
     kernel_trace_syscall: () => undefined,
-    ...(options.kernelExports ?? {}),
+    ...(typeof options.kernelExports === "function"
+      ? options.kernelExports(kernelMemory)
+      : options.kernelExports),
   };
   const worker = createCentralizedKernelWorkerTestDouble({
     callbacks: options.callbacks,

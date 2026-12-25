@@ -176,12 +176,13 @@ kernel_blocking_retry_token(pid, tid, syscall_nr) → opaque_token | -errno
 kernel_blocking_retry_release(pid, tid, opaque_token) → 0 | -errno
 kernel_exec_request_begin(pid, caller_tid, dirfd, path_addr, argv_addr, envp_addr, flags) → request_token | -errno
 kernel_exec_request_read(pid, request_token, kind, index, buf, capacity) → entry_bytes | -errno
+kernel_exec_request_first(pid, path_ptr, path_len) → request_token | -errno
+kernel_exec_request_of_spawn(parent_pid, child_pid) → request_token | -errno
+kernel_exec_request_resolve(pid, request_token, expected_abi) → opaque_target | -errno
+kernel_exec_request_resolve_image(pid, request_token, path_ptr, path_len) → opaque_target | -errno
 kernel_exec_request_end(pid, request_token) → 0 | -errno
-kernel_exec_target_prepare(pid, caller_tid, dirfd, path_ptr, path_len, flags) → opaque_target | -errno
-kernel_spawn_exec_target_prepare(parent_pid, child_pid, path_ptr, path_len) → opaque_target | -errno
 kernel_exec_target_size(owner_pid, opaque_target) → byte_length | -errno
-kernel_exec_target_read(owner_pid, opaque_target, offset_lo, offset_hi, dst_ptr, dst_capacity) → bytes_read | -errno
-kernel_exec_target_admit(owner_pid, opaque_target, expected_abi, out_ptr, out_capacity) → record_bytes | -errno
+kernel_exec_target_read(owner_pid, opaque_target, offset, dst_ptr, dst_capacity) → bytes_read | -errno
 kernel_exec_target_cancel(owner_pid, opaque_target) → 0 | -errno
 kernel_exec_commit(pid, caller_tid, opaque_target) → 0 | -errno
 kernel_spawn_exec_commit(parent_pid, child_pid, opaque_target) → 0 | -errno
@@ -218,7 +219,6 @@ kernel_process_metadata_begin(pid) → transaction_token | -errno
 kernel_process_metadata_stage(pid, transaction_token, kind, buf, len) → 0 | -errno
 kernel_process_metadata_commit(pid, transaction_token) → 0 | -errno
 kernel_process_metadata_cancel(pid, transaction_token) → 0 | -errno
-kernel_process_metadata_read(pid, kind, index, buf, capacity) → entry_bytes | -errno
 kernel_set_max_addr(pid, addr) → 0
 kernel_set_brk_base(pid, addr) → 0
 kernel_set_mmap_base(pid, addr) → 0
@@ -2175,35 +2175,35 @@ separate, unfinished work.
    program's full name, made from the working directory or `dirfd`. That name
    is for a script's interpreter and for messages; it does not authorize the
    executable, and neither does a host program map.
-2. While the old image is live, the same kernel-worker entry calls
-   `kernel_exec_target_prepare(pid, caller_tid, dirfd, path, flags)`. Rust
-   validates the exact caller and `execveat()` lookup rules, resolves the
-   executable from authoritative process/VFS state, checks execute capability,
-   and returns an owner-bound one-shot token retaining the exact open file
-   description (OFD), bytes, and security metadata.
-3. The host queries `kernel_exec_target_size` and copies the retained target
-   through bounded `kernel_exec_target_read` calls into only the explicitly
-   lent destination. A precommit failure calls `kernel_exec_target_cancel`
-   exactly once. Whether the target is a `#!` script, and which interpreter
-   and single optional argument it names, is decided by the kernel
-   (`kernel_exec_target_admit`) from the bytes the retained target
-   committed to; the host parses no program bytes for it. For a shebang, the script token is
-   canceled, `argv` is rewritten once from the kernel's answer, and a
-   separately prepared interpreter becomes the sole final target; script
-   set-ID state is never applied. An interpreter the kernel decodes as itself
-   a script fails `ENOEXEC` (one level of `#!`, where Linux allows several).
-4. For a program, the same answer judges the exact bytes the kernel retained
+2. While the old image is live, the host asks the kernel for the program
+   (`kernel_exec_request_resolve`). The kernel checks the exact caller and the
+   `execveat()` lookup rules, finds the file from its own process and VFS state,
+   checks execute permission, and keeps the open file description (OFD), bytes
+   and security metadata as an owner-bound one-shot target. It reads the whole
+   file. `EAGAIN` means that bytes are still arriving: the host waits and asks
+   again, and the kernel goes on from where it stopped.
+3. If the file is a `#!` script, the kernel gives it up, so its set-ID bits are
+   never applied, and changes the request to one for the interpreter: `argv`
+   becomes the interpreter, the single optional argument, the script's name and
+   the caller's remaining arguments, checked against the same limits. An
+   interpreter that is itself a script fails with `ENOEXEC` (one level of `#!`,
+   where Linux allows several). The kernel then judges the program's exact bytes
    against the ABI-epoch artifact policy (a WebAssembly module, no legacy
-   Asyncify, the expected ABI marker); a refusal is `ENOEXEC`. The host then
+   Asyncify, the expected ABI marker); a refusal is `ENOEXEC`. A request that
+   finds no program keeps no file, and the host ends it with
+   `kernel_exec_request_end`.
+4. The host takes the request's final arguments and, with
+   `kernel_exec_target_size` and `kernel_exec_target_read`, a copy of the exact
+   bytes the kernel holds. It skips the copy when a running or recent program
+   with the same content identity already shares one. It then
    runs the one check the kernel does not yet own, the fork-instrumentation
    contract (`describeWasmArtifactPolicyFailures`), obtains the module for
    those same bytes from the kernel worker's compiled module cache (see
-   [Compiled module sharing](#compiled-module-sharing)), validates the 4 MiB
-   combined argv/environment
-   representation and generated vector caps, and completes replacement
+   [Compiled module sharing](#compiled-module-sharing)), and completes replacement
    `WebAssembly.Memory` allocation/layout preflight before the irreversible
-   transition. Each metadata string must also fit the current 64 KiB transfer.
-   Any failure here cancels the token and returns to the old image.
+   transition. Any failure here cancels the retained target with
+   `kernel_exec_target_cancel`, which ends the request too, and returns to the
+   old image.
 5. Still before commit, the host publishes and flushes writable tracked
    mappings. A failed flush leaves the old mapping trackers and SysV
    attachments in place. Tracked shared mappings retain a lifetime-stable host
@@ -2217,7 +2217,7 @@ separate, unfinished work.
    yielding. Rust consumes the token,
    revalidates the final retained target's exact handle, byte length, bytes,
    metadata, and execute capability, then atomically commits the in-place
-   process transition. On the kernel's own filesystems an unchanged file
+   process transition, the request's `argv` and environment included. On the kernel's own filesystems an unchanged file
    version proves the bytes, because every write retires the version, so
    they are not read again. A bound shared-memory pair uses its source and
    image content generations the same way. Files on host filesystems have
@@ -2323,8 +2323,9 @@ caller now take.
 3. The kernel parses the blob (`crates/runtime-core/src/spawn.rs::parse_blob`
    — the trust boundary; bails with EINVAL on any malformed offset),
    validates `caller_tid` as a live task belonging to the parent, and calls
-   `ProcessTable::spawn_child_for_caller`. The host reads the child's argv
-   and environment back with `kernel_process_metadata_read`.
+   `ProcessTable::spawn_child_for_caller`. It then makes the child's exec
+   request (`ProcessTable::request_spawn_program`), which the host picks up
+   with `kernel_exec_request_of_spawn`.
 4. `spawn_child_for_caller` allocates the child PID from the same global task-ID sequence
    used by top-level creation, fork, and clone, then consumes that opaque
    allocation token to build the child Process plus selective inheritance from the
@@ -2337,10 +2338,9 @@ caller now take.
    effective IDs to the inherited real IDs and `POSIX_SPAWN_SETSIGMASK`
    replaces the inherited caller mask, then applies file actions once in
    forward order. Failure on any action rolls back via `remove_process`.
-5. In the resulting child CWD, descriptor, and credential state, the host asks
-   Rust to prepare an exact executable target. The host reads those retained
-   bytes, the kernel admits them exactly as for `execve`
-   (`kernel_exec_target_admit`), and the host compiles them through the
+5. In the resulting child CWD, descriptor, and credential state, the kernel
+   finds, reads and judges the program exactly as for `execve`
+   (`kernel_exec_request_resolve`), and the host compiles its bytes through the
    content-addressed module cache. The opaque child-bound token is
    committed with `kernel_spawn_exec_commit`, which evaluates set-ID and
    trusted-mount/nosuid policy and closes remaining `FD_CLOEXEC` descriptors.
