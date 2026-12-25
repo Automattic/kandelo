@@ -705,7 +705,7 @@ extern __attribute__((weak)) void __kandelo_set_got(void);
 extern __attribute__((weak)) void __wasm_apply_data_relocs(void);
 
 struct dynlink_header {
-    uint32_t magic, size, library_count, symbol_count, run_path, reserved;
+    uint32_t magic, size, library_count, symbol_count, run_path, copies;
     uint32_t libraries[];
 };
 
@@ -713,6 +713,17 @@ struct dynlink_header {
 struct dynlink_symbol {
     uint32_t name, kind;
     uint64_t address;
+};
+
+/* A library variable whose address the program's code fixes, so the program
+ * holds it: `size` bytes at `address`. Every library uses that one, because
+ * the program is searched first. */
+struct dynlink_copies {
+    uint32_t count, reserved;
+    struct {
+        uint32_t name, size;
+        uint64_t address;
+    } rows[];
 };
 
 static const char *dynlink_text(uint32_t offset)
@@ -1000,6 +1011,23 @@ LOADER_INTERNAL void __kandelo_start_libraries(void)
             start_failure();
         }
         symbols[i].address = address;
+    }
+    const struct dynlink_copies *copies =
+        header->copies ? (void *)(__start_kandelo_dynlink + header->copies) : 0;
+    for (uint32_t i = 0; copies && i < copies->count; ++i) {
+        const char *name = dynlink_text(copies->rows[i].name);
+        uintptr_t address;
+        uint32_t kind;
+        struct guest_module *provider;
+        int found = find_in_scope(roots, header->library_count, 0, name, &address, &kind, 0, &provider);
+        if (found != 1 || kind != 2) {
+            __kandelo_loader_set_error("variable not found: ", name);
+            start_failure();
+        }
+        /* The library's initial value. Its relocations are already applied and
+         * no constructor has run. */
+        memcpy((void *)(uintptr_t)copies->rows[i].address, (void *)address,
+               copies->rows[i].size);
     }
     __kandelo_set_got();
     /* Not guarded by its address: wasm-ld defines it only after resolving
