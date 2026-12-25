@@ -228,9 +228,9 @@ export interface StagedSourceImage {
   remove(): Promise<void>;
   /**
    * Give the file a place and a name of its own, without copying it, and end
-   * this source. False means that this browser cannot, and changes nothing.
+   * this source.
    */
-  moveTo(directory: FileSystemDirectoryHandle, name: string): Promise<boolean>;
+  moveTo(directory: FileSystemDirectoryHandle, name: string): Promise<void>;
   retain(): void;
 }
 
@@ -345,15 +345,14 @@ export async function stageRawVfsSourceImage(
     };
     const moveTo = async (target: FileSystemDirectoryHandle, targetName: string) => {
       if (retained) throw sourceQuarantineError();
-      // Not in TypeScript's DOM types; every supported engine has it for OPFS.
+      // Not in TypeScript's DOM types. Every engine that has the synchronous
+      // handles this staging file was written with has it too.
       const movable = file as FileSystemFileHandle & {
-        move?(directory: FileSystemDirectoryHandle, name: string): Promise<void>;
+        move(directory: FileSystemDirectoryHandle, name: string): Promise<void>;
       };
-      if (typeof movable.move !== "function") return false;
       await movable.move(target, targetName);
       gone = true;
       await release();
-      return true;
     };
     try {
       assertSourceStagingAvailable();

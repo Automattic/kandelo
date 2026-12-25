@@ -102,7 +102,7 @@ test("a downloaded KIFS v3 image becomes the disk without a copy, and an unfinis
 
     const unmovable = await stage(image);
     Object.defineProperty(unmovable.file, "move", { value: undefined });
-    const unmovableMoved = await moveImageIntoDisk(sibling, unmovable);
+    const unmovableError = await moveImageIntoDisk(sibling, unmovable).then(() => null, error => error.name);
     const unmovableKept = (await unmovable.file.getFile()).size;
     await unmovable.remove();
 
@@ -113,12 +113,12 @@ test("a downloaded KIFS v3 image becomes the disk without a copy, and an unfinis
     const afterCleanup = await names();
     await parent.removeEntry(`${sibling}.g0.volume`);
     return { name, sibling, staged: staged.length, moved, afterMove, same: disk.length === image.length && disk.every((byte, at) => byte === image[at]),
-      olderMoved, olderKept, unmovableMoved, unmovableKept, afterCleanup };
+      olderMoved, olderKept, unmovableError, unmovableKept, afterCleanup };
   }, urls);
   expect(result.staged).toBe(1);
   expect(result.moved).toBe(true);
   expect(result.afterMove).toEqual([`${result.name}.g0.volume`]);
   expect(result.same).toBe(true);
-  expect(result).toMatchObject({ olderMoved: false, olderKept: 4096, unmovableMoved: false, unmovableKept: 200_000 });
+  expect(result).toMatchObject({ olderMoved: false, olderKept: 4096, unmovableError: "TypeError", unmovableKept: 200_000 });
   expect(result.afterCleanup).toEqual([`${result.sibling}.g0.volume`]);
 });
