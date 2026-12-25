@@ -14,9 +14,10 @@ if [ "$#" -ne 1 ]; then
 fi
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/kandelo-wasmtime-smoke.XXXXXX")"
-trap 'rm -- "$work/guest.wasm" "$work/rootfs.kandelo-disk" "$work/stdout" "$work/stderr" 2>/dev/null || true; rmdir -- "$work"' EXIT
+trap 'rm -- "$work/guest.wasm" "$work/threads.wasm" "$work/rootfs.kandelo-disk" "$work/stdout" "$work/stderr" 2>/dev/null || true; rmdir -- "$work"' EXIT
 host_target="$(rustc -vV | sed -n 's/^host: //p')"
 wasm32posix-cc -O2 crates/host-native/smoke.c -o "$work/guest.wasm"
+wasm32posix-cc -O2 programs/thread-limit.c --kandelo-thread-slots 2 -o "$work/threads.wasm"
 cargo build --locked -p host-native --target "$host_target"
 runner="${CARGO_TARGET_DIR:-target}/$host_target/debug/host-native"
 "$runner" image "$work/rootfs.kandelo-disk"
@@ -39,3 +40,10 @@ if [ "$status" -ne 143 ]; then
     exit 1
 fi
 echo "Wasmtime build guest reported the kernel's signal exit status"
+"$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/threads.wasm" -- thread-limit > "$work/stdout"
+if [ "$(cat "$work/stdout")" != THREAD_LIMIT_PASS ]; then
+    echo "Wasmtime threaded guest returned unexpected output" >&2
+    cat "$work/stdout" >&2
+    exit 1
+fi
+echo "Wasmtime threaded guest started, joined and ran out of threads"
