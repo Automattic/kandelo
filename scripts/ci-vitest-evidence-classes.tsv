@@ -648,6 +648,7 @@ host/test/sysv-ipc.test.ts	prepared-product
 host/test/sysv-shm-departed-peer.test.ts	prepared-product
 host/test/tar.test.ts	source-only
 host/test/tcp-backend.test.ts	source-only
+host/test/tcp-peer-closed.test.ts	prepared-product
 host/test/teardown-reclaim.test.ts	prepared-product
 host/test/terminal-attributes-api.test.ts	prepared-product
 host/test/terminfo-shared-db.test.ts	prepared-product

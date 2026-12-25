@@ -24,6 +24,7 @@ const eventfdProbe = new URL("../../../host/test/fixtures/direct-syscall-eventfd
 const pollProbe = new URL("../../../host/test/fixtures/direct-syscall-poll.c", import.meta.url);
 const acceptProbe = new URL("../../../host/test/fixtures/direct-syscall-accept.c", import.meta.url);
 const setupProbe = new URL("../../../host/test/fixtures/direct-syscall-setup.c", import.meta.url);
+const peerClosedProbe = new URL("../../../host/test/fixtures/tcp-peer-closed.c", import.meta.url);
 
 let fixture: ReturnType<typeof compileSdkFixture>;
 let threads: ReturnType<typeof compileSdkFixture>;
@@ -37,6 +38,7 @@ let eventfds: ReturnType<typeof compileSdkFixture>;
 let polls: ReturnType<typeof compileSdkFixture>;
 let accepts: ReturnType<typeof compileSdkFixture>;
 let setups: ReturnType<typeof compileSdkFixture>;
+let peersClosed: ReturnType<typeof compileSdkFixture>;
 test.use({ serviceWorkers: "block" });
 test.beforeAll(() => {
   test.setTimeout(600_000);
@@ -52,6 +54,7 @@ test.beforeAll(() => {
   polls = compileSdkFixture(pollProbe, ["-pthread"], { forkInstrument: true });
   accepts = compileSdkFixture(acceptProbe, ["-pthread"], { forkInstrument: true });
   setups = compileSdkFixture(setupProbe, ["-pthread"], { forkInstrument: true });
+  peersClosed = compileSdkFixture(peerClosedProbe, ["-pthread"], { forkInstrument: true });
 });
 test.afterAll(() => {
   fixture?.cleanup();
@@ -66,13 +69,14 @@ test.afterAll(() => {
   polls?.cleanup();
   accepts?.cleanup();
   setups?.cleanup();
+  peersClosed?.cleanup();
 });
 
 function counted(counts: DirectSyscallCount[] | null, nr: number): DirectSyscallCount {
   return counts?.find(count => count.nr === nr) ?? { nr, direct: 0, fallback: 0 };
 }
 
-for (const program of ["single-threaded", "threaded", "cputime", "yield", "locks", "sleep", "sysv", "unix", "unix mixed", "tcp", "tcp mixed", "eventfd", "eventfd mixed", "poll", "poll mixed", "accept", "accept mixed", "setup"] as const)
+for (const program of ["single-threaded", "threaded", "cputime", "yield", "locks", "sleep", "sysv", "unix", "unix mixed", "tcp", "tcp mixed", "eventfd", "eventfd mixed", "poll", "poll mixed", "accept", "accept mixed", "setup", "closed peer"] as const)
 for (const kind of ["on", "off"] as const) {
   test(`a ${program} program with direct syscalls ${kind}`, async ({ page, baseURL }) => {
     test.setTimeout(120_000);
@@ -81,7 +85,7 @@ for (const kind of ["on", "off"] as const) {
     image.mkdir("/bin", 0o755);
     image.mkdir("/tmp", 0o1777);
     const programPath = { "single-threaded": fixture, threaded: threads, cputime, yield: yields, locks, sleep: sleeps, sysv, unix: streams, "unix mixed": streams, tcp: streams, "tcp mixed": streams,
-      eventfd: eventfds, "eventfd mixed": eventfds, poll: polls, "poll mixed": polls, accept: accepts, "accept mixed": accepts, setup: setups }[program].programPath;
+      eventfd: eventfds, "eventfd mixed": eventfds, poll: polls, "poll mixed": polls, accept: accepts, "accept mixed": accepts, setup: setups, "closed peer": peersClosed }[program].programPath;
     image.writeFile("/bin/probe", readFileSync(programPath), 0o755);
     const imageBytes = await image.saveImage();
     await page.route("**/__direct_kernel", route => route.fulfill({ body: Buffer.from(kernelBytes) }));
@@ -188,6 +192,11 @@ for (const kind of ["on", "off"] as const) {
           }
         } else if (program === "accept" || program === "accept mixed") {
           for (const [nr, least] of [[ABI_SYSCALLS.Accept, 400], [ABI_SYSCALLS.Accept4, 200], [ABI_SYSCALLS.EpollCtl, 1], [ABI_SYSCALLS.Getsockopt, 1]] as const) {
+            expect(counted(counts, nr).direct, `syscall ${nr}: ${JSON.stringify(counts)}`).toBeGreaterThanOrEqual(least);
+          }
+        } else if (program === "closed peer") {
+          // A TCP peer in the machine that closed (host/test/tcp-peer-closed.test.ts).
+          for (const [nr, least] of [[ABI_SYSCALLS.Sendto, 50], [ABI_SYSCALLS.Recvfrom, 50], [ABI_SYSCALLS.Close, 50]] as const) {
             expect(counted(counts, nr).direct, `syscall ${nr}: ${JSON.stringify(counts)}`).toBeGreaterThanOrEqual(least);
           }
         } else if (program === "setup") {

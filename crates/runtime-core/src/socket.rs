@@ -1298,9 +1298,16 @@ impl SocketEndpoint {
         if socket.global_pipes {
             let pipes = unsafe { crate::pipe::global_pipe_table() };
             let tcp = socket.is_tcp();
-            let abortive = tcp && socket.linger_onoff != 0 && socket.linger_seconds == 0
+            // Closing with received bytes unread also resets, as on macOS
+            // and Linux: the peer must learn that they were lost (RFC 1122,
+            // 4.2.2.13).
+            let abortive = tcp
                 && match (socket.send_buf_idx, socket.recv_buf_idx) {
-                    (Some(send), Some(recv)) => pipes.abort_local_tcp(send, recv),
+                    (Some(send), Some(recv)) => {
+                        let no_linger = socket.linger_onoff != 0 && socket.linger_seconds == 0;
+                        let unread = pipes.get(recv).is_some_and(|pipe| !pipe.is_empty());
+                        (no_linger || unread) && pipes.reset_local_tcp(send, recv)
+                    }
                     _ => false,
                 };
             if let Some(index) = socket.send_buf_idx {
