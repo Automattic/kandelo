@@ -2,7 +2,7 @@ import { assertBrowserComputerId, browserComputerDirectory, browserComputersDire
 import { acquireBrowserPersistenceComputerLease } from "../../../host/src/browser-persistence-computer-lease";
 import { validateBootDescriptor } from "./boot-descriptor";
 import type { BootDescriptor } from "./kernel-host";
-import type { ComputerRetention, StoredComputer } from "./computer-library";
+import type { ComputerLazyAddresses, ComputerRetention, StoredComputer } from "./computer-library";
 import { assertComputerStorageFormat, DEFAULT_COMPUTER_RETENTION, isLocalVfsImage, JOURNALED_OPFS_IMAGE_STORAGE_FORMAT } from "./computer-library";
 import { randomComputerName } from "./computer-name";
 
@@ -13,6 +13,17 @@ const LOCAL_IMAGE_FILE = "imported.vfs";
 
 function missing(error: unknown): boolean {
   return error instanceof DOMException && error.name === "NotFoundError";
+}
+
+function validLazyAddresses(value: unknown): value is ComputerLazyAddresses {
+  const record = (candidate: unknown, keys: string[]): candidate is Record<string, unknown> =>
+    typeof candidate === "object" && candidate !== null && !Array.isArray(candidate)
+    && Object.keys(candidate).every(key => keys.includes(key));
+  const address = (candidate: unknown) => typeof candidate === "string" && candidate.length <= 4096;
+  return record(value, ["urlBase", "assets"])
+    && (value.urlBase === undefined || address(value.urlBase))
+    && (value.assets === undefined || record(value.assets, ["deploymentBase", "directoryUrl", "manifestUrl"])
+      && address(value.assets.deploymentBase) && address(value.assets.directoryUrl) && address(value.assets.manifestUrl));
 }
 
 async function deletionPending(directory: FileSystemDirectoryHandle): Promise<boolean> {
@@ -65,7 +76,8 @@ export class BrowserComputerStore {
       || (record.partialImageSha256 !== undefined
         && (typeof record.partialImageSha256 !== "string" || !/^[0-9a-f]{64}$/.test(record.partialImageSha256)))
       || (record.referenceImageIdentity !== undefined
-        && (typeof record.referenceImageIdentity !== "string" || !/^(vfs|download)-sha256:[0-9a-f]{64}$/.test(record.referenceImageIdentity)))) {
+        && (typeof record.referenceImageIdentity !== "string" || !/^(vfs|download)-sha256:[0-9a-f]{64}$/.test(record.referenceImageIdentity)))
+      || (record.lazyAddresses !== undefined && !validLazyAddresses(record.lazyAddresses))) {
       throw new Error(`Computer ${id} has invalid metadata`);
     }
     validateBootDescriptor(record.descriptor);
@@ -150,12 +162,16 @@ export class BrowserComputerStore {
     });
   }
 
-  update(id: string, change: { title?: string; retention?: "saved"; opened?: boolean; profileId?: string; partialImageSha256?: string; referenceImageIdentity?: string }): Promise<StoredComputer> {
+  update(id: string, change: { title?: string; retention?: "saved"; opened?: boolean; profileId?: string; partialImageSha256?: string; referenceImageIdentity?: string; lazyAddresses?: ComputerLazyAddresses }): Promise<StoredComputer> {
     return this.locked(async () => {
       const record = await this.readUnlocked(id);
       if (change.referenceImageIdentity !== undefined) {
         if (!/^(vfs|download)-sha256:[0-9a-f]{64}$/.test(change.referenceImageIdentity)) throw new Error("Invalid reference image identity");
         record.referenceImageIdentity = change.referenceImageIdentity;
+      }
+      if (change.lazyAddresses !== undefined) {
+        if (!validLazyAddresses(change.lazyAddresses)) throw new Error("Invalid addresses of a computer's image files");
+        record.lazyAddresses = change.lazyAddresses;
       }
       if (change.partialImageSha256 !== undefined) {
         if (!/^[0-9a-f]{64}$/.test(change.partialImageSha256)) throw new Error("Invalid partial image digest");

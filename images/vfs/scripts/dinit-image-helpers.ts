@@ -209,7 +209,7 @@ export interface DinitService {
  * curl/wget-alikes expect. dinit's `env-file` directive ADDS to (and can
  * override) the process's inherited environment — it does not replace it —
  * so this coexists with whatever env the browser host still passes to
- * dinit's own pid1 spawn (e.g. WordPress's host-supplied WP_APP_PATH).
+ * dinit's own pid1 spawn (e.g. the php-fpm pool size, KANDELO_PREFORK_WORKERS).
  */
 export const DINIT_SERVICE_ENV_PATH = "/etc/dinit.d/env";
 

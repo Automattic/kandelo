@@ -54,7 +54,7 @@ it("runs MariaDB mixed writes and source-free live recovery through the Node hos
     let binding;
     try {
       filesystem.setIoBudgetBytes(SHELL_DERIVED_IMAGE_WRITER_IO_BUDGET_BYTES);
-      configureWordPressRuntime(filesystem, { port, freshSqliteDatabase: false, phpFpmWorkers: 1 });
+      configureWordPressRuntime(filesystem, { port, freshSqliteDatabase: false });
       const target = OverlayStorageFile.open(new HostFileSystem(directory), "/checked.base");
       try {
         const result = await filesystem.exportPersistentImageTo(target);
@@ -94,7 +94,7 @@ it("runs MariaDB mixed writes and source-free live recovery through the Node hos
       await host.init();
       let serviceExited = false;
       const service = await host.spawnFromVfs("/sbin/dinit", ["dinit", "--container", "-p", "/run/kandelo-services/dinitctl", "nginx"], {
-        cwd: "/", env: ["HOME=/root", "PATH=/usr/local/bin:/usr/bin:/bin:/sbin:/usr/sbin", "WP_APP_PATH=/", "WP_PROTO=http"],
+        cwd: "/", env: ["HOME=/root", "PATH=/usr/local/bin:/usr/bin:/bin:/sbin:/usr/sbin", "KANDELO_PREFORK_WORKERS=1"],
       });
       void service.exit.then(() => { serviceExited = true; });
       let cookie = "";

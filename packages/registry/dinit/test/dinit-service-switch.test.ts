@@ -15,9 +15,9 @@ const SOCKET = "/run/kandelo-services/dinitctl";
 const DAEMON_SECONDS = 100000;
 
 // Two sites share a scripted service whose stop takes a second. That service
-// depends on an internal service and on a long-running process. This is the
-// shape of the WordPress images, where two sites share php-fpm, which depends
-// on wp-config-init and on the smtp-capture daemon.
+// depends on an internal service and on a long-running process, much as the
+// WordPress family image's two sites share php-fpm, which depends on the
+// smtp-capture daemon.
 async function createSwitchImage(): Promise<Uint8Array> {
   const fs = KandeloImageFs.create();
   fs.setImageCapacity(32 * 1024 * 1024);

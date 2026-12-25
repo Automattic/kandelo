@@ -12,30 +12,79 @@ import {
   EXPERIMENTAL_TERMINAL_SESSION_PATH,
   MAX_EXPERIMENTAL_TERMINAL_SESSION_BYTES,
   parseExperimentalTerminalSession,
+  type ExperimentalTerminalSession,
 } from "../../../../../web-libs/kandelo-session/src/experimental-terminal-session";
-import type { FixedPersistenceImageHandle } from "./fixed-persistence-image";
+import type { StoredComposition } from "./fixed-persistence-image";
+import {
+  assertTerminalProgram,
+  noMachineMessage,
+  resolveImageProfileId,
+  shellCommandWithoutTerminalMessage,
+} from "./image-composer";
 
-export async function assertPersistentImageBootMetadata(
-  kernel: Pick<BrowserKernel, "readFileRangeFromVfs">,
-  composition: FixedPersistenceImageHandle["composition"],
-): Promise<void> {
-  const configBytes = await kernel.readFileRangeFromVfs(KANDELO_DEMO_CONFIG_PATH, 0, MAX_KANDELO_DEMO_CONFIG_BYTES + 1);
-  if (configBytes === null || configBytes.byteLength > MAX_KANDELO_DEMO_CONFIG_BYTES) {
-    throw new Error("persistent image boot configuration changed after composition");
+type DiskFiles = Pick<BrowserKernel, "readFileRangeFromVfs">;
+
+/** What the mounted disk says about its own machine. Null: it does not describe one. */
+export async function readDiskDemoConfig(kernel: DiskFiles): Promise<KandeloDemoConfig | null> {
+  const bytes = await kernel.readFileRangeFromVfs(KANDELO_DEMO_CONFIG_PATH, 0, MAX_KANDELO_DEMO_CONFIG_BYTES + 1);
+  if (bytes === null) return null;
+  if (bytes.byteLength > MAX_KANDELO_DEMO_CONFIG_BYTES) {
+    throw new Error(`${KANDELO_DEMO_CONFIG_PATH} exceeds ${MAX_KANDELO_DEMO_CONFIG_BYTES} bytes`);
   }
-  const config = parseKandeloDemoConfig(new TextDecoder("utf-8", { fatal: true }).decode(configBytes));
-  if (config === null) throw new Error("persistent image boot configuration is unsupported");
+  const config = parseKandeloDemoConfig(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  if (config === null) throw new Error(`${KANDELO_DEMO_CONFIG_PATH} is unsupported`);
   validateKandeloDemoConfig(config);
-  if (JSON.stringify(config) !== JSON.stringify(composition.imageConfig)) {
+  return config;
+}
+
+async function readDiskTerminalSession(kernel: DiskFiles): Promise<ExperimentalTerminalSession | null> {
+  const bytes = await kernel.readFileRangeFromVfs(
+    EXPERIMENTAL_TERMINAL_SESSION_PATH, 0, MAX_EXPERIMENTAL_TERMINAL_SESSION_BYTES + 1);
+  if (bytes === null) return null;
+  if (bytes.byteLength > MAX_EXPERIMENTAL_TERMINAL_SESSION_BYTES) {
+    throw new Error(`${EXPERIMENTAL_TERMINAL_SESSION_PATH} exceeds ${MAX_EXPERIMENTAL_TERMINAL_SESSION_BYTES} bytes`);
+  }
+  return parseExperimentalTerminalSession(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+}
+
+/**
+ * Read a saved computer's machine from its mounted disk. The disk is the only
+ * description of it: a change that somebody made there counts from the next
+ * boot on, as it does for the programs that read the same files.
+ */
+export async function readDiskMachine(
+  kernel: DiskFiles & Pick<BrowserKernel, "statVfsPath">,
+  requested: { profileId: string | null; source: string | null },
+  /** Check the terminal's programs. After its first start, a computer's own files are its user's to change. */
+  firstStart: boolean,
+): Promise<StoredComposition> {
+  const imageConfig = await readDiskDemoConfig(kernel);
+  if (imageConfig === null) throw new Error(noMachineMessage("The computer's disk"));
+  const terminalSession = await readDiskTerminalSession(kernel);
+  const profileId = resolveImageProfileId(imageConfig, requested.profileId, requested.source);
+  const init = resolveDemoInit(imageConfig, profileId);
+  if (terminalSession === null && init !== null && "shellCommand" in init) {
+    throw new Error(shellCommandWithoutTerminalMessage("The computer's disk"));
+  }
+  if (firstStart && terminalSession !== null) {
+    for (const program of [terminalSession.initial, terminalSession.afterExit]) {
+      if (program === undefined) continue;
+      assertTerminalProgram(program.path, await kernel.statVfsPath(program.path));
+    }
+  }
+  return { imageConfig, profileId, terminalSession, requiredServices: await persistentImageServices(kernel, imageConfig, profileId) };
+}
+
+/** Whether an older computer's disk still agrees with the page's record of its image. */
+export async function assertPersistentImageBootMetadata(
+  kernel: DiskFiles,
+  composition: StoredComposition,
+): Promise<void> {
+  const config = await readDiskDemoConfig(kernel);
+  if (config === null || JSON.stringify(config) !== JSON.stringify(composition.imageConfig)) {
     throw new Error("persistent image boot configuration changed after composition");
   }
-  const sessionBytes = await kernel.readFileRangeFromVfs(EXPERIMENTAL_TERMINAL_SESSION_PATH, 0, MAX_EXPERIMENTAL_TERMINAL_SESSION_BYTES + 1);
-  if (sessionBytes !== null && sessionBytes.byteLength > MAX_EXPERIMENTAL_TERMINAL_SESSION_BYTES) {
-    throw new Error("persistent image terminal session changed after composition");
-  }
-  const session = sessionBytes === null ? null : parseExperimentalTerminalSession(
-    new TextDecoder("utf-8", { fatal: true }).decode(sessionBytes),
-  );
+  const session = await readDiskTerminalSession(kernel);
   if (JSON.stringify(session) !== JSON.stringify(composition.terminalSession)) {
     throw new Error("persistent image terminal session changed after composition");
   }

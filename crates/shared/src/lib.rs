@@ -3060,7 +3060,9 @@ pub mod abi {
     ///     `kernel_rootfs_prepare_directory` gives a directory an owner.
     /// 77: `kernel_rootfs_export_image` and `kernel_rootfs_install_image` no
     ///     longer read the contents of every file to check them.
-    pub const HOST_ADAPTER_VERSION: u32 = 77;
+    /// 78: `kernel_overlay_activation_codec` operation 32 says whether no
+    ///     install of a saved computer's disk ever finished.
+    pub const HOST_ADAPTER_VERSION: u32 = 78;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;

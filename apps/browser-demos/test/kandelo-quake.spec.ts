@@ -4,8 +4,9 @@ import { test } from "./support/persistent-page";
 import { gotoMachineOrSkip } from "./support/kandelo-machine";
 import { QUAKE_ZIP_URL } from "../../../web-libs/kandelo-session/src/demo-guides";
 
-// The quake demo fetches id's original shareware archive (quake106.zip, ~9 MB)
-// at load, then the machine extracts id1/pak0.pak from it in-place with real
+// The quake demo's launcher opens id's original shareware archive
+// (quake106.zip, ~9 MB), a file of the image that the kernel fetches when it is
+// first read. The machine then extracts id1/pak0.pak from it in-place with real
 // tools before the software renderer paints anything. If the archive mirror is
 // unreachable (offline CI), the demo genuinely cannot run, so skip rather than
 // fail — the same policy the doom demo uses for its WAD.

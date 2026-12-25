@@ -1,5 +1,3 @@
-import { ensureDirRecursive } from "../../../../host/src/vfs/image-helpers";
-import type { VfsImageFilesystem } from "../../../../host/src/vfs/vfs-image-filesystem";
 // The build reads the product manifest with the Rust image builder's parser
 // (vite/mariadb-writable-layout.ts); the browser receives only the result.
 import { directories } from "virtual:kandelo-mariadb-writable-layout";
@@ -12,12 +10,3 @@ export const MARIADB_GID = database.gid;
 export const MARIADB_DATA_DIRS = directories
   .filter(entry => entry.uid === MARIADB_UID && entry.gid === MARIADB_GID)
   .map(entry => entry.path);
-
-/** Restore writable storage when composing a browser machine from an image. */
-export function prepareMariadbWritableDirectories(fs: VfsImageFilesystem): void {
-  for (const { path, mode, uid, gid } of directories) {
-    ensureDirRecursive(fs, path);
-    if (uid || gid) fs.chown(path, uid, gid);
-    fs.chmod(path, mode);
-  }
-}

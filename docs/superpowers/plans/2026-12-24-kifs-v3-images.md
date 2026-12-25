@@ -4,7 +4,7 @@
 
 **Goal:** Build, ship and export KIFS v3 volumes as the only image format, and install them directly on a computer's first boot.
 
-**Architecture:** Three stacked PRs. PR 1 teaches the one Rust loader (`rootfs::load_image`) to read v3 images into the in-memory tree every reader already uses. PR 2 makes the image module and disk export write v3. PR 3 unpacks an image straight into the saved computer's volume and deletes the staged copy, checked base and first-boot upgrade.
+**Architecture:** Four stacked PRs. PR 1 teaches the one Rust loader (`rootfs::load_image`) to read v3 images into the in-memory tree every reader already uses. PR 2 makes the image module and disk export write v3. PR 3 unpacks an image straight into the saved computer's volume and deletes the staged copy, checked base and first-boot upgrade.
 
 **Tech stack:** Rust (`runtime-core`, `kandelo-image-module`, `kernel`, `xtask`), TypeScript hosts, Vitest, Playwright.
 
@@ -14,7 +14,7 @@
 
 ## Global constraints
 
-- PR 1 targets `develop`. PR 2 targets PR 1's branch, PR 3 targets PR 2's.
+- PR 1 targets `develop`. PR 2 targets PR 1's branch, PR 3 targets PR 2's, and PR 4 targets PR 3's.
 - Branches: `t3/streamline-shell-boot`, `t3/kifs-v3-write-images`, `t3/kifs-v3-first-boot`.
 - New logic is Rust. TypeScript only for browser and Node I/O.
 - Node and browser behave the same.
@@ -178,3 +178,17 @@ PR 3 replaced the pair with one `rootfs::install_image(volume, journal, identity
 - [x] The parts of `./run.sh test browser-memory` that need no full build, 24 switches between computers in each engine, existing persistence specs, and first boots of a LAMP image (three engines) and a WordPress SQLite image (Chromium).
 - [x] Update `docs/persistence-durability.md`, `docs/browser-support.md`, changelog.
 - [x] Push and open the PR against PR 2's branch.
+
+---
+
+## PR 4: Leave the disk alone
+
+The maintainer: "I want the disk to be the authority. Why is there any page-related setup to begin with? Couldn't it all be handled at build time?" This replaces the recorded edits and `<name>.disk.json` of Task 3.3.
+
+- [x] WordPress: one fixed `wp-config.php` and the `kandelo-url.php` plugin in the images. They take the public address from the request's `X-Forwarded-*` headers.
+- [x] MariaDB: the builds already had every effect of the page's edits except the readiness page, `kandelo-ready.php`, which the LAMP manifest now installs.
+- [x] PHP-FPM's pool size: `KANDELO_PREFORK_WORKERS` in init's environment at each boot, 6 in the image.
+- [x] Demo data: deferred files with a web address, a size and a SHA-256. The page still installs a profile's `assets` for images from elsewhere, after the disk is mounted and at any boot.
+- [x] The kernel decides from the activation controls whether an install finished (`install_unfinished`). The page removes an unfinished disk and installs again, and never removes any other.
+- [x] The page reads the machine from the mounted disk. `computer.json` keeps the addresses of on-demand files, which decide nothing about the disk.
+- [x] Tests in three browsers: `first-start.spec.ts`, `saved-disk.spec.ts`, `kifs-v3-image.spec.ts`, `partial-image.spec.ts`, `saved-web-computer.spec.ts` (first pages of WordPress on SQLite and MariaDB and of the web stack), and `demo-web-data.spec.ts` (Doom and Quake).

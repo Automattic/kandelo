@@ -95,7 +95,6 @@ host/test/direct-kernel-release.test.ts	source-only
 host/test/direct-shared-memory.test.ts	prepared-product
 host/test/direct-syscall-glue.test.ts	prepared-product
 host/test/directory-mutation.test.ts	prepared-product
-host/test/disk-edits.test.ts	prepared-product
 host/test/dlopen-e2e.test.ts	prepared-product
 host/test/dlopen-host-imports.test.ts	source-only
 host/test/dlopen-loader-v2.test.ts	source-only
@@ -680,6 +679,7 @@ host/test/vfork-workspace.test.ts	source-only
 host/test/vfs-changes.test.ts	prepared-product
 host/test/vfs-create-route.test.ts	source-only
 host/test/vfs-image-helpers.test.ts	prepared-product
+host/test/vfs-image-lazy-references.test.ts	prepared-product
 host/test/vfs-image-transport.test.ts	prepared-product
 host/test/vfs-image-wasm-policy.test.ts	prepared-product
 host/test/vfs-prepared-listing.test.ts	prepared-product

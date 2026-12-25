@@ -29,14 +29,6 @@ test("profile assets verify before publication; existing user files are preserve
   assert.equal(writes.length, 1);
 });
 
-test("a new disk takes an asset over a file that its image has there", async context => {
-  const { kernel, writes } = fixture();
-  context.mock.method(globalThis, "fetch", async () => new Response("abc"));
-  kernel.statVfsPath = async () => ({ mode: 0o100644 } as Awaited<ReturnType<typeof kernel.statVfsPath>>);
-  await ensurePersistentProfileAssets(kernel, [asset], () => {}, () => {}, undefined, "replace");
-  assert.equal(new TextDecoder().decode(writes[0]?.bytes), "abc");
-});
-
 test("an asset gets the directory that it belongs in", async context => {
   const { kernel, writes, directories } = fixture();
   context.mock.method(globalThis, "fetch", async () => new Response("abc"));

@@ -7,6 +7,9 @@
  * Without the `moduleLazyEntries` argument the reader sees only a trailer and
  * would answer "no deferred bodies" for an image full of them.
  *
+ * Files at an outside web address are left out: they load from there, and no
+ * build or deployment of this project supplies them.
+ *
  * Shared by the asset-group builder (which stages exactly these bodies for a
  * production deployment) and the supply check (which requires them in the
  * published projection after setup).
@@ -14,6 +17,7 @@
 import { createBaseImageFromContainer } from "../images/vfs/lib/module-base-image.ts";
 import { KandeloImageFs } from "../images/vfs/lib/kandelo-image-fs.ts";
 import { imageReadFromContainer } from "../host/src/vfs/rootfs-lazy-archives.ts";
+import { isExternalLazyReference } from "../host/src/vfs/vfs-asset-group-reference.ts";
 
 export interface ImageLazyReference {
   kind: "file" | "archive";
@@ -36,6 +40,7 @@ export function imageLazyReferences(image: Uint8Array): ImageLazyReference[] {
   );
   const references: ImageLazyReference[] = [];
   for (const body of baseImage.deferredFiles()) {
+    if (isExternalLazyReference(body.address)) continue;
     references.push({ kind: "file", address: body.address, bytes: body.bytes });
   }
   for (const body of baseImage.deferredArchives()) {

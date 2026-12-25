@@ -38,6 +38,8 @@ export interface OverlayActivationCodec {
   retirementDigests(active: OverlayActivationRecord, seal: Uint8Array, receipt: Uint8Array): { journal: Uint8Array; index?: Uint8Array };
   next(current: OverlayActivationRecord | null, identity: Omit<OverlayActivationRecord, "sequence">): OverlayActivationRecord;
   select(records: readonly [OverlayActivationRecord | null, OverlayActivationRecord | null], invalid: boolean): OverlayActivationRecord | null;
+  /** Whether no install of a saved computer's disk ever finished. */
+  installUnfinished(current: OverlayActivationRecord | null, files: { installed: boolean; earlierJournal: boolean }): boolean;
   compareGenerations(left: OverlayGenerationRef, right: OverlayGenerationRef, newestFirst?: boolean): number;
   candidateRole(active: OverlayActivationRecord | null, candidate: Omit<OverlayActivationRecord, "sequence">): OverlayCandidateRole;
   requireInventory(active: OverlayActivationRecord | null, candidate: Omit<OverlayActivationRecord, "sequence"> | null, nonemptyUnverified: boolean): void;
@@ -194,6 +196,15 @@ export function createOverlayActivationCodec(call: OverlayActivationCodecCall): 
       input.set(referenceWire(candidate), 288);
       const result = scalar(25, input);
       if (result > 1) throw new Error("Native generation policy returned invalid reclamation transport");
+      return result === 1;
+    },
+    installUnfinished: (current: OverlayActivationRecord | null, files: { installed: boolean; earlierJournal: boolean }) => {
+      const input = new Uint8Array(8 + WIRE_BYTES);
+      new DataView(input.buffer).setUint32(0, (current === null ? 0 : 1) | (files.installed ? 2 : 0)
+        | (files.earlierJournal ? 4 : 0), true);
+      if (current !== null) input.set(recordWire(current), 8);
+      const result = scalar(32, input);
+      if (result > 1) throw new Error("Native generation policy returned invalid install transport");
       return result === 1;
     },
     compareGenerations: (left: OverlayGenerationRef, right: OverlayGenerationRef, newestFirst = false) => {

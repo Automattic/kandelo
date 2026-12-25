@@ -188,9 +188,9 @@ cp fbdoom "$OUT_BIN"
 ls -la "$OUT_BIN"
 echo "==> fbdoom.wasm built."
 
-# No IWAD is bundled. The browser demo fetches the freely redistributable Doom
-# shareware IWAD at page load and caches it via the Cache API; see
-# apps/browser-demos/pages/doom/main.ts.
+# No IWAD is bundled. The shell image names the freely redistributable Doom
+# shareware IWAD as a deferred file, which is downloaded when Doom first opens
+# it; see images/vfs/manifests/shell/shell.kandelo-manifest.
 cd "$REPO_ROOT"
 source "$REPO_ROOT/scripts/install-local-binary.sh"
 install_local_binary fbdoom "$OUT_BIN" fbdoom.wasm

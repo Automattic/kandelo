@@ -15,22 +15,22 @@ self.onmessage = async ({ data }: MessageEvent<{ imageUrl: string }>) => {
       imageLabel: "FHS composition regression",
       requestedProfileId: null,
       requestedProfileSource: null,
-      hasCandidateEvidence: false,
       descriptor: { version: 1, boot: { inputs: [] } } as never,
-      appPath: "/pages/kandelo/",
-      proto: "http",
-      preforkServiceProcesses: 1,
     }, () => {});
     const fs = KandeloImageFs.create();
     fs.loadImage(composed.imageBytes);
     assertKandeloFilesystemLayout(fs);
     const text = (path: string) => new TextDecoder().decode(fs.readFile(path));
+    const optional = (path: string) =>
+      fs.readDirNames(path.slice(0, path.lastIndexOf("/"))).includes(path.slice(path.lastIndexOf("/") + 1)) ? text(path) : null;
     self.postMessage({
       profile: composed.profileId,
-      helper: fs.stat("/usr/libexec/mariadb-ready"),
-      helperSource: text("/usr/libexec/mariadb-ready"),
+      helper: fs.stat("/usr/libexec/kandelo/mariadb-ready"),
+      helperSource: text("/usr/libexec/kandelo/mariadb-ready"),
       service: text("/etc/dinit.d/mariadb-ready"),
       phpFpm: text("/etc/dinit.d/php-fpm"),
+      sqliteSite: optional("/etc/dinit.d/wordpress-sqlite"),
+      mariadbSite: optional("/etc/dinit.d/wordpress-mariadb"),
       directories: MARIADB_DATA_DIRS.map(path => ({ path, ...fs.stat(path) })),
     });
   } catch (error) {

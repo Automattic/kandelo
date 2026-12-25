@@ -4,11 +4,10 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { MYSQL_BENCHMARK_PHP } from "../../../apps/browser-demos/lib/init/mysql-benchmark";
 import {
-  WORDPRESS_CONFIG_INIT_SCRIPT,
   WORDPRESS_DEMO_ADMIN_EMAIL_MU_PLUGIN,
+  WORDPRESS_URL_MU_PLUGIN,
   patchWordPressMysqliPersistentSource,
-  renderWordPressConfig,
-  wordpressConfigTemplate,
+  wordpressConfig,
 } from "../../../apps/browser-demos/lib/init/wordpress-runtime-config";
 import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
 import { loadBuildGuestImage } from "./build-guest-image";
@@ -77,9 +76,8 @@ function prepareSources(output: string, systemTables?: string): void {
     ...(systemTables === undefined
       ? { "wordpress-source-path": source, "sqlite-source-path": resolveWordPressSqlitePluginSource(repo) }
       : prepareMariaDbInputs(source, output, systemTables)),
-    "wp-template": wordpressConfigTemplate(database),
-    "wp-init": WORDPRESS_CONFIG_INIT_SCRIPT,
-    "wp-config": renderWordPressConfig(database, "/app", "http"),
+    "wp-config": wordpressConfig(database),
+    "url-plugin": WORDPRESS_URL_MU_PLUGIN,
     "smtp-plugin": wordpressSmtpCaptureMuPlugin(),
     "admin-email-plugin": WORDPRESS_DEMO_ADMIN_EMAIL_MU_PLUGIN,
     "admin-rehash": wordpressAdminRehashMuPlugin(

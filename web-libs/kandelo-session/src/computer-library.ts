@@ -45,6 +45,17 @@ export interface StoredComputer {
   partialImageSha256?: string;
   /** SHA-256 identity of the original reference; retained across restarts. */
   referenceImageIdentity?: string;
+  /** Where the files are that the disk's image left to be loaded on first use. */
+  lazyAddresses?: ComputerLazyAddresses;
+}
+
+/** Addresses from the computer's first start. A deployment that no longer
+ * serves them still opens the computer; only files not yet loaded are missing. */
+export interface ComputerLazyAddresses {
+  /** The image's own directory, for relative addresses. */
+  urlBase?: string;
+  /** The asset group that the image was published with. */
+  assets?: { deploymentBase: string; directoryUrl: string; manifestUrl: string };
 }
 
 export interface ComputerLibrarySnapshot {

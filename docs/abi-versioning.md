@@ -4453,3 +4453,14 @@ checked and its file blocks are not. A damaged block gives `EIO` to the program
 that reads it. An older image is still compared with the disk made from it.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 78
+
+`kernel_overlay_activation_codec` operation 32 says whether no install of a
+saved computer's disk ever finished. Its input is 4 bytes of flags, 4 zero
+bytes and one activation record (zeros when there is none). Flag 1 says that
+the record is there, 2 that an install's files are, beyond an image in the
+first volume, and 4 that a journal in the format before KIFS is. The result is
+1 when the host may remove the disk and install it again, and 0 otherwise.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

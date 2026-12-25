@@ -2,7 +2,7 @@
 /**
  * WordPress service demo — boots the WordPress VFS on the Node host.
  *
- * dinit starts wp-config-init, SMTP capture, PHP-FPM, and nginx from the
+ * dinit starts SMTP capture, PHP-FPM, and nginx from the
  * baked /etc/dinit.d service tree. This intentionally mirrors the browser
  * demo instead of using PHP's built-in development server.
  *
@@ -35,14 +35,11 @@ async function main() {
     configure: (fs) => configureWordPressRuntime(fs, {
       port,
       freshSqliteDatabase: true,
-      phpFpmWorkers: 6,
     }),
     env: [
       "HOME=/root",
       "TERM=xterm-256color",
       "PATH=/usr/local/bin:/usr/bin:/bin:/sbin:/usr/sbin",
-      "WP_APP_PATH=/",
-      "WP_PROTO=http",
     ],
   });
 

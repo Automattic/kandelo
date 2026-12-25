@@ -148,7 +148,7 @@ export interface KmsAttachStatsMessage {
 export interface InitErrorMessage {
   type: "init_error";
   error: string;
-  recovery?: "no-valid-overlay-generation";
+  recovery?: "no-valid-overlay-generation" | "unfinished-disk";
 }
 
 /** The dedicated kernel instance is poisoned and has stopped permanently. */

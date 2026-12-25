@@ -154,36 +154,9 @@ export function removeServiceLogfiles(fs: KandeloImageFs, services: string[]): v
 
 export function configureWordPressRuntime(
   fs: KandeloImageFs,
-  options: { port: number; freshSqliteDatabase?: boolean; phpFpmWorkers?: number },
+  options: { port: number; freshSqliteDatabase?: boolean },
 ): void {
   rewriteNginxListenPort(fs, options.port);
-
-  try {
-    const phpFpmConf = readVfsText(fs, "/etc/php-fpm.conf")
-      .replace(/pm\.max_children\s*=\s*\d+/, `pm.max_children = ${options.phpFpmWorkers ?? 6}`);
-    writeVfsFile(fs, "/etc/php-fpm.conf", phpFpmConf);
-  } catch {
-    // Not every service image has PHP-FPM.
-  }
-
-  try {
-    const wpConfig = readVfsText(fs, "/etc/wp-config-template.php")
-      .replaceAll("@@APP_PATH@@", "/")
-      .replaceAll("@@PROTO@@", "http");
-    writeVfsFile(fs, "/srv/www/html/wp-config.php", wpConfig);
-  } catch {
-    // Not every web service image has WordPress.
-  }
-
-  try {
-    writeVfsFile(
-      fs,
-      "/etc/wp-config-init.sh",
-      "echo \"wp-config-init: APP_PATH=${WP_APP_PATH:-/} PROTO=${WP_PROTO:-http}\"\n",
-    );
-  } catch {
-    // Not every web service image has wp-config-init.
-  }
 
   if (options.freshSqliteDatabase) {
     try {
@@ -195,7 +168,6 @@ export function configureWordPressRuntime(
 
   ensureDirRecursive(fs, "/var/cache/opcache");
   removeServiceLogfiles(fs, [
-    "wp-config-init",
     "smtp-capture",
     "mariadb-bootstrap",
     "mariadb",

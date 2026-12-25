@@ -52,6 +52,7 @@ import type {
   ReadyMessage,
   VfsFileSnapshot,
   DestroyProgressEvent,
+  ProcessLimits,
 } from "./browser-kernel-protocol";
 import type { HttpRequest, HttpResponse } from "./networking/in-kernel-http";
 import {
@@ -94,7 +95,7 @@ import { FILE_MODES } from "./generated/abi";
 import { maybeDecompressImage } from "./vfs/vfs-image-transport";
 import type { OpfsImageIntegrity } from "./vfs/opfs-image-reader";
 import { snapshotPersistentImageReadBinding, type PersistentImageReadBinding } from "./vfs/image-integrity";
-import { NoValidOverlayGenerationError } from "./vfs/overlay-generation-selection";
+import { NoValidOverlayGenerationError, UnfinishedDiskError } from "./vfs/overlay-generation-selection";
 import { resolveImageOwnedLazyAsset } from "./vfs/vfs-asset-group-reference";
 import {
   encodeClipboardText,
@@ -376,10 +377,12 @@ export interface BrowserKernelSavedDiskInitOptions extends Pick<
 > {
   /** The name that the disk's files have in this browser's storage. */
   diskName: string;
-  /** The SHA-256 of the image that the disk is made from. */
-  imageSha256: string;
-  /** Make the disk: its first volume file holds the image's bytes and nothing else exists. */
-  install: boolean;
+  /**
+   * Make the disk: its first volume file holds the bytes of the image with this
+   * SHA-256, and nothing else exists. Without it, open the disk. One that no
+   * install finished is refused with `UnfinishedDiskError`.
+   */
+  installImageSha256?: string;
 }
 
 /**
@@ -520,7 +523,7 @@ export class BrowserKernel {
   private maxPages: number;
   private readonly memoryProfile: RuntimeMemoryProfile;
   /** Set when a caller asked for more per-process pages than the budget allows. */
-  private readonly clampedProcessMaxPagesFrom: number | undefined;
+  private clampedProcessMaxPagesFrom: number | undefined;
   private options: Required<
     Pick<BrowserKernelOptions, "maxWorkers" | "env">
   > &
@@ -821,24 +824,51 @@ export class BrowserKernel {
   }
 
   /**
-   * Boot a saved computer from its own disk, a KIFS v3 volume. With `install`,
-   * the disk is still a downloaded image, and this makes it the computer's own.
+   * Boot a saved computer from its own disk, a KIFS v3 volume. With
+   * `installImageSha256`, the disk is still a downloaded image, and this makes
+   * it the computer's own.
    */
   async initFromSavedDisk(options: BrowserKernelSavedDiskInitOptions): Promise<void> {
-    if (!/^[0-9a-f]{64}$/.test(options.imageSha256)) throw new Error("Invalid SHA-256 of the saved computer's image");
+    const { installImageSha256 } = options;
+    if (installImageSha256 !== undefined && !/^[0-9a-f]{64}$/.test(installImageSha256)) {
+      throw new Error("Invalid SHA-256 of the saved computer's image");
+    }
     await this.bootWorker({
       kernelWasmBytes: options.kernelWasm ?? await fetchDefaultBrowserKernelArtifact("kernelWasm"),
       vfsImage: new Uint8Array(),
-      savedDisk: { imageSha256: options.imageSha256, install: options.install },
+      savedDisk: { installImageSha256 },
       lazyUrlBase: options.lazyUrlBase ?? import.meta.env.BASE_URL,
       lazyAssetDirectory: options.lazyAssetDirectory,
       closedLazyAssets: options.closedLazyAssets,
       experimentalResizablePersistenceName: options.diskName,
       persistentComputerName: options.persistentComputerName,
       persistenceComputerLease: options.persistenceComputerLease,
-      requireExistingRootfsPersistence: !options.install,
+      requireExistingRootfsPersistence: installImageSha256 === undefined,
       takeVfsImageOwnership: false,
     });
+  }
+
+  /**
+   * Set the limits that the machine's image asks for, before its first process.
+   * `initFromSavedDisk` starts without them: they are on the disk.
+   */
+  async setProcessLimits(requested: Pick<BrowserKernelOptions, "maxWorkers" | "maxMemoryPages">): Promise<void> {
+    const clamped = clampProcessMaxPages(requested.maxMemoryPages, this.memoryProfile);
+    this.maxPages = clamped.pages;
+    this.clampedProcessMaxPagesFrom = clamped.clampedFrom;
+    this.options.maxWorkers = requested.maxWorkers ?? DEFAULT_MAX_WORKERS;
+    if (clamped.clampedFrom !== undefined) this.reportMemoryProfile();
+    const requestId = this.nextRequestId++;
+    await this.request(requestId, { type: "set_process_limits", requestId, limits: this.processLimits() });
+  }
+
+  private processLimits(): ProcessLimits {
+    return {
+      maxWorkers: this.options.maxWorkers,
+      maxMemoryPages: this.maxPages,
+      maxProcessMemoryBytes: this.options.maxProcessMemoryBytes
+        ?? this.options.maxWorkers * this.maxPages * WASM_PAGE_SIZE,
+    };
   }
 
   /**
@@ -1026,6 +1056,7 @@ export class BrowserKernel {
             }
             settleReject(e.data.recovery === "no-valid-overlay-generation"
               ? new NoValidOverlayGenerationError()
+              : e.data.recovery === "unfinished-disk" ? new UnfinishedDiskError()
               : new Error(`Kernel worker init failed: ${e.data.error}`));
           } else if (e.data?.type === "kernel_fatal") {
             settleReject(new Error(`Kernel worker failed: ${e.data.error}`));
@@ -1077,17 +1108,13 @@ export class BrowserKernel {
             gpuExecutorUrl: this.options.gpuExecutorUrl,
             ...(this.options.gpuTestHooks === undefined ? {} : { gpuTestHooks: { ...this.options.gpuTestHooks } }),
             ...(this.options.displayPort === undefined ? {} : { displayPort: this.options.displayPort }),
-            maxWorkers: this.options.maxWorkers,
-            maxMemoryPages: this.maxPages,
+            ...this.processLimits(),
             kernelMaxPages: this.memoryProfile.kernelMaxPages,
             rootfsMetadataBytes: selectRootfsMetadataBytes(this.options.rootfsMetadataBytes, this.memoryProfile.kernelMaxPages),
             maxVfsFileReadBytes: selectVfsFileReadBytes(this.options.maxVfsFileReadBytes, this.memoryProfile.kernelMaxPages),
             exchangeByteLimit: exchangeByteLimit(this.memoryProfile.kernelMaxPages),
             exchangeActivation: this.options.exchange?.activation ?? "on-demand",
             memoryProfileId: this.memoryProfile.id,
-            maxProcessMemoryBytes:
-              this.options.maxProcessMemoryBytes
-              ?? this.options.maxWorkers * this.maxPages * WASM_PAGE_SIZE,
             forkCopy: this.options.forkCopy,
             ...(this.options.directSyscalls === undefined ? {} : { directSyscalls: this.options.directSyscalls }),
             defaultThreadSlots: this.options.defaultThreadSlots,

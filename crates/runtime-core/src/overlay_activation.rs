@@ -268,7 +268,7 @@ pub unsafe fn codec_ffi(operation: u32, input: *const u8, input_length: u32, out
         11 | 12 => crate::persistent_overlay::journal_header_codec(operation, input, output),
         13..=16 => crate::overlay_recovery::codec(operation, input, output),
         19 | 20 => crate::image_binding::codec(operation, input, output),
-        21..=25 => crate::overlay_generation_policy::codec(operation, input, output),
+        21..=25 | 32 => crate::overlay_generation_policy::codec(operation, input, output),
         26..=31 => kifs_generation::codec(operation, input, output),
         10 if input == [0] && output.len() >= 8 => {
             output[..8].copy_from_slice(b"KOSC\x02\x00\x00\x00");

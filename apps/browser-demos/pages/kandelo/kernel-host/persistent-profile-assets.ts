@@ -3,19 +3,26 @@ import type { DemoAssetConfig } from "../../../../../web-libs/kandelo-session/sr
 
 export const MAX_PROFILE_ASSET_BYTES = 32 * 1024 * 1024;
 
+/**
+ * Fetch the files that an image's `demo.json` lists under `assets`, unless the
+ * machine already has them.
+ *
+ * Kandelo's own images have none: they carry such files as deferred files with
+ * a web address, which the kernel loads on first use. This is for images from
+ * elsewhere, and for computers saved before that. It runs after the filesystem
+ * is mounted, at any boot, and no part of a disk's setup waits for it.
+ */
 export async function ensurePersistentProfileAssets(
   kernel: Pick<BrowserKernel, "statVfsPath" | "prepareVfsDirectory" | "writeFileToVfs" | "unlinkFileFromVfs">,
   assets: DemoAssetConfig[],
   tick: (message: string) => void,
   assertCurrent: () => void,
   fetchUrl: (asset: DemoAssetConfig) => string = asset => asset.url,
-  /** A used disk keeps a file that is there. A new one takes the asset. */
-  existing: "keep" | "replace" = "keep",
 ): Promise<void> {
   let remaining = MAX_PROFILE_ASSET_BYTES;
   for (const asset of assets) {
     assertCurrent();
-    if (existing === "keep" && await kernel.statVfsPath(asset.path) !== null) continue;
+    if (await kernel.statVfsPath(asset.path) !== null) continue;
     assertCurrent();
     tick(`installing activity asset ${asset.path}...`);
     const response = await fetch(fetchUrl(asset));

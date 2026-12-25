@@ -122,6 +122,32 @@ fn reclaim_unpublished(input: &[u8]) -> Result<u32, Errno> {
             && source.predecessor_of(active) && candidate.slot != source.slot)))
 }
 
+/// Whether no install of this disk ever finished.
+///
+/// An install records the image as the predecessor and names its own
+/// generation last, before the disk is mounted. Until a record names a
+/// generation, nothing has run on the disk, so the host may remove it and
+/// install again. Any other fault is damage and never a reason to make the
+/// disk again. The flags tell what the storage has:
+///
+/// - 1: a readable activation record, which follows.
+/// - 2: an install's files, beyond an image in the first volume.
+/// - 4: a journal in the format before KIFS, which holds somebody's work.
+///
+/// A torn first record reads as none. An install that got further left files.
+fn install_unfinished(input: &[u8]) -> Result<u32, Errno> {
+    let flags = header(input, 8 + WIRE_BYTES, 7)?;
+    let record = if flags & 1 != 0 { Some(identity(&input[8..])?) } else {
+        if input[8..].iter().any(|byte| *byte != 0) { return Err(Errno::EINVAL); }
+        None
+    };
+    let unfinished = match record {
+        Some(record) => record.slot.is_none() && record.generation == 0,
+        None => flags & 2 == 0,
+    };
+    Ok(u32::from(unfinished && flags & 4 == 0))
+}
+
 pub(crate) fn codec(operation: u32, input: &[u8], output: &mut [u8]) -> Result<usize, Errno> {
     let result = match operation {
         21 => {
@@ -150,6 +176,7 @@ pub(crate) fn codec(operation: u32, input: &[u8], output: &mut [u8]) -> Result<u
         },
         24 => retention(input)?,
         25 => reclaim_unpublished(input)?,
+        32 => install_unfinished(input)?,
         _ => return Err(Errno::EINVAL),
     };
     if output.len() < 4 { return Err(Errno::EINVAL); }
@@ -230,6 +257,35 @@ mod tests {
         assert_eq!(scalar(22, &candidates(13, Some(legacy), None)), Ok(0));
         assert_eq!(scalar(22, &candidates(3, Some(legacy), Some(candidate))), Ok(2));
         assert_eq!(scalar(22, &candidates(11, Some(legacy), Some(candidate))), Err(Errno::EINVAL));
+    }
+
+    #[test]
+    fn only_a_disk_that_no_record_names_is_unfinished() {
+        let request = |flags: u32, record: Option<[u8; WIRE_BYTES]>| {
+            let mut bytes = vec![0; 8 + WIRE_BYTES];
+            bytes[..4].copy_from_slice(&flags.to_le_bytes());
+            if let Some(record) = record { bytes[8..].copy_from_slice(&record); }
+            bytes
+        };
+        let image = Some(identity_wire(None, 0, 0));
+        // Nothing, or an image that was moved in. Then any point of an install.
+        assert_eq!(scalar(32, &request(0, None)), Ok(1));
+        for files in [0, 2] { assert_eq!(scalar(32, &request(1 | files, image)), Ok(1)); }
+        // Files without a readable record are damage.
+        assert_eq!(scalar(32, &request(2, None)), Ok(0));
+        // An installed disk stays one, whatever is missing beside it.
+        for (slot, generation) in [(0, 1), (1, 2), (0, 9)] {
+            for files in [0, 2] {
+                assert_eq!(scalar(32, &request(1 | files, Some(identity_wire(Some(slot), generation, 9)))), Ok(0));
+            }
+        }
+        // An older journal holds work.
+        for flags in [4, 6] { assert_eq!(scalar(32, &request(flags, None)), Ok(0)); }
+        for flags in [5, 7] { assert_eq!(scalar(32, &request(flags, image)), Ok(0)); }
+        for bad in [request(8, None), request(1, None), request(0, image)] {
+            assert_eq!(scalar(32, &bad), Err(Errno::EINVAL));
+        }
+        assert_eq!(scalar(32, &request(0, None)[..100]), Err(Errno::EINVAL));
     }
 
     #[test]

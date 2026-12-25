@@ -196,7 +196,7 @@ test("Doom's package offer acquires a WAD from bare shell and sends it to the pl
   test.setTimeout(480_000);
   await gotoMachine(page, "shell");
   await running(page);
-  expect((await runTerminalCommand(page, "test ! -f /usr/share/doom/doom1.wad && test ! -f /tmp/kandelo-doom.wad")).exitCode).toBe(0);
+  expect((await runTerminalCommand(page, "test ! -f /tmp/kandelo-doom.wad")).exitCode).toBe(0);
   await page.getByRole("button", { name: "Network session: not connected", exact: true }).click();
   const form = page.getByRole("form", { name: "Host activity" });
   await form.getByLabel("Activity", { exact: true }).selectOption("fbdoom/game");

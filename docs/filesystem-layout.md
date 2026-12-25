@@ -96,10 +96,9 @@ ports use `/usr/local`; Kandelo's own distribution packages belong under
 `/usr`, leaving `/usr/local` to the administrator. Neither reference defines
 Kandelo's ABI, package system or supported operating-system semantics.
 
-Private service readiness helpers, including `mariadb-ready`, live in
-`/usr/libexec`, including when browser composition supplies them at boot.
-Browser composition uses the same MariaDB directory ownership setup as image
-builds; it must preserve this layout in the final composed image.
+Private service readiness helpers live below `/usr/libexec`, as in
+`/usr/libexec/kandelo/mariadb-ready`. Image builds install them, with the
+MariaDB directories and their owners. The browser changes neither.
 
 Public game launchers live in `/usr/bin`; their private engines live in
 `/usr/libexec`. This avoids two different programs named `scummvm`, `fbdoom`
