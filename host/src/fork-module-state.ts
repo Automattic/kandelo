@@ -35,7 +35,6 @@ import {
   WPK_FORK_MODULE_STATE_ELEMENT_SEGMENT_HEADER_SIZE,
   WPK_FORK_MODULE_STATE_FLAG_EXPLICIT_OWNERS,
   WPK_FORK_MODULE_STATE_FLAG_ROOT_PREFIX_POINTER,
-  WPK_FORK_MODULE_STATE_FLAG_SPARSE_TABLES,
   WPK_FORK_MODULE_STATE_FORMAT_MAGIC,
   WPK_FORK_MODULE_STATE_FORMAT_SECTION,
   WPK_FORK_MODULE_STATE_FORMAT_VERSION,
@@ -138,8 +137,6 @@ export const FORK_MODULE_STATE_FLAG_ROOT_PREFIX_POINTER =
   WPK_FORK_MODULE_STATE_FLAG_ROOT_PREFIX_POINTER;
 export const FORK_MODULE_STATE_FLAG_EXPLICIT_OWNERS =
   WPK_FORK_MODULE_STATE_FLAG_EXPLICIT_OWNERS;
-export const FORK_MODULE_STATE_FLAG_SPARSE_TABLES =
-  WPK_FORK_MODULE_STATE_FLAG_SPARSE_TABLES;
 export const FORK_MODULE_STATE_REQUIRED_FLAGS = WPK_FORK_MODULE_STATE_REQUIRED_FLAGS;
 export const FORK_MODULE_STATE_KNOWN_FLAGS = WPK_FORK_MODULE_STATE_KNOWN_FLAGS;
 
@@ -2923,36 +2920,6 @@ export class ForkModuleStateArena {
     }
     this.sealed = true;
     this.ownership = ownership;
-  }
-
-  /**
-   * Copy one exact record from a sealed, guest-owned arena without adopting
-   * or copying every other payload.
-   *
-   * This validates the chunk chain and every record envelope, but deliberately
-   * leaves record-kind semantics to the selected payload's decoder. It exists
-   * for pre-launch owners such as the externref broker: a large dirty table
-   * must not be copied into JavaScript merely to inspect the small KFRV graph.
-   */
-  inspectSealedRecordPayload(
-    root: number | bigint,
-    kind: ForkModuleStateRecordKind,
-    activationId: number,
-    ownerId: number,
-  ): Uint8Array {
-    const matches = this.inspectSealedRecordViews(
-      root,
-      [kind],
-      activationId,
-      ownerId,
-    );
-    if (matches.length !== 1) {
-      throw new Error(
-        `${this.label}: ${matches.length === 0 ? "missing" : "duplicate"} `
-        + `module-state record ${kind}:${activationId}:${ownerId}`,
-      );
-    }
-    return matches[0]!.payload.slice();
   }
 
   /**

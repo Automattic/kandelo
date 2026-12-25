@@ -108,7 +108,7 @@ export async function execute(options: {
                 const secureExec = kernel.takeCommittedExecSecureExec(pid);
                 if (['stopped-destroy', 'stopped-constructor'].includes(options.stage))
                     await retry(() => kernel.signalProcess(pid, 19));
-                await session.launch(pid, request.memoryGroup!, request.targetBytes, request.targetModule, request.argv, request.envp, 2048, 8, secureExec, true);
+                await session.launch(pid, request.memoryGroup!, request.targetBytes, request.targetModule, request.argv, request.envp, { maximumPages: 2048, threads: 8 }, secureExec, true);
                 return 0;
             } }));
         if (result !== 0)

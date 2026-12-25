@@ -470,15 +470,6 @@ export class ForkReplayEventJournal {
     this.phase = "sealed-parent";
   }
 
-  capturedEventCount(): bigint {
-    if (this.phase !== "capture" && this.phase !== "sealed-parent") {
-      throw new Error(
-        `cannot read captured replay events while replay-event journal is ${this.phase}`,
-      );
-    }
-    return this.capturedCount;
-  }
-
   capturedActivationIds(): Set<number> {
     if (this.phase !== "capture" && this.phase !== "sealed-parent") {
       throw new Error(

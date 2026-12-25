@@ -667,7 +667,7 @@ export function parseDylinkSection(wasmBytes: Uint8Array): DylinkMetadata | null
       case WASM_DYLINK_IMPORT_INFO: {
         const count = readVarUint(wasmBytes, offset);
         for (let i = 0; i < count; i++) {
-          const _module = readString(wasmBytes, offset);
+          readString(wasmBytes, offset); // The module's name, to step over it.
           const field = readString(wasmBytes, offset);
           const flags = readVarUint(wasmBytes, offset);
           if (flags & WASM_DYLINK_FLAG_WEAK) {
@@ -1135,11 +1135,6 @@ export interface DylinkForkState {
   readonly libraries: readonly DylinkForkLibraryState[];
   /** Outer-to-inner loader transactions stopped in ordinary Wasm calls. */
   readonly transactions?: readonly DylinkForkTransactionState[];
-}
-
-export interface DylinkForkPublishedState extends DylinkForkState {
-  /** Monotonic archive publication observed under the process reader lock. */
-  readonly generation: number;
 }
 
 interface PendingDlopenTransaction {

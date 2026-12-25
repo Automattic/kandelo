@@ -81,15 +81,3 @@ export function encodeMemoryGroupCreate(attributes: MemoryGroupAttributes, joinE
   record.set(encodedName, MEMGROUP_CREATE_FIELDS.name);
   return record;
 }
-
-/** Whether a structured-cloned value has the shape of a launch request. */
-export function isMemoryGroupLaunch(value: unknown): value is MemoryGroupLaunch {
-  if (typeof value !== 'object' || value === null) return false;
-  const launch = value as { create?: unknown; name?: unknown; joinExisting?: unknown };
-  if (launch.create !== undefined) {
-    return launch.name === undefined && typeof launch.create === 'object' && launch.create !== null
-      && (launch.joinExisting === undefined || typeof launch.joinExisting === 'boolean')
-      && encodeMemoryGroupCreate(launch.create as MemoryGroupAttributes, launch.joinExisting === true) !== null;
-  }
-  return launch.joinExisting === undefined && encodeMemoryGroupName(launch.name) !== null;
-}

@@ -322,10 +322,6 @@ export class ExchangeSourceCache {
     this.#failed.delete(source);
   }
 
-  /** Sources with cached bytes, for diagnostics. */
-  get cachedSources(): number {
-    return this.#windows.size;
-  }
 }
 
 // ---- Worker protocol, shared by the Node.js and browser hosts -----------

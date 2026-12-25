@@ -370,12 +370,6 @@ export class GroupMemoryTransport {
     const root = this.#replica(handle).descriptor.root;
     return Promise.all([...this.#replicas.values()].filter(replica => replica.descriptor.root === root).map(replica => replica.quiescent)).then(() => undefined);
   }
-  requestImageStop(handle: PreparedGroupReplica, entry: GroupMemoryEntry, naturalExitTid = 0): boolean {
-    const result = this.action(this.receipt(handle), P.storage.actions.stopImage, entry, 0n, naturalExitTid);
-    if (result.status === -ERRNO.EAGAIN) return false;
-    if (result.status !== 0) this.#fault(`Kernel image stop refused: ${result.status}`);
-    return true;
-  }
   #detachImage(handle: PreparedGroupReplica): void {
     const image = this.#images.get(this.#replica(handle).descriptor.root)!;
     image.live.value = false; image.source?.detachHostAccess(); image.source = undefined;

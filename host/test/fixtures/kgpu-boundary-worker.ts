@@ -101,7 +101,7 @@ async function execute() {
   await join(pid);
   const launched = await kernel.launchInitialPath(pid, '/bin/kgpu-boundary', ['kgpu-boundary', String(workerData.fill)], [],
     async request => ({ onCommitFailure: () => {}, startAfterCommit: async () => {
-      await session.launch(pid, request.memoryGroup!, request.targetBytes, request.targetModule, request.argv, request.envp, 2048, 8,
+      await session.launch(pid, request.memoryGroup!, request.targetBytes, request.targetModule, request.argv, request.envp, { maximumPages: 2048, threads: 8 },
         kernel.takeCommittedExecSecureExec(pid), true);
       return 0;
     } }));

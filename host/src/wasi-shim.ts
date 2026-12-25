@@ -26,7 +26,6 @@ import {
   CH_DATA_SIZE,
   CH_ERRNO,
   CH_RETURN,
-  CH_STATUS,
   CH_SYSCALL,
   FCNTL_COMMANDS,
   FILE_MODES,
@@ -49,8 +48,6 @@ const CH_PENDING = CHANNEL_STATUS_PENDING;
 
 // --- Syscall numbers (from libc/musl/arch/wasm32posix/bits/syscall.h.in) ---
 const SYS_CLOSE = ABI_SYSCALLS.Close;
-const SYS_READ = ABI_SYSCALLS.Read;
-const SYS_WRITE = ABI_SYSCALLS.Write;
 const SYS_LSEEK = ABI_SYSCALLS.Seek;
 const SYS_FSTAT = ABI_SYSCALLS.Fstat;
 const SYS_FCNTL = ABI_SYSCALLS.Fcntl;
@@ -220,7 +217,6 @@ const WASI_ESTALE = 72;
 const WASI_ETIMEDOUT = 73;
 const WASI_ETXTBSY = 74;
 const WASI_EXDEV = 75;
-const WASI_ENOTCAPABLE = 76;
 
 // Linux (musl) errno → WASI errno
 const linuxToWasi: Map<number, number> = new Map([
@@ -311,7 +307,6 @@ const WASI_FILETYPE_BLOCK_DEVICE = 1;
 const WASI_FILETYPE_CHARACTER_DEVICE = 2;
 const WASI_FILETYPE_DIRECTORY = 3;
 const WASI_FILETYPE_REGULAR_FILE = 4;
-const WASI_FILETYPE_SOCKET_DGRAM = 5;
 const WASI_FILETYPE_SOCKET_STREAM = 6;
 const WASI_FILETYPE_SYMBOLIC_LINK = 7;
 
@@ -340,18 +335,13 @@ const WASI_O_TRUNC = 8;
 
 // WASI fdflags
 const WASI_FDFLAG_APPEND = 1;
-const WASI_FDFLAG_DSYNC = 2;
 const WASI_FDFLAG_NONBLOCK = 4;
-const WASI_FDFLAG_RSYNC = 8;
-const WASI_FDFLAG_SYNC = 16;
 
 // WASI lookupflags
-const WASI_LOOKUP_SYMLINK_FOLLOW = 1;
 
 // WASI subscription/event tag types (for poll_oneoff)
 const WASI_EVENTTYPE_CLOCK = 0;
 const WASI_EVENTTYPE_FD_READ = 1;
-const WASI_EVENTTYPE_FD_WRITE = 2;
 
 // WASI rights (we grant all rights)
 const WASI_RIGHTS_ALL = BigInt("0x1FFFFFFF");
@@ -363,7 +353,6 @@ const WASI_PREOPENTYPE_DIR = 0;
 const POLLIN = 1;
 const POLLOUT = 4;
 const POLLERR = 8;
-const POLLHUP = 16;
 
 function translateLinuxErrno(linuxErrno: number): number {
   return linuxToWasi.get(linuxErrno) ?? WASI_EIO;
@@ -555,15 +544,6 @@ export class WasiShim {
   /** Get the channel data area address. */
   private get dataArea(): number {
     return this.channelOffset + CH_DATA;
-  }
-
-  /** Write a string to the data area and null-terminate it. Returns byte length (without null). */
-  private writeStringToData(str: string, offset = 0): number {
-    const bytes = this.encoder.encode(str);
-    const addr = this.dataArea + offset;
-    new Uint8Array(this.memory.buffer, addr, bytes.length + 1).set(bytes);
-    new DataView(this.memory.buffer).setUint8(addr + bytes.length, 0);
-    return bytes.length;
   }
 
   /**

@@ -633,7 +633,7 @@ export class LinkedForkContinuation {
     if (this.root === 0 || node === 0 || this.replayOwnership === null) {
       throw new Error(`${this.label}: linked continuation replay exhausted early`);
     }
-    const chunk = this.replayChunk(node);
+    this.replayChunk(node);
     const view = this.view();
     if (
       view.getUint32(node, true) !== NODE_MAGIC

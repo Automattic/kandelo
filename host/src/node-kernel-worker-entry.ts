@@ -37,7 +37,6 @@ import {
   openSync,
   opendirSync,
   readSync,
-  readFileSync,
   rmSync,
   statSync,
   unlinkSync,
@@ -77,8 +76,6 @@ import {
   NodeTimeProvider,
   DEFAULT_MOUNT_SPEC,
   HostFileSystem,
-  readPreparedPlatformFile,
-  vfsPathIsWithin,
 } from "./vfs";
 import * as rootImage from "./vfs/root-image-facts";
 import type { LazyFetch } from "./vfs/lazy-download-event";
@@ -117,7 +114,6 @@ import {
 import { WASM_PAGE_SIZE } from "./constants";
 import { prepareChannel } from "./process-memory-views";
 import {
-  DIRENT_TYPES,
   FILE_MODES,
   PROCESS_FORK_MODE_VFORK,
   type ProcessForkMode,
@@ -187,7 +183,6 @@ import {
   createProcessLifecycle,
   isMissingPathError,
   isRootfsMissingFileError,
-  readRootfsFileWithRetry,
   readNamespaceFileWithRetry,
   readNamespaceFileRangeWithRetry,
   prepareProcessPty,
@@ -268,7 +263,6 @@ let injectedExecWorkerConstructionFailure = false;
  *  worker constructs a `VirtualPlatformIO` from the default mount spec. */
 let sessionDir: string | null = null;
 let nodeImageReader: NodeImageReader | null = null;
-const ENOEXEC = 8;
 const PCM_DESTROY_DRAIN_TIMEOUT_MS = 2000;
 
 // Process tracking
@@ -541,32 +535,7 @@ function respondTransferredBytes(requestId: number, result: Uint8Array) {
   );
 }
 
-function bufferToArrayBuffer(bytes: Uint8Array): ArrayBuffer {
-  const out = new ArrayBuffer(bytes.byteLength);
-  new Uint8Array(out).set(bytes);
-  return out;
-}
 
-
-async function readExecFromVfs(path: string): Promise<ArrayBuffer | null> {
-  // The kernel owns `/`, so it is the source of exec bytes for every path it
-  // serves. A path it does not own (a host mount beneath `/`) falls through to
-  // the host mount table.
-  if (rootImage.has()) {
-    const fromRootfs = await readRootfsFileWithRetry(kernelWorker, path);
-    if (fromRootfs) return bufferToArrayBuffer(fromRootfs);
-  }
-  const io = vfsExecIO;
-  if (!io) return null;
-  try {
-    const { data, stat } = await readPreparedPlatformFile(io, path);
-    if ((stat.mode & FILE_MODES.S_IFMT) === FILE_MODES.S_IFDIR) return null;
-    return bufferToArrayBuffer(data);
-  } catch (error) {
-    if (isMissingPathError(error)) return null;
-    throw error;
-  }
-}
 
 
 
@@ -1114,7 +1083,7 @@ async function handleInit(msg: InitMessage) {
     if (configured < 0) throw new Error(`Invalid memory-group machine budget: errno ${-configured}`);
     groupedSession = new GroupedSessionRuntime(
       kernelWorker, workerAdapter, true,
-      (pid, status, generation) => { post({ type: "exit", pid, status }); ownedJobs.detached(pid); },
+      (pid, status) => { post({ type: "exit", pid, status }); ownedJobs.detached(pid); },
       (pid, error) => post({ type: 'host_diagnostic', pid, source: 'grouped runtime', message: error.message }));
   }
   const finishTransport = (standalone = false) => {

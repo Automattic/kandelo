@@ -39,7 +39,6 @@ import {
 import { validateMemoryGroupLedgerUsage, type MemoryGroupLedgerUsage } from './memory-group-usage';
 import { GroupMemoryTransport, GroupMemoryStorageRefusal, type GroupImageLayout, type GroupReplicaLaunch,
   type PreparedGroupReplica, type GroupOperationEffect, type GroupExecControlEffect, type GroupCompletionEffect } from "./group-memory-transport";
-import { MEMORY_GROUP_MAXIMUM_PAGES, MEMORY_GROUP_SECTION } from "./generated/program-extensions";
 import { hostFilePositionToSafeNumber } from "./file-offset";
 import { assertVfsWatchPrefix, MAX_VFS_WATCH_PREFIXES } from "./vfs/vfs";
 import type { VfsChangeEvent } from "./vfs/types";
@@ -299,7 +298,6 @@ import {
   kernelRetryResultIsFinal,
   WASM_POLL_FD_EVENTS_OFFSET,
   WASM_POLL_FD_FD_OFFSET,
-  WASM_POLL_FD_REVENTS_OFFSET,
   WAKEUP_EVENT_FIELDS,
   WAKEUP_EVENT_RECORD_BYTES,
   WAKEUP_EVENT_TYPES,
@@ -389,9 +387,6 @@ const kernelEntryIntrinsicDataViewSetBigInt64 =
   KernelEntryIntrinsicDataView.prototype.setBigInt64;
 const kernelEntryIntrinsicDataViewSetUint32 =
   KernelEntryIntrinsicDataView.prototype.setUint32;
-const kernelEntryIntrinsicDataViewGetUint32 = KernelEntryIntrinsicDataView.prototype.getUint32;
-const kernelEntryIntrinsicDataViewGetBigInt64 = KernelEntryIntrinsicDataView.prototype.getBigInt64;
-const kernelEntryIntrinsicDataViewGetBigUint64 = KernelEntryIntrinsicDataView.prototype.getBigUint64;
 const kernelEntryIntrinsicAtomics = Atomics;
 const kernelEntryIntrinsicAtomicsLoad = Atomics.load;
 const kernelEntryIntrinsicAtomicsStore = Atomics.store;
@@ -436,29 +431,6 @@ function concatChunksLocal(chunks: Uint8Array[]): Uint8Array {
     off += c.length;
   }
   return out;
-}
-
-/**
- * Validate the exact signed-i32 transfer result before a host uses it as a
- * memory bound or advances a retained input. Negative values remain the
- * kernel ABI's errno sentinel; a non-negative byte count may never exceed the
- * buffer length supplied to the kernel.
- */
-function checkedKernelPipeTransferCount(
-  operation: "kernel_pipe_read" | "kernel_pipe_write",
-  returned: number,
-  requested: number,
-): number {
-  if (
-    !Number.isInteger(returned) || returned < -0x8000_0000 ||
-    returned > requested
-  ) {
-    throw new Error(
-      `${operation} returned an invalid byte count ${String(returned)} ` +
-        `for a ${requested}-byte buffer`,
-    );
-  }
-  return returned;
 }
 
 /** @internal Exact process-generation guard for async worker-entry continuations. */
@@ -507,13 +479,11 @@ const EBADF = 9;
 const EBUSY = 16;
 const EADDRNOTAVAIL = 99;
 const ENETUNREACH = 101;
-const EEXIST = 17;
 const EFAULT = 14;
 const EIO = 5;
 const EINVAL = 22;
 const EMSGSIZE = 90;
 const EOVERFLOW = 75;
-const ENODEV = 19;
 const ENOMEM = 12;
 const ERANGE = 34;
 const ENAMETOOLONG = 36;
@@ -1093,7 +1063,6 @@ const MAP_FIXED = 0x10;
 const MAP_ANONYMOUS = 0x20;
 const MREMAP_MAYMOVE = 0x01;
 const MREMAP_FIXED = 0x02;
-const O_RDONLY = OPEN_FLAGS.O_RDONLY;
 const O_WRONLY = OPEN_FLAGS.O_WRONLY;
 const O_RDWR = OPEN_FLAGS.O_RDWR;
 const O_ACCMODE = OPEN_FLAGS.O_ACCMODE;
@@ -1134,15 +1103,9 @@ const SYS_PWRITEV2 = ABI_SYSCALLS.Pwritev2;
 /** fcntl commands that take a struct flock pointer */
 const SYS_FCNTL = ABI_SYSCALLS.Fcntl;
 
-/** SysV IPC syscall numbers with caller-width-dependent memory layouts. */
-const SYS_MSGRCV = ABI_SYSCALLS.Msgrcv;
-const SYS_MSGSND = ABI_SYSCALLS.Msgsnd;
-const SYS_MSGCTL = ABI_SYSCALLS.Msgctl;
 const SYS_SEMOP = ABI_SYSCALLS.Semop;
-const SYS_SEMCTL = ABI_SYSCALLS.Semctl;
 const SYS_SHMAT = ABI_SYSCALLS.Shmat;
 const SYS_SHMDT = ABI_SYSCALLS.Shmdt;
-const SYS_SHMCTL = ABI_SYSCALLS.Shmctl;
 const IPC_NOWAIT = 0x800;
 const SPLICE_F_NONBLOCK = 0x02;
 const RWF_NOWAIT = 0x08;
@@ -1155,8 +1118,6 @@ const SYS_OPEN = ABI_SYSCALLS.Open;
 const SYS_OPENAT = ABI_SYSCALLS.Openat;
 const SYS_CLOSE = ABI_SYSCALLS.Close;
 
-/** IPC constants (must match musl) */
-const IPC_64 = 0x100;
 const SHM_RDONLY = 0o10000;
 
 const F_GETLK = 5;
@@ -1168,13 +1129,10 @@ const F_SETLKW64 = 14;
 const F_OFD_GETLK = 36;
 const F_OFD_SETLK = 37;
 const F_OFD_SETLKW = 38;
-const LOCK_NB = 4;
 
 /** The kernel's synthetic init (`process_table::SYNTHETIC_INIT_PID`). */
 const SYNTHETIC_INIT_PID = 1;
 
-/** Retry interval for EAGAIN polling (ms) */
-const EAGAIN_RETRY_MS = 1;
 
 /** Profiling: enabled via WASM_POSIX_PROFILE env var. Zero-cost when disabled. */
 const PROFILING = typeof process !== 'undefined' && !!process.env?.WASM_POSIX_PROFILE;
@@ -2721,7 +2679,6 @@ interface TcpListenerRegistrationPlan {
 
 interface ExecFdMirrorPrunePlan {
   readonly tcpListenerTargets: Map<number, TcpListenerTarget[]>;
-  readonly tcpListenerRRIndex: Map<number, number>;
   readonly tcpListeners: Map<string, TcpListenerBridge>;
   readonly tcpVirtualListenerKeys: Map<number, string>;
   readonly virtualListenerKeysToClose: readonly string[];
@@ -2735,7 +2692,6 @@ interface UdpBindingCleanupPlan {
 
 interface TcpListenerCleanupPlan {
   readonly tcpListenerTargets: Map<number, TcpListenerTarget[]>;
-  readonly tcpListenerRRIndex: Map<number, number>;
   readonly tcpListeners: Map<string, TcpListenerBridge>;
   readonly tcpVirtualListenerKeys: Map<number, string>;
   readonly virtualListenerKeysToClose: readonly string[];
@@ -3653,7 +3609,6 @@ export class CentralizedKernelWorker {
    *  When multiple processes share a listening socket (e.g., nginx master forks
    *  workers), incoming connections are distributed among them. */
   private tcpListenerTargets = new Map<number, TcpListenerTarget[]>();
-  private tcpListenerRRIndex = new Map<number, number>();
   /** Virtual-network listener registration key for each shared TCP port. */
   private tcpVirtualListenerKeys = new Map<number, string>();
   /** UDP virtual-network endpoint bindings: "pid:sockIdx" */
@@ -8752,26 +8707,6 @@ export class CentralizedKernelWorker {
     }
   }
 
-  private checkedAlignUp(
-    value: number,
-    alignment: number,
-    context: string,
-  ): number {
-    if (
-      !Number.isSafeInteger(value) ||
-      value < 0 ||
-      !Number.isSafeInteger(alignment) ||
-      alignment <= 0
-    ) {
-      throw new KernelScratchError(`${context} is not representable`, EINVAL);
-    }
-    const remainder = value % alignment;
-    const aligned = remainder === 0 ? value : value + alignment - remainder;
-    if (!Number.isSafeInteger(aligned)) {
-      throw new KernelScratchError(`${context} overflows`, EINVAL);
-    }
-    return aligned;
-  }
 
   #rejectScratchTransfer(
     channel: ChannelInfo,
@@ -8780,20 +8715,6 @@ export class CentralizedKernelWorker {
   ): void {
     const errno = error instanceof KernelScratchError ? error.errno : EFAULT;
     this.completeChannelRawAndRelisten(channel, -1, errno, entry);
-  }
-
-  private checkedKernelWirePointer(pointer: number): number {
-    if (
-      !Number.isSafeInteger(pointer) ||
-      pointer < 0 ||
-      pointer > 0xffff_ffff
-    ) {
-      throw new KernelScratchError(
-        "kernel wire pointer does not fit its u32 field",
-        EIO,
-      );
-    }
-    return pointer;
   }
 
   /**
@@ -9183,7 +9104,7 @@ export class CentralizedKernelWorker {
         case e.forkReplay: await platform.waitReplay(); break;
         case e.forkRuntime: platform.installRuntimeListeners(); break;
         case e.forkCancelNative:
-          await nativeAction(sequence, effect, entry => {
+          await nativeAction(sequence, effect, () => {
             platform.cancelNativeObservers();
           });
           break;
@@ -9309,7 +9230,7 @@ export class CentralizedKernelWorker {
         try {
           switch (issued) {
             case effects.publishTransport:
-              await retryKernelEntryResult(() => this.#runImmediateKernelEntry('bind kernel-published root transport', entry => {
+              await retryKernelEntryResult(() => this.#runImmediateKernelEntry('bind kernel-published root transport', () => {
                 const launch = store.bindPublishedExecution(handle, reply.storage);
                 const image = store.processRegistration(handle);
                 this.#memoryGroupImageRegistrations.set(handle, { memory: image.memory, source: image.source });
@@ -13631,20 +13552,6 @@ export class CentralizedKernelWorker {
     // instances into the child with the rest of its fork state.
   }
 
-  /** Remove host-only child state after fork/spawn Worker launch fails. */
-  private rollbackChildHostRegistration(childPid: number): void {
-    this.#runOrDeferKernelEntry(
-      `child host rollback pid=${childPid}`,
-      (entry) => {
-        this.#rollbackChildHostRegistrationWithinKernelEntry(
-          childPid,
-          entry,
-        );
-        return undefined;
-      },
-    );
-  }
-
   #rollbackChildHostRegistrationWithinKernelEntry(
     childPid: number,
     entry: KernelWorkerEntryContext,
@@ -13672,7 +13579,6 @@ export class CentralizedKernelWorker {
     const aliasByWake = new Map<number, number | null>();
 
     const nextTcpListenerTargets = new Map(this.tcpListenerTargets);
-    const nextTcpListenerRRIndex = new Map(this.tcpListenerRRIndex);
     const nextTcpVirtualListenerKeys = new Map(this.tcpVirtualListenerKeys);
     const virtualListenerKeysToClose = new Set<string>();
     for (const [port, targets] of Array.from(this.tcpListenerTargets.entries())) {
@@ -13696,7 +13602,6 @@ export class CentralizedKernelWorker {
       }
       if (retained.length === 0) {
         nextTcpListenerTargets.delete(port);
-        nextTcpListenerRRIndex.delete(port);
         const virtualKey = nextTcpVirtualListenerKeys.get(port);
         if (virtualKey) {
           virtualListenerKeysToClose.add(virtualKey);
@@ -13704,8 +13609,6 @@ export class CentralizedKernelWorker {
         }
       } else {
         nextTcpListenerTargets.set(port, retained);
-        const oldIndex = this.tcpListenerRRIndex.get(port) ?? 0;
-        nextTcpListenerRRIndex.set(port, oldIndex % retained.length);
       }
     }
 
@@ -13757,7 +13660,6 @@ export class CentralizedKernelWorker {
 
     return {
       tcpListenerTargets: nextTcpListenerTargets,
-      tcpListenerRRIndex: nextTcpListenerRRIndex,
       tcpListeners: nextTcpListeners,
       tcpVirtualListenerKeys: nextTcpVirtualListenerKeys,
       virtualListenerKeysToClose: [...virtualListenerKeysToClose],
@@ -13809,7 +13711,6 @@ export class CentralizedKernelWorker {
   /** Publish one materialized exec mirror replacement outside Wasm authority. */
   #publishExecFdMirrorPrune(plan: ExecFdMirrorPrunePlan): void {
     this.tcpListenerTargets = plan.tcpListenerTargets;
-    this.tcpListenerRRIndex = plan.tcpListenerRRIndex;
     this.tcpListeners = plan.tcpListeners;
     this.tcpVirtualListenerKeys = plan.tcpVirtualListenerKeys;
 
@@ -14656,33 +14557,6 @@ export class CentralizedKernelWorker {
       return false;
     }
     return true;
-  }
-
-  private isAsyncChannelProcessActive(channel: ChannelInfo): boolean {
-    if (!this.isRegisteredChannel(channel)) return false;
-    if (this.#kernelFatalError !== null) return false;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError(
-        `async channel liveness pid=${channel.pid}`,
-      );
-    }
-    let active: boolean | undefined;
-    const deferred = this.#runKernelEntryNowOrReject(
-      `async channel liveness pid=${channel.pid}`,
-      (entry) => {
-        active = this.#isAsyncChannelProcessActiveWithinKernelEntry(
-          channel,
-          entry,
-        );
-        return undefined;
-      },
-    );
-    if (deferred || active === undefined) {
-      throw new KernelReentrantEntryError(
-        `async channel liveness pid=${channel.pid}`,
-      );
-    }
-    return active;
   }
 
   /** Public liveness guard for async Node/browser worker-entry continuations. */
@@ -21353,12 +21227,6 @@ export class CentralizedKernelWorker {
     }
   }
 
-  /** Key for the blocked-retry maps. Scoped by pid because channelOffset
-   *  values repeat across processes (same layout in each process memory). */
-  private retryKey(channel: ChannelInfo): string {
-    return `${channel.pid}:${channel.channelOffset}`;
-  }
-
   /**
    * Schedule a microtask to wake all blocked poll/pselect6 retries.
    * Coalesced via wakeScheduled flag — multiple calls within the same
@@ -26367,7 +26235,7 @@ export class CentralizedKernelWorker {
       // Successful launch has already made the thread observable. A later
       // publication failure cannot undo it as though no Worker ever ran.
       this.#failCloneProtocolWithinKernelEntry(
-        channel, state, `clone completion failed after host adoption of tid ${tid}: ${String(cause)}`, entry,
+        channel, `clone completion failed after host adoption of tid ${tid}: ${String(cause)}`, entry,
       );
       return;
     }
@@ -26376,7 +26244,7 @@ export class CentralizedKernelWorker {
     } catch (rollbackError) {
       this.#rethrowKernelEntryFatal(rollbackError);
       this.#failCloneProtocolWithinKernelEntry(
-        channel, state,
+        channel,
         `could not roll back allocated tid ${tid}: ${
           rollbackError instanceof Error ? rollbackError.message : String(rollbackError)
         }`,
@@ -26387,8 +26255,7 @@ export class CentralizedKernelWorker {
     this.#completeFailedCloneWithinKernelEntry(channel, state, cause, cancelled, entry);
   }
 
-  #failCloneProtocolWithinKernelEntry(channel: ChannelInfo, state: CloneRollbackState,
-    reason: string, entry: KernelWorkerEntryContext): void {
+  #failCloneProtocolWithinKernelEntry(channel: ChannelInfo, reason: string, entry: KernelWorkerEntryContext): void {
     this.#terminateForKernelProtocolFailureWithinKernelEntry(channel, reason, entry);
   }
 
@@ -33025,7 +32892,6 @@ export class CentralizedKernelWorker {
     if (retained.length === 0) {
       this.tcpListenerTargets.delete(oldPort);
       if (oldPort !== newPort) {
-        this.tcpListenerRRIndex.delete(oldPort);
         const virtualKey = this.tcpVirtualListenerKeys.get(oldPort);
         if (virtualKey) {
           this.io.network?.closeTcpListener?.(virtualKey);
@@ -33034,8 +32900,6 @@ export class CentralizedKernelWorker {
       }
     } else {
       this.tcpListenerTargets.set(oldPort, retained);
-      const oldIndex = this.tcpListenerRRIndex.get(oldPort) ?? 0;
-      this.tcpListenerRRIndex.set(oldPort, oldIndex % retained.length);
     }
 
     const oldKey = `${pid}:${fd}`;
@@ -33141,7 +33005,6 @@ export class CentralizedKernelWorker {
     // mirror to retain bridge resources and stable accept-wakeup identities.
     if (!this.tcpListenerTargets.has(port)) {
       this.tcpListenerTargets.set(port, []);
-      this.tcpListenerRRIndex.set(port, 0);
     }
     const targets = this.tcpListenerTargets.get(port)!;
     if (!targets.some(t => t.pid === pid && t.fd === fd)) {
@@ -33455,13 +33318,6 @@ export class CentralizedKernelWorker {
     pipeIdx: number,
     entry: KernelWorkerEntryContext,
   ): Uint8Array | null {
-    const pipeRead = this.#kernelInstanceForEntry(entry).exports.kernel_pipe_read as
-      (
-        pid: number,
-        pipeIdx: number,
-        bufPtr: KernelPointer,
-        bufLen: number,
-      ) => number;
     const scratch = this.#requireTcpScratchRegion();
     return scratch.withLease((lease) => {
       const n = this.#invokeEntryScratchExport(
@@ -33497,13 +33353,6 @@ export class CentralizedKernelWorker {
     data: Uint8Array,
     entry: KernelWorkerEntryContext,
   ): number {
-    const pipeWrite = this.#kernelInstanceForEntry(entry).exports.kernel_pipe_write as
-      (
-        pid: number,
-        pipeIdx: number,
-        bufPtr: KernelPointer,
-        bufLen: number,
-      ) => number;
     const exactData = intrinsicUint8ArrayView(data, "kernel pipe input");
     const scratch = this.#requireTcpScratchRegion();
     let written = 0;
@@ -34761,7 +34610,6 @@ export class CentralizedKernelWorker {
    */
   #prepareTcpListenerCleanup(pid: number): TcpListenerCleanupPlan {
     const nextTargets = new Map(this.tcpListenerTargets);
-    const nextRRIndex = new Map(this.tcpListenerRRIndex);
     const nextVirtualKeys = new Map(this.tcpVirtualListenerKeys);
     const virtualListenerKeysToClose = new Set<string>();
 
@@ -34770,7 +34618,6 @@ export class CentralizedKernelWorker {
       const filtered = targets.filter(t => t.pid !== pid);
       if (filtered.length === 0) {
         nextTargets.delete(port);
-        nextRRIndex.delete(port);
         const virtualKey = nextVirtualKeys.get(port);
         if (virtualKey) {
           virtualListenerKeysToClose.add(virtualKey);
@@ -34778,8 +34625,6 @@ export class CentralizedKernelWorker {
         }
       } else {
         nextTargets.set(port, filtered);
-        const oldIndex = this.tcpListenerRRIndex.get(port) ?? 0;
-        nextRRIndex.set(port, oldIndex % filtered.length);
       }
     }
 
@@ -34812,7 +34657,6 @@ export class CentralizedKernelWorker {
 
     return {
       tcpListenerTargets: nextTargets,
-      tcpListenerRRIndex: nextRRIndex,
       tcpListeners: nextListeners,
       tcpVirtualListenerKeys: nextVirtualKeys,
       virtualListenerKeysToClose: [...virtualListenerKeysToClose],
@@ -34825,7 +34669,6 @@ export class CentralizedKernelWorker {
     plan: TcpListenerCleanupPlan,
   ): void {
     this.tcpListenerTargets = plan.tcpListenerTargets;
-    this.tcpListenerRRIndex = plan.tcpListenerRRIndex;
     this.tcpListeners = plan.tcpListeners;
     this.tcpVirtualListenerKeys = plan.tcpVirtualListenerKeys;
     this.tcpConnections.delete(pid);
@@ -34847,7 +34690,6 @@ export class CentralizedKernelWorker {
     // synchronous result reject reentrancy rather than returning a fiction.
     this.udpBindings = udpPlan.udpBindings;
     this.tcpListenerTargets = tcpPlan.tcpListenerTargets;
-    this.tcpListenerRRIndex = tcpPlan.tcpListenerRRIndex;
     this.tcpListeners = tcpPlan.tcpListeners;
     this.tcpVirtualListenerKeys = tcpPlan.tcpVirtualListenerKeys;
     this.tcpConnections.delete(pid);

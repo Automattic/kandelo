@@ -76,9 +76,7 @@ import {
 } from "./constants";
 import {
   ABI_SYSCALLS,
-  CHANNEL_STATUS_IDLE,
   CHANNEL_STATUS_TEARDOWN,
-  CHANNEL_STATUS_PENDING,
   CH_ARG_SIZE,
   CH_ARGS,
   CH_DATA,
@@ -90,7 +88,6 @@ import {
   CH_SIG_SIGNUM,
   CH_STATUS,
   CH_SYSCALL,
-  CH_TOTAL_SIZE,
   RETIREMENT_IMAGE_REPLACED,
   RETIREMENT_PROCESS_ENDED,
   RETIREMENT_REASON_OFFSET,
@@ -114,9 +111,6 @@ import {
   PROCESS_STARTUP_MAX_ENVP_COUNT,
   WPK_FORK_EXPORT_MODULE_TABLE_BASELINE,
   WPK_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP,
-  WPK_FORK_MODULE_STATE_IMPORT_RECORD_COMMIT,
-  WPK_FORK_MODULE_STATE_IMPORT_RECORD_FIND,
-  WPK_FORK_MODULE_STATE_IMPORT_RECORD_RESERVE,
   WPK_FORK_REQUIRED_EXPORTS,
   WPK_FORK_CAP_ACTIVATION_STATE_SAFE,
   WPK_FORK_BOUNDARY_IMPORT,
@@ -140,7 +134,6 @@ import {
 } from "./process-memory";
 import {
   ContinuationAllocationError,
-  invokeForkContinuationBegin,
   LinkedForkContinuation,
   readLinkedFrameFormat,
   writeForkContinuationAnchor,
@@ -3632,9 +3625,6 @@ function buildImportObject(
   /** Convert wasm64 BigInt pointer to number (safe since addresses < 4GB) */
   const n = (v: number | bigint): number =>
     typeof v === "bigint" ? Number(v) : v;
-  /** Wrap a number as the correct return type for pointer-returning imports */
-  const retPtr = (v: number): number | bigint =>
-    ptrWidth === 8 ? BigInt(v) : v;
 
   // Provide __channel_base as a mutable wasm global if the module imports it.
   // Each instance gets its own global, immune to cross-thread shared memory corruption.
@@ -6617,7 +6607,7 @@ export function patchWasmForThread(bytes: ArrayBuffer): ArrayBuffer {
     if (sec.id === 10 && ctorCodeEntry >= 0) {
       // Code section: replace constructor function body with no-op
       let pos = sec.contentOffset;
-      const [funcCount, funcCountBytes] = readLEB128(src, pos);
+      const [, funcCountBytes] = readLEB128(src, pos);
       pos += funcCountBytes;
 
       // Locate the constructor function body
@@ -6732,7 +6722,6 @@ export async function centralizedThreadWorkerMain(
     argPtr,
     stackPtr,
     tlsPtr,
-    ctidPtr,
   } = initData;
   const { startupPermit } = initData;
   if (isProcessWorkerStartupCanceled(startupPermit)) return;
@@ -6896,7 +6885,6 @@ export async function centralizedThreadWorkerMain(
       threadForkCapabilityClaim,
       hasForkInstrumentation,
     );
-    let forkBufAddr = 0;
     const forkAnchorAddr = channelOffset - FORK_BUF_SIZE;
     const threadForkContinuation = hasForkInstrumentation
       ? new LinkedForkContinuation(
@@ -7019,7 +7007,6 @@ export async function centralizedThreadWorkerMain(
             ptrWidth,
             address,
           );
-          forkBufAddr = address;
         },
         readProcessLaunchRoot: () => {
           const view = processDataView(memory);

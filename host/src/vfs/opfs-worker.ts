@@ -60,10 +60,8 @@ const Opcode = {
 
 // Errno values (negative, matching Linux)
 const ENOENT = -2;
-const EIO = -5;
 const EBADF = -9;
 const EEXIST = -17;
-const ENOTDIR = -20;
 const EISDIR = -21;
 const EINVAL = -22;
 const ENOSPC = -28;
@@ -72,8 +70,6 @@ const EOVERFLOW = -75;
 const ENOTSUP = -95;
 
 // Open flags (Linux values)
-const O_WRONLY = 0x0001;
-const O_RDWR = 0x0002;
 const O_CREAT = 0x0040;
 const O_TRUNC = 0x0200;
 const O_APPEND = 0x0400;
@@ -607,7 +603,6 @@ function mapError(err: unknown): number {
 
 async function handleOpen(): Promise<void> {
   const flags = channel.getArg(0);
-  const _mode = channel.getArg(1);
   const pathLen = channel.getArg(2);
   const path = channel.readString(pathLen);
 
@@ -1113,7 +1108,6 @@ async function handleStatfs(): Promise<void> {
 }
 
 async function handleMkdir(): Promise<void> {
-  const _mode = channel.getArg(0);
   const pathLen = channel.getArg(1);
   const path = channel.readString(pathLen);
 
@@ -1279,7 +1273,6 @@ async function handleRename(): Promise<void> {
 }
 
 async function handleAccess(): Promise<void> {
-  const amode = channel.getArg(0);
   const pathLen = channel.getArg(1);
   const path = channel.readString(pathLen);
 
