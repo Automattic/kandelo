@@ -6043,6 +6043,75 @@ pub(crate) fn signal_dequeue_has_work(pid: u32, tid: u32, may_be_grouped: bool) 
     }
 }
 
+/// Read and check what `execve` or `execveat` asks for (`exec_request`).
+/// `path`, `argv` and `envp` are addresses in the caller's memory; `execve`
+/// passes `AT_FDCWD` and no flags. Returns a token for the checked copy, which
+/// `kernel_exec_request_end` releases, or a negated errno.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_exec_request_begin(
+    pid: u32,
+    caller_tid: u32,
+    dirfd: i32,
+    path: u64,
+    argv: u64,
+    envp: u64,
+    flags: u32,
+) -> i32 {
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let Some(proc) = table.get_mut(pid) else {
+        return -(Errno::ESRCH as i32);
+    };
+    if !proc.is_live_explicit_tid(caller_tid) {
+        return -(Errno::ESRCH as i32);
+    }
+    let arguments = crate::exec_request::ExecArguments { dirfd, path, argv, envp, flags };
+    match crate::exec_request::ExecRequest::read(proc, &mut WasmHostIO, arguments)
+        .and_then(|request| proc.exec_requests.insert(request))
+    {
+        Ok(token) => token as i32,
+        Err(error) => -(error as i32),
+    }
+}
+
+/// Copy entry `index` of what `kind` (`process_metadata_contract`) names in
+/// one exec request into `out`, complete or `-ERANGE` (a zero capacity queries
+/// the length); `-EINVAL` past the last entry. A path or name is its pieces in
+/// order.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_exec_request_read(
+    pid: u32,
+    token: u32,
+    kind: u32,
+    index: u32,
+    out_ptr: *mut u8,
+    out_len: u32,
+) -> i32 {
+    let table = unsafe { &*PROCESS_TABLE.0.get() };
+    let Some(proc) = table.get(pid) else {
+        return -(Errno::ESRCH as i32);
+    };
+    match proc.exec_requests.get(token).and_then(|request| request.entry(kind, index as usize)) {
+        Ok(Some(entry)) => unsafe {
+            crate::complete_copy::copy_complete_bytes(entry, out_ptr, out_len)
+        },
+        Ok(None) => -(Errno::EINVAL as i32),
+        Err(error) => -(error as i32),
+    }
+}
+
+/// Release one exec request.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_exec_request_end(pid: u32, token: u32) -> i32 {
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let Some(proc) = table.get_mut(pid) else {
+        return -(Errno::ESRCH as i32);
+    };
+    match proc.exec_requests.remove(token) {
+        Ok(()) => 0,
+        Err(error) => -(error as i32),
+    }
+}
+
 fn checked_exec_path<'a>(path_ptr: usize, path_len: usize) -> Result<&'a [u8], Errno> {
     if path_len > wasm_posix_shared::platform_limits::PATH_MAX_BYTES {
         return Err(Errno::ENAMETOOLONG);

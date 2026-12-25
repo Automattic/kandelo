@@ -264,6 +264,8 @@ import {
   PROCESS_METADATA_ENTRY_MAX_BYTES,
   PROCESS_METADATA_KIND_ARGV,
   PROCESS_METADATA_KIND_ENVIRONMENT,
+  PROCESS_METADATA_KIND_EXEC_NAME,
+  PROCESS_METADATA_KIND_EXEC_PATH,
   PROCESS_STARTUP_MAX_ARGV_COUNT,
   PROCESS_STARTUP_MAX_ENVP_COUNT,
   PROCESS_SNAPSHOT_CMDLINE_LEN_OFFSET,
@@ -1889,6 +1891,20 @@ interface GroupedExecPreparationState {
   released?: boolean;
   /** One-shot platform request issued by Rust inside the exec commit entry. */
   committedHandoff?: GroupExecControlEffect;
+}
+
+function decodePieces(pieces: readonly Uint8Array[]): string {
+  const decoder = new TextDecoder();
+  return pieces.map((piece) => decoder.decode(piece, { stream: true })).join("") + decoder.decode();
+}
+
+/** One exec request the kernel read and checked (`exec_request.rs`). */
+interface KernelExecRequest {
+  readonly path: string;
+  /** The full name, for a script's interpreter and for messages only. */
+  readonly name: string;
+  readonly argv: ProcessMetadataEntry[];
+  readonly envp: ProcessMetadataEntry[];
 }
 
 interface ExecCallerIdentity {
@@ -5120,8 +5136,9 @@ export class CentralizedKernelWorker {
               outcome.inputError = argsSnapshot.inputError;
               return undefined;
             }
-            this.handleExec(
+            this.#handleExec(
               channelSnapshot.channel,
+              SYS_EXECVE,
               argsSnapshot.args,
               entry,
             );
@@ -5156,8 +5173,9 @@ export class CentralizedKernelWorker {
               outcome.inputError = argsSnapshot.inputError;
               return undefined;
             }
-            this.handleExecveat(
+            this.#handleExec(
               channelSnapshot.channel,
+              SYS_EXECVEAT,
               argsSnapshot.args,
               entry,
             );
@@ -16811,15 +16829,9 @@ export class CentralizedKernelWorker {
       return;
     }
 
-    if (syscallNr === SYS_EXECVE) {
+    if (syscallNr === SYS_EXECVE || syscallNr === SYS_EXECVEAT) {
       if (logging) console.error(logEntry);
-      this.handleExec(channel, origArgs, entry);
-      return;
-    }
-
-    if (syscallNr === SYS_EXECVEAT) {
-      if (logging) console.error(logEntry);
-      this.handleExecveat(channel, origArgs, entry);
+      this.#handleExec(channel, syscallNr, origArgs, entry);
       return;
     }
 
@@ -25642,34 +25654,40 @@ export class CentralizedKernelWorker {
     pid: number,
     entry: KernelWorkerEntryContext,
   ): { argv: ProcessMetadataEntry[]; envp: ProcessMetadataEntry[] } {
+    const read = "kernel_process_metadata_read";
+    return {
+      argv: this.#readMetadataEntriesWithinKernelEntry(
+        read, [pid, PROCESS_METADATA_KIND_ARGV], entry),
+      envp: this.#readMetadataEntriesWithinKernelEntry(
+        read, [pid, PROCESS_METADATA_KIND_ENVIRONMENT], entry),
+    };
+  }
+
+  /** Every entry that `exportName` has for `selector`, in order. */
+  #readMetadataEntriesWithinKernelEntry(
+    exportName: "kernel_process_metadata_read" | "kernel_exec_request_read",
+    selector: number[],
+    entry: KernelWorkerEntryContext,
+  ): Uint8Array[] {
     const region = this.#requireMainScratchRegion();
-    const vectors: [Uint8Array[], Uint8Array[]] = [[], []];
-    for (const kind of [PROCESS_METADATA_KIND_ARGV, PROCESS_METADATA_KIND_ENVIRONMENT]) {
-      for (let index = 0; ; index++) {
-        const result = region.withLease((lease) => {
-          const length = this.#invokeEntryScratchExport(
-            entry,
-            lease,
-            "kernel_process_metadata_read",
-            [pid, kind, index, lease.exportPointer(0, region.capacity), region.capacity],
-          );
-          if (length >= 0) {
-            const bytes = this.#checkedScratchProducerByteLength(
-              length,
-              region.capacity,
-              "kernel_process_metadata_read",
-            );
-            vectors[kind].push(lease.copyOut(0, bytes));
-          }
-          return length;
-        });
-        if (result === -EINVAL) break;
-        if (result < 0) {
-          throw new KernelScratchError("kernel_process_metadata_read failed", -result);
+    const entries: Uint8Array[] = [];
+    for (let index = 0; ; index++) {
+      const result = region.withLease((lease) => {
+        const length = this.#invokeEntryScratchExport(
+          entry,
+          lease,
+          exportName,
+          [...selector, index, lease.exportPointer(0, region.capacity), region.capacity],
+        );
+        if (length >= 0) {
+          const bytes = this.#checkedScratchProducerByteLength(length, region.capacity, exportName);
+          entries.push(lease.copyOut(0, bytes));
         }
-      }
+        return length;
+      });
+      if (result === -EINVAL) return entries;
+      if (result < 0) throw new KernelScratchError(`${exportName} failed`, -result);
     }
-    return { argv: vectors[0], envp: vectors[1] };
   }
 
   #completeSpawnWithinKernelEntry(
@@ -25904,24 +25922,16 @@ export class CentralizedKernelWorker {
     // performs the authoritative lookup in that same child state.
     let finalDiagnosticPath = authorityPath;
     if (finalDiagnosticPath && !finalDiagnosticPath.startsWith("/")) {
-      const resolvedPath = this.resolveExecPathAgainstCwd(
-        childPid,
-        finalDiagnosticPath,
-        entry,
-      );
-      if (resolvedPath.kind === "error") {
+      const cwd = this.#readKernelOwnedPath(childPid, null, entry);
+      if (cwd.kind === "error") {
         this.#rollbackSpawnWithinKernelEntry(
-          channel,
-          origArgs,
-          parentPid,
-          childPid,
-          resolvedPath.errno,
-          undefined,
-          entry,
+          channel, origArgs, parentPid, childPid, cwd.errno, undefined, entry,
         );
         return;
       }
-      finalDiagnosticPath = resolvedPath.value;
+      finalDiagnosticPath = this.normalizeSharedMmapPath(
+        `${new TextDecoder().decode(cwd.value)}/${finalDiagnosticPath}`,
+      );
     }
 
     // posix_spawn clones listener sockets after applying fd actions. Install
@@ -26075,127 +26085,6 @@ export class CentralizedKernelWorker {
       });
       return undefined;
     });
-  }
-
-  /**
-   * Read a null-terminated string from process memory at the given pointer.
-   * The caller supplies the protocol-specific bound; not every C string is a
-   * path.
-   */
-  private readCStringFromProcess(
-    mem: Uint8Array,
-    ptr: number,
-    maxLen: number,
-  ): string {
-    if (ptr === 0) return "";
-    let len = 0;
-    while (ptr + len < mem.length && mem[ptr + len] !== 0 && len < maxLen) {
-      len++;
-    }
-    // [RUNTIME-WORKAROUND: CHROMIUM-TEXTDECODER-REJECTS-SHARED-VIEWS] Suspected engine defect; the copy below is the workaround.
-    // .slice() copies from SharedArrayBuffer into a regular ArrayBuffer
-    // because TextDecoder.decode() doesn't accept SharedArrayBuffer views.
-    return new TextDecoder().decode(mem.slice(ptr, ptr + len));
-  }
-
-  /**
-   * Read an exec pathname without allowing the generic C-string helper's
-   * bounded scan to turn an overlong or inaccessible pathname into a
-   * different, truncated path.
-   */
-  private readExecPathFromProcess(
-    mem: CapturedProcessRead,
-    ptr: number,
-  ): { value: string } | { errno: number } {
-    if (!Number.isSafeInteger(ptr) || ptr <= 0 || ptr >= mem.byteLength) {
-      return { errno: EFAULT };
-    }
-
-    const available = mem.byteLength - ptr;
-    const scanLength = Math.min(available, POSIX_PATH_MAX_BYTES);
-    let byteLength: number;
-    try { byteLength = mem.findZero(ptr, scanLength); }
-    catch { return { errno: EFAULT }; }
-    if (byteLength < 0) {
-      return { errno: available >= POSIX_PATH_MAX_BYTES ? ENAMETOOLONG : EFAULT };
-    }
-
-    try {
-      // [RUNTIME-WORKAROUND: CHROMIUM-TEXTDECODER-REJECTS-SHARED-VIEWS] Suspected engine defect; owned bytes preserve TextDecoder compatibility.
-      return { value: new TextDecoder().decode(mem.readBytes(ptr, byteLength)) };
-    } catch { return { errno: EFAULT }; }
-  }
-
-  /**
-   * Read a null-terminated exec argv/envp pointer array without truncation.
-   * Each entry may occupy one process-metadata transfer. The generated count
-   * ceiling is the maximum the startup representation can hold; it remains
-   * separate from the aggregate ARG_MAX byte budget, which includes pointers.
-   */
-  private readMetadataVectorFromProcess(
-    mem: CapturedProcessRead,
-    arrayPtr: number,
-    ptrWidth: 4 | 8 = 4,
-    maxCount: number = PROCESS_STARTUP_MAX_ARGV_COUNT,
-  ): { values: Uint8Array[] } | { errno: number } {
-    if (arrayPtr === 0) return { values: [] };
-    const values: Uint8Array[] = [];
-    // Reserve the list's terminating null pointer up front. Every non-null
-    // entry consumes at least ptrWidth + one NUL byte, so this byte budget also
-    // provides a finite loop bound for arrays containing empty strings.
-    let representedBytes = ptrWidth;
-    for (let i = 0; representedBytes <= POSIX_ARG_MAX_BYTES; i++) {
-      const pointerOffset = arrayPtr + i * ptrWidth;
-      if (!Number.isSafeInteger(pointerOffset) || pointerOffset < 0
-          || pointerOffset + ptrWidth > mem.byteLength) {
-        return { errno: EFAULT };
-      }
-      let strPtr: number;
-      try {
-        // Read only this pointer; a virtual view over the whole image would
-        // copy unrelated pages and incorrectly require every hole readable.
-        const view = mem.dataView(pointerOffset, ptrWidth);
-        if (ptrWidth === 8) {
-          const rawPtr = view.getBigUint64(0, true);
-          if (rawPtr > BigInt(Number.MAX_SAFE_INTEGER)) return { errno: EFAULT };
-          strPtr = Number(rawPtr);
-        } else {
-          strPtr = view.getUint32(0, true);
-        }
-      } catch { return { errno: EFAULT }; }
-      if (strPtr === 0) return { values };
-      if (values.length >= maxCount) return { errno: E2BIG };
-      if (strPtr < 0 || strPtr >= mem.byteLength) return { errno: EFAULT };
-
-      const scanLength = Math.min(
-        mem.byteLength - strPtr,
-        PROCESS_METADATA_ENTRY_MAX_BYTES + 1,
-      );
-      let byteLength: number;
-      try { byteLength = mem.findZero(strPtr, scanLength); }
-      catch { return { errno: EFAULT }; }
-      if (byteLength < 0) {
-        return {
-          errno: scanLength > PROCESS_METADATA_ENTRY_MAX_BYTES
-            ? E2BIG
-            : EFAULT,
-        };
-      }
-      if (byteLength > PROCESS_METADATA_ENTRY_MAX_BYTES) {
-        return { errno: E2BIG };
-      }
-
-      representedBytes += ptrWidth + byteLength + 1;
-      if (!Number.isSafeInteger(representedBytes)
-          || representedBytes > POSIX_ARG_MAX_BYTES) {
-        return { errno: E2BIG };
-      }
-
-      try {
-        values.push(mem.readBytes(strPtr, byteLength));
-      } catch { return { errno: EFAULT }; }
-    }
-    return { errno: E2BIG };
   }
 
   /** Complete a failed async exec only if the exact old image remains live. */
@@ -26406,495 +26295,96 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * Handle SYS_EXECVE: read path, argv, and envp from process memory,
-   * then call the onExec callback to load the new program.
+   * Handle SYS_EXECVE (path, argv, envp) and SYS_EXECVEAT (dirfd, path, argv,
+   * envp, flags). The kernel reads and checks the request; the host then
+   * launches the target it names. The old image goes on running, and gets the
+   * errno, unless that launch commits.
    */
-  private handleExec(
+  #handleExec(
     channel: ChannelInfo,
+    syscallNr: number,
     origArgs: number[],
     entry: KernelWorkerEntryContext,
   ): void {
-    const processMem = captureProcessRead(channel.source);
-
-    // Read path (arg 0), argv (arg 1), envp (arg 2) from process memory
-    const pw = this.getPtrWidth(channel.pid);
-    const pathResult = this.readExecPathFromProcess(processMem, origArgs[0]);
-    if ("errno" in pathResult) {
-      this.completeChannel(
-        channel,
-        SYS_EXECVE,
-        origArgs,
-        undefined,
-        -1,
-        pathResult.errno,
-        [],
-        undefined,
-        entry,
-      );
-      return;
-    }
-    const authorityPath = pathResult.value;
-    let path = authorityPath;
-    const argvResult = this.readMetadataVectorFromProcess(
-      processMem,
-      origArgs[1],
-      pw,
-      PROCESS_STARTUP_MAX_ARGV_COUNT,
-    );
-    const envResult = this.readMetadataVectorFromProcess(
-      processMem,
-      origArgs[2],
-      pw,
-      PROCESS_STARTUP_MAX_ENVP_COUNT,
-    );
-    if ("errno" in argvResult) {
-      this.completeChannel(
-        channel,
-        SYS_EXECVE,
-        origArgs,
-        undefined,
-        -1,
-        argvResult.errno,
-        [],
-        undefined,
-        entry,
-      );
-      return;
-    }
-    if ("errno" in envResult) {
-      this.completeChannel(
-        channel,
-        SYS_EXECVE,
-        origArgs,
-        undefined,
-        -1,
-        envResult.errno,
-        [],
-        undefined,
-        entry,
-      );
-      return;
-    }
-    const argv = argvResult.values;
-    const envp = envResult.values;
-    const metadataResult = this.validateExecMetadata(argv, envp, pw);
-    if (metadataResult < 0) {
-      this.completeChannel(
-        channel,
-        SYS_EXECVE,
-        origArgs,
-        undefined,
-        -1,
-        -metadataResult,
-        [],
-        undefined,
-        entry,
-      );
-      return;
-    }
-
-    // Resolve relative exec paths against process CWD (not initial KERNEL_CWD).
-    // Critical for posix_spawn with chdir file actions where child CWD != parent CWD.
-    if (path && !path.startsWith("/")) {
-      const resolvedPath = this.resolveExecPathAgainstCwd(
-        channel.pid,
-        path,
-        entry,
-      );
-      if (resolvedPath.kind === "error") {
-        this.completeChannel(
-          channel,
-          SYS_EXECVE,
-          origArgs,
-          undefined,
-          -1,
-          resolvedPath.errno,
-          [],
-          undefined,
-          entry,
-        );
-        return;
-      }
-      path = resolvedPath.value;
-    }
-
-    const grouped = this.processes.get(channel.pid)?.grouped !== undefined;
-    if (!(grouped ? this.callbacks.onGroupedExec : this.callbacks.onExec)) {
-      this.completeChannel(
-        channel,
-        SYS_EXECVE,
-        origArgs,
-        undefined,
-        -1,
-        grouped ? ERRNO.EOPNOTSUPP : ENOSYS,
-        [],
-        undefined,
-        entry,
-      );
-      return;
-    }
-
-    // Call the selected async exec handler first; it returns ENOENT early if the
-    // program doesn't exist, allowing posix_spawnp/execvpe PATH search to retry.
-    // The exact kernel exec prepare/commit sequence and host teardown are
-    // deferred until after onExec confirms the program exists (returns 0).
+    const [dirfd, path, argv, envp, flags] = syscallNr === SYS_EXECVE
+      ? [AT_FDCWD, ...origArgs.slice(0, 3), 0]
+      : origArgs;
     const pid = channel.pid;
     const callerTid = this.guestTidForChannel(channel);
+    let request: KernelExecRequest;
+    try {
+      request = this.#readExecRequestWithinKernelEntry(
+        pid, callerTid, [dirfd, path, argv, envp, flags], entry,
+      );
+    } catch (error) {
+      this.#rethrowKernelEntryFatal(error);
+      const errno = error instanceof KernelScratchError ? error.errno : EIO;
+      this.completeChannel(channel, syscallNr, origArgs, undefined, -1, errno, [], undefined, entry);
+      return;
+    }
+
     const expectedRequest = this.activeChannelRequests.get(channel);
     entry.deferProtocolTransactionStart(() => {
-      let transaction: Promise<number>;
-      try {
-        transaction = this.#resolvePromise(
-          this.#launchPreparedExec(
-            pid,
-            callerTid,
-            AT_FDCWD,
-            authorityPath,
-            0,
-            path,
-            argv,
-            envp,
-            channel,
-            expectedRequest,
-          ),
-        );
-      } catch (cause) {
-        this.#runOrDeferChannelKernelEntry(
-          channel,
-          "exec launch failure",
-          (failureEntry) => {
-            failureEntry.deferObserverEffect(() => {
-              console.error(`[kernel] exec error for pid ${pid}:`, cause);
-              return undefined;
-            });
-            this.#finishFailedExecWithinKernelEntry(
-              channel,
-              SYS_EXECVE,
-              origArgs,
-              EIO,
-              failureEntry,
-              expectedRequest,
-            );
-            return undefined;
-          },
-        );
-        return undefined;
-      }
-      this.#continuePromise(transaction, (result) => {
+      const launch = this.#resolvePromise(this.#launchPreparedExec(
+        pid, callerTid, dirfd, request.path, flags, request.name,
+        request.argv, request.envp, channel, expectedRequest,
+      ));
+      this.#continuePromise(launch, (result) => {
         if (result >= 0) return;
-        // Exec failed (for example ENOENT), so the exact old mailbox is still
-        // live and may receive an error for execvpe's next PATH candidate.
-        this.#runOrDeferChannelKernelEntry(
-          channel,
-          "exec launch completion",
-          (completionEntry) => {
-            this.#finishFailedExecWithinKernelEntry(
-              channel,
-              SYS_EXECVE,
-              origArgs,
-              (-result) >>> 0,
-              completionEntry,
-              expectedRequest,
-            );
-            return undefined;
-          },
-        );
+        this.#runOrDeferChannelKernelEntry(channel, "exec launch completion", (failureEntry) => {
+          this.#finishFailedExecWithinKernelEntry(
+            channel, syscallNr, origArgs, (-result) >>> 0, failureEntry, expectedRequest,
+          );
+          return undefined;
+        });
       }, (cause) => {
-        this.#runOrDeferChannelKernelEntry(
-          channel,
-          "exec launch rejection",
-          (failureEntry) => {
-            failureEntry.deferObserverEffect(() => {
-              console.error(`[kernel] exec error for pid ${pid}:`, cause);
-              return undefined;
-            });
-            this.#finishFailedExecWithinKernelEntry(
-              channel,
-              SYS_EXECVE,
-              origArgs,
-              EIO,
-              failureEntry,
-              expectedRequest,
-            );
+        this.#runOrDeferChannelKernelEntry(channel, "exec launch rejection", (failureEntry) => {
+          failureEntry.deferObserverEffect(() => {
+            console.error(`[kernel] exec error for pid ${pid}:`, cause);
             return undefined;
-          },
-        );
+          });
+          this.#finishFailedExecWithinKernelEntry(
+            channel, syscallNr, origArgs, EIO, failureEntry, expectedRequest,
+          );
+          return undefined;
+        });
       });
       return undefined;
     });
   }
 
-  /**
-   * Resolve a relative exec path against the process's kernel CWD.
-   * Query failures stay visible: using the unresolved token could execute a
-   * different host program than the process's authoritative CWD names.
-   */
-  private resolveExecPathAgainstCwd(
+  /** Have the kernel read and check one exec request, and copy out its answer. */
+  #readExecRequestWithinKernelEntry(
     pid: number,
-    path: string,
+    callerTid: number,
+    [dirfd, pathPtr, argvPtr, envpPtr, flags]: number[],
     entry: KernelWorkerEntryContext,
-  ): SharedMmapHostResult<string> {
-    const output = this.#readKernelOwnedPath(pid, null, entry);
-    if (output.kind === "error") return output;
-    if (output.value.byteLength === 0) {
-      return { kind: "error", errno: ENOENT };
-    }
-    const cwd = new TextDecoder().decode(output.value);
-    const joined = cwd.endsWith("/") ? cwd + path : cwd + "/" + path;
-    // Normalize . and .. components (e.g. /data/spawn/./prog → /data/spawn/prog)
-    const parts = joined.split("/");
-    const normalized: string[] = [];
-    for (const part of parts) {
-      if (part === "." || part === "") continue;
-      if (part === ".." && normalized.length > 0) { normalized.pop(); continue; }
-      normalized.push(part);
-    }
-    return { kind: "ok", value: "/" + normalized.join("/") };
-  }
-
-  /**
-   * Handle SYS_EXECVEAT: execveat(dirfd, path, argv, envp, flags).
-   * Used by fexecve which calls execveat(fd, "", argv, envp, AT_EMPTY_PATH).
-   * Resolves the fd path via kernel_get_fd_path, then delegates to exec flow.
-   */
-  private handleExecveat(
-    channel: ChannelInfo,
-    origArgs: number[],
-    entry: KernelWorkerEntryContext,
-  ): void {
-    const dirfd = origArgs[0];
-    const flags = origArgs[4];
-
-    const processMem = captureProcessRead(channel.source);
-
-    // Read path from process memory
-    const pw = this.getPtrWidth(channel.pid);
-    const pathResult = this.readExecPathFromProcess(processMem, origArgs[1]);
-    if ("errno" in pathResult) {
-      this.completeChannel(
-        channel,
-        SYS_EXECVEAT,
-        origArgs,
-        undefined,
-        -1,
-        pathResult.errno,
-        [],
-        undefined,
-        entry,
-      );
-      return;
-    }
-    const pathStr = pathResult.value;
-    const argvResult = this.readMetadataVectorFromProcess(
-      processMem,
-      origArgs[2],
-      pw,
-      PROCESS_STARTUP_MAX_ARGV_COUNT,
+  ): KernelExecRequest {
+    const exports = this.#kernelInstanceForEntry(entry).exports;
+    const begin = exports.kernel_exec_request_begin as (
+      ...args: [number, number, number, bigint, bigint, bigint, number]
+    ) => number;
+    const end = exports.kernel_exec_request_end as (pid: number, token: number) => number;
+    const token = begin(
+      pid, callerTid, dirfd, BigInt(pathPtr), BigInt(argvPtr), BigInt(envpPtr), flags,
     );
-    const envResult = this.readMetadataVectorFromProcess(
-      processMem,
-      origArgs[3],
-      pw,
-      PROCESS_STARTUP_MAX_ENVP_COUNT,
-    );
-    if ("errno" in argvResult) {
-      this.completeChannel(
-        channel,
-        SYS_EXECVEAT,
-        origArgs,
-        undefined,
-        -1,
-        argvResult.errno,
-        [],
-        undefined,
-        entry,
-      );
-      return;
+    if (token <= 0) {
+      throw new KernelScratchError("kernel_exec_request_begin failed", token < 0 ? -token : EIO);
     }
-    if ("errno" in envResult) {
-      this.completeChannel(
-        channel,
-        SYS_EXECVEAT,
-        origArgs,
-        undefined,
-        -1,
-        envResult.errno,
-        [],
-        undefined,
-        entry,
-      );
-      return;
+    const read = "kernel_exec_request_read";
+    try {
+      const path = this.#readMetadataEntriesWithinKernelEntry(
+        read, [pid, token, PROCESS_METADATA_KIND_EXEC_PATH], entry);
+      const name = this.#readMetadataEntriesWithinKernelEntry(
+        read, [pid, token, PROCESS_METADATA_KIND_EXEC_NAME], entry);
+      const argv = this.#readMetadataEntriesWithinKernelEntry(
+        read, [pid, token, PROCESS_METADATA_KIND_ARGV], entry);
+      const envp = this.#readMetadataEntriesWithinKernelEntry(
+        read, [pid, token, PROCESS_METADATA_KIND_ENVIRONMENT], entry);
+      return { path: decodePieces(path), name: decodePieces(name), argv, envp };
+    } finally {
+      end(pid, token);
     }
-    const argv = argvResult.values;
-    const envp = envResult.values;
-    const metadataResult = this.validateExecMetadata(argv, envp, pw);
-    if (metadataResult < 0) {
-      this.completeChannel(
-        channel,
-        SYS_EXECVEAT,
-        origArgs,
-        undefined,
-        -1,
-        -metadataResult,
-        [],
-        undefined,
-        entry,
-      );
-      return;
-    }
-
-    let execPath: string;
-
-    if ((flags & AT_FLAGS.AT_EMPTY_PATH) !== 0 && pathStr === "") {
-      const output = this.#readKernelOwnedPath(channel.pid, dirfd, entry);
-      if (output.kind === "error" || output.value.byteLength === 0) {
-        this.completeChannel(
-          channel,
-          SYS_EXECVEAT,
-          origArgs,
-          undefined,
-          -1,
-          output.kind === "error" ? output.errno : ENOENT,
-          [],
-          undefined,
-          entry,
-        );
-        return;
-      }
-      execPath = new TextDecoder().decode(output.value);
-    } else if (pathStr.startsWith("/")) {
-      execPath = pathStr;
-    } else {
-      // The host intercepts execveat before Rust resolves it. Preserve the
-      // syscall's dirfd semantics instead of silently substituting CWD.
-      const output = this.#readKernelOwnedPath(
-        channel.pid,
-        dirfd === AT_FDCWD ? null : dirfd,
-        entry,
-        dirfd !== AT_FDCWD,
-      );
-      if (output.kind === "error" || output.value.byteLength === 0) {
-        this.completeChannel(
-          channel,
-          SYS_EXECVEAT,
-          origArgs,
-          undefined,
-          -1,
-          output.kind === "error" ? output.errno : ENOENT,
-          [],
-          undefined,
-          entry,
-        );
-        return;
-      }
-      const base = new TextDecoder().decode(output.value);
-      execPath = this.normalizeSharedMmapPath(`${base}/${pathStr}`);
-    }
-
-    const grouped = this.processes.get(channel.pid)?.grouped !== undefined;
-    if (!(grouped ? this.callbacks.onGroupedExec : this.callbacks.onExec)) {
-      this.completeChannel(
-        channel,
-        SYS_EXECVEAT,
-        origArgs,
-        undefined,
-        -1,
-        grouped ? ERRNO.EOPNOTSUPP : ENOSYS,
-        [],
-        undefined,
-        entry,
-      );
-      return;
-    }
-
-    const pid = channel.pid;
-    const callerTid = this.guestTidForChannel(channel);
-    const expectedRequest = this.activeChannelRequests.get(channel);
-    entry.deferProtocolTransactionStart(() => {
-      let transaction: Promise<number>;
-      try {
-        transaction = this.#resolvePromise(
-          this.#launchPreparedExec(
-            pid,
-            callerTid,
-            dirfd,
-            pathStr,
-            flags,
-            execPath,
-            argv,
-            envp,
-            channel,
-            expectedRequest,
-          ),
-        );
-      } catch (cause) {
-        this.#runOrDeferChannelKernelEntry(
-          channel,
-          "execveat launch failure",
-          (failureEntry) => {
-            failureEntry.deferObserverEffect(() => {
-              console.error(
-                `[kernel] execveat error for pid ${pid}:`,
-                cause,
-              );
-              return undefined;
-            });
-            this.#finishFailedExecWithinKernelEntry(
-              channel,
-              SYS_EXECVEAT,
-              origArgs,
-              EIO,
-              failureEntry,
-              expectedRequest,
-            );
-            return undefined;
-          },
-        );
-        return undefined;
-      }
-      this.#continuePromise(transaction, (result) => {
-        if (result >= 0) return;
-        this.#runOrDeferChannelKernelEntry(
-          channel,
-          "execveat launch completion",
-          (completionEntry) => {
-            this.#finishFailedExecWithinKernelEntry(
-              channel,
-              SYS_EXECVEAT,
-              origArgs,
-              (-result) >>> 0,
-              completionEntry,
-              expectedRequest,
-            );
-            return undefined;
-          },
-        );
-      }, (cause) => {
-        this.#runOrDeferChannelKernelEntry(
-          channel,
-          "execveat launch rejection",
-          (failureEntry) => {
-            failureEntry.deferObserverEffect(() => {
-              console.error(
-                `[kernel] execveat error for pid ${pid}:`,
-                cause,
-              );
-              return undefined;
-            });
-            this.#finishFailedExecWithinKernelEntry(
-              channel,
-              SYS_EXECVEAT,
-              origArgs,
-              EIO,
-              failureEntry,
-              expectedRequest,
-            );
-            return undefined;
-          },
-        );
-      });
-      return undefined;
-    });
   }
 
   /**

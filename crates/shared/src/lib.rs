@@ -263,6 +263,10 @@ pub mod platform_limits {
 pub mod process_metadata_contract {
     pub const KIND_ARGV: u32 = 0;
     pub const KIND_ENVIRONMENT: u32 = 1;
+    /// The pathname an exec request gave, exactly, in pieces.
+    pub const KIND_EXEC_PATH: u32 = 2;
+    /// The full name of the program an exec request asks for, in pieces.
+    pub const KIND_EXEC_NAME: u32 = 3;
 }
 
 /// Cross-layer selectors for the process-creation import that begins fork
@@ -3066,7 +3070,9 @@ pub mod abi {
     /// 79: the kernel decides how a program ends: the host reports what it
     ///     saw and performs what `kernel_program_report` answers
     ///     (`crate::program_control`).
-    pub const HOST_ADAPTER_VERSION: u32 = 79;
+    /// 80: the kernel reads and checks what `execve` and `execveat` ask for
+    ///     (`kernel_exec_request_begin`).
+    pub const HOST_ADAPTER_VERSION: u32 = 80;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -3226,6 +3232,9 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_exchange_stream_start"),
         HostAdapterKernelExport::required("kernel_exchange_take_pending"),
         HostAdapterKernelExport::required("kernel_exec_commit"),
+        HostAdapterKernelExport::required("kernel_exec_request_begin"),
+        HostAdapterKernelExport::required("kernel_exec_request_end"),
+        HostAdapterKernelExport::required("kernel_exec_request_read"),
         HostAdapterKernelExport::required("kernel_exec_target_admit"),
         HostAdapterKernelExport::required("kernel_exec_target_cancel"),
         HostAdapterKernelExport::optional("kernel_exec_target_content_identity"),

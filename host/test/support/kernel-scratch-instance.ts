@@ -536,6 +536,15 @@ function signatures(
       parameters: [i32, i32],
       result: i32,
     },
+    kernel_exec_request_begin: {
+      parameters: [i32, i32, i32, i64, i64, i64, i32],
+      result: i32,
+    },
+    kernel_exec_request_end: { parameters: [i32, i32], result: i32 },
+    kernel_exec_request_read: {
+      parameters: [i32, i32, i32, i32, pointer, i32],
+      result: i32,
+    },
     kernel_process_metadata_read: {
       parameters: [i32, i32, i32, pointer, i32],
       result: i32,

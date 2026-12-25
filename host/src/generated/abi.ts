@@ -759,6 +759,8 @@ export const PROCESS_STARTUP_MAX_ARGV_COUNT = 4096 as const;
 export const PROCESS_STARTUP_MAX_ENVP_COUNT = 4096 as const;
 export const PROCESS_METADATA_KIND_ARGV = 0 as const;
 export const PROCESS_METADATA_KIND_ENVIRONMENT = 1 as const;
+export const PROCESS_METADATA_KIND_EXEC_PATH = 2 as const;
+export const PROCESS_METADATA_KIND_EXEC_NAME = 3 as const;
 export const POSIX_NGROUPS_MAX = 32 as const;
 export const SYSV_MSG_MAX_BYTES = 8192 as const;
 export const MAX_REPORTABLE_TRANSFER_BYTES = 2147483647 as const;
@@ -864,7 +866,7 @@ export const SPAWN_MAX_ENVP_COUNT = 4096 as const;
 export const SPAWN_MAX_ACTION_COUNT = 1024 as const;
 export const SPAWN_WIRE_MAX_BYTES = 8417320 as const;
 
-export const HOST_ADAPTER_VERSION = 79 as const;
+export const HOST_ADAPTER_VERSION = 80 as const;
 export const WASM_INDIRECT_CALL_TRAPS = {"nullOrSignatureMismatch":2,"signatureMismatch":1} as const;
 /** Host-observed process failures: the cause the host reports to
  * kernel_mark_process_failed, and the signal the kernel decides it
@@ -930,6 +932,9 @@ export const HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS = [
   "kernel_exchange_stream_start",
   "kernel_exchange_take_pending",
   "kernel_exec_commit",
+  "kernel_exec_request_begin",
+  "kernel_exec_request_end",
+  "kernel_exec_request_read",
   "kernel_exec_target_admit",
   "kernel_exec_target_cancel",
   "kernel_exec_target_prepare",

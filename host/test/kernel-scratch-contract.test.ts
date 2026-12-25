@@ -1321,6 +1321,13 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#handleSpawn::kernel-export-direct-use::spawn( parentPid, callerTid, BigInt(pathPtr), Math.min(pathLen, 0xffff_ffff), BigInt(blobPtr), blobLen, )",
   ),
+  // An exec request's path and lists are such addresses too.
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#readExecRequestWithinKernelEntry::kernel-export-direct-use::begin( pid, callerTid, dirfd, BigInt(pathPtr), BigInt(argvPtr), BigInt(envpPtr), flags, )",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#readExecRequestWithinKernelEntry::kernel-export-direct-use::end(pid, token)",
+  ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.getKernelMemoryPages::kernel-export-direct-use::fn()",
   ),
