@@ -1,3 +1,33 @@
+# std: Support Kandelo with musl
+#
+# Purpose:
+# - c.zig, os/linux.zig: Kandelo's libc types, constants and structure layouts.
+# - Io/Dir.zig, Thread.zig, start.zig, std.zig, heap.zig: name and path limits,
+#   thread names, the CPU count, `environ`, the signal stack default and the
+#   allocator's memory source.
+# - Io/Threaded.zig: directory reading through libc, `/proc/self` paths, and
+#   futex waits and wakes through futex(2). Every `std.Io` mutex, condition,
+#   event and idle worker thread uses those waits.
+# - fs/test.zig: the tests' view of the same differences.
+#
+# Reason: upstream does not know the Kandelo target, so its standard library
+# has no libc declarations for it and does not compile. For futexes it does
+# compile, but uses its code for every Wasm CPU, a `memory.atomic.wait32`
+# without a time limit. Kandelo's kernel cannot see a thread that sleeps
+# there. Canceling an `std.Io` task in such a wait hung forever. In WebKit the
+# whole machine could stop: in 2 of 3 parallel `zig build` runs on Playwright
+# WebKit 27.2, three idle compiler threads slept in this wait while the
+# kernel's Worker waited for a garbage collection that never finished
+# (tests/runtime-workarounds/JSC-BLOCKED-WAIT-GC-STARVATION).
+#
+# Justification: this is target support, which only Zig's own source can hold.
+# Kandelo has a futex, and libc's locks already sleep in it, so upstream's code
+# for hosts without a kernel is the wrong choice here. The Go port made the
+# same change (sdk/go/patches/0032). sdk/zig/build-stdlib-tests.sh runs
+# upstream's own tests on Node and in browsers, and sdk/zig/smoke.zig tests the
+# layouts and a futex timeout, wake and cancellation.
+#
+# Exit: Zig supports Kandelo upstream.
 diff --git a/lib/std/Io/Dir.zig b/lib/std/Io/Dir.zig
 index 929ce5c2..7f1c5401 100644
 --- a/lib/std/Io/Dir.zig
@@ -21,19 +51,84 @@ index 929ce5c2..7f1c5401 100644
      .haiku => std.posix.NAME_MAX - 1,
      // Each WTF-16LE character may be expanded to 3 WTF-8 bytes.
 diff --git a/lib/std/Io/Threaded.zig b/lib/std/Io/Threaded.zig
-index 5df6c2f5..26008a07 100644
+index 5df6c2f585..b66c3e6581 100644
 --- a/lib/std/Io/Threaded.zig
 +++ b/lib/std/Io/Threaded.zig
-@@ -5653,7 +5653,7 @@ fn dirClose(userdata: ?*anyopaque, dirs: []const Dir) void {
+@@ -956,6 +956,26 @@ const Thread = struct {
+                     .clock = .boot,
+                 } } else .none,
+             );
++        } else if (native_os == .kandelo) {
++            // A raw `memory.atomic.wait32` would park the thread where the
++            // kernel cannot see it: no signal, exec or exit could reach it.
++            var ts_buffer: posix.timespec = undefined;
++            const ts: ?*posix.timespec = if (timeout_ns) |ns| ts: {
++                ts_buffer = timestampToPosix(ns);
++                break :ts &ts_buffer;
++            } else null;
++            const syscall: Syscall = if (uncancelable) .{ .thread = null } else try .start();
++            const rc = kandelo_futex.wait(ptr, expect, ts);
++            syscall.finish();
++            switch (posix.errno(rc)) {
++                .SUCCESS => {}, // notified by `wake()`
++                .INTR => {}, // caller's responsibility to retry
++                .AGAIN => {}, // ptr.* != expect
++                .INVAL => {}, // possibly timeout overflow
++                .TIMEDOUT => {},
++                .FAULT => recoverableOsBugDetected(), // ptr was invalid
++                else => recoverableOsBugDetected(),
++            }
+         } else if (builtin.cpu.arch.isWasm()) {
+             comptime assert(builtin.cpu.has(.wasm, .atomics));
+             // TODO implement cancelation for WASM futex waits by signaling the futex
+@@ -1141,6 +1161,13 @@ const Thread = struct {
+ 
+         if (use_parking_futex) {
+             return parking_futex.wake(ptr, max_waiters);
++        } else if (native_os == .kandelo) {
++            switch (posix.errno(kandelo_futex.wake(ptr, max_waiters))) {
++                .SUCCESS => return, // successful wake up
++                .INVAL => return, // invalid futex_wait() on ptr done elsewhere
++                .FAULT => return, // pointer became invalid while doing the wake
++                else => return recoverableOsBugDetected(), // deadlock due to operating system bug
++            }
+         } else if (builtin.cpu.arch.isWasm()) {
+             comptime assert(builtin.cpu.has(.wasm, .atomics));
+             const woken_count = asm volatile (
+@@ -2552,6 +2579,23 @@ fn cancel(
+     future.destroy(t.allocator);
  }
-
+ 
++/// futex(2) through Kandelo's libc, which has no wrapper of its own for it.
++const kandelo_futex = struct {
++    const SYS_futex: c_long = 200;
++    const WAIT_PRIVATE: c_long = 0 | 128;
++    const WAKE_PRIVATE: c_long = 1 | 128;
++
++    extern "c" fn syscall(number: c_long, ...) c_long;
++
++    fn wait(ptr: *const u32, expect: u32, timeout: ?*const posix.timespec) c_long {
++        return syscall(SYS_futex, ptr, WAIT_PRIVATE, @as(c_long, @bitCast(expect)), timeout);
++    }
++
++    fn wake(ptr: *const u32, max_waiters: u32) c_long {
++        return syscall(SYS_futex, ptr, WAKE_PRIVATE, @as(c_long, @min(max_waiters, std.math.maxInt(i32))));
++    }
++};
++
+ fn futexWait(userdata: ?*anyopaque, ptr: *const u32, expected: u32, timeout: Io.Timeout) Io.Cancelable!void {
+     if (builtin.single_threaded) {
+         assert(timeout != .none); // Deadlock.
+@@ -5653,7 +5697,7 @@ fn dirClose(userdata: ?*anyopaque, dirs: []const Dir) void {
+ }
+ 
  const dirRead = switch (native_os) {
 -    .linux => dirReadLinux,
 +    .linux, .kandelo => dirReadLinux,
      .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos => dirReadDarwin,
      .freebsd, .netbsd, .dragonfly, .openbsd => dirReadBsd,
      .illumos => dirReadIllumos,
-@@ -5682,8 +5682,14 @@ fn dirReadLinux(userdata: ?*anyopaque, dr: *Dir.Reader, buffer: []Dir.Entry) Dir
+@@ -5682,8 +5726,14 @@ fn dirReadLinux(userdata: ?*anyopaque, dr: *Dir.Reader, buffer: []Dir.Entry) Dir
              }
              const syscall: Syscall = try .start();
              const n = while (true) {
@@ -50,7 +145,7 @@ index 5df6c2f5..26008a07 100644
                      .SUCCESS => {
                          syscall.finish();
                          break rc;
-@@ -7168,7 +7174,7 @@ fn realPathPosix(fd: posix.fd_t, out_buffer: []u8) File.RealPathError!usize {
+@@ -7168,7 +7218,7 @@ fn realPathPosix(fd: posix.fd_t, out_buffer: []u8) File.RealPathError!usize {
              @memcpy(out_buffer[0..n], sufficient_buffer[0..n]);
              return n;
          },
@@ -59,7 +154,7 @@ index 5df6c2f5..26008a07 100644
              var procfs_buf: ["/proc/self/path/-2147483648\x00".len]u8 = undefined;
              const template = if (native_os == .illumos) "/proc/self/path/{d}" else "/proc/self/fd/{d}";
              const proc_path = std.mem.printSentinel(&procfs_buf, template, .{fd}, 0) catch unreachable;
-@@ -10630,7 +10636,7 @@ fn processExecutableOpen(userdata: ?*anyopaque, flags: Dir.OpenFileOptions) proc
+@@ -10630,7 +10680,7 @@ fn processExecutableOpen(userdata: ?*anyopaque, flags: Dir.OpenFileOptions) proc
      const t: *Threaded = @ptrCast(@alignCast(userdata));
      switch (native_os) {
          .wasi => return error.OperationUnsupported,
@@ -68,7 +163,7 @@ index 5df6c2f5..26008a07 100644
          .windows => {
              // If ImagePathName is a symlink, then it will contain the path of the symlink,
              // not the path that the symlink points to. However, because we are opening
-@@ -10691,7 +10697,7 @@ fn processExecutablePath(userdata: ?*anyopaque, out_buffer: []u8) process.Execut
+@@ -10691,7 +10741,7 @@ fn processExecutablePath(userdata: ?*anyopaque, out_buffer: []u8) process.Execut
                  else => |e| return e,
              };
          },

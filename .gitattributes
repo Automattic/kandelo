@@ -15,6 +15,8 @@ sdk/go/x-term/patches/*.patch -whitespace
 
 # These unified diffs retain upstream blank lines and tab indentation.
 packages/registry/libcurl/patches/0001-report-peer-verification-result.patch whitespace=-blank-at-eol
+sdk/zig/0003-stdlib-musl.patch whitespace=-blank-at-eol
+sdk/zig/guest/0003-continue-nested-code-on-other-threads.patch whitespace=-blank-at-eol
 packages/registry/php/patches/0005-read-wasm-pthread-stack-bounds.patch whitespace=-space-before-tab
 packages/registry/php/patches/0006-keep-wasm-automatic-call-stack-budget.patch whitespace=-space-before-tab
 packages/registry/php/patches/0007-run-fibers-on-kandelo-continuations.patch -whitespace

@@ -5050,6 +5050,14 @@ read with no data, a futex wait, or a wait for the kernel lock. Those waits
 are inside the kernel instance, and they are bounded the same way, through
 the kernel import `host_heap_safepoint`.
 
+A program that waits with its own `memory.atomic.wait32` gets no safepoint,
+and the kernel cannot interrupt it either. A language runtime ported to
+Kandelo must sleep through futex(2) or libc's locks. Go's runtime and Zig's
+standard library were changed to do so
+([Go](../sdk/go/patches/0032-runtime-Park-Kandelo-threads-in-the-kernel-futex.patch),
+[Zig](../sdk/zig/0003-stdlib-musl.patch)); before that, idle Zig threads
+stopped the whole machine during some `zig build` runs on WebKit.
+
 The cost on JavaScriptCore is one wakeup per blocked thread per 100 ms. A
 standalone reproduction (24 workers that start a collection and then block)
 left all six helpers pinned and seven to eleven collections unfinished; with
@@ -5505,10 +5513,7 @@ exhausts it: the worker reports the engine's stack overflow and the process
 dies with SIGSEGV (status 139). Large compilers hit this first, for example
 Clang's template instantiation (see [Compiler engine limits](#compiler-engine-limits))
 and the guest D compiler's semantic passes when `dub` builds a package. The
-guest Zig compiler reaches it on WebKit when `zig build` compiles the build
-runner: `zig build-exe` and the programs it links run on every engine, but
-`zig build` exits with status 139 there. The linker's stack size and
-Kandelo's memory profiles do not change it.
+linker's stack size and Kandelo's memory profiles do not change it.
 
 Playwright WebKit gives far less depth than Chromium, and how much depends
 on which tier runs the code. Depth reached by small recursive functions, one
@@ -5544,6 +5549,23 @@ three cold WebKit runs
 ([sdk/d/README.md](../sdk/d/README.md#dub-and-ldc-inside-a-guest)). A first
 run of deeper recursion in a large program can still overflow on WebKit;
 that is the current boundary.
+
+A program can go deeper by continuing on another thread, because each thread is
+a Worker with an engine stack of its own. The guest Zig compiler does this.
+`zig build` compiles a build runner whose 75-branch `else if` chain nests
+about 150 bodies in each compiler pass, and it used to exit with status 139 on
+WebKit. The overflow came at 121 nested bodies in semantic analysis (about
+2.8 KB per frame in the baseline tier) and, with that frame made smaller, at
+81 in a later pass whose optimizing-tier frames were about 6 KB. Those passes
+now continue on a helper thread after 48 and 24 nested bodies
+([the patch](../sdk/zig/guest/0003-continue-nested-code-on-other-threads.patch)).
+Two limits remain on Playwright WebKit 27.2 (2026-12-24):
+
+- Zig's parser and AstGen still use one stack. A 150-branch `else if` chain
+  compiled; a 300-branch chain exited with status 139. Chromium compiled 600.
+- The SDK's Clang, which lowers Zig's output, fits only with WebKit's
+  optimizing tier. With that tier turned off through a JavaScriptCore debug
+  option, Zig finished compiling the build runner and Clang then overflowed.
 
 Whether any of this is a WebKit defect rather than a design choice is not
 established. The WebAssembly specification sets no minimum depth, and no

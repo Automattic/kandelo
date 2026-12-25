@@ -38,13 +38,52 @@ fn checkTermios() !void {
     if ((try std.posix.tcgetattr(slave)).cc[min] != 2) return error.Termios;
 }
 
-pub fn main() !void {
+fn sleepUntilSet(io: std.Io, word: *u32, woken: *u32) void {
+    while (@atomicLoad(u32, word, .acquire) == 0) io.futexWaitUncancelable(u32, word, 0);
+    _ = @atomicRmw(u32, woken, .Add, 1, .release);
+    io.futexWake(u32, woken, 1);
+}
+
+fn sleepUntilCanceled(io: std.Io, word: *u32) std.Io.Cancelable!void {
+    while (true) try io.futexWait(u32, word, 0);
+}
+
+/// `std.Io` waits must sleep in the kernel, which can time them out, wake them
+/// and interrupt them. Upstream's Wasm wait cannot be canceled.
+fn checkFutex(io: std.Io) !void {
+    var word: u32 = 0;
+    const start = std.Io.Clock.awake.now(io);
+    try io.futexWaitTimeout(u32, &word, 0, .{ .duration = .{ .raw = .fromMilliseconds(100), .clock = .awake } });
+    if (start.untilNow(io, .awake).toMilliseconds() < 100) return error.FutexTimeout;
+    try io.futexWaitTimeout(u32, &word, 1, .none); // not the current value: returns at once
+
+    var woken: u32 = 0;
+    var threads: [3]std.Thread = undefined;
+    for (&threads) |*thread| thread.* = try std.Thread.spawn(.{}, sleepUntilSet, .{ io, &word, &woken });
+    try io.sleep(.fromMilliseconds(50), .awake);
+    @atomicStore(u32, &word, 1, .release);
+    io.futexWake(u32, &word, threads.len);
+    while (true) {
+        const count = @atomicLoad(u32, &woken, .acquire);
+        if (count == threads.len) break;
+        io.futexWaitUncancelable(u32, &woken, count);
+    }
+    for (threads) |thread| thread.join();
+
+    word = 0;
+    var sleeper = try io.concurrent(sleepUntilCanceled, .{ io, &word });
+    try io.sleep(.fromMilliseconds(50), .awake);
+    if (sleeper.cancel(io)) |_| return error.FutexCancel else |err| if (err != error.Canceled) return err;
+}
+
+pub fn main(init: std.process.Init) !void {
     const lhs = @as(*volatile u128, &wide).*;
     const f = @as(*volatile f128, &quad).*;
     if (lhs / 7 != ((1 << 113) + 17) / 7 or f / 2.0 != 3.5) return error.Builtins;
     const mem = try std.heap.c_allocator.alloc(u8, 64);
     defer std.heap.c_allocator.free(mem);
     try checkTermios();
+    try checkFutex(init.io);
 
     var outputs: [3]u32 = @splat(0);
     var threads: [3]std.Thread = undefined;
@@ -57,5 +96,5 @@ pub fn main() !void {
     if (pid < 0) return error.Fork;
     var status: c_int = 0;
     if (std.c.waitpid(pid, &status, 0) != pid or status != 42 << 8) return error.Wait;
-    _ = printf("Zig SDK smoke passed: compiler_rt, malloc, termios, three pthreads with TLS, fork and waitpid\n");
+    _ = printf("Zig SDK smoke passed: compiler_rt, malloc, termios, futex, three pthreads with TLS, fork and waitpid\n");
 }
