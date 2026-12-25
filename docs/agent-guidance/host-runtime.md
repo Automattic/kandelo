@@ -70,6 +70,12 @@ budgets live in
 space than a caller asked for, report the reduction rather than applying it
 silently.
 
+Hold an object only for the garbage collector's sake with `keepReachable`
+(`host/src/keep-reachable.ts`), never with a variable that is only written.
+Production bundles drop such a variable and what it held, while the
+development server keeps it. A `FinalizationRegistry` lost this way never
+calls back, and an allocation made for its side effect does not happen.
+
 That budget is also visible to the guest, and must stay that way. A process
 address space is a bounded Wasm linear memory, so `getrlimit(RLIMIT_AS)`
 reports the real per-process ceiling rather than `RLIM_INFINITY` — it is the

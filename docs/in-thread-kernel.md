@@ -806,7 +806,10 @@ it drops the instances and waits, keeping their memories alive, until a
 (`host/src/wasm-instance-retention.ts`). Each kernel instance is recorded
 with the exact `WebAssembly.Memory` object it imports, because a Worker that
 prepared as a spare received the kernel memory more than once, as separate
-objects. It then posts
+objects. The registry itself stays reachable through `keepReachable`
+(`host/src/keep-reachable.ts`): a registry that is collected reports
+nothing, so the Worker would never end and would keep its process's memory
+reserved. It then posts
 `kandelo_instances_drained` to the supervisor and closes. The supervisor
 calls `terminate()` only after that message, or once the Worker is gone
 (`WorkerSupervisorOptions.terminateAfterFence`). Every instance a process or
@@ -984,6 +987,10 @@ twice. That cannot happen to `nanosleep`, which stays in the process Worker.
   `posix_spawn` and `pthread_create` on a machine that has been idle, with
   the in-thread kernel on and off, in the three browsers. It fails if two of
   three launches meet WebKit's one-second stall.
+- `apps/browser-demos/test/bundled-process-churn.spec.ts`: a page built for
+  production starts at least 100 programs one after another, with the
+  in-thread kernel on and off, in the three browsers. On WebKit it fails with
+  `ENOMEM` if the Workers of ended processes do not end.
 
 - `host/test/direct-shared-memory.test.ts` and
   `apps/browser-demos/test/direct-shared-memory.spec.ts`: two processes learn

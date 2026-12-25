@@ -882,6 +882,7 @@ case "$suite" in
                 bash "$REPO_ROOT/scripts/record-test-report.sh" playwright \
                     npx playwright test \
                     test/boot-current-boundary.spec.ts \
+                    test/bundled-process-churn.spec.ts \
                     test/coi.spec.ts \
                     test/machine-audio-activation.spec.ts \
                     test/playwright-worker-evaluate.spec.ts \
