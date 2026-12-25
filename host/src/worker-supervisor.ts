@@ -295,9 +295,8 @@ function relayedTransferables(message: unknown): Transferable[] {
   return [...transfer];
 }
 
-/** A Worker's terminal fence for a realm that will not run another process. */
+/** A Worker's terminal fence: its program has ended and it runs no other. */
 function isTerminalFence(message: unknown): boolean {
-  if (typeof message !== "object" || message === null) return false;
-  const fence = message as { type?: unknown; reusable?: unknown };
-  return fence.type === "memory_quiescent" && fence.reusable !== true;
+  return typeof message === "object" && message !== null
+    && (message as { type?: unknown }).type === "memory_quiescent";
 }

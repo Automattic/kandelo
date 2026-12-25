@@ -104,73 +104,6 @@ describe("exact process Worker quiescence fences", () => {
     ]);
   });
 
-  it("keeps an idle realm's port open and says it can be reused", async () => {
-    const events: unknown[] = [];
-    const reused = await runWithProcessWorkerQuiescence(
-      {
-        postMessage: (message) => events.push(message),
-        close: () => events.push("close"),
-      },
-      { pid: 41 },
-      async () => {
-        events.push("worker-main returned");
-      },
-      (error) => events.push(error),
-      () => true,
-    );
-
-    expect(reused).toBe(true);
-    expect(events).toEqual([
-      "worker-main returned",
-      { type: "memory_quiescent", pid: 41, reusable: true },
-    ]);
-  });
-
-  it("closes a realm that is busy, failed, or could not post its fence", async () => {
-    const run = async (options: {
-      reusable: () => boolean;
-      fail?: boolean;
-      postFails?: boolean;
-    }) => {
-      const events: unknown[] = [];
-      const reused = await runWithProcessWorkerQuiescence(
-        {
-          postMessage: (message) => {
-            if (options.postFails) throw new Error("closed port");
-            events.push(message);
-          },
-          close: () => events.push("close"),
-        },
-        { pid: 41 },
-        async () => {
-          if (options.fail) throw new Error("trap");
-        },
-        () => {},
-        options.reusable,
-      ).catch(() => "rejected" as const);
-      return { reused, events };
-    };
-
-    await expect(run({ reusable: () => false })).resolves.toEqual({
-      reused: false,
-      events: [{ type: "memory_quiescent", pid: 41 }, "close"],
-    });
-    await expect(run({ reusable: () => { throw new Error("probe"); } })).resolves.toEqual({
-      reused: false,
-      events: [{ type: "memory_quiescent", pid: 41 }, "close"],
-    });
-    const asked = vi.fn(() => true);
-    await expect(run({ reusable: asked, fail: true })).resolves.toEqual({
-      reused: false,
-      events: [{ type: "memory_quiescent", pid: 41 }, "close"],
-    });
-    expect(asked).not.toHaveBeenCalled();
-    await expect(run({ reusable: () => true, postFails: true })).resolves.toEqual({
-      reused: "rejected",
-      events: ["close"],
-    });
-  });
-
   it("settles one terminal ownership fence idempotently", async () => {
     const quiescence = createWorkerQuiescence();
     expect(quiescence.settled).toBe(false);
@@ -423,12 +356,12 @@ describe("runWithProcessWorkerQuiescence drain", () => {
   it("posts the fence, then drains, then says so and closes", async () => {
     const { events, port } = terminalPort();
     let endDrain!: () => void;
-    const done = runWithProcessWorkerQuiescence(port, { pid: 4 }, async () => {}, () => {}, undefined,
+    const done = runWithProcessWorkerQuiescence(port, { pid: 4 }, async () => {}, () => {},
       () => new Promise<void>((resolve) => { events.push("drain"); endDrain = resolve; }));
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
     expect(events).toEqual([{ type: "memory_quiescent", pid: 4 }, "drain"]);
     endDrain();
-    await expect(done).resolves.toBe(false);
+    await done;
     expect(events).toEqual([
       { type: "memory_quiescent", pid: 4 }, "drain", { type: "kandelo_instances_drained" }, "close",
     ]);
@@ -437,18 +370,9 @@ describe("runWithProcessWorkerQuiescence drain", () => {
   it("still says it drained when the drain fails", async () => {
     const { events, port } = terminalPort();
     const errors: unknown[] = [];
-    await runWithProcessWorkerQuiescence(port, { pid: 4 }, async () => {}, (error) => { errors.push(error); }, undefined,
+    await runWithProcessWorkerQuiescence(port, { pid: 4 }, async () => {}, (error) => { errors.push(error); },
       () => Promise.reject(new Error("drain failed")));
     expect(errors).toHaveLength(1);
     expect(events.slice(1)).toEqual([{ type: "kandelo_instances_drained" }, "close"]);
-  });
-
-  it("does not drain a realm kept for another process", async () => {
-    const { events, port } = terminalPort();
-    let drained = false;
-    await expect(runWithProcessWorkerQuiescence(port, { pid: 4 }, async () => {}, () => {}, () => true,
-      async () => { drained = true; })).resolves.toBe(true);
-    expect(drained).toBe(false);
-    expect(events).toEqual([{ type: "memory_quiescent", pid: 4, reusable: true }]);
   });
 });

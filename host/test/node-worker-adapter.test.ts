@@ -11,10 +11,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
+import { EventEmitter } from "node:events";
 import type { Worker } from "node:worker_threads";
 import { describe, expect, it, vi } from "vitest";
 import { NodeWorkerAdapter, NodeWorkerHandle, type WorkerHandle } from "../src/worker-adapter";
-import { EventEmitter } from "node:events";
 import { hostBuildFingerprintBanner } from "../src/compiled-worker-entry";
 
 function waitForMessage(handle: WorkerHandle): Promise<unknown> {
@@ -297,66 +297,20 @@ describe("NodeWorkerAdapter", () => {
   });
 });
 
-/** The Worker surface NodeWorkerHandle uses, without a realm. */
-class FakeWorker extends EventEmitter {
-  refed = true;
-  terminated = 0;
-  posted: unknown[] = [];
-  unref(): void { this.refed = false; }
-  ref(): void { this.refed = true; }
-  postMessage(message: unknown): void { this.posted.push(message); }
-  async terminate(): Promise<number> {
-    this.terminated++;
-    this.emit("exit", 1);
-    return 1;
-  }
-}
-
 describe("NodeWorkerHandle", () => {
-  it("returns a Worker whose process ended idle and reports its exit", async () => {
+  it("ends the Worker of a program that ended by itself", async () => {
+    // A Worker runs one program: it is stopped, never kept for another.
+    class FakeWorker extends EventEmitter {
+      terminated = 0;
+      async terminate(): Promise<number> { this.terminated++; this.emit("exit", 1); return 1; }
+    }
     const worker = new FakeWorker();
-    const recycled: unknown[] = [];
-    const handle = new NodeWorkerHandle(worker as unknown as Worker, (idle) => {
-      recycled.push(idle);
-      return true;
-    });
-    const messages: unknown[] = [];
+    const handle = new NodeWorkerHandle(worker as unknown as Worker);
     const exits: number[] = [];
-    handle.on("message", (message) => messages.push(message));
     handle.on("exit", (code) => exits.push(code));
-
-    const fence = { type: "memory_quiescent", pid: 7, reusable: true };
-    worker.emit("message", fence);
-    expect(messages).toEqual([fence]);
-    expect(worker.refed).toBe(false);
-
-    await expect(handle.terminate()).resolves.toBe(1);
-    expect(recycled).toEqual([worker]);
-    expect(worker.terminated).toBe(0);
-    expect(exits).toEqual([1]);
-    // The old owner no longer hears from or writes to the recycled Worker.
-    expect(worker.listenerCount("message")).toBe(0);
-    expect(worker.listenerCount("exit")).toBe(0);
-    handle.postMessage({ type: "late" });
-    expect(worker.posted).toEqual([]);
-    await expect(handle.terminate()).resolves.toBe(1);
-    expect(exits).toEqual([1]);
-  });
-
-  it("terminates a Worker that was not idle or that the pool refused", async () => {
-    const busy = new FakeWorker();
-    const busyHandle = new NodeWorkerHandle(busy as unknown as Worker, () => true);
-    busy.emit("message", { type: "memory_quiescent", pid: 7 });
-    await busyHandle.terminate();
-    expect(busy.terminated).toBe(1);
-
-    const refused = new FakeWorker();
-    const exits: number[] = [];
-    const refusedHandle = new NodeWorkerHandle(refused as unknown as Worker, () => false);
-    refusedHandle.on("exit", (code) => exits.push(code));
-    refused.emit("message", { type: "memory_quiescent", pid: 8, reusable: true });
-    await refusedHandle.terminate();
-    expect(refused.terminated).toBe(1);
+    worker.emit("message", { type: "memory_quiescent", pid: 7 });
+    await handle.terminate();
+    expect(worker.terminated).toBe(1);
     expect(exits).toEqual([1]);
   });
 });

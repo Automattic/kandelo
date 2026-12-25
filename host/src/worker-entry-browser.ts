@@ -124,7 +124,7 @@ sw.onmessage = (e: MessageEvent) => {
     // A spare's prepared kernel instance is still registered here.
     await runWithProcessWorkerQuiescence(sw, { pid: stopped.pid,
       ...(stopped.tid === stopped.pid ? {} : { tid: stopped.tid }), memoryGroup: stopped }, async () => {}, () => {},
-      undefined, drainFor(() => [preparedKernelMemory()]));
+      drainFor(() => [preparedKernelMemory()]));
     return;
   }
   const data = initData as { type: string };
@@ -153,7 +153,6 @@ sw.onmessage = (e: MessageEvent) => {
           `[worker-entry-browser] worker main error pid=${init.pid}`,
           error instanceof Error ? `${error.message}\n${error.stack}` : String(error),
         ),
-      undefined,
       drainFor(() => [init.memory, init.direct?.memory, preparedKernelMemory()]),
     );
   } else if (data.type === "centralized_thread_init") {
@@ -171,7 +170,6 @@ sw.onmessage = (e: MessageEvent) => {
             + ` pid=${init.pid} tid=${init.tid}`,
           error instanceof Error ? `${error.message}\n${error.stack}` : String(error),
         ),
-      undefined,
       drainFor(() => [init.memory, init.direct?.memory, preparedKernelMemory()]),
     );
   } else {

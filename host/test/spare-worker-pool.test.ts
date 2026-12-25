@@ -83,38 +83,6 @@ describe("SpareWorkerPool", () => {
     expect(pool.take()?.id).toBe(1);
   });
 
-  it("hands out a given Worker first and keeps at most twice its size", () => {
-    const { pool, started } = fakePool();
-    pool.take();
-    vi.runAllTimers();
-    const given = [10, 11, 12].map((id) => ({ id, fail: () => {}, discarded: false }));
-
-    expect(pool.give(given[0], () => {})).toBe(true);
-    expect(pool.give(given[1], () => {})).toBe(true);
-    // Two started spares and two given Workers fill a pool of size 2.
-    expect(pool.give(given[2], () => {})).toBe(false);
-
-    expect(pool.take()?.id).toBe(11);
-    expect(pool.take()?.id).toBe(10);
-    expect(pool.take()?.id).toBe(started[0].id);
-  });
-
-  it("discards a given Worker that failed while it waited", () => {
-    const { pool } = fakePool();
-    const given = { id: 10, fail: () => {}, discarded: false };
-    pool.give(given, (failed) => { given.fail = failed; });
-    given.fail();
-
-    expect(pool.take()).toBeUndefined();
-    expect(given.discarded).toBe(true);
-  });
-
-  it("refuses a given Worker after dispose", () => {
-    const { pool } = fakePool();
-    void pool.dispose();
-    expect(pool.give({ id: 10, fail: () => {}, discarded: false }, () => {})).toBe(false);
-  });
-
   it("ends its spares on dispose and starts no more", () => {
     const { pool, started } = fakePool();
     pool.take();
