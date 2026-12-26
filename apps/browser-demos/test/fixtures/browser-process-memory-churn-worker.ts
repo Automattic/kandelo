@@ -1,5 +1,6 @@
 import { BrowserProcessMemoryFactory } from "../../../../host/src/browser-process-memory-factory";
-import { ProcessMemoryAllocator } from "../../../../host/src/process-memory";
+import { PROGRAM_CONTROL } from "../../../../host/src/generated/abi";
+import { ProcessMemories } from "../../../../host/src/process-memories";
 import {
   CONSTRAINED_MEMORY_PROFILE,
   runtimeMemoryProfileSignals,
@@ -45,8 +46,19 @@ self.onmessage = async () => {
   }).chargesDeclaredCeilings;
   const factory = chargesDeclaredCeilings ? new BrowserProcessMemoryFactory() : undefined;
   let allocatorRefusals = 0; // refusals the owner-realm retry did not clear
-  const allocator = new ProcessMemoryAllocator({
-    maxMemories: 1024,
+  const { facts: FACT, effects: EFFECT } = PROGRAM_CONTROL;
+  let nextId = 1;
+  // Stands in for the kernel, which also waits before it tries again.
+  const memories: ProcessMemories = new ProcessMemories({
+    alive: true,
+    nextId: () => nextId++,
+    told: () => Promise.resolve(),
+    tell({ kind, program }) {
+      const make = () => memories.perform(EFFECT.makeMemory, program, 0);
+      if (kind === FACT.memoryWanted) make();
+      else if (kind === FACT.memoryRefused) setTimeout(make, 50);
+    },
+  }, {
     maxTotalBytes: 1024 * 1024 * 1024,
     createMemoryAsync: factory
       ? async (request) => {
@@ -83,7 +95,7 @@ self.onmessage = async () => {
       while (started < LIFETIMES) {
         started += 1;
         try {
-          const lease = await allocator.acquireWhenAvailable({
+          const lease = await memories.fresh({
             ptrWidth: 4,
             initialPages: 1,
             maximumPages: CONSTRAINED_MEMORY_PROFILE.processMaxPages,

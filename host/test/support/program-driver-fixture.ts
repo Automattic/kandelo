@@ -37,7 +37,7 @@ export async function decidingKernel(): Promise<ProgramDriverKernel> {
   };
 }
 
-export type TestImage = ProgramImage & { worker: WorkerHandle; released?: "exact" | "forced" };
+export type TestImage = ProgramImage & { worker: WorkerHandle; released?: boolean };
 
 export function testWorker(start = true) {
   const worker = new DeferredWorkerHandle(() => new MockWorkerHandle());
@@ -94,16 +94,15 @@ export async function programDriverFixture() {
     driver, kernel, host, images, threads, log, results, progress, diagnostics,
     /** Register a running image as `pid`. */
     run(pid: number, start = true): TestImage {
-      const lease = (how: "exact" | "forced") => () => {
-        if (image.released) throw new Error("released twice");
-        image.released = how;
-        log.push(`${how} release ${pid}`);
-      };
       const image: TestImage = {
         ...testWorker(start),
         memory: new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }),
         memoryLease: {
-          release: lease("exact"), releaseAfterForcedTermination: lease("forced"),
+          release() {
+            if (image.released) throw new Error("released twice");
+            image.released = true;
+            log.push(`release ${pid}`);
+          },
         } as unknown as TestImage["memoryLease"],
       };
       images.set(pid, image);

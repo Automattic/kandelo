@@ -2599,7 +2599,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 85,
+      "required_host_adapter_version": 86,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2747,9 +2747,11 @@
         "detach": 8,
         "endWorker": 7,
         "finished": 12,
+        "makeMemory": 16,
         "publishExit": 2,
         "reap": 11,
         "recordFailure": 1,
+        "refuseMemory": 17,
         "releaseMemory": 10,
         "releaseViews": 9,
         "setTimer": 5,
@@ -2763,6 +2765,13 @@
         "ended": 1,
         "fence": 5,
         "live": 11,
+        "memoryCollected": 19,
+        "memoryEnded": 18,
+        "memoryLimits": 13,
+        "memoryMade": 15,
+        "memoryRefused": 16,
+        "memoryUnwanted": 17,
+        "memoryWanted": 14,
         "shutdown": 10,
         "startupCanceled": 3,
         "succeeded": 12,
@@ -2956,7 +2965,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 85,
+    "version": 86,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1

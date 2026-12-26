@@ -145,14 +145,8 @@ import {
   type ForkHostImportOwnerWorker,
 } from "./fork-host-import-runtime";
 import {
-  acquireForkMemoryClone,
   createProcessMemoryRetirementPressureHook,
   FORK_SAVE_BUFFER_SIZE,
-  ProcessMemoryAllocator,
-  createFreshProcessMemory,
-  processMemoryRefusal,
-  type FreshProcessMemory,
-  type ProcessMemoryLease,
 } from "./process-memory";
 import {
   VforkAddressSpaceBusyError,
@@ -161,7 +155,10 @@ import {
   type VforkLifetimeDisposition,
 } from "./vfork-lifetime";
 import { ProcessMemoryCreatorGate } from "./process-memory-creator-gate";
-import { sampleProcessMemoryStats } from "./fork-mechanism-trace";
+import {
+  createFreshProcessMemory, processMemoryRefusal,
+  type FreshProcessMemory, type ProcessMemories, type ProcessMemoryLease,
+} from "./process-memories";
 import type { MachineUsage, PlatformIO } from "./types";
 import type {
   CentralizedWorkerInitMessage,
@@ -215,7 +212,7 @@ let overlayGenerationMetadata: OverlayGenerationMetadata | null = null;
 let persistentOverlayLock: import("node:sqlite").DatabaseSync | null = null;
 let pcmDriver: NodePcmDriver | null = null;
 let workerAdapter: SupervisedWorkerAdapter;
-let processMemoryAllocator: ProcessMemoryAllocator;
+let processMemories: ProcessMemories;
 const reclamationMeasurementPressure = (() => {
   const configured = process.env.KANDELO_RECLAIM_PRESSURE_BYTES;
   if (configured === undefined) return undefined;
@@ -758,15 +755,6 @@ async function handleInit(msg: InitMessage) {
     throw new Error("persistent image binding requires a file source");
   }
   const hasRootfsImage = msg.rootfsImage !== undefined || nodeImageReader !== null || v3Identity !== undefined;
-  processMemoryAllocator = new ProcessMemoryAllocator({
-    maxMemories: Math.max(
-      1,
-      Math.floor(msg.config.maxProcessMemoryBytes / WASM_PAGE_SIZE),
-    ),
-    maxTotalBytes: msg.config.maxProcessMemoryBytes,
-    retirementPressureHook: processMemoryRetirementPressureHook,
-    forkCopy: msg.config.forkCopy,
-  });
   // Process and pthread Workers belong to the Worker supervisor, the
   // kernel Worker's sibling (host/src/worker-supervisor.ts).
   const supervisorPort = msg.supervisorPort;
@@ -919,7 +907,7 @@ async function handleInit(msg: InitMessage) {
     io,
     {
       onProcessMemoryTarget: (memory, target) => {
-        processMemoryAllocator.observeTarget(memory, target);
+        processMemories?.observe(memory, target);
       },
       onKernelFatal: terminatePoisonedKernelWorker,
       onHostDiagnostic: (diagnostic) => {
@@ -1073,6 +1061,11 @@ async function handleInit(msg: InitMessage) {
     kernelWorker.setExchangeByteLimit(msg.config.exchangeByteLimit);
   }
   await kernelWorker.init(msg.kernelWasmBytes, msg.experimentalResizablePersistencePath !== undefined);
+  processMemories = programs.openMemories({
+    maxTotalBytes: msg.config.maxProcessMemoryBytes,
+    pressCollector: processMemoryRetirementPressureHook,
+    forkCopy: msg.config.forkCopy,
+  });
   // The embedder provisions one machine budget; the kernel creates every
   // group and charges it against that total. Node grows a backing on demand,
   // so it reports no platform fact.
@@ -1307,7 +1300,7 @@ async function handleSpawn(msg: SpawnMessage) {
         layout = await retryKernelEntryResult(() => kernelWorker.hostProgramLayout(pid, kernelWorker.processLimits));
       }
       if (typeof layout === "number") throw new PreparedExecTargetError("the program does not fit in a process", -layout);
-      const { memory, memoryLease } = await createFreshProcessMemory(processMemoryAllocator, layout);
+      const { memory, memoryLease } = await createFreshProcessMemory(processMemories, layout);
       createdMemoryLease = memoryLease;
       const { ptrWidth, channelOffset } = layout!;
 
@@ -1604,15 +1597,9 @@ async function handleVfork(
     );
   }
 
-  const memoryStatsBefore = sampleProcessMemoryStats(
-    vforkMechanismTraceEnabled,
-    processMemoryAllocator,
-  );
+  const memoryStatsBefore = vforkMechanismTraceEnabled ? processMemories.live : undefined;
   const childMemoryLease = parentInfo.memoryLease.retainAlias();
-  const memoryStatsAfterAlias = sampleProcessMemoryStats(
-    vforkMechanismTraceEnabled,
-    processMemoryAllocator,
-  );
+  const memoryStatsAfterAlias = vforkMechanismTraceEnabled ? processMemories.live : undefined;
   let workspaceOwnership: VforkWorkspaceOwnership;
   try {
     workspaceOwnership = await borrowVforkWorkspace(parentPid, parentInfo);
@@ -1760,9 +1747,9 @@ async function handleVfork(
         `mode=1 parent=${parentPid} child=${childPid} memory_identity=${
           childGeneration.memory === parentMemory ? "same" : "distinct"
         } live_memory_delta=${
-          memoryStatsAfterAlias.liveMemories - memoryStatsBefore.liveMemories
+          memoryStatsAfterAlias.memories - memoryStatsBefore.memories
         } alias_delta=${
-          memoryStatsAfterAlias.liveAliases - memoryStatsBefore.liveAliases
+          memoryStatsAfterAlias.users - memoryStatsBefore.users
         } parent_channel=${parentInfo.channelOffset} child_channel=${childChannelOffset} `
           + `owner_control=${childInitData.forkOwnerControlAddr} `
           + `child_prefix=${childInitData.forkPrivatePrefixAddr} `
@@ -1924,54 +1911,34 @@ async function handleOrdinaryFork(
   continuation: ForkContinuationContext,
 ): Promise<number[]> {
   programs.launching(childPid);
-  // WHY: the clone below admits and copies in one synchronous step, so it
-  // cannot wait inside the retirement throttle. admitWhenAvailable waits
-  // for room first, while the calling thread stays parked in fork, and
-  // runs the check and clone again if the backlog refills before them:
-  // healthy fork churn then delays the fork instead of failing it with
-  // EAGAIN, as exec already waits. The generation check and the clone
-  // both run after the last yield.
-  //
-  // The launch below yields too. A sibling exec may then retire the
-  // parent's exact generation, so the committed fork must pass
-  // retired-memory admission and own its clone before that first await.
-  const { parentInfo, parentProgram, memoryStatsBeforeClone, childMemoryLease } =
-    await processMemoryAllocator.admitWhenAvailable(
-      parentMemory.buffer.byteLength,
-      () => {
-        const parentInfo = processes.get(parentPid);
-        const parentProgram = parentInfo?.programBytes;
-        if (!parentProgram || parentInfo.memory !== parentMemory) {
-          throw new Error(`Unknown parent generation for pid ${parentPid}`);
-        }
-        const memoryStatsBeforeClone = sampleProcessMemoryStats(
-          vforkMechanismTraceEnabled,
-          processMemoryAllocator,
-        );
-        const childMemoryLease = acquireForkMemoryClone(
-          processMemoryAllocator,
-          parentMemory,
-          parentInfo.ptrWidth,
-          parentInfo.layout.maximumPages,
-        );
-        return { parentInfo, parentProgram, memoryStatsBeforeClone, childMemoryLease };
-      },
-    );
+  const parentInfo = processes.get(parentPid);
+  const parentProgram = parentInfo?.programBytes;
+  if (!parentProgram || parentInfo.memory !== parentMemory) {
+    throw new Error(`Unknown parent generation for pid ${parentPid}`);
+  }
+  const memoryStatsBeforeClone = vforkMechanismTraceEnabled ? processMemories.live : undefined;
+  // The calling thread stays parked in fork while this waits for room. The
+  // child owns its copy before the next yield: an exec by another thread can
+  // replace the parent's image from then on.
+  const childMemoryLease = await processMemories.forkClone(
+    parentMemory, parentInfo.ptrWidth, parentInfo.layout.maximumPages, () => {
+      if (processes.get(parentPid) !== parentInfo) {
+        throw new Error(`Pid ${parentPid} replaced its image while it forked`);
+      }
+    },
+  );
   const ptrWidth = parentInfo.ptrWidth;
   const childLayout = parentInfo.layout;
   const childMemory = childMemoryLease.memory;
-  const memoryStatsAfterClone = sampleProcessMemoryStats(
-    vforkMechanismTraceEnabled,
-    processMemoryAllocator,
-  );
+  const memoryStatsAfterClone = vforkMechanismTraceEnabled ? processMemories.live : undefined;
   if (memoryStatsBeforeClone && memoryStatsAfterClone) {
     traceVforkMechanism(
       "fork_prepared",
       `mode=${mode} parent=${parentPid} child=${childPid} memory_identity=${
         childMemory === parentMemory ? "same" : "distinct"
       } live_memory_delta=${
-        memoryStatsAfterClone.liveMemories
-        - memoryStatsBeforeClone.liveMemories
+        memoryStatsAfterClone.memories
+        - memoryStatsBeforeClone.memories
       }`,
     );
   }
@@ -2221,7 +2188,7 @@ async function handleExec(
   const vforkBorrower = vforkLifetimes.isActiveBorrower(initiatingInfo);
   let prepared: FreshProcessMemory;
   try {
-    prepared = await createFreshProcessMemory(processMemoryAllocator, request.layout);
+    prepared = await createFreshProcessMemory(processMemories, request.layout);
   } catch (error) {
     return processMemoryRefusal(error);
   }
@@ -2745,7 +2712,7 @@ async function handleLeaveExec(
   if (!session?.has(pid)) return -3; // ESRCH
   let fresh: FreshProcessMemory;
   try {
-    fresh = await createFreshProcessMemory(processMemoryAllocator, request.layout);
+    fresh = await createFreshProcessMemory(processMemories, request.layout);
   } catch (error) {
     return processMemoryRefusal(error);
   }
@@ -2945,7 +2912,7 @@ async function handlePosixSpawn(
   }
   let fresh: FreshProcessMemory;
   try {
-    fresh = await createFreshProcessMemory(processMemoryAllocator, program.layout);
+    fresh = await createFreshProcessMemory(processMemories, program.layout);
   } catch (error) {
     return processMemoryRefusal(error);
   }
@@ -3183,11 +3150,11 @@ async function performDestroy() {
   }
   if (gracefulDetachComplete) {
     try {
-      processMemoryAllocator.clear();
+      programs.closeMemories();
     } catch (error) {
       gracefulDetachComplete = false;
       console.warn(
-        "[node-kernel-worker] process memory allocator retained an unsafe " +
+        "[node-kernel-worker] process memories retained an unsafe " +
         `lease during destroy: ${error}`,
       );
     }

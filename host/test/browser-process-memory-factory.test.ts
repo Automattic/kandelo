@@ -1,5 +1,6 @@
 import { ProcessMemoryCreatorGate, isProcessMemoryCreatorAdmissionClosed } from "../src/process-memory-creator-gate";
-import { ProcessMemoryAllocator, createFreshProcessMemory } from "../src/process-memory";
+import { createFreshProcessMemory } from "../src/process-memories";
+import { grantedMemories } from "./support/granted-memories";
 import { lookupComparisonMemoryShape } from "../src/process-snapshot-comparator";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BrowserProcessMemoryFactory } from "../src/browser-process-memory-factory";
@@ -38,12 +39,11 @@ describe("browser process memory allocation realm", () => {
     setup();
     const gate = new ProcessMemoryCreatorGate();
     const factory = new BrowserProcessMemoryFactory();
-    const allocator = new ProcessMemoryAllocator({ maxMemories: 4, maxTotalBytes: 8 * 65536,
-      createMemoryAsync: descriptor => factory.allocate(descriptor) });
+    const { memories, facts } = grantedMemories({ createMemoryAsync: descriptor => factory.allocate(descriptor) });
     const prepared = Promise.withResolvers<void>();
     const pending = gate.run("exec preparation", async () => {
       await prepared.promise;
-      return allocator.acquireWhenAvailable(request);
+      return memories.fresh(request);
     });
     const outcome = pending.catch(error => error);
     const swept = vi.fn();
@@ -55,7 +55,7 @@ describe("browser process memory allocation realm", () => {
     expect(await outcome).toBe(cancellation);
     await destroyed;
     expect(swept).toHaveBeenCalledOnce();
-    expect(allocator.getRetirementStats()).toMatchObject({ liveMemories: 0, chargedMemories: 0, chargedBytes: 0 });
+    expect(facts.at(-1)).toMatchObject({ kind: "memoryUnwanted" });
     expect(AllocationWorker.instances).toHaveLength(0);
   });
 
@@ -90,18 +90,17 @@ describe("browser process memory allocation realm", () => {
     const revoke = setup();
     const gate = new ProcessMemoryCreatorGate();
     const factory = new BrowserProcessMemoryFactory();
-    const allocator = new ProcessMemoryAllocator({ maxMemories: 4, maxTotalBytes: 8 * 65536,
-      createMemoryAsync: request => factory.allocate(request) });
+    const { memories, facts } = grantedMemories({ createMemoryAsync: request => factory.allocate(request) });
     const parent = new WebAssembly.Memory({ initial: 1, maximum: 4, shared: true });
-    const fork = gate.run("fork construction", () => allocator.acquireForkClone(parent, 4, 4));
-    const exec = gate.run("exec construction", () => allocator.acquireWhenAvailable(request));
+    const fork = gate.run("fork construction", () => memories.forkClone(parent, 4, 4, () => {}));
+    const exec = gate.run("exec construction", () => memories.fresh(request));
     const forkOutcome = fork.catch(error => error);
     const execOutcome = exec.catch(error => error);
     expect(AllocationWorker.instances).toHaveLength(2);
     const lateReply = AllocationWorker.instances[0].onmessage!;
     const sweep = vi.fn(() => {
-      expect(allocator.getRetirementStats()).toMatchObject({ liveMemories: 0, chargedMemories: 0, chargedBytes: 0 });
-      allocator.clear();
+      expect(facts.filter(({ kind }) => kind === "memoryUnwanted")).toHaveLength(2);
+      memories.close();
     });
     const destroyed = gate.closeAndRunAfterDrain(sweep);
     expect(sweep).not.toHaveBeenCalled();
@@ -119,7 +118,7 @@ describe("browser process memory allocation realm", () => {
     const lateMemory = new WebAssembly.Memory({ initial: 1, maximum: 4, shared: true });
     lateReply({ data: { memory: lateMemory } } as MessageEvent);
     expect(lookupComparisonMemoryShape(lateMemory)).toBeUndefined();
-    expect(allocator.getRetirementStats()).toMatchObject({ liveMemories: 0, chargedBytes: 0 });
+    expect(memories.live.memories).toBe(0);
     for (const result of results) {
       expect(result).toBe(cancellation);
       expect(isProcessMemoryCreatorAdmissionClosed(result)).toBe(true);
@@ -347,10 +346,10 @@ function rejectedAllocation(error: unknown): () => Promise<unknown> {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
   }).outputText;
   const layout = { ptrWidth: 4 as const, initialPages: 1, maximumPages: 4, channelOffset: 0 };
-  const invoke = new Function("processMemoryAllocator", "createFreshProcessMemory",
+  const invoke = new Function("processMemories", "createFreshProcessMemory",
     "processMemoryAllocationDiagnostics", "isProcessMemoryCreatorAdmissionClosed", "formatError",
     code + "\nreturn allocateProgramMemory;")(
-      { acquireWhenAvailable: () => Promise.reject(error) }, createFreshProcessMemory,
+      { fresh: () => Promise.reject(error) }, createFreshProcessMemory,
       () => ({ operation: "controlled allocation" }), isProcessMemoryCreatorAdmissionClosed,
       (reason: unknown) => reason instanceof Error ? reason.message : String(reason),
     );

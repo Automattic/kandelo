@@ -50,11 +50,11 @@ test("native constructor rejection retains ENOMEM through asynchronous admission
       return await new Promise((resolve, reject) => {
         worker.onmessage = event => resolve(event.data);
         worker.onerror = event => reject(new Error(event.message));
-        worker.postMessage("allocator-refusal");
+        worker.postMessage("reported-refusal");
       });
     } finally {
       worker.terminate();
     }
   });
-  expect(result).toEqual({ name: "ProcessMemoryEngineRefusalError", errno: 12, chargedBytes: 0 });
+  expect(result).toEqual({ kind: "memoryRefused", live: 0 });
 });

@@ -168,7 +168,6 @@ host/test/fork-host-import-runtime.test.ts	source-only
 host/test/fork-imported-globals.test.ts	source-only
 host/test/fork-instrument-coverage.test.ts	prepared-product
 host/test/fork-launch-ownership.test.ts	source-only
-host/test/fork-mechanism-trace.test.ts	source-only
 host/test/fork-memory-clone-guest.test.ts	prepared-product
 host/test/fork-module-state.test.ts	source-only
 host/test/fork-native-file-pipeline.test.ts	source-only
@@ -488,12 +487,10 @@ host/test/process-generation-observation.test.ts	source-only
 host/test/process-generation-proxy-observation.test.ts	prepared-product
 host/test/process-group-leader-timer.test.ts	prepared-product
 host/test/process-import-failure.test.ts	source-only
-host/test/process-memory-allocator.test.ts	source-only
-host/test/process-memory-async-allocation.test.ts	source-only
+host/test/process-memories.test.ts	prepared-product
 host/test/process-memory-creator-gate.test.ts	source-only
 host/test/process-memory-descriptor.test.ts	source-only
 host/test/process-memory-reclamation-rss.test.ts	prepared-product
-host/test/process-memory-retained-wrapper.test.ts	source-only
 host/test/process-memory-views.test.ts	source-only
 host/test/process-memory.test.ts	source-only
 host/test/process-native-layout.test.ts	prepared-product
