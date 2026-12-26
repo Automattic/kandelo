@@ -15,12 +15,14 @@ import { NodePlatformIO } from '../../src/platform/node';
 import { configureRootfsOverlayFromImage } from '../../src/process-lifecycle';
 import { createClosedLazyAssetFetcher } from '../../src/vfs/closed-lazy-assets';
 import { imageReadFromContainer } from '../../src/vfs/rootfs-lazy-archives';
+import { createNodeForkResumeServiceWorker } from '../../src/fork-resume-service-node';
 import { NodeWorkerAdapter } from '../../src/worker-adapter';
 import {
   KGPU_COMPLETION_CONTEXT_LOST,
   KGPU_COMPLETION_RETIRED,
   KGPU_COMPLETION_SIZE,
   KGPU_EXTENT_SIZE,
+  KGPU_HOST_CONTRACT,
   KGPU_SUBMISSION_HEADER_SIZE,
 } from '../../src/generated/abi';
 
@@ -53,7 +55,8 @@ async function execute() {
   const diagnostics: string[] = [];
   const exited = new Promise<number>(resolve => { exitResolve = resolve; });
   const launches = kernelLaunches(() => kernel, async request => ({ start: () => session.exec(request) }));
-  const kernel: CentralizedKernelWorker = new CentralizedKernelWorker({ maxWorkers: 16, dataBufferSize: 65536, useSharedMemory: true, kernelMaxPages: 1024 }, new NodePlatformIO(), {
+  const kernel: CentralizedKernelWorker = new CentralizedKernelWorker({ maxWorkers: 16, dataBufferSize: 65536, useSharedMemory: true, kernelMaxPages: 1024,
+    forkResumeServiceWorker: createNodeForkResumeServiceWorker }, new NodePlatformIO(), {
     onExit: (pid, code) => { session.exit(pid, code); }, onGroupedFork: r => session.fork(r), onGroupedClone: r => session.clone(r),
     onLaunch: launches.onLaunch, onThreadExit: (pid, tid) => session.threadExit(pid, tid),
     onKernelFatal: e => { fatal = e.message; }, onHostDiagnostic: e => diagnostics.push(JSON.stringify(e)),
@@ -75,8 +78,9 @@ async function execute() {
   // The group the GPU serves.
   const { group, join } = await fixtureMemoryGroup(kernel,
     { name: 'display', memoryBytes: 2048 * 65536, maximumProcesses: 8, maximumTasks: 16, gpu: true });
-  // R3: without a renderer, context creation is ENODEV.
-  await retry(() => kernel.setKgpuRenderer(true));
+  // R3: without a renderer, context creation is ENODEV. This fixture is the GPU
+  // worker itself, the first one the kernel orders.
+  await retry(() => kernel.attachKgpu(KGPU_HOST_CONTRACT.attach.runs | KGPU_HOST_CONTRACT.attach.renders));
 
   const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
   const lines = (prefix: string) => stdout.split('\n').filter(line => line.startsWith(prefix + ' '));
@@ -90,12 +94,12 @@ async function execute() {
   const drainAll = async () => {
     const out: Record[] = [];
     for (;;) {
-      const bytes = await retry(() => kernel.drainKgpu());
+      const bytes = await retry(() => kernel.drainKgpu(1));
       if (bytes.byteLength === 0) return out;
       out.push(...records(bytes));
     }
   };
-  const complete = (bytes: Uint8Array) => retry(() => kernel.completeKgpu(bytes));
+  const complete = (bytes: Uint8Array) => retry(() => kernel.completeKgpu(1, bytes));
 
   note('launch');
   const pid = await retry(() => kernel.createProcess(CAPTURED_STDIO));

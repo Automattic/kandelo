@@ -5901,7 +5901,7 @@ pub fn sys_read(
                                 // and EAGAIN is exactly that here: the host
                                 // returns it to an O_NONBLOCK caller and parks a
                                 // blocking one, which the vblank tick wakes after
-                                // kernel_vblank queues the flip completions. A 0
+                                // a vblank queues the flip completions. A 0
                                 // return is end-of-file: libdrm's drmHandleEvent
                                 // took it as "no event", the caller flipped
                                 // again with its first flip still pending, and

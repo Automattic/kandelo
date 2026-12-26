@@ -40,7 +40,7 @@ use wasm_posix_shared::{
         extended_syscalls::SYS_CLONE,
     },
     channel::*,
-    clock, direct_entry,
+    clock, direct_entry, ioctl_contract,
     mode, syscall_submit,
 };
 use wasmtime::{
@@ -507,6 +507,11 @@ fn link_kernel(
             },
         )?;
     }
+    // This host has no GPU, so nothing waits for a kick, and no display that must
+    // know its master.
+    linker.func_wrap("env", "host_kgpu_kick", || {})?;
+    linker.func_wrap("env", "host_kms_set_master", |_pid: i32, _file: i64, _lease: i64| {})?;
+    linker.func_wrap("env", "host_kms_drop_master", |_pid: i32, _file: i64, _lease: i64| -> i32 { 0 })?;
     linker.define_unknown_imports_as_traps(module)?;
     Ok(linker.instantiate(store, module)?)
 }
@@ -650,6 +655,34 @@ fn stage_raw_request(
         request[slot..slot + ARG_SIZE].copy_from_slice(&ptr.to_le_bytes());
     }
     Ok(())
+}
+
+/// Lend the kernel the argument of an ioctl. Returns where the guest's copy is,
+/// for the answer.
+fn stage_ioctl(
+    memory: &SharedMemory,
+    scratch: u32,
+    number: u32,
+    request: &mut [u8],
+) -> Result<Option<(u64, usize)>> {
+    use ioctl_contract::{IoctlArgKind, request_contract};
+    if number != Syscall::Ioctl as u32 {
+        return Ok(None);
+    }
+    let slot = |index: usize| ARGS_OFFSET + index * ARG_SIZE;
+    let Some(contract) = request_contract(i64_at(request, slot(1)) as u32)
+        .filter(|contract| contract.arg_kind == IoctlArgKind::Pointer)
+    else {
+        return Ok(None);
+    };
+    let size = contract.wasm32_size.context("an ioctl without a wasm32 layout")?;
+    let address = i64_at(request, slot(2)) as u64;
+    let bytes = read(memory, address, size as usize)?;
+    request[DATA_OFFSET..][..bytes.len()].copy_from_slice(&bytes);
+    let lent = i64::from(scratch) + DATA_OFFSET as i64;
+    request[slot(2)..][..ARG_SIZE].copy_from_slice(&lent.to_le_bytes());
+    request[slot(3)..][..ARG_SIZE].copy_from_slice(&i64::from(size).to_le_bytes());
+    Ok(Some((address, bytes.len())))
 }
 
 /// Everything a thread of the guest needs to run its program.

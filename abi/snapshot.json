@@ -17,6 +17,7 @@
       "kernel_exports",
       "kernel_final_retry_results",
       "kernel_imports",
+      "kgpu_host_contract",
       "kifs_stat_certificate_wire",
       "memory_group_contract",
       "pcm_transport_abi",
@@ -1394,10 +1395,22 @@
     "wasm-posix-abi"
   ],
   "device_notice_wire": {
+    "gpuState": {
+      "downAtLimit": 2,
+      "downTimedOut": 3,
+      "restarting": 1,
+      "up": 0
+    },
+    "gpuWorker": {
+      "start": 1,
+      "stop": 0
+    },
     "kinds": {
       "audioState": 3,
       "clipboardGuestText": 2,
-      "clipboardOffer": 1
+      "clipboardOffer": 1,
+      "gpuState": 5,
+      "gpuWorker": 4
     },
     "offsets": {
       "id": 4,
@@ -2615,7 +2628,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 100,
+      "required_host_adapter_version": 101,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2904,12 +2917,13 @@
       "kernel_input_report",
       "kernel_install_host_stdin_pipe",
       "kernel_is_fd_nonblock",
+      "kernel_kgpu_attach",
+      "kernel_kgpu_backing",
       "kernel_kgpu_complete",
       "kernel_kgpu_drain",
-      "kernel_kgpu_reset",
-      "kernel_kgpu_set_display",
-      "kernel_kgpu_set_renderer",
-      "kernel_kgpu_watchdog",
+      "kernel_kgpu_restart",
+      "kernel_kgpu_state",
+      "kernel_kgpu_worker_event",
       "kernel_kms_report_display",
       "kernel_launch_exec",
       "kernel_launch_first",
@@ -2981,7 +2995,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 100,
+    "version": 101,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -5096,38 +5110,38 @@
     },
     {
       "kind": "func",
+      "name": "kernel_kgpu_attach",
+      "signature": "(i32) -> ()"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_kgpu_backing",
+      "signature": "() -> (i64)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_kgpu_complete",
-      "signature": "(i32,i32) -> (i32)"
+      "signature": "(i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
       "name": "kernel_kgpu_drain",
+      "signature": "(i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_kgpu_restart",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_kgpu_state",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_kgpu_worker_event",
       "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_kgpu_executor_ready",
-      "signature": "() -> ()"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_kgpu_reset",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_kgpu_set_display",
-      "signature": "(i32) -> ()"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_kgpu_set_renderer",
-      "signature": "(i32) -> ()"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_kgpu_watchdog",
-      "signature": "() -> (i32)"
     },
     {
       "kind": "func",
@@ -5153,11 +5167,6 @@
       "kind": "func",
       "name": "kernel_kms_report_display",
       "signature": "(i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_kms_take_vblank_wake",
-      "signature": "() -> (i32)"
     },
     {
       "kind": "func",
@@ -5238,11 +5247,6 @@
       "kind": "func",
       "name": "kernel_memory_group_retire_image",
       "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_memory_group_serves_gpu",
-      "signature": "(i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -6166,16 +6170,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_vblank",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_vblank_elapsed",
-      "signature": "(i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_wait_deadline_close",
       "signature": "(i64) -> (i32)"
     },
@@ -6866,6 +6860,24 @@
       "shared": true
     }
   ],
+  "kgpu_host_contract": {
+    "attach": {
+      "renders": 2,
+      "runs": 1
+    },
+    "restartDelayMs": 100,
+    "workerEvent": {
+      "gone": 2,
+      "ready": 1
+    },
+    "workerStates": {
+      "down": 3,
+      "idle": 0,
+      "parked": 4,
+      "resetting": 2,
+      "running": 1
+    }
+  },
   "kifs_stat_certificate_wire": {
     "BUCKET_OFFSET": 48,
     "BYTES": 2320,

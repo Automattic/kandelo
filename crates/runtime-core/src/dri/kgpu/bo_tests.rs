@@ -405,8 +405,14 @@ fn retire_at<H: HostIO>(f: &mut Fixture<H>, context: u32, seqno: u64, now_ns: u6
     device.complete(groups, &bytes, now_ns as i64).unwrap();
 }
 
-fn watchdog<H: HostIO>(f: &mut Fixture<H>, now_ns: u64) -> i64 {
-    f.table.kgpu_watchdog(&mut f.host, now_ns)
+/// Whether a look at the clock at `now_ns` finds the device hung.
+fn hung<H: HostIO>(f: &mut Fixture<H>, now_ns: u64) -> bool {
+    matches!(f.table.kgpu_parts().0.expire(now_ns), Some(Overdue::Hang { .. }))
+}
+
+/// When a look at the clock can next find something.
+fn due<H: HostIO>(f: &mut Fixture<H>) -> Option<u64> {
+    f.table.kgpu_parts().0.next_deadline()
 }
 
 #[test]
@@ -415,13 +421,13 @@ fn gpu_hang_resets_after_the_timeout() {
     let context = f.create();
     let (_, seqno) = f.submit(context, 0);
     let fence = f.export(context, seqno).unwrap();
-    assert_eq!(watchdog(&mut f, 5 * T), -1, "work still queued is not the GPU's yet");
+    assert_eq!(due(&mut f), None, "work still queued is not the GPU's yet");
     f.drain_at(1_000);
-    assert_eq!(watchdog(&mut f, 1_000), T as i64);
-    assert_eq!(watchdog(&mut f, 1_000 + T - 1), 1);
-    // No progress for the whole timeout: a hang, reported once.
-    assert_eq!(watchdog(&mut f, 1_000 + T), 0);
-    assert_eq!(watchdog(&mut f, 1_000 + 2 * T), -1);
+    assert_eq!(due(&mut f), Some(1_000 + T));
+    // No progress for the whole timeout, nor in the grace after it: a hang.
+    assert!(!hung(&mut f, 1_000 + T));
+    assert_eq!(due(&mut f), Some(1_000 + T + GPU_HANG_GRACE_NS));
+    assert!(hung(&mut f, 1_000 + T + GPU_HANG_GRACE_NS));
     // The host resets the device through the ordinary path.
     assert_eq!(f.table.kgpu_reset(1_000 + T), RESTART_DELAY_MS);
     assert_eq!(f.status(context), Ok((-(Errno::EIO as i32), wasm_posix_shared::kgpu::KGPU_RESET_UNKNOWN)));
@@ -432,7 +438,7 @@ fn gpu_hang_resets_after_the_timeout() {
     let again = f.create();
     let (_, _) = f.submit(again, 0);
     f.drain_at(2 * T);
-    assert_eq!(watchdog(&mut f, 2 * T), T as i64);
+    assert_eq!(due(&mut f), Some(3 * T));
 }
 
 #[test]
@@ -444,12 +450,13 @@ fn slow_progressing_device_does_not_trip() {
     let seqnos: Vec<u64> = (0..3).map(|_| f.submit(context, 0).1).collect();
     f.drain_at(0);
     retire_at(&mut f, context, seqnos[0], 8_000_000_000);
-    assert_eq!(watchdog(&mut f, 12_000_000_000), 6_000_000_000, "8 s + 10 s");
+    assert_eq!(due(&mut f), Some(18_000_000_000), "8 s + 10 s");
     retire_at(&mut f, context, seqnos[1], 16_000_000_000);
-    // The host calls when asked, at 18 s: progress at 16 s moves it to 26.
-    assert_eq!(watchdog(&mut f, 18_000_000_000), 8_000_000_000, "26 s total, but progress at 16 s");
+    assert!(!hung(&mut f, 18_000_000_000));
+    assert_eq!(due(&mut f), Some(26_000_000_000), "26 s total, but progress at 16 s");
     // The last one then makes no progress for the whole timeout.
-    assert_eq!(watchdog(&mut f, 26_000_000_000), 0);
+    assert!(!hung(&mut f, 26_000_000_000));
+    assert!(hung(&mut f, 26_000_000_000 + GPU_HANG_GRACE_NS));
 }
 
 #[test]
@@ -469,8 +476,8 @@ fn parked_submitter_released_by_hang_reset() {
     let writer = timeline.create_fence(1, 0);
     crate::dri::with_registry(|r| r.get_mut(bo).unwrap().reservation.add(&writer, Usage::Write));
     assert_eq!(submit_v2(&mut f, context, &[bo_entry(abi::KGPU_ACCESS_READ, fd, handle)]).0, Err(Errno::EAGAIN));
-    assert_eq!(watchdog(&mut f, 0), T as i64);
-    assert_eq!(watchdog(&mut f, T), 0, "submission {busy} hung");
+    assert!(!hung(&mut f, T));
+    assert!(hung(&mut f, T + GPU_HANG_GRACE_NS), "submission {busy} hung");
     f.table.kgpu_reset(T);
     assert_eq!(submit_v2(&mut f, context, &[bo_entry(abi::KGPU_ACCESS_READ, fd, handle)]).0, Err(Errno::EIO));
 }
@@ -555,32 +562,20 @@ fn kgpu_bo_budget_is_enomem_until_storage_is_released() {
 }
 
 #[test]
-fn watchdog_call_past_its_deadline_is_a_host_stall() {
-    // Task 6 review I1: the host asked to be called at 10 s, but its own
+fn a_look_well_past_the_deadline_is_a_host_stall() {
+    // Task 6 review I1: the kernel wanted to look at 10 s, but the host's
     // thread was stalled until 30 s (sleep, a frozen tab). That says
     // nothing about the GPU: the timeout restarts, and a hang needs a
-    // whole further timeout of no progress, asked for on time.
+    // whole further timeout of no progress, looked at on time.
     let mut f = grouped();
     let context = f.create();
     let _ = f.submit(context, 0);
     f.drain_at(0);
-    assert_eq!(watchdog(&mut f, 0), T as i64);
     let late = T + crate::dri::kgpu::WATCHDOG_STALL_SLACK_NS + 1;
-    assert_eq!(watchdog(&mut f, late), T as i64, "restarted, not hung");
-    assert_eq!(watchdog(&mut f, late + T), 0, "on time, no progress: hung");
-}
-
-#[test]
-fn watchdog_first_call_past_the_timeout_is_a_host_stall() {
-    // A first call that finds the timeout passed was never asked for: the
-    // host was stalled between forwarding and asking.
-    let mut f = grouped();
-    let context = f.create();
-    let _ = f.submit(context, 0);
-    f.drain_at(0);
-    assert_eq!(watchdog(&mut f, 3 * T), T as i64);
-    // Within the slack of the time it asked for, it judges.
-    assert_eq!(watchdog(&mut f, 4 * T + 1), 0);
+    assert!(!hung(&mut f, late));
+    assert_eq!(due(&mut f), Some(late + T), "restarted, not hung");
+    assert!(!hung(&mut f, late + T));
+    assert!(hung(&mut f, late + T + GPU_HANG_GRACE_NS), "on time, no progress: hung");
 }
 
 #[test]

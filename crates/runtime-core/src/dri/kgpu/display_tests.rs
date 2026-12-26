@@ -187,7 +187,7 @@ fn flip_completes_at_vblank_applying_its_seq() {
     d.vblank(seq).unwrap();
     assert!(!kms::flip_pending());
     assert_eq!(d.flip_events(), 1);
-    // Every vblank ticks the counter, as retire_vblank does.
+    // Every vblank ticks the counter.
     assert_eq!(crate::dri::vblank_count(), before + 2);
     // A vblank reporting a record never queued is malformed.
     assert_eq!(d.vblank(seq + 1), Err(Errno::EINVAL));
@@ -565,11 +565,9 @@ fn restart_replays_a_kgpu_cursor() {
 }
 
 #[test]
-fn host_vblank_counts_only_while_device_down() {
-    // Task 8a review M1: on a display machine the kernel worker's timer
-    // vblanks are the down mode's clock only. One that arrives while the
-    // device is up (a tick racing the restart) completes nothing and does
-    // not count; the kernel decides, whatever the host's timer does.
+fn a_vblank_of_its_own_counts_only_while_the_device_is_down() {
+    // Task 8a review M1: the kernel's own vblanks are the down mode's clock
+    // only. While the device is up one completes nothing and does not count.
     let (_g, mut d) = machine();
     let (fb, _, _) = d.gpu_fb(640, 480);
     d.modeset(fb);

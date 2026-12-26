@@ -16,6 +16,8 @@ fi
 work="$(mktemp -d "${TMPDIR:-/tmp}/kandelo-wasmtime-smoke.XXXXXX")"
 trap 'rm -- "$work/guest.wasm" "$work/threads.wasm" "$work/mappings.wasm" "$work/spawn.wasm" "$work/fork.wasm" "$work/rootfs.kandelo-disk" "$work/spawn.kandelo-disk" "$work/stdout" "$work/stderr" 2>/dev/null || true; rmdir -- "$work"' EXIT
 host_target="$(rustc -vV | sed -n 's/^host: //p')"
+# Puts the DRM headers in the sysroot, which a rebuilt libc does not have.
+bash scripts/build-dri-stubs.sh
 wasm32posix-cc -O2 crates/host-native/smoke.c -o "$work/guest.wasm"
 wasm32posix-cc -O2 programs/thread-limit.c --kandelo-thread-slots 2 -o "$work/threads.wasm"
 wasm32posix-cc -O2 host/test/fixtures/mapping-memory.c -o "$work/mappings.wasm"
@@ -102,3 +104,5 @@ fi
 echo "Wasmtime guest read a key press and a click from the input devices"
 "$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/guest.wasm" -- sound-guest
 echo "Wasmtime guest played sound in real time"
+"$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/guest.wasm" -- flip-guest
+echo "Wasmtime guest flipped a display at its refresh rate"

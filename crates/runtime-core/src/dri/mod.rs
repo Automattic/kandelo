@@ -205,92 +205,44 @@ pub fn drain_pending_flips_for_process(proc: &mut crate::process::Process, seq: 
     retire_vblank_for_process(proc, seq as u64, sec, usec, true);
 }
 
-/// One host vblank: advance the counter, complete the CRTC's pending flip,
-/// and retire every card0 file's flips, vblank events and waiters. Called
-/// from `kernel_vblank_elapsed` on each tick of the host's present pump, so
-/// `drmModePageFlip → poll → drmHandleEvent` and `drmWaitVBlank` both run
-/// at the real refresh cadence on every host.
-///
-/// On a kgpu display machine these host vblanks are the down mode's timer
-/// (slice 5 Task 8a): they count only while the kgpu device is down.
-/// Otherwise the GPU worker's vblanks (`retire_kgpu_vblank`) are the
-/// clock, and a timer tick (one that raced the restart, between the
-/// replay and the host stopping its timer) is ignored, so it can neither
-/// complete a flip whose record the executor has not applied nor count a
-/// vblank twice (Task 8a review M1). The kernel decides, not the host.
-pub fn retire_vblank(host: &mut dyn crate::process::HostIO, tv_sec: u32, tv_usec: u32) -> u64 {
-    if !host_vblank_counts() {
-        return vblank_count();
-    }
-    // The table visitor lends one process at a time. Tick and latch once
-    // before visiting it; doing either inside the callback would advance
-    // scanout once per process rather than once per host refresh.
-    let (seq, completed) = begin_vblank(host, tv_sec, tv_usec);
-    let mut wake = completed;
-    crate::process_table::with_processes(|proc| {
-        wake |= retire_vblank_for_process(proc, seq, tv_sec, tv_usec, completed);
-    });
-    if wake { VBLANK_WAKE.store(true, Ordering::Relaxed); }
-    seq
-}
-
-/// [`retire_vblank`] over an explicit set of processes (kernel unit tests
-/// drive locally constructed processes through the same path).
+/// A vblank of a device that is down, over an explicit set of processes. One
+/// that comes while the device is up neither counts nor completes anything.
+#[cfg(test)]
 pub fn retire_vblank_over<'a>(
     host: &mut dyn crate::process::HostIO,
     procs: impl IntoIterator<Item = &'a mut crate::process::Process>,
     tv_sec: u32,
     tv_usec: u32,
 ) -> u64 {
-    if !host_vblank_counts() {
+    if kgpu::display_attached() && !kgpu::device_down() {
         return vblank_count();
     }
-    let (seq, completed) = begin_vblank(host, tv_sec, tv_usec);
-    let mut wake = completed;
-    for proc in procs {
-        wake |= retire_vblank_for_process(proc, seq, tv_sec, tv_usec, completed);
-    }
-    if wake {
-        VBLANK_WAKE.store(true, Ordering::Relaxed);
-    }
-    seq
+    retire_kgpu_vblank(host, None, tv_sec, tv_usec, |visit| procs.into_iter().for_each(|proc| visit(proc)))
 }
 
-/// Whether a host (kernel-worker) vblank counts: always, except on a kgpu
-/// display machine whose device is up (see [`retire_vblank`]).
-fn host_vblank_counts() -> bool {
-    !kgpu::display_attached() || kgpu::device_down()
-}
-
-fn begin_vblank(host: &mut dyn crate::process::HostIO, tv_sec: u32, tv_usec: u32) -> (u64, bool) {
-    let seq = vblank_tick(tv_sec, tv_usec);
-    // A completed commit releases callers parked on it: blocking atomic
-    // commits waiting for their own flip or for the previous one. A commit
-    // whose in-fences have signaled latches here, and its out-fence signals
-    // with this vblank's time, as drm_crtc_send_vblank_event signals
-    // `e->base.fence`.
-    let now_ns = i64::from(tv_sec) * 1_000_000_000 + i64::from(tv_usec) * 1000;
-    (seq, atomic::retire_pending_commit(host, now_ns, None))
-}
-
-/// One vblank of a kgpu display machine's GPU worker (Rust GPU slice 5
-/// Task 8a): the executor has applied every display record through
-/// `applied`. It ticks the counter as [`retire_vblank`] does, and
-/// completes the pending commit only once its last record is among them
-/// (a commit still behind the GPU worker's backlog stays pending), then
-/// retires every process `each` visits. While the device is down the
-/// host timer's [`retire_vblank`] runs instead, completing every commit,
-/// since no executor exists to apply them.
+/// One vblank: advance the counter, complete the CRTC's pending flip, and
+/// retire the flips, vblank events and waiters of every process `each` visits.
+///
+/// `applied`: the GPU worker's vblank, and the last display record it has
+/// applied. The pending commit completes only once its last record is among
+/// them; one still behind the worker's backlog stays pending. `None`: the device
+/// is down (`KgpuDevice::vblank_is_due`), so nothing will apply a record, and
+/// the commit completes.
+///
+/// A completed commit releases callers parked on it: blocking atomic commits
+/// waiting for their own flip or for the previous one. A commit whose in-fences
+/// have signaled latches here, and its out-fence signals with this vblank's
+/// time, as `drm_crtc_send_vblank_event` signals `e->base.fence`.
 pub fn retire_kgpu_vblank(
     host: &mut dyn crate::process::HostIO,
-    applied: u64,
+    applied: Option<u64>,
     tv_sec: u32,
     tv_usec: u32,
     each: impl FnOnce(&mut dyn FnMut(&mut crate::process::Process)),
 ) -> u64 {
     let seq = vblank_tick(tv_sec, tv_usec);
     let now_ns = i64::from(tv_sec) * 1_000_000_000 + i64::from(tv_usec) * 1000;
-    let completed = atomic::retire_pending_commit(host, now_ns, Some(applied));
+    let completed = atomic::retire_pending_commit(host, now_ns, applied);
     let mut wake = completed;
     each(&mut |proc| wake |= retire_vblank_for_process(proc, seq, tv_sec, tv_usec, completed));
     if wake {
