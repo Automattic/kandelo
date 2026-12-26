@@ -12,7 +12,7 @@ self.onmessage = (event: MessageEvent<
       if ("file" in event.data) {
         const geometry = await inspectPersistentImageFile(event.data.file, await loadPositionedImageWriterModuleBytes(),
           event.data.length, event.data.imageIdentitySha256);
-        const reader = await OpfsImageReader.open(event.data.file, undefined, undefined, true);
+        const reader = await OpfsImageReader.open(event.data.file);
         try {
           const first = new Uint8Array(3);
           const last = new Uint8Array(3);

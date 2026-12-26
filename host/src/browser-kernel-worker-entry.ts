@@ -358,7 +358,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
     if (msg.rootfsPersistentImageBinding !== undefined && msg.opfsImageIntegrity !== undefined) {
       throw new Error("persistent image binding cannot be combined with whole-image integrity metadata");
     }
-    opfsImageReader = await OpfsImageReader.open(await openOpfsFileReference(msg.opfsImage), msg.opfsImageIntegrity, storageCloseLedger, msg.rootfsPersistentImageBinding !== undefined);
+    opfsImageReader = await OpfsImageReader.open(await openOpfsFileReference(msg.opfsImage), storageCloseLedger);
   } else if (msg.rootfsPersistentImageBinding !== undefined) {
     throw new Error("persistent image binding requires an OPFS source");
   }
@@ -539,6 +539,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
           : (at, destination) => opfsImageReader!.readAt(at, destination),
         imageLength: installing?.len() ?? opfsImageReader?.length ?? msg.vfsImage.byteLength,
         persistentImageBinding: msg.rootfsPersistentImageBinding,
+        integrity: msg.opfsImageIntegrity,
       }),
       onLazyProgress: (event) => post({ type: "lazy_download", event }),
       foreignPrefixes: [],

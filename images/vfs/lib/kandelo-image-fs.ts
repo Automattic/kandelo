@@ -1,10 +1,9 @@
 
 import { maybeDecompressImage } from "../../../host/src/vfs/vfs-image-transport";
 import { ERRNO, OPEN_FLAGS } from "../../../host/src/generated/abi";
-import { createStorageHasher } from "../../../host/src/vfs/overlay-seal-codec";
 import type { FilesystemLayoutScope, VfsImageMetadata } from "./vfs-image-filesystem";
 import type { ZipEntry } from "./zip";
-import { persistentImageIdentityWords, snapshotPersistentImageReadBinding, type PersistentImageReadBinding } from "../../../host/src/vfs/image-integrity";
+import { sha256Words, snapshotPersistentImageReadBinding, type PersistentImageReadBinding } from "../../../host/src/vfs/image-integrity";
 import { PositionedImageTargets, type PositionedImageTarget } from "./positioned-image-targets";
 import { ImageManifestMemoryScope, imageJsonOperationMemory } from "../../../host/src/vfs/image-manifest-memory";
 import { storageMetadataError } from "../../../host/src/vfs/storage-memory-budget";
@@ -92,6 +91,7 @@ interface ModuleExports extends Partial<PersistentWriterExports> {
   memory: WebAssembly.Memory;
   sm_alloc(len: number): number;
   sm_free(ptr: number, len: number): void;
+  sm_check_image_positioned?: (lengthLo: number, lengthHi: number, ...sha256Words: number[]) => number;
   sm_overlay_activation_codec?: (operation: number, input: number, inputLength: number, output: number, outputCapacity: number) => number;
   sm_original_program_reference?: (program: number, length: number, originalLength: bigint, digest: number) => number;
   sm_reset(rootMode: number, uid: number, gid: number): number;
@@ -300,28 +300,18 @@ export class KandeloImageFs {
       throw new Error("Positioned source digest requires a raw image and a valid SHA-256 identity");
     }
     const fs = this.instantiatePositioned(moduleBytes, readAt);
+    const lengthLo = imageLength >>> 0;
+    const lengthHi = Math.floor(imageLength / 0x1_0000_0000);
     if (sourceSha256 !== undefined) {
-      const hasher = createStorageHasher((operation, bytes) => fs.overlayActivationCodecCall(operation, bytes));
-      const scratch = new Uint8Array(65536);
-      for (let offset = 0; offset < imageLength;) {
-        const destination = scratch.subarray(0, Math.min(scratch.length, imageLength - offset));
-        const count = fs.check(readAt(offset, destination), "verifyPositionedSource", "");
-        if (!Number.isInteger(count) || count <= 0 || count > destination.length) {
-          throw new KandeloImageError(ERRNO.EIO, "verifyPositionedSource", "");
-        }
-        hasher.update(destination.subarray(0, count));
-        offset += count;
-      }
-      const digest = Array.from(hasher.finish(), byte => byte.toString(16).padStart(2, "0")).join("");
-      if (digest !== sourceSha256) throw new KandeloImageError(ERRNO.EIO, "verifyPositionedSource", "");
+      const intact = fs.check(fs.exports.sm_check_image_positioned?.(lengthLo, lengthHi, ...sha256Words(sourceSha256))
+        ?? -ERRNO.ENOSYS, "verifyPositionedSource", "");
+      if (intact !== 1) throw new KandeloImageError(ERRNO.EIO, "verifyPositionedSource", "");
     }
     const load: ((lengthLo: number, lengthHi: number, ...words: number[]) => number) | undefined =
       binding === undefined ? fs.exports.sm_load_image_positioned : fs.exports.sm_load_persistent_image;
     if (typeof load !== "function") throw new Error("positioned VFS image module lacks its load export");
-    const lengthLo = imageLength >>> 0;
-    const lengthHi = Math.floor(imageLength / 0x1_0000_0000);
     fs.check(binding === undefined ? load(lengthLo, lengthHi) : load(lengthLo, lengthHi,
-      ...persistentImageIdentityWords(binding.identitySha256), binding.dataCachePages, binding.indexCachePages),
+      ...sha256Words(binding.identitySha256), binding.dataCachePages, binding.indexCachePages),
     "loadImagePositioned", "");
     fs.refreshLoadedImageState();
     return fs;
@@ -360,7 +350,7 @@ export class KandeloImageFs {
     if (!Number.isSafeInteger(physicalLength) || physicalLength <= 0) {
       throw new Error("Persistent image length is invalid");
     }
-    const words = persistentImageIdentityWords(identitySha256);
+    const words = sha256Words(identitySha256);
     const filesystem = this.instantiatePositioned(moduleBytes, readAt);
     const inspect = filesystem.exports.sm_persistent_image_inspect;
     if (typeof inspect !== "function") throw new Error("Image module lacks its persistent header inspector; rebuild the positioned image module");

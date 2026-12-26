@@ -3398,7 +3398,9 @@ pub mod abi {
     ///     (`kernel_set_mount_root_attributes`).
     /// 105: no host resolves a guest path; the kernel refuses `rename` and `link`
     ///     between mounts.
-    pub const HOST_ADAPTER_VERSION: u32 = 105;
+    /// 106: the kernel checks an image's digest and caches what it reads of the
+    ///     image (`kernel_rootfs_check_image`).
+    pub const HOST_ADAPTER_VERSION: u32 = 106;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -3661,6 +3663,7 @@ pub mod abi {
         HostAdapterKernelExport::optional("kernel_rootfs_activate_kifs_journal_handoff"),
         HostAdapterKernelExport::optional("kernel_rootfs_cancel_kifs_handoff"),
         HostAdapterKernelExport::optional("kernel_rootfs_cancel_kifs_journal_handoff"),
+        HostAdapterKernelExport::required("kernel_rootfs_check_image"),
         HostAdapterKernelExport::required("kernel_rootfs_export_image"),
         HostAdapterKernelExport::optional("kernel_rootfs_format_version"),
         HostAdapterKernelExport::optional("kernel_rootfs_initialize_saved_kifs_journal"),
@@ -3675,6 +3678,7 @@ pub mod abi {
         HostAdapterKernelExport::optional("kernel_rootfs_rename_file"),
         HostAdapterKernelExport::optional("kernel_rootfs_stage_saved_kifs_v3"),
         HostAdapterKernelExport::optional("kernel_rootfs_stat_lease"),
+        HostAdapterKernelExport::required("kernel_rootfs_storage_digest"),
         HostAdapterKernelExport::optional("kernel_rootfs_supports_stat_lease"),
         HostAdapterKernelExport::required("kernel_rootfs_take_compaction_request"),
         HostAdapterKernelExport::optional("kernel_set_cpu_count"),

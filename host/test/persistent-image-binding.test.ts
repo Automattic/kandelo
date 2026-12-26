@@ -1,17 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { persistentImageIdentityWords, snapshotPersistentImageReadBinding } from "../src/vfs/image-integrity";
+import { sha256Words, snapshotPersistentImageReadBinding } from "../src/vfs/image-integrity";
 
 const identity = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 
 describe("persistent base ABI binding", () => {
   it("marshals exactly eight little-endian identity words", () => {
-    expect(persistentImageIdentityWords(identity)).toEqual([
+    expect(sha256Words(identity)).toEqual([
       0x03020100, 0x07060504, 0x0b0a0908, 0x0f0e0d0c,
       0x13121110, 0x17161514, 0x1b1a1918, 0x1f1e1d1c,
     ]);
-    expect(persistentImageIdentityWords("ff".repeat(32))).toEqual(Array(8).fill(0xffff_ffff));
+    expect(sha256Words("ff".repeat(32))).toEqual(Array(8).fill(0xffff_ffff));
     for (const invalid of ["", "ff".repeat(31), "ff".repeat(33), "g".repeat(64), "A".repeat(64)]) {
-      expect(() => persistentImageIdentityWords(invalid)).toThrow();
+      expect(() => sha256Words(invalid)).toThrow();
     }
   });
 

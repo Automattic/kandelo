@@ -1114,9 +1114,7 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
         expect(snapshot.toString("latin1", 0, 4)).toBe("KIFS");
         expect(KandeloImageFs.readImageCapacity(new Uint8Array(snapshot)))
           .toEqual(KandeloImageFs.readImageCapacity(image));
-        expect(integrity.chunkBytes).toBe(1024 * 1024);
         expect(integrity.imageSha256).toBe(createHash("sha256").update(snapshot).digest("hex"));
-        expect(integrity.chunkSha256).toBeUndefined();
         await expect(reopened.exportRootfsImageToFile(snapshotPath)).rejects.toThrow();
         expect(readFileSync(snapshotPath).byteLength).toBe(integrity.length);
       } finally {

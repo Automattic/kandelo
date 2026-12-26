@@ -353,6 +353,23 @@ pub extern "C" fn sm_set_io_budget_bytes(limit: u32) -> i32 {
     }
 }
 
+/// Whether the image is `len` bytes with this SHA-256 digest, as
+/// `kernel_rootfs_check_image` answers: 1, or 0 for a damaged image.
+#[cfg(feature = "positioned-image")]
+#[unsafe(no_mangle)]
+pub extern "C" fn sm_check_image_positioned(
+    len_lo: u32, len_hi: u32,
+    digest0: u32, digest1: u32, digest2: u32, digest3: u32,
+    digest4: u32, digest5: u32, digest6: u32, digest7: u32,
+) -> i32 {
+    let len = (u64::from(len_hi) << 32) | u64::from(len_lo);
+    let words = [digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7];
+    match runtime_core::storage_digest::digest(len, persistent_physical_read) {
+        Ok(digest) => i32::from(digest.chunks_exact(4).zip(words).all(|(bytes, word)| *bytes == word.to_le_bytes())),
+        Err(error) => err(error),
+    }
+}
+
 #[cfg(feature = "positioned-image")]
 #[unsafe(no_mangle)]
 pub extern "C" fn sm_load_image_positioned(len_lo: u32, len_hi: u32) -> i32 {

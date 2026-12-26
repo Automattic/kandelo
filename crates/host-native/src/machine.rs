@@ -5,7 +5,7 @@
 //! make, as `host/src/program-launcher.ts` does for JavaScript.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
@@ -83,10 +83,7 @@ pub struct Machine {
 }
 
 impl Machine {
-    /// `mounts`: guest paths and the directories of this machine they show.
-    pub fn boot(
-        kernel_path: &Path, image: &[u8], memory_pages: u32, mounts: &[(String, PathBuf)],
-    ) -> Result<Self> {
+    pub fn boot(kernel_path: &Path, image: &[u8], startup: &Startup) -> Result<Self> {
         let mut config = Config::new();
         config
             .wasm_threads(true)
@@ -118,13 +115,18 @@ impl Machine {
         check_versions(&mut store, &kernel, &memory)?;
         let length = image.len() as u64;
         let halves = (length as u32, (length >> 32) as u32);
+        if let Some([a, b, c, d, e, f, g, h]) = startup.image_sha256 {
+            let words = (halves.0, halves.1, a, b, c, d, e, f, g, h);
+            let intact = call(&mut store, &kernel, "kernel_rootfs_check_image", words)?;
+            ensure!(check("check image", intact)? == 1, "the image is damaged");
+        }
         check("load image", call(&mut store, &kernel, "kernel_rootfs_load_image", halves)?)?;
         let scratch: u32 =
             call(&mut store, &kernel, "kernel_alloc_scratch", MIN_CHANNEL_SIZE as u32)?;
         ensure!(scratch != 0, "failed to allocate kernel channel scratch");
         let mut prefixes = Vec::new();
         let mut roots = Vec::new();
-        for (path, directory) in mounts {
+        for (path, directory) in &startup.mounts {
             let handle = store.data_mut().directories.mount(directory)?;
             roots.extend(handle.to_le_bytes());
             for list in [&mut prefixes, &mut roots] {
@@ -140,7 +142,7 @@ impl Machine {
             ensure!(list.len() <= MIN_CHANNEL_SIZE, "too many mounts");
             write(&memory, scratch.into(), &list)?;
             let count = check(name, call(&mut store, &kernel, name, (scratch, list.len() as u32))?)?;
-            ensure!(count as usize == mounts.len(), "{name} took {count} mounts");
+            ensure!(count as usize == startup.mounts.len(), "{name} took {count} mounts");
         }
         check("enable rootfs", call(&mut store, &kernel, "kernel_set_rootfs_enabled", 1)?)?;
         // The kernel's syscall submit module supplies the guest's
@@ -157,7 +159,7 @@ impl Machine {
             call(&mut store, &kernel, "kernel_pcm_claim_transport", pcm::PCM_TRANSPORT_SILENT)?,
         )?;
         let control =
-            Programs::new(&mut store, &kernel, memory.clone(), scratch, memory_pages)?;
+            Programs::new(&mut store, &kernel, memory.clone(), scratch, startup.memory_pages)?;
         Ok(Self {
             store,
             kernel,

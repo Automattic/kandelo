@@ -3,7 +3,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { loadPositionedImageWriterModuleBytes } from "../../../lib/kernel-owned-boot";
 import { stageSourceImageFile, UnprovenImageCodecCleanupError } from "./persistent-image-codec";
 import type { ImageCodecOptions } from "./persistent-image-codec";
-import type { OpfsImageIntegrity } from "../../../../../host/src/vfs/opfs-image-reader";
+import type { ImageIntegrity } from "../../../../../host/src/vfs/image-integrity";
 import { identityEncodedContentLength } from "../../../../../web-libs/kandelo-session/src/sized-download";
 import type { ImageDecompressionProgress } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 import { referenceOpfsFile, type OpfsFileReference } from "../../../../../host/src/vfs/opfs-file-reference";
@@ -224,7 +224,7 @@ async function* decodeZstdToSource(
 export interface StagedSourceImage {
   file: FileSystemFileHandle;
   reference: OpfsFileReference;
-  integrity: OpfsImageIntegrity;
+  integrity: ImageIntegrity;
   remove(): Promise<void>;
   /**
    * Give the file a place and a name of its own, without copying it, and end
@@ -395,7 +395,7 @@ export async function stageRawVfsSourceImage(
       if (staged.length !== length) throw new Error("Source staging worker returned a different byte length");
       onProgress(sourceLength, sourceLength);
       if (compressed) onDecompressionProgress?.({ completed: length, total: length, status: "complete" });
-      return { file, reference: await referenceOpfsFile(file), integrity: { length, chunkBytes: CHUNK_BYTES, imageSha256: staged.imageSha256 }, remove, moveTo,
+      return { file, reference: await referenceOpfsFile(file), integrity: { length, imageSha256: staged.imageSha256 }, remove, moveTo,
         retain: () => { retained = true; sourceStagingQuarantined = true; } };
     } catch (error) {
       if (stagingDispatched && error instanceof UnprovenImageCodecCleanupError) { retained = true; sourceStagingQuarantined = true; }
