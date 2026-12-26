@@ -257,6 +257,29 @@ const TYPES_FIXTURE: &str = r#"
     local.get $acc))
 "#;
 
+/// Stores a constant right before a call without arguments, as the
+/// instrumenter does to note which call a frame is in. `$once` has one such
+/// call, so the instrumenter adds no note of its own there; `run` has two.
+const CONSTANT_FIXTURE: &str = r#"
+(module
+  (import "kernel" "kernel_fork" (func $fork (result i32)))
+  (memory (export "memory") 4)
+  (global $sp (export "__stack_pointer") (mut i32) (i32.const 0x8000))
+  (func $once (result i32) (local $k i32) (local $r i32)
+    (local.set $k (i32.const 5))
+    (local.set $r (call $fork))
+    (i32.add (i32.mul (local.get $r) (i32.const 100)) (local.get $k)))
+  (func (export "run") (result i32) (local $k i32) (local $acc i32)
+    (local.set $k (i32.const 7))
+    (local.set $acc (call $once))
+    (local.set $acc (i32.add (local.get $acc) (local.get $k)))
+    (local.set $k (i32.const 9))
+    (i32.mul (call $once) (local.get $k))
+    (local.set $acc (i32.add (local.get $acc)))
+    (i32.store (i32.const 512) (local.get $k))
+    local.get $acc))
+"#;
+
 #[derive(Clone, Copy, Debug)]
 enum Fork {
     Return(i32),
@@ -926,6 +949,12 @@ fn recursion_captures_resume_like_the_uninstrumented_program() -> Result<()> {
 #[test]
 fn recursion_forks_inside_generated_code_save_the_original_frames() -> Result<()> {
     fork_inside_generated_code(RECURSION_FIXTURE, 2, 0)
+}
+
+#[test]
+fn a_constant_stored_right_before_a_call_resumes_like_the_uninstrumented_program() -> Result<()> {
+    every_fork_position(CONSTANT_FIXTURE, 2, &[2; 2])?;
+    fork_inside_generated_code(CONSTANT_FIXTURE, 2, 0)
 }
 
 /// No operands to spill, and enough of them.

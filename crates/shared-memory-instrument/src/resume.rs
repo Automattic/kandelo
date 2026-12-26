@@ -190,7 +190,7 @@ pub(crate) fn check_landings(
         let source = before.landings(source, ordinal)?;
         let output = after.landings(output, ordinal)?;
         ensure!(
-            source.calls.iter().map(|&at| moved(at)).eq(output.calls.iter().copied().map(Some))
+            source.calls.iter().map(|call| moved(call.at)).eq(output.calls.iter().map(|call| Some(call.at)))
                 && source
                     .constructs
                     .iter()
