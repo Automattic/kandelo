@@ -11,14 +11,11 @@ use std::thread::{self, JoinHandle};
 
 use anyhow::{Context, Result, ensure};
 use wasm_posix_shared::ChannelStatus;
-use wasm_posix_shared::channel::MIN_CHANNEL_SIZE;
-use wasm_posix_shared::process_memory::{
-    THREAD_SLOT_CHANNEL_PRIMARY_PAGE, THREAD_SLOT_FORK_SAVE_PAGE,
-};
+use wasm_posix_shared::process_memory::THREAD_SLOT_CHANNEL_PRIMARY_PAGE;
 use wasm_posix_shared::thread_slot_contract::LAUNCH_RECORD_BYTES;
 use wasmtime::SharedMemory;
 
-use crate::{GUEST_THREAD_STACK, Guest, PAGE_BYTES, Start, atomic_status, cover, u64_at, write};
+use crate::{GUEST_THREAD_STACK, Guest, PAGE_BYTES, Start, atomic_status, u64_at};
 use std::sync::atomic::Ordering;
 
 /// What a guest thread tells the pump. The number is its thread id.
@@ -51,9 +48,7 @@ pub struct Launch {
     pub tid: u32,
     pub slot: u32,
     address: u64,
-    length: u64,
     tls: u32,
-    tls_length: usize,
     function: u32,
     argument: u32,
     stack: u32,
@@ -73,9 +68,7 @@ impl Launch {
         Ok(Self {
             slot: word(0)?,
             address: field(1),
-            length: field(2),
             tls: word(3)?,
-            tls_length: field(4) as usize,
             tid: word(5)?,
             function: word(6)?,
             argument: word(7)?,
@@ -86,16 +79,6 @@ impl Launch {
 
     fn channel(&self) -> u64 {
         self.address + (THREAD_SLOT_CHANNEL_PRIMARY_PAGE as usize * PAGE_BYTES) as u64
-    }
-
-    /// Grow the memory over the slot and clear what its last owner left, as
-    /// every host has to.
-    fn prepare(&self, memory: &SharedMemory) -> Result<()> {
-        cover(memory, self.address + self.length)?;
-        write(memory, self.tls.into(), &vec![0; self.tls_length])?;
-        let fork_save = self.address + (THREAD_SLOT_FORK_SAVE_PAGE as usize * PAGE_BYTES) as u64;
-        write(memory, fork_save, &vec![0; PAGE_BYTES])?;
-        write(memory, self.channel(), &vec![0; MIN_CHANNEL_SIZE])
     }
 }
 
@@ -135,7 +118,6 @@ impl Tasks {
 
     /// Start the thread that `clone` asked for.
     pub fn start_thread(&mut self, launch: &Launch) -> Result<()> {
-        launch.prepare(&self.guest.memory)?;
         self.start(
             launch.tid,
             launch.channel(),

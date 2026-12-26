@@ -166,20 +166,6 @@ function sysvHarness(options: SysvMirrorStubOptions = {}) {
     syscallNr: number;
     args: bigint[];
   }> = [];
-  const shmat = vi.fn(() => size);
-  const shmdt = vi.fn(() => 0);
-  const shmatForTask = vi.fn(() => size);
-  const recordForProcess = vi.fn(() => 0);
-  const recordForTask = vi.fn(() => 0);
-  const lookupForTask = vi.fn((
-    _pid: number,
-    _tid: number,
-    addr: number,
-  ) => addr === mapAddr
-    ? (BigInt(size) << 32n) | BigInt(segId)
-    : -22n);
-  const shmdtAddrForProcess = vi.fn(() => 0);
-  const shmdtAddrForTask = vi.fn(() => 0);
   const validateTask = vi.fn(() => 0);
   const handleChannel = vi.fn((channelPtr: number | bigint) => {
     const view = new DataView(
@@ -208,17 +194,6 @@ function sysvHarness(options: SysvMirrorStubOptions = {}) {
     );
     return 0;
   });
-  const readChunk = vi.fn((id: number, offset: number, outPtr: number, maxLen: number) => {
-    expect(id).toBe(segId);
-    const len = Math.min(maxLen, segment.length - offset);
-    new Uint8Array(kernelMemory.buffer).set(segment.subarray(offset, offset + len), outPtr);
-    return len;
-  });
-  const writeChunk = vi.fn((id: number, offset: number, dataPtr: number, len: number) => {
-    expect(id).toBe(segId);
-    segment.set(new Uint8Array(kernelMemory.buffer, dataPtr, len), offset);
-    return len;
-  });
   const sysv = createKernelSharedMappingStub(options);
   const processes = new Map(pids.map((pid) => {
     const memory = memories.get(pid)!;
@@ -244,16 +219,6 @@ function sysvHarness(options: SysvMirrorStubOptions = {}) {
       kernelExports: {
         kernel_get_process_exit_signal: () => 0,
         kernel_handle_channel: handleChannel,
-        kernel_ipc_shm_lookup_mapping_for_task: lookupForTask,
-        kernel_ipc_shm_record_mapping_for_process: recordForProcess,
-        kernel_ipc_shm_record_mapping_for_task: recordForTask,
-        kernel_ipc_shmat_for_process: shmat,
-        kernel_ipc_shmat_for_task: shmatForTask,
-        kernel_ipc_shmdt_addr_for_process: shmdtAddrForProcess,
-        kernel_ipc_shmdt_addr_for_task: shmdtAddrForTask,
-        kernel_ipc_shmdt_for_process: shmdt,
-        kernel_ipc_shm_read_chunk: readChunk,
-        kernel_ipc_shm_write_chunk: writeChunk,
         kernel_set_current_tid: () => 0,
         // The kernel records each syscall for its trace and history
         // (crates/runtime-core/src/syscall_trace.rs); these fixtures keep none.
@@ -267,16 +232,6 @@ function sysvHarness(options: SysvMirrorStubOptions = {}) {
         ...SYSV_MIRROR_EXPORT_NAMES,
         "kernel_get_process_exit_signal",
         "kernel_handle_channel",
-        "kernel_ipc_shm_lookup_mapping_for_task",
-        "kernel_ipc_shm_record_mapping_for_process",
-        "kernel_ipc_shm_record_mapping_for_task",
-        "kernel_ipc_shmat_for_process",
-        "kernel_ipc_shmat_for_task",
-        "kernel_ipc_shmdt_addr_for_process",
-        "kernel_ipc_shmdt_addr_for_task",
-        "kernel_ipc_shmdt_for_process",
-        "kernel_ipc_shm_read_chunk",
-        "kernel_ipc_shm_write_chunk",
         "kernel_set_current_tid",
         "kernel_syscall_history",
         "kernel_syscall_history_forget",
@@ -288,25 +243,15 @@ function sysvHarness(options: SysvMirrorStubOptions = {}) {
   return {
     kw,
     handleChannel,
-    lookupForTask,
     mapAddr,
     memories,
     pids,
-    readChunk,
-    recordForProcess,
-    recordForTask,
     segment,
     segId,
-    shmat,
-    shmatForTask,
-    shmdt,
-    shmdtAddrForProcess,
-    shmdtAddrForTask,
     size,
     syntheticMemorySyscalls,
     sysv,
     validateTask,
-    writeChunk,
   };
 }
 
@@ -563,8 +508,6 @@ describe("SysV SHM coherence and lifecycle", () => {
         args: [h.pids[0], h.pids[2], BigInt(childBytes)],
       },
     ]);
-    expect(h.shmat).not.toHaveBeenCalled();
-    expect(h.recordForProcess).not.toHaveBeenCalled();
     expect(h.sysv.count(h.pids[2])).toBe(1);
 
     (h.kw as any).releaseAllSharedMemoryForProcess(h.pids[2]);
@@ -580,8 +523,6 @@ describe("SysV SHM coherence and lifecycle", () => {
     // A second teardown of the same pid must not manufacture a second detach.
     (h.kw as any).releaseAllSharedMemoryForProcess(h.pids[2]);
     expect(h.sysv.count(h.pids[2])).toBe(0);
-    expect(h.shmdtAddrForProcess).not.toHaveBeenCalled();
-    expect(h.shmdt).not.toHaveBeenCalled();
   });
 
   it("fails teardown loudly when the kernel cannot settle the attachments", () => {
@@ -606,137 +547,6 @@ describe("SysV SHM coherence and lifecycle", () => {
     expect(() => h.kw.inheritProcessSharedMappings(h.pids[0], h.pids[2]))
       .toThrow(/Kernel shared-mapping inheritance failed for pid=63: errno 12/);
     expect(h.sysv.count(h.pids[2])).toBe(0);
-    expect(h.shmdtAddrForProcess).not.toHaveBeenCalled();
-    expect(h.shmdt).not.toHaveBeenCalled();
-  });
-
-  it("rolls back kernel nattch when host mmap allocation fails", () => {
-    const h = sysvHarness();
-    const relisten = vi.fn();
-    h.sysv.attachments.clear();
-    h.kw.testAuthority.configureScratchBoundaryHooksForTest({
-      relistenChannel: relisten,
-    });
-    const channel = (h.kw as any).processes.get(h.pids[2]).channels[0];
-
-    writeChannelSyscall(
-      channel,
-      ABI_SYSCALLS.Shmat,
-      [BigInt(h.segId), 0n, 0n],
-    );
-    h.kw.testAuthority.dispatchScratchBoundarySyscallForTest(channel);
-
-    expect(h.validateTask).toHaveBeenCalledWith(h.pids[2], h.pids[2]);
-    expect(h.shmatForTask).toHaveBeenCalledWith(
-      h.pids[2],
-      h.pids[2],
-      h.segId,
-      0,
-      0,
-    );
-    expect(h.shmdt).toHaveBeenCalledTimes(1);
-    const view = new DataView(channel.memory.buffer, channel.channelOffset);
-    expect(Number(view.getBigInt64(CH_RETURN, true))).toBe(-12);
-    expect(view.getUint32(CH_ERRNO, true)).toBe(12);
-    expect(view.getUint32(CH_STATUS, true)).toBe(CHANNEL_STATUS_COMPLETE);
-    expect(relisten).toHaveBeenCalledWith(channel);
-  });
-
-  it("rejects a stale task before changing kernel or host attachment state", () => {
-    const h = sysvHarness();
-    h.validateTask.mockReturnValue(-3);
-    const channel = (h.kw as any).processes.get(h.pids[2]).channels[0];
-    writeChannelSyscall(
-      channel,
-      ABI_SYSCALLS.Shmat,
-      [BigInt(h.segId), 0n, 0n],
-    );
-
-    let failure: unknown;
-    try {
-      h.kw.testAuthority.dispatchScratchBoundarySyscallForTest(channel);
-    } catch (error) {
-      failure = error;
-    }
-
-    expect(failure).toBeInstanceOf(Error);
-    expect((failure as Error).message).toMatch(
-      /void kernel ingress scratch-boundary test syscall failed/,
-    );
-    expect((failure as Error & { cause?: unknown }).cause).toBeInstanceOf(Error);
-    expect(
-      ((failure as Error & { cause: Error }).cause).message,
-    ).toMatch(/rejected tid/);
-    expect(h.validateTask).toHaveBeenCalledWith(h.pids[2], h.pids[2]);
-    expect(h.readChunk).not.toHaveBeenCalled();
-    expect(h.writeChunk).not.toHaveBeenCalled();
-    expect(h.shmatForTask).not.toHaveBeenCalled();
-    expect(h.sysv.callsTo("kernel_shared_mapping_sysv_track")).toEqual([]);
-    expect(h.sysv.count(h.pids[2])).toBe(0);
-  });
-
-  it("preserves a wasm64 shmat hint above 4 GiB until mmap rejects it", () => {
-    const h = sysvHarness();
-    const process = (h.kw as any).processes.get(h.pids[2]);
-    process.ptrWidth = 8;
-    const relisten = vi.fn();
-    h.kw.testAuthority.configureScratchBoundaryHooksForTest({
-      relistenChannel: relisten,
-    });
-    const channel = process.channels[0];
-    const highHint = 0x1_0000_0000n;
-
-    writeChannelSyscall(
-      channel,
-      ABI_SYSCALLS.Shmat,
-      [BigInt(h.segId), highHint, 0n],
-    );
-    h.kw.testAuthority.dispatchScratchBoundarySyscallForTest(channel);
-
-    // The legacy kernel attachment helper does not own the process mapping
-    // address, but the host mmap path must retain every wasm64 pointer bit.
-    expect(h.shmatForTask).toHaveBeenCalledWith(
-      h.pids[2],
-      h.pids[2],
-      h.segId,
-      0,
-      0,
-    );
-    expect(h.syntheticMemorySyscalls).toHaveLength(1);
-    expect(h.syntheticMemorySyscalls[0]?.syscallNr).toBe(ABI_SYSCALLS.Mmap);
-    expect(h.syntheticMemorySyscalls[0]?.args[0]).toBe(highHint);
-    const view = new DataView(channel.memory.buffer, channel.channelOffset);
-    expect(Number(view.getBigInt64(CH_RETURN, true))).toBe(-12);
-    expect(view.getUint32(CH_ERRNO, true)).toBe(12);
-    expect(view.getUint32(CH_STATUS, true)).toBe(CHANNEL_STATUS_COMPLETE);
-    expect(relisten).toHaveBeenCalledWith(channel);
-  });
-
-  it("rejects a non-lossless wasm64 shmat hint before attachment state changes", () => {
-    const h = sysvHarness();
-    const process = (h.kw as any).processes.get(h.pids[2]);
-    process.ptrWidth = 8;
-    const relisten = vi.fn();
-    h.kw.testAuthority.configureScratchBoundaryHooksForTest({
-      relistenChannel: relisten,
-    });
-    const channel = process.channels[0];
-    const unsafeHint = BigInt(Number.MAX_SAFE_INTEGER) + 1n;
-
-    writeChannelSyscall(
-      channel,
-      ABI_SYSCALLS.Shmat,
-      [BigInt(h.segId), unsafeHint, 0n],
-    );
-    h.kw.testAuthority.dispatchScratchBoundarySyscallForTest(channel);
-
-    expect(h.shmatForTask).not.toHaveBeenCalled();
-    expect(h.handleChannel).not.toHaveBeenCalled();
-    const view = new DataView(channel.memory.buffer, channel.channelOffset);
-    expect(Number(view.getBigInt64(CH_RETURN, true))).toBe(-1);
-    expect(view.getUint32(CH_ERRNO, true)).toBe(14);
-    expect(view.getUint32(CH_STATUS, true)).toBe(CHANNEL_STATUS_COMPLETE);
-    expect(relisten).toHaveBeenCalledWith(channel);
   });
 
   it("passes shmdt to the kernel without a synthetic unmap", () => {
@@ -753,8 +563,5 @@ describe("SysV SHM coherence and lifecycle", () => {
 
     expect(h.syntheticMemorySyscalls.map(({ syscallNr }) => syscallNr))
       .toEqual([ABI_SYSCALLS.Shmdt]);
-    expect(h.lookupForTask).not.toHaveBeenCalled();
-    expect(h.shmdtAddrForTask).not.toHaveBeenCalled();
-    expect(h.sysv.callsTo("kernel_shared_mapping_sysv_publish_mapping")).toEqual([]);
   });
 });

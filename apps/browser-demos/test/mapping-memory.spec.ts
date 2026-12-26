@@ -35,7 +35,7 @@ for (const directSyscalls of [true, false]) {
           kernelWasm: await (await fetch("/__mapping_kernel")).arrayBuffer(),
           vfsImage: new Uint8Array(await (await fetch("/__mapping_image")).arrayBuffer()),
         });
-        const { exit } = await kernel.spawnFromVfs("/bin/program", ["program"]);
+        const { exit } = await kernel.spawnFromVfs("/bin/program", ["program", "shared"]);
         return { status: await exit, output };
       } finally {
         await kernel.destroy();

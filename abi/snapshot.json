@@ -10,6 +10,7 @@
       "export_deny",
       "extension_requests",
       "host_adapter",
+      "host_channel_scalar_contract",
       "image_request_wire",
       "kernel_exports",
       "kernel_final_retry_results",
@@ -2599,7 +2600,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 87,
+      "required_host_adapter_version": 88,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2877,15 +2878,6 @@
       "kernel_image_request",
       "kernel_initial_exec_commit",
       "kernel_install_host_stdin_pipe",
-      "kernel_ipc_shm_lookup_mapping_for_task",
-      "kernel_ipc_shm_record_mapping_for_process",
-      "kernel_ipc_shm_record_mapping_for_task",
-      "kernel_ipc_shmat_for_process",
-      "kernel_ipc_shmat_for_task",
-      "kernel_ipc_shmdt_addr_for_process",
-      "kernel_ipc_shmdt_addr_for_task",
-      "kernel_ipc_shmdt_for_process",
-      "kernel_ipc_shmdt_for_task",
       "kernel_is_fd_nonblock",
       "kernel_kgpu_complete",
       "kernel_kgpu_drain",
@@ -2965,7 +2957,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 87,
+    "version": 88,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -2982,6 +2974,34 @@
       {
         "bit": 1,
         "name": "shared_array_buffer"
+      }
+    ]
+  },
+  "host_channel_scalar_contract": {
+    "default_argument_kind": "i32",
+    "default_result_kind": "i32",
+    "syscalls": [
+      {
+        "arguments": [
+          {
+            "index": 1,
+            "kind": "process-address"
+          }
+        ],
+        "musl_name": "shmat",
+        "number": 345,
+        "result": "process-address"
+      },
+      {
+        "arguments": [
+          {
+            "index": 0,
+            "kind": "process-address"
+          }
+        ],
+        "musl_name": "shmdt",
+        "number": 346,
+        "result": "i32"
       }
     ]
   },
@@ -5094,71 +5114,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_ipc_shm_lookup_mapping_for_task",
-      "signature": "(i32,i32,i32) -> (i64)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_ipc_shm_read_chunk",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_ipc_shm_record_mapping_for_process",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_ipc_shm_record_mapping_for_task",
-      "signature": "(i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_ipc_shm_write_chunk",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_ipc_shmat",
-      "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_ipc_shmat_for_process",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_ipc_shmat_for_task",
-      "signature": "(i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_ipc_shmdt_addr",
-      "signature": "(i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_ipc_shmdt_addr_for_process",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_ipc_shmdt_addr_for_task",
-      "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_ipc_shmdt_for_process",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_ipc_shmdt_for_task",
-      "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_is_fd_nonblock",
       "signature": "(i32,i32) -> (i32)"
     },
@@ -6051,26 +6006,6 @@
       "kind": "func",
       "name": "kernel_shared_mapping_sync_process",
       "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_shared_mapping_sysv_drop_mapping",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_shared_mapping_sysv_publish_mapping",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_shared_mapping_sysv_sync_segment",
-      "signature": "(i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_shared_mapping_sysv_track",
-      "signature": "(i32,i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",

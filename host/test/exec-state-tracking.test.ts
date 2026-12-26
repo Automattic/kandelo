@@ -1612,7 +1612,6 @@ describe("exec host-state transition", () => {
     const memory = new WebAssembly.Memory({ initial: 1 });
     new Uint8Array(memory.buffer, 0x1000, 4).set([1, 2, 3, 4]);
     const kernelMemory = new WebAssembly.Memory({ initial: 2 });
-    const detach = vi.fn(() => 0);
     const sysv = createKernelSharedMappingStub();
     sysv.seed(7, 0x1000, { segId: 3, size: 4, readOnly: false });
     const worker = createWorker({
@@ -1623,10 +1622,7 @@ describe("exec host-state transition", () => {
       getKernelMem: () => new Uint8Array(kernelMemory.buffer),
       toKernelPtr: (value: number) => value,
       kernelInstance: {
-        exports: {
-          kernel_ipc_shmdt_for_process: detach,
-          ...sysv.exports,
-        },
+        exports: sysv.exports,
       },
     });
 
@@ -1637,7 +1633,6 @@ describe("exec host-state transition", () => {
     expect(sysv.callsTo("kernel_shared_mapping_sync_process")).toEqual([
       { name: "kernel_shared_mapping_sync_process", args: [7, 1] },
     ]);
-    expect(detach).not.toHaveBeenCalled();
     expect(sysv.count(7)).toBe(1);
 
     // The Rust exec commit already drained the attachment records, so
@@ -1647,7 +1642,6 @@ describe("exec host-state transition", () => {
     expect(sysv.callsTo("kernel_shared_mapping_release_process")).toEqual([
       { name: "kernel_shared_mapping_release_process", args: [7, 0, 0] },
     ]);
-    expect(detach).not.toHaveBeenCalled();
     expect(sysv.count(7)).toBe(0);
   });
 

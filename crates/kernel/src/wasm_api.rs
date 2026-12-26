@@ -3821,8 +3821,7 @@ fn put_thread_slot(slot: &crate::thread_slots::ThreadSlot, out: &mut [u8]) {
 }
 
 /// Hand out a slot of `pid`'s memory for its `vfork` child and write it to
-/// `out`. The host grows the memory over the slot and clears it. `-ENOMEM`:
-/// no room.
+/// `out`. `-ENOMEM`: no room.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_take_vfork_slot(pid: u32, out_ptr: *mut u8, out_len: u32) -> i32 {
     const LENGTH: u32 = wasm_posix_shared::thread_slot_contract::RECORD_BYTES;
@@ -3834,7 +3833,7 @@ pub extern "C" fn kernel_take_vfork_slot(pid: u32, out_ptr: *mut u8, out_len: u3
         return -(Errno::ESRCH as i32);
     };
     let slot_use = crate::thread_slots::SlotUse::VforkChild;
-    match proc.thread_slots.take(&mut proc.memory, slot_use, 0) {
+    match crate::thread_slots::take_ready(proc, &mut WasmHostIO, slot_use, 0) {
         Ok(slot) => {
             put_thread_slot(&slot, unsafe { core::slice::from_raw_parts_mut(out_ptr, LENGTH as usize) });
             0
@@ -7261,6 +7260,24 @@ fn dispatch_channel_mremap(
     result
 }
 
+fn dispatch_channel_shmat(args: &[i64; 6]) -> Result<usize, Errno> {
+    let shmid = args[0] as i32;
+    let address = checked_channel_process_address(345, args, 1)?;
+    let flags = args[2] as u32;
+    {
+        // Who is alone with a segment does not publish at every call.
+        let _gkl = GklGuard::acquire();
+        let mappings = unsafe { crate::memory::global_shared_mapping_table() };
+        let mut io = WasmSharedMappingIo::for_table(mappings);
+        mappings.sync_sysv_segment_from_attached(shmid, &mut io);
+    }
+    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
+    let mut host = WasmHostIO;
+    let result = syscalls::sys_shmat(proc, &mut host, shmid, address, flags);
+    deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
+    result
+}
+
 fn dispatch_channel_result(
     nr: u32,
     args: &[i64; 6],
@@ -7303,6 +7320,9 @@ fn dispatch_channel_result(
         }
         (126, ChannelResultKind::ProcessAddress) => {
             ChannelDispatchOutcome::process_address(dispatch_channel_mremap(args, scratch_region))
+        }
+        (345, ChannelResultKind::ProcessAddress) => {
+            ChannelDispatchOutcome::process_address(dispatch_channel_shmat(args))
         }
         (_, kind) => {
             unreachable!("channel {kind:?} result lacks a dedicated dispatcher for syscall {nr}")
@@ -7404,14 +7424,6 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
     macro_rules! caller_pointer_width {
         () => {
             u32::from(caller_pointer_width)
-        };
-    }
-    macro_rules! conditional_process_address {
-        ($index:literal) => {
-            match checked_channel_pointer(args[$index]) {
-                Ok(pointer) => pointer,
-                Err(error) => return -(error as i32),
-            }
         };
     }
     macro_rules! process_size {
@@ -8807,16 +8819,8 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
                 Err(e) => -(e as i32),
             }
         }
-        // SYS_SHMAT (345): the host allocates and populates the guest range.
-        345 => {
-            // The current kernel implementation ignores the requested attach
-            // address, but still validate the complete raw pointer so a future
-            // implementation cannot inherit the old i32 truncation.
-            let _shmaddr = conditional_process_address!(1);
-            kernel_ipc_shmat(a1, a2, a3)
-        }
         346 => {
-            let shmaddr = conditional_process_address!(0);
+            let shmaddr = process_address!(0);
             kernel_ipc_shmdt_addr(shmaddr)
         }
         347 => {
@@ -10157,163 +10161,27 @@ pub extern "C" fn kernel_validate_task(pid: u32, tid: u32) -> i32 {
     }
 }
 
-/// Attach to shared memory segment. Returns segment size, or negative errno.
-/// Host uses this + kernel_ipc_shm_read_chunk to transfer data to process memory.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_ipc_shmat(shmid: i32, shmaddr: i32, flags: i32) -> i32 {
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    let pid = table.current_pid();
-    if !table.has_current_tid_binding(pid) {
-        return -(Errno::ESRCH as i32);
-    }
-    kernel_ipc_shmat_for_process(pid, shmid, shmaddr, flags)
-}
-
-/// Host-side SysV attachment with an explicit kernel-owned process identity.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_ipc_shmat_for_process(
-    pid: u32,
-    shmid: i32,
-    _shmaddr: i32,
-    flags: i32,
-) -> i32 {
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    let (uid, gid) = match table.get(pid) {
-        Some(proc)
-            if pid != crate::process_table::SYNTHETIC_INIT_PID
-                && matches!(proc.state, ProcessState::Running | ProcessState::Stopped) =>
-        {
-            (proc.effective_uid(), proc.effective_gid())
-        }
-        _ => return -(Errno::ESRCH as i32),
-    };
-    // A grouped participant must not enter the host's ordinary synthetic-mmap
-    // and byte-mirror attachment path. Refuse before ipc.shmat charges nattch.
-    if let Err(error) = table.validate_legacy_mapping_backend(pid) {
-        return -(error as i32);
-    }
-    let ipc = unsafe { crate::ipc::global_ipc_table() };
-    match ipc.shmat(shmid, pid, flags as u32, uid, gid) {
-        Ok(size) => match i32::try_from(size) {
-            Ok(size) => size,
-            Err(_) => {
-                let _ = ipc.shmdt(shmid, pid);
-                -(Errno::EOVERFLOW as i32)
-            }
-        },
-        Err(e) => -(e as i32),
-    }
-}
-
-/// Guest-originated SysV attachment for an exact live calling task.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_ipc_shmat_for_task(
-    pid: u32,
-    tid: u32,
-    shmid: i32,
-    shmaddr: i32,
-    flags: i32,
-) -> i32 {
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    if table.validate_task(pid, tid).is_err() {
-        return -(Errno::ESRCH as i32);
-    }
-    kernel_ipc_shmat_for_process(pid, shmid, shmaddr, flags)
-}
-
 fn ipc_record_shm_mapping(
     pid: u32,
     addr: usize,
     shmid: i32,
     size: u32,
-    require_live_process: bool,
 ) -> Result<(), Errno> {
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     let proc = table.get_mut(pid).ok_or(Errno::ESRCH)?;
-    if proc.state == ProcessState::Limbo
-        || (require_live_process
-            && !matches!(proc.state, ProcessState::Running | ProcessState::Stopped))
-    {
+    if !matches!(proc.state, ProcessState::Running | ProcessState::Stopped) {
         return Err(Errno::ESRCH);
     }
     proc.record_shm_mapping(addr, shmid, size as usize)
 }
 
-/// Record one host-materialized attachment for a retained process.
-///
-/// This process form is used while a fork child exists in Rust but has no
-/// running guest task yet. The host byte mirror is not authoritative for
-/// attachment identity or lifetime.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_ipc_shm_record_mapping_for_process(
-    pid: u32,
-    addr: usize,
-    shmid: i32,
-    size: u32,
-) -> i32 {
-    let _gkl = GklGuard::acquire();
-    match ipc_record_shm_mapping(pid, addr, shmid, size, true) {
-        Ok(()) => 0,
-        Err(e) => -(e as i32),
-    }
-}
-
-/// Record one host-materialized attachment for an exact live calling task.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_ipc_shm_record_mapping_for_task(
-    pid: u32,
-    tid: u32,
-    addr: usize,
-    shmid: i32,
-    size: u32,
-) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    if let Err(e) = table.validate_task(pid, tid) {
-        return -(e as i32);
-    }
-    match ipc_record_shm_mapping(pid, addr, shmid, size, true) {
-        Ok(()) => 0,
-        Err(e) => -(e as i32),
-    }
-}
-
-/// Look up an attachment owned by an exact live task.
-///
-/// The nonnegative result packs the byte size in the upper 32 bits and the
-/// shmid in the lower 32 bits. Sizes are capped when recorded so every valid
-/// result remains distinguishable from a negative errno without borrowing the
-/// shared scratch channel.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_ipc_shm_lookup_mapping_for_task(
-    pid: u32,
-    tid: u32,
-    addr: usize,
-) -> i64 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    if let Err(e) = table.validate_task(pid, tid) {
-        return -(e as i64);
-    }
-    let mapping = match table.get(pid).and_then(|proc| proc.shm_mapping_at(addr)) {
-        Some(mapping) => mapping,
-        None => return -(Errno::EINVAL as i64),
-    };
-    let size = match u32::try_from(mapping.size) {
-        Ok(size) if size <= i32::MAX as u32 => size,
-        _ => return -(Errno::EOVERFLOW as i64),
-    };
-    ((size as i64) << 32) | i64::from(mapping.shmid as u32)
-}
-
-fn ipc_shmdt_addr(pid: u32, addr: usize, require_live_process: bool) -> Result<(), Errno> {
+/// Detach the attachment at `addr`, also from a process that ended.
+fn ipc_shmdt_addr(pid: u32, addr: usize) -> Result<(), Errno> {
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     let mapping = {
         let proc = table.get(pid).ok_or(Errno::ESRCH)?;
         if pid == crate::process_table::SYNTHETIC_INIT_PID
             || proc.state == ProcessState::Limbo
-            || (require_live_process
-                && !matches!(proc.state, ProcessState::Running | ProcessState::Stopped))
         {
             return Err(Errno::ESRCH);
         }
@@ -10329,100 +10197,13 @@ fn ipc_shmdt_addr(pid: u32, addr: usize, require_live_process: bool) -> Result<(
     }
 }
 
-/// Detach the attachment at an exact address for a retained process.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_ipc_shmdt_addr_for_process(pid: u32, addr: usize) -> i32 {
-    let _gkl = GklGuard::acquire();
-    match ipc_shmdt_addr(pid, addr, false) {
-        Ok(()) => 0,
-        Err(e) => -(e as i32),
-    }
-}
-
-/// Detach the attachment at an exact address for a live calling task.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_ipc_shmdt_addr_for_task(pid: u32, tid: u32, addr: usize) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    if let Err(e) = table.validate_task(pid, tid) {
-        return -(e as i32);
-    }
-    match ipc_shmdt_addr(pid, addr, true) {
-        Ok(()) => 0,
-        Err(e) => -(e as i32),
-    }
-}
-
-/// Dispatch-bound shmdt wrapper used by the scalar syscall path.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_ipc_shmdt_addr(addr: usize) -> i32 {
+/// `shmdt` by the calling task.
+fn kernel_ipc_shmdt_addr(addr: usize) -> i32 {
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
     let result = syscalls::sys_shmdt(proc, &mut WasmHostIO, addr);
     deliver_pending_signals_with_locks(proc, advisory_locks, &mut WasmHostIO);
     match result {
         Ok(()) => 0,
-        Err(e) => -(e as i32),
-    }
-}
-
-/// Host-side SysV detach with an explicit retained process identity. Exited
-/// zombies remain eligible so teardown can release attachments after death.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_ipc_shmdt_for_process(pid: u32, shmid: i32) -> i32 {
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    match table.get(pid) {
-        Some(proc)
-            if pid != crate::process_table::SYNTHETIC_INIT_PID
-                && proc.state != ProcessState::Limbo => {}
-        _ => return -(Errno::ESRCH as i32),
-    }
-    let ipc = unsafe { crate::ipc::global_ipc_table() };
-    match ipc.shmdt(shmid, pid) {
-        Ok(()) => 0,
-        Err(e) => -(e as i32),
-    }
-}
-
-/// Guest-originated SysV detach for an exact live calling task.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_ipc_shmdt_for_task(pid: u32, tid: u32, shmid: i32) -> i32 {
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    if table.validate_task(pid, tid).is_err() {
-        return -(Errno::ESRCH as i32);
-    }
-    kernel_ipc_shmdt_for_process(pid, shmid)
-}
-
-/// Read a chunk of shared memory segment data into scratch area.
-/// Returns bytes written to out_ptr.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_ipc_shm_read_chunk(
-    shmid: i32,
-    offset: u32,
-    out_ptr: *mut u8,
-    max_len: u32,
-) -> i32 {
-    let ipc = unsafe { crate::ipc::global_ipc_table() };
-    let buf = unsafe { core::slice::from_raw_parts_mut(out_ptr, max_len as usize) };
-    match ipc.shm_read_chunk(shmid, offset, buf) {
-        Ok(n) => n as i32,
-        Err(e) => -(e as i32),
-    }
-}
-
-/// Write a chunk of data from scratch area into shared memory segment.
-/// Returns bytes written.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_ipc_shm_write_chunk(
-    shmid: i32,
-    offset: u32,
-    data_ptr: *const u8,
-    data_len: u32,
-) -> i32 {
-    let ipc = unsafe { crate::ipc::global_ipc_table() };
-    let data = unsafe { core::slice::from_raw_parts(data_ptr, data_len as usize) };
-    match ipc.shm_write_chunk(shmid, offset, data) {
-        Ok(n) => n as i32,
         Err(e) => -(e as i32),
     }
 }
@@ -10522,19 +10303,14 @@ fn fence_all_mapped_files() -> Result<(), Errno> {
 // `munmap`, `mremap` and `mprotect`, at every syscall boundary, across `fork`,
 // and at `exec` and teardown.
 //
-// The entry points that touch a calling process's memory are host-driven
-// rather than run inside the kernel's own `mmap` and boundary dispatch for
-// two reasons. The host grows a process's memory only after the kernel
-// returns from `mmap`, so the new mapping cannot be populated from inside it.
-// And the boundary sync must run before *every* syscall, including the ones
-// the host completes without entering the kernel.
+// The boundary sync is driven by the host because it must run before *every*
+// syscall, including the ones the host completes without entering the kernel.
+// It drives the others too, in the order in which it does the same for the
+// files whose bytes it has. `shmat` and `shmdt` need none of them.
 //
 // Process byte transfer uses `host_proc_read_bytes` / `host_proc_write_bytes`.
 // `host_proc_compare_bytes` adds a checked read-only comparison against a
 // Rust-owned snapshot; it changes no boundary or backing-refresh obligation.
-
-/// `SHM_RDONLY`. `crate::ipc`'s copy is private, and fork inheritance is the
-/// only other site that must reproduce a guest's attach flags.
 
 fn shared_mapping_errno(result: Result<(), Errno>) -> i32 {
     match result {
@@ -10818,123 +10594,6 @@ pub extern "C" fn kernel_shared_mapping_protect(
     0
 }
 
-/// Start mirroring a freshly materialized SysV attachment, seeding the
-/// process's mapped range from the segment's authoritative bytes.
-///
-/// Returns 0, or a negative errno. `-EEXIST` means an attachment is already
-/// mirrored at that address, which is an internal coherence failure rather
-/// than a retryable condition.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_shared_mapping_sysv_track(
-    pid: u32,
-    addr: usize,
-    seg_id: i32,
-    size: u32,
-    read_only: i32,
-) -> i32 {
-    let _gkl = GklGuard::acquire();
-    if size == 0 || seg_id < 0 {
-        return -(Errno::EINVAL as i32);
-    }
-    let table = unsafe { crate::memory::global_shared_mapping_table() };
-    if table.sysv_mapping(pid, addr as u64).is_some() {
-        return -(Errno::EEXIST as i32);
-    }
-    let mut io = WasmSharedMappingIo::for_table(table);
-    shared_mapping_errno(table.track_sysv_mapping(
-        pid,
-        addr as u64,
-        seg_id,
-        size as usize,
-        read_only != 0,
-        &mut io,
-    ))
-}
-
-/// Publish every current attachment of one segment before a new observer joins
-/// it, so the newcomer starts from the latest shared state.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_shared_mapping_sysv_sync_segment(seg_id: i32) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { crate::memory::global_shared_mapping_table() };
-    let mut io = WasmSharedMappingIo::for_table(table);
-    table.sync_sysv_segment_from_attached(seg_id, &mut io);
-    0
-}
-
-/// Check one attachment's mirror against the attachment record the caller
-/// resolved, without mutating anything.
-///
-/// `shmdt` resolves the record, publishes, detaches, and only then forgets the
-/// mirror, so that a failed detach leaves a mirrored attachment rather than an
-/// attachment nobody is reconciling. That order needs a publish step separate
-/// from the drop.
-///
-/// A divergence between the two in-kernel authorities is reported as `EIO`
-/// rather than papered over: it means the byte mirror cannot be published for
-/// an attachment the caller is about to release.
-fn sysv_mirror_matches(
-    table: &crate::memory::SharedMappingTable,
-    pid: u32,
-    addr: usize,
-    expect_seg_id: i32,
-    expect_size: u32,
-) -> bool {
-    let Some(mapping) = table.sysv_mapping(pid, addr as u64) else {
-        return false;
-    };
-    expect_seg_id >= 0
-        && expect_size != 0
-        && mapping.seg_id == expect_seg_id
-        && mapping.size == expect_size as usize
-}
-
-/// Publish one attachment's writes into its segment and import the
-/// authoritative result, leaving the mirror in place.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_shared_mapping_sysv_publish_mapping(
-    pid: u32,
-    addr: usize,
-    expect_seg_id: i32,
-    expect_size: u32,
-) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { crate::memory::global_shared_mapping_table() };
-    if !sysv_mirror_matches(table, pid, addr, expect_seg_id, expect_size) {
-        return -(Errno::EIO as i32);
-    }
-    let mut io = WasmSharedMappingIo::for_table(table);
-    if table.sync_sysv_mapping(pid, addr as u64, &mut io) {
-        0
-    } else {
-        -(Errno::EIO as i32)
-    }
-}
-
-/// Stop mirroring one attachment.
-///
-/// The kernel's own attachment record is a separate authority; this never
-/// detaches. Callers reach here after a successful `shmdt`, or while unwinding
-/// a `shmat` whose later steps failed.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_shared_mapping_sysv_drop_mapping(
-    pid: u32,
-    addr: usize,
-    expect_seg_id: i32,
-    expect_size: u32,
-) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { crate::memory::global_shared_mapping_table() };
-    if !sysv_mirror_matches(table, pid, addr, expect_seg_id, expect_size) {
-        return -(Errno::EIO as i32);
-    }
-    if table.drop_sysv_mapping(pid, addr as u64) {
-        0
-    } else {
-        -(Errno::EIO as i32)
-    }
-}
-
 /// Drop every kernel-owned shared mapping of a process.
 ///
 /// `publish` forces a final publication first. `detach` also releases the
@@ -10962,7 +10621,7 @@ pub extern "C" fn kernel_shared_mapping_release_process(
     }
     if detach != 0 {
         for (addr, _, _, _) in table.sysv_attachments_for(pid) {
-            if let Err(e) = ipc_shmdt_addr(pid, addr as usize, false) {
+            if let Err(e) = ipc_shmdt_addr(pid, addr as usize) {
                 return -(e as i32);
             }
         }
@@ -10992,7 +10651,7 @@ impl crate::memory::SysvAttachmentOps for WasmSysvAttachmentOps {
     fn record(&mut self, pid: u32, addr: u64, seg_id: i32, size: usize) -> Result<(), Errno> {
         let size = u32::try_from(size).map_err(|_| Errno::EOVERFLOW)?;
         let addr = usize::try_from(addr).map_err(|_| Errno::EOVERFLOW)?;
-        ipc_record_shm_mapping(pid, addr, seg_id, size, true)
+        ipc_record_shm_mapping(pid, addr, seg_id, size)
     }
 
     fn detach_segment(&mut self, pid: u32, seg_id: i32) {
@@ -11002,7 +10661,7 @@ impl crate::memory::SysvAttachmentOps for WasmSysvAttachmentOps {
 
     fn detach_addr(&mut self, pid: u32, addr: u64) -> Result<(), Errno> {
         let addr = usize::try_from(addr).map_err(|_| Errno::EOVERFLOW)?;
-        ipc_shmdt_addr(pid, addr, false)
+        ipc_shmdt_addr(pid, addr)
     }
 }
 

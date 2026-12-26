@@ -36,8 +36,7 @@ async function actualCloneRetirementControl(
   disposition: "stale" | "deferred" | "started-stale" | "constructor-failure" | "termination-failure" | "started",
   factory?: () => WorkerHandle,
   /** When another thread's exec replaces the program. */
-  execDuring?: "clone" | "clone allocation" | "clone attachment",
-  slotAddress = 0,
+  execDuring?: "clone" | "clone attachment",
 ) {
   let replaced = false;
   const exec = (step: typeof execDuring) => { replaced ||= step === execDuring; };
@@ -73,7 +72,7 @@ async function actualCloneRetirementControl(
       version: async () => 0, read: async () => null, admitTranslation: async () => undefined,
     }),
     isExecHandoffActive: () => replaced,
-    isProcessExecutionActive: () => { exec("clone allocation"); return execDuring !== "clone"; },
+    isProcessExecutionActive: () => { exec("clone attachment"); return execDuring !== "clone"; },
     attachThreadChannel,
     giveBackThreadSlot(_pid, id) { expect(slots.delete(id)).toBe(true); },
     getKernelAbiVersion: () => ABI_VERSION,
@@ -148,7 +147,7 @@ async function actualCloneRetirementControl(
     pid, tid, fnPtr: 1, argPtr: 0, stackPtr: 0, tlsPtr: 0, ctidPtr: 0, memory,
     slot: {
       id: 1,
-      ...threadSlotAt(slotAddress, 4 * 65536, { offset: 0, byteLength: 65536 }),
+      ...threadSlotAt(0, 4 * 65536, { offset: 0, byteLength: 65536 }),
       // Read while the slot is made ready.
       get forkSaveOffset() { exec("clone attachment"); return 65536; },
     },
@@ -306,7 +305,7 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
       threadFences: "missing", leaseDisposition: "forced" });
   });
 
-  it.each(["clone", "clone allocation", "clone attachment"] as const)(
+  it.each(["clone", "clone attachment"] as const)(
     `${host} actual clone gives an exec's new program no thread (${ptrWidth}, exec during %s)`, async step => {
       const r = await actualCloneRetirementControl(host, ptrWidth, "started", undefined, step);
       await expect(r.pending).rejects.toThrow(`Process 41 changed generation during ${step}`);
@@ -337,14 +336,7 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
     expect(r.events.at(-1)).toMatchObject({ threads: 1, acknowledgedThreads: 0, threadFences: "missing" });
   });
 
-  it(`${host} actual clone reports a slot it cannot make ready and a thread that fails (${ptrWidth})`, async () => {
-    const full = await actualCloneRetirementControl(host, ptrWidth, "started", undefined, undefined, 65536);
-    await expect(full.pending).rejects.toThrow();
-    expect(full.diagnostics).toEqual([
-      { pid: 41, source: "clone allocation", message: expect.stringContaining("pid=41") },
-    ]);
-    expect(full.createWorker).not.toHaveBeenCalled();
-
+  it(`${host} actual clone reports a thread that fails (${ptrWidth})`, async () => {
     const r = await actualCloneRetirementControl(host, ptrWidth, "started");
     await r.launched;
     const backing = r.createWorker.mock.results[0].value;

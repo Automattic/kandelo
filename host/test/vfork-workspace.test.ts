@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { BorrowedVforkWorkspace } from "../src/vfork-workspace";
-import { prepareThreadSlot, threadSlotAt } from "../src/thread-slots";
+import { threadSlotAt } from "../src/thread-slots";
 
 const PAGE = 65_536;
 
@@ -21,7 +21,6 @@ describe("borrowed vfork workspace", () => {
     });
     const parentChannelOffset = 2 * PAGE;
     const childControl = threadSlotAt(6 * PAGE, 4 * PAGE, { offset: 6 * PAGE, byteLength: PAGE });
-    prepareThreadSlot(shared, childControl, 4);
     const workspace = new BorrowedVforkWorkspace(
       shared,
       4,

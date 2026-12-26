@@ -4299,7 +4299,9 @@ fn render_ts_module() -> String {
          \x20 Record<number, Readonly<Partial<Record<ChannelArgumentIndex, ChannelScalarSlotKind>>>>\n\
          > = {\n",
     );
-    for contract in shared::channel_scalar::SYSCALLS {
+    let mut contracts: Vec<_> = [shared::channel_scalar::SYSCALLS, shared::channel_scalar::HOST_SYSCALLS].concat();
+    contracts.sort_by_key(|contract| contract.syscall_number);
+    for contract in &contracts {
         if contract.arguments.is_empty() {
             continue;
         }
@@ -4324,7 +4326,7 @@ fn render_ts_module() -> String {
          \x20 Partial<Record<number, ChannelResultKind>>\n\
          > = {\n",
     );
-    for contract in shared::channel_scalar::SYSCALLS {
+    for contract in &contracts {
         if contract.result == shared::channel_scalar::ChannelResultKind::I32 {
             continue;
         }
@@ -5357,7 +5359,8 @@ fn declared_snapshot_sections() -> Sections {
     s.add(Program, "channel_request_flags", channel_request_flags());
     s.add(Program, "channel_signal_area", channel_signal_area());
     s.add(Program, "channel_buffers", channel_buffers());
-    s.add(Program, "channel_scalar_contract", channel_scalar_contract());
+    s.add(Program, "channel_scalar_contract", channel_scalar_contract(shared::channel_scalar::SYSCALLS));
+    s.add(KernelHost, "host_channel_scalar_contract", channel_scalar_contract(shared::channel_scalar::HOST_SYSCALLS));
 
     s.add(Program, "marshalled_structs", marshalled_structs());
     let mut stat_wire = wasm_stat_layout(true);
@@ -6055,8 +6058,8 @@ fn statfs_flags() -> [(&'static str, u32); 1] {
     [("ST_NOSUID", shared::statfs_flags::ST_NOSUID)]
 }
 
-fn channel_scalar_contract() -> Value {
-    let syscalls: Vec<Value> = shared::channel_scalar::SYSCALLS
+fn channel_scalar_contract(syscalls: &[shared::channel_scalar::ChannelScalarSyscall]) -> Value {
+    let syscalls: Vec<Value> = syscalls
         .iter()
         .map(|contract| {
             let arguments: Vec<Value> = contract
@@ -11293,7 +11296,7 @@ mod tests {
             )));
         }
 
-        let snapshot = channel_scalar_contract();
+        let snapshot = channel_scalar_contract(shared::channel_scalar::SYSCALLS);
         assert_eq!(snapshot["default_argument_kind"], json!("i32"));
         assert_eq!(snapshot["default_result_kind"], json!("i32"));
         assert_eq!(
