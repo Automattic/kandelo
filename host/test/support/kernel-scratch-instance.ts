@@ -173,6 +173,10 @@ function signatures(
       parameters: [],
       result: i32,
     },
+    kernel_disk_name: {
+      parameters: [i32, pointer, i32],
+      result: i32,
+    },
     kernel_resolve_data: {
       parameters: [i32, pointer, i32],
       result: i32,

@@ -1,0 +1,1 @@
+**A saved computer that lost power while it was being created starts again.** If the very first write to its disk was cut short, a computer started from an image refused to open from then on. Nothing was on that disk yet, so the kernel now makes it again.

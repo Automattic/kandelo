@@ -35,7 +35,6 @@ import {
   lstatSync,
   mkdtempSync,
   openSync,
-  opendirSync,
   readSync,
   rmSync,
   statSync,
@@ -65,8 +64,7 @@ import type {
   ResolvedSpawnProgram,
 } from "./kernel-worker";
 import { HostDirectories, NodePlatformIO } from "./vfs/host-directories";
-import { nodeStorage, openNodeOverlayStorage } from "./vfs/node-overlay-storage";
-import { parseSealedGenerationSlot } from "./vfs/overlay-generation-seal";
+import { nodeDiskDirectory, openNodeOverlayStorage } from "./vfs/node-overlay-storage";
 import type { PersistentOverlayStorage } from "./vfs/overlay-storage";
 import { LiveOverlayCompactor, type LiveFilesystemCompactor, NoValidOverlayGenerationError, validateSavedKifsProfile } from "./vfs/overlay-generation-selection";
 import { UnconfirmedOverlayActivationError } from "./vfs/overlay-generation-activation";
@@ -1049,63 +1047,24 @@ async function handleInit(msg: InitMessage) {
     const lock = await acquireRootfsStorageLock(path);
     try {
       persistentOverlayLock = lock;
-      const backend = nodeStorage(dirname(path));
       overlayGenerationMetadata = new OverlayGenerationMetadata(kernelWorker.rootfsTransportMetadataBudget());
-      const files = {
-        metadata: overlayGenerationMetadata,
-        activationCodec: kernelWorker.overlayActivationCodec(),
-        sealCodec: kernelWorker.overlaySealCodec(),
-        flushDirectory: process.platform === "linux" || process.platform === "darwin"
-          ? () => backend.flushDirectory() : undefined,
-        *listSlots() {
-          const prefix = `${basename(path)}.`;
-          const directory = opendirSync(dirname(path));
-          try {
-            for (let entry = directory.readSync(); entry !== null; entry = directory.readSync()) {
-              const name = entry.name;
-              if (!name.startsWith(prefix)) continue;
-              const match = /^(g[0-9]+)\.(?:journal|index|seal)$/.exec(name.slice(prefix.length));
-              if (match !== null) {
-                if (parseSealedGenerationSlot(match[1]!) === null) {
-                  throw new Error("persistent overlay generation slot is invalid");
-                }
-                yield match[1]!;
-              }
-            }
-          } finally { directory.closeSync(); }
-        },
-        open: async (slot, file, create) => {
-          const name = slot === "legacy" ? file === "journal" ? basename(path) : `${basename(path)}.${file}`
-            : `${basename(path)}.${slot}.${file}`;
-          if (!create && !existsSync(join(dirname(path), name))) return null;
-          return openNodeOverlayStorage(dirname(path), name, create, storageCloseLedger);
-        },
-        remove: async (slot, file) => {
-          try {
-            unlinkSync(slot === "legacy" ? file === "journal" ? path : `${path}.${file}` : `${path}.${slot}.${file}`);
-          } catch (error) {
-            if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
-          }
-        },
-      } satisfies import("./vfs/overlay-generation-selection").OverlayGenerationFiles;
       const boot = await kernelWorker.bootComputerPersistence(
-        files, resizable, msg.requireExistingRootfsPersistence,
+        nodeDiskDirectory(path, storageCloseLedger),
+        {
+          metadata: overlayGenerationMetadata,
+          activationCodec: kernelWorker.overlayActivationCodec(),
+          sealCodec: kernelWorker.overlaySealCodec(),
+        },
+        resizable, msg.requireExistingRootfsPersistence,
         (message, source) => post({
           type: "host_diagnostic", pid: 0, source: source ?? "Persistent rootfs", message,
         }),
         msg.kifsUpgradeProfile, () => findRepositoryFiles(false), msg.journalEnabled,
       );
-      if ("volume" in boot) {
-        persistentOverlay = boot.volume;
-        persistentOverlayIndex = boot.redo ?? null;
+      if (boot === null) {
         findRepositoryFiles(true);
-        liveOverlayCompactor = kernelWorker.createLiveKifsCompactor(boot, files, (volume, redo) => {
-          persistentOverlay = volume;
-          persistentOverlayIndex = redo ?? null;
-        }, error => post({ type: "host_diagnostic", pid: 0, source: "Persistent rootfs",
-          message: `KIFS compaction failed: ${error}` }));
       } else {
-        const { active, handoff } = boot;
+        const { active, handoff, files } = boot;
         persistentOverlay = active.journal;
         persistentOverlayIndex = active.index ?? null;
         processMemoryCreators.assertOpen("persistent compactor initialization");
@@ -3061,6 +3020,7 @@ async function performDestroy() {
   groupedSession = undefined;
   await liveOverlayCompactor?.stop();
   liveOverlayCompactor = null;
+  await kernelWorker?.stopSavedDisk();
   // Destroy can run before init constructs the adapter. Spares hold no
   // process state; wait until each has ended so none outlives destroy.
   await workerAdapter?.dispose();
@@ -3100,7 +3060,7 @@ async function performDestroy() {
   kernelWorker.shutdownPcmTransport();
   await kernelWorker.shutdownKgpu();
   let persistenceSyncFailure: string | undefined;
-  if (persistentOverlay !== null) {
+  if (persistentOverlay !== null || kernelWorker.hasSavedDisk) {
     try {
       kernelWorker.syncRootfsPersistence();
     } catch (error) {

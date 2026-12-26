@@ -4600,4 +4600,18 @@ says nothing is left to wait for. `host_resolution_failed(pointer, length,
 errno)` replaces `host_resolution_rejected`; errno 0 means the bytes failed
 their check. `kernel_resolve_restart` is gone.
 
+The kernel decides which files are a saved computer's KIFS disk and in what
+order they change. `kernel_disk_open(flags, base words...)` opens or makes a
+disk and `kernel_disk_compact()` compacts it; both end with
+`host_disk_done(operation, how, detail)`. `kernel_disk_maintain()` writes
+changes back and compacts a disk that has grown enough. `kernel_disk_stop()` returns 1 while
+an operation is under way. The kernel names files through `host_disk_open`,
+`_remove` and `_list`, and has the image loaded with `host_disk_load_image`; the
+host answers with `kernel_disk_reply(request, answer)`, after one
+`kernel_disk_name` for each listed file. `host_disk_len`, `_read`, `_write`,
+`_flush`, `_truncate`, `_close` and `_flush_names` act at once on the handles
+those answers gave. `shared::disk_contract` has the flags and outcomes. This
+replaces `kernel_rootfs_install_image`, `kernel_rootfs_mount_kifs_v3_journaled`,
+`kernel_rootfs_kifs_compaction_needed` and the KIFS handoff exports.
+
 Programs keep ABI 56. Rebuild the kernel and host together.

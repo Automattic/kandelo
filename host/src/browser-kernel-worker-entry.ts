@@ -76,7 +76,7 @@ import { openOpfsFileReference } from "./vfs/opfs-file-reference";
 import type { ResolvedStore } from "./vfs/resolved-store";
 import { openOpfsDeferredByteStorage } from "./vfs/opfs-deferred-byte-storage";
 import { BrowserTimeProvider } from "./vfs/time";
-import { OpfsOverlayStorageFile, overlayStorageReader } from "./vfs/overlay-storage";
+import { opfsDiskDirectory, OpfsOverlayStorageFile, overlayStorageReader } from "./vfs/overlay-storage";
 import type { PersistentOverlayStorage } from "./vfs/overlay-storage";
 import { LiveOverlayCompactor, type LiveFilesystemCompactor, NoValidOverlayGenerationError, UnfinishedDiskError, validateSavedKifsProfile } from "./vfs/overlay-generation-selection";
 import { UnconfirmedOverlayActivationError } from "./vfs/overlay-generation-activation";
@@ -1264,41 +1264,35 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
     if (!kernelWorker?.servesRoot) throw new Error("rootfs persistence requires a rootfs image");
     const resizable = msg.experimentalResizablePersistenceName !== undefined;
     overlayGenerationMetadata = new OverlayGenerationMetadata(kernelWorker.rootfsTransportMetadataBudget());
-    const files = {
-      metadata: overlayGenerationMetadata,
-      activationCodec: kernelWorker.overlayActivationCodec(),
-      sealCodec: kernelWorker.overlaySealCodec(),
-      listSlots: () => OpfsOverlayStorageFile.listSlots(persistenceName),
-      open: async (slot, file, create) => {
-        if (installing !== null && slot === "g0" && file === "volume") {
+    const directory = opfsDiskDirectory(persistenceName, storageCloseLedger);
+    const boot = await kernelWorker.bootComputerPersistence(
+      {
+        ...directory,
+        // The image that is loaded is the disk's first volume already.
+        open: async (name, create) => {
+          if (installing === null || name !== "g0.volume") return directory.open(name, create);
           const volume = installing;
           installing = null;
           return volume;
-        }
-        return OpfsOverlayStorageFile.openFile(persistenceName, slot, file, create, storageCloseLedger);
+        },
       },
-      remove: (slot, file) => OpfsOverlayStorageFile.removeFile(persistenceName, slot, file),
-    } satisfies import("./vfs/overlay-generation-selection").OverlayGenerationFiles;
-    const boot = await kernelWorker.bootComputerPersistence(
-      files, resizable, msg.requireExistingRootfsPersistence,
+      {
+        metadata: overlayGenerationMetadata,
+        activationCodec: kernelWorker.overlayActivationCodec(),
+        sealCodec: kernelWorker.overlaySealCodec(),
+      },
+      resizable, msg.requireExistingRootfsPersistence,
       (message, source) => post({
         type: "host_diagnostic", pid: 0, source: source ?? "Persistent rootfs", message,
       }),
       msg.kifsUpgradeProfile, () => {}, msg.journalEnabled, msg.savedDisk,
     );
-    if ("volume" in boot) {
-      persistentOverlay = boot.volume;
-      persistentOverlayIndex = boot.redo ?? null;
+    if (boot === null) {
       // The disk has everything now, so the image's owner may remove it.
       opfsImageReader?.close();
       opfsImageReader = null;
-      liveOverlayCompactor = kernelWorker.createLiveKifsCompactor(boot, files, (volume, redo) => {
-        persistentOverlay = volume;
-        persistentOverlayIndex = redo ?? null;
-      }, error => post({ type: "host_diagnostic", pid: 0, source: "Persistent rootfs",
-        message: `KIFS compaction failed: ${error}` }));
     } else {
-      const { active, handoff } = boot;
+      const { active, handoff, files } = boot;
       persistentOverlay = active.journal;
       persistentOverlayIndex = active.index ?? null;
       processMemoryCreators.assertOpen("persistent compactor initialization");
@@ -3766,6 +3760,7 @@ async function performDestroy() {
   groupedSession = undefined;
   await liveOverlayCompactor?.stop();
   liveOverlayCompactor = null;
+  await kernelWorker?.stopSavedDisk();
   await storageCloseLedger.beginRetirement();
   // Destroy can run before init constructs the adapter. Spares hold no
   // process state; wait until each has ended so none outlives destroy.
@@ -3799,7 +3794,7 @@ async function performDestroy() {
     });
   }
   let persistenceSyncFailure: string | undefined;
-  if (persistentOverlay !== null) {
+  if (persistentOverlay !== null || kernelWorker?.hasSavedDisk) {
     try {
       kernelWorker.syncRootfsPersistence();
     } catch (error) {

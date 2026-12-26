@@ -128,24 +128,28 @@ fn reclaim_unpublished(input: &[u8]) -> Result<u32, Errno> {
 /// generation last, before the disk is mounted. Until a record names a
 /// generation, nothing has run on the disk, so the host may remove it and
 /// install again. Any other fault is damage and never a reason to make the
-/// disk again. The flags tell what the storage has:
+/// disk again. A torn first record reads as none.
 ///
-/// - 1: a readable activation record, which follows.
-/// - 2: an install's files, beyond an image in the first volume.
-/// - 4: a journal in the format before KIFS, which holds somebody's work.
-///
-/// A torn first record reads as none. An install that got further left files.
-fn install_unfinished(input: &[u8]) -> Result<u32, Errno> {
+/// `installed`: there are an install's files, beyond an image in the first
+/// volume. `earlier_journal`: there is a journal in the format before KIFS,
+/// which holds somebody's work.
+pub(crate) fn install_unfinished(record: Option<&ActivationRecord>, installed: bool, earlier_journal: bool) -> bool {
+    let unfinished = match record {
+        Some(record) => record.slot.is_none() && record.generation == 0,
+        None => !installed,
+    };
+    unfinished && !earlier_journal
+}
+
+/// The flags of the packed form: 1, a record follows; 2, `installed`; 4,
+/// `earlier_journal`.
+fn install_unfinished_packed(input: &[u8]) -> Result<u32, Errno> {
     let flags = header(input, 8 + WIRE_BYTES, 7)?;
     let record = if flags & 1 != 0 { Some(identity(&input[8..])?) } else {
         if input[8..].iter().any(|byte| *byte != 0) { return Err(Errno::EINVAL); }
         None
     };
-    let unfinished = match record {
-        Some(record) => record.slot.is_none() && record.generation == 0,
-        None => flags & 2 == 0,
-    };
-    Ok(u32::from(unfinished && flags & 4 == 0))
+    Ok(u32::from(install_unfinished(record.as_ref(), flags & 2 != 0, flags & 4 != 0)))
 }
 
 pub(crate) fn codec(operation: u32, input: &[u8], output: &mut [u8]) -> Result<usize, Errno> {
@@ -176,7 +180,7 @@ pub(crate) fn codec(operation: u32, input: &[u8], output: &mut [u8]) -> Result<u
         },
         24 => retention(input)?,
         25 => reclaim_unpublished(input)?,
-        32 => install_unfinished(input)?,
+        32 => install_unfinished_packed(input)?,
         _ => return Err(Errno::EINVAL),
     };
     if output.len() < 4 { return Err(Errno::EINVAL); }

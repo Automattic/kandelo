@@ -4,7 +4,6 @@ use super::*;
 use crate::kifs_v3::{InodeRecord, KifsNamespace, KifsVolume, Portable, ROOT_INODE, Timestamp};
 use crate::kifs_v3::redo_journal::{
     MAX_BATCH_WRITE_BYTES, Mutation, RedoJournal, apply_live_mutation, open_frozen_checkpoint,
-    rebind_frozen_checkpoint,
 };
 use crate::positioned_storage::PositionedStorage;
 
@@ -18,13 +17,6 @@ pub(super) struct MountedKifs {
     orphan_error: Option<Errno>,
     rotation_error: Option<Errno>,
     rotation_requested: bool,
-    prepared_journal: Option<crate::IoBox<PreparedJournalHandoff>>,
-}
-
-struct PreparedJournalHandoff {
-    namespace: KifsNamespace<Box<dyn PositionedStorage + Send>>,
-    binding: [u8; 32],
-    journal: Option<RedoJournal<Box<dyn PositionedStorage + Send>>>,
 }
 
 pub(super) enum OpenTarget<'a> {
@@ -49,7 +41,6 @@ impl MountedKifs {
             orphan_error: None,
             rotation_error: None,
             rotation_requested: false,
-            prepared_journal: None,
         })
     }
 
@@ -93,10 +84,11 @@ impl MountedKifs {
             orphan_error,
             rotation_error: None,
             rotation_requested: false,
-            prepared_journal: None,
         })
     }
 
+    /// Write a successor and its empty log, then `publish` it. Until then an
+    /// error leaves this mount as it was.
     pub(super) fn rotate_journal(
         &mut self,
         checkpoint: Box<dyn PositionedStorage + Send>,
@@ -105,18 +97,6 @@ impl MountedKifs {
         pins: &[Option<Inode>],
         publish: impl FnOnce([u8; 32]) -> Result<(), Errno>,
     ) -> Result<(), Errno> {
-        let binding = self.prepare_journal_checkpoint(checkpoint, identity, None, pins)?;
-        self.prepare_journal_log(log, None)?;
-        self.finish_journal_handoff(publish(binding))
-    }
-
-    pub(super) fn prepare_journal_checkpoint(
-        &mut self,
-        checkpoint: Box<dyn PositionedStorage + Send>,
-        identity: [u8; 32],
-        active: Option<Box<dyn PositionedStorage + Send>>,
-        pins: &[Option<Inode>],
-    ) -> Result<[u8; 32], Errno> {
         self.admit_journal_mutation()?;
         let journal = self.journal.as_mut().ok_or(Errno::ENOTSUP)?;
         journal.sync()?;
@@ -133,60 +113,16 @@ impl MountedKifs {
             checkpoint = successor.into_volume();
             checkpoint.verify()?;
         }
-        let (mut namespace, binding) = open_frozen_checkpoint(checkpoint)?;
-        if let Some(active) = active {
-            rebind_frozen_checkpoint(&mut namespace, active)?;
-        }
-        // 2026-11-30: Keep the validated successor inert while the owner
-        // uses its spare positioned handle to initialize the new log.
-        self.prepared_journal = Some(crate::IoBox::try_new(PreparedJournalHandoff {
-            namespace, binding, journal: None,
-        })?);
-        Ok(binding)
-    }
-
-    pub(super) fn prepare_journal_log(
-        &mut self,
-        log: Box<dyn PositionedStorage + Send>,
-        active: Option<Box<dyn PositionedStorage + Send>>,
-    ) -> Result<(), Errno> {
-        let prepared = self.prepared_journal.as_mut().ok_or(Errno::EINVAL)?;
-        if prepared.journal.is_some() {
-            return Err(Errno::EBUSY);
-        }
-        self.journal.as_ref().ok_or(Errno::ENOTSUP)?;
-        match RedoJournal::create(log, prepared.binding) {
-            Ok(mut journal) => {
-                if let Some(active) = active {
-                    journal.replace_storage(active);
-                }
-                prepared.journal = Some(journal);
-                Ok(())
-            }
-            Err(error) => { self.prepared_journal = None; Err(error) }
-        }
-    }
-
-    pub(super) fn cancel_journal_handoff(&mut self) {
-        self.prepared_journal = None;
-    }
-
-    pub(super) fn finish_journal_handoff(
-        &mut self,
-        publication: Result<(), Errno>,
-    ) -> Result<(), Errno> {
-        if !self.prepared_journal.as_ref().is_some_and(|next| next.journal.is_some()) {
-            return Err(Errno::EINVAL);
-        }
-        let prepared = self.prepared_journal.take().unwrap().into_inner();
+        let (namespace, binding) = open_frozen_checkpoint(checkpoint)?;
+        let journal = RedoJournal::create(log, binding)?;
         // 2026-11-30: An uncertain authority write leaves both pairs
         // available for reopen. The old mount must stop acknowledging edits.
-        if let Err(error) = publication {
+        if let Err(error) = publish(binding) {
             self.rotation_error = Some(error);
             return Err(error);
         }
-        self.namespace = prepared.namespace;
-        self.journal = prepared.journal;
+        self.namespace = namespace;
+        self.journal = Some(journal);
         self.orphan_error = None;
         self.rotation_requested = false;
         Ok(())
@@ -194,20 +130,14 @@ impl MountedKifs {
 
     pub(super) fn needs_compaction(&self) -> Result<bool, Errno> {
         match &self.journal {
-            Some(journal) => Ok(self.prepared_journal.is_none() && self.rotation_error.is_none()
+            Some(journal) => Ok(self.rotation_error.is_none()
                 && (self.rotation_requested || self.orphan_error.is_some() || journal.needs_checkpoint())),
             None => self.namespace.needs_compaction(),
         }
     }
 
     fn admit_journal_mutation(&self) -> Result<(), Errno> {
-        if let Some(error) = self.rotation_error {
-            return Err(error);
-        }
-        if self.prepared_journal.is_some() {
-            return Err(Errno::EBUSY);
-        }
-        Ok(())
+        self.rotation_error.map_or(Ok(()), Err)
     }
 
     pub(super) fn is_journaled(&self) -> bool {

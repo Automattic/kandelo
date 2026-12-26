@@ -49,6 +49,7 @@ use crate::process_snapshot_wire::{
 use crate::signal::{
     deliver_pending_signals_for_tid_with_locks, deliver_pending_signals_with_locks,
 };
+use crate::saved_computer::{DiskHost, Note, Operation, Options, Outcome, Refusal, SavedComputer};
 use crate::syscalls;
 use crate::lifecycle::{
     self, Completion as LifecycleCompletion, Request as LifecycleRequest,
@@ -179,6 +180,30 @@ unsafe extern "C" {
     // source installed answers `-ENOSYS`, which is what keeps the image path
     // dormant until it is wired.
     fn host_image_read(buf_ptr: *mut u8, buf_len: u32, offset_lo: u32, offset_hi: u32) -> i32;
+    // The files of a saved computer, by name relative to it
+    // (`runtime_core::saved_computer`). The host answers the first four later,
+    // never before the import returns, with `kernel_disk_reply(request, ...)`.
+    // The rest act at once on a handle that such an answer gave.
+    fn host_disk_open(request: u32, name_ptr: *const u8, name_len: u32, create: u32);
+    fn host_disk_remove(request: u32, name_ptr: *const u8, name_len: u32);
+    // Answered with one `kernel_disk_name` for each file, then the reply.
+    fn host_disk_list(request: u32);
+    // Load the image the host was configured with.
+    fn host_disk_load_image(request: u32);
+    fn host_disk_len(handle: u32) -> i64;
+    fn host_disk_read(handle: u32, offset: i64, ptr: *mut u8, len: u32) -> i32;
+    fn host_disk_write(handle: u32, offset: i64, ptr: *const u8, len: u32) -> i32;
+    fn host_disk_flush(handle: u32) -> i32;
+    fn host_disk_truncate(handle: u32, len: i64) -> i32;
+    fn host_disk_close(handle: u32);
+    // Make the names durable; 0 also where the platform has no such call.
+    fn host_disk_flush_names() -> i32;
+    // A message for the operator; `upgrade` is 1 for one about an upgrade.
+    fn host_disk_note(upgrade: u32, text_ptr: *const u8, text_len: u32);
+    // An operation ended: opening (0) or compacting (1). `how` is a
+    // `disk_contract::DONE_*`. `detail` is the errno of a failure, and 1 for a
+    // mounted disk with a journal. The host only records it.
+    fn host_disk_done(operation: u32, how: u32, detail: u32);
     fn host_overlay_len() -> i64;
     fn host_overlay_read(offset: i64, ptr: *mut u8, len: u32) -> i32;
     fn host_overlay_write(offset: i64, ptr: *const u8, len: u32) -> i32;
@@ -2504,28 +2529,6 @@ pub extern "C" fn kernel_rootfs_mount_kifs_v3(
     }
 }
 
-/// Open an explicitly selected disposable checkpoint with a journal in slot 2.
-/// Success returns 1: the volume's checksum is CRC32C. The retired SHA-256
-/// revision, reported as 0 before, is refused with `EOPNOTSUPP`.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_mount_kifs_v3_journaled(
-    initialize: u32,
-    id0: u32, id1: u32, id2: u32, id3: u32,
-    id4: u32, id5: u32, id6: u32, id7: u32,
-) -> i32 {
-    if initialize > 1 { return -(Errno::EINVAL as i32); }
-    let identity = volume_identity([id0, id1, id2, id3, id4, id5, id6, id7]);
-    match crate::rootfs::mount_kifs_v3_journaled(
-        Box::new(HostOverlayStorage),
-        Box::new(HostOverlayCompactionStorage),
-        identity,
-        initialize == 1,
-    ) {
-        Ok(()) => 1,
-        Err(error) => -(error as i32),
-    }
-}
-
 fn volume_identity(words: [u32; 8]) -> [u8; 32] {
     let mut identity = [0; 32];
     for (word, bytes) in words.into_iter().zip(identity.chunks_exact_mut(4)) {
@@ -2556,24 +2559,6 @@ fn read_physical_persistent_image(offset: u64, destination: &mut [u8]) -> Result
     WasmHostIO.image_read(destination, offset)
 }
 
-/// Make a new computer's disk of the loaded image. The volume slot gets it and
-/// the compaction slot its journal. Both are empty, but the volume may already
-/// hold the bytes of a KIFS v3 image: then nothing is copied. The host mounts
-/// the pair once its controls name it.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_install_image(
-    id0: u32, id1: u32, id2: u32, id3: u32,
-    id4: u32, id5: u32, id6: u32, id7: u32,
-) -> i32 {
-    let identity = volume_identity([id0, id1, id2, id3, id4, id5, id6, id7]);
-    let (volume, journal) = (HostOverlayStorage, HostOverlayCompactionStorage);
-    let result = crate::rootfs::install_image(volume, journal, identity, |request, bytes| match request {
-        crate::rootfs::ByteReq::Image { offset } => WasmHostIO.image_read(bytes, offset),
-        _ => Err(Errno::ENOTSUP),
-    });
-    match result { Ok(()) => 0, Err(error) => -(error as i32) }
-}
-
 /// Flush the initial log without replacing the mounted legacy source.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_rootfs_initialize_saved_kifs_journal(
@@ -2586,75 +2571,6 @@ pub extern "C" fn kernel_rootfs_initialize_saved_kifs_journal(
     ) {
         Ok(()) => 0,
         Err(error) => -(error as i32),
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_kifs_compaction_needed() -> i32 {
-    match crate::rootfs::kifs_compaction_needed() {
-        Ok(needed) => i32::from(needed), Err(error) => -(error as i32),
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_prepare_kifs_handoff(
-    id0: u32, id1: u32, id2: u32, id3: u32, id4: u32, id5: u32, id6: u32, id7: u32,
-) -> i32 {
-    let identity = volume_identity([id0, id1, id2, id3, id4, id5, id6, id7]);
-    let result = fence_all_mapped_files().and_then(|()| {
-        crate::rootfs::prepare_kifs_handoff(Box::new(HostOverlayTargetStorage), identity)
-    });
-    match result { Ok(()) => 0, Err(error) => -(error as i32) }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_activate_kifs_handoff() -> i32 {
-    match crate::rootfs::activate_kifs_handoff(Box::new(HostOverlayStorage)) {
-        Ok(()) => 0, Err(error) => -(error as i32),
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_cancel_kifs_handoff() -> i32 {
-    match crate::rootfs::cancel_kifs_handoff() { Ok(()) => 0, Err(error) => -(error as i32) }
-}
-
-/// Prepare a journal checkpoint in the existing spare overlay slot.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_prepare_kifs_journal_checkpoint(
-    id0: u32, id1: u32, id2: u32, id3: u32, id4: u32, id5: u32, id6: u32, id7: u32,
-) -> i32 {
-    let identity = volume_identity([id0, id1, id2, id3, id4, id5, id6, id7]);
-    // A full log refuses the fence's writeback with EAGAIN, and only this
-    // checkpoint can empty it. Pages that could not be written stay dirty in
-    // their backings and reach the successor log after the handoff.
-    let result = match fence_all_mapped_files() {
-        Ok(()) | Err(Errno::EAGAIN) => crate::rootfs::prepare_kifs_journal_checkpoint(
-            Box::new(HostOverlayTargetStorage), identity, Box::new(HostOverlayStorage),
-        ),
-        Err(error) => Err(error),
-    };
-    match result { Ok(()) => 0, Err(error) => -(error as i32) }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_prepare_kifs_journal_log() -> i32 {
-    match crate::rootfs::prepare_kifs_journal_log(
-        Box::new(HostOverlayTargetStorage), Box::new(HostOverlayCompactionStorage),
-    ) {
-        Ok(()) => 0, Err(error) => -(error as i32),
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_cancel_kifs_journal_handoff() -> i32 {
-    match crate::rootfs::cancel_kifs_journal_handoff() { Ok(()) => 0, Err(error) => -(error as i32) }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_activate_kifs_journal_handoff() -> i32 {
-    match crate::rootfs::finish_kifs_journal_handoff(Ok(())) {
-        Ok(()) => 0, Err(error) => -(error as i32),
     }
 }
 
@@ -2949,10 +2865,158 @@ fn enable_rootfs_persistence(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_rootfs_sync_persistence() -> i32 {
-    match crate::rootfs::sync_persistence() {
-        Ok(()) => 0,
-        Err(error) => -(error as i32),
+    disk_result(crate::rootfs::sync_persistence())
+}
+
+#[derive(Clone)]
+struct HostDisk;
+
+impl DiskHost for HostDisk {
+    fn open(&self, request: u32, name: &[u8], create: bool) {
+        unsafe { host_disk_open(request, name.as_ptr(), name.len() as u32, u32::from(create)) }
     }
+    fn remove(&self, request: u32, name: &[u8]) {
+        unsafe { host_disk_remove(request, name.as_ptr(), name.len() as u32) }
+    }
+    fn list(&self, request: u32) {
+        unsafe { host_disk_list(request) }
+    }
+    fn load_image(&self, request: u32) {
+        unsafe { host_disk_load_image(request) }
+    }
+    fn len(&self, handle: u32) -> Result<u64, Errno> {
+        host_storage()?;
+        let length = unsafe { host_disk_len(handle) };
+        u64::try_from(length).map_err(|_| Errno::from_u32(length.unsigned_abs() as u32).unwrap_or(Errno::EIO))
+    }
+    fn read(&self, handle: u32, offset: u64, bytes: &mut [u8]) -> Result<(), Errno> {
+        host_storage()?;
+        let offset = i64::try_from(offset).map_err(|_| Errno::EOVERFLOW)?;
+        let length = u32::try_from(bytes.len()).map_err(|_| Errno::EOVERFLOW)?;
+        i32_to_result(unsafe { host_disk_read(handle, offset, bytes.as_mut_ptr(), length) })
+    }
+    fn write(&self, handle: u32, offset: u64, bytes: &[u8]) -> Result<(), Errno> {
+        host_storage()?;
+        let offset = i64::try_from(offset).map_err(|_| Errno::EOVERFLOW)?;
+        let length = u32::try_from(bytes.len()).map_err(|_| Errno::EOVERFLOW)?;
+        i32_to_result(unsafe { host_disk_write(handle, offset, bytes.as_ptr(), length) })
+    }
+    fn flush(&self, handle: u32) -> Result<(), Errno> {
+        host_storage()?;
+        i32_to_result(unsafe { host_disk_flush(handle) })
+    }
+    fn truncate(&self, handle: u32, length: u64) -> Result<(), Errno> {
+        host_storage()?;
+        let length = i64::try_from(length).map_err(|_| Errno::EOVERFLOW)?;
+        i32_to_result(unsafe { host_disk_truncate(handle, length) })
+    }
+    fn close(&self, handle: u32) {
+        unsafe { host_disk_close(handle) }
+    }
+    fn flush_names(&self) -> Result<(), Errno> {
+        i32_to_result(unsafe { host_disk_flush_names() })
+    }
+    fn image_read(&self, offset: u64, bytes: &mut [u8]) -> Result<usize, Errno> {
+        WasmHostIO.image_read(bytes, offset)
+    }
+    fn now_ms(&self) -> u64 {
+        crate::resolved::ResolutionPorts::now_ms(&mut ImportResolutionPorts)
+    }
+    fn random(&self, bytes: &mut [u8]) -> Result<(), Errno> {
+        let count = WasmHostIO.host_getrandom(bytes)?;
+        if count == bytes.len() { Ok(()) } else { Err(Errno::EIO) }
+    }
+    fn fence_mappings(&self) -> Result<(), Errno> {
+        fence_all_mapped_files()
+    }
+    fn note(&self, note: Note, text: &str) {
+        unsafe { host_disk_note(u32::from(note == Note::Upgrade), text.as_ptr(), text.len() as u32) }
+    }
+    fn done(&self, operation: Operation, result: Result<Outcome, Refusal>) {
+        use wasm_posix_shared::disk_contract as contract;
+        let (how, detail) = match result {
+            Ok(Outcome::Mounted { journaled }) => (contract::DONE_MOUNTED, u32::from(journaled)),
+            Ok(Outcome::Journal) => (contract::DONE_JOURNAL, 0),
+            Err(Refusal::NoGeneration) => (contract::DONE_NO_GENERATION, 0),
+            Err(Refusal::Unfinished) => (contract::DONE_UNFINISHED, 0),
+            Err(Refusal::Stopped) => (contract::DONE_STOPPED, 0),
+            Err(Refusal::Unconfirmed(error)) => (contract::DONE_UNCONFIRMED, error as u32),
+            Err(Refusal::Mount(error)) => (contract::DONE_MOUNT_FAILED, error as u32),
+            Err(Refusal::Install(error)) => (contract::DONE_INSTALL_FAILED, error as u32),
+            Err(Refusal::Failed(error)) => (contract::DONE_FAILED, error as u32),
+        };
+        unsafe { host_disk_done(u32::from(operation == Operation::Compact), how, detail) }
+    }
+}
+
+/// Only the kernel Worker calls in here, one entry at a time.
+fn saved_computer<Result>(run: impl FnOnce(&mut SavedComputer<HostDisk>) -> Result) -> Result {
+    static SAVED_COMPUTER: spin::Mutex<Option<SavedComputer<HostDisk>>> = spin::Mutex::new(None);
+    run(SAVED_COMPUTER.lock().get_or_insert_with(|| SavedComputer::new(HostDisk)))
+}
+
+fn disk_result(result: Result<(), Errno>) -> i32 {
+    match result { Ok(()) => 0, Err(error) => -(error as i32) }
+}
+
+/// Open a saved computer, or make one. `flags` are `disk_contract::OPEN_*`;
+/// the words are the SHA-256 of the image it started from, with
+/// `OPEN_HAS_BASE`. Ends with `host_disk_done`, perhaps before this returns.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_disk_open(
+    flags: u32, base0: u32, base1: u32, base2: u32, base3: u32, base4: u32, base5: u32, base6: u32, base7: u32,
+) -> i32 {
+    use wasm_posix_shared::disk_contract as contract;
+    let has = |flag| flags & flag != 0;
+    let base = volume_identity([base0, base1, base2, base3, base4, base5, base6, base7]);
+    disk_result(saved_computer(|computer| computer.open(Options {
+        install: has(contract::OPEN_INSTALL),
+        without_image: has(contract::OPEN_WITHOUT_IMAGE),
+        require_existing: has(contract::OPEN_REQUIRE_EXISTING),
+        convert_image: has(contract::OPEN_CONVERT_IMAGE),
+        base: has(contract::OPEN_HAS_BASE).then_some(base),
+        nosuid: has(contract::OPEN_NOSUID),
+    })))
+}
+
+/// One name, in answer to `host_disk_list`.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_disk_name(request: u32, name_ptr: *const u8, name_len: u32) -> i32 {
+    if name_ptr.is_null() { return -(Errno::EFAULT as i32); }
+    let name = unsafe { slice::from_raw_parts(name_ptr, name_len as usize) };
+    disk_result(saved_computer(|computer| computer.name(request, name)))
+}
+
+/// The answer to `request`: a handle, 0, or a negated errno.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_disk_reply(request: u32, answer: i32) -> i32 {
+    let answer = u32::try_from(answer)
+        .map_err(|_| Errno::from_u32(answer.unsigned_abs()).unwrap_or(Errno::EIO));
+    disk_result(saved_computer(|computer| computer.reply(request, answer)))
+}
+
+/// Write the changes of a mounted volume back, and begin a compaction if it
+/// has grown enough. The host calls this every few seconds while the machine
+/// runs, and hears of a compaction through `host_disk_done`.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_disk_maintain() -> i32 {
+    let result = crate::rootfs::write_back_volume();
+    saved_computer(|computer| computer.compact_if_needed());
+    disk_result(result)
+}
+
+/// Compact the mounted disk now, or join the compaction under way. Ends with
+/// `host_disk_done`.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_disk_compact() -> i32 {
+    disk_result(saved_computer(|computer| computer.compact()))
+}
+
+/// Start no compaction any more. Returns 1 while an operation is still under
+/// way, which the host keeps answering until `host_disk_done`.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_disk_stop() -> i32 {
+    i32::from(saved_computer(|computer| computer.stop()))
 }
 
 fn sync_rootfs_mappings_and_persistence() -> Result<(), Errno> {

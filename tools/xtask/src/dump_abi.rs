@@ -4044,6 +4044,9 @@ fn render_ts_module() -> String {
     ] {
         out.push_str(&format!("export const THREAD_SLOT_{name} = {value} as const;\n"));
     }
+    for (name, value) in shared::disk_contract::NAMES {
+        out.push_str(&format!("export const DISK_{name} = {value} as const;\n"));
+    }
     out.push_str(&format!(
         "export const PROCESS_LAYOUT_RECORD_BYTES = {} as const;\n",
         shared::process_layout_contract::RECORD_BYTES

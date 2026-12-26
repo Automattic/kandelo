@@ -55,27 +55,6 @@ pub(crate) fn open_frozen_checkpoint(
     Ok((namespace, binding))
 }
 
-/// Route an already validated, empty live namespace to its future handle.
-/// The caller must keep it inert until that handle serves the same checkpoint.
-pub(crate) fn rebind_frozen_checkpoint(
-    namespace: &mut KifsNamespace<Box<dyn PositionedStorage + Send>>,
-    active: Box<dyn PositionedStorage + Send>,
-) -> Result<(), Errno> {
-    let tail_start = namespace.volume.journal_tail_start.ok_or(Errno::EIO)?;
-    if namespace.volume.live.end != tail_start {
-        return Err(Errno::EBUSY);
-    }
-    let base_end = offset(tail_start)?;
-    namespace.volume.storage = Box::try_new(LiveStorage {
-        base: active,
-        base_end,
-        tail: IoBuffer::new(),
-        roots: [None; 2],
-    })
-    .map_err(|_| Errno::ENOMEM)?;
-    Ok(())
-}
-
 impl PositionedStorage for LiveStorage {
     fn len(&mut self) -> Result<u64, Errno> {
         Ok(self.base_end + self.tail.len() as u64)

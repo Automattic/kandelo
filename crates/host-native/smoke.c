@@ -98,6 +98,16 @@ int main(int argc, char **argv)
             return errno == EIO ? 41 : 42;
         return write(STDOUT_FILENO, text, count) == count ? 0 : 43;
     }
+    if (argc == 2 && !strcmp(argv[0], "saved-guest")) {
+        /* Print what earlier guests added, then add a line. */
+        char text[64];
+        int fd = open("/probe", O_RDWR);
+        ssize_t count = read(fd, text, sizeof text);
+        if (count < 0 || write(STDOUT_FILENO, text, count) != count)
+            return 51;
+        ssize_t length = strlen(argv[1]);
+        return write(fd, argv[1], length) == length && write(fd, "\n", 1) == 1 && close(fd) == 0 ? 0 : 52;
+    }
     if (argc == 1 && !strcmp(argv[0], "directory-guest"))
         return use_shared_directory();
     char buffer[8];

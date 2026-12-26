@@ -274,6 +274,47 @@ pub mod thread_slot_contract {
     pub const LAUNCH_RECORD_BYTES: u32 = 96;
 }
 
+/// What the kernel and its host say about a saved computer
+/// (`runtime_core::saved_computer`).
+pub mod disk_contract {
+    /// `kernel_disk_open` flags.
+    pub const OPEN_INSTALL: u32 = 1;
+    pub const OPEN_WITHOUT_IMAGE: u32 = 2;
+    pub const OPEN_REQUIRE_EXISTING: u32 = 4;
+    pub const OPEN_CONVERT_IMAGE: u32 = 8;
+    pub const OPEN_HAS_BASE: u32 = 16;
+    pub const OPEN_NOSUID: u32 = 32;
+
+    /// How an operation ended, for `host_disk_done`.
+    pub const DONE_MOUNTED: u32 = 0;
+    pub const DONE_JOURNAL: u32 = 1;
+    pub const DONE_NO_GENERATION: u32 = 2;
+    pub const DONE_UNFINISHED: u32 = 3;
+    pub const DONE_UNCONFIRMED: u32 = 4;
+    pub const DONE_MOUNT_FAILED: u32 = 5;
+    pub const DONE_INSTALL_FAILED: u32 = 6;
+    pub const DONE_FAILED: u32 = 7;
+    pub const DONE_STOPPED: u32 = 8;
+
+    pub const NAMES: &[(&str, u32)] = &[
+        ("OPEN_INSTALL", OPEN_INSTALL),
+        ("OPEN_WITHOUT_IMAGE", OPEN_WITHOUT_IMAGE),
+        ("OPEN_REQUIRE_EXISTING", OPEN_REQUIRE_EXISTING),
+        ("OPEN_CONVERT_IMAGE", OPEN_CONVERT_IMAGE),
+        ("OPEN_HAS_BASE", OPEN_HAS_BASE),
+        ("OPEN_NOSUID", OPEN_NOSUID),
+        ("DONE_MOUNTED", DONE_MOUNTED),
+        ("DONE_JOURNAL", DONE_JOURNAL),
+        ("DONE_NO_GENERATION", DONE_NO_GENERATION),
+        ("DONE_UNFINISHED", DONE_UNFINISHED),
+        ("DONE_UNCONFIRMED", DONE_UNCONFIRMED),
+        ("DONE_MOUNT_FAILED", DONE_MOUNT_FAILED),
+        ("DONE_INSTALL_FAILED", DONE_INSTALL_FAILED),
+        ("DONE_FAILED", DONE_FAILED),
+        ("DONE_STOPPED", DONE_STOPPED),
+    ];
+}
+
 /// Host/kernel selectors for one atomic argv/environment replacement.
 ///
 /// These values cross the Wasm export boundary. Keep TypeScript consumers on
@@ -3239,6 +3280,12 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_create_process_with_stdio"),
         HostAdapterKernelExport::required("kernel_dequeue_signal"),
         HostAdapterKernelExport::required("kernel_device_pinned_frames"),
+        HostAdapterKernelExport::required("kernel_disk_compact"),
+        HostAdapterKernelExport::required("kernel_disk_maintain"),
+        HostAdapterKernelExport::required("kernel_disk_name"),
+        HostAdapterKernelExport::required("kernel_disk_open"),
+        HostAdapterKernelExport::required("kernel_disk_reply"),
+        HostAdapterKernelExport::required("kernel_disk_stop"),
         HostAdapterKernelExport::required("kernel_drain_wait_completions"),
         HostAdapterKernelExport::required("kernel_entropy_read_cancel"),
         HostAdapterKernelExport::required("kernel_entropy_read_step"),
@@ -3376,22 +3423,12 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_resolve_end"),
         HostAdapterKernelExport::required("kernel_retirement_checks_module32_len"),
         HostAdapterKernelExport::required("kernel_retirement_checks_module32_ptr"),
-        HostAdapterKernelExport::optional("kernel_rootfs_activate_kifs_handoff"),
-        HostAdapterKernelExport::optional("kernel_rootfs_activate_kifs_journal_handoff"),
-        HostAdapterKernelExport::optional("kernel_rootfs_cancel_kifs_handoff"),
-        HostAdapterKernelExport::optional("kernel_rootfs_cancel_kifs_journal_handoff"),
         HostAdapterKernelExport::required("kernel_rootfs_check_image"),
         HostAdapterKernelExport::required("kernel_rootfs_export_image"),
         HostAdapterKernelExport::optional("kernel_rootfs_format_version"),
         HostAdapterKernelExport::optional("kernel_rootfs_initialize_saved_kifs_journal"),
         HostAdapterKernelExport::optional("kernel_rootfs_inspect_file_version"),
-        HostAdapterKernelExport::optional("kernel_rootfs_install_image"),
-        HostAdapterKernelExport::optional("kernel_rootfs_kifs_compaction_needed"),
         HostAdapterKernelExport::optional("kernel_rootfs_mount_kifs_v3"),
-        HostAdapterKernelExport::optional("kernel_rootfs_mount_kifs_v3_journaled"),
-        HostAdapterKernelExport::optional("kernel_rootfs_prepare_kifs_handoff"),
-        HostAdapterKernelExport::optional("kernel_rootfs_prepare_kifs_journal_checkpoint"),
-        HostAdapterKernelExport::optional("kernel_rootfs_prepare_kifs_journal_log"),
         HostAdapterKernelExport::optional("kernel_rootfs_rename_file"),
         HostAdapterKernelExport::optional("kernel_rootfs_stage_saved_kifs_v3"),
         HostAdapterKernelExport::optional("kernel_rootfs_stat_lease"),

@@ -4398,9 +4398,10 @@ The 63 MiB active journal tail bounds admission of new persistent mutations;
 it is not filesystem capacity. At that bound Rust returns an internal `EAGAIN`
 and records a compaction request. The shared kernel worker consumes the request
 through `kernel_rootfs_take_compaction_request`, retains the syscall's copied
-arguments and existing descriptor retry authority, and asks the live compactor
-to run immediately. Both Node and browser wait for that handoff rather than
-the two-second background poll. Concurrent waiters share one compaction.
+arguments and existing descriptor retry authority, and asks for a compaction
+at once (`kernel_disk_compact`, or the host's compactor for an older journal).
+Both Node and browser wait for its end rather than for the check that follows
+every periodic writeback. Concurrent waiters share one compaction.
 The compactor's ordinary failure backoff does not delay a demand request.
 A host write of a whole file (`write_vfs_file`, used for example when an
 Activity installs its assets) waits the same way and then resumes at the
