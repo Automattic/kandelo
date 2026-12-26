@@ -1,5 +1,5 @@
 import { CH_STATUS, CHANNEL_STATUS_PENDING, CHANNEL_STATUS_IDLE, CH_SYSCALL, CH_ARGS, CH_ARG_SIZE, CH_RETURN, CH_ERRNO, CH_REQUEST_FLAGS, CH_SIG_SIGNUM, CH_SIG_SI_CODE, EXTENSION_REQUEST_MEMORY_GROUP_GROW_V1, MEMORY_GROUP_PROTOCOL } from './generated/abi';
-import { trapProcessWorker } from './fork-worker-import-exceptions';
+import { trapProcessWorker } from './process-trap';
 import { GroupProcessAddressSpace } from './process-address-space';
 import { processDataView, type ProcessDataView, type ProcessMemorySource } from './process-memory-views';
 import { waitForChannelCompletion, waitForGroupedChannelCompletion } from './channel-completion-wait';

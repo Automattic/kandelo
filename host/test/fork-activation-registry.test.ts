@@ -113,14 +113,6 @@ function registration(
 function registry(memory: WebAssembly.Memory, label: string): ForkActivationRegistry {
   return new ForkActivationRegistry(
     memory,
-    {
-      capture: () => {
-        throw new Error("fixture has no externrefs");
-      },
-      materialize: () => {
-        throw new Error("fixture has no externrefs");
-      },
-    },
     label,
   );
 }
@@ -272,7 +264,7 @@ describe("ForkActivationRegistry", () => {
     afterUnload.begin();
     owner.beginCapture(afterUnload);
     expect(() => owner.currentReferences().encodeExternref(root)).toThrow(
-      "fixture has no externrefs",
+      "fork: the program holds a value of its host",
     );
     owner.abort();
   });

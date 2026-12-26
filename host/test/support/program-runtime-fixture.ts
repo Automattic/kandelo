@@ -2,7 +2,6 @@ import { vi } from "vitest";
 import { ABI_VERSION, PROCESS_FORK_MODE_FORK, PROCESS_FORK_MODE_VFORK, PROGRAM_CONTROL } from "../../src/generated/abi";
 import type { CentralizedKernelWorker } from "../../src/kernel-worker";
 import type { PreparedProgram } from "../../src/exec-target";
-import { ForkExternrefProcessOwner } from "../../src/fork-externref-process-owner";
 import type { ProcessLayout } from "../../src/process-layout";
 import type { LaunchedImage } from "../../src/program-launcher";
 import { decodeProgramRecords, type ProgramRecord } from "../../src/program-records";
@@ -186,11 +185,6 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
   /** A running parent, started as a child of nobody. */
   await launch(PARENT, 1);
   const parent = runtime.images.get(PARENT)!;
-  // No guest forked, so the parent's memory has no graph to copy.
-  const forkExternrefs = vi.spyOn(ForkExternrefProcessOwner.prototype, "forkGenerationFromContinuation")
-    .mockImplementation(function (this: ForkExternrefProcessOwner, _parent, childPid) {
-      return { generation: this.startGeneration(childPid) } as ReturnType<ForkExternrefProcessOwner["forkGenerationFromContinuation"]>;
-    });
   log.length = messages.length = workers.length = 0;
   startAsked = Promise.withResolvers<void>();
   /** Fork the parent as the kernel does. Resolves when the kernel answers it:
@@ -209,7 +203,7 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
     return result;
   };
   return {
-    runtime, kernel, memories, facts, answers, log, messages, exits, workers, callbacks, parent, forkExternrefs,
+    runtime, kernel, memories, facts, answers, log, messages, exits, workers, callbacks, parent,
     get child(): LaunchedImage | undefined { return runtime.images.get(CHILD); },
     /** The last Worker as a mock. */
     get mock(): MockWorkerHandle { return workers.at(-1)!.handle as MockWorkerHandle; },

@@ -14,7 +14,6 @@ import {
   forkReferenceVectorFrom,
   ForkReferenceDirectoryOverlay,
   PagedForkReferenceVector,
-  scanSegmentedForkReferenceExternrefHandles,
 } from "../src/fork-reference-segments";
 import {
   FORK_REFERENCE_TRANSACTION_OWNER_ID,
@@ -23,7 +22,7 @@ import {
 function graph(): ForkReferenceRecipeEntry[] {
   return [
     { id: 0, node: { kind: "null" } },
-    { id: 1, node: { kind: "externref", handle: 17 } },
+    { id: 1, node: { kind: "i31", value: 17 } },
     {
       id: 2,
       node: {
@@ -137,8 +136,8 @@ describe("segmented KFRV v2", () => {
     expect(decoded.graph.roots).toEqual([]);
     expect(decoded.graph.nodes.length).toBe(7);
     expect(decoded.graph.nodes.get(1)?.node).toEqual({
-      kind: "externref",
-      handle: 17,
+      kind: "i31",
+      value: 17,
     });
     expect(decoded.graph.nodes.get(2)?.node).toEqual({
       kind: "struct",
@@ -158,10 +157,6 @@ describe("segmented KFRV v2", () => {
     });
     expect([...decoded.vectors.get(1)!]).toEqual([1, 2, 0, 3]);
     expect([...decoded.vectors.get(2)!]).toEqual([6, 4, 5]);
-    expect(scanSegmentedForkReferenceExternrefHandles(
-      encoded,
-      FORK_REFERENCE_TRANSACTION_OWNER_ID,
-    )).toEqual(new Set([17]));
   });
 
   it("preserves deep cycles and paged vectors across hundreds of segments", () => {

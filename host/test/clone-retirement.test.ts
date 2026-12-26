@@ -56,11 +56,11 @@ async function actualCloneRetirementControl(
   const functionImports = [{ module: "env", name: "read", importOrdinal: 0, functionIndex: 0, signature: { params: [], results: [] } }];
   const programArtifactPolicy = vi.fn(() => ({ failures: [], functionImports, abiMarkerMissing: false }));
   const info = { memory, memoryLease, programBytes, programModule, ptrWidth, channelOffset: 0,
-    externrefGeneration: { id: 1 }, libraries: [], secureExec: false,
+    libraries: [], secureExec: false,
   };
   const processes = new Map<number, any>([[pid, info]]);
   const observations = new ProcessGenerationObservations(event => events.push(event));
-  observations.enable(); observations.admit(pid, info, 1);
+  observations.enable(); observations.admit(pid, info);
   const createWorker = vi.fn((_init: unknown): any => factory?.() ?? new MockWorkerAdapter().createWorker({}));
   const settleRetiredChannelListeners = vi.fn(async () => {});
   let observeLaunch!: () => void;
@@ -139,8 +139,7 @@ async function actualCloneRetirementControl(
     endWorker,
     terminationProvesQuiescence: host === "node",
     intentionallyTerminated,
-    forkHostImports: () => ({ createWorker: () => ({ init: {}, close() {} }) }) as never,
-    bindForkHostImports() {}, dispatchForkHostImport() {}, handleVmInterruptTimer() {},
+    handleVmInterruptTimer() {},
     programs: { failed }, observations,
     reportDiagnostic: diagnostic => { diagnostics.push(diagnostic); },
   });
@@ -305,9 +304,8 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
   it(`${host} actual clone counts only its own thread's terminal ACK (${ptrWidth})`, async () => {
     const r = await actualCloneRetirementControl(host, ptrWidth, "started");
     await r.launched;
-    // The thread belongs to the image that made it, for forked externrefs too.
     expect(r.createWorker).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      type: "centralized_thread_init", pid: 41, tid: 73, externrefGenerationId: 1, channelOffset: CHANNEL,
+      type: "centralized_thread_init", pid: 41, tid: 73, channelOffset: CHANNEL,
     }));
     const { simulateMessage } = r.createWorker.mock.results[0].value;
     const send = simulateMessage.bind(r.createWorker.mock.results[0].value);

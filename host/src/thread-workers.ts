@@ -16,8 +16,6 @@ import {
   DeferredWorkerHandle,
   type WorkerAbsence,
 } from "./deferred-worker-handle";
-import type { ForkExternrefImportWake } from "./fork-externref-import-mailbox";
-import type { ForkHostImportOwnerRuntime, ForkHostImportOwnerWorker } from "./fork-host-import-runtime";
 import type { HostDiagnostic } from "./host-diagnostic";
 import { retryKernelEntryResult, retryKernelEntryResultForGeneration } from "./kernel-entry-retry";
 import {
@@ -69,7 +67,6 @@ export type ThreadedImage = ProgramImage & {
   readonly channelOffset: number;
   readonly ptrWidth: 4 | 8;
   readonly secureExec: boolean;
-  readonly externrefGeneration: { readonly id: number };
 };
 
 export interface ThreadWorkersHost<Image extends ThreadedImage> {
@@ -91,9 +88,6 @@ export interface ThreadWorkersHost<Image extends ThreadedImage> {
   readonly terminationProvesQuiescence: boolean;
   /** Workers the host ended, or told to leave. Their end is not a failure. */
   readonly intentionallyTerminated: WeakSet<object>;
-  readonly forkHostImports: () => Pick<ForkHostImportOwnerRuntime, "createWorker">;
-  bindForkHostImports(worker: WorkerHandle, imports: ForkHostImportOwnerWorker): void;
-  dispatchForkHostImport(worker: WorkerHandle, message: { wake: ForkExternrefImportWake }): void;
   handleVmInterruptTimer(
     message: Extract<WorkerToHostMessage, { type: "vm_interrupt_timer" }>, pid: number, image: Image,
   ): void;
@@ -175,16 +169,6 @@ export class ThreadWorkers<Image extends ThreadedImage> {
       "clone attachment",
     );
 
-    let thread: ThreadWorker | undefined;
-    const forkHostImports = host.forkHostImports().createWorker({
-      pid,
-      generationId: image.externrefGeneration.id,
-      authorizeSender: () => {
-        if (!thread || !isCurrentImage() || !this.of(pid).includes(thread)) {
-          throw new Error(`stale fork host-import sender for pid=${pid} tid=${tid}`);
-        }
-      },
-    });
     const startupPermit = createProcessWorkerStartupPermit();
     const init = {
       type: "centralized_thread_init",
@@ -206,8 +190,6 @@ export class ThreadWorkers<Image extends ThreadedImage> {
       processChannelOffset: image.channelOffset,
       channelOffset: slot.channelOffset,
       secureExec: image.secureExec,
-      externrefGenerationId: image.externrefGeneration.id,
-      forkHostImports: forkHostImports.init,
       fnPtr,
       argPtr,
       stackPtr,
@@ -219,8 +201,7 @@ export class ThreadWorkers<Image extends ThreadedImage> {
       kernelAbiContractDigest: kernel.getKernelAbiContractDigest() ?? undefined,
     } as CentralizedThreadInitMessage;
     const worker = new DeferredWorkerHandle(() => host.createWorker(init));
-    host.bindForkHostImports(worker, forkHostImports);
-    const launched: ThreadWorker = thread = {
+    const launched: ThreadWorker = {
       tid,
       worker,
       channelOffset: slot.channelOffset,
@@ -279,7 +260,6 @@ export class ThreadWorkers<Image extends ThreadedImage> {
       const state = await retryKernelEntryResult(() => kernel.workerMayStart(pid, space));
       if (state === "stale") throw new Error(`Process ${pid} changed generation before thread Worker launch`);
       if (state !== "running" || !worker.start()) {
-        forkHostImports.close();
         void end();
       }
     } catch (error) {
@@ -361,8 +341,6 @@ export class ThreadWorkers<Image extends ThreadedImage> {
         fail(message.message ?? "thread error", true, message.wasmIndirectCallTrap, message.importFailureTrap);
       } else if (message.type === "vm_interrupt_timer") {
         if (isCurrent() && message.pid === pid) host.handleVmInterruptTimer(message, pid, image);
-      } else if (message.type === "fork_host_import") {
-        host.dispatchForkHostImport(worker, message);
       } else if (message.type === "fork_resume_connect") {
         kernel.connectForkResume(message);
       }

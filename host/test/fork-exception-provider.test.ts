@@ -10,13 +10,7 @@ import {
 import {
   ForkModuleStateArena,
   ForkTableDirtyTracker,
-  writeForkModuleStateRoot,
 } from "../src/fork-module-state";
-import { ForkExternrefProcessOwner } from "../src/fork-externref-process-owner";
-import {
-  ForkExternrefTokenCache,
-  ForkExternrefTokenRecipeProvider,
-} from "../src/fork-reference-broker";
 
 const PAGE_SIZE = 65_536;
 
@@ -71,12 +65,6 @@ function activeRegistry(
   };
   const registry = new ForkActivationRegistry(
     memory,
-    {
-      capture: () => 41,
-      materialize: () => {
-        throw new Error("parent materialization should use captured identity");
-      },
-    },
     "exception broker test",
     allocate,
     () => {},
@@ -148,189 +136,11 @@ describe("ForkExceptionBroker", () => {
     registry.abort();
   });
 
-  it("owns raw JSTag-style values as recipes and rethrows parent identity", () => {
-    const exception = Object.freeze({ host: "error token" });
-    const source = provider({ throwValue: exception });
-    const { registry } = activeRegistry([[0, source]]);
-    const broker = new ForkExceptionBroker(registry, "host exception broker");
-    const recipeId = broker.encodeFromSlot(0, 0);
-    expect(recipeId).toBe(1);
-
-    registry.sealCapture();
-    registry.beginParentReplay();
-    let replayed: unknown;
-    try {
-      broker.throwRecipe(recipeId);
-    } catch (value) {
-      replayed = value;
-    }
-    expect(replayed).toBe(exception);
-    registry.finishReplay();
-  });
-
-  it("keeps unclaimed object/primitive identity in the parent and tokenizes only the fresh child", () => {
-    const owner = new ForkExternrefProcessOwner();
-    const parentGeneration = owner.startGeneration(101);
-    const rawException = new WebAssembly.Exception(
-      new WebAssembly.Tag({ parameters: ["i32"] }),
-      [73],
-    );
-    const rawObject = Object.freeze({
-      callback: () => 73,
-    });
-    const rawValues: readonly unknown[] = [
-      rawException,
-      rawObject,
-      -0,
-    ];
-    const durableValues: readonly unknown[] = [
-      Object.freeze({ opaqueWorkerException: true }),
-      Object.freeze({ opaqueWorkerObject: true }),
-      -0,
-    ];
-    const handles = durableValues.map((value) =>
-      owner.registerForWire(
-        parentGeneration.pid,
-        parentGeneration.id,
-        value,
-      )
-    );
-    const parentTokens = new ForkExternrefTokenCache(parentGeneration.id);
-    const parentTokensByValue = handles.map((handle) =>
-      parentTokens.materialize(handle)
-    );
-
-    const memory = new WebAssembly.Memory({ initial: 16 });
-    let next = PAGE_SIZE;
-    const allocate = (size: number): number => {
-      const address = next;
-      next += size;
-      return address;
-    };
-    const parentRegistry = new ForkActivationRegistry(
-      memory,
-      new ForkExternrefTokenRecipeProvider(parentTokens),
-      "normalized JSTag parent",
-      allocate,
-      () => {},
-    );
-    const sourceProvider: ForkActivationExceptionProvider = {
-      throwSlot(slot): never {
-        if (!Number.isInteger(slot) || slot < 0 || slot >= rawValues.length) {
-          throw new Error(`invalid raw exception slot ${slot}`);
-        }
-        throw rawValues[slot];
-      },
-      throwRecipe(): never {
-        throw new Error("parent source provider does not decode host recipes");
-      },
-      encodeIngress: () => 0,
-      clear: () => {},
-      abort: () => {},
-    };
-    parentRegistry.registerActivation(
-      registration(0, sourceProvider),
-    );
-    const parentArena = new ForkModuleStateArena(
-      memory,
-      4,
-      allocate,
-      () => {},
-      "normalized JSTag parent arena",
-    );
-    const root = parentArena.begin();
-    parentRegistry.beginCapture(parentArena);
-    const parentBroker = new ForkExceptionBroker(
-      parentRegistry,
-      "normalized JSTag parent broker",
-      undefined,
-      (value) => {
-        const index = rawValues.findIndex((candidate) =>
-          Object.is(candidate, value)
-        );
-        if (index < 0) throw new Error("unknown raw host exception value");
-        return parentTokensByValue[index]!;
-      },
-    );
-    const recipeIds = rawValues.map((_value, index) =>
-      parentBroker.encodeFromSlot(0, index)
-    );
-    parentRegistry.sealCapture();
-
-    const moduleBufferAddress = 0x1000;
-    writeForkModuleStateRoot(memory, moduleBufferAddress, 4, root);
-    const childGrant = owner.forkGenerationFromContinuation(
-      parentGeneration,
-      102,
-      memory,
-      4,
-      moduleBufferAddress,
-    );
-
-    const childMemory = new WebAssembly.Memory({ initial: 16 });
-    new Uint8Array(childMemory.buffer).set(new Uint8Array(memory.buffer));
-
-    parentRegistry.beginParentReplay();
-    for (let index = 0; index < recipeIds.length; index++) {
-      let parentReplay: unknown;
-      try {
-        parentBroker.throwRecipe(recipeIds[index]!);
-      } catch (value) {
-        parentReplay = value;
-      }
-      expect(Object.is(parentReplay, rawValues[index])).toBe(true);
-    }
-    parentRegistry.finishReplay();
-
-    const childArena = new ForkModuleStateArena(
-      childMemory,
-      4,
-      () => {
-        throw new Error("fresh child arena must not allocate");
-      },
-      () => {},
-      "normalized JSTag child arena",
-    );
-    childArena.attach(root);
-    const childTokens = new ForkExternrefTokenCache(childGrant.generation.id);
-    const childRegistry = new ForkActivationRegistry(
-      childMemory,
-      new ForkExternrefTokenRecipeProvider(childTokens),
-      "normalized JSTag child",
-    );
-    childRegistry.registerActivation(registration(
-      0,
-      provider({ throwValue: null }),
-    ));
-    childRegistry.attachChild(childArena);
-    const childBroker = new ForkExceptionBroker(
-      childRegistry,
-      "normalized JSTag child broker",
-    );
-
-    for (let index = 0; index < recipeIds.length; index++) {
-      let childToken: unknown;
-      try {
-        childBroker.throwRecipe(recipeIds[index]!);
-      } catch (value) {
-        childToken = value;
-      }
-      expect(childToken).not.toBe(parentTokensByValue[index]);
-      expect(childTokens.encode(childToken)).toBe(handles[index]);
-      expect(
-        Object.is(
-          owner.authorizeForWire(
-            childGrant.generation.pid,
-            childGrant.generation.id,
-            handles[index]!,
-          ),
-          durableValues[index],
-        ),
-      ).toBe(true);
-    }
-
-    childRegistry.finishReplay();
-    owner.releaseGeneration(parentGeneration);
-    owner.releaseGeneration(childGrant.generation);
+  it("refuses to fork with a caught JavaScript error", () => {
+    const { registry } = activeRegistry([[0, provider({ throwValue: new Error("caught") })]]);
+    const broker = new ForkExceptionBroker(registry, "caught error broker");
+    expect(() => broker.encodeFromSlot(0, 0))
+      .toThrow("fork: the program holds a caught error of its host, which a child cannot have");
+    registry.abort();
   });
 });

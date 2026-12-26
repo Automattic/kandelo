@@ -5,10 +5,7 @@ import {
   FORK_EXCEPTION_BROKER_THROW_RECIPE_IMPORT,
   ForkExceptionBroker,
 } from "../../src/fork-exception-provider";
-import { createForkExternrefImportMailbox } from "../../src/fork-externref-import-mailbox";
-import { ForkHostImportWorkerRuntime } from "../../src/fork-host-import-runtime";
-import { ForkExternrefTokenCache, ForkExternrefTokenRecipeProvider } from "../../src/fork-reference-broker";
-import { FORK_HOST_EXCEPTION_ACTIVATION_ID } from "../../src/fork-reference-transaction";
+import { routeImportObject } from "../../src/process-imports";
 import { ABI_SYSCALLS, CH_ARGS, CH_RETURN, CH_SIG_SIGNUM, CH_SIG_SI_CODE, CH_SYSCALL } from "../../src/generated/abi";
 import { ProcessImportFailures } from "../../src/process-import-failure";
 import { centralizedWorkerMain } from "../../src/worker-main";
@@ -111,31 +108,24 @@ export async function runWorkerImportGuest(mode: WorkerGuest, exitMarker = false
 
 export function runExceptionReplayGuest(recipeId: number) {
   const failures = new ProcessImportFailures(() => false);
-  const tokens = new ForkExternrefTokenCache(1);
-  const registry = new ForkActivationRegistry(
-    new WebAssembly.Memory({ initial: 1 }),
-    new ForkExternrefTokenRecipeProvider(tokens),
-    "test activation",
-  );
-  // The host can intentionally replay a value whose class is RuntimeError.
+  // What an activation throws again is an exception of the program, whatever
+  // its class.
   const replayed = new WebAssembly.RuntimeError("deliberate replay");
+  const registry = {
+    getActivation: () => ({ exceptionProvider: { throwRecipe() { throw replayed; } } }),
+  } as unknown as ForkActivationRegistry;
   const broker = new ForkExceptionBroker(registry, "test broker", () => ({
     exceptionOwner(id) {
       if (id !== 1) throw new Error(`unknown exception recipe ${id}`);
-      return FORK_HOST_EXCEPTION_ACTIVATION_ID;
+      return 0;
     },
-    materializeHostException: () => replayed,
   }));
   const env = buildForkExceptionImports({
     activationId: 0, ptrWidth: 4, registry, broker, onFailure: failures.trap,
     provider: () => { throw new Error("this recipe does not use an activation provider"); },
   });
-  const runtime = new ForkHostImportWorkerRuntime({
-    mailbox: createForkExternrefImportMailbox({ params: 0, results: 0 }),
-    senderId: 1, ownerImports: [],
-  }, 71, 1, tokens, () => {});
   const bytes = guestBytes("env", FORK_EXCEPTION_BROKER_THROW_RECIPE_IMPORT, [recipeId], { returnsCatchResult: true });
-  const imports = runtime.routeImportObject(readWasmFunctionImports(bytes), { env });
+  const imports = routeImportObject(readWasmFunctionImports(bytes), { env });
   const instance = new WebAssembly.Instance(new WebAssembly.Module(bytes), imports);
   try {
     return { caught: (instance.exports.run as () => number)() === 1 };

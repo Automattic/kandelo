@@ -1,4 +1,4 @@
-import { trapProcessWorker } from "./fork-worker-import-exceptions";
+import { trapProcessWorker } from "./process-trap";
 
 export type TrapImportFailure = (error: unknown) => never;
 

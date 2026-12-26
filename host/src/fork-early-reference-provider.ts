@@ -34,8 +34,6 @@ import {
   type ForkReferenceRecipeNode,
 } from "./fork-reference-recipes";
 import {
-  FORK_HOST_EXCEPTION_ACTIVATION_ID,
-  type ForkExternrefRecipeProvider,
   type ForkReferenceChildReplayAdoption,
   type ForkReferenceScratchAllocate,
   type ForkReferenceScratchDeallocate,
@@ -116,7 +114,6 @@ export interface ForkEarlyChildReferenceProviderOptions {
   /** One decoder result shared verbatim with ordinary child replay adoption. */
   readonly transaction: DecodedSegmentedForkReferenceTransaction;
   readonly declarations: readonly ForkEarlyReferenceActivationDeclaration[];
-  readonly externrefs: ForkExternrefRecipeProvider;
   readonly transit: ForkEarlyReferenceTransit;
   readonly memory: ProcessMemorySource;
   readonly allocateScratch: ForkReferenceScratchAllocate;
@@ -181,7 +178,6 @@ function nodeEdges(node: ForkReferenceRecipeNode): readonly number[] {
       return node.elements;
     case "null":
     case "funcref":
-    case "externref":
     case "i31":
     case "static-root":
       return [];
@@ -358,7 +354,6 @@ export class ForkEarlyChildReferenceProvider
     new Map<number, ForkEarlyReferenceActivationDeclaration>();
   private readonly registrations = new Map<number, RegisteredActivation>();
   private readonly materializedValues = new Map<number, unknown>();
-  private readonly publishedExternrefRecipes = new Set<number>();
   private readonly allocatedTypedRecipes = new Set<number>();
   private readonly filledTypedRecipes = new Set<number>();
   private readonly materializedExceptionRecipes = new Set<number>();
@@ -370,11 +365,9 @@ export class ForkEarlyChildReferenceProvider
   private readonly scratchChunks: ScratchChunk[] = [];
   private readonly scratchReservations: ScratchReservation[] = [];
   private readonly i31Owner: number | null;
-  private readonly hostExceptionOwner: number | null;
   private transitPrepared = false;
   private phase: ProviderPhase = "active";
   private readonly label: string;
-  private readonly externrefs: ForkExternrefRecipeProvider;
   private readonly transit: ForkEarlyReferenceTransit;
   private readonly memory: ProcessMemorySource;
   private readonly allocateScratch: ForkReferenceScratchAllocate;
@@ -382,7 +375,6 @@ export class ForkEarlyChildReferenceProvider
 
   constructor(options: ForkEarlyChildReferenceProviderOptions) {
     this.label = options.label ?? "early child references";
-    this.externrefs = options.externrefs;
     this.transit = options.transit;
     this.memory = options.memory;
     this.allocateScratch = options.allocateScratch;
@@ -436,10 +428,6 @@ export class ForkEarlyChildReferenceProvider
 
     this.i31Owner = [...this.declarations.values()]
       .filter(({ gcDescriptor }) => gcDescriptor !== undefined)
-      .map(({ activationId }) => activationId)
-      .sort((left, right) => left - right)[0] ?? null;
-    this.hostExceptionOwner = [...this.declarations.values()]
-      .filter(({ exceptionDescriptor }) => exceptionDescriptor !== undefined)
       .map(({ activationId }) => activationId)
       .sort((left, right) => left - right)[0] ?? null;
 
@@ -537,7 +525,6 @@ export class ForkEarlyChildReferenceProvider
     if (
       (
         ownsException
-        || this.hostExceptionOwner === activationId
       )
       && typeof providers.exceptions?.materialize !== "function"
     ) {
@@ -807,32 +794,7 @@ export class ForkEarlyChildReferenceProvider
         `${this.label}: recipe ${recipeId} is not an exception`,
       );
     }
-    // WHY: retain the process-graph owner here instead of the activation used
-    // to instantiate a host-exception codec. ForkExceptionBroker needs the
-    // sentinel to distinguish a host/JSTag value from an activation tag.
     return entry.node.moduleActivation;
-  }
-
-  materializeHostException(recipeId: number): unknown {
-    const owner = this.exceptionOwner(recipeId);
-    if (owner !== FORK_HOST_EXCEPTION_ACTIVATION_ID) {
-      throw new Error(
-        `${this.label}: exception recipe ${recipeId} is not host-owned`,
-      );
-    }
-    const entry = this.requireRecipe(recipeId);
-    if (
-      entry.node.kind !== "exnref"
-      || entry.node.payloads.length !== 1
-      || this.nodes.get(entry.node.payloads[0]!)?.node.kind !== "externref"
-    ) {
-      throw new Error(
-        `${this.label}: host exception recipe ${recipeId} is malformed`,
-      );
-    }
-    // The payload is an opaque process-owned handle; decodeExternref provides
-    // the same canonical child token to every early broker invocation.
-    return this.decodeExternref(entry.node.payloads[0]!);
   }
 
   exceptionCacheIndex(recipeId: number): number {
@@ -1088,22 +1050,6 @@ export class ForkEarlyChildReferenceProvider
         break;
       }
       case "exnref": {
-        if (node.moduleActivation === FORK_HOST_EXCEPTION_ACTIVATION_ID) {
-          if (
-            this.hostExceptionOwner === null
-            || node.tagOrdinal !== 0
-            || (node.layoutId ?? 0) !== 0
-            || (node.scalars?.byteLength ?? 0) !== 0
-            || node.payloads.length !== 1
-            || this.nodes.get(node.payloads[0]!)?.node.kind !== "externref"
-          ) {
-            throw new Error(
-              `${this.label}: host exception recipe ${entry.id} is malformed `
-              + "or has no fresh-child codec",
-            );
-          }
-          break;
-        }
         requireModule(node.moduleActivation, "exnref");
         const descriptor =
           this.declarations.get(node.moduleActivation)?.exceptionDescriptor;
@@ -1130,7 +1076,6 @@ export class ForkEarlyChildReferenceProvider
         }
         break;
       case "null":
-      case "externref":
         break;
     }
   }
@@ -1141,15 +1086,11 @@ export class ForkEarlyChildReferenceProvider
       case "struct":
       case "array":
       case "static-root":
-        return node.moduleActivation;
       case "exnref":
-        return node.moduleActivation === FORK_HOST_EXCEPTION_ACTIVATION_ID
-          ? this.hostExceptionOwner
-          : node.moduleActivation;
+        return node.moduleActivation;
       case "i31":
         return this.i31Owner;
       case "null":
-      case "externref":
         return null;
     }
   }
@@ -1168,7 +1109,6 @@ export class ForkEarlyChildReferenceProvider
         : code === WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF
           ? (
             kind === "funcref"
-            || kind === "externref"
             || kind === "static-root"
           )
           : code === WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXNREF
@@ -1228,9 +1168,6 @@ export class ForkEarlyChildReferenceProvider
         }
         break;
       }
-      case "externref":
-        value = this.externrefs.materialize(node.handle);
-        break;
       case "static-root":
         this.prepareTransit();
         value = this.requireRegistration(node.moduleActivation).staticRoots!
@@ -1256,10 +1193,6 @@ export class ForkEarlyChildReferenceProvider
   private materializeTypedGraph(rootRecipeId: number): void {
     this.prepareTransit();
     const reachable = this.reachableRecipes(rootRecipeId);
-    for (const entry of this.nodes) {
-      if (!reachable.has(entry.id) || entry.node.kind !== "externref") continue;
-      this.publishExternref(entry.id);
-    }
     for (const entry of this.nodes) {
       if (!reachable.has(entry.id)) continue;
       if (entry.node.kind === "static-root") {
@@ -1310,9 +1243,6 @@ export class ForkEarlyChildReferenceProvider
       case "static-root":
         this.materializeRecipe(recipeId);
         return;
-      case "externref":
-        this.publishExternref(recipeId);
-        return;
       case "exnref":
         this.materializeException(recipeId, visiting);
         return;
@@ -1328,33 +1258,6 @@ export class ForkEarlyChildReferenceProvider
     if (this.transitPrepared) return;
     this.transit.prepare(Math.max(0, this.nodes.length - 1));
     this.transitPrepared = true;
-  }
-
-  private publishExternref(recipeId: number): void {
-    if (this.publishedExternrefRecipes.has(recipeId)) return;
-    const entry = this.nodes.get(recipeId);
-    if (entry?.node.kind !== "externref") {
-      throw new Error(`${this.label}: recipe ${recipeId} is not an externref`);
-    }
-    const value = this.materializeRecipe(recipeId);
-    const publisher = [...this.registrations.values()]
-      .filter((registration) => registration.typed !== undefined)
-      .sort((left, right) => left.activationId - right.activationId)[0]?.typed;
-    if (!publisher) {
-      throw new Error(
-        `${this.label}: externref recipe ${recipeId} has no generated GC codec`,
-      );
-    }
-    // WHY: the transit table stores anyref. Only generated Wasm can perform
-    // the required any.convert_extern for this Worker's canonical token.
-    publisher.publishExternref(recipeId, value);
-    if (!Object.is(this.transit.read(recipeId), value)) {
-      throw new Error(
-        `${this.label}: externref recipe ${recipeId} lost token identity `
-        + "during anyref publication",
-      );
-    }
-    this.publishedExternrefRecipes.add(recipeId);
   }
 
   private allocateTyped(
@@ -1587,7 +1490,6 @@ export class ForkEarlyChildReferenceProvider
 
   private releaseCollections(): void {
     this.materializedValues.clear();
-    this.publishedExternrefRecipes.clear();
     this.allocatedTypedRecipes.clear();
     this.filledTypedRecipes.clear();
     this.materializedExceptionRecipes.clear();

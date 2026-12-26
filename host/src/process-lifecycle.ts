@@ -25,8 +25,6 @@ import type { ProcessMemorySource } from "./process-memory-views";
 import { memoryResolvedStore, type ResolvedStore } from "./vfs/resolved-store";
 import type { ImageIntegrity } from "./vfs/image-integrity";
 
-import type { ForkExternrefImportWake } from "./fork-externref-import-mailbox";
-import type { ForkHostImportOwnerWorker } from "./fork-host-import-runtime";
 import { type HostDiagnostic, type HostDiagnosticMessage } from "./host-diagnostic";
 import type { ProcessMemoryLease } from "./process-memories";
 import type { VmInterruptTimerManager } from "./vm-interrupt-timer";
@@ -84,9 +82,6 @@ export interface ProcessLifecycleHost<Info extends ProcessLifecycleInfo> {
   isVforkMechanismTraceEnabled(): boolean;
 
   readonly vmInterruptTimers: VmInterruptTimerManager<Info>;
-
-  /** Owner registry for the fork host-import protocol, keyed by worker. */
-  readonly forkHostImportsByWorker: WeakMap<object, ForkHostImportOwnerWorker>;
 }
 
 // ── Host-independent helpers ────────────────────────────────────────────────
@@ -172,32 +167,7 @@ export function createProcessLifecycle<Info extends ProcessLifecycleInfo>(
     host.vmInterruptTimers.handleRequest(pid, process, msg);
   }
 
-  function bindForkHostImports(
-    worker: object,
-    owner: ForkHostImportOwnerWorker,
-  ): void {
-    host.forkHostImportsByWorker.set(worker, owner);
-  }
-
-  function dispatchForkHostImport(
-    worker: object,
-    message: { wake: ForkExternrefImportWake },
-  ): void {
-    const owner = host.forkHostImportsByWorker.get(worker);
-    if (!owner || !owner.dispatch(message.wake)) {
-      reportHostDiagnostic({
-        pid: message.wake.pid,
-        source: "fork host-import protocol",
-        message:
-          `[kernel-worker] ignored stale or unbound fork host-import wake `
-          + `pid=${message.wake.pid} sender=${message.wake.senderId}`,
-      }, "warn");
-    }
-  }
-
   return {
-    bindForkHostImports,
-    dispatchForkHostImport,
     handleVmInterruptTimer,
     reportHostDiagnostic,
     respond,

@@ -2516,7 +2516,7 @@ const auditAllowances: AuditAllowance[] = [
     why: "Standalone reproduction with no Kandelo code: this bounded 512 MiB probe backing belongs only to disposable test Workers, never a running Kandelo machine or persistent UI realm.",
   },
   {
-    key: "host/src/fork-worker-import-exceptions.ts::buildFatalTrap::wasm-instance-authority::new WebAssembly.Instance(new WebAssembly.Module(bytes))",
+    key: "host/src/process-trap.ts::buildTrap::wasm-instance-authority::new WebAssembly.Instance(new WebAssembly.Module(bytes))",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
     why: "This closed import-free helper has no memory and exposes only the unconditional trap used for Worker exception semantics.",

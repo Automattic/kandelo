@@ -13,7 +13,6 @@
  * (trap-signals.ts). What a failure means for the guest is Rust's to say
  * (`runtime_core::host_process_failure`).
  */
-import type { ForkExternrefImportWake } from "./fork-externref-import-mailbox";
 import { formatHostErrorDiagnostic, type HostDiagnostic } from "./host-diagnostic";
 import type { CentralizedKernelWorker } from "./kernel-worker";
 import type { ProcessGenerationObservations } from "./process-generation-observation";
@@ -53,7 +52,6 @@ export interface ProgramWorkerEventsHost<Info extends RunningImage> {
   handleVmInterruptTimer(
     message: Extract<WorkerToHostMessage, { type: "vm_interrupt_timer" }>, pid: number, image: Info,
   ): void;
-  dispatchForkHostImport(worker: WorkerHandle, message: { wake: ForkExternrefImportWake }): void;
   reportDiagnostic(diagnostic: HostDiagnostic): void;
   /** More about a program that failed, for the person who reads about it. */
   failureContext?(pid: number): string;
@@ -163,8 +161,6 @@ export function programWorkerEvents<Info extends RunningImage>(host: ProgramWork
           signalFromExitStatus(status) === null ? "exit" : "signal");
       } else if (message.type === "vm_interrupt_timer" && message.pid === pid) {
         host.handleVmInterruptTimer(message, pid, image);
-      } else if (message.type === "fork_host_import") {
-        host.dispatchForkHostImport(worker, message);
       } else if (message.type === "fork_resume_connect") {
         host.kernel().connectForkResume(message);
       } else if (message.type === "fork_resume_module" && message.pid === pid) {

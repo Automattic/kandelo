@@ -16,9 +16,6 @@ import { DeferredWorkerHandle, type WorkerAbsence } from "./deferred-worker-hand
 import {
   PreparedExecTargetError, ProgramRefusedError, type PreparedProgram,
 } from "./exec-target";
-import type { ForkExternrefProcessOwner } from "./fork-externref-process-owner";
-import type { ForkHostImportOwnerRuntime, ForkHostImportOwnerWorker } from "./fork-host-import-runtime";
-import type { ForkExternrefGeneration } from "./fork-reference-broker";
 import { ForkReplayGateCoordinator, ForkReplayWorkerStartupError, observeForkReplayWorker, waitForForkReplayRetirement } from "./fork-replay-gate";
 import {
   PROCESS_FORK_MODE_FORK, PROCESS_FORK_MODE_VFORK, PROCESS_MEMORY_THREAD_SLOT_CHANNEL_PRIMARY_PAGE, PROGRAM_CONTROL,
@@ -70,8 +67,6 @@ export interface LaunchedImage extends ProcessGenerationOwnership {
   /** Kernel-owned sticky secure-execution state for this exact image. */
   secureExec: boolean;
   layout: ProcessLayout;
-  /** Exact broker authority for this PID's current Wasm image. */
-  externrefGeneration: ForkExternrefGeneration;
   /** The launch by which this `vfork` child runs on its parent's memory, until
    * it execs or ends. */
   borrows?: number;
@@ -106,8 +101,6 @@ export interface ProgramLauncherHost<Image extends LaunchedImage> {
   grouped(): GroupedSessionRuntime | undefined;
   readonly programs: ProgramDriver<Image>;
   readonly threads: ThreadWorkers<Image>;
-  readonly externrefs: ForkExternrefProcessOwner;
-  readonly forkHostImports: ForkHostImportOwnerRuntime;
   readonly timers: VmInterruptTimerManager<Image>;
   readonly lifecycle: ReturnType<typeof createProcessLifecycle<Image>>;
   /** Workers the host ended, or told to leave. Their end is not a failure. */
@@ -176,14 +169,11 @@ interface Start {
   readonly channelOffset: number;
   readonly secureExec: boolean;
   readonly argv: ProcessMetadataEntry[];
-  readonly externrefs: ForkExternrefGeneration;
   /** What only this kind of start tells its Worker. */
   readonly init: Partial<CentralizedWorkerInitMessage>;
   /** What only this kind of start keeps. */
   readonly keep?: Pick<LaunchedImage, "startupPermit" | "borrows">;
 }
-
-type Child<Image> = Prepared<Image> & { readonly externrefs: ForkExternrefGeneration };
 
 /** What happens around the start of a Worker. */
 interface StartHooks {
@@ -199,7 +189,6 @@ interface StartHooks {
 interface Prepared<Image> {
   readonly image: Image;
   readonly worker: DeferredWorkerHandle;
-  readonly hostImports: ForkHostImportOwnerWorker;
 }
 
 /** The first program of a process, once it is its program. */
@@ -240,7 +229,7 @@ interface Forked<Image> {
   readonly parent: Image;
   /** Holds the child in the call that it returns from. */
   readonly replay: ForkReplayGateCoordinator;
-  child?: Child<Image>;
+  child?: Prepared<Image>;
   /** Whether the child can have used the memory of its parent, as far as it is
    * not its own. */
   touched?: boolean;
@@ -332,17 +321,6 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     const { memory } = memoryLease;
     const space = place?.space ?? memory;
     const { ptrWidth } = layout;
-    let worker: DeferredWorkerHandle;
-    const hostImports = host.forkHostImports.createWorker({
-      pid,
-      generationId: start.externrefs.id,
-      authorizeSender: () => {
-        const current = host.images.get(pid);
-        if (!current || current.worker !== worker || current.externrefGeneration !== start.externrefs) {
-          throw new Error(`stale fork host-import sender for pid=${pid}`);
-        }
-      },
-    });
     const init = {
       type: "centralized_init",
       syscallSubmit: kernel.syscallSubmitModules(),
@@ -360,8 +338,6 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       ...(place ? { grouped: place.launch } : { memory }),
       channelOffset,
       secureExec,
-      externrefGenerationId: start.externrefs.id,
-      forkHostImports: hostImports.init,
       ptrWidth,
       kernelAbiVersion: kernel.getKernelAbiVersion(),
       kernelAbiContractDigest: kernel.getKernelAbiContractDigest() ?? undefined,
@@ -369,10 +345,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       ...(start.init.isForkChild || place ? {} : { statLeaseBinding: kernel.createStatLeaseBinding(pid, memory, ptrWidth, programModule) }),
       ...start.init,
     } as CentralizedWorkerInitMessage;
-    worker = new DeferredWorkerHandle(() => {
-      return host.createWorker(this.#withStartFault(kind, init));
-    });
-    host.lifecycle.bindForkHostImports(worker, hostImports);
+    const worker = new DeferredWorkerHandle(() => host.createWorker(this.#withStartFault(kind, init)));
     const image = host.complete({
       memory,
       ...(place ? { space: place.space } : {}),
@@ -388,10 +361,9 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       ptrWidth,
       secureExec,
       layout,
-      externrefGeneration: start.externrefs,
       ...start.keep,
     });
-    return { image, worker, hostImports };
+    return { image, worker };
   }
 
   /**
@@ -414,12 +386,11 @@ export class ProgramLauncher<Image extends LaunchedImage> {
   /** Let the Worker run, unless the process ended first. Resolves to the exit
    * status then. */
   async #run(
-    pid: number, { image, worker, hostImports }: Prepared<Image>, { starting, refused, failed }: StartHooks,
+    pid: number, { image, worker }: Prepared<Image>, { starting, refused, failed }: StartHooks,
   ): Promise<"running" | number> {
     const kernel = this.#kernel;
     const state = await retryKernelEntryResult(() => kernel.workerMayStart(pid, addressSpaceOf(image)));
     const cancel = () => {
-      hostImports.close();
       void worker.terminate();
     };
     if (state !== "running") {
@@ -455,7 +426,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     const pid = await retryKernelEntryResult(
       () => kernel.createProcess(program.terminal ? TERMINAL_STDIO : CAPTURED_STDIO));
     let ready: FirstLaunch | undefined;
-    let started: Partial<Prepared<Image>> & { externrefs?: ForkExternrefGeneration } = {};
+    let started: Partial<Prepared<Image>> = {};
     let registered = false;
     try {
       program.created(pid);
@@ -471,14 +442,12 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       registered = true;
       if (program.maxAddr != null) kernel.setMaxAddr(pid, program.maxAddr);
       await program.connect(pid);
-      const externrefs = started.externrefs = host.externrefs.startGeneration(pid);
-      const prepared = this.#prepare({
+      const prepared = started = this.#prepare({
         kind: "first", pid, programBytes, programModule, memoryLease, place, layout, channelOffset: layout.channelOffset,
-        secureExec: ready.secureExec, argv, externrefs,
+        secureExec: ready.secureExec, argv,
         libraries: kernel.sharedLibraries.forProgram(programModule, place !== undefined),
         init: { argv, env: program.env, cwd: program.cwd },
       });
-      started = { ...started, ...prepared };
       host.publish(pid, prepared.image);
       host.listen(prepared.worker, pid);
       let refusal: { error: unknown } | undefined;
@@ -488,8 +457,6 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       if (outcome !== "running") await host.programs.exited(pid, outcome, undefined, prepared.image);
       return pid;
     } catch (error) {
-      started.hostImports?.close();
-      if (started.externrefs) host.externrefs.releaseGeneration(started.externrefs);
       const memoryLease = ready?.fresh.memoryLease;
       const image = started.image ?? (memoryLease && { memory: memoryLease.memory, memoryLease });
       if (image) await host.programs.abandoned(pid, image, true);
@@ -689,16 +656,14 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     const { pid, parentPid } = launch;
     const { targetBytes: programBytes, targetModule: programModule, argv, envp: env } = launch.program!;
     const { memory, memoryLease, layout } = launch.fresh!;
-    let externrefs: ForkExternrefGeneration | undefined;
     let prepared: Prepared<Image> | undefined;
     let ended = false;
     try {
       host.childStarts(parentPid!, pid);
       const place = await this.#registerNew(pid, launch.fresh!, {});
-      externrefs = host.externrefs.startGeneration(pid);
       const { image, worker } = prepared = this.#prepare({
         kind: "spawn", pid, programBytes, programModule, memoryLease, place, layout, channelOffset: layout.channelOffset,
-        secureExec, argv, externrefs,
+        secureExec, argv,
         libraries: kernel.sharedLibraries.forProgram(programModule, place !== undefined),
         init: { argv, env },
       });
@@ -714,9 +679,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     } catch (error) {
       console.error(`[kernel-worker] starting pid ${pid} failed: ${formatHostErrorDiagnostic(error)}`);
       if (ended) return;
-      prepared?.hostImports.close();
       await host.programs.abandoned(pid, prepared?.image ?? { memory, memoryLease });
-      if (externrefs) host.externrefs.releaseGeneration(externrefs);
       host.programs.launching(pid);
       host.programs.unstarted(pid);
       kernel.processCouldNotStart(pid);
@@ -826,27 +789,23 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     const old = oldImage!;
     const { targetBytes: programBytes, targetModule: programModule, argv, envp } = program!;
     const { memory, memoryLease, layout } = fresh!;
-    let externrefs: ForkExternrefGeneration | undefined;
     let prepared: Prepared<Image> | undefined;
     let published = false, released = false;
     try {
       const { secureExec, mainLeaves, detached } = this.#retireOldImage(pid, old);
-      externrefs = host.externrefs.replaceGeneration(old.externrefGeneration);
       if (!detached) throw new Error("failed to detach the discarded address space");
       await host.programs.replaced(pid, old, mainLeaves);
       const { ended, place } = await this.#register(pid, fresh!, { preserveProcessState: true });
       if (ended !== undefined) {
         await memoryLease.release();
         released = true;
-        host.externrefs.releaseGeneration(externrefs);
-        externrefs = undefined;
         await host.programs.exited(pid, ended, undefined, old);
         return;
       }
       const startupPermit = createProcessWorkerStartupPermit();
       const { image, worker } = prepared = this.#prepare({
         kind: "exec", pid, programBytes, programModule, memoryLease, place, layout, channelOffset: layout.channelOffset,
-        secureExec, argv, externrefs,
+        secureExec, argv,
         libraries: kernel.sharedLibraries.forProgram(programModule, place !== undefined),
         init: { argv, env: envp, startupPermit },
         keep: { startupPermit },
@@ -862,8 +821,6 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       });
       if (outcome !== "running") await host.programs.exited(pid, outcome, undefined, image);
     } catch (error) {
-      prepared?.hostImports.close();
-      if (externrefs) host.externrefs.releaseGeneration(externrefs);
       // A kernel trap can leave the commit point uncertain. Never return to
       // the caller: invalidate the old image and report a signal death.
       host.intentionallyTerminated.add(old.worker);
@@ -888,15 +845,10 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     kind: "fork" | "vfork", pid: number, parent: Image, { continuation, root }: ForkLaunch,
     where: Pick<Start, "memoryLease" | "place" | "channelOffset" | "secureExec">,
     replay: ForkReplayGateCoordinator, init: Partial<CentralizedWorkerInitMessage>, keep: Start["keep"] = {},
-  ): Child<Image> {
-    const host = this.#host;
+  ): Prepared<Image> {
     const { programBytes, programModule, layout, argv } = parent;
-    // Its own copy has the stack, too. The parent's place in a memory group can
-    // be gone by now.
-    const { generation: externrefs } = host.externrefs.forkGenerationFromContinuation(
-      parent.externrefGeneration, pid, where.place?.space ?? parent.memory, parent.ptrWidth, continuation);
-    const prepared = this.#prepare({
-      kind, pid, programBytes, programModule, layout, argv, externrefs, ...where,
+    return this.#prepare({
+      kind, pid, programBytes, programModule, layout, argv, ...where,
       libraries: kind === "vfork"
         // It runs on the parent's memory and loader state.
         ? parent.libraries
@@ -911,7 +863,6 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       },
       keep,
     });
-    return { ...prepared, externrefs };
   }
 
   /** The program that waits in `fork`, unless another thread of it execed. */
@@ -951,10 +902,8 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     const host = this.#host;
     const { replay, child } = forked!;
     replay.cancel(error);
-    child?.hostImports.close();
     if (child) child.image.borrows = undefined;
     await host.programs.abandoned(pid, child?.image ?? made);
-    if (child) host.externrefs.releaseGeneration(child.externrefs);
   }
 
   /** Make the child of a `fork`. Resolves once it stands where its parent
@@ -1071,8 +1020,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
           `mode=1 parent=${parentPid} child=${pid} memory_identity=${image.memory === memory ? "same" : "distinct"
           } live_memory_delta=${after.memories - before.memories} alias_delta=${after.users - before.users
           } parent_channel=${parent.channelOffset} child_channel=${channelOffset} owner_control=${parentControl} `
-          + `child_prefix=${ownPrefix} scratch=${slot.address} `
-          + `externref_parent=${parent.externrefGeneration.id} externref_child=${image.externrefGeneration.id}`);
+          + `child_prefix=${ownPrefix} scratch=${slot.address}`);
       }
       host.publish(pid, image);
       observeForkReplayWorker(replay, worker, pid, () => host.images.get(pid) === image);

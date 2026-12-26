@@ -4,7 +4,7 @@ import {
   ForkActivationRegistry,
 } from "./fork-activation-registry";
 import {
-  FORK_HOST_EXCEPTION_ACTIVATION_ID,
+  refuseHostValue,
   type ForkExceptionSlotProvider,
 } from "./fork-reference-transaction";
 import {
@@ -290,8 +290,8 @@ function catchProviderThrow(
  *
  * Providers are probed in activation order. During a probe, the candidate's
  * own unknown-tag callback returns zero for the same thrown identity instead
- * of recursively restarting discovery. A raw JavaScript/JSTag exception that
- * no Wasm activation owns is represented by a host-owned recipe.
+ * of recursively restarting discovery. An exception that no activation
+ * owns is a JavaScript error, with which a program cannot fork.
  */
 export class ForkExceptionBroker {
   private nextIngressToken = 1;
@@ -303,16 +303,7 @@ export class ForkExceptionBroker {
     private readonly label: string,
     private readonly replayReferences: () => {
       exceptionOwner(recipeId: number): number;
-      materializeHostException(recipeId: number): unknown;
     } = () => registry.currentReferences(),
-    /**
-     * Called only after every exact activation codec declines an exception.
-     * It returns the owner-backed externref payload a fresh child can decode;
-     * the parent transaction still retains the original exception identity.
-     */
-    private readonly normalizeUnclaimedHostException?: (
-      value: unknown,
-    ) => unknown,
   ) {}
 
   encodeFromSlot(sourceActivation: number, slot: number): number {
@@ -342,13 +333,7 @@ export class ForkExceptionBroker {
         assertRecipeId(recipeId, true);
         if (recipeId !== 0) return recipeId;
       }
-      const childPayload = this.normalizeUnclaimedHostException
-        ? this.normalizeUnclaimedHostException(value)
-        : value;
-      return this.registry.currentReferences().captureHostException(
-        value,
-        childPayload,
-      );
+      return refuseHostValue("a caught error");
     } finally {
       this.ingress.delete(token);
     }
@@ -368,23 +353,15 @@ export class ForkExceptionBroker {
   }
 
   throwRecipe(recipeId: number, onFailure?: TrapImportFailure): never {
-    let provider: ForkActivationExceptionProvider | undefined;
-    let hostException: unknown;
+    let provider: ForkActivationExceptionProvider;
     try {
       assertRecipeId(recipeId, false);
-      const references = this.replayReferences();
-      const owner = references.exceptionOwner(recipeId);
-      if (owner === FORK_HOST_EXCEPTION_ACTIVATION_ID) {
-        hostException = references.materializeHostException(recipeId);
-      } else {
-        provider = this.requireProvider(owner);
-      }
+      provider = this.requireProvider(this.replayReferences().exceptionOwner(recipeId));
     } catch (error) {
       if (onFailure) return onFailure(error);
       throw error;
     }
-    if (provider) return provider.throwRecipe(recipeId);
-    throw hostException;
+    return provider.throwRecipe(recipeId);
   }
 
   clear(): void {

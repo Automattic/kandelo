@@ -8,8 +8,6 @@
 import type { WorkerHandle } from "./worker-adapter";
 import { DeferredWorkerHandle } from "./deferred-worker-handle";
 import { spawnFailureMessage } from "./exec-target";
-import { ForkExternrefProcessOwner } from "./fork-externref-process-owner";
-import { ForkHostImportOwnerRuntime, type ForkHostImportOwnerWorker } from "./fork-host-import-runtime";
 import { retireForkReplayWorker } from "./fork-replay-gate";
 import { GroupedSessionRuntime } from "./grouped-session-runtime";
 import type { HostDiagnostic } from "./host-diagnostic";
@@ -114,9 +112,6 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
   readonly #launcher: ProgramLauncher<Image>;
   readonly #groups: GroupedSessionRuntime;
   readonly #platform: ProgramPlatform<Image>;
-  readonly #externrefs = new ForkExternrefProcessOwner();
-  readonly #forkHostImports = new ForkHostImportOwnerRuntime(this.#externrefs);
-  readonly #forkHostImportsByWorker = new WeakMap<object, ForkHostImportOwnerWorker>();
   #observing = false;
 
   constructor(platform: ProgramPlatform<Image>) {
@@ -129,7 +124,6 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
       post: (message) => platform.post(message),
       isVforkMechanismTraceEnabled: () => platform.tracing(),
       vmInterruptTimers: timers,
-      forkHostImportsByWorker: this.#forkHostImportsByWorker,
     });
     const reportDiagnostic = (diagnostic: HostDiagnostic) => lifecycle.reportHostDiagnostic(diagnostic);
     this.programs = new ProgramDriver<Image>({
@@ -159,9 +153,6 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
         this.terminals.delete(pid);
       },
       onEnded: (_pid, image, { exact, retained }) => {
-        if (retained === undefined && image.externrefGeneration) {
-          this.#externrefs.releaseGeneration(image.externrefGeneration);
-        }
         this.#launcher.memoryReturned(image, exact, retained?.error);
       },
       onDetached: (pid) => this.jobs.detached(pid),
@@ -177,7 +168,6 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
       kernel,
       intentionallyTerminated,
       observations,
-      dispatchForkHostImport: lifecycle.dispatchForkHostImport,
       handleVmInterruptTimer: lifecycle.handleVmInterruptTimer,
       programs: this.programs,
       reportDiagnostic,
@@ -188,8 +178,6 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
       createWorker: (init) => platform.createWorker(init),
       endWorker: (worker) => this.#endWorker(worker),
       terminationProvesQuiescence: platform.terminationProvesQuiescence,
-      forkHostImports: () => this.#forkHostImports,
-      bindForkHostImports: lifecycle.bindForkHostImports,
     });
     const events = programWorkerEvents<Image>({
       ...shared,
@@ -205,8 +193,6 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
       grouped: () => platform.hasMemoryGroups() ? this.#groups : undefined,
       programs: this.programs,
       threads: this.threads,
-      externrefs: this.#externrefs,
-      forkHostImports: this.#forkHostImports,
       timers,
       lifecycle,
       intentionallyTerminated,
@@ -252,11 +238,7 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
     if (replaced) sharedLibraries.released(replaced.libraries);
     if (replaced && replaced.programModule !== image.programModule) wasmModules.released(replaced.programModule);
     if (!this.#observing) return;
-    // Correlation is never lifecycle authority. An unauthenticated observation
-    // stays absent; it must not change the existing admission.
-    try {
-      this.observations.admit(pid, image, this.#externrefs.generationId(image.externrefGeneration));
-    } catch { /* no authenticated observation */ }
+    this.observations.admit(pid, image);
   }
 
   #withdraw(pid: number, image: Image): void {
@@ -278,7 +260,6 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
    */
   async #endWorker(worker: WorkerHandle): Promise<void> {
     this.intentionallyTerminated.add(worker);
-    this.#forkHostImportsByWorker.get(worker)?.close();
     // The Worker supervisor owns the Worker and terminates it only once it
     // holds no in-thread kernel lock (host/src/worker-supervisor.ts).
     const ending = worker.terminate().then(() => {}, (error) => {

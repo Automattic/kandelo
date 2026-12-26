@@ -15,7 +15,7 @@ function listenerControl(ptrWidth: 4 | 8) {
   const original = makeGeneration(), other = makeGeneration();
   const processes = new Map([[PID, original], [OTHER, other]]);
   const observations = new ProcessGenerationObservations(() => {}); observations.enable();
-  observations.admit(PID, original, 1); observations.admit(OTHER, other, 2);
+  observations.admit(PID, original); observations.admit(OTHER, other);
   const mainQuiescent = vi.spyOn(observations, "mainQuiescent");
   const unexpected = () => { throw Error("unexpected non-fence listener path"); };
   const finalizations = vi.fn(), diagnostics = vi.fn(), timerDispatches = vi.fn();
@@ -30,11 +30,11 @@ function listenerControl(ptrWidth: 4 | 8) {
     },
     observations, traceVfork: unexpected,
     handleVmInterruptTimer: (message, pid, image) => timerDispatches(pid, image, message),
-    dispatchForkHostImport: unexpected, reportDiagnostic: diagnostics,
+    reportDiagnostic: diagnostics,
   });
   events.listen(original.worker, PID); events.listen(other.worker, OTHER);
   return { original, other, mainQuiescent, finalizations, diagnostics, timerDispatches, intentionallyTerminated, ended, events,
-    replace() { const next = makeGeneration(); processes.set(PID, next); observations.admit(PID, next, 3); events.listen(next.worker, PID); return next; },
+    replace() { const next = makeGeneration(); processes.set(PID, next); observations.admit(PID, next); events.listen(next.worker, PID); return next; },
   };
 }
 

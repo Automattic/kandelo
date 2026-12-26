@@ -42,10 +42,8 @@ import {
   PagedForkReferenceVector,
 } from "../src/fork-reference-segments";
 import {
-  FORK_HOST_EXCEPTION_ACTIVATION_ID,
   FORK_REFERENCE_TRANSACTION_OWNER_ID,
   ForkReferenceTransaction,
-  type ForkExternrefRecipeProvider,
   type ForkTypedReferenceReplayOwner,
 } from "../src/fork-reference-transaction";
 
@@ -128,30 +126,9 @@ function scratchOwner(memory: WebAssembly.Memory): {
   };
 }
 
-function externrefs(values: ReadonlyMap<number, unknown>): {
-  readonly provider: ForkExternrefRecipeProvider;
-  readonly materializations: number[];
-} {
-  const materializations: number[] = [];
-  return {
-    provider: {
-      capture(): number {
-        throw new Error("capture is not available in a fresh child");
-      },
-      materialize(handle): unknown {
-        materializations.push(handle);
-        if (!values.has(handle)) throw new Error(`unknown externref handle ${handle}`);
-        return values.get(handle);
-      },
-    },
-    materializations,
-  };
-}
-
 function providerOptions(
   records: readonly ForkModuleStateRecord[],
   declarations: readonly ForkEarlyReferenceActivationDeclaration[],
-  provider: ForkExternrefRecipeProvider,
   transit: TestTransit,
 ): ForkEarlyChildReferenceProviderOptions & {
   readonly scratch: ReturnType<typeof scratchOwner>;
@@ -165,7 +142,6 @@ function providerOptions(
       FORK_REFERENCE_TRANSACTION_OWNER_ID,
     ),
     declarations,
-    externrefs: provider,
     transit,
     memory,
     allocateScratch: scratch.allocate,
@@ -244,9 +220,6 @@ function typedProvider(
     fill(recipeId) {
       events.push(`fill:${recipeId}`);
     },
-    publishExternref(recipeId, value) {
-      transit.publish(recipeId, value);
-    },
   };
 }
 
@@ -261,7 +234,7 @@ describe("early child reference provider", () => {
   it("clears virtual scratch and retains a reservation when protected output refuses release", () => {
     const receipt = { group: 7, pid: 100, tid: 100, serial: 1n, generation: 0n };
     const { source, launch, close } = groupMemoryLayout({ receipt, initialPages: 8 });
-    const base = providerOptions(recordsFor(nullGraph(), [1]), [{ activationId: 1 }], externrefs(new Map()).provider, new TestTransit());
+    const base = providerOptions(recordsFor(nullGraph(), [1]), [{ activationId: 1 }], new TestTransit());
     const released: number[] = []; let next = 65536;
     const provider = new ForkEarlyChildReferenceProvider({ ...base, memory: source,
       allocateScratch(size) { const address = next; next += size; return address; },
@@ -284,12 +257,11 @@ describe("early child reference provider", () => {
     provider.abort(); expect(released).toEqual([65536]); close();
   });
 
-  it("materializes funcref, externref, and static-root recipes once", () => {
+  it("materializes funcref and static-root recipes once", () => {
     const callback = (() => 73) as CallableFunction;
-    const token = Object.freeze({ token: "child" });
     const staticRoot = Object.freeze({ root: "fresh activation" });
     const graph: ForkReferenceRecipeGraph = {
-      roots: [0, 1, 2, 3],
+      roots: [0, 1, 2],
       nodes: [
         { id: 0, node: { kind: "null" } },
         {
@@ -300,9 +272,8 @@ describe("early child reference provider", () => {
             functionOrdinal: 4,
           },
         },
-        { id: 2, node: { kind: "externref", handle: 91 } },
         {
-          id: 3,
+          id: 2,
           node: {
             kind: "static-root",
             moduleActivation: 2,
@@ -311,12 +282,10 @@ describe("early child reference provider", () => {
         },
       ],
     };
-    const refs = externrefs(new Map([[91, token]]));
     const transit = new TestTransit();
     const options = providerOptions(
       recordsFor(graph, [1, 2]),
       [{ activationId: 1 }, { activationId: 2 }],
-      refs.provider,
       transit,
     );
     const provider = new ForkEarlyChildReferenceProvider(options);
@@ -352,10 +321,6 @@ describe("early child reference provider", () => {
     )).toBe(1);
     expect(provider.activationDependencies(
       2,
-      WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
-    )).toEqual([]);
-    expect(provider.activationDependencies(
-      3,
       WPK_FORK_MODULE_STATE_GLOBAL_TYPE_ANYREF,
     )).toEqual([2]);
 
@@ -369,20 +334,11 @@ describe("early child reference provider", () => {
     )).toBe(callback);
     expect(provider.materialize(
       2,
-      WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
-    )).toBe(token);
-    expect(provider.materialize(
-      2,
-      WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
-    )).toBe(token);
-    expect(provider.materialize(
-      3,
       WPK_FORK_MODULE_STATE_GLOBAL_TYPE_ANYREF,
     )).toBe(staticRoot);
-    expect(transit.read(3)).toBe(staticRoot);
-    expect(transit.prepared).toEqual([3]);
+    expect(transit.read(2)).toBe(staticRoot);
+    expect(transit.prepared).toEqual([2]);
     expect(functionReads).toEqual([4]);
-    expect(refs.materializations).toEqual([91]);
     expect(staticReads).toEqual([7]);
   });
 
@@ -421,7 +377,6 @@ describe("early child reference provider", () => {
         { activationId: 1 },
         { activationId: 2, gcDescriptor: descriptor },
       ],
-      externrefs(new Map()).provider,
       transit,
     );
     const events: string[] = [];
@@ -455,64 +410,13 @@ describe("early child reference provider", () => {
     expect(events).toEqual(["allocate:2", "fill:2"]);
   });
 
-  it("publishes an owner token before an immutable GC constructor consumes it", () => {
-    const descriptor = immutableReferenceStructDescriptor();
-    const token = Object.freeze({ token: "fresh child owner token" });
-    const graph: ForkReferenceRecipeGraph = {
-      roots: [0, 1, 2],
-      nodes: [
-        { id: 0, node: { kind: "null" } },
-        { id: 1, node: { kind: "externref", handle: 71 } },
-        {
-          id: 2,
-          node: {
-            kind: "struct",
-            moduleActivation: 2,
-            typeOrdinal: 0,
-            layoutId: 1,
-            scalars: new Uint8Array(),
-            fields: [1],
-          },
-        },
-      ],
-    };
-    const transit = new TestTransit();
-    const refs = externrefs(new Map([[71, token]]));
-    const options = providerOptions(
-      recordsFor(graph, [2]),
-      [{ activationId: 2, gcDescriptor: descriptor }],
-      refs.provider,
-      transit,
-    );
-    const events: string[] = [];
-    const provider = new ForkEarlyChildReferenceProvider(options);
-    provider.registerActivation({
-      activationId: 2,
-      typed: typedProvider(
-        2,
-        descriptor,
-        transit,
-        events,
-        () => expect(transit.read(1)).toBe(token),
-      ),
-    });
-
-    expect(provider.materialize(
-      2,
-      WPK_FORK_MODULE_STATE_GLOBAL_TYPE_ANYREF,
-    )).toBe(transit.read(2));
-    expect(transit.read(1)).toBe(token);
-    expect(refs.materializations).toEqual([71]);
-    expect(events).toEqual(["allocate:2", "fill:2"]);
-  });
-
-  it("adopts cached undefined and typed identities without reconstructing them twice", () => {
+  it("adopts cached functions and typed identities without reconstructing them twice", () => {
     const descriptor = mutableReferenceStructDescriptor();
     const graph: ForkReferenceRecipeGraph = {
       roots: [0, 1, 2],
       nodes: [
         { id: 0, node: { kind: "null" } },
-        { id: 1, node: { kind: "externref", handle: 44 } },
+        { id: 1, node: { kind: "funcref", moduleActivation: 1, functionOrdinal: 0 } },
         {
           id: 2,
           node: {
@@ -527,23 +431,24 @@ describe("early child reference provider", () => {
       ],
     };
     const records = recordsFor(graph, [1]);
-    const refs = externrefs(new Map([[44, undefined]]));
     const transit = new TestTransit();
     const options = providerOptions(
       records,
       [{ activationId: 1, gcDescriptor: descriptor }],
-      refs.provider,
       transit,
     );
     const events: string[] = [];
     const typed = typedProvider(1, descriptor, transit, events);
     const early = new ForkEarlyChildReferenceProvider(options);
-    early.registerActivation({ activationId: 1, typed });
+    let reads = 0;
+    const callback = (() => 0) as CallableFunction;
+    const functions = { decode: () => { reads++; return callback; } };
+    early.registerActivation({ activationId: 1, typed, functions });
 
     expect(early.materialize(
       1,
-      WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
-    )).toBeUndefined();
+      WPK_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF,
+    )).toBe(callback);
     const typedValue = early.materialize(
       2,
       WPK_FORK_MODULE_STATE_GLOBAL_TYPE_ANYREF,
@@ -553,10 +458,6 @@ describe("early child reference provider", () => {
     const typedOwner: ForkTypedReferenceReplayOwner = {
       prepareTransit: () => {},
       publishTransit: () => {},
-      publishExternref: (recipeId, value) => {
-        transit.publish(recipeId, value);
-        events.push(`publish-externref:${recipeId}`);
-      },
       provider: () => typed,
       providers: () => [typed],
       validateExceptionOwner: () => {},
@@ -564,7 +465,6 @@ describe("early child reference provider", () => {
     };
     const transaction = new ForkReferenceTransaction(
       new ForkFunctionCatalog(),
-      refs.provider,
       options.memory,
       options.allocateScratch,
       options.deallocateScratch,
@@ -575,15 +475,14 @@ describe("early child reference provider", () => {
     transaction.attachChild(options.transaction);
     early.adoptInto(transaction);
 
-    expect(transaction.decodeExternref(1)).toBeUndefined();
+    expect(transaction.decodeFuncref(1)).toBe(callback);
     transaction.materializeAllTyped();
     expect(events).toEqual([
       "allocate:2",
       "fill:2",
-      "publish-externref:1",
     ]);
     expect(transit.read(2)).toBe(typedValue);
-    expect(refs.materializations).toEqual([44]);
+    expect(reads).toBe(1);
     transaction.finishReplay();
     expect(() => early.adoptInto(transaction)).toThrow("was adopted");
   });
@@ -618,12 +517,10 @@ describe("early child reference provider", () => {
         },
       ],
     };
-    const refs = externrefs(new Map());
     const transit = new TestTransit();
     const options = providerOptions(
       recordsFor(graph, [1]),
       [{ activationId: 1, gcDescriptor: descriptor }],
-      refs.provider,
       transit,
     );
     const events: string[] = [];
@@ -679,12 +576,10 @@ describe("early child reference provider", () => {
         },
       ],
     };
-    const refs = externrefs(new Map());
     const transit = new TestTransit();
     const options = providerOptions(
       recordsFor(graph, [1]),
       [{ activationId: 1, gcDescriptor: descriptor }],
-      refs.provider,
       transit,
     );
     let activationAborts = 0;
@@ -745,7 +640,6 @@ describe("early child reference provider", () => {
         },
       ],
     };
-    const refs = externrefs(new Map());
     const transit = new TestTransit();
     const options = providerOptions(
       recordsFor(graph, [1, 2, 3], [], [[1]]),
@@ -765,7 +659,6 @@ describe("early child reference provider", () => {
         },
         { activationId: 3, gcDescriptor: descriptor },
       ],
-      refs.provider,
       transit,
     );
     const events: string[] = [];
@@ -872,68 +765,6 @@ describe("early child reference provider", () => {
     ]);
   });
 
-  it("routes host-owned exception recipes through the canonical externref token", () => {
-    const hostException = Object.freeze({ host: "fresh child token" });
-    const graph: ForkReferenceRecipeGraph = {
-      roots: [0, 1, 2],
-      nodes: [
-        { id: 0, node: { kind: "null" } },
-        { id: 1, node: { kind: "externref", handle: 73 } },
-        {
-          id: 2,
-          node: {
-            kind: "exnref",
-            moduleActivation: FORK_HOST_EXCEPTION_ACTIVATION_ID,
-            tagOrdinal: 0,
-            layoutId: 0,
-            scalars: new Uint8Array(),
-            payloads: [1],
-          },
-        },
-      ],
-    };
-    const refs = externrefs(new Map([[73, hostException]]));
-    const transit = new TestTransit();
-    const options = providerOptions(
-      recordsFor(graph, [5]),
-      [{
-        activationId: 5,
-        exceptionDescriptor: { version: 1, tags: [] },
-      }],
-      refs.provider,
-      transit,
-    );
-    const provider = new ForkEarlyChildReferenceProvider(options);
-    provider.registerActivation({
-      activationId: 5,
-      exceptions: {
-        throwSlot(): never {
-          throw new Error("unused exception slot");
-        },
-        throwRecipe(): never {
-          throw new Error("unused exception throw");
-        },
-        encodeIngress: () => 0,
-        materialize: () => {},
-        clear: () => {},
-        abort: () => {},
-      },
-    });
-
-    expect(provider.activationDependencies(
-      2,
-      WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXNREF,
-    )).toEqual([5]);
-    expect(provider.exceptionOwner(2)).toBe(
-      FORK_HOST_EXCEPTION_ACTIVATION_ID,
-    );
-    expect(provider.materializeHostException(2)).toBe(hostException);
-    expect(provider.materializeHostException(2)).toBe(hostException);
-    expect(refs.materializations).toEqual([73]);
-    expect(() => provider.materializeHostException(1))
-      .toThrow("is not an exception");
-  });
-
   it("rejects malformed recipe ownership and non-null raw exnref provenance", () => {
     const missingOwner: ForkReferenceRecipeGraph = {
       roots: [0, 1],
@@ -949,12 +780,10 @@ describe("early child reference provider", () => {
         },
       ],
     };
-    const refs = externrefs(new Map());
     const transit = new TestTransit();
     expect(() => new ForkEarlyChildReferenceProvider(providerOptions(
       recordsFor(missingOwner, [1]),
       [{ activationId: 1 }],
-      refs.provider,
       transit,
     ))).toThrow("names missing activation 9");
 
@@ -1002,18 +831,15 @@ describe("early child reference provider", () => {
           }],
         },
       }],
-      refs.provider,
       new TestTransit(),
     ))).toThrow("non-null raw recipe");
   });
 
   it("zeros live scratch and releases activation roots on abort", () => {
-    const refs = externrefs(new Map());
     const transit = new TestTransit();
     const options = providerOptions(
       recordsFor(nullGraph(), [1]),
       [{ activationId: 1 }],
-      refs.provider,
       transit,
     );
     let activationAborts = 0;

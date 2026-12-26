@@ -55,10 +55,8 @@ import {
   type ForkGcCodecProvider,
 } from "./fork-gc-codec";
 import {
-  FORK_HOST_EXCEPTION_ACTIVATION_ID,
   ForkReferenceTransaction,
   type ForkGcDefinitionProvenance,
-  type ForkExternrefRecipeProvider,
   type ForkReferenceScratchAllocate,
   type ForkReferenceScratchDeallocate,
 } from "./fork-reference-transaction";
@@ -136,7 +134,6 @@ export interface ForkActivationTypedReferenceProvider {
   encodeSlot?(slot: number): number;
   allocate?(recipeId: number): void;
   fill?(recipeId: number): void;
-  publishExternref?(recipeId: number, value: unknown): void;
   /** Release transient GC/reference codec roots after successful replay. */
   clear?(): void;
   /** Release the same roots when capture or replay aborts. */
@@ -648,7 +645,6 @@ export class ForkActivationRegistry {
 
   constructor(
     private readonly memory: ProcessMemorySource,
-    private readonly externrefs: ForkExternrefRecipeProvider,
     private readonly label: string,
     private readonly allocateScratch?: ForkReferenceScratchAllocate,
     private readonly deallocateScratch?: ForkReferenceScratchDeallocate,
@@ -1223,9 +1219,8 @@ export class ForkActivationRegistry {
       }
       return provider.encodeSlot(slot);
     }
-    // No module codec recognized the internal value, so it is a hostref made
-    // by `any.convert_extern`. Its worker-local token names a process-owned
-    // broker handle; retain that handle as an externref leaf in the same graph.
+    // No module codec recognized the internal value, so it is a value of the
+    // host that went through `any.convert_extern`, or a function.
     const recipeId = this.currentReferences().encodeExternref(
       this.gcTransit.get(slot),
     );
@@ -1291,7 +1286,6 @@ export class ForkActivationRegistry {
     this.gcTransit.clear();
     const references = new ForkReferenceTransaction(
       this.functions,
-      this.externrefs,
       this.memory,
       this.allocateScratch,
       this.deallocateScratch,
@@ -1339,7 +1333,6 @@ export class ForkActivationRegistry {
     this.gcTransit.clear();
     const references = new ForkReferenceTransaction(
       this.functions,
-      this.externrefs,
       this.memory,
       this.allocateScratch,
       this.deallocateScratch,
@@ -1408,7 +1401,6 @@ export class ForkActivationRegistry {
     }
     const references = new ForkReferenceTransaction(
       this.functions,
-      this.externrefs,
       this.memory,
       this.allocateScratch,
       this.deallocateScratch,
@@ -1497,7 +1489,6 @@ export class ForkActivationRegistry {
     }
     const references = new ForkReferenceTransaction(
       this.functions,
-      this.externrefs,
       this.memory,
       this.allocateScratch,
       this.deallocateScratch,
@@ -1658,7 +1649,6 @@ export class ForkActivationRegistry {
       || typeof provider.encodeSlot !== "function"
       || typeof provider.allocate !== "function"
       || typeof provider.fill !== "function"
-      || typeof provider.publishExternref !== "function"
     ) {
       throw new Error(
         `${this.label}: module activation ${activationId} has no GC codec`,
@@ -1685,26 +1675,6 @@ export class ForkActivationRegistry {
         this.gcTransit.ensureRecipeSlot(recipeId);
         this.gcTransit.set(recipeId + 1, value);
       },
-      publishExternref: (recipeId: number, value: unknown): void => {
-        const provider = this.activations()
-          .map(({ activationId, typedReferenceProvider }) =>
-            typedReferenceProvider ? this.requireTypedProvider(activationId) : null
-          )
-          .find((candidate) => candidate !== null);
-        if (!provider) {
-          throw new Error(
-            `${this.label}: externref replay has no generated GC codec`,
-          );
-        }
-        this.gcTransit.ensureRecipeSlot(recipeId);
-        provider.publishExternref(recipeId, value);
-        if (!Object.is(this.gcTransit.get(recipeId + 1), value)) {
-          throw new Error(
-            `${this.label}: externref recipe ${recipeId} lost token identity `
-            + "during anyref publication",
-          );
-        }
-      },
       provider: (activationId: number): ForkGcCodecProvider =>
         this.requireTypedProvider(activationId),
       providers: (): readonly ForkGcCodecProvider[] =>
@@ -1715,23 +1685,12 @@ export class ForkActivationRegistry {
             || typeof typedReferenceProvider.encodeSlot !== "function"
             || typeof typedReferenceProvider.allocate !== "function"
             || typeof typedReferenceProvider.fill !== "function"
-            || typeof typedReferenceProvider.publishExternref !== "function"
           ) {
             return [];
           }
           return [this.requireTypedProvider(activationId)];
         }),
       validateExceptionOwner: (activationId: number): void => {
-        if (activationId === FORK_HOST_EXCEPTION_ACTIVATION_ID) {
-          if (!this.activations().some(({ exceptionProvider }) =>
-            exceptionProvider?.materialize
-          )) {
-            throw new Error(
-              `${this.label}: host exception replay has no local codec`,
-            );
-          }
-          return;
-        }
         const provider = this.getActivation(activationId).exceptionProvider;
         if (!provider?.materialize) {
           throw new Error(
@@ -1744,11 +1703,7 @@ export class ForkActivationRegistry {
         recipeId: number,
         activationId: number,
       ): void => {
-        const provider = activationId === FORK_HOST_EXCEPTION_ACTIVATION_ID
-          ? this.activations()
-            .map(({ exceptionProvider }) => exceptionProvider)
-            .find((candidate) => candidate?.materialize)
-          : this.getActivation(activationId).exceptionProvider;
+        const provider = this.getActivation(activationId).exceptionProvider;
         if (!provider?.materialize) {
           throw new Error(
             `${this.label}: no exception materializer for activation `

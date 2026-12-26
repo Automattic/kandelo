@@ -1317,8 +1317,8 @@ Function/static-root catalogs reconstruct fresh instance-local identities;
 typed GC recipes preserve concrete layout, cycles, aliases, and externalized
 views. Materialization also re-registers weak constructor provenance for the
 new object, including packed segment operands and nullable recipe-zero seeds,
-so that the child can itself become the parent of a later fork. Durable
-process-image handles represent opaque `externref` values.
+so that the child can itself become the parent of a later fork. A value of the
+host has no recipe: a program that holds one cannot fork.
 Generated module-state helpers restore globals, table length/content, and
 segment lifetime before frame replay. A generation-published sparse table
 journal keeps pthread and late-dlopen replicas coherent without copying
@@ -1363,9 +1363,9 @@ Statically tagged scalar `Catch`/`CatchRef` arms serialize their exact selector
 and maximum live scalar tag tuple. During rewind the tool executes `throw` with
 that reconstructed payload; the original clause creates a fresh
 child-instance exnref. Reference/vector payloads, `CatchAll`, `CatchAllRef`,
-JSTag ingress, and normalized legacy-EH cleanup paths use the
+and normalized legacy-EH cleanup paths use the
 complete-exception recipe and likewise throw inside Wasm. Transaction cleanup
-clears temporary tables, roots, and owner leases after replay or abort.
+clears temporary tables and roots after replay or abort.
 
 The capability therefore attests to present reconstruction machinery, not a
 conservative source-shape rejection pass. Valid reference-bearing code outside

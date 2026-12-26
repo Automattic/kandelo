@@ -6,8 +6,8 @@ export interface ProcessGenerationDetachObservation {
 }
 
 /** Correlation within one host instance/kernel realm, not an authority to
- * release Memory. executionId is the authenticated externref process-image ID,
- * not the PID, allocator backing ID, or browser display generation. */
+ * release Memory. executionId counts the program images that
+ * this kernel observed: it is not the PID, allocator backing ID, or browser display generation. */
 export type ProcessGenerationEventData =
   | { readonly kind: "admitted"; readonly pid: number; readonly executionId: number }
   | { readonly kind: "exited"; readonly pid: number; readonly executionId: number; readonly status: number }
@@ -67,18 +67,19 @@ interface Observation {
 export class ProcessGenerationObservations {
   private readonly records = new WeakMap<object, Observation>();
   private enabled = false;
+  private lastExecutionId = 0;
 
   constructor(private readonly emit: (event: ProcessGenerationEventData) => void) {}
 
   /** Called only by normal init, before process admission. No runtime polling. */
   enable(): void { this.enabled = true; }
 
-  admit(pid: number, generation: object, executionId: number): boolean {
+  admit(pid: number, generation: object): boolean {
     if (!this.enabled) return false;
-    if (!Number.isSafeInteger(pid) || pid <= 0 || !Number.isSafeInteger(executionId)
-        || executionId <= 0) return false;
+    if (!Number.isSafeInteger(pid) || pid <= 0) return false;
     const prior = this.records.get(generation);
-    if (prior) return prior.pid === pid && prior.executionId === executionId;
+    if (prior) return prior.pid === pid;
+    const executionId = ++this.lastExecutionId;
     this.records.set(generation, { pid, executionId, mainFence: false, mainAbsent: false,
       threads: new WeakMap(), threadCount: 0, acknowledgedThreads: 0, absentThreads: 0,
       exited: false, retired: false });

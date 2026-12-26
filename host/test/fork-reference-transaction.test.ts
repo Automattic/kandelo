@@ -1,9 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ForkFunctionCatalog } from "../src/fork-function-catalog";
-import {
-  ForkReferenceTransaction,
-  type ForkExternrefRecipeProvider,
-} from "../src/fork-reference-transaction";
+import { ForkReferenceTransaction } from "../src/fork-reference-transaction";
 import {
   ForkModuleStateArena,
   ForkModuleStateRecordKind,
@@ -39,33 +36,17 @@ function makeFunctionCatalog(
   return catalog;
 }
 
-function makeExternrefs(): {
-  provider: ForkExternrefRecipeProvider;
-  values: Map<number, unknown>;
-} {
-  let next = 1;
-  const values = new Map<number, unknown>();
-  const handles = new WeakMap<object, number>();
-  const provider: ForkExternrefRecipeProvider = {
-    capture(value) {
-      if ((typeof value === "object" && value !== null) || typeof value === "function") {
-        const known = handles.get(value as object);
-        if (known) return known;
-        const handle = next++;
-        handles.set(value as object, handle);
-        values.set(handle, value);
-        return handle;
-      }
-      const handle = next++;
-      values.set(handle, value);
-      return handle;
-    },
-    materialize(handle) {
-      if (!values.has(handle)) throw new Error(`missing handle ${handle}`);
-      return values.get(handle);
-    },
-  };
-  return { provider, values };
+/** Distinct functions, as only a Wasm table can hold them. */
+function makeFunctions(count: number): CallableFunction[] {
+  const module = new WebAssembly.Module(Uint8Array.from([
+    0, 97, 115, 109, 1, 0, 0, 0,
+    1, 4, 1, 96, 0, 0,
+    3, 2, 1, 0,
+    7, 5, 1, 1, 102, 0, 0,
+    10, 4, 1, 2, 0, 11,
+  ]));
+  return Array.from({ length: count }, () =>
+    new WebAssembly.Instance(module).exports.f as CallableFunction);
 }
 
 function withArena(
@@ -96,80 +77,36 @@ function withArena(
 
 describe("ForkReferenceTransaction", () => {
   it("returns original identities in the parent and fresh catalog identities in the child", () => {
-    const parentFunction = new WebAssembly.Instance(
-      new WebAssembly.Module(
-        Uint8Array.from([
-          0, 97, 115, 109, 1, 0, 0, 0,
-          1, 4, 1, 96, 0, 0,
-          3, 2, 1, 0,
-          7, 5, 1, 1, 102, 0, 0,
-          10, 4, 1, 2, 0, 11,
-        ]),
-      ),
-    ).exports.f as CallableFunction;
-    const childFunction = new WebAssembly.Instance(
-      new WebAssembly.Module(
-        Uint8Array.from([
-          0, 97, 115, 109, 1, 0, 0, 0,
-          1, 4, 1, 96, 0, 0,
-          3, 2, 1, 0,
-          7, 5, 1, 1, 102, 0, 0,
-          10, 4, 1, 2, 0, 11,
-        ]),
-      ),
-    ).exports.f as CallableFunction;
-    const extern = Object.freeze({ owner: "process" });
-    const parentExternrefs = makeExternrefs();
+    const [parentFunction, childFunction] = makeFunctions(2) as [CallableFunction, CallableFunction];
     const parent = new ForkReferenceTransaction(
       makeFunctionCatalog(0, [parentFunction]),
-      parentExternrefs.provider,
     );
     parent.beginCapture();
     const functionId = parent.encodeFuncref(parentFunction);
     const functionAsExternId = parent.encodeExternref(parentFunction);
-    const externId = parent.encodeExternref(extern);
     expect(functionAsExternId).toBe(functionId);
 
     const records = withArena((arena) => parent.sealInto(arena));
     parent.beginParentReplay();
     expect(parent.decodeFuncref(functionId)).toBe(parentFunction);
     expect(parent.decodeExternref(functionAsExternId)).toBe(parentFunction);
-    expect(parent.decodeExternref(externId)).toBe(extern);
     parent.finishReplay();
 
-    const childTokens = new Map<number, object>();
     const child = new ForkReferenceTransaction(
       makeFunctionCatalog(0, [childFunction]),
-      {
-        capture() {
-          throw new Error("child must not capture parent externrefs");
-        },
-        materialize(handle) {
-          let token = childTokens.get(handle);
-          if (!token) {
-            token = Object.freeze({ handle });
-            childTokens.set(handle, token);
-          }
-          return token;
-        },
-      },
     );
     child.attachChild(records);
     expect(child.decodeFuncref(functionId)).toBe(childFunction);
     expect(child.decodeFuncref(functionId)).not.toBe(parentFunction);
     expect(child.decodeExternref(functionAsExternId)).toBe(childFunction);
-    expect(child.decodeExternref(externId)).toBe(child.decodeExternref(externId));
-    expect(child.decodeExternref(externId)).not.toBe(extern);
     child.finishReplay();
   });
 
   it("deduplicates aliases across typed slots and reserves zero for null", () => {
-    const externrefs = makeExternrefs();
+    const [shared] = makeFunctions(1) as [CallableFunction];
     const transaction = new ForkReferenceTransaction(
-      makeFunctionCatalog(0, []),
-      externrefs.provider,
+      makeFunctionCatalog(0, [shared]),
     );
-    const shared = { value: 1 };
     transaction.beginCapture();
     expect(transaction.encodeExternref(null)).toBe(0);
     expect(transaction.encodeExternref(shared)).toBe(1);
@@ -188,13 +125,11 @@ describe("ForkReferenceTransaction", () => {
   });
 
   it("round-trips compact call-specific recipe vectors with O(1) lookup", () => {
-    const parent = new ForkReferenceTransaction(
-      makeFunctionCatalog(0, []),
-      makeExternrefs().provider,
-    );
+    const functions = makeFunctions(2);
+    const parent = new ForkReferenceTransaction(makeFunctionCatalog(0, functions));
     parent.beginCapture();
-    const first = parent.encodeExternref({ value: 1 });
-    const second = parent.encodeExternref({ value: 2 });
+    const first = parent.encodeFuncref(functions[0]);
+    const second = parent.encodeFuncref(functions[1]);
     const builder = parent.beginReferenceVector(2);
     expect(builder).toBe(1);
     parent.appendReferenceVector(builder, first);
@@ -215,7 +150,6 @@ describe("ForkReferenceTransaction", () => {
 
     const child = new ForkReferenceTransaction(
       makeFunctionCatalog(0, []),
-      makeExternrefs().provider,
     );
     child.attachChild(records);
     expect((child as unknown as {
@@ -229,12 +163,10 @@ describe("ForkReferenceTransaction", () => {
   });
 
   it("does not seal a partially appended reference vector", () => {
-    const transaction = new ForkReferenceTransaction(
-      makeFunctionCatalog(0, []),
-      makeExternrefs().provider,
-    );
+    const functions = makeFunctions(1);
+    const transaction = new ForkReferenceTransaction(makeFunctionCatalog(0, functions));
     transaction.beginCapture();
-    const recipe = transaction.encodeExternref({ value: 1 });
+    const recipe = transaction.encodeFuncref(functions[0]);
     const builder = transaction.beginReferenceVector(2);
     transaction.appendReferenceVector(builder, recipe);
     expect(() => transaction.finishReferenceVector(builder)).toThrow(
@@ -246,7 +178,7 @@ describe("ForkReferenceTransaction", () => {
     transaction.abort();
   });
 
-  it("encodes a module-static root before opaque capture and resolves the child root", () => {
+  it("encodes a module-static root and resolves the child root", () => {
     const parentRoot = Object.freeze({ instance: "parent" });
     const parentTable = new WebAssembly.Table({
       element: "externref",
@@ -257,10 +189,8 @@ describe("ForkReferenceTransaction", () => {
     parentTable.set(1, parentRoot);
     const parentRoots = new ForkStaticRootCatalog();
     parentRoots.register(5, parentTable);
-    const parentExternrefs = makeExternrefs();
     const parent = new ForkReferenceTransaction(
       makeFunctionCatalog(0, []),
-      parentExternrefs.provider,
       undefined,
       undefined,
       undefined,
@@ -272,7 +202,6 @@ describe("ForkReferenceTransaction", () => {
     const builder = parent.beginReferenceVector(1);
     parent.appendReferenceVector(builder, recipeId);
     const vector = parent.finishReferenceVector(builder);
-    expect(parentExternrefs.values.size).toBe(0);
     const records = withArena((arena) => parent.sealInto(arena));
 
     const childRoot = Object.freeze({ instance: "child" });
@@ -287,7 +216,6 @@ describe("ForkReferenceTransaction", () => {
     childRoots.register(5, childTable);
     const child = new ForkReferenceTransaction(
       makeFunctionCatalog(0, []),
-      makeExternrefs().provider,
       undefined,
       undefined,
       undefined,
@@ -303,50 +231,22 @@ describe("ForkReferenceTransaction", () => {
     parent.abort();
   });
 
-  it("upgrades an earlier external view to one structural exception identity", () => {
-    const memory = new WebAssembly.Memory({ initial: 2 });
-    const tag = new WebAssembly.Tag({ parameters: ["i32"] });
-    const thrown = new WebAssembly.Exception(tag, [29]);
-    const transaction = new ForkReferenceTransaction(
-      makeFunctionCatalog(0, []),
-      makeExternrefs().provider,
-      memory,
-    );
-    const provider = {
-      throwSlot(_slot: number): never {
-        throw thrown;
-      },
-      clearSlots(): void {},
-    };
+  it("refuses a value of the host", () => {
+    const transaction = new ForkReferenceTransaction(makeFunctionCatalog(0, []));
     transaction.beginCapture();
-    const externalView = transaction.encodeExternref(thrown);
-    expect(transaction.lookupExceptionSlot(0, provider)).toBe(0);
-    const exceptionView = transaction.claimExceptionSlot(0, provider);
-    expect(exceptionView).toBe(externalView);
-    expect(transaction.encodeExternref(thrown)).toBe(externalView);
-    transaction.defineException(
-      exceptionView,
-      8,
-      3,
-      4,
-      0,
-      0,
-      0,
-      0,
-    );
-    expect(transaction.exceptionOwner(externalView)).toBe(8);
-    withArena((arena) => transaction.sealInto(arena));
+    for (const value of [{ value: 1 }, undefined, new Error("caught")]) {
+      expect(() => transaction.encodeExternref(value)).toThrow(/fork: the program holds a value of its host/);
+    }
     transaction.abort();
   });
 
   it("drops strong temporary roots after abort", () => {
-    const externrefs = makeExternrefs();
+    const functions = makeFunctions(1);
     const transaction = new ForkReferenceTransaction(
-      makeFunctionCatalog(0, []),
-      externrefs.provider,
+      makeFunctionCatalog(0, functions),
     );
     transaction.beginCapture();
-    const reused = { value: 1 };
+    const [reused] = functions;
     transaction.encodeExternref(reused);
     transaction.abort();
     transaction.beginCapture();
@@ -360,7 +260,6 @@ describe("ForkReferenceTransaction", () => {
     const released: Array<[number, number]> = [];
     const transaction = new ForkReferenceTransaction(
       makeFunctionCatalog(0, []),
-      makeExternrefs().provider,
       memory,
       (size) => {
         const addr = next;
@@ -400,7 +299,6 @@ describe("ForkReferenceTransaction", () => {
     const released: Array<[number, number]> = [];
     const transaction = new ForkReferenceTransaction(
       makeFunctionCatalog(0, []),
-      makeExternrefs().provider,
       memory,
       (size) => {
         const addr = next;
@@ -432,10 +330,8 @@ describe("ForkReferenceTransaction", () => {
       [17],
     );
     let cleared = 0;
-    const externrefs = makeExternrefs();
     const parent = new ForkReferenceTransaction(
       makeFunctionCatalog(0, []),
-      externrefs.provider,
       memory,
     );
     parent.setExceptionSlotProvider({
@@ -497,7 +393,6 @@ describe("ForkReferenceTransaction", () => {
     const childMemory = new WebAssembly.Memory({ initial: 2 });
     const child = new ForkReferenceTransaction(
       makeFunctionCatalog(0, []),
-      makeExternrefs().provider,
       childMemory,
     );
     child.attachChild(records);
@@ -573,7 +468,6 @@ function captureGcStructGraph(options: {
   const memory = new WebAssembly.Memory({ initial: 2 });
   const transaction = new ForkReferenceTransaction(
     makeFunctionCatalog(0, []),
-    makeExternrefs().provider,
     memory,
   );
   const table = new WebAssembly.Table({
@@ -624,7 +518,6 @@ describe("ForkReferenceTransaction typed replay barrier", () => {
     });
     const child = new ForkReferenceTransaction(
       makeFunctionCatalog(0, []),
-      makeExternrefs().provider,
       new WebAssembly.Memory({ initial: 2 }),
     );
     child.attachChild(records);
@@ -704,11 +597,9 @@ describe("ForkReferenceTransaction typed replay barrier", () => {
         allocations++;
       },
       fill: () => { fills++; },
-      publishExternref: () => {},
     };
     const child = new ForkReferenceTransaction(
       makeFunctionCatalog(0, []),
-      makeExternrefs().provider,
       new WebAssembly.Memory({ initial: 2 }),
       undefined,
       undefined,
@@ -717,7 +608,6 @@ describe("ForkReferenceTransaction typed replay barrier", () => {
       {
         prepareTransit: () => {},
         publishTransit: () => {},
-        publishExternref: () => {},
         provider: () => provider,
         providers: () => [provider],
         validateExceptionOwner: () => {},
@@ -752,7 +642,6 @@ describe("ForkReferenceTransaction typed replay barrier", () => {
     const memory = new WebAssembly.Memory({ initial: 2 });
     const parent = new ForkReferenceTransaction(
       makeFunctionCatalog(0, []),
-      makeExternrefs().provider,
       memory,
       undefined,
       undefined,
@@ -803,11 +692,9 @@ describe("ForkReferenceTransaction typed replay barrier", () => {
         calls.push(`allocate:${recipeId}`);
       },
       fill: (recipeId) => { calls.push(`fill:${recipeId}`); },
-      publishExternref: () => {},
     };
     const child = new ForkReferenceTransaction(
       makeFunctionCatalog(0, []),
-      makeExternrefs().provider,
       new WebAssembly.Memory({ initial: 2 }),
       undefined,
       undefined,
@@ -819,7 +706,6 @@ describe("ForkReferenceTransaction typed replay barrier", () => {
           transit.set(recipeId, value);
           calls.push(`publish:${recipeId}`);
         },
-        publishExternref: () => {},
         provider: () => provider,
         providers: () => [provider],
         validateExceptionOwner: () => {},
@@ -856,12 +742,10 @@ describe("ForkReferenceTransaction typed replay barrier", () => {
       encodeSlot: () => 0,
       allocate: (recipeId) => { calls.push(`allocate:${recipeId}`); },
       fill: (recipeId) => { calls.push(`fill:${recipeId}`); },
-      publishExternref: () => {},
     };
     const memory = new WebAssembly.Memory({ initial: 2 });
     const child = new ForkReferenceTransaction(
       makeFunctionCatalog(0, []),
-      makeExternrefs().provider,
       memory,
       undefined,
       undefined,
@@ -870,7 +754,6 @@ describe("ForkReferenceTransaction typed replay barrier", () => {
       {
         prepareTransit: (max) => { calls.push(`prepare:${max}`); },
         publishTransit: () => {},
-        publishExternref: () => {},
         provider: () => provider,
         providers: () => [provider],
         validateExceptionOwner: () => {},
@@ -899,11 +782,9 @@ describe("ForkReferenceTransaction typed replay barrier", () => {
       encodeSlot: () => 0,
       allocate: (recipeId) => { calls.push(`allocate:${recipeId}`); },
       fill: (recipeId) => { calls.push(`fill:${recipeId}`); },
-      publishExternref: () => {},
     };
     const child = new ForkReferenceTransaction(
       makeFunctionCatalog(0, []),
-      makeExternrefs().provider,
       new WebAssembly.Memory({ initial: 2 }),
       undefined,
       undefined,
@@ -912,7 +793,6 @@ describe("ForkReferenceTransaction typed replay barrier", () => {
       {
         prepareTransit: () => {},
         publishTransit: () => {},
-        publishExternref: () => {},
         provider: () => provider,
         providers: () => [provider],
         validateExceptionOwner: () => {},
@@ -937,7 +817,6 @@ describe("ForkReferenceTransaction typed replay barrier", () => {
     const memory = new WebAssembly.Memory({ initial: 2 });
     const transaction = new ForkReferenceTransaction(
       makeFunctionCatalog(0, []),
-      makeExternrefs().provider,
       memory,
     );
     const table = new WebAssembly.Table({

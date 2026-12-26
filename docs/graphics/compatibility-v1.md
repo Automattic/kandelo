@@ -22373,7 +22373,7 @@ adds no implementation, allowance or acceptance claim.
 Both host peers now expose optional `onProcessGenerationEvent` observation
 selected before initialization. Initialization enables the shared observer only
 when subscribed; the default path adds no records or lifecycle messages.
-Admission authenticates the existing externref broker image ID at each real
+Admission counts the image at each real
 ProcessInfo registration. Public events add an exact kernel-worker realm ID
 within the host instance. They do not confuse image ID with PID, Rust exec
 generation or backing allocation, and stale worker messages cannot acquire a
