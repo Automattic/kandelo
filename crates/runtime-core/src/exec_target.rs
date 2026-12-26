@@ -1603,7 +1603,7 @@ pub fn lay_out_host_program(
     if proc.exec_generation != 0 || proc.main_channel_addr != 0 {
         return Err(Errno::EBUSY);
     }
-    let program = attached_program(proc, host)?;
+    let program = attached_program(proc, host, false)?;
     let layout = ProcessLayout::of(&program, limits)?;
     if wasm_artifact::program_extensions::declares_psync(&program) {
         proc.admit_psync()?;
@@ -1613,24 +1613,82 @@ pub fn lay_out_host_program(
     Ok(layout)
 }
 
-/// Read all of a program that the host supplied as bytes.
-fn attached_program(proc: &Process, host: &mut dyn HostIO) -> Result<crate::IoBuffer<u8>, Errno> {
+/// What the kernel looks at of a program that the host supplied as bytes: a
+/// module with the same sections, but without custom sections that are not
+/// ours and, unless `with_data`, without the data. Debug information and data
+/// can be most of a program, and the host keeps those bytes already.
+fn attached_program(
+    proc: &Process, host: &mut dyn HostIO, with_data: bool,
+) -> Result<crate::IoBuffer<u8>, Errno> {
+    const CUSTOM: u8 = 0;
+    const DATA: u8 = 11;
+    const OURS: &[u8] = b"kandelo";
     let exe = proc.exe.ok_or(Errno::ENOENT)?;
     let handle = proc.ofd_table.get(exe.0).ok_or(Errno::EBADF)?.host_handle;
     let size = usize::try_from(target_fstat(host, handle)?.st_size).map_err(|_| Errno::EFBIG)?;
     if size > platform_limits::MAX_REPORTABLE_TRANSFER_BYTES {
         return Err(Errno::EFBIG);
     }
-    let mut program = crate::IoBuffer::try_filled(size, 0)?;
-    let mut read = 0;
-    while read < size {
-        let end = size.min(read + 32 * 1024);
-        match target_pread(host, handle, &mut program[read..end], read as i64, None)? {
-            count if count == 0 || count > end - read => return Err(Errno::EIO),
-            count => read += count,
+    let mut fill = |at: usize, out: &mut [u8]| -> Result<(), Errno> {
+        let mut read = 0;
+        while read < out.len() {
+            let end = out.len().min(read + 32 * 1024);
+            match target_pread(host, handle, &mut out[read..end], (at + read) as i64, None)? {
+                count if count == 0 || count > end - read => return Err(Errno::EIO),
+                count => read += count,
+            }
         }
+        Ok(())
+    };
+    // Its header, and then every section that is kept.
+    let mut at = size.min(8);
+    let mut kept = alloc::vec![(0, at)];
+    while at < size {
+        // The section's number and length, and for a custom one the length of
+        // its name and how the name begins.
+        let mut head = [0; 1 + 5 + 5 + OURS.len()];
+        let known = head.len().min(size - at);
+        fill(at, &mut head[..known])?;
+        let section = section_length(&head[1..])
+            .filter(|&(length, bytes)| length <= size.saturating_sub(at + 1 + bytes))
+            .map(|(length, bytes)| (at + 1 + bytes + length, &head[1 + bytes..]));
+        let (end, keep) = match section {
+            Some((end, name)) => (end, match head[0] {
+                CUSTOM => section_length(name).is_some_and(|(_, bytes)| name[bytes..].starts_with(OURS)),
+                DATA => with_data,
+                _ => true,
+            }),
+            // Whoever reads the program finds out what is wrong with it.
+            None => (size, true),
+        };
+        match kept.last_mut() {
+            Some((_, before)) if keep && *before == at => *before = end,
+            _ if keep => kept.push((at, end)),
+            _ => {}
+        }
+        at = end;
+    }
+    let length = kept.iter().map(|&(from, to)| to - from).sum();
+    let mut program = crate::IoBuffer::try_filled(length, 0)?;
+    let mut rest = &mut program[..];
+    for (from, to) in kept {
+        let (section, others) = rest.split_at_mut(to - from);
+        fill(from, section)?;
+        rest = others;
     }
     Ok(program)
+}
+
+/// An unsigned 32-bit LEB128 number, and how many bytes it has.
+fn section_length(bytes: &[u8]) -> Option<(usize, usize)> {
+    let mut value = 0u64;
+    for (index, &byte) in bytes.iter().take(5).enumerate() {
+        value |= u64::from(byte & 0x7f) << (7 * index);
+        if byte & 0x80 == 0 {
+            return u32::try_from(value).ok().map(|value| (value as usize, index + 1));
+        }
+    }
+    None
 }
 
 /// Release the executable the ending image ran (`Process::exe`). Process exit
@@ -1910,5 +1968,5 @@ mod tests {
 /// exec commit. Read their attached object without changing its file offset.
 pub(crate) fn attached_group_artifact(proc: &Process, host: &mut dyn HostIO) -> Result<crate::group_layout::Artifact, Errno> {
     if let Some(artifact) = proc.grouped_artifact { return Ok(artifact); }
-    crate::group_layout::Artifact::read(&attached_program(proc, host)?)
+    crate::group_layout::Artifact::read(&attached_program(proc, host, true)?)
 }
