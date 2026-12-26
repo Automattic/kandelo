@@ -35,4 +35,5 @@ repo_url    = "https://github.com/Automattic/kandelo.git"
 commit      = "UNPUBLISHED"
 # Revision 12 stages graphics libraries from the resolved libdrm package.
 # Revision 13 ships libunwind-module.a, which C++ shared libraries link.
-revision    = 13
+# Revision 14 keeps the C library in /usr/include and /usr/lib.
+revision    = 14

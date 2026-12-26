@@ -661,7 +661,7 @@ fn maps_sdk_owned_glue_and_sysroot_paths_to_stable_debug_identities() {
         ));
         assert!(has(
             &args,
-            &format!("-f{kind}-prefix-map=/tmp/sysroot=/usr/src/kandelo-sdk/sysroot")
+            &format!("-f{kind}-prefix-map=/tmp/sysroot/include=/usr/src/kandelo-sdk/sysroot/include")
         ));
     }
     // After the caller's broader mapping, so the SDK's more specific one wins.
@@ -760,7 +760,7 @@ fn uses_an_architecture_specific_stable_identity_for_the_wasm64_sysroot() {
 
     assert!(has(
         &args,
-        "-ffile-prefix-map=/tmp/sysroot=/usr/src/kandelo-sdk/sysroot64"
+        "-ffile-prefix-map=/tmp/sysroot/include=/usr/src/kandelo-sdk/sysroot64/include"
     ));
 }
 
@@ -1507,7 +1507,7 @@ fn nostdinc_and_nostdlibinc_leave_out_the_local_headers() {
 fn a_delegated_call_builds_the_guests_arguments_at_host_paths() {
     // The build machine's driver serving a guest's call searches what the
     // guest's driver searches, where the build machine reaches it.
-    let guest_sysroot = "/usr/lib/kandelo/wasm32posix/sysroot";
+    let guest_sysroot = "/usr";
     let guest = Toolchain {
         sysroot: guest_sysroot.into(),
         ..guest_toolchain()

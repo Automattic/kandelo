@@ -72,9 +72,15 @@ impl Fixture {
         let glue = glue.to_string_lossy();
         let mut config: Vec<(String, String)> = vec![
             ("mount".into(), format!("rw /work {}", self.path("mount"))),
+            // The guest's sysroot is its /usr, so the roots are its headers
+            // and each library (host/src/sdk-tool-delegation.ts).
             (
                 "sdk-root".into(),
-                format!("/usr/lib/kandelo/wasm32posix/sysroot {}", self.path("sdk")),
+                format!("/usr/include {}", self.path("sdk/include")),
+            ),
+            (
+                "sdk-root".into(),
+                format!("/usr/lib/libc.a {}", self.path("sdk/lib/libc.a")),
             ),
             (
                 "sdk-root".into(),

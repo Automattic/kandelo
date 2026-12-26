@@ -53,6 +53,10 @@ pub mod host {
 
 /// The guest SDK the native SDK must match (docs/filesystem-layout.md).
 const GUEST_SDK_DIR: &str = "/usr/lib/kandelo/wasm32posix";
+/// The guest's wasm32 sysroot: the system's own `/usr`, whose `include` holds
+/// the C library's headers and whose `lib` holds its libraries beside other
+/// programs' directories (toolchain.rs).
+const GUEST_SYSROOT: &str = "/usr";
 const GUEST_CLANG_RESOURCE_PARENT: &str = "/usr/lib/llvm/lib/clang";
 /// The most the host reads at once (`MAX_VFS_FILE_RANGE_BYTES`).
 const READ_BYTES: u64 = 1024 * 1024;
@@ -214,12 +218,29 @@ fn copied_link_target(root: &str, link: &str, target: &str) -> Result<String, St
     Ok(if relative.is_empty() { ".".into() } else { relative.join("/") })
 }
 
-/// Copy a guest directory tree to a new host directory.
-fn copy_guest_tree(files: &impl GuestFiles, guest: &str, destination: &Path) -> Result<(), String> {
+/// Whether an entry of the guest's `/usr/lib` belongs to its wasm32 sysroot:
+/// libraries, startup objects and pkg-config files.
+fn is_sysroot_library(entry: &Entry) -> bool {
+    entry.kind() == S_IFREG || (entry.kind() == S_IFDIR && entry.name == "pkgconfig")
+}
+
+/// Copy a guest directory tree to a new host directory, taking only the
+/// entries of the directory itself that `keep` accepts. Returns their names.
+fn copy_guest_tree(
+    files: &impl GuestFiles,
+    guest: &str,
+    destination: &Path,
+    keep: impl Fn(&Entry) -> bool,
+) -> Result<Vec<String>, String> {
+    let list = |path: &str| files.list(path)?.ok_or_else(|| format!("the guest has no SDK at {path}"));
+    let mut top = list(guest)?;
+    top.retain(keep);
+    let names = top.iter().map(|entry| entry.name.clone()).collect();
+    let mut top = Some(top);
     let mut directories = vec![(guest.to_string(), destination.to_path_buf())];
     let mut copies = Vec::new();
     while let Some((from, to)) = directories.pop() {
-        let entries = files.list(&from)?.ok_or_else(|| format!("the guest has no SDK at {from}"))?;
+        let entries = top.take().map_or_else(|| list(&from), Ok)?;
         fs::create_dir_all(&to).map_err(|error| format!("{}: {error}", to.display()))?;
         for entry in entries {
             let (from, to) = (format!("{from}/{}", entry.name), to.join(&entry.name));
@@ -249,7 +270,8 @@ fn copy_guest_tree(files: &impl GuestFiles, guest: &str, destination: &Path) -> 
             })
             .collect();
         workers.into_iter().try_for_each(|worker| worker.join().expect("a copy does not panic"))
-    })
+    })?;
+    Ok(names)
 }
 
 fn copy_guest_file(files: &impl GuestFiles, from: &str, to: &Path, entry: &Entry) -> Result<(), String> {
@@ -305,10 +327,19 @@ fn prepare(files: &impl GuestFiles, config: &Config, work: &Path) -> Result<Vec<
     }
 
     // The native SDK compiles against a copy of the guest's own sysroot and
-    // glue, so both tools read the same headers and libraries.
+    // glue, so both tools read the same headers and libraries. Of /usr/lib it
+    // copies the sysroot's own entries, with a root for each: a path in
+    // another program's directory there (llvm, perl5, ...) has no root, so a
+    // command naming one runs in the guest.
     let (sysroot, glue) = (work.join("sdk/sysroot"), work.join("sdk/glue"));
-    copy_guest_tree(files, &format!("{GUEST_SDK_DIR}/sysroot"), &sysroot)?;
-    copy_guest_tree(files, &format!("{GUEST_SDK_DIR}/glue"), &glue)?;
+    let (include, lib) = (sysroot.join("include"), sysroot.join("lib"));
+    let guest_lib = format!("{GUEST_SYSROOT}/lib");
+    copy_guest_tree(files, &format!("{GUEST_SYSROOT}/include"), &include, |_| true)?;
+    let libraries = copy_guest_tree(files, &guest_lib, &lib, is_sysroot_library)?;
+    if !libraries.iter().any(|name| name == "libc.a") {
+        return Err(format!("the guest has no SDK at {guest_lib}"));
+    }
+    copy_guest_tree(files, &format!("{GUEST_SDK_DIR}/glue"), &glue, |_| true)?;
 
     // Clang's own headers: the same version on both sides, named by the guest
     // path in everything the tool writes.
@@ -337,7 +368,10 @@ fn prepare(files: &impl GuestFiles, config: &Config, work: &Path) -> Result<Vec<
         fs::create_dir_all(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
     }
     fields.extend(config.mounts.iter().map(|mount| ("mount".into(), mount.clone())));
-    fields.push(("sdk-root".into(), format!("{GUEST_SDK_DIR}/sysroot {}", text(&sysroot)?)));
+    fields.push(("sdk-root".into(), format!("{GUEST_SYSROOT}/include {}", text(&include)?)));
+    for name in &libraries {
+        fields.push(("sdk-root".into(), format!("{guest_lib}/{name} {}", text(&lib.join(name))?)));
+    }
     fields.push(("sdk-root".into(), format!("{GUEST_SDK_DIR}/glue {}", text(&glue)?)));
     fields.push(("sdk-sysroot".into(), text(&sysroot)?.into()));
     fields.push(("sdk-glue".into(), text(&glue)?.into()));
@@ -648,14 +682,31 @@ mod tests {
             .with("/sdk/lib/libm.a", S_IFLNK | 0o777, "/sdk/lib/libc.a")
             .with("/sdk/lib/null", 0o020666, "");
         let work = private_directory().unwrap();
-        copy_guest_tree(&tree, "/sdk", &work.join("copy")).unwrap();
+        assert_eq!(copy_guest_tree(&tree, "/sdk", &work.join("copy"), |_| true).unwrap(), ["lib"]);
         let lib = work.join("copy/lib");
         assert_eq!(fs::read(lib.join("libm.a")).unwrap(), b"archive bytes");
         assert_eq!(fs::read_link(lib.join("libm.a")).unwrap(), Path::new("libc.a"));
         assert_eq!(fs::metadata(lib.join("libc.a")).unwrap().permissions().mode() & 0o777, 0o640);
         assert_eq!(fs::read(lib.join("empty")).unwrap(), b"");
         assert!(!lib.join("null").exists());
-        assert!(copy_guest_tree(&tree, "/none", &work.join("none")).unwrap_err().contains("no SDK at /none"));
+        assert!(copy_guest_tree(&tree, "/none", &work.join("none"), |_| true).unwrap_err().contains("no SDK at /none"));
+        fs::remove_dir_all(work).unwrap();
+    }
+
+    #[test]
+    fn only_the_sysroots_own_libraries_are_copied() {
+        let tree = Tree::default()
+            .with("/usr/lib/libc.a", S_IFREG | 0o644, "archive")
+            .with("/usr/lib/pkgconfig", S_IFDIR | 0o755, "")
+            .with("/usr/lib/pkgconfig/zlib.pc", S_IFREG | 0o644, "Name: zlib")
+            .with("/usr/lib/perl5", S_IFDIR | 0o755, "")
+            .with("/usr/lib/perl5/pkgconfig", S_IFDIR | 0o755, "");
+        let work = private_directory().unwrap();
+        let mut names = copy_guest_tree(&tree, "/usr/lib", &work.join("lib"), is_sysroot_library).unwrap();
+        names.sort();
+        assert_eq!(names, ["libc.a", "pkgconfig"]);
+        assert_eq!(fs::read(work.join("lib/pkgconfig/zlib.pc")).unwrap(), b"Name: zlib");
+        assert!(!work.join("lib/perl5").exists());
         fs::remove_dir_all(work).unwrap();
     }
 

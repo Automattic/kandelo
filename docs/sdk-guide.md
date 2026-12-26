@@ -2080,13 +2080,19 @@ headers, as with `-isystem`, so warnings in them stay quiet.
 #include <...> search starts here:
  /usr/local/include
  /usr/lib/llvm/lib/clang/23/include
- /usr/lib/kandelo/wasm32posix/sysroot/include
+ /usr/include
 End of search list.
 ```
 
+The guest's wasm32 sysroot is `/usr`: the C library's headers are in
+`/usr/include` and its libraries in `/usr/lib`, as on other Unix systems,
+so build systems that look there find them. CMake's `find_path()` and
+`find_library()`, for example, search `/usr/include` and `/usr/lib`, not
+the compiler's search list.
+
 The caller's `-I` and `-isystem` directories come first, and `-idirafter`
 directories last. For C++, libc++'s headers
-(`/usr/lib/kandelo/wasm32posix/sysroot/include/c++/v1`) come before
+(`/usr/include/c++/v1`) come before
 `/usr/local/include`, as a Unix C++ compiler puts its library's headers
 first. The SDK names them itself, after `-nostdinc++`, because clang would
 otherwise search them after every `-isystem` directory. A link passes
@@ -2730,10 +2736,15 @@ driver reached through crafted input runs with those same limits. Enable
 delegation for builds whose mounts you would let the host user's compiler
 read.
 
-Delegation reads the guest SDK once, the first time it is used. A build
-that changes the guest's SDK sysroot afterwards, for example by installing
-headers into `/usr/lib/kandelo/wasm32posix/sysroot`, compiles against the
-earlier copy natively; do not enable delegation for such a build.
+Delegation reads the guest SDK once, the first time it is used: the
+headers in `/usr/include`, the libraries and pkg-config files directly in
+`/usr/lib`, and the glue. Other directories in `/usr/lib`, such as
+`/usr/lib/perl5`, are not copied, so a command that names a path in one
+runs in the guest. A build that changes the guest's SDK sysroot
+afterwards, for example by installing headers into `/usr/include`,
+compiles against the earlier copy natively; do not enable delegation for
+such a build. Homebrew and `make install` install into `/usr/local`, which
+delegation reads from the guest's mount, not from a copy.
 
 ## Experimental memory-group translation
 

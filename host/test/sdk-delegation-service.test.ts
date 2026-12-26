@@ -51,7 +51,7 @@ class FakeMachine implements SdkToolDelegationHost {
 
   private hostPath(path: string): string | null {
     for (const [guest, host] of [
-      ["/usr/lib/kandelo/wasm32posix/sysroot", "sysroot"], ["/usr/lib/kandelo/wasm32posix/glue", "libc/glue"],
+      ["/usr/lib/kandelo/wasm32posix/glue", "libc/glue"], ["/usr/include", "sysroot/include"], ["/usr/lib", "sysroot/lib"],
     ]) {
       if (path === guest || path.startsWith(`${guest}/`)) return join(repoRoot, host!, path.slice(guest!.length));
     }
