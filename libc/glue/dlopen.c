@@ -419,13 +419,14 @@ static const struct { const char *name; void (*function)(void); } private_functi
  * defines link the parts that a module can bring in. Threads are not among
  * them: the linker keeps them in a program linked with -pthread or -ldl. The
  * loader itself is here too, because libc.so does not have it. */
+LOADER_PUBLIC void *__tls_symbol_address(const char *);
 void __stack_chk_fail(void);
 void __stdio_exit_needed(void);
 void __vm_lock(void);
 struct __locale_map;
 const struct __locale_map *__get_locale(int, const char *);
 __attribute__((used)) static void *const linked_parts[] = {
-    dlopen, dlsym, dlclose, dlerror,
+    dlopen, dlsym, dlclose, dlerror, __tls_symbol_address,
     at_quick_exit, ftrylockfile, pthread_key_create, setenv, sigaction,
     __stack_chk_fail, __stdio_exit_needed, __get_locale, __vm_lock,
     (void *)&stdin, (void *)&stdout, (void *)&stderr,
@@ -1215,6 +1216,46 @@ static _Noreturn void start_failure(void)
     for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); ++i)
         if (parts[i]) write(2, parts[i], strlen(parts[i]));
     _exit(127);
+}
+
+/* The module whose static data contains the address, or null for the program,
+ * whose static data is below every module. */
+static struct guest_module *module_at(const void *address)
+{
+    struct guest_module *found = 0;
+    for (struct guest_module *module = modules; module; module = module->next)
+        if (module->memory_base <= (uintptr_t)address &&
+            (!found || module->memory_base > found->memory_base)) found = module;
+    return found;
+}
+
+/* Where a module uses a thread-local variable that another module defines,
+ * wasm-ld puts a call of this (sdk/lld, Ctx::KandeloThreadLocal). It returns
+ * the calling thread's instance. The caller keeps the address, so this runs
+ * once for each variable in each thread. The name is in the calling module,
+ * which finds the variable as it finds the other symbols it imports. */
+LOADER_PUBLIC void *__tls_symbol_address(const char *name)
+{
+    struct loader_error error = __kandelo_loader_error;
+    uintptr_t address = 0;
+    uint32_t kind = 0;
+    struct guest_module *provider = 0;
+    if (!lock_modules()) start_failure();
+    struct guest_module *module = module_at(name);
+    int found = __kandelo_loader_find_executable_symbol(name, &address, &kind, 0);
+    if (found == 0) found = find_side_global_symbol(0, name, &address, &kind, 0, &provider);
+    if (found == 0 && module)
+        found = find_in_scope(&module, 1, 0, name, &address, &kind, 0, &provider);
+    void *result = 0;
+    if (found == 1 && kind == 3)
+        result = provider ? thread_local_address(provider, address, name) :
+            (char *)__builtin_wasm_tls_base() + address;
+    else
+        set_unresolved(module ? module->path : 0, 0, name);
+    unlock_modules();
+    if (!result) start_failure();
+    __kandelo_loader_error = error;
+    return result;
 }
 
 /* wasm-ld calls this in __wasm_call_ctors: after the C++ library's own

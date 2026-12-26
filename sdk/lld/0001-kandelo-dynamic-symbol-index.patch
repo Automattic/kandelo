@@ -71,6 +71,17 @@
 #   so the libraries use the same definition. A library's
 #   kandelo.dynsym-sizes section gives the sizes, and has none for a variable
 #   that -Bsymbolic binds inside the library.
+# - Config.h, Driver.cpp, InputChunks.cpp, InputChunks.h, InputFiles.cpp,
+#   MarkLive.cpp, Relocations.cpp, SyntheticSections.cpp, Writer.cpp: link code
+#   that uses a thread-local variable of another module. LLVM addresses every
+#   thread-local variable as __tls_base plus a constant, except for Emscripten,
+#   and the constant is only right within one module. The linker replaces the
+#   constant with a call, which is as long, of a function it writes for the
+#   variable. That function returns the distance to the calling thread's
+#   variable. It asks libc for the address once in each thread
+#   (__tls_symbol_address, libc/glue/dlopen.c), as code for ELF asks
+#   __tls_get_addr. A library lists the variables' names in the import
+#   information of its dylink.0 section, for the linker of a program.
 # - InputFiles.cpp, InputFiles.h, SymbolTable.cpp: read a shared library's
 #   symbols from its dynamic symbol index, so it needs no Wasm exports for
 #   them, and its name from the kandelo.soname section, which Writer.cpp
@@ -84,6 +95,9 @@
 #   __wasm_apply_data_relocs into functions of about 64 KiB. One function
 #   for all of a large library's pointers exceeded wasm-fork-instrument's
 #   limit for a function.
+# - Writer.cpp: let a library's __wasm_apply_data_relocs also set the pointers
+#   in the thread-local block of the thread that loads it. wasm-ld sets them
+#   only in __wasm_init_tls, which runs for the threads that start later.
 # - Relocations.cpp: -Bsymbolic leaves the weak data of a table-bound library
 #   replaceable, so that C++ type information, vtables and inline static
 #   variables are one object in a process.
@@ -126,9 +140,11 @@
 # wasm-ld gains a dynamic symbol table for executables.
 --- a/lld/wasm/Config.h
 +++ b/lld/wasm/Config.h
-@@ -10,6 +10,9 @@
+@@ -9,7 +9,11 @@
+ #ifndef LLD_WASM_CONFIG_H
  #define LLD_WASM_CONFIG_H
  
++#include "llvm/ADT/MapVector.h"
  #include "llvm/ADT/SmallVector.h"
 +#include "llvm/ADT/DenseMap.h"
 +#include "llvm/ADT/SetVector.h"
@@ -136,7 +152,7 @@
  #include "llvm/ADT/StringRef.h"
  #include "llvm/ADT/StringSet.h"
  #include "llvm/ADT/Twine.h"
-@@ -27,10 +30,12 @@ class InputFile;
+@@ -27,10 +31,12 @@ class InputFile;
  class StubFile;
  class ObjFile;
  class SharedFile;
@@ -149,7 +165,7 @@
  class Symbol;
  class DefinedData;
  class GlobalSymbol;
-@@ -60,6 +65,12 @@ struct Config {
+@@ -60,6 +66,12 @@ struct Config {
    bool emitRelocs;
    bool exportAll;
    bool exportDynamic;
@@ -162,7 +178,7 @@
    bool exportTable;
    bool extendedConst;
    bool growableTable;
-@@ -88,6 +99,11 @@ struct Config {
+@@ -88,6 +100,11 @@ struct Config {
    // change as some point in the future if dynamic linking becomes more widely
    // used.
    bool isStatic = true;
@@ -174,21 +190,25 @@
    bool thinLTOEmitImportsFiles;
    bool thinLTOEmitIndexFiles;
    bool thinLTOIndexOnly;
-@@ -139,6 +155,13 @@ struct Config {
+@@ -139,6 +156,17 @@ struct Config {
    bool isMultithreaded() const { return sharedMemory || cooperativeThreading; }
  };
  
 +// Opcodes LLVM's BinaryFormat/Wasm.h does not name.
 +enum : unsigned {
++  KandeloOpNop = 0x01,
++  KandeloOpIf = 0x04,
 +  KandeloOpCallIndirect = 0x11,
 +  KandeloOpI32Load = 0x28,
 +  KandeloOpI64Load = 0x29,
++  KandeloOpI32Eqz = 0x45,
++  KandeloOpI64Eqz = 0x50,
 +};
 +
  // The Ctx object hold all other (non-configuration) global state.
  struct Ctx {
    Config arg;
-@@ -279,6 +302,30 @@ struct Ctx {
+@@ -279,6 +307,43 @@ struct Ctx {
    // this is not necessary.
    bool emitBssSegments = false;
  
@@ -213,13 +233,26 @@
 +    InputChunk *segment;
 +  };
 +  llvm::SmallVector<KandeloCopy, 0> kandeloCopies;
++  // A thread-local variable that another module defines. Compilers address
++  // every thread-local variable as `__tls_base` plus a constant, which only
++  // holds within a module, so the constant becomes a call of `stub`: it
++  // returns the distance to the calling thread's variable. libc finds the
++  // variable by `name`, once in each thread, and `slot`, in this module's own
++  // thread-local block, keeps its address.
++  struct KandeloThreadLocal {
++    InputChunk *slot;
++    InputChunk *name;
++  };
++  llvm::MapVector<Symbol *, KandeloThreadLocal> kandeloThreadLocals;
++  llvm::MapVector<std::pair<Symbol *, int64_t>, DefinedFunction *>
++      kandeloThreadLocalStubs;
 +  // Library functions the executable calls directly.
 +  llvm::SmallSetVector<FunctionSymbol *, 0> kandeloCalled;
 +
    // A tuple of (reference, extractedFile, sym). Used by --why-extract=.
    llvm::SmallVector<std::tuple<std::string, const InputFile *, const Symbol &>,
                      0>
-@@ -290,6 +337,10 @@ struct Ctx {
+@@ -290,6 +355,10 @@ struct Ctx {
  
  extern Ctx ctx;
  
@@ -374,7 +407,7 @@
          ctx.arg.isStatic = false;
 +        ctx.arg.kandeloLinkShared[""] = true;
 +      }
-+      break;
+       break;
 +    case OPT_as_needed:
 +      ctx.arg.asNeeded = true;
 +      break;
@@ -403,7 +436,7 @@
 +        ctx.arg.kandeloLinkShared[""] = *state.linkShared;
 +      else
 +        ctx.arg.kandeloLinkShared.erase("");
-       break;
++      break;
 +    }
      case OPT_whole_archive:
        inWholeArchive = true;
@@ -461,7 +494,7 @@
    ctx.arg.shlibSigCheck = !args.hasArg(OPT_no_shlib_sigcheck);
    ctx.arg.stripAll = args.hasArg(OPT_strip_all);
    ctx.arg.stripDebug = args.hasArg(OPT_strip_debug);
-@@ -845,6 +1001,338 @@ static Symbol *handleUndefined(StringRef name, const char *option) {
+@@ -845,6 +1001,429 @@ static Symbol *handleUndefined(StringRef name, const char *option) {
    return sym;
  }
  
@@ -548,6 +581,91 @@
 +  }
 +}
 +
++// Kandelo: code of this module that uses a thread-local variable of another
++// module (Ctx::KandeloThreadLocal).
++static void defineKandeloThreadLocals() {
++  if (ctx.arg.relocatable)
++    return;
++  bool is64 = ctx.arg.is64.value_or(false);
++  ValType ptr = is64 ? ValType::I64 : ValType::I32;
++  static WasmSignature stubSignature, findSignature;
++  stubSignature = WasmSignature({ptr}, {});
++  findSignature = WasmSignature({ptr}, {ptr});
++  auto addSegment = [&](StringRef segmentName, StringRef content, uint32_t align,
++                        uint32_t flags) {
++    auto *segment = make<WasmSegment>();
++    segment->Data.Name = segmentName;
++    segment->Data.Alignment = align;
++    segment->Data.LinkingFlags = flags;
++    segment->Data.Content = arrayRefFromStringRef(content);
++    auto *chunk = make<InputSegment>(*segment, nullptr);
++    chunk->live = true;
++    return chunk;
++  };
++  auto scan = [&](InputChunk *chunk) {
++    if (!chunk->live)
++      return;
++    for (const WasmRelocation &reloc : chunk->getRelocations()) {
++      if (reloc.Type != R_WASM_MEMORY_ADDR_TLS_SLEB &&
++          reloc.Type != R_WASM_MEMORY_ADDR_TLS_SLEB64)
++        continue;
++      Symbol *sym = chunk->file->getSymbols()[reloc.Index];
++      if (!sym->isShared() &&
++          (sym->isDefined() || !ctx.arg.shared ||
++           ctx.arg.unresolvedSymbols == UnresolvedPolicy::ReportError))
++        continue;
++      if (sym->isShared() && !sym->isTLS()) {
++        error(toString(chunk->file) + ": `" + toString(*sym) +
++              "` is declared thread-local here but is not in " +
++              toString(sym->getFile()));
++        continue;
++      }
++      if (!ctx.sym.tlsBase) {
++        error(toString(chunk->file) + ": thread-local variable of another "
++              "module requires --shared-memory: " + toString(*sym));
++        continue;
++      }
++      StringRef name = sym->getName();
++      if (!ctx.kandeloThreadLocals.contains(sym)) {
++        static const char zero[8] = {};
++        std::string text = (name + StringRef("\0", 1)).str();
++        ctx.kandeloThreadLocals[sym] = {
++            addSegment(".tbss.kandelo", StringRef(zero, is64 ? 8 : 4),
++                       is64 ? 3 : 2, WASM_SEG_FLAG_TLS),
++            addSegment(".rodata.kandelo", saver().save(text), 0, 0)};
++      }
++      DefinedFunction *&stub =
++          ctx.kandeloThreadLocalStubs[{sym, reloc.Addend}];
++      if (stub)
++        continue;
++      StringRef stubName =
++          saver().save("kandelo.tls." + name +
++                       (reloc.Addend ? "+" + Twine(reloc.Addend) : Twine()));
++      stub = symtab->addSyntheticFunction(
++          stubName, WASM_SYMBOL_VISIBILITY_HIDDEN,
++          make<SyntheticFunction>(stubSignature, stubName));
++      stub->markLive();
++    }
++  };
++  for (ObjFile *file : ctx.objectFiles)
++    for (InputChunk *function : file->functions)
++      scan(function);
++  if (ctx.kandeloThreadLocals.empty())
++    return;
++
++  Symbol *find = symtab->find("__tls_symbol_address");
++  if (ctx.arg.shared && !find)
++    find = symtab->addUndefinedFunction("__tls_symbol_address", std::nullopt,
++                                        std::nullopt, WASM_SYMBOL_UNDEFINED,
++                                        nullptr, &findSignature, true);
++  if (!find || (!ctx.arg.shared && !find->isDefined())) {
++    error("a thread-local variable of a shared library requires Kandelo's libc");
++    return;
++  }
++  find->isUsedInRegularObj = true;
++  find->markLive();
++  ctx.sym.tlsBase->markLive();
++}
 +
 +// Kandelo: --as-needed. Forget the libraries no input uses, as ld does.
 +static void dropUnneededLibraries() {
@@ -755,6 +873,8 @@
 +  }
 +  // Only __wasm_call_ctors calls it (Writer::createCallCtorsFunction).
 +  start->flags |= WASM_SYMBOL_NO_STRIP;
++  // Kept only for a program that uses a library's thread-local variable.
++  handleUndefined("__tls_symbol_address", "<shared libraries>");
 +
 +  StringSet<> linked;
 +  for (SharedFile *file : ctx.sharedFiles)
@@ -766,8 +886,18 @@
 +    bool complete = llvm::all_of(
 +        info.Needed, [&](StringRef name) { return linked.contains(name); });
 +    StringSet<> weak;
++    auto require = [&](StringRef name) {
++      Symbol *sym = handleUndefined(name, "<shared library>");
++      if (sym && sym->isDefined() && !sym->isShared())
++        sym->kandeloLibraryNeeds = true;
++      else if (complete && !weak.contains(name) && (!sym || !sym->isDefined()))
++        error("undefined symbol: " + name + "\n>>> referenced by " +
++              toString(file));
++    };
 +    for (const WasmDylinkImportInfo &import : info.ImportInfo)
-+      if ((import.Flags & WASM_SYMBOL_BINDING_MASK) == WASM_SYMBOL_BINDING_WEAK)
++      if (import.Flags & WASM_SYMBOL_TLS)
++        require(import.Field);
++      else if ((import.Flags & WASM_SYMBOL_BINDING_MASK) == WASM_SYMBOL_BINDING_WEAK)
 +        weak.insert(import.Field);
 +    for (const WasmImport &import : file->getWasmObj()->imports()) {
 +      // An exception crosses modules only under one tag. When the program
@@ -786,13 +916,7 @@
 +      if ((!function && !address) || import.Field == "__dso_handle" ||
 +          import.Field.starts_with("__wpk_fork_"))
 +        continue;
-+      Symbol *sym = handleUndefined(import.Field, "<shared library>");
-+      if (sym && sym->isDefined() && !sym->isShared())
-+        sym->kandeloLibraryNeeds = true;
-+      else if (complete && !weak.contains(import.Field) &&
-+               (!sym || !sym->isDefined()))
-+        error("undefined symbol: " + import.Field + "\n>>> referenced by " +
-+              toString(file));
++      require(import.Field);
 +    }
 +  }
 +}
@@ -800,7 +924,7 @@
  static void handleLibcall(StringRef name) {
    Symbol *sym = symtab->find(name);
    if (sym && sym->isLazy() && isa<BitcodeFile>(sym->getFile())) {
-@@ -1283,7 +1771,8 @@ static void splitSections() {
+@@ -1283,7 +1862,8 @@ static void splitSections() {
  
  static bool isKnownZFlag(StringRef s) {
    // For now, we only support a very limited set of -z flags
@@ -810,7 +934,7 @@
  }
  
  // Report a warning for an unknown -z option.
-@@ -1395,6 +1884,16 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
+@@ -1395,6 +1975,16 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
    for (auto *arg : args.filtered(OPT_undefined))
      handleUndefined(arg->getValue(), "<internal>");
  
@@ -827,7 +951,7 @@
    // Handle the `--export <sym>` options
    // This works like --undefined but also exports the symbol if its found
    for (auto &iter : ctx.arg.exportedSymbols)
-@@ -1503,6 +2002,8 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
+@@ -1503,6 +2093,8 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
      symtab->handleWeakUndefines();
    }
  
@@ -836,7 +960,7 @@
    if (entrySym)
      entrySym->setHidden(false);
  
-@@ -1519,6 +2020,22 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
+@@ -1519,6 +2111,23 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
    // Do size optimizations: garbage collection
    markLive();
  
@@ -855,13 +979,72 @@
 +  }
 +
 +  defineKandeloLibraryAddresses();
++  defineKandeloThreadLocals();
 +
    // Provide the indirect function table if needed.
    ctx.sym.indirectFunctionTable =
        symtab->resolveIndirectFunctionTable(/*required =*/false);
 --- a/lld/wasm/InputChunks.cpp
 +++ b/lld/wasm/InputChunks.cpp
-@@ -427,7 +427,9 @@ bool isValidRuntimeRelocation(WasmRelocType type) {
+@@ -101,6 +101,12 @@ void InputChunk::writeTo(uint8_t *buf) const {
+   relocate(buf + outSecOff);
+ }
+ 
++bool InputChunk::isKandeloThreadLocalCall(const WasmRelocation &rel) const {
++  return (rel.Type == R_WASM_MEMORY_ADDR_TLS_SLEB ||
++          rel.Type == R_WASM_MEMORY_ADDR_TLS_SLEB64) &&
++         ctx.kandeloThreadLocals.contains(file->getSymbols()[rel.Index]);
++}
++
+ void InputChunk::relocate(uint8_t *buf) const {
+   if (relocations.empty())
+     return;
+@@ -122,6 +128,15 @@ void InputChunk::relocate(uint8_t *buf) const {
+     // if its not with range.
+     uint64_t value = file->calcNewValue(rel, tombstone, this);
+ 
++    if (isKandeloThreadLocalCall(rel)) {
++      // `i32.const` with a padded operand is as long as `call` with one.
++      // `i64.const` has five bytes more.
++      loc[-1] = WASM_OPCODE_CALL;
++      encodeULEB128(static_cast<uint32_t>(value), loc, 5);
++      if (rel.Type == R_WASM_MEMORY_ADDR_TLS_SLEB64)
++        memset(loc + 5, KandeloOpNop, 5);
++      continue;
++    }
+     switch (rel.Type) {
+     case R_WASM_TYPE_INDEX_LEB:
+     case R_WASM_FUNCTION_INDEX_LEB:
+@@ -339,8 +354,10 @@ void InputFunction::calculateSize() {
+   for (const WasmRelocation &rel : relocations) {
+     LLVM_DEBUG(dbgs() << "  region: " << (rel.Offset - lastRelocEnd) << "\n");
+     compressedFuncSize += rel.Offset - lastRelocEnd;
+-    compressedFuncSize +=
+-        getRelocWidth(rel, file->calcNewValue(rel, tombstone, this));
++    uint64_t value = file->calcNewValue(rel, tombstone, this);
++    compressedFuncSize += isKandeloThreadLocalCall(rel)
++                              ? getULEB128Size(value)
++                              : getRelocWidth(rel, value);
+     lastRelocEnd = rel.Offset + getRelocWidthPadded(rel);
+   }
+   LLVM_DEBUG(dbgs() << "  final region: " << (end - lastRelocEnd) << "\n");
+@@ -378,8 +395,13 @@ void InputFunction::writeCompressed(uint8_t *buf) const {
+     LLVM_DEBUG(dbgs() << "  write chunk: " << chunkSize << "\n");
+     memcpy(buf, lastRelocEnd, chunkSize);
+     buf += chunkSize;
+-    buf += writeCompressedReloc(buf, rel,
+-                                file->calcNewValue(rel, tombstone, this));
++    uint64_t value = file->calcNewValue(rel, tombstone, this);
++    if (isKandeloThreadLocalCall(rel)) {
++      buf[-1] = WASM_OPCODE_CALL;
++      buf += encodeULEB128(value, buf);
++    } else {
++      buf += writeCompressedReloc(buf, rel, value);
++    }
+     lastRelocEnd = secStart + rel.Offset + getRelocWidthPadded(rel);
+   }
+ 
+@@ -427,7 +449,9 @@ bool isValidRuntimeRelocation(WasmRelocType type) {
  // Generate code to apply relocations to the data section at runtime.
  // This is only called when generating shared libraries (PIC) where address are
  // not known at static link time.
@@ -872,7 +1055,7 @@
    LLVM_DEBUG(dbgs() << "generating runtime relocations: " << name
                      << " count=" << relocations.size() << "\n");
  
-@@ -440,6 +442,42 @@ bool InputChunk::generateRelocationCode(raw_ostream &os) const {
+@@ -440,6 +464,42 @@ bool InputChunk::generateRelocationCode(raw_ostream &os) const {
    // here to apply them.
    for (const WasmRelocation &rel : relocations) {
      Symbol *sym = file->getSymbol(rel);
@@ -915,7 +1098,7 @@
      // Runtime relocations are needed when we don't know the address of
      // a symbol statically.
      bool requiresRuntimeReloc = ctx.isPic || sym->hasGOTIndex();
-@@ -457,8 +495,19 @@ bool InputChunk::generateRelocationCode(raw_ostream &os) const {
+@@ -457,8 +517,19 @@ bool InputChunk::generateRelocationCode(raw_ostream &os) const {
                        << " addend=" << rel.Addend << " index=" << rel.Index
                        << " output offset=" << offset << "\n");
  
@@ -935,7 +1118,7 @@
  
      // In PIC mode we need to add the __memory_base
      if (ctx.isPic) {
-@@ -504,6 +553,7 @@ bool InputChunk::generateRelocationCode(raw_ostream &os) const {
+@@ -504,6 +575,7 @@ bool InputChunk::generateRelocationCode(raw_ostream &os) const {
      writeUleb128(os, 2, "align");
      writeUleb128(os, 0, "offset");
      generated = true;
@@ -945,7 +1128,7 @@
  }
 --- a/lld/wasm/InputChunks.h
 +++ b/lld/wasm/InputChunks.h
-@@ -79,7 +79,9 @@ public:
+@@ -79,9 +79,15 @@ public:
    size_t getNumRelocations() const { return relocations.size(); }
    size_t getNumLiveRelocations() const;
    void writeRelocations(llvm::raw_ostream &os) const;
@@ -955,7 +1138,13 @@
 +                              bool inThreadBlock = false) const;
  
    bool isTLS() const { return flags & llvm::wasm::WASM_SEG_FLAG_TLS; }
++
++  // Kandelo: whether the relocated constant becomes a call, because it
++  // addresses a thread-local variable of another module.
++  bool isKandeloThreadLocalCall(const WasmRelocation &rel) const;
    bool isRetained() const { return flags & llvm::wasm::WASM_SEG_FLAG_RETAIN; }
+ 
+   ObjFile *file;
 --- a/lld/wasm/InputFiles.cpp
 +++ b/lld/wasm/InputFiles.cpp
 @@ -18,6 +18,7 @@
@@ -966,7 +1155,17 @@
  #include "llvm/Support/Path.h"
  #include "llvm/Support/TarWriter.h"
  #include "llvm/Support/raw_ostream.h"
-@@ -398,6 +399,20 @@ static bool shouldMerge(const WasmSegment &seg) {
+@@ -184,6 +185,9 @@ uint64_t ObjFile::calcNewValue(const WasmRelocation &reloc, uint64_t tombstone,
+   case R_WASM_MEMORY_ADDR_TLS_SLEB64:
+   case R_WASM_MEMORY_ADDR_LOCREL_I32:
+   case R_WASM_MEMORY_ADDR_LOCREL_I64: {
++    if (chunk->isKandeloThreadLocalCall(reloc))
++      return ctx.kandeloThreadLocalStubs.lookup({symbols[reloc.Index], reloc.Addend})
++          ->getFunctionIndex();
+     if (isa<UndefinedData>(sym) || sym->isShared() || sym->isUndefWeak())
+       return 0;
+     auto D = cast<DefinedData>(sym);
+@@ -398,6 +402,20 @@ static bool shouldMerge(const WasmSegment &seg) {
    return true;
  }
  
@@ -987,7 +1186,7 @@
  void ObjFile::parseLazy() {
    LLVM_DEBUG(dbgs() << "ObjFile::parseLazy: " << toString(this) << " "
                      << wasmObj.get() << "\n");
-@@ -432,8 +447,98 @@ ObjFile::ObjFile(MemoryBufferRef m, StringRef archiveName, bool lazy)
+@@ -432,8 +450,100 @@ ObjFile::ObjFile(MemoryBufferRef m, StringRef archiveName, bool lazy)
      markLive();
  }
  
@@ -1053,9 +1252,11 @@
 +      if (uint32_t size = sizes.empty() ? 0 : read32le(sizes.data() + 4 * i))
 +        kandeloVariables.push_back({symbols.back(), value, size});
 +      break;
++    case 3:
++      // A thread-local variable (Ctx::KandeloThreadLocal).
++      symbols.push_back(symtab->addSharedData(name, WASM_SYMBOL_TLS, this));
++      break;
 +    default:
-+      // A thread-local object has a different address in each thread, so an
-+      // executable reaches it only through a function the library offers.
 +      break;
 +    }
 +  }
@@ -1189,6 +1390,18 @@
    // If we have any non-discarded init functions, mark `__wasm_call_ctors` as
    // live so that we assign it an index and call it.
    if (isCallCtorsLive())
+@@ -174,6 +225,11 @@ void MarkLive::mark() {
+           continue;
+       }
+ 
++      // The linker calls libc for a thread-local variable of another module.
++      if ((reloc.Type == R_WASM_MEMORY_ADDR_TLS_SLEB ||
++           reloc.Type == R_WASM_MEMORY_ADDR_TLS_SLEB64) &&
++          (!sym->isDefined() || sym->isShared()))
++        enqueue(symtab->find("__tls_symbol_address"));
+       enqueue(sym);
+     }
+   }
 --- a/lld/wasm/Options.td
 +++ b/lld/wasm/Options.td
 @@ -38,6 +38,17 @@ multiclass B<string name, string help1, string help2> {
@@ -1289,7 +1502,31 @@
      switch (reloc.Type) {
      case R_WASM_TABLE_INDEX_I32:
      case R_WASM_TABLE_INDEX_I64:
-@@ -167,7 +184,9 @@ void scanRelocations(InputChunk *chunk) {
+@@ -117,6 +134,8 @@ void scanRelocations(InputChunk *chunk) {
+       break;
+     case R_WASM_MEMORY_ADDR_TLS_SLEB:
+     case R_WASM_MEMORY_ADDR_TLS_SLEB64:
++      if (chunk->isKandeloThreadLocalCall(reloc))
++        continue;
+       if (!sym->isDefined()) {
+         error(toString(file) + ": relocation " + relocTypeToString(reloc.Type) +
+               " cannot be used against an undefined symbol `" + toString(*sym) +
+@@ -144,6 +163,14 @@ void scanRelocations(InputChunk *chunk) {
+       break;
+     }
+ 
++    if (sym->isShared() && sym->isTLS() &&
++        chunk->kind() != InputChunk::Section) {
++      error(toString(file) + ": `" + toString(*sym) +
++            "` is thread-local in " + toString(sym->getFile()) +
++            " but is not declared so here");
++      continue;
++    }
++
+     if (ctx.isPic || sym->isShared() ||
+         (sym->isUndefined() &&
+          ctx.arg.unresolvedSymbols == UnresolvedPolicy::ImportDynamic)) {
+@@ -167,7 +194,9 @@ void scanRelocations(InputChunk *chunk) {
          // These relocation types are only present in the data section and
          // will be converted into code by `generateRelocationCode`.  This
          // code requires the symbols to have GOT entries.
@@ -1470,7 +1707,28 @@
      sub.writeTo(os);
    }
  
-@@ -466,7 +466,7 @@ void GlobalSection::addInternalGOTEntry(Symbol *sym) {
+@@ -129,9 +129,18 @@ void DylinkSection::writeBody() {
+     sub.writeTo(os);
+   }
+ 
+-  if (!importInfo.empty()) {
++  // Kandelo: a library finds a thread-local variable of another module through
++  // libc, without a Wasm import. The linker of a program that uses the library
++  // reads its name here.
++  if (!importInfo.empty() || !ctx.kandeloThreadLocals.empty()) {
+     SubSection sub(WASM_DYLINK_IMPORT_INFO);
+-    writeUleb128(sub.os, importInfo.size(), "num imports");
++    writeUleb128(sub.os, importInfo.size() + ctx.kandeloThreadLocals.size(),
++                 "num imports");
++    for (const auto &[sym, variable] : ctx.kandeloThreadLocals) {
++      writeStr(sub.os, defaultModule, "import module");
++      writeStr(sub.os, sym->getName(), "import name");
++      writeUleb128(sub.os, WASM_SYMBOL_TLS | WASM_SYMBOL_UNDEFINED, "sym flags");
++    }
+ 
+     for (const Symbol *sym : importInfo) {
+       LLVM_DEBUG(llvm::dbgs() << "imports info: " << toString(*sym) << "\n");
+@@ -466,7 +475,7 @@ void GlobalSection::addInternalGOTEntry(Symbol *sym) {
    LLVM_DEBUG(dbgs() << "addInternalGOTEntry: " << sym->getName() << " "
                      << toString(sym->kind()) << "\n");
    sym->requiresGOT = true;
@@ -1479,7 +1737,7 @@
      ensureIndirectFunctionTable();
      out.elemSec->addEntry(F);
    }
-@@ -524,7 +524,11 @@ void GlobalSection::writeBody() {
+@@ -524,7 +533,11 @@ void GlobalSection::writeBody() {
    uint8_t itype = is64 ? WASM_TYPE_I64 : WASM_TYPE_I32;
    for (const Symbol *sym : internalGotSymbols) {
      bool mutable_ = false;
@@ -1492,7 +1750,7 @@
        // In the case of dynamic linking, unless we have 'extended-const'
        // available, these global must to be mutable since they get updated to
        // the correct runtime value during `__wasm_apply_global_relocs`.
-@@ -568,7 +572,9 @@ void GlobalSection::writeBody() {
+@@ -568,7 +581,9 @@ void GlobalSection::writeBody() {
        writeU8(os, WASM_OPCODE_END, "opcode:end");
      } else {
        WasmInitExpr initExpr;
@@ -1503,7 +1761,7 @@
          // In the multithreaded case, TLS globals are set during
          // `__wasm_apply_global_tls_relocs`, but in the single-threaded case
          // we know the absolute value at link time.
-@@ -658,7 +664,14 @@ void ElemSection::writeBody() {
+@@ -658,7 +673,14 @@ void ElemSection::writeBody() {
    for (const FunctionSymbol *sym : indirectFunctions) {
      assert(sym->getTableIndex() == tableIndex);
      (void)tableIndex;
@@ -1553,7 +1811,7 @@
    void createApplyGlobalRelocationsFunction();
    void createApplyTLSRelocationsFunction();
    void createApplyGlobalTLSRelocationsFunction();
-@@ -84,6 +90,11 @@ private:
+@@ -84,6 +90,12 @@ private:
    void calculateCustomSections();
    void calculateTypes();
    void createOutputSegments();
@@ -1562,10 +1820,11 @@
 +  void reserveKandeloDynlink();
 +  void declareKandeloDynlinkFunctions();
 +  void writeKandeloDynlink();
++  void writeKandeloThreadLocals();
    OutputSegment *createOutputSegment(StringRef name);
    void combineActiveOutputSegments();
    void layoutMemory();
-@@ -107,6 +118,46 @@ private:
+@@ -107,6 +119,46 @@ private:
  
    uint64_t fileSize = 0;
  
@@ -1612,7 +1871,7 @@
    std::vector<WasmInitEntry> initFunctions;
    llvm::MapVector<StringRef, std::vector<InputChunk *>> customSectionMapping;
  
-@@ -150,6 +201,10 @@ void Writer::calculateCustomSections() {
+@@ -150,6 +202,10 @@ void Writer::calculateCustomSections() {
        StringRef name = section->name;
        // These custom sections are known the linker and synthesized rather than
        // blindly copied.
@@ -1623,7 +1882,7 @@
        if (name == "linking" || name == "name" || name == "producers" ||
            name == "target_features" || name.starts_with("reloc."))
          continue;
-@@ -571,6 +626,63 @@ void Writer::addSections() {
+@@ -571,6 +627,63 @@ void Writer::addSections() {
    addSection(make<DataSection>(segments));
  
    createCustomSections();
@@ -1687,7 +1946,7 @@
  
    addSection(out.linkingSec);
    if (ctx.arg.emitRelocs || ctx.arg.relocatable) {
-@@ -765,8 +877,15 @@ static bool shouldImport(Symbol *sym) {
+@@ -765,8 +878,15 @@ static bool shouldImport(Symbol *sym) {
    if (ctx.arg.shared && sym->isWeak() && !sym->isUndefined() &&
        !sym->isHidden())
      return true;
@@ -1704,7 +1963,7 @@
    if (!sym->isUndefined())
      return false;
    if (sym->isWeak() && !ctx.arg.relocatable && !ctx.isPic)
-@@ -829,6 +948,8 @@ void Writer::calculateExports() {
+@@ -829,6 +949,8 @@ void Writer::calculateExports() {
        continue;
      if (isa<SharedFunctionSymbol>(sym) || sym->isShared())
        continue;
@@ -1713,7 +1972,7 @@
  
      StringRef name = sym->getName();
      LLVM_DEBUG(dbgs() << "Export: " << name << "\n");
-@@ -1071,6 +1192,346 @@ OutputSegment *Writer::createOutputSegment(StringRef name) {
+@@ -1071,6 +1193,412 @@ OutputSegment *Writer::createOutputSegment(StringRef name) {
    return s;
  }
  
@@ -1730,7 +1989,8 @@
 +// The loader comes with the SDK, not from libc.a, but elsewhere libc has it.
 +static bool isLoader(StringRef name) {
 +  return StringSwitch<bool>(name)
-+      .Cases({"dlopen", "dlsym", "dlclose", "dlerror"}, true)
++      .Cases({"dlopen", "dlsym", "dlclose", "dlerror", "__tls_symbol_address"},
++             true)
 +      .Default(false);
 +}
 +
@@ -1915,6 +2175,7 @@
 +  using namespace llvm::support::endian;
 +  for (Symbol *sym : symtab->symbols())
 +    if (sym->isLive() && sym->isShared() && sym->isUsedInRegularObj &&
++        !sym->isTLS() &&
 +        (isa<FunctionSymbol>(sym) || isa<DataSymbol>(sym)))
 +      kandeloImports.push_back(sym);
 +  for (const auto &function : ctx.kandeloFunctionAddresses)
@@ -2057,10 +2318,74 @@
 +  createFunction(kandeloSetGot, body);
 +}
 +
++// The functions that take the place of a constant offset from this module's
++// thread-local block (Ctx::KandeloThreadLocal).
++void Writer::writeKandeloThreadLocals() {
++  if (ctx.kandeloThreadLocalStubs.empty())
++    return;
++  bool is64 = ctx.arg.is64.value_or(false);
++  uint8_t ptr = is64 ? WASM_TYPE_I64 : WASM_TYPE_I32;
++  uint8_t add = is64 ? WASM_OPCODE_I64_ADD : WASM_OPCODE_I32_ADD;
++  uint8_t sub = is64 ? WASM_OPCODE_I64_SUB : WASM_OPCODE_I32_SUB;
++  auto *find = cast<FunctionSymbol>(symtab->find("__tls_symbol_address"));
++  for (auto &[key, stub] : ctx.kandeloThreadLocalStubs) {
++    auto &[sym, addend] = key;
++    const auto &variable = ctx.kandeloThreadLocals.find(sym)->second;
++    // Where the slot is in this module's thread-local block.
++    uint64_t slot = variable.slot->getChunkOffset(0);
++    std::string body;
++    raw_string_ostream os(body);
++    auto access = [&](uint8_t op, const char *msg) {
++      writeU8(os, op, msg);
++      writeUleb128(os, is64 ? 3 : 2, "align");
++      writeUleb128(os, slot, "slot");
++    };
++    auto local = [&](uint8_t op) {
++      writeU8(os, op, "local");
++      writeUleb128(os, 0, "address");
++    };
++    auto tlsBase = [&] {
++      writeU8(os, WASM_OPCODE_GLOBAL_GET, "GLOBAL_GET");
++      writeUleb128(os, ctx.sym.tlsBase->getGlobalIndex(), "__tls_base");
++    };
++    writeUleb128(os, 1, "num local groups");
++    writeUleb128(os, 1, "num locals");
++    writeU8(os, ptr, "address");
++    tlsBase();
++    access(is64 ? KandeloOpI64Load : KandeloOpI32Load, "load");
++    local(WASM_OPCODE_LOCAL_TEE);
++    writeU8(os, is64 ? KandeloOpI64Eqz : KandeloOpI32Eqz, "EQZ");
++    writeU8(os, KandeloOpIf, "IF");
++    writeU8(os, WASM_TYPE_NORESULT, "blocktype");
++    writePtrConst(os, variable.name->getVA(), is64, "name");
++    if (ctx.isPic) {
++      writeU8(os, WASM_OPCODE_GLOBAL_GET, "GLOBAL_GET");
++      writeUleb128(os, ctx.sym.memoryBase->getGlobalIndex(), "__memory_base");
++      writeU8(os, add, "ADD");
++    }
++    writeU8(os, WASM_OPCODE_CALL, "CALL");
++    writeUleb128(os, find->getFunctionIndex(), "__tls_symbol_address");
++    local(WASM_OPCODE_LOCAL_SET);
++    tlsBase();
++    local(WASM_OPCODE_LOCAL_GET);
++    access(is64 ? WASM_OPCODE_I64_STORE : WASM_OPCODE_I32_STORE, "store");
++    writeU8(os, WASM_OPCODE_END, "END");
++    local(WASM_OPCODE_LOCAL_GET);
++    if (addend) {
++      writePtrConst(os, addend, is64, "addend");
++      writeU8(os, add, "ADD");
++    }
++    tlsBase();
++    writeU8(os, sub, "SUB");
++    writeU8(os, WASM_OPCODE_END, "END");
++    createFunction(stub, body);
++  }
++}
++
  void Writer::createOutputSegments() {
    for (ObjFile *file : ctx.objectFiles) {
      for (InputChunk *segment : file->segments) {
-@@ -1092,6 +1553,16 @@ void Writer::createOutputSegments() {
+@@ -1092,6 +1620,23 @@ void Writer::createOutputSegments() {
      }
    }
  
@@ -2070,6 +2395,13 @@
 +      segmentMap[name] = createOutputSegment(name);
 +    segmentMap[name]->addInputSegment(copy.segment);
 +  }
++  for (const auto &[sym, variable] : ctx.kandeloThreadLocals)
++    for (InputChunk *segment : {variable.slot, variable.name}) {
++      StringRef name = getOutputDataSegmentName(*segment);
++      if (!segmentMap.contains(name))
++        segmentMap[name] = createOutputSegment(name);
++      segmentMap[name]->addInputSegment(segment);
++    }
 +  if (!ctx.arg.kandeloSideDynsym)
 +    reserveKandeloDynsym();
 +  reserveKandeloDynlink();
@@ -2077,7 +2409,7 @@
    // Sort segments by type, placing .bss last. Note that one requirement of
    // this sort is that all eventually-active segments must come first in
    // case `combineActiveOutputSegments` is used. When combined the relative
-@@ -1551,16 +2022,39 @@ void Writer::createApplyDataRelocationsFunction() {
+@@ -1551,16 +2096,43 @@ void Writer::createApplyDataRelocationsFunction() {
    LLVM_DEBUG(dbgs() << "createApplyDataRelocationsFunction\n");
    // First write the body's contents to a string.
    std::string bodyContent;
@@ -2086,6 +2418,10 @@
      raw_string_ostream os(bodyContent);
      writeUleb128(os, 0, "num locals");
      bool generated = false;
+-    for (const OutputSegment *seg : segments)
+-      if (!ctx.arg.isMultithreaded() || !seg->isTLS())
+-        for (const InputChunk *inSeg : seg->inputSegments)
+-          generated |= inSeg->generateRelocationCode(os);
 +    // Kandelo: a library with many initialized pointers would get one function
 +    // larger than wasm-fork-instrument accepts, and engines compile a function
 +    // as a whole. Close a part when it is large enough.
@@ -2106,13 +2442,15 @@
 +      bodyContent.clear();
 +      writeUleb128(os, 0, "num locals");
 +    };
-     for (const OutputSegment *seg : segments)
--      if (!ctx.arg.isMultithreaded() || !seg->isTLS())
-+      if (!ctx.arg.isMultithreaded() || !seg->isTLS() ||
-+          ctx.kandeloDynamicExecutable)
-         for (const InputChunk *inSeg : seg->inputSegments)
--          generated |= inSeg->generateRelocationCode(os);
++    for (const OutputSegment *seg : segments) {
++      bool threadLocal = ctx.arg.isMultithreaded() && seg->isTLS() &&
++                         !ctx.kandeloDynamicExecutable;
++      for (const InputChunk *inSeg : seg->inputSegments)
++        if (!threadLocal)
 +          generated |= inSeg->generateRelocationCode(os, closePart);
++        else if (ctx.arg.shared) // finishApplyDataRelocationsFunction
++          generated |= !inSeg->getRelocations().empty();
++    }
  
 -    if (!generated) {
 +    // libc's start-up loader calls it in every Kandelo dynamic executable.
@@ -2120,7 +2458,7 @@
        LLVM_DEBUG(dbgs() << "skipping empty __wasm_apply_data_relocs\n");
        return;
      }
-@@ -1569,14 +2063,32 @@ void Writer::createApplyDataRelocationsFunction() {
+@@ -1569,14 +2141,35 @@ void Writer::createApplyDataRelocationsFunction() {
  
    // __wasm_apply_data_relocs
    // Function that applies relocations to data segment post-instantiation.
@@ -2132,15 +2470,18 @@
    def->markLive();
 +  applyDataRelocs = def;
 +  dataRelocTail = bodyContent;
-+  if (dataRelocParts.empty())
-+    createFunction(def, bodyContent);
 +}
  
 -  createFunction(def, bodyContent);
 +// Prepend the calls to the parts, whose indexes are now known.
 +void Writer::finishApplyDataRelocationsFunction() {
-+  if (dataRelocParts.empty())
++  if (!applyDataRelocs)
 +    return;
++  // The thread that loads a library uses the thread-local block that
++  // __wasm_init_memory filled. __wasm_init_tls, which would set the block's
++  // pointers, runs only for the threads that start later.
++  if (ctx.arg.shared && ctx.sym.applyTLSRelocs)
++    dataRelocParts.push_back(ctx.sym.applyTLSRelocs);
 +  std::string body;
 +  {
 +    raw_string_ostream os(body);
@@ -2155,7 +2496,7 @@
  }
  
  void Writer::createApplyTLSRelocationsFunction() {
-@@ -1588,7 +2100,7 @@ void Writer::createApplyTLSRelocationsFunction() {
+@@ -1588,7 +2181,7 @@ void Writer::createApplyTLSRelocationsFunction() {
      for (const OutputSegment *seg : segments)
        if (seg->isTLS())
          for (const InputChunk *inSeg : seg->inputSegments)
@@ -2164,7 +2505,7 @@
  
      writeU8(os, WASM_OPCODE_END, "END");
    }
-@@ -1642,14 +2154,32 @@ void Writer::createCallCtorsFunction() {
+@@ -1642,14 +2235,32 @@ void Writer::createCallCtorsFunction() {
      raw_string_ostream os(bodyContent);
      writeUleb128(os, 0, "num locals");
  
@@ -2197,7 +2538,7 @@
  
      writeU8(os, WASM_OPCODE_END, "END");
    }
-@@ -1811,6 +2341,14 @@ void Writer::run() {
+@@ -1811,6 +2422,14 @@ void Writer::run() {
    log("-- layoutMemory");
    layoutMemory();
  
@@ -2212,7 +2553,7 @@
    if (!ctx.arg.relocatable) {
      // Create linker synthesized __start_SECNAME/__stop_SECNAME symbols
      // This has to be done after memory layout is performed.
-@@ -1857,8 +2395,15 @@ void Writer::run() {
+@@ -1857,8 +2476,15 @@ void Writer::run() {
    calculateImports();
    log("-- scanRelocations");
    scanRelocations();
@@ -2228,11 +2569,12 @@
    log("-- createSyntheticInitFunctions");
    createSyntheticInitFunctions();
    log("-- assignIndexes");
-@@ -1866,6 +2411,8 @@ void Writer::run() {
+@@ -1866,6 +2492,9 @@ void Writer::run() {
    log("-- calculateInitFunctions");
    calculateInitFunctions();
  
 +  writeKandeloDynlink();
++  writeKandeloThreadLocals();
 +  finishApplyDataRelocationsFunction();
    if (!ctx.arg.relocatable) {
      // Create linker synthesized functions
