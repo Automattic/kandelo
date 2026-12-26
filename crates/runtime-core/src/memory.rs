@@ -2496,9 +2496,8 @@ pub trait SharedMappingIo {
     fn content_generation(&mut self, _handle: i64) -> Option<u64> {
         None
     }
-    /// Backend-qualified identity for a handle, derived from the live handle
-    /// and never from a pathname. `None` means the backend cannot name the
-    /// object stably, which makes it ineligible for a shared backing.
+    /// Identity for a handle, derived from the live handle and never from a
+    /// pathname. `None` means the host cannot name the object stably, which makes it ineligible for a shared backing.
     fn handle_identity(&mut self, handle: i64, dev: u64, ino: u64) -> Option<String>;
     /// Keep the object behind a handle alive for as long as a backing
     /// references it. POSIX: `mmap` adds a reference to the file that a later
@@ -2574,15 +2573,8 @@ pub trait SharedMappingIo {
 /// The host also refuses a negative `dev`. That has no counterpart here and
 /// must not grow one: `dev` is `u64`, so the branch could never be taken.
 ///
-/// # `dev` must already be qualified
-///
-/// The host's key carries a backend qualifier (`vfs:{backendId}:{dev}:{ino}`)
-/// and this one does not. That is safe only because `VirtualFileSystem`'s
-/// `qualifyStat` keys its device map on the backend *object* and hands out
-/// globally unique device ids, so alias mounts agree and distinct backend
-/// instances cannot collide. Every `dev` reaching this function must be such a
-/// qualified device number. A backend-local `dev` read straight from a mount
-/// would let two files in two different directories alias onto one backing.
+/// `dev` is a device number as guests see it, which the kernel gives out
+/// (`hostdir::metadata`), so files of two host file systems never meet.
 pub fn file_identity_key(dev: u64, ino: u64) -> Option<String> {
     if ino == 0 {
         return None;

@@ -5925,6 +5925,11 @@
     },
     {
       "kind": "func",
+      "name": "kernel_set_mount_root_attributes",
+      "signature": "(i64,i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_set_process_credentials",
       "signature": "(i32,i32,i32) -> (i32)"
     },
@@ -6378,18 +6383,6 @@
       "module": "env",
       "name": "host_fchmodat",
       "signature": "(i64,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_fchown",
-      "signature": "(i64,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_fchownat",
-      "signature": "(i64,i32,i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",

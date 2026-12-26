@@ -39,7 +39,6 @@ describe.skipIf(process.platform === "win32")("HostFileSystem nativePermissions"
     expect(nativePermissions(join(dir, "data"))).toBe(0o664);
     expect(nativePermissions(join(dir, "lib"))).toBe(0o755);
     expect(nativePermissions(join(dir, "existing"))).toBe(0o755);
-    expect(fsys.stat("/tool").mode & PERMISSIONS).toBe(0o755);
   });
 
   it("keeps the owner's access and leaves set-id bits to the guest", () => {
@@ -53,8 +52,6 @@ describe.skipIf(process.platform === "win32")("HostFileSystem nativePermissions"
     expect(nativePermissions(join(dir, "readonly"))).toBe(0o644);
     expect(nativePermissions(join(dir, "setuid"))).toBe(0o755);
     expect(nativePermissions(join(dir, "closed"))).toBe(0o700);
-    expect(fsys.stat("/readonly").mode & PERMISSIONS).toBe(0o444);
-    expect(fsys.stat("/setuid").mode & PERMISSIONS).toBe(0o4755);
   });
 
   it("leaves native modes alone without the option", () => {
@@ -67,6 +64,5 @@ describe.skipIf(process.platform === "win32")("HostFileSystem nativePermissions"
 
     expect(nativePermissions(join(dir, "tool"))).toBe(0o600);
     expect(nativePermissions(join(dir, "existing"))).toBe(0o600);
-    expect(fsys.stat("/tool").mode & PERMISSIONS).toBe(0o755);
   });
 });

@@ -357,6 +357,7 @@ import {
 } from "./audio/pcm-transport";
 
 import type { KernelConfig, NetworkAddress, PlatformIO, TcpConnectionPeer, UdpDatagram } from "./types";
+import { hostFileKey } from "./types";
 
 // WHY: kernel exports can synchronously reach hostile host hooks. Capture the
 // mutable intrinsics used by the split scoped/detached entry protocol before
@@ -28254,7 +28255,6 @@ export class CentralizedKernelWorker {
     if (writable && !writeAllowed) return { kind: "error", errno: EACCES };
 
     const keyResult = this.resolveSharedMmapBackingKey(
-      stat,
       stat.hostHandle,
       entry,
     );
@@ -28360,20 +28360,15 @@ export class CentralizedKernelWorker {
     }
   }
 
-  /** Resolve a backend-qualified identity from the live handle, never its path. */
+  /** Identify the file from the live handle, never its path. */
   private resolveSharedMmapBackingKey(
-    stat: SharedMmapFdStat,
     handle: number,
     entry?: KernelWorkerEntryContext,
   ): SharedMmapHostResult<string> {
     try {
       const key = this.#invokeSerializedHostOperation(
         entry,
-        () => this.io.fileHandleIdentity?.(
-          handle,
-          stat.dev,
-          stat.ino,
-        ) ?? null,
+        () => hostFileKey(this.io.fstat(handle)),
       );
       return key
         ? { kind: "ok", value: key }
@@ -28631,18 +28626,10 @@ export class CentralizedKernelWorker {
     try {
       const snapshot = this.#invokeSerializedHostOperation(entry, () => {
         const stat = this.io.fstat(expectedHandle);
-        const dev = BigInt(stat.dev);
-        const ino = BigInt(stat.ino);
         return {
-          dev,
-          ino,
           mode: stat.mode,
           size: stat.size,
-          key: this.io.fileHandleIdentity?.(
-            expectedHandle,
-            dev,
-            ino,
-          ) ?? null,
+          key: hostFileKey(stat),
         };
       });
       if (
@@ -29310,12 +29297,7 @@ export class CentralizedKernelWorker {
     try {
       const snapshot = this.#invokeSerializedHostOperation(entry, () => {
         const stat = this.io.stat(path);
-        const dev = BigInt(stat.dev);
-        const ino = BigInt(stat.ino);
-        return {
-          mode: stat.mode,
-          key: this.io.fileIdentity?.(path, dev, ino) ?? null,
-        };
+        return { mode: stat.mode, key: hostFileKey(stat) };
       });
       if (
         !Number.isSafeInteger(snapshot.mode)
@@ -29716,7 +29698,6 @@ export class CentralizedKernelWorker {
     const keyResult = hostHandle === null
       ? { kind: "error" as const, errno: ENOTSUP }
       : this.resolveSharedMmapBackingKey(
-        statResult.value,
         hostHandle,
         entry,
       );

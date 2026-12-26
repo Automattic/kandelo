@@ -657,7 +657,7 @@ fn target_fstat(host: &mut dyn HostIO, host_handle: i64) -> Result<WasmStat, Err
     } else if crate::tmpfs::is_tmpfs_file_handle(host_handle) {
         crate::tmpfs::fstat(host_handle)
     } else {
-        host.host_fstat(host_handle)
+        crate::hostdir::fstat(host, host_handle)
     }
 }
 
@@ -1546,7 +1546,7 @@ pub fn attach_exe_host_handle(
     if name.is_empty() || name.len() > platform_limits::PATH_MAX_BYTES || name.contains(&0) {
         return refuse(host, Errno::EINVAL);
     }
-    let stat = match host.host_fstat(handle) {
+    let stat = match crate::hostdir::fstat(host, handle) {
         Ok(stat) => stat,
         Err(error) => return refuse(host, error),
     };

@@ -125,11 +125,8 @@ impl HostIO for MutableHost {
     fn host_ftruncate(&mut self, _handle: i64, _length: i64) -> Result<(), Errno> {
         panic!("truncate")
     }
-    fn host_fchmod(&mut self, _handle: i64, _mode: u32) -> Result<(), Errno> {
+    fn host_fchmod(&mut self, _handle: i64, _mode: u32) -> Result<bool, Errno> {
         panic!("chmod")
-    }
-    fn host_fchown(&mut self, _handle: i64, _uid: u32, _gid: u32) -> Result<(), Errno> {
-        panic!("chown")
     }
     fn host_set_alarm(&mut self, _seconds: u32) -> Result<(), Errno> {
         panic!("alarm")

@@ -849,6 +849,16 @@ host appended at the same moment, and exact otherwise. `O_CREAT` reaches the
 host only with `O_EXCL`, which is what tells the kernel that it made the file;
 `O_TRUNC` is an open and a truncate.
 
+A guest's `chmod`, `chown` and `utimensat` on a host file stay in the kernel
+(`crates/runtime-core/src/hostdir/metadata.rs`). The host reports its own mode,
+the owner its mount is configured with, and its own times; the kernel lays over
+them what guests set, by device and inode, so every name and open handle of a
+file agrees. The host's file keeps its mode unless the mount asks for guest
+modes (`nativePermissions`), but its change time moves, so that it comes from
+the clock that stamps the file's other times. Times a guest set hold until the
+host's own times show that the file was used or changed. What guests set is
+gone when the machine stops.
+
 For `sendfile`, `copy_file_range`, and `splice` into such an append
 destination, the source is staged without publishing its cursor or consuming
 pipe bytes. Only the prefix reported by the append is committed. An append
@@ -1096,10 +1106,9 @@ kernel heap capacity.
 Each host-backed regular file is identified by the exact `(st_dev, st_ino)`
 returned by `host_fstat` on its live open handle. The open file description
 caches that identity; remembered pathnames and pathname hashes are never lock
-identity. `VirtualPlatformIO` qualifies device IDs by backend object and
-backend-local device, so mounting the same backend object twice preserves
-aliases while different backend objects cannot collide. Node obtains device
-and inode values from bigint-native stat calls. In-kernel memfds, procfs
+identity. The host reports its own device and inode numbers, exactly, and the
+kernel gives each host device a number apart from those of its own file
+systems, so two mounts that reach one file agree on it. In-kernel memfds, procfs
 regular objects, and read-only synthetic regular files use explicit tagged
 kernel-object identities; none derive identity from a pathname hash.
 
@@ -3204,12 +3213,11 @@ were applied, those effects remain visible and the channel reports `EIO`;
 there is no rollback or syscall replay. Raw error completion makes one contained
 synchronization retry, whose ordinary failure is caught before publication.
 
-Host-file mappings add a backend-qualified stable identity and retain the
+Host-file mappings add a stable identity and retain the
 original fd's host handle for the mapping lifetime. Identity is derived and
 revalidated through that live handle, never by reopening its remembered path.
-Node uses native device/inode identity; VFS backends scope device/inode identity
-to the handle's backend object, so hard links and the same backend mounted at
-more than one path alias correctly without colliding with a different backend.
+It is the device and inode the host reports, so hard links and one directory
+mounted at two paths alias correctly.
 Dirty mapped data is published before
 direct file reads or writes and before a private mapping takes its snapshot;
 successful direct writes, truncation, allocation, splice, and copy operations

@@ -111,10 +111,6 @@ function createFileHarness() {
       mtimeMs: 0,
       ctimeMs: 0,
     })),
-    fileIdentity: vi.fn((_path: string, dev: bigint, ino: bigint) =>
-      ino === 0n ? null : `test:${dev}:${ino}`),
-    fileHandleIdentity: vi.fn((_handle: number, dev: bigint, ino: bigint) =>
-      ino === 0n ? null : `test:${dev}:${ino}`),
   };
   const kernel = createWasmPosixKernelTestHarness({
     config: {
@@ -1591,7 +1587,7 @@ describe("file/POSIX MAP_SHARED page cache", () => {
 
   it("rejects a backend that cannot promise stable file identity", () => {
     const h = createFileHarness();
-    h.io.fileHandleIdentity.mockReturnValue(null);
+    h.io.fstat.mockReturnValue({ ...h.io.stat("/file"), ino: 0 });
     expect(h.mapResult(h.pids[0], 4, 0x1000))
       .toEqual({ kind: "error", errno: 95 });
     expect(h.retainHostFileHandle).not.toHaveBeenCalled();

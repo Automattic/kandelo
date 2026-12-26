@@ -1,5 +1,6 @@
 import type {
   HostFileOffset,
+  MountRootAttributes,
   PathconfValue,
   StatResult,
   StatfsResult,
@@ -53,8 +54,8 @@ export interface FileSystemBackend {
   fpathconf(handle: number, name: number): PathconfValue;
   ftruncate(handle: number, length: number): void;
   fsync(handle: number): void;
-  fchmod(handle: number, mode: number): void;
-  fchown(handle: number, uid: number, gid: number): void;
+  /** {@link chmod} for an open handle. */
+  fchmod(handle: number, mode: number): boolean;
 
   // Path operations (paths are mount-relative, already resolved)
   stat(path: string): StatResult;
@@ -75,9 +76,11 @@ export interface FileSystemBackend {
   link(existingPath: string, newPath: string): void;
   symlink(target: string, path: string): void;
   readlink(path: string): string;
-  chmod(path: string, mode: number): void;
-  chown(path: string, uid: number, gid: number): void;
-  lchown(path: string, uid: number, gid: number): void;
+  /**
+   * A guest gave the entry this mode. Returns whether the native change time
+   * is now the time of that change.
+   */
+  chmod(path: string, mode: number): boolean;
   utimensat(path: string, atimeSec: number, atimeNsec: number, mtimeSec: number, mtimeNsec: number, noFollow?: boolean): void;
 
   // Directory iteration
@@ -116,6 +119,8 @@ export interface MountConfig {
   readonly?: boolean;
   /** Ignore set-user-ID and set-group-ID mode bits on this mount. */
   nosuid?: boolean;
+  /** The mode and owner guests see on the mounted directory itself. */
+  rootAttributes?: MountRootAttributes;
   /** @deprecated Private product authority is not used by the VFS router. */
   setIdCapability?: MountSetIdCapability;
 }

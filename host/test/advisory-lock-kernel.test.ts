@@ -299,20 +299,14 @@ async function makeWorker(
 }
 
 describe("Rust advisory locks through the real kernel Wasm", () => {
-  it("qualifies file identity by backend object, not mount path", async () => {
-    // THE COLLISION IS THE POINT, and a fake is what lets the test state it.
-    // Two fresh in-memory filesystems happened to allocate the same first
-    // inode; asserting that was asserting an allocator's behaviour in order to
-    // reach a claim about mount identity. Handing both backends the same
-    // number says what the test needs in one line and cannot drift.
+  it("names a file by the device and number its host reports, not by its mount", async () => {
     const tree = (ino: number) => ({
       "/": { mode: 0o040755, ino: 1 },
       "/file": { mode: 0o100644, ino, size: 0 },
     });
     const root = new FixedTreeBackend(tree(1));
     const first = new FixedTreeBackend(tree(42));
-    const second = new FixedTreeBackend(tree(42));
-    expect(first.stat("/file").ino).toBe(second.stat("/file").ino);
+    const second = new FixedTreeBackend(tree(42), 2);
 
     const platform = new VirtualPlatformIO(
       [
@@ -337,13 +331,12 @@ describe("Rust advisory locks through the real kernel Wasm", () => {
         value: 0,
         errno: 0,
       });
-      // Equal backend-local inode values from distinct backend objects do not
-      // alias after VirtualPlatformIO qualifies their device namespaces.
+      // The same number on another device is another file.
       expect(lock(worker, secondPid, secondFd, 0n, 1n)).toEqual({
         value: 0,
         errno: 0,
       });
-      // Two mount points of the same backend still name the same file object.
+      // Two mount points of one directory name the same file.
       expect(lock(worker, aliasPid, aliasFd, 0n, 1n)).toEqual({
         value: -1,
         errno: EAGAIN,

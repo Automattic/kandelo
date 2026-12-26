@@ -1657,6 +1657,13 @@ export class WasmPosixKernel {
         total,
       ]);
     });
+    const setAttributes = exports.kernel_set_mount_root_attributes as
+      ((handle: bigint, mode: number, uid: number, gid: number) => number) | undefined;
+    for (const { handle, attributes, prefix } of roots) {
+      if (attributes === undefined) continue;
+      const result = setAttributes?.(BigInt(handle), attributes.mode, attributes.uid, attributes.gid) ?? -38;
+      if (result < 0) throw new Error(`cannot set the mode and owner of ${prefix}: errno ${-result}`);
+    }
   }
 
   #beginInitialization(): void {
@@ -2241,16 +2248,6 @@ export class WasmPosixKernel {
         ): number => {
           return this.#hostFchmodat(dir, namePtr, nameLen, mode);
         },
-        host_fchownat: (
-          dir: bigint,
-          namePtr: KernelPointer,
-          nameLen: number,
-          uid: number,
-          gid: number,
-          flags: number,
-        ): number => {
-          return this.#hostFchownat(dir, namePtr, nameLen, uid, gid, flags);
-        },
         host_readdir: (dirHandle: bigint, direntPtr: KernelPointer, namePtr: KernelPointer, nameLen: number): number => {
           try {
             return this.#hostReaddir(
@@ -2322,9 +2319,6 @@ export class WasmPosixKernel {
         },
         host_fchmod: (handle: bigint, mode: number): number => {
           return this.#hostFchmod(handle, mode);
-        },
-        host_fchown: (handle: bigint, uid: number, gid: number): number => {
-          return this.#hostFchown(handle, uid, gid);
         },
         host_set_alarm: (seconds: number): number => {
           return this.#hostSetAlarm(seconds);
@@ -3722,34 +3716,12 @@ export class WasmPosixKernel {
     mode: number,
   ): number {
     try {
-      this.io.fchmodat(
+      const recorded = this.io.fchmodat(
         Number(dir),
         this.#readComponentFromMemory(namePtr, nameLen),
         mode,
       );
-      return 0;
-    } catch (e) {
-      return negErrno(e);
-    }
-  }
-
-  #hostFchownat(
-    dir: bigint,
-    namePtr: KernelPointer,
-    nameLen: number,
-    uid: number,
-    gid: number,
-    flags: number,
-  ): number {
-    try {
-      this.io.fchownat(
-        Number(dir),
-        this.#readComponentFromMemory(namePtr, nameLen),
-        uid,
-        gid,
-        flags,
-      );
-      return 0;
+      return recorded ? 0 : 1;
     } catch (e) {
       return negErrno(e);
     }
@@ -3953,22 +3925,9 @@ export class WasmPosixKernel {
    */
   #hostFchmod(handle: bigint, mode: number): number {
     try {
-      this.io.fchmod(Number(handle), mode);
-      return 0;
-    } catch {
-      return -1;
-    }
-  }
-
-  /**
-   * host_fchown(handle: i64, uid: u32, gid: u32) -> i32
-   */
-  #hostFchown(handle: bigint, uid: number, gid: number): number {
-    try {
-      this.io.fchown(Number(handle), uid, gid);
-      return 0;
-    } catch {
-      return -1;
+      return this.io.fchmod(Number(handle), mode) ? 0 : 1;
+    } catch (error) {
+      return negErrno(error);
     }
   }
 

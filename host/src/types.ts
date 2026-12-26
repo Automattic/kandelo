@@ -121,6 +121,14 @@ export interface StatResult {
   ctimeMs: number;
 }
 
+/**
+ * What names one host file, by what the host reports for it: the same through
+ * every name and every open handle. `null` if the host gives it no number.
+ */
+export function hostFileKey(stat: Pick<StatResult, "dev" | "ino">): string | null {
+  return stat.ino > 0 ? `${stat.dev}:${stat.ino}` : null;
+}
+
 export interface StatfsResult {
   type: number;
   bsize: number;
@@ -152,6 +160,13 @@ export interface ComponentWalk {
   anchor: number;
 }
 
+/** The mode and owner guests see on a mounted directory itself. */
+export interface MountRootAttributes {
+  mode: number;
+  uid: number;
+  gid: number;
+}
+
 export interface PlatformIO {
   /**
    * Resolve and materialize deferred backing for a path before a synchronous
@@ -179,26 +194,6 @@ export interface PlatformIO {
   /** Filesystem identity and set-ID policy bound to this exact open handle. */
   fstatfs?(handle: number): StatfsResult;
   fpathconf(handle: number, name: number): PathconfValue;
-
-  /**
-   * Qualify a filesystem-reported inode within this PlatformIO instance.
-   *
-   * The path is used only to select the owning mount/backend; callers may
-   * pass the remembered path of an unlinked or renamed open file. Equal
-   * identities must name the same underlying file object, including through
-   * hard links. Return null when the backend cannot promise stable object
-   * identity (for example, a backend that reports no inode number).
-   */
-  fileIdentity?(path: string, dev: bigint, ino: bigint): string | null;
-
-  /**
-   * Qualify an inode through an already-open file handle.
-   *
-   * Unlike `fileIdentity`, this must not resolve the remembered pathname: an
-   * open file remains a valid mmap backing after that name is unlinked or
-   * renamed. Return null when the backend cannot promise stable identity.
-   */
-  fileHandleIdentity?(handle: number, dev: bigint, ino: bigint): string | null;
 
   /**
    * Metadata for a guest path, for this host's OWN bookkeeping only.
@@ -233,7 +228,7 @@ export interface PlatformIO {
    * Directory handles naming each mount's root, published to the kernel at
    * boot as the anchors for its per-component walks.
    */
-  foreignMountRoots(): { prefix: string; handle: number }[];
+  foreignMountRoots(): { prefix: string; handle: number; attributes?: MountRootAttributes }[];
 
   /**
    * Open one component relative to a directory handle. `O_DIRECTORY` yields
@@ -271,15 +266,11 @@ export interface PlatformIO {
   /** `target` is opaque data stored verbatim; only `name` names an entry. */
   symlinkat(target: string, dirHandle: number, name: string): void;
   readlinkat(dirHandle: number, name: string): string;
-  fchmodat(dirHandle: number, name: string, mode: number): void;
-  /** `AT_SYMLINK_NOFOLLOW` selects `lchown(2)`. */
-  fchownat(
-    dirHandle: number,
-    name: string,
-    uid: number,
-    gid: number,
-    flags: number,
-  ): void;
+  /**
+   * A guest gave the entry this mode. Returns whether the native change time
+   * is now the time of that change.
+   */
+  fchmodat(dirHandle: number, name: string, mode: number): boolean;
   utimensatAt(
     dirHandle: number,
     name: string,
@@ -302,8 +293,8 @@ export interface PlatformIO {
   // File operations
   ftruncate(handle: number, length: number): void;
   fsync(handle: number): void;
-  fchmod(handle: number, mode: number): void;
-  fchown(handle: number, uid: number, gid: number): void;
+  /** {@link fchmodat} for an open handle. */
+  fchmod(handle: number, mode: number): boolean;
 
   // Time
   readonly workerRealtimeClock?: RealtimeClockBinding;
