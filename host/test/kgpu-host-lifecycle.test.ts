@@ -10,8 +10,8 @@ import { MockWorkerHandle } from "../src/worker-adapter";
 import { KernelReentrantEntryError } from "../src/kernel-entry-gate";
 import { ByteRing } from "../src/device-worker/ring";
 import {
-  DEVICE_NOTICE_WIRE, KGPU_ACCESS_READ, KGPU_ACCESS_WRITE, KGPU_BUFFER_HEADER_SIZE, KGPU_COMPLETION_CONTEXT_LOST, KGPU_COMPLETION_RETIRED,
-  KGPU_COMPLETION_SIZE, KGPU_EXTENT_SIZE, KGPU_RECORD_FIELDS, KGPU_SUBMISSION_HEADER_SIZE, KGPU_SUBMISSION_SUBMIT,
+  DEVICE_NOTICE_WIRE, KGPU_COMPLETION_CONTEXT_LOST, KGPU_COMPLETION_RETIRED,
+  KGPU_COMPLETION_SIZE, KGPU_RECORD_FIELDS, KGPU_SUBMISSION_HEADER_SIZE,
 } from "../src/generated/abi";
 import { KGPU_READBACK, type GpuWorkerInit } from "../src/kgpu/protocol";
 import { createWebgl2Backend } from "../src/kgpu/webgl2-backend";
@@ -57,29 +57,6 @@ class ZombieWorker extends MockWorkerHandle {
 }
 
 const F = KGPU_RECORD_FIELDS;
-
-/** A submit record of `context`/`seqno` whose buffer table holds one entry
- * per `entries` item: an access and its [offset, len] extents. */
-function submitRecord(context: number, seqno: bigint, entries: [number, [number, number][]][]): Uint8Array {
-  const size = KGPU_SUBMISSION_HEADER_SIZE + entries.reduce((n, [, e]) => n + KGPU_BUFFER_HEADER_SIZE + e.length * KGPU_EXTENT_SIZE, 0);
-  const record = new Uint8Array(size), view = new DataView(record.buffer);
-  view.setUint32(F.submission.kind, KGPU_SUBMISSION_SUBMIT, true);
-  view.setUint32(F.submission.context, context, true);
-  view.setBigUint64(F.submission.seqno, seqno, true);
-  view.setUint32(F.submission.bufferCount, entries.length, true);
-  let at = KGPU_SUBMISSION_HEADER_SIZE;
-  for (const [access, extents] of entries) {
-    view.setUint32(at + F.buffer.access, access, true);
-    view.setUint32(at + F.buffer.extentCount, extents.length, true);
-    at += KGPU_BUFFER_HEADER_SIZE;
-    for (const [offset, len] of extents) {
-      view.setBigUint64(at + F.extent.offset, BigInt(offset), true);
-      view.setUint32(at + F.extent.len, len, true);
-      at += KGPU_EXTENT_SIZE;
-    }
-  }
-  return record;
-}
 
 /** The GPU worker's side of a session, scripted: it pushes completions on
  * the completion ring and posts readbacks on the session port, as
@@ -129,6 +106,7 @@ function harness(memory = backing(), { drained = [] as Uint8Array[], zombie = fa
       calls.push(`complete ${generation}`);
       completed.push({ bytes: records.slice(), group: new Uint8Array(memory.buffer).slice() });
     },
+    readback: () => { calls.push("readback"); return [{ offset: 0x100, length: 16 }]; },
     workerEvent: (generation, event) => { calls.push(`${event} ${generation}`); },
     restart: () => { calls.push("restart"); return true; },
   };
@@ -366,121 +344,69 @@ describe("KgpuHost lifecycle", () => {
 });
 
 // Ruling G5 (R21/R22): the GPU worker never writes guest memory. Its
-// readbacks travel on the session port, and the kernel worker writes them
-// at the extents of the record it forwarded before it delivers the
-// completion that covers them, counted by the completion's `aux`.
+// readbacks travel on the session port, and the kernel worker writes them where
+// the kernel says. What the kernel answers, and which completions wait for a
+// readback, is Rust's (crates/runtime-core/src/dri/kgpu/readback.rs).
 describe("KgpuHost readbacks", () => {
   const memory = backing();
   const group = new Uint8Array(memory.buffer);
-  const record = submitRecord(1, 5n, [[KGPU_ACCESS_READ, [[0x300, 4]]], [KGPU_ACCESS_WRITE, [[0x100, 8], [0x200, 8]]]]);
+  const record = new Uint8Array(KGPU_SUBMISSION_HEADER_SIZE);
   const pixels = () => Uint8Array.from({ length: 16 }, (_, i) => 0x10 + i);
 
-  it("completion_waits_for_its_readbacks: the kernel sees Retired only after the bytes landed", async () => {
+  it("writes a readback where the kernel says, before the kernel's next call", async () => {
     group.fill(0);
-    const { host, workers, completed } = harness(memory, { drained: [record] });
+    const { host, workers, calls, completed, kernel } = harness(memory, { drained: [record] });
+    const asked: unknown[] = [];
+    kernel.readback = (generation, { ordinal, context, seqno, buffer, offset }) => {
+      calls.push("readback");
+      asked.push([generation, ordinal, context, seqno, buffer, offset]);
+      return ordinal === 0 ? [{ offset: 0x100, length: 8 }, { offset: 0x200, length: 8 }] : [{ offset: 0x300, length: 4 }];
+    };
     host.onKick();
     await settle();
+    calls.length = 0;
     const shell = fakeShell(workers[0]!);
-    // The ring completion arrives first; its aux says one readback came
-    // before it, and none has.
-    shell.complete(KGPU_COMPLETION_RETIRED, 1, 5n, 1);
-    await settle();
-    expect(completed).toHaveLength(0);
-    expect(host.status("running").completions).toBe(0);
     shell.readback(1, 5n, 1, 0, pixels());
+    shell.readback(1, 5n, 2, 6, Uint8Array.of(1, 2, 3, 4));
+    shell.complete(KGPU_COMPLETION_RETIRED, 1, 5n, 2);
     await settle();
-    expect(completed).toHaveLength(1);
-    // The bytes were written across the entry's two extents, in order,
-    // before the kernel saw the completion.
+    expect(asked).toEqual([[1, 0, 1, 5n, 1, 0], [1, 1, 1, 5n, 2, 6]]);
+    expect(calls.slice(0, 3)).toEqual(["readback", "readback", "complete 1"]);
     const seen = completed[0]!.group;
     expect([...seen.subarray(0x100, 0x108), ...seen.subarray(0x200, 0x208)]).toEqual([...pixels()]);
-    expect([...seen.subarray(0x108, 0x110)]).toEqual(new Array(8).fill(0));
-    expect(host.status("running")).toMatchObject({ completions: 1, resets: 0 });
+    expect([...seen.subarray(0x300, 0x305)]).toEqual([1, 2, 3, 4, 0]);
   });
 
-  it("writes a readback at its offset in the entry", async () => {
-    group.fill(0);
+  it("lets the kernel apply a completion that came in before its readback", async () => {
     const { host, workers, completed } = harness(memory, { drained: [record] });
     host.onKick();
     await settle();
     const shell = fakeShell(workers[0]!);
-    shell.readback(1, 5n, 1, 6, Uint8Array.of(1, 2, 3, 4));
     shell.complete(KGPU_COMPLETION_RETIRED, 1, 5n, 1);
     await settle();
-    expect(completed).toHaveLength(1);
-    expect([...completed[0]!.group.subarray(0x106, 0x108), ...completed[0]!.group.subarray(0x200, 0x202)]).toEqual([1, 2, 3, 4]);
+    expect(completed.map(batch => batch.bytes.byteLength)).toEqual([KGPU_COMPLETION_SIZE]);
+    shell.readback(1, 5n, 1, 0, pixels());
+    await settle();
+    expect(completed.map(batch => batch.bytes.byteLength)).toEqual([KGPU_COMPLETION_SIZE, 0]);
   });
 
-  it("readback_past_buffer_faults_session, as does one for no forwarded submit", async () => {
-    for (const [seqno, buffer, offset, length] of [[5n, 1, 0, 17], [5n, 1, 12, 5], [5n, 0, 0, 4], [6n, 1, 0, 4], [5n, 2, 0, 1]] as const) {
-      group.fill(0);
-      const { host, calls, workers, diagnostics, completed } = harness(memory, { drained: [record.slice()] });
-      host.onKick();
-      await settle();
-      const shell = fakeShell(workers[0]!);
-      shell.readback(1, seqno, buffer, offset, new Uint8Array(length).fill(0xaa));
-      shell.complete(KGPU_COMPLETION_RETIRED, 1, 5n, 1);
-      await settle();
-      expect(diagnostics.join("\n"), `${seqno} ${buffer} ${offset} ${length}`).toMatch(/readback/);
-      expect(workers[0]!.terminations).toBe(1);
-      expect(completed).toHaveLength(0);
-      expect(group.every(b => b === 0)).toBe(true);
-      workers[0]!.gone();
-      await settle();
-      expect(calls.filter(call => call === "gone 1")).toHaveLength(1);
-    }
-  });
-
-  /** A session with one forwarded submit (seqno 5, a 16-byte WRITE
-   * entry 1), started and attached to a fake shell. */
-  async function started() {
+  it("fails a worker whose readback the kernel refuses, and writes nothing", async () => {
     group.fill(0);
-    const h = harness(memory, { drained: [record.slice()] });
-    h.host.onKick();
+    const { host, calls, workers, diagnostics, completed, kernel } = harness(memory, { drained: [record] });
+    kernel.readback = () => null;
+    host.onKick();
     await settle();
-    return { ...h, shell: fakeShell(h.workers[0]!) };
-  }
-
-  it("readback_ordinals_fault_duplicates_drops_and_reorders (review M1)", async () => {
-    // Duplicate: the same readback twice. Drop: ordinal 1 with 0 never
-    // posted. Reorder: 1 before 0. Each faults the session, and no
-    // completion reaches the kernel early.
-    for (const order of [[0, 0], [1], [1, 0]]) {
-      const { workers, diagnostics, completed, shell } = await started();
-      for (const ordinal of order) shell.readback(1, 5n, 1, 0, Uint8Array.of(0xaa), ordinal);
-      shell.complete(KGPU_COMPLETION_RETIRED, 1, 5n, order.length);
-      await settle();
-      expect(diagnostics.join("\n"), `${order}`).toMatch(/readback \d+ arrived when readback \d+ was due/);
-      expect(workers[0]!.terminations).toBe(1);
-      expect(completed).toHaveLength(0);
-      if (order[0] !== 0) expect(group.every(b => b === 0)).toBe(true);
-    }
-  });
-
-  it("context_lost_is_held_on_aux (review M5)", async () => {
-    const { host, completed, shell } = await started();
-    shell.complete(KGPU_COMPLETION_CONTEXT_LOST, 1, 5n, 1);
-    await settle();
-    expect(completed).toHaveLength(0);
-    expect(host.status("running").completions).toBe(0);
+    const shell = fakeShell(workers[0]!);
     shell.readback(1, 5n, 1, 0, pixels());
+    shell.complete(KGPU_COMPLETION_RETIRED, 1, 5n, 1);
     await settle();
-    expect(completed).toHaveLength(1);
-    expect([...completed[0]!.group.subarray(0x100, 0x108)]).toEqual([...pixels().subarray(0, 8)]);
-  });
-
-  it("late_readback_after_its_completion_faults_and_writes_nothing (review M5)", async () => {
-    const { workers, diagnostics, completed, shell } = await started();
-    // The completion claims no readback came before it, so it is
-    // delivered, and the write map drops the submit it covers.
-    shell.complete(KGPU_COMPLETION_RETIRED, 1, 5n, 0);
-    await settle();
-    expect(completed).toHaveLength(1);
-    shell.readback(1, 5n, 1, 0, pixels());
-    await settle();
-    expect(diagnostics.join("\n")).toMatch(/no forwarded submit 5 of context 1/);
+    expect(diagnostics.join("\n")).toMatch(/readback that fits no submission/);
     expect(workers[0]!.terminations).toBe(1);
+    expect(completed).toHaveLength(0);
     expect(group.every(b => b === 0)).toBe(true);
+    workers[0]!.gone();
+    await settle();
+    expect(calls.filter(call => call === "gone 1")).toHaveLength(1);
   });
 
   it("zombie_guard_port_closed_before_terminate (review M5)", async () => {

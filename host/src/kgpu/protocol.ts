@@ -133,11 +133,10 @@ export const GPU_WORKER_FAILED = "kandelo.kgpu.worker-failed.v1" as const;
  * One readback result, posted by the GPU worker on the session port with
  * `bytes.buffer` transferred (ruling G5). The GPU worker never writes guest
  * memory: it names where the bytes go -- byte `offset` of entry `buffer` of
- * the buffer table of submission `seqno` of `context` -- and `KgpuHost`
- * writes them at that entry's WRITE extents, which it parsed from the
- * record it forwarded. Each completion the worker pushes carries in `aux`
- * how many readbacks it had posted before it (mod 2^32), and `KgpuHost`
- * delivers a completion only once it has received that many, so a readback
+ * the buffer table of submission `seqno` of `context`. `KgpuHost` asks the kernel
+ * which guest memory that is, and writes it. Each completion the worker pushes
+ * carries in `aux` how many readbacks it had posted before it (mod 2^32), and the
+ * kernel holds a completion back until that many have come in, so a readback
  * always lands before the retirement that covers it.
  *
  * WHY the kernel worker writes: in browsers `Worker.terminate()` returns
@@ -156,7 +155,7 @@ export interface KgpuReadback {
   offset: number;
   bytes: Uint8Array;
   /** How many readbacks the worker posted before this one (mod 2^32):
-   * `KgpuHost` accepts only the one it expects next, so a duplicate, a
+   * the kernel accepts only the one it expects next, so a duplicate, a
    * dropped or a reordered readback faults the session instead of letting
    * a completion's `aux` count the wrong bytes (Task 2 review M1). */
   ordinal: number;

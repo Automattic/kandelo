@@ -187,6 +187,7 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = intrinsicObjectFreeze([
   "kernel_ioctl",
   "kernel_kgpu_complete",
   "kernel_kgpu_drain",
+  "kernel_kgpu_readback",
   "kernel_memory_group_snapshot",
   "kernel_memory_group_storage_action",
   "kernel_group_completion",
@@ -311,6 +312,7 @@ const REQUIRED_POINTER_0_2 = intrinsicObjectFreeze([0, 2] as const);
 const REQUIRED_POINTER_0_3 = intrinsicObjectFreeze([0, 3] as const);
 const REQUIRED_POINTER_0_4 = intrinsicObjectFreeze([0, 4] as const);
 const REQUIRED_POINTER_4 = intrinsicObjectFreeze([4] as const);
+const REQUIRED_POINTER_7 = intrinsicObjectFreeze([7] as const);
 const REQUIRED_POINTER_11 = intrinsicObjectFreeze([11] as const);
 const NULLABLE_POINTER_1_3_5 = intrinsicObjectFreeze([1, 3, 5] as const);
 
@@ -359,6 +361,8 @@ export function kernelScratchRequiredPointerArguments(
       return REQUIRED_POINTER_4;
     case "kernel_overlay_activation_codec":
       return REQUIRED_POINTER_1_3;
+    case "kernel_kgpu_readback":
+      return REQUIRED_POINTER_7;
     case "kernel_memory_group_task_action":
       return REQUIRED_POINTER_0;
     case "kernel_memory_group_snapshot":
@@ -576,6 +580,7 @@ function isKernelScratchExportName(
     case "kernel_ioctl":
     case "kernel_kgpu_complete":
     case "kernel_kgpu_drain":
+    case "kernel_kgpu_readback":
     case "kernel_mq_drain_notification":
     case "kernel_pipe2":
     case "kernel_pipe_read":
