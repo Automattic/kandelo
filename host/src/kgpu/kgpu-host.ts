@@ -232,7 +232,10 @@ interface Session {
   completions: ByteRing;
   /** Drained bytes not yet in the ring, in order. */
   backlog: Uint8Array[];
+  /** Settled once the worker serves or will not: it rejects if the worker
+   * failed, and resolves, by `abandon`, if its backing ended first. */
   ready: Promise<void>;
+  abandon: () => void;
   failing: boolean;
   /** Every forwarded submit with WRITE entries, by sequence number, until
    * the completion that covers it is delivered (ruling G5). */
@@ -465,7 +468,7 @@ export class KgpuHost {
     const session: Session = {
       handle, port: channel.port1, memory,
       submissions: ByteRing.create(), completions: ByteRing.create(),
-      backlog: [], ready, failing: false, writes: new Map(), received: 0, held: null,
+      backlog: [], ready, abandon: readyResolve, failing: false, writes: new Map(), received: 0, held: null,
     };
     this.#session = session;
     this.#state = "running";
@@ -527,6 +530,10 @@ export class KgpuHost {
     if (session.failing) return;
     session.failing = true;
     session.port.close();
+    // A restart may be waiting for this worker. Its exit is no failed
+    // restart: a program that ends within milliseconds stops its worker
+    // while that is still starting.
+    if (handoff) session.abandon();
     if (this.#session !== session) return;
     this.#disarmWatchdog();
     if (!handoff) this.#diagnostic(reason);

@@ -947,7 +947,10 @@ impl KgpuDevice {
     ///
     /// A device that a reset has already detached keeps the restart state
     /// that reset decided: a scheduled restart now waits for a backing, and
-    /// a device kept down stays down until the embedder restarts it.
+    /// a device kept down stays down until the embedder restarts it. The
+    /// kernel cannot see whether the host had begun that restart, so the
+    /// next reset is taken as the end of this handoff in either case. If
+    /// the host had not, one failed start goes uncounted.
     ///
     /// Returns whether the executor was detached, so the caller applies
     /// retirements.
@@ -960,9 +963,11 @@ impl KgpuDevice {
             if !self.replay_pending {
                 self.detach_executor(groups, now_ns);
                 self.restarting = true;
-                self.backing_handoff = true;
                 detached = true;
             }
+            // Also when no executor served this backing yet: the host may
+            // be starting one, which it now stops. Its end is not a fault.
+            self.backing_handoff = self.restarting;
             self.awaiting_backing = self.restarting;
         }
         self.backing = current;
@@ -3971,6 +3976,33 @@ mod tests {
         // A device kept down stays down whatever its backing does.
         assert!(!device.follow_backing(groups, None, 7 * SECOND));
         assert!(!device.follow_backing(groups, backing, 8 * SECOND));
+        assert_eq!(f.request(CREATE, &mut create_arg()), Err(Errno::ENODEV));
+    }
+
+    #[test]
+    fn groups_that_end_before_their_executor_serves_are_not_faults() {
+        // Programs that exit within milliseconds end their group while its
+        // executor is still starting, and the next group can have its
+        // backing before the host reports that executor gone. This was
+        // counted as a fault, so the fourth such program in a minute kept
+        // the device down.
+        let mut f = grouped();
+        let (device, groups) = f.table.kgpu_parts();
+        let backing = groups.gpu_storage_resource();
+        device.follow_backing(groups, backing, 0);
+        for at in 1..=2 * RESTART_LIMIT as u64 {
+            device.follow_backing(groups, None, at * SECOND);
+            device.follow_backing(groups, Some(at), at * SECOND);
+            assert_eq!(device.reset(groups, at * SECOND), 0, "group {at}");
+        }
+        // The next executor does fail: that is a fault, the first one.
+        for at in 0..RESTART_LIMIT as u64 {
+            assert_eq!(device.reset(groups, 20 * SECOND + at), RESTART_DELAY_MS);
+        }
+        assert_eq!(device.reset(groups, 21 * SECOND), -1);
+        // The end of a group does not bring back a device kept down.
+        device.follow_backing(groups, None, 22 * SECOND);
+        device.follow_backing(groups, backing, 22 * SECOND);
         assert_eq!(f.request(CREATE, &mut create_arg()), Err(Errno::ENODEV));
     }
 
