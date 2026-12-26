@@ -11,7 +11,7 @@ const backends: [string, () => NetworkIO][] = [
   ["Node sockets", () => new TcpNetworkBackend()],
 ];
 
-describe.each(backends)("the %s egress link", (_name, create) => {
+describe.each(backends)("the %s egress link", (name, create) => {
   it("is a NAT link the guest owns 10.0.2.15/24 on", () => {
     const network = create();
     expect(Array.from(network.localAddress!)).toEqual([10, 0, 2, 15]);
@@ -19,7 +19,8 @@ describe.each(backends)("the %s egress link", (_name, create) => {
     expect(Array.from(network.udpSourceAddress!(new Uint8Array([192, 0, 2, 1])) as Uint8Array)).toEqual([10, 0, 2, 15]);
   });
 
-  it("refuses UDP beyond the machine with EHOSTUNREACH, not a missing route", () => {
+  // Node's sockets carry it instead (node-udp-nat.test.ts).
+  it.skipIf(name === "Node sockets")("refuses UDP beyond the machine with EHOSTUNREACH, not a missing route", () => {
     const network = create();
     expect(network.sendDatagram!({ srcAddr: new Uint8Array([10, 0, 2, 15]), srcPort: 4000,
       dstAddr: new Uint8Array([192, 0, 2, 1]), dstPort: 9, data: new Uint8Array(1) })).toBe(113);
