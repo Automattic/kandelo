@@ -1,4 +1,4 @@
-import { OpfsOverlayStorageFile } from "../../../../host/src/vfs/overlay-storage";
+import { opfsDiskDirectory, OpfsOverlayStorageFile } from "../../../../host/src/vfs/overlay-storage";
 
 function ignoreFailure(action: () => void): void {
   try {
@@ -10,7 +10,7 @@ function ignoreFailure(action: () => void): void {
 
 self.onmessage = async (event: MessageEvent<{ name: string; mode: "write" | "verify" }>) => {
   const { name, mode } = event.data;
-  const remove = () => OpfsOverlayStorageFile.removeFile(name, "legacy", "journal");
+  const remove = () => opfsDiskDirectory(name).remove("journal");
   let storage: OpfsOverlayStorageFile | null = null;
   try {
     storage = await OpfsOverlayStorageFile.open(name);

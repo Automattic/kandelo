@@ -14,11 +14,8 @@ import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import type { PositionedImageTarget } from "../../images/vfs/lib/positioned-image-targets";
 import { resolveBinary } from "../src/binary-resolver";
 import { ERRNO } from "../src/generated/abi";
-import { NodePlatformIO } from "../src/vfs/host-directories";
 import { nodeStorage } from "../src/vfs/node-overlay-storage";
 import { NodeKernelHost } from "../src/node-kernel-host";
-import { CentralizedKernelWorker } from "../src/kernel-worker";
-import { DESKTOP_MEMORY_PROFILE } from "../src/runtime-memory-profile";
 import { capacityProgram } from "./fixtures/kifs-v3-guest";
 import { NodeImageReader } from "../src/vfs/node-image-reader";
 import { OverlayStorageFile } from "../src/vfs/overlay-storage";
@@ -501,91 +498,6 @@ describe("Rust persistent image writer through real Wasm and Node files", () => 
       expect(readFileSync(join(directory, "volume.kifs"))).toEqual(bytes);
     });
   });
-
-  it.each(["retry", "uncertain"] as const)("hands off a mounted KIFS journal over three host slots (%s)", async outcome => {
-    await temporary(async (directory, filesystem, open) => {
-      const startingIdentity = new Uint8Array(32).fill(19);
-      let current = open("source.kifs");
-      let currentLog = open("source.redo");
-      filesystem.writeFile("/source", Uint8Array.of(1));
-      filesystem.stageKifsV3To(current, 262_144, startingIdentity);
-      const artifact = readFileSync(process.env.KANDELO_KIFS_BENCH_KERNEL ?? resolveBinary("kernel.wasm"));
-      const boot = async (checkpoint: OverlayStorageFile, log: OverlayStorageFile, identity: Uint8Array, initialize: boolean) => {
-        const worker = new CentralizedKernelWorker(
-          { maxWorkers: 1, dataBufferSize: 65536, useSharedMemory: true,
-            kernelMaxPages: outcome === "retry" ? DESKTOP_MEMORY_PROFILE.kernelMaxPages : 1024 },
-          new NodePlatformIO(),
-        );
-        worker.configureKifsV3Root(checkpoint, Buffer.from(identity).toString("hex"), false, { storage: log, initialize });
-        await worker.init(Uint8Array.from(artifact).buffer);
-        return worker;
-      };
-      const worker = await boot(current, currentLog, startingIdentity, true);
-      const source = new Uint8Array(224 * 1024);
-      const write = (value: number) => {
-        source.fill(value);
-        worker.rootfsWriteFile("/source", source, 0o640);
-        worker.syncRootfsPersistence();
-      };
-      const targetIdentity = new Uint8Array(32).fill(83);
-      const target = open("target.kifs");
-      const targetLog = open("target.redo");
-      const selector = open("selector");
-      const backend = nodeStorage(directory);
-      const select = () => {
-        // The real owner still supplies its authority format. This fixture
-        // records the selection before either live handle switches.
-        if (process.platform === "linux" || process.platform === "darwin") backend.flushDirectory();
-        selector.writeAllAt(0, targetIdentity);
-        selector.flush();
-      };
-      const identity = Buffer.from(targetIdentity).toString("hex");
-      if (outcome === "uncertain") {
-        write(7);
-        const acknowledgementLost = new Error("activation acknowledgement lost");
-        expect(() => worker.rotateKifsJournal(target, targetLog, identity, () => {
-          select();
-          throw acknowledgementLost;
-        })).toThrow(acknowledgementLost);
-        expect(() => worker.rootfsWriteFile("/source", Uint8Array.of(2), 0o640)).toThrow(/publication is unconfirmed/);
-        expect(current.len()).toBeGreaterThan(0);
-        expect(currentLog.len()).toBeGreaterThan(8192);
-        const reopened = await boot(target, targetLog, new Uint8Array(readFileSync(join(directory, "selector"))), false);
-        expect(reopened.rootfsReadFile("/source")).toEqual(source);
-        return;
-      }
-
-      write(7);
-      const refused = open("quota.redo");
-      const quota = Object.assign(new Error("successor log quota"), { code: "ENOSPC" });
-      refused.flush = () => { throw quota; };
-      expect(() => worker.rotateKifsJournal(open("quota.kifs"), refused, identity,
-        () => { throw new Error("refused preparation must stop before publication"); })).toThrow(quota);
-      expect(worker.rootfsReadFile("/source")).toEqual(source);
-      for (let value = 8; value <= 21; value++) write(value);
-      expect(worker.kifsCompactionNeeded()).toBe(true);
-      const before = currentLog.len();
-      worker.rotateKifsJournal(target, targetLog, identity, () => {
-        const codec = worker.overlayActivationCodec();
-        expect(codec.compareGenerations({ slot: "g1", generation: 1 }, { slot: "g2", generation: 2 })).toBeLessThan(0);
-        select();
-        return true;
-      });
-      expect(worker.kifsCompactionNeeded()).toBe(false);
-      current.truncate(0);
-      current.flush();
-      currentLog.truncate(0);
-      currentLog.flush();
-      current = target;
-      currentLog = targetLog;
-      expect(worker.rootfsReadFile("/source")).toEqual(source);
-      console.log("KIFS journal handoff " + JSON.stringify({ journalBytesBefore: before,
-        journalBytesAfter: currentLog.len(), checkpointBytes: current.len() }));
-      write(22);
-      const reopened = await boot(current, currentLog, new Uint8Array(readFileSync(join(directory, "selector"))), false);
-      expect(reopened.rootfsReadFile("/source")).toEqual(source);
-    });
-  }, 90_000);
 
   it.each([false, true])("checks positioned import bytes with native SHA-256 before parsing (short reads: %s)", async shortReads => {
     await temporary(async (_directory, filesystem) => {

@@ -6,6 +6,7 @@
 
 mod deferred;
 mod directories;
+mod disk;
 mod forks;
 mod machine;
 mod programs;
@@ -22,7 +23,8 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, VecDeque};
 use std::env;
 use std::ffi::OsString;
-use std::io::{self, Write};
+use std::fs::File;
+use std::io::{self, Read, Write};
 use std::mem::offset_of;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -58,7 +60,7 @@ const PROGRAM_HANDLE: i64 = 1000;
 const LIMIT: Duration = Duration::from_secs(10);
 const GUEST_WASM_STACK: usize = 32 << 20;
 const GUEST_THREAD_STACK: usize = GUEST_WASM_STACK + (4 << 20);
-const USAGE: &str = "usage: host-native image <rootfs.kandelo-disk> [<program.wasm>] | run <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> | exec <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> [--memory-pages N] [--env KEY=VALUE]... [--mount <guest path>=<directory>]... [--image-sha256 <digest>] [--deferred-files <directory> [--break-first-try]] [--paste TEXT]... [--key CODE]... [--click X,Y]... -- <argv0> [args...]";
+const USAGE: &str = "usage: host-native image <rootfs.kandelo-disk> [<program.wasm>] | run <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> | exec <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> [--memory-pages N] [--env KEY=VALUE]... [--mount <guest path>=<directory>]... [--image-sha256 <digest>] [--deferred-files <directory> [--break-first-try]] [--saved-computer <directory> [--compact]] [--paste TEXT]... [--key CODE]... [--click X,Y]... -- <argv0> [args...]";
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -156,6 +158,10 @@ struct Startup {
     /// The SHA-256 digest the image must have, as little-endian words.
     image_sha256: Option<[u32; 8]>,
     deferred: deferred::Source,
+    /// The directory of a saved computer, which gets the guest's changes.
+    saved: Option<PathBuf>,
+    /// Compact its disk after the guest.
+    compact: bool,
     /// What this host's user does while the guest runs, in order.
     user: VecDeque<user::Action>,
 }
@@ -169,6 +175,8 @@ impl Default for Startup {
             mounts: Vec::new(),
             image_sha256: None,
             deferred: deferred::Source::default(),
+            saved: None,
+            compact: false,
             user: VecDeque::new(),
         }
     }
@@ -187,6 +195,8 @@ impl Startup {
         let mut mounts = Vec::new();
         let mut image_sha256 = None;
         let mut deferred = deferred::Source::default();
+        let mut saved = None;
+        let mut compact = false;
         loop {
             match args.next().transpose()? {
                 Some("--") => break,
@@ -223,6 +233,11 @@ impl Startup {
                     let directory = directory.context("missing --deferred-files value")?;
                     deferred.directory = Some(PathBuf::from(directory));
                 }
+                Some("--saved-computer") => {
+                    let directory = args.next().transpose()?;
+                    saved = Some(PathBuf::from(directory.context("missing --saved-computer value")?));
+                }
+                Some("--compact") => compact = true,
                 Some("--break-first-try") => deferred.break_first = true,
                 Some("--mount") => {
                     let entry = args.next().transpose()?.context("missing --mount value")?;
@@ -259,7 +274,7 @@ impl Startup {
             size <= platform_limits::ARG_MAX_BYTES,
             "guest startup metadata exceeds ARG_MAX"
         );
-        Ok(Self { argv, env, memory_pages, mounts, image_sha256, deferred, user })
+        Ok(Self { argv, env, memory_pages, mounts, image_sha256, deferred, saved, compact, user })
     }
 }
 
@@ -324,6 +339,7 @@ struct KernelHost {
     image: Vec<u8>,
     directories: directories::Directories,
     deferred: deferred::Deferred,
+    disk: disk::Disk,
     clock_start: Instant,
     /// By process and thread.
     task_cpu: BTreeMap<(u32, u32), TaskCpu>,
@@ -422,6 +438,19 @@ fn link_kernel(
     link_program_file(&mut linker)?;
     directories::link(&mut linker)?;
     deferred::link(&mut linker)?;
+    disk::link(&mut linker)?;
+    linker.func_wrap(
+        "env",
+        "host_getrandom",
+        |caller: Caller<'_, KernelHost>, ptr: u32, len: u32| -> wasmtime::Result<i32> {
+            let mut bytes = vec![0; len as usize];
+            File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+            Ok(match write(&caller.data().memory, u64::from(ptr), &bytes) {
+                Ok(()) => len as i32,
+                Err(_) => -(Errno::EFAULT as i32),
+            })
+        },
+    )?;
     linker.func_wrap(
         "env",
         "host_clock_gettime",

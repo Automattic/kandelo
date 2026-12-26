@@ -1,6 +1,6 @@
-import { createRetirementReceipt, stageRetirementReceipt, finishKifsRetirement } from "./kifs-generation-retirement";
-import { KIFS_GENERATION_SEAL_BYTES } from "./overlay-activation-codec";
-import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
+import { createRetirementReceipt, stageRetirementReceipt } from "./kifs-generation-retirement";
+import type { DiskDirectory } from "./disk-files";
+import { bytesToHex } from "@noble/hashes/utils.js";
 import type { CentralizedKernelWorker } from "../kernel-worker";
 import { ERRNO } from "../generated/abi";
 import { digestOverlayStoragePrefix, parseSealedGenerationSlot, verifyOverlayGenerationSeal, verifyOverlayGenerationSealSync, writeOverlayGenerationSealSync, type OverlaySealSource } from "./overlay-generation-seal";
@@ -1075,7 +1075,7 @@ export async function bootOverlayPersistence(
   resizable: boolean,
   requireExisting: boolean | undefined,
   report: (message: string) => void,
-): Promise<{ active: SelectedOverlayGeneration; handoff: OverlayCompactionHandoff }> {
+): Promise<{ active: SelectedOverlayGeneration; handoff: OverlayCompactionHandoff; files: OverlayGenerationFiles }> {
   const selected = await enableBestOverlayGeneration(
     files,
     (journal, index, checkpointEnd) => {
@@ -1099,7 +1099,7 @@ export async function bootOverlayPersistence(
   const active = await compactOverlayGenerationForBoot(recovered, files, handoff, (error) => {
     report(`Boot compaction deferred (ENOSPC) (${error}).`);
   });
-  return { active, handoff };
+  return { active, handoff, files };
 }
 
 /** Upgrade is opt-in while mounted writeback is being qualified. An
@@ -1122,15 +1122,26 @@ export function validateSavedKifsProfile(profile: unknown, resizable: boolean): 
   if (!resizable) throw new Error("KIFS upgrade requires a resizable computer");
 }
 
-type SavedKifsBootKernel = BootPersistenceKernel & Pick<CentralizedKernelWorker,
-  "loadConfiguredRootfs" | "getRootfsFormatVersion" | "rootfsImageDigest" | "installRootfsImage"
-  | "mountSavedKifsV3" | "stageSavedKifsV3" | "initializeSavedKifsJournal">;
-
-class DeferredKifsUpgrade extends Error {
-  constructor(limit: string, cause: unknown) {
-    super(`Filesystem upgrade deferred due to ${limit}.`, { cause });
-  }
+/** The files of the older journals, from those of the computer. */
+export function overlayGenerationFiles(
+  directory: DiskDirectory, rest: Pick<OverlayGenerationFiles, "activationCodec" | "sealCodec" | "metadata">,
+): OverlayGenerationFiles {
+  const name = (slot: OverlayGenerationSlot, file: OverlayGenerationFile) => slot === "legacy" ? file : `${slot}.${file}`;
+  return {
+    ...rest,
+    async *listSlots() {
+      for await (const entry of directory.list()) {
+        const slot = /^(g[0-9]+)\.(?:journal|index|seal)$/.exec(entry)?.[1];
+        if (slot !== undefined) yield slot;
+      }
+    },
+    open: (slot, file, create) => directory.open(name(slot, file), create),
+    remove: (slot, file) => directory.remove(name(slot, file)),
+    flushDirectory: directory.flushNames && (() => directory.flushNames!()),
+  };
 }
+
+type UpgradeKernel = Pick<CentralizedKernelWorker, "stageSavedKifsV3" | "initializeSavedKifsJournal" | "failPersistenceWriter">;
 
 function upgradeResourceLimit(error: unknown): string | undefined {
   const detail = error as { code?: string; errno?: number; name?: string } | null;
@@ -1142,365 +1153,89 @@ function upgradeResourceLimit(error: unknown): string | undefined {
   return undefined;
 }
 
-async function mountSavedGeneration(
-  kernel: SavedKifsBootKernel, files: OverlayGenerationFiles, authority: OverlayActivationRecord,
-  expectedBase: string | undefined, controls: OverlayActivationControlPair, report: PersistenceBootReport,
-): Promise<SavedKifsGeneration | null> {
-  if (authority.slot === "legacy") return null;
-  const seal = await files.open(authority.slot, "volume-seal", false);
-  if (seal === null) {
-    if (authority.checksum === "crc32c") throw new NoValidOverlayGenerationError();
-    return null;
-  }
-  const bytes = new Uint8Array(KIFS_GENERATION_SEAL_BYTES);
-  let journalRevision: 2 | undefined;
-  try {
-    // A legacy journal can use the same numbered slot as an abandoned KIFS
-    // staging attempt. Only the exact seal named by KOGA can select a volume.
-    if (seal.len() !== KIFS_GENERATION_SEAL_BYTES) {
-      if (authority.checksum === "crc32c") throw new NoValidOverlayGenerationError();
-      return null;
-    }
-    if (authority.checksum === undefined) {
-      // A SHA-256 activation that names a KIFS seal selected a retired
-      // SHA-256 volume. The seal decoder refuses it with a clear error.
-      const digest = digestOverlayStoragePrefix(files.sealCodec, seal, KIFS_GENERATION_SEAL_BYTES);
-      if (!digest.every((b, i) => b === authority.sealDigest[i])) return null;
-    }
-    seal.readExactAt(0, bytes);
-    journalRevision = nativeGenerationPolicy(() =>
-      files.activationCodec.kifsGenerationSource(authority, bytes)).journalRevision;
-    if (expectedBase !== undefined && bytesToHex(authority.baseDigest) !== expectedBase) {
-      throw new NoValidOverlayGenerationError();
-    }
-  } finally { seal.close(); }
-  const storage = await files.open(authority.slot, "volume", false);
-  if (storage === null) throw new NoValidOverlayGenerationError();
-  let redo: PersistentOverlayStorage | undefined;
-  try {
-    if (journalRevision !== undefined) {
-      const log = await files.open(authority.slot, "volume-redo", false);
-      if (log === null) throw new NoValidOverlayGenerationError();
-      redo = log;
-    }
-    await controls.prepare();
-    kernel.mountSavedKifsV3(storage, bytesToHex(authority.sealDigest), authority.checksum, redo);
-    const active = { volume: storage, redo, authority, retryRetirement: () => finishKifsRetirement(files, authority, bytes, report) };
-    await retireVerifiedSource(active, report);
-    return active;
-  } catch (error) {
-    try { redo?.close(); } finally { storage.close(); }
-    throw error;
-  }
-}
-
-/** Resolve the durable authority under the lease before loading the checked base. */
-export async function bootResizableComputer(
-  kernel: SavedKifsBootKernel, files: OverlayGenerationFiles, requireExisting: boolean | undefined,
-  profile: SavedKifsProfile | undefined, expectedBase: string | undefined, report: PersistenceBootReport,
-  afterLegacyMount: () => void, journalEnabled = false, disk?: SavedDiskSource,
-) {
-  const installing = disk?.installImageSha256 !== undefined;
-  const opening = disk !== undefined && !installing;
-  let controls: OverlayActivationControlPair;
-  try { controls = await openActivationControls(files); }
-  catch (error) {
-    // The first record can be torn.
-    if (opening && isNoValidOverlayGenerationError(error) && await installUnfinished(files, null)) throw new UnfinishedDiskError();
-    throw error;
-  }
-  try {
-    const current = controls.current;
-    if (opening && await installUnfinished(files, current)) throw new UnfinishedDiskError();
-    // A disk that is to be made has nothing but the image in its first volume.
-    if (installing && (current !== null || requireExisting === true)) throw new NoValidOverlayGenerationError();
-    if (current !== null) {
-      const active = await mountSavedGeneration(kernel, files, current, expectedBase, controls, report);
-      if (active !== null) return active;
-    } else {
-      // KIFS staging always follows durable anchoring of its predecessor.
-      // Even a lone staging file without either control is ambiguous.
-      for (const slot of ["g0", "g1"] as const) {
-        for (const kind of ["volume-seal", "volume", "volume-redo", "retirement"] as const) {
-          if (installing && slot === "g0" && kind === "volume") continue;
-          const orphan = await files.open(slot, kind, false);
-          if (orphan !== null) { orphan.close(); throw new NoValidOverlayGenerationError(); }
-        }
-      }
-    }
-  } finally { controls.close(); }
-
-  if (opening) throw new NoValidOverlayGenerationError();
-  kernel.loadConfiguredRootfs();
-  // The kernel makes a new computer's disk of an image in either format. A
-  // computer that already keeps its changes in an older journal is upgraded
-  // below instead.
-  if (kernel.getRootfsFormatVersion() === 3 || (profile === "development" && journalEnabled
-    && requireExisting !== true && !await hasEarlierJournal(files))) {
-    return installSavedGeneration(kernel, files, requireExisting, report, disk);
-  }
-  afterLegacyMount();
-  const legacy = await bootOverlayPersistence(kernel, files, true, requireExisting, report);
-  if (profile === undefined || profile === "legacy") return legacy;
-  let next: SavedKifsGeneration;
-  try {
-    // 2026-12-02: First initialization can opt into redo. Opening an
-    // existing save selects its format from the durable authority above.
-    next = await upgradeSavedGeneration(kernel, files, legacy.active, profile, report,
-      journalEnabled && profile === "development" && requireExisting !== true);
-  } catch (error) {
-    if (error instanceof DeferredKifsUpgrade) {
-      report(error.message, "Filesystem upgrade");
-      return legacy;
-    }
-    closeCandidateStorage(legacy.active);
-    throw error;
-  }
-  closeCandidateStorage(legacy.active);
-  await retireVerifiedSource(next, report);
-  return next;
-}
-
-/** Whether no install of this disk ever finished. The kernel decides from what the storage has. */
-async function installUnfinished(
-  files: OverlayGenerationFiles, current: OverlayActivationRecord | null,
-): Promise<boolean> {
-  // The disk names its generation, which needs no look at the other files.
-  if (current !== null && current.slot !== "legacy") return false;
-  let installed = false;
-  for (const slot of COMPACTION_SLOTS) {
-    for (const kind of ["volume", "volume-seal", "volume-redo", "retirement"] as const) {
-      // An image that was moved in, which any install begins with.
-      if (slot === "g0" && kind === "volume") continue;
-      const file = await files.open(slot, kind, false);
-      file?.close();
-      installed ||= file !== null;
-    }
-  }
-  return files.activationCodec.installUnfinished(current, { installed, earlierJournal: await hasEarlierJournal(files) });
-}
-
-/** The older journals describe changes to an image in the older format. */
-async function hasEarlierJournal(files: OverlayGenerationFiles): Promise<boolean> {
-  const journal = await files.open("legacy", "journal", false);
-  journal?.close();
-  let earlier = journal !== null;
-  for await (const _slot of await files.listSlots()) earlier = true;
-  return earlier;
-}
-
 /**
- * Make a new computer's disk of its image. A KIFS v3 image is a disk already,
- * so the first generation is a copy of it with an identity of its own,
- * or the downloaded file itself. The kernel converts an older image.
- *
- * The controls first record the image as the predecessor, as an upgrade does.
- * A start that is interrupted after that finds the record and no files that
- * could hold anyone's work, and begins again.
+ * Write a KIFS disk from the mounted older journal and make it the generation
+ * in force. The kernel then opens it like any other. False when there is no
+ * room for it now: the older journal stays in use.
  */
-async function installSavedGeneration(
-  kernel: SavedKifsBootKernel, files: OverlayGenerationFiles, requireExisting: boolean | undefined,
-  report: PersistenceBootReport, disk: SavedDiskSource | undefined,
-): Promise<SavedKifsGeneration> {
-  if (requireExisting === true || await hasEarlierJournal(files)) throw new NoValidOverlayGenerationError();
-  const controls = await openActivationControls(files);
-  const reportCleanup = (error: unknown) => report(`Filesystem installation cleanup failed (${error}).`);
-  try {
-    const source = nativeGenerationPolicy(() => controls.next({
-      slot: "legacy", generation: 0, sealDigest: new Uint8Array(32),
-      baseDigest: disk?.installImageSha256 === undefined ? kernel.rootfsImageDigest() : hexToBytes(disk.installImageSha256),
-    }));
-    await controls.prepare();
-    controls.publish(source);
-    return await publishKifsGeneration(files, controls, source, {
-      volumeHoldsImage: disk?.installImageSha256 !== undefined,
-      stage: (target, identity) => {
-        try { kernel.installRootfsImage(target.volume, target.redo!, identity); }
-        catch (error) {
-          // An image can be too large for the space there is. Nothing names
-          // this disk yet, so give its space back.
-          for (const file of [target.volume, target.redo!]) { file.truncate(0); file.flush(); }
-          throw error;
-        }
-      },
-      activate: (next, identity) =>
-        kernel.mountSavedKifsV3(next.volume, identity, next.authority.checksum, next.redo),
-      fail: error => kernel.failPersistenceWriter(error),
-    }, reportCleanup, undefined, true);
-  } finally { closeActivationControls(controls, files, reportCleanup); }
-}
-
-function closeCandidateStorage(source: SelectedOverlayGeneration) {
-  try { source.index?.close(); } finally { source.journal.close(); }
-}
-
-export interface SavedKifsGeneration {
-  volume: PersistentOverlayStorage;
-  redo?: PersistentOverlayStorage;
-  authority: OverlayActivationRecord;
-  retryRetirement?: () => Promise<void>;
-}
-
-async function retireVerifiedSource(active: SavedKifsGeneration, report: PersistenceBootReport) {
-  try {
-    await active.retryRetirement?.();
-    active.retryRetirement = undefined;
-  } catch (error) {
-    // The successor already owns writes. Retry a transient cleanup failure
-    // before its next compaction, while the authenticating seal still exists.
-    report(`Could not finish legacy journal retirement (${error}).`);
-  }
-}
-
-interface KifsGenerationHandoff {
-  /** Keep what the volume file holds, for `stage` to use. */
-  volumeHoldsImage?: boolean;
-  stage(target: SavedKifsGeneration, identity: string): void;
-  cancel?(): void;
-  activate(next: SavedKifsGeneration, identity: string): void;
-  rotateJournal?(next: SavedKifsGeneration, identity: string, publish: () => true): void;
-  fail(error: UnconfirmedOverlayActivationError): void;
-}
-
-async function publishKifsGeneration(
-  files: OverlayGenerationFiles, controls: OverlayActivationControlPair, source: OverlayActivationRecord,
-  handoff: KifsGenerationHandoff, reportCleanup: (error: unknown) => void,
-  retirement?: { receipt: Uint8Array; nonce: Uint8Array; report: PersistenceBootReport },
-  journaled = false,
-): Promise<SavedKifsGeneration> {
-  await controls.prepare();
-  const seal = files.activationCodec.kifsGenerationSeal(
-    source, retirement?.nonce ?? crypto.getRandomValues(new Uint8Array(32)), journaled,
-  );
-  const authority = files.activationCodec.kifsGenerationNext(source, seal);
-  let target: PersistentOverlayStorage | null;
-  try {
-    // 2026-11-27: Confirm the predecessor's names before creating KIFS
-    // staging files. A restart needs the old authority before publication.
-    files.flushDirectory?.();
-    target = await files.open(authority.slot, "volume", true);
-  } catch (error) {
-    const limit = retirement && upgradeResourceLimit(error);
-    if (limit) throw new DeferredKifsUpgrade(limit, error);
-    throw error;
-  }
-  if (target === null) throw new Error("Could not open KIFS staging volume");
-  const candidate: SavedKifsGeneration = { authority, volume: target };
-  const identity = bytesToHex(authority.sealDigest);
-  let mounted = false;
-  let publishing = false;
-  try {
-    if (journaled) {
-      const redo = await files.open(authority.slot, "volume-redo", true);
-      if (redo === null) throw new Error("Could not open KIFS staging journal");
-      candidate.redo = redo;
-      redo.truncate(0);
-      redo.flush();
-    }
-    if (retirement) {
-      await stageRetirementReceipt(files, authority, seal, retirement.receipt);
-      candidate.retryRetirement = () => finishKifsRetirement(files, authority, seal, retirement.report);
-    } else {
-      await files.remove(authority.slot, "retirement");
-    }
-    const marker = await files.open(authority.slot, "volume-seal", true);
-    if (marker === null) throw new Error("Could not open KIFS generation seal");
-    try {
-      marker.truncate(0);
-      marker.flush();
-      if (!handoff.volumeHoldsImage) target.truncate(0);
-      target.flush();
-      const writeSeal = () => {
-        marker.writeAllAt(0, seal);
-        marker.flush();
-        if (marker.len() !== seal.length) throw new NoValidOverlayGenerationError();
-        const saved = new Uint8Array(seal.length);
-        marker.readExactAt(0, saved);
-        nativeGenerationPolicy(() => files.activationCodec.kifsGenerationSource(authority, saved));
-        // 2026-11-27: File flushes cover contents. Confirm the volume, seal
-        // and receipt names before either control can name this generation.
-        files.flushDirectory?.();
-      };
-      const publish = (): true => {
-        publishing = true;
-        controls.publish(authority);
-        return true;
-      };
-      let staged = false;
-      try {
-        if (handoff.rotateJournal !== undefined) {
-          // 2026-12-02: The inactive pair's names and seal can be
-          // flushed before checkpointing. Only publication selects it.
-          writeSeal();
-          handoff.rotateJournal(candidate, identity, publish);
-        } else {
-          // Keep the staged target and source quiescent up to activation.
-          handoff.stage(candidate, identity);
-          staged = true;
-          writeSeal();
-          publish();
-          handoff.activate(candidate, identity);
-        }
-        mounted = true;
-      } catch (error) {
-        if (!publishing) {
-          try { if (staged) handoff.cancel?.(); }
-          catch (cancelError) {
-            const failed = new UnconfirmedOverlayActivationError(new AggregateError([error, cancelError]));
-            handoff.fail(failed);
-            throw failed;
-          }
-          throw error;
-        }
-        const failed = new UnconfirmedOverlayActivationError(error);
-        handoff.fail(failed);
-        throw failed;
-      }
-      return candidate;
-    } finally {
-      try { marker.close(); }
-      catch (error) { retainOverlayGenerationCleanup(files, marker, error); reportCleanup(error); }
-    }
-  } catch (error) {
-    const limit = !publishing && retirement && upgradeResourceLimit(error);
-    if (!limit) throw error;
-    // Source is still mounted. Reclaim candidate blocks before resuming
-    // its writer. A failure to release the target remains a storage error.
-    target.truncate(0);
-    target.flush();
-    candidate.redo?.truncate(0);
-    candidate.redo?.flush();
-    throw new DeferredKifsUpgrade(limit, error);
-  } finally {
-    if (!mounted) {
-      try { candidate.redo?.close(); } finally { target.close(); }
-    }
-  }
-}
-
-async function upgradeSavedGeneration(
-  kernel: SavedKifsBootKernel, files: OverlayGenerationFiles, selected: SelectedOverlayGeneration,
+export async function upgradeSavedComputer(
+  kernel: UpgradeKernel, files: OverlayGenerationFiles, selected: SelectedOverlayGeneration,
   profile: Exclude<SavedKifsProfile, "legacy">, report: PersistenceBootReport, journaled: boolean,
-): Promise<SavedKifsGeneration> {
+): Promise<boolean> {
   const controls = await openActivationControls(files);
   const reportCleanup = (error: unknown) => report(`KIFS upgrade cleanup failed (${error}).`);
+  const opened: PersistentOverlayStorage[] = [];
+  const create = async (slot: OverlayGenerationSlot, file: OverlayGenerationFile) => {
+    const storage = await files.open(slot, file, true);
+    if (storage === null) throw new Error("Could not open KIFS staging files");
+    opened.push(storage);
+    return storage;
+  };
+  let publishing = false;
   try {
     const source = controls.current;
     if (!source) throw new NoValidOverlayGenerationError();
     const identity = await selectedActivationIdentity(selected, files);
     nativeGenerationPolicy(() => files.activationCodec.requireInventory(source, identity, false));
     report("Upgrading the saved filesystem to KIFS v3. Copying and checking files.", "Filesystem upgrade");
-    const retirement = createRetirementReceipt(files, selected);
-    return await publishKifsGeneration(files, controls, source, {
-      stage(target, volumeId) {
-        kernel.stageSavedKifsV3(target.volume, volumeId, profile === "development");
-        if (target.redo !== undefined) kernel.initializeSavedKifsJournal(target.volume, target.redo, volumeId);
-        report("Verified the upgraded filesystem. Activating KIFS v3.", "Filesystem upgrade");
-      },
-      activate: (next, volumeId) => kernel.mountSavedKifsV3(next.volume, volumeId, next.authority.checksum, next.redo),
-      fail: error => kernel.failPersistenceWriter(error),
-    }, reportCleanup, { ...retirement, report }, journaled);
-  } finally { closeActivationControls(controls, files, reportCleanup); }
+    const { receipt, nonce } = createRetirementReceipt(files, selected);
+    await controls.prepare();
+    const seal = files.activationCodec.kifsGenerationSeal(source, nonce, journaled);
+    const authority = files.activationCodec.kifsGenerationNext(source, seal);
+    const volumeId = bytesToHex(authority.sealDigest);
+    // 2026-11-27: Confirm the predecessor's names before creating KIFS
+    // staging files. A restart needs the old authority before publication.
+    files.flushDirectory?.();
+    const volume = await create(authority.slot, "volume");
+    const redo = journaled ? await create(authority.slot, "volume-redo") : undefined;
+    redo?.truncate(0);
+    redo?.flush();
+    await stageRetirementReceipt(files, authority, seal, receipt);
+    const marker = await create(authority.slot, "volume-seal");
+    marker.truncate(0);
+    marker.flush();
+    volume.truncate(0);
+    volume.flush();
+    // Keep the staged target and source quiescent up to activation.
+    kernel.stageSavedKifsV3(volume, volumeId, profile === "development");
+    if (redo !== undefined) kernel.initializeSavedKifsJournal(volume, redo, volumeId);
+    report("Verified the upgraded filesystem. Activating KIFS v3.", "Filesystem upgrade");
+    marker.writeAllAt(0, seal);
+    marker.flush();
+    if (marker.len() !== seal.length) throw new NoValidOverlayGenerationError();
+    const saved = new Uint8Array(seal.length);
+    marker.readExactAt(0, saved);
+    nativeGenerationPolicy(() => files.activationCodec.kifsGenerationSource(authority, saved));
+    // 2026-11-27: File flushes cover contents. Confirm the volume, seal
+    // and receipt names before either control can name this generation.
+    files.flushDirectory?.();
+    publishing = true;
+    controls.publish(authority);
+    return true;
+  } catch (error) {
+    if (publishing) {
+      const failed = new UnconfirmedOverlayActivationError(error);
+      kernel.failPersistenceWriter(failed);
+      throw failed;
+    }
+    const limit = upgradeResourceLimit(error);
+    if (!limit) throw error;
+    // Source is still mounted. Reclaim candidate blocks before resuming
+    // its writer. A failure to release the target remains a storage error.
+    for (const storage of opened) { storage.truncate(0); storage.flush(); }
+    report(`Filesystem upgrade deferred due to ${limit}.`, "Filesystem upgrade");
+    return false;
+  } finally {
+    for (const storage of opened) {
+      try { storage.close(); }
+      catch (error) { retainOverlayGenerationCleanup(files, storage, error); reportCleanup(error); }
+    }
+    closeActivationControls(controls, files, reportCleanup);
+  }
+}
+
+export function closeSelectedGeneration(source: SelectedOverlayGeneration): void {
+  try { source.index?.close(); } finally { source.journal.close(); }
 }
 
 export class LiveFilesystemCompactor {
@@ -1576,59 +1311,4 @@ export class LiveOverlayCompactor extends LiveFilesystemCompactor {
       }
     }, onError);
   }
-}
-
-type LiveKifsKernel = Pick<CentralizedKernelWorker,
-  "kifsCompactionNeeded" | "prepareKifsHandoff" | "activateKifsHandoff" | "cancelKifsHandoff"
-  | "failPersistenceWriter" | "rotateKifsJournal">;
-
-export function liveKifsCompactor(
-  active: SavedKifsGeneration, files: OverlayGenerationFiles, kernel: LiveKifsKernel,
-  onGeneration: (volume: PersistentOverlayStorage, redo?: PersistentOverlayStorage) => void,
-  onError: (error: unknown) => void,
-): LiveFilesystemCompactor {
-  return new LiveFilesystemCompactor(async (force, proceed) => {
-    if (!force && !kernel.kifsCompactionNeeded()) return;
-    await withOverlayGenerationMetadata(files, async () => {
-      const controls = await openActivationControls(files);
-      const previous = active;
-      try {
-        const source = controls.current;
-        if (source === null || source.sequence !== previous.authority.sequence) throw new NoValidOverlayGenerationError();
-        nativeGenerationPolicy(() => files.activationCodec.requireInventory(source, previous.authority, false));
-        if (!proceed()) return;
-        if (previous.retryRetirement) {
-          await previous.retryRetirement();
-          previous.retryRetirement = undefined;
-        }
-        await publishKifsGeneration(files, controls, source, {
-          stage(target, identity) {
-            if (!proceed()) throw new Error("KIFS compaction stopped before staging");
-            kernel.prepareKifsHandoff(target.volume, identity);
-          },
-          cancel: previous.redo === undefined ? () => kernel.cancelKifsHandoff() : undefined,
-          activate(next, identity) {
-            kernel.activateKifsHandoff(next.volume, identity);
-            active = next;
-            onGeneration(next.volume);
-          },
-          rotateJournal: previous.redo === undefined ? undefined : (next, identity, publish) => {
-            if (!proceed()) throw new Error("KIFS compaction stopped before staging");
-            if (next.redo === undefined) throw new Error("Missing staged KIFS journal");
-            kernel.rotateKifsJournal(next.volume, next.redo, identity, publish);
-            active = next;
-            onGeneration(next.volume, next.redo);
-          },
-          fail: error => kernel.failPersistenceWriter(error),
-        }, onError, undefined, previous.redo !== undefined);
-        // Both controls and the live mount now name the verified successor.
-        // Retire only the KIFS files of the previously mounted generation.
-        try { previous.redo?.close(); } finally { previous.volume.close(); }
-        await files.remove(source.slot, "volume");
-        await files.remove(source.slot, "volume-seal");
-        if (previous.redo !== undefined) await files.remove(source.slot, "volume-redo");
-        files.flushDirectory?.();
-      } finally { closeActivationControls(controls, files, onError); }
-    });
-  }, onError);
 }

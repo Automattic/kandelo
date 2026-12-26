@@ -2,8 +2,8 @@ import { ERRNO } from "../../../../host/src/generated/abi";
 import { installBrowserSetImmediatePolyfill } from "../../../../host/src/browser-immediate-polyfill";
 import { CentralizedKernelWorker } from "../../../../host/src/kernel-worker";
 import { configureRootfsOverlayFromImage } from "../../../../host/src/process-lifecycle";
-import { compactOverlayGenerationForBoot, enableBestOverlayGeneration, RejectedOverlayGenerationError, type OverlayGenerationFiles, type SelectedOverlayGeneration } from "../../../../host/src/vfs/overlay-generation-selection";
-import { OpfsOverlayStorageFile } from "../../../../host/src/vfs/overlay-storage";
+import { overlayGenerationFiles, compactOverlayGenerationForBoot, enableBestOverlayGeneration, RejectedOverlayGenerationError, type SelectedOverlayGeneration } from "../../../../host/src/vfs/overlay-generation-selection";
+import { opfsDiskDirectory } from "../../../../host/src/vfs/overlay-storage";
 import { BrowserTimeProvider } from "../../../../host/src/vfs/time";
 
 installBrowserSetImmediatePolyfill();
@@ -30,13 +30,10 @@ self.onmessage = async (event: MessageEvent<{ name: string; mode: "fixed" | "res
     await worker.init(kernelWasm);
     let attempts = 0;
     let conversions = 0;
-    const files: OverlayGenerationFiles = {
+    const files = overlayGenerationFiles(opfsDiskDirectory(name), {
       activationCodec: worker.overlayActivationCodec(),
       sealCodec: worker.overlaySealCodec(),
-      listSlots: () => OpfsOverlayStorageFile.listSlots(name),
-      open: (slot, file, create) => OpfsOverlayStorageFile.openFile(name, slot, file, create),
-      remove: (slot, file) => OpfsOverlayStorageFile.removeFile(name, slot, file),
-    };
+    });
     selected = await enableBestOverlayGeneration(files, (journal, index, end) => {
       attempts++;
       if (attempts === 1 && injectMemoryRefusal) throw new RejectedOverlayGenerationError(mode, ERRNO.ENOMEM, true);
