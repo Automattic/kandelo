@@ -36,6 +36,8 @@ enum Phase {
     AwaitingSuccessor,
     Detaching,
     ReleasingViews,
+    /// It is gone, but the host may not have given up its memory yet.
+    ReleasingMemory,
     /// It could not be detached.
     Retained,
 }
@@ -76,6 +78,7 @@ pub(super) struct Program {
     timer: bool,
     detached: Option<u32>,
     views: Option<bool>,
+    memory_released: bool,
     retried: bool,
 }
 
@@ -98,6 +101,7 @@ impl Program {
             timer: false,
             detached: None,
             views: None,
+            memory_released: false,
             retried: false,
         }
     }
@@ -183,6 +187,16 @@ impl Program {
         if self.phase == Phase::ReleasingViews {
             self.views = Some(unreachable);
         }
+    }
+
+    pub(super) fn memory_released(&mut self) {
+        self.memory_released |= self.phase == Phase::ReleasingMemory;
+    }
+
+    /// Whether it will give up its memory without anything else happening
+    /// first. Every wait on that way is bounded.
+    pub(super) fn is_ending(&self) -> bool {
+        !matches!(self.phase, Phase::LeavingWithMachine | Phase::Retained)
     }
 
     pub(super) fn is_retained(&self) -> bool {
@@ -311,7 +325,12 @@ impl Program {
                     }
                     let outcome = if exact { outcome::EXACT } else { outcome::FORCED };
                     self.emit(effect::FINISHED, self.pid, outcome, superseded as u32, 0, out);
-                    return Step::Gone;
+                    self.phase = Phase::ReleasingMemory;
+                }
+                // A request for memory can overtake the host's word that this
+                // one is free. It must still find a program that is ending.
+                Phase::ReleasingMemory => {
+                    return if self.memory_released { Step::Gone } else { Step::Waiting };
                 }
                 Phase::Retained => return Step::Waiting,
             }
@@ -354,8 +373,7 @@ impl Program {
             gone = false;
             if worker.life == Life::Running {
                 worker.life = Life::Ending;
-                let proven = (worker.fence == fence::PROVEN) as u32;
-                out.push(Record { kind: effect::END_WORKER, task: worker.task, program: id, a: proven, b: 0, c: 0 });
+                out.push(Record { kind: effect::END_WORKER, task: worker.task, program: id, a: 0, b: 0, c: 0 });
             }
             if !together {
                 break;

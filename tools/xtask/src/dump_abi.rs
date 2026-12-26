@@ -8416,7 +8416,7 @@ fn program_control() -> Value {
             "memoryCollected": fact::MEMORY_COLLECTED,
             "content": fact::CONTENT, "imageTried": fact::IMAGE_TRIED,
             "prepared": fact::PREPARED, "started": fact::STARTED,
-            "returned": fact::RETURNED,
+            "returned": fact::RETURNED, "memoryReleased": fact::MEMORY_RELEASED,
         },
         "effects": {
             "recordFailure": effect::RECORD_FAILURE, "publishExit": effect::PUBLISH_EXIT,

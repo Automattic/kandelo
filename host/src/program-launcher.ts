@@ -69,8 +69,6 @@ export interface LaunchedImage extends ProcessGenerationOwnership {
   layout: ProcessLayout;
   /** Exact broker authority for this PID's current Wasm image. */
   externrefGeneration: ForkExternrefGeneration;
-  /** Whether this image ever started a thread. */
-  threaded?: boolean;
   /** The launch by which this `vfork` child runs on its parent's memory, until
    * it execs or ends. */
   borrows?: number;
@@ -102,8 +100,6 @@ export interface ProgramLauncherHost<Image extends LaunchedImage> {
   /** The images that run now, by pid. */
   readonly images: ReadonlyMap<number, Image>;
   memories(): ProcessMemories;
-  /** What a new process has to wait for before it gets a memory. */
-  startDelay(): Promise<void> | undefined;
   grouped(): GroupedSessionRuntime | undefined;
   readonly programs: ProgramDriver<Image>;
   readonly threads: ThreadWorkers<Image>;
@@ -420,7 +416,6 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       throw new ProgramRefusedError("spawn requires exactly one of programBytes or programPath");
     }
     const supplied = programBytes && await this.#compile(programBytes);
-    await host.startDelay();
     const pid = await retryKernelEntryResult(
       () => kernel.createProcess(program.terminal ? TERMINAL_STDIO : CAPTURED_STDIO));
     let ready: FirstLaunch | undefined;
@@ -662,7 +657,6 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     const program = launch.program = await kernel.prepareProgram(pid, request, target, grouped);
     if (parentPid !== undefined) {
       if (grouped) return;
-      await host.startDelay();
       launch.fresh = await this.#makeMemory(pid, "posix_spawn", program.layout, program.argv);
       return;
     }
@@ -796,7 +790,6 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     host.timers.clear(pid, old);
     // An error of the discarded image must not end its replacement.
     this.#ignoreWorkersOf(pid, old);
-    old.threaded = false;
     const { secureExec, retiredChannelOffsets, addressSpaceResult } =
       kernel.takeCommittedExecTransition(pid, old.memory);
     if (!kernel.prepareProcessForExec(pid, old.memory)) throw new Error(`Exec pid ${pid} changed generation during commit`);
@@ -1068,7 +1061,6 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     launch.release = host.admit("a fork process Worker");
     const parent = this.#forkingParent(launch, PROCESS_FORK_MODE_FORK);
     const details = await retryKernelEntryResult(() => kernel.forkLaunch(id));
-    await host.startDelay();
     const before = host.tracing() ? host.memories().live : undefined;
     // The calling thread stays parked in fork while this waits for room. The
     // child owns its copy before the next yield: an exec by another thread can

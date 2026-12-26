@@ -76,8 +76,8 @@ export async function programDriverFixture() {
     takeThreads(pid) { const taken = threads.get(pid) ?? []; threads.delete(pid); return taken; },
     onEnding: vi.fn(),
     publishExit: (pid, _image, status) => { log.push(`exit ${pid} ${status}`); },
-    async endWorker(pid, image, thread, fenced) {
-      log.push(`end ${thread?.tid ?? pid}${fenced ? "" : " without fence"}`);
+    async endWorker(pid, image, thread) {
+      log.push(`end ${thread?.tid ?? pid}`);
       await (thread?.worker ?? image.worker).terminate();
       log.push(`gone ${thread?.tid ?? pid}`);
     },
