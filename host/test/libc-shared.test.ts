@@ -1,0 +1,84 @@
+/**
+ * libc.so (packages/registry/libc-shared), which gives a library that a program
+ * loads the libc functions the program does not contain.
+ *
+ * WHY TypeScript: the test drives the Node host's own API.
+ */
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { resolveBinary } from "../src/binary-resolver";
+import { makeHostScratchTempRoot } from "./centralized-test-helper";
+import { SharedLibraryMachine } from "./support/shared-library-machine";
+
+const root = resolve(__dirname, "../..");
+const fixtures = join(__dirname, "fixtures/libc-shared");
+const libcPath = "/usr/lib/libc.musl-wasm32.so.1";
+const directory = makeHostScratchTempRoot("libc-shared-");
+
+function build(name: string, source: string, ...flags: string[]): string {
+  const linked = join(directory, `${name}.linked`), output = join(directory, name);
+  execFileSync(join(root, "sdk/bin/wasm32posix-cc"),
+    ["-O2", join(fixtures, source), ...flags, "-o", linked], { stdio: "pipe" });
+  execFileSync("bash", [join(root, "scripts/run-wasm-fork-instrument.sh"), linked, "-o", output],
+    { cwd: root, stdio: "pipe" });
+  return output;
+}
+
+describe("a library that needs libc functions the program lacks", () => {
+  let libc: Uint8Array;
+  let files: Record<string, string>;
+  let machine: SharedLibraryMachine | undefined;
+
+  beforeAll(() => {
+    const path = execFileSync("cargo", [
+      "xtask", "build-deps", "--arch", "wasm32", "output-path", "libc-shared", "libc-shared.so",
+    ], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    libc = new Uint8Array(readFileSync(resolveBinary(`programs/wasm32/${path}`)));
+    files = {
+      "/usr/bin/host": build("host", "host.c"),
+      "/usr/bin/host-threads": build("host-threads", "host.c", "-DTHREADS"),
+      "/usr/lib/library.so": build("library.so", "library.c", "-shared", "-fPIC"),
+      "/usr/lib/library-threads.so": build("library-threads.so", "library.c", "-DTHREADS", "-shared", "-fPIC"),
+    };
+  }, 120_000);
+  afterEach(() => machine?.destroy());
+
+  const output = (extra = "") => "123 1.25 No such file or directory\n1970-01-01 1 C 2.5\nfile\n" +
+    `${extra}written at exit\natexit\n`;
+
+  it("takes them from libc.so and shares the program's libc state", { timeout: 30_000 }, async () => {
+    machine = await SharedLibraryMachine.boot({ ...files, [libcPath]: libc });
+    expect(await machine.run("/usr/bin/host", ["host", "/usr/lib/library.so"])).toEqual({
+      exitCode: 0, stdout: output(), stderr: "symbol not found: no_such_function\n",
+    });
+    expect(await machine.run("/usr/bin/host-threads", ["host", "/usr/lib/library-threads.so"])).toEqual({
+      exitCode: 0, stdout: output("thread 5 7\n"), stderr: "symbol not found: no_such_function\n",
+    });
+  });
+
+  it("can start threads only in a program that has them", { timeout: 30_000 }, async () => {
+    machine = await SharedLibraryMachine.boot({ ...files, [libcPath]: libc });
+    expect(await machine.run("/usr/bin/host", ["host", "/usr/lib/library-threads.so"])).toMatchObject({
+      exitCode: 1, stdout: "", stderr: expect.stringContaining("pthread_create"),
+    });
+  });
+
+  it("fails to load where libc.so is missing or belongs to another libc", { timeout: 30_000 }, async () => {
+    machine = await SharedLibraryMachine.boot(files);
+    expect(await machine.run("/usr/bin/host", ["host", "/usr/lib/library.so"])).toMatchObject({
+      exitCode: 1, stdout: "", stderr: expect.stringContaining("unresolved side module binding"),
+    });
+    await machine.destroy();
+
+    const other = Buffer.from(libc);
+    const prefix = Buffer.from("__kandelo_libc_");
+    for (let at = other.indexOf(prefix); at >= 0; at = other.indexOf(prefix, at + 1))
+      if (/^[0-9a-f]{16}$/.test(other.toString("latin1", at + 15, at + 31))) other.write("0".repeat(16), at + 15);
+    machine = await SharedLibraryMachine.boot({ ...files, [libcPath]: new Uint8Array(other) });
+    expect(await machine.run("/usr/bin/host", ["host", "/usr/lib/library.so"])).toMatchObject({
+      exitCode: 1, stdout: "", stderr: `the program was built with another libc than ${libcPath}\n`,
+    });
+  });
+});

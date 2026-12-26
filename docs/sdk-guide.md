@@ -436,10 +436,9 @@ main: error while loading shared libraries: symbol not found: greet
 
 **Differences from other systems:**
 
-- libc is part of each program, not a library. The link includes the libc
-  functions the libraries need and fails if one does not exist. A library
-  updated later to need another libc function stops the program at start until
-  the program is linked again.
+- libc is part of each program. The link includes the libc functions the
+  libraries need and fails if one does not exist. A library updated later to
+  need another libc function takes it from [libc.so](#libcso).
 - The link must name every library of the process, also those that only
   another library uses, because it takes the libc functions they need from
   them. So a library's pkg-config file lists the libraries it uses in
@@ -618,15 +617,39 @@ except for the platform's reserved names (`__kandelo_*`, `wpk_fork_*`).
 
 A program that can load modules offers them the libc functions and variables
 it contains, also without `-rdynamic`: on macOS, Linux and the BSDs libc is a
-shared library, which a plugin can use whatever the program exports. It
-contains only what it uses, though. A plugin that calls a libc function the
-program never uses fails to load, because Kandelo's libc is static; link and
-export it
-with `-Wl,-u,<symbol> -Wl,--export=<symbol>`. Calling `fork` from a plugin
-likewise needs a program that links `fork` and is fork-instrumented. For
-executables that open named modules, pass `-ldl` to retain that support
-explicitly. A lookup-only executable can still use `-ldl` without
-retaining it.
+shared library, which a plugin can use whatever the program exports. A libc
+function that the program does not contain comes from [libc.so](#libcso).
+Calling `fork` from a plugin needs a program that links `fork` and is
+fork-instrumented. For executables that open named modules, pass `-ldl` to
+retain that support explicitly. A lookup-only executable can still use `-ldl`
+without retaining it.
+
+##### libc.so
+
+A Kandelo program contains the libc functions it uses, and no others. A
+library that it loads may need more. The loader takes those from
+`/usr/lib/libc.musl-wasm32.so.1`, which holds all of libc and is loaded the
+first time a library needs it. The program needs no special flags, and a
+program whose libraries need nothing more never loads it. `dlsym()` with
+`RTLD_DEFAULT` finds its functions too.
+
+Program and libc.so work as one libc, with one `errno`, one environment, one
+set of open streams and one allocator. The linker ensures this: a libc source
+file with variables is wholly in the program or wholly in libc.so. This adds
+about 5 KB, compressed, to a program that can load libraries.
+
+- A library that starts threads needs a program that does. A program is built
+  for threads, or without them, when it is linked. Otherwise `dlopen()` fails
+  with an error that names `pthread_create`.
+- `daemon()`, `forkpty()` and `wordexp()` also need a program that contains
+  them, because they call `fork`.
+- libc.so works with programs built with the same version of libc's internal
+  headers. With others, `dlopen()` fails with "the program was built with
+  another libc", and the program must be linked again.
+- There is no libc.so for wasm64 yet. There, link the missing function into
+  the program with `-Wl,-u,<symbol>`.
+
+`packages/registry/libc-shared` builds it from the same sources as `libc.a`.
 
 A plugin's imports normally come from `env`. Some headers name another
 Wasm import module: Node's declare every N-API function in `napi`, so an
