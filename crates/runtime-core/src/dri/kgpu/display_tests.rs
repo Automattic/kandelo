@@ -942,3 +942,21 @@ fn explicit_sync_in_fence_holds_the_latch_until_it_signals() {
     assert!(!kms::flip_pending());
     assert_eq!(d.flip_events(), 1);
 }
+
+#[test]
+fn a_lost_context_does_not_stop_the_vblanks() {
+    // A completion names its context, but a vblank names its CRTC. The first
+    // context and the CRTC are both number 1.
+    let (_g, mut d) = machine();
+    let (fb, _, _) = d.gpu_fb(640, 480);
+    d.modeset(fb);
+    let context = d.f.create();
+    assert_eq!(context, kms::CRTC_ID);
+    d.ring();
+    d.f.lose_with(context, EPROTO);
+    d.vblank(display_seq()).unwrap();
+    d.flip(fb).unwrap();
+    d.ring();
+    d.vblank(display_seq()).unwrap();
+    assert_eq!(d.flip_events(), 1);
+}

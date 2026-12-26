@@ -3392,7 +3392,7 @@ pub mod abi {
     ///     (`crate::program_control`, `MEMORY_RELEASED`).
     /// 96: the kernel built with Rust 1.102 imports a memory of 36 pages or
     ///     more, not 37.
-    pub const HOST_ADAPTER_VERSION: u32 = 101;
+    pub const HOST_ADAPTER_VERSION: u32 = 102;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -3603,6 +3603,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_kgpu_backing"),
         HostAdapterKernelExport::required("kernel_kgpu_complete"),
         HostAdapterKernelExport::required("kernel_kgpu_drain"),
+        HostAdapterKernelExport::required("kernel_kgpu_readback"),
         HostAdapterKernelExport::required("kernel_kgpu_restart"),
         HostAdapterKernelExport::required("kernel_kgpu_state"),
         HostAdapterKernelExport::required("kernel_kgpu_worker_event"),

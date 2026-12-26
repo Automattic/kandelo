@@ -69,6 +69,7 @@ import type { VfsChangeEvent } from "./vfs/types";
  * explanatory only and generated-file drift tests cover the live values.
  */
 import { ABI_VERSION, ERRNO, KGPU_OUTBOX_CAPACITY } from "./generated/abi";
+import type { KgpuReadback } from "./kgpu/protocol";
 import { KgpuHost, type GpuDeviceState, type KgpuFrameStats, type KgpuHostStatus } from "./kgpu/kgpu-host";
 import { isProcessMemoryCreatorAdmissionClosed } from "./process-memory-creator-gate";
 import { selectRootfsHostMetadataBytes, selectRootfsIoBytes, selectRootfsJournalStateBytes, selectRootfsMetadataBytes, selectVfsFileReadBytes } from "./runtime-memory-profile";
@@ -304,7 +305,9 @@ import {
   KERNEL_FINAL_EAGAIN_ERRNO,
   KERNEL_WAIT_PARKED_ERRNO,
   DEVICE_NOTICE_WIRE,
+  KGPU_EXTENT_SIZE,
   KGPU_HOST_CONTRACT,
+  KGPU_RECORD_FIELDS,
   WAIT_COMPLETION_FIELDS,
   WAIT_COMPLETION_FLAGS,
   WAIT_COMPLETION_RECORD_BYTES,
@@ -3651,6 +3654,7 @@ export class CentralizedKernelWorker {
       kernel: {
         drain: generation => this.drainKgpu(generation),
         complete: (generation, records) => this.completeKgpu(generation, records),
+        readback: (generation, readback) => this.#kgpuReadback(generation, readback),
         workerEvent: (generation, event) => this.#kgpuWorkerEvent(generation, event),
         restart: () => this.#restartKgpuDevice(),
       },
@@ -9713,6 +9717,30 @@ export class CentralizedKernelWorker {
     });
   }
 
+  /** Where the bytes of a readback of the worker `generation` go
+   * (`kernel_kgpu_readback`), or null if it fits no submission. */
+  #kgpuReadback(generation: number, readback: KgpuReadback): { offset: number; length: number }[] | null {
+    let extents: { offset: number; length: number }[] | null = null;
+    this.#runImmediateKernelEntry("place kgpu readback", entry => {
+      extents = this.#requireKgpuScratchRegion(entry).withLease(lease => {
+        const count = this.#invokeEntryScratchExport(entry, lease, "kernel_kgpu_readback",
+          [generation, readback.ordinal, readback.context, readback.seqno, readback.buffer, readback.offset,
+            readback.bytes.byteLength, lease.exportPointer(0, KGPU_OUTBOX_CAPACITY), KGPU_OUTBOX_CAPACITY]);
+        if (count < 0) return null;
+        const bytes = lease.copyOut(0, count * KGPU_EXTENT_SIZE);
+        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        const { offset, len } = KGPU_RECORD_FIELDS.extent;
+        return Array.from({ length: count }, (_, i) => ({
+          offset: Number(view.getBigUint64(i * KGPU_EXTENT_SIZE + offset, true)),
+          length: view.getUint32(i * KGPU_EXTENT_SIZE + len, true),
+        }));
+      });
+      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+      return undefined;
+    });
+    return extents;
+  }
+
   /** Whether a worker is on its way after the embedder asked for one. */
   #restartKgpuDevice(): boolean {
     let coming = false;
@@ -9804,11 +9832,11 @@ export class CentralizedKernelWorker {
 
   /**
    * Deliver completion records (`shared::kgpu` completion wire) of the GPU
-   * worker `generation`. Returns 0, or a negative errno for a malformed batch,
-   * which applies no record, and after which the kernel stops the worker.
+   * worker `generation`, or none to apply those that waited for a readback.
+   * Returns 0, or a negative errno for a malformed batch, which applies no
+   * record, and after which the kernel stops the worker.
    */
   completeKgpu(generation: number, records: Uint8Array): number {
-    if (records.byteLength === 0) return 0;
     if (records.byteLength > KGPU_OUTBOX_CAPACITY) {
       throw new RangeError(`kgpu completion batch of ${records.byteLength} bytes exceeds ${KGPU_OUTBOX_CAPACITY}`);
     }

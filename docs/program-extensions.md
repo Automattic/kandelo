@@ -412,10 +412,9 @@ doorbells and, from the GPU worker, readbacks. Neither worker blocks on
 the other. The GPU worker copies each
 submit's stream bytes from the group's shared backing into executor memory
 once, before the executor reads them. It never writes guest memory: it
-posts each readback on the session port, and `KgpuHost` writes it at the
-WRITE extents of the record it forwarded before it hands the kernel the
-completion that covers it (the completion's `aux` counts the readbacks
-posted before it). When the worker exits, errors, reports a
+posts each readback on the session port, and `KgpuHost` writes it where the
+kernel says (`kernel_kgpu_readback`). A completion's `aux` counts the readbacks
+posted before it, and the kernel holds it back until those have come in. When the worker exits, errors, reports a
 fault (including the loss of its WebGL context) or breaks the protocol, the
 host terminates it, and only after
 termination completes does it tell the kernel, which resets the device. The
