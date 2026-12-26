@@ -5,6 +5,7 @@ import { NodePlatformIO } from "../../src/vfs/host-directories";
 import { nodeStorage } from "../../src/vfs/node-overlay-storage";
 import { configureRootfsOverlayFromImage } from "../../src/process-lifecycle";
 import { OverlayStorageFile } from "../../src/vfs/overlay-storage";
+import { openMemoryComputer } from "../support/memory-disk";
 
 const { imagePath, binding, kernelWasm, directory, count, budget, phase } = workerData;
 let descriptor: number | undefined;
@@ -20,7 +21,7 @@ try {
     imageRead: (offset, output) => readSync(descriptor!, output, 0, output.length, offset) });
   await worker.init(kernelWasm);
   storage = OverlayStorageFile.open(nodeStorage(directory), "journal", phase === "replace");
-  worker.enableResizableRootfsPersistence(storage);
+  await openMemoryComputer(worker, storage);
   if (phase === "replace") {
     for (let index = 0; index < count; index++) {
       const suffix = String(index).padStart(4, "0");

@@ -26,6 +26,7 @@ use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tasks::{Event, Launch, Parked, Tasks};
+use wasm_posix_shared::disk_contract::{OPEN_CONVERT_IMAGE, OPEN_UPGRADE, OPEN_UPGRADE_DEVELOPMENT};
 use wasm_posix_shared::{
     platform_limits, process_layout_contract, process_memory, thread_slot_contract,
 };
@@ -57,7 +58,7 @@ const PROGRAM_HANDLE: i64 = 1000;
 const LIMIT: Duration = Duration::from_secs(10);
 const GUEST_WASM_STACK: usize = 32 << 20;
 const GUEST_THREAD_STACK: usize = GUEST_WASM_STACK + (4 << 20);
-const USAGE: &str = "usage: host-native image <rootfs.kandelo-disk> | run <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> | exec <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> [--env KEY=VALUE]... [--mount <guest path>=<directory>]... [--image-sha256 <digest>] [--deferred-files <directory> [--break-first-try]] [--saved-computer <directory> [--compact]] -- <argv0> [args...]";
+const USAGE: &str = "usage: host-native image <rootfs.kandelo-disk> | run <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> | exec <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> [--env KEY=VALUE]... [--mount <guest path>=<directory>]... [--image-sha256 <digest>] [--deferred-files <directory> [--break-first-try]] [--saved-computer <directory> [--older-journal | --upgrade] [--compact]] -- <argv0> [args...]";
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -150,6 +151,8 @@ struct Startup {
     deferred: deferred::Source,
     /// The directory of a saved computer, which gets the guest's changes.
     saved: Option<PathBuf>,
+    /// How it opens (`disk_contract`), when not in the usual way.
+    open: Option<u32>,
     /// Compact its disk after the guest.
     compact: bool,
 }
@@ -166,6 +169,7 @@ impl Startup {
         let mut image_sha256 = None;
         let mut deferred = deferred::Source::default();
         let mut saved = None;
+        let mut open = None;
         let mut compact = false;
         loop {
             match args.next().transpose()? {
@@ -199,6 +203,8 @@ impl Startup {
                     let directory = args.next().transpose()?;
                     saved = Some(PathBuf::from(directory.context("missing --saved-computer value")?));
                 }
+                Some("--older-journal") => open = Some(0),
+                Some("--upgrade") => open = Some(OPEN_UPGRADE | OPEN_UPGRADE_DEVELOPMENT),
                 Some("--compact") => compact = true,
                 Some("--break-first-try") => deferred.break_first = true,
                 Some("--mount") => {
@@ -236,7 +242,7 @@ impl Startup {
             size <= platform_limits::ARG_MAX_BYTES,
             "guest startup metadata exceeds ARG_MAX"
         );
-        Ok(Self { argv, env, mounts, image_sha256, deferred, saved, compact })
+        Ok(Self { argv, env, mounts, image_sha256, deferred, saved, open, compact })
     }
 }
 
@@ -698,7 +704,7 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
     let serve_tmp = kernel.get_typed_func::<i32, i32>(&mut store, "kernel_set_tmpfs_enabled")?;
     check("enable tmpfs", serve_tmp.call(&mut store, 1)?)?;
     if startup.saved.is_some() {
-        disk::open(&mut store, &kernel, scratch)?;
+        disk::open(&mut store, &kernel, scratch, startup.open.unwrap_or(OPEN_CONVERT_IMAGE))?;
     } else {
         let load =
             kernel.get_typed_func::<(u32, u32), i32>(&mut store, "kernel_rootfs_load_image")?;

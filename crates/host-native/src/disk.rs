@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail, ensure};
 use wasm_posix_shared::Errno;
-use wasm_posix_shared::disk_contract::{DONE_MOUNTED, DONE_STOPPED, OPEN_CONVERT_IMAGE};
+use wasm_posix_shared::disk_contract::{DONE_JOURNAL, DONE_MOUNTED, DONE_STOPPED};
 use wasmtime::{Caller, Instance, Linker, Store};
 
 use crate::{KernelHost, check, read, write};
@@ -87,8 +87,9 @@ fn status(result: io::Result<()>) -> i32 {
     result.map_or_else(errno, |()| 0)
 }
 
-/// Make a disk of the image, or mount the one that is there.
-pub fn open(store: &mut Store<KernelHost>, kernel: &Instance, scratch: u32) -> Result<()> {
+/// Open what the directory holds, or start it from the image. `flags` are those
+/// of `disk_contract`.
+pub fn open(store: &mut Store<KernelHost>, kernel: &Instance, scratch: u32, flags: u32) -> Result<()> {
     let open = kernel.get_typed_func::<(u32, u32, u32, u32, u32, u32, u32, u32, u32), i32>(
         &mut *store,
         "kernel_disk_open",
@@ -97,7 +98,7 @@ pub fn open(store: &mut Store<KernelHost>, kernel: &Instance, scratch: u32) -> R
     let lock = File::open(&disk.directory)?;
     lock.try_lock().context("another program uses this saved computer")?;
     disk.lock = Some(lock);
-    let started = open.call(&mut *store, (OPEN_CONVERT_IMAGE, 0, 0, 0, 0, 0, 0, 0, 0))?;
+    let started = open.call(&mut *store, (flags, 0, 0, 0, 0, 0, 0, 0, 0))?;
     check("open the saved computer", started)?;
     finish(store, kernel, scratch)
 }
@@ -111,7 +112,7 @@ pub fn compact(store: &mut Store<KernelHost>, kernel: &Instance, scratch: u32) -
 fn finish(store: &mut Store<KernelHost>, kernel: &Instance, scratch: u32) -> Result<()> {
     pump(store, kernel, scratch)?;
     let (how, detail) = store.data_mut().disk.ended.take().context("the disk operation did not end")?;
-    ensure!(how == DONE_MOUNTED, "the disk operation ended with {how} ({detail})");
+    ensure!(matches!(how, DONE_MOUNTED | DONE_JOURNAL), "the disk operation ended with {how} ({detail})");
     Ok(())
 }
 
@@ -149,7 +150,7 @@ pub fn pump(store: &mut Store<KernelHost>, kernel: &Instance, scratch: u32) -> R
     }
     match store.data().disk.ended {
         // A compaction the kernel began by itself.
-        Some((how, detail)) if how != DONE_MOUNTED && how != DONE_STOPPED => {
+        Some((how, detail)) if !matches!(how, DONE_MOUNTED | DONE_JOURNAL | DONE_STOPPED) => {
             bail!("the disk operation ended with {how} ({detail})")
         }
         _ => Ok(()),

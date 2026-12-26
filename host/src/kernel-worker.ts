@@ -74,8 +74,7 @@ import { isProcessMemoryCreatorAdmissionClosed } from "./process-memory-creator-
 import { selectRootfsHostMetadataBytes, selectRootfsIoBytes, selectRootfsJournalStateBytes, selectRootfsMetadataBytes, selectVfsFileReadBytes } from "./runtime-memory-profile";
 import { StorageMemoryBudget, type StorageMetadataMap } from "./vfs/storage-memory-budget";
 import { isImageIntegrity, sha256Words, snapshotPersistentImageReadBinding, type ImageIntegrity, type PersistentImageReadBinding } from "./vfs/image-integrity";
-import { bootOverlayPersistence, closeSelectedGeneration, NoValidOverlayGenerationError, overlayGenerationFiles, type OverlayGenerationFiles, type PersistenceBootReport, RejectedOverlayGenerationError, type SavedDiskSource, type SavedKifsProfile, UnfinishedDiskError, upgradeSavedComputer } from "./vfs/overlay-generation-selection";
-import { UnconfirmedOverlayActivationError } from "./vfs/overlay-generation-activation";
+import { NoValidOverlayGenerationError, type SavedComputerOptions, UnconfirmedDiskError, UnfinishedDiskError } from "./vfs/saved-computer";
 import { type DiskDirectory, DiskFiles } from "./vfs/disk-files";
 import { decodeInspectionDirectory, decodeInspectionStat, decodeInspectionResourceLimits } from "./vfs/rootfs-inspection";
 import {
@@ -159,7 +158,7 @@ import {
   type RootfsResolution,
 } from "./vfs/deferred-fetch";
 import type { ResolvedStore } from "./vfs/resolved-store";
-import { OverlayStorageUnexpectedEofError, type PersistentOverlayStorage } from "./vfs/overlay-storage";
+import type { PersistentOverlayStorage } from "./vfs/overlay-storage";
 import {
   decodeNotifications,
   encodeEntryRecord,
@@ -275,10 +274,14 @@ import {
   DISK_DONE_UNCONFIRMED,
   DISK_DONE_UNFINISHED,
   DISK_OPEN_CONVERT_IMAGE,
+  DISK_OPEN_FIXED,
   DISK_OPEN_HAS_BASE,
   DISK_OPEN_INSTALL,
   DISK_OPEN_NOSUID,
   DISK_OPEN_REQUIRE_EXISTING,
+  DISK_OPEN_UPGRADE,
+  DISK_OPEN_UPGRADE_DEVELOPMENT,
+  DISK_OPEN_UPGRADE_JOURNALED,
   DISK_OPEN_WITHOUT_IMAGE,
   THREAD_SLOT_RECORD_BYTES,
   PROCESS_STARTUP_MAX_ARGV_COUNT,
@@ -3024,15 +3027,6 @@ export function createCentralizedKernelWorkerTestDouble(
   ) as CentralizedKernelWorkerTestDouble;
 }
 
-function preservePersistentOverlayQuotaCode(error: Error, cause: unknown): Error {
-  if (typeof cause === "number" && cause < 0) Object.assign(error, { errno: -cause });
-  if (cause === -ERRNO.ENOSPC || (typeof cause === "object" && cause !== null
-    && "code" in cause && cause.code === "ENOSPC")) {
-    Object.assign(error, { code: "ENOSPC" });
-  }
-  return error;
-}
-
 function refusedVolume(errno: number): Error {
   const reason = errno === ERRNO.EOPNOTSUPP
     ? "the volume uses the retired SHA-256 format from a development build"
@@ -5670,64 +5664,19 @@ export class CentralizedKernelWorker {
     return this.#rootfsTransportMetadata;
   }
 
-  /**
-   * Open the saved computer in `directory`, or make one. Null when the kernel
-   * owns its disk; otherwise the older journal it keeps, which the host owns.
-   */
-  async bootComputerPersistence(
-    directory: DiskDirectory, older: Pick<OverlayGenerationFiles, "activationCodec" | "sealCodec" | "metadata">,
-    resizable: boolean, requireExisting: boolean | undefined,
-    report: PersistenceBootReport, profile: SavedKifsProfile | undefined, afterLegacyMount: () => void,
-    journalEnabled = false, disk?: SavedDiskSource,
-  ) {
-    const files = overlayGenerationFiles(directory, older);
-    if (!resizable) {
-      if (profile !== undefined) throw new Error("KIFS upgrade requires a resizable computer");
-      return bootOverlayPersistence(this, files, false, requireExisting, report);
-    }
-    const base = disk?.installImageSha256 ?? this.#rootfsPersistentImageBinding?.identitySha256;
-    const development = profile === "development" && journalEnabled;
-    const install = disk?.installImageSha256 !== undefined;
-    const opened = await this.openSavedDisk(directory, report, {
-      install, withoutImage: disk !== undefined && !install,
-      requireExisting: requireExisting === true, convertImage: development, base,
-    });
-    if (opened) return null;
-    afterLegacyMount();
-    const journal = await bootOverlayPersistence(this, files, true, requireExisting, report);
-    if (profile === undefined || profile === "legacy") return journal;
-    let upgraded = false;
-    try {
-      // 2026-12-02: First initialization can opt into redo. Opening an
-      // existing save selects its format from the durable authority.
-      upgraded = await upgradeSavedComputer(this, files, journal.active, profile, report,
-        development && requireExisting !== true);
-    } catch (error) {
-      closeSelectedGeneration(journal.active);
-      throw error;
-    }
-    if (!upgraded) return journal;
-    closeSelectedGeneration(journal.active);
-    if (!await this.openSavedDisk(directory, report, { withoutImage: true, base })) {
-      throw new Error("The upgraded filesystem was not opened");
-    }
-    return null;
-  }
-
-  /** Whether the kernel owns the disk of a saved computer. */
+  /** Whether the kernel keeps `/` in the files of a saved computer. */
   get hasSavedDisk(): boolean {
     return this.#savedDisk !== null;
   }
 
-  #savedDisk: { journaled: boolean } | null = null;
+  /** `volume` is false for a computer with an older journal. */
+  #savedDisk: { volume: boolean; journaled: boolean } | null = null;
   #diskWaiters: { resolve(): void; reject(error: Error): void }[] = [];
-  #diskFiles: DiskFiles | null = null;
 
-  /** False when the image is loaded and the computer has an older journal, or is to have one. */
-  async openSavedDisk(directory: DiskDirectory, report: PersistenceBootReport, options: {
-    install?: boolean; withoutImage?: boolean; requireExisting?: boolean; convertImage?: boolean; base?: string;
-  }): Promise<boolean> {
-    const files = this.#diskFiles = new DiskFiles(directory, {
+  /** Open the saved computer in `directory`, or make one. True when its disk is a volume. */
+  async openSavedComputer(directory: DiskDirectory, options: SavedComputerOptions): Promise<boolean> {
+    const { profile, disk, report } = options;
+    const files = new DiskFiles(this.#kernel.openFiles, directory, {
       name: (request, name) => this.#resolutionEntry("disk file name", (entry) => {
         const bytes = new TextEncoder().encode(name);
         return this.#requireMainScratchRegion().withLease((lease) => {
@@ -5742,20 +5691,29 @@ export class CentralizedKernelWorker {
         return reply(request, answer);
       }),
     }, storageErrno);
+    let failure: Error | undefined;
     this.#kernel.setDisk({
       files,
-      loadImage: () => { this.loadConfiguredRootfs(); },
+      loadImage: () => {
+        try {
+          this.loadConfiguredRootfs();
+          options.imageLoaded?.();
+        } catch (error) { failure = error as Error; throw error; }
+      },
       note: (text, upgrade) => report(text, upgrade ? "Filesystem upgrade" : undefined),
       done: (operation, how, detail) => this.#onDiskDone(operation, how, detail),
     });
-    const flags = (options.install ? DISK_OPEN_INSTALL : 0)
-      | (options.withoutImage ? DISK_OPEN_WITHOUT_IMAGE : 0)
+    const digest = disk?.installImageSha256 ?? this.#rootfsPersistentImageBinding?.identitySha256;
+    const development = profile === "development";
+    const flags = (disk?.installImageSha256 !== undefined ? DISK_OPEN_INSTALL : disk !== undefined ? DISK_OPEN_WITHOUT_IMAGE : 0)
       | (options.requireExisting ? DISK_OPEN_REQUIRE_EXISTING : 0)
-      | (options.convertImage ? DISK_OPEN_CONVERT_IMAGE : 0)
-      | (options.base !== undefined ? DISK_OPEN_HAS_BASE : 0)
+      | (development && options.journalEnabled ? DISK_OPEN_CONVERT_IMAGE | DISK_OPEN_UPGRADE_JOURNALED : 0)
+      | (development || profile === "custom" ? DISK_OPEN_UPGRADE : 0)
+      | (development ? DISK_OPEN_UPGRADE_DEVELOPMENT : 0)
+      | (options.resizable ? 0 : DISK_OPEN_FIXED)
+      | (digest !== undefined ? DISK_OPEN_HAS_BASE : 0)
       | (this.#rootfsNosuid ? DISK_OPEN_NOSUID : 0);
-    const base = sha256Words(options.base ?? "0".repeat(64));
-    let failure: Error | undefined;
+    const base = sha256Words(digest ?? "0".repeat(64));
     await this.#diskOperation("open the saved computer", () => {
       let status = -EIO;
       this.#runImmediateKernelEntry("open the saved computer", (entry) => {
@@ -5767,16 +5725,8 @@ export class CentralizedKernelWorker {
       });
       return status;
     }).catch((error: unknown) => { throw failure ?? error; });
-    if (this.#savedDisk === null) return false;
-    // The older journal's files, if there was one, are closed.
-    this.#kernel.setPersistentOverlayStorage(null);
-    this.#kernel.setPersistentOverlayTargetStorage(null);
-    this.#kernel.setPersistentOverlayCompactionStorage(null);
-    this.#persistentOverlayActiveStorage = null;
-    this.#persistentOverlayImportSlot = 0;
-    this.#persistentOverlayIndexSlot = null;
     this.setRootfsCompactionHandler(() => this.compactSavedDisk());
-    return true;
+    return this.#volumeMounted;
   }
 
   /** Compact the disk now, or wait for the compaction under way. */
@@ -5828,33 +5778,35 @@ export class CentralizedKernelWorker {
     const waiters = this.#diskWaiters;
     this.#diskWaiters = [];
     const opening = operation === 0;
-    if (how === DISK_DONE_MOUNTED) this.#savedDisk = { journaled: detail === 1 };
-    const failure = how === DISK_DONE_MOUNTED || how === DISK_DONE_JOURNAL ? null : this.#diskFailure(how, detail);
+    const ended = how === DISK_DONE_MOUNTED || how === DISK_DONE_JOURNAL;
+    if (ended) this.#savedDisk = { volume: how === DISK_DONE_MOUNTED, journaled: detail === 1 };
+    const failure = ended ? null : this.#diskFailure(how, detail);
     void Promise.resolve().then(() => {
-      if (failure instanceof UnconfirmedOverlayActivationError) this.failPersistenceWriter(failure);
-      if (opening && how === DISK_DONE_MOUNTED) {
+      if (failure instanceof UnconfirmedDiskError) this.failPersistenceWriter(failure);
+      if (opening && ended) {
         this.#runImmediateKernelEntry("adopt the mounted filesystem", (entry) => {
           this.#adoptRootfs(this.#kernelInstanceForEntry(entry));
         });
       }
       if (!opening && failure !== null && how !== DISK_DONE_STOPPED) {
-        this.callbacks.onHostDiagnostic?.({ pid: 0, source: "Persistent rootfs", message: `KIFS compaction failed: ${failure}` });
+        this.callbacks.onHostDiagnostic?.({ pid: 0, source: "Persistent rootfs", message: `The disk could not be compacted: ${failure}` });
       }
       for (const { resolve, reject } of waiters) failure === null ? resolve() : reject(failure);
     });
   }
 
   #diskFailure(how: number, errno: number): Error {
-    const cause = this.#diskFiles?.failure;
+    const cause = this.#kernel.openFiles.failure;
     if (how === DISK_DONE_NO_GENERATION) return new NoValidOverlayGenerationError({ cause });
     if (how === DISK_DONE_UNFINISHED) return new UnfinishedDiskError();
-    if (how === DISK_DONE_UNCONFIRMED) return new UnconfirmedOverlayActivationError(cause ?? new Error(`errno ${errno}`));
+    if (how === DISK_DONE_UNCONFIRMED) return new UnconfirmedDiskError(cause ?? new Error(`errno ${errno}`));
     if (how === DISK_DONE_MOUNT_FAILED) return refusedVolume(errno);
     const what = how === DISK_DONE_STOPPED ? "The computer stopped before its disk was compacted"
       : how === DISK_DONE_INSTALL_FAILED ? `Filesystem installation failed (errno ${errno})`
+      : errno === ERRNO.ENOMEM ? `The kernel has too little memory for this computer's disk (errno ${errno})`
       : `The computer's disk could not be read or written (errno ${errno})`;
     const error = new KernelScratchError(what, how === DISK_DONE_STOPPED ? ERRNO.ESHUTDOWN : errno);
-    return Object.assign(error, { cause }, errno === ERRNO.ENOSPC ? { code: "ENOSPC" } : {});
+    return Object.assign(error, cause === undefined ? {} : { cause }, errno === ERRNO.ENOSPC ? { code: "ENOSPC" } : {});
   }
 
   loadConfiguredRootfs(): void {
@@ -5876,7 +5828,7 @@ export class CentralizedKernelWorker {
 
   /** `/` is a KIFS volume that the kernel writes changes to. */
   get #volumeMounted(): boolean {
-    return this.#positionedRootfs !== null || this.#savedDisk !== null;
+    return this.#positionedRootfs !== null || this.#savedDisk?.volume === true;
   }
 
   hasRootfs(): boolean {
@@ -5892,7 +5844,7 @@ export class CentralizedKernelWorker {
   }
 
   startRootfsWriteback(): void {
-    if (!this.#volumeMounted || this.#rootfsWritebackTimer !== undefined) return;
+    if (!this.#volumeMounted && this.#savedDisk === null || this.#rootfsWritebackTimer !== undefined) return;
     this.#rootfsWritebackTimer = this.#registerInterval(() => {
       let status = 0;
       try {
@@ -5952,310 +5904,6 @@ export class CentralizedKernelWorker {
       });
       if (protocolFailure !== undefined) throw protocolFailure;
       return result;
-  }
-
-  enableFixedRootfsPersistence(
-    storage: PersistentOverlayStorage,
-    index?: PersistentOverlayStorage,
-    checkpointEnd?: number,
-  ): void {
-    this.#enableRootfsPersistence(storage, index, checkpointEnd, false);
-  }
-
-  enableResizableRootfsPersistence(
-    storage: PersistentOverlayStorage,
-    index?: PersistentOverlayStorage,
-    checkpointEnd?: number,
-  ): void {
-    this.#enableRootfsPersistence(storage, index, checkpointEnd, true);
-  }
-
-  #enableRootfsPersistence(
-    storage: PersistentOverlayStorage,
-    index: PersistentOverlayStorage | undefined,
-    checkpointEnd: number | undefined,
-    resizable: boolean,
-  ): void {
-    if (this.#rootfsImageLength === 0) throw new Error("persistent rootfs requires a loaded image");
-    if (index !== undefined && (!Number.isSafeInteger(checkpointEnd) || checkpointEnd! < 72)) {
-      throw new Error("indexed rootfs persistence requires a valid checkpoint boundary");
-    }
-    const observed = { failure: null as { cause: unknown } | null };
-    const monitor = (backing: PersistentOverlayStorage) => this.#monitorPersistentOverlayStorage(backing, observed);
-    this.#kernel.setPersistentOverlayStorage(monitor(storage));
-    this.#kernel.setPersistentOverlayTargetStorage(index === undefined ? null : monitor(index));
-    this.#kernel.setPersistentOverlayCompactionStorage(null);
-    let status: number | undefined;
-    let pristineRecovery = false;
-    try {
-      this.#runImmediateKernelEntry("enable rootfs persistence", (entry) => {
-        const exports = this.#kernelInstanceForEntry(entry).exports;
-        const name = resizable
-          ? (index === undefined
-            ? "kernel_rootfs_enable_resizable_persistence"
-            : "kernel_rootfs_enable_resizable_persistence_indexed")
-          : (index === undefined
-            ? "kernel_rootfs_enable_fixed_persistence"
-            : "kernel_rootfs_enable_fixed_persistence_indexed");
-        const enable = exports[name] as
-          | ((...args: number[]) => number)
-          | undefined;
-        if (typeof enable !== "function") throw new Error(`kernel lacks ${name} export`);
-        const lengthLo = this.#rootfsImageLength >>> 0;
-        const lengthHi = Math.floor(this.#rootfsImageLength / 0x1_0000_0000);
-        status = index === undefined
-          ? enable(lengthLo, lengthHi)
-          : enable(lengthLo, lengthHi, checkpointEnd! >>> 0, Math.floor(checkpointEnd! / 0x1_0000_0000));
-        if (status === -ERRNO.ENOMEM) {
-          const pristine = exports.kernel_rootfs_persistence_recovery_is_pristine as (() => number) | undefined;
-          if (typeof pristine !== "function") throw new Error("kernel lacks persistence recovery-state export");
-          pristineRecovery = pristine() === 1;
-        }
-        return undefined;
-      });
-      if (observed.failure !== null) {
-        throw preservePersistentOverlayQuotaCode(new Error(
-          `persistent overlay host storage failed during kernel initialization: ${String(observed.failure.cause)}`,
-          observed.failure,
-        ), observed.failure.cause);
-      }
-      if (status === undefined) throw new Error("kernel did not report rootfs persistence status");
-      if (status !== 0) throw new RejectedOverlayGenerationError(resizable ? "resizable" : "fixed", -status, pristineRecovery);
-      this.#kernel.setPersistentOverlayStorage(storage);
-      this.#kernel.setPersistentOverlayTargetStorage(index ?? null);
-      this.#persistentOverlayImportSlot = 0;
-      this.#persistentOverlayIndexSlot = index === undefined ? null : 1;
-      this.#persistentOverlayActiveStorage = storage;
-    } catch (error) {
-      this.#rethrowKernelEntryFatal(error);
-      this.#kernel.setPersistentOverlayStorage(null);
-      this.#kernel.setPersistentOverlayTargetStorage(null);
-      throw error;
-    }
-  }
-
-  #persistentOverlayImportSlot: 0 | 1 | 2 = 0;
-  #persistentOverlayIndexSlot: 0 | 1 | 2 | null = null;
-  #preparedOverlayImportSlot: 0 | 1 | 2 | null = null;
-  #persistentOverlayActiveStorage: PersistentOverlayStorage | null = null;
-  #preparedOverlayStorage: PersistentOverlayStorage | null = null;
-  #preparedOverlayIndexStorage: PersistentOverlayStorage | null = null;
-
-  #monitorPersistentOverlayStorage(
-    backing: PersistentOverlayStorage,
-    observed: { failure: { cause: unknown } | null },
-  ): PersistentOverlayStorage {
-    const call = <Result>(operation: () => Result): Result => {
-      try {
-        return operation();
-      } catch (error) {
-        if (!(error instanceof OverlayStorageUnexpectedEofError)) {
-          observed.failure ??= { cause: error };
-        }
-        throw error;
-      }
-    };
-    return {
-      len: () => call(() => backing.len()),
-      readExactAt: (offset, destination) => call(() => backing.readExactAt(offset, destination)),
-      writeAllAt: (offset, source) => call(() => backing.writeAllAt(offset, source)),
-      flush: () => call(() => backing.flush()),
-      truncate: (length) => call(() => backing.truncate(length)),
-      close: () => backing.close(),
-    };
-  }
-
-  convertUnindexedRootfsPersistence(
-    source: PersistentOverlayStorage,
-    target: PersistentOverlayStorage,
-    index: PersistentOverlayStorage,
-    resizable: boolean,
-  ): void {
-    if (this.#persistentOverlayActiveStorage !== null) {
-      throw new Error("legacy rootfs conversion requires an unmounted journal");
-    }
-    const observed = { failure: null as { cause: unknown } | null };
-    let status: number | undefined;
-    try {
-      this.#setPersistentOverlaySlot(0, this.#monitorPersistentOverlayStorage(source, observed));
-      this.#setPersistentOverlaySlot(1, this.#monitorPersistentOverlayStorage(target, observed));
-      this.#setPersistentOverlaySlot(2, this.#monitorPersistentOverlayStorage(index, observed));
-      this.#runImmediateKernelEntry("convert unindexed rootfs persistence", (entry) => {
-        const convert = this.#kernelInstanceForEntry(entry).exports
-          [resizable
-            ? "kernel_rootfs_convert_unindexed_resizable_persistence"
-            : "kernel_rootfs_convert_unindexed_fixed_persistence"] as (() => number) | undefined;
-        if (typeof convert !== "function") throw new Error("kernel lacks unindexed rootfs persistence conversion export");
-        status = convert();
-        return undefined;
-      });
-      if (observed.failure !== null) {
-        throw preservePersistentOverlayQuotaCode(new Error(
-          `persistent overlay host storage failed during legacy conversion: ${String(observed.failure.cause)}`,
-          observed.failure,
-        ), observed.failure.cause);
-      }
-      if (status !== 0) throw new RejectedOverlayGenerationError(resizable ? "resizable" : "fixed", -(status ?? 5));
-    } finally {
-      this.#setPersistentOverlaySlot(0, null);
-      this.#setPersistentOverlaySlot(1, null);
-      this.#setPersistentOverlaySlot(2, null);
-    }
-  }
-
-  #setPersistentOverlaySlot(slot: 0 | 1 | 2, storage: PersistentOverlayStorage | null): void {
-    if (slot === 0) this.#kernel.setPersistentOverlayStorage(storage);
-    else if (slot === 1) this.#kernel.setPersistentOverlayTargetStorage(storage);
-    else this.#kernel.setPersistentOverlayCompactionStorage(storage);
-  }
-
-  #freePersistentOverlaySlot(): 0 | 1 | 2 {
-    const slot = ([0, 1, 2] as const).find((candidate) =>
-      candidate !== this.#persistentOverlayImportSlot && candidate !== this.#persistentOverlayIndexSlot,
-    );
-    if (slot === undefined) throw new Error("no persistent overlay storage slot is available");
-    return slot;
-  }
-
-  stageSavedKifsV3(target: PersistentOverlayStorage, identity: string, developmentVolume: boolean): void {
-    if (this.#persistentOverlayActiveStorage === null || this.#preparedOverlayImportSlot !== null) {
-      throw new Error("KIFS upgrade requires a mounted journal without a pending handoff");
-    }
-    const targetSlot = this.#freePersistentOverlaySlot();
-    const words = sha256Words(identity);
-    const profile = developmentVolume ? 1 : 0;
-    const observed = { failure: null as { cause: unknown } | null };
-    let status: number | undefined;
-    this.#setPersistentOverlaySlot(targetSlot, this.#monitorPersistentOverlayStorage(target, observed));
-    try {
-      this.#runImmediateKernelEntry("stage and trial saved KIFS volume", entry => {
-        const stage = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_stage_saved_kifs_v3;
-        if (typeof stage !== "function") throw new Error("kernel lacks saved KIFS upgrade support");
-        status = stage(targetSlot, profile, ...words);
-      });
-    } finally { this.#setPersistentOverlaySlot(targetSlot, null); }
-    if (observed.failure !== null) throw observed.failure.cause;
-    if (status !== 0) {
-      const errno = -(status ?? -ERRNO.EIO);
-      throw new KernelScratchError(`KIFS upgrade staging failed (errno ${errno})`, errno);
-    }
-  }
-
-  initializeSavedKifsJournal(checkpoint: PersistentOverlayStorage, redo: PersistentOverlayStorage,
-    identity: string): void {
-    const words = sha256Words(identity);
-    const observed = { failure: null as { cause: unknown } | null };
-    let status: number = -ERRNO.EIO;
-    this.#runImmediateKernelEntry("initialize staged KIFS journal", entry => {
-      const initialize = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_initialize_saved_kifs_journal;
-      if (typeof initialize !== "function") throw new Error("kernel lacks saved KIFS journal initialization");
-      status = this.#kernel.withInactiveKifsPair(
-        this.#monitorPersistentOverlayStorage(checkpoint, observed),
-        this.#monitorPersistentOverlayStorage(redo, observed),
-        () => initialize(...words),
-      );
-    });
-    if (observed.failure !== null) throw observed.failure.cause;
-    if (status !== 0) throw new KernelScratchError("KIFS journal initialization failed", -status);
-  }
-
-  prepareRootfsPersistenceCompaction(target: PersistentOverlayStorage): void {
-    if (this.#preparedOverlayImportSlot !== null) throw new Error("rootfs persistence compaction is already prepared");
-    const targetSlot = this.#freePersistentOverlaySlot();
-    this.#setPersistentOverlaySlot(targetSlot, target);
-    let status: number | undefined;
-    try {
-      this.#runImmediateKernelEntry("prepare rootfs persistence compaction", (entry) => {
-        const prepare = this.#kernelInstanceForEntry(entry).exports
-          .kernel_rootfs_prepare_persistence_compaction as ((targetSlot: number) => number) | undefined;
-        if (typeof prepare !== "function") throw new Error("kernel lacks rootfs persistence compaction preparation export");
-        status = prepare(targetSlot);
-        return undefined;
-      });
-      if (status !== 0) throw preservePersistentOverlayQuotaCode(
-        new Error(`rootfs persistence compaction preparation failed (errno ${-(status ?? 5)})`), status,
-      );
-      this.#preparedOverlayImportSlot = targetSlot;
-      this.#preparedOverlayStorage = target;
-    } catch (error) {
-      this.#setPersistentOverlaySlot(targetSlot, null);
-      throw error;
-    }
-  }
-
-  checkpointPreparedRootfsPersistence(index: PersistentOverlayStorage): void {
-    if (this.#preparedOverlayImportSlot === null || this.#preparedOverlayStorage === null) {
-      throw new Error("rootfs persistence compaction is not prepared");
-    }
-    if (this.#preparedOverlayIndexStorage !== null) throw new Error("rootfs persistence checkpoint is already prepared");
-    const source = this.#persistentOverlayActiveStorage;
-    if (source === null) throw new Error("rootfs persistence has no active journal");
-    const indexSlot = this.#persistentOverlayImportSlot;
-    this.#setPersistentOverlaySlot(indexSlot, index);
-    let status: number | undefined;
-    try {
-      this.#runImmediateKernelEntry("checkpoint prepared rootfs persistence", (entry) => {
-        const checkpoint = this.#kernelInstanceForEntry(entry).exports
-          .kernel_rootfs_checkpoint_prepared_persistence as ((indexSlot: number) => number) | undefined;
-        if (typeof checkpoint !== "function") throw new Error("kernel lacks prepared rootfs persistence checkpoint export");
-        status = checkpoint(indexSlot);
-        return undefined;
-      });
-      if (status !== 0) throw preservePersistentOverlayQuotaCode(
-        new Error(`prepared rootfs persistence checkpoint failed (errno ${-(status ?? 5)})`), status,
-      );
-      this.#preparedOverlayIndexStorage = index;
-    } catch (error) {
-      this.#setPersistentOverlaySlot(indexSlot, source);
-      throw error;
-    }
-  }
-
-  activateRootfsPersistenceCompaction(): void {
-    const targetSlot = this.#preparedOverlayImportSlot;
-    if (targetSlot === null) throw new Error("rootfs persistence compaction is not prepared");
-    let status: number | undefined;
-    this.#runImmediateKernelEntry("activate rootfs persistence compaction", (entry) => {
-      const activate = this.#kernelInstanceForEntry(entry).exports
-        .kernel_rootfs_activate_persistence_compaction as (() => number) | undefined;
-      if (typeof activate !== "function") throw new Error("kernel lacks rootfs persistence compaction activation export");
-      status = activate();
-      return undefined;
-    });
-    if (status !== 0) throw new Error(`rootfs persistence compaction activation failed (errno ${-(status ?? 5)})`);
-    if (this.#preparedOverlayIndexStorage === null) {
-      this.#setPersistentOverlaySlot(this.#persistentOverlayImportSlot, null);
-    }
-    if (this.#persistentOverlayIndexSlot !== null) this.#setPersistentOverlaySlot(this.#persistentOverlayIndexSlot, null);
-    const newIndexSlot = this.#preparedOverlayIndexStorage === null ? null : this.#persistentOverlayImportSlot;
-    this.#persistentOverlayImportSlot = targetSlot;
-    this.#persistentOverlayIndexSlot = newIndexSlot;
-    this.#persistentOverlayActiveStorage = this.#preparedOverlayStorage;
-    this.#preparedOverlayImportSlot = null;
-    this.#preparedOverlayStorage = null;
-    this.#preparedOverlayIndexStorage = null;
-  }
-
-  cancelRootfsPersistenceCompaction(): void {
-    const targetSlot = this.#preparedOverlayImportSlot;
-    if (targetSlot === null) return;
-    try {
-      this.#runImmediateKernelEntry("cancel rootfs persistence compaction", (entry) => {
-        const cancel = this.#kernelInstanceForEntry(entry).exports
-          .kernel_rootfs_cancel_persistence_compaction as (() => void) | undefined;
-        if (typeof cancel !== "function") throw new Error("kernel lacks rootfs persistence compaction cancellation export");
-        cancel();
-        return undefined;
-      });
-    } finally {
-      if (this.#preparedOverlayIndexStorage !== null) {
-        this.#setPersistentOverlaySlot(this.#persistentOverlayImportSlot, this.#persistentOverlayActiveStorage);
-      }
-      this.#setPersistentOverlaySlot(targetSlot, null);
-      this.#preparedOverlayImportSlot = null;
-      this.#preparedOverlayStorage = null;
-      this.#preparedOverlayIndexStorage = null;
-    }
   }
 
   syncRootfsPersistence(): void {
@@ -6353,13 +6001,13 @@ export class CentralizedKernelWorker {
     let loaded: number;
     const binding = this.#rootfsPersistentImageBinding;
     if (volume !== null) {
-      this.#kernel.setPersistentOverlayStorage(volume.storage);
+      const handle = this.#kernel.openFiles.add(volume.storage);
       const mountVolume = instance.exports.kernel_rootfs_mount_kifs_v3 as
-        ((...identity: number[]) => number) | undefined;
+        ((...args: number[]) => number) | undefined;
       if (typeof mountVolume !== "function") return new Error("kernel lacks KIFS v3 root support");
-      loaded = mountVolume(...volume.identity);
+      loaded = mountVolume(handle, ...volume.identity);
       if (loaded < 0) {
-        this.#kernel.setPersistentOverlayStorage(null);
+        this.#kernel.openFiles.release(handle);
         return refusedVolume(-loaded);
       }
     } else if (binding === null) {
@@ -6703,29 +6351,24 @@ export class CentralizedKernelWorker {
   ): ImageIntegrity {
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
     if (destination.getSize() !== 0) throw new Error("rootfs export requires an empty staging file");
-    // A computer saved before KIFS v3 can be between the two halves of its
-    // journal's compaction, and then it uses every slot.
-    if (this.#preparedOverlayImportSlot !== null) {
-      throw new KernelScratchError("The computer is compacting its journal; try the export again", EAGAIN);
-    }
-    const slot = !this.#volumeMounted ? this.#freePersistentOverlaySlot() : 1;
     let storage = onProgress === undefined ? destination : reportImageWrites(destination, onProgress);
     let imageSha256 = "";
-    const observed = { failure: null as { cause: unknown } | null };
     let status: number = -EIO;
-    this.#setPersistentOverlaySlot(slot, this.#monitorPersistentOverlayStorage({
+    const { openFiles } = this.#kernel;
+    openFiles.failure = undefined;
+    const handle = openFiles.add({
       len: () => storage.getSize(),
       readExactAt: (offset, bytes) => storage.readExactAt(hostFilePositionToSafeNumber(offset), bytes),
       writeAllAt: (offset, bytes) => storage.writeAllAt(hostFilePositionToSafeNumber(offset), bytes),
       truncate: length => storage.setSize(hostFilePositionToSafeNumber(length)),
       flush: () => storage.flush(),
       close() {}, // The caller owns the staging file.
-    }, observed));
+    });
     try {
       this.#runImmediateKernelEntry("write rootfs image", entry => {
         const write = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_export_image;
         if (typeof write !== "function") throw new Error("kernel lacks rootfs image export");
-        status = write(slot, portable ? 1 : 0);
+        status = write(handle, portable ? 1 : 0);
         if (status !== 0 || !digest) return;
         if (onProgress !== undefined) {
           const total = destination.getSize();
@@ -6734,14 +6377,14 @@ export class CentralizedKernelWorker {
         }
         this.#requireMainScratchRegion().withLease(lease => {
           status = this.#invokeEntryScratchExport(entry, lease, "kernel_rootfs_storage_digest",
-            [slot, lease.exportPointer(0, 32), 32]);
+            [handle, lease.exportPointer(0, 32), 32]);
           imageSha256 = bytesToHex(lease.copyOut(0, 32));
         });
       });
     } finally {
-      this.#setPersistentOverlaySlot(slot, null);
+      openFiles.release(handle);
     }
-    if (observed.failure !== null) throw observed.failure.cause;
+    if (openFiles.failure !== undefined) throw openFiles.failure;
     if (status !== 0) {
       throw new KernelScratchError(portable && status === -ENOTSUP
         ? "A file is not in the image and has no HTTP or HTTPS address that works elsewhere"

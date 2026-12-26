@@ -2249,6 +2249,13 @@ pub fn cancel_persistence_compaction() {
     *PREPARED_PERSISTENCE.lock() = None;
 }
 
+/// Refuse to keep any more changes in the journal.
+pub fn refuse_persistence(error: Errno) {
+    if let Some(mount) = PERSISTENT_ROOTFS.lock().as_mut() {
+        mount.journal.refuse(error);
+    }
+}
+
 fn reject_fixed_persistence_mutation() -> Result<(), Errno> {
     if mounted::has_positioned_namespace() {
         return Err(Errno::EOPNOTSUPP);

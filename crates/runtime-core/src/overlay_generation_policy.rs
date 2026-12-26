@@ -4,10 +4,12 @@ use crate::overlay_activation::{ActivationRecord, from_wire, parse_wire_slot, wi
 
 const POINT_BYTES: usize = 40;
 
+/// A generation of an older journal and the numbered files it is in. `None`
+/// is the first journal, before there were generations: its number is 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Generation {
-    slot: Option<u64>,
-    number: u64,
+pub(crate) struct Generation {
+    pub(crate) slot: Option<u64>,
+    pub(crate) number: u64,
 }
 
 impl Generation {
@@ -25,13 +27,32 @@ impl Generation {
         Ok(self)
     }
 
-    fn predecessor_of(self, active: Self) -> bool {
+    pub(crate) fn predecessor_of(self, active: Self) -> bool {
         (self.number > 0 || self.slot.is_none())
             && self.number.checked_add(1) == Some(active.number) && self.slot != active.slot
     }
 
-    fn reusable_after(self, active: Self) -> bool {
+    /// Whether an unpublished generation's files may be written over.
+    pub(crate) fn reusable_after(self, active: Self) -> bool {
         self.slot.is_some() && self.number > active.number && self.slot != active.slot
+    }
+
+    /// Whether the next generation may be written into this slot.
+    pub(crate) fn may_stage(self, active: Self, source: Option<Self>) -> bool {
+        self.slot.is_some() && self.slot != active.slot && source.is_none_or(|source| self.slot != source.slot)
+    }
+
+    /// Whether this is older than `source`, the generation `active` was made of.
+    pub(crate) fn may_retire(self, active: Self, source: Self) -> bool {
+        source.slot.is_some() && source.number > 0 && source.predecessor_of(active)
+            && self.slot.is_some() && self.number > 0 && self.number < source.number
+            && self.slot != source.slot && self.slot != active.slot
+    }
+
+    /// Whether this slot holds only a copy that nothing ever named.
+    pub(crate) fn may_reclaim(self, active: Self, source: Self) -> bool {
+        active.slot.is_some() && self.slot.is_some() && self.number == 0 && self.slot != active.slot
+            && source.number > 0 && source.predecessor_of(active) && self.slot != source.slot
     }
 }
 
@@ -49,6 +70,39 @@ fn identity(bytes: &[u8]) -> Result<ActivationRecord, Errno> {
     Ok(record)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Role {
+    /// No record names any generation.
+    Unanchored,
+    Active,
+    /// Newer than the active one: its activation never happened.
+    Unpublished,
+    Inactive,
+}
+
+/// What a verified generation is to the one the records name. `EIO` when it
+/// is in that one's slot and is another.
+pub(crate) fn role(active: Option<&ActivationRecord>, candidate: &ActivationRecord) -> Result<Role, Errno> {
+    let Some(active) = active else { return Ok(Role::Unanchored) };
+    if active.slot == candidate.slot {
+        return if active.same_identity(candidate) { Ok(Role::Active) } else { Err(Errno::EIO) };
+    }
+    Ok(if candidate.generation > active.generation { Role::Unpublished } else { Role::Inactive })
+}
+
+/// `EIO` unless `found` is the generation the records name. Without records,
+/// files that nobody could verify leave open which one is the latest.
+pub(crate) fn require_active(
+    active: Option<&ActivationRecord>, found: Option<&ActivationRecord>, unverified: bool,
+) -> Result<(), Errno> {
+    let proven = match (active, found) {
+        (None, _) => !unverified,
+        (Some(active), Some(found)) => active.same_identity(found),
+        (Some(active), None) => active.slot.is_none(),
+    };
+    proven.then_some(()).ok_or(Errno::EIO)
+}
+
 fn candidate_role(input: &[u8]) -> Result<u32, Errno> {
     let flags = header(input, 8 + 2 * WIRE_BYTES, 15)?;
     let active = if flags & 1 != 0 { Some(identity(&input[8..8 + WIRE_BYTES])?) } else {
@@ -61,19 +115,11 @@ fn candidate_role(input: &[u8]) -> Result<u32, Errno> {
     };
     let finish = flags & 4 != 0;
     if flags & 8 != 0 && !finish { return Err(Errno::EINVAL); }
-    let Some(active) = active else {
-        if finish && flags & 8 != 0 { return Err(Errno::EIO); }
-        if !finish && candidate.is_none() { return Err(Errno::EINVAL); }
-        return Ok(0);
-    };
-    let Some(candidate) = candidate else {
-        return if !finish { Err(Errno::EINVAL) } else if active.slot.is_none() { Ok(0) } else { Err(Errno::EIO) };
-    };
-    if active.slot == candidate.slot {
-        return if active.same_identity(&candidate) { Ok(1) } else { Err(Errno::EIO) };
+    if finish {
+        require_active(active.as_ref(), candidate.as_ref(), flags & 8 != 0)?;
+        return Ok(u32::from(active.is_some() && candidate.is_some()));
     }
-    if finish { return Err(Errno::EIO); }
-    Ok(if candidate.generation > active.generation { 2 } else { 3 })
+    Ok(role(active.as_ref(), &candidate.ok_or(Errno::EINVAL)?)? as u32)
 }
 
 fn retention(input: &[u8]) -> Result<u32, Errno> {
@@ -89,13 +135,10 @@ fn retention(input: &[u8]) -> Result<u32, Errno> {
     if mode != 2 && flags & 8 != 0 { return Err(Errno::EINVAL); }
     let eligible = match mode {
         0 => protected.is_none() && candidate.reusable_after(active),
-        1 => protected.is_some_and(|source| source.slot.is_some() && source.number > 0
-            && source.predecessor_of(active) && candidate.slot.is_some() && candidate.number > 0
-            && candidate.number < source.number && candidate.slot != source.slot && candidate.slot != active.slot),
+        1 => protected.is_some_and(|source| candidate.may_retire(active, source)),
         2 => active.number == 2 && protected.is_some_and(|source| source.number == 1 && source.predecessor_of(active))
             && candidate.slot.is_none() && candidate.number == 0 && flags & 8 != 0,
-        3 => candidate.slot.is_some() && candidate.slot != active.slot
-            && protected.is_none_or(|source| candidate.slot != source.slot),
+        3 => candidate.may_stage(active, protected),
         _ => return Err(Errno::EINVAL),
     };
     Ok(u32::from(eligible))
@@ -117,9 +160,7 @@ fn reclaim_unpublished(input: &[u8]) -> Result<u32, Errno> {
     active.validate()?;
     if !active.same_identity(&selected) { return Err(Errno::EIO); }
     let active = Generation { slot: active.slot, number: active.generation };
-    Ok(u32::from(active.slot.is_some() && candidate.slot.is_some() && candidate.number == 0
-        && candidate.slot != active.slot && protected.is_some_and(|source| source.number > 0
-            && source.predecessor_of(active) && candidate.slot != source.slot)))
+    Ok(u32::from(protected.is_some_and(|source| candidate.may_reclaim(active, source))))
 }
 
 /// Whether no install of this disk ever finished.

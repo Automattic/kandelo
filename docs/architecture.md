@@ -4325,19 +4325,17 @@ acceptance remain separate work.
 Boot can retry a memory-limited journal through the bounded Rust legacy
 converter even below the byte-based conversion threshold. This is permitted
 only when Rust reports that the failed recovery did not publish namespace,
-allocation-statistic or FIFO changes. The host reads that scalar immediately
-after `ENOMEM` in the same kernel entry and attaches it to the rejection;
-an unqualified resource error is not retry authority. Rust clears this state
-before publication, on reset, and when refusing an already active mount.
-The scalar export is included in the branch's ABI 55 snapshot.
+allocation-statistic or FIFO changes; an unqualified resource error is not
+retry authority. Rust clears this state before publication, on reset, and
+when refusing an already active mount.
 FIFO-registry allocation now completes before this publication boundary.
 A refusal there can therefore qualify as pristine; once namespace changes
 publish, recovery still cannot reuse the kernel after a later failure.
 
-The host attempts at most one conversion for that rejection, into a separate
-slot that preserves verified fallbacks. Rust validates and converts the
-source, then the host seals/verifies the target and mounts it before selecting
-the new generation. Failed conversion, quota exhaustion or rejected target
+The kernel attempts at most one conversion for that rejection, into a separate
+slot that preserves verified fallbacks. It validates and converts the source,
+then seals, verifies and mounts the target before selecting the new
+generation. Failed conversion, quota exhaustion or rejected target
 leaves the source in place and fails closed; a target rejection alone does not
 prove source corruption. It must not select an older generation merely
 because the newest exhausted memory. A failure after namespace publication
@@ -4356,19 +4354,15 @@ Before target mutation, selection anchors the current source and repairs both
 control replicas. A degraded pair repairs its missing or stale replica first,
 never overwriting the sole newest record first. Activation and both control
 write/truncate/flush operations run synchronously before guest dispatch. An
-unconfirmed activation synchronously poisons the kernel-entry gate before any
-queued continuation can run, even though worker termination is asynchronous.
-The host retains possibly aliased target handles instead of truncating them.
+unconfirmed activation stops the writer in the same kernel entry, before any
+guest can run, and the host is told to end the machine. The files stay as they
+are: the next start decides from what the disk holds.
 
-Activation owners are terminal after publication failure or close. Failed
-descriptor cleanup retains one bounded, charged quarantine obligation; further
-acquisition refuses rather than losing descriptor ownership or retrying a
-potentially reused numeric descriptor. Realm teardown is the final release
-boundary when close cannot be proven. Generation metadata charges include
-the two controls and their owner.
+A file that cannot be closed or removed is reported and left, and the next
+start or compaction tries again. The host ends the realm that owns a handle it
+could not close.
 
-These host publication changes apply to both Node and OPFS within the
-ABI 55 candidate. Earlier prototype hosts that ignore the controls are
+The records apply to both Node and OPFS. Earlier prototype hosts that ignore the controls are
 not supported writers or downgrade targets. Checksums detect damage; they do
 not reconstruct lost data or detect coordinated replay of every control and
 data file. Browser flush still does not establish OS/device power-loss safety.
@@ -4399,7 +4393,7 @@ it is not filesystem capacity. At that bound Rust returns an internal `EAGAIN`
 and records a compaction request. The shared kernel worker consumes the request
 through `kernel_rootfs_take_compaction_request`, retains the syscall's copied
 arguments and existing descriptor retry authority, and asks for a compaction
-at once (`kernel_disk_compact`, or the host's compactor for an older journal).
+at once (`kernel_disk_compact`).
 Both Node and browser wait for its end rather than for the check that follows
 every periodic writeback. Concurrent waiters share one compaction.
 The compactor's ordinary failure backoff does not delay a demand request.
@@ -5754,9 +5748,7 @@ syscalls pending while the kernel writes the volume to local staging storage.
 Writable shared mappings contribute the changes already published to the
 filesystem. Syscalls resume as soon as the file is written: neither the kernel
 nor the host reads it again. A computer saved before KIFS v3
-exports the same format; while its old journal is being compacted the export
-fails with `EAGAIN`, because the compaction uses every storage slot. The writer
-resolves
+exports the same format. The writer resolves
 deferred file and archive URLs through the source machine's transport mapping
 without fetching their bodies, and writes those absolute addresses with their
 original integrity metadata. An export fails if a remaining lazy reference

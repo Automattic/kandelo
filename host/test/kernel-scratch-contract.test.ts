@@ -1033,18 +1033,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.installHostStdinPipe::kernel-export-direct-use::install(pid)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#enableRootfsPersistence::kernel-pointer-export-bypass::enable(lengthLo, lengthHi)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#enableRootfsPersistence::kernel-pointer-export-bypass::enable(lengthLo, lengthHi, checkpointEnd! >>> 0, Math.floor(checkpointEnd! / 0x1_0000_0000))",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#enableRootfsPersistence::kernel-export-direct-use::pristine()",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.convertUnindexedRootfsPersistence::kernel-pointer-export-bypass::convert()",
-  ),
-  reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#configureRootfs::kernel-export-direct-use::setMetadataBudget(metadataBudgetBytes)",
   ),
   reviewedScalarKernelExportCall(
@@ -1073,18 +1061,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#handleSyscallInner::kernel-export-direct-use::sync()",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.prepareRootfsPersistenceCompaction::kernel-export-direct-use::prepare(targetSlot)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.checkpointPreparedRootfsPersistence::kernel-export-direct-use::checkpoint(indexSlot)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.activateRootfsPersistenceCompaction::kernel-export-direct-use::activate()",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.cancelRootfsPersistenceCompaction::kernel-export-direct-use::cancel()",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.syncRootfsPersistence::kernel-export-direct-use::sync()",
@@ -1487,15 +1463,15 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   // KIFS v3 accepts eight scalar identity words and obtains volume bytes
   // through the worker's positioned storage provider.
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::kernel-export-direct-use::mountVolume(...volume.identity)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::kernel-export-direct-use::mountVolume(handle, ...volume.identity)",
   ),
   // A saved computer's exports take flags, a digest's words, a request number
   // and its answer. File bytes cross only the `host_disk_*` imports.
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.openSavedDisk::kernel-export-direct-use::open(flags, ...base)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.openSavedComputer::kernel-export-direct-use::open(flags, ...base)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.openSavedDisk::kernel-export-direct-use::reply(request, answer)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.openSavedComputer::kernel-export-direct-use::reply(request, answer)",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.compactSavedDisk::kernel-export-direct-use::compact()",
@@ -1506,17 +1482,10 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.startRootfsWriteback::kernel-export-direct-use::maintain()",
   ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.initializeSavedKifsJournal::kernel-export-direct-use::initialize(...words)",
-  ),
   // The image export takes a storage slot and a flag. Its bytes cross only the
   // positioned-storage imports.
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#writeRootfsImage::kernel-export-direct-use::write(slot, portable ? 1 : 0)",
-  ),
-  // An upgrade uses scalar status, identity words and positioned I/O.
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.stageSavedKifsV3::kernel-export-direct-use::stage(targetSlot, profile, ...words)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#writeRootfsImage::kernel-export-direct-use::write(handle, portable ? 1 : 0)",
   ),
   // Reviewed: `kernel_set_image_build_determinism` takes the image-build
   // seed and epoch as four 32-bit scalar words, once at boot before any
@@ -2962,21 +2931,6 @@ const auditAllowances: AuditAllowance[] = [
     key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination(ptr, len, "host_disk_read destination")',
     disposition: "rust-lent",
     why: "The disk file read import binds its Rust-owned pointer and exact capacity before copying positioned storage bytes into kernel memory.",
-  },
-  {
-    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination(ptr, len, "host_overlay_read destination")',
-    disposition: "rust-lent",
-    why: "The active journal read import binds its Rust-owned pointer and exact capacity before copying positioned storage bytes into kernel memory.",
-  },
-  {
-    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination(ptr, len, "host_overlay_target_read destination")',
-    disposition: "rust-lent",
-    why: "The checkpoint or target read import binds its Rust-owned pointer and exact capacity before copying positioned storage bytes into kernel memory.",
-  },
-  {
-    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination(ptr, len, "host_overlay_compaction_read destination")',
-    disposition: "rust-lent",
-    why: "The compaction source read import binds its Rust-owned pointer and exact capacity before copying positioned storage bytes into kernel memory.",
   },
   {
     key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination( statPtr, WASM_STAT_SIZE, "host_fstat destination", )',

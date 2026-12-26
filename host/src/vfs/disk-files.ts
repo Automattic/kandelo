@@ -25,13 +25,35 @@ export interface DiskKernel {
   reply(request: number, answer: number): Promise<number>;
 }
 
-export class DiskFiles {
-  readonly #open = new Map<number, PersistentOverlayStorage>();
-  #handles = 0;
+/** Open files that the kernel names by number. */
+export class OpenFiles {
+  readonly #files = new Map<number, PersistentOverlayStorage>();
+  #last = 0;
   /** What went wrong last. The kernel only learns its errno. */
   failure: unknown;
 
+  add(file: PersistentOverlayStorage): number {
+    this.#files.set(++this.#last, file);
+    return this.#last;
+  }
+
+  get(handle: number): PersistentOverlayStorage {
+    const file = this.#files.get(handle);
+    if (file === undefined) throw Object.assign(new Error("EBADF: no such open file"), { code: "EBADF" });
+    return file;
+  }
+
+  /** Forget a file without closing it. */
+  release(handle: number): PersistentOverlayStorage {
+    const file = this.get(handle);
+    this.#files.delete(handle);
+    return file;
+  }
+}
+
+export class DiskFiles {
   constructor(
+    private readonly files: OpenFiles,
     private readonly directory: DiskDirectory,
     private readonly kernel: DiskKernel,
     private readonly errno: (error: unknown) => number,
@@ -40,7 +62,7 @@ export class DiskFiles {
   /** Answer `request` with what `run` gives, on a later turn. */
   ask(request: number, run: () => number | Promise<number>): void {
     void Promise.resolve().then(run).catch((error: unknown) => {
-      this.failure = error;
+      this.files.failure = error;
       return this.errno(error);
     }).then((answer) => this.kernel.reply(request, answer)).then((status) => {
       if (status < 0) console.error(`The kernel did not take the answer to disk request ${request} (errno ${-status})`);
@@ -51,8 +73,7 @@ export class DiskFiles {
     this.ask(request, async () => {
       const file = await this.directory.open(name, create);
       if (file === null) return -ERRNO.ENOENT;
-      this.#open.set(++this.#handles, file);
-      return this.#handles;
+      return this.files.add(file);
     });
   }
 
@@ -75,17 +96,5 @@ export class DiskFiles {
 
   flushNames(): void {
     this.directory.flushNames?.();
-  }
-
-  file(handle: number): PersistentOverlayStorage {
-    const file = this.#open.get(handle);
-    if (file === undefined) throw Object.assign(new Error("EBADF: no such disk file"), { code: "EBADF" });
-    return file;
-  }
-
-  close(handle: number): void {
-    const file = this.file(handle);
-    this.#open.delete(handle);
-    file.close();
   }
 }

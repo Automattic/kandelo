@@ -4586,8 +4586,8 @@ mount would hide.
 `kernel_rootfs_check_image(length_low, length_high, digest_words...)` returns 1
 for an image of that length and SHA-256 digest and 0 for a damaged one. A host
 with a digest calls it before `kernel_rootfs_load_image`.
-`kernel_rootfs_storage_digest(slot, pointer, length)` writes the digest of what
-a storage slot holds, such as an exported image. `host_image_read` may return
+`kernel_rootfs_storage_digest(handle, pointer, length)` writes the digest of what
+an open file holds, such as an exported image. `host_image_read` may return
 fewer bytes than asked for; the kernel caches what it reads.
 
 The kernel decides how often to fetch a deferred file and how long to wait.
@@ -4600,8 +4600,8 @@ says nothing is left to wait for. `host_resolution_failed(pointer, length,
 errno)` replaces `host_resolution_rejected`; errno 0 means the bytes failed
 their check. `kernel_resolve_restart` is gone.
 
-The kernel decides which files are a saved computer's KIFS disk and in what
-order they change. `kernel_disk_open(flags, base words...)` opens or makes a
+The kernel decides which files are a saved computer's disk, or its older
+journal, and in what order they change. `kernel_disk_open(flags, base words...)` opens or makes a
 disk and `kernel_disk_compact()` compacts it; both end with
 `host_disk_done(operation, how, detail)`. `kernel_disk_maintain()` writes
 changes back and compacts a disk that has grown enough. `kernel_disk_stop()` returns 1 while
@@ -4612,6 +4612,9 @@ host answers with `kernel_disk_reply(request, answer)`, after one
 `_flush`, `_truncate`, `_close` and `_flush_names` act at once on the handles
 those answers gave. `shared::disk_contract` has the flags and outcomes. This
 replaces `kernel_rootfs_install_image`, `kernel_rootfs_mount_kifs_v3_journaled`,
-`kernel_rootfs_kifs_compaction_needed` and the KIFS handoff exports.
+`kernel_rootfs_kifs_compaction_needed`, the exports that enabled, converted,
+checkpointed and compacted a journal or staged a KIFS copy of it, and the
+fifteen `host_overlay_*` imports. `kernel_rootfs_export_image` now takes one of
+these handles.
 
 Programs keep ABI 56. Rebuild the kernel and host together.

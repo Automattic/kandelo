@@ -206,19 +206,9 @@ export class OpfsOverlayStorageFile implements PersistentOverlayStorage {
   }
 
   static async open(name: string): Promise<OpfsOverlayStorageFile> {
-    const storage = await OpfsOverlayStorageFile.openFile(name, "legacy", "journal", true);
+    const storage = await OpfsOverlayStorageFile.openEntry(name, "journal", true);
     if (storage === null) throw storageError("EIO");
     return storage;
-  }
-
-  static openFile(
-    name: string,
-    slot: "legacy" | `g${number}`,
-    suffix: import("./overlay-generation-selection").OverlayGenerationFile,
-    create: boolean,
-    closeLedger?: StorageCloseLedger,
-  ): Promise<OpfsOverlayStorageFile | null> {
-    return OpfsOverlayStorageFile.openEntry(name, slot === "legacy" ? suffix : `${slot}.${suffix}`, create, closeLedger);
   }
 
   /** `null` when there is no such file and `create` is false. */

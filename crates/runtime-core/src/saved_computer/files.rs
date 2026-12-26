@@ -9,6 +9,7 @@ use spin::Mutex;
 use wasm_posix_shared::Errno;
 
 use super::Refusal;
+use super::journals::Fault;
 use crate::positioned_storage::PositionedStorage;
 
 /// What this machine needs from its host. Names are relative to the computer.
@@ -56,6 +57,9 @@ pub enum Note {
     Upgrade,
 }
 
+/// Files a computer can have. Real ones have a dozen.
+const MAX_NAMES: usize = 4096;
+
 /// The one question a host may have open.
 #[derive(Default)]
 pub(super) struct Question {
@@ -72,6 +76,7 @@ impl Question {
 
     pub(super) fn name(&mut self, request: u32, name: &[u8]) -> Result<(), Errno> {
         self.is(request)?;
+        if self.names.len() == MAX_NAMES { return Err(Errno::ENOMEM); }
         self.names.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
         let mut copy = Vec::new();
         copy.try_reserve_exact(name.len()).map_err(|_| Errno::ENOMEM)?;
@@ -91,11 +96,13 @@ impl Question {
 pub(super) struct Files<H> {
     pub(super) host: H,
     pub(super) question: Arc<Mutex<Question>>,
+    /// The first call on an open file that the host failed.
+    failure: Arc<Mutex<Option<Errno>>>,
 }
 
 impl<H: DiskHost> Files<H> {
     pub(super) fn new(host: H) -> Self {
-        Self { host, question: Arc::default() }
+        Self { host, question: Arc::default(), failure: Arc::default() }
     }
 
     async fn ask(&self, ask: impl FnOnce(&H, u32)) -> Result<u32, Errno> {
@@ -152,7 +159,19 @@ impl<H: DiskHost> Files<H> {
     }
 
     fn file(&self, handle: u32) -> File<H> {
-        File(Arc::new(Open { host: self.host.clone(), handle }))
+        File(Arc::new(Open { host: self.host.clone(), handle, failure: self.failure.clone() }))
+    }
+
+    /// Have the kernel use open files. The kernel reports bad contents and a
+    /// failure of the host alike, and only the first says something about the
+    /// disk.
+    pub(super) fn attempt<T>(&self, run: impl FnOnce() -> Result<T, Errno>) -> Result<T, Fault> {
+        *self.failure.lock() = None;
+        let result = run();
+        match self.failure.lock().take() {
+            Some(error) => Err(Fault::Storage(error)),
+            None => result.map_err(Fault::Refused),
+        }
     }
 
     pub(super) fn cleanup_failed(&self, what: &str, error: Errno) {
@@ -163,6 +182,16 @@ impl<H: DiskHost> Files<H> {
 struct Open<H: DiskHost> {
     host: H,
     handle: u32,
+    failure: Arc<Mutex<Option<Errno>>>,
+}
+
+impl<H: DiskHost> Open<H> {
+    fn note<T>(&self, result: Result<T, Errno>) -> Result<T, Errno> {
+        if let Err(error) = &result {
+            self.failure.lock().get_or_insert(*error);
+        }
+        result
+    }
 }
 
 impl<H: DiskHost> Drop for Open<H> {
@@ -176,6 +205,11 @@ impl<H: DiskHost> Drop for Open<H> {
 pub(super) struct File<H: DiskHost>(Arc<Open<H>>);
 
 impl<H: DiskHost> File<H> {
+    #[cfg(test)]
+    pub(super) fn handle(&self) -> u32 {
+        self.0.handle
+    }
+
     /// The bytes, when the file is exactly as long as `buffer`.
     pub(super) fn read_whole<const N: usize>(&self) -> Result<Option<[u8; N]>, Errno> {
         if self.0.host.len(self.0.handle)? != N as u64 {
@@ -199,7 +233,7 @@ impl<H: DiskHost> File<H> {
     }
 
     pub(super) fn digest(&self) -> Result<[u8; 32], Errno> {
-        let Open { host, handle } = &*self.0;
+        let Open { host, handle, .. } = &*self.0;
         crate::storage_digest::digest(host.len(*handle)?, |offset, bytes| {
             host.read(*handle, offset, bytes)?;
             Ok(bytes.len())
@@ -213,22 +247,27 @@ impl<H: DiskHost> File<H> {
 
 impl<H: DiskHost> PositionedStorage for File<H> {
     fn len(&mut self) -> Result<u64, Errno> {
-        self.0.host.len(self.0.handle)
+        self.0.note(self.0.host.len(self.0.handle))
     }
 
     fn read_exact_at(&mut self, offset: u64, bytes: &mut [u8]) -> Result<(), Errno> {
-        self.0.host.read(self.0.handle, offset, bytes)
+        let result = self.0.host.read(self.0.handle, offset, bytes);
+        // Reading past the end is the reader's doing.
+        if result.is_err() && self.len()? < offset.saturating_add(bytes.len() as u64) {
+            return Err(Errno::EIO);
+        }
+        self.0.note(result)
     }
 
     fn write_all_at(&mut self, offset: u64, bytes: &[u8]) -> Result<(), Errno> {
-        self.0.host.write(self.0.handle, offset, bytes)
+        self.0.note(self.0.host.write(self.0.handle, offset, bytes))
     }
 
     fn flush(&mut self) -> Result<(), Errno> {
-        self.0.host.flush(self.0.handle)
+        self.0.note(self.0.host.flush(self.0.handle))
     }
 
     fn truncate(&mut self, length: u64) -> Result<(), Errno> {
-        self.0.host.truncate(self.0.handle, length)
+        self.0.note(self.0.host.truncate(self.0.handle, length))
     }
 }

@@ -23,7 +23,6 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::mem::size_of;
 use core::slice;
-use sha2::{Digest, Sha256};
 
 use wasm_posix_shared::{
     abi,
@@ -49,7 +48,7 @@ use crate::process_snapshot_wire::{
 use crate::signal::{
     deliver_pending_signals_for_tid_with_locks, deliver_pending_signals_with_locks,
 };
-use crate::saved_computer::{DiskHost, Note, Operation, Options, Outcome, Refusal, SavedComputer};
+use crate::saved_computer::{DiskHost, Note, Operation, Options, Outcome, Refusal, SavedComputer, Upgrade};
 use crate::syscalls;
 use crate::lifecycle::{
     self, Completion as LifecycleCompletion, Request as LifecycleRequest,
@@ -204,21 +203,6 @@ unsafe extern "C" {
     // `disk_contract::DONE_*`. `detail` is the errno of a failure, and 1 for a
     // mounted disk with a journal. The host only records it.
     fn host_disk_done(operation: u32, how: u32, detail: u32);
-    fn host_overlay_len() -> i64;
-    fn host_overlay_read(offset: i64, ptr: *mut u8, len: u32) -> i32;
-    fn host_overlay_write(offset: i64, ptr: *const u8, len: u32) -> i32;
-    fn host_overlay_flush() -> i32;
-    fn host_overlay_truncate(len: i64) -> i32;
-    fn host_overlay_target_len() -> i64;
-    fn host_overlay_target_read(offset: i64, ptr: *mut u8, len: u32) -> i32;
-    fn host_overlay_target_write(offset: i64, ptr: *const u8, len: u32) -> i32;
-    fn host_overlay_target_flush() -> i32;
-    fn host_overlay_target_truncate(len: i64) -> i32;
-    fn host_overlay_compaction_len() -> i64;
-    fn host_overlay_compaction_read(offset: i64, ptr: *mut u8, len: u32) -> i32;
-    fn host_overlay_compaction_write(offset: i64, ptr: *const u8, len: u32) -> i32;
-    fn host_overlay_compaction_flush() -> i32;
-    fn host_overlay_compaction_truncate(len: i64) -> i32;
     fn host_pwrite(
         handle: i64,
         buf_ptr: *const u8,
@@ -2505,14 +2489,12 @@ fn host_storage() -> Result<(), Errno> {
     Ok(())
 }
 
-struct HostOverlayStorage;
-
-/// Open an explicitly selected standalone KIFS v3 root using the active
-/// positioned-storage imports. No legacy loader is consulted.
+/// Mount the standalone KIFS v3 volume in the open file `handle` as `/`.
 /// Success returns 1: the volume's checksum is CRC32C. The retired SHA-256
 /// revision, reported as 0 before, is refused with `EOPNOTSUPP`.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_rootfs_mount_kifs_v3(
+    handle: u32,
     identity0: u32,
     identity1: u32,
     identity2: u32,
@@ -2523,7 +2505,7 @@ pub extern "C" fn kernel_rootfs_mount_kifs_v3(
     identity7: u32,
 ) -> i32 {
     let identity = volume_identity([identity0, identity1, identity2, identity3, identity4, identity5, identity6, identity7]);
-    match crate::rootfs::mount_kifs_v3(Box::new(HostOverlayStorage), identity) {
+    match crate::rootfs::mount_kifs_v3(Box::new(HostFile(handle)), identity) {
         Ok(()) => 1,
         Err(error) => -(error as i32),
     }
@@ -2537,41 +2519,8 @@ fn volume_identity(words: [u32; 8]) -> [u8; 32] {
     identity
 }
 
-/// Stage and trial a quiescent saved computer while retaining its mounted journal.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_stage_saved_kifs_v3(
-    target_slot: u32, development_volume: u32,
-    identity0: u32, identity1: u32, identity2: u32, identity3: u32,
-    identity4: u32, identity5: u32, identity6: u32, identity7: u32,
-) -> i32 {
-    if development_volume > 1 { return -(Errno::EINVAL as i32); }
-    let identity = volume_identity([identity0, identity1, identity2, identity3, identity4, identity5, identity6, identity7]);
-    let result = persistent_storage_slot(target_slot).and_then(|target| {
-        crate::rootfs::stage_saved_kifs_v3(target, development_volume == 1, identity, |request, bytes| match request {
-            crate::rootfs::ByteReq::Image { offset } => WasmHostIO.image_read(bytes, offset),
-            _ => Err(Errno::ENOTSUP),
-        })
-    });
-    match result { Ok(()) => 0, Err(error) => -(error as i32) }
-}
-
 fn read_physical_persistent_image(offset: u64, destination: &mut [u8]) -> Result<usize, Errno> {
     WasmHostIO.image_read(destination, offset)
-}
-
-/// Flush the initial log without replacing the mounted legacy source.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_initialize_saved_kifs_journal(
-    id0: u32, id1: u32, id2: u32, id3: u32,
-    id4: u32, id5: u32, id6: u32, id7: u32,
-) -> i32 {
-    let identity = volume_identity([id0, id1, id2, id3, id4, id5, id6, id7]);
-    match crate::rootfs::initialize_saved_kifs_journal(
-        HostOverlayStorage, HostOverlayCompactionStorage, identity,
-    ) {
-        Ok(()) => 0,
-        Err(error) => -(error as i32),
-    }
 }
 
 #[unsafe(no_mangle)]
@@ -2621,245 +2570,24 @@ pub extern "C" fn kernel_rootfs_load_persistent_image(
     }
 }
 
-struct HostOverlayTargetStorage;
+/// A file the host holds open and owns.
+struct HostFile(u32);
 
-struct HostOverlayCompactionStorage;
-
-impl crate::persistent_overlay::OverlayStorage for HostOverlayStorage {
+impl crate::positioned_storage::PositionedStorage for HostFile {
     fn len(&mut self) -> Result<u64, Errno> {
-        host_storage()?;
-        let length = unsafe { host_overlay_len() };
-        u64::try_from(length).map_err(|_| Errno::EIO)
+        HostDisk.len(self.0)
     }
-
-    fn read_exact_at(&mut self, offset: u64, dst: &mut [u8]) -> Result<(), Errno> {
-        host_storage()?;
-        let offset = i64::try_from(offset).map_err(|_| Errno::EOVERFLOW)?;
-        let len = u32::try_from(dst.len()).map_err(|_| Errno::EOVERFLOW)?;
-        i32_to_result(unsafe { host_overlay_read(offset, dst.as_mut_ptr(), len) })
+    fn read_exact_at(&mut self, offset: u64, bytes: &mut [u8]) -> Result<(), Errno> {
+        HostDisk.read(self.0, offset, bytes)
     }
-
-    fn write_all_at(&mut self, offset: u64, src: &[u8]) -> Result<(), Errno> {
-        host_storage()?;
-        let offset = i64::try_from(offset).map_err(|_| Errno::EOVERFLOW)?;
-        let len = u32::try_from(src.len()).map_err(|_| Errno::EOVERFLOW)?;
-        i32_to_result(unsafe { host_overlay_write(offset, src.as_ptr(), len) })
+    fn write_all_at(&mut self, offset: u64, bytes: &[u8]) -> Result<(), Errno> {
+        HostDisk.write(self.0, offset, bytes)
     }
-
     fn flush(&mut self) -> Result<(), Errno> {
-        host_storage()?;
-        i32_to_result(unsafe { host_overlay_flush() })
+        HostDisk.flush(self.0)
     }
-
-    fn truncate(&mut self, len: u64) -> Result<(), Errno> {
-        host_storage()?;
-        let len = i64::try_from(len).map_err(|_| Errno::EOVERFLOW)?;
-        i32_to_result(unsafe { host_overlay_truncate(len) })
-    }
-}
-
-impl crate::persistent_overlay::OverlayStorage for HostOverlayTargetStorage {
-    fn len(&mut self) -> Result<u64, Errno> {
-        host_storage()?;
-        let length = unsafe { host_overlay_target_len() };
-        u64::try_from(length).map_err(|_| Errno::EIO)
-    }
-
-    fn read_exact_at(&mut self, offset: u64, dst: &mut [u8]) -> Result<(), Errno> {
-        host_storage()?;
-        let offset = i64::try_from(offset).map_err(|_| Errno::EOVERFLOW)?;
-        let len = u32::try_from(dst.len()).map_err(|_| Errno::EOVERFLOW)?;
-        i32_to_result(unsafe { host_overlay_target_read(offset, dst.as_mut_ptr(), len) })
-    }
-
-    fn write_all_at(&mut self, offset: u64, src: &[u8]) -> Result<(), Errno> {
-        host_storage()?;
-        let offset = i64::try_from(offset).map_err(|_| Errno::EOVERFLOW)?;
-        let len = u32::try_from(src.len()).map_err(|_| Errno::EOVERFLOW)?;
-        i32_to_result(unsafe { host_overlay_target_write(offset, src.as_ptr(), len) })
-    }
-
-    fn flush(&mut self) -> Result<(), Errno> {
-        host_storage()?;
-        i32_to_result(unsafe { host_overlay_target_flush() })
-    }
-
-    fn truncate(&mut self, len: u64) -> Result<(), Errno> {
-        host_storage()?;
-        let len = i64::try_from(len).map_err(|_| Errno::EOVERFLOW)?;
-        i32_to_result(unsafe { host_overlay_target_truncate(len) })
-    }
-}
-
-impl crate::persistent_overlay::OverlayStorage for HostOverlayCompactionStorage {
-    fn len(&mut self) -> Result<u64, Errno> {
-        host_storage()?;
-        let length = unsafe { host_overlay_compaction_len() };
-        u64::try_from(length).map_err(|_| Errno::EIO)
-    }
-
-    fn read_exact_at(&mut self, offset: u64, dst: &mut [u8]) -> Result<(), Errno> {
-        host_storage()?;
-        let offset = i64::try_from(offset).map_err(|_| Errno::EOVERFLOW)?;
-        let len = u32::try_from(dst.len()).map_err(|_| Errno::EOVERFLOW)?;
-        i32_to_result(unsafe { host_overlay_compaction_read(offset, dst.as_mut_ptr(), len) })
-    }
-
-    fn write_all_at(&mut self, offset: u64, src: &[u8]) -> Result<(), Errno> {
-        host_storage()?;
-        let offset = i64::try_from(offset).map_err(|_| Errno::EOVERFLOW)?;
-        let len = u32::try_from(src.len()).map_err(|_| Errno::EOVERFLOW)?;
-        i32_to_result(unsafe { host_overlay_compaction_write(offset, src.as_ptr(), len) })
-    }
-
-    fn flush(&mut self) -> Result<(), Errno> {
-        host_storage()?;
-        i32_to_result(unsafe { host_overlay_compaction_flush() })
-    }
-
-    fn truncate(&mut self, len: u64) -> Result<(), Errno> {
-        host_storage()?;
-        let len = i64::try_from(len).map_err(|_| Errno::EOVERFLOW)?;
-        i32_to_result(unsafe { host_overlay_compaction_truncate(len) })
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_persistence_recovery_is_pristine() -> u32 {
-    u32::from(crate::rootfs::persistence_recovery_is_pristine())
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_enable_fixed_persistence(
-    image_len_lo: u32,
-    image_len_hi: u32,
-) -> i32 {
-    enable_rootfs_persistence(image_len_lo, image_len_hi, None, false)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_enable_fixed_persistence_indexed(
-    image_len_lo: u32,
-    image_len_hi: u32,
-    checkpoint_end_lo: u32,
-    checkpoint_end_hi: u32,
-) -> i32 {
-    let checkpoint_end = (u64::from(checkpoint_end_hi) << 32) | u64::from(checkpoint_end_lo);
-    enable_rootfs_persistence(image_len_lo, image_len_hi, Some(checkpoint_end), false)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_convert_unindexed_fixed_persistence() -> i32 {
-    let mut source = HostOverlayStorage;
-    let base_digest = match runtime_core::persistent_overlay::read_overlay_base_digest(&mut source) {
-        Ok(digest) => digest,
-        Err(error) => return -(error as i32),
-    };
-    match runtime_core::persistent_overlay::convert_unindexed_fixed_journal(
-        &mut source,
-        HostOverlayTargetStorage,
-        HostOverlayCompactionStorage,
-        base_digest,
-    ) {
-        Ok(_) => 0,
-        Err(error) => -(error as i32),
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_convert_unindexed_resizable_persistence() -> i32 {
-    let mut source = HostOverlayStorage;
-    let base_digest = match runtime_core::persistent_overlay::read_overlay_base_digest(&mut source) {
-        Ok(digest) => digest,
-        Err(error) => return -(error as i32),
-    };
-    match runtime_core::persistent_overlay::convert_unindexed_resizable_journal(
-        &mut source,
-        HostOverlayTargetStorage,
-        HostOverlayCompactionStorage,
-        base_digest,
-    ) {
-        Ok(_) => 0,
-        Err(error) => -(error as i32),
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_enable_resizable_persistence(
-    image_len_lo: u32,
-    image_len_hi: u32,
-) -> i32 {
-    enable_rootfs_persistence(image_len_lo, image_len_hi, None, true)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_enable_resizable_persistence_indexed(
-    image_len_lo: u32,
-    image_len_hi: u32,
-    checkpoint_end_lo: u32,
-    checkpoint_end_hi: u32,
-) -> i32 {
-    let checkpoint_end = (u64::from(checkpoint_end_hi) << 32) | u64::from(checkpoint_end_lo);
-    enable_rootfs_persistence(image_len_lo, image_len_hi, Some(checkpoint_end), true)
-}
-
-fn enable_rootfs_persistence(
-    image_len_lo: u32,
-    image_len_hi: u32,
-    checkpoint_end: Option<u64>,
-    resizable: bool,
-) -> i32 {
-    let image_len = (u64::from(image_len_hi) << 32) | u64::from(image_len_lo);
-    let mut host = WasmHostIO;
-    let base_digest = if let Some(binding) = crate::rootfs::persistent_image_binding() {
-        if binding.physical_length != image_len { return -(Errno::EINVAL as i32); }
-        binding.digest
-    } else {
-        if crate::rootfs::image_length() != Some(image_len) { return -(Errno::EINVAL as i32); }
-        let mut digest = Sha256::new();
-        let mut bytes = [0u8; 64 * 1024];
-        let mut offset = 0u64;
-        while offset < image_len {
-            let length = usize::try_from((image_len - offset).min(bytes.len() as u64))
-                .unwrap_or(bytes.len());
-            let read = match host.image_read(&mut bytes[..length], offset) {
-                Ok(read) if read > 0 && read <= length => read,
-                _ => return -(Errno::EIO as i32),
-            };
-            digest.update(&bytes[..read]);
-            offset += read as u64;
-        }
-        digest.finalize().into()
-    };
-    let mut image_source = |request, bytes: &mut [u8]| match request {
-        crate::rootfs::ByteReq::Image { offset } => host.image_read(bytes, offset),
-        _ => Err(Errno::ENOSYS),
-    };
-    let result = match (checkpoint_end, resizable) {
-        (Some(end), true) => crate::rootfs::enable_resizable_persistence_indexed(
-            Box::new(HostOverlayStorage),
-            Box::new(HostOverlayTargetStorage),
-            base_digest,
-            end,
-            &mut image_source,
-        ),
-        (None, true) => {
-            crate::rootfs::enable_resizable_persistence(Box::new(HostOverlayStorage), base_digest, &mut image_source)
-        }
-        (Some(end), false) => crate::rootfs::enable_fixed_persistence_indexed(
-            Box::new(HostOverlayStorage),
-            Box::new(HostOverlayTargetStorage),
-            base_digest,
-            end,
-            &mut image_source,
-        ),
-        (None, false) => {
-            crate::rootfs::enable_fixed_persistence(Box::new(HostOverlayStorage), base_digest, &mut image_source)
-        }
-    };
-    match result {
-        Ok(()) => 0,
-        Err(error) => -(error as i32),
+    fn truncate(&mut self, length: u64) -> Result<(), Errno> {
+        HostDisk.truncate(self.0, length)
     }
 }
 
@@ -2976,6 +2704,11 @@ pub extern "C" fn kernel_disk_open(
         convert_image: has(contract::OPEN_CONVERT_IMAGE),
         base: has(contract::OPEN_HAS_BASE).then_some(base),
         nosuid: has(contract::OPEN_NOSUID),
+        fixed: has(contract::OPEN_FIXED),
+        upgrade: has(contract::OPEN_UPGRADE).then_some(Upgrade {
+            development: has(contract::OPEN_UPGRADE_DEVELOPMENT),
+            journaled: has(contract::OPEN_UPGRADE_JOURNALED),
+        }),
     })))
 }
 
@@ -3051,44 +2784,6 @@ fn flush_rootfs_file_mappings(fd: i32) -> Result<(), Errno> {
         }
     }
     Ok(())
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_checkpoint_prepared_persistence(index_slot: u32) -> i32 {
-    match persistent_storage_slot(index_slot).and_then(crate::rootfs::checkpoint_prepared_persistence) {
-        Ok(()) => 0,
-        Err(error) => -(error as i32),
-    }
-}
-
-fn persistent_storage_slot(slot: u32) -> Result<Box<dyn crate::persistent_overlay::OverlayStorage + Send>, Errno> {
-    match slot {
-        0 => Ok(Box::new(HostOverlayStorage)),
-        1 => Ok(Box::new(HostOverlayTargetStorage)),
-        2 => Ok(Box::new(HostOverlayCompactionStorage)),
-        _ => Err(Errno::EINVAL),
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_prepare_persistence_compaction(target_slot: u32) -> i32 {
-    match persistent_storage_slot(target_slot).and_then(crate::rootfs::prepare_persistence_compaction) {
-        Ok(()) => 0,
-        Err(error) => -(error as i32),
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_activate_persistence_compaction() -> i32 {
-    match crate::rootfs::activate_persistence_compaction() {
-        Ok(()) => 0,
-        Err(error) => -(error as i32),
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_cancel_persistence_compaction() {
-    crate::rootfs::cancel_persistence_compaction();
 }
 
 /// Enable (nonzero) or disable (zero) in-kernel rootfs authority over `/`. The
@@ -3731,10 +3426,9 @@ pub extern "C" fn kernel_rootfs_export_tree(
 }
 
 /// Write the published `/` as a KIFS v3 volume that another computer can start
-/// from. `slot` names the storage, which the host leaves empty and unused by
-/// the mounted computer. When this returns 0 the volume is written and
+/// from. `handle` is an open, empty file. When this returns 0 the volume is written and
 /// flushed, and both superblocks were read back. File blocks were checked as
-/// they were copied, and not again from `slot`.
+/// they were copied, and not again from the file.
 ///
 /// `portable` is 0 for a copy for this deployment. No program may run then,
 /// and stores made through a shared mapping are part of the copy. Otherwise
@@ -3743,7 +3437,7 @@ pub extern "C" fn kernel_rootfs_export_tree(
 /// stores that no program published yet are left out. A tree that was not in a
 /// KIFS v3 volume before is compared with the new one when `portable` is 0.
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_export_image(slot: u32, portable: u32) -> i32 {
+pub extern "C" fn kernel_rootfs_export_image(handle: u32, portable: u32) -> i32 {
     fn resolve(uri: &[u8]) -> Result<crate::IoBuffer<u8>, Errno> {
         let mut url = crate::IoBuffer::try_filled(crate::sdef::MAX_URI_LEN as usize, 0)?;
         let status = unsafe {
@@ -3763,28 +3457,25 @@ pub extern "C" fn kernel_rootfs_export_image(slot: u32, portable: u32) -> i32 {
         }
         crate::rootfs::ByteReq::Image { offset } => host.image_read(bytes, offset),
     };
-    let result = persistent_storage_slot(slot).and_then(|target| {
-        if portable != 0 {
-            return crate::rootfs::export_volume(target, Some(&resolve), source);
-        }
-        fence_all_mapped_files()?;
-        crate::rootfs::export_volume(target, None, source)
-    });
+    let result = if portable != 0 {
+        crate::rootfs::export_volume(HostFile(handle), Some(&resolve), source)
+    } else {
+        fence_all_mapped_files().and_then(|()| crate::rootfs::export_volume(HostFile(handle), None, source))
+    };
     match result {
         Ok(_) => 0,
         Err(error) => -(error as i32),
     }
 }
 
-/// The SHA-256 digest of everything in `slot`, such as an image
+/// The SHA-256 digest of everything in the open file `handle`, such as an image
 /// `kernel_rootfs_export_image` just wrote there. `out_ptr` gets 32 bytes.
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_storage_digest(slot: u32, out_ptr: *mut u8, out_len: u32) -> i32 {
+pub extern "C" fn kernel_rootfs_storage_digest(handle: u32, out_ptr: *mut u8, out_len: u32) -> i32 {
     if out_len < 32 { return -(Errno::EINVAL as i32); }
-    let digest = persistent_storage_slot(slot).and_then(|mut storage| {
-        let length = storage.len()?;
+    let digest = HostDisk.len(handle).and_then(|length| {
         crate::storage_digest::digest(length, |offset, bytes| {
-            storage.read_exact_at(offset, bytes)?;
+            HostDisk.read(handle, offset, bytes)?;
             Ok(bytes.len())
         })
     });

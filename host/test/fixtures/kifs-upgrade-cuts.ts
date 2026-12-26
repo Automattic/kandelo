@@ -1,8 +1,7 @@
 import type { CentralizedKernelWorker } from "../../src/kernel-worker";
 import { ERRNO } from "../../src/generated/abi";
 import { KernelScratchError } from "../../src/kernel-scratch";
-import { UnconfirmedOverlayActivationError } from "../../src/vfs/overlay-generation-activation";
-import { compactOverlayGeneration, type OverlayGenerationSlot } from "../../src/vfs/overlay-generation-selection";
+import { UnconfirmedDiskError } from "../../src/vfs/saved-computer";
 import type { DiskDirectory } from "../../src/vfs/disk-files";
 import type { PersistentOverlayStorage } from "../../src/vfs/overlay-storage";
 
@@ -54,7 +53,7 @@ export interface OwnerResult {
 
 export interface StorageBoundary {
   phase: string;
-  slot?: OverlayGenerationSlot;
+  slot?: string;
   offset?: number;
   length?: number;
   create?: boolean;
@@ -88,7 +87,7 @@ export async function runUpgradeOwner(
   const activeCut = activeCuts.find(cut => action === `active-${cut}`);
   let activePhase: "data" | "index" | undefined;
   let rootWrites = 0;
-  let stagedVolume: OverlayGenerationSlot | undefined;
+  let stagedVolume: string | undefined;
   const stopActive = (at: ActiveCut) => {
     if (activeCut === at) loseOwner({ activeCut: at });
   };
@@ -116,7 +115,7 @@ export async function runUpgradeOwner(
       return files.list();
     },
     async open(name, create) {
-      const [slot, file] = (name.includes(".") ? name.split(".") : ["legacy", name]) as [OverlayGenerationSlot, string];
+      const [slot, file] = (name.includes(".") ? name.split(".") : ["legacy", name]) as [string, string];
       if ((action === "reopen" || action === "confirm-live") && (file === "journal" || file === "index" || file === "seal")) {
         throw new Error("active volume boot opened a legacy generation file");
       }
@@ -240,10 +239,10 @@ export async function runUpgradeOwner(
   const upgrade = journalInit || action === "retry" || quotaUpgrade || upgradeCuts.some(cut => cut === action);
   const seed = action === "seed" || action === "seed-sealed";
   const diagnostics: string[] = [];
-  const codecs = { activationCodec: kernel.overlayActivationCodec(), sealCodec: kernel.overlaySealCodec() };
-  const boot = await kernel.bootComputerPersistence(observed, codecs, true, !seed && !journalInit,
-    message => diagnostics.push(message), upgrade ? "development" : "legacy", () => {}, journalInit);
-  let legacy = boot?.active;
+  const volume = await kernel.openSavedComputer(observed, {
+    resizable: true, requireExisting: !seed && !journalInit, report: message => diagnostics.push(message),
+    profile: upgrade ? "development" : "legacy", journalEnabled: journalInit,
+  });
   const diskFile = (kind: "volume" | "volume-redo") => {
     const found = [...open].find(([name]) => name.endsWith(`.${kind}`));
     if (found === undefined) throw new Error(`the kernel has no ${kind} open`);
@@ -256,7 +255,8 @@ export async function runUpgradeOwner(
     try {
       const bytes = new Uint8Array(record.len());
       record.readExactAt(0, bytes);
-      return codecs.activationCodec.decode(bytes);
+      const view = new DataView(bytes.buffer);
+      return { generation: Number(view.getBigUint64(16, true)), slot: Number(view.getBigUint64(24, true)) - 1 };
     } finally { record.close(); }
   };
   try {
@@ -288,7 +288,7 @@ export async function runUpgradeOwner(
         } catch (error) {
           if (action === "journal-checkpoint-quota") {
             if ((error as NodeJS.ErrnoException).code !== "ENOSPC") throw error;
-          } else if (!shouldFail || !(error instanceof UnconfirmedOverlayActivationError)
+          } else if (!shouldFail || !(error instanceof UnconfirmedDiskError)
               || error.cause !== publicationFailure) {
             throw error;
           } else {
@@ -315,13 +315,13 @@ export async function runUpgradeOwner(
         if (shouldFail) loseOwner(result);
         return result;
       }
-      return { volume: boot === null, journaled,
-        generation: boot === null ? (await authority()).generation : undefined,
+      return { volume, journaled,
+        generation: volume ? (await authority()).generation : undefined,
         value: action === "journal-reopen" ? kernel.rootfsReadFile("/library-synced")[0] : undefined };
     }
     const seedActive = action === "seed-active-boundary" || action === "seed-shared-block-cut";
     if (seedActive || action === "publish-active-boundary" || action === "publish-shared-block-cut") {
-      if (boot !== null) throw new Error("active publication requires a KIFS volume");
+      if (!volume) throw new Error("active publication requires a KIFS volume");
       if (seedActive) {
         kernel.rootfsWriteFile("/active-boundary", new Uint8Array(4096).fill(41), 0o600);
         kernel.rootfsWriteFile("/active-old", Uint8Array.of(57), 0o600);
@@ -346,7 +346,7 @@ export async function runUpgradeOwner(
       return { value: seedActive ? 41 : 42 };
     }
     if (activeCut) {
-      if (boot !== null) throw new Error("active publication cut requires a KIFS volume");
+      if (!volume) throw new Error("active publication cut requires a KIFS volume");
       kernel.rootfsWriteFile("/active-boundary", new Uint8Array(activeBlockBytes).fill(41), 0o600);
       kernel.syncRootfsPersistence();
       rootWrites = 0;
@@ -424,7 +424,7 @@ export async function runUpgradeOwner(
       return { value: 41 };
     }
     if (action === "churn") {
-      if (boot !== null) throw new Error("churn requires a saved volume");
+      if (!volume) throw new Error("churn requires a saved volume");
       const data = new Uint8Array(65536).fill(117);
       const compactions = volumeSlots.length;
       let physicalBefore = 0;
@@ -448,15 +448,15 @@ export async function runUpgradeOwner(
       return { physicalBefore, physicalAfter: diskFile("volume").len() };
     }
     if (action === "compact" || action.startsWith("compact-")) {
-      if (boot !== null) throw new Error("live compaction requires an active volume");
+      if (!volume) throw new Error("live compaction requires an active volume");
       try { await kernel.compactSavedDisk(); } finally { await kernel.stopSavedDisk(); }
     }
     if (action === "seed-sealed") {
-      if (boot === null) throw new Error("checkpoint requires a legacy source");
+      if (volume) throw new Error("checkpoint requires a legacy source");
       kernel.rootfsWriteFile("/saved-before-cut", Uint8Array.of(7), 0o640);
       kernel.syncRootfsPersistence();
-      legacy = await compactOverlayGeneration(boot.active, boot.files, boot.handoff, 0);
-      if (legacy.slot === "legacy") throw new Error("legacy checkpoint was not activated");
+      await kernel.compactSavedDisk();
+      if ((await authority()).slot !== 0) throw new Error("legacy checkpoint was not activated");
     }
     if (seed) kernel.rootfsWriteFile("/saved-before-cut", Uint8Array.of(17), 0o640);
     const saved = kernel.rootfsReadFile("/saved-before-cut");
@@ -473,7 +473,7 @@ export async function runUpgradeOwner(
     }
     if (action === "recover" || action === "recover-changed") kernel.rootfsWriteFile("/saved-after-cut", Uint8Array.of(83), 0o600);
     if (quotaUpgrade) {
-      if (!legacy || !diagnostics.some(message => message.includes("host storage quota"))) throw new Error("upgrade quota was not reported");
+      if (volume || !diagnostics.some(message => message.includes("host storage quota"))) throw new Error("upgrade quota was not reported");
       if (stagedVolume === undefined) throw new Error("quota was refused before the target opened");
       const target = await files.open(`${stagedVolume}.volume`, false);
       try { if (target?.len() !== 0) throw new Error("failed upgrade retained partial data"); }
@@ -485,8 +485,8 @@ export async function runUpgradeOwner(
     }
     const value = seed || quotaUpgrade ? saved[0] : kernel.rootfsReadFile("/saved-after-cut")[0];
     if (action === "recover-live") kernel.rootfsWriteFile("/live-after-cut", Uint8Array.of(91), 0o600);
-    const active = boot === null ? await authority() : undefined;
-    if ((action === "recover" || action === "inspect-generation-power") && active?.slot === "g1") {
+    const active = await authority();
+    if ((action === "recover" || action === "inspect-generation-power") && volume && active.slot === 1) {
       // The interrupted sealed-source cleanup already removed the journal.
       // Recovery must finish the remaining independently authenticated files.
       for (const [slot, kind] of [["g0", "journal"], ["g0", "index"], ["g0", "seal"], ["g1", "retirement"]] as const) {
@@ -498,7 +498,7 @@ export async function runUpgradeOwner(
       throw new Error("live handoff lost a write acknowledged after recovery");
     }
     kernel.syncRootfsPersistence();
-    return { volume: boot === null, generation: (active ?? legacy!).generation, reclaimed: reclaimed.sort(), value };
+    return { volume, generation: active.generation, reclaimed: reclaimed.sort(), value };
   } finally {
     for (const storage of [...open.values()]) storage.close();
   }

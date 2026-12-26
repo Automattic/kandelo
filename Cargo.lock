@@ -982,7 +982,6 @@ version = "0.1.0"
 dependencies = [
  "dlmalloc",
  "runtime-core",
- "sha2",
  "spin",
  "wasm-posix-shared",
  "wasmparser 0.247.0",

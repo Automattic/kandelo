@@ -426,9 +426,6 @@ host/test/opfs-image-reader.test.ts	source-only
 host/test/optional-demo-vfs.test.ts	source-only
 host/test/ordinary-process-exit.test.ts	prepared-product
 host/test/orphan-reparent.test.ts	prepared-product
-host/test/overlay-compaction-crash.test.ts	prepared-product
-host/test/overlay-generation-activation.test.ts	prepared-product
-host/test/overlay-generation-seal.test.ts	prepared-product
 host/test/overlay-seal-codec.test.ts	prepared-product
 host/test/overlay-storage.test.ts	source-only
 host/test/owned-job-lifetime.test.ts	source-only
