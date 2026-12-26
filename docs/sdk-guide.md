@@ -650,9 +650,12 @@ about 5 KB, compressed, to a program that can load libraries.
 - A library that starts threads needs a program that does, or that is linked
   with `-pthread` or `-ldl`. Otherwise `dlopen()` fails with an error that
   names `pthread_create`.
-- `daemon()`, `forkpty()` and `wordexp()` need a program that contains them,
-  because they call `fork`. So do asynchronous I/O (`aio_read()`), timers
-  (`timer_create()`) and `mq_notify()`, which start threads inside libc.
+- A library that forks needs a program that calls `fork()`, or that is linked
+  with `-ldl`. This also holds for `vfork()`, `_Fork()`, `forkpty()`,
+  `daemon()` and `wordexp()`: the linker keeps them all in a program that has
+  `fork()` and can load libraries.
+- Asynchronous I/O (`aio_read()`), timers (`timer_create()`) and `mq_notify()`
+  need a program that contains them, because they start threads inside libc.
 - libc.so works with programs built with the same version of libc's internal
   headers. With others, `dlopen()` fails with "the program was built with
   another libc", and the program must be linked again.
